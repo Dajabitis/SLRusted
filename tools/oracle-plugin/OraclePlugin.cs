@@ -165,6 +165,8 @@ public sealed class OraclePlugin : Plugin
             foreach (var b in identity.NetworkBehaviours) json.String(b.GetType().FullName);
             json.EndArray();
             json.Transform(identity.transform);
+            var scale = identity.transform.lossyScale;
+            json.Key("scale").BeginArray().Float(scale.x).Float(scale.y).Float(scale.z).EndArray();
             json.EndObject();
         }
         json.EndArray();

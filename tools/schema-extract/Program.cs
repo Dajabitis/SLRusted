@@ -177,6 +177,16 @@ foreach (var (_, type) in allTypes)
         schema.HolidayItems[ClrName(type)] = DescribeHolidays(type);
 }
 
+// ---- Hazard spawnpoints: the server config key holding each class's spawn chance ---------------
+
+foreach (var (_, type) in allTypes)
+{
+    if (!type.IsClass || type.IsAbstract || !InheritsFrom(type, "MapGeneration.Distributors.HazardSpawnpointBase")) continue;
+    var getter = type.Methods.FirstOrDefault(m => m.Name == "get_ServerConfigChanceName" && m.HasBody);
+    var key = getter?.Body.Instructions.FirstOrDefault(i => i.OpCode == OpCodes.Ldstr)?.Operand as string;
+    schema.HazardChanceKeys[ClrName(type)] = key ?? "?";
+}
+
 // ---- Cross-check our hash against Mirror's own implementation ----------------------------------
 
 schema.HashCheck = CrossCheckHashes(
@@ -206,6 +216,7 @@ Console.WriteLine($"enums             {schema.Enums.Count}");
 Console.WriteLine($"item weights      {schema.ItemWeights.Count} classes " +
                   $"({string.Join(", ", schema.ItemWeights.Values.GroupBy(w => w.Kind).Select(g => $"{g.Key}: {g.Count()}"))})");
 Console.WriteLine($"holiday items     {string.Join(", ", schema.HolidayItems.Select(h => $"{h.Key.Split('.').Last()}={h.Value.Field ?? (h.Value.Holidays == null ? "?" : string.Join("|", h.Value.Holidays))}"))}");
+Console.WriteLine($"hazard chances    {string.Join(", ", schema.HazardChanceKeys.Select(h => $"{h.Key.Split('.').Last()}={h.Value}"))}");
 Console.WriteLine($"hash cross-check  {schema.HashCheck}");
 foreach (var w in schema.Warnings) Console.WriteLine($"warning: {w}");
 Console.WriteLine($"written to {outputPath}");
@@ -420,6 +431,7 @@ sealed class Schema
     public Dictionary<string, List<WriteStep>> GeneratedWriters { get; set; } = [];
     public SortedDictionary<string, WeightInfo> ItemWeights { get; } = new(StringComparer.Ordinal);
     public SortedDictionary<string, HolidayInfo> HolidayItems { get; } = new(StringComparer.Ordinal);
+    public SortedDictionary<string, string> HazardChanceKeys { get; } = new(StringComparer.Ordinal);
 }
 
 sealed class MessageInfo

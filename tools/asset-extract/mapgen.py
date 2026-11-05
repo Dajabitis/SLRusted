@@ -43,7 +43,9 @@ CHAMBER_SCRIPTS = {
     "MapGeneration.Distributors.LockerChamber",
     "MapGeneration.Distributors.PrecisionLockerChamber",
 }
-RAW_COMPONENT_SCRIPTS = set(ITEM_SPAWNPOINT_SCRIPTS) | LOCKER_SCRIPTS | CHAMBER_SCRIPTS
+# HazardSpawnpointBase subclasses (their config chance keys come from schema-extract).
+HAZARD_SPAWNPOINT_SCRIPTS = {"MapGeneration.Distributors.SinkholeSpawnpoint"}
+RAW_COMPONENT_SCRIPTS = set(ITEM_SPAWNPOINT_SCRIPTS) | LOCKER_SCRIPTS | CHAMBER_SCRIPTS | HAZARD_SPAWNPOINT_SCRIPTS
 SCRIPT_CONNECTOR_SETTINGS = "MapGeneration.RoomConnectors.RoomConnectorDistributorSettings"
 GENERATOR_KINDS = {
     "MapGeneration.AtlasZoneGenerator": "atlas",
@@ -272,6 +274,9 @@ def _room(ex, owner, ref: dict, rooms: dict[str, dict], scenarios: dict[str, dic
             _item_spawnpoint(ex, c, h["transforms"], scenarios)
             for c in h["components"] if c["script"] in ITEM_SPAWNPOINT_SCRIPTS
         ],
+        "hazard_spawnpoints": [
+            _hazard_spawnpoint(ex, c) for c in h["components"] if c["script"] in HAZARD_SPAWNPOINT_SCRIPTS
+        ],
         "lockers": [
             {"path": c["path"], "active": c["active"], "local_position": c["local_position"],
              "local_rotation": c["local_rotation"], "locker": _locker_data(h, c)}
@@ -376,6 +381,26 @@ def _hierarchy(ex, root_go) -> dict:
         "door_nametags": nametags,
         "transforms": transforms,
         "components": components,
+    }
+
+
+def _hazard_spawnpoint(ex, component: dict) -> dict:
+    """A HazardSpawnpointBase: the hazard prefab it spawns, with which scale."""
+    tree = component["tree"]
+    reader = ex.pptr(component["reader"], tree["HazardPrefab"]).deref()
+    go = reader.read().m_GameObject.read()
+    asset_id, _ = _asset_id_and_door(ex, go)
+    scale = tree["SpawnScale"]
+    return {
+        "script": component["script"],
+        "path": component["path"],
+        "active": component["active"],
+        "local_position": component["local_position"],
+        "local_rotation": component["local_rotation"],
+        "hazard_prefab": go.m_Name,
+        "hazard_script": ex.script_name(reader),
+        "asset_id": asset_id,
+        "scale": [scale["x"], scale["y"], scale["z"]],
     }
 
 

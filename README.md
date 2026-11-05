@@ -63,6 +63,8 @@ Tests that need locally generated data are skipped when it is absent:
   unseeded random generator.
 - `sl-mapgen` checks item placement (floor spawnpoints with scenarios, locker and pedestal
   contents) the same way against `data/oracle-items/` (maps dumped with pickup capture).
+- `sl-mapgen` compares hazards (sinkholes) exactly with `data/oracle-hazards/`, dumped with
+  `sinkhole_spawn_chance: 100` so that every hazard spawnpoint spawns.
 
 - `sl-world` compares the available item templates (type, class, category, tier, pickup prefab,
   weight) with the official server's `InventoryItemLoader`.

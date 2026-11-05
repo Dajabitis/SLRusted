@@ -134,6 +134,22 @@ pub struct RoomData {
     pub item_spawnpoints: Vec<ItemSpawnpointData>,
     /// Lockers built into the room (they fill themselves like spawned locker structures).
     pub lockers: Vec<RoomLockerData>,
+    /// `HazardSpawnpointBase`s (sinkholes) used by the `HazardsDistributor`.
+    pub hazard_spawnpoints: Vec<HazardSpawnpointData>,
+}
+
+/// A `HazardSpawnpointBase` inside a room prefab.
+#[derive(Clone, Debug, Deserialize)]
+pub struct HazardSpawnpointData {
+    pub script: String,
+    pub path: String,
+    pub active: bool,
+    pub local_position: [f32; 3],
+    pub local_rotation: [f32; 4],
+    pub hazard_prefab: String,
+    pub hazard_script: String,
+    pub asset_id: Option<u32>,
+    pub scale: [f32; 3],
 }
 
 /// A locker placed directly in a room prefab.
