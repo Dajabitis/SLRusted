@@ -28,6 +28,22 @@ SPAWNPOINT_SCRIPTS = {
 SCRIPT_STRUCTURE_SPAWNPOINT = "MapGeneration.Distributors.StructureSpawnpoint"
 SCRIPT_DOOR_NAMETAG = "Interactables.Interobjects.DoorUtils.DoorNametagExtension"
 SCRIPT_STRUCTURE_DISTRIBUTOR = "MapGeneration.Distributors.StructureDistributor"
+ITEM_SPAWNPOINT_SCRIPTS = {
+    "MapGeneration.Distributors.RandomItemSpawnpoint": "random",
+    "MapGeneration.Distributors.RandomItemGroupSpawnpoint": "group",
+    "MapGeneration.Distributors.PredefinedItemSpawnpoint": "predefined",
+}
+LOCKER_SCRIPTS = {
+    "MapGeneration.Distributors.Locker",
+    "MapGeneration.Distributors.PedestalScpLocker",
+    "MapGeneration.Distributors.ExperimentalWeaponLocker",
+    "InventorySystem.Items.MicroHID.MicroHIDPedestal",
+}
+CHAMBER_SCRIPTS = {
+    "MapGeneration.Distributors.LockerChamber",
+    "MapGeneration.Distributors.PrecisionLockerChamber",
+}
+RAW_COMPONENT_SCRIPTS = set(ITEM_SPAWNPOINT_SCRIPTS) | LOCKER_SCRIPTS | CHAMBER_SCRIPTS
 SCRIPT_CONNECTOR_SETTINGS = "MapGeneration.RoomConnectors.RoomConnectorDistributorSettings"
 GENERATOR_KINDS = {
     "MapGeneration.AtlasZoneGenerator": "atlas",
@@ -61,6 +77,7 @@ def extract_mapgen(ex, scene_file: str) -> dict:
     generator_index = {_key(r): i for i, r in enumerate(generator_readers)}
 
     rooms: dict[str, dict] = {}
+    scenarios: dict[str, dict] = {}
     generators = []
     for reader in generator_readers:
         script = ex.script_name(reader)
@@ -72,13 +89,13 @@ def extract_mapgen(ex, scene_file: str) -> dict:
         gen = {"kind": kind, "object": go.m_Name if go else None, "target_zone": tree["TargetZone"]}
         if kind == "single":
             pose = tree["_spawnPosition"]
-            gen["room"] = _room(ex, reader, tree["Prefab"], rooms)
+            gen["room"] = _room(ex, reader, tree["Prefab"], rooms, scenarios)
             gen["position"] = _vec(pose["position"], "xyz")
             gen["rotation"] = _vec(pose["rotation"], "xyzw")
         else:
             gen["zone_height"] = tree["_zoneHeight"]
             gen["atlases"] = [_atlas(ex, reader, ref) for ref in tree["Atlases"]]
-            gen["compatible_rooms"] = [_room(ex, reader, ref, rooms) for ref in tree["CompatibleRooms"]]
+            gen["compatible_rooms"] = [_room(ex, reader, ref, rooms, scenarios) for ref in tree["CompatibleRooms"]]
             if kind == "ez":
                 gen["hcz_generator"] = generator_index[_key(ex.pptr(reader, tree["_hcz"]).deref())]
                 gen["hard_position_offset"] = _vec(tree["_hardPositionOffset"], "xyz")
@@ -91,6 +108,7 @@ def extract_mapgen(ex, scene_file: str) -> dict:
         "rooms": rooms,
         "connectors": extract_connectors(ex),
         "structures": extract_structures(ex, scene_file),
+        "item_scenarios": scenarios,
     }
 
 
@@ -137,6 +155,7 @@ def extract_structures(ex, scene_file: str) -> dict:
             "script": ex.script_name(reader),
             "asset_id": asset_id,
             "structure_type": st["StructureType"],
+            "locker": _locker(ex, go) if ex.script_name(reader) in LOCKER_SCRIPTS else None,
             "curve": {
                 "keys": [
                     {k: _json_float(key[k]) for k in ("time", "value", "inSlope", "outSlope", "weightedMode", "inWeight", "outWeight")}
@@ -207,7 +226,7 @@ def _atlas(ex, owner, ref: dict) -> dict:
     return {"name": tex.m_Name, "width": width, "height": height, "rows": rows}
 
 
-def _room(ex, owner, ref: dict, rooms: dict[str, dict]) -> str:
+def _room(ex, owner, ref: dict, rooms: dict[str, dict], scenarios: dict[str, dict]) -> str:
     """Registers the referenced SpawnableRoom (and its holiday variants) and returns its id."""
     reader = ex.pptr(owner, ref).deref()
     key = _key(reader)
@@ -226,10 +245,10 @@ def _room(ex, owner, ref: dict, rooms: dict[str, dict]) -> str:
                  ex.script_name(c.component.read().object_reader)) for c in go.m_Component]
         raise RuntimeError(f"room {go.m_Name} has no RoomIdentifier; components: {seen}")
 
-    identities, spawnpoints, structure_spawnpoints, nametags = _hierarchy(ex, go)
+    h = _hierarchy(ex, go)
     rooms[key] = {}  # reserve before recursing into variants
     variants = [
-        {"holiday": v["<Holiday>k__BackingField"], "room": _room(ex, reader, v["<Result>k__BackingField"], rooms)}
+        {"holiday": v["<Holiday>k__BackingField"], "room": _room(ex, reader, v["<Result>k__BackingField"], rooms, scenarios)}
         for v in tree.get("HolidayVariants", [])
         if v["<Result>k__BackingField"]["m_PathID"] != 0
     ]
@@ -245,16 +264,27 @@ def _room(ex, owner, ref: dict, rooms: dict[str, dict]) -> str:
         "first_chance_multiplier": tree["FirstChanceMultiplier"],
         "special_room": bool(tree["SpecialRoom"]),
         "holiday_variants": variants,
-        "identities": identities,
-        "connector_spawnpoints": spawnpoints,
-        "structure_spawnpoints": structure_spawnpoints,
-        "door_nametags": nametags,
+        "identities": h["identities"],
+        "connector_spawnpoints": h["connector_spawnpoints"],
+        "structure_spawnpoints": h["structure_spawnpoints"],
+        "door_nametags": h["door_nametags"],
+        "item_spawnpoints": [
+            _item_spawnpoint(ex, c, h["transforms"], scenarios)
+            for c in h["components"] if c["script"] in ITEM_SPAWNPOINT_SCRIPTS
+        ],
+        "lockers": [
+            {"path": c["path"], "active": c["active"], "local_position": c["local_position"],
+             "local_rotation": c["local_rotation"], "locker": _locker_data(h, c)}
+            for c in h["components"] if c["script"] in LOCKER_SCRIPTS
+        ],
     }
     return key
 
 
-def _hierarchy(ex, root_go) -> tuple[list[dict], list[dict], list[dict], list[dict]]:
-    """Walks a room prefab: NetworkIdentities, room connector and structure spawnpoints, door nametags.
+def _hierarchy(ex, root_go) -> dict:
+    """Walks a prefab: NetworkIdentities, room connector and structure spawnpoints, door nametags,
+    every Transform (by path id, to resolve references) and the raw components of the scripts in
+    RAW_COMPONENT_SCRIPTS.
 
     The walk is a depth-first pre-order over the hierarchy (a GameObject's own components first,
     then its children in sibling order), which is the order of GetComponentsInChildren and the
@@ -262,6 +292,7 @@ def _hierarchy(ex, root_go) -> tuple[list[dict], list[dict], list[dict], list[di
     root, whose own position and rotation are replaced by Instantiate while its scale is kept.
     """
     identities, spawnpoints, structure_spawnpoints, nametags = [], [], [], []
+    transforms, components = {}, []
 
     def walk(go, path: str, matrix, rotation, active: bool):
         active = active and bool(go.m_IsActive)
@@ -272,6 +303,11 @@ def _hierarchy(ex, root_go) -> tuple[list[dict], list[dict], list[dict], list[di
             if kind in ("Transform", "RectTransform"):
                 if transform is None:
                     transform = reader.read()
+                    transforms[reader.path_id] = {
+                        "path": path,
+                        "local_position": [matrix[0][3], matrix[1][3], matrix[2][3]],
+                        "local_rotation": rotation,
+                    }
                 continue
             if kind != "MonoBehaviour":
                 continue
@@ -312,6 +348,12 @@ def _hierarchy(ex, root_go) -> tuple[list[dict], list[dict], list[dict], list[di
             elif script == SCRIPT_DOOR_NAMETAG:
                 tree = ex.typetree(reader, script)
                 nametags.append({"path": path, "active": active, "nametag": tree["_nametag"]})
+            elif script in RAW_COMPONENT_SCRIPTS:
+                components.append({
+                    "script": script, "reader": reader, "path": path, "active": active,
+                    "tree": ex.typetree(reader, script),
+                    "local_position": local_position, "local_rotation": rotation,
+                })
         if transform is None:
             return
         for child_ptr in transform.m_Children:
@@ -327,7 +369,141 @@ def _hierarchy(ex, root_go) -> tuple[list[dict], list[dict], list[dict], list[di
     s = root_transform.m_LocalScale
     walk(root_go, root_go.m_Name, [[s.x, 0, 0, 0], [0, s.y, 0, 0], [0, 0, s.z, 0], [0, 0, 0, 1]],
          [0.0, 0.0, 0.0, 1.0], True)
-    return identities, spawnpoints, structure_spawnpoints, nametags
+    return {
+        "identities": identities,
+        "connector_spawnpoints": spawnpoints,
+        "structure_spawnpoints": structure_spawnpoints,
+        "door_nametags": nametags,
+        "transforms": transforms,
+        "components": components,
+    }
+
+
+def _transform_ref(transforms: dict, ref: dict | None) -> dict | None:
+    """A Transform referenced from within the same prefab, as {path, local_position, local_rotation}."""
+    if not ref or ref["m_PathID"] == 0 or ref["m_FileID"] != 0:
+        return None
+    return transforms.get(ref["m_PathID"])
+
+
+def _item_spawnpoint(ex, component: dict, transforms: dict, scenarios: dict) -> dict:
+    tree, kind = component["tree"], ITEM_SPAWNPOINT_SCRIPTS[component["script"]]
+    result = {
+        "kind": kind,
+        "path": component["path"],
+        "active": component["active"],
+        "trigger_door_name": tree["TriggerDoorName"],
+        "spawn_empty_chance": tree["SpawnEmptyChance"],
+        "max_uses": tree["MaxUses"],
+        "scenario": None,
+    }
+    if kind == "random":
+        result["presets"] = [
+            {"item": p["TargetItem"], "chance": p["Chance"],
+             "positions": [_transform_ref(transforms, t) for t in p["PossibleSpawnpoints"]]}
+            for p in tree["Presets"]
+        ]
+    elif kind == "group":
+        result["groups"] = [
+            {"chance": g["Chance"],
+             "items": [{"item": i["TargetItem"], "position": _transform_ref(transforms, i["Position"])}
+                       for i in g["Items"]]}
+            for g in tree["Presets"]
+        ]
+    else:
+        result["item"] = tree["TargetItem"]
+        result["positions"] = [_transform_ref(transforms, t) for t in tree["PossibleSpawnpoints"]]
+    scenario_ref = tree.get("Scenario")
+    if scenario_ref and scenario_ref["m_PathID"] != 0:
+        reader = ex.pptr(component["reader"], scenario_ref).deref()
+        key = _key(reader)
+        if key not in scenarios:
+            st = ex.typetree(reader, ex.script_name(reader))
+            scenarios[key] = {
+                "name": st["m_Name"],
+                "min_selections": st["MinSelections"],
+                "max_selections": st["MaxSelections"],
+                "blacklisted_attachments": list(st["BlacklistedAttachments"]),
+            }
+        result["scenario"] = key
+    return result
+
+
+def _locker(ex, root_go) -> dict:
+    """Locker data of a structure prefab (the locker is the prefab root)."""
+    h = _hierarchy(ex, root_go)
+    lockers = [c for c in h["components"] if c["script"] in LOCKER_SCRIPTS]
+    if len(lockers) != 1:
+        raise RuntimeError(f"{root_go.m_Name}: expected one locker component, found {len(lockers)}")
+    return _locker_data(h, lockers[0])
+
+
+def _relative_to(base: dict, t: dict | None) -> dict | None:
+    """`t` (relative to the prefab root) expressed relative to `base` (also relative to the root)."""
+    if t is None:
+        return None
+    inv = _qconj(base["local_rotation"])
+    delta = [a - b for a, b in zip(t["local_position"], base["local_position"])]
+    return {
+        "path": t["path"],
+        "local_position": _qrotate(inv, delta),
+        "local_rotation": _qmul(inv, t["local_rotation"]),
+    }
+
+
+def _locker_data(h: dict, component: dict) -> dict:
+    """Loot table, chamber limits and chambers of a locker component; chamber transforms are
+    relative to the locker's GameObject."""
+    locker = component["tree"]
+    rel = lambda t: _relative_to(component, t)  # noqa: E731
+    chambers_by_id = {c["reader"].path_id: c for c in h["components"] if c["script"] in CHAMBER_SCRIPTS}
+    chambers = []
+    for ref in locker["Chambers"]:
+        c = chambers_by_id[ref["m_PathID"]]
+        t = c["tree"]
+        chambers.append({
+            "script": c["script"],
+            "path": c["path"],
+            "acceptable_items": list(t["AcceptableItems"]),
+            "required_permissions": t["RequiredPermissions"],
+            "spawn_on_first_opening": bool(t["SpawnOnFirstChamberOpening"]),
+            # Without an animator the chamber counts as open from the start: its content is
+            # unlocked and spawned immediately (LockerChamber.AnimatorSet / OnFirstTimeOpen).
+            "has_animator": t["_animator"]["m_PathID"] != 0,
+            "use_multiple_spawnpoints": bool(t["_useMultipleSpawnpoints"]),
+            "spawnpoint": rel(_transform_ref(h["transforms"], t["Spawnpoint"])),
+            "spawnpoints": [rel(_transform_ref(h["transforms"], r)) for r in t["_spawnpoints"]],
+            "spawnpoint_overrides": [
+                {"items": list(o["AcceptedItemTypes"]),
+                 "spawnpoint": rel(_transform_ref(h["transforms"], o["Spawnpoint"]))}
+                for o in t.get("_spawnpointOverrides", [])
+            ],
+        })
+    return {
+        "script": component["script"],
+        "loot": [
+            {"item": loot["TargetItem"], "remaining_uses": loot["RemainingUses"],
+             "max_per_chamber": loot["MaxPerChamber"], "probability_points": loot["ProbabilityPoints"],
+             "min_per_chamber": loot["MinPerChamber"]}
+            for loot in locker["Loot"]
+        ],
+        "min_chambers_to_fill": locker["MinChambersToFill"],
+        "max_chambers_to_fill": locker["MaxChambersToFill"],
+        "global_limits": [{"item": g["ItemType"], "limit": g["Limit"]} for g in locker.get("_globalLimits", [])],
+        "chambers": chambers,
+    }
+
+
+def _qconj(q) -> list[float]:
+    return [-q[0], -q[1], -q[2], q[3]]
+
+
+def _qrotate(q, v) -> list[float]:
+    u, w = q[:3], q[3]
+    cross = lambda a, b: [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]  # noqa: E731
+    t = [2 * c for c in cross(u, v)]
+    ut = cross(u, t)
+    return [v[i] + w * t[i] + ut[i] for i in range(3)]
 
 
 def _qmul(a, b) -> list[float]:

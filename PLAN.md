@@ -188,7 +188,7 @@ slrusted/
 - Эмуляция `CharacterController` (capsule sweep, grounded, step offset, slope limit) — для валидации движения.
 - **Критерий:** дифф-тест: N тысяч случайных лучей по комнате в оракуле vs rapier — совпадение попаданий ≥ 99.9%, отклонение точек < 1 см.
 
-### Фаза 5 — Генерация карты (3–4 нед.) — *раскладка комнат, assetId объектов внутри комнат и коннекторы между комнатами готовы, совпадают на 50/50 эталонных seed'ах; дистрибьютор структур портирован (на сервере он не детерминирован, проверяется инвариантами и статистикой)*
+### Фаза 5 — Генерация карты (3–4 нед.) — *раскладка комнат, assetId объектов внутри комнат и коннекторы между комнатами готовы, совпадают на 50/50 эталонных seed'ах; дистрибьюторы структур и предметов и заполнение локеров портированы (на сервере они не детерминированы, проверяются правилами и статистикой)*
 - Bit-exact порт `System.Random(int seed)` из Mono (subtractive Knuth, включая особенности `Next(min,max)`, `NextDouble`, `Sample`) — **критично**, клиент генерирует карту сам.
 - `MapAtlasInterpreter` (атлас-текстура → glyph/shape), `AtlasZoneGenerator` / `LightContainmentZoneGenerator` / `EntranceZoneGenerator` / `SingleRoomZoneGenerator`, `MapGenerationPhase`-порядок, `RoomConnectorSpawner`, `HolidaySpawner`, `PocketDimensionGenerator`, `InitiallySpawnedItems`, distributors (предметы, локеры, генераторы, SCP-предметы).
 - Назначение netId/спавн сетевых объектов карты в том же порядке, что и оригинал.

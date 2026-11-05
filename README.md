@@ -61,6 +61,8 @@ Tests that need locally generated data are skipped when it is absent:
 - `sl-mapgen` checks structure placement (lockers, pedestals, generators, workstations) by rules
   and by per-map averages against the official server, since the game places them with an
   unseeded random generator.
+- `sl-mapgen` checks item placement (floor spawnpoints with scenarios, locker and pedestal
+  contents) the same way against `data/oracle-items/` (maps dumped with pickup capture).
 
 - `sl-world` compares the available item templates (type, class, category, tier, pickup prefab,
   weight) with the official server's `InventoryItemLoader`.

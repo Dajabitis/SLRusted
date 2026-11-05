@@ -10,10 +10,14 @@ pub mod data;
 pub mod dotnet_random;
 pub mod generator;
 mod math;
+pub mod pickups;
 pub mod structures;
 
 pub use connectors::SpawnedConnector;
 pub use data::{Holiday, MapGenData};
 pub use dotnet_random::DotNetRandom;
 pub use generator::{Facility, MapGenerator, SpawnedIdentity, SpawnedRoom};
+pub use pickups::{
+    LockerInstance, SpawnedPickup, distribute_items, fill_lockers, locker_instances,
+};
 pub use structures::{SpawnedStructure, UnityRandom, distribute_structures};

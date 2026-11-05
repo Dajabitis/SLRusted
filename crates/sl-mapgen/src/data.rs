@@ -31,6 +31,7 @@ pub struct MapGenData {
     /// Registered room connectors, in registration order.
     pub connectors: Vec<ConnectorTemplate>,
     pub structures: StructureSettings,
+    pub item_scenarios: BTreeMap<String, ItemScenarioData>,
 }
 
 impl MapGenData {
@@ -129,6 +130,149 @@ pub struct RoomData {
     pub structure_spawnpoints: Vec<StructureSpawnpointData>,
     /// `DoorNametagExtension`s of doors inside the room.
     pub door_nametags: Vec<DoorNametagData>,
+    /// Item spawnpoints used by the `ItemDistributor`.
+    pub item_spawnpoints: Vec<ItemSpawnpointData>,
+    /// Lockers built into the room (they fill themselves like spawned locker structures).
+    pub lockers: Vec<RoomLockerData>,
+}
+
+/// A locker placed directly in a room prefab.
+#[derive(Clone, Debug, Deserialize)]
+pub struct RoomLockerData {
+    pub path: String,
+    pub active: bool,
+    pub local_position: [f32; 3],
+    pub local_rotation: [f32; 4],
+    pub locker: LockerData,
+}
+
+/// A Transform inside a prefab, relative to the prefab root.
+#[derive(Clone, Debug, Deserialize)]
+pub struct LocalTransform {
+    pub path: String,
+    pub local_position: [f32; 3],
+    pub local_rotation: [f32; 4],
+}
+
+/// `ItemSpawnpointBase` (Random, Group or Predefined) inside a room prefab.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ItemSpawnpointData {
+    pub path: String,
+    pub active: bool,
+    pub trigger_door_name: String,
+    /// Percent chance (0-100) that the spawnpoint stays empty.
+    pub spawn_empty_chance: i32,
+    pub max_uses: i32,
+    /// Key into `MapGenData::item_scenarios`.
+    pub scenario: Option<String>,
+    #[serde(flatten)]
+    pub kind: ItemSpawnpointKind,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum ItemSpawnpointKind {
+    /// `RandomItemSpawnpoint`: one weighted preset, at one of its positions.
+    Random { presets: Vec<RandomItemPreset> },
+    /// `RandomItemGroupSpawnpoint`: one weighted group, every item at its own position.
+    Group { groups: Vec<ItemGroup> },
+    /// `PredefinedItemSpawnpoint`: a fixed item at one of the positions.
+    Predefined {
+        item: i32,
+        positions: Vec<LocalTransform>,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct RandomItemPreset {
+    pub item: i32,
+    pub chance: f32,
+    pub positions: Vec<LocalTransform>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct ItemGroup {
+    pub chance: f32,
+    pub items: Vec<GroupItem>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct GroupItem {
+    pub item: i32,
+    pub position: LocalTransform,
+}
+
+/// `MapGeneration.Scenarios.DistributorScenario`: picks some of its spawnpoints each round.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ItemScenarioData {
+    pub name: String,
+    pub min_selections: f32,
+    pub max_selections: f32,
+    pub blacklisted_attachments: Vec<i32>,
+}
+
+/// `Locker` (and subclasses) on a structure prefab.
+#[derive(Clone, Debug, Deserialize)]
+pub struct LockerData {
+    pub script: String,
+    pub loot: Vec<LockerLootData>,
+    pub min_chambers_to_fill: i32,
+    pub max_chambers_to_fill: i32,
+    /// `ExperimentalWeaponLocker._globalLimits`: per round, across all such lockers.
+    pub global_limits: Vec<GlobalLimit>,
+    pub chambers: Vec<ChamberData>,
+}
+
+impl LockerData {
+    pub fn is_experimental(&self) -> bool {
+        self.script == "MapGeneration.Distributors.ExperimentalWeaponLocker"
+    }
+
+    /// `MicroHIDPedestal`: always one locked Micro-HID in its single chamber.
+    pub fn is_micro_hid_pedestal(&self) -> bool {
+        self.script == "InventorySystem.Items.MicroHID.MicroHIDPedestal"
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct LockerLootData {
+    pub item: i32,
+    pub remaining_uses: i32,
+    pub max_per_chamber: i32,
+    pub probability_points: i32,
+    pub min_per_chamber: i32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct GlobalLimit {
+    pub item: i32,
+    pub limit: i32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct ChamberData {
+    pub script: String,
+    pub path: String,
+    /// Empty means any item.
+    pub acceptable_items: Vec<i32>,
+    pub required_permissions: i64,
+    /// Items are network-spawned only when the chamber is first opened.
+    pub spawn_on_first_opening: bool,
+    /// Chambers without a door animator count as opened right away: their items are unlocked
+    /// and spawned immediately.
+    pub has_animator: bool,
+    pub use_multiple_spawnpoints: bool,
+    pub spawnpoint: Option<LocalTransform>,
+    pub spawnpoints: Vec<LocalTransform>,
+    /// `PrecisionLockerChamber._spawnpointOverrides`. All chamber transforms are relative to
+    /// the locker's own GameObject.
+    pub spawnpoint_overrides: Vec<SpawnpointOverride>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct SpawnpointOverride {
+    pub items: Vec<i32>,
+    pub spawnpoint: LocalTransform,
 }
 
 /// `MapGeneration.Distributors.StructureSpawnpoint` inside a room prefab.
@@ -168,6 +312,8 @@ pub struct StructureTemplate {
     pub script: String,
     pub asset_id: Option<u32>,
     pub structure_type: i32,
+    /// Locker contents, for `Locker` structures.
+    pub locker: Option<LockerData>,
     /// `MinMaxProbability`: amount to spawn, read at a random point in [0, 1].
     pub curve: AnimationCurveData,
 }

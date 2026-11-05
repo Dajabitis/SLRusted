@@ -39,11 +39,14 @@ public sealed class OraclePlugin : Plugin
 
     // Distributors and spawned objects settle after generation; give them a moment.
     private const float DumpDelaySeconds = 3f;
+    private const float QuitDelaySeconds = 2f;
 
     private string _outDir = "";
     private int _collectTarget;
     private bool _quitWhenDone;
     private bool _itemsDumped;
+    // Pickups as created by the ItemDistributor (ItemSpawned fires before physics moves them).
+    private readonly List<string> _distributed = new();
 
     public override void Enable()
     {
@@ -53,14 +56,33 @@ public sealed class OraclePlugin : Plugin
         _quitWhenDone = Environment.GetEnvironmentVariable("SLORACLE_QUIT") == "1";
         Directory.CreateDirectory(_outDir);
         ServerEvents.MapGenerated += OnMapGenerated;
+        ServerEvents.ItemSpawned += OnItemSpawned;
         Logger.Info($"SLOracle enabled, writing to {_outDir}" + (_collectTarget > 0 ? $", collecting {_collectTarget} layouts" : ""));
     }
 
-    public override void Disable() => ServerEvents.MapGenerated -= OnMapGenerated;
+    public override void Disable()
+    {
+        ServerEvents.MapGenerated -= OnMapGenerated;
+        ServerEvents.ItemSpawned -= OnItemSpawned;
+    }
+
+    private void OnItemSpawned(ItemSpawnedEventArgs ev)
+    {
+        var pickup = ev.Pickup.Base;
+        var json = new JsonWriter();
+        json.BeginObject();
+        json.Key("item_type").Number((int)pickup.Info.ItemId);
+        json.Key("weight").Float(pickup.Info.WeightKg);
+        json.Key("spawned").Bool(pickup.netId != 0);
+        json.Transform(pickup.transform);
+        json.EndObject();
+        _distributed.Add(json.ToString());
+    }
 
     private void OnMapGenerated(MapGeneratedEventArgs ev)
     {
         int seed = ev.Seed;
+        _distributed.Clear();
         Timing.CallDelayed(DumpDelaySeconds, () =>
         {
             try
@@ -89,14 +111,16 @@ public sealed class OraclePlugin : Plugin
             else if (_quitWhenDone)
             {
                 Logger.Info("SLOracle: done, shutting down");
-                // Same as the `quit` command: tell LocalAdmin not to restart us, then quit.
+                // Same as the `quit` command: tell LocalAdmin not to restart us, then quit. The
+                // entry goes through an output queue, so give it time to reach LocalAdmin first;
+                // quitting immediately once made LocalAdmin restart the game.
                 ServerConsole.AddOutputEntry(default(ServerOutput.ExitActionShutdownEntry));
-                Shutdown.Quit();
+                Timing.CallDelayed(QuitDelaySeconds, () => Shutdown.Quit());
             }
         });
     }
 
-    private static string DumpMap(int seed)
+    private string DumpMap(int seed)
     {
         var json = new JsonWriter();
         json.BeginObject();
@@ -141,6 +165,34 @@ public sealed class OraclePlugin : Plugin
             foreach (var b in identity.NetworkBehaviours) json.String(b.GetType().FullName);
             json.EndArray();
             json.Transform(identity.transform);
+            json.EndObject();
+        }
+        json.EndArray();
+
+        json.Key("distributed_pickups").Raw("[" + string.Join(",", _distributed) + "]");
+
+        json.Key("pickups").BeginArray();
+        foreach (var pickup in UnityEngine.Object.FindObjectsByType<InventorySystem.Items.Pickups.ItemPickupBase>(FindObjectsInactive.Include, FindObjectsSortMode.None)
+                     .OrderBy(p => p.Info.Serial))
+        {
+            json.BeginObject();
+            json.Key("item_type").Number((int)pickup.Info.ItemId);
+            json.Key("serial").Number(pickup.Info.Serial);
+            json.Key("weight").Float(pickup.Info.WeightKg);
+            json.Key("locked").Bool(pickup.Info.Locked);
+            json.Key("net_id").Number(pickup.netId);
+            var locker = pickup.GetComponentInParent<MapGeneration.Distributors.Locker>(true);
+            if (locker != null)
+            {
+                var chamber = pickup.GetComponentInParent<MapGeneration.Distributors.LockerChamber>(true);
+                json.Key("locker").BeginObject();
+                json.Key("object").String(locker.gameObject.name);
+                json.Key("net_id").Number(locker.netId);
+                json.Key("chamber").Number(chamber == null ? -1 : Array.IndexOf(locker.Chambers, chamber));
+                json.Transform(locker.transform);
+                json.EndObject();
+            }
+            json.Transform(pickup.transform);
             json.EndObject();
         }
         json.EndArray();
@@ -217,6 +269,8 @@ public sealed class OraclePlugin : Plugin
             return this;
         }
 
+        public JsonWriter Bool(bool value) { BeforeValue(); _sb.Append(value ? "true" : "false"); return this; }
+        public JsonWriter Raw(string json) { BeforeValue(); _sb.Append(json); return this; }
         public JsonWriter Number(long value) { BeforeValue(); _sb.Append(value.ToString(CultureInfo.InvariantCulture)); return this; }
         public JsonWriter Number(ulong value) { BeforeValue(); _sb.Append(value.ToString(CultureInfo.InvariantCulture)); return this; }
 
