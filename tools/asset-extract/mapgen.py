@@ -14,6 +14,8 @@ which is what Texture2D.GetPixel(x, y) indexes.
 
 from __future__ import annotations
 
+import math
+
 from PIL import Image
 
 SCRIPT_SEED_SYNCHRONIZER = "MapGeneration.SeedSynchronizer"
@@ -23,6 +25,9 @@ SPAWNPOINT_SCRIPTS = {
     "MapGeneration.RoomConnectors.Spawners.SimpleRoomConnectorSpawnpoint": "simple",
     "MapGeneration.RoomConnectors.Spawners.AdvancedRoomConnectorSpawnpoint": "advanced",
 }
+SCRIPT_STRUCTURE_SPAWNPOINT = "MapGeneration.Distributors.StructureSpawnpoint"
+SCRIPT_DOOR_NAMETAG = "Interactables.Interobjects.DoorUtils.DoorNametagExtension"
+SCRIPT_STRUCTURE_DISTRIBUTOR = "MapGeneration.Distributors.StructureDistributor"
 SCRIPT_CONNECTOR_SETTINGS = "MapGeneration.RoomConnectors.RoomConnectorDistributorSettings"
 GENERATOR_KINDS = {
     "MapGeneration.AtlasZoneGenerator": "atlas",
@@ -85,6 +90,66 @@ def extract_mapgen(ex, scene_file: str) -> dict:
         "generators": generators,
         "rooms": rooms,
         "connectors": extract_connectors(ex),
+        "structures": extract_structures(ex, scene_file),
+    }
+
+
+def _json_float(v):
+    """JSON has no infinities (stepped curve tangents); write them as strings."""
+    if isinstance(v, float) and math.isinf(v):
+        return "Infinity" if v > 0 else "-Infinity"
+    return v
+
+
+def _asset_id_and_door(ex, go) -> tuple[int | None, bool]:
+    """NetworkIdentity asset id of a prefab root, and whether it carries a DoorVariant."""
+    asset_id, is_door = None, False
+    for comp in go.m_Component:
+        r = comp.component.deref()
+        if r.type.name != "MonoBehaviour":
+            continue
+        script = ex.script_name(r)
+        if script == "Mirror.NetworkIdentity":
+            asset_id = ex.typetree(r, script)["_assetId"]
+        elif script.startswith("Interactables.Interobjects.") and script.endswith("Door"):
+            is_door = True
+    return asset_id, is_door
+
+
+def extract_structures(ex, scene_file: str) -> dict:
+    """StructureDistributor settings: delays and the spawnable structures in settings order."""
+    env = ex.load(scene_file)
+    found = [(obj, ex.typetree(obj, script)) for _, obj, script in ex.monobehaviours(env, {SCRIPT_STRUCTURE_DISTRIBUTOR})]
+    if len(found) != 1:
+        raise RuntimeError(f"expected one StructureDistributor, found {len(found)}")
+    obj, tree = found[0]
+    settings_reader = ex.pptr(obj, tree["Settings"]).deref()
+    settings = ex.typetree(settings_reader, ex.script_name(settings_reader))
+    templates = []
+    for ref in settings["SpawnableStructures"]:
+        reader = ex.pptr(settings_reader, ref).deref()
+        st = ex.typetree(reader, ex.script_name(reader))
+        go = reader.read().m_GameObject.read()
+        asset_id, _ = _asset_id_and_door(ex, go)
+        curve = st["MinMaxProbability"]
+        templates.append({
+            "prefab": go.m_Name,
+            "script": ex.script_name(reader),
+            "asset_id": asset_id,
+            "structure_type": st["StructureType"],
+            "curve": {
+                "keys": [
+                    {k: _json_float(key[k]) for k in ("time", "value", "inSlope", "outSlope", "weightedMode", "inWeight", "outWeight")}
+                    for key in curve["m_Curve"]
+                ],
+                "pre_infinity": curve["m_PreInfinity"],
+                "post_infinity": curve["m_PostInfinity"],
+            },
+        })
+    return {
+        "spawner_delay": settings["SpawnerDelay"],
+        "unfreeze_delay": settings["UnfreezeDelay"],
+        "templates": templates,
     }
 
 
@@ -104,16 +169,13 @@ def extract_connectors(ex) -> list[dict]:
         seen.add(_key(reader))
         tree = ex.typetree(reader, ex.script_name(reader))
         go = reader.read().m_GameObject.read()
-        asset_id = None
-        for comp in go.m_Component:
-            r = comp.component.deref()
-            if r.type.name == "MonoBehaviour" and ex.script_name(r) == "Mirror.NetworkIdentity":
-                asset_id = ex.typetree(r, "Mirror.NetworkIdentity")["_assetId"]
+        asset_id, is_door = _asset_id_and_door(ex, go)
         data = tree["SpawnData"]
         result.append({
             "prefab": go.m_Name,
             "script": ex.script_name(reader),
             "asset_id": asset_id,
+            "is_door": is_door,
             "type": data["ConnectorType"],
             "min_instances": data["MinInstances"],
             "max_instances": data["MaxInstances"],
@@ -164,7 +226,7 @@ def _room(ex, owner, ref: dict, rooms: dict[str, dict]) -> str:
                  ex.script_name(c.component.read().object_reader)) for c in go.m_Component]
         raise RuntimeError(f"room {go.m_Name} has no RoomIdentifier; components: {seen}")
 
-    identities, spawnpoints = _hierarchy(ex, go)
+    identities, spawnpoints, structure_spawnpoints, nametags = _hierarchy(ex, go)
     rooms[key] = {}  # reserve before recursing into variants
     variants = [
         {"holiday": v["<Holiday>k__BackingField"], "room": _room(ex, reader, v["<Result>k__BackingField"], rooms)}
@@ -185,19 +247,21 @@ def _room(ex, owner, ref: dict, rooms: dict[str, dict]) -> str:
         "holiday_variants": variants,
         "identities": identities,
         "connector_spawnpoints": spawnpoints,
+        "structure_spawnpoints": structure_spawnpoints,
+        "door_nametags": nametags,
     }
     return key
 
 
-def _hierarchy(ex, root_go) -> tuple[list[dict], list[dict]]:
-    """Walks a room prefab: its NetworkIdentities and room connector spawnpoints.
+def _hierarchy(ex, root_go) -> tuple[list[dict], list[dict], list[dict], list[dict]]:
+    """Walks a room prefab: NetworkIdentities, room connector and structure spawnpoints, door nametags.
 
     The walk is a depth-first pre-order over the hierarchy (a GameObject's own components first,
     then its children in sibling order), which is the order of GetComponentsInChildren and the
     order Instantiate wakes components up in. Positions and rotations are relative to the room
     root, whose own position and rotation are replaced by Instantiate while its scale is kept.
     """
-    identities, spawnpoints = [], []
+    identities, spawnpoints, structure_spawnpoints, nametags = [], [], [], []
 
     def walk(go, path: str, matrix, rotation, active: bool):
         active = active and bool(go.m_IsActive)
@@ -235,6 +299,19 @@ def _hierarchy(ex, root_go) -> tuple[list[dict], list[dict]]:
                         {"chance": c["Chance"], "types": list(c["RoomConnectorTypes"])} for c in tree["Connectors"]
                     ]
                 spawnpoints.append(spawnpoint)
+            elif script == SCRIPT_STRUCTURE_SPAWNPOINT:
+                tree = ex.typetree(reader, script)
+                structure_spawnpoints.append({
+                    "path": path,
+                    "active": active,
+                    "local_position": local_position,
+                    "local_rotation": rotation,
+                    "compatible": list(tree["CompatibleStructures"]),
+                    "trigger_door_name": tree["TriggerDoorName"],
+                })
+            elif script == SCRIPT_DOOR_NAMETAG:
+                tree = ex.typetree(reader, script)
+                nametags.append({"path": path, "active": active, "nametag": tree["_nametag"]})
         if transform is None:
             return
         for child_ptr in transform.m_Children:
@@ -250,7 +327,7 @@ def _hierarchy(ex, root_go) -> tuple[list[dict], list[dict]]:
     s = root_transform.m_LocalScale
     walk(root_go, root_go.m_Name, [[s.x, 0, 0, 0], [0, s.y, 0, 0], [0, 0, s.z, 0], [0, 0, 0, 1]],
          [0.0, 0.0, 0.0, 1.0], True)
-    return identities, spawnpoints
+    return identities, spawnpoints, structure_spawnpoints, nametags
 
 
 def _qmul(a, b) -> list[float]:

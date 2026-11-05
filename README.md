@@ -56,6 +56,9 @@ cargo test --workspace
 Tests that need locally generated data are skipped when it is absent:
 - `mirror-proto` cross-checks every message id and RPC hash against `data/schema/schema.json`;
 - `sl-mapgen` regenerates every map in `data/oracle/` and compares rooms, networked objects inside
-  rooms and room connectors with what the official server produced.
+  rooms and room connectors with what the official server produced;
+- `sl-mapgen` checks structure placement (lockers, pedestals, generators, workstations) by rules
+  and by per-map averages against the official server, since the game places them with an
+  unseeded random generator.
 
 Print the layout for a seed: `cargo run -p sl-mapgen --example layout -- <seed>`.

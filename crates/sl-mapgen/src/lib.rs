@@ -5,12 +5,15 @@
 
 pub mod atlas;
 pub mod connectors;
+pub mod curve;
 pub mod data;
 pub mod dotnet_random;
 pub mod generator;
 mod math;
+pub mod structures;
 
 pub use connectors::SpawnedConnector;
 pub use data::{Holiday, MapGenData};
 pub use dotnet_random::DotNetRandom;
 pub use generator::{Facility, MapGenerator, SpawnedIdentity, SpawnedRoom};
+pub use structures::{SpawnedStructure, UnityRandom, distribute_structures};

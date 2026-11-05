@@ -30,6 +30,7 @@ pub struct MapGenData {
     pub rooms: BTreeMap<String, RoomData>,
     /// Registered room connectors, in registration order.
     pub connectors: Vec<ConnectorTemplate>,
+    pub structures: StructureSettings,
 }
 
 impl MapGenData {
@@ -124,6 +125,72 @@ pub struct RoomData {
     pub identities: Vec<IdentityData>,
     /// Room connector spawnpoints in hierarchy (wake-up) order.
     pub connector_spawnpoints: Vec<SpawnpointData>,
+    /// `StructureSpawnpoint`s (lockers, generators, workstations...).
+    pub structure_spawnpoints: Vec<StructureSpawnpointData>,
+    /// `DoorNametagExtension`s of doors inside the room.
+    pub door_nametags: Vec<DoorNametagData>,
+}
+
+/// `MapGeneration.Distributors.StructureSpawnpoint` inside a room prefab.
+#[derive(Clone, Debug, Deserialize)]
+pub struct StructureSpawnpointData {
+    pub path: String,
+    pub active: bool,
+    pub local_position: [f32; 3],
+    pub local_rotation: [f32; 4],
+    /// `StructureType` values this spawnpoint accepts.
+    pub compatible: Vec<i32>,
+    /// When it names an existing door, the structure is only spawned once that door opens.
+    pub trigger_door_name: String,
+}
+
+/// `DoorNametagExtension` of a door inside a room prefab.
+#[derive(Clone, Debug, Deserialize)]
+pub struct DoorNametagData {
+    pub path: String,
+    pub active: bool,
+    pub nametag: String,
+}
+
+/// `SpawnablesDistributorSettings` as used by the `StructureDistributor`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct StructureSettings {
+    /// Seconds after generation before structures are placed.
+    pub spawner_delay: f32,
+    pub unfreeze_delay: f32,
+    pub templates: Vec<StructureTemplate>,
+}
+
+/// `MapGeneration.Distributors.SpawnableStructure` prefab.
+#[derive(Clone, Debug, Deserialize)]
+pub struct StructureTemplate {
+    pub prefab: String,
+    pub script: String,
+    pub asset_id: Option<u32>,
+    pub structure_type: i32,
+    /// `MinMaxProbability`: amount to spawn, read at a random point in [0, 1].
+    pub curve: AnimationCurveData,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct AnimationCurveData {
+    pub keys: Vec<KeyframeData>,
+    pub pre_infinity: i32,
+    pub post_infinity: i32,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyframeData {
+    pub time: f32,
+    pub value: f32,
+    #[serde(deserialize_with = "float_or_infinity")]
+    pub in_slope: f32,
+    #[serde(deserialize_with = "float_or_infinity")]
+    pub out_slope: f32,
+    pub weighted_mode: i32,
+    pub in_weight: f32,
+    pub out_weight: f32,
 }
 
 /// `RoomConnectorSpawnpointBase` (Simple or Advanced) inside a room prefab.
@@ -167,6 +234,8 @@ pub struct ConnectorTemplate {
     pub prefab: String,
     pub script: String,
     pub asset_id: Option<u32>,
+    /// The template carries a `DoorVariant` (it receives the spawnpoint's nametag).
+    pub is_door: bool,
     #[serde(rename = "type")]
     pub connector_type: u8,
     pub min_instances: i32,
@@ -189,4 +258,20 @@ pub struct IdentityData {
 pub struct HolidayVariant {
     pub holiday: i32,
     pub room: String,
+}
+
+/// A float that may be written as `"Infinity"` / `"-Infinity"` (JSON has no infinities).
+fn float_or_infinity<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Repr {
+        Number(f32),
+        Text(String),
+    }
+    match Repr::deserialize(d)? {
+        Repr::Number(v) => Ok(v),
+        Repr::Text(t) if t == "Infinity" => Ok(f32::INFINITY),
+        Repr::Text(t) if t == "-Infinity" => Ok(f32::NEG_INFINITY),
+        Repr::Text(t) => Err(serde::de::Error::custom(format!("invalid float {t:?}"))),
+    }
 }
