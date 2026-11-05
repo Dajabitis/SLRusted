@@ -1,0 +1,9 @@
+[package]
+name = "sl-console"
+description = "LocalAdmin TCP console protocol and the Query server."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

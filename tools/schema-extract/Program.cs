@@ -1,0 +1,372 @@
+// Extracts the network schema of SCP: Secret Laboratory from the game's managed assemblies.
+//
+// Reads the DLLs with Mono.Cecil (nothing from the game is executed, except Mirror's pure
+// GetStableHashCode which is used to cross-check our own hash implementation) and writes a JSON
+// document that the Rust side uses for code generation and tests.
+//
+// Usage: schema-extract <path to SCPSL_Data/Managed> <output.json>
+
+using System.Reflection;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
+
+if (args.Length != 2)
+{
+    Console.Error.WriteLine("usage: schema-extract <SCPSL_Data/Managed> <output.json>");
+    return 2;
+}
+
+var managedDir = Path.GetFullPath(args[0]);
+var outputPath = Path.GetFullPath(args[1]);
+
+var resolver = new DefaultAssemblyResolver();
+resolver.AddSearchDirectory(managedDir);
+var readerParams = new ReaderParameters { AssemblyResolver = resolver };
+
+string[] scannedAssemblies = ["Assembly-CSharp", "Mirror", "Mirror.Components"];
+var modules = scannedAssemblies
+    .Select(name => ModuleDefinition.ReadModule(Path.Combine(managedDir, name + ".dll"), readerParams))
+    .ToList();
+var allTypes = modules.SelectMany(m => m.GetTypes().Select(t => (Module: m, Type: t))).ToList();
+
+var schema = new Schema
+{
+    GameVersion = ExtractGameVersion(allTypes.Select(t => t.Type)),
+    Extractor = "schema-extract 0.1",
+};
+
+// ---- Writers / readers registered by the Weaver -------------------------------------------------
+
+// Every weaved assembly has its own GeneratedNetworkCode.
+var generatedClasses = allTypes.Where(t => t.Type.FullName == "Mirror.GeneratedNetworkCode").Select(t => t.Type).ToList();
+foreach (var ins in generatedClasses.SelectMany(g => g.Methods).Where(m => m.Name == "InitReadWriters").SelectMany(m => m.Body.Instructions))
+{
+    if (ins.OpCode != OpCodes.Stsfld || ins.Operand is not FieldReference field) continue;
+    if (field.DeclaringType is not GenericInstanceType git) continue;
+    var target = git.ElementType.FullName switch
+    {
+        "Mirror.Writer`1" => schema.Writers,
+        "Mirror.Reader`1" => schema.Readers,
+        _ => null,
+    };
+    if (target == null) continue;
+    var method = FindPrevious(ins, i => i.OpCode == OpCodes.Ldftn)?.Operand as MethodReference;
+    target[ClrName(git.GenericArguments[0])] = method == null ? "?" : $"{ClrName(method.DeclaringType)}::{method.Name}";
+}
+
+// Serialization steps of every Weaver-generated writer, keyed by the written type.
+var generatedWriters = new Dictionary<string, List<WriteStep>>();
+foreach (var m in generatedClasses.SelectMany(g => g.Methods).Where(m => m.Name.StartsWith("_Write_") && m.Parameters.Count == 2))
+{
+    generatedWriters[ClrName(m.Parameters[1].ParameterType)] = ExtractWriteSteps(m);
+}
+schema.GeneratedWriters = generatedWriters;
+
+// ---- Network messages ---------------------------------------------------------------------------
+
+foreach (var (module, type) in allTypes)
+{
+    if (!type.IsValueType || !type.Interfaces.Any(i => i.InterfaceType.FullName == "Mirror.NetworkMessage")) continue;
+    var name = ClrName(type);
+    schema.Messages.Add(new MessageInfo
+    {
+        Name = name,
+        Assembly = module.Assembly.Name.Name,
+        Id = (ushort)StableHash(name),
+        Fields = type.Fields.Where(f => !f.IsStatic).Select(f => new FieldInfo(f.Name, ClrName(f.FieldType))).ToList(),
+        Writer = schema.Writers.GetValueOrDefault(name),
+        Reader = schema.Readers.GetValueOrDefault(name),
+        WriteSteps = generatedWriters.GetValueOrDefault(name),
+    });
+}
+schema.Messages.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
+
+var idCollisions = schema.Messages.GroupBy(m => m.Id).Where(g => g.Count() > 1).ToList();
+foreach (var g in idCollisions)
+    schema.Warnings.Add($"message id collision 0x{g.Key:X4}: {string.Join(", ", g.Select(m => m.Name))}");
+
+// ---- NetworkBehaviours: SyncVars, SyncObjects, remote calls -------------------------------------
+
+var syncVarCountCache = new Dictionary<string, int>();
+foreach (var (module, type) in allTypes)
+{
+    if (!type.IsClass || !InheritsFrom(type, "Mirror.NetworkBehaviour")) continue;
+
+    var info = new BehaviourInfo
+    {
+        Name = ClrName(type),
+        Assembly = module.Assembly.Name.Name,
+        Base = type.BaseType == null ? null : ClrName(type.BaseType),
+        IsAbstract = type.IsAbstract,
+        OverridesOnSerialize = type.Methods.Any(m => m.Name == "OnSerialize" && m.IsVirtual),
+        OverridesSerializeSyncVars = type.Methods.Any(m => m.Name == "SerializeSyncVars" && m.IsVirtual),
+    };
+
+    var bitOffset = type.BaseType?.Resolve() is { } baseDef ? CountSyncVars(baseDef, syncVarCountCache) : 0;
+    foreach (var f in type.Fields.Where(IsSyncVar))
+    {
+        var hook = f.CustomAttributes.First(a => a.AttributeType.FullName == "Mirror.SyncVarAttribute")
+            .Fields.FirstOrDefault(a => a.Name == "hook").Argument.Value as string;
+        info.SyncVars.Add(new SyncVarInfo(f.Name, ClrName(f.FieldType), hook, 1UL << bitOffset++));
+    }
+    foreach (var f in type.Fields.Where(f => !f.IsStatic && InheritsFrom(f.FieldType.Resolve(), "Mirror.SyncObject")))
+        info.SyncObjects.Add(new FieldInfo(f.Name, ClrName(f.FieldType)));
+
+    var cctor = type.Methods.FirstOrDefault(m => m.IsConstructor && m.IsStatic && m.HasBody);
+    if (cctor != null)
+    {
+        foreach (var ins in cctor.Body.Instructions)
+        {
+            if (ins.OpCode != OpCodes.Call || ins.Operand is not MethodReference call) continue;
+            if (call.DeclaringType.FullName != "Mirror.RemoteCalls.RemoteProcedureCalls") continue;
+            if (call.Name is not ("RegisterCommand" or "RegisterRpc")) continue;
+
+            var signature = FindPrevious(ins, i => i.OpCode == OpCodes.Ldstr)?.Operand as string ?? "?";
+            bool? requiresAuthority = call.Name == "RegisterCommand"
+                ? ins.Previous.OpCode == OpCodes.Ldc_I4_1 ? true : ins.Previous.OpCode == OpCodes.Ldc_I4_0 ? false : null
+                : null;
+            var userMethod = type.Methods.FirstOrDefault(m => m.FullName == signature);
+            var attr = userMethod?.CustomAttributes.FirstOrDefault(a =>
+                a.AttributeType.FullName is "Mirror.CommandAttribute" or "Mirror.ClientRpcAttribute" or "Mirror.TargetRpcAttribute");
+            var kind = attr?.AttributeType.Name.Replace("Attribute", "") ?? (call.Name == "RegisterCommand" ? "Command" : "Rpc?");
+
+            info.RemoteCalls.Add(new RemoteCallInfo
+            {
+                Kind = kind,
+                Signature = signature,
+                Hash = (ushort)(StableHash(signature) & 0xFFFF),
+                RequiresAuthority = requiresAuthority,
+                Attributes = attr?.Fields.Concat(attr.Properties)
+                    .ToDictionary(a => a.Name, a => a.Argument.Value?.ToString()),
+            });
+        }
+    }
+    schema.Behaviours.Add(info);
+}
+schema.Behaviours.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
+
+foreach (var g in schema.Behaviours.SelectMany(b => b.RemoteCalls).GroupBy(r => r.Hash).Where(g => g.Count() > 1))
+    schema.Warnings.Add($"remote call hash collision 0x{g.Key:X4}: {string.Join(", ", g.Select(r => r.Signature))}");
+
+// ---- Enums --------------------------------------------------------------------------------------
+
+foreach (var (_, type) in allTypes.Where(t => t.Type.IsEnum && t.Module.Assembly.Name.Name != "Mirror.Components"))
+{
+    var valueField = type.Fields.Single(f => f.Name == "value__");
+    schema.Enums.Add(new EnumInfo
+    {
+        Name = ClrName(type),
+        Underlying = valueField.FieldType.FullName,
+        IsFlags = type.CustomAttributes.Any(a => a.AttributeType.FullName == "System.FlagsAttribute"),
+        Values = type.Fields.Where(f => f.IsStatic && f.HasConstant)
+            .Select(f => new EnumValue(f.Name, Convert.ToInt64(f.Constant)))
+            .ToList(),
+    });
+}
+schema.Enums.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
+
+// ---- Cross-check our hash against Mirror's own implementation ----------------------------------
+
+schema.HashCheck = CrossCheckHashes(
+    Path.Combine(managedDir, "Mirror.dll"),
+    schema.Messages.Select(m => m.Name).Concat(schema.Behaviours.SelectMany(b => b.RemoteCalls.Select(r => r.Signature))));
+
+Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
+await using (var stream = File.Create(outputPath))
+{
+    await JsonSerializer.SerializeAsync(stream, schema, new JsonSerializerOptions
+    {
+        WriteIndented = true,
+        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    });
+}
+
+Console.WriteLine($"game version      {schema.GameVersion}");
+Console.WriteLine($"messages          {schema.Messages.Count}");
+Console.WriteLine($"behaviours        {schema.Behaviours.Count}");
+Console.WriteLine($"sync vars         {schema.Behaviours.Sum(b => b.SyncVars.Count)}");
+Console.WriteLine($"sync objects      {schema.Behaviours.Sum(b => b.SyncObjects.Count)}");
+Console.WriteLine($"remote calls      {schema.Behaviours.Sum(b => b.RemoteCalls.Count)} " +
+                  $"({string.Join(", ", schema.Behaviours.SelectMany(b => b.RemoteCalls).GroupBy(r => r.Kind).Select(g => $"{g.Key}: {g.Count()}"))})");
+Console.WriteLine($"writers/readers   {schema.Writers.Count}/{schema.Readers.Count} (generated: {generatedWriters.Count})");
+Console.WriteLine($"enums             {schema.Enums.Count}");
+Console.WriteLine($"hash cross-check  {schema.HashCheck}");
+foreach (var w in schema.Warnings) Console.WriteLine($"warning: {w}");
+Console.WriteLine($"written to {outputPath}");
+return 0;
+
+// ---- helpers ------------------------------------------------------------------------------------
+
+// Name as reported by System.Type.FullName (nested types use '+'), which is what Mirror hashes.
+static string ClrName(TypeReference t) => t.FullName.Replace('/', '+');
+
+static int StableHash(string text)
+{
+    unchecked
+    {
+        int hash = 23;
+        foreach (char c in text) hash = hash * 31 + c;
+        return hash;
+    }
+}
+
+static Instruction? FindPrevious(Instruction from, Func<Instruction, bool> predicate)
+{
+    for (var i = from.Previous; i != null; i = i.Previous)
+        if (predicate(i)) return i;
+    return null;
+}
+
+static bool InheritsFrom(TypeDefinition? type, string baseName)
+{
+    for (var t = type; t != null;)
+    {
+        if (t.FullName == baseName) return true;
+        try { t = t.BaseType?.Resolve(); }
+        catch (AssemblyResolutionException) { return false; }
+    }
+    return false;
+}
+
+static bool IsSyncVar(FieldDefinition f) =>
+    !f.IsStatic && f.CustomAttributes.Any(a => a.AttributeType.FullName == "Mirror.SyncVarAttribute");
+
+static int CountSyncVars(TypeDefinition type, Dictionary<string, int> cache)
+{
+    if (type.FullName == "Mirror.NetworkBehaviour") return 0;
+    if (cache.TryGetValue(type.FullName, out var cached)) return cached;
+    var inherited = type.BaseType?.Resolve() is { } b ? CountSyncVars(b, cache) : 0;
+    return cache[type.FullName] = inherited + type.Fields.Count(IsSyncVar);
+}
+
+// Each call that writes to the NetworkWriter, with the field of `value` that was loaded for it.
+static List<WriteStep> ExtractWriteSteps(MethodDefinition method)
+{
+    var steps = new List<WriteStep>();
+    string? lastField = null;
+    foreach (var ins in method.Body.Instructions)
+    {
+        if (ins.OpCode == OpCodes.Ldfld && ins.Operand is FieldReference f) lastField = f.Name;
+        if (ins.OpCode != OpCodes.Call && ins.OpCode != OpCodes.Callvirt) continue;
+        if (ins.Operand is not MethodReference call) continue;
+        var writesToWriter = call.DeclaringType.FullName == "Mirror.NetworkWriter"
+                             || call.Parameters.FirstOrDefault()?.ParameterType.FullName == "Mirror.NetworkWriter";
+        if (!writesToWriter) continue;
+        steps.Add(new WriteStep(lastField, $"{ClrName(call.DeclaringType)}::{call.Name}"));
+        lastField = null;
+    }
+    return steps;
+}
+
+static string ExtractGameVersion(IEnumerable<TypeDefinition> types)
+{
+    var version = types.FirstOrDefault(t => t.FullName == "GameCore.Version");
+    var cctor = version?.Methods.FirstOrDefault(m => m.IsConstructor && m.IsStatic);
+    if (cctor == null) return "?";
+    var parts = new Dictionary<string, int>();
+    foreach (var ins in cctor.Body.Instructions)
+    {
+        if (ins.OpCode == OpCodes.Stsfld && ins.Operand is FieldReference f && f.Name is "Major" or "Minor" or "Revision"
+            && ins.Previous is { } p && TryGetInt(p, out var v))
+            parts[f.Name] = v;
+    }
+    return $"{parts.GetValueOrDefault("Major")}.{parts.GetValueOrDefault("Minor")}.{parts.GetValueOrDefault("Revision")}";
+}
+
+static bool TryGetInt(Instruction ins, out int value)
+{
+    value = ins.OpCode.Code switch
+    {
+        Code.Ldc_I4_0 => 0, Code.Ldc_I4_1 => 1, Code.Ldc_I4_2 => 2, Code.Ldc_I4_3 => 3, Code.Ldc_I4_4 => 4,
+        Code.Ldc_I4_5 => 5, Code.Ldc_I4_6 => 6, Code.Ldc_I4_7 => 7, Code.Ldc_I4_8 => 8, Code.Ldc_I4_M1 => -1,
+        Code.Ldc_I4_S => (sbyte)ins.Operand, Code.Ldc_I4 => (int)ins.Operand,
+        _ => int.MinValue,
+    };
+    return value != int.MinValue;
+}
+
+static string CrossCheckHashes(string mirrorPath, IEnumerable<string> names)
+{
+    try
+    {
+        var mirror = Assembly.LoadFrom(mirrorPath);
+        var method = mirror.GetType("Mirror.Extensions", throwOnError: true)!
+            .GetMethod("GetStableHashCode", BindingFlags.Public | BindingFlags.Static)!;
+        int checkedCount = 0, mismatches = 0;
+        foreach (var name in names)
+        {
+            checkedCount++;
+            if ((int)method.Invoke(null, [name])! != StableHash(name)) mismatches++;
+        }
+        return mismatches == 0 ? $"ok ({checkedCount} names hashed by Mirror.dll)" : $"FAILED: {mismatches}/{checkedCount} mismatches";
+    }
+    catch (Exception e)
+    {
+        return $"skipped: {e.GetType().Name}: {e.Message}";
+    }
+}
+
+// ---- schema model -------------------------------------------------------------------------------
+
+sealed class Schema
+{
+    public string GameVersion { get; set; } = "";
+    public string Extractor { get; set; } = "";
+    public string HashCheck { get; set; } = "";
+    public List<string> Warnings { get; } = [];
+    public List<MessageInfo> Messages { get; } = [];
+    public List<BehaviourInfo> Behaviours { get; } = [];
+    public List<EnumInfo> Enums { get; } = [];
+    public SortedDictionary<string, string> Writers { get; } = new(StringComparer.Ordinal);
+    public SortedDictionary<string, string> Readers { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, List<WriteStep>> GeneratedWriters { get; set; } = [];
+}
+
+sealed class MessageInfo
+{
+    public string Name { get; set; } = "";
+    public string Assembly { get; set; } = "";
+    public ushort Id { get; set; }
+    public List<FieldInfo> Fields { get; set; } = [];
+    public string? Writer { get; set; }
+    public string? Reader { get; set; }
+    public List<WriteStep>? WriteSteps { get; set; }
+}
+
+sealed class BehaviourInfo
+{
+    public string Name { get; set; } = "";
+    public string Assembly { get; set; } = "";
+    public string? Base { get; set; }
+    public bool IsAbstract { get; set; }
+    public bool OverridesOnSerialize { get; set; }
+    public bool OverridesSerializeSyncVars { get; set; }
+    public List<SyncVarInfo> SyncVars { get; } = [];
+    public List<FieldInfo> SyncObjects { get; } = [];
+    public List<RemoteCallInfo> RemoteCalls { get; } = [];
+}
+
+sealed class RemoteCallInfo
+{
+    public string Kind { get; set; } = "";
+    public string Signature { get; set; } = "";
+    public ushort Hash { get; set; }
+    public bool? RequiresAuthority { get; set; }
+    public Dictionary<string, string?>? Attributes { get; set; }
+}
+
+sealed class EnumInfo
+{
+    public string Name { get; set; } = "";
+    public string Underlying { get; set; } = "";
+    public bool IsFlags { get; set; }
+    public List<EnumValue> Values { get; set; } = [];
+}
+
+sealed record FieldInfo(string Name, string Type);
+sealed record SyncVarInfo(string Name, string Type, string? Hook, ulong DirtyBit);
+sealed record WriteStep(string? Field, string Call);
+sealed record EnumValue(string Name, long Value);

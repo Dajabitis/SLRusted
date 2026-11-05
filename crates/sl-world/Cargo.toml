@@ -1,0 +1,9 @@
+[package]
+name = "sl-world"
+description = "Loader for the world bundle extracted from the game assets."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

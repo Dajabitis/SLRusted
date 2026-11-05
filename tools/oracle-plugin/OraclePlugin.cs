@@ -1,0 +1,203 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using Interactables.Interobjects.DoorUtils;
+using LabApi.Events.Arguments.ServerEvents;
+using LabApi.Events.Handlers;
+using LabApi.Loader.Features.Plugins;
+using MapGeneration;
+using MEC;
+using Mirror;
+using RoundRestarting;
+using UnityEngine;
+using Logger = LabApi.Features.Console.Logger;
+
+namespace SLOracle;
+
+/// <summary>
+/// Dumps the generated facility (seed, rooms, doors, spawned network identities) to JSON after every
+/// map generation, so the Rust map generator can be diffed against the original.
+///
+/// Environment variables:
+///   SLORACLE_OUT      output directory (default: %AppData%/SCP Secret Laboratory/SLOracle)
+///   SLORACLE_COLLECT  if set to N > 0, restarts the round after each dump until N layouts are collected
+/// </summary>
+public sealed class OraclePlugin : Plugin
+{
+    public override string Name => "SLOracle";
+    public override string Description => "Dumps reference state for SLRusted differential tests.";
+    public override string Author => "SLRusted";
+    public override Version Version => new(0, 1, 0);
+    public override Version RequiredApiVersion => new(LabApi.Features.LabApiProperties.CurrentVersion.Major, 0, 0);
+
+    // Distributors and spawned objects settle after generation; give them a moment.
+    private const float DumpDelaySeconds = 3f;
+
+    private string _outDir = "";
+    private int _collectTarget;
+
+    public override void Enable()
+    {
+        _outDir = Environment.GetEnvironmentVariable("SLORACLE_OUT")
+                  ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SCP Secret Laboratory", "SLOracle");
+        int.TryParse(Environment.GetEnvironmentVariable("SLORACLE_COLLECT"), out _collectTarget);
+        Directory.CreateDirectory(_outDir);
+        ServerEvents.MapGenerated += OnMapGenerated;
+        Logger.Info($"SLOracle enabled, writing to {_outDir}" + (_collectTarget > 0 ? $", collecting {_collectTarget} layouts" : ""));
+    }
+
+    public override void Disable() => ServerEvents.MapGenerated -= OnMapGenerated;
+
+    private void OnMapGenerated(MapGeneratedEventArgs ev)
+    {
+        int seed = ev.Seed;
+        Timing.CallDelayed(DumpDelaySeconds, () =>
+        {
+            try
+            {
+                string path = Path.Combine(_outDir, $"map_{seed}.json");
+                File.WriteAllText(path, DumpMap(seed));
+                Logger.Info($"SLOracle: dumped seed {seed} -> {path}");
+            }
+            catch (Exception e)
+            {
+                Logger.Error($"SLOracle: dump failed for seed {seed}: {e}");
+                return;
+            }
+
+            if (_collectTarget > 0 && Directory.GetFiles(_outDir, "map_*.json").Length < _collectTarget)
+                RoundRestart.InitiateRoundRestart();
+        });
+    }
+
+    private static string DumpMap(int seed)
+    {
+        var json = new JsonWriter();
+        json.BeginObject();
+        json.Key("game_version").String(GameCore.Version.VersionString);
+        json.Key("seed").Number(seed);
+
+        json.Key("rooms").BeginArray();
+        foreach (var room in RoomIdentifier.AllRoomIdentifiers.OrderBy(r => r.transform.position.x).ThenBy(r => r.transform.position.z))
+        {
+            json.BeginObject();
+            json.Key("object").String(room.gameObject.name);
+            json.Key("name").String(room.Name.ToString());
+            json.Key("shape").String(room.Shape.ToString());
+            json.Key("zone").String(room.Zone.ToString());
+            json.Transform(room.transform);
+            json.EndObject();
+        }
+        json.EndArray();
+
+        json.Key("doors").BeginArray();
+        foreach (var door in DoorVariant.AllDoors.OrderBy(d => d.netId))
+        {
+            json.BeginObject();
+            json.Key("net_id").Number(door.netId);
+            json.Key("type").String(door.GetType().FullName);
+            json.Key("name").String(door.DoorName);
+            json.Key("object").String(door.gameObject.name);
+            json.Transform(door.transform);
+            json.EndObject();
+        }
+        json.EndArray();
+
+        json.Key("identities").BeginArray();
+        foreach (var identity in NetworkServer.spawned.Values.Where(i => i != null).OrderBy(i => i.netId))
+        {
+            json.BeginObject();
+            json.Key("net_id").Number(identity.netId);
+            json.Key("scene_id").String(identity.sceneId.ToString("X16"));
+            json.Key("asset_id").Number(identity.assetId);
+            json.Key("object").String(identity.gameObject.name);
+            json.Key("behaviours").BeginArray();
+            foreach (var b in identity.NetworkBehaviours) json.String(b.GetType().FullName);
+            json.EndArray();
+            json.Transform(identity.transform);
+            json.EndObject();
+        }
+        json.EndArray();
+
+        json.EndObject();
+        return json.ToString();
+    }
+
+    /// <summary>Minimal JSON writer, to avoid depending on the game's serializers.</summary>
+    private sealed class JsonWriter
+    {
+        private readonly StringBuilder _sb = new();
+        // One entry per open container: whether the next element needs a leading comma.
+        private readonly Stack<bool> _needsComma = new();
+        private bool _afterKey;
+
+        public JsonWriter BeginObject() { BeforeValue(); _sb.Append('{'); _needsComma.Push(false); return this; }
+        public JsonWriter EndObject() { _sb.Append('}'); _needsComma.Pop(); return this; }
+        public JsonWriter BeginArray() { BeforeValue(); _sb.Append('['); _needsComma.Push(false); return this; }
+        public JsonWriter EndArray() { _sb.Append(']'); _needsComma.Pop(); return this; }
+
+        public JsonWriter Key(string key)
+        {
+            BeforeValue();
+            AppendEscaped(key);
+            _sb.Append(':');
+            _afterKey = true;
+            return this;
+        }
+
+        public JsonWriter String(string? value)
+        {
+            BeforeValue();
+            if (value == null) _sb.Append("null");
+            else AppendEscaped(value);
+            return this;
+        }
+
+        public JsonWriter Number(long value) { BeforeValue(); _sb.Append(value.ToString(CultureInfo.InvariantCulture)); return this; }
+        public JsonWriter Number(ulong value) { BeforeValue(); _sb.Append(value.ToString(CultureInfo.InvariantCulture)); return this; }
+
+        public void Transform(Transform t)
+        {
+            Vector3 p = t.position;
+            Quaternion r = t.rotation;
+            Key("position").BeginArray().Float(p.x).Float(p.y).Float(p.z).EndArray();
+            Key("rotation").BeginArray().Float(r.x).Float(r.y).Float(r.z).Float(r.w).EndArray();
+        }
+
+        private JsonWriter Float(float f) { BeforeValue(); _sb.Append(f.ToString("R", CultureInfo.InvariantCulture)); return this; }
+
+        private void BeforeValue()
+        {
+            if (_afterKey) { _afterKey = false; return; }
+            if (_needsComma.Count == 0) return;
+            if (_needsComma.Pop()) _sb.Append(',');
+            _needsComma.Push(true);
+        }
+
+        private void AppendEscaped(string s)
+        {
+            _sb.Append('"');
+            foreach (char c in s)
+            {
+                switch (c)
+                {
+                    case '"': _sb.Append("\\\""); break;
+                    case '\\': _sb.Append("\\\\"); break;
+                    case '\n': _sb.Append("\\n"); break;
+                    case '\r': _sb.Append("\\r"); break;
+                    case '\t': _sb.Append("\\t"); break;
+                    default:
+                        if (c < 0x20) _sb.Append("\\u").Append(((int)c).ToString("x4"));
+                        else _sb.Append(c);
+                        break;
+                }
+            }
+            _sb.Append('"');
+        }
+
+        public override string ToString() => _sb.ToString();
+    }
+}

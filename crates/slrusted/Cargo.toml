@@ -1,0 +1,9 @@
+[package]
+name = "slrusted"
+description = "SCP: Secret Laboratory dedicated server written in Rust."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- LabApi plugin for the OFFICIAL dedicated server: dumps reference state for differential tests.
+       Build:   dotnet build -c Release -p:SlManaged="<server>/SCPSL_Data/Managed"
+       Install: copy bin/Release/net48/SLOracle.dll to %AppData%/SCP Secret Laboratory/LabAPI/plugins/global/ -->
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <AssemblyName>SLOracle</AssemblyName>
+    <RootNamespace>SLOracle</RootNamespace>
+    <Version>0.1.0</Version>
+    <SlManaged Condition="'$(SlManaged)' == ''">D:\SteamLibrary\steamapps\common\SCP Secret Laboratory Dedicated Server\SCPSL_Data\Managed</SlManaged>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net48" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="Assembly-CSharp" HintPath="$(SlManaged)\Assembly-CSharp.dll" Private="false" />
+    <Reference Include="Assembly-CSharp-firstpass" HintPath="$(SlManaged)\Assembly-CSharp-firstpass.dll" Private="false" />
+    <Reference Include="LabApi" HintPath="$(SlManaged)\LabApi.dll" Private="false" />
+    <Reference Include="Mirror" HintPath="$(SlManaged)\Mirror.dll" Private="false" />
+    <Reference Include="UnityEngine.CoreModule" HintPath="$(SlManaged)\UnityEngine.CoreModule.dll" Private="false" />
+    <Reference Include="netstandard" HintPath="$(SlManaged)\netstandard.dll" Private="false" />
+  </ItemGroup>
+</Project>

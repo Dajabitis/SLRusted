@@ -1,0 +1,278 @@
+"""Prototype world extractor for SLRusted.
+
+Reads the asset files of the user's own SCP:SL dedicated server installation and writes what the
+Rust server needs to know about the world into data/world/. Nothing extracted here may be
+committed or redistributed (see PLAN.md §2).
+
+Current scope (prototype):
+  * build scenes;
+  * every NetworkIdentity in the Facility scene (sceneId, assetId, object, position);
+  * every networked prefab (assetId -> prefab name, behaviours);
+  * room prefabs (RoomIdentifier: name/shape/zone);
+  * map generation components of the Facility scene (zone generators, atlas interpreter) with
+    their settings; the atlases they reference are exported as PNG.
+
+The build ships without type trees, so MonoBehaviour fields are decoded with type trees generated
+from the managed DLLs (TypeTreeGeneratorAPI). That generator fails on some game scripts; those
+objects are reported and skipped instead of aborting the run.
+
+Usage: python extract.py <SCPSL_Data dir> <output dir>
+"""
+
+from __future__ import annotations
+
+import collections
+import json
+import struct
+import sys
+from pathlib import Path
+
+import UnityPy
+from UnityPy.classes import PPtr
+from UnityPy.helpers.TypeTreeGenerator import TypeTreeGenerator
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # run with -I, which drops the script dir
+from mapgen import extract_mapgen  # noqa: E402
+
+FACILITY_SCENE = "Assets/_Scenes/Facility.unity"
+PREFAB_FILES = ["sharedassets2.assets", "resources.assets"]
+MAP_GENERATION_SCRIPTS = {
+    "MapGeneration.SeedSynchronizer",
+    "MapGeneration.MapAtlasInterpreter",
+    "MapGeneration.AtlasZoneGenerator",
+    "MapGeneration.LightContainmentZoneGenerator",
+    "MapGeneration.EntranceZoneGenerator",
+    "MapGeneration.SingleRoomZoneGenerator",
+}
+
+# MonoBehaviour header: m_GameObject PPtr (4+8), m_Enabled u8 padded to 4, m_Script PPtr.
+SCRIPT_PPTR_OFFSET = 16
+
+
+class Extractor:
+    def __init__(self, data_dir: Path):
+        self.data_dir = data_dir
+        self.unity_version = None
+        self.generator: TypeTreeGenerator | None = None
+        self.script_cache: dict[tuple[int, int, str], str] = {}
+        self.failures: collections.Counter[str] = collections.Counter()
+
+    # -- helpers -------------------------------------------------------------------------------
+
+    def load(self, *names: str):
+        env = UnityPy.load(*(str(self.data_dir / n) for n in names))
+        if self.generator is None:
+            first = next(iter(env.files.values()))
+            self.unity_version = first.unity_version
+            self.generator = TypeTreeGenerator(self.unity_version)
+            self.generator.load_local_game(str(self.data_dir.parent))
+        env.typetree_generator = self.generator
+        return env
+
+    def script_name(self, obj) -> str:
+        """Full class name of a MonoBehaviour's script, read from the raw header."""
+        raw = obj.get_raw_data()
+        file_id, path_id = struct.unpack_from("<iq", raw, SCRIPT_PPTR_OFFSET)
+        key = (file_id, path_id, obj.assets_file.name)
+        if key not in self.script_cache:
+            try:
+                pptr = PPtr[object](m_FileID=file_id, m_PathID=path_id)
+                pptr.assetsfile = obj.assets_file
+                script = pptr.read()
+                self.script_cache[key] = f"{script.m_Namespace}.{script.m_ClassName}".lstrip(".")
+            except Exception:  # noqa: BLE001 - unresolved scripts are expected for stripped types
+                self.script_cache[key] = "?"
+        return self.script_cache[key]
+
+    def typetree(self, obj, script: str) -> dict | None:
+        try:
+            return obj.read_typetree()
+        except Exception:  # noqa: BLE001 - generator gaps are reported, not fatal
+            self.failures[script] += 1
+            return None
+
+    @staticmethod
+    def game_object(mb_obj):
+        try:
+            return mb_obj.read().m_GameObject.read()
+        except Exception:  # noqa: BLE001
+            return None
+
+    @staticmethod
+    def transform_of(go) -> dict | None:
+        """Local position/rotation of the object's own Transform (world space needs the hierarchy)."""
+        if go is None:
+            return None
+        try:
+            for comp in go.m_Component:
+                t = comp.component.read()
+                if t.object_reader.type.name in ("Transform", "RectTransform"):
+                    p, r = t.m_LocalPosition, t.m_LocalRotation
+                    return {"local_position": [p.x, p.y, p.z], "local_rotation": [r.x, r.y, r.z, r.w]}
+        except Exception:  # noqa: BLE001
+            return None
+        return None
+
+    def monobehaviours(self, env, wanted: set[str]):
+        # Resolving script PPtrs loads external files into env.files, so iterate over a snapshot.
+        for sf in list(env.files.values()):
+            for obj in list(getattr(sf, "objects", {}).values()):
+                if obj.type.name != "MonoBehaviour":
+                    continue
+                script = self.script_name(obj)
+                if script in wanted:
+                    yield sf, obj, script
+
+    # -- extraction steps ----------------------------------------------------------------------
+
+    def build_scenes(self) -> list[str]:
+        env = self.load("globalgamemanagers")
+        for obj in env.objects:
+            if obj.type.name == "BuildSettings":
+                return list(obj.read_typetree()["scenes"])
+        raise RuntimeError("BuildSettings not found")
+
+    def scene_identities(self, scene_file: str) -> list[dict]:
+        env = self.load(scene_file)
+        result = []
+        for _, obj, script in self.monobehaviours(env, {"Mirror.NetworkIdentity"}):
+            tree = self.typetree(obj, script)
+            if tree is None:
+                continue
+            go = self.game_object(obj)
+            result.append({
+                "scene_id": f"{tree['sceneId']:016X}",
+                "asset_id": tree["_assetId"],
+                "server_only": bool(tree.get("serverOnly")),
+                "object": go.m_Name if go else None,
+                "transform": self.transform_of(go),
+            })
+        result.sort(key=lambda x: x["scene_id"])
+        return result
+
+    def prefabs(self) -> tuple[list[dict], list[dict]]:
+        """Networked prefabs and room prefabs from the prefab asset files."""
+        wanted = {"Mirror.NetworkIdentity", "MapGeneration.RoomIdentifier", "MapGeneration.Rooms.MultiLevelRoomIdentifier"}
+        env = self.load(*PREFAB_FILES)
+        identities, rooms = {}, []
+        for sf, obj, script in self.monobehaviours(env, wanted):
+            go = self.game_object(obj)
+            name = go.m_Name if go else None
+            if script == "Mirror.NetworkIdentity":
+                tree = self.typetree(obj, script)
+                if tree is None or not tree.get("_assetId"):
+                    continue
+                asset_id = tree["_assetId"]
+                identities.setdefault(asset_id, {"asset_id": asset_id, "prefab": name, "file": sf.name})
+            else:
+                tree = self.typetree(obj, script)
+                rooms.append({
+                    "prefab": name,
+                    "file": sf.name,
+                    "name": tree.get("Name") if tree else None,
+                    "shape": tree.get("Shape") if tree else None,
+                    "zone": tree.get("Zone") if tree else None,
+                })
+        return sorted(identities.values(), key=lambda x: x["asset_id"]), rooms
+
+    def map_generation(self, scene_file: str, out_dir: Path) -> list[dict]:
+        """Zone generators and the atlas interpreter from the Facility scene; atlases exported as PNG."""
+        env = self.load(scene_file)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        result = []
+        for _, obj, script in self.monobehaviours(env, MAP_GENERATION_SCRIPTS):
+            tree = self.typetree(obj, script)
+            if tree is None:
+                continue
+            go = self.game_object(obj)
+            atlases = [self.export_texture(obj, ref, out_dir) for ref in tree.get("Atlases", [])]
+            fields = {k: v for k, v in tree.items() if not k.startswith("m_") and k != "Atlases"}
+            result.append({
+                "script": script,
+                "object": go.m_Name if go else None,
+                "atlases": atlases,
+                "fields": self.resolve_pptrs(obj, fields),
+            })
+        return result
+
+    def export_texture(self, owner, ref: dict, out_dir: Path) -> dict:
+        try:
+            tex = self.pptr(owner, ref).read()
+            png = f"{tex.m_Name}.png"
+            tex.image.save(str(out_dir / png))
+            return {"name": tex.m_Name, "size": [tex.m_Width, tex.m_Height], "png": png}
+        except Exception as e:  # noqa: BLE001
+            return {"pptr": [ref["m_FileID"], ref["m_PathID"]], "error": str(e)[:200]}
+
+    @staticmethod
+    def pptr(owner, ref: dict):
+        p = PPtr[object](m_FileID=ref["m_FileID"], m_PathID=ref["m_PathID"])
+        p.assetsfile = owner.assets_file
+        return p
+
+    def resolve_pptrs(self, owner, value):
+        """Replaces object references with the referenced object's name (or its GameObject's name)."""
+        if isinstance(value, dict):
+            if set(value) == {"m_FileID", "m_PathID"}:
+                if value["m_PathID"] == 0:
+                    return None
+                try:
+                    target = self.pptr(owner, value).read()
+                    name = getattr(target, "m_Name", "") or ""
+                    if not name and hasattr(target, "m_GameObject"):
+                        name = target.m_GameObject.read().m_Name
+                    return {"ref": name, "type": target.object_reader.type.name}
+                except Exception:  # noqa: BLE001
+                    return {"ref": None, "pptr": [value["m_FileID"], value["m_PathID"]]}
+            return {k: self.resolve_pptrs(owner, v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self.resolve_pptrs(owner, v) for v in value]
+        if isinstance(value, bytes):
+            return value.hex()
+        return value
+
+
+def main() -> int:
+    if len(sys.argv) != 3:
+        print(__doc__.strip().splitlines()[-1], file=sys.stderr)
+        return 2
+    data_dir, out_dir = Path(sys.argv[1]), Path(sys.argv[2])
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ex = Extractor(data_dir)
+
+    scenes = ex.build_scenes()
+    facility_level = f"level{scenes.index(FACILITY_SCENE)}"
+    scene_ids = ex.scene_identities(facility_level)
+    network_prefabs, rooms = ex.prefabs()
+    map_generation = ex.map_generation(facility_level, out_dir / "atlases")
+    mapgen = extract_mapgen(ex, facility_level)
+    (out_dir / "mapgen.json").write_text(json.dumps(mapgen, indent=1), encoding="utf-8")
+
+    manifest = {
+        "unity_version": ex.unity_version,
+        "build_scenes": scenes,
+        "facility_scene_file": facility_level,
+        "scene_identities": scene_ids,
+        "network_prefabs": network_prefabs,
+        "room_prefabs": rooms,
+        "map_generation": map_generation,
+        "typetree_failures": dict(ex.failures.most_common()),
+    }
+    (out_dir / "world_manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
+
+    print(f"unity {ex.unity_version}, facility scene = {facility_level}")
+    print(f"scene identities   {len(scene_ids)}")
+    print(f"network prefabs    {len(network_prefabs)}")
+    print(f"room prefabs       {len(rooms)} (with typetree: {sum(1 for r in rooms if r['name'] is not None)})")
+    atlases = [a for g in map_generation for a in g["atlases"]]
+    print(f"map generation     {len(map_generation)} components: {', '.join(g['script'].split('.')[-1] for g in map_generation)}")
+    print(f"atlases exported   {sum(1 for a in atlases if 'png' in a)}/{len(atlases)}")
+    print(f"mapgen.json        {len(mapgen['generators'])} generators, {len(mapgen['rooms'])} rooms, "
+          f"{len(mapgen['pair_definitions'])} glyph definitions")
+    print(f"typetree failures  {sum(ex.failures.values())} objects in {len(ex.failures)} scripts")
+    print(f"written to {out_dir}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

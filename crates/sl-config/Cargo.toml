@@ -1,0 +1,9 @@
+[package]
+name = "sl-config"
+description = "Parser compatible with SCP:SL ConfigFile format."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

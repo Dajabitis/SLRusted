@@ -1,0 +1,61 @@
+# SLRusted
+
+SCP: Secret Laboratory dedicated server reimplemented in Rust. Early stage: the tooling and the
+first building blocks exist, the server is not playable yet. The roadmap lives in [PLAN.md](PLAN.md).
+
+Target game version: **14.2.9** (Unity 6000.0.43f1).
+
+## Legal
+
+The game's code and assets are owned by Northwood Studios and are not covered by CC-BY-SA
+(see the game's `license.txt` and `EULA.pdf`). This repository contains **only original code**.
+Everything derived from the game (decompiled code, the network schema, extracted assets) is
+generated locally from your own installation into `data/`, which is git-ignored and must never be
+committed or redistributed. The server talks to the real Northwood Central Server and never
+emulates it.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `crates/` | Rust workspace (see PLAN.md §3.2). Implemented so far: `mirror-proto` (stable hashes), `sl-mapgen` (facility layout: rooms, their networked objects and room connectors, matching the official server) |
+| `tools/schema-extract` | C#/Mono.Cecil: game DLLs → `data/schema/schema.json` (messages, ids, SyncVars, RPC hashes, enums) |
+| `tools/asset-extract` | Python/UnityPy: game assets → `data/world/` (scene identities, network prefabs, rooms, `mapgen.json` with atlases and generator settings) |
+| `tools/oracle-plugin` | LabApi plugin for the **official** server: dumps generated maps for differential tests |
+| `tools/random-vectors` | Generates `System.Random` reference vectors from the real .NET runtime |
+
+## Generating local data
+
+```sh
+SL="D:/SteamLibrary/steamapps/common/SCP Secret Laboratory Dedicated Server"
+
+# network schema
+dotnet run -c Release --project tools/schema-extract -- "$SL/SCPSL_Data/Managed" data/schema/schema.json
+
+# world data
+python -m venv tools/asset-extract/.venv
+tools/asset-extract/.venv/Scripts/python -m pip install UnityPy TypeTreeGeneratorAPI
+tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/SCPSL_Data" data/world
+```
+
+## Oracle plugin
+
+```sh
+dotnet build -c Release tools/oracle-plugin -p:SlManaged="$SL/SCPSL_Data/Managed"
+# copy tools/oracle-plugin/bin/Release/net48/SLOracle.dll to
+#   %AppData%/SCP Secret Laboratory/LabAPI/plugins/global/
+# optional: SLORACLE_OUT=<dir>, SLORACLE_COLLECT=<N> (restart rounds until N maps are dumped)
+```
+
+## Tests
+
+```sh
+cargo test --workspace
+```
+
+Tests that need locally generated data are skipped when it is absent:
+- `mirror-proto` cross-checks every message id and RPC hash against `data/schema/schema.json`;
+- `sl-mapgen` regenerates every map in `data/oracle/` and compares rooms, networked objects inside
+  rooms and room connectors with what the official server produced.
+
+Print the layout for a seed: `cargo run -p sl-mapgen --example layout -- <seed>`.
