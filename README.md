@@ -18,10 +18,11 @@ emulates it.
 
 | Path | What |
 |---|---|
-| `crates/` | Rust workspace (see PLAN.md §3.2). Implemented so far: `mirror-proto` (stable hashes), `sl-world` (item templates), `sl-mapgen` (facility layout: rooms, their networked objects and room connectors, matching the official server) |
+| `crates/` | Rust workspace (see PLAN.md §3.2). Implemented so far: `litenet` (LiteNetLib transport, interoperable with the game's), `mirror-proto` (stable hashes), `sl-world` (item templates), `sl-mapgen` (facility layout: rooms, their networked objects and room connectors, matching the official server) |
 | `tools/schema-extract` | C#/Mono.Cecil: game DLLs → `data/schema/schema.json` (messages, ids, SyncVars, RPC hashes, enums) |
 | `tools/asset-extract` | Python/UnityPy: game assets → `data/world/` (scene identities, network prefabs, rooms, `mapgen.json` with atlases and generator settings, `items.json` with item templates) |
 | `tools/oracle-plugin` | LabApi plugin for the **official** server: dumps generated maps and the item templates for differential tests |
+| `tools/litenet-harness` | Runs the game's own LiteNetLib (from `Assembly-CSharp.dll`) as a reference peer for `litenet` |
 | `tools/random-vectors` | Generates `System.Random` reference vectors from the real .NET runtime |
 
 ## Generating local data
@@ -68,5 +69,8 @@ Tests that need locally generated data are skipped when it is absent:
 
 - `sl-world` compares the available item templates (type, class, category, tier, pickup prefab,
   weight) with the official server's `InventoryItemLoader`.
+
+- `litenet` runs against the game's LiteNetLib in both directions (needs
+  `dotnet build -c Release tools/litenet-harness`), plus loopback tests over a simulated lossy network.
 
 Print the layout for a seed: `cargo run -p sl-mapgen --example layout -- <seed>`.

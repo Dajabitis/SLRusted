@@ -1,0 +1,1023 @@
+//! `NetManager` / `NetPeer` as a sans-IO state machine: feed it datagrams and time, take
+//! datagrams to send and events back out.
+
+use std::collections::{HashMap, VecDeque};
+use std::net::SocketAddr;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use crate::channel::{Channel, ChannelIo, Received};
+use crate::packet::{
+    CHANNELED_HEADER_SIZE, DeliveryMethod, FRAGMENT_HEADER_SIZE, MAX_CONNECTION_NUMBER,
+    MAX_PACKET_SIZE, MTU, PROTOCOL_ID, Packet, Property, read_i32, read_i64, read_u16,
+    relative_sequence, verify, write_i32, write_i64, write_u16,
+};
+
+/// `LiteNetLib.DisconnectReason`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisconnectReason {
+    ConnectionFailed,
+    Timeout,
+    HostUnreachable,
+    NetworkUnreachable,
+    RemoteConnectionClose,
+    DisconnectPeerCalled,
+    ConnectionRejected,
+    InvalidProtocol,
+    UnknownHost,
+    Reconnect,
+    PeerToPeerConnection,
+    PeerNotFound,
+}
+
+/// Peer id (`NetPeer.Id`); Mirror's connection id is this plus one.
+pub type PeerId = i32;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// An incoming connection request; answer with [`Host::accept`] or [`Host::reject`].
+    ConnectionRequest {
+        addr: SocketAddr,
+        data: Vec<u8>,
+    },
+    Connected {
+        peer: PeerId,
+        addr: SocketAddr,
+    },
+    Disconnected {
+        peer: PeerId,
+        reason: DisconnectReason,
+        data: Vec<u8>,
+    },
+    Receive {
+        peer: PeerId,
+        channel: u8,
+        delivery: DeliveryMethod,
+        data: Vec<u8>,
+    },
+}
+
+/// `NetManager` settings. Defaults are the ones SCP:SL sets on its transport.
+#[derive(Clone, Debug)]
+pub struct Config {
+    /// Number of channel numbers (`ChannelsCount`); SCP:SL uses 6.
+    pub channels: u8,
+    pub ping_interval_ms: u32,
+    pub disconnect_timeout_ms: u32,
+    pub reconnect_delay_ms: u32,
+    pub max_connect_attempts: u32,
+    pub max_fragments: u16,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            channels: 6,
+            ping_interval_ms: 1000,
+            disconnect_timeout_ms: 5000,
+            reconnect_delay_ms: 1200,
+            max_connect_attempts: 22,
+            max_fragments: u16::MAX,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectionState {
+    Outgoing,
+    Connected,
+    ShutdownRequested,
+    Disconnected,
+}
+
+/// `ResendFixedDelay` / `ResendRttMultiplier`.
+const RESEND_FIXED_DELAY: f32 = 25.0;
+const RESEND_RTT_MULTIPLIER: f32 = 2.1;
+const SHUTDOWN_RESEND_MS: f32 = 300.0;
+/// Ticks of `DateTime` at the Unix epoch.
+const UNIX_EPOCH_TICKS: i64 = 621_355_968_000_000_000;
+
+fn utc_ticks() -> i64 {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or(Duration::ZERO);
+    UNIX_EPOCH_TICKS + (since.as_nanos() / 100) as i64
+}
+
+struct IncomingFragments {
+    parts: Vec<Option<Packet>>,
+    received: usize,
+    total_size: usize,
+    channel_id: u8,
+}
+
+struct Peer {
+    id: PeerId,
+    addr: SocketAddr,
+    state: ConnectionState,
+    connect_time: i64,
+    connection_number: u8,
+    remote_id: i32,
+    channels: Vec<Option<Channel>>,
+    channel_active: Vec<bool>,
+    unreliable: Vec<Packet>,
+    merge: Vec<u8>,
+    merge_pos: usize,
+    merge_count: usize,
+    ping_packet: Packet,
+    pong_packet: Packet,
+    ping_send_timer: f32,
+    ping_started: Option<Instant>,
+    rtt: i32,
+    rtt_count: i32,
+    avg_rtt: i32,
+    rtt_reset_timer: f32,
+    resend_delay: f32,
+    time_since_last_packet: f32,
+    connect_timer: f32,
+    connect_attempts: u32,
+    shutdown_timer: f32,
+    connect_request: Option<Packet>,
+    connect_accept: Option<Packet>,
+    shutdown_packet: Option<Packet>,
+    fragment_id: u16,
+    fragments: HashMap<u16, IncomingFragments>,
+    was_connected: bool,
+}
+
+impl Peer {
+    fn new(id: PeerId, addr: SocketAddr, state: ConnectionState, channels: u8) -> Self {
+        let mut merge = vec![0u8; MAX_PACKET_SIZE];
+        merge[0] = Property::Merged as u8;
+        let mut ping_packet = Packet::new(Property::Ping, 0);
+        ping_packet.set_sequence(1);
+        Self {
+            id,
+            addr,
+            state,
+            connect_time: 0,
+            connection_number: 0,
+            remote_id: 0,
+            channels: (0..channels as usize * 4).map(|_| None).collect(),
+            channel_active: vec![false; channels as usize * 4],
+            unreliable: Vec::new(),
+            merge,
+            merge_pos: 0,
+            merge_count: 0,
+            ping_packet,
+            pong_packet: Packet::new(Property::Pong, 0),
+            ping_send_timer: 0.0,
+            ping_started: None,
+            rtt: 0,
+            rtt_count: 0,
+            avg_rtt: 0,
+            rtt_reset_timer: 0.0,
+            resend_delay: 27.0,
+            time_since_last_packet: 0.0,
+            connect_timer: 0.0,
+            connect_attempts: 0,
+            shutdown_timer: 0.0,
+            connect_request: None,
+            connect_accept: None,
+            shutdown_packet: None,
+            fragment_id: 0,
+            fragments: HashMap::new(),
+            was_connected: false,
+        }
+    }
+
+    fn update_round_trip_time(&mut self, rtt: i32) {
+        self.rtt += rtt;
+        self.rtt_count += 1;
+        self.avg_rtt = self.rtt / self.rtt_count;
+        self.resend_delay = RESEND_FIXED_DELAY + self.avg_rtt as f32 * RESEND_RTT_MULTIPLIER;
+    }
+
+    /// `SendUserData`: small packets are merged into one datagram.
+    fn send_user_data(&mut self, mut packet: Packet, out: &mut VecDeque<(SocketAddr, Vec<u8>)>) {
+        packet.set_connection_number(self.connection_number);
+        let needed = 1 + packet.len() + 2;
+        if needed + 20 >= MTU {
+            out.push_back((self.addr, packet.0));
+            return;
+        }
+        if self.merge_pos + needed > MTU {
+            self.send_merged(out);
+        }
+        write_u16(&mut self.merge, self.merge_pos + 1, packet.len() as u16);
+        self.merge[self.merge_pos + 3..self.merge_pos + 3 + packet.len()]
+            .copy_from_slice(&packet.0);
+        self.merge_pos += packet.len() + 2;
+        self.merge_count += 1;
+    }
+
+    fn send_merged(&mut self, out: &mut VecDeque<(SocketAddr, Vec<u8>)>) {
+        if self.merge_count == 0 {
+            return;
+        }
+        let data = if self.merge_count > 1 {
+            self.merge[..1 + self.merge_pos].to_vec()
+        } else {
+            self.merge[3..3 + self.merge_pos - 2].to_vec()
+        };
+        out.push_back((self.addr, data));
+        self.merge_pos = 0;
+        self.merge_count = 0;
+    }
+
+    fn channel(&mut self, idx: u8) -> &mut Channel {
+        self.channels[idx as usize].get_or_insert_with(|| Channel::new(idx))
+    }
+}
+
+/// A LiteNetLib host (server and/or client), sans IO.
+pub struct Host {
+    config: Config,
+    start: Instant,
+    last_update: Option<Instant>,
+    peers: Vec<Option<Peer>>,
+    by_addr: HashMap<SocketAddr, PeerId>,
+    free_ids: VecDeque<PeerId>,
+    next_id: PeerId,
+    /// Pending connection requests (`_requestsDict`): addr -> (time, number, remote id).
+    requests: HashMap<SocketAddr, (i64, u8, i32)>,
+    transmit: VecDeque<(SocketAddr, Vec<u8>)>,
+    events: VecDeque<Event>,
+}
+
+impl Host {
+    pub fn new(config: Config) -> Self {
+        Self {
+            config,
+            start: Instant::now(),
+            last_update: None,
+            peers: Vec::new(),
+            by_addr: HashMap::new(),
+            free_ids: VecDeque::new(),
+            next_id: 0,
+            requests: HashMap::new(),
+            transmit: VecDeque::new(),
+            events: VecDeque::new(),
+        }
+    }
+
+    /// Next datagram to send.
+    pub fn poll_transmit(&mut self) -> Option<(SocketAddr, Vec<u8>)> {
+        self.transmit.pop_front()
+    }
+
+    pub fn poll_event(&mut self) -> Option<Event> {
+        self.events.pop_front()
+    }
+
+    pub fn peer_state(&self, peer: PeerId) -> Option<ConnectionState> {
+        self.peer_ref(peer).map(|p| p.state)
+    }
+
+    pub fn peer_addr(&self, peer: PeerId) -> Option<SocketAddr> {
+        self.peer_ref(peer).map(|p| p.addr)
+    }
+
+    /// Average round trip time in milliseconds.
+    pub fn round_trip_time(&self, peer: PeerId) -> Option<i32> {
+        self.peer_ref(peer).map(|p| p.avg_rtt)
+    }
+
+    fn peer_ref(&self, peer: PeerId) -> Option<&Peer> {
+        self.peers.get(peer as usize).and_then(Option::as_ref)
+    }
+
+    fn ticks(&self, now: Instant) -> i64 {
+        (now.saturating_duration_since(self.start).as_nanos() / 100) as i64
+    }
+
+    fn next_peer_id(&mut self) -> PeerId {
+        self.free_ids.pop_front().unwrap_or_else(|| {
+            self.next_id += 1;
+            self.next_id - 1
+        })
+    }
+
+    fn add_peer(&mut self, peer: Peer) {
+        let id = peer.id as usize;
+        if self.peers.len() <= id {
+            self.peers.resize_with(id + 1, || None);
+        }
+        self.by_addr.insert(peer.addr, peer.id);
+        self.peers[id] = Some(peer);
+    }
+
+    fn remove_peer(&mut self, id: PeerId) {
+        if let Some(peer) = self.peers.get_mut(id as usize).and_then(Option::take) {
+            if self.by_addr.get(&peer.addr) == Some(&id) {
+                self.by_addr.remove(&peer.addr);
+            }
+            self.free_ids.push_back(id);
+        }
+    }
+
+    /// Starts connecting to `addr` with `data` as the connection request payload.
+    pub fn connect(&mut self, addr: SocketAddr, data: &[u8]) -> Option<PeerId> {
+        if self.requests.contains_key(&addr) {
+            return None;
+        }
+        let mut connection_number = 0;
+        if let Some(&id) = self.by_addr.get(&addr) {
+            let existing = self.peers[id as usize].as_ref().unwrap();
+            if matches!(
+                existing.state,
+                ConnectionState::Outgoing | ConnectionState::Connected
+            ) {
+                return Some(id);
+            }
+            connection_number = (existing.connection_number + 1) % MAX_CONNECTION_NUMBER;
+            self.remove_peer(id);
+        }
+        let id = self.next_peer_id();
+        let mut peer = Peer::new(id, addr, ConnectionState::Outgoing, self.config.channels);
+        peer.connect_time = utc_ticks();
+        peer.connection_number = connection_number;
+        let address = socket_address_bytes(addr);
+        let mut request = Packet::new(Property::ConnectRequest, data.len() + address.len());
+        write_i32(&mut request.0, 1, PROTOCOL_ID);
+        write_i64(&mut request.0, 5, peer.connect_time);
+        write_i32(&mut request.0, 13, id);
+        request.0[17] = address.len() as u8;
+        request.0[18..18 + address.len()].copy_from_slice(&address);
+        request.0[18 + address.len()..].copy_from_slice(data);
+        request.set_connection_number(connection_number);
+        self.transmit.push_back((addr, request.0.clone()));
+        peer.connect_request = Some(request);
+        self.add_peer(peer);
+        Some(id)
+    }
+
+    /// Accepts a pending request from `addr` (`ConnectionRequest.Accept`).
+    pub fn accept(&mut self, addr: SocketAddr) -> Option<PeerId> {
+        let (time, number, remote_id) = self.requests.remove(&addr)?;
+        if let Some(&id) = self.by_addr.get(&addr) {
+            return Some(id);
+        }
+        let id = self.next_peer_id();
+        let mut peer = Peer::new(id, addr, ConnectionState::Connected, self.config.channels);
+        peer.connect_time = time;
+        peer.connection_number = number;
+        peer.remote_id = remote_id;
+        peer.was_connected = true;
+        let mut accept = Packet::new(Property::ConnectAccept, 0);
+        write_i64(&mut accept.0, 1, time);
+        accept.0[9] = number;
+        write_i32(&mut accept.0, 11, id);
+        self.transmit.push_back((addr, accept.0.clone()));
+        peer.connect_accept = Some(accept);
+        self.add_peer(peer);
+        self.events.push_back(Event::Connected { peer: id, addr });
+        Some(id)
+    }
+
+    /// Rejects a pending request. `force` sends a single Disconnect without keeping any state
+    /// (`RejectForce`); otherwise a short-lived peer repeats it until acknowledged (`Reject`).
+    pub fn reject(&mut self, addr: SocketAddr, data: &[u8], force: bool) {
+        let Some((time, number, _)) = self.requests.remove(&addr) else {
+            return;
+        };
+        if force {
+            if !data.is_empty() {
+                let mut p = Packet::new(Property::Disconnect, data.len());
+                p.set_connection_number(number);
+                write_i64(&mut p.0, 1, time);
+                if p.len() < MTU {
+                    p.0[9..].copy_from_slice(data);
+                }
+                self.transmit.push_back((addr, p.0));
+            }
+            return;
+        }
+        if self.by_addr.contains_key(&addr) {
+            return;
+        }
+        let id = self.next_peer_id();
+        let mut peer = Peer::new(id, addr, ConnectionState::Connected, self.config.channels);
+        peer.connect_time = time;
+        peer.connection_number = number;
+        self.add_peer(peer);
+        self.shutdown(id, data, false);
+    }
+
+    /// Queues `data` to a connected peer.
+    pub fn send(
+        &mut self,
+        peer: PeerId,
+        channel: u8,
+        delivery: DeliveryMethod,
+        data: &[u8],
+    ) -> Result<(), SendError> {
+        let max_fragments = self.config.max_fragments;
+        let channels = self.config.channels;
+        let peer = self
+            .peers
+            .get_mut(peer as usize)
+            .and_then(Option::as_mut)
+            .ok_or(SendError::NotConnected)?;
+        if peer.state != ConnectionState::Connected || channel >= channels {
+            return Err(SendError::NotConnected);
+        }
+        if delivery == DeliveryMethod::Unreliable {
+            if data.len() + 1 > MTU {
+                return Err(SendError::TooBig);
+            }
+            let mut p = Packet::new(Property::Unreliable, data.len());
+            p.0[1..].copy_from_slice(data);
+            peer.unreliable.push(p);
+            return Ok(());
+        }
+        let idx = channel * 4 + delivery as u8;
+        let header = CHANNELED_HEADER_SIZE;
+        if data.len() + header > MTU {
+            if !matches!(
+                delivery,
+                DeliveryMethod::ReliableOrdered | DeliveryMethod::ReliableUnordered
+            ) {
+                return Err(SendError::TooBig);
+            }
+            let per_fragment = MTU - header - FRAGMENT_HEADER_SIZE;
+            let count = data.len().div_ceil(per_fragment);
+            if count > max_fragments as usize {
+                return Err(SendError::TooBig);
+            }
+            peer.fragment_id = peer.fragment_id.wrapping_add(1);
+            let fragment_id = peer.fragment_id;
+            for (part, chunk) in data.chunks(per_fragment).enumerate() {
+                let mut p = Packet::new(Property::Channeled, FRAGMENT_HEADER_SIZE + chunk.len());
+                p.set_fragment(fragment_id, part as u16, count as u16);
+                p.0[header + FRAGMENT_HEADER_SIZE..].copy_from_slice(chunk);
+                peer.channel(idx).add_to_queue(p);
+            }
+        } else {
+            let mut p = Packet::new(Property::Channeled, data.len());
+            p.0[header..].copy_from_slice(data);
+            peer.channel(idx).add_to_queue(p);
+        }
+        peer.channel_active[idx as usize] = true;
+        Ok(())
+    }
+
+    /// Gracefully disconnects a peer (`DisconnectPeer`), sending `data` with the Disconnect.
+    pub fn disconnect(&mut self, peer: PeerId, data: &[u8]) {
+        self.disconnect_peer(
+            peer,
+            DisconnectReason::DisconnectPeerCalled,
+            false,
+            data,
+            Vec::new(),
+        );
+    }
+
+    fn disconnect_peer(
+        &mut self,
+        id: PeerId,
+        reason: DisconnectReason,
+        force: bool,
+        data: &[u8],
+        event_data: Vec<u8>,
+    ) {
+        if !self.shutdown(id, data, force) {
+            return;
+        }
+        self.events.push_back(Event::Disconnected {
+            peer: id,
+            reason,
+            data: event_data,
+        });
+    }
+
+    /// `LiteNetPeer.Shutdown`; returns false when the peer was already shut down.
+    fn shutdown(&mut self, id: PeerId, data: &[u8], force: bool) -> bool {
+        let Some(peer) = self.peers.get_mut(id as usize).and_then(Option::as_mut) else {
+            return false;
+        };
+        if matches!(
+            peer.state,
+            ConnectionState::Disconnected | ConnectionState::ShutdownRequested
+        ) {
+            return false;
+        }
+        if force {
+            peer.state = ConnectionState::Disconnected;
+            return true;
+        }
+        peer.time_since_last_packet = 0.0;
+        let mut p = Packet::new(Property::Disconnect, data.len());
+        p.set_connection_number(peer.connection_number);
+        write_i64(&mut p.0, 1, peer.connect_time);
+        if p.len() < MTU {
+            p.0[9..].copy_from_slice(data);
+        }
+        peer.state = ConnectionState::ShutdownRequested;
+        self.transmit.push_back((peer.addr, p.0.clone()));
+        peer.shutdown_packet = Some(p);
+        true
+    }
+
+    /// Handles one received datagram.
+    pub fn receive(&mut self, from: SocketAddr, data: &[u8], now: Instant) {
+        if data.is_empty() || !verify(data) {
+            return;
+        }
+        let packet = Packet(data.to_vec());
+        let property = packet.property().expect("verified");
+        match property {
+            Property::ConnectRequest => {
+                if read_i32(data, 1) != PROTOCOL_ID {
+                    self.transmit
+                        .push_back((from, vec![Property::InvalidProtocol as u8]));
+                    return;
+                }
+            }
+            Property::Broadcast | Property::UnconnectedMessage | Property::NatMessage => return,
+            _ => {}
+        }
+        let peer_id = self.by_addr.get(&from).copied();
+        match property {
+            Property::ConnectRequest => self.on_connect_request(from, peer_id, &packet),
+            Property::PeerNotFound => {
+                if let Some(id) = peer_id {
+                    let peer = self.peers[id as usize].as_ref().unwrap();
+                    if peer.state == ConnectionState::Connected
+                        && packet.len() == 2
+                        && packet.0[1] == 1
+                    {
+                        self.disconnect_peer(
+                            id,
+                            DisconnectReason::PeerNotFound,
+                            true,
+                            &[],
+                            Vec::new(),
+                        );
+                    }
+                } else if packet.len() > 1 {
+                    self.transmit
+                        .push_back((from, vec![Property::PeerNotFound as u8, 1]));
+                }
+            }
+            Property::InvalidProtocol => {
+                if let Some(id) = peer_id
+                    && self.peers[id as usize].as_ref().unwrap().state == ConnectionState::Outgoing
+                {
+                    self.disconnect_peer(
+                        id,
+                        DisconnectReason::InvalidProtocol,
+                        true,
+                        &[],
+                        Vec::new(),
+                    );
+                }
+            }
+            Property::Disconnect => {
+                if let Some(id) = peer_id {
+                    let peer = self.peers[id as usize].as_ref().unwrap();
+                    let matches = matches!(
+                        peer.state,
+                        ConnectionState::Connected | ConnectionState::Outgoing
+                    ) && packet.len() >= 9
+                        && read_i64(data, 1) == peer.connect_time
+                        && packet.connection_number() == peer.connection_number;
+                    if matches {
+                        let reason = if peer.state == ConnectionState::Connected {
+                            DisconnectReason::RemoteConnectionClose
+                        } else {
+                            DisconnectReason::ConnectionRejected
+                        };
+                        self.disconnect_peer(id, reason, true, &[], data[9..].to_vec());
+                    }
+                }
+                self.transmit
+                    .push_back((from, vec![Property::ShutdownOk as u8]));
+            }
+            Property::ConnectAccept => {
+                let Some(id) = peer_id else { return };
+                if packet.len() != 15
+                    || packet.0[9] >= MAX_CONNECTION_NUMBER
+                    || packet.0[10] > 1
+                    || read_i32(data, 11) < 0
+                {
+                    return;
+                }
+                let peer = self.peers[id as usize].as_mut().unwrap();
+                if peer.state != ConnectionState::Outgoing || read_i64(data, 1) != peer.connect_time
+                {
+                    return;
+                }
+                peer.connection_number = packet.0[9];
+                peer.remote_id = read_i32(data, 11);
+                peer.time_since_last_packet = 0.0;
+                peer.state = ConnectionState::Connected;
+                peer.was_connected = true;
+                let addr = peer.addr;
+                self.events.push_back(Event::Connected { peer: id, addr });
+            }
+            _ => match peer_id {
+                Some(id) => self.process_packet(id, packet, now),
+                None => self
+                    .transmit
+                    .push_back((from, vec![Property::PeerNotFound as u8])),
+            },
+        }
+    }
+
+    fn on_connect_request(&mut self, from: SocketAddr, peer_id: Option<PeerId>, packet: &Packet) {
+        if packet.connection_number() >= MAX_CONNECTION_NUMBER {
+            return;
+        }
+        let data = &packet.0;
+        let time = read_i64(data, 5);
+        let remote_id = read_i32(data, 13);
+        let address_size = data[17] as usize;
+        if address_size != 16 && address_size != 28 || data.len() < 18 + address_size {
+            return;
+        }
+        let payload = data[18 + address_size..].to_vec();
+        let mut number = packet.connection_number();
+        if let Some(id) = peer_id {
+            let peer = self.peers[id as usize].as_ref().unwrap();
+            let result = match peer.state {
+                ConnectionState::Outgoing => {
+                    // Simultaneous connects only matter for peer to peer; a server never has this.
+                    return;
+                }
+                ConnectionState::Connected => {
+                    if time == peer.connect_time {
+                        if let Some(accept) = &peer.connect_accept {
+                            self.transmit.push_back((from, accept.0.clone()));
+                        }
+                        return;
+                    } else if time > peer.connect_time {
+                        DisconnectReason::Reconnect
+                    } else {
+                        return;
+                    }
+                }
+                ConnectionState::ShutdownRequested | ConnectionState::Disconnected => {
+                    if time < peer.connect_time {
+                        return;
+                    }
+                    DisconnectReason::ConnectionFailed // new connection, no event
+                }
+            };
+            number = (peer.connection_number + 1) % MAX_CONNECTION_NUMBER;
+            if result == DisconnectReason::Reconnect {
+                self.disconnect_peer(id, DisconnectReason::Reconnect, true, &[], Vec::new());
+            }
+            self.remove_peer(id);
+        }
+        if let Some(existing) = self.requests.get_mut(&from) {
+            // ConnectionRequest.UpdateRequest
+            if time >= existing.0 && (time != existing.0 || number != existing.1) {
+                *existing = (time, number, remote_id);
+            }
+            return;
+        }
+        self.requests.insert(from, (time, number, remote_id));
+        self.events.push_back(Event::ConnectionRequest {
+            addr: from,
+            data: payload,
+        });
+    }
+
+    fn process_packet(&mut self, id: PeerId, packet: Packet, now: Instant) {
+        let ticks = self.ticks(now);
+        let channels = self.config.channels;
+        let max_fragments = self.config.max_fragments;
+        let Some(peer) = self.peers[id as usize].as_mut() else {
+            return;
+        };
+        if matches!(
+            peer.state,
+            ConnectionState::Outgoing | ConnectionState::Disconnected
+        ) {
+            return;
+        }
+        let property = packet.property().expect("verified");
+        if property == Property::ShutdownOk {
+            if peer.state == ConnectionState::ShutdownRequested {
+                peer.state = ConnectionState::Disconnected;
+            }
+            return;
+        }
+        if packet.connection_number() != peer.connection_number {
+            return;
+        }
+        peer.time_since_last_packet = 0.0;
+        match property {
+            Property::Merged => {
+                let mut at = 1;
+                let mut inner = Vec::new();
+                while at < packet.len() {
+                    if at + 2 > packet.len() {
+                        break;
+                    }
+                    let size = read_u16(&packet.0, at) as usize;
+                    if size == 0 {
+                        break;
+                    }
+                    at += 2;
+                    if packet.len() - at < size {
+                        break;
+                    }
+                    let p = Packet(packet.0[at..at + size].to_vec());
+                    if !p.verify() {
+                        break;
+                    }
+                    at += size;
+                    inner.push(p);
+                }
+                for p in inner {
+                    self.process_packet(id, p, now);
+                }
+            }
+            Property::Ping => {
+                if relative_sequence(packet.sequence() as i32, peer.pong_packet.sequence() as i32)
+                    > 0
+                {
+                    write_i64(&mut peer.pong_packet.0, 3, utc_ticks());
+                    peer.pong_packet.set_sequence(packet.sequence());
+                    let mut pong = peer.pong_packet.clone();
+                    pong.set_connection_number(peer.connection_number);
+                    self.transmit.push_back((peer.addr, pong.0));
+                }
+            }
+            Property::Pong => {
+                if packet.sequence() == peer.ping_packet.sequence()
+                    && let Some(started) = peer.ping_started.take()
+                {
+                    let rtt = now.saturating_duration_since(started).as_millis() as i32;
+                    peer.update_round_trip_time(rtt);
+                }
+            }
+            Property::Channeled | Property::Ack | Property::ReliableMerged => {
+                let idx = packet.channel_id();
+                if idx as usize >= channels as usize * 4 {
+                    return;
+                }
+                if peer.channels[idx as usize].is_none() && property == Property::Ack {
+                    return;
+                }
+                let mtu = MTU;
+                let resend_delay = peer.resend_delay;
+                let mut send = Vec::new();
+                let mut received = Vec::new();
+                let active = {
+                    let mut io = ChannelIo {
+                        now_ticks: ticks,
+                        resend_delay,
+                        mtu,
+                        send: &mut send,
+                        received: &mut received,
+                    };
+                    peer.channel(idx).process_packet(packet, &mut io)
+                };
+                if active {
+                    peer.channel_active[idx as usize] = true;
+                }
+                for p in send {
+                    peer.send_user_data(p, &mut self.transmit);
+                }
+                for r in received {
+                    match r {
+                        Received::Direct(p, method) => self.events.push_back(Event::Receive {
+                            peer: id,
+                            channel: p.channel_id() / 4,
+                            delivery: method,
+                            data: p.0[CHANNELED_HEADER_SIZE..].to_vec(),
+                        }),
+                        Received::Reliable(p, method) => {
+                            let peer = self.peers[id as usize].as_mut().unwrap();
+                            if let Some((channel, data)) =
+                                add_reliable_packet(peer, p, channels, max_fragments)
+                            {
+                                self.events.push_back(Event::Receive {
+                                    peer: id,
+                                    channel,
+                                    delivery: method,
+                                    data,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            Property::Unreliable => self.events.push_back(Event::Receive {
+                peer: id,
+                channel: 0,
+                delivery: DeliveryMethod::Unreliable,
+                data: packet.0[1..].to_vec(),
+            }),
+            Property::MtuCheck => {
+                // MTU discovery is off on both sides in SCP:SL; answer checks anyway, like LiteNetLib.
+                let size = packet.len();
+                if size >= MTU
+                    && read_i32(&packet.0, 1) as usize == size
+                    && read_i32(&packet.0, size - 4) as usize == size
+                {
+                    let mut ok = packet;
+                    ok.set_property(Property::MtuOk);
+                    self.transmit.push_back((peer.addr, ok.0));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Advances timers: pings, resends, timeouts, connection attempts. Call every few ms.
+    pub fn update(&mut self, now: Instant) {
+        let elapsed = match self.last_update.replace(now) {
+            Some(last) => now.saturating_duration_since(last).as_secs_f32() * 1000.0,
+            None => 0.0,
+        };
+        let delta = if elapsed <= 0.0 { 0.001 } else { elapsed };
+        let ticks = self.ticks(now);
+        let timeout = self.config.disconnect_timeout_ms as f32;
+        let mut remove = Vec::new();
+        let mut force_disconnect = Vec::new();
+        for slot in self.peers.iter_mut() {
+            let Some(peer) = slot.as_mut() else { continue };
+            if peer.state == ConnectionState::Disconnected && peer.time_since_last_packet > timeout
+            {
+                remove.push(peer.id);
+                continue;
+            }
+            peer.time_since_last_packet += delta;
+            match peer.state {
+                ConnectionState::Connected => {
+                    if peer.time_since_last_packet > timeout {
+                        force_disconnect.push((peer.id, DisconnectReason::Timeout));
+                        continue;
+                    }
+                }
+                ConnectionState::ShutdownRequested => {
+                    if peer.time_since_last_packet > timeout {
+                        peer.state = ConnectionState::Disconnected;
+                    } else {
+                        peer.shutdown_timer += delta;
+                        if peer.shutdown_timer >= SHUTDOWN_RESEND_MS {
+                            peer.shutdown_timer = 0.0;
+                            if let Some(p) = &peer.shutdown_packet {
+                                self.transmit.push_back((peer.addr, p.0.clone()));
+                            }
+                        }
+                    }
+                    continue;
+                }
+                ConnectionState::Outgoing => {
+                    peer.connect_timer += delta;
+                    if peer.connect_timer > self.config.reconnect_delay_ms as f32 {
+                        peer.connect_timer = 0.0;
+                        peer.connect_attempts += 1;
+                        if peer.connect_attempts > self.config.max_connect_attempts {
+                            force_disconnect.push((peer.id, DisconnectReason::ConnectionFailed));
+                        } else if let Some(p) = &peer.connect_request {
+                            self.transmit.push_back((peer.addr, p.0.clone()));
+                        }
+                    }
+                    continue;
+                }
+                ConnectionState::Disconnected => continue,
+            }
+            // Connected: ping, channels, unreliable queue.
+            peer.ping_send_timer += delta;
+            if peer.ping_send_timer >= self.config.ping_interval_ms as f32 {
+                peer.ping_send_timer = 0.0;
+                let next = peer.ping_packet.sequence().wrapping_add(1);
+                peer.ping_packet.set_sequence(next);
+                if let Some(started) = peer.ping_started {
+                    let rtt = now.saturating_duration_since(started).as_millis() as i32;
+                    peer.update_round_trip_time(rtt);
+                }
+                peer.ping_started = Some(now);
+                let mut ping = peer.ping_packet.clone();
+                ping.set_connection_number(peer.connection_number);
+                self.transmit.push_back((peer.addr, ping.0));
+            }
+            peer.rtt_reset_timer += delta;
+            if peer.rtt_reset_timer >= self.config.ping_interval_ms as f32 * 3.0 {
+                peer.rtt_reset_timer = 0.0;
+                peer.rtt = peer.avg_rtt;
+                peer.rtt_count = 1;
+            }
+            let resend_delay = peer.resend_delay;
+            let mut send = Vec::new();
+            for idx in 0..peer.channels.len() {
+                if !peer.channel_active[idx] {
+                    continue;
+                }
+                let Some(channel) = peer.channels[idx].as_mut() else {
+                    continue;
+                };
+                let mut received = Vec::new();
+                let mut io = ChannelIo {
+                    now_ticks: ticks,
+                    resend_delay,
+                    mtu: MTU,
+                    send: &mut send,
+                    received: &mut received,
+                };
+                peer.channel_active[idx] = channel.send_next_packets(&mut io);
+            }
+            for p in send {
+                peer.send_user_data(p, &mut self.transmit);
+            }
+            for p in std::mem::take(&mut peer.unreliable) {
+                peer.send_user_data(p, &mut self.transmit);
+            }
+            peer.send_merged(&mut self.transmit);
+        }
+        for (id, reason) in force_disconnect {
+            self.disconnect_peer(id, reason, true, &[], Vec::new());
+        }
+        for id in remove {
+            self.remove_peer(id);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SendError {
+    #[error("peer is not connected (or the channel number is out of range)")]
+    NotConnected,
+    #[error("packet too big for its delivery method")]
+    TooBig,
+}
+
+/// `AddReliablePacket`: delivers whole packets, reassembles fragments.
+fn add_reliable_packet(
+    peer: &mut Peer,
+    packet: Packet,
+    channels: u8,
+    max_fragments: u16,
+) -> Option<(u8, Vec<u8>)> {
+    if !packet.is_fragmented() {
+        return Some((
+            packet.channel_id() / 4,
+            packet.0[CHANNELED_HEADER_SIZE..].to_vec(),
+        ));
+    }
+    let total = packet.fragments_total();
+    if total > max_fragments {
+        return None;
+    }
+    let fragment_id = packet.fragment_id();
+    let part = packet.fragment_part() as usize;
+    let channel_id = packet.channel_id();
+    if !peer.fragments.contains_key(&fragment_id) {
+        if peer.fragments.len() >= 32 * channels as usize * 2 {
+            return None;
+        }
+        peer.fragments.insert(
+            fragment_id,
+            IncomingFragments {
+                parts: vec![None; total as usize],
+                received: 0,
+                total_size: 0,
+                channel_id,
+            },
+        );
+    }
+    let entry = peer.fragments.get_mut(&fragment_id).unwrap();
+    if part >= entry.parts.len() || entry.parts[part].is_some() || channel_id != entry.channel_id {
+        return None;
+    }
+    entry.total_size += packet.len() - CHANNELED_HEADER_SIZE - FRAGMENT_HEADER_SIZE;
+    entry.parts[part] = Some(packet);
+    entry.received += 1;
+    if entry.received != entry.parts.len() {
+        return None;
+    }
+    let entry = peer.fragments.remove(&fragment_id).unwrap();
+    let mut data = Vec::with_capacity(entry.total_size);
+    for p in entry.parts.into_iter().flatten() {
+        data.extend_from_slice(&p.0[CHANNELED_HEADER_SIZE + FRAGMENT_HEADER_SIZE..]);
+    }
+    Some((channel_id / 4, data))
+}
+
+/// `SocketAddress` bytes as .NET serializes an endpoint (16 bytes for IPv4, 28 for IPv6):
+/// family (u16, Windows values), port (big-endian), then the address.
+fn socket_address_bytes(addr: SocketAddr) -> Vec<u8> {
+    match addr {
+        SocketAddr::V4(a) => {
+            let mut b = vec![0u8; 16];
+            b[0..2].copy_from_slice(&2u16.to_le_bytes());
+            b[2..4].copy_from_slice(&a.port().to_be_bytes());
+            b[4..8].copy_from_slice(&a.ip().octets());
+            b
+        }
+        SocketAddr::V6(a) => {
+            let mut b = vec![0u8; 28];
+            b[0..2].copy_from_slice(&23u16.to_le_bytes());
+            b[2..4].copy_from_slice(&a.port().to_be_bytes());
+            b[4..8].copy_from_slice(&a.flowinfo().to_be_bytes());
+            b[8..24].copy_from_slice(&a.ip().octets());
+            b[24..28].copy_from_slice(&a.scope_id().to_le_bytes());
+            b
+        }
+    }
+}

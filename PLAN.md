@@ -157,7 +157,7 @@ slrusted/
 
 Оценки — для одного опытного Rust-разработчика с опытом геймдев-сетей, в неделях. Параллелизуются при команде.
 
-### Фаза 1 — Транспорт LiteNetLib (3–4 нед.)
+### Фаза 1 — Транспорт LiteNetLib (3–4 нед.) — *ядро готово: совместимо с LiteNetLib игры в обе стороны*
 - Пакетные типы, заголовки, `ProtocolId=13`, ConnectRequest/Accept/Reject (+`RejectForce` с данными), Disconnect с reason-данными.
 - Каналы: Unreliable, ReliableUnordered, Sequenced, ReliableOrdered, ReliableSequenced; окна (`DefaultWindowSize=64`, `MaxSequence=32768`), ack-биты, ретрансмиты, фрагментация, merge-пакеты, MTU discovery, ping/RTT, таймауты.
 - `NetDataWriter/Reader`-кодек (строки, массивы с длиной, `PutBytesWithLength`).
