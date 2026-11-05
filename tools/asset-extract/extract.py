@@ -32,6 +32,7 @@ from UnityPy.classes import PPtr
 from UnityPy.helpers.TypeTreeGenerator import TypeTreeGenerator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # run with -I, which drops the script dir
+from items import extract_items  # noqa: E402
 from mapgen import extract_mapgen  # noqa: E402
 
 FACILITY_SCENE = "Assets/_Scenes/Facility.unity"
@@ -247,6 +248,8 @@ def main() -> int:
     map_generation = ex.map_generation(facility_level, out_dir / "atlases")
     mapgen = extract_mapgen(ex, facility_level)
     (out_dir / "mapgen.json").write_text(json.dumps(mapgen, indent=1), encoding="utf-8")
+    items = extract_items(ex)
+    (out_dir / "items.json").write_text(json.dumps(items, indent=1), encoding="utf-8")
 
     manifest = {
         "unity_version": ex.unity_version,
@@ -269,6 +272,8 @@ def main() -> int:
     print(f"atlases exported   {sum(1 for a in atlases if 'png' in a)}/{len(atlases)}")
     print(f"mapgen.json        {len(mapgen['generators'])} generators, {len(mapgen['rooms'])} rooms, "
           f"{len(mapgen['pair_definitions'])} glyph definitions")
+    print(f"items.json         {len(items['items'])} items, "
+          f"{sum(1 for i in items['items'] if i['pickup'])} with a pickup prefab")
     print(f"typetree failures  {sum(ex.failures.values())} objects in {len(ex.failures)} scripts")
     print(f"written to {out_dir}")
     return 0

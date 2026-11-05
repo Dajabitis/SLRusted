@@ -167,6 +167,16 @@ foreach (var (_, type) in allTypes.Where(t => t.Type.IsEnum && t.Module.Assembly
 }
 schema.Enums.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
 
+// ---- Item weights: how each ItemBase subclass computes `Weight` -------------------------------
+
+foreach (var (_, type) in allTypes)
+{
+    if (!type.IsClass || type.IsAbstract || !InheritsFrom(type, "InventorySystem.Items.ItemBase")) continue;
+    schema.ItemWeights[ClrName(type)] = DescribeWeight(type);
+    if (Implements(type, "InventorySystem.Items.IHolidayItem"))
+        schema.HolidayItems[ClrName(type)] = DescribeHolidays(type);
+}
+
 // ---- Cross-check our hash against Mirror's own implementation ----------------------------------
 
 schema.HashCheck = CrossCheckHashes(
@@ -193,6 +203,9 @@ Console.WriteLine($"remote calls      {schema.Behaviours.Sum(b => b.RemoteCalls.
                   $"({string.Join(", ", schema.Behaviours.SelectMany(b => b.RemoteCalls).GroupBy(r => r.Kind).Select(g => $"{g.Key}: {g.Count()}"))})");
 Console.WriteLine($"writers/readers   {schema.Writers.Count}/{schema.Readers.Count} (generated: {generatedWriters.Count})");
 Console.WriteLine($"enums             {schema.Enums.Count}");
+Console.WriteLine($"item weights      {schema.ItemWeights.Count} classes " +
+                  $"({string.Join(", ", schema.ItemWeights.Values.GroupBy(w => w.Kind).Select(g => $"{g.Key}: {g.Count()}"))})");
+Console.WriteLine($"holiday items     {string.Join(", ", schema.HolidayItems.Select(h => $"{h.Key.Split('.').Last()}={h.Value.Field ?? (h.Value.Holidays == null ? "?" : string.Join("|", h.Value.Holidays))}"))}");
 Console.WriteLine($"hash cross-check  {schema.HashCheck}");
 foreach (var w in schema.Warnings) Console.WriteLine($"warning: {w}");
 Console.WriteLine($"written to {outputPath}");
@@ -261,6 +274,88 @@ static List<WriteStep> ExtractWriteSteps(MethodDefinition method)
     return steps;
 }
 
+// `Weight` getter of an item class (searching base classes): a constant, a serialized field of
+// the item, or something computed (then the methods it calls are listed).
+static WeightInfo DescribeWeight(TypeDefinition type)
+{
+    for (var t = type; t != null; t = t.BaseType?.Resolve())
+    {
+        var getter = t.Methods.FirstOrDefault(m => m.Name == "get_Weight" && m.HasBody && !m.IsAbstract);
+        if (getter == null) continue;
+        var body = getter.Body.Instructions.Where(i => i.OpCode != OpCodes.Nop).ToList();
+        if (body.Count == 2 && body[0].OpCode == OpCodes.Ldc_R4 && body[1].OpCode == OpCodes.Ret)
+            return new WeightInfo("constant", ClrName(t), Value: (float)body[0].Operand);
+        if (body.Count == 3 && body[0].OpCode == OpCodes.Ldarg_0 && body[1].OpCode == OpCodes.Ldfld && body[2].OpCode == OpCodes.Ret)
+            return new WeightInfo("field", ClrName(t), Field: ((FieldReference)body[1].Operand).Name);
+        var calls = body.Where(i => i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt)
+            .Select(i => $"{ClrName(((MethodReference)i.Operand).DeclaringType)}::{((MethodReference)i.Operand).Name}")
+            .Distinct().ToList();
+        return new WeightInfo("computed", ClrName(t), Calls: calls);
+    }
+    return new WeightInfo("missing", ClrName(type));
+}
+
+static bool Implements(TypeDefinition? type, string interfaceName)
+{
+    for (var t = type; t != null; t = t.BaseType?.Resolve())
+        if (t.Interfaces.Any(i => i.InterfaceType.FullName == interfaceName)) return true;
+    return false;
+}
+
+// Where an IHolidayItem gets `TargetHolidays` from: a serialized field (values live in the asset)
+// or an array built in code (a getter, a constructor initializer or a static field).
+static HolidayInfo DescribeHolidays(TypeDefinition type)
+{
+    for (var t = type; t != null; t = t.BaseType?.Resolve())
+    {
+        var getter = t.Methods.FirstOrDefault(m => m.Name == "get_TargetHolidays" && m.HasBody);
+        if (getter == null) continue;
+        var body = getter.Body.Instructions.Where(i => i.OpCode != OpCodes.Nop).ToList();
+        if (body.Count == 3 && body[1].OpCode == OpCodes.Ldfld && body[1].Operand is FieldReference fr)
+        {
+            var field = fr.Resolve();
+            if (field.CustomAttributes.Any(a => a.AttributeType.FullName == "UnityEngine.SerializeField"))
+                return new HolidayInfo("serialized", ClrName(t), Field: field.Name);
+            var store = field.DeclaringType.Methods.Where(m => m.IsConstructor && !m.IsStatic && m.HasBody)
+                .SelectMany(m => m.Body.Instructions)
+                .FirstOrDefault(i => i.OpCode == OpCodes.Stfld && ((FieldReference)i.Operand).Resolve() == field);
+            return new HolidayInfo("code", ClrName(t), Holidays: store == null ? null : ParseIntArray(store));
+        }
+        if (body.Count == 2 && body[0].OpCode == OpCodes.Ldsfld && body[0].Operand is FieldReference sfr)
+        {
+            var field = sfr.Resolve();
+            var store = field.DeclaringType.Methods.Where(m => m.IsConstructor && m.IsStatic && m.HasBody)
+                .SelectMany(m => m.Body.Instructions)
+                .FirstOrDefault(i => i.OpCode == OpCodes.Stsfld && ((FieldReference)i.Operand).Resolve() == field);
+            return new HolidayInfo("code", ClrName(t), Holidays: store == null ? null : ParseIntArray(store));
+        }
+        var ret = body.Last();
+        return new HolidayInfo("code", ClrName(t), Holidays: ParseIntArray(ret));
+    }
+    return new HolidayInfo("unknown", ClrName(type));
+}
+
+// Values of an int-backed array literal whose construction ends right before `end`:
+// `newarr` followed by either `dup; idx; value; stelem` per element or InitializeArray.
+static List<long>? ParseIntArray(Instruction end)
+{
+    var newarr = FindPrevious(end, i => i.OpCode == OpCodes.Newarr);
+    if (newarr == null || !TryGetInt(newarr.Previous, out var length)) return null;
+    var values = new long[length];
+    for (var i = newarr.Next; i != null && i != end; i = i.Next)
+    {
+        if (i.OpCode == OpCodes.Stelem_I4 && TryGetInt(i.Previous, out var value) && TryGetInt(i.Previous.Previous, out var index))
+            values[index] = value;
+        if (i.OpCode == OpCodes.Call && i.Operand is MethodReference m && m.Name == "InitializeArray"
+            && i.Previous.OpCode == OpCodes.Ldtoken && i.Previous.Operand is FieldReference blob)
+        {
+            var bytes = blob.Resolve().InitialValue;
+            for (int k = 0; k < length; k++) values[k] = BitConverter.ToInt32(bytes, k * 4);
+        }
+    }
+    return values.ToList();
+}
+
 static string ExtractGameVersion(IEnumerable<TypeDefinition> types)
 {
     var version = types.FirstOrDefault(t => t.FullName == "GameCore.Version");
@@ -323,6 +418,8 @@ sealed class Schema
     public SortedDictionary<string, string> Writers { get; } = new(StringComparer.Ordinal);
     public SortedDictionary<string, string> Readers { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, List<WriteStep>> GeneratedWriters { get; set; } = [];
+    public SortedDictionary<string, WeightInfo> ItemWeights { get; } = new(StringComparer.Ordinal);
+    public SortedDictionary<string, HolidayInfo> HolidayItems { get; } = new(StringComparer.Ordinal);
 }
 
 sealed class MessageInfo
@@ -370,3 +467,5 @@ sealed record FieldInfo(string Name, string Type);
 sealed record SyncVarInfo(string Name, string Type, string? Hook, ulong DirtyBit);
 sealed record WriteStep(string? Field, string Call);
 sealed record EnumValue(string Name, long Value);
+sealed record HolidayInfo(string Source, string DeclaredIn, string? Field = null, List<long>? Holidays = null);
+sealed record WeightInfo(string Kind, string DeclaredIn, float? Value = null, string? Field = null, List<string>? Calls = null);

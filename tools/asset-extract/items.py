@@ -1,0 +1,80 @@
+"""Extracts the item templates registered in FastResourcesDatabase (InventoryItemLoader's source).
+
+Layout of items.json (consumed by crates/sl-world):
+  items  one entry per ItemBase prefab, in database order:
+           item_type, script, prefab, category, tier_flags,
+           fields   scalar (and scalar list) serialized fields of the item script,
+           pickup   the PickupDropModel prefab: its script, name, network asset id and fields
+
+Weights that are computed in code (constants, firearms, ammo, keycards) are resolved elsewhere;
+see tools/schema-extract (item_weights) and the oracle item dump.
+"""
+
+from __future__ import annotations
+
+SCRIPT_FAST_RESOURCES = "FastResources.FastResourcesDatabase"
+ITEM_BASE_TYPE_NAME = "InventorySystem.Items.ItemBase, Assembly-CSharp"
+
+
+def extract_items(ex) -> dict:
+    env = ex.load("resources.assets")
+    found = [(obj, ex.typetree(obj, script)) for _, obj, script in ex.monobehaviours(env, {SCRIPT_FAST_RESOURCES})]
+    if len(found) != 1:
+        raise RuntimeError(f"expected one FastResourcesDatabase, found {len(found)}")
+    db_obj, db = found[0]
+    pair = next((p for p in db["_resources"] if p["TypeName"] == ITEM_BASE_TYPE_NAME), None)
+    if pair is None:
+        raise RuntimeError("FastResourcesDatabase has no ItemBase entry")
+
+    items = []
+    for ref in pair["Resources"]:
+        reader = ex.pptr(db_obj, ref).deref()
+        script = ex.script_name(reader)
+        tree = ex.typetree(reader, script)
+        go = reader.read().m_GameObject.read()
+        items.append({
+            "item_type": tree["ItemTypeId"],
+            "script": script,
+            "prefab": go.m_Name,
+            "category": tree["Category"],
+            "tier_flags": tree["TierFlags"],
+            "fields": {k: v for k, v in tree.items() if _is_scalar_field(k, v)},
+            "pickup": _pickup(ex, reader, tree.get("PickupDropModel")),
+            "keycard_extra_weight": _keycard_extra_weight(ex, reader, tree.get("<KeycardGfx>k__BackingField")),
+        })
+    return {"items": items}
+
+
+def _is_scalar_field(key: str, value) -> bool:
+    if key.startswith("m_") or key in ("ItemTypeId", "Category", "TierFlags"):
+        return False
+    if isinstance(value, list):
+        return all(isinstance(v, (bool, int, float, str)) for v in value)
+    return isinstance(value, (bool, int, float, str))
+
+
+def _pickup(ex, owner, ref: dict | None) -> dict | None:
+    if not ref or ref["m_PathID"] == 0:
+        return None
+    reader = ex.pptr(owner, ref).deref()
+    go = reader.read().m_GameObject.read()
+    asset_id = None
+    for comp in go.m_Component:
+        r = comp.component.deref()
+        if r.type.name == "MonoBehaviour" and ex.script_name(r) == "Mirror.NetworkIdentity":
+            asset_id = ex.typetree(r, "Mirror.NetworkIdentity")["_assetId"]
+    tree = ex.typetree(reader, ex.script_name(reader))
+    return {
+        "script": ex.script_name(reader),
+        "prefab": go.m_Name,
+        "asset_id": asset_id,
+        "fields": {k: v for k, v in tree.items() if _is_scalar_field(k, v)},
+    }
+
+
+def _keycard_extra_weight(ex, owner, ref: dict | None) -> float | None:
+    """`KeycardGfx.ExtraWeight` of a keycard's graphics (keycard weight is 0.01 + this)."""
+    if not ref or ref["m_PathID"] == 0:
+        return None
+    reader = ex.pptr(owner, ref).deref()
+    return ex.typetree(reader, ex.script_name(reader))["<ExtraWeight>k__BackingField"]

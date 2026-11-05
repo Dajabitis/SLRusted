@@ -24,6 +24,10 @@ namespace SLOracle;
 /// Environment variables:
 ///   SLORACLE_OUT      output directory (default: %AppData%/SCP Secret Laboratory/SLOracle)
 ///   SLORACLE_COLLECT  if set to N > 0, restarts the round after each dump until N layouts are collected
+///   SLORACLE_QUIT     if set to 1, shuts the server (and LocalAdmin) down once dumping is finished
+///
+/// The item templates (InventoryItemLoader.AvailableItems) are dumped to items.json on the first
+/// map generation.
 /// </summary>
 public sealed class OraclePlugin : Plugin
 {
@@ -38,12 +42,15 @@ public sealed class OraclePlugin : Plugin
 
     private string _outDir = "";
     private int _collectTarget;
+    private bool _quitWhenDone;
+    private bool _itemsDumped;
 
     public override void Enable()
     {
         _outDir = Environment.GetEnvironmentVariable("SLORACLE_OUT")
                   ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SCP Secret Laboratory", "SLOracle");
         int.TryParse(Environment.GetEnvironmentVariable("SLORACLE_COLLECT"), out _collectTarget);
+        _quitWhenDone = Environment.GetEnvironmentVariable("SLORACLE_QUIT") == "1";
         Directory.CreateDirectory(_outDir);
         ServerEvents.MapGenerated += OnMapGenerated;
         Logger.Info($"SLOracle enabled, writing to {_outDir}" + (_collectTarget > 0 ? $", collecting {_collectTarget} layouts" : ""));
@@ -61,6 +68,13 @@ public sealed class OraclePlugin : Plugin
                 string path = Path.Combine(_outDir, $"map_{seed}.json");
                 File.WriteAllText(path, DumpMap(seed));
                 Logger.Info($"SLOracle: dumped seed {seed} -> {path}");
+                if (!_itemsDumped)
+                {
+                    string itemsPath = Path.Combine(_outDir, "items.json");
+                    File.WriteAllText(itemsPath, DumpItems());
+                    _itemsDumped = true;
+                    Logger.Info($"SLOracle: dumped item templates -> {itemsPath}");
+                }
             }
             catch (Exception e)
             {
@@ -69,7 +83,16 @@ public sealed class OraclePlugin : Plugin
             }
 
             if (_collectTarget > 0 && Directory.GetFiles(_outDir, "map_*.json").Length < _collectTarget)
+            {
                 RoundRestart.InitiateRoundRestart();
+            }
+            else if (_quitWhenDone)
+            {
+                Logger.Info("SLOracle: done, shutting down");
+                // Same as the `quit` command: tell LocalAdmin not to restart us, then quit.
+                ServerConsole.AddOutputEntry(default(ServerOutput.ExitActionShutdownEntry));
+                Shutdown.Quit();
+            }
         });
     }
 
@@ -126,6 +149,44 @@ public sealed class OraclePlugin : Plugin
         return json.ToString();
     }
 
+    private static string DumpItems()
+    {
+        var json = new JsonWriter();
+        json.BeginObject();
+        json.Key("game_version").String(GameCore.Version.VersionString);
+        json.Key("items").BeginArray();
+        foreach (var item in InventorySystem.InventoryItemLoader.AvailableItems.Values.OrderBy(i => (int)i.ItemTypeId))
+        {
+            json.BeginObject();
+            json.Key("item_type").Number((int)item.ItemTypeId);
+            json.Key("name").String(item.ItemTypeId.ToString());
+            json.Key("script").String(item.GetType().FullName);
+            json.Key("prefab").String(item.gameObject.name);
+            json.Key("category").Number((int)item.Category);
+            json.Key("tier_flags").Number((int)item.TierFlags);
+            json.Key("weight").Float(item.Weight);
+            var pickup = item.PickupDropModel;
+            if (pickup == null)
+            {
+                json.Key("pickup").String(null);
+            }
+            else
+            {
+                json.Key("pickup").BeginObject();
+                json.Key("script").String(pickup.GetType().FullName);
+                json.Key("prefab").String(pickup.gameObject.name);
+                json.Key("asset_id").Number(pickup.netIdentity.assetId);
+                if (pickup is InventorySystem.Items.Firearms.Ammo.AmmoPickup ammo)
+                    json.Key("saved_ammo").Number(ammo.SavedAmmo);
+                json.EndObject();
+            }
+            json.EndObject();
+        }
+        json.EndArray();
+        json.EndObject();
+        return json.ToString();
+    }
+
     /// <summary>Minimal JSON writer, to avoid depending on the game's serializers.</summary>
     private sealed class JsonWriter
     {
@@ -167,7 +228,7 @@ public sealed class OraclePlugin : Plugin
             Key("rotation").BeginArray().Float(r.x).Float(r.y).Float(r.z).Float(r.w).EndArray();
         }
 
-        private JsonWriter Float(float f) { BeforeValue(); _sb.Append(f.ToString("R", CultureInfo.InvariantCulture)); return this; }
+        public JsonWriter Float(float f) { BeforeValue(); _sb.Append(f.ToString("R", CultureInfo.InvariantCulture)); return this; }
 
         private void BeforeValue()
         {

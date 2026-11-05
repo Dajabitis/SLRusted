@@ -18,10 +18,10 @@ emulates it.
 
 | Path | What |
 |---|---|
-| `crates/` | Rust workspace (see PLAN.md §3.2). Implemented so far: `mirror-proto` (stable hashes), `sl-mapgen` (facility layout: rooms, their networked objects and room connectors, matching the official server) |
+| `crates/` | Rust workspace (see PLAN.md §3.2). Implemented so far: `mirror-proto` (stable hashes), `sl-world` (item templates), `sl-mapgen` (facility layout: rooms, their networked objects and room connectors, matching the official server) |
 | `tools/schema-extract` | C#/Mono.Cecil: game DLLs → `data/schema/schema.json` (messages, ids, SyncVars, RPC hashes, enums) |
-| `tools/asset-extract` | Python/UnityPy: game assets → `data/world/` (scene identities, network prefabs, rooms, `mapgen.json` with atlases and generator settings) |
-| `tools/oracle-plugin` | LabApi plugin for the **official** server: dumps generated maps for differential tests |
+| `tools/asset-extract` | Python/UnityPy: game assets → `data/world/` (scene identities, network prefabs, rooms, `mapgen.json` with atlases and generator settings, `items.json` with item templates) |
+| `tools/oracle-plugin` | LabApi plugin for the **official** server: dumps generated maps and the item templates for differential tests |
 | `tools/random-vectors` | Generates `System.Random` reference vectors from the real .NET runtime |
 
 ## Generating local data
@@ -44,7 +44,8 @@ tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/
 dotnet build -c Release tools/oracle-plugin -p:SlManaged="$SL/SCPSL_Data/Managed"
 # copy tools/oracle-plugin/bin/Release/net48/SLOracle.dll to
 #   %AppData%/SCP Secret Laboratory/LabAPI/plugins/global/
-# optional: SLORACLE_OUT=<dir>, SLORACLE_COLLECT=<N> (restart rounds until N maps are dumped)
+# optional: SLORACLE_OUT=<dir>, SLORACLE_COLLECT=<N> (restart rounds until N maps are dumped),
+#           SLORACLE_QUIT=1 (shut the server and LocalAdmin down when done)
 ```
 
 ## Tests
@@ -60,5 +61,8 @@ Tests that need locally generated data are skipped when it is absent:
 - `sl-mapgen` checks structure placement (lockers, pedestals, generators, workstations) by rules
   and by per-map averages against the official server, since the game places them with an
   unseeded random generator.
+
+- `sl-world` compares the available item templates (type, class, category, tier, pickup prefab,
+  weight) with the official server's `InventoryItemLoader`.
 
 Print the layout for a seed: `cargo run -p sl-mapgen --example layout -- <seed>`.
