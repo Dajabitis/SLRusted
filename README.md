@@ -83,6 +83,6 @@ Tests that need locally generated data are skipped when it is absent:
   Server and verifies it with the master key extracted from the game.
 
 - `mirror-proto` compares its encodings (var ints, strings, arrays, nullables, vectors, batches,
-  packed messages) byte for byte with the game's Mirror.dll (`tests/fixtures/mirror_vectors.json`).
+  Mirror's own messages, SyncVar and `SyncList` state, component safety bytes) byte for byte with the game's Mirror.dll (`tests/fixtures/mirror_vectors.json`).
 
 Print the layout for a seed: `cargo run -p sl-mapgen --example layout -- <seed>`.

@@ -1,7 +1,14 @@
 //! Encodings compared byte for byte with the game's own Mirror.dll
 //! (`tests/fixtures/mirror_vectors.json`, from `tools/litenet-harness mirror-vectors`).
 
-use mirror_proto::{Batcher, NetworkReader, NetworkWriter, message_id, pack, unbatch, unpack};
+use mirror_proto::component::{
+    ComponentState, ListChange, SyncList, SyncVars, serialize_component,
+};
+use mirror_proto::messages::SceneOperation;
+use mirror_proto::{
+    Batcher, Message, NetworkReader, NetworkWriter, RemoteCall, Spawn, message_id, pack, unbatch,
+    unpack,
+};
 
 fn fixture() -> serde_json::Value {
     serde_json::from_str(include_str!("fixtures/mirror_vectors.json")).unwrap()
@@ -116,4 +123,125 @@ fn packed_message_matches_mirror() {
     let (id, rest) = unpack(&packed).unwrap();
     assert_eq!(id, message_id("Mirror.NetworkPingMessage"));
     assert_eq!(rest, payload.as_bytes());
+}
+
+fn primitive_toy() -> ComponentState {
+    let enc = |f: &dyn Fn(&mut NetworkWriter)| {
+        let mut w = NetworkWriter::new();
+        f(&mut w);
+        w.into_bytes()
+    };
+    let values = vec![
+        enc(&|w| {
+            w.write_vector3([1.0, 2.0, 3.0]);
+        }),
+        enc(&|w| {
+            w.write_quaternion([0.0, 0.0, 0.0, 1.0]);
+        }),
+        enc(&|w| {
+            w.write_vector3([1.0; 3]);
+        }),
+        vec![60],
+        vec![1],
+        enc(&|w| {
+            w.write_i32(2); // PrimitiveType.Cylinder
+        }),
+        enc(&|w| {
+            w.write_f32(0.5)
+                .write_f32(0.25)
+                .write_f32(1.0)
+                .write_f32(1.0);
+        }),
+        vec![3],
+    ];
+    ComponentState::new(SyncVars::new(vec![5, 3], values), 0)
+}
+
+#[test]
+fn component_state_matches_mirror() {
+    let f = fixture();
+    let mut toy = primitive_toy();
+    let mut all = NetworkWriter::new();
+    toy.sync_vars.serialize(&mut all, true);
+    assert_eq!(hex(all.as_bytes()), f["toy_all_hex"].as_str().unwrap());
+
+    // The game's SetSyncVarDirtyBit(2 | 0x40) marks Rotation and MaterialColor.
+    toy.sync_vars.set_dirty_bits(2 | 0x40);
+    let mut delta = NetworkWriter::new();
+    serialize_component(&toy, &mut delta, false);
+    assert_eq!(hex(delta.as_bytes()), f["toy_delta_hex"].as_str().unwrap());
+}
+
+#[test]
+fn sync_list_matches_mirror() {
+    let f = fixture();
+    let s = |v: &str| {
+        let mut w = NetworkWriter::new();
+        w.write_string(Some(v));
+        w.into_bytes()
+    };
+    let mut list = SyncList::default();
+    list.apply(ListChange::Add(s("a")));
+    list.apply(ListChange::Add(s("bc")));
+    list.apply(ListChange::Insert(0, s("z")));
+    list.apply(ListChange::RemoveAt(1));
+    list.apply(ListChange::Set(0, s("y")));
+    let (mut all, mut delta) = (NetworkWriter::new(), NetworkWriter::new());
+    list.serialize_all(&mut all);
+    list.serialize_delta(&mut delta);
+    assert_eq!(hex(all.as_bytes()), f["list_all_hex"].as_str().unwrap());
+    assert_eq!(hex(delta.as_bytes()), f["list_delta_hex"].as_str().unwrap());
+    list.apply(ListChange::Clear);
+    let mut cleared = NetworkWriter::new();
+    list.serialize_delta(&mut cleared);
+    assert_eq!(
+        hex(cleared.as_bytes()),
+        f["list_cleared_hex"].as_str().unwrap()
+    );
+}
+
+#[test]
+fn core_messages_match_mirror() {
+    let ours = [
+        Message::Scene {
+            scene_name: Some("Facility".into()),
+            operation: SceneOperation::LoadAdditive,
+            custom_handling: true,
+        },
+        Message::Spawn(Spawn {
+            net_id: 77,
+            is_local_player: true,
+            is_owner: false,
+            scene_id: 0x1122334455667788,
+            asset_id: 0xDEADBEEF,
+            position: [1.0, 2.0, 3.0],
+            rotation: [0.0, 0.5, 0.0, 0.5],
+            scale: [1.0; 3],
+            payload: vec![1, 2, 3],
+        }),
+        Message::Rpc(RemoteCall {
+            net_id: 5,
+            component_index: 2,
+            function_hash: 0xABCD,
+            payload: vec![9],
+        }),
+        Message::ChangeOwner {
+            net_id: 6,
+            is_owner: true,
+            is_local_player: false,
+        },
+        Message::EntityState {
+            net_id: 8,
+            payload: vec![],
+        },
+        Message::Ready,
+        Message::ObjectDestroy { net_id: 99 },
+    ];
+    let theirs = fixture()["packed_hex"].as_array().unwrap().clone();
+    assert_eq!(ours.len(), theirs.len());
+    for (m, t) in ours.iter().zip(theirs) {
+        let t = t.as_str().unwrap();
+        assert_eq!(hex(&m.encode()), t, "{}", m.type_name());
+        assert_eq!(Message::decode(&unhex(t)).unwrap().as_ref(), Some(m));
+    }
 }
