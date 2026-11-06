@@ -15,6 +15,8 @@
 //                                     encrypted with the game's AES under each derived key
 //   litenet-harness central-verify <publickey.php response json file>
 //                                     the game's check of a token key against its master key
+//   litenet-harness mirror-vectors <out.json>
+//                                     reference encodings from the game's Mirror.dll
 //   litenet-harness aes-decrypt <key hex> <ciphertext hex>
 //                                     prints the plaintext hex, or "error"
 //
@@ -38,6 +40,7 @@ return args.FirstOrDefault() switch
     "auth-vectors" when args.Length == 2 => AuthVectors.Write(args[1]),
     "channel-vectors" when args.Length == 4 => AuthVectors.Channel(File.ReadAllText(args[1]), int.Parse(args[2]), args[3]),
     "central-verify" when args.Length == 2 => AuthVectors.CentralVerify(File.ReadAllText(args[1])),
+    "mirror-vectors" when args.Length == 2 => MirrorVectors.Write(args[1]),
     "aes-decrypt" when args.Length == 3 => AuthVectors.AesDecrypt(Convert.FromHexString(args[1]), Convert.FromHexString(args[2])),
     "ecdsa-verify" when args.Length == 4 => AuthVectors.Verify(File.ReadAllText(args[1]), args[2], Convert.FromHexString(args[3])),
     _ => Harness.Usage(),

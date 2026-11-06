@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Runs the game's own LiteNetLib (inside Assembly-CSharp) as a reference peer for the Rust
-       transport tests. Nothing else of the game is executed. -->
+  <!-- Runs pieces of the game's own code (LiteNetLib, cryptography, Mirror serialization from the
+       managed DLLs) as references for the Rust tests. Nothing else of the game is executed. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
@@ -10,6 +10,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="Assembly-CSharp" HintPath="$(SlManaged)\Assembly-CSharp.dll" Private="false" />
+    <Reference Include="Mirror" HintPath="$(SlManaged)\Mirror.dll" Private="false" />
+    <Reference Include="UnityEngine.CoreModule" HintPath="$(SlManaged)\UnityEngine.CoreModule.dll" Private="false" />
     <Reference Include="BouncyCastle.Cryptography" HintPath="$(SlManaged)\BouncyCastle.Cryptography.dll" Private="false" />
   </ItemGroup>
 </Project>
