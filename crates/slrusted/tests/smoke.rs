@@ -41,7 +41,12 @@ fn client_joins_the_server_binary() {
         eprintln!("skipped: extracted data missing");
         return;
     }
-    let port = 40000 + (std::process::id() % 20000) as u16;
+    // A port that is free right now: bind to port 0 and let the system pick one.
+    let port = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
     let child = Command::new(env!("CARGO_BIN_EXE_slrusted"))
         .args([
             "--offline",
