@@ -7,3 +7,5 @@ tools/**/bin/
 tools/**/obj/
 tools/**/.venv/
 __pycache__/
+# The server's local configuration (created on first start).
+/slrusted.toml

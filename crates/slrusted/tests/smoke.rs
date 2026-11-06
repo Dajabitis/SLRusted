@@ -47,8 +47,15 @@ fn client_joins_the_server_binary() {
         .local_addr()
         .unwrap()
         .port();
+    // A config of its own (created with the defaults), listening on loopback only.
+    let config = std::env::temp_dir().join(format!("slrusted-smoke-{port}.toml"));
+    let _ = std::fs::remove_file(&config);
     let child = Command::new(env!("CARGO_BIN_EXE_slrusted"))
+        .arg("--config")
+        .arg(&config)
         .args([
+            "--bind",
+            "127.0.0.1",
             "--offline",
             "--port",
             &port.to_string(),

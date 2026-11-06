@@ -12,6 +12,7 @@ litenet = { path = "../litenet" }
 mirror-proto = { path = "../mirror-proto" }
 rand = { workspace = true }
 serde_json = { workspace = true }
+sl-config = { path = "../sl-config" }
 sl-auth = { path = "../sl-auth" }
 sl-crypto = { path = "../sl-crypto" }
 sl-game = { path = "../sl-game" }

@@ -25,6 +25,7 @@ use sl_auth::central::{
 use sl_auth::preauth::{
     BanDetails, Decision, Preauth, PreauthConfig, Preauthenticated, ServerView,
 };
+use sl_config::Config;
 use sl_game::auth::{AuthSettings, Authentication, ConnectionInfo, FIXED_DELTA_TIME};
 use sl_game::doors::{Doors, Interactor};
 use sl_game::inventory::{Inventories, ItemData};
@@ -44,47 +45,61 @@ use sl_net::{ConnectionId, ServerConfig, ServerEvent};
 use sl_proto::{Schema, Templates};
 
 const SEED_MESSAGE: &str = "MapGeneration.SeedSynchronizer+SeedMessage";
-const USAGE: &str = "usage: slrusted [--port N] [--data DIR] [--seed N] [--slots N] [--tickrate N] [--title TEXT] [--offline]";
+const USAGE: &str =
+    "usage: slrusted [--config FILE] [--bind IP] [--port N] [--data DIR] [--seed N] [--slots N] \
+[--tickrate N] [--title TEXT] [--offline]
 
-struct Args {
-    port: u16,
-    data: PathBuf,
-    seed: Option<i32>,
-    slots: u16,
-    tickrate: u32,
-    online: bool,
-    scene: SceneConfig,
-}
+Settings come from the config file (slrusted.toml by default, created with every setting
+documented when missing); the flags override it.";
 
-fn parse_args() -> Result<Args, String> {
-    let mut args = Args {
-        port: 7777,
-        data: PathBuf::from("data"),
-        seed: None,
-        slots: 20,
-        tickrate: 60,
-        online: true,
-        scene: SceneConfig::default(),
-    };
-    let mut it = std::env::args().skip(1);
+/// The configuration file, then command line overrides.
+fn load_config() -> Result<Config, Box<dyn Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("{USAGE}");
+        std::process::exit(0);
+    }
+    let mut path = PathBuf::from("slrusted.toml");
+    let mut overrides = Vec::new();
+    let mut it = args.into_iter();
     while let Some(arg) = it.next() {
-        let mut value = || {
-            it.next()
-                .ok_or_else(|| format!("{arg} needs a value\n{USAGE}"))
-        };
-        let bad = |e: std::num::ParseIntError| format!("{e}\n{USAGE}");
-        match arg.as_str() {
-            "--port" => args.port = value()?.parse().map_err(bad)?,
-            "--data" => args.data = PathBuf::from(value()?),
-            "--seed" => args.seed = Some(value()?.parse().map_err(bad)?),
-            "--slots" => args.slots = value()?.parse().map_err(bad)?,
-            "--tickrate" => args.tickrate = value()?.parse().map_err(bad)?,
-            "--title" => args.scene.player_list_title = value()?,
-            "--offline" => args.online = false,
+        if arg == "--offline" {
+            overrides.push((arg, String::new()));
+            continue;
+        }
+        let value = it
+            .next()
+            .ok_or_else(|| format!("{arg} needs a value\n{USAGE}"))?;
+        if arg == "--config" {
+            path = PathBuf::from(value);
+        } else {
+            overrides.push((arg, value));
+        }
+    }
+    let (mut config, created) = Config::load_or_create(&path)?;
+    if created {
+        log(format!(
+            "created {} with the default settings",
+            path.display()
+        ));
+    } else {
+        log(format!("loaded {}", path.display()));
+    }
+    let bad = |flag: &str, e: &dyn std::fmt::Display| format!("{flag}: {e}\n{USAGE}");
+    for (flag, value) in overrides {
+        match flag.as_str() {
+            "--bind" => config.network.bind = value.parse().map_err(|e| bad(&flag, &e))?,
+            "--port" => config.network.port = value.parse().map_err(|e| bad(&flag, &e))?,
+            "--slots" => config.network.slots = value.parse().map_err(|e| bad(&flag, &e))?,
+            "--tickrate" => config.network.tickrate = value.parse().map_err(|e| bad(&flag, &e))?,
+            "--offline" => config.network.online = false,
+            "--data" => config.world.data = PathBuf::from(value),
+            "--seed" => config.world.seed = value.parse().map_err(|e| bad(&flag, &e))?,
+            "--title" => config.lobby.player_list_title = value,
             _ => return Err(USAGE.into()),
         }
     }
-    Ok(args)
+    Ok(config)
 }
 
 fn log(text: impl AsRef<str>) {
@@ -243,11 +258,11 @@ fn main() {
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
-    let args = parse_args()?;
+    let config = load_config()?;
     log(format!("slrusted {}", env!("CARGO_PKG_VERSION")));
 
-    let schema = Arc::new(Schema::load(&args.data.join("schema/schema.json"))?);
-    let templates = Templates::load(&schema, &args.data.join("world/identities.json"))?;
+    let schema = Arc::new(Schema::load(&config.world.data.join("schema/schema.json"))?);
+    let templates = Templates::load(&schema, &config.world.data.join("world/identities.json"))?;
     log(format!(
         "loaded the schema of SCP:SL {} and {} networked object templates",
         schema.game_version.as_deref().unwrap_or("?"),
@@ -258,12 +273,12 @@ fn run() -> Result<(), Box<dyn Error>> {
     // cached one is used at once; a fresh one is fetched in the background.
     let mut token_key = None;
     let mut key_updates = None;
-    if args.online {
+    if config.network.online {
         let master = schema
             .central_master_key_pem
             .clone()
             .ok_or("the schema has no Central Server master key")?;
-        match load_cached_key(&args.data, &master) {
+        match load_cached_key(&config.world.data, &master) {
             Some(key) => {
                 log(format!(
                     "cached Central Server token key SHA-256 {}",
@@ -275,21 +290,20 @@ fn run() -> Result<(), Box<dyn Error>> {
                 log("no cached Central Server key; players can authenticate once it is downloaded")
             }
         }
-        key_updates = Some(spawn_key_refresh(master, args.data.clone()));
+        key_updates = Some(spawn_key_refresh(master, config.world.data.clone()));
     } else {
         log("offline mode: players are not authenticated");
     }
 
-    let seed = args
-        .seed
-        .filter(|s| *s >= 1)
+    let seed = config
+        .seed()
         .unwrap_or_else(|| rand::thread_rng().gen_range(1..i32::MAX));
     log(format!("map seed {seed}"));
 
-    let bind: SocketAddr = ([0, 0, 0, 0], args.port).into();
+    let bind = config.bind_address();
     let server_config = ServerConfig {
-        send_rate: args.tickrate,
-        max_connections: args.slots as usize,
+        send_rate: config.network.tickrate,
+        max_connections: config.network.slots as usize,
         ..Default::default()
     };
     let mut driver = NetDriver::bind(bind, TransportConfig::default(), server_config)?;
@@ -297,12 +311,15 @@ fn run() -> Result<(), Box<dyn Error>> {
         driver.mirror.register(id);
     }
 
+    let scene_config = SceneConfig {
+        player_list_title: config.lobby.player_list_title.clone(),
+    };
     let mut world = World::new();
     let now = driver.now();
     let scene = spawn_scene_objects(
         &schema,
         &templates.scene,
-        &args.scene,
+        &scene_config,
         &mut world,
         &mut driver.mirror,
         now,
@@ -311,7 +328,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     // The facility: the client generates the same rooms from the seed; the server spawns their
     // networked objects and the room connectors.
-    let mapgen = MapGenData::load(args.data.join("world/mapgen.json"))?;
+    let mapgen = MapGenData::load(config.world.data.join("world/mapgen.json"))?;
     let facility = MapGenerator::new(&mapgen)?.generate(seed);
     for warning in &facility.warnings {
         log(format!("map generation: {warning}"));
@@ -341,7 +358,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     ));
 
     let player_config = PlayerConfig {
-        slots: args.slots,
+        slots: config.network.slots,
         ..Default::default()
     };
     let factory = PlayerFactory::new(schema.clone(), &templates, player_config, 0)?;
@@ -351,7 +368,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     players.spawn_host(&mut world, &mut driver.mirror, now)?;
 
     let roles: Vec<HumanRoleData> = serde_json::from_str(&std::fs::read_to_string(
-        args.data.join("world/roles.json"),
+        config.world.data.join("world/roles.json"),
     )?)?;
     let spawnpoints = RoleSpawnpoints::new(&roles, &facility, &mut rand::thread_rng());
     let round_start = templates
@@ -365,16 +382,21 @@ fn run() -> Result<(), Box<dyn Error>> {
         waypoints.len()
     ));
     let mut session = Session::new(
-        SessionConfig::default(),
+        SessionConfig {
+            team_queue: config.roles.team_queue.clone(),
+            allow_scp_overflow: config.roles.allow_scp_overflow,
+            lobby_waiting_time: config.lobby.waiting_time,
+            late_join_time: config.roles.late_join_time,
+        },
         schema.clone(),
         spawnpoints,
         waypoints,
         round_start,
-        args.slots as usize,
+        config.network.slots as usize,
     );
-    session.set_tickrate(args.tickrate);
+    session.set_tickrate(config.network.tickrate);
     let item_data = ItemData::parse(&std::fs::read_to_string(
-        args.data.join("world/items.json"),
+        config.world.data.join("world/items.json"),
     )?)?;
     log(format!("{} keycards", item_data.keycard_permissions.len()));
     session.set_inventories(Inventories::new(item_data));
@@ -382,12 +404,18 @@ fn run() -> Result<(), Box<dyn Error>> {
     let console = spawn_console();
 
     let auth_settings = AuthSettings {
-        online_mode: args.online,
+        online_mode: config.network.online,
+        timeout: config.authentication.timeout,
+        use_global_bans: config.authentication.use_global_bans,
+        enforce_same_ip: config.authentication.enforce_same_ip,
+        skip_enforcement_for_local: config.authentication.skip_enforcement_for_local,
+        allow_same_account: config.authentication.same_account_joining,
         ..Default::default()
     };
     let mut auth = Authentication::new(auth_settings, token_key.clone());
     let preauth_config = PreauthConfig {
-        online_mode: args.online,
+        online_mode: config.network.online,
+        use_global_bans: config.authentication.use_global_bans,
         ..Default::default()
     };
     let mut preauth = Preauth::new(preauth_config, token_key);
@@ -413,8 +441,8 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut last_frame = now;
     let mut last_tick = Instant::now();
     log(format!(
-        "listening on UDP port {} ({} slots, tickrate {})",
-        args.port, args.slots, args.tickrate
+        "listening on UDP {} ({} slots, tickrate {})",
+        bind, config.network.slots, config.network.tickrate
     ));
     log("waiting for players... (console: forcestart, forceclass, players, help, quit)");
 
@@ -497,7 +525,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 
         let view = View {
             peers: addresses.len(),
-            slots: args.slots as usize,
+            slots: config.network.slots as usize,
         };
         let mut frame = Frame {
             preauth: &mut preauth,
@@ -543,7 +571,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                             auth.on_player_added(conn, info);
                             session.on_player_added(conn);
                             join_order.push(conn);
-                            if !args.online {
+                            if !config.network.online {
                                 // PlayerAuthenticationManager.Start: offline players are ready clients.
                                 if let Some(l) = session.on_ready_client(
                                     conn,
@@ -684,7 +712,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             .iter()
             .filter_map(|c| match auth.user_id(*c) {
                 Some(u) => Some((*c, u.to_owned())),
-                None if !args.online => Some((*c, format!("ID_Offline_{c}"))),
+                None if !config.network.online => Some((*c, format!("ID_Offline_{c}"))),
                 None => None,
             })
             .collect();

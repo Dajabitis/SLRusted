@@ -44,8 +44,14 @@ tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/
 Needs `data/schema/schema.json` and `data/world/identities.json` (see above).
 
 ```sh
-cargo run --release -p slrusted -- [--port 7777] [--data data] [--seed N] [--slots 20] [--tickrate 60] [--title TEXT] [--offline]
+cargo run --release -p slrusted -- [--config slrusted.toml] [--bind IP] [--port N] [--data DIR] [--seed N] [--slots N] [--tickrate N] [--title TEXT] [--offline]
 ```
+
+Settings live in `slrusted.toml` (created with every setting documented on the first start):
+the listening address (`bind`: `0.0.0.0`, `127.0.0.1`, an interface's address, or `::` for
+IPv6), port, slots, tickrate, online mode, data directory, seed, lobby countdown, player list
+title, team queue, SCP overflow, late joining and authentication settings. Command line flags
+override the file.
 
 The server authenticates players with the Central Server's token key. The last verified key is
 cached in `data/cache/` (checked against the master key again when loaded), so the server
