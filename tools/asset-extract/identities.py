@@ -79,6 +79,16 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                         "require_all": bool(policy.get("RequireAll")),
                         "cooldown": tree.get("_cooldownDuration", 0.0),
                     }
+                    sequence = tree.get("<SequenceCtrl>k__BackingField")
+                    if isinstance(sequence, dict):
+                        # CheckpointDoor: its sequence timings and sub doors (by object name).
+                        entry["door"]["open_loop_time"] = sequence.get("<OpenLoopTime>k__BackingField", 0.0)
+                        entry["door"]["warning_time"] = sequence.get("<WarningTime>k__BackingField", 0.0)
+                        names = []
+                        for ref in tree.get("<SubDoors>k__BackingField") or []:
+                            if ref and ref.get("m_PathID"):
+                                names.append(ex.pptr(reader, ref).deref().read().m_GameObject.read().m_Name)
+                        entry["door"]["sub_doors"] = names
                 if script == SCRIPT_EFFECTS:
                     entry["effects"] = _effects(ex, ex.pptr(reader, tree["effectsGameObject"]).read())
             result.append(entry)

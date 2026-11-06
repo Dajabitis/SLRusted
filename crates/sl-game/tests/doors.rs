@@ -82,7 +82,7 @@ fn doors_open_close_and_deny() {
         ),
         Interaction::Ignored
     );
-    doors.update(2.0);
+    doors.update(&mut world, 2.0);
     assert_eq!(
         doors.interact(
             &mut world,
@@ -99,7 +99,7 @@ fn doors_open_close_and_deny() {
     );
     // Out of reach, or dead.
     let far = [point[0] + 10.0, point[1], point[2]];
-    doors.update(2.0);
+    doors.update(&mut world, 2.0);
     assert_eq!(
         doors.interact(
             &mut world,
@@ -185,4 +185,59 @@ fn doors_open_close_and_deny() {
         9.0,
     );
     assert_eq!(opened, Interaction::Opened(locked));
+
+    // A checkpoint (Checkpoints | ScpOverride) with the guard's keycard: the gate and its sub
+    // doors open, stay open, warn, then close.
+    let (gate, collider, point) = doors.interaction_points(1 | 1024)[0];
+    let guard_card = Interactor {
+        position: point,
+        alive: true,
+        permissions: guard,
+    };
+    assert_eq!(
+        doors.interact(
+            &mut world,
+            &mut server,
+            &command(gate, collider),
+            guard_card,
+            10.0
+        ),
+        Interaction::Opened(gate)
+    );
+    doors.update(&mut world, 0.02);
+    assert_eq!(doors.checkpoint_sequence(gate), Some(1), "Granted");
+    assert!(
+        doors.target_states(&world, gate).iter().all(|s| *s),
+        "every sub door opens"
+    );
+    // Busy while the sequence runs.
+    assert_eq!(
+        doors.interact(
+            &mut world,
+            &mut server,
+            &command(gate, collider),
+            guard_card,
+            10.1
+        ),
+        Interaction::Ignored
+    );
+    let mut t = 0.0;
+    let mut seen = vec![1];
+    while t < 12.0 {
+        doors.update(&mut world, 0.1);
+        t += 0.1;
+        let s = doors.checkpoint_sequence(gate).unwrap();
+        if seen.last() != Some(&s) {
+            seen.push(s);
+        }
+    }
+    assert_eq!(
+        seen,
+        vec![1, 2, 3, 0],
+        "Granted, OpenLoop, ClosingWarning, Idle"
+    );
+    assert!(
+        doors.target_states(&world, gate).iter().all(|s| !*s),
+        "everything closes again"
+    );
 }

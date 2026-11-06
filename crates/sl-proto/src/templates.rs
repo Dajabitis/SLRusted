@@ -35,11 +35,18 @@ struct RawBehaviour {
 }
 
 /// A door's serialized settings (`DoorVariant.RequiredPermissions`, `BasicDoor._cooldownDuration`).
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct DoorData {
     pub permissions: u16,
     pub require_all: bool,
     pub cooldown: f32,
+    /// CheckpointDoor: `SequenceCtrl` timings and the sub doors' object names.
+    #[serde(default)]
+    pub open_loop_time: f32,
+    #[serde(default)]
+    pub warning_time: f32,
+    #[serde(default)]
+    pub sub_doors: Vec<String>,
 }
 
 /// The interactable an `InteractableCollider` belongs to.
@@ -300,6 +307,6 @@ fn behaviour(
         unset,
         sync_vars: names,
         effects: raw.effects.clone(),
-        door: raw.door,
+        door: raw.door.clone(),
     })
 }

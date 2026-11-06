@@ -673,7 +673,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             auth.fixed_update(&players, &world, &mut driver.mirror, now);
         }
         players.update(&mut world, now)?;
-        doors.update((now - last_frame) as f32);
+        doors.update(&mut world, (now - last_frame) as f32);
         last_frame = now;
         let ready_clients: Vec<(ConnectionId, String)> = join_order
             .iter()

@@ -46,6 +46,24 @@ struct Door {
     cooldown: f32,
     anim_cooldown: f32,
     denied_cooldown: f32,
+    /// Seconds since the door was last told to open, while it stays open.
+    open_for: Option<f32>,
+}
+
+/// `CheckpointDoor.SequenceState`.
+const IDLE: u8 = 0;
+const GRANTED: u8 = 1;
+const OPEN_LOOP: u8 = 2;
+const CLOSING_WARNING: u8 = 3;
+
+/// A checkpoint's `CheckpointSequenceController`.
+struct Checkpoint {
+    /// Component indices of the sub doors, in the same object.
+    sub_doors: Vec<usize>,
+    open_loop_time: f32,
+    warning_time: f32,
+    remaining: f32,
+    sequence: u8,
 }
 
 /// An interactable collider in the world.
@@ -82,6 +100,7 @@ pub struct Doors {
     doors: HashMap<(u32, usize), Door>,
     colliders: HashMap<u32, Vec<Collider>>,
     templates: HashMap<u32, ObjectTemplate>,
+    checkpoints: HashMap<(u32, usize), Checkpoint>,
     hash: u16,
 }
 
@@ -126,6 +145,7 @@ impl Doors {
             doors: HashMap::new(),
             colliders: HashMap::new(),
             templates: HashMap::new(),
+            checkpoints: HashMap::new(),
             hash: function_hash(CMD_SERVER_INTERACT),
         }
     }
@@ -145,7 +165,7 @@ impl Doors {
     ) {
         let mut any = false;
         for (i, b) in t.behaviours.iter().enumerate() {
-            let Some(d) = b.door else { continue };
+            let Some(d) = &b.door else { continue };
             any = true;
             self.doors.insert(
                 (net_id, i),
@@ -156,8 +176,33 @@ impl Doors {
                     cooldown: d.cooldown,
                     anim_cooldown: 0.0,
                     denied_cooldown: 0.0,
+                    open_for: None,
                 },
             );
+            if !d.sub_doors.is_empty() {
+                let prefix = format!("{}/", b.path);
+                let sub_doors = d
+                    .sub_doors
+                    .iter()
+                    .filter_map(|name| {
+                        t.behaviours.iter().position(|s| {
+                            s.door.is_some()
+                                && s.path.starts_with(&prefix)
+                                && s.path.rsplit('/').next() == Some(name.as_str())
+                        })
+                    })
+                    .collect();
+                self.checkpoints.insert(
+                    (net_id, i),
+                    Checkpoint {
+                        sub_doors,
+                        open_loop_time: d.open_loop_time,
+                        warning_time: d.warning_time,
+                        remaining: 0.0,
+                        sequence: IDLE,
+                    },
+                );
+            }
         }
         if !any {
             return;
@@ -213,6 +258,28 @@ impl Doors {
         out
     }
 
+    /// The sequence of the checkpoint on an object (`CheckpointDoor.CurSequence`).
+    pub fn checkpoint_sequence(&self, net_id: u32) -> Option<u8> {
+        self.checkpoints
+            .iter()
+            .find(|((n, _), _)| *n == net_id)
+            .map(|(_, c)| c.sequence)
+    }
+
+    /// `TargetState` of every door component of an object.
+    pub fn target_states(&self, world: &World, net_id: u32) -> Vec<bool> {
+        let mut keys: Vec<(u32, usize)> = self
+            .doors
+            .keys()
+            .copied()
+            .filter(|(n, _)| *n == net_id)
+            .collect();
+        keys.sort();
+        keys.into_iter()
+            .map(|k| self.target_state(world, k))
+            .collect()
+    }
+
     pub fn len(&self) -> usize {
         self.doors.len()
     }
@@ -222,10 +289,118 @@ impl Doors {
     }
 
     /// Timers (`Update`): animation and denial cooldowns.
-    pub fn update(&mut self, dt: f32) {
+    pub fn update(&mut self, world: &mut World, dt: f32) {
         for d in self.doors.values_mut() {
             d.anim_cooldown = (d.anim_cooldown - dt).max(0.0);
             d.denied_cooldown = (d.denied_cooldown - dt).max(0.0);
+            if let Some(t) = &mut d.open_for {
+                *t += dt;
+            }
+        }
+        let keys: Vec<(u32, usize)> = self.checkpoints.keys().copied().collect();
+        for key in keys {
+            self.update_checkpoint(world, key, dt);
+        }
+    }
+
+    fn target_state(&self, world: &World, (net_id, component): (u32, usize)) -> bool {
+        self.get_var(world, net_id, component, "TargetState")
+            .is_some_and(|b| b[0] != 0)
+    }
+
+    fn locks(&self, world: &World, (net_id, component): (u32, usize)) -> u16 {
+        self.get_var(world, net_id, component, "ActiveLocks")
+            .map_or(0, |b| u16::from_le_bytes([b[0], b[1]]))
+    }
+
+    /// `NetworkTargetState = value`; the animation then blocks interaction for its cooldown
+    /// (`TryApplyNewStateAnimation`).
+    fn set_target_state(
+        &mut self,
+        world: &mut World,
+        (net_id, component): (u32, usize),
+        value: bool,
+    ) {
+        if self.target_state(world, (net_id, component)) == value {
+            return;
+        }
+        self.set_var(world, net_id, component, "TargetState", vec![value as u8]);
+        if let Some(d) = self.doors.get_mut(&(net_id, component)) {
+            d.anim_cooldown = d.cooldown;
+            d.open_for = value.then_some(0.0);
+        }
+    }
+
+    /// `CheckpointSequenceController.UpdateSequence`.
+    fn update_checkpoint(&mut self, world: &mut World, key: (u32, usize), dt: f32) {
+        let (net_id, parent) = key;
+        let c = &self.checkpoints[&key];
+        let doors: Vec<(u32, usize)> = c
+            .sub_doors
+            .iter()
+            .map(|&s| (net_id, s))
+            .chain([key])
+            .collect();
+        let any_open = doors.iter().any(|d| self.target_state(world, *d));
+        let any_closed = doors.iter().any(|d| !self.target_state(world, *d));
+        let locks = doors.iter().fold(0, |l, d| l | self.locks(world, *d));
+        let can_close = lock_allows(locks, true);
+        // IsConsideredOpen: the animation has had its cooldown's worth of time to open.
+        let subs_open = c.sub_doors.iter().all(|&s| {
+            self.doors
+                .get(&(net_id, s))
+                .is_some_and(|d| d.open_for.is_some_and(|t| t >= d.cooldown))
+        });
+        let (sequence, mut remaining) = (c.sequence, c.remaining);
+        let mut set_all = None;
+        let next = if sequence == IDLE {
+            if any_open {
+                set_all = Some(true);
+                GRANTED
+            } else {
+                IDLE
+            }
+        } else if any_closed {
+            set_all = Some(false);
+            IDLE
+        } else {
+            match sequence {
+                GRANTED if subs_open => {
+                    remaining = c.open_loop_time;
+                    OPEN_LOOP
+                }
+                GRANTED => GRANTED,
+                OPEN_LOOP => {
+                    remaining -= dt;
+                    if remaining > 0.0 || !can_close {
+                        OPEN_LOOP
+                    } else {
+                        remaining = c.warning_time;
+                        CLOSING_WARNING
+                    }
+                }
+                _ if !can_close => OPEN_LOOP,
+                _ => {
+                    remaining -= dt;
+                    if remaining > 0.0 {
+                        CLOSING_WARNING
+                    } else {
+                        set_all = Some(false);
+                        IDLE
+                    }
+                }
+            }
+        };
+        if let Some(state) = set_all {
+            for d in &doors {
+                self.set_target_state(world, *d, state);
+            }
+        }
+        let c = self.checkpoints.get_mut(&key).unwrap();
+        c.remaining = remaining;
+        if c.sequence != next {
+            c.sequence = next;
+            self.set_var(world, net_id, parent, "_curSequence", vec![next]);
         }
     }
 
@@ -367,30 +542,41 @@ impl Doors {
             return Interaction::Locked(net_id);
         }
         // AllowInteracting.
-        let door = self.doors.get_mut(&(net_id, component)).unwrap();
+        let free = |s: usize| {
+            self.doors
+                .get(&(net_id, s))
+                .is_some_and(|d| d.anim_cooldown <= 0.0)
+        };
         let allowed = match kind {
-            Kind::Basic => door.anim_cooldown <= 0.0 && !destroyed,
-            Kind::Checkpoint => !destroyed,
+            Kind::Basic => free(component) && !destroyed,
+            // CheckpointDoor.AllowInteracting: idle, and every sub door free to move.
+            Kind::Checkpoint => {
+                !destroyed
+                    && self
+                        .checkpoints
+                        .get(&(net_id, component))
+                        .is_some_and(|c| c.sequence == IDLE && c.sub_doors.iter().all(|s| free(*s)))
+            }
             Kind::NoInteraction => false,
         };
         if !allowed {
             return Interaction::Ignored;
         }
         if can_open {
-            door.anim_cooldown = door.cooldown;
-            self.set_var(world, net_id, component, "TargetState", vec![!open as u8]);
+            self.set_target_state(world, (net_id, component), !open);
             return if open {
                 Interaction::Closed(net_id)
             } else {
                 Interaction::Opened(net_id)
             };
         }
+        let door = self.doors.get_mut(&(net_id, component)).unwrap();
         if door.denied_cooldown <= 0.0 {
             door.denied_cooldown = DENIED_COOLDOWN;
-            // PermissionsDenied: the beep, then the buttons show the player's permissions (none).
+            // PermissionsDenied: the beep, then the buttons show the player's permissions.
             self.rpc(world, server, (net_id, component), beep, Vec::new(), now);
             let mut w = NetworkWriter::new();
-            w.write_u16(0);
+            w.write_u16(held);
             self.rpc(
                 world,
                 server,
