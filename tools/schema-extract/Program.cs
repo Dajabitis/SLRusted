@@ -105,11 +105,13 @@ foreach (var (module, type) in allTypes)
     };
 
     var bitOffset = type.BaseType?.Resolve() is { } baseDef ? CountSyncVars(baseDef, syncVarCountCache) : 0;
+    var initializers = FieldInitializers(type);
     foreach (var f in type.Fields.Where(IsSyncVar))
     {
         var hook = f.CustomAttributes.First(a => a.AttributeType.FullName == "Mirror.SyncVarAttribute")
             .Fields.FirstOrDefault(a => a.Name == "hook").Argument.Value as string;
-        info.SyncVars.Add(new SyncVarInfo(f.Name, ClrName(f.FieldType), hook, 1UL << bitOffset++));
+        info.SyncVars.Add(new SyncVarInfo(f.Name, ClrName(f.FieldType), hook, 1UL << bitOffset++,
+            initializers.GetValueOrDefault(f.Name)));
     }
     foreach (var f in type.Fields.Where(f => !f.IsStatic && InheritsFrom(f.FieldType.Resolve(), "Mirror.SyncObject")))
         info.SyncObjects.Add(new FieldInfo(f.Name, ClrName(f.FieldType)));
@@ -245,6 +247,37 @@ static int StableHash(string text)
         foreach (char c in text) hash = hash * 31 + c;
         return hash;
     }
+}
+
+// Constant field initializers (`ldarg.0; <constant>; stfld`) in the instance constructors. Fields
+// whose initializer is not a plain constant are left out.
+static Dictionary<string, object?> FieldInitializers(TypeDefinition type)
+{
+    var result = new Dictionary<string, object?>();
+    foreach (var ctor in type.Methods.Where(m => m.IsConstructor && !m.IsStatic && m.HasBody))
+    {
+        foreach (var ins in ctor.Body.Instructions)
+        {
+            if (ins.OpCode != OpCodes.Stfld || ins.Operand is not FieldReference field || ins.Previous is not { } value) continue;
+            if (field.DeclaringType.FullName != type.FullName || value.Previous?.OpCode != OpCodes.Ldarg_0) continue;
+            var (known, constant) = value.OpCode.Code switch
+            {
+                Code.Ldc_I4_M1 => (true, (object?)-1),
+                >= Code.Ldc_I4_0 and <= Code.Ldc_I4_8 => (true, (int)(value.OpCode.Code - Code.Ldc_I4_0)),
+                Code.Ldc_I4_S => (true, (int)(sbyte)value.Operand),
+                Code.Ldc_I4 => (true, (int)value.Operand),
+                Code.Ldc_I8 => (true, (long)value.Operand),
+                Code.Ldc_R4 => (true, (float)value.Operand),
+                Code.Ldc_R8 => (true, (double)value.Operand),
+                Code.Ldstr => (true, (string)value.Operand),
+                Code.Ldnull => (true, null),
+                _ => (false, null),
+            };
+            if (known) result[field.Name] = constant;
+            else result.Remove(field.Name);
+        }
+    }
+    return result;
 }
 
 static Instruction? FindPrevious(Instruction from, Func<Instruction, bool> predicate)
@@ -487,7 +520,8 @@ sealed class EnumInfo
 }
 
 sealed record FieldInfo(string Name, string Type);
-sealed record SyncVarInfo(string Name, string Type, string? Hook, ulong DirtyBit);
+// Initializer: the constant the constructor assigns, if any (a null initializer is not written).
+sealed record SyncVarInfo(string Name, string Type, string? Hook, ulong DirtyBit, object? Initializer = null);
 sealed record WriteStep(string? Field, string Call);
 sealed record EnumValue(string Name, long Value);
 sealed record HolidayInfo(string Source, string DeclaredIn, string? Field = null, List<long>? Holidays = null);

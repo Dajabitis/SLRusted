@@ -16,7 +16,10 @@ The build ships without type trees, so MonoBehaviour fields are decoded with typ
 from the managed DLLs (TypeTreeGeneratorAPI). That generator fails on some game scripts; those
 objects are reported and skipped instead of aborting the run.
 
-Usage: python extract.py <SCPSL_Data dir> <output dir>
+Also writes identities.json: every networked object with its NetworkBehaviours (identities.py),
+which needs data/schema/schema.json from schema-extract.
+
+Usage: python extract.py <SCPSL_Data dir> <output dir> [identities]
 """
 
 from __future__ import annotations
@@ -32,6 +35,7 @@ from UnityPy.classes import PPtr
 from UnityPy.helpers.TypeTreeGenerator import TypeTreeGenerator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # run with -I, which drops the script dir
+from identities import extract_identities  # noqa: E402
 from items import extract_items  # noqa: E402
 from mapgen import extract_mapgen  # noqa: E402
 
@@ -234,7 +238,7 @@ class Extractor:
 
 
 def main() -> int:
-    if len(sys.argv) != 3:
+    if len(sys.argv) not in (3, 4) or sys.argv[3:] not in ([], ["identities"]):
         print(__doc__.strip().splitlines()[-1], file=sys.stderr)
         return 2
     data_dir, out_dir = Path(sys.argv[1]), Path(sys.argv[2])
@@ -243,6 +247,16 @@ def main() -> int:
 
     scenes = ex.build_scenes()
     facility_level = f"level{scenes.index(FACILITY_SCENE)}"
+    schema_path = out_dir.parent / "schema" / "schema.json"
+    identity_files = sorted(p.name for p in data_dir.glob("sharedassets*.assets")) + ["resources.assets"]
+    identities = extract_identities(ex, facility_level, identity_files, schema_path)
+    (out_dir / "identities.json").write_text(json.dumps(identities, indent=1), encoding="utf-8")
+    behaviours = sum(len(i["behaviours"]) for i in identities["scene"] + identities["prefabs"])
+    print(f"identities.json    {len(identities['scene'])} scene objects, {len(identities['prefabs'])} prefabs, "
+          f"{behaviours} behaviours")
+    if sys.argv[3:] == ["identities"]:
+        print(f"typetree failures  {dict(ex.failures)}")
+        return 0
     scene_ids = ex.scene_identities(facility_level)
     network_prefabs, rooms = ex.prefabs()
     map_generation = ex.map_generation(facility_level, out_dir / "atlases")

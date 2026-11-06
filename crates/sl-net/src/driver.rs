@@ -29,7 +29,7 @@ pub trait NetHandler {
     ) -> RequestAnswer;
 
     /// Entity state messages for a ready connection, on each send tick.
-    fn entity_states(&mut self, _conn: ConnectionId) -> Vec<Message> {
+    fn entity_states(&mut self, _conn: ConnectionId, _now: f64) -> Vec<Message> {
         Vec::new()
     }
 }
@@ -105,7 +105,7 @@ impl NetDriver {
             }
         }
         self.mirror
-            .broadcast(now, |conn| handler.entity_states(conn));
+            .broadcast(now, |conn| handler.entity_states(conn, now));
         self.pump();
         self.udp.flush()
     }

@@ -27,7 +27,8 @@ namespace SLOracle;
 ///   SLORACLE_QUIT     if set to 1, shuts the server (and LocalAdmin) down once dumping is finished
 ///
 /// The item templates (InventoryItemLoader.AvailableItems) are dumped to items.json on the first
-/// map generation.
+/// map generation, and the initial serialization of every spawned object (plus a fresh instance of
+/// the player prefab) to spawns.json.
 /// </summary>
 public sealed class OraclePlugin : Plugin
 {
@@ -96,6 +97,9 @@ public sealed class OraclePlugin : Plugin
                     File.WriteAllText(itemsPath, DumpItems());
                     _itemsDumped = true;
                     Logger.Info($"SLOracle: dumped item templates -> {itemsPath}");
+                    string spawnsPath = Path.Combine(_outDir, "spawns.json");
+                    File.WriteAllText(spawnsPath, DumpSpawns());
+                    Logger.Info($"SLOracle: dumped spawn payloads -> {spawnsPath}");
                 }
             }
             catch (Exception e)
@@ -199,6 +203,54 @@ public sealed class OraclePlugin : Plugin
         }
         json.EndArray();
 
+        json.EndObject();
+        return json.ToString();
+    }
+
+    private static readonly System.Reflection.MethodInfo SerializeBehaviour =
+        typeof(NetworkBehaviour).GetMethod("Serialize", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+
+    private static void Identity(JsonWriter json, NetworkIdentity identity)
+    {
+        json.BeginObject();
+        json.Key("net_id").Number(identity.netId);
+        json.Key("scene_id").String(identity.sceneId.ToString("X16"));
+        json.Key("asset_id").Number(identity.assetId);
+        json.Key("object").String(identity.gameObject.name);
+        json.Key("behaviours").BeginArray();
+        foreach (var behaviour in identity.NetworkBehaviours)
+        {
+            var writer = new NetworkWriter();
+            SerializeBehaviour.Invoke(behaviour, new object[] { writer, true });
+            json.BeginObject();
+            json.Key("script").String(behaviour.GetType().FullName);
+            json.Key("initial").String(BitConverter.ToString(writer.ToArray()).Replace("-", ""));
+            json.EndObject();
+        }
+        json.EndArray();
+        json.EndObject();
+    }
+
+    private static string DumpSpawns()
+    {
+        var json = new JsonWriter();
+        json.BeginObject();
+        json.Key("game_version").String(GameCore.Version.VersionString);
+        json.Key("spawned").BeginArray();
+        foreach (var identity in NetworkServer.spawned.Values.OrderBy(i => i.netId))
+            Identity(json, identity);
+        json.EndArray();
+        // A player object as Instantiate creates it (Awake has run, nothing else), never spawned.
+        var player = UnityEngine.Object.Instantiate(NetworkManager.singleton.playerPrefab);
+        try
+        {
+            json.Key("player_prefab");
+            Identity(json, player.GetComponent<NetworkIdentity>());
+        }
+        finally
+        {
+            UnityEngine.Object.Destroy(player);
+        }
         json.EndObject();
         return json.ToString();
     }

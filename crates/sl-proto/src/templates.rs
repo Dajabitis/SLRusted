@@ -1,0 +1,195 @@
+//! Networked object templates: the NetworkBehaviours of every scene object and prefab with their
+//! initial SyncVar values (`data/world/identities.json` from `tools/asset-extract`, plus the
+//! schema). A template is what an object holds right after it is instantiated, before server
+//! code changes it.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use mirror_proto::NetworkWriter;
+use mirror_proto::component::{ComponentState, SyncDirection, SyncMode, SyncVars};
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::schema::{LoadError, Schema};
+use crate::values::{EncodeError, encode};
+
+#[derive(Clone, Debug, Deserialize)]
+struct RawBehaviour {
+    script: String,
+    path: String,
+    #[serde(default)]
+    sync_mode: u8,
+    #[serde(default)]
+    sync_direction: u8,
+    #[serde(default)]
+    sync_interval: f64,
+    #[serde(default)]
+    sync_vars: HashMap<String, Value>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct RawIdentity {
+    scene_id: String,
+    asset_id: u32,
+    server_only: bool,
+    object: String,
+    local_scale: [f32; 3],
+    behaviours: Vec<RawBehaviour>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct RawIdentities {
+    scene: Vec<RawIdentity>,
+    prefabs: Vec<RawIdentity>,
+}
+
+#[derive(Clone, Debug)]
+pub struct BehaviourTemplate {
+    pub script: String,
+    /// Hierarchy path of the GameObject the component sits on.
+    pub path: String,
+    pub state: ComponentState,
+    /// The class in the hierarchy that overrides `OnSerialize`, which the game layer has to
+    /// serialize by hand.
+    pub custom_serialize: Option<String>,
+    /// SyncVars whose default the game cannot serialize (e.g. `RagdollData` without a damage
+    /// handler); game code sets them before the object is spawned.
+    pub unset: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ObjectTemplate {
+    /// Non-zero for scene objects.
+    pub scene_id: u64,
+    pub asset_id: u32,
+    pub server_only: bool,
+    pub object: String,
+    pub local_scale: [f32; 3],
+    pub behaviours: Vec<BehaviourTemplate>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Templates {
+    pub scene: Vec<ObjectTemplate>,
+    pub prefabs: HashMap<u32, ObjectTemplate>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum TemplateError {
+    #[error(transparent)]
+    Load(#[from] LoadError),
+    #[error("{object}: {script}.{sync_var}: {error}")]
+    Encode {
+        object: String,
+        script: String,
+        sync_var: String,
+        error: EncodeError,
+    },
+    #[error("{object}: {script} is not a NetworkBehaviour in the schema")]
+    UnknownBehaviour { object: String, script: String },
+}
+
+impl Templates {
+    pub fn load(schema: &Schema, path: &Path) -> Result<Self, TemplateError> {
+        let name = path.display().to_string();
+        let text = std::fs::read_to_string(path).map_err(|e| LoadError::Io(name.clone(), e))?;
+        let raw: RawIdentities =
+            serde_json::from_str(&text).map_err(|e| LoadError::Json(name, e))?;
+        let scene = raw
+            .scene
+            .iter()
+            .map(|i| build(schema, i))
+            .collect::<Result<_, _>>()?;
+        let prefabs = raw
+            .prefabs
+            .iter()
+            .map(|i| build(schema, i).map(|t| (t.asset_id, t)))
+            .collect::<Result<_, _>>()?;
+        Ok(Self { scene, prefabs })
+    }
+}
+
+fn build(schema: &Schema, raw: &RawIdentity) -> Result<ObjectTemplate, TemplateError> {
+    let behaviours = raw
+        .behaviours
+        .iter()
+        .map(|b| behaviour(schema, raw, b))
+        .collect::<Result<_, _>>()?;
+    Ok(ObjectTemplate {
+        scene_id: u64::from_str_radix(&raw.scene_id, 16).unwrap_or(0),
+        asset_id: raw.asset_id,
+        server_only: raw.server_only,
+        object: raw.object.clone(),
+        local_scale: raw.local_scale,
+        behaviours,
+    })
+}
+
+fn behaviour(
+    schema: &Schema,
+    identity: &RawIdentity,
+    raw: &RawBehaviour,
+) -> Result<BehaviourTemplate, TemplateError> {
+    let chain = schema.hierarchy(&raw.script);
+    if chain.is_empty() {
+        return Err(TemplateError::UnknownBehaviour {
+            object: identity.object.clone(),
+            script: raw.script.clone(),
+        });
+    }
+    let mut levels = Vec::new();
+    let mut values = Vec::new();
+    let mut unset = Vec::new();
+    for class in &chain {
+        levels.push(class.sync_vars.len());
+        for var in &class.sync_vars {
+            // Unity's deserialization runs after the constructor, so serialized values win.
+            let value = raw
+                .sync_vars
+                .get(&var.name)
+                .filter(|v| !v.is_null())
+                .or(var.initializer.as_ref());
+            let mut w = NetworkWriter::new();
+            match encode(schema, &mut w, &var.ty, value) {
+                Ok(()) => {}
+                Err(EncodeError::UnsupportedWriter(_)) => unset.push(var.name.clone()),
+                Err(error) => {
+                    return Err(TemplateError::Encode {
+                        object: identity.object.clone(),
+                        script: raw.script.clone(),
+                        sync_var: var.name.clone(),
+                        error,
+                    });
+                }
+            }
+            values.push(w.into_bytes());
+        }
+    }
+    let lists = chain.iter().map(|c| c.sync_objects.len()).sum();
+    let mut state = ComponentState::new(SyncVars::new(levels, values), lists);
+    state.sync_mode = if raw.sync_mode == 1 {
+        SyncMode::Owner
+    } else {
+        SyncMode::Observers
+    };
+    state.sync_direction = if raw.sync_direction == 1 {
+        SyncDirection::ClientToServer
+    } else {
+        SyncDirection::ServerToClient
+    };
+    // Unity stores the float; Mirror compares it as a double.
+    state.sync_interval = raw.sync_interval as f32 as f64;
+    let custom_serialize = chain
+        .iter()
+        .rev()
+        .find(|c| c.overrides_on_serialize)
+        .map(|c| c.name.clone());
+    Ok(BehaviourTemplate {
+        script: raw.script.clone(),
+        path: raw.path.clone(),
+        state,
+        custom_serialize,
+        unset,
+    })
+}

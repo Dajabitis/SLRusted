@@ -1016,6 +1016,12 @@ version = "0.1.0"
 [[package]]
 name = "sl-proto"
 version = "0.1.0"
+dependencies = [
+ "mirror-proto",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
 
 [[package]]
 name = "sl-voice"

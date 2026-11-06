@@ -20,7 +20,7 @@ emulates it.
 |---|---|
 | `crates/` | Rust workspace (see PLAN.md §3.2). Implemented so far: `litenet` (LiteNetLib transport, interoperable with the game's), `sl-auth` (preauthentication, Central Server token key, player authentication, encrypted channel), `sl-crypto` (ECDSA, ECDH and AES-GCM as the game's BouncyCastle code), `mirror-proto` (Mirror serialization, batching, message ids), `sl-net` (Mirror server over the LiteNetLib host), `sl-world` (item templates), `sl-mapgen` (facility layout: rooms, their networked objects and room connectors, matching the official server) |
 | `tools/schema-extract` | C#/Mono.Cecil: game DLLs → `data/schema/schema.json` (messages, ids, SyncVars, RPC hashes, enums) |
-| `tools/asset-extract` | Python/UnityPy: game assets → `data/world/` (scene identities, network prefabs, rooms, `mapgen.json` with atlases and generator settings, `items.json` with item templates) |
+| `tools/asset-extract` | Python/UnityPy: game assets → `data/world/` (scene identities, network prefabs, rooms, `mapgen.json` with atlases and generator settings, `items.json` with item templates, `identities.json` with the NetworkBehaviours and serialized SyncVar values of every networked object; `extract.py ... identities` runs only that step) |
 | `tools/oracle-plugin` | LabApi plugin for the **official** server: dumps generated maps and the item templates for differential tests |
 | `tools/litenet-harness` | Runs pieces of the game's own code (LiteNetLib, cryptography, NetDataWriter, Mirror serialization) as references for `litenet`, `sl-crypto`, `sl-auth` and `mirror-proto` |
 | `tools/random-vectors` | Generates `System.Random` reference vectors from the real .NET runtime |
@@ -82,6 +82,9 @@ Tests that need locally generated data are skipped when it is absent:
   `cargo test -p sl-auth --test auth -- --ignored` downloads the real token key from the Central
   Server and verifies it with the master key extracted from the game.
 
+- `sl-proto` builds every networked object template (schema + `identities.json`) and compares the
+  initial serialization of each component with the official server (`data/oracle-spawns/spawns.json`,
+  dumped by the oracle plugin on the first map generation).
 - `mirror-proto` compares its encodings (var ints, strings, arrays, nullables, vectors, batches,
   Mirror's own messages, SyncVar and `SyncList` state, component safety bytes) byte for byte with the game's Mirror.dll (`tests/fixtures/mirror_vectors.json`).
 

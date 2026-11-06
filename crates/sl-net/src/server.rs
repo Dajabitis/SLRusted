@@ -340,6 +340,13 @@ impl MirrorServer {
         true
     }
 
+    /// `NetworkServer.SetClientReady` (the object spawning part is [`crate::world::World`]'s).
+    pub fn set_ready(&mut self, conn: ConnectionId) {
+        if let Some(c) = self.connections.get_mut(&conn) {
+            c.ready = true;
+        }
+    }
+
     /// `NetworkServer.SetClientNotReady`.
     pub fn set_not_ready(&mut self, conn: ConnectionId, now: f64) {
         if let Some(c) = self.connections.get_mut(&conn) {
