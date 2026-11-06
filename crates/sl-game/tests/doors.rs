@@ -1,0 +1,154 @@
+//! Door interactions on a generated facility (skipped without the extracted data).
+
+use std::path::Path;
+use std::sync::Arc;
+
+use mirror_proto::{Message, NetworkWriter, function_hash, unbatch};
+use sl_game::doors::{Doors, Interaction};
+use sl_game::map::{apply_spawn_state, map_objects};
+use sl_mapgen::{MapGenData, MapGenerator};
+use sl_net::world::{NetObject, World};
+use sl_net::{MirrorServer, ServerConfig};
+
+fn command(net_id: u32, collider: u8) -> Vec<u8> {
+    let mut w = NetworkWriter::new();
+    w.write_u32(net_id).write_u8(collider);
+    w.into_bytes()
+}
+
+#[test]
+fn doors_open_close_and_deny() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let paths = [
+        root.join("schema/schema.json"),
+        root.join("world/identities.json"),
+        root.join("world/mapgen.json"),
+    ];
+    if paths.iter().any(|p| !p.exists()) {
+        eprintln!("skipped: extracted data missing");
+        return;
+    }
+    let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
+    let templates = sl_proto::Templates::load(&schema, &paths[1]).unwrap();
+    let facility = MapGenerator::new(&MapGenData::load(&paths[2]).unwrap())
+        .unwrap()
+        .generate(12345);
+    let (mut map, _) = map_objects(&facility, &templates);
+    apply_spawn_state(&schema, &mut map, &mut 0).unwrap();
+
+    let mut server = MirrorServer::new(ServerConfig::default());
+    let mut world = World::new();
+    // A ready observer, to see the RPCs.
+    server.on_connected(1, 0.0);
+    world.add_player(&mut server, 1, NetObject::new(0, 1, vec![]), 0.0);
+    let mut doors = Doors::new(schema);
+    for o in map {
+        let net_id = world.spawn(&mut server, o.object, None, 0.0);
+        doors.add(net_id, &o.template, o.world_position, o.world_rotation);
+    }
+    while server.poll_transmit().is_some() {}
+    assert!(doors.len() > 100);
+
+    let free = doors.interaction_points(0);
+    let (door, collider, point) = free[0];
+    let near = [point[0], point[1], point[2] + 1.0];
+    assert_eq!(
+        doors.interact(
+            &mut world,
+            &mut server,
+            &command(door, collider),
+            near,
+            true,
+            1.0
+        ),
+        Interaction::Opened(door)
+    );
+    // Busy while the animation's cooldown runs, then it closes.
+    assert_eq!(
+        doors.interact(
+            &mut world,
+            &mut server,
+            &command(door, collider),
+            near,
+            true,
+            1.1
+        ),
+        Interaction::Ignored
+    );
+    doors.update(2.0);
+    assert_eq!(
+        doors.interact(
+            &mut world,
+            &mut server,
+            &command(door, collider),
+            near,
+            true,
+            3.0
+        ),
+        Interaction::Closed(door)
+    );
+    // Out of reach, or dead.
+    let far = [point[0] + 10.0, point[1], point[2]];
+    doors.update(2.0);
+    assert_eq!(
+        doors.interact(
+            &mut world,
+            &mut server,
+            &command(door, collider),
+            far,
+            true,
+            5.0
+        ),
+        Interaction::Ignored
+    );
+    assert_eq!(
+        doors.interact(
+            &mut world,
+            &mut server,
+            &command(door, collider),
+            near,
+            false,
+            5.0
+        ),
+        Interaction::Ignored
+    );
+    // The open state reaches observers as entity state.
+    let states = world.entity_states(1, 6.0);
+    assert!(
+        states
+            .iter()
+            .any(|m| matches!(m, Message::EntityState { net_id, .. } if *net_id == door)),
+        "door state sent"
+    );
+
+    // A keycard door (Containment Level One) denies with a beep.
+    let (locked, collider, point) = doors.interaction_points(16)[0];
+    while server.poll_transmit().is_some() {}
+    assert_eq!(
+        doors.interact(
+            &mut world,
+            &mut server,
+            &command(locked, collider),
+            point,
+            true,
+            7.0
+        ),
+        Interaction::Denied(locked)
+    );
+    server.broadcast(7.1, |_| vec![]);
+    let mut rpcs = Vec::new();
+    while let Some(t) = server.poll_transmit() {
+        for m in unbatch(&t.data).unwrap().1 {
+            if let Ok(Some(Message::Rpc(call))) = Message::decode(m) {
+                rpcs.push((call.net_id, call.function_hash));
+            }
+        }
+    }
+    assert!(
+        rpcs.contains(&(
+            locked,
+            function_hash("System.Void Interactables.Interobjects.BasicDoor::RpcPlayBeepSound()")
+        )),
+        "{rpcs:?}"
+    );
+}

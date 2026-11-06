@@ -14,6 +14,7 @@ from pathlib import Path
 
 SCRIPT_IDENTITY = "Mirror.NetworkIdentity"
 SCRIPT_EFFECTS = "PlayerEffectsController"
+SCRIPT_COLLIDER = "Interactables.InteractableCollider"
 
 
 def _jsonable(v):
@@ -71,6 +72,13 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                 entry["sync_direction"] = tree.get("syncDirection", 0)
                 entry["sync_interval"] = tree.get("syncInterval", 0.0)
                 entry["sync_vars"] = {n: _jsonable(tree.get(n)) for n in info.sync_var_names(script)}
+                policy = tree.get("RequiredPermissions")
+                if isinstance(policy, dict) and "RequiredPermissions" in policy:
+                    entry["door"] = {
+                        "permissions": policy["RequiredPermissions"],
+                        "require_all": bool(policy.get("RequireAll")),
+                        "cooldown": tree.get("_cooldownDuration", 0.0),
+                    }
                 if script == SCRIPT_EFFECTS:
                     entry["effects"] = _effects(ex, ex.pptr(reader, tree["effectsGameObject"]).read())
             result.append(entry)
@@ -105,6 +113,86 @@ def _effects(ex, root_go) -> list[dict]:
     return result
 
 
+def _trs(t):
+    p, q, sc = t.m_LocalPosition, t.m_LocalRotation, t.m_LocalScale
+    x, y, z, w = q.x, q.y, q.z, q.w
+    r = [
+        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+    ]
+    scale = (sc.x, sc.y, sc.z)
+    m = [[r[i][j] * scale[j] for j in range(3)] + [(p.x, p.y, p.z)[i]] for i in range(3)]
+    m.append([0.0, 0.0, 0.0, 1.0])
+    return m
+
+
+def _mul(a, b):
+    return [[sum(a[i][k] * b[k][j] for k in range(4)) for j in range(4)] for i in range(4)]
+
+
+def _qmul(a, b):
+    ax, ay, az, aw = a
+    bx, by, bz, bw = b
+    return [
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+        aw * bw - ax * bx - ay * by - az * bz,
+    ]
+
+
+def _rotate(q, v):
+    x, y, z, w = q
+    vx, vy, vz = v
+    tx, ty, tz = 2 * (y * vz - z * vy), 2 * (z * vx - x * vz), 2 * (x * vy - y * vx)
+    return [vx + w * tx + (y * tz - z * ty), vy + w * ty + (z * tx - x * tz), vz + w * tz + (x * ty - y * tx)]
+
+
+def _colliders(ex, root_go) -> list[dict]:
+    """InteractableColliders under an identity: id, the interactable they belong to (script and
+    path, as in `behaviours`), and the point the server measures distance to
+    (`position + TransformDirection(VerificationOffset)`) relative to the identity's own transform
+    (its position and rotation not applied, its scale ignored)."""
+    result = []
+
+    def walk(go, path: str, matrix, rotation):
+        for comp in go.m_Component:
+            reader = comp.component.deref()
+            if reader.type.name != "MonoBehaviour" or ex.script_name(reader) != SCRIPT_COLLIDER:
+                continue
+            tree = ex.typetree(reader, SCRIPT_COLLIDER)
+            if tree is None:
+                continue
+            target = None
+            ref = tree.get("Target")
+            if ref and ref.get("m_PathID"):
+                try:
+                    t_reader = ex.pptr(reader, ref).deref()
+                    t_go = t_reader.read().m_GameObject.read()
+                    target = {"script": ex.script_name(t_reader), "object": t_go.m_Name}
+                except Exception:  # noqa: BLE001 - targets outside the file are reported as missing
+                    target = None
+            off = tree.get("VerificationOffset") or {"x": 0, "y": 0, "z": 0}
+            d = _rotate(rotation, [off["x"], off["y"], off["z"]])
+            result.append({
+                "collider_id": tree["ColliderId"],
+                "path": path,
+                "target": target,
+                "point": [matrix[0][3] + d[0], matrix[1][3] + d[1], matrix[2][3] + d[2]],
+            })
+        transform = _transform(go)
+        for child_ptr in transform.m_Children if transform is not None else []:
+            child = child_ptr.read()
+            child_go = child.m_GameObject.read()
+            q = child.m_LocalRotation
+            walk(child_go, f"{path}/{child_go.m_Name}", _mul(matrix, _trs(child)), _qmul(rotation, [q.x, q.y, q.z, q.w]))
+
+    identity_matrix = [[1.0, 0, 0, 0], [0, 1.0, 0, 0], [0, 0, 1.0, 0], [0, 0, 0, 1.0]]
+    walk(root_go, root_go.m_Name, identity_matrix, [0.0, 0.0, 0.0, 1.0])
+    return result
+
+
 def _identity(ex, info: Behaviours, obj) -> dict | None:
     tree = ex.typetree(obj, SCRIPT_IDENTITY)
     go = ex.game_object(obj)
@@ -124,6 +212,7 @@ def _identity(ex, info: Behaviours, obj) -> dict | None:
         "local_rotation": [t.m_LocalRotation.x, t.m_LocalRotation.y, t.m_LocalRotation.z, t.m_LocalRotation.w]
         if t is not None else [0.0, 0.0, 0.0, 1.0],
         "behaviours": _behaviours(ex, info, go),
+        "colliders": _colliders(ex, go),
         "net_id_waypoint": any(
             c.component.deref().type.name == "MonoBehaviour"
             and ex.script_name(c.component.deref()) == "RelativePositioning.NetIdWaypoint"

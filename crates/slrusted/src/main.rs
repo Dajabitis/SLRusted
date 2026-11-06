@@ -26,6 +26,7 @@ use sl_auth::preauth::{
     BanDetails, Decision, Preauth, PreauthConfig, Preauthenticated, ServerView,
 };
 use sl_game::auth::{AuthSettings, Authentication, ConnectionInfo, FIXED_DELTA_TIME};
+use sl_game::doors::Doors;
 use sl_game::map::{apply_spawn_state, map_objects};
 use sl_game::objects::{SceneConfig, spawn_scene_objects};
 use sl_game::player::{PlayerConfig, PlayerFactory};
@@ -321,10 +322,12 @@ fn run() -> Result<(), Box<dyn Error>> {
     apply_spawn_state(&schema, &mut map, &mut door_id_clock)?;
     let map_count = map.len();
     let mut anchors = Vec::new();
+    let mut doors = Doors::new(schema.clone());
     for o in map {
         let has_waypoint = o.template.net_id_waypoint;
         let position = o.world_position;
         let net_id = world.spawn(&mut driver.mirror, o.object, None, now);
+        doors.add(net_id, &o.template, o.world_position, o.world_rotation);
         if has_waypoint {
             anchors.push((net_id, position));
         }
@@ -400,6 +403,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut preauthenticated: HashMap<SocketAddr, Preauthenticated> = HashMap::new();
     let mut addresses: HashMap<ConnectionId, SocketAddr> = HashMap::new();
     let mut fixed_time = now;
+    let mut last_frame = now;
     let mut last_tick = Instant::now();
     log(format!(
         "listening on UDP port {} ({} slots, tickrate {})",
@@ -544,6 +548,24 @@ fn run() -> Result<(), Box<dyn Error>> {
                         }
                     }
                 }
+                ServerEvent::Command { conn, call }
+                    if call.function_hash == doors.command_hash() =>
+                {
+                    // A command needs authority: only the player's own object.
+                    let own = players.get(conn).is_some_and(|h| h.net_id == call.net_id);
+                    let role = session.role(conn).unwrap_or_default();
+                    if own {
+                        let result = doors.interact(
+                            &mut world,
+                            &mut driver.mirror,
+                            &call.payload,
+                            role.position,
+                            role.is_alive(),
+                            now,
+                        );
+                        log(format!("connection {conn}: door interaction {result:?}"));
+                    }
+                }
                 ServerEvent::Command { conn, call } => {
                     if seen.insert((conn, call.function_hash)) {
                         let name = command_names
@@ -574,6 +596,8 @@ fn run() -> Result<(), Box<dyn Error>> {
             auth.fixed_update(&players, &world, &mut driver.mirror, now);
         }
         players.update(&mut world, now)?;
+        doors.update((now - last_frame) as f32);
+        last_frame = now;
         let ready_clients: Vec<(ConnectionId, String)> = join_order
             .iter()
             .filter_map(|c| match auth.user_id(*c) {

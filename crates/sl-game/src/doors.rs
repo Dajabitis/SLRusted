@@ -1,0 +1,431 @@
+//! Door interactions: `InteractionCoordinator.CmdServerInteract` on a door, then
+//! `DoorVariant.ServerInteract` (locks, permissions, the animation cooldown) and the doors'
+//! denial RPCs.
+//!
+//! Players have no items yet, so they hold no permissions: doors that need a keycard deny.
+
+use std::collections::HashMap;
+
+use mirror_proto::{NetworkReader, NetworkWriter, RemoteCall, function_hash};
+use sl_net::MirrorServer;
+use sl_net::server::RELIABLE;
+use sl_net::world::World;
+use sl_proto::{ObjectTemplate, Schema};
+
+pub const CMD_SERVER_INTERACT: &str = "System.Void Interactables.InteractionCoordinator::CmdServerInteract(Mirror.NetworkIdentity,System.Byte)";
+const BEEP: &str = "System.Void Interactables.Interobjects.BasicDoor::RpcPlayBeepSound()";
+const DENIED_ANIMS: &str = "System.Void Interactables.Interobjects.BasicDoor::PlayDeniedButtonAnims(Interactables.Interobjects.DoorUtils.DoorPermissionFlags)";
+const CHECKPOINT_BEEP: &str =
+    "System.Void Interactables.Interobjects.CheckpointDoor::RpcPlayDeniedBeep()";
+const CHECKPOINT_DENIED_ANIMS: &str = "System.Void Interactables.Interobjects.CheckpointDoor::PlayDeniedButtonAnims(Interactables.Interobjects.DoorUtils.DoorPermissionFlags)";
+
+/// `StandardDistanceVerification`: 2.42 m, with lag compensation.
+const MAX_DISTANCE: f32 = 2.42 * 1.4;
+/// `DoorVariant.DeniedCooldown`.
+const DENIED_COOLDOWN: f32 = 1.0;
+
+/// `DoorLockReason` bits by `DoorLockUtils.GetMode`.
+const FULL_LOCK: u16 = 8 | 0x10 | 0x40 | 0x80 | 0x200;
+const SCP_OVERRIDE: u16 = 1 | 2;
+const CAN_OPEN_ONLY: u16 = 4 | 0x20;
+const CAN_CLOSE_ONLY: u16 = 0x100;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// BasicDoor and its kin (breakable, pryable, gates).
+    Basic,
+    Checkpoint,
+    /// Doors players cannot use directly (elevator doors, dummies, airlock-driven...).
+    NoInteraction,
+}
+
+struct Door {
+    kind: Kind,
+    permissions: u16,
+    require_all: bool,
+    cooldown: f32,
+    anim_cooldown: f32,
+    denied_cooldown: f32,
+}
+
+/// An interactable collider in the world.
+struct Collider {
+    id: u8,
+    /// The door component it belongs to.
+    component: usize,
+    point: [f32; 3],
+}
+
+/// What an interaction did, for logs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Interaction {
+    Opened(u32),
+    Closed(u32),
+    Denied(u32),
+    Locked(u32),
+    /// Ignored: no door, too far, busy, or the player cannot interact.
+    Ignored,
+}
+
+pub struct Doors {
+    schema: std::sync::Arc<Schema>,
+    /// By (net id, component index).
+    doors: HashMap<(u32, usize), Door>,
+    colliders: HashMap<u32, Vec<Collider>>,
+    templates: HashMap<u32, ObjectTemplate>,
+    hash: u16,
+}
+
+fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+    let [x, y, z, w] = q;
+    let [vx, vy, vz] = v;
+    let (tx, ty, tz) = (
+        2.0 * (y * vz - z * vy),
+        2.0 * (z * vx - x * vz),
+        2.0 * (x * vy - y * vx),
+    );
+    [
+        vx + w * tx + (y * tz - z * ty),
+        vy + w * ty + (z * tx - x * tz),
+        vz + w * tz + (x * ty - y * tx),
+    ]
+}
+
+fn kind_of(schema: &Schema, script: &str) -> Kind {
+    let chain: Vec<&str> = schema
+        .hierarchy(script)
+        .iter()
+        .map(|b| b.name.as_str())
+        .collect();
+    if chain.contains(&"Interactables.Interobjects.CheckpointDoor") {
+        Kind::Checkpoint
+    } else if chain.contains(&"Interactables.Interobjects.ElevatorDoor")
+        || chain.contains(&"Interactables.Interobjects.DummyDoor")
+    {
+        Kind::NoInteraction
+    } else if chain.contains(&"Interactables.Interobjects.BasicDoor") {
+        Kind::Basic
+    } else {
+        Kind::NoInteraction
+    }
+}
+
+impl Doors {
+    pub fn new(schema: std::sync::Arc<Schema>) -> Self {
+        Self {
+            schema,
+            doors: HashMap::new(),
+            colliders: HashMap::new(),
+            templates: HashMap::new(),
+            hash: function_hash(CMD_SERVER_INTERACT),
+        }
+    }
+
+    /// The command this module handles.
+    pub fn command_hash(&self) -> u16 {
+        self.hash
+    }
+
+    /// Registers the doors and colliders of a spawned map object.
+    pub fn add(
+        &mut self,
+        net_id: u32,
+        t: &ObjectTemplate,
+        world_position: [f32; 3],
+        world_rotation: [f32; 4],
+    ) {
+        let mut any = false;
+        for (i, b) in t.behaviours.iter().enumerate() {
+            let Some(d) = b.door else { continue };
+            any = true;
+            self.doors.insert(
+                (net_id, i),
+                Door {
+                    kind: kind_of(&self.schema, &b.script),
+                    permissions: d.permissions,
+                    require_all: d.require_all,
+                    cooldown: d.cooldown,
+                    anim_cooldown: 0.0,
+                    denied_cooldown: 0.0,
+                },
+            );
+        }
+        if !any {
+            return;
+        }
+        let colliders = t
+            .colliders
+            .iter()
+            .filter_map(|c| {
+                let target = c.target.as_ref()?;
+                let component = t.behaviours.iter().position(|b| {
+                    b.script == target.script
+                        && b.path.rsplit('/').next() == Some(target.object.as_str())
+                })?;
+                let offset = rotate(world_rotation, c.point);
+                Some(Collider {
+                    id: c.collider_id,
+                    component,
+                    point: std::array::from_fn(|k| world_position[k] + offset[k]),
+                })
+            })
+            .collect();
+        self.colliders.insert(net_id, colliders);
+        self.templates.insert(net_id, t.clone());
+    }
+
+    /// Doors that need these permissions, with the collider players use on them: (net id,
+    /// collider id, the point distance is measured to).
+    pub fn interaction_points(&self, permissions: u16) -> Vec<(u32, u8, [f32; 3])> {
+        let mut out = Vec::new();
+        for (net_id, t) in &self.templates {
+            let Some(component) = t
+                .behaviours
+                .iter()
+                .position(|b| b.door.is_some() && !b.path.contains('/'))
+            else {
+                continue;
+            };
+            let Some(door) = self.doors.get(&(*net_id, component)) else {
+                continue;
+            };
+            if door.permissions != permissions || door.kind == Kind::NoInteraction {
+                continue;
+            }
+            if let Some(c) = self
+                .colliders
+                .get(net_id)
+                .and_then(|cs| cs.iter().find(|c| c.component == component))
+            {
+                out.push((*net_id, c.id, c.point));
+            }
+        }
+        out.sort_by_key(|(id, _, _)| *id);
+        out
+    }
+
+    pub fn len(&self) -> usize {
+        self.doors.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.doors.is_empty()
+    }
+
+    /// Timers (`Update`): animation and denial cooldowns.
+    pub fn update(&mut self, dt: f32) {
+        for d in self.doors.values_mut() {
+            d.anim_cooldown = (d.anim_cooldown - dt).max(0.0);
+            d.denied_cooldown = (d.denied_cooldown - dt).max(0.0);
+        }
+    }
+
+    fn get_var(&self, world: &World, net_id: u32, component: usize, name: &str) -> Option<Vec<u8>> {
+        let t = self.templates.get(&net_id)?;
+        let i = t.behaviours[component].sync_var_index(name)?;
+        Some(
+            world.get(net_id)?.components[component]
+                .state()
+                .sync_vars
+                .get(i)
+                .to_vec(),
+        )
+    }
+
+    fn set_var(
+        &self,
+        world: &mut World,
+        net_id: u32,
+        component: usize,
+        name: &str,
+        value: Vec<u8>,
+    ) {
+        let Some(t) = self.templates.get(&net_id) else {
+            return;
+        };
+        let Some(i) = t.behaviours[component].sync_var_index(name) else {
+            return;
+        };
+        if let Some(o) = world.get_mut(net_id) {
+            o.components[component].state_mut().sync_vars.set(i, value);
+        }
+    }
+
+    fn rpc(
+        &self,
+        world: &World,
+        server: &mut MirrorServer,
+        (net_id, component): (u32, usize),
+        signature: &str,
+        payload: Vec<u8>,
+        now: f64,
+    ) {
+        let call = RemoteCall {
+            net_id,
+            component_index: component as u8,
+            function_hash: function_hash(signature),
+            payload,
+        };
+        world.send_rpc(server, call, true, RELIABLE, now);
+    }
+
+    /// `CmdServerInteract(target, colliderId)` from a living first person player at `position`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn interact(
+        &mut self,
+        world: &mut World,
+        server: &mut MirrorServer,
+        payload: &[u8],
+        position: [f32; 3],
+        alive: bool,
+        now: f64,
+    ) -> Interaction {
+        let mut r = NetworkReader::new(payload);
+        let (Ok(net_id), Ok(collider_id)) = (r.read_u32(), r.read_u8()) else {
+            return Interaction::Ignored;
+        };
+        if !alive {
+            return Interaction::Ignored;
+        }
+        // The IServerInteractable on the identity's own GameObject.
+        let Some(t) = self.templates.get(&net_id) else {
+            return Interaction::Ignored;
+        };
+        let Some(component) = t
+            .behaviours
+            .iter()
+            .position(|b| b.door.is_some() && !b.path.contains('/'))
+        else {
+            return Interaction::Ignored;
+        };
+        // InteractableCollider.TryGetCollider + StandardDistanceVerification.
+        let Some(c) = self.colliders.get(&net_id).and_then(|cs| {
+            cs.iter()
+                .find(|c| c.component == component && c.id == collider_id)
+        }) else {
+            return Interaction::Ignored;
+        };
+        let distance = (0..3)
+            .map(|k| (position[k] - c.point[k]).powi(2))
+            .sum::<f32>()
+            .sqrt();
+        if distance > MAX_DISTANCE {
+            return Interaction::Ignored;
+        }
+        self.server_interact(world, server, net_id, component, now)
+    }
+
+    /// `DoorVariant.ServerInteract` for a player without permissions or bypass.
+    fn server_interact(
+        &mut self,
+        world: &mut World,
+        server: &mut MirrorServer,
+        net_id: u32,
+        component: usize,
+        now: f64,
+    ) -> Interaction {
+        let locks = self
+            .get_var(world, net_id, component, "ActiveLocks")
+            .map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+        let open = self
+            .get_var(world, net_id, component, "TargetState")
+            .is_some_and(|b| b[0] != 0);
+        let destroyed = self
+            .get_var(world, net_id, component, "_destroyed")
+            .is_some_and(|b| b[0] != 0);
+        let door = &self.doors[&(net_id, component)];
+        let kind = door.kind;
+        // RequiredPermissions.CheckPermissions: players hold no permissions yet (no keycards).
+        let can_open = check_permissions(door.permissions, door.require_all, 0);
+        let (beep, anims) = if kind == Kind::Checkpoint {
+            (CHECKPOINT_BEEP, CHECKPOINT_DENIED_ANIMS)
+        } else {
+            (BEEP, DENIED_ANIMS)
+        };
+
+        if locks > 0 && !lock_allows(locks, open) {
+            let door = self.doors.get_mut(&(net_id, component)).unwrap();
+            if door.denied_cooldown <= 0.0 {
+                door.denied_cooldown = DENIED_COOLDOWN;
+                // LockBypassDenied: the beep (dummy doors stay silent).
+                if kind != Kind::NoInteraction {
+                    self.rpc(world, server, (net_id, component), beep, Vec::new(), now);
+                }
+            }
+            return Interaction::Locked(net_id);
+        }
+        // AllowInteracting.
+        let door = self.doors.get_mut(&(net_id, component)).unwrap();
+        let allowed = match kind {
+            Kind::Basic => door.anim_cooldown <= 0.0 && !destroyed,
+            Kind::Checkpoint => !destroyed,
+            Kind::NoInteraction => false,
+        };
+        if !allowed {
+            return Interaction::Ignored;
+        }
+        if can_open {
+            door.anim_cooldown = door.cooldown;
+            self.set_var(world, net_id, component, "TargetState", vec![!open as u8]);
+            return if open {
+                Interaction::Closed(net_id)
+            } else {
+                Interaction::Opened(net_id)
+            };
+        }
+        if door.denied_cooldown <= 0.0 {
+            door.denied_cooldown = DENIED_COOLDOWN;
+            // PermissionsDenied: the beep, then the buttons show the player's permissions (none).
+            self.rpc(world, server, (net_id, component), beep, Vec::new(), now);
+            let mut w = NetworkWriter::new();
+            w.write_u16(0);
+            self.rpc(
+                world,
+                server,
+                (net_id, component),
+                anims,
+                w.into_bytes(),
+                now,
+            );
+        }
+        Interaction::Denied(net_id)
+    }
+}
+
+/// `DoorPermissionsPolicy.CheckPermissions(flags)`.
+fn check_permissions(required: u16, require_all: bool, held: u16) -> bool {
+    let ok = if require_all {
+        held & required == required
+    } else {
+        held & required != 0
+    };
+    ok || required == 0
+}
+
+/// `TryResolveLock` without bypass mode or plugins: what the lock mode still allows.
+fn lock_allows(locks: u16, open: bool) -> bool {
+    let (can_open, can_close) = if locks & FULL_LOCK != 0 || locks & SCP_OVERRIDE != 0 {
+        (false, false)
+    } else if locks & CAN_OPEN_ONLY != 0 {
+        (true, false)
+    } else if locks & CAN_CLOSE_ONLY != 0 {
+        (false, true)
+    } else {
+        (true, true)
+    };
+    (can_close && open) || (can_open && !open)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lock_modes() {
+        assert!(lock_allows(0, false));
+        assert!(!lock_allows(0x40, false));
+        assert!(lock_allows(4, false) && !lock_allows(4, true));
+        assert!(!lock_allows(0x100, false) && lock_allows(0x100, true));
+        assert!(!lock_allows(1, false));
+    }
+}

@@ -30,6 +30,32 @@ struct RawBehaviour {
     sync_vars: HashMap<String, Value>,
     #[serde(default)]
     effects: Vec<EffectSlot>,
+    #[serde(default)]
+    door: Option<DoorData>,
+}
+
+/// A door's serialized settings (`DoorVariant.RequiredPermissions`, `BasicDoor._cooldownDuration`).
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct DoorData {
+    pub permissions: u16,
+    pub require_all: bool,
+    pub cooldown: f32,
+}
+
+/// The interactable an `InteractableCollider` belongs to.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ColliderTarget {
+    pub script: String,
+    pub object: String,
+}
+
+/// An `InteractableCollider` of a networked object.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ColliderData {
+    pub collider_id: u8,
+    pub target: Option<ColliderTarget>,
+    /// The point distance checks measure to, relative to the object's own transform.
+    pub point: [f32; 3],
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -45,6 +71,8 @@ struct RawIdentity {
     local_rotation: [f32; 4],
     #[serde(default)]
     net_id_waypoint: bool,
+    #[serde(default)]
+    colliders: Vec<ColliderData>,
     behaviours: Vec<RawBehaviour>,
 }
 
@@ -90,6 +118,8 @@ pub struct BehaviourTemplate {
     pub sync_vars: Vec<(String, String)>,
     /// Effects found under `effectsGameObject` (PlayerEffectsController only).
     pub effects: Vec<EffectSlot>,
+    /// Door settings, for doors.
+    pub door: Option<DoorData>,
 }
 
 /// A MonoBehaviour under a PlayerEffectsController's `effectsGameObject`.
@@ -123,6 +153,7 @@ pub struct ObjectTemplate {
     pub local_rotation: [f32; 4],
     /// Carries a `NetIdWaypoint` (a relative positioning anchor at the object).
     pub net_id_waypoint: bool,
+    pub colliders: Vec<ColliderData>,
     pub behaviours: Vec<BehaviourTemplate>,
 }
 
@@ -194,6 +225,7 @@ fn build(schema: &Schema, raw: &RawIdentity) -> Result<ObjectTemplate, TemplateE
         local_position: raw.local_position,
         local_rotation: raw.local_rotation,
         net_id_waypoint: raw.net_id_waypoint,
+        colliders: raw.colliders.clone(),
         behaviours,
     })
 }
@@ -268,5 +300,6 @@ fn behaviour(
         unset,
         sync_vars: names,
         effects: raw.effects.clone(),
+        door: raw.door,
     })
 }
