@@ -164,7 +164,7 @@ slrusted/
 - Тесты: round-trip с эталонными пакетами из pcap; fuzz (`cargo-fuzz`) на парсеры.
 - **Критерий:** официальный клиент шлёт ConnectionRequest, наш сервер корректно его парсит и отвечает Reject с осмысленной причиной (клиент показывает правильный текст ошибки из `Connection_Errors`).
 
-### Фаза 2 — Preauth, challenge, аутентификация (3–4 нед.) — *preauth и челлендж готовы; клиент Central Server и auth-токен после подключения — впереди*
+### Фаза 2 — Preauth, challenge, аутентификация (3–4 нед.) — *preauth, челлендж, ключ Central Server (без регистрации в списке), проверка auth-токена и шифрованный канал готовы; подключение к Mirror — в фазе 3*
 - Разбор данных ConnectionRequest (`CustomLiteNetLib4MirrorTransport.ProcessConnectionRequest`): тип клиента, версия (`Version.CompatibilityCheck`), флаги, userId, expiration, preauth-подпись (ECDSA по строке `"{userId};{flags};{region};{expiration}"` ключом central), country, challenge (Reply/MD5/SHA1), rate-limit/«suppress rejections», reserved slots, whitelist, geoblocking, IP/userId баны **до** принятия соединения.
 - `sl-crypto`: ECDSA verify совместимо с BouncyCastle (DER/PEM ключ, кривая — из ключа central; поддержать P-256/P-384), ECDH + AES-GCM для шифрованного канала, PBKDF2.
 - `CentralServer`: HTTPS-клиент (reqwest+rustls) — получение/кэш публичного ключа (`CentralServerKeyCache`), регистрация сервера в листе (heartbeat, кол-во игроков, флаги), verification, отчёты (ReportServer), выбор central-сервера/фоллбэк. **Строго как клиент API, без эмуляции.**

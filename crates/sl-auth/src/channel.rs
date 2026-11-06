@@ -1,0 +1,176 @@
+//! `EncryptedChannelManager`: messages for Remote Admin, the game console and admin chat,
+//! sent inside `EncryptedMessageOutside`. A message is `channel (u8) | counter (u32 BE) | content`;
+//! with a key it travels AES-GCM encrypted, and replays (counter not increasing) are dropped.
+
+use sl_crypto::aes;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Channel {
+    RemoteAdmin = 0,
+    GameConsole = 1,
+    AdminChat = 2,
+}
+
+impl Channel {
+    pub fn from_byte(b: u8) -> Option<Self> {
+        match b {
+            0 => Some(Self::RemoteAdmin),
+            1 => Some(Self::GameConsole),
+            2 => Some(Self::AdminChat),
+            _ => None,
+        }
+    }
+
+    /// `RequiredSecurityLevels`: only the game console may go unencrypted.
+    pub fn requires_encryption(self) -> bool {
+        self != Channel::GameConsole
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SecurityLevel {
+    Unsecured = 0,
+    EncryptedAndAuthenticated = 1,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ChannelError {
+    #[error("encryption key is not available")]
+    NoKey,
+    #[error("message on {0:?} was sent without encryption")]
+    Unencrypted(Channel),
+    #[error("malformed message")]
+    Malformed,
+    #[error("failed to decrypt")]
+    Decrypt,
+    #[error("replayed message (counter {got} <= {last})")]
+    Replay { got: u32, last: u32 },
+}
+
+/// One side of a player's encrypted channel.
+#[derive(Debug, Default)]
+pub struct EncryptedChannel {
+    key: Option<[u8; 32]>,
+    tx_counter: u32,
+    rx_counter: u32,
+}
+
+impl EncryptedChannel {
+    pub fn set_key(&mut self, key: [u8; 32]) {
+        if self.key.is_none() {
+            self.key = Some(key);
+        }
+    }
+
+    pub fn has_key(&self) -> bool {
+        self.key.is_some()
+    }
+
+    /// `TryPack`: encrypts when a key is available.
+    pub fn pack(
+        &mut self,
+        channel: Channel,
+        content: &[u8],
+    ) -> Result<(SecurityLevel, Vec<u8>), ChannelError> {
+        if channel.requires_encryption() && self.key.is_none() {
+            return Err(ChannelError::NoKey);
+        }
+        if self.tx_counter == u32::MAX {
+            self.tx_counter = 0;
+        }
+        self.tx_counter += 1;
+        let mut message = Vec::with_capacity(5 + content.len());
+        message.push(channel as u8);
+        message.extend_from_slice(&self.tx_counter.to_be_bytes());
+        message.extend_from_slice(content);
+        Ok(match &self.key {
+            Some(key) => (
+                SecurityLevel::EncryptedAndAuthenticated,
+                aes::encrypt(&message, key),
+            ),
+            None => (SecurityLevel::Unsecured, message),
+        })
+    }
+
+    /// `TryUnpack`. The counter check only applies to encrypted messages, as in the game.
+    pub fn unpack(
+        &mut self,
+        level: SecurityLevel,
+        data: &[u8],
+    ) -> Result<(Channel, Vec<u8>), ChannelError> {
+        let encrypted = level == SecurityLevel::EncryptedAndAuthenticated;
+        let plain = if encrypted {
+            let key = self.key.as_ref().ok_or(ChannelError::NoKey)?;
+            aes::decrypt(data, key).map_err(|_| ChannelError::Decrypt)?
+        } else {
+            data.to_vec()
+        };
+        if plain.len() < 5 {
+            return Err(ChannelError::Malformed);
+        }
+        let channel = Channel::from_byte(plain[0]).ok_or(ChannelError::Malformed)?;
+        let counter = u32::from_be_bytes(plain[1..5].try_into().unwrap());
+        if !encrypted {
+            if channel.requires_encryption() {
+                return Err(ChannelError::Unencrypted(channel));
+            }
+            return Ok((channel, plain[5..].to_vec()));
+        }
+        if self.rx_counter == u32::MAX {
+            self.rx_counter = 0;
+        }
+        if counter <= self.rx_counter {
+            return Err(ChannelError::Replay {
+                got: counter,
+                last: self.rx_counter,
+            });
+        }
+        self.rx_counter = counter;
+        Ok((channel, plain[5..].to_vec()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encrypted_round_trip_and_replay() {
+        let (mut server, mut client) = (EncryptedChannel::default(), EncryptedChannel::default());
+        assert_eq!(
+            server.pack(Channel::RemoteAdmin, b"x"),
+            Err(ChannelError::NoKey)
+        );
+        server.set_key([3; 32]);
+        client.set_key([3; 32]);
+        let (level, data) = server.pack(Channel::RemoteAdmin, b"players").unwrap();
+        assert_eq!(level, SecurityLevel::EncryptedAndAuthenticated);
+        assert_eq!(
+            client.unpack(level, &data).unwrap(),
+            (Channel::RemoteAdmin, b"players".to_vec())
+        );
+        assert!(matches!(
+            client.unpack(level, &data),
+            Err(ChannelError::Replay { .. })
+        ));
+    }
+
+    #[test]
+    fn unencrypted_only_for_the_console() {
+        let mut c = EncryptedChannel::default();
+        let (level, data) = c.pack(Channel::GameConsole, b"hi").unwrap();
+        assert_eq!(level, SecurityLevel::Unsecured);
+        assert_eq!(
+            c.unpack(level, &data).unwrap(),
+            (Channel::GameConsole, b"hi".to_vec())
+        );
+        let mut forged = data.clone();
+        forged[0] = Channel::RemoteAdmin as u8;
+        assert_eq!(
+            c.unpack(SecurityLevel::Unsecured, &forged),
+            Err(ChannelError::Unencrypted(Channel::RemoteAdmin))
+        );
+    }
+}

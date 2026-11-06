@@ -187,6 +187,15 @@ foreach (var (_, type) in allTypes)
     schema.HazardChanceKeys[ClrName(type)] = key ?? "?";
 }
 
+// ---- Central Server master key (verifies the token signing key from publickey.php) -------------
+
+var keyCache = allTypes.FirstOrDefault(t => t.Type.FullName == "CentralServerKeyCache").Type;
+schema.CentralMasterKeyPem = keyCache?.Methods.Where(m => m.IsConstructor && m.IsStatic && m.HasBody)
+    .SelectMany(m => m.Body.Instructions)
+    .Where(i => i.OpCode == OpCodes.Ldstr)
+    .Select(i => (string)i.Operand)
+    .FirstOrDefault(s => s.Contains("BEGIN PUBLIC KEY"));
+
 // ---- Cross-check our hash against Mirror's own implementation ----------------------------------
 
 schema.HashCheck = CrossCheckHashes(
@@ -217,6 +226,7 @@ Console.WriteLine($"item weights      {schema.ItemWeights.Count} classes " +
                   $"({string.Join(", ", schema.ItemWeights.Values.GroupBy(w => w.Kind).Select(g => $"{g.Key}: {g.Count()}"))})");
 Console.WriteLine($"holiday items     {string.Join(", ", schema.HolidayItems.Select(h => $"{h.Key.Split('.').Last()}={h.Value.Field ?? (h.Value.Holidays == null ? "?" : string.Join("|", h.Value.Holidays))}"))}");
 Console.WriteLine($"hazard chances    {string.Join(", ", schema.HazardChanceKeys.Select(h => $"{h.Key.Split('.').Last()}={h.Value}"))}");
+Console.WriteLine($"central key       {(schema.CentralMasterKeyPem == null ? "NOT FOUND" : "found")}");
 Console.WriteLine($"hash cross-check  {schema.HashCheck}");
 foreach (var w in schema.Warnings) Console.WriteLine($"warning: {w}");
 Console.WriteLine($"written to {outputPath}");
@@ -432,6 +442,7 @@ sealed class Schema
     public SortedDictionary<string, WeightInfo> ItemWeights { get; } = new(StringComparer.Ordinal);
     public SortedDictionary<string, HolidayInfo> HolidayItems { get; } = new(StringComparer.Ordinal);
     public SortedDictionary<string, string> HazardChanceKeys { get; } = new(StringComparer.Ordinal);
+    public string? CentralMasterKeyPem { get; set; }
 }
 
 sealed class MessageInfo

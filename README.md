@@ -18,7 +18,7 @@ emulates it.
 
 | Path | What |
 |---|---|
-| `crates/` | Rust workspace (see PLAN.md §3.2). Implemented so far: `litenet` (LiteNetLib transport, interoperable with the game's), `sl-auth` (connection preauthentication), `sl-crypto` (ECDSA as the game's BouncyCastle), `mirror-proto` (stable hashes), `sl-world` (item templates), `sl-mapgen` (facility layout: rooms, their networked objects and room connectors, matching the official server) |
+| `crates/` | Rust workspace (see PLAN.md §3.2). Implemented so far: `litenet` (LiteNetLib transport, interoperable with the game's), `sl-auth` (preauthentication, Central Server token key, player authentication, encrypted channel), `sl-crypto` (ECDSA, ECDH and AES-GCM as the game's BouncyCastle code), `mirror-proto` (stable hashes), `sl-world` (item templates), `sl-mapgen` (facility layout: rooms, their networked objects and room connectors, matching the official server) |
 | `tools/schema-extract` | C#/Mono.Cecil: game DLLs → `data/schema/schema.json` (messages, ids, SyncVars, RPC hashes, enums) |
 | `tools/asset-extract` | Python/UnityPy: game assets → `data/world/` (scene identities, network prefabs, rooms, `mapgen.json` with atlases and generator settings, `items.json` with item templates) |
 | `tools/oracle-plugin` | LabApi plugin for the **official** server: dumps generated maps and the item templates for differential tests |
@@ -76,5 +76,10 @@ Tests that need locally generated data are skipped when it is absent:
 - `sl-auth` checks every preauthentication decision, and verifies signatures and request
   encoding against the game's own code (`tests/fixtures/game_auth_vectors.json` holds a throwaway
   test key generated with the game's `Cryptography.ECDSA`).
+
+- `sl-crypto` checks ECDH key agreement and AES-GCM against the game's own code in both
+  directions; `sl-auth` checks player authentication with a stand-in Central Server key.
+  `cargo test -p sl-auth --test auth -- --ignored` downloads the real token key from the Central
+  Server and verifies it with the master key extracted from the game.
 
 Print the layout for a seed: `cargo run -p sl-mapgen --example layout -- <seed>`.

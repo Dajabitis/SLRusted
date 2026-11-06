@@ -10,6 +10,13 @@
 //                                     payloads encoded with the game's NetDataWriter
 //   litenet-harness ecdsa-verify <pem file> <data> <signature hex>
 //                                     prints "true" or "false" (the game's ECDSA.VerifyBytes)
+//   litenet-harness channel-vectors <our public key pem file> <count> <out.json>
+//                                     the game's ECDH key exchanges with our key, and a message
+//                                     encrypted with the game's AES under each derived key
+//   litenet-harness central-verify <publickey.php response json file>
+//                                     the game's check of a token key against its master key
+//   litenet-harness aes-decrypt <key hex> <ciphertext hex>
+//                                     prints the plaintext hex, or "error"
 //
 // Settings match SCP:SL's transport (6 channels, 5 ms update, 1 s ping, 5 s timeout).
 
@@ -29,6 +36,9 @@ return args.FirstOrDefault() switch
     "server" => Harness.Server(),
     "client" when args.Length == 2 => Harness.Client(int.Parse(args[1])),
     "auth-vectors" when args.Length == 2 => AuthVectors.Write(args[1]),
+    "channel-vectors" when args.Length == 4 => AuthVectors.Channel(File.ReadAllText(args[1]), int.Parse(args[2]), args[3]),
+    "central-verify" when args.Length == 2 => AuthVectors.CentralVerify(File.ReadAllText(args[1])),
+    "aes-decrypt" when args.Length == 3 => AuthVectors.AesDecrypt(Convert.FromHexString(args[1]), Convert.FromHexString(args[2])),
     "ecdsa-verify" when args.Length == 4 => AuthVectors.Verify(File.ReadAllText(args[1]), args[2], Convert.FromHexString(args[3])),
     _ => Harness.Usage(),
 };
@@ -275,6 +285,65 @@ static class AuthVectors
         var verify = typeof(Cryptography.ECDSA).GetMethod("VerifyBytes",
             new[] { typeof(string), typeof(byte[]), typeof(Org.BouncyCastle.Crypto.AsymmetricKeyParameter) })!;
         Console.WriteLine((bool)verify.Invoke(null, new object[] { data, signature, key })! ? "true" : "false");
+        return 0;
+    }
+
+    public static int Channel(string ourPem, int count, string path)
+    {
+        var ours = Cryptography.ECDSA.PublicKeyFromString(ourPem);
+        var random = new Org.BouncyCastle.Security.SecureRandom();
+        var exchanges = new List<object>();
+        for (int i = 0; i < count; i++)
+        {
+            var keys = Cryptography.ECDH.GenerateKeys(384);
+            var agreement = Cryptography.ECDH.Init(keys);
+            var key = Cryptography.ECDH.DeriveKey(agreement, ours);
+            var plaintext = System.Text.Encoding.UTF8.GetBytes($"message {i} from the game");
+            var encrypt = typeof(Cryptography.AES).GetMethod("AesGcmEncrypt",
+                new[] { typeof(byte[]), typeof(byte[]), typeof(Org.BouncyCastle.Security.SecureRandom), typeof(int), typeof(int) })!;
+            var ciphertext = (byte[])encrypt.Invoke(null, new object[] { plaintext, key, random, 0, 0 })!;
+            exchanges.Add(new
+            {
+                game_public_key_pem = Cryptography.ECDSA.KeyToString(keys.Public),
+                derived_key_hex = Convert.ToHexString(key),
+                plaintext_hex = Convert.ToHexString(plaintext),
+                ciphertext_hex = Convert.ToHexString(ciphertext),
+            });
+        }
+        File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(new { exchanges }));
+        return 0;
+    }
+
+    public static int CentralVerify(string json)
+    {
+        // Parsed with the game's own JSON code, as RefreshPublicKey does.
+        var responseType = typeof(CentralServerKeyCache).Assembly.GetType("PublicKeyResponse")!;
+        var fromJson = typeof(CentralServerKeyCache).Assembly.GetType("JsonSerialize")!.GetMethods()
+            .First(m => m.Name == "FromJson" && m.IsGenericMethodDefinition && m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType == typeof(string))
+            .MakeGenericMethod(responseType);
+        var response = fromJson.Invoke(null, new object[] { json })!;
+        var key = (string)responseType.GetField("key")!.GetValue(response)!;
+        var signature = (string)responseType.GetField("signature")!.GetValue(response)!;
+        Console.WriteLine($"key has CR: {key.Contains((char)13)}");
+        var master = (Org.BouncyCastle.Crypto.AsymmetricKeyParameter)typeof(CentralServerKeyCache)
+            .GetField("MasterKey", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static)!.GetValue(null)!;
+        var verify = typeof(Cryptography.ECDSA).GetMethod("Verify",
+            new[] { typeof(string), typeof(string), typeof(Org.BouncyCastle.Crypto.AsymmetricKeyParameter) })!;
+        Console.WriteLine((bool)verify.Invoke(null, new object[] { key, signature, master })! ? "true" : "false");
+        return 0;
+    }
+
+    public static int AesDecrypt(byte[] key, byte[] ciphertext)
+    {
+        try
+        {
+            var decrypt = typeof(Cryptography.AES).GetMethod("AesGcmDecrypt", new[] { typeof(byte[]), typeof(byte[]), typeof(int), typeof(int) })!;
+            Console.WriteLine(Convert.ToHexString((byte[])decrypt.Invoke(null, new object[] { ciphertext, key, 0, 0 })!));
+        }
+        catch
+        {
+            Console.WriteLine("error");
+        }
         return 0;
     }
 
