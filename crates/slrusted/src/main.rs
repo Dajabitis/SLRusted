@@ -32,6 +32,7 @@ use sl_game::map::{apply_spawn_state, map_objects};
 use sl_game::objects::{SceneConfig, spawn_scene_objects};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
+use sl_game::roles::{is_supported, parse_role, role_name};
 use sl_game::session::{Session, SessionConfig};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
 use sl_game::waypoints::Waypoints;
@@ -415,7 +416,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         "listening on UDP port {} ({} slots, tickrate {})",
         args.port, args.slots, args.tickrate
     ));
-    log("waiting for players... (console: forcestart, players, help, quit)");
+    log("waiting for players... (console: forcestart, forceclass, players, help, quit)");
 
     loop {
         if let Some(rx) = &key_updates {
@@ -426,6 +427,42 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
 
         while let Ok(line) = console.try_recv() {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            if let [cmd, target, class] = words[..]
+                && cmd.eq_ignore_ascii_case("forceclass")
+            {
+                // Player by connection or player id, as `players` lists them.
+                let conn = target.parse::<i32>().ok().and_then(|n| {
+                    join_order.iter().copied().find(|c| *c == n).or_else(|| {
+                        join_order
+                            .iter()
+                            .copied()
+                            .find(|c| players.get(*c).is_some_and(|h| h.player_id == n))
+                    })
+                });
+                match (conn, parse_role(class)) {
+                    (None, _) => log(format!("no player {target} (see players)")),
+                    (_, None) => log(format!("unknown role {class}")),
+                    (Some(_), Some(r)) if !is_supported(r) => {
+                        log(format!("role {} is not ported yet", role_name(r)))
+                    }
+                    (Some(conn), Some(r)) => {
+                        let now = driver.now();
+                        let mut rng = rand::thread_rng();
+                        session.set_role(
+                            conn,
+                            r,
+                            &players,
+                            &mut world,
+                            &mut driver.mirror,
+                            now,
+                            &mut rng,
+                        );
+                        log(format!("connection {conn} is now {}", role_name(r)));
+                    }
+                }
+                continue;
+            }
             match line.to_lowercase().as_str() {
                 "" => {}
                 "forcestart" | "fs" => {
@@ -440,14 +477,20 @@ fn run() -> Result<(), Box<dyn Error>> {
                     for conn in &join_order {
                         let user = auth.user_id(*conn).unwrap_or("(not authenticated)");
                         let r = session.role(*conn).map_or(-1, |r| r.role);
-                        log(format!("  connection {conn}: {user}, role {r}"));
+                        let id = players.get(*conn).map_or(0, |h| h.player_id);
+                        log(format!(
+                            "  connection {conn}, player id {id}: {user}, {}",
+                            role_name(r)
+                        ));
                     }
                 }
                 "quit" | "exit" | "stop" => {
                     log("shutting down");
                     return Ok(());
                 }
-                "help" => log("commands: forcestart (fs), players (list), quit (exit, stop)"),
+                "help" => log(
+                    "commands: forcestart (fs), forceclass <player> <role>, players (list), quit (exit, stop)",
+                ),
                 other => log(format!("unknown command: {other} (try help)")),
             }
         }

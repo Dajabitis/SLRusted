@@ -60,7 +60,8 @@ player list title (`--title`, red "SL: Rusted" by default), the lobby countdown 
 start (`forcestart` in the console), round start roles for humans (Class-D, guards, scientists)
 with their spawnpoints, role sync, player stats (health...), and movement relay between players
 (client positions are trusted; the server-side motor is not ported). Console commands:
-`forcestart` (`fs`), `players`, `quit`. Starting loadouts (scientists, guards), selecting items,
+`forcestart` (`fs`), `forceclass <player> <role>` (player: connection or player id from
+`players`; role: name or number), `players`, `quit`. Starting loadouts (scientists, guards), selecting items,
 and doors opened by their buttons or panels with the keycard in hand (doors that need more deny
 with a beep). Not yet: SCP roles, item behaviour (firearms, medical items...), pickups, lockers,
 elevators, other interactables.

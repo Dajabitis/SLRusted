@@ -31,6 +31,60 @@ pub mod team {
     pub const CLASS_D: u8 = 4;
 }
 
+/// `RoleTypeId` names, by value from -1 (None) on.
+const ROLE_NAMES: [&str; 31] = [
+    "None",
+    "Scp173",
+    "ClassD",
+    "Spectator",
+    "Scp106",
+    "NtfSpecialist",
+    "Scp049",
+    "Scientist",
+    "Scp079",
+    "ChaosConscript",
+    "Scp096",
+    "Scp0492",
+    "NtfSergeant",
+    "NtfCaptain",
+    "NtfPrivate",
+    "Tutorial",
+    "FacilityGuard",
+    "Scp939",
+    "CustomRole",
+    "ChaosRifleman",
+    "ChaosMarauder",
+    "ChaosRepressor",
+    "Overwatch",
+    "Filmmaker",
+    "Scp3114",
+    "Destroyed",
+    "Flamingo",
+    "AlphaFlamingo",
+    "ZombieFlamingo",
+    "NtfFlamingo",
+    "ChaosFlamingo",
+];
+
+/// The `RoleTypeId` name of a role.
+pub fn role_name(r: i8) -> &'static str {
+    ROLE_NAMES
+        .get((r as i32 + 1) as usize)
+        .copied()
+        .unwrap_or("?")
+}
+
+/// A role by name (case-insensitive) or number, like the `forceclass` command takes it.
+pub fn parse_role(s: &str) -> Option<i8> {
+    if let Ok(n) = s.parse::<i8>() {
+        return ((n as i32 + 1) >= 0 && ((n as i32 + 1) as usize) < ROLE_NAMES.len()).then_some(n);
+    }
+    ROLE_NAMES
+        .iter()
+        .position(|n| n.eq_ignore_ascii_case(s))
+        .map(|i| i as i8 - 1)
+}
+
 /// Roles whose spawn data is ported: humans that spawn at round start, the tutorial and the
 /// non-playing roles.
 pub fn is_supported(role: i8) -> bool {
@@ -229,6 +283,17 @@ impl RoleAssigner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn role_names() {
+        assert_eq!(parse_role("scientist"), Some(role::SCIENTIST));
+        assert_eq!(parse_role("FacilityGuard"), Some(role::FACILITY_GUARD));
+        assert_eq!(parse_role("-1"), Some(role::NONE));
+        assert_eq!(parse_role("29"), Some(29));
+        assert_eq!(parse_role("30"), None);
+        assert_eq!(parse_role("Janitor"), None);
+        assert_eq!(role_name(role::CLASS_D), "ClassD");
+    }
 
     #[test]
     fn queue_and_history() {

@@ -200,4 +200,34 @@ fn client_joins_the_server_binary() {
         waypoint >= 32,
         "position relative to a NetIdWaypoint (got waypoint {waypoint})"
     );
+
+    // forceclass from the console: our player becomes a scientist.
+    let stdin = server.0.stdin.as_mut().unwrap();
+    stdin
+        .write_all(
+            b"forceclass 1 Scientist
+",
+        )
+        .unwrap();
+    stdin.flush().unwrap();
+    let mut new_role = None;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while new_role.is_none() && Instant::now() < deadline {
+        client.poll().unwrap();
+        while let Some(event) = client.host.poll_event() {
+            let Event::Receive { data, .. } = event else {
+                continue;
+            };
+            for m in unbatch(&data).unwrap().1 {
+                let (id, payload) = unpack(m).unwrap();
+                let mut r = NetworkReader::new(payload);
+                if id == role_sync && r.read_u32().unwrap() == own_net_id {
+                    new_role = Some(r.read_i8().unwrap());
+                }
+            }
+        }
+        client.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(new_role, Some(6), "Scientist");
 }
