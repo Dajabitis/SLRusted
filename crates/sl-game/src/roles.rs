@@ -76,7 +76,7 @@ impl PlayerRole {
 }
 
 /// `FpcMouseLook.GetSyncValues` (waypoint 0): yaw mapped to 0..65535.
-fn sync_horizontal(yaw: f32) -> u16 {
+pub(crate) fn sync_horizontal(yaw: f32) -> u16 {
     let mut y = yaw % 360.0;
     if y < 0.0 {
         y += 360.0;

@@ -187,6 +187,15 @@ foreach (var (_, type) in allTypes)
     schema.StatusEffects[ClrName(type)] = Implements(type, "CustomPlayerEffects.IHolidayEffect") ? DescribeHolidays(type) : null;
 }
 
+// ---- Static batching blockers: StaticBaker moves objects with these out of their rooms -------
+
+foreach (var (_, type) in allTypes)
+{
+    if (type.IsClass && !type.IsAbstract && Implements(type, "MapGeneration.StaticHelpers.IBlockStaticBatching"))
+        schema.StaticBatchingBlockers.Add(ClrName(type));
+}
+schema.StaticBatchingBlockers.Sort(StringComparer.Ordinal);
+
 // ---- Hazard spawnpoints: the server config key holding each class's spawn chance ---------------
 
 foreach (var (_, type) in allTypes)
@@ -483,6 +492,8 @@ sealed class Schema
     public Dictionary<string, List<WriteStep>> GeneratedWriters { get; set; } = [];
     public SortedDictionary<string, WeightInfo> ItemWeights { get; } = new(StringComparer.Ordinal);
     public SortedDictionary<string, HolidayInfo> HolidayItems { get; } = new(StringComparer.Ordinal);
+    // Classes implementing IBlockStaticBatching (StaticBaker extracts their objects).
+    public List<string> StaticBatchingBlockers { get; } = [];
     // StatusEffectBase classes; the value describes TargetHolidays for IHolidayEffects.
     public SortedDictionary<string, HolidayInfo?> StatusEffects { get; } = new(StringComparer.Ordinal);
     public SortedDictionary<string, string> HazardChanceKeys { get; } = new(StringComparer.Ordinal);

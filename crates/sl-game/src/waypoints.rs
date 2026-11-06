@@ -105,6 +105,15 @@ impl Waypoints {
 }
 
 impl RelativePosition {
+    /// No waypoint (id 0).
+    pub const NONE: RelativePosition = RelativePosition {
+        waypoint: 0,
+        x: 0,
+        y: 0,
+        z: 0,
+        out_of_range: false,
+    };
+
     pub fn write(&self, w: &mut NetworkWriter) {
         w.write_u8(self.waypoint);
         if self.waypoint > 0 {

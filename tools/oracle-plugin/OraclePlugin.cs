@@ -217,6 +217,11 @@ public sealed class OraclePlugin : Plugin
         json.Key("scene_id").String(identity.sceneId.ToString("X16"));
         json.Key("asset_id").Number(identity.assetId);
         json.Key("object").String(identity.gameObject.name);
+        // What SendSpawnMessage puts in the spawn message.
+        var t = identity.transform;
+        json.Key("local_position").BeginArray().Float(t.localPosition.x).Float(t.localPosition.y).Float(t.localPosition.z).EndArray();
+        json.Key("local_rotation").BeginArray().Float(t.localRotation.x).Float(t.localRotation.y).Float(t.localRotation.z).Float(t.localRotation.w).EndArray();
+        json.Key("local_scale").BeginArray().Float(t.localScale.x).Float(t.localScale.y).Float(t.localScale.z).EndArray();
         json.Key("behaviours").BeginArray();
         foreach (var behaviour in identity.NetworkBehaviours)
         {

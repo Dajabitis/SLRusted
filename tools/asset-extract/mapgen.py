@@ -299,8 +299,22 @@ def _hierarchy(ex, root_go) -> dict:
     identities, spawnpoints, structure_spawnpoints, nametags = [], [], [], []
     transforms, components = {}, []
 
-    def walk(go, path: str, matrix, rotation, active: bool):
+    def walk(go, path: str, matrix, rotation, active: bool, blocked_above: bool = False, canvas: bool = False):
         active = active and bool(go.m_IsActive)
+        # StaticBaker: the outermost object with an Animator, AutoMoveAndRotate or an
+        # IBlockStaticBatching component (outside canvases) is moved out of the room, keeping
+        # its world pose.
+        blocking = False
+        for comp in go.m_Component:
+            reader = comp.component.deref()
+            kind = reader.type.name
+            if kind == "Canvas":
+                canvas = True
+            elif kind == "Animator":
+                blocking = True
+            elif kind == "MonoBehaviour" and ex.script_name(reader) in ex.static_blockers:
+                blocking = True
+        extracted = blocking and not blocked_above and not canvas
         transform = None
         for comp in go.m_Component:
             reader = comp.component.deref()
@@ -321,7 +335,7 @@ def _hierarchy(ex, root_go) -> dict:
             if script == "Mirror.NetworkIdentity":
                 identities.append({"path": path, "object": go.m_Name, "local_position": local_position,
                                    "local_rotation": rotation, "active_self": bool(go.m_IsActive),
-                                   "active": active})
+                                   "active": active, "extracted": extracted})
             elif script in SPAWNPOINT_SCRIPTS:
                 tree = ex.typetree(reader, script)
                 spawnpoint = {
@@ -368,7 +382,7 @@ def _hierarchy(ex, root_go) -> dict:
             child_go = child.m_GameObject.read()
             q = child.m_LocalRotation
             walk(child_go, f"{path}/{child_go.m_Name}", _mul(matrix, _trs(child)),
-                 _qmul(rotation, [q.x, q.y, q.z, q.w]), active)
+                 _qmul(rotation, [q.x, q.y, q.z, q.w]), active, blocked_above or blocking, canvas)
 
     root_transform = next(
         c.component.read() for c in root_go.m_Component if c.component.deref().type.name in ("Transform", "RectTransform")

@@ -58,8 +58,10 @@ scene objects, the networked objects of the rooms and the room connectors (doors
 windows, workstations...), the host player, joining players and their authentication, and the
 player list title (`--title`, red "SL: Rusted" by default), the lobby countdown and the round
 start (`forcestart` in the console), round start roles for humans (Class-D, guards, scientists)
-with their spawnpoints, and role sync. Console commands: `forcestart` (`fs`), `players`,
-`quit`. Not yet: SCP roles, movement relay between players, items, lockers, elevators.
+with their spawnpoints, role sync, player stats (health...), and movement relay between players
+(client positions are trusted; the server-side motor is not ported). Console commands:
+`forcestart` (`fs`), `players`, `quit`. Not yet: SCP roles, interactions, items, lockers,
+elevators.
 
 ## Oracle plugin
 
@@ -106,6 +108,8 @@ Tests that need locally generated data are skipped when it is absent:
 
 - `sl-game` generates the facility for the oracle's seed and compares every networked object of
   the rooms and connectors (asset id, position, initial component state) with the official server.
+- `sl-game` runs two players through a round start (roles, stats) and relays one's movement to
+  the other; room objects' spawn transforms (StaticBaker extraction) match the oracle.
 - `slrusted` starts the server binary offline and joins it with a LiteNetLib client (preauth
   challenge, scene and seed, Ready/AddPlayer, spawns), then starts the round from the console
   and checks the player's role and its waypoint-relative position.

@@ -27,7 +27,17 @@ fn dist(a: [f32; 3], b: [f64; 3]) -> f64 {
 fn map_objects_match_the_official_server() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let spawns = root.join("oracle-spawns/spawns.json");
-    let map = root.join("oracle-spawns/map_514959557.json");
+    // The oracle dumps one map per run: map_<seed>.json.
+    let map = std::fs::read_dir(root.join("oracle-spawns"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("map_"))
+        })
+        .unwrap_or_default();
     if !spawns.exists() || !map.exists() || !root.join("world/mapgen.json").exists() {
         eprintln!("skipped: oracle spawns or extracted data missing");
         return;
@@ -35,7 +45,10 @@ fn map_objects_match_the_official_server() {
     let schema = Arc::new(Schema::load(&root.join("schema/schema.json")).unwrap());
     let templates = Templates::load(&schema, &root.join("world/identities.json")).unwrap();
     let data = MapGenData::load(root.join("world/mapgen.json")).unwrap();
-    let facility = MapGenerator::new(&data).unwrap().generate(514959557);
+    let seed: i32 = map.file_stem().unwrap().to_string_lossy()["map_".len()..]
+        .parse()
+        .unwrap();
+    let facility = MapGenerator::new(&data).unwrap().generate(seed);
     let (mut objects, missing) = map_objects(&facility, &templates);
     sl_game::map::apply_spawn_state(&schema, &mut objects, &mut 0).unwrap();
     assert!(
@@ -65,6 +78,25 @@ fn map_objects_match_the_official_server() {
             )
         })
         .collect();
+    let locals: BTreeMap<u64, (Vec<f64>, Vec<f64>)> = oracle_spawns["spawned"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| {
+            let v = |k: &str| {
+                o[k].as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|x| x.as_f64().unwrap())
+                    .collect::<Vec<_>>()
+            };
+            (
+                o["net_id"].as_u64().unwrap(),
+                (v("local_position"), v("local_rotation")),
+            )
+        })
+        .collect();
+    let mut wrong_transforms = Vec::new();
     let components: BTreeMap<u64, &Vec<serde_json::Value>> = oracle_spawns["spawned"]
         .as_array()
         .unwrap()
@@ -96,6 +128,16 @@ fn map_objects_match_the_official_server() {
             continue;
         };
         used.insert(net_id);
+        // The spawn message's local transform.
+        let (lp, lr) = &locals[&net_id];
+        let pos_ok = (0..3).all(|i| (o.object.position[i] as f64 - lp[i]).abs() < 2e-3);
+        let dot: f64 = (0..4).map(|i| o.object.rotation[i] as f64 * lr[i]).sum();
+        if !pos_ok || dot.abs() < 0.9999 {
+            wrong_transforms.push(format!(
+                "{} ours {:?} {:?} theirs {lp:?} {lr:?}",
+                o.source, o.object.position, o.object.rotation
+            ));
+        }
         let theirs = components[&net_id];
         assert_eq!(o.object.components.len(), theirs.len(), "{}", o.source);
         if std::env::var("MAP_ORACLE_TRACE").is_ok() {
@@ -147,6 +189,12 @@ fn map_objects_match_the_official_server() {
     assert!(
         unmatched.is_empty(),
         "objects the official server does not have: {unmatched:?}"
+    );
+    assert!(
+        wrong_transforms.is_empty(),
+        "{} spawn transforms differ: {:#?}",
+        wrong_transforms.len(),
+        &wrong_transforms[..wrong_transforms.len().min(8)]
     );
     // Not ported yet: wall raycasts of small node connectors (physics), the doors opened by
     // elevator chambers and airlocks, and the SCP-079 containment gates. Structure positions may

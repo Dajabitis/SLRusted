@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use mirror_proto::{NetworkWriter, RemoteCall, function_hash, message_id, pack};
+use mirror_proto::{NetworkReader, NetworkWriter, RemoteCall, function_hash, message_id, pack};
 use rand::Rng;
 use serde_json::json;
 use sl_net::server::RELIABLE;
@@ -13,6 +13,7 @@ use sl_net::world::{HOST_CONNECTION, World};
 use sl_net::{ConnectionId, MirrorServer};
 use sl_proto::{ObjectTemplate, Schema};
 
+use crate::fpc::{FPC_FROM_CLIENT, FPC_POSITION, FpcState, SyncData, write_positions};
 use crate::objects::set_sync_var;
 use crate::players::Players;
 use crate::roles::{
@@ -21,6 +22,7 @@ use crate::roles::{
 };
 use crate::round::{Round, RoundEvent};
 use crate::spawnpoints::RoleSpawnpoints;
+use crate::stats::{STAT_MESSAGE, can_receive, class_changed, write_stat};
 use crate::waypoints::Waypoints;
 
 const RPC_ROUND_STARTED: &str = "System.Void CharacterClassManager::RpcRoundStarted()";
@@ -67,6 +69,17 @@ pub struct Session {
     started_at: Option<f64>,
     role_sync_id: u16,
     role_pack_id: u16,
+    stat_id: u16,
+    fpc_position_id: u16,
+    fpc_from_client_id: u16,
+    /// The movement of every player with a first person role.
+    fpc: HashMap<ConnectionId, FpcState>,
+    /// `FpcServerPositionDistributor.PreviouslySent`: (receiver, target) → what it last got.
+    sent: HashMap<(ConnectionId, ConnectionId), FpcState>,
+    /// Seconds per position message (`1 / clamp(server_tickrate, 10, 60)`).
+    send_rate: f64,
+    send_cooldown: f64,
+    last_update: Option<f64>,
 }
 
 /// Something worth logging.
@@ -98,6 +111,14 @@ impl Session {
             started_at: None,
             role_sync_id: message_id(ROLE_SYNC_INFO),
             role_pack_id: message_id(ROLE_SYNC_INFO_PACK),
+            stat_id: message_id(STAT_MESSAGE),
+            fpc_position_id: message_id(FPC_POSITION),
+            fpc_from_client_id: message_id(FPC_FROM_CLIENT),
+            fpc: HashMap::new(),
+            sent: HashMap::new(),
+            send_rate: 1.0 / 60.0,
+            send_cooldown: 0.0,
+            last_update: None,
         }
     }
 
@@ -111,7 +132,38 @@ impl Session {
         self.pending_pack.push(conn);
     }
 
+    /// `server_tickrate`: positions go out at this rate, between 10 and 60 per second.
+    pub fn set_tickrate(&mut self, tickrate: u32) {
+        self.send_rate = 1.0 / tickrate.clamp(10, 60) as f64;
+    }
+
+    /// The message id of a player's own movement.
+    pub fn fpc_from_client_id(&self) -> u16 {
+        self.fpc_from_client_id
+    }
+
+    /// `FpcFromClientMessage.ProcessMessage`: the player's own movement, trusted as sent (the
+    /// server-side motor and its checks are not ported).
+    pub fn on_fpc_from_client(&mut self, conn: ConnectionId, payload: &[u8]) -> bool {
+        let Some(state) = self.fpc.get_mut(&conn) else {
+            return true;
+        };
+        let Ok(data) = SyncData::read(&mut NetworkReader::new(payload)) else {
+            return false;
+        };
+        data.apply(state);
+        if data.position.is_some() {
+            let world = self.waypoints.world(&state.position);
+            if let Some(r) = self.roles.get_mut(&conn) {
+                r.position = world;
+            }
+        }
+        true
+    }
+
     pub fn on_disconnected(&mut self, conn: ConnectionId) {
+        self.fpc.remove(&conn);
+        self.sent.retain(|(r, t), _| *r != conn && *t != conn);
         self.roles.remove(&conn);
         self.order.retain(|c| *c != conn);
         self.pending_pack.retain(|c| *c != conn);
@@ -181,6 +233,7 @@ impl Session {
         for conn in std::mem::take(&mut self.pending_pack) {
             self.send_role_pack(conn, players, server, now);
         }
+        self.distribute_positions(players, server, ready_clients, now);
         for event in self.round.update(now, ready_clients.len()) {
             match event {
                 RoundEvent::Timer(t) => self.set_timer(world, t),
@@ -190,6 +243,49 @@ impl Session {
             }
         }
         logs
+    }
+
+    /// `FpcServerPositionDistributor.LateUpdate`: every verified player gets the movement of
+    /// every other first person player, as a delta from what it got last time.
+    fn distribute_positions(
+        &mut self,
+        players: &Players,
+        server: &mut MirrorServer,
+        ready_clients: &[(ConnectionId, String)],
+        now: f64,
+    ) {
+        let dt = self.last_update.map_or(0.0, |t| now - t);
+        self.last_update = Some(now);
+        self.send_cooldown += dt;
+        if self.send_cooldown < self.send_rate {
+            return;
+        }
+        self.send_cooldown -= self.send_rate;
+        for &(receiver, _) in ready_clients {
+            let mut entries = Vec::new();
+            for &target in &self.order {
+                if target == HOST_CONNECTION || target == receiver {
+                    continue;
+                }
+                let (Some(state), Some(handle)) = (self.fpc.get(&target), players.get(target))
+                else {
+                    continue;
+                };
+                let prev = self
+                    .sent
+                    .insert((receiver, target), *state)
+                    .unwrap_or_default();
+                entries.push((handle.player_id, SyncData::delta(&prev, state)));
+            }
+            let mut w = NetworkWriter::new();
+            write_positions(&mut w, &entries);
+            server.send_packed(
+                receiver,
+                &pack(self.fpc_position_id, w.as_bytes()),
+                RELIABLE,
+                now,
+            );
+        }
     }
 
     fn start_round(
@@ -262,6 +358,21 @@ impl Session {
             state.yaw = yaw;
         }
         self.roles.insert(conn, state);
+        // The movement module of the new role, at the spawnpoint; what others were sent about the
+        // old one is forgotten (ResetPlayer).
+        self.sent.retain(|(_, t), _| *t != conn);
+        if state.is_alive() {
+            let fpc = FpcState {
+                position: self.waypoints.relative(state.position),
+                rot_h: crate::roles::sync_horizontal(state.yaw),
+                // CurrentVertical 0: InverseLerp(-88, 88, 0) * 65535, rounded.
+                rot_v: 32768,
+                ..Default::default()
+            };
+            self.fpc.insert(conn, fpc);
+        } else {
+            self.fpc.remove(&conn);
+        }
         let Some(target) = players.get(conn) else {
             return;
         };
@@ -283,6 +394,24 @@ impl Session {
                 RELIABLE,
                 now,
             );
+        }
+        // PlayerStats: ClassChanged marks every synced stat dirty; the next update sends them.
+        for stat in class_changed(r, 0) {
+            for &receiver in &self.order {
+                let Some(receiver_role) = self.roles.get(&receiver) else {
+                    continue;
+                };
+                if receiver == HOST_CONNECTION
+                    || !can_receive(stat.mode, receiver == conn, receiver_role)
+                {
+                    continue;
+                }
+                for max in [false, true] {
+                    let mut w = NetworkWriter::new();
+                    write_stat(&mut w, target.net_id, &stat, max);
+                    server.send_packed(receiver, &pack(self.stat_id, w.as_bytes()), RELIABLE, now);
+                }
+            }
         }
     }
 

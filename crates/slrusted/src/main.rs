@@ -367,6 +367,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         round_start,
         args.slots as usize,
     );
+    session.set_tickrate(args.tickrate);
     let mut join_order: Vec<ConnectionId> = Vec::new();
     let console = spawn_console();
 
@@ -503,6 +504,14 @@ fn run() -> Result<(), Box<dyn Error>> {
                             ));
                         }
                         None => log(format!("connection {conn} asked for a second player")),
+                    }
+                }
+                ServerEvent::Message { conn, id, payload }
+                    if id == session.fpc_from_client_id() =>
+                {
+                    if !session.on_fpc_from_client(conn, &payload) {
+                        // A message that does not deserialize disconnects the client in Mirror.
+                        driver.mirror.disconnect(conn);
                     }
                 }
                 ServerEvent::Message { conn, id, payload } => {

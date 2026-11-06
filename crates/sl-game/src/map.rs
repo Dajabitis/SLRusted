@@ -51,8 +51,15 @@ pub fn map_objects(facility: &Facility, templates: &Templates) -> (Vec<MapObject
             };
             let mut object = instantiate(template);
             object.asset_id = identity.asset_id;
-            object.position = template.local_position;
-            object.rotation = template.local_rotation;
+            // StaticBaker moved extracted objects (doors, lockers...) to a root container
+            // keeping their world pose; the others keep their place under their parent.
+            if identity.extracted {
+                object.position = identity.position;
+                object.rotation = identity.rotation;
+            } else {
+                object.position = template.local_position;
+                object.rotation = template.local_rotation;
+            }
             objects.push(MapObject {
                 object,
                 world_position: identity.position,

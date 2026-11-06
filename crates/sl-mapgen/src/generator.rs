@@ -53,6 +53,8 @@ pub struct SpawnedIdentity {
     pub active_self: bool,
     /// Active in the room's hierarchy (Awake and Start have run).
     pub active: bool,
+    /// Moved to the root by `StaticBaker`: the spawn message carries the world pose.
+    pub extracted: bool,
 }
 
 /// Result of generating the facility for one seed.
@@ -157,6 +159,7 @@ impl<'a> MapGenerator<'a> {
                 rotation: qmul(rotation, identity.local_rotation),
                 active_self: identity.active_self,
                 active: identity.active,
+                extracted: identity.extracted,
             })
             .collect();
         SpawnedRoom {

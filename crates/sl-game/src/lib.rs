@@ -1,6 +1,7 @@
 //! Game logic: players, roles, rounds.
 
 pub mod auth;
+pub mod fpc;
 pub mod map;
 pub mod nickname;
 pub mod objects;
@@ -10,4 +11,5 @@ pub mod roles;
 pub mod round;
 pub mod session;
 pub mod spawnpoints;
+pub mod stats;
 pub mod waypoints;

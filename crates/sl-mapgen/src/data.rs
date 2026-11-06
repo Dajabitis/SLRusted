@@ -423,6 +423,10 @@ pub struct IdentityData {
     /// Active in the hierarchy of the prefab: Awake and Start only run on active objects.
     #[serde(default = "yes")]
     pub active: bool,
+    /// Moved out of the room by `StaticBaker` (keeping its world pose): its local transform is
+    /// then its world transform.
+    #[serde(default)]
+    pub extracted: bool,
 }
 
 fn yes() -> bool {

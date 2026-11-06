@@ -64,6 +64,8 @@ class Extractor:
         self.generator: TypeTreeGenerator | None = None
         self.script_cache: dict[tuple[int, int, str], str] = {}
         self.failures: collections.Counter[str] = collections.Counter()
+        # IBlockStaticBatching classes (from the schema) and AutoMoveAndRotate.
+        self.static_blockers: set[str] = {"UnityStandardAssets.Utility.AutoMoveAndRotate"}
 
     # -- helpers -------------------------------------------------------------------------------
 
@@ -251,6 +253,7 @@ def main() -> int:
     scenes = ex.build_scenes()
     facility_level = f"level{scenes.index(FACILITY_SCENE)}"
     schema_path = out_dir.parent / "schema" / "schema.json"
+    ex.static_blockers |= set(json.loads(schema_path.read_text(encoding="utf-8")).get("static_batching_blockers", []))
     identity_files = sorted(p.name for p in data_dir.glob("sharedassets*.assets")) + ["resources.assets"]
     identities = extract_identities(ex, facility_level, identity_files, schema_path)
     (out_dir / "identities.json").write_text(json.dumps(identities, indent=1), encoding="utf-8")

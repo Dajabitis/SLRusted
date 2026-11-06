@@ -1,0 +1,129 @@
+//! `PlayerStats`: the synced stat modules and what a role change sets them to
+//! (`StatBase.ClassChanged`), sent as `StatMessage`s on the next update.
+
+use mirror_proto::NetworkWriter;
+
+use crate::roles::{PlayerRole, role};
+
+pub const STAT_MESSAGE: &str = "PlayerStatsSystem.SyncedStatMessages+StatMessage";
+
+/// `SyncedStatBase.SyncMode`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncMode {
+    Private,
+    PrivateAndSpectators,
+    Public,
+}
+
+/// A synced stat's values after a role change, encoded as its `WriteValue` does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatValues {
+    /// `SyncId`: the index among the synced modules of `PlayerStats.DefinedModules`.
+    pub sync_id: u8,
+    pub mode: SyncMode,
+    pub current: Vec<u8>,
+    pub max: Vec<u8>,
+}
+
+/// `Mathf.CeilToInt` clamped to a ushort, as the health-like stats write.
+fn ushort(v: f32) -> Vec<u8> {
+    (v.ceil().clamp(0.0, 65535.0) as u16).to_le_bytes().to_vec()
+}
+
+/// `IHealthbarRole.MaxHealth` of the ported roles.
+fn max_health(r: i8) -> f32 {
+    match r {
+        role::CLASS_D | role::SCIENTIST | role::FACILITY_GUARD | role::TUTORIAL => 100.0,
+        _ => 0.0,
+    }
+}
+
+/// The modules in `PlayerStats.DefinedModules` order after `ClassChanged` for `new_role`:
+/// Health, Ahp, Stamina, AdminFlags, HumeShield, Vigor.
+pub fn class_changed(new_role: i8, admin_flags: u8) -> Vec<StatValues> {
+    let health = max_health(new_role);
+    vec![
+        // HealthStat: max and current set to the role's MaxHealth.
+        StatValues {
+            sync_id: 0,
+            mode: SyncMode::PrivateAndSpectators,
+            current: ushort(health),
+            max: ushort(health),
+        },
+        // AhpStat: max so far reset to 75, nothing active.
+        StatValues {
+            sync_id: 1,
+            mode: SyncMode::PrivateAndSpectators,
+            current: ushort(0.0),
+            max: ushort(75.0),
+        },
+        // StaminaStat: full (byte RoundToInt(v * 255)).
+        StatValues {
+            sync_id: 2,
+            mode: SyncMode::PrivateAndSpectators,
+            current: vec![255],
+            max: vec![255],
+        },
+        // AdminFlagsStat: flags, max (0).
+        StatValues {
+            sync_id: 3,
+            mode: SyncMode::Public,
+            current: vec![admin_flags],
+            max: vec![0],
+        },
+        // HumeShieldStat: no hume shield for these roles; the max is written as a float.
+        StatValues {
+            sync_id: 4,
+            mode: SyncMode::PrivateAndSpectators,
+            current: ushort(0.0),
+            max: f32::MIN.to_le_bytes().to_vec(),
+        },
+        // VigorStat: max 1, current 0 (byte CeilToInt(v * 255)).
+        StatValues {
+            sync_id: 5,
+            mode: SyncMode::PrivateAndSpectators,
+            current: vec![0],
+            max: vec![255],
+        },
+    ]
+}
+
+/// `SyncedStatBase.CanReceive` for a remote receiver.
+pub fn can_receive(mode: SyncMode, receiver_is_owner: bool, receiver: &PlayerRole) -> bool {
+    match mode {
+        SyncMode::Private => receiver_is_owner,
+        SyncMode::PrivateAndSpectators => receiver_is_owner || !receiver.is_alive(),
+        SyncMode::Public => true,
+    }
+}
+
+/// `SyncedStatMessages.Serialize`: net id, sync id, type (0 current, 1 max), value.
+pub fn write_stat(w: &mut NetworkWriter, net_id: u32, stat: &StatValues, max: bool) {
+    w.write_u32(net_id)
+        .write_u8(stat.sync_id)
+        .write_u8(max as u8)
+        .write_bytes(if max { &stat.max } else { &stat.current });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn class_d_health() {
+        let stats = class_changed(role::CLASS_D, 0);
+        let mut w = NetworkWriter::new();
+        write_stat(&mut w, 7, &stats[0], false);
+        assert_eq!(w.as_bytes(), &[7, 0, 0, 0, 0, 0, 100, 0]);
+        assert!(can_receive(
+            SyncMode::PrivateAndSpectators,
+            true,
+            &PlayerRole::default()
+        ));
+        let alive = PlayerRole {
+            role: role::CLASS_D,
+            ..Default::default()
+        };
+        assert!(!can_receive(SyncMode::PrivateAndSpectators, false, &alive));
+    }
+}
