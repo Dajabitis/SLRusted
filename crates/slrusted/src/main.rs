@@ -23,9 +23,11 @@ use sl_auth::preauth::{
     BanDetails, Decision, Preauth, PreauthConfig, Preauthenticated, ServerView,
 };
 use sl_game::auth::{AuthSettings, Authentication, ConnectionInfo, FIXED_DELTA_TIME};
-use sl_game::objects::spawn_scene_objects;
+use sl_game::map::{apply_spawn_state, map_objects};
+use sl_game::objects::{SceneConfig, spawn_scene_objects};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
+use sl_mapgen::{MapGenData, MapGenerator};
 use sl_net::driver::{NetDriver, NetHandler, RequestAnswer};
 use sl_net::server::RELIABLE;
 use sl_net::world::World;
@@ -33,8 +35,7 @@ use sl_net::{ConnectionId, ServerConfig, ServerEvent};
 use sl_proto::{Schema, Templates};
 
 const SEED_MESSAGE: &str = "MapGeneration.SeedSynchronizer+SeedMessage";
-const USAGE: &str =
-    "usage: slrusted [--port N] [--data DIR] [--seed N] [--slots N] [--tickrate N] [--offline]";
+const USAGE: &str = "usage: slrusted [--port N] [--data DIR] [--seed N] [--slots N] [--tickrate N] [--title TEXT] [--offline]";
 
 struct Args {
     port: u16,
@@ -43,6 +44,7 @@ struct Args {
     slots: u16,
     tickrate: u32,
     online: bool,
+    scene: SceneConfig,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -53,6 +55,7 @@ fn parse_args() -> Result<Args, String> {
         slots: 20,
         tickrate: 60,
         online: true,
+        scene: SceneConfig::default(),
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -67,6 +70,7 @@ fn parse_args() -> Result<Args, String> {
             "--seed" => args.seed = Some(value()?.parse().map_err(bad)?),
             "--slots" => args.slots = value()?.parse().map_err(bad)?,
             "--tickrate" => args.tickrate = value()?.parse().map_err(bad)?,
+            "--title" => args.scene.player_list_title = value()?,
             "--offline" => args.online = false,
             _ => return Err(USAGE.into()),
         }
@@ -251,11 +255,34 @@ fn run() -> Result<(), Box<dyn Error>> {
     let scene = spawn_scene_objects(
         &schema,
         &templates.scene,
+        &args.scene,
         &mut world,
         &mut driver.mirror,
         now,
     )?;
     log(format!("spawned {} scene objects", scene.len()));
+
+    // The facility: the client generates the same rooms from the seed; the server spawns their
+    // networked objects and the room connectors.
+    let mapgen = MapGenData::load(args.data.join("world/mapgen.json"))?;
+    let facility = MapGenerator::new(&mapgen)?.generate(seed);
+    for warning in &facility.warnings {
+        log(format!("map generation: {warning}"));
+    }
+    let (mut map, missing) = map_objects(&facility, &templates);
+    for m in &missing {
+        log(format!("WARNING: no template for map object {m}"));
+    }
+    let mut door_id_clock = 0;
+    apply_spawn_state(&schema, &mut map, &mut door_id_clock)?;
+    let map_count = map.len();
+    for o in map {
+        world.spawn(&mut driver.mirror, o.object, None, now);
+    }
+    log(format!(
+        "generated {} rooms, spawned {map_count} map objects",
+        facility.rooms.len()
+    ));
 
     let player_config = PlayerConfig {
         slots: args.slots,

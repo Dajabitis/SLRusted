@@ -253,7 +253,7 @@ def main() -> int:
     (out_dir / "identities.json").write_text(json.dumps(identities, indent=1), encoding="utf-8")
     behaviours = sum(len(i["behaviours"]) for i in identities["scene"] + identities["prefabs"])
     print(f"identities.json    {len(identities['scene'])} scene objects, {len(identities['prefabs'])} prefabs, "
-          f"{behaviours} behaviours")
+          f"{behaviours} behaviours, {len(identities['nested'])} nested in other prefabs")
     if sys.argv[3:] == ["identities"]:
         print(f"typetree failures  {dict(ex.failures)}")
         return 0

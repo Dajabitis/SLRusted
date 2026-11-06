@@ -995,6 +995,7 @@ dependencies = [
  "sha2",
  "sl-auth",
  "sl-crypto",
+ "sl-mapgen",
  "sl-net",
  "sl-proto",
  "thiserror",
@@ -1066,6 +1067,7 @@ dependencies = [
  "rand",
  "sl-auth",
  "sl-game",
+ "sl-mapgen",
  "sl-net",
  "sl-proto",
 ]

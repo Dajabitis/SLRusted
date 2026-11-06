@@ -18,6 +18,8 @@ use crate::values::{EncodeError, encode};
 struct RawBehaviour {
     script: String,
     path: String,
+    #[serde(default = "enabled")]
+    enabled: bool,
     #[serde(default)]
     sync_mode: u8,
     #[serde(default)]
@@ -44,6 +46,10 @@ struct RawIdentity {
     behaviours: Vec<RawBehaviour>,
 }
 
+fn enabled() -> bool {
+    true
+}
+
 fn identity_rotation() -> [f32; 4] {
     [0.0, 0.0, 0.0, 1.0]
 }
@@ -52,6 +58,16 @@ fn identity_rotation() -> [f32; 4] {
 struct RawIdentities {
     scene: Vec<RawIdentity>,
     prefabs: Vec<RawIdentity>,
+    #[serde(default)]
+    nested: Vec<RawNested>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct RawNested {
+    root: String,
+    path: String,
+    #[serde(flatten)]
+    identity: RawIdentity,
 }
 
 #[derive(Clone, Debug)]
@@ -59,6 +75,8 @@ pub struct BehaviourTemplate {
     pub script: String,
     /// Hierarchy path of the GameObject the component sits on.
     pub path: String,
+    /// `Behaviour.enabled` in the prefab; disabled components get no `Start`/`Update`.
+    pub enabled: bool,
     pub state: ComponentState,
     /// The class in the hierarchy that overrides `OnSerialize`, which the game layer has to
     /// serialize by hand.
@@ -108,6 +126,9 @@ pub struct ObjectTemplate {
 pub struct Templates {
     pub scene: Vec<ObjectTemplate>,
     pub prefabs: HashMap<u32, ObjectTemplate>,
+    /// Identities inside other prefabs (the networked objects of rooms), by root prefab name and
+    /// hierarchy path from the root (root name included), as the map generator reports them.
+    pub nested: HashMap<(String, String), ObjectTemplate>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -141,7 +162,16 @@ impl Templates {
             .iter()
             .map(|i| build(schema, i).map(|t| (t.asset_id, t)))
             .collect::<Result<_, _>>()?;
-        Ok(Self { scene, prefabs })
+        let nested = raw
+            .nested
+            .iter()
+            .map(|n| build(schema, &n.identity).map(|t| ((n.root.clone(), n.path.clone()), t)))
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            scene,
+            prefabs,
+            nested,
+        })
     }
 }
 
@@ -227,6 +257,7 @@ fn behaviour(
     Ok(BehaviourTemplate {
         script: raw.script.clone(),
         path: raw.path.clone(),
+        enabled: raw.enabled,
         state,
         custom_serialize,
         unset,

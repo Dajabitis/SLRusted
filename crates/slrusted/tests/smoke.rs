@@ -135,10 +135,21 @@ fn client_joins_the_server_binary() {
     // The eight scene objects, the host, then our own player.
     let scene_objects = spawns.iter().filter(|(id, _)| *id != 0).count();
     assert_eq!(scene_objects, 8);
-    let players: Vec<bool> = spawns
+    // Then the host, the facility's objects, and last our own player.
+    let local: Vec<usize> = spawns
         .iter()
-        .filter(|(id, _)| *id == 0)
-        .map(|(_, local)| *local)
+        .enumerate()
+        .filter(|(_, (_, l))| *l)
+        .map(|(i, _)| i)
         .collect();
-    assert_eq!(players, vec![false, true], "the host, then our own player");
+    assert_eq!(
+        local,
+        vec![spawns.len() - 1],
+        "exactly one local player, spawned last"
+    );
+    assert!(
+        spawns.len() > 8 + 2 + 300,
+        "map objects spawned ({} spawns)",
+        spawns.len()
+    );
 }

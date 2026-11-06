@@ -44,7 +44,7 @@ tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/
 Needs `data/schema/schema.json` and `data/world/identities.json` (see above).
 
 ```sh
-cargo run --release -p slrusted -- [--port 7777] [--data data] [--seed N] [--slots 20] [--tickrate 60] [--offline]
+cargo run --release -p slrusted -- [--port 7777] [--data data] [--seed N] [--slots 20] [--tickrate 60] [--title TEXT] [--offline]
 ```
 
 The server downloads the Central Server's token key and authenticates players with it, but it
@@ -52,8 +52,10 @@ is not registered on the server list: join with Direct Connect (`127.0.0.1:7777`
 `--offline` skips authentication (the client must be in offline mode too).
 
 What works: preauthentication, the map seed (the client generates the facility), the Facility
-scene objects, the host player, joining players and their authentication. Doors, items,
-lockers, roles and the round are not served yet.
+scene objects, the networked objects of the rooms and the room connectors (doors, lights,
+windows, workstations...), the host player, joining players and their authentication, and the
+player list title (`--title`, red "SL: Rusted" by default). Items, lockers, elevators, roles
+and the round are not served yet.
 
 ## Oracle plugin
 
@@ -98,6 +100,8 @@ Tests that need locally generated data are skipped when it is absent:
   `cargo test -p sl-auth --test auth -- --ignored` downloads the real token key from the Central
   Server and verifies it with the master key extracted from the game.
 
+- `sl-game` generates the facility for the oracle's seed and compares every networked object of
+  the rooms and connectors (asset id, position, initial component state) with the official server.
 - `slrusted` starts the server binary offline and joins it with a LiteNetLib client (preauth
   challenge, scene and seed, Ready/AddPlayer, spawns).
 - `sl-game` runs authentication through Mirror with a stand-in Central Server key (request,

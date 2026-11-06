@@ -63,7 +63,7 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
             if script not in info.by_name:
                 continue
             tree = ex.typetree(reader, script)
-            entry = {"script": script, "path": path}
+            entry = {"script": script, "path": path, "enabled": bool(reader.get_raw_data()[12])}
             if tree is None:
                 entry["typetree"] = False
             else:
@@ -127,6 +127,17 @@ def _identity(ex, info: Behaviours, obj) -> dict | None:
     }
 
 
+def _path_from_root(go) -> tuple[str, str]:
+    """(root object name, path from the root, root name included), like the map generator's."""
+    names = [go.m_Name]
+    t = _transform(go)
+    while t is not None and t.m_Father.m_PathID != 0:
+        go = t.m_Father.read().m_GameObject.read()
+        names.append(go.m_Name)
+        t = _transform(go)
+    return names[-1], "/".join(reversed(names))
+
+
 def extract_identities(ex, scene_file: str, prefab_files: list[str], schema_path: Path) -> dict:
     info = Behaviours(schema_path)
 
@@ -138,13 +149,24 @@ def extract_identities(ex, scene_file: str, prefab_files: list[str], schema_path
     scene.sort(key=lambda x: x["scene_id"])
 
     # A prefab's own root wins over copies nested in other prefabs (rooms).
+    # Identities inside other prefabs (rooms): their own copy, by root prefab and path.
     prefabs: dict[int, dict] = {}
+    nested: dict[tuple[str, str], dict] = {}
     for sf, obj, _ in ex.monobehaviours(ex.load(*prefab_files), {SCRIPT_IDENTITY}):
         entry = _identity(ex, info, obj)
-        if entry is None or not entry["asset_id"]:
+        if entry is None:
+            continue
+        if not entry["is_root"]:
+            root, path = _path_from_root(ex.game_object(obj))
+            nested.setdefault((root, path), {**entry, "root": root, "path": path, "file": sf.name})
+        if not entry["asset_id"]:
             continue
         entry["file"] = sf.name
         current = prefabs.get(entry["asset_id"])
         if current is None or (entry["is_root"] and not current["is_root"]):
             prefabs[entry["asset_id"]] = entry
-    return {"scene": scene, "prefabs": sorted(prefabs.values(), key=lambda x: x["asset_id"])}
+    return {
+        "scene": scene,
+        "prefabs": sorted(prefabs.values(), key=lambda x: x["asset_id"]),
+        "nested": [nested[k] for k in sorted(nested)],
+    }

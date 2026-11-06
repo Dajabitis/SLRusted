@@ -13,7 +13,7 @@ use crate::data::{
     AtlasGeneratorData, GeneratorData, Holiday, MapGenData, ROOM_NAME_HCZ_CHECKPOINT_TO_ENTRANCE,
     ROOM_SHAPE_STRAIGHT,
 };
-use crate::math::{add, rotate, sub};
+use crate::math::{add, qmul, rotate, sub};
 
 /// `RoomIdentifier.GridScale` (x and z; y is the zone height).
 const GRID_SCALE_XZ: f32 = 15.0;
@@ -48,6 +48,11 @@ pub struct SpawnedIdentity {
     pub object: String,
     /// World position (f32 math differs slightly from Unity's matrix chain; allow ~1e-3).
     pub position: [f32; 3],
+    /// World rotation (x, y, z, w).
+    pub rotation: [f32; 4],
+    pub active_self: bool,
+    /// Active in the room's hierarchy (Awake and Start have run).
+    pub active: bool,
 }
 
 /// Result of generating the facility for one seed.
@@ -149,6 +154,9 @@ impl<'a> MapGenerator<'a> {
                 path: identity.path.clone(),
                 object: identity.object.clone(),
                 position: add(position, rotate(rotation, identity.local_position)),
+                rotation: qmul(rotation, identity.local_rotation),
+                active_self: identity.active_self,
+                active: identity.active,
             })
             .collect();
         SpawnedRoom {

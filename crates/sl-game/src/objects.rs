@@ -60,11 +60,28 @@ pub fn set_sync_var(
         .set(i, w.into_bytes()))
 }
 
+/// Server settings the scene objects show to clients.
+#[derive(Clone, Debug)]
+pub struct SceneConfig {
+    /// `player_list_title`: the player list's header (`ServerConfigSynchronizer.ServerName`),
+    /// rich text allowed.
+    pub player_list_title: String,
+}
+
+impl Default for SceneConfig {
+    fn default() -> Self {
+        Self {
+            player_list_title: "<color=red>SL: Rusted</color>".into(),
+        }
+    }
+}
+
 /// `NetworkServer.SpawnObjects` for the Facility scene: every scene object, with what server code
 /// changes on them before anyone connects. Returns their net ids.
 pub fn spawn_scene_objects(
     schema: &Schema,
     scene: &[ObjectTemplate],
+    config: &SceneConfig,
     world: &mut World,
     server: &mut MirrorServer,
     now: f64,
@@ -81,6 +98,20 @@ pub fn spawn_scene_objects(
                 "AlphaWarheadController",
                 "CooldownEndTime",
                 json!(0.0),
+            )?;
+        }
+        if template
+            .behaviour_index("ServerConfigSynchronizer")
+            .is_some()
+        {
+            // PlayerList.RefreshTitle.
+            set_sync_var(
+                schema,
+                template,
+                &mut object,
+                "ServerConfigSynchronizer",
+                "ServerName",
+                json!(config.player_list_title),
             )?;
         }
         ids.push(world.spawn(server, object, None, now));

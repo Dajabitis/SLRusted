@@ -319,7 +319,9 @@ def _hierarchy(ex, root_go) -> dict:
             script = ex.script_name(reader)
             local_position = [matrix[0][3], matrix[1][3], matrix[2][3]]
             if script == "Mirror.NetworkIdentity":
-                identities.append({"path": path, "object": go.m_Name, "local_position": local_position})
+                identities.append({"path": path, "object": go.m_Name, "local_position": local_position,
+                                   "local_rotation": rotation, "active_self": bool(go.m_IsActive),
+                                   "active": active})
             elif script in SPAWNPOINT_SCRIPTS:
                 tree = ex.typetree(reader, script)
                 spawnpoint = {

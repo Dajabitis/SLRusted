@@ -414,6 +414,23 @@ pub struct IdentityData {
     pub object: String,
     /// Position relative to the room root (root rotation/position not applied).
     pub local_position: [f32; 3],
+    /// Rotation relative to the room root.
+    #[serde(default = "identity_rotation")]
+    pub local_rotation: [f32; 4],
+    /// `GameObject.activeSelf` in the prefab.
+    #[serde(default = "yes")]
+    pub active_self: bool,
+    /// Active in the hierarchy of the prefab: Awake and Start only run on active objects.
+    #[serde(default = "yes")]
+    pub active: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn identity_rotation() -> [f32; 4] {
+    [0.0, 0.0, 0.0, 1.0]
 }
 
 #[derive(Debug, Deserialize)]

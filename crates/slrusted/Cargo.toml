@@ -13,5 +13,6 @@ mirror-proto = { path = "../mirror-proto" }
 rand = { workspace = true }
 sl-auth = { path = "../sl-auth" }
 sl-game = { path = "../sl-game" }
+sl-mapgen = { path = "../sl-mapgen" }
 sl-net = { path = "../sl-net" }
 sl-proto = { path = "../sl-proto" }
