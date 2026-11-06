@@ -1,0 +1,312 @@
+//! Role spawnpoints: `RoomRoleSpawnpoint` (a grid of positions in a box placed in every matching
+//! room), `BoundsRoleSpawnpoint` and the handlers human roles use (`StandardSpawnpointHandler`,
+//! `RoundConsistentSpawnpointHandler`). Unseeded `UnityEngine.Random` calls are made with `rand`.
+
+use std::collections::HashMap;
+
+use rand::Rng;
+use rand::seq::SliceRandom;
+use serde::Deserialize;
+use sl_mapgen::{Facility, SpawnedRoom};
+
+/// `RoomRoleSpawnpoint.ExcludedRooms`: `HczCheckpointToEntranceZone`.
+const EXCLUDED_ROOMS: [i32; 1] = [13];
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct RoomSpawnpointData {
+    pub room: i32,
+    pub zone: i32,
+    pub shape: i32,
+    pub local_point: [f32; 3],
+    pub look_angle: f32,
+    pub angle_variation: f32,
+    pub width: f32,
+    pub length: f32,
+    pub width_points: i32,
+    pub length_points: i32,
+    #[serde(default)]
+    pub require_distance_from: Vec<i32>,
+    #[serde(default)]
+    pub distance_required: i32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct SpawnpointHandlerData {
+    pub script: String,
+    pub spawnpoints: Vec<RoomSpawnpointData>,
+}
+
+/// A human role prefab (`roles.json` from `tools/asset-extract`).
+#[derive(Clone, Debug, Deserialize)]
+pub struct HumanRoleData {
+    pub role: i32,
+    pub team: i32,
+    pub object: String,
+    pub active: bool,
+    pub spawnpoint_handler: Option<SpawnpointHandlerData>,
+}
+
+/// `BoundsRoleSpawnpoint`: shuffled grid positions handed out in turn, and a yaw range.
+#[derive(Clone, Debug)]
+struct BoundsSpawnpoint {
+    positions: Vec<[f32; 3]>,
+    last_index: usize,
+    rot_min: f32,
+    rot_max: f32,
+}
+
+impl BoundsSpawnpoint {
+    fn new(
+        center: [f32; 3],
+        size: [f32; 3],
+        rot_min: f32,
+        rot_max: f32,
+        grid: [i32; 3],
+        rng: &mut impl Rng,
+    ) -> Self {
+        // `new Bounds(center, size)` keeps the sign of the size.
+        let min: [f32; 3] = std::array::from_fn(|i| center[i] - size[i] * 0.5);
+        let max: [f32; 3] = std::array::from_fn(|i| center[i] + size[i] * 0.5);
+        let step: [f32; 3] = std::array::from_fn(|i| 1.0 / grid[i] as f32);
+        let mut all = Vec::new();
+        for x in 0..grid[0] {
+            for y in 0..grid[1] {
+                for z in 0..grid[2] {
+                    let t = [
+                        step[0] * x as f32 + step[0] / 2.0,
+                        step[1] * y as f32 + step[1] / 2.0,
+                        step[2] * z as f32 + step[2] / 2.0,
+                    ];
+                    all.push(std::array::from_fn(|i| {
+                        min[i] + (max[i] - min[i]) * t[i].clamp(0.0, 1.0)
+                    }));
+                }
+            }
+        }
+        // PullRandomItem until empty: a random permutation.
+        let mut positions = Vec::with_capacity(all.len());
+        while !all.is_empty() {
+            positions.push(all.swap_remove(rng.gen_range(0..all.len())));
+        }
+        Self {
+            positions,
+            last_index: 0,
+            rot_min,
+            rot_max,
+        }
+    }
+
+    fn next(&mut self, rng: &mut impl Rng) -> Option<([f32; 3], f32)> {
+        let rot = if self.rot_min < self.rot_max {
+            rng.gen_range(self.rot_min..=self.rot_max)
+        } else {
+            self.rot_min
+        };
+        if self.positions.is_empty() {
+            return None;
+        }
+        self.last_index += 1;
+        if self.last_index >= self.positions.len() {
+            self.last_index = 0;
+        }
+        Some((self.positions[self.last_index], rot))
+    }
+}
+
+fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+    let [x, y, z, w] = q;
+    let [vx, vy, vz] = v;
+    let (tx, ty, tz) = (
+        2.0 * (y * vz - z * vy),
+        2.0 * (z * vx - x * vz),
+        2.0 * (x * vy - y * vx),
+    );
+    [
+        vx + w * tx + (y * tz - z * ty),
+        vy + w * ty + (z * tx - x * tz),
+        vz + w * tz + (x * ty - y * tx),
+    ]
+}
+
+/// `Transform.rotation.eulerAngles.y` for a room (rooms only turn about Y).
+fn yaw(q: [f32; 4]) -> f32 {
+    let [x, y, z, w] = q;
+    let a = (2.0 * (x * z + w * y))
+        .atan2(1.0 - 2.0 * (x * x + y * y))
+        .to_degrees();
+    if a < -0.0001 { a + 360.0 } else { a }
+}
+
+/// `RoomRoleSpawnpoint` with its per-room spawnpoints (built for the current map).
+#[derive(Clone, Debug)]
+pub struct RoomSpawnpoint {
+    rooms: Vec<BoundsSpawnpoint>,
+}
+
+impl RoomSpawnpoint {
+    /// `RefreshSpawnpoints` + `FilterSpawnpointsByDistance`.
+    pub fn new(data: &RoomSpawnpointData, facility: &Facility, rng: &mut impl Rng) -> Self {
+        let matches = |r: &SpawnedRoom| {
+            (data.room == 0 || r.name == data.room)
+                && (data.zone == 0 || r.zone == data.zone)
+                && (data.shape == 0 || r.shape == data.shape)
+        };
+        let mut rooms: Vec<BoundsSpawnpoint> = facility
+            .rooms
+            .iter()
+            .filter(|r| matches(r) && !EXCLUDED_ROOMS.contains(&r.name))
+            .map(|r| {
+                let local = rotate(r.rotation, data.local_point);
+                let center = std::array::from_fn(|i| r.position[i] + local[i]);
+                let size = rotate(r.rotation, [data.width, 0.0, data.length]);
+                let grid = rotate(
+                    r.rotation,
+                    [data.width_points as f32, 0.0, data.length_points as f32],
+                );
+                let grid = [
+                    grid[0].abs().round_ties_even() as i32,
+                    1,
+                    grid[2].abs().round_ties_even() as i32,
+                ];
+                let look = yaw(r.rotation) + data.look_angle;
+                BoundsSpawnpoint::new(
+                    center,
+                    size,
+                    look - data.angle_variation,
+                    look + data.angle_variation,
+                    grid,
+                    rng,
+                )
+            })
+            .collect();
+        if data.distance_required > 0 && !data.require_distance_from.is_empty() {
+            let anchors: Vec<[f32; 3]> = facility
+                .rooms
+                .iter()
+                .filter(|r| data.require_distance_from.contains(&r.name))
+                .map(|r| r.position)
+                .collect();
+            let limit = (data.distance_required * data.distance_required) as f32;
+            // Keeps the spawnpoints close to one of the anchors; sampling one advances it.
+            rooms.retain_mut(|b| {
+                b.next(rng).is_some_and(|(p, _)| {
+                    anchors
+                        .iter()
+                        .any(|a| (0..3).map(|i| (a[i] - p[i]).powi(2)).sum::<f32>() < limit)
+                })
+            });
+        }
+        Self { rooms }
+    }
+
+    pub fn room_amount(&self) -> usize {
+        self.rooms.len()
+    }
+
+    pub fn get(&mut self, rng: &mut impl Rng) -> Option<([f32; 3], f32)> {
+        let n = self.rooms.len();
+        if n == 0 {
+            return None;
+        }
+        self.rooms[rng.gen_range(0..n)].next(rng)
+    }
+
+    pub fn get_in(&mut self, room: usize, rng: &mut impl Rng) -> Option<([f32; 3], f32)> {
+        self.rooms.get_mut(room)?.next(rng)
+    }
+}
+
+/// A role's spawnpoint handler for the current map.
+#[derive(Clone, Debug)]
+pub struct SpawnpointHandler {
+    kind: HandlerKind,
+    spawnpoints: Vec<RoomSpawnpoint>,
+    /// `RoundConsistentSpawnpointHandler`: the room picked for the round.
+    consistent: Option<(usize, usize)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HandlerKind {
+    Standard,
+    RoundConsistent,
+    /// `ConditionalSpawnpointHandler` (respawn waves): not ported yet.
+    Unsupported,
+}
+
+impl SpawnpointHandler {
+    pub fn new(data: &SpawnpointHandlerData, facility: &Facility, rng: &mut impl Rng) -> Self {
+        let kind = match data.script.rsplit('.').next() {
+            Some("StandardSpawnpointHandler") => HandlerKind::Standard,
+            Some("RoundConsistentSpawnpointHandler") => HandlerKind::RoundConsistent,
+            _ => HandlerKind::Unsupported,
+        };
+        let spawnpoints = data
+            .spawnpoints
+            .iter()
+            .map(|s| RoomSpawnpoint::new(s, facility, rng))
+            .collect();
+        Self {
+            kind,
+            spawnpoints,
+            consistent: None,
+        }
+    }
+
+    /// `TryGetSpawnpoint`: a position and a yaw in degrees.
+    pub fn get(&mut self, rng: &mut impl Rng) -> Option<([f32; 3], f32)> {
+        let valid: Vec<usize> = (0..self.spawnpoints.len())
+            .filter(|&i| self.spawnpoints[i].room_amount() > 0)
+            .collect();
+        let &pick = valid.choose(rng)?;
+        match self.kind {
+            HandlerKind::Standard => self.spawnpoints[pick].get(rng),
+            HandlerKind::RoundConsistent => {
+                let (sp, room) = *self.consistent.get_or_insert_with(|| {
+                    // Random.Range(0, amount - 1): the last room is never picked.
+                    let amount = self.spawnpoints[pick].room_amount() as i32;
+                    (
+                        pick,
+                        if amount - 1 > 0 {
+                            rng.gen_range(0..amount - 1) as usize
+                        } else {
+                            0
+                        },
+                    )
+                });
+                self.spawnpoints[sp].get_in(room, rng)
+            }
+            HandlerKind::Unsupported => None,
+        }
+    }
+}
+
+/// Spawnpoint handlers of every human role (base variants: no holiday is active), for one map.
+pub struct RoleSpawnpoints {
+    handlers: HashMap<i32, SpawnpointHandler>,
+    teams: HashMap<i32, i32>,
+}
+
+impl RoleSpawnpoints {
+    pub fn new(roles: &[HumanRoleData], facility: &Facility, rng: &mut impl Rng) -> Self {
+        let mut handlers = HashMap::new();
+        let mut teams = HashMap::new();
+        for r in roles
+            .iter()
+            .filter(|r| r.active && !r.object.contains("Halloween"))
+        {
+            teams.insert(r.role, r.team);
+            if let Some(h) = &r.spawnpoint_handler {
+                handlers.insert(r.role, SpawnpointHandler::new(h, facility, rng));
+            }
+        }
+        Self { handlers, teams }
+    }
+
+    pub fn team(&self, role: i32) -> Option<i32> {
+        self.teams.get(&role).copied()
+    }
+
+    pub fn get(&mut self, role: i32, rng: &mut impl Rng) -> Option<([f32; 3], f32)> {
+        self.handlers.get_mut(&role)?.get(rng)
+    }
+}

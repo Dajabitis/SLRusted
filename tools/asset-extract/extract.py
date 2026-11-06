@@ -19,6 +19,8 @@ objects are reported and skipped instead of aborting the run.
 Also writes identities.json: every networked object with its NetworkBehaviours (identities.py),
 which needs data/schema/schema.json from schema-extract.
 
+Also writes roles.json: human role prefabs with their spawnpoints (roles.py).
+
 Usage: python extract.py <SCPSL_Data dir> <output dir> [identities]
 """
 
@@ -37,6 +39,7 @@ from UnityPy.helpers.TypeTreeGenerator import TypeTreeGenerator
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # run with -I, which drops the script dir
 from identities import extract_identities  # noqa: E402
 from items import extract_items  # noqa: E402
+from roles import extract_roles  # noqa: E402
 from mapgen import extract_mapgen  # noqa: E402
 
 FACILITY_SCENE = "Assets/_Scenes/Facility.unity"
@@ -254,6 +257,9 @@ def main() -> int:
     behaviours = sum(len(i["behaviours"]) for i in identities["scene"] + identities["prefabs"])
     print(f"identities.json    {len(identities['scene'])} scene objects, {len(identities['prefabs'])} prefabs, "
           f"{behaviours} behaviours, {len(identities['nested'])} nested in other prefabs")
+    roles = extract_roles(ex, identity_files)
+    (out_dir / "roles.json").write_text(json.dumps(roles, indent=1), encoding="utf-8")
+    print(f"roles.json         {len(roles)} human roles")
     if sys.argv[3:] == ["identities"]:
         print(f"typetree failures  {dict(ex.failures)}")
         return 0

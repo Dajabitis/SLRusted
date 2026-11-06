@@ -18,7 +18,10 @@ use litenet::Config as TransportConfig;
 use mirror_proto::{NetworkWriter, message_id, pack};
 use rand::Rng;
 use sl_auth::auth::random_string;
-use sl_auth::central::{CentralConfig, REFRESH_INTERVAL, TokenKey, select_and_fetch_token_key};
+use sl_auth::central::{
+    CentralConfig, REFRESH_INTERVAL, TokenKey, parse_public_key_response,
+    select_and_fetch_token_key,
+};
 use sl_auth::preauth::{
     BanDetails, Decision, Preauth, PreauthConfig, Preauthenticated, ServerView,
 };
@@ -27,6 +30,9 @@ use sl_game::map::{apply_spawn_state, map_objects};
 use sl_game::objects::{SceneConfig, spawn_scene_objects};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
+use sl_game::session::{Session, SessionConfig};
+use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
+use sl_game::waypoints::Waypoints;
 use sl_mapgen::{MapGenData, MapGenerator};
 use sl_net::driver::{NetDriver, NetHandler, RequestAnswer};
 use sl_net::server::RELIABLE;
@@ -168,21 +174,59 @@ impl NetHandler for Frame<'_> {
     }
 }
 
-/// Keeps the token key fresh like `ServerConsole.RefreshPublicKey`, off the game loop.
-fn spawn_key_refresh(master_pem: String) -> mpsc::Receiver<TokenKey> {
+/// Where the last verified `publickey.php` response is kept between runs.
+const KEY_CACHE: &str = "cache/central_token_key.json";
+
+/// The cached token key, verified with the master key again (a tampered cache is ignored).
+fn load_cached_key(data: &std::path::Path, master_pem: &str) -> Option<TokenKey> {
+    let body = std::fs::read_to_string(data.join(KEY_CACHE)).ok()?;
+    let master = sl_crypto::PublicKey::from_pem(master_pem).ok()?;
+    parse_public_key_response(&body, &master).ok()
+}
+
+/// Fetches the token key off the game loop: right away, then every `REFRESH_INTERVAL` like
+/// `ServerConsole.RefreshPublicKey`. Each verified key is cached and handed to the game.
+fn spawn_key_refresh(master_pem: String, data: PathBuf) -> mpsc::Receiver<TokenKey> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         loop {
-            std::thread::sleep(REFRESH_INTERVAL);
             let mut central = CentralConfig::default();
             match select_and_fetch_token_key(&mut central, &master_pem) {
                 Ok(key) => {
+                    log(format!(
+                        "Central Server {}: token key SHA-256 {}",
+                        central.server, key.sha256
+                    ));
+                    let path = data.join(KEY_CACHE);
+                    if let Some(dir) = path.parent() {
+                        let _ = std::fs::create_dir_all(dir);
+                    }
+                    if let Err(e) = std::fs::write(&path, &key.response) {
+                        log(format!("could not cache the token key: {e}"));
+                    }
                     if tx.send(key).is_err() {
                         return;
                     }
                 }
-                Err(e) => log(format!("refreshing the Central Server key failed: {e}")),
+                Err(e) => log(format!("getting the Central Server key failed: {e}")),
             }
+            std::thread::sleep(REFRESH_INTERVAL);
+        }
+    });
+    rx
+}
+
+/// Lines typed into the server console.
+fn spawn_console() -> mpsc::Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let stdin = std::io::stdin();
+        let mut line = String::new();
+        while stdin.read_line(&mut line).is_ok_and(|n| n > 0) {
+            if tx.send(line.trim().to_owned()).is_err() {
+                return;
+            }
+            line.clear();
         }
     });
     rx
@@ -207,7 +251,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         templates.scene.len() + templates.prefabs.len()
     ));
 
-    // The Central Server key that signs player tokens; nobody can authenticate without it.
+    // The Central Server key that signs player tokens; nobody can authenticate without it. The
+    // cached one is used at once; a fresh one is fetched in the background.
     let mut token_key = None;
     let mut key_updates = None;
     if args.online {
@@ -215,20 +260,19 @@ fn run() -> Result<(), Box<dyn Error>> {
             .central_master_key_pem
             .clone()
             .ok_or("the schema has no Central Server master key")?;
-        let mut central = CentralConfig::default();
-        match select_and_fetch_token_key(&mut central, &master) {
-            Ok(key) => {
+        match load_cached_key(&args.data, &master) {
+            Some(key) => {
                 log(format!(
-                    "Central Server {}: token key SHA-256 {}",
-                    central.server, key.sha256
+                    "cached Central Server token key SHA-256 {}",
+                    key.sha256
                 ));
                 token_key = Some(key.key);
             }
-            Err(e) => log(format!(
-                "WARNING: could not get the Central Server key ({e}); players cannot authenticate until it is refreshed"
-            )),
+            None => {
+                log("no cached Central Server key; players can authenticate once it is downloaded")
+            }
         }
-        key_updates = Some(spawn_key_refresh(master));
+        key_updates = Some(spawn_key_refresh(master, args.data.clone()));
     } else {
         log("offline mode: players are not authenticated");
     }
@@ -276,9 +320,16 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut door_id_clock = 0;
     apply_spawn_state(&schema, &mut map, &mut door_id_clock)?;
     let map_count = map.len();
+    let mut anchors = Vec::new();
     for o in map {
-        world.spawn(&mut driver.mirror, o.object, None, now);
+        let has_waypoint = o.template.net_id_waypoint;
+        let position = o.world_position;
+        let net_id = world.spawn(&mut driver.mirror, o.object, None, now);
+        if has_waypoint {
+            anchors.push((net_id, position));
+        }
     }
+    let waypoints = Waypoints::from_net_ids(anchors);
     log(format!(
         "generated {} rooms, spawned {map_count} map objects",
         facility.rooms.len()
@@ -293,6 +344,31 @@ fn run() -> Result<(), Box<dyn Error>> {
     log(format!("generated random salt: {server_random}"));
     let mut players = Players::new(factory, server_random);
     players.spawn_host(&mut world, &mut driver.mirror, now)?;
+
+    let roles: Vec<HumanRoleData> = serde_json::from_str(&std::fs::read_to_string(
+        args.data.join("world/roles.json"),
+    )?)?;
+    let spawnpoints = RoleSpawnpoints::new(&roles, &facility, &mut rand::thread_rng());
+    let round_start = templates
+        .scene
+        .iter()
+        .zip(&scene)
+        .find(|(t, _)| t.behaviour_index("GameCore.RoundStart").is_some())
+        .map(|(t, id)| (*id, t.clone()));
+    log(format!(
+        "{} relative positioning waypoints",
+        waypoints.len()
+    ));
+    let mut session = Session::new(
+        SessionConfig::default(),
+        schema.clone(),
+        spawnpoints,
+        waypoints,
+        round_start,
+        args.slots as usize,
+    );
+    let mut join_order: Vec<ConnectionId> = Vec::new();
+    let console = spawn_console();
 
     let auth_settings = AuthSettings {
         online_mode: args.online,
@@ -328,13 +404,40 @@ fn run() -> Result<(), Box<dyn Error>> {
         "listening on UDP port {} ({} slots, tickrate {})",
         args.port, args.slots, args.tickrate
     ));
-    log("waiting for players...");
+    log("waiting for players... (console: forcestart, players, help, quit)");
 
     loop {
         if let Some(rx) = &key_updates {
             while let Ok(key) = rx.try_recv() {
                 preauth.central_key = Some(key.key.clone());
                 auth.token_key = Some(key.key);
+            }
+        }
+
+        while let Ok(line) = console.try_recv() {
+            match line.to_lowercase().as_str() {
+                "" => {}
+                "forcestart" | "fs" => {
+                    if session.force_start(&mut world) {
+                        log("the round will start");
+                    } else {
+                        log("the round has already started");
+                    }
+                }
+                "players" | "list" => {
+                    log(format!("{} player(s)", join_order.len()));
+                    for conn in &join_order {
+                        let user = auth.user_id(*conn).unwrap_or("(not authenticated)");
+                        let r = session.role(*conn).map_or(-1, |r| r.role);
+                        log(format!("  connection {conn}: {user}, role {r}"));
+                    }
+                }
+                "quit" | "exit" | "stop" => {
+                    log("shutting down");
+                    return Ok(());
+                }
+                "help" => log("commands: forcestart (fs), players (list), quit (exit, stop)"),
+                other => log(format!("unknown command: {other} (try help)")),
             }
         }
 
@@ -384,6 +487,16 @@ fn run() -> Result<(), Box<dyn Error>> {
                                 fast_reload: false,
                             };
                             auth.on_player_added(conn, info);
+                            session.on_player_added(conn);
+                            join_order.push(conn);
+                            if !args.online {
+                                // PlayerAuthenticationManager.Start: offline players are ready clients.
+                                if let Some(l) =
+                                    session.on_ready_client(conn, &players, &mut driver.mirror, now)
+                                {
+                                    log(l);
+                                }
+                            }
                             log(format!(
                                 "player {} joined on connection {conn} (net id {})",
                                 handle.player_id, handle.net_id
@@ -412,9 +525,14 @@ fn run() -> Result<(), Box<dyn Error>> {
                     );
                     if let Some(j) = joined {
                         log(format!(
-                            "{} authenticated as \"{}\" (connection {})",
+                            "{} authenticated as {:?} (connection {})",
                             j.user_id, j.nickname, j.conn
                         ));
+                        if let Some(l) =
+                            session.on_ready_client(j.conn, &players, &mut driver.mirror, now)
+                        {
+                            log(l);
+                        }
                     }
                 }
                 ServerEvent::Command { conn, call } => {
@@ -431,6 +549,8 @@ fn run() -> Result<(), Box<dyn Error>> {
                 ServerEvent::Disconnected(conn) => {
                     players.on_disconnected(&mut world, &mut driver.mirror, conn, now);
                     auth.on_disconnected(conn);
+                    session.on_disconnected(conn);
+                    join_order.retain(|c| *c != conn);
                     let addr = addresses.remove(&conn);
                     log(format!(
                         "connection {conn} ({}) disconnected",
@@ -445,6 +565,23 @@ fn run() -> Result<(), Box<dyn Error>> {
             auth.fixed_update(&players, &world, &mut driver.mirror, now);
         }
         players.update(&mut world, now)?;
+        let ready_clients: Vec<(ConnectionId, String)> = join_order
+            .iter()
+            .filter_map(|c| match auth.user_id(*c) {
+                Some(u) => Some((*c, u.to_owned())),
+                None if !args.online => Some((*c, format!("ID_Offline_{c}"))),
+                None => None,
+            })
+            .collect();
+        for l in session.update(
+            &players,
+            &mut world,
+            &mut driver.mirror,
+            &ready_clients,
+            now,
+        ) {
+            log(l);
+        }
 
         let tick = Instant::now();
         preauth.tick(tick - last_tick, tick);

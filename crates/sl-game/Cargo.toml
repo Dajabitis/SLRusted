@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 mirror-proto = { path = "../mirror-proto" }
+rand = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 sl-mapgen = { path = "../sl-mapgen" }
 sl-net = { path = "../sl-net" }

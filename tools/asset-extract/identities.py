@@ -124,6 +124,11 @@ def _identity(ex, info: Behaviours, obj) -> dict | None:
         "local_rotation": [t.m_LocalRotation.x, t.m_LocalRotation.y, t.m_LocalRotation.z, t.m_LocalRotation.w]
         if t is not None else [0.0, 0.0, 0.0, 1.0],
         "behaviours": _behaviours(ex, info, go),
+        "net_id_waypoint": any(
+            c.component.deref().type.name == "MonoBehaviour"
+            and ex.script_name(c.component.deref()) == "RelativePositioning.NetIdWaypoint"
+            for c in go.m_Component
+        ),
     }
 
 

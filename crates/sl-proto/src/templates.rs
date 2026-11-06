@@ -43,6 +43,8 @@ struct RawIdentity {
     local_position: [f32; 3],
     #[serde(default = "identity_rotation")]
     local_rotation: [f32; 4],
+    #[serde(default)]
+    net_id_waypoint: bool,
     behaviours: Vec<RawBehaviour>,
 }
 
@@ -119,6 +121,8 @@ pub struct ObjectTemplate {
     pub local_scale: [f32; 3],
     pub local_position: [f32; 3],
     pub local_rotation: [f32; 4],
+    /// Carries a `NetIdWaypoint` (a relative positioning anchor at the object).
+    pub net_id_waypoint: bool,
     pub behaviours: Vec<BehaviourTemplate>,
 }
 
@@ -189,6 +193,7 @@ fn build(schema: &Schema, raw: &RawIdentity) -> Result<ObjectTemplate, TemplateE
         local_scale: raw.local_scale,
         local_position: raw.local_position,
         local_rotation: raw.local_rotation,
+        net_id_waypoint: raw.net_id_waypoint,
         behaviours,
     })
 }

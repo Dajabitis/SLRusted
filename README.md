@@ -47,15 +47,19 @@ Needs `data/schema/schema.json` and `data/world/identities.json` (see above).
 cargo run --release -p slrusted -- [--port 7777] [--data data] [--seed N] [--slots 20] [--tickrate 60] [--title TEXT] [--offline]
 ```
 
-The server downloads the Central Server's token key and authenticates players with it, but it
-is not registered on the server list: join with Direct Connect (`127.0.0.1:7777` locally).
+The server authenticates players with the Central Server's token key. The last verified key is
+cached in `data/cache/` (checked against the master key again when loaded), so the server
+starts without waiting for the network; a fresh key is fetched in the background at start and
+every 6 minutes. The server is not registered on the server list: join with Direct Connect (`127.0.0.1:7777` locally).
 `--offline` skips authentication (the client must be in offline mode too).
 
 What works: preauthentication, the map seed (the client generates the facility), the Facility
 scene objects, the networked objects of the rooms and the room connectors (doors, lights,
 windows, workstations...), the host player, joining players and their authentication, and the
-player list title (`--title`, red "SL: Rusted" by default). Items, lockers, elevators, roles
-and the round are not served yet.
+player list title (`--title`, red "SL: Rusted" by default), the lobby countdown and the round
+start (`forcestart` in the console), round start roles for humans (Class-D, guards, scientists)
+with their spawnpoints, and role sync. Console commands: `forcestart` (`fs`), `players`,
+`quit`. Not yet: SCP roles, movement relay between players, items, lockers, elevators.
 
 ## Oracle plugin
 
@@ -103,7 +107,8 @@ Tests that need locally generated data are skipped when it is absent:
 - `sl-game` generates the facility for the oracle's seed and compares every networked object of
   the rooms and connectors (asset id, position, initial component state) with the official server.
 - `slrusted` starts the server binary offline and joins it with a LiteNetLib client (preauth
-  challenge, scene and seed, Ready/AddPlayer, spawns).
+  challenge, scene and seed, Ready/AddPlayer, spawns), then starts the round from the console
+  and checks the player's role and its waypoint-relative position.
 - `sl-game` runs authentication through Mirror with a stand-in Central Server key (request,
   response, encrypted greeting, rejection, timeout); `sl-auth` checks the `AuthenticationResponse`
   encoding against the game's serializer.

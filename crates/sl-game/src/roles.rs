@@ -1,0 +1,290 @@
+//! Player roles: assignment at round start (`RoleAssigner`, `HumanSpawner`) and the role sync
+//! messages (`RoleSyncInfo`, `RoleSyncInfoPack`) with their spawn data.
+
+use std::collections::HashMap;
+
+use mirror_proto::NetworkWriter;
+use rand::Rng;
+use rand::seq::SliceRandom;
+
+use crate::waypoints::Waypoints;
+
+pub const ROLE_SYNC_INFO: &str = "PlayerRoles.RoleSyncInfo";
+pub const ROLE_SYNC_INFO_PACK: &str = "PlayerRoles.RoleSyncInfoPack";
+
+/// `PlayerRoles.RoleTypeId`.
+pub mod role {
+    pub const NONE: i8 = -1;
+    pub const CLASS_D: i8 = 1;
+    pub const SPECTATOR: i8 = 2;
+    pub const SCIENTIST: i8 = 6;
+    pub const TUTORIAL: i8 = 14;
+    pub const FACILITY_GUARD: i8 = 15;
+    pub const OVERWATCH: i8 = 21;
+}
+
+/// `PlayerRoles.Team`.
+pub mod team {
+    pub const SCPS: u8 = 0;
+    pub const FOUNDATION_FORCES: u8 = 1;
+    pub const SCIENTISTS: u8 = 3;
+    pub const CLASS_D: u8 = 4;
+}
+
+/// Roles whose spawn data is ported: humans that spawn at round start, the tutorial and the
+/// non-playing roles.
+pub fn is_supported(role: i8) -> bool {
+    matches!(
+        role,
+        role::NONE
+            | role::CLASS_D
+            | role::SPECTATOR
+            | role::SCIENTIST
+            | role::TUTORIAL
+            | role::FACILITY_GUARD
+            | role::OVERWATCH
+    )
+}
+
+/// A player's current role and where it stands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayerRole {
+    pub role: i8,
+    pub position: [f32; 3],
+    /// `FpcMouseLook.CurrentHorizontal`, degrees.
+    pub yaw: f32,
+}
+
+impl Default for PlayerRole {
+    fn default() -> Self {
+        Self {
+            role: role::NONE,
+            position: [0.0; 3],
+            yaw: 0.0,
+        }
+    }
+}
+
+impl PlayerRole {
+    /// `IsAlive`: anything but the non-playing roles.
+    pub fn is_alive(&self) -> bool {
+        !matches!(
+            self.role,
+            role::NONE | role::SPECTATOR | role::OVERWATCH | 24
+        )
+    }
+}
+
+/// `FpcMouseLook.GetSyncValues` (waypoint 0): yaw mapped to 0..65535.
+fn sync_horizontal(yaw: f32) -> u16 {
+    let mut y = yaw % 360.0;
+    if y < 0.0 {
+        y += 360.0;
+    }
+    ((y / 360.0).clamp(0.0, 1.0) * 65535.0).round_ties_even() as u16
+}
+
+/// `RoleSyncInfo.Write` for `target` as `receiver` sees it.
+pub fn write_role_sync(
+    w: &mut NetworkWriter,
+    target_net_id: u32,
+    r: &PlayerRole,
+    receiver_is_target: bool,
+    waypoints: &Waypoints,
+) {
+    w.write_u32(target_net_id).write_i8(r.role);
+    match r.role {
+        role::CLASS_D | role::SCIENTIST | role::TUTORIAL | role::FACILITY_GUARD => {
+            // HumanRole: Foundation Forces carry a unit name id (0 at round start).
+            if r.role == role::FACILITY_GUARD {
+                w.write_u8(0);
+            }
+            // FpcStandardRoleBase.WritePublicSpawnData.
+            waypoints.relative(r.position).write(w);
+            w.write_u16(sync_horizontal(r.yaw));
+        }
+        role::SPECTATOR | role::OVERWATCH if receiver_is_target => {
+            // SpectatorRole.WritePrivateSpawnData: no death screen.
+            w.write_u8(0);
+        }
+        _ => {}
+    }
+}
+
+/// `RoleSyncInfoPack.WritePlayers`: every player's role, `AllHubs` order.
+pub fn write_role_pack(
+    w: &mut NetworkWriter,
+    players: &[(u32, PlayerRole)],
+    receiver_net_id: u32,
+    waypoints: &Waypoints,
+) {
+    w.write_u16(players.len() as u16);
+    for (net_id, r) in players {
+        write_role_sync(w, *net_id, r, *net_id == receiver_net_id, waypoints);
+    }
+}
+
+/// Default `team_respawn_queue`.
+pub const DEFAULT_TEAM_QUEUE: &str = "4014314031441404134041434414";
+/// `ScpSpawner.MaxSpawnableScps`: the ISpawnableScp roles.
+const MAX_SPAWNABLE_SCPS: usize = 7;
+
+/// `HumanSpawner.RoleHistory`: the last five round start roles of a user.
+#[derive(Default)]
+struct RoleHistory {
+    clock: usize,
+    history: [Option<i8>; 5],
+}
+
+/// Round start role assignment.
+#[derive(Default)]
+pub struct RoleAssigner {
+    history: HashMap<String, RoleHistory>,
+}
+
+/// The result of an assignment: roles per player, and players whose SCP slot is not served yet
+/// (SCP roles are not ported; they were given human roles instead).
+#[derive(Debug, Default)]
+pub struct Assignment {
+    pub roles: Vec<(usize, i8)>,
+    pub scp_slots: usize,
+}
+
+impl RoleAssigner {
+    /// `RoleAssigner.OnRoundStarted` for the eligible players (`CheckPlayer`), given by user id
+    /// in `AllHubs` order. Returns indices into `players`.
+    pub fn assign(
+        &mut self,
+        players: &[String],
+        queue: &str,
+        allow_scp_overflow: bool,
+        rng: &mut impl Rng,
+    ) -> Assignment {
+        let total: Vec<u8> = queue
+            .bytes()
+            .filter_map(|c| c.checked_sub(b'0'))
+            .filter(|t| *t <= 7)
+            .collect();
+        let humans: Vec<u8> = total.iter().copied().filter(|t| *t != team::SCPS).collect();
+        if total.is_empty() {
+            return Assignment::default();
+        }
+        let mut scps = 0;
+        for j in 0..players.len() {
+            if total[j % total.len()] == team::SCPS {
+                scps += 1;
+                if scps == MAX_SPAWNABLE_SCPS && !allow_scp_overflow {
+                    break;
+                }
+            }
+        }
+        // ScpSpawner.SpawnScps(scps) belongs here; until SCPs are ported every player is human.
+        let mut result = Assignment {
+            roles: Vec::new(),
+            scp_slots: scps,
+        };
+        if humans.is_empty() {
+            return result;
+        }
+        // HumanSpawner.SpawnHumans.
+        let mut clock = 0;
+        let mut next_role = || {
+            let t = humans[clock % humans.len()];
+            clock += 1;
+            match t {
+                team::FOUNDATION_FORCES => role::FACILITY_GUARD,
+                team::SCIENTISTS => role::SCIENTIST,
+                _ => role::CLASS_D,
+            }
+        };
+        let mut roles: Vec<i8> = (0..players.len()).map(|_| next_role()).collect();
+        roles.shuffle(rng);
+        let mut unassigned: Vec<usize> = (0..players.len()).collect();
+        for r in roles {
+            // AssignHumanRoleToRandomPlayer: among those who had this role least recently.
+            let count = |user: &str| {
+                self.history
+                    .get(user)
+                    .map_or(0, |h| h.history.iter().filter(|x| **x == Some(r)).count())
+            };
+            let Some(min) = unassigned.iter().map(|&i| count(&players[i])).min() else {
+                break;
+            };
+            let candidates: Vec<usize> = unassigned
+                .iter()
+                .copied()
+                .filter(|&i| count(&players[i]) == min)
+                .collect();
+            let &pick = candidates.choose(rng).unwrap();
+            unassigned.retain(|&i| i != pick);
+            let h = self.history.entry(players[pick].clone()).or_default();
+            h.history[h.clock % 5] = Some(r);
+            h.clock += 1;
+            result.roles.push((pick, r));
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queue_and_history() {
+        let mut a = RoleAssigner::default();
+        let mut rng = rand::thread_rng();
+        let one = a.assign(&["a@steam".into()], DEFAULT_TEAM_QUEUE, false, &mut rng);
+        assert_eq!(
+            (one.roles.clone(), one.scp_slots),
+            (vec![(0, role::CLASS_D)], 0)
+        );
+        let three = a.assign(
+            &["a@steam".into(), "b@steam".into(), "c@steam".into()],
+            DEFAULT_TEAM_QUEUE,
+            false,
+            &mut rng,
+        );
+        // Queue 4,0,1: one SCP slot; humans come from 4,1,4 (ClassD, guard, ClassD).
+        assert_eq!(three.scp_slots, 1);
+        let mut roles: Vec<i8> = three.roles.iter().map(|(_, r)| *r).collect();
+        roles.sort();
+        assert_eq!(
+            roles,
+            vec![role::CLASS_D, role::CLASS_D, role::FACILITY_GUARD]
+        );
+    }
+
+    #[test]
+    fn spawn_data_layout() {
+        let w = Waypoints::from_net_ids(vec![(5, [0.0; 3])]);
+        let mut out = NetworkWriter::new();
+        write_role_sync(
+            &mut out,
+            7,
+            &PlayerRole {
+                role: role::CLASS_D,
+                position: [1.0, 0.0, 0.0],
+                yaw: 180.0,
+            },
+            false,
+            &w,
+        );
+        assert_eq!(
+            out.as_bytes(),
+            &[7, 0, 0, 0, 1, 32, 0, 1, 0, 0, 0, 0, 0x00, 0x80]
+        );
+        let mut spectator = NetworkWriter::new();
+        write_role_sync(
+            &mut spectator,
+            7,
+            &PlayerRole {
+                role: role::SPECTATOR,
+                ..Default::default()
+            },
+            true,
+            &w,
+        );
+        assert_eq!(spectator.as_bytes(), &[7, 0, 0, 0, 2, 0]);
+    }
+}

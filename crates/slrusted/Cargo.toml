@@ -11,7 +11,9 @@ chrono = { workspace = true }
 litenet = { path = "../litenet" }
 mirror-proto = { path = "../mirror-proto" }
 rand = { workspace = true }
+serde_json = { workspace = true }
 sl-auth = { path = "../sl-auth" }
+sl-crypto = { path = "../sl-crypto" }
 sl-game = { path = "../sl-game" }
 sl-mapgen = { path = "../sl-mapgen" }
 sl-net = { path = "../sl-net" }

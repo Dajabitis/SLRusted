@@ -1,0 +1,314 @@
+//! A round on the server: the lobby, the round start and player roles, tied to the networked
+//! objects that show them (`RoundStart.Timer`, the host's `CharacterClassManager.RoundStarted`,
+//! `RpcRoundStarted`, `RoleSyncInfo`).
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use mirror_proto::{NetworkWriter, RemoteCall, function_hash, message_id, pack};
+use rand::Rng;
+use serde_json::json;
+use sl_net::server::RELIABLE;
+use sl_net::world::{HOST_CONNECTION, World};
+use sl_net::{ConnectionId, MirrorServer};
+use sl_proto::{ObjectTemplate, Schema};
+
+use crate::objects::set_sync_var;
+use crate::players::Players;
+use crate::roles::{
+    PlayerRole, ROLE_SYNC_INFO, ROLE_SYNC_INFO_PACK, RoleAssigner, role, write_role_pack,
+    write_role_sync,
+};
+use crate::round::{Round, RoundEvent};
+use crate::spawnpoints::RoleSpawnpoints;
+use crate::waypoints::Waypoints;
+
+const RPC_ROUND_STARTED: &str = "System.Void CharacterClassManager::RpcRoundStarted()";
+const ROUND_START: &str = "GameCore.RoundStart";
+const CLASS_MANAGER: &str = "CharacterClassManager";
+
+#[derive(Clone, Debug)]
+pub struct SessionConfig {
+    /// `team_respawn_queue`.
+    pub team_queue: String,
+    /// `allow_scp_overflow`.
+    pub allow_scp_overflow: bool,
+    /// `lobby_waiting_time`.
+    pub lobby_waiting_time: i16,
+    /// `late_join_time`, seconds after the round start during which joiners still spawn.
+    pub late_join_time: f64,
+}
+
+impl Default for SessionConfig {
+    fn default() -> Self {
+        Self {
+            team_queue: crate::roles::DEFAULT_TEAM_QUEUE.into(),
+            allow_scp_overflow: false,
+            lobby_waiting_time: 20,
+            late_join_time: 0.0,
+        }
+    }
+}
+
+pub struct Session {
+    pub config: SessionConfig,
+    pub round: Round,
+    pub waypoints: Waypoints,
+    schema: Arc<Schema>,
+    assigner: RoleAssigner,
+    spawnpoints: RoleSpawnpoints,
+    /// The `RoundStart` scene object.
+    round_start: Option<(u32, ObjectTemplate)>,
+    roles: HashMap<ConnectionId, PlayerRole>,
+    /// `ReferenceHub.AllHubs` order: the host, then players in join order.
+    order: Vec<ConnectionId>,
+    /// Players whose `Start` has not sent them the role pack yet.
+    pending_pack: Vec<ConnectionId>,
+    started_at: Option<f64>,
+    role_sync_id: u16,
+    role_pack_id: u16,
+}
+
+/// Something worth logging.
+pub type Log = String;
+
+impl Session {
+    pub fn new(
+        config: SessionConfig,
+        schema: Arc<Schema>,
+        spawnpoints: RoleSpawnpoints,
+        waypoints: Waypoints,
+        round_start: Option<(u32, ObjectTemplate)>,
+        reserved_max_players: usize,
+    ) -> Self {
+        let round = Round::new(config.lobby_waiting_time, reserved_max_players);
+        let mut roles = HashMap::new();
+        roles.insert(HOST_CONNECTION, PlayerRole::default());
+        Self {
+            config,
+            round,
+            waypoints,
+            schema,
+            assigner: RoleAssigner::default(),
+            spawnpoints,
+            round_start,
+            roles,
+            order: vec![HOST_CONNECTION],
+            pending_pack: Vec::new(),
+            started_at: None,
+            role_sync_id: message_id(ROLE_SYNC_INFO),
+            role_pack_id: message_id(ROLE_SYNC_INFO_PACK),
+        }
+    }
+
+    pub fn role(&self, conn: ConnectionId) -> Option<PlayerRole> {
+        self.roles.get(&conn).copied()
+    }
+
+    pub fn on_player_added(&mut self, conn: ConnectionId) {
+        self.roles.insert(conn, PlayerRole::default());
+        self.order.push(conn);
+        self.pending_pack.push(conn);
+    }
+
+    pub fn on_disconnected(&mut self, conn: ConnectionId) {
+        self.roles.remove(&conn);
+        self.order.retain(|c| *c != conn);
+        self.pending_pack.retain(|c| *c != conn);
+    }
+
+    /// `ForceRoundStart` (the `forcestart` command).
+    pub fn force_start(&mut self, world: &mut World) -> bool {
+        match self.round.force_start() {
+            Some(RoundEvent::Timer(t)) => {
+                self.set_timer(world, t);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn set_timer(&mut self, world: &mut World, value: i16) {
+        let Some((net_id, template)) = &self.round_start else {
+            return;
+        };
+        if let Some(object) = world.get_mut(*net_id) {
+            let _ = set_sync_var(
+                &self.schema,
+                template,
+                object,
+                ROUND_START,
+                "Timer",
+                json!(value),
+            );
+        }
+    }
+
+    /// A player became a ready client (authenticated, or joined in offline mode):
+    /// `RoleAssigner.CheckLateJoin`.
+    pub fn on_ready_client(
+        &mut self,
+        conn: ConnectionId,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<Log> {
+        let started = self.started_at?;
+        if self.roles.get(&conn).is_some_and(PlayerRole::is_alive) {
+            return None;
+        }
+        // Late joiners within late_join_time get the next human role; nobody does by default.
+        let r = if now - started <= self.config.late_join_time {
+            role::CLASS_D
+        } else {
+            role::SPECTATOR
+        };
+        self.set_role(conn, r, players, server, now, &mut rand::thread_rng());
+        Some(format!("connection {conn} joined late: role {r}"))
+    }
+
+    /// The frame update: role packs for players who just started, and the lobby.
+    /// `ready_clients` are the eligible players with their user ids, in join order.
+    pub fn update(
+        &mut self,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        ready_clients: &[(ConnectionId, String)],
+        now: f64,
+    ) -> Vec<Log> {
+        let mut logs = Vec::new();
+        for conn in std::mem::take(&mut self.pending_pack) {
+            self.send_role_pack(conn, players, server, now);
+        }
+        for event in self.round.update(now, ready_clients.len()) {
+            match event {
+                RoundEvent::Timer(t) => self.set_timer(world, t),
+                RoundEvent::Started => {
+                    logs.extend(self.start_round(players, world, server, ready_clients, now))
+                }
+            }
+        }
+        logs
+    }
+
+    fn start_round(
+        &mut self,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        ready_clients: &[(ConnectionId, String)],
+        now: f64,
+    ) -> Vec<Log> {
+        let mut logs = vec!["the round has started".to_owned()];
+        self.started_at = Some(now);
+        // NetworkRoundStarted = true and RpcRoundStarted on the host's CharacterClassManager.
+        if let Some(host) = players.host() {
+            if let Some(object) = world.get_mut(host.net_id) {
+                let _ = players
+                    .factory
+                    .set(object, CLASS_MANAGER, "RoundStarted", json!(true));
+            }
+            if let Some(component) = players.factory.component_index(CLASS_MANAGER) {
+                let call = RemoteCall {
+                    net_id: host.net_id,
+                    component_index: component,
+                    function_hash: function_hash(RPC_ROUND_STARTED),
+                    payload: Vec::new(),
+                };
+                world.send_rpc(server, call, true, RELIABLE, now);
+            }
+        }
+        // RoleAssigner.OnRoundStarted, for players without a living role.
+        let eligible: Vec<&(ConnectionId, String)> = ready_clients
+            .iter()
+            .filter(|(c, _)| !self.roles.get(c).is_some_and(PlayerRole::is_alive))
+            .collect();
+        let users: Vec<String> = eligible.iter().map(|(_, u)| u.clone()).collect();
+        let mut rng = rand::thread_rng();
+        let assignment = self.assigner.assign(
+            &users,
+            &self.config.team_queue,
+            self.config.allow_scp_overflow,
+            &mut rng,
+        );
+        if assignment.scp_slots > 0 {
+            logs.push(format!("{} SCP slot(s) in the queue; SCP roles are not ported yet, those players spawn as humans", assignment.scp_slots));
+        }
+        for (index, r) in assignment.roles {
+            let conn = eligible[index].0;
+            self.set_role(conn, r, players, server, now, &mut rng);
+            logs.push(format!("connection {conn} spawned as role {r}"));
+        }
+        logs
+    }
+
+    /// `ServerSetRole`: the spawnpoint, then `SendNewRoleInfo` to every remote player.
+    pub fn set_role(
+        &mut self,
+        conn: ConnectionId,
+        r: i8,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+        rng: &mut impl Rng,
+    ) {
+        let mut state = PlayerRole {
+            role: r,
+            ..self.roles.get(&conn).copied().unwrap_or_default()
+        };
+        if let Some((position, yaw)) = self.spawnpoints.get(r as i32, rng) {
+            state.position = position;
+            state.yaw = yaw;
+        }
+        self.roles.insert(conn, state);
+        let Some(target) = players.get(conn) else {
+            return;
+        };
+        for &receiver in &self.order {
+            if receiver == HOST_CONNECTION {
+                continue;
+            }
+            let mut w = NetworkWriter::new();
+            write_role_sync(
+                &mut w,
+                target.net_id,
+                &state,
+                receiver == conn,
+                &self.waypoints,
+            );
+            server.send_packed(
+                receiver,
+                &pack(self.role_sync_id, w.as_bytes()),
+                RELIABLE,
+                now,
+            );
+        }
+    }
+
+    /// `PlayerRolesNetUtils.HandleSpawnedPlayer`: every player's role for a new player.
+    fn send_role_pack(
+        &self,
+        conn: ConnectionId,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let Some(receiver) = players.get(conn) else {
+            return;
+        };
+        let list: Vec<(u32, PlayerRole)> = self
+            .order
+            .iter()
+            .filter_map(|c| {
+                Some((
+                    players.get(*c)?.net_id,
+                    self.roles.get(c).copied().unwrap_or_default(),
+                ))
+            })
+            .collect();
+        let mut w = NetworkWriter::new();
+        write_role_pack(&mut w, &list, receiver.net_id, &self.waypoints);
+        server.send_packed(conn, &pack(self.role_pack_id, w.as_bytes()), RELIABLE, now);
+    }
+}

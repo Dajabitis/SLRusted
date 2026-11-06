@@ -108,6 +108,9 @@ pub struct TokenKey {
     pub pem: String,
     /// `Sha.HashToString(Sha.Sha256(ECDSA.KeyToString(key)))`, what the game logs to identify the key.
     pub sha256: String,
+    /// The `publickey.php` response it was read from: what a cache stores, since it carries the
+    /// master key's signature and can be verified again when loaded.
+    pub response: String,
 }
 
 #[derive(Deserialize)]
@@ -131,7 +134,12 @@ pub fn parse_public_key_response(body: &str, master: &PublicKey) -> Result<Token
         .iter()
         .map(|b| format!("{b:02X}"))
         .collect();
-    Ok(TokenKey { key, pem, sha256 })
+    Ok(TokenKey {
+        key,
+        pem,
+        sha256,
+        response: body.to_owned(),
+    })
 }
 
 /// `ECDSA.KeyToString`: the key re-encoded the way BouncyCastle's `PemWriter` writes it

@@ -53,9 +53,10 @@ fn client_joins_the_server_binary() {
         ])
         .arg(&data)
         .stdout(Stdio::null())
+        .stdin(Stdio::piped())
         .spawn()
         .unwrap();
-    let _server = Server(child);
+    let mut server = Server(child);
     let server_addr: SocketAddr = ([127, 0, 0, 1], port).into();
     let mut client = UdpHost::bind("127.0.0.1:0".parse().unwrap(), Config::default()).unwrap();
 
@@ -90,6 +91,7 @@ fn client_joins_the_server_binary() {
     let (mut scene, mut seed, mut sent_ready) = (false, None, false);
     let mut spawns = Vec::new();
     let mut finished = false;
+    let mut own_net_id = 0;
     while Instant::now() < deadline && spawns.iter().all(|(_, local): &(u64, bool)| !local) {
         client.poll().unwrap();
         while let Some(event) = client.host.poll_event() {
@@ -105,7 +107,12 @@ fn client_joins_the_server_binary() {
                     Some(Message::Scene { scene_name, .. }) => {
                         scene = scene_name.as_deref() == Some("Facility")
                     }
-                    Some(Message::Spawn(s)) => spawns.push((s.scene_id, s.is_local_player)),
+                    Some(Message::Spawn(s)) => {
+                        if s.is_local_player {
+                            own_net_id = s.net_id;
+                        }
+                        spawns.push((s.scene_id, s.is_local_player))
+                    }
                     Some(Message::ObjectSpawnFinished) => finished = true,
                     _ => {}
                 }
@@ -151,5 +158,46 @@ fn client_joins_the_server_binary() {
         spawns.len() > 8 + 2 + 300,
         "map objects spawned ({} spawns)",
         spawns.len()
+    );
+
+    // The round: `forcestart` in the server console, then our role arrives (offline players are
+    // ready clients, and a lone player is Class-D) with its position near a waypoint.
+    use std::io::Write;
+    let stdin = server.0.stdin.as_mut().unwrap();
+    stdin
+        .write_all(
+            b"forcestart
+",
+        )
+        .unwrap();
+    stdin.flush().unwrap();
+    let role_sync = message_id("PlayerRoles.RoleSyncInfo");
+    let mut own_role = None;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while own_role.is_none() && Instant::now() < deadline {
+        client.poll().unwrap();
+        while let Some(event) = client.host.poll_event() {
+            let Event::Receive { data, .. } = event else {
+                continue;
+            };
+            for m in unbatch(&data).unwrap().1 {
+                let (id, payload) = unpack(m).unwrap();
+                if id != role_sync {
+                    continue;
+                }
+                let mut r = NetworkReader::new(payload);
+                if r.read_u32().unwrap() == own_net_id {
+                    own_role = Some((r.read_i8().unwrap(), r.read_u8().unwrap()));
+                }
+            }
+        }
+        client.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (role, waypoint) = own_role.expect("RoleSyncInfo for our player");
+    assert_eq!(role, 1, "Class-D");
+    assert!(
+        waypoint >= 32,
+        "position relative to a NetIdWaypoint (got waypoint {waypoint})"
     );
 }
