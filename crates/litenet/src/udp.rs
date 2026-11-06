@@ -53,7 +53,8 @@ impl UdpHost {
         self.flush()
     }
 
-    fn flush(&mut self) -> io::Result<()> {
+    /// Sends every queued datagram.
+    pub fn flush(&mut self) -> io::Result<()> {
         while let Some((to, data)) = self.host.poll_transmit() {
             match self.socket.send_to(&data, to) {
                 Ok(_) => {}

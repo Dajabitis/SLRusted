@@ -1000,6 +1000,10 @@ dependencies = [
 [[package]]
 name = "sl-net"
 version = "0.1.0"
+dependencies = [
+ "litenet",
+ "mirror-proto",
+]
 
 [[package]]
 name = "sl-physics"

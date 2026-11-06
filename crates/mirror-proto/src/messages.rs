@@ -24,8 +24,9 @@ pub struct Spawn {
     pub position: [f32; 3],
     pub rotation: [f32; 4],
     pub scale: [f32; 3],
-    /// Initial state of every component (`NetworkIdentity.SerializeServer`, initial).
-    pub payload: Vec<u8>,
+    /// Initial state of every component (`NetworkIdentity.SerializeServer`, initial); `None`
+    /// (written as null) for objects without components.
+    pub payload: Option<Vec<u8>>,
 }
 
 /// A remote call (`CommandMessage` from clients, `RpcMessage` from the server).
@@ -158,7 +159,7 @@ impl Message {
                     .write_vector3(s.position)
                     .write_quaternion(s.rotation)
                     .write_vector3(s.scale)
-                    .write_bytes_and_size(Some(&s.payload));
+                    .write_bytes_and_size(s.payload.as_deref());
             }
             Message::ChangeOwner {
                 net_id,
@@ -234,7 +235,7 @@ impl Message {
                 position: r.read_vector3()?,
                 rotation: r.read_quaternion()?,
                 scale: r.read_vector3()?,
-                payload: r.read_bytes_and_size()?.unwrap_or_default().to_vec(),
+                payload: r.read_bytes_and_size()?.map(<[u8]>::to_vec),
             })
         } else if is(CHANGE_OWNER) {
             Message::ChangeOwner {
@@ -299,7 +300,7 @@ mod tests {
                 position: [1.0, 2.0, 3.0],
                 rotation: [0.0, 0.0, 0.0, 1.0],
                 scale: [1.0; 3],
-                payload: vec![7; 20],
+                payload: Some(vec![7; 20]),
             }),
             Message::EntityState {
                 net_id: 3,

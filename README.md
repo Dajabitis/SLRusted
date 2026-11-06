@@ -18,7 +18,7 @@ emulates it.
 
 | Path | What |
 |---|---|
-| `crates/` | Rust workspace (see PLAN.md §3.2). Implemented so far: `litenet` (LiteNetLib transport, interoperable with the game's), `sl-auth` (preauthentication, Central Server token key, player authentication, encrypted channel), `sl-crypto` (ECDSA, ECDH and AES-GCM as the game's BouncyCastle code), `mirror-proto` (Mirror serialization, batching, message ids), `sl-world` (item templates), `sl-mapgen` (facility layout: rooms, their networked objects and room connectors, matching the official server) |
+| `crates/` | Rust workspace (see PLAN.md §3.2). Implemented so far: `litenet` (LiteNetLib transport, interoperable with the game's), `sl-auth` (preauthentication, Central Server token key, player authentication, encrypted channel), `sl-crypto` (ECDSA, ECDH and AES-GCM as the game's BouncyCastle code), `mirror-proto` (Mirror serialization, batching, message ids), `sl-net` (Mirror server over the LiteNetLib host), `sl-world` (item templates), `sl-mapgen` (facility layout: rooms, their networked objects and room connectors, matching the official server) |
 | `tools/schema-extract` | C#/Mono.Cecil: game DLLs → `data/schema/schema.json` (messages, ids, SyncVars, RPC hashes, enums) |
 | `tools/asset-extract` | Python/UnityPy: game assets → `data/world/` (scene identities, network prefabs, rooms, `mapgen.json` with atlases and generator settings, `items.json` with item templates) |
 | `tools/oracle-plugin` | LabApi plugin for the **official** server: dumps generated maps and the item templates for differential tests |

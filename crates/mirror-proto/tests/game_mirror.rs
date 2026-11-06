@@ -217,7 +217,7 @@ fn core_messages_match_mirror() {
             position: [1.0, 2.0, 3.0],
             rotation: [0.0, 0.5, 0.0, 0.5],
             scale: [1.0; 3],
-            payload: vec![1, 2, 3],
+            payload: Some(vec![1, 2, 3]),
         }),
         Message::Rpc(RemoteCall {
             net_id: 5,

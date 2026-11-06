@@ -1,0 +1,512 @@
+//! Sans-IO port of `Mirror.NetworkServer`'s connection handling: per-connection unbatching and
+//! batching, message dispatch, Ping/Pong, time snapshots and the ready state.
+//!
+//! Transport events go in through `on_*`; batches to send come out of [`MirrorServer::broadcast`]
+//! and [`MirrorServer::poll_transmit`]. Times are `NetworkTime.localTime`: seconds since start.
+
+use std::collections::{BTreeMap, HashSet, VecDeque};
+
+use litenet::DeliveryMethod;
+use mirror_proto::{Batcher, Message, RemoteCall, unbatch, unpack};
+
+/// Mirror connection id: the LiteNetLib peer id plus one (0 is the host's local connection).
+pub type ConnectionId = i32;
+
+/// `LiteNetLib4MirrorTransport.channels`, indexed by Mirror channel id.
+pub const CHANNELS: [DeliveryMethod; 5] = [
+    DeliveryMethod::ReliableOrdered,
+    DeliveryMethod::Unreliable,
+    DeliveryMethod::Sequenced,
+    DeliveryMethod::ReliableSequenced,
+    DeliveryMethod::ReliableUnordered,
+];
+
+/// `Channels.Reliable` / `Channels.Unreliable`.
+pub const RELIABLE: u8 = 0;
+pub const UNRELIABLE: u8 = 1;
+
+/// `NetworkTime.PingInterval`, seconds.
+pub const PING_INTERVAL: f64 = 2.0;
+
+#[derive(Clone, Debug)]
+pub struct ServerConfig {
+    /// `server_tickrate` (Mirror's `sendRate`).
+    pub send_rate: u32,
+    /// `NetworkManager.networkSceneName`, sent in `SceneMessage` on connect.
+    pub scene_name: String,
+    /// The peer MTU (fixed in SCP:SL's LiteNetLib).
+    pub mtu: usize,
+    pub max_connections: usize,
+    /// `disconnectInactiveConnections` / `disconnectInactiveTimeout`.
+    pub inactive_timeout: Option<f64>,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            send_rate: 60,
+            scene_name: "Facility".into(),
+            mtu: 1024,
+            max_connections: usize::MAX,
+            inactive_timeout: None,
+        }
+    }
+}
+
+impl ServerConfig {
+    /// `LiteNetLib4MirrorCore.GetMaxPacketSize`, which is also the batch threshold.
+    pub fn max_packet_size(&self, channel: u8) -> usize {
+        match CHANNELS[channel as usize] {
+            DeliveryMethod::ReliableUnordered | DeliveryMethod::ReliableOrdered => {
+                65535 * (self.mtu - 6)
+            }
+            DeliveryMethod::Sequenced | DeliveryMethod::ReliableSequenced => self.mtu - 4,
+            DeliveryMethod::Unreliable => self.mtu - 1,
+        }
+    }
+
+    /// `NetworkMessages.MaxMessageSize`.
+    pub fn max_message_size(&self, channel: u8) -> usize {
+        let max = self.max_packet_size(channel);
+        let overhead = mirror_proto::batch::TIMESTAMP_SIZE + var_uint_size(max as u64);
+        max - 2 - overhead + 2
+    }
+}
+
+fn var_uint_size(v: u64) -> usize {
+    let mut w = mirror_proto::NetworkWriter::new();
+    w.write_var_u64(v);
+    w.len()
+}
+
+/// What happened on a connection that the game has to handle.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ServerEvent {
+    Connected(ConnectionId),
+    /// `ReadyMessage`: the connection is now ready; the game spawns its observed objects.
+    Ready(ConnectionId),
+    AddPlayer(ConnectionId),
+    Command {
+        conn: ConnectionId,
+        call: RemoteCall,
+    },
+    EntityState {
+        conn: ConnectionId,
+        net_id: u32,
+        payload: Vec<u8>,
+    },
+    /// A game message registered with [`MirrorServer::register`].
+    Message {
+        conn: ConnectionId,
+        id: u16,
+        payload: Vec<u8>,
+    },
+    /// The connection is gone (transport disconnect or kicked by the server).
+    Disconnected(ConnectionId),
+}
+
+/// An outgoing batch for the transport.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Transmit {
+    pub conn: ConnectionId,
+    /// Mirror channel id; also the LiteNetLib channel number.
+    pub channel: u8,
+    pub delivery: DeliveryMethod,
+    pub data: Vec<u8>,
+}
+
+#[derive(Debug)]
+struct Connection {
+    ready: bool,
+    /// Batchers in creation order (`Dictionary` enumeration order).
+    batchers: Vec<(u8, Batcher)>,
+    last_message_time: f64,
+    last_ping_time: f64,
+    remote_timestamp: f64,
+    rtt: Option<f64>,
+}
+
+#[derive(Debug)]
+pub struct MirrorServer {
+    config: ServerConfig,
+    connections: BTreeMap<ConnectionId, Connection>,
+    registered: HashSet<u16>,
+    last_send_time: f64,
+    events: VecDeque<ServerEvent>,
+    transmits: VecDeque<Transmit>,
+    disconnects: VecDeque<ConnectionId>,
+}
+
+impl MirrorServer {
+    pub fn new(config: ServerConfig) -> Self {
+        Self {
+            config,
+            connections: BTreeMap::new(),
+            registered: HashSet::new(),
+            last_send_time: 0.0,
+            events: VecDeque::new(),
+            transmits: VecDeque::new(),
+            disconnects: VecDeque::new(),
+        }
+    }
+
+    pub fn config(&self) -> &ServerConfig {
+        &self.config
+    }
+
+    /// Accepts a game message id. Like Mirror, a message without a handler disconnects the client.
+    pub fn register(&mut self, id: u16) {
+        self.registered.insert(id);
+    }
+
+    pub fn connections(&self) -> impl Iterator<Item = ConnectionId> + '_ {
+        self.connections.keys().copied()
+    }
+
+    pub fn is_ready(&self, conn: ConnectionId) -> bool {
+        self.connections.get(&conn).is_some_and(|c| c.ready)
+    }
+
+    /// Latest round trip time measured with Ping/Pong, seconds.
+    pub fn rtt(&self, conn: ConnectionId) -> Option<f64> {
+        self.connections.get(&conn).and_then(|c| c.rtt)
+    }
+
+    /// The sender timestamp of the last batch received on the connection.
+    pub fn remote_timestamp(&self, conn: ConnectionId) -> Option<f64> {
+        self.connections.get(&conn).map(|c| c.remote_timestamp)
+    }
+
+    pub fn poll_event(&mut self) -> Option<ServerEvent> {
+        self.events.pop_front()
+    }
+
+    pub fn poll_transmit(&mut self) -> Option<Transmit> {
+        self.transmits.pop_front()
+    }
+
+    /// Connections the transport should disconnect.
+    pub fn poll_disconnect(&mut self) -> Option<ConnectionId> {
+        self.disconnects.pop_front()
+    }
+
+    /// `OnTransportConnected` + `OnServerAuthenticated` (SCP:SL has no Mirror authenticator).
+    pub fn on_connected(&mut self, conn: ConnectionId, now: f64) {
+        if conn == 0
+            || self.connections.contains_key(&conn)
+            || self.connections.len() >= self.config.max_connections
+        {
+            self.disconnects.push_back(conn);
+            return;
+        }
+        self.connections.insert(
+            conn,
+            Connection {
+                ready: false,
+                batchers: Vec::new(),
+                last_message_time: now,
+                last_ping_time: 0.0,
+                remote_timestamp: 0.0,
+                rtt: None,
+            },
+        );
+        self.events.push_back(ServerEvent::Connected(conn));
+        if !self.config.scene_name.is_empty() {
+            let scene = Message::Scene {
+                scene_name: Some(self.config.scene_name.clone()),
+                operation: mirror_proto::messages::SceneOperation::Normal,
+                custom_handling: false,
+            };
+            self.send(conn, &scene, RELIABLE, now);
+        }
+    }
+
+    /// `OnTransportDisconnected`.
+    pub fn on_disconnected(&mut self, conn: ConnectionId) {
+        if self.connections.remove(&conn).is_some() {
+            self.events.push_back(ServerEvent::Disconnected(conn));
+        }
+    }
+
+    /// `NetworkConnectionToClient.Disconnect`.
+    pub fn disconnect(&mut self, conn: ConnectionId) {
+        if let Some(c) = self.connections.get_mut(&conn) {
+            c.ready = false;
+            self.disconnects.push_back(conn);
+        }
+    }
+
+    /// `OnTransportData`: unbatches and dispatches; a malformed batch or an unknown message
+    /// disconnects the client, like Mirror.
+    pub fn on_data(&mut self, conn: ConnectionId, data: &[u8], now: f64) {
+        if !self.connections.contains_key(&conn) {
+            return;
+        }
+        let Ok((timestamp, messages)) = unbatch(data) else {
+            self.disconnect(conn);
+            return;
+        };
+        for message in messages {
+            if message.len() < 2 || !self.dispatch(conn, message, timestamp, now) {
+                self.disconnect(conn);
+                return;
+            }
+        }
+    }
+
+    fn dispatch(&mut self, conn: ConnectionId, message: &[u8], timestamp: f64, now: f64) -> bool {
+        let Some(c) = self.connections.get_mut(&conn) else {
+            return false;
+        };
+        c.remote_timestamp = timestamp;
+        let event = match Message::decode(message) {
+            Ok(Some(Message::Ready)) => {
+                c.ready = true;
+                ServerEvent::Ready(conn)
+            }
+            Ok(Some(Message::AddPlayer)) => ServerEvent::AddPlayer(conn),
+            Ok(Some(Message::Command(call))) => ServerEvent::Command { conn, call },
+            Ok(Some(Message::EntityState { net_id, payload })) => ServerEvent::EntityState {
+                conn,
+                net_id,
+                payload,
+            },
+            Ok(Some(Message::Ping { local_time })) => {
+                c.last_message_time = now;
+                self.send(conn, &Message::Pong { local_time }, UNRELIABLE, now);
+                return true;
+            }
+            Ok(Some(Message::Pong { local_time })) => {
+                if local_time <= now {
+                    c.rtt = Some(now - local_time);
+                }
+                c.last_message_time = now;
+                return true;
+            }
+            Ok(Some(Message::TimeSnapshot)) => {
+                c.last_message_time = now;
+                return true;
+            }
+            // Messages only the server sends have no server handler.
+            Ok(Some(_)) => return false,
+            Ok(None) => {
+                let Ok((id, payload)) = unpack(message) else {
+                    return false;
+                };
+                if !self.registered.contains(&id) {
+                    return false;
+                }
+                ServerEvent::Message {
+                    conn,
+                    id,
+                    payload: payload.to_vec(),
+                }
+            }
+            Err(_) => return false,
+        };
+        c.last_message_time = now;
+        self.events.push_back(event);
+        true
+    }
+
+    /// `NetworkConnection.Send`: packs into the channel's batch. Oversized messages are dropped.
+    pub fn send(&mut self, conn: ConnectionId, message: &Message, channel: u8, now: f64) -> bool {
+        self.send_packed(conn, &message.encode(), channel, now)
+    }
+
+    /// Sends an already packed message (id + payload).
+    pub fn send_packed(
+        &mut self,
+        conn: ConnectionId,
+        packed: &[u8],
+        channel: u8,
+        now: f64,
+    ) -> bool {
+        if packed.len() > self.config.max_message_size(channel) {
+            return false;
+        }
+        let threshold = self.config.max_packet_size(channel);
+        let Some(c) = self.connections.get_mut(&conn) else {
+            return false;
+        };
+        let batcher = match c.batchers.iter().position(|(ch, _)| *ch == channel) {
+            Some(i) => &mut c.batchers[i].1,
+            None => {
+                c.batchers.push((channel, Batcher::new(threshold)));
+                &mut c.batchers.last_mut().unwrap().1
+            }
+        };
+        batcher.add_message(packed, now);
+        true
+    }
+
+    /// `NetworkServer.SetClientNotReady`.
+    pub fn set_not_ready(&mut self, conn: ConnectionId, now: f64) {
+        if let Some(c) = self.connections.get_mut(&conn) {
+            c.ready = false;
+            self.send(conn, &Message::NotReady, RELIABLE, now);
+        }
+    }
+
+    /// `NetworkLateUpdate`: at `sendRate`, for every connection: the inactivity check, then for
+    /// ready ones a time snapshot and the entity states from `entity_states`, then the ping and
+    /// the batches. Returns whether this was a send tick.
+    pub fn broadcast(
+        &mut self,
+        now: f64,
+        mut entity_states: impl FnMut(ConnectionId) -> Vec<Message>,
+    ) -> bool {
+        let interval = 1.0 / self.config.send_rate as f64;
+        if now < self.last_send_time + interval {
+            return false;
+        }
+        self.last_send_time = (now / interval).trunc() * interval;
+        let conns: Vec<ConnectionId> = self.connections.keys().copied().collect();
+        for conn in conns {
+            let c = &self.connections[&conn];
+            if let Some(timeout) = self.config.inactive_timeout
+                && now - c.last_message_time >= timeout
+            {
+                self.disconnect(conn);
+                continue;
+            }
+            if c.ready {
+                self.send(conn, &Message::TimeSnapshot, UNRELIABLE, now);
+                for message in entity_states(conn) {
+                    self.send(conn, &message, RELIABLE, now);
+                }
+            }
+            if now >= self.connections[&conn].last_ping_time + PING_INTERVAL {
+                self.send(conn, &Message::Ping { local_time: now }, UNRELIABLE, now);
+                self.connections.get_mut(&conn).unwrap().last_ping_time = now;
+            }
+            let c = self.connections.get_mut(&conn).unwrap();
+            for (channel, batcher) in &mut c.batchers {
+                while let Some(data) = batcher.take_batch() {
+                    self.transmits.push_back(Transmit {
+                        conn,
+                        channel: *channel,
+                        delivery: CHANNELS[*channel as usize],
+                        data,
+                    });
+                }
+            }
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mirror_proto::{Batcher, unbatch};
+
+    fn batch(messages: &[Message]) -> Vec<u8> {
+        let mut b = Batcher::new(usize::MAX);
+        for m in messages {
+            b.add_message(&m.encode(), 0.5);
+        }
+        b.take_batch().unwrap()
+    }
+
+    fn sent(server: &mut MirrorServer) -> Vec<(u8, Message)> {
+        let mut out = Vec::new();
+        while let Some(t) = server.poll_transmit() {
+            let (_, messages) = unbatch(&t.data).unwrap();
+            out.extend(
+                messages
+                    .into_iter()
+                    .map(|m| (t.channel, Message::decode(m).unwrap().unwrap())),
+            );
+        }
+        out
+    }
+
+    #[test]
+    fn connect_ready_ping() {
+        let mut s = MirrorServer::new(ServerConfig::default());
+        s.on_connected(1, 0.0);
+        assert_eq!(s.poll_event(), Some(ServerEvent::Connected(1)));
+        assert!(s.broadcast(0.1, |_| vec![]));
+        let out = sent(&mut s);
+        assert_eq!(out.len(), 1);
+        assert!(
+            matches!(&out[0], (0, Message::Scene { scene_name: Some(n), .. }) if n == "Facility")
+        );
+
+        s.on_data(
+            1,
+            &batch(&[
+                Message::Ready,
+                Message::AddPlayer,
+                Message::Ping { local_time: 0.05 },
+            ]),
+            0.2,
+        );
+        assert_eq!(s.poll_event(), Some(ServerEvent::Ready(1)));
+        assert_eq!(s.poll_event(), Some(ServerEvent::AddPlayer(1)));
+        assert!(s.is_ready(1));
+        assert!(!s.broadcast(0.11, |_| vec![]), "same tick");
+        assert!(s.broadcast(0.25, |_| vec![Message::EntityState {
+            net_id: 4,
+            payload: vec![1]
+        }]));
+        let out = sent(&mut s);
+        // Batchers flush in creation order: channel 0 was created for the SceneMessage.
+        assert_eq!(
+            out,
+            vec![
+                (
+                    0,
+                    Message::EntityState {
+                        net_id: 4,
+                        payload: vec![1]
+                    }
+                ),
+                (1, Message::Pong { local_time: 0.05 }),
+                (1, Message::TimeSnapshot)
+            ]
+        );
+
+        // The first ping goes out once PingInterval has passed since time 0.
+        assert!(s.broadcast(2.0, |_| vec![]));
+        assert_eq!(
+            sent(&mut s),
+            vec![
+                (1, Message::TimeSnapshot),
+                (1, Message::Ping { local_time: 2.0 })
+            ]
+        );
+    }
+
+    #[test]
+    fn unknown_messages_disconnect() {
+        let mut s = MirrorServer::new(ServerConfig::default());
+        s.on_connected(1, 0.0);
+        s.register(0x1234);
+        let mut ok = Batcher::new(usize::MAX);
+        ok.add_message(&mirror_proto::pack(0x1234, &[7]), 0.0);
+        s.on_data(1, &ok.take_batch().unwrap(), 0.0);
+        let _ = s.poll_event();
+        assert_eq!(
+            s.poll_event(),
+            Some(ServerEvent::Message {
+                conn: 1,
+                id: 0x1234,
+                payload: vec![7]
+            })
+        );
+        let mut bad = Batcher::new(usize::MAX);
+        bad.add_message(&mirror_proto::pack(0x4321, &[]), 0.0);
+        s.on_data(1, &bad.take_batch().unwrap(), 0.0);
+        assert_eq!(s.poll_disconnect(), Some(1));
+    }
+
+    #[test]
+    fn limits_follow_litenetlib4mirror() {
+        let c = ServerConfig::default();
+        assert_eq!(c.max_packet_size(UNRELIABLE), 1023);
+        assert_eq!(c.max_packet_size(RELIABLE), 65535 * 1018);
+        assert_eq!(c.max_message_size(UNRELIABLE), 1023 - 8 - 2);
+    }
+}
