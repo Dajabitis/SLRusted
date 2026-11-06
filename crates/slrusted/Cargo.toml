@@ -7,3 +7,11 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+chrono = { workspace = true }
+litenet = { path = "../litenet" }
+mirror-proto = { path = "../mirror-proto" }
+rand = { workspace = true }
+sl-auth = { path = "../sl-auth" }
+sl-game = { path = "../sl-game" }
+sl-net = { path = "../sl-net" }
+sl-proto = { path = "../sl-proto" }

@@ -1,8 +1,427 @@
 //! SCP: Secret Laboratory dedicated server written in Rust.
+//!
+//! Runs the facility as far as it is ported: the Central Server's token key, preauthentication,
+//! the Mirror server with the Facility scene objects and the host player, players joining with
+//! the map seed, and authentication. The server is not registered on the server list; players
+//! join by address.
+
+use std::collections::HashMap;
+use std::error::Error;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use chrono::Utc;
+use litenet::Config as TransportConfig;
+use mirror_proto::{NetworkWriter, message_id, pack};
+use rand::Rng;
+use sl_auth::auth::random_string;
+use sl_auth::central::{CentralConfig, REFRESH_INTERVAL, TokenKey, select_and_fetch_token_key};
+use sl_auth::preauth::{
+    BanDetails, Decision, Preauth, PreauthConfig, Preauthenticated, ServerView,
+};
+use sl_game::auth::{AuthSettings, Authentication, ConnectionInfo, FIXED_DELTA_TIME};
+use sl_game::objects::spawn_scene_objects;
+use sl_game::player::{PlayerConfig, PlayerFactory};
+use sl_game::players::Players;
+use sl_net::driver::{NetDriver, NetHandler, RequestAnswer};
+use sl_net::server::RELIABLE;
+use sl_net::world::World;
+use sl_net::{ConnectionId, ServerConfig, ServerEvent};
+use sl_proto::{Schema, Templates};
+
+const SEED_MESSAGE: &str = "MapGeneration.SeedSynchronizer+SeedMessage";
+const USAGE: &str =
+    "usage: slrusted [--port N] [--data DIR] [--seed N] [--slots N] [--tickrate N] [--offline]";
+
+struct Args {
+    port: u16,
+    data: PathBuf,
+    seed: Option<i32>,
+    slots: u16,
+    tickrate: u32,
+    online: bool,
+}
+
+fn parse_args() -> Result<Args, String> {
+    let mut args = Args {
+        port: 7777,
+        data: PathBuf::from("data"),
+        seed: None,
+        slots: 20,
+        tickrate: 60,
+        online: true,
+    };
+    let mut it = std::env::args().skip(1);
+    while let Some(arg) = it.next() {
+        let mut value = || {
+            it.next()
+                .ok_or_else(|| format!("{arg} needs a value\n{USAGE}"))
+        };
+        let bad = |e: std::num::ParseIntError| format!("{e}\n{USAGE}");
+        match arg.as_str() {
+            "--port" => args.port = value()?.parse().map_err(bad)?,
+            "--data" => args.data = PathBuf::from(value()?),
+            "--seed" => args.seed = Some(value()?.parse().map_err(bad)?),
+            "--slots" => args.slots = value()?.parse().map_err(bad)?,
+            "--tickrate" => args.tickrate = value()?.parse().map_err(bad)?,
+            "--offline" => args.online = false,
+            _ => return Err(USAGE.into()),
+        }
+    }
+    Ok(args)
+}
+
+fn log(text: impl AsRef<str>) {
+    println!(
+        "[{}] {}",
+        chrono::Local::now().format("%H:%M:%S%.3f"),
+        text.as_ref()
+    );
+}
+
+/// What preauthentication needs to know about the server. No bans, whitelist or reserved slots
+/// are configured yet.
+struct View {
+    peers: usize,
+    slots: usize,
+}
+
+impl ServerView for View {
+    fn query_ban(&self, _: Option<&str>, _: &str) -> (Option<BanDetails>, Option<BanDetails>) {
+        (None, None)
+    }
+    fn is_whitelisted(&self, _: &str) -> bool {
+        true
+    }
+    fn is_on_whitelist(&self, _: &str) -> bool {
+        false
+    }
+    fn has_reserved_slot(&self, _: &str) -> bool {
+        false
+    }
+    fn ban_team_slots(&self) -> bool {
+        false
+    }
+    fn ban_team_bypass_geo(&self) -> bool {
+        false
+    }
+    fn connected_peers(&self) -> usize {
+        self.peers
+    }
+    fn slots(&self) -> usize {
+        self.slots
+    }
+    fn reserved_slots(&self) -> usize {
+        0
+    }
+}
+
+/// The driver's view of the game during one poll.
+struct Frame<'a> {
+    preauth: &'a mut Preauth,
+    view: View,
+    preauthenticated: &'a mut HashMap<SocketAddr, Preauthenticated>,
+    world: &'a mut World,
+}
+
+impl NetHandler for Frame<'_> {
+    fn connection_request(
+        &mut self,
+        addr: SocketAddr,
+        data: &[u8],
+        pending: usize,
+    ) -> RequestAnswer {
+        match self
+            .preauth
+            .process(addr, data, pending, Utc::now().timestamp(), &self.view)
+        {
+            Decision::Accept(p) => {
+                let who = if p.user_id.is_empty() {
+                    "(offline)".to_owned()
+                } else {
+                    p.user_id.clone()
+                };
+                log(format!("preauthenticated {who} from {addr}"));
+                self.preauthenticated.insert(addr, p);
+                RequestAnswer::Accept
+            }
+            Decision::Reject { data, force } => {
+                log(format!(
+                    "rejected connection from {addr} (reason {})",
+                    data.first().copied().unwrap_or(0)
+                ));
+                RequestAnswer::Reject { data, force }
+            }
+            Decision::Ignore => RequestAnswer::Ignore,
+        }
+    }
+
+    fn entity_states(&mut self, conn: ConnectionId, now: f64) -> Vec<mirror_proto::Message> {
+        self.world.entity_states(conn, now)
+    }
+}
+
+/// Keeps the token key fresh like `ServerConsole.RefreshPublicKey`, off the game loop.
+fn spawn_key_refresh(master_pem: String) -> mpsc::Receiver<TokenKey> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(REFRESH_INTERVAL);
+            let mut central = CentralConfig::default();
+            match select_and_fetch_token_key(&mut central, &master_pem) {
+                Ok(key) => {
+                    if tx.send(key).is_err() {
+                        return;
+                    }
+                }
+                Err(e) => log(format!("refreshing the Central Server key failed: {e}")),
+            }
+        }
+    });
+    rx
+}
 
 fn main() {
-    println!(
-        "slrusted {} — not playable yet, see PLAN.md",
-        env!("CARGO_PKG_VERSION")
-    );
+    if let Err(e) = run() {
+        eprintln!("slrusted: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<(), Box<dyn Error>> {
+    let args = parse_args()?;
+    log(format!("slrusted {}", env!("CARGO_PKG_VERSION")));
+
+    let schema = Arc::new(Schema::load(&args.data.join("schema/schema.json"))?);
+    let templates = Templates::load(&schema, &args.data.join("world/identities.json"))?;
+    log(format!(
+        "loaded the schema of SCP:SL {} and {} networked object templates",
+        schema.game_version.as_deref().unwrap_or("?"),
+        templates.scene.len() + templates.prefabs.len()
+    ));
+
+    // The Central Server key that signs player tokens; nobody can authenticate without it.
+    let mut token_key = None;
+    let mut key_updates = None;
+    if args.online {
+        let master = schema
+            .central_master_key_pem
+            .clone()
+            .ok_or("the schema has no Central Server master key")?;
+        let mut central = CentralConfig::default();
+        match select_and_fetch_token_key(&mut central, &master) {
+            Ok(key) => {
+                log(format!(
+                    "Central Server {}: token key SHA-256 {}",
+                    central.server, key.sha256
+                ));
+                token_key = Some(key.key);
+            }
+            Err(e) => log(format!(
+                "WARNING: could not get the Central Server key ({e}); players cannot authenticate until it is refreshed"
+            )),
+        }
+        key_updates = Some(spawn_key_refresh(master));
+    } else {
+        log("offline mode: players are not authenticated");
+    }
+
+    let seed = args
+        .seed
+        .filter(|s| *s >= 1)
+        .unwrap_or_else(|| rand::thread_rng().gen_range(1..i32::MAX));
+    log(format!("map seed {seed}"));
+
+    let bind: SocketAddr = ([0, 0, 0, 0], args.port).into();
+    let server_config = ServerConfig {
+        send_rate: args.tickrate,
+        max_connections: args.slots as usize,
+        ..Default::default()
+    };
+    let mut driver = NetDriver::bind(bind, TransportConfig::default(), server_config)?;
+    for id in schema.game_message_ids() {
+        driver.mirror.register(id);
+    }
+
+    let mut world = World::new();
+    let now = driver.now();
+    let scene = spawn_scene_objects(
+        &schema,
+        &templates.scene,
+        &mut world,
+        &mut driver.mirror,
+        now,
+    )?;
+    log(format!("spawned {} scene objects", scene.len()));
+
+    let player_config = PlayerConfig {
+        slots: args.slots,
+        ..Default::default()
+    };
+    let factory = PlayerFactory::new(schema.clone(), &templates, player_config, 0)?;
+    let server_random = random_string(32);
+    log(format!("generated random salt: {server_random}"));
+    let mut players = Players::new(factory, server_random);
+    players.spawn_host(&mut world, &mut driver.mirror, now)?;
+
+    let auth_settings = AuthSettings {
+        online_mode: args.online,
+        ..Default::default()
+    };
+    let mut auth = Authentication::new(auth_settings, token_key.clone());
+    let preauth_config = PreauthConfig {
+        online_mode: args.online,
+        ..Default::default()
+    };
+    let mut preauth = Preauth::new(preauth_config, token_key);
+    // CharacterClassManager.Start on the host stops delaying connections.
+    preauth.delay_connections = false;
+
+    let seed_id = message_id(SEED_MESSAGE);
+    // Names for the log: what clients send that is not handled yet.
+    let message_names: HashMap<u16, String> = schema
+        .messages
+        .iter()
+        .map(|m| (m.id, m.name.clone()))
+        .collect();
+    let command_names: HashMap<u16, String> = schema
+        .behaviours
+        .iter()
+        .flat_map(|b| b.remote_calls.iter().map(|r| (r.hash, r.signature.clone())))
+        .collect();
+    let mut seen: std::collections::HashSet<(ConnectionId, u16)> = std::collections::HashSet::new();
+    let mut preauthenticated: HashMap<SocketAddr, Preauthenticated> = HashMap::new();
+    let mut addresses: HashMap<ConnectionId, SocketAddr> = HashMap::new();
+    let mut fixed_time = now;
+    let mut last_tick = Instant::now();
+    log(format!(
+        "listening on UDP port {} ({} slots, tickrate {})",
+        args.port, args.slots, args.tickrate
+    ));
+    log("waiting for players...");
+
+    loop {
+        if let Some(rx) = &key_updates {
+            while let Ok(key) = rx.try_recv() {
+                preauth.central_key = Some(key.key.clone());
+                auth.token_key = Some(key.key);
+            }
+        }
+
+        let view = View {
+            peers: addresses.len(),
+            slots: args.slots as usize,
+        };
+        let mut frame = Frame {
+            preauth: &mut preauth,
+            view,
+            preauthenticated: &mut preauthenticated,
+            world: &mut world,
+        };
+        driver.poll(&mut frame)?;
+        let now = driver.now();
+
+        while let Some(event) = driver.mirror.poll_event() {
+            match event {
+                ServerEvent::Connected(conn) => {
+                    let addr = driver.peer_addr(conn);
+                    if let Some(addr) = addr {
+                        addresses.insert(conn, addr);
+                    }
+                    log(format!(
+                        "connection {conn} from {}",
+                        addr.map_or("?".into(), |a| a.to_string())
+                    ));
+                    // SeedSynchronizer.OnNewPlayerConnected, after the scene message.
+                    let mut w = NetworkWriter::new();
+                    w.write_i32(seed);
+                    driver
+                        .mirror
+                        .send_packed(conn, &pack(seed_id, w.as_bytes()), RELIABLE, now);
+                }
+                ServerEvent::Ready(conn) => world.on_ready(&mut driver.mirror, conn, now),
+                ServerEvent::AddPlayer(conn) => {
+                    match players.on_add_player(&mut world, &mut driver.mirror, conn, now)? {
+                        Some(handle) => {
+                            let addr = addresses.get(&conn).copied();
+                            let pre = addr.and_then(|a| preauthenticated.remove(&a));
+                            let info = ConnectionInfo {
+                                address: addr.map_or_else(String::new, |a| a.ip().to_string()),
+                                preauth_user_id: pre
+                                    .as_ref()
+                                    .map(|p| p.user_id.clone())
+                                    .filter(|u| !u.is_empty()),
+                                fast_reload: false,
+                            };
+                            auth.on_player_added(conn, info);
+                            log(format!(
+                                "player {} joined on connection {conn} (net id {})",
+                                handle.player_id, handle.net_id
+                            ));
+                        }
+                        None => log(format!("connection {conn} asked for a second player")),
+                    }
+                }
+                ServerEvent::Message { conn, id, payload } => {
+                    if !auth.message_ids().contains(&id) && seen.insert((conn, id)) {
+                        let name = message_names.get(&id).map_or("?", String::as_str);
+                        log(format!(
+                            "connection {conn} sent {name} (not handled yet; logged once)"
+                        ));
+                    }
+                    let joined = auth.on_message(
+                        &mut players,
+                        &mut world,
+                        &mut driver.mirror,
+                        conn,
+                        id,
+                        &payload,
+                        now,
+                        Utc::now(),
+                        &|_| false,
+                    );
+                    if let Some(j) = joined {
+                        log(format!(
+                            "{} authenticated as \"{}\" (connection {})",
+                            j.user_id, j.nickname, j.conn
+                        ));
+                    }
+                }
+                ServerEvent::Command { conn, call } => {
+                    if seen.insert((conn, call.function_hash)) {
+                        let name = command_names
+                            .get(&call.function_hash)
+                            .map_or("?", String::as_str);
+                        log(format!(
+                            "connection {conn} called {name} (not handled yet; logged once)"
+                        ));
+                    }
+                }
+                ServerEvent::EntityState { .. } => {}
+                ServerEvent::Disconnected(conn) => {
+                    players.on_disconnected(&mut world, &mut driver.mirror, conn, now);
+                    auth.on_disconnected(conn);
+                    let addr = addresses.remove(&conn);
+                    log(format!(
+                        "connection {conn} ({}) disconnected",
+                        addr.map_or("?".into(), |a| a.to_string())
+                    ));
+                }
+            }
+        }
+
+        while fixed_time + FIXED_DELTA_TIME as f64 <= now {
+            fixed_time += FIXED_DELTA_TIME as f64;
+            auth.fixed_update(&players, &world, &mut driver.mirror, now);
+        }
+        players.update(&mut world, now)?;
+
+        let tick = Instant::now();
+        preauth.tick(tick - last_tick, tick);
+        last_tick = tick;
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }

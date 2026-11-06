@@ -37,7 +37,15 @@ struct RawIdentity {
     server_only: bool,
     object: String,
     local_scale: [f32; 3],
+    #[serde(default)]
+    local_position: [f32; 3],
+    #[serde(default = "identity_rotation")]
+    local_rotation: [f32; 4],
     behaviours: Vec<RawBehaviour>,
+}
+
+fn identity_rotation() -> [f32; 4] {
+    [0.0, 0.0, 0.0, 1.0]
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -91,6 +99,8 @@ pub struct ObjectTemplate {
     pub server_only: bool,
     pub object: String,
     pub local_scale: [f32; 3],
+    pub local_position: [f32; 3],
+    pub local_rotation: [f32; 4],
     pub behaviours: Vec<BehaviourTemplate>,
 }
 
@@ -147,6 +157,8 @@ fn build(schema: &Schema, raw: &RawIdentity) -> Result<ObjectTemplate, TemplateE
         server_only: raw.server_only,
         object: raw.object.clone(),
         local_scale: raw.local_scale,
+        local_position: raw.local_position,
+        local_rotation: raw.local_rotation,
         behaviours,
     })
 }

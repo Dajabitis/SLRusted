@@ -72,6 +72,8 @@ pub struct Schema {
     /// Every `StatusEffectBase` class; `Some` for `IHolidayEffect`s.
     #[serde(default)]
     pub status_effects: HashMap<String, Option<HolidayInfo>>,
+    /// The Central Server's master key (`CentralServerKeyCache.MasterKey`).
+    pub central_master_key_pem: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]

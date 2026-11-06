@@ -120,6 +120,9 @@ def _identity(ex, info: Behaviours, obj) -> dict | None:
         "object": go.m_Name,
         "is_root": t is None or t.m_Father.m_PathID == 0,
         "local_scale": [s.x, s.y, s.z] if s is not None else [1.0, 1.0, 1.0],
+        "local_position": [t.m_LocalPosition.x, t.m_LocalPosition.y, t.m_LocalPosition.z] if t is not None else [0.0] * 3,
+        "local_rotation": [t.m_LocalRotation.x, t.m_LocalRotation.y, t.m_LocalRotation.z, t.m_LocalRotation.w]
+        if t is not None else [0.0, 0.0, 0.0, 1.0],
         "behaviours": _behaviours(ex, info, go),
     }
 

@@ -1,0 +1,144 @@
+//! Starts the server binary in offline mode and joins it with a LiteNetLib client speaking the
+//! game's protocol: the preauth challenge, the scene and seed, Ready + AddPlayer, then the spawn
+//! of the scene objects, the host and the client's own player. Skipped without extracted data.
+
+use std::net::SocketAddr;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use litenet::{Config, DataReader, DataWriter, DeliveryMethod, Event, UdpHost};
+use mirror_proto::{Batcher, Message, NetworkReader, message_id, unbatch, unpack};
+
+struct Server(Child);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// `CustomLiteNetLib4MirrorTransport`'s request: client type, version, challenge id and reply.
+fn request(challenge: Option<(i32, &[u8])>) -> Vec<u8> {
+    let mut w = DataWriter::new();
+    w.put_u8(0).put_u8(14).put_u8(2).put_u8(9).put_bool(false);
+    match challenge {
+        None => {
+            w.put_i32(0);
+        }
+        Some((id, reply)) => {
+            w.put_i32(id).put_bytes_with_length(reply);
+        }
+    }
+    w.into_bytes()
+}
+
+#[test]
+fn client_joins_the_server_binary() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    if !data.join("schema/schema.json").exists() || !data.join("world/identities.json").exists() {
+        eprintln!("skipped: extracted data missing");
+        return;
+    }
+    let port = 40000 + (std::process::id() % 20000) as u16;
+    let child = Command::new(env!("CARGO_BIN_EXE_slrusted"))
+        .args([
+            "--offline",
+            "--port",
+            &port.to_string(),
+            "--seed",
+            "12345",
+            "--data",
+        ])
+        .arg(&data)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _server = Server(child);
+    let server_addr: SocketAddr = ([127, 0, 0, 1], port).into();
+    let mut client = UdpHost::bind("127.0.0.1:0".parse().unwrap(), Config::default()).unwrap();
+
+    // Preauthentication: the first request is answered with a challenge (repeat until the
+    // server is up).
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut challenge = None;
+    while challenge.is_none() && Instant::now() < deadline {
+        client.host.connect(server_addr, &request(None));
+        challenge = client
+            .run_until(
+                Duration::from_millis(500),
+                Duration::from_millis(5),
+                |_, e| match e {
+                    Event::Disconnected { data, .. } if data.first() == Some(&13) => {
+                        let mut r = DataReader::new(&data[1..]);
+                        let (_mode, id) = (r.get_u8().unwrap(), r.get_i32().unwrap());
+                        Some((id, r.get_bytes_with_length().unwrap()))
+                    }
+                    _ => None,
+                },
+            )
+            .unwrap();
+    }
+    let (id, bytes) = challenge.expect("challenge");
+    let peer = client
+        .host
+        .connect(server_addr, &request(Some((id, &bytes))))
+        .unwrap();
+
+    let seed_id = message_id("MapGeneration.SeedSynchronizer+SeedMessage");
+    let (mut scene, mut seed, mut sent_ready) = (false, None, false);
+    let mut spawns = Vec::new();
+    let mut finished = false;
+    while Instant::now() < deadline && spawns.iter().all(|(_, local): &(u64, bool)| !local) {
+        client.poll().unwrap();
+        while let Some(event) = client.host.poll_event() {
+            let Event::Receive { data, .. } = event else {
+                continue;
+            };
+            for m in unbatch(&data).unwrap().1 {
+                if unpack(m).unwrap().0 == seed_id {
+                    seed = Some(NetworkReader::new(unpack(m).unwrap().1).read_i32().unwrap());
+                    continue;
+                }
+                match Message::decode(m).unwrap() {
+                    Some(Message::Scene { scene_name, .. }) => {
+                        scene = scene_name.as_deref() == Some("Facility")
+                    }
+                    Some(Message::Spawn(s)) => spawns.push((s.scene_id, s.is_local_player)),
+                    Some(Message::ObjectSpawnFinished) => finished = true,
+                    _ => {}
+                }
+            }
+        }
+        if scene && seed.is_some() && !sent_ready {
+            let mut b = Batcher::new(usize::MAX);
+            b.add_message(&Message::Ready.encode(), 0.0);
+            b.add_message(&Message::AddPlayer.encode(), 0.0);
+            client
+                .host
+                .send(
+                    peer,
+                    0,
+                    DeliveryMethod::ReliableOrdered,
+                    &b.take_batch().unwrap(),
+                )
+                .unwrap();
+            sent_ready = true;
+        }
+        client.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(scene, "SceneMessage");
+    assert_eq!(seed, Some(12345));
+    assert!(finished, "ObjectSpawnFinished");
+    // The eight scene objects, the host, then our own player.
+    let scene_objects = spawns.iter().filter(|(id, _)| *id != 0).count();
+    assert_eq!(scene_objects, 8);
+    let players: Vec<bool> = spawns
+        .iter()
+        .filter(|(id, _)| *id == 0)
+        .map(|(_, local)| *local)
+        .collect();
+    assert_eq!(players, vec![false, true], "the host, then our own player");
+}

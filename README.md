@@ -39,6 +39,22 @@ tools/asset-extract/.venv/Scripts/python -m pip install UnityPy TypeTreeGenerato
 tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/SCPSL_Data" data/world
 ```
 
+## Running the server
+
+Needs `data/schema/schema.json` and `data/world/identities.json` (see above).
+
+```sh
+cargo run --release -p slrusted -- [--port 7777] [--data data] [--seed N] [--slots 20] [--tickrate 60] [--offline]
+```
+
+The server downloads the Central Server's token key and authenticates players with it, but it
+is not registered on the server list: join with Direct Connect (`127.0.0.1:7777` locally).
+`--offline` skips authentication (the client must be in offline mode too).
+
+What works: preauthentication, the map seed (the client generates the facility), the Facility
+scene objects, the host player, joining players and their authentication. Doors, items,
+lockers, roles and the round are not served yet.
+
 ## Oracle plugin
 
 ```sh
@@ -82,6 +98,8 @@ Tests that need locally generated data are skipped when it is absent:
   `cargo test -p sl-auth --test auth -- --ignored` downloads the real token key from the Central
   Server and verifies it with the master key extracted from the game.
 
+- `slrusted` starts the server binary offline and joins it with a LiteNetLib client (preauth
+  challenge, scene and seed, Ready/AddPlayer, spawns).
 - `sl-game` runs authentication through Mirror with a stand-in Central Server key (request,
   response, encrypted greeting, rejection, timeout); `sl-auth` checks the `AuthenticationResponse`
   encoding against the game's serializer.

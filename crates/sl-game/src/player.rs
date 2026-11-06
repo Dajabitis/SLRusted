@@ -7,11 +7,10 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use mirror_proto::NetworkWriter;
-use mirror_proto::component::Component;
 use serde_json::{Value, json};
+
+use crate::objects::{ObjectError, instantiate, set_sync_var};
 use sl_net::world::NetObject;
-use sl_proto::values::{EncodeError, encode};
 use sl_proto::{ObjectTemplate, Schema, Templates};
 
 /// `RecyclablePlayerId`'s id pool: freed ids are reused once 16 of them are queued.
@@ -69,10 +68,8 @@ pub enum PlayerError {
     NoPrefab,
     #[error("the player prefab has no {0}")]
     MissingComponent(String),
-    #[error("{0} has no SyncVar {1}")]
-    MissingSyncVar(String, String),
-    #[error("encoding {0}.{1}: {2}")]
-    Encode(String, String, EncodeError),
+    #[error(transparent)]
+    Object(#[from] ObjectError),
 }
 
 const HUB: &str = "ReferenceHub";
@@ -168,18 +165,14 @@ impl PlayerFactory {
         sync_var: &str,
         value: Value,
     ) -> Result<bool, PlayerError> {
-        let c = self.component(script)?;
-        let b = &self.template.behaviours[c];
-        let i = b
-            .sync_var_index(sync_var)
-            .ok_or_else(|| PlayerError::MissingSyncVar(script.into(), sync_var.into()))?;
-        let mut w = NetworkWriter::new();
-        encode(&self.schema, &mut w, &b.sync_vars[i].1, Some(&value))
-            .map_err(|e| PlayerError::Encode(script.into(), sync_var.into(), e))?;
-        Ok(object.components[c]
-            .state_mut()
-            .sync_vars
-            .set(i, w.into_bytes()))
+        Ok(set_sync_var(
+            &self.schema,
+            &self.template,
+            object,
+            script,
+            sync_var,
+            value,
+        )?)
     }
 
     /// The encoded value of a SyncVar.
@@ -192,14 +185,7 @@ impl PlayerFactory {
     /// `Instantiate(playerPrefab)`: field initializers and `Awake`, i.e. the state the spawn
     /// message carries.
     pub fn instantiate(&self, player_id: i32) -> Result<NetObject, PlayerError> {
-        let components: Vec<Box<dyn Component>> = self
-            .template
-            .behaviours
-            .iter()
-            .map(|b| Box::new(b.state.clone()) as Box<dyn Component>)
-            .collect();
-        let mut object = NetObject::new(0, self.template.asset_id, components);
-        object.scale = self.template.local_scale;
+        let mut object = instantiate(&self.template);
         // ReferenceHub.Awake: Network_playerId = new RecyclablePlayerId(useMinQueue: true).
         self.set(&mut object, HUB, "_playerId", json!({ "Value": player_id }))?;
         // PlayerEffectsController.Awake: one intensity byte per effect.
