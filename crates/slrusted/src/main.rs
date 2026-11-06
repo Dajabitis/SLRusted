@@ -563,6 +563,11 @@ fn run() -> Result<(), Box<dyn Error>> {
                         None => log(format!("connection {conn} asked for a second player")),
                     }
                 }
+                ServerEvent::Message { conn, id, payload } if id == session.preferences_id() => {
+                    if !session.on_preferences(conn, &payload) {
+                        driver.mirror.disconnect(conn);
+                    }
+                }
                 ServerEvent::Message { conn, id, payload }
                     if id == session.fpc_from_client_id() =>
                 {

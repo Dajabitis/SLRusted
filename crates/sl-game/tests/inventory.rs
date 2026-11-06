@@ -74,7 +74,7 @@ fn guard_gets_a_loadout_and_its_keycard_opens_doors() {
     session.force_start(&mut world);
     session.update(&players, &mut world, &mut server, &ready, 1.0);
 
-    // The queue 4,0,1 gives two Class-D (one in place of the SCP) and a guard.
+    // The queue 4,0,1 gives an SCP, a Class-D and a guard.
     let guard = [1, 2, 3]
         .into_iter()
         .find(|c| session.role(*c).unwrap().role == role::FACILITY_GUARD)

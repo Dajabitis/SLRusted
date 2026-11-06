@@ -21,11 +21,14 @@ use crate::roles::{
     PlayerRole, ROLE_SYNC_INFO, ROLE_SYNC_INFO_PACK, RoleAssigner, role, write_role_pack,
     write_role_sync,
 };
+use crate::roles::{is_scp, role_name};
 use crate::round::{Round, RoundEvent};
+use crate::scp_spawner::Preferences;
 use crate::spawnpoints::RoleSpawnpoints;
 use crate::stats::{STAT_MESSAGE, can_receive, class_changed, write_stat};
 use crate::waypoints::Waypoints;
 
+const SPAWN_PREFERENCES: &str = "PlayerRoles.RoleAssign.ScpSpawnPreferences+SpawnPreferences";
 const RPC_ROUND_STARTED: &str = "System.Void CharacterClassManager::RpcRoundStarted()";
 const ROUND_START: &str = "GameCore.RoundStart";
 const CLASS_MANAGER: &str = "CharacterClassManager";
@@ -71,6 +74,13 @@ pub struct Session {
     role_sync_id: u16,
     role_pack_id: u16,
     stat_id: u16,
+    /// `ScpSpawnPreferences.Preferences`, by connection.
+    preferences: HashMap<ConnectionId, Preferences>,
+    preferences_id: u16,
+    /// `RoleAssigner.ScpsOverflowing` for this round.
+    scps_overflowing: bool,
+    /// Players whose stats changed role this frame (sent on the next update).
+    pending_stats: Vec<ConnectionId>,
     fpc_position_id: u16,
     fpc_from_client_id: u16,
     /// The movement of every player with a first person role.
@@ -115,6 +125,10 @@ impl Session {
             role_sync_id: message_id(ROLE_SYNC_INFO),
             role_pack_id: message_id(ROLE_SYNC_INFO_PACK),
             stat_id: message_id(STAT_MESSAGE),
+            preferences: HashMap::new(),
+            preferences_id: message_id(SPAWN_PREFERENCES),
+            scps_overflowing: false,
+            pending_stats: Vec::new(),
             fpc_position_id: message_id(FPC_POSITION),
             fpc_from_client_id: message_id(FPC_FROM_CLIENT),
             fpc: HashMap::new(),
@@ -154,6 +168,22 @@ impl Session {
         self.send_rate = 1.0 / tickrate.clamp(10, 60) as f64;
     }
 
+    /// The message id of `ScpSpawnPreferences.SpawnPreferences`.
+    pub fn preferences_id(&self) -> u16 {
+        self.preferences_id
+    }
+
+    /// `ScpSpawnPreferences.OnMessageReceived`.
+    pub fn on_preferences(&mut self, conn: ConnectionId, payload: &[u8]) -> bool {
+        match Preferences::read(payload) {
+            Some(p) => {
+                self.preferences.insert(conn, p);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// The message id of a player's own movement.
     pub fn fpc_from_client_id(&self) -> u16 {
         self.fpc_from_client_id
@@ -182,6 +212,8 @@ impl Session {
         self.fpc.remove(&conn);
         self.sent.retain(|(r, t), _| *r != conn && *t != conn);
         self.roles.remove(&conn);
+        self.preferences.remove(&conn);
+        self.pending_stats.retain(|c| *c != conn);
         self.order.retain(|c| *c != conn);
         self.pending_pack.retain(|c| *c != conn);
     }
@@ -258,6 +290,9 @@ impl Session {
         let mut logs = Vec::new();
         for conn in std::mem::take(&mut self.pending_pack) {
             self.send_role_pack(conn, players, server, now);
+        }
+        for conn in std::mem::take(&mut self.pending_stats) {
+            self.send_stats(conn, players, server, now);
         }
         self.distribute_positions(players, server, ready_clients, now);
         for event in self.round.update(now, ready_clients.len()) {
@@ -346,7 +381,10 @@ impl Session {
             .iter()
             .filter(|(c, _)| !self.roles.get(c).is_some_and(PlayerRole::is_alive))
             .collect();
-        let users: Vec<String> = eligible.iter().map(|(_, u)| u.clone()).collect();
+        let users: Vec<(String, Option<Preferences>)> = eligible
+            .iter()
+            .map(|(c, u)| (u.clone(), self.preferences.get(c).cloned()))
+            .collect();
         let mut rng = rand::thread_rng();
         let assignment = self.assigner.assign(
             &users,
@@ -354,9 +392,13 @@ impl Session {
             self.config.allow_scp_overflow,
             &mut rng,
         );
-        if assignment.scp_slots > 0 {
-            logs.push(format!("{} SCP slot(s) in the queue; SCP roles are not ported yet, those players spawn as humans", assignment.scp_slots));
+        for scp in &assignment.unserved_scps {
+            logs.push(format!(
+                "{} was picked but is not ported yet; its player spawns as a human",
+                role_name(*scp)
+            ));
         }
+        self.scps_overflowing = assignment.scps_overflowing;
         for (index, r) in assignment.roles {
             let conn = eligible[index].0;
             self.set_role(conn, r, players, world, server, now, &mut rng);
@@ -427,8 +469,37 @@ impl Session {
         if let Some(inventories) = &mut self.inventories {
             inventories.grant_loadout(conn, r, players, world, server, now);
         }
-        // PlayerStats: ClassChanged marks every synced stat dirty; the next update sends them.
-        for stat in class_changed(r, 0) {
+        // PlayerStats: ClassChanged marks every synced stat dirty; the next update sends them
+        // (who may receive them is decided then, once every role of the round is set).
+        if !self.pending_stats.contains(&conn) {
+            self.pending_stats.push(conn);
+        }
+    }
+
+    /// `SyncedStatBase.Update` after a role change: the stats of the new role, to the owner and
+    /// whoever else may see them now.
+    fn send_stats(
+        &self,
+        conn: ConnectionId,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let (Some(target), Some(state)) = (players.get(conn), self.roles.get(&conn).copied())
+        else {
+            return;
+        };
+        let r = state.role;
+        // IHealthbarRole.MaxHealth (SCPs get 10% more when overflowing) and the hume shield.
+        let role_stats = self
+            .spawnpoints
+            .stats(r as i32)
+            .filter(|_| state.is_alive());
+        let mut health = role_stats.map_or(0.0, |s| s.max_health);
+        if is_scp(r) && self.scps_overflowing {
+            health *= 1.1;
+        }
+        for stat in class_changed(health, role_stats.and_then(|s| s.hume_shield), 0) {
             for &receiver in &self.order {
                 let Some(receiver_role) = self.roles.get(&receiver) else {
                     continue;

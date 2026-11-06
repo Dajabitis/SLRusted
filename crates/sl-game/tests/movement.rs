@@ -89,19 +89,34 @@ fn movement_reaches_the_other_player() {
         "{logs:?}"
     );
     assert!(session.role(1).unwrap().is_alive() && session.role(2).unwrap().is_alive());
+    // Stats go out on the next update, once every role is set.
+    session.update(&players, &mut world, &mut server, &ready, 1.02);
     let stats: Vec<(ConnectionId, Vec<u8>)> = received(&mut server, 1.0)
         .into_iter()
         .filter(|(_, m)| unpack(m).unwrap().0 == message_id(STAT_MESSAGE))
         .collect();
-    // Each player gets its own 100 HP (current and max); a living player does not see the other's.
-    let own = |conn: ConnectionId| {
+    // The queue 4,0 gives a Class-D (100 HP) and an SCP (thousands): each player gets its own
+    // health (current value, sync id 0); a living player does not see the other's.
+    let health = |conn: ConnectionId| {
         let net_id = players.get(conn).unwrap().net_id;
-        stats.iter().any(|(c, m)| {
-            *c == conn
-                && unpack(m).unwrap().1 == [&net_id.to_le_bytes()[..], &[0, 0, 100, 0]].concat()
+        stats.iter().find_map(|(c, m)| {
+            let p = unpack(m).unwrap().1;
+            (*c == conn && p[..4] == net_id.to_le_bytes() && p[4..6] == [0, 0])
+                .then(|| u16::from_le_bytes([p[6], p[7]]))
         })
     };
-    assert!(own(1) && own(2));
+    let mut hp = [health(1).unwrap(), health(2).unwrap()];
+    hp.sort();
+    assert_eq!(hp[0], 100, "Class-D");
+    assert!(hp[1] >= 2000, "SCP health {}", hp[1]);
+    let others: Vec<_> = stats
+        .iter()
+        .filter(|(c, m)| players.get(*c).unwrap().net_id.to_le_bytes() != unpack(m).unwrap().1[..4])
+        .collect();
+    assert!(
+        others.iter().all(|(_, m)| unpack(m).unwrap().1[4] == 3),
+        "only the public admin flags of others"
+    );
 
     // Player 1 moves.
     let moved = RelativePosition {

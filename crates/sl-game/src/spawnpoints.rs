@@ -44,6 +44,27 @@ pub struct HumanRoleData {
     pub object: String,
     pub active: bool,
     pub spawnpoint_handler: Option<SpawnpointHandlerData>,
+    /// FpcStandardScp: `_maxHealth`.
+    #[serde(default)]
+    pub max_health: Option<f32>,
+    #[serde(default)]
+    pub hume_shield: Option<HumeShieldData>,
+}
+
+/// A `DynamicHumeShieldController`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct HumeShieldData {
+    pub curve: Option<sl_mapgen::data::AnimationCurveData>,
+    pub regeneration_rate: f32,
+    pub regeneration_cooldown: f32,
+}
+
+/// What a role's stats start at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoleStats {
+    pub max_health: f32,
+    /// `ShieldOverHealth.Evaluate(1)` for hume shielded roles (the shield starts full).
+    pub hume_shield: Option<f32>,
 }
 
 /// `BoundsRoleSpawnpoint`: shuffled grid positions handed out in turn, and a yaw range.
@@ -236,7 +257,10 @@ enum HandlerKind {
 impl SpawnpointHandler {
     pub fn new(data: &SpawnpointHandlerData, facility: &Facility, rng: &mut impl Rng) -> Self {
         let kind = match data.script.rsplit('.').next() {
-            Some("StandardSpawnpointHandler") => HandlerKind::Standard,
+            // ScpStandardSpawnpoint has a single RoomRoleSpawnpoint: the same thing.
+            Some("StandardSpawnpointHandler") | Some("ScpStandardSpawnpoint") => {
+                HandlerKind::Standard
+            }
             Some("RoundConsistentSpawnpointHandler") => HandlerKind::RoundConsistent,
             _ => HandlerKind::Unsupported,
         };
@@ -284,22 +308,50 @@ impl SpawnpointHandler {
 pub struct RoleSpawnpoints {
     handlers: HashMap<i32, SpawnpointHandler>,
     teams: HashMap<i32, i32>,
+    stats: HashMap<i32, RoleStats>,
 }
 
 impl RoleSpawnpoints {
     pub fn new(roles: &[HumanRoleData], facility: &Facility, rng: &mut impl Rng) -> Self {
         let mut handlers = HashMap::new();
         let mut teams = HashMap::new();
-        for r in roles
-            .iter()
-            .filter(|r| r.active && !r.object.contains("Halloween"))
-        {
+        let mut stats = HashMap::new();
+        for r in roles.iter().filter(|r| {
+            r.active && !r.object.contains("Halloween") && !r.object.contains("Christmas")
+        }) {
             teams.insert(r.role, r.team);
+            let hume_shield = r
+                .hume_shield
+                .as_ref()
+                .and_then(|h| h.curve.as_ref())
+                .and_then(|c| {
+                    sl_mapgen::curve::AnimationCurve::new(c)
+                        .ok()
+                        .map(|curve| curve.evaluate(1.0))
+                });
+            // HumanRole.MaxHealth is 100.
+            stats.insert(
+                r.role,
+                RoleStats {
+                    max_health: r.max_health.unwrap_or(100.0),
+                    hume_shield,
+                },
+            );
             if let Some(h) = &r.spawnpoint_handler {
                 handlers.insert(r.role, SpawnpointHandler::new(h, facility, rng));
             }
         }
-        Self { handlers, teams }
+        Self {
+            handlers,
+            teams,
+            stats,
+        }
+    }
+
+    /// `IHealthbarRole.MaxHealth` and the hume shield of a role; `None` for roles without a
+    /// health bar (spectators...).
+    pub fn stats(&self, role: i32) -> Option<RoleStats> {
+        self.stats.get(&role).copied()
     }
 
     pub fn team(&self, role: i32) -> Option<i32> {

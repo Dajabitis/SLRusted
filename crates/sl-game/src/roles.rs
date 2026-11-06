@@ -7,6 +7,7 @@ use mirror_proto::NetworkWriter;
 use rand::Rng;
 use rand::seq::SliceRandom;
 
+use crate::scp_spawner::{Candidate, Preferences, ScpSpawner};
 use crate::waypoints::Waypoints;
 
 pub const ROLE_SYNC_INFO: &str = "PlayerRoles.RoleSyncInfo";
@@ -85,19 +86,25 @@ pub fn parse_role(s: &str) -> Option<i8> {
         .map(|i| i as i8 - 1)
 }
 
+/// The SCP roles with a first person body that spawn at round start.
+pub fn is_scp(r: i8) -> bool {
+    matches!(r, 0 | 3 | 5 | 9 | 16 | 23)
+}
+
 /// Roles whose spawn data is ported: humans that spawn at round start, the tutorial and the
 /// non-playing roles.
 pub fn is_supported(role: i8) -> bool {
-    matches!(
-        role,
-        role::NONE
-            | role::CLASS_D
-            | role::SPECTATOR
-            | role::SCIENTIST
-            | role::TUTORIAL
-            | role::FACILITY_GUARD
-            | role::OVERWATCH
-    )
+    is_scp(role)
+        || matches!(
+            role,
+            role::NONE
+                | role::CLASS_D
+                | role::SPECTATOR
+                | role::SCIENTIST
+                | role::TUTORIAL
+                | role::FACILITY_GUARD
+                | role::OVERWATCH
+        )
 }
 
 /// A player's current role and where it stands.
@@ -148,7 +155,12 @@ pub fn write_role_sync(
 ) {
     w.write_u32(target_net_id).write_i8(r.role);
     match r.role {
-        role::CLASS_D | role::SCIENTIST | role::TUTORIAL | role::FACILITY_GUARD => {
+        x if x == role::CLASS_D
+            || x == role::SCIENTIST
+            || x == role::TUTORIAL
+            || x == role::FACILITY_GUARD
+            || is_scp(x) =>
+        {
             // HumanRole: Foundation Forces carry a unit name id (0 at round start).
             if r.role == role::FACILITY_GUARD {
                 w.write_u8(0);
@@ -194,22 +206,28 @@ struct RoleHistory {
 #[derive(Default)]
 pub struct RoleAssigner {
     history: HashMap<String, RoleHistory>,
+    scps: ScpSpawner,
 }
 
-/// The result of an assignment: roles per player, and players whose SCP slot is not served yet
-/// (SCP roles are not ported; they were given human roles instead).
+/// The result of an assignment.
 #[derive(Debug, Default)]
 pub struct Assignment {
+    /// (player index, role), SCPs first.
     pub roles: Vec<(usize, i8)>,
+    /// SCP slots in the queue.
     pub scp_slots: usize,
+    /// SCPs picked that are not ported yet; their players were given human roles.
+    pub unserved_scps: Vec<i8>,
+    /// `RoleAssigner.ScpsOverflowing`: more SCP slots than SCP roles.
+    pub scps_overflowing: bool,
 }
 
 impl RoleAssigner {
-    /// `RoleAssigner.OnRoundStarted` for the eligible players (`CheckPlayer`), given by user id
-    /// in `AllHubs` order. Returns indices into `players`.
+    /// `RoleAssigner.OnRoundStarted` for the eligible players (`CheckPlayer`): user ids and SCP
+    /// preferences in `AllHubs` order. Returns indices into `players`.
     pub fn assign(
         &mut self,
-        players: &[String],
+        players: &[(String, Option<Preferences>)],
         queue: &str,
         allow_scp_overflow: bool,
         rng: &mut impl Rng,
@@ -223,24 +241,37 @@ impl RoleAssigner {
         if total.is_empty() {
             return Assignment::default();
         }
-        let mut scps = 0;
+        let mut result = Assignment::default();
         for j in 0..players.len() {
             if total[j % total.len()] == team::SCPS {
-                scps += 1;
-                if scps == MAX_SPAWNABLE_SCPS && !allow_scp_overflow {
+                result.scp_slots += 1;
+                if result.scp_slots == MAX_SPAWNABLE_SCPS && !allow_scp_overflow {
+                    result.scps_overflowing = true;
                     break;
                 }
             }
         }
-        // ScpSpawner.SpawnScps(scps) belongs here; until SCPs are ported every player is human.
-        let mut result = Assignment {
-            roles: Vec::new(),
-            scp_slots: scps,
-        };
+        // ScpSpawner.SpawnScps.
+        let candidates: Vec<Candidate> = players
+            .iter()
+            .map(|(u, p)| Candidate {
+                user_id: u,
+                preferences: p.as_ref(),
+            })
+            .collect();
+        let mut unassigned: Vec<usize> = (0..players.len()).collect();
+        for (index, scp) in self.scps.spawn_scps(&candidates, result.scp_slots, rng) {
+            if is_supported(scp) {
+                result.roles.push((index, scp));
+                unassigned.retain(|&i| i != index);
+            } else {
+                result.unserved_scps.push(scp);
+            }
+        }
         if humans.is_empty() {
             return result;
         }
-        // HumanSpawner.SpawnHumans.
+        // HumanSpawner.SpawnHumans for everyone still without a role.
         let mut clock = 0;
         let mut next_role = || {
             let t = humans[clock % humans.len()];
@@ -251,9 +282,8 @@ impl RoleAssigner {
                 _ => role::CLASS_D,
             }
         };
-        let mut roles: Vec<i8> = (0..players.len()).map(|_| next_role()).collect();
+        let mut roles: Vec<i8> = (0..unassigned.len()).map(|_| next_role()).collect();
         roles.shuffle(rng);
-        let mut unassigned: Vec<usize> = (0..players.len()).collect();
         for r in roles {
             // AssignHumanRoleToRandomPlayer: among those who had this role least recently.
             let count = |user: &str| {
@@ -261,17 +291,17 @@ impl RoleAssigner {
                     .get(user)
                     .map_or(0, |h| h.history.iter().filter(|x| **x == Some(r)).count())
             };
-            let Some(min) = unassigned.iter().map(|&i| count(&players[i])).min() else {
+            let Some(min) = unassigned.iter().map(|&i| count(&players[i].0)).min() else {
                 break;
             };
             let candidates: Vec<usize> = unassigned
                 .iter()
                 .copied()
-                .filter(|&i| count(&players[i]) == min)
+                .filter(|&i| count(&players[i].0) == min)
                 .collect();
             let &pick = candidates.choose(rng).unwrap();
             unassigned.retain(|&i| i != pick);
-            let h = self.history.entry(players[pick].clone()).or_default();
+            let h = self.history.entry(players[pick].0.clone()).or_default();
             h.history[h.clock % 5] = Some(r);
             h.clock += 1;
             result.roles.push((pick, r));
@@ -299,25 +329,28 @@ mod tests {
     fn queue_and_history() {
         let mut a = RoleAssigner::default();
         let mut rng = rand::thread_rng();
-        let one = a.assign(&["a@steam".into()], DEFAULT_TEAM_QUEUE, false, &mut rng);
-        assert_eq!(
-            (one.roles.clone(), one.scp_slots),
-            (vec![(0, role::CLASS_D)], 0)
-        );
-        let three = a.assign(
-            &["a@steam".into(), "b@steam".into(), "c@steam".into()],
+        let one = a.assign(
+            &[("a@steam".into(), None)],
             DEFAULT_TEAM_QUEUE,
             false,
             &mut rng,
         );
-        // Queue 4,0,1: one SCP slot; humans come from 4,1,4 (ClassD, guard, ClassD).
-        assert_eq!(three.scp_slots, 1);
-        let mut roles: Vec<i8> = three.roles.iter().map(|(_, r)| *r).collect();
-        roles.sort();
         assert_eq!(
-            roles,
-            vec![role::CLASS_D, role::CLASS_D, role::FACILITY_GUARD]
+            (one.roles.clone(), one.scp_slots),
+            (vec![(0, role::CLASS_D)], 0)
         );
+        let players: Vec<(String, Option<Preferences>)> = ["a@steam", "b@steam", "c@steam"]
+            .iter()
+            .map(|u| (u.to_string(), None))
+            .collect();
+        let three = a.assign(&players, DEFAULT_TEAM_QUEUE, false, &mut rng);
+        // Queue 4,0,1: one SCP, then humans for the two others from 4,1 (ClassD, guard).
+        assert_eq!(three.scp_slots, 1);
+        assert_eq!(three.roles.len(), 3);
+        assert!(is_scp(three.roles[0].1));
+        let mut humans: Vec<i8> = three.roles[1..].iter().map(|(_, r)| *r).collect();
+        humans.sort();
+        assert_eq!(humans, vec![role::CLASS_D, role::FACILITY_GUARD]);
     }
 
     #[test]

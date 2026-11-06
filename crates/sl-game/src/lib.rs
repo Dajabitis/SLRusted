@@ -11,6 +11,7 @@ pub mod player;
 pub mod players;
 pub mod roles;
 pub mod round;
+pub mod scp_spawner;
 pub mod session;
 pub mod spawnpoints;
 pub mod stats;

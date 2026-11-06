@@ -63,7 +63,9 @@ with their spawnpoints, role sync, player stats (health...), and movement relay 
 `forcestart` (`fs`), `forceclass <player> <role>` (player: connection or player id from
 `players`; role: name or number), `players`, `quit`. Starting loadouts (scientists, guards), selecting items,
 and doors opened by their buttons or panels with the keycard in hand (doors that need more deny
-with a beep). Not yet: SCP roles, item behaviour (firearms, medical items...), pickups, lockers,
+with a beep), SCPs at round start (SCP-173, 106, 049, 096 and 939: selection by tickets and
+preferences, spawnpoints, health and hume shield; no abilities yet). Not yet: SCP-079, SCP
+abilities, item behaviour (firearms, medical items...), pickups, lockers,
 elevators, other interactables.
 
 ## Oracle plugin

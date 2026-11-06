@@ -3,7 +3,7 @@
 
 use mirror_proto::NetworkWriter;
 
-use crate::roles::{PlayerRole, role};
+use crate::roles::PlayerRole;
 
 pub const STAT_MESSAGE: &str = "PlayerStatsSystem.SyncedStatMessages+StatMessage";
 
@@ -30,18 +30,10 @@ fn ushort(v: f32) -> Vec<u8> {
     (v.ceil().clamp(0.0, 65535.0) as u16).to_le_bytes().to_vec()
 }
 
-/// `IHealthbarRole.MaxHealth` of the ported roles.
-fn max_health(r: i8) -> f32 {
-    match r {
-        role::CLASS_D | role::SCIENTIST | role::FACILITY_GUARD | role::TUTORIAL => 100.0,
-        _ => 0.0,
-    }
-}
-
-/// The modules in `PlayerStats.DefinedModules` order after `ClassChanged` for `new_role`:
-/// Health, Ahp, Stamina, AdminFlags, HumeShield, Vigor.
-pub fn class_changed(new_role: i8, admin_flags: u8) -> Vec<StatValues> {
-    let health = max_health(new_role);
+/// The modules in `PlayerStats.DefinedModules` order after `ClassChanged` for a role with
+/// `health` (`IHealthbarRole.MaxHealth`, 0 without a health bar) and, for hume shielded roles,
+/// its full shield: Health, Ahp, Stamina, AdminFlags, HumeShield, Vigor.
+pub fn class_changed(health: f32, hume_shield: Option<f32>, admin_flags: u8) -> Vec<StatValues> {
     vec![
         // HealthStat: max and current set to the role's MaxHealth.
         StatValues {
@@ -71,12 +63,14 @@ pub fn class_changed(new_role: i8, admin_flags: u8) -> Vec<StatValues> {
             current: vec![admin_flags],
             max: vec![0],
         },
-        // HumeShieldStat: no hume shield for these roles; the max is written as a float.
+        // HumeShieldStat: without a hume shield the max is float.MinValue; with one, the shield
+        // starts full (DynamicHumeShieldController.SpawnObject) and the max follows HsMax. The
+        // max is written as a float.
         StatValues {
             sync_id: 4,
             mode: SyncMode::PrivateAndSpectators,
-            current: ushort(0.0),
-            max: f32::MIN.to_le_bytes().to_vec(),
+            current: ushort(hume_shield.unwrap_or(0.0)),
+            max: hume_shield.unwrap_or(f32::MIN).to_le_bytes().to_vec(),
         },
         // VigorStat: max 1, current 0 (byte CeilToInt(v * 255)).
         StatValues {
@@ -108,10 +102,11 @@ pub fn write_stat(w: &mut NetworkWriter, net_id: u32, stat: &StatValues, max: bo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::roles::role;
 
     #[test]
     fn class_d_health() {
-        let stats = class_changed(role::CLASS_D, 0);
+        let stats = class_changed(100.0, None, 0);
         let mut w = NetworkWriter::new();
         write_stat(&mut w, 7, &stats[0], false);
         assert_eq!(w.as_bytes(), &[7, 0, 0, 0, 0, 0, 100, 0]);
