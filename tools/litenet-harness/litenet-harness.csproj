@@ -10,5 +10,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="Assembly-CSharp" HintPath="$(SlManaged)\Assembly-CSharp.dll" Private="false" />
+    <Reference Include="BouncyCastle.Cryptography" HintPath="$(SlManaged)\BouncyCastle.Cryptography.dll" Private="false" />
   </ItemGroup>
 </Project>

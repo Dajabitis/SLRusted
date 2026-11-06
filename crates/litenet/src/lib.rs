@@ -5,10 +5,12 @@
 //! and `poll_event`); [`UdpHost`] drives it over a real socket.
 
 mod channel;
+pub mod data;
 pub mod host;
 pub mod packet;
 pub mod udp;
 
+pub use data::{DataReader, DataWriter, Malformed};
 pub use host::{Config, ConnectionState, DisconnectReason, Event, Host, PeerId, SendError};
 pub use packet::DeliveryMethod;
 pub use udp::UdpHost;

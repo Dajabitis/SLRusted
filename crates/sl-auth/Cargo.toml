@@ -7,3 +7,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+litenet = { path = "../litenet" }
+sl-crypto = { path = "../sl-crypto" }
+rand = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

@@ -4,6 +4,12 @@
 //   litenet-harness server            echo server; prints "port <n>", then one line per event
 //   litenet-harness client <port>     connects to 127.0.0.1:<port> with "accept", runs the traffic
 //                                     script against an echoing peer, prints "result ok|fail ..."
+//   litenet-harness auth-vectors <out.json>
+//                                     reference data for the preauthentication code: a fresh test
+//                                     key pair signed with the game's Cryptography.ECDSA, and
+//                                     payloads encoded with the game's NetDataWriter
+//   litenet-harness ecdsa-verify <pem file> <data> <signature hex>
+//                                     prints "true" or "false" (the game's ECDSA.VerifyBytes)
 //
 // Settings match SCP:SL's transport (6 channels, 5 ms update, 1 s ping, 5 s timeout).
 
@@ -22,6 +28,8 @@ return args.FirstOrDefault() switch
 {
     "server" => Harness.Server(),
     "client" when args.Length == 2 => Harness.Client(int.Parse(args[1])),
+    "auth-vectors" when args.Length == 2 => AuthVectors.Write(args[1]),
+    "ecdsa-verify" when args.Length == 4 => AuthVectors.Verify(File.ReadAllText(args[1]), args[2], Convert.FromHexString(args[3])),
     _ => Harness.Usage(),
 };
 
@@ -215,5 +223,76 @@ class Script
         // Unreliable packets carry no channel: they always arrive on channel 0.
         if (Got(0, DeliveryMethod.Unreliable).Count == 0) problems.Add("unreliable(0)");
         return problems.Count == 0 ? "ok" : "fail " + string.Join(" ", problems);
+    }
+}
+
+static class AuthVectors
+{
+    public static int Write(string path)
+    {
+        var keys = Cryptography.ECDSA.GenerateKeys(384);
+        var pem = new StringWriter();
+        var pemWriter = new Org.BouncyCastle.OpenSsl.PemWriter(pem);
+        pemWriter.WriteObject(keys.Public);
+        pemWriter.Writer.Flush();
+
+        string[] messages = { "76561198000000000@steam;0;PL;1762400000", "test@northwood;34;US;0", "", "zażółć@discord;127;DE;9999999999" };
+        var signatures = messages.Select(m => Convert.ToHexString(Sign(m, keys.Private))).ToList();
+
+        // A full preauth request as the client builds it (field order from the server's parser).
+        var w = new LiteNetLib.Utils.NetDataWriter();
+        Put(w, (byte)0);           // client type: game client
+        Put(w, (byte)14); Put(w, (byte)2); Put(w, (byte)9);
+        Put(w, true); Put(w, (byte)7); // backward compatibility flag + revision
+        Put(w, 0);                 // challenge id
+        Put(w, "76561198000000000@steam");
+        Put(w, 1762400000L);
+        Put(w, (byte)0);
+        Put(w, "PL");
+        var sig = Sign(messages[0], keys.Private);
+        typeof(LiteNetLib.Utils.NetDataWriter).GetMethod("PutBytesWithLength", new[] { typeof(byte[]), typeof(int), typeof(ushort) })!
+            .Invoke(w, new object[] { sig, 0, (ushort)sig.Length });
+        Put(w, "");                // empty string edge case
+        var request = Convert.ToHexString(w.CopyData());
+
+        var json = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            generator = "litenet-harness auth-vectors (game's Cryptography.ECDSA + NetDataWriter)",
+            public_key_pem = pem.ToString(),
+            messages,
+            signatures,
+            request_hex = request,
+            request_signature_hex = Convert.ToHexString(sig),
+        }, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+        File.WriteAllText(path, json);
+        Console.WriteLine($"wrote {path}");
+        return 0;
+    }
+
+    public static int Verify(string pem, string data, byte[] signature)
+    {
+        var key = Cryptography.ECDSA.PublicKeyFromString(pem);
+        var verify = typeof(Cryptography.ECDSA).GetMethod("VerifyBytes",
+            new[] { typeof(string), typeof(byte[]), typeof(Org.BouncyCastle.Crypto.AsymmetricKeyParameter) })!;
+        Console.WriteLine((bool)verify.Invoke(null, new object[] { data, signature, key })! ? "true" : "false");
+        return 0;
+    }
+
+    // NetDataWriter.Put(T), picked by exact parameter type (see Sign).
+    static void Put<T>(LiteNetLib.Utils.NetDataWriter w, T value)
+    {
+        var method = typeof(LiteNetLib.Utils.NetDataWriter).GetMethod("Put", new[] { typeof(T) })
+            ?? typeof(LiteNetLib.Utils.NetDataWriter).GetMethods().First(m => m.Name == "Put" && m.GetParameters().Length == 2 && m.GetParameters()[0].ParameterType == typeof(T));
+        var parameters = method.GetParameters().Length == 2 ? new object[] { value!, 0 } : new object[] { value! };
+        method.Invoke(w, parameters);
+    }
+
+    // ECDSA.SignBytes(string, key), picked by exact signature: overload resolution would need the
+    // span types of the game's mscorlib.
+    static byte[] Sign(string data, Org.BouncyCastle.Crypto.AsymmetricKeyParameter key)
+    {
+        var sign = typeof(Cryptography.ECDSA).GetMethod("SignBytes",
+            new[] { typeof(string), typeof(Org.BouncyCastle.Crypto.AsymmetricKeyParameter) })!;
+        return (byte[])sign.Invoke(null, new object[] { data, key })!;
     }
 }
