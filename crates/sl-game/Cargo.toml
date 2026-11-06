@@ -12,3 +12,11 @@ serde_json = { workspace = true }
 sl-net = { path = "../sl-net" }
 sl-proto = { path = "../sl-proto" }
 thiserror = { workspace = true }
+chrono = { workspace = true }
+sha2 = { workspace = true }
+sl-auth = { path = "../sl-auth" }
+sl-crypto = { path = "../sl-crypto" }
+unicode-general-category = { workspace = true }
+
+[dev-dependencies]
+base64 = { workspace = true }

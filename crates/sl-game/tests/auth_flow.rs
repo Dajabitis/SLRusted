@@ -1,0 +1,321 @@
+//! Authentication through Mirror with a stand-in Central Server key: the server's request, the
+//! client's response, the encrypted greeting, and the failure paths. Needs the extracted data
+//! for the player prefab (skipped when absent).
+
+use std::path::Path;
+use std::sync::Arc;
+
+use base64::Engine;
+use chrono::{Duration, Utc};
+use mirror_proto::{
+    Message, NetworkReader, NetworkWriter, RemoteCall, function_hash, message_id, pack, unbatch,
+    unpack,
+};
+use sl_auth::auth::AuthResponse;
+use sl_auth::channel::{Channel, EncryptedChannel, SecurityLevel, decode_outside};
+use sl_auth::token::SignedToken;
+use sl_crypto::{EcdhKeys, SigningKey};
+use sl_game::auth::{
+    AUTHENTICATION_RESPONSE, AuthSettings, Authentication, ConnectionInfo, ENCRYPTED_MESSAGE,
+    Joined,
+};
+use sl_game::player::{PlayerConfig, PlayerFactory};
+use sl_game::players::Players;
+use sl_net::world::World;
+use sl_net::{MirrorServer, ServerConfig};
+
+const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
+const USER: &str = "76561198000000000@steam";
+const REQUEST: &str = "System.Void CentralAuth.PlayerAuthenticationManager::RpcRequestAuthentication(System.String,System.String)";
+const DISCONNECT: &str = "System.Void CharacterClassManager::TargetSetDisconnectError(Mirror.NetworkConnection,System.String)";
+
+struct Game {
+    server: MirrorServer,
+    world: World,
+    players: Players,
+    auth: Authentication,
+    central: SigningKey,
+    now: f64,
+}
+
+fn game() -> Option<Game> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let (schema, identities) = (
+        root.join("schema/schema.json"),
+        root.join("world/identities.json"),
+    );
+    if !schema.exists() || !identities.exists() {
+        eprintln!("skipped: extracted data missing");
+        return None;
+    }
+    let schema = Arc::new(sl_proto::Schema::load(&schema).unwrap());
+    let templates = sl_proto::Templates::load(&schema, &identities).unwrap();
+    let factory = PlayerFactory::new(schema, &templates, PlayerConfig::default(), 0).unwrap();
+    let central = SigningKey::generate();
+    let mut g = Game {
+        server: MirrorServer::new(ServerConfig::default()),
+        world: World::new(),
+        players: Players::new(factory, "salt".into()),
+        auth: Authentication::new(AuthSettings::default(), Some(central.public_key())),
+        central,
+        now: 0.0,
+    };
+    g.players
+        .spawn_host(&mut g.world, &mut g.server, 0.0)
+        .unwrap();
+    g.server.on_connected(1, 0.0);
+    g.players
+        .on_add_player(&mut g.world, &mut g.server, 1, 0.0)
+        .unwrap()
+        .unwrap();
+    let info = ConnectionInfo {
+        address: "203.0.113.5".into(),
+        preauth_user_id: Some(USER.into()),
+        fast_reload: false,
+    };
+    g.auth.on_player_added(1, info);
+    Some(g)
+}
+
+impl Game {
+    fn fixed_update(&mut self) {
+        self.now += 0.02;
+        self.auth
+            .fixed_update(&self.players, &self.world, &mut self.server, self.now);
+    }
+
+    /// Every message sent so far.
+    fn sent(&mut self) -> Vec<Vec<u8>> {
+        self.now += 0.02;
+        self.server.broadcast(self.now, |_| vec![]);
+        let mut out = Vec::new();
+        while let Some(t) = self.server.poll_transmit() {
+            out.extend(unbatch(&t.data).unwrap().1.into_iter().map(<[u8]>::to_vec));
+        }
+        out
+    }
+
+    fn respond(&mut self, response: &AuthResponse) -> Option<Joined> {
+        let mut w = NetworkWriter::new();
+        response.encode(&mut w);
+        let (id, payload) = (message_id(AUTHENTICATION_RESPONSE), w.into_bytes());
+        self.auth.on_message(
+            &mut self.players,
+            &mut self.world,
+            &mut self.server,
+            1,
+            id,
+            &payload,
+            self.now,
+            Utc::now(),
+            &|_| false,
+        )
+    }
+
+    /// `RpcRequestAuthentication`'s challenge and server ECDH key.
+    fn request(&mut self) -> (String, String) {
+        self.fixed_update();
+        let call = rpc(&self.sent(), REQUEST).expect("RpcRequestAuthentication");
+        assert_eq!(call.net_id, self.players.get(1).unwrap().net_id);
+        let mut r = NetworkReader::new(&call.payload);
+        (
+            r.read_string().unwrap().unwrap(),
+            r.read_string().unwrap().unwrap(),
+        )
+    }
+
+    /// The client's answer: a token for the challenge and its signed ECDH key.
+    fn answer(
+        &self,
+        challenge: &str,
+        client_key: &SigningKey,
+        client_ecdh: &EcdhKeys,
+    ) -> AuthResponse {
+        let mut response = AuthResponse {
+            signed_auth_token: None,
+            signed_badge_token: None,
+            public_key_pem: client_key.public_key_pem(),
+            ecdh_public_key: Some(client_ecdh.public_key_pem()),
+            ecdh_public_key_signature: Some(client_key.sign(&client_ecdh.public_key_pem())),
+            do_not_track: false,
+            hide_badge: false,
+        };
+        let now = Utc::now();
+        let token = serde_json::json!({
+            "RequestIp": "203.0.113.5", "Asn": 64500, "GlobalBan": "NO", "VacSession": null,
+            "DoNotTrack": false, "SkipIpCheck": false, "BypassBans": false, "BypassGeoRestrictions": false,
+            "BypassWhitelists": false, "GlobalBadge": false, "PrivateBetaOwnership": false, "SyncHashed": false,
+            "PublicKey": response.public_key_hash(), "Challenge": challenge,
+            "PlayerId": self.players.get(1).unwrap().player_id, "GameVersion": "14.2.9", "UserId": USER,
+            "Nickname": B64.encode("Paw <mii>"), "IssuanceTime": (now - Duration::minutes(1)).to_rfc3339(),
+            "ExpirationTime": (now + Duration::minutes(10)).to_rfc3339(), "Usage": "Authentication",
+            "IssuedBy": "test-central", "Serial": "SERIAL-1", "TestSignature": false, "TokenVersion": 2,
+        });
+        let token = B64.encode(token.to_string());
+        let signature = B64.encode(self.central.sign(&token));
+        response.signed_auth_token = Some(SignedToken { token, signature });
+        response
+    }
+}
+
+fn rpc(messages: &[Vec<u8>], signature: &str) -> Option<RemoteCall> {
+    messages
+        .iter()
+        .find_map(|m| match Message::decode(m).ok()? {
+            Some(Message::Rpc(call)) if call.function_hash == function_hash(signature) => {
+                Some(call)
+            }
+            _ => None,
+        })
+}
+
+fn rpc_string(call: &RemoteCall) -> String {
+    NetworkReader::new(&call.payload)
+        .read_string()
+        .unwrap()
+        .unwrap()
+}
+
+/// Game console messages, unpacked as the client would.
+fn console(messages: &[Vec<u8>], channel: &mut EncryptedChannel) -> Vec<(SecurityLevel, String)> {
+    messages
+        .iter()
+        .filter_map(|m| {
+            let (id, payload) = unpack(m).ok()?;
+            if id != message_id(ENCRYPTED_MESSAGE) {
+                return None;
+            }
+            let (level, data) = decode_outside(payload)?;
+            let (ch, content) = channel.unpack(level, &data).ok()?;
+            assert_eq!(ch, Channel::GameConsole);
+            Some((level, String::from_utf8(content).unwrap()))
+        })
+        .collect()
+}
+
+fn encoded_string(s: &str) -> Vec<u8> {
+    let mut w = NetworkWriter::new();
+    w.write_string(Some(s));
+    w.into_bytes()
+}
+
+#[test]
+fn player_authenticates_and_gets_an_encrypted_greeting() {
+    let Some(mut g) = game() else { return };
+    let (challenge, server_pem) = g.request();
+    assert_eq!(challenge.len(), 24);
+    let (client_key, client_ecdh) = (SigningKey::generate(), EcdhKeys::generate());
+
+    let joined = g
+        .respond(&g.answer(&challenge, &client_key, &client_ecdh))
+        .expect("authenticated");
+    assert_eq!(
+        (joined.user_id.as_str(), joined.nickname.as_str()),
+        (USER, "Paw ＜mii＞")
+    );
+    let player = g.world.get(g.players.get(1).unwrap().net_id).unwrap();
+    let factory = &g.players.factory;
+    assert_eq!(
+        factory.get(
+            player,
+            "CentralAuth.PlayerAuthenticationManager",
+            "SyncedUserId"
+        ),
+        Some(&encoded_string(USER)[..])
+    );
+    assert_eq!(
+        factory.get(player, "NicknameSync", "_myNickSync"),
+        Some(&encoded_string("Paw ＜mii＞")[..])
+    );
+
+    // The greeting is encrypted with the key both sides derived.
+    let mut client_channel = EncryptedChannel::default();
+    client_channel.set_key(client_ecdh.derive_key(&server_pem).unwrap());
+    let greeting = console(&g.sent(), &mut client_channel);
+    let expected = "green#Hi Paw ＜mii＞! You have been authenticated on this server.".to_owned();
+    assert_eq!(
+        greeting,
+        vec![(SecurityLevel::EncryptedAndAuthenticated, expected)]
+    );
+
+    // A second response finds the challenge used up.
+    assert!(
+        g.respond(&g.answer(&challenge, &client_key, &client_ecdh))
+            .is_none()
+    );
+    let again = console(&g.sent(), &mut client_channel);
+    assert_eq!(
+        again[0].1,
+        "yellow#Authentication token has already been sent."
+    );
+}
+
+#[test]
+fn wrong_challenge_is_rejected_and_disconnected_later() {
+    let Some(mut g) = game() else { return };
+    let (challenge, _) = g.request();
+    let (client_key, client_ecdh) = (SigningKey::generate(), EcdhKeys::generate());
+    assert!(
+        g.respond(&g.answer(&format!("{challenge}x"), &client_key, &client_ecdh))
+            .is_none()
+    );
+    let sent = g.sent();
+    let reason = "Authentication failure: invalid authentication challenge.";
+    let mut channel = EncryptedChannel::default();
+    assert_eq!(
+        console(&sent, &mut channel),
+        vec![(SecurityLevel::Unsecured, format!("red#{reason}"))]
+    );
+    assert_eq!(
+        rpc_string(&rpc(&sent, DISCONNECT).expect("TargetSetDisconnectError")),
+        reason
+    );
+    for _ in 0..149 {
+        g.fixed_update();
+    }
+    assert_eq!(g.server.poll_disconnect(), None);
+    g.fixed_update();
+    assert_eq!(g.server.poll_disconnect(), Some(1));
+}
+
+#[test]
+fn silence_times_out() {
+    let Some(mut g) = game() else { return };
+    g.request();
+    // The game adds the float fixedDeltaTime each frame, so 45 s is not exactly 2250 frames.
+    let mut timer = 0f32;
+    let mut frames = 0;
+    while timer <= 45.0 {
+        timer += 0.02;
+        frames += 1;
+    }
+    assert!((2245..=2250).contains(&frames));
+    // The request frame already counted once.
+    for _ in 0..frames - 2 {
+        g.fixed_update();
+    }
+    assert!(rpc(&g.sent(), DISCONNECT).is_none());
+    g.fixed_update();
+    let call = rpc(&g.sent(), DISCONNECT).expect("timeout");
+    assert_eq!(
+        rpc_string(&call),
+        "Authentication failure: authentication timeout exceeded."
+    );
+}
+
+#[test]
+fn other_messages_are_not_handled_here() {
+    let Some(mut g) = game() else { return };
+    let joined = g.auth.on_message(
+        &mut g.players,
+        &mut g.world,
+        &mut g.server,
+        1,
+        1,
+        &pack(1, &[]),
+        0.0,
+        Utc::now(),
+        &|_| false,
+    );
+    assert!(joined.is_none());
+}

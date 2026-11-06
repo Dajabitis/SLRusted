@@ -89,6 +89,16 @@ impl Schema {
         serde_json::from_str(&text).map_err(|e| LoadError::Json(name, e))
     }
 
+    /// Ids of the game's own network messages (everything but Mirror's). Registering them all
+    /// keeps a client from being disconnected for a message the server does not handle yet;
+    /// the game registers a handler for each message clients send.
+    pub fn game_message_ids(&self) -> impl Iterator<Item = u16> + '_ {
+        self.messages
+            .iter()
+            .filter(|m| !m.name.starts_with("Mirror."))
+            .map(|m| m.id)
+    }
+
     pub fn behaviour(&self, name: &str) -> Option<&Behaviour> {
         self.behaviours.iter().find(|b| b.name == name)
     }

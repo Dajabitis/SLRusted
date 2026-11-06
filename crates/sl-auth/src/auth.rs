@@ -7,6 +7,7 @@
 
 use base64::Engine;
 use chrono::{DateTime, Utc};
+use mirror_proto::{NetworkReader, NetworkWriter};
 use rand::Rng;
 use sha2::{Digest, Sha256};
 use sl_crypto::{EcdhKeys, PublicKey};
@@ -46,6 +47,81 @@ impl AuthResponse {
             .map(|b| format!("{b:02X}"))
             .collect();
         base64::engine::general_purpose::STANDARD.encode(hex)
+    }
+}
+
+/// `AuthenticationResponseFlags`.
+const FLAG_AUTH_TOKEN: u8 = 1;
+const FLAG_BADGE_TOKEN: u8 = 2;
+const FLAG_DO_NOT_TRACK: u8 = 4;
+const FLAG_HIDE_BADGE: u8 = 8;
+
+#[derive(Debug, thiserror::Error)]
+pub enum DecodeError {
+    #[error(transparent)]
+    Read(#[from] mirror_proto::ReadError),
+    /// `ECDSA.PublicKeyFromString(null)` throws in the game's reader.
+    #[error("no public key")]
+    NoPublicKey,
+}
+
+impl AuthResponse {
+    /// `SerializeAuthenticationResponse` (the client side; for tests and tools).
+    pub fn encode(&self, w: &mut NetworkWriter) {
+        let flags = [
+            (self.signed_auth_token.is_some(), FLAG_AUTH_TOKEN),
+            (self.signed_badge_token.is_some(), FLAG_BADGE_TOKEN),
+            (self.do_not_track, FLAG_DO_NOT_TRACK),
+            (self.hide_badge, FLAG_HIDE_BADGE),
+        ]
+        .iter()
+        .filter(|(set, _)| *set)
+        .fold(0, |f, (_, flag)| f | flag);
+        w.write_u8(flags);
+        for t in [&self.signed_auth_token, &self.signed_badge_token]
+            .into_iter()
+            .flatten()
+        {
+            w.write_string(Some(&t.token))
+                .write_string(Some(&t.signature));
+        }
+        w.write_string(Some(&self.public_key_pem));
+        w.write_string(self.ecdh_public_key.as_deref());
+        match &self.ecdh_public_key_signature {
+            None => w.write_array_len(None),
+            Some(sig) => w.write_array_len(Some(sig.len())).write_bytes(sig),
+        };
+    }
+
+    /// `DeserializeAuthenticationResponse`.
+    pub fn decode(r: &mut NetworkReader) -> Result<Self, DecodeError> {
+        let flags = r.read_u8()?;
+        let mut token = |flag: u8| -> Result<Option<SignedToken>, DecodeError> {
+            if flags & flag == 0 {
+                return Ok(None);
+            }
+            Ok(Some(SignedToken {
+                token: r.read_string()?.unwrap_or_default(),
+                signature: r.read_string()?.unwrap_or_default(),
+            }))
+        };
+        let signed_auth_token = token(FLAG_AUTH_TOKEN)?;
+        let signed_badge_token = token(FLAG_BADGE_TOKEN)?;
+        let public_key_pem = r.read_string()?.ok_or(DecodeError::NoPublicKey)?;
+        let ecdh_public_key = r.read_string()?;
+        let ecdh_public_key_signature = match r.read_array_len()? {
+            None => None,
+            Some(n) => Some(r.read_bytes(n)?.to_vec()),
+        };
+        Ok(Self {
+            signed_auth_token,
+            signed_badge_token,
+            public_key_pem,
+            ecdh_public_key,
+            ecdh_public_key_signature,
+            do_not_track: flags & FLAG_DO_NOT_TRACK != 0,
+            hide_badge: flags & FLAG_HIDE_BADGE != 0,
+        })
     }
 }
 

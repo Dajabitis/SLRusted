@@ -145,6 +145,11 @@ impl PlayerFactory {
         Ok(factory)
     }
 
+    /// The component index (`NetworkBehaviour.ComponentIndex`) of a script on the player.
+    pub fn component_index(&self, script: &str) -> Option<u8> {
+        self.template.behaviour_index(script).map(|i| i as u8)
+    }
+
     pub fn effect_count(&self) -> usize {
         self.effects
     }
@@ -175,6 +180,13 @@ impl PlayerFactory {
             .state_mut()
             .sync_vars
             .set(i, w.into_bytes()))
+    }
+
+    /// The encoded value of a SyncVar.
+    pub fn get<'o>(&self, object: &'o NetObject, script: &str, sync_var: &str) -> Option<&'o [u8]> {
+        let c = self.template.behaviour_index(script)?;
+        let i = self.template.behaviours[c].sync_var_index(sync_var)?;
+        Some(object.components[c].state().sync_vars.get(i))
     }
 
     /// `Instantiate(playerPrefab)`: field initializers and `Awake`, i.e. the state the spawn

@@ -128,6 +128,22 @@ static class MirrorVectors
             Packed(new Mirror.ObjectDestroyMessage { netId = 99 }),
         };
 
+        // AuthenticationResponse through the game's own serializer (internal constructor taking the
+        // public key PEM).
+        var keys = Cryptography.ECDSA.GenerateKeys(384);
+        string pem = Cryptography.ECDSA.KeyToString(keys.Public);
+        var ctor = typeof(CentralAuth.AuthenticationResponse).GetConstructor(BindingFlags.NonPublic | BindingFlags.Instance, null,
+            new[] { typeof(SignedToken), typeof(SignedToken), typeof(string), typeof(string), typeof(byte[]), typeof(bool), typeof(bool) }, null)!;
+        var serializeAuth = typeof(CentralAuth.AuthenticationResponseFunctions).GetMethod("SerializeAuthenticationResponse")!;
+        string Auth(params object?[] args)
+        {
+            var w = new Mirror.NetworkWriter();
+            serializeAuth.Invoke(null, new object[] { w, ctor.Invoke(args) });
+            return Hex(w);
+        }
+        var authFull = Auth(new SignedToken("dG9rZW4=", "c2ln"), new SignedToken("YmFkZ2U=", "YnNpZw=="), pem, "ecdh pem", new byte[] { 1, 2, 3 }, true, false);
+        var authMinimal = Auth(null, null, pem, null, null, false, true);
+
         File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(new
         {
             generator = "litenet-harness mirror-vectors (game's Mirror.dll)",
@@ -144,6 +160,9 @@ static class MirrorVectors
             list_delta_hex = Hex(listDelta),
             list_cleared_hex = Hex(listCleared),
             packed_hex = packed,
+            auth_public_key_pem = pem,
+            auth_full_hex = authFull,
+            auth_minimal_hex = authMinimal,
         }, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
         Console.WriteLine($"wrote {path}");
         return 0;

@@ -132,6 +132,32 @@ impl EncryptedChannel {
     }
 }
 
+/// `EncryptedMessageOutside`'s payload (`SerializeEncryptedMessageOutside`): the security level,
+/// then the data as a Mirror byte array.
+pub fn encode_outside(level: SecurityLevel, data: &[u8]) -> Vec<u8> {
+    let mut w = mirror_proto::NetworkWriter::new();
+    w.write_u8(level as u8)
+        .write_array_len(Some(data.len()))
+        .write_bytes(data);
+    w.into_bytes()
+}
+
+/// `DeserializeEncryptedMessageOutside`. Unknown levels are kept as unsecured by the cast in the
+/// game, which then fails to unpack; here they are rejected outright.
+pub fn decode_outside(payload: &[u8]) -> Option<(SecurityLevel, Vec<u8>)> {
+    let mut r = mirror_proto::NetworkReader::new(payload);
+    let level = match r.read_u8().ok()? {
+        0 => SecurityLevel::Unsecured,
+        1 => SecurityLevel::EncryptedAndAuthenticated,
+        _ => return None,
+    };
+    let data = r
+        .read_array_len()
+        .ok()?
+        .map_or(Some(&[][..]), |n| r.read_bytes(n).ok())?;
+    Some((level, data.to_vec()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

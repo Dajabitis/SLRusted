@@ -406,3 +406,52 @@ fn live_central_server_token_key() {
         config.server, key.sha256
     );
 }
+
+/// `AuthenticationResponse` encodings from the game's own serializer
+/// (`tools/litenet-harness mirror-vectors`).
+#[test]
+fn authentication_response_matches_the_game() {
+    use mirror_proto::{NetworkReader, NetworkWriter};
+    use sl_auth::auth::AuthResponse;
+    use sl_auth::token::SignedToken;
+
+    let f: serde_json::Value = serde_json::from_str(include_str!(
+        "../../mirror-proto/tests/fixtures/mirror_vectors.json"
+    ))
+    .unwrap();
+    let pem = f["auth_public_key_pem"].as_str().unwrap().to_owned();
+    let signed = |t: &str, s: &str| {
+        Some(SignedToken {
+            token: t.into(),
+            signature: s.into(),
+        })
+    };
+    let full = AuthResponse {
+        signed_auth_token: signed("dG9rZW4=", "c2ln"),
+        signed_badge_token: signed("YmFkZ2U=", "YnNpZw=="),
+        public_key_pem: pem.clone(),
+        ecdh_public_key: Some("ecdh pem".into()),
+        ecdh_public_key_signature: Some(vec![1, 2, 3]),
+        do_not_track: true,
+        hide_badge: false,
+    };
+    let minimal = AuthResponse {
+        signed_auth_token: None,
+        signed_badge_token: None,
+        public_key_pem: pem,
+        ecdh_public_key: None,
+        ecdh_public_key_signature: None,
+        do_not_track: false,
+        hide_badge: true,
+    };
+    for (ours, key) in [(full, "auth_full_hex"), (minimal, "auth_minimal_hex")] {
+        let mut w = NetworkWriter::new();
+        ours.encode(&mut w);
+        let hex: String = w.as_bytes().iter().map(|b| format!("{b:02X}")).collect();
+        assert_eq!(hex, f[key].as_str().unwrap(), "{key}");
+        assert_eq!(
+            AuthResponse::decode(&mut NetworkReader::new(w.as_bytes())).unwrap(),
+            ours
+        );
+    }
+}
