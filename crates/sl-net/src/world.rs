@@ -11,6 +11,9 @@ use mirror_proto::{Message, RemoteCall, Spawn};
 
 use crate::server::{ConnectionId, MirrorServer, RELIABLE};
 
+/// `NetworkServer.localConnection`'s id.
+pub const HOST_CONNECTION: ConnectionId = 0;
+
 /// A networked object (`NetworkIdentity`) with its components in `NetworkBehaviours` order.
 pub struct NetObject {
     pub scene_id: u64,
@@ -134,6 +137,18 @@ impl World {
         server.set_ready(conn);
         self.spawn_observers_for_connection(server, conn, now);
         Some(self.spawn(server, object, Some(conn), now))
+    }
+
+    /// The host's own player (`StartHost`): owned by the local connection 0, which is not a
+    /// network peer, so remote clients see it as any other player.
+    pub fn add_host_player(
+        &mut self,
+        server: &mut MirrorServer,
+        object: NetObject,
+        now: f64,
+    ) -> u32 {
+        self.players.insert(HOST_CONNECTION, self.next_net_id + 1);
+        self.spawn(server, object, Some(HOST_CONNECTION), now)
     }
 
     /// `ReadyMessage`: only a connection that already has a player gets the objects again.

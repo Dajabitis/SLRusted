@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 
 SCRIPT_IDENTITY = "Mirror.NetworkIdentity"
+SCRIPT_EFFECTS = "PlayerEffectsController"
 
 
 def _jsonable(v):
@@ -70,6 +71,8 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                 entry["sync_direction"] = tree.get("syncDirection", 0)
                 entry["sync_interval"] = tree.get("syncInterval", 0.0)
                 entry["sync_vars"] = {n: _jsonable(tree.get(n)) for n in info.sync_var_names(script)}
+                if script == SCRIPT_EFFECTS:
+                    entry["effects"] = _effects(ex, ex.pptr(reader, tree["effectsGameObject"]).read())
             result.append(entry)
         transform = _transform(go)
         if transform is None:
@@ -79,6 +82,26 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
             walk(child_go, f"{path}/{child_go.m_Name}")
 
     walk(root_go, root_go.m_Name)
+    return result
+
+
+def _effects(ex, root_go) -> list[dict]:
+    """MonoBehaviours under `effectsGameObject` in GetComponentsInChildren order, with whether
+    their GameObject is active in the hierarchy (the effect lookup skips inactive ones)."""
+    result = []
+
+    def walk(go, active: bool):
+        active = active and bool(go.m_IsActive)
+        for comp in go.m_Component:
+            reader = comp.component.deref()
+            if reader.type.name == "MonoBehaviour":
+                result.append({"script": ex.script_name(reader), "object": go.m_Name, "active": active})
+        transform = _transform(go)
+        for child_ptr in transform.m_Children if transform is not None else []:
+            walk(child_ptr.read().m_GameObject.read(), active)
+
+    # Awake runs on the prefab instance, whose effects root is activated only in Start.
+    walk(root_go, True)
     return result
 
 

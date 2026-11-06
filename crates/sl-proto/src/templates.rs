@@ -26,6 +26,8 @@ struct RawBehaviour {
     sync_interval: f64,
     #[serde(default)]
     sync_vars: HashMap<String, Value>,
+    #[serde(default)]
+    effects: Vec<EffectSlot>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -56,6 +58,29 @@ pub struct BehaviourTemplate {
     /// SyncVars whose default the game cannot serialize (e.g. `RagdollData` without a damage
     /// handler); game code sets them before the object is spawned.
     pub unset: Vec<String>,
+    /// (name, C# type) of every SyncVar, in dirty-bit order.
+    pub sync_vars: Vec<(String, String)>,
+    /// Effects found under `effectsGameObject` (PlayerEffectsController only).
+    pub effects: Vec<EffectSlot>,
+}
+
+/// A MonoBehaviour under a PlayerEffectsController's `effectsGameObject`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct EffectSlot {
+    pub script: String,
+    pub active: bool,
+}
+
+impl BehaviourTemplate {
+    pub fn sync_var_index(&self, name: &str) -> Option<usize> {
+        self.sync_vars.iter().position(|(n, _)| n == name)
+    }
+}
+
+impl ObjectTemplate {
+    pub fn behaviour_index(&self, script: &str) -> Option<usize> {
+        self.behaviours.iter().position(|b| b.script == script)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -141,9 +166,11 @@ fn behaviour(
     let mut levels = Vec::new();
     let mut values = Vec::new();
     let mut unset = Vec::new();
+    let mut names = Vec::new();
     for class in &chain {
         levels.push(class.sync_vars.len());
         for var in &class.sync_vars {
+            names.push((var.name.clone(), var.ty.clone()));
             // Unity's deserialization runs after the constructor, so serialized values win.
             let value = raw
                 .sync_vars
@@ -191,5 +218,7 @@ fn behaviour(
         state,
         custom_serialize,
         unset,
+        sync_vars: names,
+        effects: raw.effects.clone(),
     })
 }

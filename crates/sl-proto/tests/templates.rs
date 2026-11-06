@@ -128,7 +128,8 @@ fn templates_match_the_official_server() {
         eprintln!("{object} / {script}\n  ours   {ours}\n  theirs {theirs}");
     }
     // Everything else matches byte for byte. These differ because server code changes them right
-    // after instantiation; the game layer ports that code.
+    // after instantiation; the game layer ports that code (the player's part is in sl-game, whose
+    // player_oracle test matches the official server exactly).
     let expected = [
         ("Warhead Controller", "AlphaWarheadController"), // CooldownEndTime reset to 0
         ("Config Synchronizer", "ServerConfigSynchronizer"), // filled from the config

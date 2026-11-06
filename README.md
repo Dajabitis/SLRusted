@@ -82,6 +82,8 @@ Tests that need locally generated data are skipped when it is absent:
   `cargo test -p sl-auth --test auth -- --ignored` downloads the real token key from the Central
   Server and verifies it with the master key extracted from the game.
 
+- `sl-game` builds the host and joining players and compares them byte for byte with the official
+  server's (`data/oracle-spawns/spawns.json`), then runs a join flow through the Mirror server.
 - `sl-proto` builds every networked object template (schema + `identities.json`) and compares the
   initial serialization of each component with the official server (`data/oracle-spawns/spawns.json`,
   dumped by the oracle plugin on the first map generation).

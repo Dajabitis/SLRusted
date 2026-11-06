@@ -54,6 +54,12 @@ pub struct WriteStep {
     pub call: String,
 }
 
+/// Where a holiday class gets `TargetHolidays` from; `holidays` when built in code.
+#[derive(Clone, Debug, Deserialize)]
+pub struct HolidayInfo {
+    pub holidays: Option<Vec<i32>>,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct Schema {
     pub game_version: Option<String>,
@@ -63,6 +69,9 @@ pub struct Schema {
     pub writers: HashMap<String, String>,
     /// Type → the steps of its Weaver-generated writer.
     pub generated_writers: HashMap<String, Vec<WriteStep>>,
+    /// Every `StatusEffectBase` class; `Some` for `IHolidayEffect`s.
+    #[serde(default)]
+    pub status_effects: HashMap<String, Option<HolidayInfo>>,
 }
 
 #[derive(Debug, thiserror::Error)]

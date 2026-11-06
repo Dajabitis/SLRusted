@@ -179,6 +179,14 @@ foreach (var (_, type) in allTypes)
         schema.HolidayItems[ClrName(type)] = DescribeHolidays(type);
 }
 
+// ---- Status effects: every StatusEffectBase class, with its holidays for IHolidayEffects --------
+
+foreach (var (_, type) in allTypes)
+{
+    if (!type.IsClass || type.IsAbstract || !InheritsFrom(type, "CustomPlayerEffects.StatusEffectBase")) continue;
+    schema.StatusEffects[ClrName(type)] = Implements(type, "CustomPlayerEffects.IHolidayEffect") ? DescribeHolidays(type) : null;
+}
+
 // ---- Hazard spawnpoints: the server config key holding each class's spawn chance ---------------
 
 foreach (var (_, type) in allTypes)
@@ -226,6 +234,7 @@ Console.WriteLine($"writers/readers   {schema.Writers.Count}/{schema.Readers.Cou
 Console.WriteLine($"enums             {schema.Enums.Count}");
 Console.WriteLine($"item weights      {schema.ItemWeights.Count} classes " +
                   $"({string.Join(", ", schema.ItemWeights.Values.GroupBy(w => w.Kind).Select(g => $"{g.Key}: {g.Count()}"))})");
+Console.WriteLine($"status effects    {schema.StatusEffects.Count} ({schema.StatusEffects.Count(e => e.Value != null)} holiday)");
 Console.WriteLine($"holiday items     {string.Join(", ", schema.HolidayItems.Select(h => $"{h.Key.Split('.').Last()}={h.Value.Field ?? (h.Value.Holidays == null ? "?" : string.Join("|", h.Value.Holidays))}"))}");
 Console.WriteLine($"hazard chances    {string.Join(", ", schema.HazardChanceKeys.Select(h => $"{h.Key.Split('.').Last()}={h.Value}"))}");
 Console.WriteLine($"central key       {(schema.CentralMasterKeyPem == null ? "NOT FOUND" : "found")}");
@@ -474,6 +483,8 @@ sealed class Schema
     public Dictionary<string, List<WriteStep>> GeneratedWriters { get; set; } = [];
     public SortedDictionary<string, WeightInfo> ItemWeights { get; } = new(StringComparer.Ordinal);
     public SortedDictionary<string, HolidayInfo> HolidayItems { get; } = new(StringComparer.Ordinal);
+    // StatusEffectBase classes; the value describes TargetHolidays for IHolidayEffects.
+    public SortedDictionary<string, HolidayInfo?> StatusEffects { get; } = new(StringComparer.Ordinal);
     public SortedDictionary<string, string> HazardChanceKeys { get; } = new(StringComparer.Ordinal);
     public string? CentralMasterKeyPem { get; set; }
 }

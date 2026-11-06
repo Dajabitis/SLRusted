@@ -986,6 +986,13 @@ dependencies = [
 [[package]]
 name = "sl-game"
 version = "0.1.0"
+dependencies = [
+ "mirror-proto",
+ "serde_json",
+ "sl-net",
+ "sl-proto",
+ "thiserror",
+]
 
 [[package]]
 name = "sl-mapgen"

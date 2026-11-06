@@ -1,0 +1,272 @@
+//! The player object (`ReferenceHub` prefab): what the server sets on it when it is instantiated
+//! (`Awake`, field initializers), on the frame after (`Start`, the first `Update`) and over time.
+//!
+//! Only the parts that change replicated state are ported here; each step names the game code it
+//! follows.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+use mirror_proto::NetworkWriter;
+use mirror_proto::component::Component;
+use serde_json::{Value, json};
+use sl_net::world::NetObject;
+use sl_proto::values::{EncodeError, encode};
+use sl_proto::{ObjectTemplate, Schema, Templates};
+
+/// `RecyclablePlayerId`'s id pool: freed ids are reused once 16 of them are queued.
+#[derive(Debug, Default)]
+pub struct PlayerIds {
+    free: VecDeque<i32>,
+    auto_increment: i32,
+}
+
+impl PlayerIds {
+    const MIN_QUEUE: usize = 16;
+
+    /// `new RecyclablePlayerId(useMinQueue: true)`.
+    pub fn allocate(&mut self) -> i32 {
+        if self.free.len() >= Self::MIN_QUEUE {
+            self.free.pop_front().unwrap()
+        } else {
+            self.auto_increment += 1;
+            self.auto_increment
+        }
+    }
+
+    /// `RecyclablePlayerId.Destroy`.
+    pub fn release(&mut self, id: i32) {
+        if id != 0 {
+            self.free.push_back(id);
+        }
+    }
+}
+
+/// Server configuration the player components read.
+#[derive(Clone, Debug)]
+pub struct PlayerConfig {
+    /// `serverinfo_pastebin_id`.
+    pub pastebin: String,
+    /// `CustomNetworkManager.slots` (`max_players`).
+    pub slots: u16,
+    /// `player_info_range`.
+    pub player_info_range: f32,
+}
+
+impl Default for PlayerConfig {
+    fn default() -> Self {
+        Self {
+            pastebin: "7wV681fT".into(),
+            slots: 20,
+            player_info_range: 10.0,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PlayerError {
+    #[error("the player prefab is missing from the templates")]
+    NoPrefab,
+    #[error("the player prefab has no {0}")]
+    MissingComponent(String),
+    #[error("{0} has no SyncVar {1}")]
+    MissingSyncVar(String, String),
+    #[error("encoding {0}.{1}: {2}")]
+    Encode(String, String, EncodeError),
+}
+
+const HUB: &str = "ReferenceHub";
+const EFFECTS: &str = "PlayerEffectsController";
+const INVENTORY: &str = "InventorySystem.Inventory";
+const CLASS_MANAGER: &str = "CharacterClassManager";
+const NICKNAME: &str = "NicknameSync";
+const AUTH: &str = "CentralAuth.PlayerAuthenticationManager";
+const ENCRYPTION: &str = "EncryptedChannelManager";
+const SERVER_TIME: &str = "ServerTime";
+
+/// Builds player objects from the prefab template.
+pub struct PlayerFactory {
+    schema: Arc<Schema>,
+    template: ObjectTemplate,
+    /// Number of status effects `PlayerEffectsController.Awake` keeps.
+    effects: usize,
+    pub config: PlayerConfig,
+}
+
+impl PlayerFactory {
+    /// `active_holiday` is `GameCore.Version.ActiveHoliday` (0 = none).
+    pub fn new(
+        schema: Arc<Schema>,
+        templates: &Templates,
+        config: PlayerConfig,
+        active_holiday: i32,
+    ) -> Result<Self, PlayerError> {
+        let template = templates
+            .prefabs
+            .values()
+            .find(|p| p.object == "Player")
+            .ok_or(PlayerError::NoPrefab)?
+            .clone();
+        let index = template
+            .behaviour_index(EFFECTS)
+            .ok_or_else(|| PlayerError::MissingComponent(EFFECTS.into()))?;
+        // Awake: every StatusEffectBase in the (active) effects hierarchy, except holiday effects
+        // not available now (IHolidayEffect.IsAvailable on a release build).
+        let effects = template.behaviours[index]
+            .effects
+            .iter()
+            .filter(|e| e.active)
+            .filter(|e| match schema.status_effects.get(&e.script) {
+                None => false,
+                Some(None) => true,
+                Some(Some(h)) => h
+                    .holidays
+                    .as_ref()
+                    .is_none_or(|h| h.is_empty() || h.contains(&active_holiday)),
+            })
+            .count();
+        let factory = Self {
+            schema,
+            template,
+            effects,
+            config,
+        };
+        for script in [
+            HUB,
+            INVENTORY,
+            CLASS_MANAGER,
+            NICKNAME,
+            AUTH,
+            ENCRYPTION,
+            SERVER_TIME,
+        ] {
+            factory.component(script)?;
+        }
+        Ok(factory)
+    }
+
+    pub fn effect_count(&self) -> usize {
+        self.effects
+    }
+
+    fn component(&self, script: &str) -> Result<usize, PlayerError> {
+        self.template
+            .behaviour_index(script)
+            .ok_or_else(|| PlayerError::MissingComponent(script.into()))
+    }
+
+    /// Sets a SyncVar by name, marking it dirty if the value changes.
+    pub fn set(
+        &self,
+        object: &mut NetObject,
+        script: &str,
+        sync_var: &str,
+        value: Value,
+    ) -> Result<bool, PlayerError> {
+        let c = self.component(script)?;
+        let b = &self.template.behaviours[c];
+        let i = b
+            .sync_var_index(sync_var)
+            .ok_or_else(|| PlayerError::MissingSyncVar(script.into(), sync_var.into()))?;
+        let mut w = NetworkWriter::new();
+        encode(&self.schema, &mut w, &b.sync_vars[i].1, Some(&value))
+            .map_err(|e| PlayerError::Encode(script.into(), sync_var.into(), e))?;
+        Ok(object.components[c]
+            .state_mut()
+            .sync_vars
+            .set(i, w.into_bytes()))
+    }
+
+    /// `Instantiate(playerPrefab)`: field initializers and `Awake`, i.e. the state the spawn
+    /// message carries.
+    pub fn instantiate(&self, player_id: i32) -> Result<NetObject, PlayerError> {
+        let components: Vec<Box<dyn Component>> = self
+            .template
+            .behaviours
+            .iter()
+            .map(|b| Box::new(b.state.clone()) as Box<dyn Component>)
+            .collect();
+        let mut object = NetObject::new(0, self.template.asset_id, components);
+        object.scale = self.template.local_scale;
+        // ReferenceHub.Awake: Network_playerId = new RecyclablePlayerId(useMinQueue: true).
+        self.set(&mut object, HUB, "_playerId", json!({ "Value": player_id }))?;
+        // PlayerEffectsController.Awake: one intensity byte per effect.
+        let effects = self.component(EFFECTS)?;
+        object.components[effects].state_mut().lists[0].reset(vec![vec![0]; self.effects]);
+        // Inventory: CurItem = ItemIdentifier.None (field initializer).
+        self.set(
+            &mut object,
+            INVENTORY,
+            "CurItem",
+            json!({ "TypeId": -1, "SerialNumber": 0 }),
+        )?;
+        Ok(object)
+    }
+
+    /// The first frame after spawning: `Start` of every component and the first `Update`.
+    pub fn start(
+        &self,
+        object: &mut NetObject,
+        is_host: bool,
+        server_random: &str,
+    ) -> Result<(), PlayerError> {
+        // NicknameSync.Start.
+        self.set(
+            object,
+            NICKNAME,
+            "ViewRange",
+            json!(self.config.player_info_range),
+        )?;
+        // Inventory.Update → UpdateMovementModifiers with no modifiers active.
+        self.set(object, INVENTORY, "_syncStaminaModifier", json!(1.0))?;
+        self.set(object, INVENTORY, "_syncMovementMultiplier", json!(1.0))?;
+        self.set(object, INVENTORY, "_syncMovementLimiter", json!(f32::MAX))?;
+        self.set(object, INVENTORY, "_syncSprintMultiplier", json!(1.0))?;
+        if is_host {
+            // CharacterClassManager.Start / Update (local player only).
+            self.set(
+                object,
+                CLASS_MANAGER,
+                "Pastebin",
+                json!(self.config.pastebin),
+            )?;
+            self.set(
+                object,
+                CLASS_MANAGER,
+                "MaxPlayers",
+                json!(self.config.slots),
+            )?;
+            // NicknameSync.Start on a dedicated server.
+            self.set(object, NICKNAME, "_myNickSync", json!("Dedicated Server"))?;
+            // PlayerAuthenticationManager.Start: UserId = "ID_Dedicated", synced as is.
+            self.set(object, AUTH, "SyncedUserId", json!("ID_Dedicated"))?;
+            // EncryptedChannelManager.Start: the server's random salt.
+            self.set(object, ENCRYPTION, "ServerRandom", json!(server_random))?;
+        }
+        Ok(())
+    }
+
+    /// `ServerTime.IncreaseTime`, every second on the host player.
+    pub fn set_server_time(&self, host: &mut NetObject, seconds: i32) -> Result<(), PlayerError> {
+        self.set(host, SERVER_TIME, "timeFromStartup", json!(seconds))
+            .map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_are_recycled_after_sixteen() {
+        let mut ids = PlayerIds::default();
+        let first: Vec<i32> = (0..20).map(|_| ids.allocate()).collect();
+        assert_eq!(first, (1..=20).collect::<Vec<_>>());
+        for id in 1..=15 {
+            ids.release(id);
+        }
+        assert_eq!(ids.allocate(), 21, "15 queued ids are not reused yet");
+        ids.release(16);
+        assert_eq!(ids.allocate(), 1);
+    }
+}

@@ -1,1 +1,4 @@
-//! Game simulation: roles, items, firearms, SCPs, facility, rounds and respawns.
+//! Game logic: players, roles, rounds.
+
+pub mod player;
+pub mod players;

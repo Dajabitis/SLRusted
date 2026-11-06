@@ -140,6 +140,13 @@ impl SyncList {
         self.changes.push(change);
     }
 
+    /// Replaces the items without recording changes, like adding to a list nobody observes yet
+    /// (`IsRecording` is false before the object is spawned).
+    pub fn reset(&mut self, items: Vec<Vec<u8>>) {
+        self.items = items;
+        self.changes.clear();
+    }
+
     pub fn has_changes(&self) -> bool {
         !self.changes.is_empty()
     }
