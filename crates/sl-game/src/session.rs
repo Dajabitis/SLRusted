@@ -14,6 +14,7 @@ use sl_net::{ConnectionId, MirrorServer};
 use sl_proto::{ObjectTemplate, Schema};
 
 use crate::fpc::{FPC_FROM_CLIENT, FPC_POSITION, FpcState, SyncData, write_positions};
+use crate::inventory::Inventories;
 use crate::objects::set_sync_var;
 use crate::players::Players;
 use crate::roles::{
@@ -80,6 +81,8 @@ pub struct Session {
     send_rate: f64,
     send_cooldown: f64,
     last_update: Option<f64>,
+    /// Inventories, when item data is available.
+    inventories: Option<Inventories>,
 }
 
 /// Something worth logging.
@@ -119,6 +122,7 @@ impl Session {
             send_rate: 1.0 / 60.0,
             send_cooldown: 0.0,
             last_update: None,
+            inventories: None,
         }
     }
 
@@ -130,6 +134,19 @@ impl Session {
         self.roles.insert(conn, PlayerRole::default());
         self.order.push(conn);
         self.pending_pack.push(conn);
+    }
+
+    /// Enables inventories: role changes grant loadouts.
+    pub fn set_inventories(&mut self, inventories: Inventories) {
+        self.inventories = Some(inventories);
+    }
+
+    pub fn inventories(&self) -> Option<&Inventories> {
+        self.inventories.as_ref()
+    }
+
+    pub fn inventories_mut(&mut self) -> Option<&mut Inventories> {
+        self.inventories.as_mut()
     }
 
     /// `server_tickrate`: positions go out at this rate, between 10 and 60 per second.
@@ -202,6 +219,7 @@ impl Session {
         &mut self,
         conn: ConnectionId,
         players: &Players,
+        world: &mut World,
         server: &mut MirrorServer,
         now: f64,
     ) -> Option<Log> {
@@ -215,7 +233,15 @@ impl Session {
         } else {
             role::SPECTATOR
         };
-        self.set_role(conn, r, players, server, now, &mut rand::thread_rng());
+        self.set_role(
+            conn,
+            r,
+            players,
+            world,
+            server,
+            now,
+            &mut rand::thread_rng(),
+        );
         Some(format!("connection {conn} joined late: role {r}"))
     }
 
@@ -333,18 +359,20 @@ impl Session {
         }
         for (index, r) in assignment.roles {
             let conn = eligible[index].0;
-            self.set_role(conn, r, players, server, now, &mut rng);
+            self.set_role(conn, r, players, world, server, now, &mut rng);
             logs.push(format!("connection {conn} spawned as role {r}"));
         }
         logs
     }
 
     /// `ServerSetRole`: the spawnpoint, then `SendNewRoleInfo` to every remote player.
+    #[allow(clippy::too_many_arguments)]
     pub fn set_role(
         &mut self,
         conn: ConnectionId,
         r: i8,
         players: &Players,
+        world: &mut World,
         server: &mut MirrorServer,
         now: f64,
         rng: &mut impl Rng,
@@ -394,6 +422,10 @@ impl Session {
                 RELIABLE,
                 now,
             );
+        }
+        // InventoryItemProvider.RoleChanged: the new role's loadout.
+        if let Some(inventories) = &mut self.inventories {
+            inventories.grant_loadout(conn, r, players, world, server, now);
         }
         // PlayerStats: ClassChanged marks every synced stat dirty; the next update sends them.
         for stat in class_changed(r, 0) {

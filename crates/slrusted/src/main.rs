@@ -26,7 +26,8 @@ use sl_auth::preauth::{
     BanDetails, Decision, Preauth, PreauthConfig, Preauthenticated, ServerView,
 };
 use sl_game::auth::{AuthSettings, Authentication, ConnectionInfo, FIXED_DELTA_TIME};
-use sl_game::doors::Doors;
+use sl_game::doors::{Doors, Interactor};
+use sl_game::inventory::{Inventories, ItemData};
 use sl_game::map::{apply_spawn_state, map_objects};
 use sl_game::objects::{SceneConfig, spawn_scene_objects};
 use sl_game::player::{PlayerConfig, PlayerFactory};
@@ -371,6 +372,11 @@ fn run() -> Result<(), Box<dyn Error>> {
         args.slots as usize,
     );
     session.set_tickrate(args.tickrate);
+    let item_data = ItemData::parse(&std::fs::read_to_string(
+        args.data.join("world/items.json"),
+    )?)?;
+    log(format!("{} keycards", item_data.keycard_permissions.len()));
+    session.set_inventories(Inventories::new(item_data));
     let mut join_order: Vec<ConnectionId> = Vec::new();
     let console = spawn_console();
 
@@ -496,9 +502,13 @@ fn run() -> Result<(), Box<dyn Error>> {
                             join_order.push(conn);
                             if !args.online {
                                 // PlayerAuthenticationManager.Start: offline players are ready clients.
-                                if let Some(l) =
-                                    session.on_ready_client(conn, &players, &mut driver.mirror, now)
-                                {
+                                if let Some(l) = session.on_ready_client(
+                                    conn,
+                                    &players,
+                                    &mut world,
+                                    &mut driver.mirror,
+                                    now,
+                                ) {
                                     log(l);
                                 }
                             }
@@ -541,9 +551,13 @@ fn run() -> Result<(), Box<dyn Error>> {
                             "{} authenticated as {:?} (connection {})",
                             j.user_id, j.nickname, j.conn
                         ));
-                        if let Some(l) =
-                            session.on_ready_client(j.conn, &players, &mut driver.mirror, now)
-                        {
+                        if let Some(l) = session.on_ready_client(
+                            j.conn,
+                            &players,
+                            &mut world,
+                            &mut driver.mirror,
+                            now,
+                        ) {
                             log(l);
                         }
                     }
@@ -555,15 +569,35 @@ fn run() -> Result<(), Box<dyn Error>> {
                     let own = players.get(conn).is_some_and(|h| h.net_id == call.net_id);
                     let role = session.role(conn).unwrap_or_default();
                     if own {
+                        let player = Interactor {
+                            position: role.position,
+                            alive: role.is_alive(),
+                            permissions: session
+                                .inventories()
+                                .map_or(0, |i| i.held_permissions(conn)),
+                        };
                         let result = doors.interact(
                             &mut world,
                             &mut driver.mirror,
                             &call.payload,
-                            role.position,
-                            role.is_alive(),
+                            player,
                             now,
                         );
                         log(format!("connection {conn}: door interaction {result:?}"));
+                    }
+                }
+                ServerEvent::Command { conn, call }
+                    if call.function_hash == Inventories::command_hash() =>
+                {
+                    let own = players.get(conn).is_some_and(|h| h.net_id == call.net_id);
+                    if own
+                        && let Some(inventories) = session.inventories_mut()
+                        && let Some((serial, item)) =
+                            inventories.select(conn, &call.payload, &players, &mut world)
+                    {
+                        log(format!(
+                            "connection {conn} holds item {item} (serial {serial})"
+                        ));
                     }
                 }
                 ServerEvent::Command { conn, call } => {

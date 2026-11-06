@@ -3,6 +3,7 @@
 pub mod auth;
 pub mod doors;
 pub mod fpc;
+pub mod inventory;
 pub mod map;
 pub mod nickname;
 pub mod objects;

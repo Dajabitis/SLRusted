@@ -159,10 +159,14 @@ def _colliders(ex, root_go) -> list[dict]:
     def walk(go, path: str, matrix, rotation):
         for comp in go.m_Component:
             reader = comp.component.deref()
-            if reader.type.name != "MonoBehaviour" or ex.script_name(reader) != SCRIPT_COLLIDER:
+            if reader.type.name != "MonoBehaviour":
                 continue
-            tree = ex.typetree(reader, SCRIPT_COLLIDER)
-            if tree is None:
+            script = ex.script_name(reader)
+            # InteractableCollider and its subclasses (door buttons are ButtonVariants).
+            if script != SCRIPT_COLLIDER and not script.startswith("Interactables.Interobjects.DoorButtons."):
+                continue
+            tree = ex.typetree(reader, script)
+            if tree is None or "ColliderId" not in tree:
                 continue
             target = None
             ref = tree.get("Target")

@@ -2,7 +2,7 @@
 //! `DoorVariant.ServerInteract` (locks, permissions, the animation cooldown) and the doors'
 //! denial RPCs.
 //!
-//! Players have no items yet, so they hold no permissions: doors that need a keycard deny.
+//! Permissions come from the keycard the player holds; bypass mode is not ported.
 
 use std::collections::HashMap;
 
@@ -54,6 +54,15 @@ struct Collider {
     /// The door component it belongs to.
     component: usize,
     point: [f32; 3],
+}
+
+/// The player interacting: where it stands, whether it is alive and the door permissions it
+/// holds (the keycard in hand).
+#[derive(Clone, Copy, Debug)]
+pub struct Interactor {
+    pub position: [f32; 3],
+    pub alive: bool,
+    pub permissions: u16,
 }
 
 /// What an interaction did, for logs.
@@ -269,17 +278,20 @@ impl Doors {
         world.send_rpc(server, call, true, RELIABLE, now);
     }
 
-    /// `CmdServerInteract(target, colliderId)` from a living first person player at `position`.
-    #[allow(clippy::too_many_arguments)]
+    /// `CmdServerInteract(target, colliderId)` from a player.
     pub fn interact(
         &mut self,
         world: &mut World,
         server: &mut MirrorServer,
         payload: &[u8],
-        position: [f32; 3],
-        alive: bool,
+        player: Interactor,
         now: f64,
     ) -> Interaction {
+        let Interactor {
+            position,
+            alive,
+            permissions,
+        } = player;
         let mut r = NetworkReader::new(payload);
         let (Ok(net_id), Ok(collider_id)) = (r.read_u32(), r.read_u8()) else {
             return Interaction::Ignored;
@@ -312,16 +324,16 @@ impl Doors {
         if distance > MAX_DISTANCE {
             return Interaction::Ignored;
         }
-        self.server_interact(world, server, net_id, component, now)
+        self.server_interact(world, server, (net_id, component), permissions, now)
     }
 
-    /// `DoorVariant.ServerInteract` for a player without permissions or bypass.
+    /// `DoorVariant.ServerInteract` for a player without bypass mode.
     fn server_interact(
         &mut self,
         world: &mut World,
         server: &mut MirrorServer,
-        net_id: u32,
-        component: usize,
+        (net_id, component): (u32, usize),
+        held: u16,
         now: f64,
     ) -> Interaction {
         let locks = self
@@ -335,8 +347,8 @@ impl Doors {
             .is_some_and(|b| b[0] != 0);
         let door = &self.doors[&(net_id, component)];
         let kind = door.kind;
-        // RequiredPermissions.CheckPermissions: players hold no permissions yet (no keycards).
-        let can_open = check_permissions(door.permissions, door.require_all, 0);
+        // RequiredPermissions.CheckPermissions with the held keycard.
+        let can_open = check_permissions(door.permissions, door.require_all, held);
         let (beep, anims) = if kind == Kind::Checkpoint {
             (CHECKPOINT_BEEP, CHECKPOINT_DENIED_ANIMS)
         } else {

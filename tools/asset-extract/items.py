@@ -41,6 +41,7 @@ def extract_items(ex) -> dict:
             "fields": {k: v for k, v in tree.items() if _is_scalar_field(k, v)},
             "pickup": _pickup(ex, reader, tree.get("PickupDropModel")),
             "keycard_extra_weight": _keycard_extra_weight(ex, reader, tree.get("<KeycardGfx>k__BackingField")),
+            "keycard_details": _keycard_details(ex, reader, tree.get("<Details>k__BackingField")),
         })
     return {"items": items}
 
@@ -70,6 +71,22 @@ def _pickup(ex, owner, ref: dict | None) -> dict | None:
         "asset_id": asset_id,
         "fields": {k: v for k, v in tree.items() if _is_scalar_field(k, v)},
     }
+
+
+def _keycard_details(ex, owner, refs: list | None) -> list[dict] | None:
+    """`KeycardItem.Details`: each detail's script and serialized fields (levels of
+    PredefinedPermsDetail give the keycard's door permissions)."""
+    if refs is None:
+        return None
+    details = []
+    for ref in refs:
+        if not ref or ref["m_PathID"] == 0:
+            continue
+        reader = ex.pptr(owner, ref).deref()
+        script = ex.script_name(reader)
+        tree = ex.typetree(reader, script) or {}
+        details.append({"script": script, "fields": {k: v for k, v in tree.items() if _is_scalar_field(k, v)}})
+    return details
 
 
 def _keycard_extra_weight(ex, owner, ref: dict | None) -> float | None:

@@ -60,9 +60,10 @@ player list title (`--title`, red "SL: Rusted" by default), the lobby countdown 
 start (`forcestart` in the console), round start roles for humans (Class-D, guards, scientists)
 with their spawnpoints, role sync, player stats (health...), and movement relay between players
 (client positions are trusted; the server-side motor is not ported). Console commands:
-`forcestart` (`fs`), `players`, `quit`. Doors open and close (players have no keycards yet:
-doors that need one deny with a beep). Not yet: SCP roles, items, lockers, elevators, other
-interactables.
+`forcestart` (`fs`), `players`, `quit`. Starting loadouts (scientists, guards), selecting items,
+and doors opened by their buttons or panels with the keycard in hand (doors that need more deny
+with a beep). Not yet: SCP roles, item behaviour (firearms, medical items...), pickups, lockers,
+elevators, other interactables.
 
 ## Oracle plugin
 
@@ -113,6 +114,7 @@ Tests that need locally generated data are skipped when it is absent:
   the other; room objects' spawn transforms (StaticBaker extraction) match the oracle.
 - `sl-game` opens, closes and gets denied by doors of a generated facility (distance to the
   interactable collider, animation cooldown, permissions, denial RPCs).
+- `sl-game` gives a guard its loadout on round start and opens a keycard door with it.
 - `slrusted` starts the server binary offline and joins it with a LiteNetLib client (preauth
   challenge, scene and seed, Ready/AddPlayer, spawns), then starts the round from the console
   and checks the player's role and its waypoint-relative position.

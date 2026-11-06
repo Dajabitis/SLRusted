@@ -4,7 +4,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use mirror_proto::{Message, NetworkWriter, function_hash, unbatch};
-use sl_game::doors::{Doors, Interaction};
+use sl_game::doors::{Doors, Interaction, Interactor};
+use sl_game::inventory::level_permissions;
 use sl_game::map::{apply_spawn_state, map_objects};
 use sl_mapgen::{MapGenData, MapGenerator};
 use sl_net::world::{NetObject, World};
@@ -57,8 +58,11 @@ fn doors_open_close_and_deny() {
             &mut world,
             &mut server,
             &command(door, collider),
-            near,
-            true,
+            Interactor {
+                position: near,
+                alive: true,
+                permissions: 0
+            },
             1.0
         ),
         Interaction::Opened(door)
@@ -69,8 +73,11 @@ fn doors_open_close_and_deny() {
             &mut world,
             &mut server,
             &command(door, collider),
-            near,
-            true,
+            Interactor {
+                position: near,
+                alive: true,
+                permissions: 0
+            },
             1.1
         ),
         Interaction::Ignored
@@ -81,8 +88,11 @@ fn doors_open_close_and_deny() {
             &mut world,
             &mut server,
             &command(door, collider),
-            near,
-            true,
+            Interactor {
+                position: near,
+                alive: true,
+                permissions: 0
+            },
             3.0
         ),
         Interaction::Closed(door)
@@ -95,8 +105,11 @@ fn doors_open_close_and_deny() {
             &mut world,
             &mut server,
             &command(door, collider),
-            far,
-            true,
+            Interactor {
+                position: far,
+                alive: true,
+                permissions: 0
+            },
             5.0
         ),
         Interaction::Ignored
@@ -106,8 +119,11 @@ fn doors_open_close_and_deny() {
             &mut world,
             &mut server,
             &command(door, collider),
-            near,
-            false,
+            Interactor {
+                position: near,
+                alive: false,
+                permissions: 0
+            },
             5.0
         ),
         Interaction::Ignored
@@ -129,8 +145,11 @@ fn doors_open_close_and_deny() {
             &mut world,
             &mut server,
             &command(locked, collider),
-            point,
-            true,
+            Interactor {
+                position: point,
+                alive: true,
+                permissions: 0
+            },
             7.0
         ),
         Interaction::Denied(locked)
@@ -151,4 +170,19 @@ fn doors_open_close_and_deny() {
         )),
         "{rpcs:?}"
     );
+
+    // With the guard's keycard in hand (containment level one) the same door opens.
+    let guard = level_permissions(1, 1, 1);
+    let opened = doors.interact(
+        &mut world,
+        &mut server,
+        &command(locked, collider),
+        Interactor {
+            position: point,
+            alive: true,
+            permissions: guard,
+        },
+        9.0,
+    );
+    assert_eq!(opened, Interaction::Opened(locked));
 }
