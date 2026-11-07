@@ -1035,6 +1035,7 @@ dependencies = [
  "sl-crypto",
  "sl-mapgen",
  "sl-net",
+ "sl-physics",
  "sl-proto",
  "thiserror",
  "unicode-general-category",
@@ -1061,6 +1062,12 @@ dependencies = [
 [[package]]
 name = "sl-physics"
 version = "0.1.0"
+dependencies = [
+ "base64",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
 
 [[package]]
 name = "sl-plugin-api"
@@ -1110,6 +1117,7 @@ dependencies = [
  "sl-game",
  "sl-mapgen",
  "sl-net",
+ "sl-physics",
  "sl-proto",
 ]
 

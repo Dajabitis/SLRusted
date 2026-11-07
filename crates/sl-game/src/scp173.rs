@@ -2,15 +2,16 @@
 //! the blink it may teleport with while observed (`Scp173BlinkTimer`, `Scp173TeleportAbility`),
 //! the neck snap (`Scp173SnapAbility`), breakneck speeds and its sounds.
 //!
-//! There is no collision world yet: line of sight is not checked (walls do not hide SCP-173), a
-//! teleport lands on the floor height SCP-173 stands on, and hits are tested against upright
-//! capsules instead of hitboxes. The tantrum needs the floor below and the `Stained` effect, so
-//! it is not ported.
+//! Line of sight, the teleport destination and what a snap hits are checked against the
+//! collision world (`sl-physics`); without one (no colliders.json) walls do not hide SCP-173 and
+//! a teleport lands on the floor height it stands on. Player hitboxes are upright capsules. The
+//! tantrum needs the `Stained` effect, so it is not ported.
 
 use std::collections::HashSet;
 
 use mirror_proto::{NetworkReader, NetworkWriter, ReadError};
 use sl_net::ConnectionId;
+use sl_physics::PhysicsWorld;
 
 use crate::fpc::read_player_id;
 use crate::geometry::{
@@ -39,6 +40,8 @@ pub fn x_screen_edge(aspect_ratio: f32) -> f32 {
     (tan * aspect).atan() * 57.29578
 }
 
+/// `Scp173ObserversTracker.WidthMultiplier`.
+const WIDTH_MULTIPLIER: f32 = 0.2;
 /// `VisionInformation.SameFloorDistanceThreshold`.
 const SAME_FLOOR: f32 = 50.0;
 /// Surface positions are above the facility zones (the surface room is at y 300).
@@ -65,6 +68,52 @@ const HITBOX_MARGIN: f32 = 0.15;
 const RECHARGE_TIME: f64 = 40.0;
 const STARE_LIMIT: f32 = 10.0;
 const MINIMAL_TIME: f32 = 1.0;
+
+/// `Scp173MovementModule` teleport checks.
+const RAYCAST_FLOOR_HEIGHT: f32 = 3.6;
+const RAYCAST_CEIL_HEIGHT: f32 = 3.6 * 2.0;
+const RAYCAST_PILOT_RADIUS: f32 = 0.025;
+const RAYCAST_FLOOR_DOT: f32 = 0.15;
+const RAYCAST_STABILITY_RADIUS_RATIO: f32 = 0.5;
+const RAYCAST_STABILITY_DISTANCE: f32 = 0.6;
+
+/// The collision world with the layer masks SCP-173 queries.
+#[derive(Clone, Copy)]
+pub struct Collisions<'a> {
+    pub world: &'a PhysicsWorld,
+    /// `VisionInformation.VisionLayerMask`.
+    vision: u32,
+    /// `Scp173MovementModule.TpMask`: what collides with players.
+    teleport: u32,
+    /// `PlayerRolesUtils.AttackMask`.
+    attack: u32,
+    /// `Scp173SnapAbility.SnapMask` without the hitboxes (players are tested separately).
+    snap: u32,
+}
+
+impl<'a> Collisions<'a> {
+    pub fn new(world: &'a PhysicsWorld) -> Self {
+        let l = &world.layers;
+        let teleport = l
+            .index("Player")
+            .map_or(l.mask(&["Default"]), |p| l.colliding_with(p));
+        Self {
+            world,
+            vision: l.mask(&["Door", "Default"]),
+            teleport,
+            attack: l.mask(&["Default", "Door", "Glass"]),
+            snap: l.mask(&["Default", "Glass", "Door"]),
+        }
+    }
+}
+
+/// What SCP-173's checks run against.
+#[derive(Clone, Copy)]
+pub struct Context<'a> {
+    pub waypoints: &'a Waypoints,
+    pub collisions: Option<Collisions<'a>>,
+    pub now: f64,
+}
 
 /// `CmdTeleportData.WantsToTeleport` (`Aiming` is 1).
 const WANTS_TO_TELEPORT: u8 = 2;
@@ -369,9 +418,28 @@ impl Scp173 {
     }
 
     /// `IsObservedBy`: whether the viewer's camera has SCP-173 in view (`VisionInformation`
-    /// without fog and line of sight) and one of the reference points is unobstructed (always,
-    /// with no collision world).
-    fn is_observed_by(&self, p: &Scp173Params, me: Vec3, viewer: &Viewer) -> bool {
+    /// without fog and line of sight) and one of the reference points is unobstructed both ways.
+    fn is_observed_by(&self, p: &Scp173Params, ctx: &Context, me: Vec3, viewer: &Viewer) -> bool {
+        if !Self::in_view(p, me, viewer) {
+            return false;
+        }
+        let Some(c) = ctx.collisions else {
+            return true;
+        };
+        let cam = viewer.camera.position;
+        let right = viewer.camera.right();
+        p.reference_points.iter().any(|r| {
+            let point = add(
+                add(me, scale(right, r[0] * WIDTH_MULTIPLIER)),
+                [0.0, r[1], 0.0],
+            );
+            !c.world.linecast(point, cam, c.vision) && !c.world.linecast(me, point, c.vision)
+        })
+    }
+
+    /// `VisionInformation.GetVisionInformation(...).IsLooking` without line of sight and
+    /// darkness.
+    fn in_view(p: &Scp173Params, me: Vec3, viewer: &Viewer) -> bool {
         let mut max_distance = p.max_view_distance;
         if me[1] > SURFACE_MIN_Y {
             max_distance *= 2.0;
@@ -399,11 +467,12 @@ impl Scp173 {
     pub fn update_observers(
         &mut self,
         p: &Scp173Params,
+        ctx: &Context,
         me: Vec3,
         viewers: &[Viewer],
-        now: f64,
         out: &mut Vec<Action>,
     ) {
+        let now = ctx.now;
         let mut count = self.current_observers;
         for v in viewers {
             if !is_enemy_of_scps(v.team) || !v.fpc {
@@ -412,7 +481,7 @@ impl Scp173 {
                 }
                 continue;
             }
-            let looking = self.is_observed_by(p, me, v);
+            let looking = self.is_observed_by(p, ctx, me, v);
             let known = self.observers.contains(&v.conn);
             if looking && !known {
                 self.observers.insert(v.conn);
@@ -460,12 +529,13 @@ impl Scp173 {
     pub fn update(
         &mut self,
         p: &Scp173Params,
+        ctx: &Context,
         me: &Me,
         viewers: &[Viewer],
-        now: f64,
     ) -> Vec<Action> {
+        let now = ctx.now;
         let mut out = Vec::new();
-        self.update_observers(p, me.position, viewers, now, &mut out);
+        self.update_observers(p, ctx, me.position, viewers, &mut out);
         out.push(Action::Rpc {
             index: p.observers,
             payload: vec![self.current_observers.clamp(0, 255) as u8],
@@ -485,23 +555,22 @@ impl Scp173 {
     }
 
     /// A `SubroutineMessage` from SCP-173's owner.
-    #[allow(clippy::too_many_arguments)]
     pub fn on_command(
         &mut self,
         p: &Scp173Params,
+        ctx: &Context,
         index: u8,
         payload: &[u8],
         me: &Me,
         viewers: &[Viewer],
-        waypoints: &Waypoints,
-        now: f64,
     ) -> Result<Vec<Action>, ReadError> {
+        let now = ctx.now;
         let mut r = NetworkReader::new(payload);
         let mut out = Vec::new();
         if index == p.teleport {
-            self.on_teleport(p, &mut r, me, viewers, waypoints, now, &mut out)?;
+            self.on_teleport(p, ctx, &mut r, me, viewers, &mut out)?;
         } else if index == p.snap {
-            self.on_snap(p, &mut r, me, viewers, waypoints, now, &mut out)?;
+            self.on_snap(p, ctx, &mut r, me, viewers, &mut out)?;
         } else if index == p.breakneck {
             if self.breakneck_active() {
                 if self.breakneck_elapsed(now) >= MINIMAL_TIME {
@@ -514,17 +583,16 @@ impl Scp173 {
         Ok(out)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn on_teleport(
         &mut self,
         p: &Scp173Params,
+        ctx: &Context,
         r: &mut NetworkReader,
         me: &Me,
         viewers: &[Viewer],
-        waypoints: &Waypoints,
-        now: f64,
         out: &mut Vec<Action>,
     ) -> Result<(), ReadError> {
+        let (now, waypoints) = (ctx.now, ctx.waypoints);
         let cmd = r.read_u8()?;
         self.cmd_data = cmd;
         if cmd & WANTS_TO_TELEPORT == 0 {
@@ -548,7 +616,7 @@ impl Scp173 {
         let distance = r.read_f32()?;
         // TryBlink.
         let max = distance.clamp(0.0, self.effective_blink_distance());
-        let Some(ground) = self.teleport_position(p, me.position, rotation, max) else {
+        let Some(ground) = self.teleport_position(p, ctx, me.position, rotation, max) else {
             return Ok(());
         };
         let position = add(ground, [0.0, p.height / 2.0, 0.0]);
@@ -556,7 +624,7 @@ impl Scp173 {
         let before = self.current_observers;
         out.push(Action::Teleport(position));
         self.initial_stop_time = now;
-        self.update_observers(p, position, viewers, now, out);
+        self.update_observers(p, ctx, position, viewers, out);
         if before == self.current_observers {
             out.push(self.blink_rpc(p));
         }
@@ -586,7 +654,10 @@ impl Scp173 {
         let mut bounds = victim.recent;
         bounds.encapsulate(add(victim.position, [0.0, KILL_HEIGHT / 2.0, 0.0]));
         bounds.encapsulate(add(victim.position, [0.0, -KILL_HEIGHT / 2.0, 0.0]));
-        if bounds.sqr_distance(position) <= KILL_RADIUS_SQR {
+        let blocked = ctx
+            .collisions
+            .is_some_and(|c| c.world.linecast(ground, victim.position, c.attack));
+        if bounds.sqr_distance(position) <= KILL_RADIUS_SQR && !blocked {
             out.push(Action::Kill(victim.conn));
             out.push(Action::Hitmarker);
             out.push(self.sound(p, Sound::Snap, position, waypoints));
@@ -594,18 +665,21 @@ impl Scp173 {
         Ok(())
     }
 
-    /// `TryGetTeleportPos` without collisions: the camera ray of `max` metres ends on the floor
-    /// SCP-173 stands on (or lower, where the ray goes down), backing off from what it hit.
-    /// Returns the ground point.
+    /// `TryGetTeleportPos`: the ground point SCP-173 lands on, looking along `rotation` for up
+    /// to `max` metres.
     fn teleport_position(
         &self,
         p: &Scp173Params,
+        ctx: &Context,
         position: Vec3,
         rotation: [f32; 4],
         max: f32,
     ) -> Option<Vec3> {
         let camera = add(position, [0.0, p.height / 2.0 - p.radius + 0.088, 0.0]);
         let forward = normalized(rotate(normalize_quaternion(rotation), [0.0, 0.0, 1.0]));
+        if let Some(c) = ctx.collisions {
+            return Self::check_teleport_position(p, c, camera, forward, max);
+        }
         let feet = position[1] - p.height / 2.0;
         // The client adds ClientDistanceAddition to the distance of its own hit.
         let hit_something = max + 1e-3 < self.effective_blink_distance();
@@ -628,17 +702,62 @@ impl Scp173 {
         Some(ground)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// `TryGetTeleportPos` and `CheckTeleportPosition` against the collision world: the ground
+    /// point for a camera looking along `forward`, if SCP-173 fits there.
+    pub fn check_teleport_position(
+        p: &Scp173Params,
+        c: Collisions,
+        camera: Vec3,
+        forward: Vec3,
+        max: f32,
+    ) -> Option<Vec3> {
+        let w = c.world;
+        let mask = c.teleport;
+        let (point, normal) = match w.sphere_cast(camera, RAYCAST_PILOT_RADIUS, forward, max, mask)
+        {
+            Some(hit) => (hit.point, hit.normal),
+            None => (add(camera, scale(forward, max)), [0.0, 1.0, 0.0]),
+        };
+        let radius = p.radius;
+        let offset = radius * CC_RADIUS_MULTIPLIER;
+        let center = add(point, scale(normal, offset));
+        if w.check_sphere(center, radius, mask) {
+            return None;
+        }
+        if w.raycast(point, normal, offset, mask).is_some() {
+            return None;
+        }
+        let down = [0.0, -1.0, 0.0];
+        let floor = w.sphere_cast(center, radius, down, RAYCAST_FLOOR_HEIGHT, mask)?;
+        w.sphere_cast(
+            center,
+            radius * RAYCAST_STABILITY_RADIUS_RATIO,
+            down,
+            floor.distance + RAYCAST_STABILITY_DISTANCE,
+            mask,
+        )?;
+        if floor.normal[1] < RAYCAST_FLOOR_DOT {
+            return None;
+        }
+        let ceiling = w
+            .sphere_cast(center, radius, [0.0, 1.0, 0.0], RAYCAST_CEIL_HEIGHT, mask)
+            .map_or(add(center, [0.0, RAYCAST_CEIL_HEIGHT, 0.0]), |h| h.point);
+        if (floor.point[1] - ceiling[1]).abs() < p.height {
+            return None;
+        }
+        Some(add(floor.point, scale(add(floor.normal, down), radius)))
+    }
+
     fn on_snap(
         &mut self,
         p: &Scp173Params,
+        ctx: &Context,
         r: &mut NetworkReader,
         me: &Me,
         viewers: &[Viewer],
-        waypoints: &Waypoints,
-        _now: f64,
         out: &mut Vec<Action>,
     ) -> Result<(), ReadError> {
+        let waypoints = ctx.waypoints;
         let target = read_player_id(r)?;
         if self.is_observed() || self.breakneck_active() {
             return Ok(());
@@ -661,7 +780,13 @@ impl Scp173 {
             [0.0, p.height / 2.0 - p.radius + 0.088, 0.0],
         );
         let forward = normalized(rotate(rotation, [0.0, 0.0, 1.0]));
-        // TryHitTarget: the first player body within SnapRayDistance.
+        // TryHitTarget: the first player body within SnapRayDistance, unless something is closer.
+        let wall = ctx.collisions.and_then(|c| {
+            c.world
+                .raycast(camera, forward, SNAP_RAY_DISTANCE, c.snap)
+                .map(|h| h.distance)
+        });
+        let reach = wall.unwrap_or(SNAP_RAY_DISTANCE);
         let mut best: Option<(f32, &Viewer)> = None;
         for v in viewers.iter().filter(|v| v.fpc && v.team != 5) {
             let center = if v.conn == target.conn {
@@ -672,7 +797,7 @@ impl Scp173 {
             if let Some(d) = ray_capsule(
                 camera,
                 forward,
-                SNAP_RAY_DISTANCE,
+                reach,
                 center,
                 v.height / 2.0,
                 v.radius + HITBOX_MARGIN,
@@ -695,6 +820,16 @@ impl Scp173 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    static W: std::sync::LazyLock<Waypoints> = std::sync::LazyLock::new(Waypoints::default);
+
+    fn ctx(waypoints: &Waypoints, now: f64) -> Context<'_> {
+        Context {
+            waypoints,
+            collisions: None,
+            now,
+        }
+    }
 
     fn params() -> Scp173Params {
         Scp173Params {
@@ -750,7 +885,7 @@ mod tests {
         };
         // Facing SCP-173 (+z), then turned away.
         let facing = viewer(5, [0.0, 0.0, 0.0], 0.0);
-        let actions = s.update(&p, &me, std::slice::from_ref(&facing), 1.0);
+        let actions = s.update(&p, &ctx(&W, 1.0), &me, std::slice::from_ref(&facing));
         assert!(s.is_observed());
         assert!(
             actions
@@ -760,28 +895,27 @@ mod tests {
         assert!(!s.blink_ready(1.0));
         assert!(s.blink_ready(4.0));
         let away = viewer(5, [0.0, 0.0, 0.0], 180.0);
-        s.update(&p, &me, &[away], 5.0);
+        s.update(&p, &ctx(&W, 5.0), &me, &[away]);
         assert!(!s.is_observed());
         // Two seconds of sustain after the last look.
         assert!(s.blink_ready(6.0));
         assert!(!s.blink_ready(7.5));
         // Out of range.
         let far = viewer(5, [0.0, 0.0, -30.0], 0.0);
-        s.update(&p, &me, &[far], 8.0);
+        s.update(&p, &ctx(&W, 8.0), &me, &[far]);
         assert!(!s.is_observed());
         // Spectators do not count.
         let dead = Viewer {
             team: 5,
             ..viewer(5, [0.0, 0.0, 0.0], 0.0)
         };
-        s.update(&p, &me, &[dead], 9.0);
+        s.update(&p, &ctx(&W, 9.0), &me, &[dead]);
         assert!(!s.is_observed());
     }
 
     #[test]
     fn teleport_kills_a_target_next_to_the_landing() {
         let p = params();
-        let w = Waypoints::default();
         let mut s = Scp173::spawn(0.0);
         let start = [0.0, 0.9, 0.0];
         let me = Me {
@@ -791,7 +925,7 @@ mod tests {
         };
         // The victim stands 5 m ahead, looking at SCP-173.
         let victim = viewer(5, [0.0, 0.9, 5.0], 180.0);
-        s.update(&p, &me, std::slice::from_ref(&victim), 1.0);
+        s.update(&p, &ctx(&W, 1.0), &me, std::slice::from_ref(&victim));
         let mut cmd = NetworkWriter::new();
         cmd.write_u8(WANTS_TO_TELEPORT)
             .write_f32(0.0)
@@ -803,12 +937,11 @@ mod tests {
         let out = s
             .on_command(
                 &p,
+                &ctx(&W, 4.5),
                 p.teleport,
                 cmd.as_bytes(),
                 &me,
                 std::slice::from_ref(&victim),
-                &w,
-                4.5,
             )
             .unwrap();
         let landed = out.iter().find_map(|a| match a {
@@ -824,7 +957,6 @@ mod tests {
     #[test]
     fn snap_hits_the_body_in_front() {
         let p = params();
-        let w = Waypoints::default();
         let mut s = Scp173::spawn(0.0);
         let start = [0.0, 0.9, 0.0];
         let me = Me {
@@ -841,21 +973,20 @@ mod tests {
         let out = s
             .on_command(
                 &p,
+                &ctx(&W, 1.0),
                 p.snap,
                 cmd.as_bytes(),
                 &me,
                 std::slice::from_ref(&victim),
-                &w,
-                1.0,
             )
             .unwrap();
         assert!(out.contains(&Action::Kill(5)));
         // Not while observed.
         let mut watched = Scp173::spawn(0.0);
         let facing = viewer(5, [0.0, 0.9, 1.0], 180.0);
-        watched.update(&p, &me, std::slice::from_ref(&facing), 1.0);
+        watched.update(&p, &ctx(&W, 1.0), &me, std::slice::from_ref(&facing));
         let out = watched
-            .on_command(&p, p.snap, cmd.as_bytes(), &me, &[facing], &w, 1.0)
+            .on_command(&p, &ctx(&W, 1.0), p.snap, cmd.as_bytes(), &me, &[facing])
             .unwrap();
         assert!(out.is_empty());
     }
@@ -863,7 +994,6 @@ mod tests {
     #[test]
     fn breakneck_toggles_after_recharging() {
         let p = params();
-        let w = Waypoints::default();
         let mut s = Scp173::spawn(0.0);
         let me = Me {
             player_id: 1,
@@ -871,16 +1001,16 @@ mod tests {
             recent: Bounds::point([0.0; 3]),
         };
         assert!(
-            s.on_command(&p, p.breakneck, &[], &me, &[], &w, 10.0)
+            s.on_command(&p, &ctx(&W, 10.0), p.breakneck, &[], &me, &[])
                 .unwrap()
                 .is_empty()
         );
         let on = s
-            .on_command(&p, p.breakneck, &[], &me, &[], &w, 40.0)
+            .on_command(&p, &ctx(&W, 40.0), p.breakneck, &[], &me, &[])
             .unwrap();
         assert!(s.breakneck_active());
         assert_eq!(on.len(), 2);
-        s.on_command(&p, p.breakneck, &[], &me, &[], &w, 41.5)
+        s.on_command(&p, &ctx(&W, 41.5), p.breakneck, &[], &me, &[])
             .unwrap();
         assert!(!s.breakneck_active());
     }

@@ -26,12 +26,12 @@ pub struct MapObject {
     pub world_rotation: [f32; 4],
     /// Room prefab and path, or connector prefab.
     pub source: String,
-    /// The prefab instance the object belongs to (a room, or the connector itself) and the
-    /// hierarchy path of the object's parent in it: with a component's own path this names the
-    /// component instance, which nested identities share.
-    instance: usize,
+    /// The prefab instance the object belongs to: a room (its index in `Facility::rooms`) or a
+    /// connector (the room count + its index in `Facility::connectors`). With a component's own
+    /// path this names the component instance, which nested identities share.
+    pub instance: usize,
     /// Hierarchy path of the object in its instance.
-    path: String,
+    pub path: String,
     pub template: ObjectTemplate,
 }
 

@@ -18,9 +18,9 @@ emulates it.
 
 | Path | What |
 |---|---|
-| `crates/` | Rust workspace (see PLAN.md §3.2). Implemented so far: `litenet` (LiteNetLib transport, interoperable with the game's), `sl-auth` (preauthentication, Central Server token key, player authentication, encrypted channel), `sl-crypto` (ECDSA, ECDH and AES-GCM as the game's BouncyCastle code), `mirror-proto` (Mirror serialization, batching, message ids), `sl-net` (Mirror server over the LiteNetLib host), `sl-world` (item templates), `sl-mapgen` (facility layout: rooms, their networked objects and room connectors, matching the official server) |
+| `crates/` | Rust workspace (see PLAN.md §3.2). Implemented so far: `litenet` (LiteNetLib transport, interoperable with the game's), `sl-auth` (preauthentication, Central Server token key, player authentication, encrypted channel), `sl-crypto` (ECDSA, ECDH and AES-GCM as the game's BouncyCastle code), `mirror-proto` (Mirror serialization, batching, message ids), `sl-net` (Mirror server over the LiteNetLib host), `sl-world` (item templates), `sl-mapgen` (facility layout: rooms, their networked objects and room connectors, matching the official server), `sl-physics` (the collision world of rooms and connectors with `Physics`-style raycasts, linecasts, sphere casts and overlaps by layer mask; door panels follow door states) |
 | `tools/schema-extract` | C#/Mono.Cecil: game DLLs → `data/schema/schema.json` (messages, ids, SyncVars, RPC hashes, enums) |
-| `tools/asset-extract` | Python/UnityPy: game assets → `data/world/` (scene identities, network prefabs, rooms, `mapgen.json` with atlases and generator settings, `items.json` with item templates, `identities.json` with the NetworkBehaviours and serialized SyncVar values of every networked object; `extract.py ... identities` runs only that step) |
+| `tools/asset-extract` | Python/UnityPy: game assets → `data/world/` (scene identities, network prefabs, rooms, `mapgen.json` with atlases and generator settings, `items.json` with item templates, `colliders.json` with the colliders of rooms and room connectors (meshes, primitives, the surface terrain, layers and the collision matrix; `extract.py ... colliders` redoes it with mapgen.json), `identities.json` with the NetworkBehaviours and serialized SyncVar values of every networked object; `extract.py ... identities` runs only that step) |
 | `tools/oracle-plugin` | LabApi plugin for the **official** server: dumps generated maps and the item templates for differential tests |
 | `tools/litenet-harness` | Runs pieces of the game's own code (LiteNetLib, cryptography, NetDataWriter, Mirror serialization) as references for `litenet`, `sl-crypto`, `sl-auth` and `mirror-proto` |
 | `tools/random-vectors` | Generates `System.Random` reference vectors from the real .NET runtime |
@@ -73,8 +73,9 @@ with a beep), SCPs at round start (SCP-173, 106, 049, 096 and 939: selection by 
 preferences, spawnpoints, health and hume shield). SCP-173's abilities: observers freeze it
 (view angle per the client's aspect ratio), the blink and its teleport, the neck snap and the
 teleport kill, breakneck speeds; a kill turns the victim into a spectator with the death screen and
-leaves a ragdoll. There are no collisions yet, so walls do not hide SCP-173, a teleport lands on
-the floor height it stands on, and hits use capsules instead of hitboxes; the tantrum is missing.
+leaves a ragdoll. Walls and closed doors hide SCP-173 and the teleport finds its landing like the
+game (the collision world, built in the background at start); player hitboxes are capsules and
+the tantrum is missing.
 Not yet: the other SCPs' abilities, SCP-079, damage other than SCP kills, item behaviour
 (firearms, medical items...), pickups, lockers, elevators, other interactables.
 
@@ -128,6 +129,8 @@ Tests that need locally generated data are skipped when it is absent:
 - `sl-game` opens, closes and gets denied by doors of a generated facility (distance to the
   interactable collider, animation cooldown, permissions, denial RPCs).
 - `sl-game` gives a guard its loadout on round start and opens a keycard door with it.
+- `sl-game` builds the collision world of a generated facility: floors under the spawnpoints,
+  walls around them, door panels, and SCP-173 finding teleport destinations.
 - `slrusted` starts the server binary offline and joins it with a LiteNetLib client (preauth
   challenge, scene and seed, Ready/AddPlayer, spawns), then starts the round from the console
   and checks the player's role and its waypoint-relative position.

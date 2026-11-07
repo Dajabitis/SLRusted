@@ -191,6 +191,7 @@ def extract_connectors(ex) -> list[dict]:
         tree = ex.typetree(reader, ex.script_name(reader))
         go = reader.read().m_GameObject.read()
         asset_id, is_door = _asset_id_and_door(ex, go)
+        ex.connector_game_objects[go.m_Name] = go
         data = tree["SpawnData"]
         result.append({
             "prefab": go.m_Name,
@@ -248,6 +249,7 @@ def _room(ex, owner, ref: dict, rooms: dict[str, dict], scenarios: dict[str, dic
         raise RuntimeError(f"room {go.m_Name} has no RoomIdentifier; components: {seen}")
 
     h = _hierarchy(ex, go)
+    ex.room_game_objects[key] = go
     rooms[key] = {}  # reserve before recursing into variants
     variants = [
         {"holiday": v["<Holiday>k__BackingField"], "room": _room(ex, reader, v["<Result>k__BackingField"], rooms, scenarios)}

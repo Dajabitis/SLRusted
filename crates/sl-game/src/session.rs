@@ -13,6 +13,7 @@ use serde_json::json;
 use sl_net::server::RELIABLE;
 use sl_net::world::{HOST_CONNECTION, World};
 use sl_net::{ConnectionId, MirrorServer};
+use sl_physics::PhysicsWorld;
 use sl_proto::{ObjectTemplate, Schema};
 
 use crate::damage::{
@@ -31,8 +32,8 @@ use crate::roles::{is_scp, role_name};
 use crate::round::{Round, RoundEvent};
 use crate::scp_spawner::Preferences;
 use crate::scp173::{
-    self, Action, DEFAULT_X_SCREEN_EDGE, Me, OWNER_BACKTRACKING, Recipients, Scp173, Scp173Params,
-    TARGET_BACKTRACKING, Viewer,
+    self, Action, Collisions, Context, DEFAULT_X_SCREEN_EDGE, Me, OWNER_BACKTRACKING, Recipients,
+    Scp173, Scp173Params, TARGET_BACKTRACKING, Viewer,
 };
 use crate::spawnpoints::RoleSpawnpoints;
 use crate::stats::{STAT_MESSAGE, can_receive, class_changed, write_stat};
@@ -120,6 +121,10 @@ pub struct Session {
     /// `NicknameSync.DisplayName`.
     nicknames: HashMap<ConnectionId, String>,
     ragdolls: Ragdolls,
+    /// The facility's collisions, when colliders.json is available.
+    physics: Option<PhysicsWorld>,
+    /// Door states last applied to the collision world.
+    door_states: HashMap<u32, bool>,
     /// Death screens for the spectator spawn data a player gets next.
     death_screens: HashMap<ConnectionId, Vec<u8>>,
     subroutine_id: u16,
@@ -176,6 +181,8 @@ impl Session {
             x_screen_edges: HashMap::new(),
             nicknames: HashMap::new(),
             ragdolls: Ragdolls::default(),
+            physics: None,
+            door_states: HashMap::new(),
             death_screens: HashMap::new(),
             subroutine_id: message_id(SUBROUTINE_MESSAGE),
             hitmarker_id: message_id(HITMARKER),
@@ -186,6 +193,35 @@ impl Session {
     /// Enables SCP-173's abilities.
     pub fn set_scp173(&mut self, params: Scp173Params) {
         self.scp173_params = Some(params);
+    }
+
+    /// Enables collision checks.
+    pub fn set_physics(&mut self, physics: PhysicsWorld) {
+        self.physics = Some(physics);
+    }
+
+    pub fn physics(&self) -> Option<&PhysicsWorld> {
+        self.physics.as_ref()
+    }
+
+    /// Door panels block while their door is closed: (door net id, open).
+    pub fn sync_doors(&mut self, states: impl IntoIterator<Item = (u32, bool)>) {
+        let Some(physics) = &mut self.physics else {
+            return;
+        };
+        for (net_id, open) in states {
+            if self.door_states.insert(net_id, open) != Some(open) {
+                physics.set_group_enabled(net_id, !open);
+            }
+        }
+    }
+
+    fn context(&self, now: f64) -> Context<'_> {
+        Context {
+            waypoints: &self.waypoints,
+            collisions: self.physics.as_ref().map(Collisions::new),
+            now,
+        }
     }
 
     /// Enables ragdolls.
@@ -654,12 +690,11 @@ impl Session {
         let viewers = self.viewers(conn, players, now);
         let result = s.on_command(
             &p,
+            &self.context(now),
             msg.index,
             &msg.payload,
             &me,
             &viewers,
-            &self.waypoints,
-            now,
         );
         self.scp173.insert(conn, s);
         let mut logs = Vec::new();
@@ -748,12 +783,13 @@ impl Session {
         for conn in owners {
             let me = self.me(conn, players, now);
             let viewers = self.viewers(conn, players, now);
-            let Some(s) = self.scp173.get_mut(&conn) else {
+            let Some(mut s) = self.scp173.remove(&conn) else {
                 continue;
             };
             let before = s.current_observers();
-            let actions = s.update(&p, &me, &viewers, now);
+            let actions = s.update(&p, &self.context(now), &me, &viewers);
             let after = s.current_observers();
+            self.scp173.insert(conn, s);
             if before != after {
                 logs.push(format!("SCP-173 (connection {conn}) has {after} observers"));
             }

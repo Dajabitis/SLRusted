@@ -27,6 +27,7 @@ use sl_auth::preauth::{
 };
 use sl_config::Config;
 use sl_game::auth::{AuthSettings, Authentication, ConnectionInfo, FIXED_DELTA_TIME};
+use sl_game::collision::build_collisions;
 use sl_game::damage::Ragdolls;
 use sl_game::doors::{Doors, Interactor};
 use sl_game::inventory::{Inventories, ItemData};
@@ -44,6 +45,7 @@ use sl_net::driver::{NetDriver, NetHandler, RequestAnswer};
 use sl_net::server::RELIABLE;
 use sl_net::world::World;
 use sl_net::{ConnectionId, ServerConfig, ServerEvent};
+use sl_physics::data::ColliderFile;
 use sl_proto::{Schema, Templates};
 
 const SEED_MESSAGE: &str = "MapGeneration.SeedSynchronizer+SeedMessage";
@@ -53,6 +55,40 @@ const USAGE: &str =
 
 Settings come from the config file (slrusted.toml by default, created with every setting
 documented when missing); the flags override it.";
+
+/// Builds the collision world in the background (it takes a moment); it arrives on the channel.
+fn load_collisions(
+    path: PathBuf,
+    facility: sl_mapgen::Facility,
+    owners: HashMap<(usize, String), u32>,
+) -> Option<mpsc::Receiver<sl_physics::PhysicsWorld>> {
+    if !path.exists() {
+        log("no world/colliders.json: walls do not block sight (re-run tools/asset-extract)");
+        return None;
+    }
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        let built =
+            ColliderFile::load(&path).and_then(|data| build_collisions(&data, &facility, &owners));
+        match built {
+            Ok((physics, missing)) => {
+                for m in &missing {
+                    log(format!("WARNING: no colliders for {m}"));
+                }
+                log(format!(
+                    "collision world: {} colliders, {} triangles ({} ms)",
+                    physics.instances().len(),
+                    physics.triangle_count(),
+                    started.elapsed().as_millis()
+                ));
+                let _ = tx.send(physics);
+            }
+            Err(e) => log(format!("collision world not loaded: {e}")),
+        }
+    });
+    Some(rx)
+}
 
 /// The configuration file, then command line overrides.
 fn load_config() -> Result<Config, Box<dyn Error>> {
@@ -344,10 +380,14 @@ fn run() -> Result<(), Box<dyn Error>> {
     let map_count = map.len();
     let mut anchors = Vec::new();
     let mut doors = Doors::new(schema.clone());
+    // (prefab instance, identity path) -> net id, for the door panels of the collision world.
+    let mut owners: HashMap<(usize, String), u32> = HashMap::new();
     for o in map {
+        let owner_key = (o.instance, o.path.clone());
         let has_waypoint = o.template.net_id_waypoint;
         let position = o.world_position;
         let net_id = world.spawn(&mut driver.mirror, o.object, None, now);
+        owners.insert(owner_key, net_id);
         doors.add(net_id, &o.template, o.world_position, o.world_rotation);
         if has_waypoint {
             anchors.push((net_id, position));
@@ -407,6 +447,11 @@ fn run() -> Result<(), Box<dyn Error>> {
         None => log("roles.json has no SCP-173 subroutines: re-run tools/asset-extract"),
     }
     session.set_ragdolls(Ragdolls::new(&roles, &templates));
+    let collisions = load_collisions(
+        config.world.data.join("world/colliders.json"),
+        facility.clone(),
+        owners,
+    );
     let mut join_order: Vec<ConnectionId> = Vec::new();
     let console = spawn_console();
 
@@ -736,6 +781,10 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         players.update(&mut world, now)?;
         doors.update(&mut world, (now - last_frame) as f32);
+        if let Some(physics) = collisions.as_ref().and_then(|c| c.try_recv().ok()) {
+            session.set_physics(physics);
+        }
+        session.sync_doors(doors.open_states(&world));
         last_frame = now;
         let ready_clients: Vec<(ConnectionId, String)> = join_order
             .iter()

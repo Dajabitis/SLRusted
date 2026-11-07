@@ -280,6 +280,16 @@ impl Doors {
             .collect()
     }
 
+    /// Every door object and whether it is open (any of its door components).
+    pub fn open_states(&self, world: &World) -> Vec<(u32, bool)> {
+        let mut states: HashMap<u32, bool> = HashMap::new();
+        for &key in self.doors.keys() {
+            let open = self.target_state(world, key);
+            *states.entry(key.0).or_default() |= open;
+        }
+        states.into_iter().collect()
+    }
+
     pub fn len(&self) -> usize {
         self.doors.len()
     }

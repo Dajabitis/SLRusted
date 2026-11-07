@@ -21,7 +21,10 @@ which needs data/schema/schema.json from schema-extract.
 
 Also writes roles.json: human role prefabs with their spawnpoints (roles.py).
 
-Usage: python extract.py <SCPSL_Data dir> <output dir> [identities]
+Also writes colliders.json: the collision geometry of rooms and room connectors (colliders.py),
+keyed like mapgen.json's rooms; `extract.py ... colliders` runs only these two steps.
+
+Usage: python extract.py <SCPSL_Data dir> <output dir> [identities|colliders]
 """
 
 from __future__ import annotations
@@ -41,6 +44,7 @@ from identities import extract_identities  # noqa: E402
 from items import extract_items  # noqa: E402
 from roles import extract_roles  # noqa: E402
 from mapgen import extract_mapgen  # noqa: E402
+from colliders import extract_colliders  # noqa: E402
 
 FACILITY_SCENE = "Assets/_Scenes/Facility.unity"
 PREFAB_FILES = ["sharedassets2.assets", "resources.assets"]
@@ -66,6 +70,10 @@ class Extractor:
         self.failures: collections.Counter[str] = collections.Counter()
         # IBlockStaticBatching classes (from the schema) and AutoMoveAndRotate.
         self.static_blockers: set[str] = {"UnityStandardAssets.Utility.AutoMoveAndRotate"}
+        # Prefab roots met by extract_mapgen, for colliders.py: room key -> GameObject, and
+        # connector prefab name -> GameObject.
+        self.room_game_objects: dict = {}
+        self.connector_game_objects: dict = {}
 
     # -- helpers -------------------------------------------------------------------------------
 
@@ -242,19 +250,34 @@ class Extractor:
         return value
 
 
+def write_colliders(ex, out_dir: Path) -> None:
+    colliders = extract_colliders(ex)
+    (out_dir / "colliders.json").write_text(json.dumps(colliders), encoding="utf-8")
+    count = sum(len(c) for c in colliders["prefabs"].values())
+    print(f"colliders.json     {count} colliders in {len(colliders['prefabs'])} prefabs, "
+          f"{len(colliders['meshes'])} meshes, {len(colliders['terrains'])} terrains, "
+          f"{colliders['failures']} unreadable")
+
+
 def main() -> int:
-    if len(sys.argv) not in (3, 4) or sys.argv[3:] not in ([], ["identities"]):
+    if len(sys.argv) not in (3, 4) or sys.argv[3:] not in ([], ["identities"], ["colliders"]):
         print(__doc__.strip().splitlines()[-1], file=sys.stderr)
         return 2
     data_dir, out_dir = Path(sys.argv[1]), Path(sys.argv[2])
     out_dir.mkdir(parents=True, exist_ok=True)
     ex = Extractor(data_dir)
 
+    identity_files = sorted(p.name for p in data_dir.glob("sharedassets*.assets")) + ["resources.assets"]
     scenes = ex.build_scenes()
     facility_level = f"level{scenes.index(FACILITY_SCENE)}"
     schema_path = out_dir.parent / "schema" / "schema.json"
     ex.static_blockers |= set(json.loads(schema_path.read_text(encoding="utf-8")).get("static_batching_blockers", []))
-    identity_files = sorted(p.name for p in data_dir.glob("sharedassets*.assets")) + ["resources.assets"]
+    if sys.argv[3:] == ["colliders"]:
+        # Room keys are path ids as resolved in this run: mapgen.json is rewritten with them.
+        mapgen = extract_mapgen(ex, facility_level)
+        (out_dir / "mapgen.json").write_text(json.dumps(mapgen, indent=1), encoding="utf-8")
+        write_colliders(ex, out_dir)
+        return 0
     identities = extract_identities(ex, facility_level, identity_files, schema_path)
     (out_dir / "identities.json").write_text(json.dumps(identities, indent=1), encoding="utf-8")
     behaviours = sum(len(i["behaviours"]) for i in identities["scene"] + identities["prefabs"])
@@ -271,6 +294,7 @@ def main() -> int:
     map_generation = ex.map_generation(facility_level, out_dir / "atlases")
     mapgen = extract_mapgen(ex, facility_level)
     (out_dir / "mapgen.json").write_text(json.dumps(mapgen, indent=1), encoding="utf-8")
+    write_colliders(ex, out_dir)
     items = extract_items(ex)
     (out_dir / "items.json").write_text(json.dumps(items, indent=1), encoding="utf-8")
 

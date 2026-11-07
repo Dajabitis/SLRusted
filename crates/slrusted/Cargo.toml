@@ -18,4 +18,5 @@ sl-crypto = { path = "../sl-crypto" }
 sl-game = { path = "../sl-game" }
 sl-mapgen = { path = "../sl-mapgen" }
 sl-net = { path = "../sl-net" }
+sl-physics = { path = "../sl-physics" }
 sl-proto = { path = "../sl-proto" }
