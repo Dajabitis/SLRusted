@@ -215,6 +215,9 @@ impl Peer {
             return;
         }
         let data = if self.merge_count > 1 {
+            // The outer datagram is validated before its inner packets. Reconnects
+            // (including preauth challenge retries) can use a nonzero connection number.
+            self.merge[0] = (self.merge[0] & 0x9F) | (self.connection_number << 5);
             self.merge[..1 + self.merge_pos].to_vec()
         } else {
             self.merge[3..3 + self.merge_pos - 2].to_vec()
@@ -945,6 +948,33 @@ pub enum SendError {
     NotConnected,
     #[error("packet too big for its delivery method")]
     TooBig,
+}
+
+#[cfg(test)]
+mod merged_tests {
+    use super::*;
+
+    #[test]
+    fn merged_datagram_keeps_the_connection_number() {
+        for number in 0..MAX_CONNECTION_NUMBER {
+            let mut peer = Peer::new(
+                0,
+                "127.0.0.1:7777".parse().unwrap(),
+                ConnectionState::Connected,
+                1,
+            );
+            peer.connection_number = number;
+            let mut out = VecDeque::new();
+            peer.send_user_data(Packet::new(Property::Unreliable, 1), &mut out);
+            peer.send_user_data(Packet::new(Property::Unreliable, 1), &mut out);
+            peer.send_merged(&mut out);
+            let (_, data) = out.pop_front().unwrap();
+            let packet = Packet(data);
+            assert_eq!(packet.property(), Some(Property::Merged));
+            assert_eq!(packet.connection_number(), number);
+            assert!(out.is_empty());
+        }
+    }
 }
 
 /// `AddReliablePacket`: delivers whole packets, reassembles fragments.
