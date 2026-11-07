@@ -30,6 +30,7 @@ use sl_game::auth::{AuthSettings, Authentication, ConnectionInfo, FIXED_DELTA_TI
 use sl_game::collision::build_collisions;
 use sl_game::damage::Ragdolls;
 use sl_game::doors::{Doors, Interactor};
+use sl_game::elevators::{ElevatorData, Elevators};
 use sl_game::inventory::{Inventories, ItemData};
 use sl_game::map::{apply_spawn_state, map_objects};
 use sl_game::objects::{SceneConfig, spawn_scene_objects};
@@ -397,6 +398,13 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut doors = Doors::new(schema.clone());
     // (prefab instance, identity path) -> net id, for the door panels of the collision world.
     let mut owners: HashMap<(usize, String), u32> = HashMap::new();
+    let mut elevators = match ElevatorData::load(&config.world.data.join("world/elevators.json")) {
+        Ok(data) => Elevators::new(data),
+        Err(e) => {
+            log(format!("no elevators ({e}): re-run tools/asset-extract"));
+            Elevators::default()
+        }
+    };
     for o in map {
         let owner_key = (o.instance, o.path.clone());
         let has_waypoint = o.template.net_id_waypoint;
@@ -404,11 +412,24 @@ fn run() -> Result<(), Box<dyn Error>> {
         let net_id = world.spawn(&mut driver.mirror, o.object, None, now);
         owners.insert(owner_key, net_id);
         doors.add(net_id, &o.template, o.world_position, o.world_rotation);
+        elevators.add_door(net_id, &o.template, o.world_position, o.world_rotation);
         if has_waypoint {
             anchors.push((net_id, position));
         }
     }
     let waypoints = Waypoints::from_net_ids(anchors);
+    // ElevatorManager.SpawnAllChambers, once the map is generated.
+    for w in elevators.spawn_chambers(
+        &schema,
+        &templates,
+        &mut world,
+        &mut driver.mirror,
+        &mut rand::thread_rng(),
+        now,
+    ) {
+        log(format!("WARNING: {w}"));
+    }
+    log(format!("{} elevator chambers", elevators.chamber_count()));
     log(format!(
         "generated {} rooms, spawned {map_count} map objects",
         facility.rooms.len()
@@ -453,6 +474,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         config.network.slots as usize,
     );
     session.set_tickrate(config.network.tickrate);
+    session.set_elevators(elevators);
     let item_data = ItemData::parse(&std::fs::read_to_string(
         config.world.data.join("world/items.json"),
     )?)?;
@@ -518,7 +540,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         "listening on UDP {} ({} slots, tickrate {})",
         bind, config.network.slots, config.network.tickrate
     ));
-    log("waiting for players... (console: forcestart, forceclass, give, players, help, quit)");
+    log("waiting for players... (console: forcestart, forceclass, give, tp, players, help, quit)");
 
     loop {
         if let Some(rx) = &key_updates {
@@ -530,6 +552,27 @@ fn run() -> Result<(), Box<dyn Error>> {
 
         while let Ok(line) = console.try_recv() {
             let words: Vec<&str> = line.split_whitespace().collect();
+            if let [cmd, who, to] = words[..]
+                && cmd.eq_ignore_ascii_case("tp")
+            {
+                let from = find_player(&join_order, &players, who);
+                let dest = find_player(&join_order, &players, to)
+                    .and_then(|c| session.role(c))
+                    .filter(|r| r.is_alive());
+                match (from, dest) {
+                    (None, _) => log(format!("no player {who} (see players)")),
+                    (_, None) => log(format!("player {to} is not alive")),
+                    (Some(conn), Some(r)) => {
+                        let now = driver.now();
+                        if session.teleport(conn, r.position, &mut driver.mirror, now) {
+                            log(format!("connection {conn} teleported to player {to}"));
+                        } else {
+                            log(format!("connection {conn} is not alive"));
+                        }
+                    }
+                }
+                continue;
+            }
             if let [cmd, target, item, ref rest @ ..] = words[..]
                 && cmd.eq_ignore_ascii_case("give")
                 && rest.len() <= 1
@@ -620,7 +663,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     return Ok(());
                 }
                 "help" => log(
-                    "commands: forcestart (fs), forceclass <player> <role>, give <player> <item> [ammo amount], players (list), quit (exit, stop)",
+                    "commands: forcestart (fs), forceclass <player> <role>, give <player> <item> [ammo amount], tp <player> <to player>, players (list), quit (exit, stop)",
                 ),
                 other => log(format!("unknown command: {other} (try help)")),
             }
@@ -769,6 +812,23 @@ fn run() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 ServerEvent::Command { conn, call }
+                    if call.function_hash == doors.command_hash()
+                        && call.payload.len() >= 4
+                        && session.elevator_handles(u32::from_le_bytes(
+                            call.payload[..4].try_into().unwrap(),
+                        )) =>
+                {
+                    let own = players.get(conn).is_some_and(|h| h.net_id == call.net_id);
+                    let target = u32::from_le_bytes(call.payload[..4].try_into().unwrap());
+                    if own {
+                        let moved = session.elevator_interact(conn, target, &mut world, &doors);
+                        log(format!(
+                            "connection {conn}: elevator {}",
+                            if moved { "called" } else { "not ready" }
+                        ));
+                    }
+                }
+                ServerEvent::Command { conn, call }
                     if call.function_hash == doors.command_hash() =>
                 {
                     // A command needs authority: only the player's own object.
@@ -843,6 +903,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         players.update(&mut world, now)?;
         doors.update(&mut world, (now - last_frame) as f32);
+        if let Some(l) = session.update_map(&mut world, &mut doors, now) {
+            log(l);
+        }
         if let Some(physics) = collisions.as_ref().and_then(|c| c.try_recv().ok()) {
             session.set_physics(physics);
             session.sync_doors(doors.open_states(&world));

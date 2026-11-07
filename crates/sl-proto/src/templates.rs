@@ -32,6 +32,17 @@ struct RawBehaviour {
     effects: Vec<EffectSlot>,
     #[serde(default)]
     door: Option<DoorData>,
+    #[serde(default)]
+    elevator: Option<ElevatorDoorData>,
+}
+
+/// An `ElevatorDoor`: its group and the chamber's stops, local to the door.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ElevatorDoorData {
+    pub group: i32,
+    pub target_position: [f32; 3],
+    pub top_position: [f32; 3],
+    pub bottom_position: [f32; 3],
 }
 
 /// A door's serialized settings (`DoorVariant.RequiredPermissions`, `BasicDoor._cooldownDuration`).
@@ -127,6 +138,8 @@ pub struct BehaviourTemplate {
     pub effects: Vec<EffectSlot>,
     /// Door settings, for doors.
     pub door: Option<DoorData>,
+    /// Elevator door settings.
+    pub elevator: Option<ElevatorDoorData>,
 }
 
 /// A MonoBehaviour under a PlayerEffectsController's `effectsGameObject`.
@@ -308,5 +321,6 @@ fn behaviour(
         sync_vars: names,
         effects: raw.effects.clone(),
         door: raw.door.clone(),
+        elevator: raw.elevator.clone(),
     })
 }

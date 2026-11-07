@@ -89,6 +89,13 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                             if ref and ref.get("m_PathID"):
                                 names.append(ex.pptr(reader, ref).deref().read().m_GameObject.read().m_Name)
                         entry["door"]["sub_doors"] = names
+                if script == "Interactables.Interobjects.ElevatorDoor":
+                    entry["elevator"] = {
+                        "group": tree.get("_group", 0),
+                        "target_position": [tree["_targetPosition"][k] for k in "xyz"],
+                        "top_position": [tree["_topPosition"][k] for k in "xyz"],
+                        "bottom_position": [tree["_bottomPosition"][k] for k in "xyz"],
+                    }
                 if script == SCRIPT_EFFECTS:
                     entry["effects"] = _effects(ex, ex.pptr(reader, tree["effectsGameObject"]).read())
             result.append(entry)

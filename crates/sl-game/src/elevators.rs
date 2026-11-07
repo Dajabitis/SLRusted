@@ -1,0 +1,449 @@
+//! Elevators (`ElevatorManager`, `ElevatorChamber`, `ElevatorDoor`, `ElevatorPanel`): one chamber
+//! per group that has floor doors, spawned after the map. A panel sends the door interaction
+//! command with the floor door (outside) or the chamber (inside) as its target; the chamber then
+//! closes the door it stands at, travels and opens the next one. Clients move the chamber
+//! themselves from its destination SyncVar; the server follows the same sequence for the doors
+//! and for the chamber's waypoint (`ElevatorWaypoint`), which positions inside it are relative to.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde::Deserialize;
+use serde_json::json;
+use sl_mapgen::curve::AnimationCurve;
+use sl_mapgen::data::AnimationCurveData;
+use sl_net::MirrorServer;
+use sl_net::world::World;
+use sl_proto::{ObjectTemplate, Schema, Templates};
+
+use crate::doors::Doors;
+use crate::geometry::{Vec3, add, rotate};
+use crate::objects::{instantiate, set_sync_var};
+use crate::waypoints::Waypoints;
+
+const CHAMBER: &str = "Interactables.Interobjects.ElevatorChamber";
+/// How far from a floor door or the chamber a panel can be used (panels are not extracted).
+const PANEL_REACH: f32 = 4.0;
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct ChamberData {
+    pub asset_id: u32,
+    pub object: String,
+    pub bounds_center: Vec3,
+    pub bounds_size: f32,
+    pub bounds_height: f32,
+    pub door_open_time: f32,
+    pub door_close_time: f32,
+    pub animation_time: f32,
+    pub rotation_time: f32,
+    pub lag_compensation: f32,
+    pub translation_curve: AnimationCurveData,
+    pub rotation_curve: AnimationCurveData,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct CustomChamber {
+    group: i32,
+    chamber: ChamberData,
+}
+
+/// `elevators.json` (from `tools/asset-extract`).
+#[derive(Clone, Debug, Deserialize)]
+pub struct ElevatorData {
+    default: ChamberData,
+    custom: Vec<CustomChamber>,
+}
+
+impl ElevatorData {
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    fn chamber(&self, group: i32) -> &ChamberData {
+        self.custom
+            .iter()
+            .find(|c| c.group == group)
+            .map_or(&self.default, |c| &c.chamber)
+    }
+}
+
+/// `ElevatorChamber.ElevatorSequence`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sequence {
+    StartingSequence,
+    DoorClosing,
+    MovingAway,
+    Arriving,
+    DoorOpening,
+    Ready,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FloorDoor {
+    net_id: u32,
+    /// World positions of the chamber's stop and the shaft's ends, and the door's rotation.
+    target: Vec3,
+    top: Vec3,
+    bottom: Vec3,
+    rotation: [f32; 4],
+}
+
+#[derive(Clone, Debug)]
+struct Chamber {
+    group: i32,
+    net_id: u32,
+    template: ObjectTemplate,
+    waypoint: u8,
+    data: ChamberData,
+    doors: Vec<FloorDoor>,
+    destination: usize,
+    last_set: Option<usize>,
+    last_arrived: Option<usize>,
+    queued: Option<usize>,
+    sequence: Sequence,
+    started: f64,
+    going_up: bool,
+    position: Vec3,
+    rotation: [f32; 4],
+}
+
+/// `Quaternion.Lerp`: normalized linear interpolation along the shorter arc.
+fn qlerp(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    let t = t.clamp(0.0, 1.0);
+    let d: f32 = (0..4).map(|i| a[i] * b[i]).sum();
+    let sign = if d < 0.0 { -1.0 } else { 1.0 };
+    let q: [f32; 4] = std::array::from_fn(|i| a[i] + (b[i] * sign - a[i]) * t);
+    let m = q.iter().map(|c| c * c).sum::<f32>().sqrt();
+    if m < 1e-9 { a } else { q.map(|c| c / m) }
+}
+
+fn lerp(a: Vec3, b: Vec3, t: f32) -> Vec3 {
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+}
+
+fn inverse_lerp(a: f32, b: f32, v: f32) -> f32 {
+    if a == b {
+        0.0
+    } else {
+        ((v - a) / (b - a)).clamp(0.0, 1.0)
+    }
+}
+
+fn evaluate(curve: &AnimationCurveData, t: f32) -> f32 {
+    AnimationCurve::new(curve).map_or(t, |c| c.evaluate(t))
+}
+
+impl Chamber {
+    fn ready_for_input(&self) -> bool {
+        self.sequence == Sequence::Ready && self.queued.is_none()
+    }
+
+    fn next_level(&self) -> usize {
+        (self.destination + 1) % self.doors.len()
+    }
+}
+
+/// What the server knows of the elevators.
+#[derive(Default)]
+pub struct Elevators {
+    data: Option<ElevatorData>,
+    /// Floor doors by group (`ElevatorDoor.GetDoorsForGroup`, ascending by stop height).
+    doors: BTreeMap<i32, Vec<FloorDoor>>,
+    chambers: Vec<Chamber>,
+}
+
+impl Elevators {
+    pub fn new(data: ElevatorData) -> Self {
+        Self {
+            data: Some(data),
+            ..Default::default()
+        }
+    }
+
+    /// Registers the elevator doors of a spawned map object.
+    pub fn add_door(
+        &mut self,
+        net_id: u32,
+        template: &ObjectTemplate,
+        position: Vec3,
+        rotation: [f32; 4],
+    ) {
+        for b in &template.behaviours {
+            let Some(e) = &b.elevator else {
+                continue;
+            };
+            let at = |local: [f32; 3]| add(position, rotate(rotation, local));
+            let door = FloorDoor {
+                net_id,
+                target: at(e.target_position),
+                top: at(e.top_position),
+                bottom: at(e.bottom_position),
+                rotation,
+            };
+            // ElevatorDoor.Awake: inserted before the first door with a higher stop.
+            let list = self.doors.entry(e.group).or_default();
+            let index = list
+                .iter()
+                .position(|d| door.target[1] < d.target[1])
+                .unwrap_or(list.len());
+            list.insert(index, door);
+        }
+    }
+
+    pub fn chamber_count(&self) -> usize {
+        self.chambers.len()
+    }
+
+    /// `ElevatorManager.SpawnAllChambers`: a chamber for every group with doors, in group order;
+    /// each takes the next free waypoint id (`ElevatorWaypoint.ServerAssignId`, from 1) and
+    /// `Start` picks a random floor.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_chambers(
+        &mut self,
+        schema: &Schema,
+        templates: &Templates,
+        world: &mut World,
+        server: &mut MirrorServer,
+        rng: &mut impl rand::Rng,
+        now: f64,
+    ) -> Vec<String> {
+        let mut warnings = Vec::new();
+        let Some(data) = &self.data else {
+            return warnings;
+        };
+        for (&group, doors) in &self.doors {
+            if doors.is_empty() {
+                continue;
+            }
+            let chamber = data.chamber(group).clone();
+            let Some(template) = templates.prefabs.get(&chamber.asset_id) else {
+                warnings.push(format!(
+                    "no template for elevator chamber {}",
+                    chamber.object
+                ));
+                continue;
+            };
+            let waypoint = self.chambers.len() as u8 + 1;
+            let mut object = instantiate(template);
+            object.position = template.local_position;
+            object.rotation = template.local_rotation;
+            for (name, value) in [
+                ("AssignedGroup", json!(group)),
+                ("_waypointId", json!(waypoint)),
+            ] {
+                if let Err(e) = set_sync_var(schema, template, &mut object, CHAMBER, name, value) {
+                    warnings.push(format!("elevator chamber: {e}"));
+                }
+            }
+            let net_id = world.spawn(server, object, None, now);
+            let destination = rng.gen_range(0..doors.len());
+            let first = doors[destination];
+            self.chambers.push(Chamber {
+                group,
+                net_id,
+                template: template.clone(),
+                waypoint,
+                data: chamber,
+                doors: doors.clone(),
+                destination,
+                last_set: None,
+                last_arrived: None,
+                queued: None,
+                sequence: Sequence::Ready,
+                started: now,
+                going_up: false,
+                position: first.target,
+                rotation: first.rotation,
+            });
+        }
+        // Start: the destination SyncVar of each chamber.
+        for i in 0..self.chambers.len() {
+            let level = self.chambers[i].destination;
+            self.set_destination_var(schema, world, i, level);
+        }
+        warnings
+    }
+
+    fn set_destination_var(&self, schema: &Schema, world: &mut World, index: usize, level: usize) {
+        let c = &self.chambers[index];
+        if let Some(object) = world.get_mut(c.net_id) {
+            let _ = set_sync_var(
+                schema,
+                &c.template,
+                object,
+                CHAMBER,
+                "_syncDestinationLevel",
+                json!(level),
+            );
+        }
+    }
+
+    /// The chamber a door interaction targets: a floor door's group's chamber (only while its
+    /// door is unlocked) or a chamber itself.
+    fn chamber_for(&self, net_id: u32) -> Option<(usize, Option<u32>)> {
+        if let Some(i) = self.chambers.iter().position(|c| c.net_id == net_id) {
+            return Some((i, None));
+        }
+        self.chambers
+            .iter()
+            .position(|c| c.doors.iter().any(|d| d.net_id == net_id))
+            .map(|i| (i, Some(net_id)))
+    }
+
+    /// Whether a door interaction is about an elevator.
+    pub fn handles(&self, net_id: u32) -> bool {
+        self.chamber_for(net_id).is_some()
+    }
+
+    /// `ElevatorDoor.ServerInteract` / `ElevatorChamber.ServerInteract`: the chamber goes to the
+    /// next floor when it is ready and its destination door is unlocked. Returns whether it set
+    /// off.
+    pub fn interact(
+        &mut self,
+        schema: &Schema,
+        world: &mut World,
+        doors: &Doors,
+        net_id: u32,
+        player: Vec3,
+    ) -> bool {
+        let Some((i, floor_door)) = self.chamber_for(net_id) else {
+            return false;
+        };
+        let c = &self.chambers[i];
+        let near = match floor_door {
+            Some(d) => c.doors.iter().find(|x| x.net_id == d).map(|x| x.target),
+            None => Some(c.position),
+        };
+        let Some(near) = near else {
+            return false;
+        };
+        let distance = (0..3)
+            .map(|k| (player[k] - near[k]).powi(2))
+            .sum::<f32>()
+            .sqrt();
+        if distance > PANEL_REACH {
+            return false;
+        }
+        if let Some(d) = floor_door
+            && doors.locks(world, d) != 0
+        {
+            return false;
+        }
+        if !c.ready_for_input() || doors.locks(world, c.doors[c.destination].net_id) != 0 {
+            return false;
+        }
+        let next = c.next_level();
+        self.chambers[i].destination = next;
+        self.set_destination_var(schema, world, i, next);
+        true
+    }
+
+    /// `ElevatorChamber.Update` of every chamber: the destination, the sequence and the movement;
+    /// floor doors open and close through `doors`, and the chamber waypoints follow.
+    pub fn update(
+        &mut self,
+        world: &mut World,
+        doors: &mut Doors,
+        waypoints: &mut Waypoints,
+        now: f64,
+    ) {
+        for c in &mut self.chambers {
+            // UpdateDestination.
+            if c.last_set != Some(c.destination) {
+                let dest = c.doors[c.destination];
+                match c.last_arrived {
+                    Some(last) => {
+                        doors.set_open(world, c.doors[last].net_id, false);
+                        c.going_up = c.doors[last].target[1] < dest.target[1];
+                        c.sequence = Sequence::StartingSequence;
+                        c.started = now;
+                    }
+                    None => {
+                        doors.set_open(world, dest.net_id, true);
+                        c.position = dest.target;
+                        c.rotation = dest.rotation;
+                        c.last_arrived = Some(c.destination);
+                        c.sequence = Sequence::Ready;
+                    }
+                }
+                c.last_set = Some(c.destination);
+            }
+            let elapsed = (now - c.started) as f32;
+            let lag = c.data.lag_compensation;
+            match c.sequence {
+                Sequence::StartingSequence if elapsed >= lag => {
+                    c.sequence = Sequence::DoorClosing;
+                    c.started = now;
+                }
+                Sequence::DoorClosing if elapsed >= c.data.door_close_time => {
+                    c.sequence = Sequence::MovingAway;
+                    c.started = now;
+                }
+                Sequence::MovingAway | Sequence::Arriving => {
+                    let arriving = c.sequence == Sequence::Arriving;
+                    let dest = c.doors[c.destination];
+                    let last = c.doors[c.last_arrived.unwrap_or(c.destination)];
+                    let f = (elapsed / (c.data.animation_time - lag).max(0.01)).clamp(0.0, 1.0);
+                    // UpdateRotation.
+                    let r = inverse_lerp(
+                        c.data.rotation_time,
+                        2.0 - c.data.rotation_time,
+                        if arriving { f + 1.0 } else { f },
+                    );
+                    c.rotation = qlerp(
+                        last.rotation,
+                        dest.rotation,
+                        evaluate(&c.data.rotation_curve, r),
+                    );
+                    if arriving {
+                        let from = if c.going_up { dest.bottom } else { dest.top };
+                        c.position =
+                            lerp(from, dest.target, evaluate(&c.data.translation_curve, f));
+                        if f >= 1.0 {
+                            doors.set_open(world, dest.net_id, true);
+                            c.last_arrived = Some(c.destination);
+                            c.sequence = Sequence::DoorOpening;
+                            c.started = now;
+                        }
+                    } else {
+                        let to = if c.going_up { last.top } else { last.bottom };
+                        let t = 1.0 - evaluate(&c.data.translation_curve, 1.0 - f);
+                        c.position = lerp(last.target, to, t);
+                        if f >= 1.0 {
+                            c.sequence = Sequence::Arriving;
+                            c.started = now;
+                        }
+                    }
+                }
+                Sequence::DoorOpening if elapsed >= c.data.door_open_time + lag => {
+                    c.sequence = Sequence::Ready;
+                }
+                _ => {}
+            }
+            // RelativeBounds of the chamber for its waypoint.
+            let size = [c.data.bounds_size, c.data.bounds_height, c.data.bounds_size];
+            waypoints.set_movable(
+                c.waypoint,
+                c.position,
+                c.rotation,
+                c.data.bounds_center,
+                size,
+            );
+        }
+    }
+
+    /// The floor door a chamber is headed to (or stands at), and the chamber's position.
+    pub fn chamber(&self, index: usize) -> Option<(u32, Vec3)> {
+        let c = self.chambers.get(index)?;
+        Some((c.doors[c.destination].net_id, c.position))
+    }
+
+    /// (group, sequence, destination) of every chamber, for logs and tests.
+    pub fn states(&self) -> Vec<(i32, Sequence, usize)> {
+        self.chambers
+            .iter()
+            .map(|c| (c.group, c.sequence, c.destination))
+            .collect()
+    }
+}

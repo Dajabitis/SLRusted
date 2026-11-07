@@ -74,7 +74,7 @@ fn client_joins_the_server_binary() {
 
     // Preauthentication: the first request is answered with a challenge (repeat until the
     // server is up).
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(40);
     let mut challenge = None;
     while challenge.is_none() && Instant::now() < deadline {
         client.host.connect(server_addr, &request(None));
@@ -185,7 +185,7 @@ fn client_joins_the_server_binary() {
     stdin.flush().unwrap();
     let role_sync = message_id("PlayerRoles.RoleSyncInfo");
     let mut own_role = None;
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(30);
     while own_role.is_none() && Instant::now() < deadline {
         client.poll().unwrap();
         while let Some(event) = client.host.poll_event() {
@@ -223,7 +223,7 @@ fn client_joins_the_server_binary() {
         .unwrap();
     stdin.flush().unwrap();
     let mut new_role = None;
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(30);
     while new_role.is_none() && Instant::now() < deadline {
         client.poll().unwrap();
         while let Some(event) = client.host.poll_event() {

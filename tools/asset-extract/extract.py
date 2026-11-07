@@ -21,6 +21,8 @@ which needs data/schema/schema.json from schema-extract.
 
 Also writes roles.json: human role prefabs with their spawnpoints (roles.py).
 
+Also writes elevators.json: the elevator chamber prefabs (elevators.py).
+
 Also writes colliders.json: the collision geometry of rooms and room connectors (colliders.py),
 keyed like mapgen.json's rooms; `extract.py ... colliders` runs only these two steps.
 
@@ -45,6 +47,7 @@ from items import extract_items  # noqa: E402
 from roles import extract_roles  # noqa: E402
 from mapgen import extract_mapgen  # noqa: E402
 from colliders import extract_colliders  # noqa: E402
+from elevators import extract_elevators  # noqa: E402
 
 FACILITY_SCENE = "Assets/_Scenes/Facility.unity"
 PREFAB_FILES = ["sharedassets2.assets", "resources.assets"]
@@ -295,6 +298,10 @@ def main() -> int:
     mapgen = extract_mapgen(ex, facility_level)
     (out_dir / "mapgen.json").write_text(json.dumps(mapgen, indent=1), encoding="utf-8")
     write_colliders(ex, out_dir)
+    elevators = extract_elevators(ex, facility_level)
+    (out_dir / "elevators.json").write_text(json.dumps(elevators, indent=1), encoding="utf-8")
+    print(f"elevators.json     default chamber {elevators['default']['object']}, "
+          f"{len(elevators['custom'])} custom groups")
     items = extract_items(ex)
     (out_dir / "items.json").write_text(json.dumps(items, indent=1), encoding="utf-8")
 

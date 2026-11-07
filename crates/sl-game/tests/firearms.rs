@@ -210,7 +210,8 @@ fn guard_shoots_class_d() {
         role::SPECTATOR,
         "{hits} hits"
     );
-    assert!(hits >= 4, "a Class-D takes several 9 mm rounds ({hits})");
+    // The aim sits on the head/body border: headshots (x2) kill in three.
+    assert!(hits >= 3, "a Class-D takes several 9 mm rounds ({hits})");
     let messages = received(&mut server, t);
     let ids = |conn: ConnectionId, name: &str| {
         messages

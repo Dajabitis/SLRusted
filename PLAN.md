@@ -224,7 +224,7 @@ slrusted/
 
 ### Фаза 10 — Объекты комплекса (5–6 нед.)
 - Двери (`DoorVariant`: Basic/Breakable/Pryable/Checkpoint/Elevator/Airlock), кнопки, блокировки (`DoorLockReason`), разрушение, пермишены.
-- Лифты (`ElevatorChamber`, группы, движение пассажиров через RelativePositioning).
+- Лифты (`ElevatorChamber`, группы, движение пассажиров через RelativePositioning). — *готово: кабины по группам, вызов с этажей и изнутри, последовательность дверей и движения по кривым из ассетов, точка отсчёта кабины; анимации створок и физики кабины нет*
 - Локеры/пьедесталы/шкафы, генераторы (активация → 079), workstations, Tesla gates, intercom (режимы, кулдауны, голос), SCP-914 (настройки, Processors для всех предметов/игроков), Alpha Warhead (панели, отмена, сценарии, детонация, лифт на surface), LCZ decontamination (`DecontaminationController` фазы, объявления, закрытие чекпоинтов), Pocket Dimension (выходы, rng), освещение (`RoomLight`, blackout), CASSIE/`AnnouncementSource`, `Coffee`, `DeadmanSwitch`, `FacilitySoundtrack` (серверная часть синка, если есть).
 - **Критерий:** полный раунд без SCP: решётки, генераторы, боеголовка, деконтаминация — всё синхронно с клиентом.
 

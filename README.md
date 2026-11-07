@@ -68,7 +68,7 @@ with their spawnpoints, role sync, player stats (health...), and movement relay 
 (client positions are trusted; the server-side motor is not ported). Console commands:
 `forcestart` (`fs`), `forceclass <player> <role>` (player: connection or player id from
 `players`; role: name or number), `give <player> <item> [amount]` (item: `ItemType` name or
-number; ammo takes an amount, 30 by default), `players`, `quit`. Starting loadouts (scientists, guards), selecting items,
+number; ammo takes an amount, 30 by default), `tp <player> <to player>`, `players`, `quit`. Starting loadouts (scientists, guards), selecting items,
 and doors opened by their buttons or panels with the keycard in hand (doors that need more deny
 with a beep), SCPs at round start (SCP-173, 106, 049, 096 and 939: selection by tickets and
 preferences, spawnpoints, health and hume shield). SCP-173's abilities: observers freeze it
@@ -83,8 +83,11 @@ AK, Logicer, FR-MG-0, A7): attachments (the player's preferred setup, their para
 magazine and chamber, the first draw cocking, the fire rate queue, reloading and unloading timed
 by the weapon's animation events, server hitscan from the backtracked camera with bullet spread,
 walls and damage falloff, hitmarkers and damage indicators.
+Elevators: a chamber per group, called from the floors and inside, closing and opening their
+floor doors while travelling, with positions inside the chamber relative to it. SCP-173's gate
+unlocks (and opens) 25 s into the round.
 Not yet: the other SCPs' abilities, SCP-079, the revolver, shotgun, SCP-127 and other items
-(medical items, grenades...), pickups, lockers, elevators, other interactables.
+(medical items, grenades...), pickups, lockers, other interactables.
 
 ## Oracle plugin
 
@@ -137,6 +140,7 @@ Tests that need locally generated data are skipped when it is absent:
   interactable collider, animation cooldown, permissions, denial RPCs).
 - `sl-game` gives a guard its loadout on round start and opens a keycard door with it.
 - `sl-game` has a guard shoot a Class-D dead with the FSP-9 of its loadout and reload it.
+- `sl-game` sends an elevator of a generated facility to the next floor and back to ready.
 - `sl-game` builds the collision world of a generated facility: floors under the spawnpoints,
   walls around them, door panels, and SCP-173 finding teleport destinations.
 - `slrusted` starts the server binary offline and joins it with a LiteNetLib client (preauth

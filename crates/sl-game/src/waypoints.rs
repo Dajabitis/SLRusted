@@ -1,8 +1,10 @@
 //! Relative positioning: positions travel as an offset from the closest waypoint
 //! (`RelativePosition`), so they stay precise in a 16-bit fixed point format.
 //!
-//! The waypoints here are the `NetIdWaypoint`s of spawned objects: clients number them from 32
-//! in the order of their net ids, so both sides agree on the ids without sending them.
+//! The waypoints here are the `NetIdWaypoint`s of spawned objects (clients number them from 32
+//! in the order of their net ids, so both sides agree on the ids without sending them) and the
+//! movable waypoints of elevator chambers (`ElevatorWaypoint`), whose ids are synced and which
+//! take every position inside the chamber's bounds.
 
 use mirror_proto::{NetworkReader, NetworkWriter, ReadError};
 
@@ -15,6 +17,34 @@ const ACCURACY: f32 = 256.0;
 pub struct Waypoints {
     /// (waypoint id, world position).
     list: Vec<(u8, [f32; 3])>,
+    movable: Vec<Movable>,
+}
+
+/// An `ElevatorWaypoint`: the chamber's pose and its bounds (center local to the chamber, size).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Movable {
+    id: u8,
+    position: [f32; 3],
+    rotation: [f32; 4],
+    center: [f32; 3],
+    size: [f32; 3],
+}
+
+fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+    crate::geometry::rotate(q, v)
+}
+
+fn conjugate(q: [f32; 4]) -> [f32; 4] {
+    [-q[0], -q[1], -q[2], q[3]]
+}
+
+impl Movable {
+    /// `ElevatorChamber.WorldspaceBounds.Contains`.
+    fn contains(&self, pos: [f32; 3]) -> bool {
+        let origin = crate::geometry::add(self.position, rotate(self.rotation, self.center));
+        let local = rotate(conjugate(self.rotation), crate::geometry::sub(pos, origin));
+        (0..3).all(|i| local[i].abs() <= self.size[i] / 2.0)
+    }
 }
 
 /// A `RelativePosition`.
@@ -49,7 +79,10 @@ impl Waypoints {
             .enumerate()
             .map(|(i, (_, p))| (FIRST_ID + i as u8, p))
             .collect();
-        Self { list }
+        Self {
+            list,
+            movable: Vec::new(),
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -60,8 +93,44 @@ impl Waypoints {
         self.list.is_empty()
     }
 
-    /// `new RelativePosition(worldPos)`: the closest waypoint (the last of equals), or id 0.
+    /// Places a movable waypoint (an elevator chamber).
+    pub fn set_movable(
+        &mut self,
+        id: u8,
+        position: [f32; 3],
+        rotation: [f32; 4],
+        center: [f32; 3],
+        size: [f32; 3],
+    ) {
+        let m = Movable {
+            id,
+            position,
+            rotation,
+            center,
+            size,
+        };
+        match self.movable.iter_mut().find(|x| x.id == id) {
+            Some(x) => *x = m,
+            None => self.movable.push(m),
+        }
+    }
+
+    /// `new RelativePosition(worldPos)`: the closest waypoint (the last of equals), or id 0; an
+    /// elevator chamber the position is in comes first.
     pub fn relative(&self, pos: [f32; 3]) -> RelativePosition {
+        if let Some(m) = self.movable.iter().rev().find(|m| m.contains(pos)) {
+            let local = rotate(conjugate(m.rotation), crate::geometry::sub(pos, m.position));
+            let (x, ok_x) = compress(local[0]);
+            let (y, ok_y) = compress(local[1]);
+            let (z, ok_z) = compress(local[2]);
+            return RelativePosition {
+                waypoint: m.id,
+                x,
+                y,
+                z,
+                out_of_range: !(ok_x && ok_y && ok_z),
+            };
+        }
         let mut best = (f32::MAX, None);
         for (id, p) in &self.list {
             let d: f32 = (0..3).map(|i| (pos[i] - p[i]).powi(2)).sum();
@@ -97,6 +166,9 @@ impl Waypoints {
             rel.y as f32 / ACCURACY,
             rel.z as f32 / ACCURACY,
         ];
+        if let Some(m) = self.movable.iter().find(|m| m.id == rel.waypoint) {
+            return crate::geometry::add(m.position, rotate(m.rotation, offset));
+        }
         match self.list.iter().find(|(id, _)| *id == rel.waypoint) {
             Some((_, p)) => std::array::from_fn(|i| p[i] + offset[i]),
             None => offset,

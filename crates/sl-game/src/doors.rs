@@ -283,6 +283,61 @@ impl Doors {
             .collect()
     }
 
+    /// Opens or closes every door component of an object (`NetworkTargetState`), e.g. elevator
+    /// floor doors moved by their chamber.
+    pub fn set_open(&mut self, world: &mut World, net_id: u32, open: bool) {
+        let keys: Vec<(u32, usize)> = self
+            .doors
+            .keys()
+            .copied()
+            .filter(|(n, _)| *n == net_id)
+            .collect();
+        for k in keys {
+            self.set_target_state(world, k, open);
+        }
+    }
+
+    /// `ActiveLocks` of an object's doors, combined.
+    pub fn locks(&self, world: &World, net_id: u32) -> u16 {
+        self.doors
+            .keys()
+            .filter(|(n, _)| *n == net_id)
+            .map(|k| self.locks_of(world, *k))
+            .fold(0, |a, b| a | b)
+    }
+
+    /// `Timed173PryableDoor`: after `TimeMark` (25 s) of the round the special lock is lifted,
+    /// and with SCP-173 in the round (`SmartOpen`) the door opens. Returns the doors opened.
+    pub fn unlock_timed_173(&mut self, world: &mut World, scp173_alive: bool) -> usize {
+        let keys: Vec<(u32, usize)> = self
+            .templates
+            .iter()
+            .flat_map(|(n, t)| {
+                t.behaviours
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, b)| b.script == "Interactables.Interobjects.Timed173PryableDoor")
+                    .map(move |(i, _)| (*n, i))
+            })
+            .collect();
+        let mut opened = 0;
+        for (net_id, component) in keys {
+            let locks = self.locks_of(world, (net_id, component));
+            self.set_var(
+                world,
+                net_id,
+                component,
+                "ActiveLocks",
+                (locks & !0x40).to_le_bytes().to_vec(),
+            );
+            if scp173_alive {
+                self.set_target_state(world, (net_id, component), true);
+                opened += 1;
+            }
+        }
+        opened
+    }
+
     /// Door objects whose state changed since the last call, and whether they are open now.
     pub fn take_changed(&mut self, world: &World) -> Vec<(u32, bool)> {
         let changed = std::mem::take(&mut self.changed);
@@ -330,7 +385,7 @@ impl Doors {
             .is_some_and(|b| b[0] != 0)
     }
 
-    fn locks(&self, world: &World, (net_id, component): (u32, usize)) -> u16 {
+    fn locks_of(&self, world: &World, (net_id, component): (u32, usize)) -> u16 {
         self.get_var(world, net_id, component, "ActiveLocks")
             .map_or(0, |b| u16::from_le_bytes([b[0], b[1]]))
     }
@@ -368,7 +423,7 @@ impl Doors {
             .collect();
         let any_open = doors.iter().any(|d| self.target_state(world, *d));
         let any_closed = doors.iter().any(|d| !self.target_state(world, *d));
-        let locks = doors.iter().fold(0, |l, d| l | self.locks(world, *d));
+        let locks = doors.iter().fold(0, |l, d| l | self.locks_of(world, *d));
         let can_close = lock_allows(locks, true);
         // IsConsideredOpen: the animation has had its cooldown's worth of time to open.
         let subs_open = c.sub_doors.iter().all(|&s| {

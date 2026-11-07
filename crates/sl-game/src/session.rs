@@ -20,6 +20,8 @@ use crate::damage::{
     Attacker, DAMAGE_INDICATOR, DamageHandler, DeadPlayer, HITMARKER, Health, Hitbox, Kind,
     Outcome, Ragdolls, Victim, apply_damage, translation, write_hitmarker,
 };
+use crate::doors::Doors;
+use crate::elevators::Elevators;
 use crate::firearms::{
     ATTACHMENT_CODE, ATTACHMENT_CODE_PACK, ATTACHMENTS_PREFERENCE, AUTOSYNC_MESSAGE, Effect, Shot,
     To, write_autosync,
@@ -141,6 +143,9 @@ pub struct Session {
     death_screens: HashMap<ConnectionId, Vec<u8>>,
     /// Health of living players.
     health: HashMap<ConnectionId, Health>,
+    elevators: Elevators,
+    /// Whether `Timed173PryableDoor` has opened this round.
+    timed_173_done: bool,
     /// Players who still need the firearm state of everyone (`ServerOnPlayerConnected`).
     pending_firearm_sync: Vec<ConnectionId>,
     damage_indicator_id: u16,
@@ -206,6 +211,8 @@ impl Session {
             door_states: HashMap::new(),
             death_screens: HashMap::new(),
             health: HashMap::new(),
+            elevators: Elevators::default(),
+            timed_173_done: false,
             pending_firearm_sync: Vec::new(),
             damage_indicator_id: message_id(DAMAGE_INDICATOR),
             autosync_id: message_id(AUTOSYNC_MESSAGE),
@@ -285,6 +292,81 @@ impl Session {
             Some(inv) => inv.on_preference(conn, payload),
             None => true,
         }
+    }
+
+    /// Enables elevators (their chambers are spawned already).
+    pub fn set_elevators(&mut self, elevators: Elevators) {
+        self.elevators = elevators;
+    }
+
+    pub fn elevators(&self) -> &Elevators {
+        &self.elevators
+    }
+
+    /// Whether a door interaction targets an elevator door or chamber.
+    pub fn elevator_handles(&self, net_id: u32) -> bool {
+        self.elevators.handles(net_id)
+    }
+
+    /// An elevator panel used by a player: the target net id and the player's position.
+    pub fn elevator_interact(
+        &mut self,
+        conn: ConnectionId,
+        net_id: u32,
+        world: &mut World,
+        doors: &Doors,
+    ) -> bool {
+        let Some(state) = self.roles.get(&conn).copied().filter(|r| r.is_alive()) else {
+            return false;
+        };
+        self.elevators
+            .interact(&self.schema, world, doors, net_id, state.position)
+    }
+
+    /// The frame update of the map's moving parts: elevator chambers, and SCP-173's gate opening
+    /// 25 s into the round (`Timed173PryableDoor`). Returns something to log.
+    pub fn update_map(&mut self, world: &mut World, doors: &mut Doors, now: f64) -> Option<Log> {
+        self.elevators
+            .update(world, doors, &mut self.waypoints, now);
+        let started = self.started_at?;
+        if self.timed_173_done || now - started < 25.0 {
+            return None;
+        }
+        self.timed_173_done = true;
+        let scp173 = self.roles.values().any(|r| r.role == scp173::ROLE);
+        let opened = doors.unlock_timed_173(world, scp173);
+        Some(format!("SCP-173's gate unlocked ({opened} opened)"))
+    }
+
+    /// Moves a living player (`ServerOverridePosition`).
+    pub fn teleport(
+        &mut self,
+        conn: ConnectionId,
+        position: Vec3,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        if !self.roles.get(&conn).is_some_and(|r| r.is_alive()) || !self.fpc.contains_key(&conn) {
+            return false;
+        }
+        let relative = self.waypoints.relative(position);
+        let world_position = self.waypoints.world(&relative);
+        if let Some(f) = self.fpc.get_mut(&conn) {
+            f.position = relative;
+        }
+        if let Some(r) = self.roles.get_mut(&conn) {
+            r.position = world_position;
+        }
+        self.record_position(conn, world_position, now);
+        let mut w = NetworkWriter::new();
+        relative.write(&mut w);
+        server.send_packed(
+            conn,
+            &pack(self.position_override_id, w.as_bytes()),
+            RELIABLE,
+            now,
+        );
+        true
     }
 
     /// A player's current health, if alive.
@@ -933,24 +1015,7 @@ impl Session {
                 Vec::new()
             }
             Action::Teleport(position) => {
-                // ServerOverridePosition.
-                let relative = self.waypoints.relative(position);
-                let world_position = self.waypoints.world(&relative);
-                if let Some(f) = self.fpc.get_mut(&owner) {
-                    f.position = relative;
-                }
-                if let Some(r) = self.roles.get_mut(&owner) {
-                    r.position = world_position;
-                }
-                self.record_position(owner, world_position, now);
-                let mut w = NetworkWriter::new();
-                relative.write(&mut w);
-                server.send_packed(
-                    owner,
-                    &pack(self.position_override_id, w.as_bytes()),
-                    RELIABLE,
-                    now,
-                );
+                self.teleport(owner, position, server, now);
                 vec![format!("SCP-173 (connection {owner}) teleported")]
             }
             Action::Hitmarker => {
@@ -1209,6 +1274,12 @@ impl Session {
                     if !ammo_changed.contains(&o.owner) {
                         ammo_changed.push(o.owner);
                     }
+                }
+                Effect::Log(text) => {
+                    logs.push(format!(
+                        "connection {} ({} {}): {text}",
+                        o.owner, o.item_type, o.serial
+                    ));
                 }
                 Effect::Shot(shot) => {
                     logs.extend(self.fire(o.owner, &shot, players, world, server, now));

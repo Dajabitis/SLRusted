@@ -427,6 +427,8 @@ pub enum Effect {
     AttachmentCode(u32),
     /// The owner's reserve ammo changed.
     AmmoChanged,
+    /// Something worth a line in the server log.
+    Log(String),
     Shot(Shot),
 }
 
@@ -842,11 +844,32 @@ impl Firearms {
                     f.magazine_ammo() > 0
                 };
             if !allowed {
+                let why = if f.busy() {
+                    "busy"
+                } else if !reload {
+                    "the magazine is empty"
+                } else if f.magazine_ammo() >= ammo_max {
+                    "the magazine is full"
+                } else {
+                    "no reserve ammo"
+                };
+                out.push(Effect::Log(format!(
+                    "{} refused: {why} ({}/{ammo_max}, reserve {})",
+                    if reload { "reload" } else { "unload" },
+                    f.magazine_ammo(),
+                    bank.ammo(tmpl.ammo_type)
+                )));
                 out.push(tmpl.reloader_rpc(3, To::Owner));
                 out.push(tmpl.reloader_rpc(2, To::All));
                 return Ok(out);
             }
             out.push(tmpl.reloader_rpc(header, To::All));
+            out.push(Effect::Log(format!(
+                "{} started ({}/{ammo_max}, reserve {})",
+                if reload { "reload" } else { "unload" },
+                f.magazine_ammo(),
+                bank.ammo(tmpl.ammo_type)
+            )));
             let speed = tmpl
                 .attachments_value(f.code, param::RELOAD_SPEED_MULTIPLIER)
                 .max(0.05);
