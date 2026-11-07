@@ -516,7 +516,8 @@ fn run() -> Result<(), Box<dyn Error>> {
             pickup,
             inventories.next_serial(),
         )?;
-        world.spawn(&mut driver.mirror, object, None, now);
+        let net_id = world.spawn(&mut driver.mirror, object, None, now);
+        session.register_pickup(&world, net_id, template);
         pickup_count += 1;
     }
     log(format!("spawned {pickup_count} floor pickups"));
@@ -772,6 +773,14 @@ fn run() -> Result<(), Box<dyn Error>> {
                             ));
                         }
                         None => log(format!("connection {conn} asked for a second player")),
+                    }
+                }
+                ServerEvent::Message { conn, id, payload }
+                    if id == message_id(sl_game::pickups::SEARCH_REQUEST)
+                        || id == message_id(sl_game::pickups::SEARCH_INVALIDATION) =>
+                {
+                    if !session.on_search(conn, id, &payload, &mut world, &mut driver.mirror, now) {
+                        driver.mirror.disconnect(conn);
                     }
                 }
                 ServerEvent::Message { conn, id, payload } if id == session.preferences_id() => {

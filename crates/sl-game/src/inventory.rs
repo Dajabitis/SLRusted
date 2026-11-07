@@ -159,6 +159,7 @@ pub fn level_permissions(containment: i64, armory: i64, admin: i64) -> u16 {
 /// Item facts the server needs: categories and keycard permissions (`items.json`).
 #[derive(Debug, Default)]
 pub struct ItemData {
+    pub categories: HashMap<i32, i32>,
     /// `PredefinedPermsDetail` of each keycard.
     pub keycard_permissions: HashMap<i32, u16>,
     /// `ItemCategory.Ammo` items (they do not take inventory slots).
@@ -173,8 +174,9 @@ impl ItemData {
         let raw: RawItems = serde_json::from_str(items_json)?;
         let mut data = ItemData::default();
         for i in raw.items {
-            // ItemCategory.Ammo is 9.
-            if i.category == 9 {
+            data.categories.insert(i.item_type, i.category);
+            // ItemCategory.Ammo is 8; 9 is body armor.
+            if i.category == 8 {
                 data.ammo.push(i.item_type);
             }
             if let (Some(h), Some(v)) = (
@@ -305,6 +307,62 @@ impl Inventories {
 
     pub fn is_ammo(&self, item_type: i32) -> bool {
         self.data.ammo.contains(&item_type)
+    }
+
+    /// Ordinary floor items. Specialized pickup completors (ammo, armor, firearms,
+    /// SCP items) have their own state-transfer rules and are not handled here yet.
+    pub fn can_collect(&self, conn: ConnectionId, item_type: i32) -> bool {
+        let Some(&category) = self.data.categories.get(&item_type) else {
+            return false;
+        };
+        let limit = match category {
+            0 => MAX_ITEMS,
+            1 | 2 => 3,
+            3 => 1,
+            5 => 2,
+            _ => return false,
+        };
+        let Some(inv) = self.players.get(&conn) else {
+            return false;
+        };
+        inv.items.len() < MAX_ITEMS
+            && inv
+                .items
+                .iter()
+                .filter(|(_, t)| self.data.categories.get(t) == Some(&category))
+                .count()
+                < limit
+    }
+
+    /// Transfer the pickup's original serial, without creating a replacement item.
+    #[allow(clippy::too_many_arguments)]
+    pub fn collect(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        item_type: i32,
+        players: &Players,
+        world: &World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        if serial == 0
+            || players.get(conn).is_none()
+            || !self.can_collect(conn, item_type)
+            || self
+                .players
+                .values()
+                .any(|p| p.items.iter().any(|(s, _)| *s == serial))
+        {
+            return false;
+        }
+        self.players
+            .get_mut(&conn)
+            .unwrap()
+            .items
+            .push((serial, item_type));
+        self.send(conn, players, world, server, now);
+        true
     }
 
     /// `AttachmentsSetupPreference`: the attachment code a player wants on a weapon.

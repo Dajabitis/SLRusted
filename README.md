@@ -93,9 +93,15 @@ floor doors while travelling, with positions inside the chamber relative to it. 
 unlocks (and opens) 25 s into the round.
 LCZ airlocks initialize with one leaf open and switch both leaves when either door is used.
 Floor pickups are network-spawned from the item distributor with their type, serial and pose.
+Humans can search and collect ordinary floor items (keycards, medical items, radios, grenades,
+and items without a category): the server validates distance and inventory capacity, reserves
+the pickup for one player, waits for the search timer, preserves its serial, and removes it
+for all observers. Abort, walking away, role changes and disconnects release the reservation.
+Searches currently use the standard category limits and server-time durations without latency
+compensation. Item use (healing, throwing grenades, radio communication) is still unimplemented.
 Regenerate `identities.json` with `extract.py ... identities` after updating to get airlock links.
-Not yet: airlock alarm lockdown / warhead / decontamination integration, pickup searching and
-collection, pickup physics, door-triggered item spawns, locker contents, the other SCPs' abilities,
+Not yet: airlock alarm lockdown / warhead / decontamination integration, collection of firearms,
+ammo, armor and SCP items, pickup physics, door-triggered item spawns, locker contents, the other SCPs' abilities,
 SCP-079, the revolver, shotgun, SCP-127 and other items (medical items, grenades...), other interactables.
 
 `forceclass` also supports all NTF and Chaos human roles (names or numeric IDs):

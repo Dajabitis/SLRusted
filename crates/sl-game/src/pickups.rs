@@ -7,6 +7,245 @@ use sl_proto::{ObjectTemplate, Schema};
 
 use crate::objects::{ObjectError, instantiate, set_sync_var};
 
+use crate::inventory::Inventories;
+use crate::players::Players;
+use crate::roles::PlayerRole;
+use mirror_proto::{NetworkReader, NetworkWriter, message_id, pack};
+use sl_net::server::RELIABLE;
+use sl_net::world::World;
+use sl_net::{ConnectionId, MirrorServer};
+use std::collections::HashMap;
+
+pub const SEARCH_REQUEST: &str = "InventorySystem.Searching.SearchRequest";
+pub const SEARCH_SESSION: &str = "InventorySystem.Searching.SearchSession";
+pub const SEARCH_INVALIDATION: &str = "InventorySystem.Searching.SearchInvalidation";
+
+struct Pickup {
+    item: i32,
+    serial: u16,
+    weight: f32,
+    component: usize,
+    info_index: usize,
+    flags: u8,
+}
+
+#[derive(Clone, Copy)]
+struct Search {
+    id: u8,
+    target: u32,
+    finish: f64,
+}
+
+#[derive(Default)]
+pub struct Searches {
+    pickups: HashMap<u32, Pickup>,
+    active: HashMap<ConnectionId, Search>,
+    last_request: HashMap<ConnectionId, f64>,
+}
+
+impl Searches {
+    pub fn register(&mut self, world: &World, net_id: u32, template: &ObjectTemplate) {
+        let Some(object) = world.get(net_id) else {
+            return;
+        };
+        let Some((component, info_index)) = template
+            .behaviours
+            .iter()
+            .enumerate()
+            .find_map(|(c, b)| b.sync_var_index("Info").map(|i| (c, i)))
+        else {
+            return;
+        };
+        let mut r = NetworkReader::new(
+            object.components[component]
+                .state()
+                .sync_vars
+                .get(info_index),
+        );
+        let (Ok(item), Ok(serial), Ok(weight), Ok(flags)) =
+            (r.read_i8(), r.read_u16(), r.read_f32(), r.read_u8())
+        else {
+            return;
+        };
+        self.pickups.insert(
+            net_id,
+            Pickup {
+                item: item as i32,
+                serial,
+                weight,
+                component,
+                info_index,
+                flags,
+            },
+        );
+    }
+
+    fn busy(&mut self, world: &mut World, target: u32, busy: bool) {
+        let Some(p) = self.pickups.get(&target) else {
+            return;
+        };
+        if let Some(object) = world.get_mut(target) {
+            let vars = &mut object.components[p.component].state_mut().sync_vars;
+            let mut info = vars.get(p.info_index).to_vec();
+            info[7] = p.flags | if busy { 2 } else { 0 };
+            vars.set(p.info_index, info);
+        }
+    }
+
+    fn invalidate(server: &mut MirrorServer, conn: ConnectionId, id: u8, now: f64) {
+        server.send_packed(
+            conn,
+            &pack(message_id(SEARCH_INVALIDATION), &[id]),
+            RELIABLE,
+            now,
+        );
+    }
+
+    pub fn cancel(
+        &mut self,
+        conn: ConnectionId,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        if let Some(s) = self.active.remove(&conn) {
+            self.busy(world, s.target, false);
+            Self::invalidate(server, conn, s.id, now);
+        }
+    }
+
+    pub fn forget(&mut self, conn: ConnectionId) {
+        self.last_request.remove(&conn);
+        // The next update cancels the active search and unlocks its target once the role is gone.
+    }
+
+    fn valid(
+        &self,
+        conn: ConnectionId,
+        target: u32,
+        roles: &HashMap<ConnectionId, PlayerRole>,
+        inventories: &Inventories,
+        world: &World,
+    ) -> bool {
+        let Some(role) = roles.get(&conn) else {
+            return false;
+        };
+        // HumanRole implements IInventoryRole; SCP roles cannot grab ordinary items.
+        if !matches!(role.role, 1 | 4 | 6 | 8 | 11..=15 | 18..=20) {
+            return false;
+        }
+        let (Some(p), Some(object)) = (self.pickups.get(&target), world.get(target)) else {
+            return false;
+        };
+        p.flags & 1 == 0
+            && p.weight.is_finite()
+            && p.weight >= 0.0
+            && inventories.can_collect(conn, p.item)
+            && role.position.iter().all(|v| v.is_finite())
+            && object.position.iter().all(|v| v.is_finite())
+            && crate::geometry::sqr_distance(role.position, object.position) <= 3.0 * 3.0 * 1.2
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_message(
+        &mut self,
+        conn: ConnectionId,
+        id: u16,
+        payload: &[u8],
+        roles: &HashMap<ConnectionId, PlayerRole>,
+        inventories: &Inventories,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let mut r = NetworkReader::new(payload);
+        let Ok(request_id) = r.read_u8() else {
+            return false;
+        };
+        if id == message_id(SEARCH_INVALIDATION) {
+            if r.remaining() != 0 {
+                return false;
+            }
+            if self.active.get(&conn).is_some_and(|s| s.id == request_id) {
+                self.cancel(conn, world, server, now);
+            }
+            return true;
+        }
+        let (Ok(target), Ok(initial), Ok(finish)) = (r.read_u32(), r.read_f64(), r.read_f64())
+        else {
+            return false;
+        };
+        if r.remaining() != 0 || !initial.is_finite() || !finish.is_finite() {
+            return false;
+        }
+        if self
+            .last_request
+            .get(&conn)
+            .is_some_and(|last| now - last < 0.1)
+        {
+            Self::invalidate(server, conn, request_id, now);
+            return true;
+        }
+        self.last_request.insert(conn, now);
+        self.cancel(conn, world, server, now);
+        if !self.valid(conn, target, roles, inventories, world)
+            || self.active.values().any(|s| s.target == target)
+        {
+            Self::invalidate(server, conn, request_id, now);
+            return true;
+        }
+        // Use the server's clock and duration; client timestamps cannot complete a search early.
+        let finish = now + (0.245_f32 + 0.175_f32 * self.pickups[&target].weight) as f64;
+        self.active.insert(
+            conn,
+            Search {
+                id: request_id,
+                target,
+                finish,
+            },
+        );
+        self.busy(world, target, true);
+        let mut w = NetworkWriter::new();
+        w.write_u32(target).write_f64(now).write_f64(finish);
+        server.send_packed(
+            conn,
+            &pack(message_id(SEARCH_SESSION), w.as_bytes()),
+            RELIABLE,
+            now,
+        );
+        true
+    }
+
+    pub fn update(
+        &mut self,
+        roles: &HashMap<ConnectionId, PlayerRole>,
+        inventories: &mut Inventories,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let pending: Vec<_> = self.active.iter().map(|(&c, &s)| (c, s)).collect();
+        for (conn, s) in pending {
+            if !self.valid(conn, s.target, roles, inventories, world) {
+                self.cancel(conn, world, server, now);
+                continue;
+            }
+            if now < s.finish {
+                continue;
+            }
+            let p = &self.pickups[&s.target];
+            if inventories.collect(conn, p.serial, p.item, players, world, server, now) {
+                self.active.remove(&conn);
+                self.pickups.remove(&s.target);
+                world.destroy(server, s.target, now);
+            } else {
+                self.cancel(conn, world, server, now);
+            }
+        }
+    }
+}
+
 pub fn instantiate_pickup(
     schema: &Schema,
     template: &ObjectTemplate,
