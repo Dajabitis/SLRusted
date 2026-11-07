@@ -104,6 +104,8 @@ pub struct Doors {
     hash: u16,
     /// Door objects whose `TargetState` changed since `take_changed`.
     changed: Vec<u32>,
+    /// The two leaf identities of an airlock; parent copies share the same scene components.
+    airlocks: Vec<[Vec<(u32, usize)>; 2]>,
 }
 
 fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
@@ -150,6 +152,7 @@ impl Doors {
             checkpoints: HashMap::new(),
             hash: function_hash(CMD_SERVER_INTERACT),
             changed: Vec::new(),
+            airlocks: Vec::new(),
         }
     }
 
@@ -231,8 +234,55 @@ impl Doors {
         self.templates.insert(net_id, t.clone());
     }
 
-    /// Doors that need these permissions, with the collider players use on them: (net id,
-    /// collider id, the point distance is measured to).
+    /// Connect each controller to its leaf identities and initialize complementary states.
+    pub fn initialize_airlocks(
+        &mut self,
+        world: &mut World,
+        owners: &HashMap<(usize, String), u32>,
+    ) {
+        for ((instance, path), net_id) in owners {
+            let Some(t) = self.templates.get(net_id) else {
+                continue;
+            };
+            for b in &t.behaviours {
+                let Some(a) = &b.airlock else { continue };
+                let mut pair: [Vec<(u32, usize)>; 2] = Default::default();
+                for (side, name) in a.doors.iter().enumerate() {
+                    if let Some(&leaf) = owners.get(&(*instance, format!("{path}/{name}"))) {
+                        if let Some(lt) = self.templates.get(&leaf) {
+                            if let Some(i) = lt
+                                .behaviours
+                                .iter()
+                                .position(|b| b.door.is_some() && !b.path.contains('/'))
+                            {
+                                pair[side].push((leaf, i));
+                            }
+                        }
+                    }
+                    if let Some(i) = t
+                        .behaviours
+                        .iter()
+                        .position(|b| b.door.is_some() && b.path == format!("{}/{name}", t.object))
+                    {
+                        pair[side].push((*net_id, i));
+                    }
+                }
+                if pair.iter().all(|side| side.len() == 2) {
+                    self.airlocks.push(pair);
+                }
+            }
+        }
+        // AirlockController.Update starts with A open and B closed.
+        for pair in self.airlocks.clone() {
+            for (side, keys) in pair.iter().enumerate() {
+                for &key in keys {
+                    self.set_target_state(world, key, side == 0);
+                }
+            }
+        }
+    }
+
+    /// Doors with these permissions: net id, collider id, and verification point.
     pub fn interaction_points(&self, permissions: u16) -> Vec<(u32, u8, [f32; 3])> {
         let mut out = Vec::new();
         for (net_id, t) in &self.templates {
@@ -643,6 +693,31 @@ impl Doors {
             return Interaction::Ignored;
         }
         if can_open {
+            if let Some(pair) = self
+                .airlocks
+                .iter()
+                .find(|pair| pair.iter().flatten().any(|k| *k == (net_id, component)))
+                .cloned()
+            {
+                // The controller reacts to either leaf's action and toggles both. Validate
+                // both before changing either, including animation cooldowns and locks.
+                if pair.iter().flatten().any(|key| {
+                    self.doors[key].anim_cooldown > 0.0 || self.locks_of(world, *key) != 0
+                }) {
+                    return Interaction::Ignored;
+                }
+                let a_open = self.target_state(world, pair[0][0]);
+                for (side, keys) in pair.iter().enumerate() {
+                    for &key in keys {
+                        self.set_target_state(world, key, if side == 0 { !a_open } else { a_open });
+                    }
+                }
+                return if open {
+                    Interaction::Closed(net_id)
+                } else {
+                    Interaction::Opened(net_id)
+                };
+            }
             self.set_target_state(world, (net_id, component), !open);
             return if open {
                 Interaction::Closed(net_id)

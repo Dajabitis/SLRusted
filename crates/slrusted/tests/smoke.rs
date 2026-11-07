@@ -100,6 +100,16 @@ fn client_joins_the_server_binary() {
         .unwrap();
 
     let seed_id = message_id("MapGeneration.SeedSynchronizer+SeedMessage");
+    let item_data: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(data.join("world/items.json")).unwrap())
+            .unwrap();
+    let pickup_assets: std::collections::HashSet<u32> = item_data["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|i| i["pickup"]["asset_id"].as_u64().map(|a| a as u32))
+        .collect();
+    let mut pickup_spawns = 0;
     let (mut scene, mut seed, mut sent_ready) = (false, None, false);
     let mut spawns = Vec::new();
     let mut finished = false;
@@ -120,6 +130,9 @@ fn client_joins_the_server_binary() {
                         scene = scene_name.as_deref() == Some("Facility")
                     }
                     Some(Message::Spawn(s)) => {
+                        if pickup_assets.contains(&s.asset_id) {
+                            pickup_spawns += 1;
+                        }
                         if s.is_local_player {
                             own_net_id = s.net_id;
                         }
@@ -151,6 +164,7 @@ fn client_joins_the_server_binary() {
     assert!(scene, "SceneMessage");
     assert_eq!(seed, Some(12345));
     assert!(finished, "ObjectSpawnFinished");
+    assert!(pickup_spawns > 0, "floor pickups reach the joining client");
     // The eight scene objects, the host, then our own player.
     let scene_objects = spawns.iter().filter(|(id, _)| *id != 0).count();
     assert_eq!(scene_objects, 8);

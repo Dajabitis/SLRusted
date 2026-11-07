@@ -91,8 +91,12 @@ walls and damage falloff, hitmarkers and damage indicators.
 Elevators: a chamber per group, called from the floors and inside, closing and opening their
 floor doors while travelling, with positions inside the chamber relative to it. SCP-173's gate
 unlocks (and opens) 25 s into the round.
-Not yet: the other SCPs' abilities, SCP-079, the revolver, shotgun, SCP-127 and other items
-(medical items, grenades...), pickups, lockers, other interactables.
+LCZ airlocks initialize with one leaf open and switch both leaves when either door is used.
+Floor pickups are network-spawned from the item distributor with their type, serial and pose.
+Regenerate `identities.json` with `extract.py ... identities` after updating to get airlock links.
+Not yet: airlock alarm lockdown / warhead / decontamination integration, pickup searching and
+collection, pickup physics, door-triggered item spawns, locker contents, the other SCPs' abilities,
+SCP-079, the revolver, shotgun, SCP-127 and other items (medical items, grenades...), other interactables.
 
 `forceclass` also supports all NTF and Chaos human roles (names or numeric IDs):
 `NtfSpecialist` (4), `NtfSergeant` (11), `NtfCaptain` (12), `NtfPrivate` (13),

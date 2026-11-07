@@ -1119,6 +1119,7 @@ dependencies = [
  "sl-net",
  "sl-physics",
  "sl-proto",
+ "sl-world",
 ]
 
 [[package]]

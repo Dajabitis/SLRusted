@@ -417,6 +417,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             anchors.push((net_id, position));
         }
     }
+    doors.initialize_airlocks(&mut world, &owners);
     let waypoints = Waypoints::from_net_ids(anchors);
     // ElevatorManager.SpawnAllChambers, once the map is generated.
     for w in elevators.spawn_chambers(
@@ -483,7 +484,43 @@ fn run() -> Result<(), Box<dyn Error>> {
         item_data.keycard_permissions.len(),
         item_data.firearms.len()
     ));
-    session.set_inventories(Inventories::new(item_data));
+    let mut inventories = Inventories::new(item_data);
+    let db = sl_world::ItemDatabase::load(
+        config.world.data.join("world/items.json"),
+        config.world.data.join("schema/schema.json"),
+    )?;
+    let available = db.available(0);
+    let floor = sl_mapgen::distribute_items(
+        &mapgen,
+        &facility,
+        &available,
+        &mut sl_mapgen::DotNetRandom::new(rand::random()),
+    );
+    let mut pickup_count = 0;
+    for pickup in floor.iter().filter(|p| p.deferred.is_none()) {
+        let template = available
+            .get(&pickup.item_type)
+            .and_then(|item| item.pickup.as_ref())
+            .and_then(|pickup| pickup.asset_id)
+            .and_then(|asset| templates.prefabs.get(&asset));
+        let Some(template) = template else {
+            log(format!(
+                "WARNING: no pickup template for item {}",
+                pickup.item_type
+            ));
+            continue;
+        };
+        let object = sl_game::pickups::instantiate_pickup(
+            &schema,
+            template,
+            pickup,
+            inventories.next_serial(),
+        )?;
+        world.spawn(&mut driver.mirror, object, None, now);
+        pickup_count += 1;
+    }
+    log(format!("spawned {pickup_count} floor pickups"));
+    session.set_inventories(inventories);
     match Scp173Params::from_roles(&roles) {
         Some(p) => session.set_scp173(p),
         None => log("roles.json has no SCP-173 subroutines: re-run tools/asset-extract"),

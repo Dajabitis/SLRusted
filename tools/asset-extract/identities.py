@@ -96,6 +96,11 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                         "top_position": [tree["_topPosition"][k] for k in "xyz"],
                         "bottom_position": [tree["_bottomPosition"][k] for k in "xyz"],
                     }
+                if script == "Interactables.Interobjects.AirlockController":
+                    entry["airlock"] = {
+                        "doors": [ex.pptr(reader, tree[name]).deref().read().m_GameObject.read().m_Name
+                                  for name in ("_doorA", "_doorB")],
+                    }
                 if script == SCRIPT_EFFECTS:
                     entry["effects"] = _effects(ex, ex.pptr(reader, tree["effectsGameObject"]).read())
             result.append(entry)

@@ -433,7 +433,7 @@ impl Inventories {
     }
 
     /// `ItemSerialGenerator.GenerateNext`.
-    fn next_serial(&mut self) -> u16 {
+    pub fn next_serial(&mut self) -> u16 {
         if self.serial > 65000 {
             self.serial = 0;
         }

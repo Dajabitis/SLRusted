@@ -34,6 +34,13 @@ struct RawBehaviour {
     door: Option<DoorData>,
     #[serde(default)]
     elevator: Option<ElevatorDoorData>,
+    #[serde(default)]
+    airlock: Option<AirlockData>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct AirlockData {
+    pub doors: [String; 2],
 }
 
 /// An `ElevatorDoor`: its group and the chamber's stops, local to the door.
@@ -140,6 +147,7 @@ pub struct BehaviourTemplate {
     pub door: Option<DoorData>,
     /// Elevator door settings.
     pub elevator: Option<ElevatorDoorData>,
+    pub airlock: Option<AirlockData>,
 }
 
 /// A MonoBehaviour under a PlayerEffectsController's `effectsGameObject`.
@@ -322,5 +330,6 @@ fn behaviour(
         effects: raw.effects.clone(),
         door: raw.door.clone(),
         elevator: raw.elevator.clone(),
+        airlock: raw.airlock.clone(),
     })
 }
