@@ -29,7 +29,7 @@ const TARGET_REFRESH_ITEMS: &str = "System.Void InventorySystem.Inventory::Targe
 const TARGET_REFRESH_AMMO: &str =
     "System.Void InventorySystem.Inventory::TargetRefreshAmmo(System.Byte[],System.UInt16[])";
 
-/// `ItemType` values used by the loadouts.
+/// `ItemType` values the server handles by type.
 pub mod item {
     pub const KEYCARD_SCIENTIST: i32 = 1;
     pub const KEYCARD_GUARD: i32 = 4;
@@ -38,19 +38,67 @@ pub mod item {
     pub const KEYCARD_MTF_CAPTAIN: i32 = 8;
     pub const RADIO: i32 = 12;
     pub const MEDKIT: i32 = 14;
+    pub const FLASHLIGHT: i32 = 15;
+    pub const SCP500: i32 = 17;
+    pub const AMMO_12GAUGE: i32 = 19;
     pub const GUN_E11SR: i32 = 20;
     pub const GUN_CROSSVEC: i32 = 21;
     pub const AMMO_556: i32 = 22;
     pub const GUN_FSP9: i32 = 23;
     pub const GRENADE_HE: i32 = 25;
     pub const GRENADE_FLASH: i32 = 26;
+    pub const AMMO_44CAL: i32 = 27;
+    pub const AMMO_762: i32 = 28;
     pub const AMMO_9: i32 = 29;
     pub const ADRENALINE: i32 = 33;
+    pub const PAINKILLERS: i32 = 34;
+    pub const COIN: i32 = 35;
     pub const ARMOR_LIGHT: i32 = 36;
     pub const ARMOR_COMBAT: i32 = 37;
     pub const ARMOR_HEAVY: i32 = 38;
     pub const GUN_FRMG0: i32 = 52;
+    pub const LANTERN: i32 = 54;
 }
+
+/// `ItemCategory`.
+pub mod category {
+    pub const NONE: i32 = 0;
+    pub const KEYCARD: i32 = 1;
+    pub const MEDICAL: i32 = 2;
+    pub const RADIO: i32 = 3;
+    pub const FIREARM: i32 = 4;
+    pub const GRENADE: i32 = 5;
+    pub const SCP_ITEM: i32 = 6;
+    pub const SPECIAL_WEAPON: i32 = 7;
+    pub const AMMO: i32 = 8;
+    pub const ARMOR: i32 = 9;
+}
+
+/// Lights toggled by their holder.
+fn is_light(item_type: i32) -> bool {
+    matches!(item_type, item::FLASHLIGHT | item::LANTERN)
+}
+
+/// `Consumable.OnEffectsActivated` of the medical items: instant heal, AHP, and regeneration
+/// (seconds, the health it restores).
+type MedicineEffects = (f32, f32, Option<(f64, f32)>);
+
+fn medicine_effects(item_type: i32) -> Option<MedicineEffects> {
+    Some(match item_type {
+        // Medkit: ServerHeal(65).
+        item::MEDKIT => (65.0, 0.0, None),
+        // Scp500: ServerHeal(100), then 100 over 10 s.
+        item::SCP500 => (100.0, 0.0, Some((10.0, 100.0))),
+        // Painkillers: 50 over 15 s.
+        item::PAINKILLERS => (0.0, 0.0, Some((15.0, 50.0))),
+        // Adrenaline: 40 AHP (and Invigorated, an effect not ported).
+        item::ADRENALINE => (0.0, 40.0, None),
+        _ => return None,
+    })
+}
+
+/// A player's items and ammo over their limits: (connection, serials, (ammo type, amount)).
+pub type Overflow = (ConnectionId, Vec<u16>, Vec<(i32, u16)>);
 
 /// `UserInventory` limit for non-ammo items.
 const MAX_ITEMS: usize = 8;
@@ -71,7 +119,7 @@ fn loadout(r: i8) -> (&'static [i32], &'static [(i32, u16)]) {
             ],
             &[(AMMO_9, 60)],
         ),
-        13 => (
+        role::NTF_PRIVATE => (
             &[
                 KEYCARD_MTF_OPERATIVE,
                 GUN_CROSSVEC,
@@ -81,7 +129,7 @@ fn loadout(r: i8) -> (&'static [i32], &'static [(i32, u16)]) {
             ],
             &[(AMMO_9, 160), (AMMO_556, 40)],
         ),
-        11 => (
+        role::NTF_SERGEANT => (
             &[
                 KEYCARD_MTF_OPERATIVE,
                 GUN_E11SR,
@@ -92,7 +140,7 @@ fn loadout(r: i8) -> (&'static [i32], &'static [(i32, u16)]) {
             ],
             &[(AMMO_9, 40), (AMMO_556, 120)],
         ),
-        4 => (
+        role::NTF_SPECIALIST => (
             &[
                 KEYCARD_MTF_OPERATIVE,
                 GUN_E11SR,
@@ -104,7 +152,7 @@ fn loadout(r: i8) -> (&'static [i32], &'static [(i32, u16)]) {
             ],
             &[(AMMO_9, 40), (AMMO_556, 150)],
         ),
-        12 => (
+        role::NTF_CAPTAIN => (
             &[
                 KEYCARD_MTF_CAPTAIN,
                 GUN_FRMG0,
@@ -192,24 +240,31 @@ impl ItemData {
         let raw: RawItems = serde_json::from_str(items_json)?;
         let mut data = ItemData::default();
         for i in raw.items {
-            if matches!(i.item_type, 14 | 17 | 34) {
-                if let (Some(use_time), Some(activation), Some(cancel_time)) = (
-                    i.fields.get("UseTime").and_then(|v| v.as_f64()),
-                    i.fields.get("_activationTime").and_then(|v| v.as_f64()),
-                    i.fields.get("MaxCancellableTime").and_then(|v| v.as_f64()),
-                ) {
-                    data.medicines.insert(
-                        i.item_type,
-                        crate::medicines::Config {
-                            use_time,
-                            activation,
-                            cancel_time,
-                            curve: i.heal_curve,
-                            regen_duration: if i.item_type == 17 { 10.0 } else { 15.0 },
-                            regen_health: if i.item_type == 17 { 100.0 } else { 50.0 },
-                        },
-                    );
-                }
+            if let (
+                Some((instant_heal, ahp, regen)),
+                Some(use_time),
+                Some(activation),
+                Some(cancel_time),
+            ) = (
+                medicine_effects(i.item_type),
+                i.fields.get("UseTime").and_then(|v| v.as_f64()),
+                i.fields.get("_activationTime").and_then(|v| v.as_f64()),
+                i.fields.get("MaxCancellableTime").and_then(|v| v.as_f64()),
+            ) {
+                let (regen_duration, regen_health) = regen.unwrap_or((0.0, 0.0));
+                data.medicines.insert(
+                    i.item_type,
+                    crate::medicines::Config {
+                        use_time,
+                        activation,
+                        cancel_time,
+                        instant_heal,
+                        ahp,
+                        curve: i.heal_curve.clone().filter(|_| regen.is_some()),
+                        regen_duration,
+                        regen_health,
+                    },
+                );
             }
             if let Some(limits) = i.armor_ammo_limits {
                 data.armor_ammo_limits.insert(
@@ -240,7 +295,7 @@ impl ItemData {
                     .collect();
             }
             data.categories.insert(i.item_type, i.category);
-            if i.category == 1 {
+            if i.category == category::KEYCARD {
                 let mut counts = (1, 1);
                 for d in i.keycard_details.iter().flatten() {
                     if let Some(n) = d.fields.get("variant_count").and_then(|v| v.as_u64()) {
@@ -260,8 +315,7 @@ impl ItemData {
                         .collect(),
                 );
             }
-            // ItemCategory.Ammo is 8; 9 is body armor.
-            if i.category == 8 {
+            if i.category == category::AMMO {
                 data.ammo.push(i.item_type);
             }
             if let (Some(h), Some(v)) = (
@@ -461,10 +515,11 @@ impl Inventories {
         self.players.get(&conn).map_or(0, |p| p.ammo(item_type))
     }
     pub fn ammo_limit(&self, conn: ConnectionId, item_type: i32) -> u16 {
+        // InventoryLimits.StandardAmmoLimits.
         let base = match item_type {
-            19 => 14,
-            27 => 18,
-            22 | 28 | 29 => 40,
+            item::AMMO_12GAUGE => 14,
+            item::AMMO_44CAL => 18,
+            item::AMMO_556 | item::AMMO_762 | item::AMMO_9 => 40,
             _ => u16::MAX as i32,
         };
         let extra = self
@@ -476,12 +531,13 @@ impl Inventories {
         (base + extra).clamp(0, u16::MAX as i32) as u16
     }
     pub fn category_limit(&self, conn: ConnectionId, category: i32) -> usize {
+        // InventoryLimits.StandardCategoryLimits; negative limits count as their magnitude.
         let base: i32 = match category {
-            1 | 2 | 6 => 3,
-            3 | 7 | 9 => -1,
-            4 => 1,
-            5 => 2,
-            _ => 8,
+            category::KEYCARD | category::MEDICAL | category::SCP_ITEM => 3,
+            category::RADIO | category::SPECIAL_WEAPON | category::ARMOR => -1,
+            category::FIREARM => 1,
+            category::GRENADE => 2,
+            _ => MAX_ITEMS as i32,
         };
         let extra = self
             .worn_armor(conn)
@@ -517,6 +573,7 @@ impl Inventories {
         self.send(conn, players, world, server, now);
         take
     }
+    #[allow(clippy::too_many_arguments)]
     pub fn remove_ammo(
         &mut self,
         conn: ConnectionId,
@@ -537,7 +594,8 @@ impl Inventories {
         self.send(conn, players, world, server, now);
         true
     }
-    pub fn take_capacity_overflow(&mut self) -> Vec<(ConnectionId, Vec<u16>, Vec<(i32, u16)>)> {
+    /// Players whose limits shrank: the items (serials) and ammo (type, amount) over them.
+    pub fn take_capacity_overflow(&mut self) -> Vec<Overflow> {
         let dirty: Vec<_> = self.dirty_capacity.drain().collect();
         dirty
             .into_iter()
@@ -549,7 +607,7 @@ impl Inventories {
                     let Some(&category) = self.data.categories.get(&t) else {
                         continue;
                     };
-                    if category == 9 {
+                    if category == category::ARMOR {
                         continue;
                     }
                     let count = counts.entry(category).or_default();
@@ -576,18 +634,24 @@ impl Inventories {
         let Some(&category) = self.data.categories.get(&item_type) else {
             return false;
         };
-        if category == 8 {
+        if category == category::AMMO {
             return self.players.contains_key(&conn)
                 && self.reserve_ammo(conn, item_type) < self.ammo_limit(conn, item_type);
         }
-        if category == 9 {
+        if category == category::ARMOR {
             return self
                 .players
                 .get(&conn)
                 .is_some_and(|p| p.items.len() < MAX_ITEMS || self.worn_armor(conn).is_some());
         }
-        if !matches!(category, 0 | 1 | 2 | 3 | 5)
-            && !(category == 4 && self.firearms.is_firearm(item_type))
+        if !matches!(
+            category,
+            category::NONE
+                | category::KEYCARD
+                | category::MEDICAL
+                | category::RADIO
+                | category::GRENADE
+        ) && !(category == category::FIREARM && self.firearms.is_firearm(item_type))
             && !self.data.medicines.contains_key(&item_type)
         {
             return false;
@@ -669,26 +733,26 @@ impl Inventories {
         if self.card_states.contains_key(&serial) {
             return;
         }
-        if let Some(details) = self.data.keycard_details.get(&item_type) {
-            if let Ok(payload) = crate::keycards::payload(details, serial, &Default::default()) {
-                let perms = self
-                    .data
-                    .keycard_permissions
-                    .get(&item_type)
-                    .copied()
-                    .unwrap_or(0);
-                self.item_messages
-                    .push(crate::keycards::message(serial, &payload));
-                self.card_states.insert(serial, (perms, payload));
-            }
+        if let Some(details) = self.data.keycard_details.get(&item_type)
+            && let Ok(payload) = crate::keycards::payload(details, serial, &Default::default())
+        {
+            let perms = self
+                .data
+                .keycard_permissions
+                .get(&item_type)
+                .copied()
+                .unwrap_or(0);
+            self.item_messages
+                .push(crate::keycards::message(serial, &payload));
+            self.card_states.insert(serial, (perms, payload));
         }
     }
 
     fn ensure_simple(&mut self, serial: u16, item_type: i32) {
-        if item_type == 12 {
+        if item_type == item::RADIO {
             self.radios.entry(serial).or_default();
         }
-        if matches!(item_type, 15 | 54) {
+        if is_light(item_type) {
             self.lights.entry(serial).or_insert(false);
         }
     }
@@ -698,7 +762,11 @@ impl Inventories {
         if *command > 2 {
             return false;
         }
-        let Some((serial, _)) = self.items(conn).into_iter().find(|(_, t)| *t == 12) else {
+        let Some((serial, _)) = self
+            .items(conn)
+            .into_iter()
+            .find(|(_, t)| *t == item::RADIO)
+        else {
             return true;
         };
         let count = self.data.radio_idle_costs.len().max(4);
@@ -721,7 +789,7 @@ impl Inventories {
         } // the late-join snapshot is already sent on AddPlayer
         if self
             .current(conn)
-            .is_some_and(|(s, t)| s == serial && matches!(t, 15 | 54))
+            .is_some_and(|(s, t)| s == serial && is_light(t))
         {
             self.lights.insert(serial, enabled);
             self.item_messages
@@ -734,7 +802,7 @@ impl Inventories {
         self.players
             .iter()
             .filter_map(|(conn, inv)| {
-                let (serial, _) = inv.items.iter().find(|(_, t)| *t == 12)?;
+                let (serial, _) = inv.items.iter().find(|(_, t)| *t == item::RADIO)?;
                 Some(self.radios.get(serial)?.message(players.get(*conn)?.net_id))
             })
             .collect()
@@ -774,7 +842,7 @@ impl Inventories {
             let msg = inv
                 .items
                 .iter()
-                .find(|(_, t)| *t == 12)
+                .find(|(_, t)| *t == item::RADIO)
                 .and_then(|(s, _)| self.radios.get(s))
                 .copied()
                 .unwrap_or(crate::item_states::RadioState {
@@ -923,8 +991,15 @@ impl Inventories {
         let p = self.players.get(&conn)?;
         let &(_, item_type) = p.items.iter().find(|(s, _)| *s == serial)?;
         let category = self.data.categories.get(&item_type).copied()?;
-        if !matches!(category, 0 | 1 | 2 | 3 | 5 | 9)
-            && !(category == 4 && self.firearms.is_firearm(item_type))
+        if !matches!(
+            category,
+            category::NONE
+                | category::KEYCARD
+                | category::MEDICAL
+                | category::RADIO
+                | category::GRENADE
+                | category::ARMOR
+        ) && !(category == category::FIREARM && self.firearms.is_firearm(item_type))
             && !self.data.medicines.contains_key(&item_type)
         {
             return None;
@@ -938,7 +1013,7 @@ impl Inventories {
             .get_mut(&conn)?
             .items
             .retain(|(s, _)| *s != serial);
-        if category == 9 {
+        if category == category::ARMOR {
             self.dirty_capacity.insert(conn);
         }
         // Firearms stay in the serial-indexed registry while on the ground.
@@ -1035,7 +1110,10 @@ impl Inventories {
         now: f64,
     ) -> Result<(), mirror_proto::ReadError> {
         let (serial, item_type, data) = crate::firearms::read_autosync(payload)?;
-        if item_type == 35 && self.current(conn) == Some((serial, item_type)) && data.is_empty() {
+        if item_type == item::COIN
+            && self.current(conn) == Some((serial, item_type))
+            && data.is_empty()
+        {
             if self
                 .coin_flips
                 .get(&serial)
@@ -1300,7 +1378,7 @@ impl Inventories {
                 Some((0, -1))
             }
             Some((s, t)) => {
-                if matches!(t, 15 | 54) {
+                if is_light(t) {
                     self.lights.insert(s, true);
                     self.item_messages
                         .push(crate::item_states::light_message(s, true));

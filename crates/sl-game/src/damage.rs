@@ -142,11 +142,122 @@ impl DamageHandler {
 }
 
 /// The health-like stats of a living player.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Health {
     pub health: f32,
     pub max_health: f32,
     pub hume_shield: f32,
+    pub ahp: Ahp,
+}
+
+/// `AhpStat`: artificial health, made of processes that each absorb a share of damage and decay.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ahp {
+    /// Ordered by efficacy, highest first.
+    processes: Vec<AhpProcess>,
+    /// The value last sent to clients.
+    pub sent: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct AhpProcess {
+    amount: f32,
+    limit: f32,
+    decay: f32,
+    efficacy: f32,
+    sustain: f32,
+}
+
+impl Ahp {
+    /// `AhpStat.DefaultMax`: the max value after a role change.
+    pub const DEFAULT_MAX: f32 = 75.0;
+
+    fn max(&self) -> f32 {
+        self.processes
+            .iter()
+            .fold(Self::DEFAULT_MAX, |m, p| m.max(p.limit))
+    }
+
+    /// `CurValue`.
+    pub fn value(&self) -> f32 {
+        self.processes
+            .iter()
+            .map(|p| p.amount)
+            .sum::<f32>()
+            .clamp(0.0, self.max())
+    }
+
+    /// `ServerAddProcess(amount)`: up to the max, decaying 1.2 per second, absorbing 70%.
+    pub fn add(&mut self, amount: f32) {
+        self.add_process(amount, Self::DEFAULT_MAX, 1.2, 0.7, 0.0);
+    }
+
+    fn add_process(
+        &mut self,
+        mut amount: f32,
+        limit: f32,
+        decay: f32,
+        efficacy: f32,
+        sustain: f32,
+    ) {
+        let total: f32 = self.processes.iter().map(|p| p.amount).sum();
+        let over = total + amount - self.processes.iter().fold(limit, |m, p| m.max(p.limit));
+        if over > 0.0 {
+            amount = (amount - over).max(0.0);
+        }
+        let process = AhpProcess {
+            amount,
+            limit,
+            decay,
+            efficacy,
+            sustain,
+        };
+        let at = self
+            .processes
+            .iter()
+            .position(|p| efficacy >= p.efficacy)
+            .unwrap_or(self.processes.len());
+        self.processes.insert(at, process);
+    }
+
+    /// `ServerProcessDamage`: the damage left for the hume shield and health.
+    pub fn absorb(&mut self, mut damage: f32) -> f32 {
+        if damage <= 0.0 {
+            return damage;
+        }
+        for p in &mut self.processes {
+            let absorbed = damage * p.efficacy;
+            if absorbed >= p.amount {
+                damage -= p.amount;
+                p.amount = 0.0;
+                continue;
+            }
+            p.amount -= absorbed;
+            return damage - absorbed;
+        }
+        damage
+    }
+
+    /// `ServerUpdateProcesses`: sustain, then decay; spent processes go.
+    pub fn update(&mut self, dt: f32) {
+        for p in &mut self.processes {
+            if p.sustain > 0.0 {
+                p.sustain -= dt;
+            } else {
+                p.amount = (p.amount - p.decay * dt).clamp(0.0, p.limit);
+            }
+        }
+        self.processes.retain(|p| p.amount > 0.0 || p.sustain > 0.0);
+    }
+
+    pub fn is_active(&self) -> bool {
+        !self.processes.is_empty()
+    }
+
+    /// The synced value (`CeilToInt`, clamped to a ushort).
+    pub fn synced(&self) -> u16 {
+        self.value().ceil().clamp(0.0, 65535.0) as u16
+    }
 }
 
 /// What `DealDamage` needs to know about the victim.
@@ -205,6 +316,7 @@ pub fn apply_damage(
     ff_multiplier: f32,
 ) -> Outcome {
     if handler.damage == KILL {
+        stats.ahp = Ahp::default();
         stats.health = 0.0;
         return Outcome::Death;
     }
@@ -236,8 +348,9 @@ pub fn apply_damage(
         return Outcome::Nothing;
     }
     let before = stats.health;
-    let absorbed = stats.hume_shield.min(handler.damage);
-    let left = stats.hume_shield - handler.damage;
+    let damage = stats.ahp.absorb(handler.damage);
+    let absorbed = stats.hume_shield.min(damage);
+    let left = stats.hume_shield - damage;
     if left < 0.0 {
         stats.health += left;
     }
@@ -407,6 +520,7 @@ mod tests {
             health: 100.0,
             max_health: 100.0,
             hume_shield: 0.0,
+            ..Default::default()
         };
         // A headshot doubles.
         let mut h = shot(Hitbox::Headshot, 20.0);
@@ -439,6 +553,7 @@ mod tests {
             health: 4500.0,
             max_health: 4500.0,
             hume_shield: 10.0,
+            ..Default::default()
         };
         let armored_scp = Victim {
             role_armor: Some(100),
@@ -454,11 +569,31 @@ mod tests {
             health: 10.0,
             max_health: 100.0,
             hume_shield: 0.0,
+            ..Default::default()
         };
         assert_eq!(
             apply_damage(&mut shot(Hitbox::Body, 20.0), &mut low, &enemy, 0.0),
             Outcome::Death
         );
+        // AHP takes 70% of the damage until it runs out, before the hume shield.
+        let mut covered = Health {
+            health: 100.0,
+            max_health: 100.0,
+            ..Default::default()
+        };
+        covered.ahp.add(40.0);
+        assert_eq!(
+            apply_damage(&mut shot(Hitbox::Body, 20.0), &mut covered, &enemy, 0.0),
+            Outcome::Damaged {
+                health: 6.0,
+                hume_shield: 0.0
+            }
+        );
+        assert!((covered.ahp.value() - 26.0).abs() < 1e-4);
+        covered.ahp.update(10.0);
+        assert!((covered.ahp.value() - 14.0).abs() < 1e-4);
+        covered.ahp.update(20.0);
+        assert!(!covered.ahp.is_active());
         let mut w = NetworkWriter::new();
         shot(Hitbox::Headshot, 1.0).write_handler(&mut w, [0.0; 3]);
         assert_eq!(w.as_bytes(), &[1, 0, 0, 0, 0, 0, 0, 2, 23, 29, 2, 0, 127]);

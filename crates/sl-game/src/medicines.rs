@@ -11,6 +11,11 @@ pub struct Config {
     pub use_time: f64,
     pub activation: f64,
     pub cancel_time: f64,
+    /// `ServerHeal` on activation.
+    pub instant_heal: f32,
+    /// `AhpStat.ServerAddProcess` on activation.
+    pub ahp: f32,
+    /// `ServerAddRegeneration`: the curve, its duration and the health it restores.
     pub curve: Option<AnimationCurveData>,
     pub regen_duration: f64,
     pub regen_health: f32,

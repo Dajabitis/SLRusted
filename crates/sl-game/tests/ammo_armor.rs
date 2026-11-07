@@ -284,13 +284,13 @@ fn ammo_partial_collection_and_armor_changes_conserve_items_and_ammunition() {
         let serial = r.read_u16().unwrap();
         dropped_heavy |= item == 38 && serial == heavy;
         dropped_gun |= item == 23;
-        if item == 29 {
-            if let Some(i) = t.behaviours[c].sync_var_index("SavedAmmo") {
-                dropped_excess |= NetworkReader::new(object.components[c].state().sync_vars.get(i))
-                    .read_u16()
-                    .unwrap()
-                    == 140;
-            }
+        if item == 29
+            && let Some(i) = t.behaviours[c].sync_var_index("SavedAmmo")
+        {
+            dropped_excess |= NetworkReader::new(object.components[c].state().sync_vars.get(i))
+                .read_u16()
+                .unwrap()
+                == 140;
         }
     }
     assert!(

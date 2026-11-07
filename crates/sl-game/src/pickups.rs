@@ -388,25 +388,25 @@ impl Searches {
                 }
                 continue;
             }
-            if inventories.is_armor(p.item) {
-                if let Some((old, _)) = inventories.worn_armor(conn) {
-                    let position = crate::geometry::add(roles[&conn].position, [0.0, 0.25, 0.0]);
-                    if self
-                        .drop_item(
-                            conn,
-                            old,
-                            position,
-                            inventories,
-                            players,
-                            world,
-                            server,
-                            now,
-                        )
-                        .is_none()
-                    {
-                        self.cancel(conn, world, server, now);
-                        continue;
-                    }
+            if inventories.is_armor(p.item)
+                && let Some((old, _)) = inventories.worn_armor(conn)
+            {
+                let position = crate::geometry::add(roles[&conn].position, [0.0, 0.25, 0.0]);
+                if self
+                    .drop_item(
+                        conn,
+                        old,
+                        position,
+                        inventories,
+                        players,
+                        world,
+                        server,
+                        now,
+                    )
+                    .is_none()
+                {
+                    self.cancel(conn, world, server, now);
+                    continue;
                 }
             }
             let p = &self.pickups[&s.target];

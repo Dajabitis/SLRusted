@@ -375,7 +375,7 @@ impl Session {
 
     /// A player's current health, if alive.
     pub fn health(&self, conn: ConnectionId) -> Option<Health> {
-        self.health.get(&conn).copied()
+        self.health.get(&conn).cloned()
     }
 
     /// The message id of `SubroutineMessage`.
@@ -617,6 +617,22 @@ impl Session {
             .filter(|(_, r)| crate::roles::is_human(r.role))
             .filter_map(|(&c, _)| Some((c, self.inventories.as_ref()?.current(c)?)))
             .collect();
+        // AhpStat.Update: processes decay (or wait out their sustain) every frame.
+        let dt = self.last_update.map_or(0.0, |t| (now - t).max(0.0)) as f32;
+        let decaying: Vec<ConnectionId> = self
+            .health
+            .iter()
+            .filter(|(_, h)| h.ahp.is_active())
+            .map(|(&c, _)| c)
+            .collect();
+        for c in decaying {
+            if let Some(h) = self.health.get_mut(&c) {
+                h.ahp.update(dt);
+                if h.ahp.synced() != h.ahp.sent {
+                    self.send_health(c, players, server, now);
+                }
+            }
+        }
         for event in self.medicines.advance(&held, now) {
             use crate::medicines::Event;
             let heal = match event {
@@ -624,11 +640,18 @@ impl Session {
                     if let Some(inv) = &mut self.inventories {
                         inv.use_lock(s, Some(true));
                     }
-                    match item {
-                        14 => Some((c, 65.0)),
-                        17 => Some((c, 100.0)),
-                        _ => None,
+                    let (instant, ahp) = self
+                        .medicines
+                        .configs
+                        .get(&item)
+                        .map_or((0.0, 0.0), |c| (c.instant_heal, c.ahp));
+                    if ahp > 0.0
+                        && let Some(h) = self.health.get_mut(&c)
+                    {
+                        h.ahp.add(ahp);
+                        self.send_health(c, players, server, now);
                     }
+                    (instant > 0.0).then_some((c, instant))
                 }
                 Event::Heal(c, hp) => Some((c, hp)),
                 Event::Consume(c, s) => {
@@ -645,11 +668,11 @@ impl Session {
                     None
                 }
             };
-            if let Some((c, hp)) = heal {
-                if let Some(h) = self.health.get_mut(&c) {
-                    h.health = (h.health + hp).min(h.max_health);
-                    self.send_health(c, players, server, now);
-                }
+            if let Some((c, hp)) = heal
+                && let Some(h) = self.health.get_mut(&c)
+            {
+                h.health = (h.health + hp).min(h.max_health);
+                self.send_health(c, players, server, now);
             }
         }
     }
@@ -1373,6 +1396,7 @@ impl Session {
             health: max,
             max_health: max,
             hume_shield: stats.hume_shield.unwrap_or(0.0),
+            ..Default::default()
         })
     }
 
@@ -1396,7 +1420,7 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> (Outcome, f32) {
-        let Some(mut stats) = self.health.get(&victim).copied() else {
+        let Some(mut stats) = self.health.get(&victim).cloned() else {
             return (Outcome::Nothing, 0.0);
         };
         let role = self.roles.get(&victim).map_or(-1, |r| r.role);
@@ -1430,19 +1454,24 @@ impl Session {
         (outcome, handler.damage)
     }
 
-    /// `HealthStat` and `HumeShieldStat` current values to the owner and spectators.
+    /// `HealthStat`, `AhpStat` and `HumeShieldStat` current values to the owner and spectators.
     fn send_health(
-        &self,
+        &mut self,
         conn: ConnectionId,
         players: &Players,
         server: &mut MirrorServer,
         now: f64,
     ) {
-        let (Some(target), Some(h)) = (players.get(conn), self.health.get(&conn)) else {
+        let Some(target) = players.get(conn) else {
             return;
         };
+        let Some(h) = self.health.get_mut(&conn) else {
+            return;
+        };
+        h.ahp.sent = h.ahp.synced();
+        let h = h.clone();
         let ushort = |v: f32| (v.ceil().clamp(0.0, 65535.0) as u16).to_le_bytes().to_vec();
-        for (sync_id, value) in [(0u8, h.health), (4u8, h.hume_shield)] {
+        for (sync_id, value) in [(0u8, h.health), (1u8, h.ahp.value()), (4u8, h.hume_shield)] {
             let stat = crate::stats::StatValues {
                 sync_id,
                 mode: crate::stats::SyncMode::PrivateAndSpectators,

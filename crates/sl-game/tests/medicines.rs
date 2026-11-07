@@ -61,7 +61,7 @@ fn medicine_timers_cancellation_consumption_and_regeneration() {
         ItemData::parse(&std::fs::read_to_string(root.join("world/items.json")).unwrap()).unwrap();
     assert!(data.medicines[&34].curve.is_some(), "regenerate items.json");
     assert!(data.medicines[&17].curve.is_some());
-    let map_data = MapGenData::load(&root.join("world/mapgen.json")).unwrap();
+    let map_data = MapGenData::load(root.join("world/mapgen.json")).unwrap();
     let facility = MapGenerator::new(&map_data).unwrap().generate(12345);
     let roles: Vec<HumanRoleData> =
         serde_json::from_str(&std::fs::read_to_string(root.join("world/roles.json")).unwrap())
@@ -183,4 +183,26 @@ fn medicine_timers_cancellation_consumption_and_regeneration() {
     session.update(&players, &mut world, &mut server, &[], 70.0);
     assert_eq!(session.health(1).unwrap().health, 20.0);
     assert!(session.inventories().unwrap().items(1).is_empty());
+
+    // Adrenaline: no healing, 40 AHP that takes 70% of damage and decays 1.2 per second.
+    session
+        .inventories_mut()
+        .unwrap()
+        .give(1, 33, 1, &players, &mut world, &mut server, 71.0);
+    let adrenaline = session.inventories().unwrap().items(1)[0].0;
+    assert!(select(&mut session, adrenaline, &players, &mut world));
+    session.on_usable(1, &request(adrenaline, true), &mut server, 71.0);
+    session.update(&players, &mut world, &mut server, &[], 71.95);
+    let h = session.health(1).unwrap();
+    assert_eq!(h.health, 20.0);
+    assert!((h.ahp.value() - 40.0).abs() < 1e-3, "{}", h.ahp.value());
+    hurt(&mut session, &players, &mut world, &mut server, 72.0, 10.0);
+    let h = session.health(1).unwrap();
+    assert!((h.health - 17.0).abs() < 1e-3, "{}", h.health);
+    assert!((h.ahp.value() - 33.0).abs() < 0.1, "{}", h.ahp.value());
+    session.update(&players, &mut world, &mut server, &[], 75.0);
+    assert!(session.inventories().unwrap().items(1).is_empty());
+    session.update(&players, &mut world, &mut server, &[], 80.0);
+    let left = session.health(1).unwrap().ahp.value();
+    assert!(left > 20.0 && left < 30.0, "decayed to {left}");
 }
