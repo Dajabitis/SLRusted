@@ -950,33 +950,6 @@ pub enum SendError {
     TooBig,
 }
 
-#[cfg(test)]
-mod merged_tests {
-    use super::*;
-
-    #[test]
-    fn merged_datagram_keeps_the_connection_number() {
-        for number in 0..MAX_CONNECTION_NUMBER {
-            let mut peer = Peer::new(
-                0,
-                "127.0.0.1:7777".parse().unwrap(),
-                ConnectionState::Connected,
-                1,
-            );
-            peer.connection_number = number;
-            let mut out = VecDeque::new();
-            peer.send_user_data(Packet::new(Property::Unreliable, 1), &mut out);
-            peer.send_user_data(Packet::new(Property::Unreliable, 1), &mut out);
-            peer.send_merged(&mut out);
-            let (_, data) = out.pop_front().unwrap();
-            let packet = Packet(data);
-            assert_eq!(packet.property(), Some(Property::Merged));
-            assert_eq!(packet.connection_number(), number);
-            assert!(out.is_empty());
-        }
-    }
-}
-
 /// `AddReliablePacket`: delivers whole packets, reassembles fragments.
 fn add_reliable_packet(
     peer: &mut Peer,
@@ -1048,6 +1021,33 @@ fn socket_address_bytes(addr: SocketAddr) -> Vec<u8> {
             b[8..24].copy_from_slice(&a.ip().octets());
             b[24..28].copy_from_slice(&a.scope_id().to_le_bytes());
             b
+        }
+    }
+}
+
+#[cfg(test)]
+mod merged_tests {
+    use super::*;
+
+    #[test]
+    fn merged_datagram_keeps_the_connection_number() {
+        for number in 0..MAX_CONNECTION_NUMBER {
+            let mut peer = Peer::new(
+                0,
+                "127.0.0.1:7777".parse().unwrap(),
+                ConnectionState::Connected,
+                1,
+            );
+            peer.connection_number = number;
+            let mut out = VecDeque::new();
+            peer.send_user_data(Packet::new(Property::Unreliable, 1), &mut out);
+            peer.send_user_data(Packet::new(Property::Unreliable, 1), &mut out);
+            peer.send_merged(&mut out);
+            let (_, data) = out.pop_front().unwrap();
+            let packet = Packet(data);
+            assert_eq!(packet.property(), Some(Property::Merged));
+            assert_eq!(packet.connection_number(), number);
+            assert!(out.is_empty());
         }
     }
 }

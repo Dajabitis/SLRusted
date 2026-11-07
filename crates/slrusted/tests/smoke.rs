@@ -170,10 +170,10 @@ fn client_joins_the_server_binary() {
                                 anchors.push((s.net_id, o.world_position));
                             }
                         }
-                        if collect_target.is_none() {
-                            if let Some(&item_type) = collectable_assets.get(&s.asset_id) {
-                                collect_target = Some((s.net_id, item_type, s.position));
-                            }
+                        if collect_target.is_none()
+                            && let Some(&item_type) = collectable_assets.get(&s.asset_id)
+                        {
+                            collect_target = Some((s.net_id, item_type, s.position));
                         }
                         if pickup_assets.contains(&s.asset_id) {
                             pickup_spawns += 1;
@@ -328,7 +328,7 @@ fn client_joins_the_server_binary() {
                     if expected == 2 {
                         assert_eq!(r.read_u8().unwrap(), 0, "no death screen");
                     } else {
-                        if matches!(expected, 4 | 11..=13) {
+                        if sl_game::roles::uses_unit_names(expected) {
                             assert_eq!(r.read_u8().unwrap(), 0, "unit name id");
                         }
                         let position = sl_game::waypoints::RelativePosition::read(&mut r).unwrap();

@@ -248,16 +248,14 @@ impl Doors {
                 let Some(a) = &b.airlock else { continue };
                 let mut pair: [Vec<(u32, usize)>; 2] = Default::default();
                 for (side, name) in a.doors.iter().enumerate() {
-                    if let Some(&leaf) = owners.get(&(*instance, format!("{path}/{name}"))) {
-                        if let Some(lt) = self.templates.get(&leaf) {
-                            if let Some(i) = lt
-                                .behaviours
-                                .iter()
-                                .position(|b| b.door.is_some() && !b.path.contains('/'))
-                            {
-                                pair[side].push((leaf, i));
-                            }
-                        }
+                    if let Some(&leaf) = owners.get(&(*instance, format!("{path}/{name}")))
+                        && let Some(lt) = self.templates.get(&leaf)
+                        && let Some(i) = lt
+                            .behaviours
+                            .iter()
+                            .position(|b| b.door.is_some() && !b.path.contains('/'))
+                    {
+                        pair[side].push((leaf, i));
                     }
                     if let Some(i) = t
                         .behaviours
