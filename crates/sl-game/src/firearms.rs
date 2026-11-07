@@ -130,7 +130,10 @@ pub struct FirearmTemplate {
     reload_tactical: Option<Sequence>,
     reload_empty: Option<Sequence>,
     unload: Option<Sequence>,
+    /// Loading a weapon without a magazine; with `load_chamber` for an empty chamber when the
+    /// weapon has such a state (A7, COM-45), else followed by `chamber`.
     load: Option<Sequence>,
+    load_chamber: Option<Sequence>,
     chamber: Option<Sequence>,
     pickup: Option<Sequence>,
 }
@@ -280,7 +283,8 @@ impl FirearmTemplate {
             reload_empty: find(&|s| s.has(remove) && s.has(insert) && s.has(cycle)),
             reload_tactical: find(&|s| s.has(remove) && s.has(insert) && !s.has(cycle)),
             unload: find(&|s| s.has(remove) && s.has(unload_chambered) && !s.has(insert)),
-            load: find(&|s| s.has(insert) && !s.has(remove)),
+            load: find(&|s| s.has(insert) && !s.has(remove) && !s.has(cycle)),
+            load_chamber: find(&|s| s.has(insert) && !s.has(remove) && s.has(cycle)),
             chamber: find(&|s| s.has(cycle) && !s.has(insert) && !s.has(remove) && !s.has(equip)),
             pickup: find(&|s| s.has(equip) && s.has(cycle)),
         })
@@ -893,7 +897,10 @@ impl Firearms {
             let (sequence, chamber_after) = if !reload {
                 (tmpl.unload.clone(), false)
             } else if !f.magazine_inserted() {
-                (tmpl.load.clone(), true)
+                match &tmpl.load_chamber {
+                    Some(seq) if f.chambered == 0 => (Some(seq.clone()), false),
+                    _ => (tmpl.load.clone(), true),
+                }
             } else if f.chambered > 0 || tmpl.reload_empty.is_none() {
                 (tmpl.reload_tactical.clone(), false)
             } else {
@@ -973,29 +980,30 @@ impl Firearms {
         let Some(job) = f.job.take() else {
             return;
         };
+        // A magazine loaded into a weapon with an empty chamber is followed by chambering: the
+        // animators go from the load state to the chamber state on `ChamberedAmmo == 0` (whether
+        // cocked or not), both reload-tagged, so the reload goes on without Stop or a new Reload,
+        // which the client would play as a second reload.
+        if job.chamber_after && f.chambered == 0 && f.magazine_ammo() > 0 && !tmpl.open_bolt {
+            if let Some(seq) = &tmpl.chamber {
+                f.job = Some(Job {
+                    kind: JobKind::Chamber,
+                    started: now,
+                    speed: job.speed,
+                    sequence: seq.clone(),
+                    next: 0,
+                    chamber_after: false,
+                });
+                Self::advance(tmpl, serial, f, bank, now, out);
+                return;
+            }
+            tmpl.cycle(serial, f, out);
+        }
         if matches!(
             job.kind,
             JobKind::Reload | JobKind::Unload | JobKind::Chamber
         ) {
             out.push(tmpl.reloader_rpc(2, To::All));
-        }
-        // A weapon loaded from empty chambers its first round.
-        if job.chamber_after && !f.cocked && f.magazine_ammo() > 0 && !tmpl.open_bolt {
-            match &tmpl.chamber {
-                Some(seq) => {
-                    out.push(tmpl.reloader_rpc(0, To::All));
-                    f.job = Some(Job {
-                        kind: JobKind::Chamber,
-                        started: now,
-                        speed: job.speed,
-                        sequence: seq.clone(),
-                        next: 0,
-                        chamber_after: false,
-                    });
-                    Self::advance(tmpl, serial, f, bank, now, out);
-                }
-                None => tmpl.cycle(serial, f, out),
-            }
         }
     }
 
@@ -1213,9 +1221,19 @@ mod tests {
                 ],
                 length: 3.0,
             }),
-            unload: None,
-            load: None,
-            chamber: None,
+            unload: Some(Sequence {
+                events: vec![ev(0.5, Op::RemoveMagazine), ev(1.0, Op::UnloadChambered)],
+                length: 2.0,
+            }),
+            load: Some(Sequence {
+                events: vec![ev(1.0, Op::InsertMagazine), ev(1.5, Op::Stop)],
+                length: 2.0,
+            }),
+            load_chamber: None,
+            chamber: Some(Sequence {
+                events: vec![ev(0.5, Op::CycleAction), ev(1.0, Op::Stop)],
+                length: 1.5,
+            }),
             pickup: Some(Sequence {
                 events: vec![ev(0.6, Op::CycleAction), ev(1.1, Op::Equip)],
                 length: 1.6,
@@ -1297,6 +1315,45 @@ mod tests {
             out.iter()
                 .any(|e| matches!(e, Effect::Rpc { payload, .. } if payload == &[2, 2]))
         );
+    }
+
+    /// Unloading, then reloading a cocked weapon: the load goes on into chambering as one
+    /// reload (no Stop and Reload in between), and the weapon fires.
+    #[test]
+    fn unload_then_reload_chambers() {
+        let mut fa = Firearms::new(FirearmTemplates {
+            templates: [(23, template())].into(),
+        });
+        let mut bank = Bank([(29, 70u16)].into());
+        fa.on_added(5, 23, AddReason::StartingItem, 0b110, &mut bank);
+        fa.on_equipped(5, 0.0);
+        fa.update(5, &mut bank, 1.0);
+        assert!(fa.get(5).unwrap().cocked());
+        let cmd = |header: u8| vec![2u8, header];
+        fa.on_command(5, &cmd(1), &mut bank, 2.0).unwrap();
+        fa.update(5, &mut bank, 4.5);
+        let f = fa.get(5).unwrap();
+        assert!(!f.busy() && f.chambered() == 0 && f.cocked());
+        assert_eq!(bank.ammo(29), 70);
+        let mut rpcs = fa.on_command(5, &cmd(0), &mut bank, 5.0).unwrap();
+        let mut t = 5.0;
+        while t < 9.0 {
+            t += 0.1;
+            rpcs.extend(fa.update(5, &mut bank, t));
+        }
+        let reloader: Vec<_> = rpcs
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Rpc { payload, .. } if payload[0] == 2 => Some(payload[1]),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reloader, vec![0, 2], "one reload, one stop");
+        let f = fa.get(5).unwrap();
+        assert!(f.chambered() == 1 && f.magazine_ammo() == 29 && !f.busy());
+        fa.on_command(5, &shoot_cmd(), &mut bank, 9.0).unwrap();
+        let out = fa.update(5, &mut bank, 9.0);
+        assert!(out.iter().any(|e| matches!(e, Effect::Shot(_))));
     }
 
     #[test]
