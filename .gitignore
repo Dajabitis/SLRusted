@@ -2,6 +2,9 @@
 # Data generated locally from the user's own copy of the game. Never commit:
 # decompiled code and extracted assets are Northwood's property (see PLAN.md §2).
 /data/
+# Archives of it (data.zip...).
+/*.zip
+/*.7z
 *.decompiled/
 tools/**/bin/
 tools/**/obj/
