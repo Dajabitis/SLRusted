@@ -24,3 +24,4 @@ unicode-general-category = { workspace = true }
 
 [dev-dependencies]
 base64 = { workspace = true }
+sl-world = { path = "../sl-world" }

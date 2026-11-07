@@ -19,8 +19,23 @@ const CHECKPOINT_BEEP: &str =
     "System.Void Interactables.Interobjects.CheckpointDoor::RpcPlayDeniedBeep()";
 const CHECKPOINT_DENIED_ANIMS: &str = "System.Void Interactables.Interobjects.CheckpointDoor::PlayDeniedButtonAnims(Interactables.Interobjects.DoorUtils.DoorPermissionFlags)";
 
+/// `DoorPermissionFlags`.
+pub mod permission {
+    pub const CHECKPOINTS: u16 = 1;
+    pub const EXIT_GATES: u16 = 2;
+    pub const INTERCOM: u16 = 4;
+    pub const ALPHA_WARHEAD: u16 = 8;
+    pub const CONTAINMENT_LEVEL_ONE: u16 = 16;
+    pub const CONTAINMENT_LEVEL_TWO: u16 = 32;
+    pub const CONTAINMENT_LEVEL_THREE: u16 = 64;
+    pub const ARMORY_LEVEL_ONE: u16 = 128;
+    pub const ARMORY_LEVEL_TWO: u16 = 256;
+    pub const ARMORY_LEVEL_THREE: u16 = 512;
+    pub const SCP_OVERRIDE: u16 = 1024;
+}
+
 /// `StandardDistanceVerification`: 2.42 m, with lag compensation.
-const MAX_DISTANCE: f32 = 2.42 * 1.4;
+pub(crate) const MAX_DISTANCE: f32 = 2.42 * 1.4;
 /// `DoorVariant.DeniedCooldown`.
 const DENIED_COOLDOWN: f32 = 1.0;
 
@@ -744,7 +759,7 @@ impl Doors {
 }
 
 /// `DoorPermissionsPolicy.CheckPermissions(flags)`.
-fn check_permissions(required: u16, require_all: bool, held: u16) -> bool {
+pub(crate) fn check_permissions(required: u16, require_all: bool, held: u16) -> bool {
     let ok = if require_all {
         held & required == required
     } else {

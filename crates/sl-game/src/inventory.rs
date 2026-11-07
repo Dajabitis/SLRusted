@@ -36,6 +36,7 @@ pub mod item {
     pub const KEYCARD_MTF_PRIVATE: i32 = 5;
     pub const KEYCARD_MTF_OPERATIVE: i32 = 7;
     pub const KEYCARD_MTF_CAPTAIN: i32 = 8;
+    pub const KEYCARD_O5: i32 = 11;
     pub const RADIO: i32 = 12;
     pub const MEDKIT: i32 = 14;
     pub const FLASHLIGHT: i32 = 15;

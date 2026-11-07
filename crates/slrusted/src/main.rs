@@ -29,9 +29,11 @@ use sl_config::Config;
 use sl_game::auth::{AuthSettings, Authentication, ConnectionInfo, FIXED_DELTA_TIME};
 use sl_game::collision::build_collisions;
 use sl_game::damage::Ragdolls;
+use sl_game::distribution::{Distribution, door_names};
 use sl_game::doors::{Doors, Interactor};
 use sl_game::elevators::{ElevatorData, Elevators};
 use sl_game::inventory::{Inventories, ItemData};
+use sl_game::lockers::LockerInteraction;
 use sl_game::map::{apply_spawn_state, map_objects};
 use sl_game::objects::{SceneConfig, spawn_scene_objects};
 use sl_game::player::{PlayerConfig, PlayerFactory};
@@ -484,7 +486,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         item_data.keycard_permissions.len(),
         item_data.firearms.len()
     ));
-    let mut inventories = Inventories::new(item_data);
+    let inventories = Inventories::new(item_data);
     let db = sl_world::ItemDatabase::load(
         config.world.data.join("world/items.json"),
         config.world.data.join("schema/schema.json"),
@@ -504,36 +506,53 @@ fn run() -> Result<(), Box<dyn Error>> {
             session.add_pickup_template(item_type, t.clone(), weight);
         }
     }
-    let floor = sl_mapgen::distribute_items(
+    session.set_inventories(inventories);
+    // The distributors: structures (lockers, pedestals, wall medkits, generators, workstations),
+    // locker contents and floor items. They run on UnityEngine.Random in the game, not the seed.
+    let mut rng = sl_mapgen::DotNetRandom::new(rand::random());
+    let structures = sl_mapgen::distribute_structures(&mapgen, &facility, &mut rng)?;
+    let contents = sl_mapgen::fill_lockers(
+        &sl_mapgen::locker_instances(&mapgen, &facility, &structures),
+        &available,
+        &mut rng,
+    );
+    let floor = sl_mapgen::distribute_items(&mapgen, &facility, &available, &mut rng);
+    let mut distribution = Distribution::new(
+        structures,
+        contents,
+        door_names(&mapgen, &facility, &owners),
+    );
+    let in_rooms = distribution.add_room_lockers(
         &mapgen,
         &facility,
-        &available,
-        &mut sl_mapgen::DotNetRandom::new(rand::random()),
+        &templates,
+        &owners,
+        &mut session,
+        &mut world,
+        &mut driver.mirror,
+        now,
     );
-    let mut pickup_count = 0;
-    for pickup in floor.iter().filter(|p| p.deferred.is_none()) {
-        let template = available
-            .get(&pickup.item_type)
-            .and_then(|item| item.pickup.as_ref())
-            .and_then(|pickup| pickup.asset_id)
-            .and_then(|asset| templates.prefabs.get(&asset));
-        let Some(template) = template else {
-            log(format!(
-                "WARNING: no pickup template for item {}",
-                pickup.item_type
-            ));
-            continue;
-        };
-        let serial = inventories.next_serial();
-        inventories.distribute_pickup(serial, pickup.item_type);
-        let mut object = sl_game::pickups::instantiate_pickup(&schema, template, pickup, serial)?;
-        inventories.apply_pickup_state(&schema, template, &mut object, serial)?;
-        let net_id = world.spawn(&mut driver.mirror, object, None, now);
-        session.register_pickup(&world, net_id, template);
-        pickup_count += 1;
+    let placed = distribution.spawn(
+        &mapgen,
+        &schema,
+        &templates,
+        floor,
+        &mut session,
+        &mut world,
+        &mut driver.mirror,
+        now,
+    );
+    for w in std::mem::take(&mut distribution.warnings) {
+        log(format!("WARNING: {w}"));
     }
-    log(format!("spawned {pickup_count} floor pickups"));
-    session.set_inventories(inventories);
+    log(format!(
+        "spawned {} structures, {} lockers ({} in rooms), {} pickups; {} wait for their doors",
+        placed.structures,
+        placed.lockers + in_rooms.lockers,
+        in_rooms.lockers,
+        placed.pickups + in_rooms.pickups,
+        placed.waiting
+    ));
     match Scp173Params::from_roles(&roles) {
         Some(p) => session.set_scp173(p),
         None => log("roles.json has no SCP-173 subroutines: re-run tools/asset-extract"),
@@ -933,6 +952,47 @@ fn run() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 ServerEvent::Command { conn, call }
+                    if call.function_hash == doors.command_hash()
+                        && call.payload.len() >= 5
+                        && session.locker_handles(u32::from_le_bytes(
+                            call.payload[..4].try_into().unwrap(),
+                        )) =>
+                {
+                    // CmdServerInteract on a locker: the collider id is the chamber.
+                    let own = players.get(conn).is_some_and(|h| h.net_id == call.net_id);
+                    let target = u32::from_le_bytes(call.payload[..4].try_into().unwrap());
+                    if own {
+                        let result = session.locker_interact(
+                            conn,
+                            target,
+                            call.payload[4],
+                            &mut world,
+                            &mut driver.mirror,
+                            now,
+                        );
+                        match result {
+                            LockerInteraction::Toggled {
+                                chamber,
+                                open,
+                                spawn,
+                                ..
+                            } => log(format!(
+                                "connection {conn}: locker {target} chamber {chamber} {}{}",
+                                if open { "opened" } else { "closed" },
+                                if spawn.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(", {} items spawned", spawn.len())
+                                }
+                            )),
+                            LockerInteraction::Denied => {
+                                log(format!("connection {conn}: locker {target} denied"))
+                            }
+                            LockerInteraction::Ignored => {}
+                        }
+                    }
+                }
+                ServerEvent::Command { conn, call }
                     if call.function_hash == doors.command_hash() =>
                 {
                     // A command needs authority: only the player's own object.
@@ -1047,6 +1107,30 @@ fn run() -> Result<(), Box<dyn Error>> {
             session.sync_doors(doors.open_states(&world));
         }
         let changed = doors.take_changed(&world);
+        for &(door, open) in &changed {
+            if open {
+                session.on_door_opened(door, &mut world);
+                let spawned = distribution.on_door_opened(
+                    door,
+                    &mapgen,
+                    &schema,
+                    &templates,
+                    &mut session,
+                    &mut world,
+                    &mut driver.mirror,
+                    now,
+                );
+                if spawned != Default::default() {
+                    log(format!(
+                        "door {door} opened: spawned {} structures, {} pickups",
+                        spawned.structures, spawned.pickups
+                    ));
+                }
+                for w in std::mem::take(&mut distribution.warnings) {
+                    log(format!("WARNING: {w}"));
+                }
+            }
+        }
         if !changed.is_empty() {
             session.sync_doors(changed);
         }

@@ -207,28 +207,46 @@ pub fn apply_spawn_state(
                 json!(true),
             )?;
         }
-        if starts("MapGeneration.Distributors.StructurePositionSync") {
-            // StructurePositionSync.Start: the world pose, yaw in steps of 5.625°.
-            let [x, y, z] = o.world_position;
-            let yaw = (euler_y(o.world_rotation) / 5.625).round_ties_even() as i32 as i8;
-            let script = "MapGeneration.Distributors.StructurePositionSync";
-            set_sync_var(
+        if starts(STRUCTURE_POSITION_SYNC) {
+            set_structure_pose(
                 schema,
                 template,
                 &mut o.object,
-                script,
-                "_position",
-                json!({ "x": x, "y": y, "z": z }),
-            )?;
-            set_sync_var(
-                schema,
-                template,
-                &mut o.object,
-                script,
-                "_rotationY",
-                json!(yaw),
+                o.world_position,
+                o.world_rotation,
             )?;
         }
     }
+    Ok(())
+}
+
+const STRUCTURE_POSITION_SYNC: &str = "MapGeneration.Distributors.StructurePositionSync";
+
+/// `StructurePositionSync.Start` on the server: the world pose, yaw in steps of 5.625°.
+pub fn set_structure_pose(
+    schema: &Schema,
+    template: &ObjectTemplate,
+    object: &mut NetObject,
+    position: [f32; 3],
+    rotation: [f32; 4],
+) -> Result<(), ObjectError> {
+    let [x, y, z] = position;
+    let yaw = (euler_y(rotation) / 5.625).round_ties_even() as i32 as i8;
+    set_sync_var(
+        schema,
+        template,
+        object,
+        STRUCTURE_POSITION_SYNC,
+        "_position",
+        json!({ "x": x, "y": y, "z": z }),
+    )?;
+    set_sync_var(
+        schema,
+        template,
+        object,
+        STRUCTURE_POSITION_SYNC,
+        "_rotationY",
+        json!(yaw),
+    )?;
     Ok(())
 }

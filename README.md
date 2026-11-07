@@ -124,9 +124,21 @@ Regenerate item metadata with `extract.py <SCPSL_Data> data/world items` for rad
 custom-card variant counts, armor limits and medical regeneration curves. The local Windows
 setup has already been regenerated.
 Regenerate `identities.json` with `extract.py ... identities` after updating to get airlock links.
+Structures and lockers: the structure distributor's lockers, SCP pedestals, wall medkits, rifle
+racks, the experimental weapon locker, generators and workstations are network-spawned at their
+spawnpoints, and the lockers built into rooms are registered. Lockers are filled by their loot
+tables. Chambers open and close with `CmdServerInteract` (distance checked, the door animation
+time as cooldown), need every permission they require from the held keycard (SCP pedestals:
+checkpoints and containment level 2; gun lockers: armory levels), and deny with the locker's
+beep RPC. Their items stay locked until the chamber is first opened, and chambers that spawn on
+first opening spawn their items then. The Micro-HID pedestal never opens; its Micro-HID unlocks
+when the room's keycard door opens. Structures and items waiting for a named door spawn when
+that door first opens.
 Not yet: airlock alarm lockdown / warhead / decontamination integration, collection of other firearms,
-specialized SCP items, pickup physics, door-triggered item spawns, locker contents, the other SCPs' abilities,
-SCP-079, the revolver, shotgun, SCP-127 and other items (adrenaline, throwable use...), other interactables.
+specialized SCP items, pickup physics, collision of spawned structures, the Halloween lantern in
+lockers, spawns for SCP-079 cameras and pocket dimension escapes, generator and workstation
+behaviour, the other SCPs' abilities, SCP-079, the revolver, shotgun, SCP-127 and other items
+(throwable use...), other interactables.
 See [item implementation status](docs/items.md) for the working and unfinished item mechanics.
 
 `forceclass` also supports all NTF and Chaos human roles (names or numeric IDs):
@@ -187,6 +199,9 @@ Tests that need locally generated data are skipped when it is absent:
   interactable collider, animation cooldown, permissions, denial RPCs).
 - `sl-game` gives a guard its loadout on round start and opens a keycard door with it.
 - `sl-game` has a guard shoot a Class-D dead with the FSP-9 of its loadout and reload it.
+- `sl-game` spawns the structures and locker contents of a generated facility, opens an SCP
+  pedestal only with a keycard holding its permissions (unlocking its item), opens a wall medkit
+  empty-handed and spawns what waits for named doors when they open.
 - `sl-game` sends an elevator of a generated facility to the next floor and back to ready.
 - `sl-game` builds the collision world of a generated facility: floors under the spawnpoints,
   walls around them, door panels, and SCP-173 finding teleport destinations.

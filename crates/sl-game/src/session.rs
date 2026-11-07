@@ -32,6 +32,7 @@ use crate::geometry::{
     spread, sqr_distance, sub,
 };
 use crate::inventory::Inventories;
+use crate::lockers::{LockerInteraction, Lockers};
 use crate::objects::set_sync_var;
 use crate::players::Players;
 use crate::roles::{
@@ -146,6 +147,7 @@ pub struct Session {
     /// Health of living players.
     health: HashMap<ConnectionId, Health>,
     elevators: Elevators,
+    lockers: Lockers,
     /// Whether `Timed173PryableDoor` has opened this round.
     timed_173_done: bool,
     /// Players who still need the firearm state of everyone (`ServerOnPlayerConnected`).
@@ -216,6 +218,7 @@ impl Session {
             death_screens: HashMap::new(),
             health: HashMap::new(),
             elevators: Elevators::default(),
+            lockers: Lockers::default(),
             timed_173_done: false,
             pending_firearm_sync: Vec::new(),
             damage_indicator_id: message_id(DAMAGE_INDICATOR),
@@ -422,6 +425,93 @@ impl Session {
 
     pub fn register_pickup(&mut self, world: &World, net_id: u32, template: &ObjectTemplate) {
         self.searches.register(world, net_id, template);
+    }
+
+    /// `ItemDistributor.SpawnPickup` of a distributed item: a new serial (with the item's
+    /// initial state, e.g. a firearm's full magazine), its pickup model at the pose. Needs the
+    /// inventories and the pickup templates.
+    pub fn place_pickup(
+        &mut self,
+        pickup: &sl_mapgen::pickups::SpawnedPickup,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Result<u32, String> {
+        let (template, _) = self
+            .searches
+            .template(pickup.item_type)
+            .cloned()
+            .ok_or_else(|| format!("no pickup template for item {}", pickup.item_type))?;
+        let inv = self.inventories.as_mut().ok_or("no item data")?;
+        let serial = inv.next_serial();
+        inv.distribute_pickup(serial, pickup.item_type);
+        let mut object =
+            crate::pickups::instantiate_pickup(&self.schema, &template, pickup, serial)
+                .map_err(|e| e.to_string())?;
+        inv.apply_pickup_state(&self.schema, &template, &mut object, serial)
+            .map_err(|e| e.to_string())?;
+        let net_id = world.spawn(server, object, None, now);
+        self.searches.register(world, net_id, &template);
+        Ok(net_id)
+    }
+
+    pub fn lockers(&self) -> &Lockers {
+        &self.lockers
+    }
+
+    pub fn lockers_mut(&mut self) -> &mut Lockers {
+        &mut self.lockers
+    }
+
+    /// Whether a `CmdServerInteract` targets a locker.
+    pub fn locker_handles(&self, net_id: u32) -> bool {
+        self.lockers.handles(net_id)
+    }
+
+    /// A player uses a locker chamber; its first opening unlocks the items inside and spawns
+    /// the ones held back.
+    #[allow(clippy::too_many_arguments)]
+    pub fn locker_interact(
+        &mut self,
+        conn: ConnectionId,
+        net_id: u32,
+        collider_id: u8,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> LockerInteraction {
+        let role = self.roles.get(&conn).copied().unwrap_or_default();
+        let player = crate::doors::Interactor {
+            position: role.position,
+            alive: role.is_alive(),
+            permissions: self
+                .inventories
+                .as_ref()
+                .map_or(0, |i| i.held_permissions(conn)),
+        };
+        let result = self
+            .lockers
+            .interact(world, server, net_id, collider_id, player, now);
+        if let LockerInteraction::Toggled { unlock, spawn, .. } = &result {
+            for &pickup in unlock {
+                self.searches.set_locked(world, pickup, false);
+            }
+            for p in spawn {
+                if let Ok(id) = self.place_pickup(p, world, server, now)
+                    && let sl_mapgen::pickups::PickupSource::Locker { locker, chamber } = p.source
+                {
+                    self.lockers.add_content(locker, chamber, id);
+                }
+            }
+        }
+        result
+    }
+
+    /// A door opened: a Micro-HID pedestal behind it releases its Micro-HID.
+    pub fn on_door_opened(&mut self, door: u32, world: &mut World) {
+        for pickup in self.lockers.on_door_opened(door) {
+            self.searches.set_locked(world, pickup, false);
+        }
     }
 
     pub fn add_pickup_template(

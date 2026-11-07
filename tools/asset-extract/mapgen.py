@@ -281,7 +281,7 @@ def _room(ex, owner, ref: dict, rooms: dict[str, dict], scenarios: dict[str, dic
         ],
         "lockers": [
             {"path": c["path"], "active": c["active"], "local_position": c["local_position"],
-             "local_rotation": c["local_rotation"], "locker": _locker_data(h, c)}
+             "local_rotation": c["local_rotation"], "locker": _locker_data(h, c, ex)}
             for c in h["components"] if c["script"] in LOCKER_SCRIPTS
         ],
     }
@@ -478,7 +478,7 @@ def _locker(ex, root_go) -> dict:
     lockers = [c for c in h["components"] if c["script"] in LOCKER_SCRIPTS]
     if len(lockers) != 1:
         raise RuntimeError(f"{root_go.m_Name}: expected one locker component, found {len(lockers)}")
-    return _locker_data(h, lockers[0])
+    return _locker_data(h, lockers[0], ex)
 
 
 def _relative_to(base: dict, t: dict | None) -> dict | None:
@@ -494,7 +494,17 @@ def _relative_to(base: dict, t: dict | None) -> dict | None:
     }
 
 
-def _locker_data(h: dict, component: dict) -> dict:
+def _component_path(ex, h: dict, owner, ref: dict | None) -> str | None:
+    """The hierarchy path of the GameObject of a component referenced within the same prefab."""
+    if not ref or ref["m_PathID"] == 0 or ref["m_FileID"] != 0:
+        return None
+    go = ex.pptr(owner, ref).deref().read().m_GameObject.deref().read()
+    transform = go.m_Component[0].component.path_id
+    t = h["transforms"].get(transform)
+    return t["path"] if t else None
+
+
+def _locker_data(h: dict, component: dict, ex=None) -> dict:
     """Loot table, chamber limits and chambers of a locker component; chamber transforms are
     relative to the locker's GameObject."""
     locker = component["tree"]
@@ -514,6 +524,8 @@ def _locker_data(h: dict, component: dict) -> dict:
             # unlocked and spawned immediately (LockerChamber.AnimatorSet / OnFirstTimeOpen).
             "has_animator": t["_animator"]["m_PathID"] != 0,
             "use_multiple_spawnpoints": bool(t["_useMultipleSpawnpoints"]),
+            # The door animation: the chamber cannot be toggled again before it ends.
+            "animation_time": t.get("_animationTime", 1.0),
             "spawnpoint": rel(_transform_ref(h["transforms"], t["Spawnpoint"])),
             "spawnpoints": [rel(_transform_ref(h["transforms"], r)) for r in t["_spawnpoints"]],
             "spawnpoint_overrides": [
@@ -534,6 +546,8 @@ def _locker_data(h: dict, component: dict) -> dict:
         "max_chambers_to_fill": locker["MaxChambersToFill"],
         "global_limits": [{"item": g["ItemType"], "limit": g["Limit"]} for g in locker.get("_globalLimits", [])],
         "chambers": chambers,
+        # MicroHIDPedestal._hidDoor: the Micro-HID stays locked until this door opens.
+        "hid_door": _component_path(ex, h, component["reader"], locker.get("_hidDoor")) if ex else None,
     }
 
 

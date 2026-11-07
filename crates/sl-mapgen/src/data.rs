@@ -237,6 +237,10 @@ pub struct LockerData {
     /// `ExperimentalWeaponLocker._globalLimits`: per round, across all such lockers.
     pub global_limits: Vec<GlobalLimit>,
     pub chambers: Vec<ChamberData>,
+    /// `MicroHIDPedestal._hidDoor`: the path (in the room) of the door whose opening unlocks the
+    /// Micro-HID.
+    #[serde(default)]
+    pub hid_door: Option<String>,
 }
 
 impl LockerData {
@@ -278,6 +282,9 @@ pub struct ChamberData {
     /// and spawned immediately.
     pub has_animator: bool,
     pub use_multiple_spawnpoints: bool,
+    /// `_animationTime`: seconds before the chamber can be toggled again.
+    #[serde(default = "one")]
+    pub animation_time: f32,
     pub spawnpoint: Option<LocalTransform>,
     pub spawnpoints: Vec<LocalTransform>,
     /// `PrecisionLockerChamber._spawnpointOverrides`. All chamber transforms are relative to
@@ -457,4 +464,8 @@ fn float_or_infinity<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::E
         Repr::Text(t) if t == "-Infinity" => Ok(f32::NEG_INFINITY),
         Repr::Text(t) => Err(serde::de::Error::custom(format!("invalid float {t:?}"))),
     }
+}
+
+fn one() -> f32 {
+    1.0
 }

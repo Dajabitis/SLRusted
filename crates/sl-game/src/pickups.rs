@@ -191,6 +191,21 @@ impl Searches {
         );
     }
 
+    /// `PickupSyncInfo.Locked`: locked pickups cannot be searched (locker contents until their
+    /// chamber first opens).
+    pub fn set_locked(&mut self, world: &mut World, target: u32, locked: bool) {
+        let Some(p) = self.pickups.get_mut(&target) else {
+            return;
+        };
+        p.flags = (p.flags & !1) | locked as u8;
+        if let Some(object) = world.get_mut(target) {
+            let vars = &mut object.components[p.component].state_mut().sync_vars;
+            let mut info = vars.get(p.info_index).to_vec();
+            info[7] = (info[7] & !1) | locked as u8;
+            vars.set(p.info_index, info);
+        }
+    }
+
     fn busy(&mut self, world: &mut World, target: u32, busy: bool) {
         let Some(p) = self.pickups.get(&target) else {
             return;

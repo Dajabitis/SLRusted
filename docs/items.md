@@ -33,12 +33,12 @@ mechanics are implemented; possession alone does not mean an item works.
   their specialized projectile/effect logic.
 - Revolver, shotgun, Particle Disruptor and SCP-127 action/ammo/hitreg/state machines.
 - Micro HID, Jailbird, Marshmallow and SCP-1509 charge, attacks, effects and network state.
-- Adrenaline (AHP, stamina and effects); SCP-207/Anti-SCP-207, SCP-268, SCP-1853,
+- Adrenaline's Invigorated effect (its 40 AHP works); SCP-207/Anti-SCP-207, SCP-268, SCP-1853,
   SCP-1576, SCP-244, SCP-1344 and SCP-021-J use, cooldowns and effects.
 - SCP-330 candy state, selection and candy effects; seasonal/special/debug item behaviors.
 - A shared status-effect engine, medical cures, wearable combinations beyond armor,
   armor movement/stamina modifiers, radio voice/transmit drain.
-- Moving/thrown pickup physics, locker contents, dynamic item spawns, search latency
+- Moving/thrown pickup physics, dynamic item spawns (SCP-079 cameras, pocket escapes), search latency
   compensation and final verification in the official graphical client with multiple players.
 
 ## Verification
