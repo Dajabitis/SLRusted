@@ -134,10 +134,10 @@ fn search_times_reserves_cancels_and_transfers_to_only_one_player() {
     let mut destroyed = Vec::new();
     while let Some(t) = server.poll_transmit() {
         for m in unbatch(&t.data).unwrap().1 {
-            if let Some(Message::ObjectDestroy { net_id }) = Message::decode(m).unwrap() {
-                if net_id == id {
-                    destroyed.push(t.conn);
-                }
+            if let Some(Message::ObjectDestroy { net_id }) = Message::decode(m).unwrap()
+                && net_id == id
+            {
+                destroyed.push(t.conn);
             }
         }
     }

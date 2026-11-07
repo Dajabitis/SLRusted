@@ -18,9 +18,17 @@ pub mod role {
     pub const NONE: i8 = -1;
     pub const CLASS_D: i8 = 1;
     pub const SPECTATOR: i8 = 2;
+    pub const NTF_SPECIALIST: i8 = 4;
     pub const SCIENTIST: i8 = 6;
+    pub const CHAOS_CONSCRIPT: i8 = 8;
+    pub const NTF_SERGEANT: i8 = 11;
+    pub const NTF_CAPTAIN: i8 = 12;
+    pub const NTF_PRIVATE: i8 = 13;
     pub const TUTORIAL: i8 = 14;
     pub const FACILITY_GUARD: i8 = 15;
+    pub const CHAOS_RIFLEMAN: i8 = 18;
+    pub const CHAOS_MARAUDER: i8 = 19;
+    pub const CHAOS_REPRESSOR: i8 = 20;
     pub const OVERWATCH: i8 = 21;
 }
 
@@ -110,20 +118,39 @@ pub fn is_scp(r: i8) -> bool {
     matches!(r, 0 | 3 | 5 | 9 | 16 | 23)
 }
 
+/// Nine-Tailed Fox roles.
+pub fn is_ntf(r: i8) -> bool {
+    matches!(
+        r,
+        role::NTF_SPECIALIST | role::NTF_SERGEANT | role::NTF_CAPTAIN | role::NTF_PRIVATE
+    )
+}
+
+/// Chaos Insurgency roles.
+pub fn is_chaos(r: i8) -> bool {
+    matches!(
+        r,
+        role::CHAOS_CONSCRIPT | role::CHAOS_RIFLEMAN | role::CHAOS_MARAUDER | role::CHAOS_REPRESSOR
+    )
+}
+
+/// `HumanRole`s (they have an inventory).
+pub fn is_human(r: i8) -> bool {
+    matches!(
+        r,
+        role::CLASS_D | role::SCIENTIST | role::TUTORIAL | role::FACILITY_GUARD
+    ) || is_ntf(r)
+        || is_chaos(r)
+}
+
+/// `HumanRole.UsesUnitNames`: Foundation Forces carry a unit name id.
+pub fn uses_unit_names(r: i8) -> bool {
+    r == role::FACILITY_GUARD || is_ntf(r)
+}
+
 /// Roles whose spawn data is ported, including reinforcement humans changed by the console.
 pub fn is_supported(role: i8) -> bool {
-    is_scp(role)
-        || matches!(role, 4 | 8 | 11..=13 | 18..=20)
-        || matches!(
-            role,
-            role::NONE
-                | role::CLASS_D
-                | role::SPECTATOR
-                | role::SCIENTIST
-                | role::TUTORIAL
-                | role::FACILITY_GUARD
-                | role::OVERWATCH
-        )
+    is_scp(role) || is_human(role) || matches!(role, role::NONE | role::SPECTATOR | role::OVERWATCH)
 }
 
 /// A player's current role and where it stands.
@@ -174,15 +201,9 @@ pub fn write_role_sync(
 ) {
     w.write_u32(target_net_id).write_i8(r.role);
     match r.role {
-        x if x == role::CLASS_D
-            || x == role::SCIENTIST
-            || x == role::TUTORIAL
-            || x == role::FACILITY_GUARD
-            || matches!(x, 4 | 8 | 11..=13 | 18..=20)
-            || is_scp(x) =>
-        {
+        x if is_human(x) || is_scp(x) => {
             // HumanRole: Foundation Forces carry a unit name id (0 at round start).
-            if r.role == role::FACILITY_GUARD || matches!(r.role, 4 | 11..=13) {
+            if uses_unit_names(r.role) {
                 w.write_u8(0);
             }
             // FpcStandardRoleBase.WritePublicSpawnData.

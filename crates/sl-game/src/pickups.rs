@@ -139,7 +139,7 @@ impl Searches {
             return false;
         };
         // HumanRole implements IInventoryRole; SCP roles cannot grab ordinary items.
-        if !matches!(role.role, 1 | 4 | 6 | 8 | 11..=15 | 18..=20) {
+        if !crate::roles::is_human(role.role) {
             return false;
         }
         let (Some(p), Some(object)) = (self.pickups.get(&target), world.get(target)) else {
