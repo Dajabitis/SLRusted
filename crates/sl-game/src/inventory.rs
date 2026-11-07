@@ -21,6 +21,8 @@ use crate::roles::role;
 const INVENTORY: &str = "InventorySystem.Inventory";
 pub const CMD_SELECT_ITEM: &str =
     "System.Void InventorySystem.Inventory::CmdSelectItem(System.UInt16)";
+pub const CMD_DROP_ITEM: &str =
+    "System.Void InventorySystem.Inventory::CmdDropItem(System.UInt16,System.Boolean)";
 const TARGET_REFRESH_ITEMS: &str = "System.Void InventorySystem.Inventory::TargetRefreshItems(InventorySystem.Items.ItemIdentifier[])";
 const TARGET_REFRESH_AMMO: &str =
     "System.Void InventorySystem.Inventory::TargetRefreshAmmo(System.Byte[],System.UInt16[])";
@@ -309,8 +311,8 @@ impl Inventories {
         self.data.ammo.contains(&item_type)
     }
 
-    /// Ordinary floor items. Specialized pickup completors (ammo, armor, firearms,
-    /// SCP items) have their own state-transfer rules and are not handled here yet.
+    /// Ordinary items and supported automatic firearms. Ammo, armor and SCP items
+    /// need specialized pickup completors that are not handled here yet.
     pub fn can_collect(&self, conn: ConnectionId, item_type: i32) -> bool {
         let Some(&category) = self.data.categories.get(&item_type) else {
             return false;
@@ -319,6 +321,7 @@ impl Inventories {
             0 => MAX_ITEMS,
             1 | 2 => 3,
             3 => 1,
+            4 if self.firearms.is_firearm(item_type) => 1,
             5 => 2,
             _ => return false,
         };
@@ -356,13 +359,65 @@ impl Inventories {
         {
             return false;
         }
+        if self.firearms.is_firearm(item_type)
+            && !self
+                .firearms
+                .get(serial)
+                .is_some_and(|f| f.item_type == item_type)
+        {
+            return false;
+        }
         self.players
             .get_mut(&conn)
             .unwrap()
             .items
             .push((serial, item_type));
+        let effects = self.firearms.resync(serial);
+        self.push_effects(conn, serial, item_type, effects);
         self.send(conn, players, world, server, now);
         true
+    }
+
+    /// Initialize a map firearm once, before its pickup is spawned. Its serial is retained
+    /// when collected, including magazine, chamber and attachment code.
+    pub fn distribute_pickup(&mut self, serial: u16, item_type: i32) {
+        if self.firearms.is_firearm(item_type) {
+            let mut bank = PlayerInventory::default();
+            self.firearms
+                .on_added(serial, item_type, AddReason::MapPickup, 0, &mut bank);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn release_item(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<i32> {
+        let p = self.players.get(&conn)?;
+        let &(_, item_type) = p.items.iter().find(|(s, _)| *s == serial)?;
+        let category = self.data.categories.get(&item_type).copied()?;
+        if !matches!(category, 0 | 1 | 2 | 3 | 5)
+            && !(category == 4 && self.firearms.is_firearm(item_type))
+        {
+            return None;
+        }
+        let effects = self.firearms.on_holstered(serial);
+        self.push_effects(conn, serial, item_type, effects);
+        if self.current(conn).is_some_and(|(s, _)| s == serial) {
+            self.set_current(conn, 0, -1, players, world);
+        }
+        self.players
+            .get_mut(&conn)?
+            .items
+            .retain(|(s, _)| *s != serial);
+        // Firearms stay in the serial-indexed registry while on the ground.
+        self.send(conn, players, world, server, now);
+        Some(item_type)
     }
 
     /// `AttachmentsSetupPreference`: the attachment code a player wants on a weapon.

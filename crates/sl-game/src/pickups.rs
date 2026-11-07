@@ -38,12 +38,20 @@ struct Search {
 
 #[derive(Default)]
 pub struct Searches {
+    catalog: HashMap<i32, (ObjectTemplate, Option<f32>)>,
     pickups: HashMap<u32, Pickup>,
     active: HashMap<ConnectionId, Search>,
     last_request: HashMap<ConnectionId, f64>,
 }
 
 impl Searches {
+    pub fn add_template(&mut self, item_type: i32, template: ObjectTemplate, weight: Option<f32>) {
+        self.catalog.insert(item_type, (template, weight));
+    }
+
+    pub fn template(&self, item_type: i32) -> Option<&(ObjectTemplate, Option<f32>)> {
+        self.catalog.get(&item_type)
+    }
     pub fn register(&mut self, world: &World, net_id: u32, template: &ObjectTemplate) {
         let Some(object) = world.get(net_id) else {
             return;

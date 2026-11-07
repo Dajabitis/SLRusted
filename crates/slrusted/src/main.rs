@@ -490,6 +490,20 @@ fn run() -> Result<(), Box<dyn Error>> {
         config.world.data.join("schema/schema.json"),
     )?;
     let available = db.available(0);
+    for (&item_type, item) in &available {
+        if let Some(t) = item
+            .pickup
+            .as_ref()
+            .and_then(|p| p.asset_id)
+            .and_then(|a| templates.prefabs.get(&a))
+        {
+            let weight = match item.weight {
+                sl_world::ItemWeight::Known(w) => Some(w),
+                sl_world::ItemWeight::Firearm => None,
+            };
+            session.add_pickup_template(item_type, t.clone(), weight);
+        }
+    }
     let floor = sl_mapgen::distribute_items(
         &mapgen,
         &facility,
@@ -510,12 +524,9 @@ fn run() -> Result<(), Box<dyn Error>> {
             ));
             continue;
         };
-        let object = sl_game::pickups::instantiate_pickup(
-            &schema,
-            template,
-            pickup,
-            inventories.next_serial(),
-        )?;
+        let serial = inventories.next_serial();
+        inventories.distribute_pickup(serial, pickup.item_type);
+        let object = sl_game::pickups::instantiate_pickup(&schema, template, pickup, serial)?;
         let net_id = world.spawn(&mut driver.mirror, object, None, now);
         session.register_pickup(&world, net_id, template);
         pickup_count += 1;
@@ -910,6 +921,22 @@ fn run() -> Result<(), Box<dyn Error>> {
                         log(format!(
                             "connection {conn} holds item {item} (serial {serial})"
                         ));
+                    }
+                }
+                ServerEvent::Command { conn, call }
+                    if call.function_hash == function_hash(sl_game::inventory::CMD_DROP_ITEM) =>
+                {
+                    if players.get(conn).is_some_and(|p| p.net_id == call.net_id)
+                        && !session.on_drop(
+                            conn,
+                            &call.payload,
+                            &players,
+                            &mut world,
+                            &mut driver.mirror,
+                            now,
+                        )
+                    {
+                        driver.mirror.disconnect(conn);
                     }
                 }
                 ServerEvent::Command { conn, call } if call.function_hash == aspect_ratio_hash => {

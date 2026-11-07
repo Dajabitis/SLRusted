@@ -421,6 +421,73 @@ impl Session {
         self.searches.register(world, net_id, template);
     }
 
+    pub fn add_pickup_template(
+        &mut self,
+        item_type: i32,
+        template: ObjectTemplate,
+        weight: Option<f32>,
+    ) {
+        self.searches.add_template(item_type, template, weight);
+    }
+
+    pub fn on_drop(
+        &mut self,
+        conn: ConnectionId,
+        payload: &[u8],
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let mut r = NetworkReader::new(payload);
+        let (Ok(serial), Ok(_try_throw)) = (r.read_u16(), r.read_bool()) else {
+            return false;
+        };
+        if r.remaining() != 0 {
+            return false;
+        }
+        let Some(role) = self.roles.get(&conn).copied() else {
+            return true;
+        };
+        if !matches!(role.role, 1 | 4 | 6 | 8 | 11..=15 | 18..=20)
+            || !role.position.iter().all(|v| v.is_finite())
+        {
+            return true;
+        }
+        let Some(inv) = &mut self.inventories else {
+            return true;
+        };
+        let Some((_, item_type)) = inv.items(conn).into_iter().find(|(s, _)| *s == serial) else {
+            return true;
+        };
+        let Some((template, weight)) = self.searches.template(item_type).cloned() else {
+            return true;
+        };
+        let pickup = sl_mapgen::pickups::SpawnedPickup {
+            item_type,
+            position: add(role.position, [0.0, 0.25, 0.0]),
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            weight,
+            locked: false,
+            source: sl_mapgen::pickups::PickupSource::Spawnpoint("dropped".into()),
+            deferred: None,
+        };
+        let Ok(object) =
+            crate::pickups::instantiate_pickup(&self.schema, &template, &pickup, serial)
+        else {
+            return true;
+        };
+        if inv
+            .release_item(conn, serial, players, world, server, now)
+            .is_none()
+        {
+            return true;
+        }
+        let id = world.spawn(server, object, None, now);
+        self.searches.register(world, id, &template);
+        true
+    }
+
     pub fn on_search(
         &mut self,
         conn: ConnectionId,
