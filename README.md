@@ -67,7 +67,8 @@ start (`forcestart` in the console), round start roles for humans (Class-D, guar
 with their spawnpoints, role sync, player stats (health...), and movement relay between players
 (client positions are trusted; the server-side motor is not ported). Console commands:
 `forcestart` (`fs`), `forceclass <player> <role>` (player: connection or player id from
-`players`; role: name or number), `players`, `quit`. Starting loadouts (scientists, guards), selecting items,
+`players`; role: name or number), `give <player> <item> [amount]` (item: `ItemType` name or
+number; ammo takes an amount, 30 by default), `players`, `quit`. Starting loadouts (scientists, guards), selecting items,
 and doors opened by their buttons or panels with the keycard in hand (doors that need more deny
 with a beep), SCPs at round start (SCP-173, 106, 049, 096 and 939: selection by tickets and
 preferences, spawnpoints, health and hume shield). SCP-173's abilities: observers freeze it
@@ -75,9 +76,15 @@ preferences, spawnpoints, health and hume shield). SCP-173's abilities: observer
 teleport kill, breakneck speeds; a kill turns the victim into a spectator with the death screen and
 leaves a ragdoll. Walls and closed doors hide SCP-173 and the teleport finds its landing like the
 game (the collision world, built in the background at start); player hitboxes are capsules and
-the tantrum is missing.
-Not yet: the other SCPs' abilities, SCP-079, damage other than SCP kills, item behaviour
-(firearms, medical items...), pickups, lockers, elevators, other interactables.
+the tantrum is missing. Damage: health and hume shield per player synced as stats, hitbox
+multipliers, body armor and SCP armor, friendly fire (`[gameplay]` in the config), death
+screens and ragdolls. Firearms with an automatic action (COM-15/18/45, FSP-9, Crossvec, E-11-SR,
+AK, Logicer, FR-MG-0, A7): attachments (the player's preferred setup, their parameters), the
+magazine and chamber, the first draw cocking, the fire rate queue, reloading and unloading timed
+by the weapon's animation events, server hitscan from the backtracked camera with bullet spread,
+walls and damage falloff, hitmarkers and damage indicators.
+Not yet: the other SCPs' abilities, SCP-079, the revolver, shotgun, SCP-127 and other items
+(medical items, grenades...), pickups, lockers, elevators, other interactables.
 
 ## Oracle plugin
 
@@ -129,6 +136,7 @@ Tests that need locally generated data are skipped when it is absent:
 - `sl-game` opens, closes and gets denied by doors of a generated facility (distance to the
   interactable collider, animation cooldown, permissions, denial RPCs).
 - `sl-game` gives a guard its loadout on round start and opens a keycard door with it.
+- `sl-game` has a guard shoot a Class-D dead with the FSP-9 of its loadout and reload it.
 - `sl-game` builds the collision world of a generated facility: floors under the spawnpoints,
   walls around them, door panels, and SCP-173 finding teleport destinations.
 - `slrusted` starts the server binary offline and joins it with a LiteNetLib client (preauth

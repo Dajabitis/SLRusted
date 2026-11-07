@@ -74,6 +74,20 @@ pub struct Schema {
     pub status_effects: HashMap<String, Option<HolidayInfo>>,
     /// The Central Server's master key (`CentralServerKeyCache.MasterKey`).
     pub central_master_key_pem: Option<String>,
+    #[serde(default)]
+    pub enums: Vec<EnumDef>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct EnumDef {
+    pub name: String,
+    pub values: Vec<EnumValue>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct EnumValue {
+    pub name: String,
+    pub value: i64,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -99,6 +113,32 @@ impl Schema {
             .iter()
             .filter(|m| !m.name.starts_with("Mirror."))
             .map(|m| m.id)
+    }
+
+    /// A value of an enum (by its short or full name) by name, ignoring case, or by number.
+    pub fn enum_value(&self, enum_name: &str, value: &str) -> Option<i64> {
+        let e = self
+            .enums
+            .iter()
+            .find(|e| e.name == enum_name || e.name.ends_with(&format!(".{enum_name}")))?;
+        if let Ok(n) = value.parse::<i64>() {
+            return e.values.iter().any(|v| v.value == n).then_some(n);
+        }
+        e.values
+            .iter()
+            .find(|v| v.name.eq_ignore_ascii_case(value))
+            .map(|v| v.value)
+    }
+
+    /// The name of an enum value.
+    pub fn enum_name(&self, enum_name: &str, value: i64) -> Option<&str> {
+        self.enums
+            .iter()
+            .find(|e| e.name == enum_name || e.name.ends_with(&format!(".{enum_name}")))?
+            .values
+            .iter()
+            .find(|v| v.value == value)
+            .map(|v| v.name.as_str())
     }
 
     pub fn behaviour(&self, name: &str) -> Option<&Behaviour> {

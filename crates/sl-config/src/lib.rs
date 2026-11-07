@@ -47,6 +47,12 @@ allow_scp_overflow = false
 # Seconds after the round start during which joining players still spawn (late_join_time).
 late_join_time = 0.0
 
+[gameplay]
+# Teammates can hurt each other (friendly_fire), taking this share of the damage
+# (friendly_fire_multiplier).
+friendly_fire = false
+friendly_fire_multiplier = 0.4
+
 [authentication]
 # Seconds a client has to authenticate (authentication_timeout).
 timeout = 45
@@ -135,6 +141,33 @@ impl Default for Roles {
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
+pub struct Gameplay {
+    pub friendly_fire: bool,
+    pub friendly_fire_multiplier: f32,
+}
+
+impl Default for Gameplay {
+    fn default() -> Self {
+        Self {
+            friendly_fire: false,
+            friendly_fire_multiplier: 0.4,
+        }
+    }
+}
+
+impl Gameplay {
+    /// `AttackerDamageHandler._ffMultiplier`.
+    pub fn effective_friendly_fire(&self) -> f32 {
+        if self.friendly_fire {
+            self.friendly_fire_multiplier
+        } else {
+            0.0
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct Authentication {
     pub timeout: u32,
     pub enforce_same_ip: bool,
@@ -162,6 +195,7 @@ pub struct Config {
     pub world: World,
     pub lobby: Lobby,
     pub roles: Roles,
+    pub gameplay: Gameplay,
     pub authentication: Authentication,
 }
 

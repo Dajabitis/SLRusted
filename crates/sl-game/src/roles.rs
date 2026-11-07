@@ -86,6 +86,25 @@ pub fn parse_role(s: &str) -> Option<i8> {
         .map(|i| i as i8 - 1)
 }
 
+/// `HitboxIdentity.IsEnemy(Team, Team)`: never the dead, never two SCPs, otherwise players of
+/// different factions.
+pub fn is_enemy(a: i32, b: i32) -> bool {
+    // Team.Dead = 5; Team.SCPs = 0.
+    if a == 5 || b == 5 || (a == 0 && b == 0) {
+        return false;
+    }
+    // Team.GetFaction: SCPs, Foundation staff (forces, scientists), Foundation enemies (chaos,
+    // Class-D), flamingos, and the rest unclassified.
+    let faction = |t: i32| match t {
+        0 => 0,
+        1 | 3 => 1,
+        2 | 4 => 2,
+        7 => 3,
+        _ => 4,
+    };
+    faction(a) != faction(b)
+}
+
 /// The SCP roles with a first person body that spawn at round start.
 pub fn is_scp(r: i8) -> bool {
     matches!(r, 0 | 3 | 5 | 9 | 16 | 23)

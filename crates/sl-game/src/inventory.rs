@@ -2,8 +2,8 @@
 //! `StartingInventories`), the client's item list (`TargetRefreshItems`, `TargetRefreshAmmo`),
 //! selecting an item (`CmdSelectItem` → `CurItem`) and the door permissions of the held keycard.
 //!
-//! Items are tracked by type and serial only; item behaviour (firearms, medical items...) is
-//! not ported yet.
+//! Items are tracked by type and serial; firearms with an automatic action work (see
+//! `firearms`), other item behaviour (medical items, grenades...) is not ported yet.
 
 use std::collections::HashMap;
 
@@ -14,6 +14,7 @@ use sl_net::server::RELIABLE;
 use sl_net::world::World;
 use sl_net::{ConnectionId, MirrorServer};
 
+use crate::firearms::{AddReason, AmmoBank, Effect, FirearmTemplates, Firearms};
 use crate::players::Players;
 use crate::roles::role;
 
@@ -126,6 +127,8 @@ struct RawItem {
     category: i32,
     #[serde(default)]
     keycard_details: Option<Vec<RawDetail>>,
+    #[serde(default)]
+    fields: HashMap<String, serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -160,6 +163,9 @@ pub struct ItemData {
     pub keycard_permissions: HashMap<i32, u16>,
     /// `ItemCategory.Ammo` items (they do not take inventory slots).
     pub ammo: Vec<i32>,
+    /// `BodyArmor`: helmet and vest efficacy.
+    pub armor: HashMap<i32, (i32, i32)>,
+    pub firearms: FirearmTemplates,
 }
 
 impl ItemData {
@@ -170,6 +176,12 @@ impl ItemData {
             // ItemCategory.Ammo is 9.
             if i.category == 9 {
                 data.ammo.push(i.item_type);
+            }
+            if let (Some(h), Some(v)) = (
+                i.fields.get("HelmetEfficacy").and_then(|v| v.as_i64()),
+                i.fields.get("VestEfficacy").and_then(|v| v.as_i64()),
+            ) {
+                data.armor.insert(i.item_type, (h as i32, v as i32));
             }
             for d in i.keycard_details.iter().flatten() {
                 if d.script.ends_with("PredefinedPermsDetail") {
@@ -185,6 +197,7 @@ impl ItemData {
                 }
             }
         }
+        data.firearms = FirearmTemplates::parse(items_json)?;
         Ok(data)
     }
 }
@@ -197,18 +210,221 @@ struct PlayerInventory {
     current: u16,
 }
 
+impl AmmoBank for PlayerInventory {
+    fn ammo(&self, item_type: i32) -> u16 {
+        self.ammo
+            .iter()
+            .find(|(t, _)| *t == item_type)
+            .map_or(0, |(_, n)| *n)
+    }
+
+    /// `ServerAddAmmo` (ammo at 0 leaves the list).
+    fn add_ammo(&mut self, item_type: i32, delta: i32) {
+        let current = self.ammo(item_type) as i32;
+        let new = (current + delta).clamp(0, u16::MAX as i32) as u16;
+        self.ammo.retain(|(t, _)| *t != item_type);
+        if new > 0 {
+            self.ammo.push((item_type, new));
+        }
+    }
+}
+
+/// Something a firearm asked for, with the item it is about.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Outgoing {
+    pub owner: ConnectionId,
+    pub serial: u16,
+    pub item_type: i32,
+    pub effect: Effect,
+}
+
 pub struct Inventories {
     data: ItemData,
     serial: u16,
     players: HashMap<ConnectionId, PlayerInventory>,
+    pub firearms: Firearms,
+    /// `AttachmentsServerHandler.PlayerPreferences`: attachment codes by weapon.
+    preferences: HashMap<ConnectionId, HashMap<i32, u32>>,
+    /// Firearm effects waiting to be sent.
+    outbox: Vec<Outgoing>,
+    /// The time of the last update.
+    last_now: f64,
 }
 
 impl Inventories {
     pub fn new(data: ItemData) -> Self {
+        let firearms = Firearms::new(data.firearms.clone());
         Self {
             data,
             serial: 0,
             players: HashMap::new(),
+            firearms,
+            preferences: HashMap::new(),
+            outbox: Vec::new(),
+            last_now: 0.0,
+        }
+    }
+
+    /// Firearm effects since the last call.
+    pub fn take_outbox(&mut self) -> Vec<Outgoing> {
+        std::mem::take(&mut self.outbox)
+    }
+
+    fn push_effects(
+        &mut self,
+        owner: ConnectionId,
+        serial: u16,
+        item_type: i32,
+        effects: Vec<Effect>,
+    ) {
+        self.outbox
+            .extend(effects.into_iter().map(|effect| Outgoing {
+                owner,
+                serial,
+                item_type,
+                effect,
+            }));
+    }
+
+    /// The item in hand: (serial, item type).
+    pub fn current(&self, conn: ConnectionId) -> Option<(u16, i32)> {
+        let p = self.players.get(&conn)?;
+        p.items
+            .iter()
+            .copied()
+            .find(|(s, _)| *s == p.current && p.current != 0)
+    }
+
+    /// `Inventory.TryGetBodyArmor`: helmet and vest efficacy of the armor carried.
+    pub fn body_armor(&self, conn: ConnectionId) -> Option<(i32, i32)> {
+        let p = self.players.get(&conn)?;
+        p.items
+            .iter()
+            .find_map(|(_, t)| self.data.armor.get(t).copied())
+    }
+
+    pub fn is_ammo(&self, item_type: i32) -> bool {
+        self.data.ammo.contains(&item_type)
+    }
+
+    /// `AttachmentsSetupPreference`: the attachment code a player wants on a weapon.
+    pub fn on_preference(&mut self, conn: ConnectionId, payload: &[u8]) -> bool {
+        let mut r = NetworkReader::new(payload);
+        let (Ok(weapon), Ok(code)) = (r.read_u8(), r.read_u32()) else {
+            return false;
+        };
+        self.preferences
+            .entry(conn)
+            .or_default()
+            .insert(weapon as i32, code);
+        true
+    }
+
+    fn preference(&self, conn: ConnectionId, item_type: i32) -> u32 {
+        self.preferences
+            .get(&conn)
+            .and_then(|p| p.get(&item_type))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Adds an item to a player (`ServerAddItem`); firearms get their attachments and magazine.
+    fn add_item(&mut self, conn: ConnectionId, item_type: i32, reason: AddReason) -> Option<u16> {
+        let p = self.players.get(&conn)?;
+        if p.items.len() >= MAX_ITEMS {
+            return None;
+        }
+        let serial = self.next_serial();
+        let preference = self.preference(conn, item_type);
+        let inv = self.players.get_mut(&conn)?;
+        inv.items.push((serial, item_type));
+        if self.firearms.is_firearm(item_type) {
+            let effects = self
+                .firearms
+                .on_added(serial, item_type, reason, preference, inv);
+            self.push_effects(conn, serial, item_type, effects);
+        }
+        Some(serial)
+    }
+
+    /// The `give` console command: an item (`ItemAddReason.AdminCommand`, so firearms come
+    /// loaded) or, for ammo, that many rounds.
+    #[allow(clippy::too_many_arguments)]
+    pub fn give(
+        &mut self,
+        conn: ConnectionId,
+        item_type: i32,
+        amount: u16,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<u16> {
+        self.players.entry(conn).or_default();
+        let result = if self.is_ammo(item_type) {
+            self.players
+                .get_mut(&conn)?
+                .add_ammo(item_type, amount as i32);
+            Some(0)
+        } else {
+            self.add_item(conn, item_type, AddReason::AdminCommand)
+        };
+        self.send(conn, players, world, server, now);
+        result
+    }
+
+    /// `TargetRefreshAmmo` after firearms moved ammo.
+    pub fn refresh(
+        &self,
+        conn: ConnectionId,
+        players: &Players,
+        world: &World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        self.send(conn, players, world, server, now);
+    }
+
+    /// An `AutosyncMessage` from a client about one of its items. An error is a message that
+    /// does not deserialize.
+    pub fn on_autosync(
+        &mut self,
+        conn: ConnectionId,
+        payload: &[u8],
+        now: f64,
+    ) -> Result<(), mirror_proto::ReadError> {
+        let (serial, item_type, data) = crate::firearms::read_autosync(payload)?;
+        let Some(inv) = self.players.get_mut(&conn) else {
+            return Ok(());
+        };
+        if !inv.items.contains(&(serial, item_type)) {
+            return Ok(());
+        }
+        let effects = self.firearms.on_command(serial, &data, inv, now)?;
+        self.push_effects(conn, serial, item_type, effects);
+        Ok(())
+    }
+
+    /// The frame update of firearms in hand.
+    pub fn update(&mut self, now: f64) {
+        self.last_now = now;
+        let held: Vec<(ConnectionId, u16, i32)> = self
+            .players
+            .iter()
+            .filter_map(|(c, p)| {
+                p.items
+                    .iter()
+                    .find(|(s, _)| *s == p.current && p.current != 0)
+                    .map(|(s, t)| (*c, *s, *t))
+            })
+            .filter(|(_, _, t)| self.firearms.is_firearm(*t))
+            .collect();
+        for (conn, serial, item_type) in held {
+            let Some(inv) = self.players.get_mut(&conn) else {
+                continue;
+            };
+            let effects = self.firearms.update(serial, inv, now);
+            self.push_effects(conn, serial, item_type, effects);
         }
     }
 
@@ -233,7 +449,13 @@ impl Inventories {
     }
 
     pub fn on_disconnected(&mut self, conn: ConnectionId) {
-        self.players.remove(&conn);
+        if let Some(p) = self.players.remove(&conn) {
+            for (s, _) in p.items {
+                self.firearms.on_removed(s);
+            }
+        }
+        self.preferences.remove(&conn);
+        self.outbox.retain(|o| o.owner != conn);
     }
 
     /// The door permissions the player holds: those of the keycard in hand
@@ -264,19 +486,23 @@ impl Inventories {
         now: f64,
     ) {
         let (items, ammo) = loadout(r);
-        let mut inv = PlayerInventory {
-            ammo: ammo.to_vec(),
-            ..Default::default()
-        };
         let had_item = self.players.get(&conn).is_some_and(|p| p.current != 0);
-        for &t in items {
-            if inv.items.len() >= MAX_ITEMS && !self.data.ammo.contains(&t) {
-                continue;
+        if let Some(old) = self.players.get(&conn) {
+            for (s, _) in old.items.clone() {
+                self.firearms.on_removed(s);
             }
-            let serial = self.next_serial();
-            inv.items.push((serial, t));
         }
-        self.players.insert(conn, inv);
+        // Ammo first: starting firearms load their magazine from it.
+        self.players.insert(
+            conn,
+            PlayerInventory {
+                ammo: ammo.to_vec(),
+                ..Default::default()
+            },
+        );
+        for &t in items {
+            self.add_item(conn, t, AddReason::StartingItem);
+        }
         if had_item {
             self.set_current(conn, 0, -1, players, world);
         }
@@ -360,13 +586,29 @@ impl Inventories {
         if serial == p.current {
             return None;
         }
-        if serial == 0 {
-            self.set_current(conn, 0, -1, players, world);
-            return Some((0, -1));
+        let previous = self.current(conn);
+        let next = if serial == 0 {
+            None
+        } else {
+            Some(*p.items.iter().find(|(s, _)| *s == serial)?)
+        };
+        // OnHolstered, then OnEquipped.
+        if let Some((s, t)) = previous {
+            let effects = self.firearms.on_holstered(s);
+            self.push_effects(conn, s, t, effects);
         }
-        let &(_, t) = p.items.iter().find(|(s, _)| *s == serial)?;
-        self.set_current(conn, serial, t, players, world);
-        Some((serial, t))
+        match next {
+            None => {
+                self.set_current(conn, 0, -1, players, world);
+                Some((0, -1))
+            }
+            Some((s, t)) => {
+                self.set_current(conn, s, t, players, world);
+                let effects = self.firearms.on_equipped(s, self.last_now);
+                self.push_effects(conn, s, t, effects);
+                Some((s, t))
+            }
+        }
     }
 }
 

@@ -1,7 +1,7 @@
-//! Damage and death (`PlayerStats.DealDamage`, `KillPlayer`): what the victim's death screen says,
-//! the ragdoll left behind (`RagdollManager.ServerSpawnRagdoll`) and the attacker's hitmarker.
-//!
-//! Only the instant kills of SCPs are ported (`ScpDamageHandler` with `Damage = -1`).
+//! Damage and death (`PlayerStats.DealDamage`, `StandardDamageHandler.ApplyDamage`,
+//! `KillPlayer`): the handlers of SCP attacks and firearms with their hitbox multipliers, friendly
+//! fire and armor, what the victim's death screen says, the ragdoll left behind
+//! (`RagdollManager.ServerSpawnRagdoll`) and the attacker's hitmarker.
 
 use std::collections::HashMap;
 
@@ -17,20 +17,44 @@ use crate::spawnpoints::{HumanRoleData, RagdollPrefabData, base_role};
 use crate::waypoints::Waypoints;
 
 pub const HITMARKER: &str = "Hitmarker+HitmarkerMessage";
+pub const DAMAGE_INDICATOR: &str =
+    "InventorySystem.Items.Firearms.BasicMessages.DamageIndicatorMessage";
 
-/// `DamageHandlers.DefinedConstructors` index of `ScpDamageHandler`.
+/// `DamageHandlers.DefinedConstructors` indices.
+const FIREARM_DAMAGE_HANDLER: u8 = 1;
 const SCP_DAMAGE_HANDLER: u8 = 4;
 /// `SpectatorSpawnReason.KilledByPlayer`.
 const KILLED_BY_PLAYER: u8 = 1;
 /// `HitmarkerType.Regular`.
 const HITMARKER_REGULAR: i32 = 1;
+/// `StandardDamageHandler.KillValue`.
+pub const KILL: f32 = -1.0;
 
 /// `DeathTranslations` ids.
 pub mod translation {
     pub const SCP173: u8 = 16;
 }
 
-/// Who killed a player: the `Footprint` of an `AttackerDamageHandler`.
+/// `HitboxType`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hitbox {
+    Body = 0,
+    Limb = 1,
+    Headshot = 2,
+}
+
+impl Hitbox {
+    /// `FirearmDamageHandler.HitboxDamageMultipliers`.
+    fn multiplier(self) -> f32 {
+        match self {
+            Hitbox::Headshot => 2.0,
+            Hitbox::Limb => 0.7,
+            Hitbox::Body => 1.0,
+        }
+    }
+}
+
+/// Who attacked: the `Footprint` of an `AttackerDamageHandler`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Attacker {
     pub net_id: u32,
@@ -39,15 +63,42 @@ pub struct Attacker {
     pub role: i8,
 }
 
-/// An `ScpDamageHandler` kill.
+/// The kind of `AttackerDamageHandler`.
 #[derive(Clone, Debug, PartialEq)]
-pub struct ScpKill {
-    pub attacker: Attacker,
-    /// `DeathTranslation.Id`.
-    pub translation: u8,
+pub enum Kind {
+    /// `ScpDamageHandler` with its `DeathTranslation.Id`.
+    Scp { translation: u8 },
+    /// `FirearmDamageHandler`.
+    Firearm {
+        weapon: i32,
+        ammo: i32,
+        hitbox: Hitbox,
+        /// The shooter's camera forward, x and z times 127.
+        direction: [i8; 2],
+        /// `EffectivePenetration`.
+        penetration: f32,
+    },
 }
 
-impl ScpKill {
+/// A damage handler on its way to `DealDamage`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DamageHandler {
+    pub attacker: Attacker,
+    /// `KILL` kills outright.
+    pub damage: f32,
+    pub kind: Kind,
+}
+
+impl DamageHandler {
+    /// `new ScpDamageHandler(hub, translation)`: an instant kill.
+    pub fn scp_kill(attacker: Attacker, translation: u8) -> Self {
+        Self {
+            attacker,
+            damage: KILL,
+            kind: Kind::Scp { translation },
+        }
+    }
+
     /// `AttackerDamageHandler.WriteDeathScreen`: the spectator's private spawn data.
     pub fn write_death_screen(&self, w: &mut NetworkWriter) {
         w.write_u8(KILLED_BY_PLAYER)
@@ -57,16 +108,147 @@ impl ScpKill {
     }
 
     /// `WriteDamageHandler`: the id, then `StandardDamageHandler` (the victim's velocity in
-    /// cm/s), `AttackerDamageHandler` (the attacker) and `ScpDamageHandler` (the translation).
+    /// cm/s), `AttackerDamageHandler` (the attacker) and the handler's own data.
     pub fn write_handler(&self, w: &mut NetworkWriter, velocity: [f32; 3]) {
-        w.write_u8(SCP_DAMAGE_HANDLER);
+        w.write_u8(match self.kind {
+            Kind::Scp { .. } => SCP_DAMAGE_HANDLER,
+            Kind::Firearm { .. } => FIREARM_DAMAGE_HANDLER,
+        });
         // StartVelocity.y = Max(y, 0).
         let v = [velocity[0], velocity[1].max(0.0), velocity[2]];
         for c in v {
             w.write_i16((c * 100.0).round_ties_even().clamp(-32768.0, 32767.0) as i16);
         }
         write_player_id(w, self.attacker.player_id);
-        w.write_u8(self.translation);
+        match &self.kind {
+            Kind::Scp { translation } => {
+                w.write_u8(*translation);
+            }
+            Kind::Firearm {
+                weapon,
+                ammo,
+                hitbox,
+                direction,
+                ..
+            } => {
+                w.write_i8(*weapon as i8)
+                    .write_i8(*ammo as i8)
+                    .write_u8(*hitbox as u8)
+                    .write_i8(direction[0])
+                    .write_i8(direction[1]);
+            }
+        }
+    }
+}
+
+/// The health-like stats of a living player.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Health {
+    pub health: f32,
+    pub max_health: f32,
+    pub hume_shield: f32,
+}
+
+/// What `DealDamage` needs to know about the victim.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Victim {
+    /// The attacker hit themselves.
+    pub is_attacker: bool,
+    /// `HitboxIdentity.IsEnemy(attacker role, victim role)`.
+    pub enemy: bool,
+    /// `IArmoredRole.GetArmorEfficacy`: SCP armor (any hitbox), else the worn body armor's
+    /// helmet and vest.
+    pub role_armor: Option<i32>,
+    pub body_armor: Option<(i32, i32)>,
+}
+
+impl Victim {
+    fn armor_efficacy(&self, hitbox: Hitbox) -> Option<i32> {
+        if let Some(a) = self.role_armor {
+            return Some(a);
+        }
+        let (helmet, vest) = self.body_armor?;
+        Some(match hitbox {
+            Hitbox::Headshot => helmet,
+            Hitbox::Body => vest,
+            Hitbox::Limb => 0,
+        })
+    }
+}
+
+/// `DamageHandlerBase.HandlerOutput`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Outcome {
+    Nothing,
+    /// Health damage dealt (`DealtHealthDamage`) and what the hume shield took.
+    Damaged {
+        health: f32,
+        hume_shield: f32,
+    },
+    Death,
+}
+
+/// `BodyArmorUtils.ProcessDamage`.
+fn armored(efficacy: i32, damage: f32, penetration_percent: i32) -> f32 {
+    let e = efficacy as f32 / 100.0;
+    let p = penetration_percent as f32 / 100.0;
+    damage * (1.0 - e * (1.0 - p))
+}
+
+/// `StandardDamageHandler.ApplyDamage` with the handler's `ProcessDamage`. `ff_multiplier` is
+/// `friendly_fire_multiplier` when friendly fire is on, else 0. The handler's damage is updated
+/// to what was applied.
+pub fn apply_damage(
+    handler: &mut DamageHandler,
+    stats: &mut Health,
+    victim: &Victim,
+    ff_multiplier: f32,
+) -> Outcome {
+    if handler.damage == KILL {
+        stats.health = 0.0;
+        return Outcome::Death;
+    }
+    // FirearmDamageHandler.ProcessDamage: the hitbox multiplier first.
+    if let Kind::Firearm { hitbox, .. } = &handler.kind {
+        handler.damage *= hitbox.multiplier();
+    }
+    // AttackerDamageHandler.ProcessDamage: no self damage, friendly fire scaled.
+    if victim.is_attacker {
+        handler.damage = 0.0;
+    } else if !victim.enemy {
+        handler.damage *= ff_multiplier;
+    }
+    // Armor, with the hume shield's share taken out first.
+    if let Kind::Firearm {
+        hitbox,
+        penetration,
+        ..
+    } = &handler.kind
+        && handler.damage != 0.0
+        && let Some(efficacy) = victim.armor_efficacy(*hitbox)
+    {
+        let shielded = stats.hume_shield.clamp(0.0, handler.damage);
+        let base = (handler.damage - shielded).max(0.0);
+        let percent = (penetration * 100.0).round_ties_even() as i32;
+        handler.damage = armored(efficacy, base, percent) + shielded;
+    }
+    if handler.damage <= 0.0 {
+        return Outcome::Nothing;
+    }
+    let before = stats.health;
+    let absorbed = stats.hume_shield.min(handler.damage);
+    let left = stats.hume_shield - handler.damage;
+    if left < 0.0 {
+        stats.health += left;
+    }
+    stats.hume_shield = left.max(0.0);
+    if stats.health <= 0.0 {
+        Outcome::Death
+    } else {
+        Outcome::Damaged {
+            health: before - stats.health,
+            hume_shield: absorbed,
+        }
     }
 }
 
@@ -132,7 +314,7 @@ impl Ragdolls {
         server: &mut MirrorServer,
         waypoints: &Waypoints,
         dead: &DeadPlayer,
-        kill: &ScpKill,
+        kill: &DamageHandler,
         now: f64,
     ) -> Option<u32> {
         let (template, data) = self.by_role.get(&dead.role)?;
@@ -174,15 +356,15 @@ mod tests {
 
     #[test]
     fn death_screen_and_handler() {
-        let kill = ScpKill {
-            attacker: Attacker {
+        let kill = DamageHandler::scp_kill(
+            Attacker {
                 net_id: 9,
                 player_id: 2,
                 nickname: "a".into(),
                 role: 0,
             },
-            translation: translation::SCP173,
-        };
+            translation::SCP173,
+        );
         let mut w = NetworkWriter::new();
         kill.write_death_screen(&mut w);
         assert_eq!(w.as_bytes(), &[1, 9, 0, 0, 0, 2, 0, b'a', 0]);
@@ -192,5 +374,93 @@ mod tests {
         let mut w = NetworkWriter::new();
         write_hitmarker(&mut w, 1.0);
         assert_eq!(w.as_bytes(), &[100, 1, 1, 0, 0, 0]);
+    }
+
+    fn shot(hitbox: Hitbox, damage: f32) -> DamageHandler {
+        DamageHandler {
+            attacker: Attacker {
+                net_id: 9,
+                player_id: 2,
+                nickname: "a".into(),
+                role: 15,
+            },
+            damage,
+            kind: Kind::Firearm {
+                weapon: 23,
+                ammo: 29,
+                hitbox,
+                direction: [0, 127],
+                penetration: 0.45,
+            },
+        }
+    }
+
+    #[test]
+    fn firearm_damage() {
+        let enemy = Victim {
+            is_attacker: false,
+            enemy: true,
+            role_armor: None,
+            body_armor: None,
+        };
+        let mut hp = Health {
+            health: 100.0,
+            max_health: 100.0,
+            hume_shield: 0.0,
+        };
+        // A headshot doubles.
+        let mut h = shot(Hitbox::Headshot, 20.0);
+        assert_eq!(
+            apply_damage(&mut h, &mut hp, &enemy, 0.0),
+            Outcome::Damaged {
+                health: 40.0,
+                hume_shield: 0.0
+            }
+        );
+        // A vest of 30 with 45% penetration: 20 * (1 - 0.3 * 0.55).
+        let vested = Victim {
+            body_armor: Some((50, 30)),
+            ..enemy
+        };
+        let mut h = shot(Hitbox::Body, 20.0);
+        apply_damage(&mut h, &mut hp, &vested, 0.0);
+        assert!((h.damage - 16.7).abs() < 1e-4);
+        // Friendly fire is off by default.
+        let friend = Victim {
+            enemy: false,
+            ..enemy
+        };
+        assert_eq!(
+            apply_damage(&mut shot(Hitbox::Body, 20.0), &mut hp, &friend, 0.0),
+            Outcome::Nothing
+        );
+        // SCP-173: the hume shield first, armor 100 lets the penetration through.
+        let mut scp = Health {
+            health: 4500.0,
+            max_health: 4500.0,
+            hume_shield: 10.0,
+        };
+        let armored_scp = Victim {
+            role_armor: Some(100),
+            ..enemy
+        };
+        let mut h = shot(Hitbox::Body, 30.0);
+        let out = apply_damage(&mut h, &mut scp, &armored_scp, 0.0);
+        // 10 to the shield, 20 * 0.45 = 9 to health.
+        assert_eq!(scp.hume_shield, 0.0);
+        assert!((scp.health - 4491.0).abs() < 1e-3, "{out:?} {scp:?}");
+        // Out of health.
+        let mut low = Health {
+            health: 10.0,
+            max_health: 100.0,
+            hume_shield: 0.0,
+        };
+        assert_eq!(
+            apply_damage(&mut shot(Hitbox::Body, 20.0), &mut low, &enemy, 0.0),
+            Outcome::Death
+        );
+        let mut w = NetworkWriter::new();
+        shot(Hitbox::Headshot, 1.0).write_handler(&mut w, [0.0; 3]);
+        assert_eq!(w.as_bytes(), &[1, 0, 0, 0, 0, 0, 0, 2, 23, 29, 2, 0, 127]);
     }
 }

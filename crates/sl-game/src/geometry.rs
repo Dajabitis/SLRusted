@@ -81,6 +81,33 @@ pub fn multiply(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     ]
 }
 
+/// `Quaternion.Euler(x, y, z)` in degrees: z, then x, then y.
+pub fn euler(x: f32, y: f32, z: f32) -> [f32; 4] {
+    let axis = |a: f32, i: usize| {
+        let h = a.to_radians() / 2.0;
+        let mut q = [0.0, 0.0, 0.0, h.cos()];
+        q[i] = h.sin();
+        q
+    };
+    multiply(multiply(axis(y, 1), axis(x, 0)), axis(z, 2))
+}
+
+/// `HitscanHitregModuleBase.RandomizeRay`: the direction turned by up to `angle` degrees, the
+/// larger of two random draws scaling a random point in the unit ball.
+pub fn spread(dir: Vec3, angle: f32, rng: &mut impl rand::Rng) -> Vec3 {
+    if angle <= 0.0 {
+        return dir;
+    }
+    let k = rng.r#gen::<f32>().max(rng.r#gen::<f32>());
+    let v = loop {
+        let p: Vec3 = std::array::from_fn(|_| rng.gen_range(-1.0f32..=1.0));
+        if dot(p, p) <= 1.0 {
+            break scale(p, k * angle);
+        }
+    };
+    normalized(rotate(euler(v[0], v[1], v[2]), dir))
+}
+
 /// `Vector2.Angle`, degrees.
 pub fn angle_2d(a: [f32; 2], b: [f32; 2]) -> f32 {
     let denominator = ((a[0] * a[0] + a[1] * a[1]) * (b[0] * b[0] + b[1] * b[1])).sqrt();

@@ -5,6 +5,9 @@ Layout of items.json (consumed by crates/sl-world):
            item_type, script, prefab, category, tier_flags,
            fields   scalar (and scalar list) serialized fields of the item script,
            pickup   the PickupDropModel prefab: its script, name, network asset id and fields
+           firearm  for firearms: the subcomponents in AllSubcomponents order (their index is the
+                    Autosync sync id) with their plain fields, and the EventManagerModule's
+                    animation events (state hash, frame, clip sample rate and length, calls)
 
 Weights that are computed in code (constants, firearms, ammo, keycards) are resolved elsewhere;
 see tools/schema-extract (item_weights) and the oracle item dump.
@@ -42,8 +45,53 @@ def extract_items(ex) -> dict:
             "pickup": _pickup(ex, reader, tree.get("PickupDropModel")),
             "keycard_extra_weight": _keycard_extra_weight(ex, reader, tree.get("<KeycardGfx>k__BackingField")),
             "keycard_details": _keycard_details(ex, reader, tree.get("<Details>k__BackingField")),
+            "firearm": _firearm(ex, reader, tree) if script == "InventorySystem.Items.Firearms.Firearm" else None,
         })
     return {"items": items}
+
+
+def _plain(v):
+    """Serialized values without object references."""
+    if isinstance(v, dict):
+        if set(v) == {"m_FileID", "m_PathID"}:
+            return None
+        return {k: p for k, p in ((k, _plain(x)) for k, x in v.items())
+                if p is not None and p != {} and not k.startswith("m_")}
+    if isinstance(v, list):
+        return [p for p in (_plain(x) for x in v) if p is not None]
+    if isinstance(v, float) and v in (float("inf"), float("-inf")):
+        return "Infinity" if v > 0 else "-Infinity"
+    return v
+
+
+def _firearm(ex, reader, tree) -> dict:
+    subcomponents = []
+    events = []
+    for ref in tree.get("<AllSubcomponents>k__BackingField") or []:
+        sub = ex.pptr(reader, ref).deref()
+        script = ex.script_name(sub)
+        fields = ex.typetree(sub, script) or {}
+        if script.endswith(".EventManagerModule"):
+            for e in fields.get("Events") or []:
+                clip = None
+                if e["Clip"]["m_PathID"]:
+                    c = ex.pptr(sub, e["Clip"]).deref().read()
+                    clip = {"name": c.m_Name, "sample_rate": c.m_SampleRate,
+                            "length": c.m_MuscleClip.m_StopTime - c.m_MuscleClip.m_StartTime}
+                events.append({
+                    "state": e["NameHash"],
+                    "frame": e["Frame"],
+                    "length_frames": e["LengthFrames"],
+                    "clip": clip,
+                    "calls": [
+                        {"method": call["m_MethodName"], "int": call["m_Arguments"]["m_IntArgument"],
+                         "mode": call["m_Mode"]}
+                        for call in e["Action"]["m_PersistentCalls"]["m_Calls"]
+                    ],
+                })
+            fields = {}
+        subcomponents.append({"script": script, "fields": _plain(fields)})
+    return {"subcomponents": subcomponents, "events": events}
 
 
 def _is_scalar_field(key: str, value) -> bool:

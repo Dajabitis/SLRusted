@@ -17,10 +17,18 @@ use sl_physics::PhysicsWorld;
 use sl_proto::{ObjectTemplate, Schema};
 
 use crate::damage::{
-    Attacker, DeadPlayer, HITMARKER, Ragdolls, ScpKill, translation, write_hitmarker,
+    Attacker, DAMAGE_INDICATOR, DamageHandler, DeadPlayer, HITMARKER, Health, Hitbox, Kind,
+    Outcome, Ragdolls, Victim, apply_damage, translation, write_hitmarker,
+};
+use crate::firearms::{
+    ATTACHMENT_CODE, ATTACHMENT_CODE_PACK, ATTACHMENTS_PREFERENCE, AUTOSYNC_MESSAGE, Effect, Shot,
+    To, write_autosync,
 };
 use crate::fpc::{FPC_FROM_CLIENT, FPC_POSITION, FpcState, SyncData, write_positions};
-use crate::geometry::{Bounds, Camera, Vec3, add, scale, sqr_distance, sub};
+use crate::geometry::{
+    Bounds, Camera, Vec3, add, normalize_quaternion, normalized, ray_capsule, rotate, scale,
+    spread, sqr_distance, sub,
+};
 use crate::inventory::Inventories;
 use crate::objects::set_sync_var;
 use crate::players::Players;
@@ -28,7 +36,7 @@ use crate::roles::{
     PlayerRole, ROLE_SYNC_INFO, ROLE_SYNC_INFO_PACK, RoleAssigner, role, write_role_pack,
     write_role_sync,
 };
-use crate::roles::{is_scp, role_name};
+use crate::roles::{is_enemy, is_scp, role_name};
 use crate::round::{Round, RoundEvent};
 use crate::scp_spawner::Preferences;
 use crate::scp173::{
@@ -59,6 +67,9 @@ pub struct SessionConfig {
     pub lobby_waiting_time: i16,
     /// `late_join_time`, seconds after the round start during which joiners still spawn.
     pub late_join_time: f64,
+    /// `friendly_fire_multiplier` while friendly fire is on; 0 (the default, friendly fire
+    /// off) keeps teammates unharmed.
+    pub friendly_fire_multiplier: f32,
 }
 
 impl Default for SessionConfig {
@@ -68,6 +79,7 @@ impl Default for SessionConfig {
             allow_scp_overflow: false,
             lobby_waiting_time: 20,
             late_join_time: 0.0,
+            friendly_fire_multiplier: 0.0,
         }
     }
 }
@@ -127,6 +139,15 @@ pub struct Session {
     door_states: HashMap<u32, bool>,
     /// Death screens for the spectator spawn data a player gets next.
     death_screens: HashMap<ConnectionId, Vec<u8>>,
+    /// Health of living players.
+    health: HashMap<ConnectionId, Health>,
+    /// Players who still need the firearm state of everyone (`ServerOnPlayerConnected`).
+    pending_firearm_sync: Vec<ConnectionId>,
+    damage_indicator_id: u16,
+    autosync_id: u16,
+    attachment_code_id: u16,
+    attachment_pack_id: u16,
+    attachment_preference_id: u16,
     subroutine_id: u16,
     hitmarker_id: u16,
     position_override_id: u16,
@@ -184,6 +205,13 @@ impl Session {
             physics: None,
             door_states: HashMap::new(),
             death_screens: HashMap::new(),
+            health: HashMap::new(),
+            pending_firearm_sync: Vec::new(),
+            damage_indicator_id: message_id(DAMAGE_INDICATOR),
+            autosync_id: message_id(AUTOSYNC_MESSAGE),
+            attachment_code_id: message_id(ATTACHMENT_CODE),
+            attachment_pack_id: message_id(ATTACHMENT_CODE_PACK),
+            attachment_preference_id: message_id(ATTACHMENTS_PREFERENCE),
             subroutine_id: message_id(SUBROUTINE_MESSAGE),
             hitmarker_id: message_id(HITMARKER),
             position_override_id: message_id(POSITION_OVERRIDE),
@@ -234,6 +262,36 @@ impl Session {
         self.nicknames.insert(conn, nickname);
     }
 
+    /// The message ids of `AutosyncMessage` and `AttachmentsSetupPreference`.
+    pub fn autosync_id(&self) -> u16 {
+        self.autosync_id
+    }
+
+    pub fn attachment_preference_id(&self) -> u16 {
+        self.attachment_preference_id
+    }
+
+    /// An `AutosyncMessage` from a client (its items' subcomponents).
+    pub fn on_autosync(&mut self, conn: ConnectionId, payload: &[u8], now: f64) -> bool {
+        match &mut self.inventories {
+            Some(inv) => inv.on_autosync(conn, payload, now).is_ok(),
+            None => true,
+        }
+    }
+
+    /// `AttachmentsSetupPreference`.
+    pub fn on_attachment_preference(&mut self, conn: ConnectionId, payload: &[u8]) -> bool {
+        match &mut self.inventories {
+            Some(inv) => inv.on_preference(conn, payload),
+            None => true,
+        }
+    }
+
+    /// A player's current health, if alive.
+    pub fn health(&self, conn: ConnectionId) -> Option<Health> {
+        self.health.get(&conn).copied()
+    }
+
     /// The message id of `SubroutineMessage`.
     pub fn subroutine_id(&self) -> u16 {
         self.subroutine_id
@@ -259,6 +317,7 @@ impl Session {
         self.roles.insert(conn, PlayerRole::default());
         self.order.push(conn);
         self.pending_pack.push(conn);
+        self.pending_firearm_sync.push(conn);
     }
 
     /// Enables inventories: role changes grant loadouts.
@@ -373,6 +432,8 @@ impl Session {
         self.x_screen_edges.remove(&conn);
         self.nicknames.remove(&conn);
         self.death_screens.remove(&conn);
+        self.health.remove(&conn);
+        self.pending_firearm_sync.retain(|c| *c != conn);
         self.fpc.remove(&conn);
         self.sent.retain(|(r, t), _| *r != conn && *t != conn);
         self.roles.remove(&conn);
@@ -455,6 +516,13 @@ impl Session {
         for conn in std::mem::take(&mut self.pending_pack) {
             self.send_role_pack(conn, players, server, now);
         }
+        for conn in std::mem::take(&mut self.pending_firearm_sync) {
+            self.send_firearm_sync(conn, server, now);
+        }
+        if let Some(inv) = &mut self.inventories {
+            inv.update(now);
+        }
+        logs.extend(self.process_firearms(players, world, server, now));
         for conn in std::mem::take(&mut self.pending_stats) {
             self.send_stats(conn, players, server, now);
         }
@@ -609,6 +677,14 @@ impl Session {
             self.record_position(conn, state.position, now);
         }
         let death_screen = self.death_screens.remove(&conn);
+        match self.spawn_health(&state) {
+            Some(h) => {
+                self.health.insert(conn, h);
+            }
+            None => {
+                self.health.remove(&conn);
+            }
+        }
         // The movement module of the new role, at the spawnpoint; what others were sent about the
         // old one is forgotten (ResetPlayer).
         self.sent.retain(|(_, t), _| *t != conn);
@@ -887,10 +963,7 @@ impl Session {
                 let Some(attacker) = self.attacker(owner, players) else {
                     return Vec::new();
                 };
-                let kill = ScpKill {
-                    attacker,
-                    translation: translation::SCP173,
-                };
+                let kill = DamageHandler::scp_kill(attacker, translation::SCP173);
                 if self.kill(victim, &kill, players, world, server, now) {
                     vec![format!(
                         "connection {victim} was killed by {} (connection {owner})",
@@ -919,7 +992,7 @@ impl Session {
     pub fn kill(
         &mut self,
         victim: ConnectionId,
-        kill: &ScpKill,
+        kill: &DamageHandler,
         players: &Players,
         world: &mut World,
         server: &mut MirrorServer,
@@ -961,6 +1034,372 @@ impl Session {
         true
     }
 
+    /// `IHealthbarRole.MaxHealth` (SCPs get 10% more when overflowing) and the full hume shield
+    /// of a role, for living roles.
+    fn spawn_health(&self, state: &PlayerRole) -> Option<Health> {
+        if !state.is_alive() {
+            return None;
+        }
+        let stats = self.spawnpoints.stats(state.role as i32)?;
+        let mut max = stats.max_health;
+        if is_scp(state.role) && self.scps_overflowing {
+            max *= 1.1;
+        }
+        Some(Health {
+            health: max,
+            max_health: max,
+            hume_shield: stats.hume_shield.unwrap_or(0.0),
+        })
+    }
+
+    fn team_of(&self, conn: ConnectionId) -> i32 {
+        match self.roles.get(&conn) {
+            Some(r) if r.is_alive() => self.spawnpoints.team(r.role as i32).unwrap_or(6),
+            _ => 5,
+        }
+    }
+
+    /// `PlayerStats.DealDamage`: the handler applied to the victim's health; a death runs
+    /// `KillPlayer`. Returns what happened and the damage the handler ended up with.
+    #[allow(clippy::too_many_arguments)]
+    pub fn deal_damage(
+        &mut self,
+        victim: ConnectionId,
+        mut handler: DamageHandler,
+        attacker: Option<ConnectionId>,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> (Outcome, f32) {
+        let Some(mut stats) = self.health.get(&victim).copied() else {
+            return (Outcome::Nothing, 0.0);
+        };
+        let role = self.roles.get(&victim).map_or(-1, |r| r.role);
+        let info = Victim {
+            is_attacker: attacker == Some(victim),
+            enemy: attacker.is_none_or(|a| is_enemy(self.team_of(a), self.team_of(victim))),
+            role_armor: self.spawnpoints.stats(role as i32).and_then(|s| s.armor),
+            body_armor: if is_scp(role) {
+                None
+            } else {
+                self.inventories.as_ref().and_then(|i| i.body_armor(victim))
+            },
+        };
+        let outcome = apply_damage(
+            &mut handler,
+            &mut stats,
+            &info,
+            self.config.friendly_fire_multiplier,
+        );
+        match outcome {
+            Outcome::Nothing => {}
+            Outcome::Damaged { .. } => {
+                self.health.insert(victim, stats);
+                self.send_health(victim, players, server, now);
+            }
+            Outcome::Death => {
+                self.health.insert(victim, stats);
+                self.kill(victim, &handler, players, world, server, now);
+            }
+        }
+        (outcome, handler.damage)
+    }
+
+    /// `HealthStat` and `HumeShieldStat` current values to the owner and spectators.
+    fn send_health(
+        &self,
+        conn: ConnectionId,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let (Some(target), Some(h)) = (players.get(conn), self.health.get(&conn)) else {
+            return;
+        };
+        let ushort = |v: f32| (v.ceil().clamp(0.0, 65535.0) as u16).to_le_bytes().to_vec();
+        for (sync_id, value) in [(0u8, h.health), (4u8, h.hume_shield)] {
+            let stat = crate::stats::StatValues {
+                sync_id,
+                mode: crate::stats::SyncMode::PrivateAndSpectators,
+                current: ushort(value),
+                max: Vec::new(),
+            };
+            let mut w = NetworkWriter::new();
+            write_stat(&mut w, target.net_id, &stat, false);
+            let packed = pack(self.stat_id, w.as_bytes());
+            for &receiver in &self.order {
+                let Some(receiver_role) = self.roles.get(&receiver) else {
+                    continue;
+                };
+                if receiver != HOST_CONNECTION
+                    && can_receive(stat.mode, receiver == conn, receiver_role)
+                {
+                    server.send_packed(receiver, &packed, RELIABLE, now);
+                }
+            }
+        }
+    }
+
+    /// A new player gets every firearm's attachment code and state.
+    fn send_firearm_sync(&self, conn: ConnectionId, server: &mut MirrorServer, now: f64) {
+        let Some(inv) = &self.inventories else {
+            return;
+        };
+        let codes = inv.firearms.codes();
+        let mut w = NetworkWriter::new();
+        w.write_i32(codes.len() as i32);
+        for (serial, code) in codes {
+            w.write_u16(serial).write_u32(code);
+        }
+        server.send_packed(
+            conn,
+            &pack(self.attachment_pack_id, w.as_bytes()),
+            RELIABLE,
+            now,
+        );
+        for (serial, item_type, payload) in inv.firearms.new_player_sync() {
+            let mut w = NetworkWriter::new();
+            write_autosync(&mut w, serial, item_type, &payload);
+            server.send_packed(conn, &pack(self.autosync_id, w.as_bytes()), RELIABLE, now);
+        }
+    }
+
+    /// Sends what firearms asked for and fires their shots.
+    fn process_firearms(
+        &mut self,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Vec<Log> {
+        let Some(inv) = &mut self.inventories else {
+            return Vec::new();
+        };
+        let outbox = inv.take_outbox();
+        let mut logs = Vec::new();
+        let mut ammo_changed: Vec<ConnectionId> = Vec::new();
+        for o in outbox {
+            match o.effect {
+                Effect::Rpc { to, payload } => {
+                    let mut w = NetworkWriter::new();
+                    write_autosync(&mut w, o.serial, o.item_type, &payload);
+                    let packed = pack(self.autosync_id, w.as_bytes());
+                    for &receiver in &self.order {
+                        let send = receiver != HOST_CONNECTION
+                            && match to {
+                                To::All => true,
+                                To::Owner => receiver == o.owner,
+                                To::AllButOwner => receiver != o.owner,
+                            };
+                        if send {
+                            server.send_packed(receiver, &packed, RELIABLE, now);
+                        }
+                    }
+                }
+                Effect::AttachmentCode(code) => {
+                    let mut w = NetworkWriter::new();
+                    w.write_u16(o.serial).write_u32(code);
+                    let packed = pack(self.attachment_code_id, w.as_bytes());
+                    for &receiver in self.order.iter().filter(|c| **c != HOST_CONNECTION) {
+                        server.send_packed(receiver, &packed, RELIABLE, now);
+                    }
+                }
+                Effect::AmmoChanged => {
+                    if !ammo_changed.contains(&o.owner) {
+                        ammo_changed.push(o.owner);
+                    }
+                }
+                Effect::Shot(shot) => {
+                    logs.extend(self.fire(o.owner, &shot, players, world, server, now));
+                }
+            }
+        }
+        if let Some(inv) = &self.inventories {
+            for conn in ammo_changed {
+                inv.refresh(conn, players, world, server, now);
+            }
+        }
+        logs
+    }
+
+    /// `HitscanHitregModuleBase.Fire` for each bullet of a shot: from the shooter's camera
+    /// (claimed, within where the server saw it recently), spread by the inaccuracy, to the first
+    /// wall or player hitbox (upright capsules) within the falloff range.
+    fn fire(
+        &mut self,
+        owner: ConnectionId,
+        shot: &Shot,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Vec<Log> {
+        let Some(state) = self.roles.get(&owner).copied().filter(|r| r.is_alive()) else {
+            return Vec::new();
+        };
+        let Some(template) = self
+            .inventories
+            .as_ref()
+            .and_then(|i| i.firearms.templates.get(shot.item_type))
+            .cloned()
+        else {
+            return Vec::new();
+        };
+        let Some(attacker) = self.attacker(owner, players) else {
+            return Vec::new();
+        };
+        // ShotBacktrackData.ProcessShot: the shooter and the primary target where they claim to
+        // be, within their recent movement.
+        let claimed = self.waypoints.world(&shot.backtrack.owner_position);
+        let position = self
+            .recent_bounds(owner, state.position, TARGET_BACKTRACKING, now)
+            .closest_point(claimed);
+        let camera_height = self
+            .spawnpoints
+            .stats(state.role as i32)
+            .map_or(0.628, |s| s.camera_height());
+        let camera = add(position, [0.0, camera_height, 0.0]);
+        let rotation = normalize_quaternion(shot.backtrack.owner_rotation);
+        let forward = normalized(rotate(rotation, [0.0, 0.0, 1.0]));
+        let primary = (shot.backtrack.target != 0)
+            .then(|| {
+                self.order.iter().copied().find(|c| {
+                    players
+                        .get(*c)
+                        .is_some_and(|h| h.player_id == shot.backtrack.target)
+                })
+            })
+            .flatten();
+        let mut targets: Vec<(ConnectionId, Vec3, f32, f32)> = Vec::new();
+        for &conn in &self.order {
+            if conn == HOST_CONNECTION || conn == owner || !self.fpc.contains_key(&conn) {
+                continue;
+            }
+            let Some(r) = self.roles.get(&conn).filter(|r| r.is_alive()) else {
+                continue;
+            };
+            let mut center = r.position;
+            if Some(conn) == primary {
+                let claim = self.waypoints.world(&shot.backtrack.target_position);
+                center = self
+                    .recent_bounds(conn, r.position, TARGET_BACKTRACKING, now)
+                    .closest_point(claim);
+            }
+            let stats = self.spawnpoints.stats(r.role as i32);
+            let (radius, height) = stats.map_or((0.36, 1.8), |s| (s.radius, s.height));
+            targets.push((conn, center, radius, height));
+        }
+        let max = template.falloff_distance + template.full_damage_distance;
+        let walls = self
+            .physics
+            .as_ref()
+            .map(|p| p.layers.mask(&["Default", "Glass", "CCTV", "Door"]));
+        let direction = [
+            (forward[0] * 127.0).round_ties_even() as i8,
+            (forward[2] * 127.0).round_ties_even() as i8,
+        ];
+        let mut rng = rand::thread_rng();
+        let mut dealt: Vec<(ConnectionId, f32)> = Vec::new();
+        let mut hitmarker = 0.0f32;
+        let mut logs = Vec::new();
+        for _ in 0..shot.bullets.max(1) {
+            let dir = spread(forward, shot.inaccuracy, &mut rng);
+            let wall = match (&self.physics, walls) {
+                (Some(p), Some(mask)) => p
+                    .raycast(camera, dir, max, mask)
+                    .map_or(max, |h| h.distance),
+                _ => max,
+            };
+            let mut best: Option<(f32, ConnectionId, Vec3, f32)> = None;
+            for &(conn, center, radius, height) in &targets {
+                // Hitboxes reach a little past the character controller.
+                if let Some(d) = ray_capsule(camera, dir, wall, center, height / 2.0, radius + 0.1)
+                    && best.is_none_or(|b| d < b.0)
+                {
+                    best = Some((d, conn, center, height));
+                }
+            }
+            let Some((distance, victim, center, height)) = best else {
+                continue;
+            };
+            // ValidateTarget: teammates are only hit as the primary target.
+            if primary.is_some()
+                && Some(victim) != primary
+                && !is_enemy(self.team_of(owner), self.team_of(victim))
+            {
+                continue;
+            }
+            let point = add(camera, scale(dir, distance));
+            let relative = (point[1] - (center[1] - height / 2.0)) / height;
+            let hitbox = if relative >= 0.85 {
+                Hitbox::Headshot
+            } else if relative < 0.45 {
+                Hitbox::Limb
+            } else {
+                Hitbox::Body
+            };
+            // DamageAtDistance.
+            let beyond = distance - template.full_damage_distance;
+            let damage = if beyond <= 0.0 {
+                shot.damage
+            } else {
+                shot.damage * (1.0 - beyond / template.falloff_distance).clamp(0.0, 1.0)
+            };
+            let handler = DamageHandler {
+                attacker: attacker.clone(),
+                damage,
+                kind: Kind::Firearm {
+                    weapon: shot.item_type,
+                    ammo: template.ammo_type,
+                    hitbox,
+                    direction,
+                    penetration: shot.penetration,
+                },
+            };
+            let enemy = is_enemy(self.team_of(owner), self.team_of(victim));
+            let (outcome, applied) =
+                self.deal_damage(victim, handler, Some(owner), players, world, server, now);
+            if outcome == Outcome::Nothing {
+                continue;
+            }
+            match dealt.iter_mut().find(|(c, _)| *c == victim) {
+                Some(d) => d.1 += damage,
+                None => dealt.push((victim, damage)),
+            }
+            if enemy || self.config.friendly_fire_multiplier > 0.0 {
+                hitmarker += damage;
+            }
+            logs.push(format!(
+                "connection {owner} shot connection {victim} ({hitbox:?}, {applied:.1} damage{})",
+                if outcome == Outcome::Death {
+                    ", killed"
+                } else {
+                    ""
+                }
+            ));
+        }
+        // Damage indicators to the victims and the shooter's hitmarker.
+        let from = self.waypoints.relative(position);
+        for (victim, damage) in dealt {
+            let mut w = NetworkWriter::new();
+            w.write_u8(damage.round_ties_even().clamp(1.0, 255.0) as u8);
+            from.write(&mut w);
+            server.send_packed(
+                victim,
+                &pack(self.damage_indicator_id, w.as_bytes()),
+                RELIABLE,
+                now,
+            );
+        }
+        if hitmarker > 0.0 && shot.damage > 0.0 {
+            let mut w = NetworkWriter::new();
+            write_hitmarker(&mut w, hitmarker / shot.damage);
+            server.send_packed(owner, &pack(self.hitmarker_id, w.as_bytes()), RELIABLE, now);
+        }
+        logs
+    }
+
     /// `SyncedStatBase.Update` after a role change: the stats of the new role, to the owner and
     /// whoever else may see them now.
     fn send_stats(
@@ -974,17 +1413,13 @@ impl Session {
         else {
             return;
         };
-        let r = state.role;
-        // IHealthbarRole.MaxHealth (SCPs get 10% more when overflowing) and the hume shield.
-        let role_stats = self
+        let health = self.spawn_health(&state);
+        let hume_shield = self
             .spawnpoints
-            .stats(r as i32)
-            .filter(|_| state.is_alive());
-        let mut health = role_stats.map_or(0.0, |s| s.max_health);
-        if is_scp(r) && self.scps_overflowing {
-            health *= 1.1;
-        }
-        for stat in class_changed(health, role_stats.and_then(|s| s.hume_shield), 0) {
+            .stats(state.role as i32)
+            .filter(|_| state.is_alive())
+            .and_then(|s| s.hume_shield);
+        for stat in class_changed(health.map_or(0.0, |h| h.max_health), hume_shield, 0) {
             for &receiver in &self.order {
                 let Some(receiver_role) = self.roles.get(&receiver) else {
                     continue;

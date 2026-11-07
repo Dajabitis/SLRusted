@@ -47,6 +47,9 @@ pub struct HumanRoleData {
     /// FpcStandardScp: `_maxHealth`.
     #[serde(default)]
     pub max_health: Option<f32>,
+    /// `IArmoredRole` SCPs: `_armorEfficacy`.
+    #[serde(default)]
+    pub armor_efficacy: Option<i32>,
     #[serde(default)]
     pub hume_shield: Option<HumeShieldData>,
     /// The `FirstPersonMovementModule`.
@@ -136,6 +139,8 @@ pub struct RoleStats {
     /// The character controller.
     pub radius: f32,
     pub height: f32,
+    /// SCP armor efficacy (every hitbox).
+    pub armor: Option<i32>,
 }
 
 impl RoleStats {
@@ -415,6 +420,7 @@ impl RoleSpawnpoints {
                     hume_shield,
                     radius: r.movement.as_ref().map_or(0.36, |m| m.radius),
                     height: r.movement.as_ref().map_or(1.8, |m| m.height),
+                    armor: r.armor_efficacy,
                 },
             );
             if let Some(h) = &r.spawnpoint_handler {

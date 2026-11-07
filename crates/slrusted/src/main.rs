@@ -56,6 +56,21 @@ const USAGE: &str =
 Settings come from the config file (slrusted.toml by default, created with every setting
 documented when missing); the flags override it.";
 
+/// A player by connection or player id, as `players` lists them.
+fn find_player(
+    join_order: &[ConnectionId],
+    players: &Players,
+    target: &str,
+) -> Option<ConnectionId> {
+    let n = target.parse::<i32>().ok()?;
+    join_order.iter().copied().find(|c| *c == n).or_else(|| {
+        join_order
+            .iter()
+            .copied()
+            .find(|c| players.get(*c).is_some_and(|h| h.player_id == n))
+    })
+}
+
 /// Builds the collision world in the background (it takes a moment); it arrives on the channel.
 fn load_collisions(
     path: PathBuf,
@@ -429,6 +444,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             allow_scp_overflow: config.roles.allow_scp_overflow,
             lobby_waiting_time: config.lobby.waiting_time,
             late_join_time: config.roles.late_join_time,
+            friendly_fire_multiplier: config.gameplay.effective_friendly_fire(),
         },
         schema.clone(),
         spawnpoints,
@@ -440,7 +456,11 @@ fn run() -> Result<(), Box<dyn Error>> {
     let item_data = ItemData::parse(&std::fs::read_to_string(
         config.world.data.join("world/items.json"),
     )?)?;
-    log(format!("{} keycards", item_data.keycard_permissions.len()));
+    log(format!(
+        "{} keycards, {} firearms",
+        item_data.keycard_permissions.len(),
+        item_data.firearms.len()
+    ));
     session.set_inventories(Inventories::new(item_data));
     match Scp173Params::from_roles(&roles) {
         Some(p) => session.set_scp173(p),
@@ -498,7 +518,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         "listening on UDP {} ({} slots, tickrate {})",
         bind, config.network.slots, config.network.tickrate
     ));
-    log("waiting for players... (console: forcestart, forceclass, players, help, quit)");
+    log("waiting for players... (console: forcestart, forceclass, give, players, help, quit)");
 
     loop {
         if let Some(rx) = &key_updates {
@@ -510,18 +530,47 @@ fn run() -> Result<(), Box<dyn Error>> {
 
         while let Ok(line) = console.try_recv() {
             let words: Vec<&str> = line.split_whitespace().collect();
+            if let [cmd, target, item, ref rest @ ..] = words[..]
+                && cmd.eq_ignore_ascii_case("give")
+                && rest.len() <= 1
+            {
+                let conn = find_player(&join_order, &players, target);
+                let amount = rest
+                    .first()
+                    .and_then(|a| a.parse::<u16>().ok())
+                    .unwrap_or(30);
+                match (conn, schema.enum_value("ItemType", item)) {
+                    (None, _) => log(format!("no player {target} (see players)")),
+                    (_, None) => log(format!("unknown item {item}")),
+                    (Some(conn), Some(t)) => {
+                        let now = driver.now();
+                        let name = schema.enum_name("ItemType", t).unwrap_or("?").to_owned();
+                        let given = session.inventories_mut().and_then(|inv| {
+                            inv.give(
+                                conn,
+                                t as i32,
+                                amount,
+                                &players,
+                                &mut world,
+                                &mut driver.mirror,
+                                now,
+                            )
+                        });
+                        match given {
+                            Some(0) => log(format!("connection {conn} got {amount} {name}")),
+                            Some(serial) => {
+                                log(format!("connection {conn} got {name} (serial {serial})"))
+                            }
+                            None => log(format!("connection {conn} has no room for {name}")),
+                        }
+                    }
+                }
+                continue;
+            }
             if let [cmd, target, class] = words[..]
                 && cmd.eq_ignore_ascii_case("forceclass")
             {
-                // Player by connection or player id, as `players` lists them.
-                let conn = target.parse::<i32>().ok().and_then(|n| {
-                    join_order.iter().copied().find(|c| *c == n).or_else(|| {
-                        join_order
-                            .iter()
-                            .copied()
-                            .find(|c| players.get(*c).is_some_and(|h| h.player_id == n))
-                    })
-                });
+                let conn = find_player(&join_order, &players, target);
                 match (conn, parse_role(class)) {
                     (None, _) => log(format!("no player {target} (see players)")),
                     (_, None) => log(format!("unknown role {class}")),
@@ -571,7 +620,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     return Ok(());
                 }
                 "help" => log(
-                    "commands: forcestart (fs), forceclass <player> <role>, players (list), quit (exit, stop)",
+                    "commands: forcestart (fs), forceclass <player> <role>, give <player> <item> [ammo amount], players (list), quit (exit, stop)",
                 ),
                 other => log(format!("unknown command: {other} (try help)")),
             }
@@ -647,6 +696,19 @@ fn run() -> Result<(), Box<dyn Error>> {
                 }
                 ServerEvent::Message { conn, id, payload } if id == session.preferences_id() => {
                     if !session.on_preferences(conn, &payload) {
+                        driver.mirror.disconnect(conn);
+                    }
+                }
+                ServerEvent::Message { conn, id, payload } if id == session.autosync_id() => {
+                    let now = driver.now();
+                    if !session.on_autosync(conn, &payload, now) {
+                        driver.mirror.disconnect(conn);
+                    }
+                }
+                ServerEvent::Message { conn, id, payload }
+                    if id == session.attachment_preference_id() =>
+                {
+                    if !session.on_attachment_preference(conn, &payload) {
                         driver.mirror.disconnect(conn);
                     }
                 }

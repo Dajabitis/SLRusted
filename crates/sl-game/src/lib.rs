@@ -4,6 +4,7 @@ pub mod auth;
 pub mod collision;
 pub mod damage;
 pub mod doors;
+pub mod firearms;
 pub mod fpc;
 pub mod geometry;
 pub mod inventory;

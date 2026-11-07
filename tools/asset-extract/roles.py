@@ -180,6 +180,7 @@ def extract_roles(ex, files: list[str]) -> list[dict]:
         }
         if not human:
             entry["max_health"] = tree.get("_maxHealth", 0)
+            entry["armor_efficacy"] = tree.get("_armorEfficacy")
             entry["hume_shield"] = _hume_shield(ex, obj, tree.get("<HumeShieldModule>k__BackingField"))
             entry["subroutines"] = _subroutines(ex, obj, tree.get("<SubroutineModule>k__BackingField"))
         roles.append(entry)
