@@ -101,6 +101,8 @@ impl Sequence {
 
 #[derive(Clone, Debug, PartialEq)]
 struct Attachment {
+    /// `UniqueComponentId`, what `AttachmentLink`s refer to.
+    id: i64,
     slot: i64,
     /// (`AttachmentParam`, value), without UI-only ones.
     params: Vec<(usize, f32)>,
@@ -136,6 +138,35 @@ pub struct FirearmTemplate {
     load_chamber: Option<Sequence>,
     chamber: Option<Sequence>,
     pickup: Option<Sequence>,
+    impacts: Option<ImpactEffects>,
+}
+
+/// `ImpactEffectsModule.ImpactEffectsSettings`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImpactSettings {
+    /// `DecalPoolType` of bullet holes and of glass cracks.
+    pub bullethole: u8,
+    pub glass_crack: u8,
+    pub disable_bleeding: bool,
+    /// Whether a `TracerPrefab` is set (all are `HitscanBulletTracer`s).
+    pub tracer: bool,
+}
+
+/// `ImpactEffectsModule`: its sync id, base settings and attachment overrides (attachment id).
+#[derive(Clone, Debug, PartialEq)]
+struct ImpactEffects {
+    sync_id: u8,
+    base: ImpactSettings,
+    overrides: Vec<(i64, ImpactSettings)>,
+}
+
+fn impact_settings(v: &serde_json::Value) -> ImpactSettings {
+    ImpactSettings {
+        bullethole: v["BulletholeDecal"].as_u64().unwrap_or(0) as u8,
+        glass_crack: v["GlassCrackDecal"].as_u64().unwrap_or(0) as u8,
+        disable_bleeding: v["DisableBleeding"].as_i64().unwrap_or(0) != 0,
+        tracer: v["tracer"].is_string(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -218,6 +249,7 @@ impl FirearmTemplate {
             .iter()
             .filter(|s| s.fields.get("_slot").is_some() && s.fields.get("_params").is_some())
             .map(|s| Attachment {
+                id: field(&s.fields, "UniqueComponentId").as_i64().unwrap_or(0),
                 slot: s.fields["_slot"].as_i64().unwrap_or(0),
                 params: s.fields["_params"]
                     .as_array()
@@ -287,6 +319,26 @@ impl FirearmTemplate {
             load_chamber: find(&|s| s.has(insert) && !s.has(remove) && s.has(cycle)),
             chamber: find(&|s| s.has(cycle) && !s.has(insert) && !s.has(remove) && !s.has(equip)),
             pickup: find(&|s| s.has(equip) && s.has(cycle)),
+            impacts: index(".ImpactEffectsModule").map(|i| {
+                let f = &raw.subcomponents[i].fields;
+                ImpactEffects {
+                    sync_id: i as u8,
+                    base: impact_settings(field(f, "BaseSettings")),
+                    overrides: field(f, "AttachmentOverrides")
+                        .as_array()
+                        .map(|os| {
+                            os.iter()
+                                .map(|o| {
+                                    (
+                                        field(o, "Attachment")["Id"].as_i64().unwrap_or(0),
+                                        impact_settings(field(o, "Settings")),
+                                    )
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                }
+            }),
         })
     }
 
@@ -319,6 +371,23 @@ impl FirearmTemplate {
     }
 
     /// `AttachmentsValue`: the parameter mixed over the enabled attachments.
+    /// `ImpactEffectsModule`: its sync id and the settings for an attachment code (the first
+    /// override whose attachment is enabled, else the base settings).
+    pub fn impact_effects(&self, code: u32) -> Option<(u8, Option<u8>, ImpactSettings)> {
+        let fx = self.impacts.as_ref()?;
+        let enabled = |id: i64| {
+            self.attachments
+                .iter()
+                .take(32)
+                .position(|a| a.id == id)
+                .is_some_and(|i| code & (1 << i) != 0)
+        };
+        Some(match fx.overrides.iter().position(|(id, _)| enabled(*id)) {
+            Some(i) => (fx.sync_id, Some(i as u8), fx.overrides[i].1),
+            None => (fx.sync_id, None, fx.base),
+        })
+    }
+
     pub fn attachments_value(&self, code: u32, p: usize) -> f32 {
         let mut v = if param::additive(p) { 0.0 } else { 1.0 };
         for (i, a) in self.attachments.iter().enumerate().take(32) {
@@ -1193,14 +1262,17 @@ mod tests {
             inaccuracy: 0.1,
             attachments: vec![
                 Attachment {
+                    id: -1,
                     slot: 0,
                     params: vec![(param::MAGAZINE_CAPACITY_MODIFIER, 10.0)],
                 },
                 Attachment {
+                    id: -2,
                     slot: 0,
                     params: vec![(param::DAMAGE_MULTIPLIER, 1.1)],
                 },
                 Attachment {
+                    id: -3,
                     slot: 1,
                     params: vec![],
                 },
@@ -1238,6 +1310,24 @@ mod tests {
                 events: vec![ev(0.6, Op::CycleAction), ev(1.1, Op::Equip)],
                 length: 1.6,
             }),
+            impacts: Some(ImpactEffects {
+                sync_id: 8,
+                base: ImpactSettings {
+                    bullethole: 1,
+                    glass_crack: 4,
+                    disable_bleeding: false,
+                    tracer: true,
+                },
+                overrides: vec![(
+                    -2,
+                    ImpactSettings {
+                        bullethole: 3,
+                        glass_crack: 4,
+                        disable_bleeding: false,
+                        tracer: true,
+                    },
+                )],
+            }),
         }
     }
 
@@ -1262,6 +1352,10 @@ mod tests {
         assert_eq!(t.validate_code(0b010), 0b110);
         assert_eq!(t.ammo_max(0b101), 40);
         assert!((t.attachments_value(0b110, param::DAMAGE_MULTIPLIER) - 1.1).abs() < 1e-6);
+        // The second attachment (id -2) overrides the impact effects.
+        assert_eq!(t.impact_effects(0b101).unwrap().1, None);
+        let (sync_id, over, settings) = t.impact_effects(0b110).unwrap();
+        assert_eq!((sync_id, over, settings.bullethole), (8, Some(0), 3));
     }
 
     #[test]

@@ -87,7 +87,10 @@ screens and ragdolls. Firearms with an automatic action (COM-15/18/45, FSP-9, Cr
 AK, Logicer, FR-MG-0, A7): attachments (the player's preferred setup, their parameters), the
 magazine and chamber, the first draw cocking, the fire rate queue, reloading and unloading timed
 by the weapon's animation events, server hitscan from the backtracked camera with bullet spread,
-walls and damage falloff, hitmarkers and damage indicators.
+walls and damage falloff, hitmarkers and damage indicators, and the impact effects of each hit
+(`ImpactEffectsModule`): tracers, bullet holes on walls and doors, glass cracks on both sides of
+windows, and blood with the hit reaction on players (on the first hitbox of the hit type, as
+player hitboxes are capsules).
 Elevators: a chamber per group, called from the floors and inside, closing and opening their
 floor doors while travelling, with positions inside the chamber relative to it. SCP-173's gate
 unlocks (and opens) 25 s into the round.

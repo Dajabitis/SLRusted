@@ -119,7 +119,33 @@ def _movement(ex, obj, ref) -> dict | None:
         cc_tree = ex.typetree(cc, ex.script_name(cc)) or {}
         out["radius"] = cc_tree.get("Radius", 0.5)
         out["height"] = cc_tree.get("Height", 2.5)
+    out["hitboxes"] = _hitboxes(ex, reader, tree.get("CharacterModelTemplate"))
     return out
+
+
+def _hitboxes(ex, owner, ref) -> list[int]:
+    """`CharacterModel.Hitboxes`: the HitboxType of each hardpoint flagged RefpointType.Hitbox
+    (2), in `Hardpoints` order; a hitbox's index in this list is what shots refer to."""
+    if not ref or not ref.get("m_PathID"):
+        return []
+    go = ex.pptr(owner, ref).deref().read()
+    for comp in go.m_Component:
+        reader = comp.component.deref()
+        if reader.type.name != "MonoBehaviour":
+            continue
+        tree = ex.typetree(reader, ex.script_name(reader)) or {}
+        if "Hardpoints" not in tree:
+            continue
+        out = []
+        for hp in tree["Hardpoints"]:
+            if not hp.get("m_PathID"):
+                continue
+            h = ex.pptr(reader, hp).deref()
+            ht = ex.typetree(h, ex.script_name(h)) or {}
+            if ht.get("Type", 0) & 2:
+                out.append(ht.get("_dmgMultiplier", 0))
+        return out
+    return []
 
 
 def _ragdoll(ex, obj, ref) -> dict | None:

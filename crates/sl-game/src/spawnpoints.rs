@@ -73,6 +73,9 @@ pub struct MovementData {
     pub radius: f32,
     #[serde(default = "default_height")]
     pub height: f32,
+    /// `CharacterModel.Hitboxes`: the `HitboxType` of each.
+    #[serde(default)]
+    pub hitboxes: Vec<u8>,
 }
 
 fn default_radius() -> f32 {
@@ -141,6 +144,9 @@ pub struct RoleStats {
     pub height: f32,
     /// SCP armor efficacy (every hitbox).
     pub armor: Option<i32>,
+    /// The index in `CharacterModel.Hitboxes` of the first hitbox of each `HitboxType` (body,
+    /// limb, head), 0 when the model has none.
+    pub hitbox_index: [u8; 3],
 }
 
 impl RoleStats {
@@ -423,6 +429,12 @@ impl RoleSpawnpoints {
                     radius: r.movement.as_ref().map_or(0.36, |m| m.radius),
                     height: r.movement.as_ref().map_or(1.8, |m| m.height),
                     armor: r.armor_efficacy,
+                    hitbox_index: std::array::from_fn(|t| {
+                        r.movement
+                            .as_ref()
+                            .and_then(|m| m.hitboxes.iter().position(|&h| h as usize == t))
+                            .unwrap_or(0) as u8
+                    }),
                 },
             );
             if let Some(h) = &r.spawnpoint_handler {

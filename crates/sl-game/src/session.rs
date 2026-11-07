@@ -1759,18 +1759,19 @@ impl Session {
             (forward[0] * 127.0).round_ties_even() as i8,
             (forward[2] * 127.0).round_ties_even() as i8,
         ];
+        let glass = self.physics.as_ref().and_then(|p| p.layers.index("Glass"));
         let mut rng = rand::thread_rng();
         let mut dealt: Vec<(ConnectionId, f32)> = Vec::new();
         let mut hitmarker = 0.0f32;
         let mut logs = Vec::new();
+        let mut impacts = Vec::new();
         for _ in 0..shot.bullets.max(1) {
             let dir = spread(forward, shot.inaccuracy, &mut rng);
-            let wall = match (&self.physics, walls) {
-                (Some(p), Some(mask)) => p
-                    .raycast(camera, dir, max, mask)
-                    .map_or(max, |h| h.distance),
-                _ => max,
+            let wall_hit = match (&self.physics, walls) {
+                (Some(p), Some(mask)) => p.raycast(camera, dir, max, mask),
+                _ => None,
             };
+            let wall = wall_hit.as_ref().map_or(max, |h| h.distance);
             let mut best: Option<(f32, ConnectionId, Vec3, f32)> = None;
             for &(conn, center, radius, height) in &targets {
                 // Hitboxes reach a little past the character controller.
@@ -1781,6 +1782,13 @@ impl Session {
                 }
             }
             let Some((distance, victim, center, height)) = best else {
+                // ServerApplyObstacleDamage: the wall's impact effects.
+                if let Some(h) = wall_hit {
+                    impacts.push(Impact::Surface {
+                        point: h.point,
+                        glass: Some(h.layer) == glass,
+                    });
+                }
                 continue;
             };
             // ValidateTarget: teammates are only hit as the primary target.
@@ -1827,6 +1835,12 @@ impl Session {
                 Some(d) => d.1 += damage,
                 None => dealt.push((victim, damage)),
             }
+            impacts.push(Impact::Player {
+                point,
+                victim,
+                hitbox,
+                bleeds: damage > 0.0,
+            });
             if enemy || self.config.friendly_fire_multiplier > 0.0 {
                 hitmarker += damage;
             }
@@ -1839,6 +1853,7 @@ impl Session {
                 }
             ));
         }
+        self.send_impacts(owner, shot, camera, &impacts, players, server, now);
         // Damage indicators to the victims and the shooter's hitmarker.
         let from = self.waypoints.relative(position);
         for (victim, damage) in dealt {
@@ -1858,6 +1873,113 @@ impl Session {
             server.send_packed(owner, &pack(self.hitmarker_id, w.as_bytes()), RELIABLE, now);
         }
         logs
+    }
+
+    /// `ImpactEffectsModule.ServerProcessHit` for each bullet that hit something: the tracer
+    /// (from above the camera), then a bullet hole on a wall (a glass crack on both sides of
+    /// glass) or the hit and blood on a player. Template RPCs of the firearm, to everyone.
+    #[allow(clippy::too_many_arguments)]
+    fn send_impacts(
+        &self,
+        owner: ConnectionId,
+        shot: &Shot,
+        origin: Vec3,
+        impacts: &[Impact],
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let Some(inv) = &self.inventories else {
+            return;
+        };
+        let Some((sync_id, override_id, settings)) = inv
+            .firearms
+            .templates
+            .get(shot.item_type)
+            .zip(inv.firearms.get(shot.serial))
+            .and_then(|(t, f)| t.impact_effects(f.code))
+        else {
+            return;
+        };
+        let mut payloads = Vec::new();
+        // ServerSendImpactDecal: the hit, and a point 1 m back towards where the ray came from.
+        let decal = |decal: u8, point: Vec3, from: Vec3| {
+            let mut w = NetworkWriter::new();
+            w.write_u8(sync_id)
+                .write_u8(impact_rpc::IMPACT_DECAL)
+                .write_u8(decal);
+            self.waypoints.relative(point).write(&mut w);
+            self.waypoints
+                .relative(add(point, normalized(sub(from, point))))
+                .write(&mut w);
+            w.into_bytes()
+        };
+        for impact in impacts {
+            let point = match *impact {
+                Impact::Surface { point, .. } | Impact::Player { point, .. } => point,
+            };
+            if settings.tracer {
+                let mut w = NetworkWriter::new();
+                w.write_u8(sync_id);
+                match override_id {
+                    Some(i) => w.write_u8(impact_rpc::TRACER_OVERRIDE).write_u8(i),
+                    None => w.write_u8(impact_rpc::TRACER_DEFAULT),
+                };
+                self.waypoints.relative(point).write(&mut w);
+                // TracerServerHeightOffset.
+                self.waypoints
+                    .relative(add(origin, [0.0, 0.6, 0.0]))
+                    .write(&mut w);
+                // HitscanBulletTracer.ServerWriteExtraData: the shooter's team.
+                w.write_u8(self.team_of(owner) as u8);
+                payloads.push(w.into_bytes());
+            }
+            match *impact {
+                Impact::Surface { glass: true, .. } => {
+                    payloads.push(decal(settings.glass_crack, point, origin));
+                    let behind = sub(scale(point, 2.0), origin);
+                    payloads.push(decal(settings.glass_crack, point, behind));
+                }
+                Impact::Surface { glass: false, .. } => {
+                    payloads.push(decal(settings.bullethole, point, origin));
+                }
+                Impact::Player {
+                    victim,
+                    hitbox,
+                    bleeds,
+                    ..
+                } => {
+                    let (Some(handle), Some(r)) = (players.get(victim), self.roles.get(&victim))
+                    else {
+                        continue;
+                    };
+                    if !bleeds || settings.disable_bleeding {
+                        continue;
+                    }
+                    let index = self
+                        .spawnpoints
+                        .stats(r.role as i32)
+                        .map_or(0, |s| s.hitbox_index[hitbox as usize]);
+                    let mut w = NetworkWriter::new();
+                    w.write_u8(sync_id).write_u8(impact_rpc::PLAYER_HIT);
+                    crate::fpc::write_player_id(&mut w, handle.player_id);
+                    self.waypoints.relative(point).write(&mut w);
+                    self.waypoints
+                        .relative(add(point, normalized(sub(origin, point))))
+                        .write(&mut w);
+                    w.write_u8(index).write_i8(r.role);
+                    payloads.push(w.into_bytes());
+                }
+            }
+        }
+        for payload in payloads {
+            let mut w = NetworkWriter::new();
+            write_autosync(&mut w, shot.serial, shot.item_type, &payload);
+            let packed = pack(self.autosync_id, w.as_bytes());
+            for &receiver in self.order.iter().filter(|c| **c != HOST_CONNECTION) {
+                server.send_packed(receiver, &packed, RELIABLE, now);
+            }
+        }
     }
 
     /// `SyncedStatBase.Update` after a role change: the stats of the new role, to the owner and
@@ -1923,4 +2045,26 @@ impl Session {
         write_role_pack(&mut w, &list, receiver.net_id, &self.waypoints);
         server.send_packed(conn, &pack(self.role_pack_id, w.as_bytes()), RELIABLE, now);
     }
+}
+
+/// What a bullet hit, for `ImpactEffectsModule.ServerProcessHit`.
+#[derive(Clone, Copy, Debug)]
+enum Impact {
+    /// A wall, door or window (`glass`: the Glass layer).
+    Surface { point: Vec3, glass: bool },
+    /// A player's hitbox; `bleeds` when damage was dealt.
+    Player {
+        point: Vec3,
+        victim: ConnectionId,
+        hitbox: Hitbox,
+        bleeds: bool,
+    },
+}
+
+/// `ImpactEffectsModule.RpcType`.
+mod impact_rpc {
+    pub const IMPACT_DECAL: u8 = 0;
+    pub const TRACER_DEFAULT: u8 = 1;
+    pub const TRACER_OVERRIDE: u8 = 2;
+    pub const PLAYER_HIT: u8 = 3;
 }

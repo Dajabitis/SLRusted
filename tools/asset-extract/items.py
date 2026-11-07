@@ -106,7 +106,19 @@ def _firearm(ex, reader, tree) -> dict:
                     ],
                 })
             fields = {}
-        subcomponents.append({"script": script, "fields": _plain(fields)})
+        plain = _plain(fields)
+        if script.endswith(".ImpactEffectsModule"):
+            # TracerPrefab (a component reference): its script, or None without tracers.
+            def tracer(settings):
+                ref = (settings or {}).get("TracerPrefab")
+                if not ref or ref["m_PathID"] == 0:
+                    return None
+                return ex.script_name(ex.pptr(sub, ref).deref())
+            plain["<BaseSettings>k__BackingField"]["tracer"] = tracer(fields.get("<BaseSettings>k__BackingField"))
+            for o, raw in zip(plain["<AttachmentOverrides>k__BackingField"],
+                              fields.get("<AttachmentOverrides>k__BackingField") or []):
+                o["<Settings>k__BackingField"]["tracer"] = tracer(raw.get("<Settings>k__BackingField"))
+        subcomponents.append({"script": script, "fields": plain})
     return {"subcomponents": subcomponents, "events": events}
 
 

@@ -1,13 +1,15 @@
 //! A guard shoots a Class-D with the FSP-9 of its loadout: the first draw chambers a round,
 //! shots take health through the stat sync until the Class-D dies (spectator, ragdoll), and a
-//! reload refills the magazine from the reserve. Needs the extracted data (skipped otherwise).
+//! reload refills the magazine from the reserve. Every hit sends its impact effects: tracers and
+//! blood on the Class-D, a bullet hole on a wall, glass cracks on both sides of a window. Needs
+//! the extracted data (skipped otherwise).
 
 use std::path::Path;
 use std::sync::Arc;
 
 use mirror_proto::{NetworkWriter, message_id, unbatch, unpack};
 use sl_game::damage::{DAMAGE_INDICATOR, HITMARKER, Ragdolls};
-use sl_game::firearms::{AUTOSYNC_MESSAGE, write_autosync};
+use sl_game::firearms::{AUTOSYNC_MESSAGE, read_autosync, write_autosync};
 use sl_game::fpc::{SyncData, write_player_id};
 use sl_game::inventory::{Inventories, ItemData, item};
 use sl_game::player::{PlayerConfig, PlayerFactory};
@@ -33,6 +35,47 @@ fn received(server: &mut MirrorServer, now: f64) -> Vec<(ConnectionId, Vec<u8>)>
         );
     }
     out
+}
+
+/// `ImpactEffectsModule` RPCs a player received: (RpcType, the rest).
+fn impacts(
+    messages: &[(ConnectionId, Vec<u8>)],
+    conn: ConnectionId,
+    sync_id: u8,
+) -> Vec<(u8, Vec<u8>)> {
+    messages
+        .iter()
+        .filter(|(c, _)| *c == conn)
+        .filter_map(|(_, m)| {
+            let (id, body) = unpack(m).ok()?;
+            if id != message_id(AUTOSYNC_MESSAGE) {
+                return None;
+            }
+            let (_, _, data) = read_autosync(body).ok()?;
+            (data.first() == Some(&sync_id)).then(|| (data[1], data[2..].to_vec()))
+        })
+        .collect()
+}
+
+/// A world of one box collider on a layer, 3 m in front of the origin.
+fn wall(layer: u8) -> sl_physics::PhysicsWorld {
+    let mut names = vec![String::new(); 32];
+    names[0] = "Default".into();
+    names[14] = "Glass".into();
+    let layers = sl_physics::Layers {
+        names,
+        collision_matrix: vec![u32::MAX; 32],
+    };
+    let cube = sl_physics::math::Affine([
+        [4.0, 0.0, 0.0, 0.0],
+        [0.0, 6.0, 0.0, 0.0],
+        [0.0, 0.0, 0.2, 3.0],
+    ]);
+    sl_physics::PhysicsWorld::new(
+        layers,
+        Vec::new(),
+        vec![(sl_physics::Shape::Box, cube, layer, false, 0)],
+    )
 }
 
 fn at(z: f32) -> RelativePosition {
@@ -222,6 +265,28 @@ fn guard_shoots_class_d() {
     assert!(ids(1, HITMARKER) > 0);
     assert!(ids(2, DAMAGE_INDICATOR) > 0);
     assert!(ids(2, AUTOSYNC_MESSAGE) > 0, "others see the gunshots");
+    let (fx, _, settings) = fsp9
+        .impact_effects(0)
+        .expect("the FSP-9 has impact effects");
+    let seen = impacts(&messages, 2, fx);
+    assert_eq!(
+        seen.iter().filter(|(t, _)| *t == 1).count(),
+        hits,
+        "a tracer per hit"
+    );
+    let blood: Vec<_> = seen.iter().filter(|(t, _)| *t == 3).collect();
+    assert_eq!(blood.len(), hits, "blood and the hit effect on the Class-D");
+    // The role (sbyte) ends the message, the hitbox index (head 4, body 0) before it. The
+    // killing shot is sent after the death (as KillPlayer sets the role before the effects).
+    let (alive, last) = blood.split_at(blood.len() - 1);
+    assert!(
+        alive
+            .iter()
+            .all(|(_, d)| d[d.len() - 1] as i8 == role::CLASS_D)
+    );
+    assert!(alive.iter().all(|(_, d)| matches!(d[d.len() - 2], 0 | 4)));
+    assert_eq!(last[0].1[last[0].1.len() - 1] as i8, role::SPECTATOR);
+    assert!(seen.iter().all(|(t, _)| *t != 0), "no walls here");
     let fa = session.inventories().unwrap().firearms.get(serial).unwrap();
     // One round chambered at the draw, one more for each shot.
     assert_eq!(fa.magazine_ammo(), 30 - shots - 1);
@@ -241,4 +306,19 @@ fn guard_shoots_class_d() {
     let fa = session.inventories().unwrap().firearms.get(serial).unwrap();
     assert_eq!(fa.magazine_ammo(), 30);
     assert!(!fa.busy());
+
+    // A wall: a bullet hole (ServerSendImpactDecal); glass: a crack on each side.
+    for (layer, decal, count) in [(0u8, settings.bullethole, 1), (14, settings.glass_crack, 2)] {
+        session.set_physics(wall(layer));
+        received(&mut server, t);
+        assert!(session.on_autosync(1, &shoot(t), t));
+        session.update(&players, &mut world, &mut server, &ready, t);
+        t += 0.5;
+        session.update(&players, &mut world, &mut server, &ready, t);
+        let seen = impacts(&received(&mut server, t), 2, fx);
+        let decals: Vec<_> = seen.iter().filter(|(t, _)| *t == 0).collect();
+        assert_eq!(decals.len(), count, "layer {layer}: {seen:?}");
+        assert!(decals.iter().all(|(_, d)| d[0] == decal));
+        assert_eq!(seen.iter().filter(|(t, _)| *t == 1).count(), 1, "a tracer");
+    }
 }
