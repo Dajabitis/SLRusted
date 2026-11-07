@@ -40,14 +40,30 @@ def extract_items(ex) -> dict:
             "script": script,
             "prefab": go.m_Name,
             "category": tree["Category"],
+            "radio_ranges": _plain(tree.get("Ranges")) if script.endswith(".RadioItem") else None,
+            "armor_ammo_limits": _plain(tree.get("AmmoLimits")) if script.endswith(".BodyArmor") else None,
+            "armor_category_limits": _plain(tree.get("CategoryLimits")) if script.endswith(".BodyArmor") else None,
+            "heal_curve": _curve(tree.get("_healProgress")),
             "tier_flags": tree["TierFlags"],
             "fields": {k: v for k, v in tree.items() if _is_scalar_field(k, v)},
             "pickup": _pickup(ex, reader, tree.get("PickupDropModel")),
             "keycard_extra_weight": _keycard_extra_weight(ex, reader, tree.get("<KeycardGfx>k__BackingField")),
-            "keycard_details": _keycard_details(ex, reader, tree.get("<Details>k__BackingField")),
+            "keycard_details": _keycard_details(ex, reader, tree.get("<Details>k__BackingField"), tree.get("<KeycardGfx>k__BackingField")),
             "firearm": _firearm(ex, reader, tree) if script == "InventorySystem.Items.Firearms.Firearm" else None,
         })
     return {"items": items}
+
+
+def _curve(value):
+    if not value:
+        return None
+    def number(v):
+        if isinstance(v, float) and v in (float("inf"), -float("inf")):
+            return "Infinity" if v > 0 else "-Infinity"
+        return v
+    return {"keys": [{k: number(key[k]) for k in ("time", "value", "inSlope", "outSlope", "weightedMode", "inWeight", "outWeight")}
+                     for key in value["m_Curve"]],
+            "pre_infinity": value["m_PreInfinity"], "post_infinity": value["m_PostInfinity"]}
 
 
 def _plain(v):
@@ -121,7 +137,7 @@ def _pickup(ex, owner, ref: dict | None) -> dict | None:
     }
 
 
-def _keycard_details(ex, owner, refs: list | None) -> list[dict] | None:
+def _keycard_details(ex, owner, refs: list | None, gfx_ref=None) -> list[dict] | None:
     """`KeycardItem.Details`: each detail's script and serialized fields (levels of
     PredefinedPermsDetail give the keycard's door permissions)."""
     if refs is None:
@@ -133,7 +149,14 @@ def _keycard_details(ex, owner, refs: list | None) -> list[dict] | None:
         reader = ex.pptr(owner, ref).deref()
         script = ex.script_name(reader)
         tree = ex.typetree(reader, script) or {}
-        details.append({"script": script, "fields": {k: v for k, v in tree.items() if _is_scalar_field(k, v)}})
+        fields = {k: v for k, v in tree.items() if _is_scalar_field(k, v)}
+        if script.endswith(".CustomRankDetail"):
+            fields["rank_count"] = len(tree.get("_options") or [])
+        if script.endswith(".CustomWearDetail") and gfx_ref and gfx_ref.get("m_PathID"):
+            gfx = ex.pptr(owner, gfx_ref).deref()
+            gfx_tree = ex.typetree(gfx, ex.script_name(gfx)) or {}
+            fields["variant_count"] = len(gfx_tree.get("<ElementVariants>k__BackingField") or [])
+        details.append({"script": script, "fields": fields})
     return details
 
 

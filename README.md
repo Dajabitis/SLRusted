@@ -94,15 +94,40 @@ unlocks (and opens) 25 s into the round.
 LCZ airlocks initialize with one leaf open and switch both leaves when either door is used.
 Floor pickups are network-spawned from the item distributor with their type, serial and pose.
 Humans can search and collect ordinary floor items (keycards, medical items, radios, grenades,
-and items without a category): the server validates distance and inventory capacity, reserves
+items without a category) and supported automatic firearms: the server validates distance and inventory capacity, reserves
 the pickup for one player, waits for the search timer, preserves its serial, and removes it
 for all observers. Abort, walking away, role changes and disconnects release the reservation.
-Searches currently use the standard category limits and server-time durations without latency
-compensation. Item use (healing, throwing grenades, radio communication) is still unimplemented.
+Searches use armor-adjusted category limits and server-time durations without latency
+compensation. All five ammo types support partial collection and dropping: any remaining rounds
+stay in the original pickup. Armor collection replaces the old vest, synchronizes its wearable
+appearance and drops inventory/ammo exceeding the new capacity instead of deleting the excess.
+Medkits heal 65 HP; painkillers and SCP-500 use the extracted regeneration curves (SCP-500 also
+heals 100 HP immediately). Consumable activation, cancellation and removal are timed by the server;
+healing is capped at the role's maximum health. Medical status-effect cures are not implemented.
+Supported firearms keep one state by serial on the ground and in inventories: attachment code,
+magazine, chambered rounds and action flags. Pickup does not refill or recreate the weapon;
+late joiners receive the same state for ground and owned firearms. Map firearms start with a
+full magazine and default attachments. Ordinary items and supported firearms can be dropped
+and collected by another player. Drops currently spawn stationary near the player; throw
+velocity and rigidbody simulation are not ported.
+Custom keycards now keep their permissions and graphic details by serial across pickup/drop
+and late joining. Use `givecard <player> <ItemType> <settings.json>` in the server console;
+for example `givecard 1 KeycardCustomTaskForce examples/custom-card.json`. RGBA colors are
+byte arrays. Rank and wear indices are validated against the selected prefab's variants;
+only details present on that card model are used.
+Radio enable/range commands and idle battery drain are synchronized and survive ownership
+changes; ground radio visuals follow its enable/range state. Voice transmission and its extra
+battery drain remain unimplemented. Flashlight/lantern toggles are authorized against the
+held serial, broadcast and included in late-join snapshots. Coin flips use a server-selected
+result and a 0.6 s cooldown.
+Regenerate item metadata with `extract.py <SCPSL_Data> data/world items` for radio drain rates,
+custom-card variant counts, armor limits and medical regeneration curves. The local Windows
+setup has already been regenerated.
 Regenerate `identities.json` with `extract.py ... identities` after updating to get airlock links.
-Not yet: airlock alarm lockdown / warhead / decontamination integration, collection of firearms,
-ammo, armor and SCP items, pickup physics, door-triggered item spawns, locker contents, the other SCPs' abilities,
-SCP-079, the revolver, shotgun, SCP-127 and other items (medical items, grenades...), other interactables.
+Not yet: airlock alarm lockdown / warhead / decontamination integration, collection of other firearms,
+specialized SCP items, pickup physics, door-triggered item spawns, locker contents, the other SCPs' abilities,
+SCP-079, the revolver, shotgun, SCP-127 and other items (adrenaline, throwable use...), other interactables.
+See [item implementation status](docs/items.md) for the working and unfinished item mechanics.
 
 `forceclass` also supports all NTF and Chaos human roles (names or numeric IDs):
 `NtfSpecialist` (4), `NtfSergeant` (11), `NtfCaptain` (12), `NtfPrivate` (13),

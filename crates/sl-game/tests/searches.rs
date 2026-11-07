@@ -265,6 +265,57 @@ fn search_times_reserves_cancels_and_transfers_to_only_one_player() {
         inv.items(1).contains(&(serial, 1)),
         "disconnect releases the reservation"
     );
+    // A weapon can leave one inventory and enter another without recreating its state.
+    let gun = inv
+        .give(1, 23, 1, &players, &mut world, &mut server, 6.0)
+        .unwrap();
+    let snapshot = inv.firearms.new_player_sync();
+    let codes = inv.firearms.codes();
+    assert_eq!(
+        inv.release_item(2, gun, &players, &mut world, &mut server, 6.0),
+        None
+    );
+    assert_eq!(
+        inv.release_item(1, gun, &players, &mut world, &mut server, 6.0),
+        Some(23)
+    );
+    let gun_asset = raw["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["item_type"] == 23)
+        .unwrap()["pickup"]["asset_id"]
+        .as_u64()
+        .unwrap() as u32;
+    let gun_template = &templates.prefabs[&gun_asset];
+    let gun_pickup = SpawnedPickup {
+        item_type: 23,
+        ..pickup.clone()
+    };
+    let id = world.spawn(
+        &mut server,
+        instantiate_pickup(&schema, gun_template, &gun_pickup, gun).unwrap(),
+        None,
+        6.0,
+    );
+    searches.register(&world, id, gun_template);
+    roles.insert(2, roles[&1]);
+    searches.on_message(
+        2,
+        message_id(SEARCH_REQUEST),
+        &request(16, id),
+        &roles,
+        &inv,
+        &mut world,
+        &mut server,
+        6.1,
+    );
+    searches.update(&roles, &mut inv, &players, &mut world, &mut server, 6.9);
+    assert!(inv.items(2).contains(&(gun, 23)));
+    assert!(!inv.items(1).iter().any(|(s, _)| *s == gun));
+    assert!(world.get(id).is_none());
+    assert_eq!(inv.firearms.new_player_sync(), snapshot);
+    assert_eq!(inv.firearms.codes(), codes);
     // Category limits and a full inventory are checked again at completion.
     inv.give(1, 1, 1, &players, &mut world, &mut server, 6.0);
     assert!(

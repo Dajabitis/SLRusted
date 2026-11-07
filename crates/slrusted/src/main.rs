@@ -490,6 +490,20 @@ fn run() -> Result<(), Box<dyn Error>> {
         config.world.data.join("schema/schema.json"),
     )?;
     let available = db.available(0);
+    for (&item_type, item) in &available {
+        if let Some(t) = item
+            .pickup
+            .as_ref()
+            .and_then(|p| p.asset_id)
+            .and_then(|a| templates.prefabs.get(&a))
+        {
+            let weight = match item.weight {
+                sl_world::ItemWeight::Known(w) => Some(w),
+                sl_world::ItemWeight::Firearm => None,
+            };
+            session.add_pickup_template(item_type, t.clone(), weight);
+        }
+    }
     let floor = sl_mapgen::distribute_items(
         &mapgen,
         &facility,
@@ -510,12 +524,10 @@ fn run() -> Result<(), Box<dyn Error>> {
             ));
             continue;
         };
-        let object = sl_game::pickups::instantiate_pickup(
-            &schema,
-            template,
-            pickup,
-            inventories.next_serial(),
-        )?;
+        let serial = inventories.next_serial();
+        inventories.distribute_pickup(serial, pickup.item_type);
+        let mut object = sl_game::pickups::instantiate_pickup(&schema, template, pickup, serial)?;
+        inventories.apply_pickup_state(&schema, template, &mut object, serial)?;
         let net_id = world.spawn(&mut driver.mirror, object, None, now);
         session.register_pickup(&world, net_id, template);
         pickup_count += 1;
@@ -608,6 +620,37 @@ fn run() -> Result<(), Box<dyn Error>> {
                             log(format!("connection {conn} is not alive"));
                         }
                     }
+                }
+                continue;
+            }
+            if let [cmd, target, item, settings] = words[..]
+                && cmd.eq_ignore_ascii_case("givecard")
+            {
+                let now = driver.now();
+                let result = (|| -> Result<u16, Box<dyn std::error::Error>> {
+                    let conn =
+                        find_player(&join_order, &players, target).ok_or("no such player")?;
+                    let item_type =
+                        schema.enum_value("ItemType", item).ok_or("unknown item")? as i32;
+                    let options = serde_json::from_str::<sl_game::keycards::CardOptions>(
+                        &std::fs::read_to_string(settings)?,
+                    )?;
+                    Ok(session
+                        .inventories_mut()
+                        .ok_or("inventories unavailable")?
+                        .give_card(
+                            conn,
+                            item_type,
+                            &options,
+                            &players,
+                            &mut world,
+                            &mut driver.mirror,
+                            now,
+                        )?)
+                })();
+                match result {
+                    Ok(s) => log(format!("custom card given (serial {s})")),
+                    Err(e) => log(format!("givecard: {e}")),
                 }
                 continue;
             }
@@ -783,6 +826,21 @@ fn run() -> Result<(), Box<dyn Error>> {
                         driver.mirror.disconnect(conn);
                     }
                 }
+                ServerEvent::Message { conn, id, payload }
+                    if id == message_id(sl_game::medicines::STATUS) =>
+                {
+                    if !session.on_usable(conn, &payload, &mut driver.mirror, now) {
+                        driver.mirror.disconnect(conn);
+                    }
+                }
+                ServerEvent::Message { conn, id, payload }
+                    if id == message_id(sl_game::item_states::RADIO_COMMAND)
+                        || id == message_id(sl_game::item_states::LIGHT_MESSAGE) =>
+                {
+                    if !session.on_item_state_message(conn, id, &payload) {
+                        driver.mirror.disconnect(conn);
+                    }
+                }
                 ServerEvent::Message { conn, id, payload } if id == session.preferences_id() => {
                     if !session.on_preferences(conn, &payload) {
                         driver.mirror.disconnect(conn);
@@ -910,6 +968,38 @@ fn run() -> Result<(), Box<dyn Error>> {
                         log(format!(
                             "connection {conn} holds item {item} (serial {serial})"
                         ));
+                    }
+                }
+                ServerEvent::Command { conn, call }
+                    if call.function_hash == function_hash(sl_game::inventory::CMD_DROP_AMMO) =>
+                {
+                    if players.get(conn).is_some_and(|p| p.net_id == call.net_id)
+                        && !session.on_drop_ammo(
+                            conn,
+                            &call.payload,
+                            &players,
+                            &mut world,
+                            &mut driver.mirror,
+                            now,
+                        )
+                    {
+                        driver.mirror.disconnect(conn);
+                    }
+                }
+                ServerEvent::Command { conn, call }
+                    if call.function_hash == function_hash(sl_game::inventory::CMD_DROP_ITEM) =>
+                {
+                    if players.get(conn).is_some_and(|p| p.net_id == call.net_id)
+                        && !session.on_drop(
+                            conn,
+                            &call.payload,
+                            &players,
+                            &mut world,
+                            &mut driver.mirror,
+                            now,
+                        )
+                    {
+                        driver.mirror.disconnect(conn);
                     }
                 }
                 ServerEvent::Command { conn, call } if call.function_hash == aspect_ratio_hash => {

@@ -50,6 +50,7 @@ pub mod param {
 pub enum AddReason {
     AdminCommand,
     StartingItem,
+    MapPickup,
 }
 
 /// What an animation event does on the server.
@@ -711,7 +712,7 @@ impl Firearms {
             f.magazine = f.magazine.max(1);
         }
         match reason {
-            AddReason::AdminCommand => {
+            AddReason::AdminCommand | AddReason::MapPickup => {
                 f.magazine = tmpl.ammo_max(f.code) + 1;
                 out.push(tmpl.magazine_sync(serial, &f));
             }
@@ -724,6 +725,22 @@ impl Firearms {
 
     pub fn on_removed(&mut self, serial: u16) {
         self.instances.remove(&serial);
+    }
+
+    /// A world pickup and its inventory item share the same serial-indexed state.
+    /// Collecting it resends the current snapshot instead of running OnAdded again.
+    pub fn resync(&self, serial: u16) -> Vec<Effect> {
+        let Some(f) = self.instances.get(&serial) else {
+            return Vec::new();
+        };
+        let Some(t) = self.templates.get(f.item_type) else {
+            return Vec::new();
+        };
+        vec![
+            Effect::AttachmentCode(f.code),
+            t.magazine_sync(serial, f),
+            t.action_sync(f),
+        ]
     }
 
     /// The item became the held one: attachment code and magazine resync, and the first draw
@@ -1345,5 +1362,37 @@ mod tests {
         write_autosync(&mut w, 7, 23, &[1, 2, 3]);
         assert_eq!(w.as_bytes(), &[7, 0, 23, 3, 1, 2, 3]);
         assert_eq!(read_autosync(w.as_bytes()).unwrap(), (7, 23, vec![1, 2, 3]));
+    }
+
+    #[test]
+    fn snapshots_keep_depleted_magazine_chamber_and_attachments() {
+        let mut firearms = Firearms::new(FirearmTemplates {
+            templates: HashMap::new(),
+        });
+        firearms.templates.templates.insert(23, template());
+        firearms.on_added(
+            55,
+            23,
+            AddReason::MapPickup,
+            0b110,
+            &mut Bank(HashMap::new()),
+        );
+        let f = firearms.instances.get_mut(&55).unwrap();
+        f.magazine = 8; // seven rounds left, not a fresh magazine
+        f.chambered = 1;
+        f.cocked = true;
+        let before = firearms.new_player_sync();
+        let code = firearms.get(55).unwrap().code;
+        firearms.on_holstered(55);
+        let effects = firearms.resync(55);
+        assert_eq!(firearms.get(55).unwrap().magazine_ammo(), 7);
+        assert_eq!(firearms.get(55).unwrap().chambered(), 1);
+        assert_eq!(firearms.get(55).unwrap().code, code);
+        assert!(matches!(effects[0], Effect::AttachmentCode(c) if c == code));
+        assert_eq!(
+            firearms.new_player_sync(),
+            before,
+            "late join and owner transfer see identical state"
+        );
     }
 }

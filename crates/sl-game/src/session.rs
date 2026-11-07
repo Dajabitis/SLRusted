@@ -124,6 +124,7 @@ pub struct Session {
     /// Inventories, when item data is available.
     inventories: Option<Inventories>,
     searches: crate::pickups::Searches,
+    medicines: crate::medicines::Medicines,
     /// SCP-173's prefab data, when roles.json has it; without it SCP-173 has no abilities.
     scp173_params: Option<Scp173Params>,
     scp173: HashMap<ConnectionId, Scp173>,
@@ -178,7 +179,7 @@ impl Session {
             config,
             round,
             waypoints,
-            schema,
+            schema: schema.clone(),
             assigner: RoleAssigner::default(),
             spawnpoints,
             round_start,
@@ -201,7 +202,8 @@ impl Session {
             send_cooldown: 0.0,
             last_update: None,
             inventories: None,
-            searches: crate::pickups::Searches::default(),
+            searches: crate::pickups::Searches::with_schema(schema),
+            medicines: Default::default(),
             scp173_params: None,
             scp173: HashMap::new(),
             pending_actions: Vec::new(),
@@ -406,6 +408,7 @@ impl Session {
 
     /// Enables inventories: role changes grant loadouts.
     pub fn set_inventories(&mut self, inventories: Inventories) {
+        self.medicines.configs = inventories.medicine_configs();
         self.inventories = Some(inventories);
     }
 
@@ -419,6 +422,77 @@ impl Session {
 
     pub fn register_pickup(&mut self, world: &World, net_id: u32, template: &ObjectTemplate) {
         self.searches.register(world, net_id, template);
+    }
+
+    pub fn add_pickup_template(
+        &mut self,
+        item_type: i32,
+        template: ObjectTemplate,
+        weight: Option<f32>,
+    ) {
+        self.searches.add_template(item_type, template, weight);
+    }
+
+    pub fn on_drop(
+        &mut self,
+        conn: ConnectionId,
+        payload: &[u8],
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let mut r = NetworkReader::new(payload);
+        let (Ok(serial), Ok(_try_throw)) = (r.read_u16(), r.read_bool()) else {
+            return false;
+        };
+        if r.remaining() != 0 {
+            return false;
+        }
+        let Some(role) = self.roles.get(&conn).copied() else {
+            return true;
+        };
+        if !crate::roles::is_human(role.role) || !role.position.iter().all(|v| v.is_finite()) {
+            return true;
+        }
+        let Some(inv) = &mut self.inventories else {
+            return true;
+        };
+        let Some((_, item_type)) = inv.items(conn).into_iter().find(|(s, _)| *s == serial) else {
+            return true;
+        };
+        let Some((template, weight)) = self.searches.template(item_type).cloned() else {
+            return true;
+        };
+        let pickup = sl_mapgen::pickups::SpawnedPickup {
+            item_type,
+            position: add(role.position, [0.0, 0.25, 0.0]),
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            weight,
+            locked: false,
+            source: sl_mapgen::pickups::PickupSource::Spawnpoint("dropped".into()),
+            deferred: None,
+        };
+        let Ok(mut object) =
+            crate::pickups::instantiate_pickup(&self.schema, &template, &pickup, serial)
+        else {
+            return true;
+        };
+        if inv
+            .apply_pickup_state(&self.schema, &template, &mut object, serial)
+            .is_err()
+        {
+            return true;
+        }
+        if inv
+            .release_item(conn, serial, players, world, server, now)
+            .is_none()
+        {
+            return true;
+        }
+        let id = world.spawn(server, object, None, now);
+        self.searches.register(world, id, &template);
+        true
     }
 
     pub fn on_search(
@@ -435,6 +509,149 @@ impl Session {
         };
         self.searches
             .on_message(conn, id, payload, &self.roles, inv, world, server, now)
+    }
+
+    pub fn on_drop_ammo(
+        &mut self,
+        conn: ConnectionId,
+        payload: &[u8],
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let mut r = NetworkReader::new(payload);
+        let (Ok(t), Ok(amount)) = (r.read_u8(), r.read_u16()) else {
+            return false;
+        };
+        if r.remaining() != 0 {
+            return false;
+        }
+        let Some(role) = self.roles.get(&conn) else {
+            return true;
+        };
+        if !crate::roles::is_human(role.role) || !role.position.iter().all(|v| v.is_finite()) {
+            return true;
+        }
+        if let Some(inv) = &mut self.inventories {
+            self.searches.drop_ammo(
+                conn,
+                t as i32,
+                amount,
+                add(role.position, [0.0, 0.25, 0.0]),
+                inv,
+                players,
+                world,
+                server,
+                now,
+            );
+        }
+        true
+    }
+
+    pub fn on_item_state_message(&mut self, conn: ConnectionId, id: u16, payload: &[u8]) -> bool {
+        if !self
+            .roles
+            .get(&conn)
+            .is_some_and(|r| crate::roles::is_human(r.role))
+        {
+            return true;
+        }
+        let Some(inv) = &mut self.inventories else {
+            return true;
+        };
+        if id == message_id(crate::item_states::RADIO_COMMAND) {
+            inv.on_radio_command(conn, payload)
+        } else {
+            inv.on_light(conn, payload)
+        }
+    }
+
+    pub fn on_usable(
+        &mut self,
+        conn: ConnectionId,
+        payload: &[u8],
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        if !self
+            .roles
+            .get(&conn)
+            .is_some_and(|r| crate::roles::is_human(r.role))
+        {
+            return true;
+        }
+        let held = self.inventories.as_ref().and_then(|i| i.current(conn));
+        let transition = match self.medicines.request(conn, payload, held, now) {
+            Ok(t) => t,
+            Err(_) => return false,
+        };
+        if let Some((serial, start)) = transition {
+            if let Some(inv) = &mut self.inventories {
+                inv.use_lock(serial, start.then_some(false));
+            }
+            self.broadcast_use(serial, start, server, now);
+        }
+        true
+    }
+
+    fn broadcast_use(&self, serial: u16, start: bool, server: &mut MirrorServer, now: f64) {
+        let message = crate::medicines::status_message(serial, start);
+        for &conn in &self.order {
+            if conn != HOST_CONNECTION {
+                server.send_packed(conn, &message, RELIABLE, now);
+            }
+        }
+    }
+
+    fn update_medicines(
+        &mut self,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let held = self
+            .roles
+            .iter()
+            .filter(|(_, r)| crate::roles::is_human(r.role))
+            .filter_map(|(&c, _)| Some((c, self.inventories.as_ref()?.current(c)?)))
+            .collect();
+        for event in self.medicines.advance(&held, now) {
+            use crate::medicines::Event;
+            let heal = match event {
+                Event::Activated(c, s, item) => {
+                    if let Some(inv) = &mut self.inventories {
+                        inv.use_lock(s, Some(true));
+                    }
+                    match item {
+                        14 => Some((c, 65.0)),
+                        17 => Some((c, 100.0)),
+                        _ => None,
+                    }
+                }
+                Event::Heal(c, hp) => Some((c, hp)),
+                Event::Consume(c, s) => {
+                    if let Some(inv) = &mut self.inventories {
+                        inv.consume(c, s, players, world, server, now);
+                    }
+                    None
+                }
+                Event::Cancel(_, s) => {
+                    if let Some(inv) = &mut self.inventories {
+                        inv.use_lock(s, None);
+                    }
+                    self.broadcast_use(s, false, server, now);
+                    None
+                }
+            };
+            if let Some((c, hp)) = heal {
+                if let Some(h) = self.health.get_mut(&c) {
+                    h.health = (h.health + hp).min(h.max_health);
+                    self.send_health(c, players, server, now);
+                }
+            }
+        }
     }
 
     /// `server_tickrate`: positions go out at this rate, between 10 and 60 per second.
@@ -523,6 +740,7 @@ impl Session {
 
     pub fn on_disconnected(&mut self, conn: ConnectionId) {
         self.searches.forget(conn);
+        self.medicines.reset(conn);
         if let Some(p) = &self.scp173_params {
             let now = self.last_update.unwrap_or(0.0);
             for (owner, s) in &mut self.scp173 {
@@ -623,12 +841,21 @@ impl Session {
         }
         for conn in std::mem::take(&mut self.pending_firearm_sync) {
             self.send_firearm_sync(conn, server, now);
+            if let Some(inv) = &self.inventories {
+                for message in inv.radio_snapshots(players) {
+                    server.send_packed(conn, &message, RELIABLE, now);
+                }
+                for (_, message) in inv.armor_snapshots(players) {
+                    server.send_packed(conn, &message, RELIABLE, now);
+                }
+            }
         }
         if let Some(inv) = &mut self.inventories {
             self.searches
                 .update(&self.roles, inv, players, world, server, now);
             inv.update(now);
         }
+        self.update_medicines(players, world, server, now);
         logs.extend(self.process_firearms(players, world, server, now));
         for conn in std::mem::take(&mut self.pending_stats) {
             self.send_stats(conn, players, server, now);
@@ -766,6 +993,12 @@ impl Session {
         rng: &mut impl Rng,
     ) {
         self.searches.cancel(conn, world, server, now);
+        if let Some(serial) = self.medicines.reset(conn) {
+            if let Some(inv) = &mut self.inventories {
+                inv.use_lock(serial, None);
+            }
+            self.broadcast_use(serial, false, server, now);
+        }
         let mut state = PlayerRole {
             role: r,
             ..self.roles.get(&conn).copied().unwrap_or_default()
@@ -1237,6 +1470,9 @@ impl Session {
         let Some(inv) = &self.inventories else {
             return;
         };
+        for message in inv.item_snapshots() {
+            server.send_packed(conn, &message, RELIABLE, now);
+        }
         let codes = inv.firearms.codes();
         let mut w = NetworkWriter::new();
         w.write_i32(codes.len() as i32);
@@ -1268,6 +1504,14 @@ impl Session {
             return Vec::new();
         };
         let outbox = inv.take_outbox();
+        let mut item_messages = inv.take_item_messages();
+        item_messages.extend(inv.take_radio_updates(players));
+        item_messages.extend(inv.take_armor_updates(players));
+        for message in item_messages {
+            for &receiver in self.order.iter().filter(|c| **c != HOST_CONNECTION) {
+                server.send_packed(receiver, &message, RELIABLE, now);
+            }
+        }
         let mut logs = Vec::new();
         let mut ammo_changed: Vec<ConnectionId> = Vec::new();
         for o in outbox {
