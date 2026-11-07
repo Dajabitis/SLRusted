@@ -1,0 +1,14 @@
+{
+  "name": "Security Clearance",
+  "holder": "Facility Staff",
+  "label": "AUTHORIZED PERSONNEL",
+  "containment": 3,
+  "armory": 2,
+  "admin": 1,
+  "permission_color": [220, 50, 50, 255],
+  "tint": [35, 40, 55, 255],
+  "label_color": [255, 255, 255, 255],
+  "serial_number": "123456",
+  "rank": 0,
+  "wear": 0
+}

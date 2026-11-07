@@ -27,6 +27,7 @@ struct Pickup {
     component: usize,
     info_index: usize,
     flags: u8,
+    radio_fields: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Copy)]
@@ -84,6 +85,9 @@ impl Searches {
                 component,
                 info_index,
                 flags,
+                radio_fields: template.behaviours[component]
+                    .sync_var_index("SavedEnabled")
+                    .zip(template.behaviours[component].sync_var_index("SavedRange")),
             },
         );
     }
@@ -233,6 +237,17 @@ impl Searches {
         server: &mut MirrorServer,
         now: f64,
     ) {
+        for (target, p) in &self.pickups {
+            if let (Some((enabled, range)), Some(state), Some(object)) = (
+                p.radio_fields,
+                inventories.radio_state(p.serial),
+                world.get_mut(*target),
+            ) {
+                let vars = &mut object.components[p.component].state_mut().sync_vars;
+                vars.set(enabled, vec![state.enabled as u8]);
+                vars.set(range, vec![state.range]);
+            }
+        }
         let pending: Vec<_> = self.active.iter().map(|(&c, &s)| (c, s)).collect();
         for (conn, s) in pending {
             if !self.valid(conn, s.target, roles, inventories, world) {

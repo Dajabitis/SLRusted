@@ -131,6 +131,8 @@ struct RawItem {
     keycard_details: Option<Vec<RawDetail>>,
     #[serde(default)]
     fields: HashMap<String, serde_json::Value>,
+    #[serde(default)]
+    radio_ranges: Option<Vec<serde_json::Value>>,
 }
 
 #[derive(Deserialize)]
@@ -162,6 +164,9 @@ pub fn level_permissions(containment: i64, armory: i64, admin: i64) -> u16 {
 #[derive(Debug, Default)]
 pub struct ItemData {
     pub categories: HashMap<i32, i32>,
+    pub keycard_details: HashMap<i32, Vec<String>>,
+    pub card_variant_counts: HashMap<i32, (usize, usize)>,
+    pub radio_idle_costs: Vec<f32>,
     /// `PredefinedPermsDetail` of each keycard.
     pub keycard_permissions: HashMap<i32, u16>,
     /// `ItemCategory.Ammo` items (they do not take inventory slots).
@@ -176,7 +181,33 @@ impl ItemData {
         let raw: RawItems = serde_json::from_str(items_json)?;
         let mut data = ItemData::default();
         for i in raw.items {
+            if let Some(ranges) = i.radio_ranges {
+                data.radio_idle_costs = ranges
+                    .iter()
+                    .map(|r| r["MinuteCostWhenIdle"].as_f64().unwrap_or(0.0) as f32)
+                    .collect();
+            }
             data.categories.insert(i.item_type, i.category);
+            if i.category == 1 {
+                let mut counts = (1, 1);
+                for d in i.keycard_details.iter().flatten() {
+                    if let Some(n) = d.fields.get("variant_count").and_then(|v| v.as_u64()) {
+                        counts.0 = n.max(1) as usize;
+                    }
+                    if let Some(n) = d.fields.get("rank_count").and_then(|v| v.as_u64()) {
+                        counts.1 = n.max(1) as usize;
+                    }
+                }
+                data.card_variant_counts.insert(i.item_type, counts);
+                data.keycard_details.insert(
+                    i.item_type,
+                    i.keycard_details
+                        .iter()
+                        .flatten()
+                        .map(|d| d.script.clone())
+                        .collect(),
+                );
+            }
             // ItemCategory.Ammo is 8; 9 is body armor.
             if i.category == 8 {
                 data.ammo.push(i.item_type);
@@ -253,6 +284,12 @@ pub struct Inventories {
     outbox: Vec<Outgoing>,
     /// The time of the last update.
     last_now: f64,
+    card_states: HashMap<u16, (u16, Vec<u8>)>,
+    item_messages: Vec<Vec<u8>>,
+    radios: HashMap<u16, crate::item_states::RadioState>,
+    radio_sent: HashMap<ConnectionId, Vec<u8>>,
+    lights: HashMap<u16, bool>,
+    coin_flips: HashMap<u16, f64>,
 }
 
 impl Inventories {
@@ -266,6 +303,12 @@ impl Inventories {
             preferences: HashMap::new(),
             outbox: Vec::new(),
             last_now: 0.0,
+            card_states: HashMap::new(),
+            item_messages: Vec::new(),
+            radios: HashMap::new(),
+            radio_sent: HashMap::new(),
+            lights: HashMap::new(),
+            coin_flips: HashMap::new(),
         }
     }
 
@@ -381,11 +424,234 @@ impl Inventories {
     /// Initialize a map firearm once, before its pickup is spawned. Its serial is retained
     /// when collected, including magazine, chamber and attachment code.
     pub fn distribute_pickup(&mut self, serial: u16, item_type: i32) {
+        self.ensure_card(serial, item_type);
+        self.ensure_simple(serial, item_type);
         if self.firearms.is_firearm(item_type) {
             let mut bank = PlayerInventory::default();
             self.firearms
                 .on_added(serial, item_type, AddReason::MapPickup, 0, &mut bank);
         }
+    }
+
+    fn ensure_card(&mut self, serial: u16, item_type: i32) {
+        if self.card_states.contains_key(&serial) {
+            return;
+        }
+        if let Some(details) = self.data.keycard_details.get(&item_type) {
+            if let Ok(payload) = crate::keycards::payload(details, serial, &Default::default()) {
+                let perms = self
+                    .data
+                    .keycard_permissions
+                    .get(&item_type)
+                    .copied()
+                    .unwrap_or(0);
+                self.item_messages
+                    .push(crate::keycards::message(serial, &payload));
+                self.card_states.insert(serial, (perms, payload));
+            }
+        }
+    }
+
+    fn ensure_simple(&mut self, serial: u16, item_type: i32) {
+        if item_type == 12 {
+            self.radios.entry(serial).or_default();
+        }
+        if matches!(item_type, 15 | 54) {
+            self.lights.entry(serial).or_insert(false);
+        }
+    }
+
+    pub fn on_radio_command(&mut self, conn: ConnectionId, payload: &[u8]) -> bool {
+        let [command] = payload else { return false };
+        if *command > 2 {
+            return false;
+        }
+        let Some((serial, _)) = self.items(conn).into_iter().find(|(_, t)| *t == 12) else {
+            return true;
+        };
+        let count = self.data.radio_idle_costs.len().max(4);
+        if let Some(state) = self.radios.get_mut(&serial) {
+            state.command(*command, count);
+        }
+        true
+    }
+
+    pub fn on_light(&mut self, conn: ConnectionId, payload: &[u8]) -> bool {
+        let mut r = NetworkReader::new(payload);
+        let (Ok(serial), Ok(enabled)) = (r.read_u16(), r.read_bool()) else {
+            return false;
+        };
+        if r.remaining() != 0 {
+            return false;
+        }
+        if serial == 0 {
+            return true;
+        } // the late-join snapshot is already sent on AddPlayer
+        if self
+            .current(conn)
+            .is_some_and(|(s, t)| s == serial && matches!(t, 15 | 54))
+        {
+            self.lights.insert(serial, enabled);
+            self.item_messages
+                .push(crate::item_states::light_message(serial, enabled));
+        }
+        true
+    }
+
+    pub fn radio_snapshots(&self, players: &Players) -> Vec<Vec<u8>> {
+        self.players
+            .iter()
+            .filter_map(|(conn, inv)| {
+                let (serial, _) = inv.items.iter().find(|(_, t)| *t == 12)?;
+                Some(self.radios.get(serial)?.message(players.get(*conn)?.net_id))
+            })
+            .collect()
+    }
+
+    pub fn radio_state(&self, serial: u16) -> Option<crate::item_states::RadioState> {
+        self.radios.get(&serial).copied()
+    }
+
+    pub fn take_radio_updates(&mut self, players: &Players) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        for (&conn, inv) in &self.players {
+            let Some(handle) = players.get(conn) else {
+                continue;
+            };
+            let msg = inv
+                .items
+                .iter()
+                .find(|(_, t)| *t == 12)
+                .and_then(|(s, _)| self.radios.get(s))
+                .copied()
+                .unwrap_or(crate::item_states::RadioState {
+                    enabled: false,
+                    range: 0,
+                    battery: 0.0,
+                })
+                .message(handle.net_id);
+            if self.radio_sent.get(&conn) != Some(&msg) {
+                self.radio_sent.insert(conn, msg.clone());
+                out.push(msg);
+            }
+        }
+        out
+    }
+
+    pub fn apply_pickup_state(
+        &self,
+        schema: &sl_proto::Schema,
+        template: &sl_proto::ObjectTemplate,
+        object: &mut sl_net::world::NetObject,
+        serial: u16,
+    ) -> Result<(), crate::objects::ObjectError> {
+        if let Some(radio) = self.radios.get(&serial) {
+            crate::objects::set_sync_var(
+                schema,
+                template,
+                object,
+                "InventorySystem.Items.Radio.RadioPickup",
+                "SavedEnabled",
+                json!(radio.enabled),
+            )?;
+            crate::objects::set_sync_var(
+                schema,
+                template,
+                object,
+                "InventorySystem.Items.Radio.RadioPickup",
+                "SavedRange",
+                json!(radio.range),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn validate_card_options(
+        &self,
+        item_type: i32,
+        options: &crate::keycards::CardOptions,
+    ) -> Result<(), String> {
+        let counts = self
+            .data
+            .card_variant_counts
+            .get(&item_type)
+            .copied()
+            .unwrap_or((1, 1));
+        if options.wear as usize >= counts.0 || options.rank as usize >= counts.1 {
+            return Err("card wear/rank index is outside this prefab's variants; regenerate items.json if outdated".into());
+        }
+        options.validate()
+    }
+
+    pub fn configure_card(
+        &mut self,
+        serial: u16,
+        item_type: i32,
+        options: &crate::keycards::CardOptions,
+    ) -> Result<(), String> {
+        self.validate_card_options(item_type, options)?;
+        let details = self
+            .data
+            .keycard_details
+            .get(&item_type)
+            .ok_or("not a keycard")?;
+        if !details.iter().any(|s| s.ends_with("CustomPermsDetail")) {
+            return Err("card is not customizable".into());
+        }
+        let payload = crate::keycards::payload(details, serial, options)?;
+        let permissions = level_permissions(
+            options.containment as i64,
+            options.armory as i64,
+            options.admin as i64,
+        );
+        self.item_messages
+            .push(crate::keycards::message(serial, &payload));
+        self.card_states.insert(serial, (permissions, payload));
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn give_card(
+        &mut self,
+        conn: ConnectionId,
+        item_type: i32,
+        options: &crate::keycards::CardOptions,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Result<u16, String> {
+        self.validate_card_options(item_type, options)?;
+        let details = self
+            .data
+            .keycard_details
+            .get(&item_type)
+            .ok_or("not a keycard")?;
+        if !details.iter().any(|s| s.ends_with("CustomPermsDetail")) {
+            return Err("card is not customizable".into());
+        }
+        crate::keycards::payload(details, 0, options)?;
+        let serial = self
+            .give(conn, item_type, 1, players, world, server, now)
+            .ok_or("inventory is full")?;
+        self.configure_card(serial, item_type, options)?;
+        Ok(serial)
+    }
+
+    pub fn item_snapshots(&self) -> Vec<Vec<u8>> {
+        self.card_states
+            .iter()
+            .map(|(s, (_, p))| crate::keycards::message(*s, p))
+            .chain(
+                self.lights
+                    .iter()
+                    .map(|(s, e)| crate::item_states::light_message(*s, *e)),
+            )
+            .collect()
+    }
+
+    pub fn take_item_messages(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.item_messages)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -448,6 +714,8 @@ impl Inventories {
             return None;
         }
         let serial = self.next_serial();
+        self.ensure_card(serial, item_type);
+        self.ensure_simple(serial, item_type);
         let preference = self.preference(conn, item_type);
         let inv = self.players.get_mut(&conn)?;
         inv.items.push((serial, item_type));
@@ -507,6 +775,25 @@ impl Inventories {
         now: f64,
     ) -> Result<(), mirror_proto::ReadError> {
         let (serial, item_type, data) = crate::firearms::read_autosync(payload)?;
+        if item_type == 35 && self.current(conn) == Some((serial, item_type)) && data.is_empty() {
+            if self
+                .coin_flips
+                .get(&serial)
+                .is_none_or(|last| now - last >= 0.6)
+            {
+                self.coin_flips.insert(serial, now);
+                self.push_effects(
+                    conn,
+                    serial,
+                    item_type,
+                    vec![Effect::Rpc {
+                        to: crate::firearms::To::All,
+                        payload: vec![rand::random::<bool>() as u8],
+                    }],
+                );
+            }
+            return Ok(());
+        }
         let Some(inv) = self.players.get_mut(&conn) else {
             return Ok(());
         };
@@ -520,6 +807,27 @@ impl Inventories {
 
     /// The frame update of firearms in hand.
     pub fn update(&mut self, now: f64) {
+        let dt = (now - self.last_now).max(0.0) as f32;
+        for (&serial, radio) in &mut self.radios {
+            if !radio.enabled {
+                continue;
+            }
+            let owned = self
+                .players
+                .values()
+                .any(|p| p.items.iter().any(|(s, _)| *s == serial));
+            let cost = self
+                .data
+                .radio_idle_costs
+                .get(radio.range as usize)
+                .copied()
+                .unwrap_or(0.0);
+            radio.battery =
+                (radio.battery - dt * cost / 6000.0 * if owned { 0.5 } else { 1.0 }).max(0.0);
+            if radio.battery == 0.0 {
+                radio.enabled = false;
+            }
+        }
         self.last_now = now;
         let held: Vec<(ConnectionId, u16, i32)> = self
             .players
@@ -565,9 +873,11 @@ impl Inventories {
         if let Some(p) = self.players.remove(&conn) {
             for (s, _) in p.items {
                 self.firearms.on_removed(s);
+                self.radios.remove(&s);
             }
         }
         self.preferences.remove(&conn);
+        self.radio_sent.remove(&conn);
         self.outbox.retain(|o| o.owner != conn);
     }
 
@@ -577,14 +887,17 @@ impl Inventories {
         let Some(p) = self.players.get(&conn) else {
             return 0;
         };
-        let Some(&(_, t)) = p
+        let Some(&(serial, t)) = p
             .items
             .iter()
             .find(|(s, _)| *s == p.current && p.current != 0)
         else {
             return 0;
         };
-        self.data.keycard_permissions.get(&t).copied().unwrap_or(0)
+        self.card_states
+            .get(&serial)
+            .map(|(p, _)| *p)
+            .unwrap_or_else(|| self.data.keycard_permissions.get(&t).copied().unwrap_or(0))
     }
 
     /// `ServerGrantLoadout` on a role change: the inventory is reset, then the role's ammo and
@@ -603,6 +916,7 @@ impl Inventories {
         if let Some(old) = self.players.get(&conn) {
             for (s, _) in old.items.clone() {
                 self.firearms.on_removed(s);
+                self.radios.remove(&s);
             }
         }
         // Ammo first: starting firearms load their magazine from it.
@@ -716,6 +1030,11 @@ impl Inventories {
                 Some((0, -1))
             }
             Some((s, t)) => {
+                if matches!(t, 15 | 54) {
+                    self.lights.insert(s, true);
+                    self.item_messages
+                        .push(crate::item_states::light_message(s, true));
+                }
                 self.set_current(conn, s, t, players, world);
                 let effects = self.firearms.on_equipped(s, self.last_now);
                 self.push_effects(conn, s, t, effects);

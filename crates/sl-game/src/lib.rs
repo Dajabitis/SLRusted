@@ -9,6 +9,8 @@ pub mod firearms;
 pub mod fpc;
 pub mod geometry;
 pub mod inventory;
+pub mod item_states;
+pub mod keycards;
 pub mod map;
 pub mod nickname;
 pub mod objects;

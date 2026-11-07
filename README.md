@@ -104,7 +104,19 @@ magazine, chambered rounds and action flags. Pickup does not refill or recreate 
 late joiners receive the same state for ground and owned firearms. Map firearms start with a
 full magazine and default attachments. Ordinary items and supported firearms can be dropped
 and collected by another player. Drops currently spawn stationary near the player; throw
-velocity, rigidbody simulation and special item state (for example radio battery) are not ported.
+velocity and rigidbody simulation are not ported.
+Custom keycards now keep their permissions and graphic details by serial across pickup/drop
+and late joining. Use `givecard <player> <ItemType> <settings.json>` in the server console;
+for example `givecard 1 KeycardCustomTaskForce examples/custom-card.json`. RGBA colors are
+byte arrays. Rank and wear indices are validated against the selected prefab's variants;
+only details present on that card model are used.
+Radio enable/range commands and idle battery drain are synchronized and survive ownership
+changes; ground radio visuals follow its enable/range state. Voice transmission and its extra
+battery drain remain unimplemented. Flashlight/lantern toggles are authorized against the
+held serial, broadcast and included in late-join snapshots. Coin flips use a server-selected
+result and a 0.6 s cooldown.
+Regenerate item metadata with `extract.py <SCPSL_Data> data/world items` for radio drain rates
+and custom-card variant counts. The local Windows setup has already been regenerated.
 Regenerate `identities.json` with `extract.py ... identities` after updating to get airlock links.
 Not yet: airlock alarm lockdown / warhead / decontamination integration, collection of other firearms,
 ammo, armor and SCP items, pickup physics, door-triggered item spawns, locker contents, the other SCPs' abilities,

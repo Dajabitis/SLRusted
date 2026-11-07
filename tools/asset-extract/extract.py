@@ -263,12 +263,16 @@ def write_colliders(ex, out_dir: Path) -> None:
 
 
 def main() -> int:
-    if len(sys.argv) not in (3, 4) or sys.argv[3:] not in ([], ["identities"], ["colliders"]):
+    if len(sys.argv) not in (3, 4) or sys.argv[3:] not in ([], ["identities"], ["colliders"], ["items"]):
         print(__doc__.strip().splitlines()[-1], file=sys.stderr)
         return 2
     data_dir, out_dir = Path(sys.argv[1]), Path(sys.argv[2])
     out_dir.mkdir(parents=True, exist_ok=True)
     ex = Extractor(data_dir)
+    if sys.argv[3:] == ["items"]:
+        (out_dir / "items.json").write_text(json.dumps(extract_items(ex), indent=1), encoding="utf-8")
+        print(f"written item templates to {out_dir}")
+        return 0
 
     identity_files = sorted(p.name for p in data_dir.glob("sharedassets*.assets")) + ["resources.assets"]
     scenes = ex.build_scenes()

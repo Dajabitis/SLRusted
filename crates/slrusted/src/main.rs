@@ -526,7 +526,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         };
         let serial = inventories.next_serial();
         inventories.distribute_pickup(serial, pickup.item_type);
-        let object = sl_game::pickups::instantiate_pickup(&schema, template, pickup, serial)?;
+        let mut object = sl_game::pickups::instantiate_pickup(&schema, template, pickup, serial)?;
+        inventories.apply_pickup_state(&schema, template, &mut object, serial)?;
         let net_id = world.spawn(&mut driver.mirror, object, None, now);
         session.register_pickup(&world, net_id, template);
         pickup_count += 1;
@@ -619,6 +620,37 @@ fn run() -> Result<(), Box<dyn Error>> {
                             log(format!("connection {conn} is not alive"));
                         }
                     }
+                }
+                continue;
+            }
+            if let [cmd, target, item, settings] = words[..]
+                && cmd.eq_ignore_ascii_case("givecard")
+            {
+                let now = driver.now();
+                let result = (|| -> Result<u16, Box<dyn std::error::Error>> {
+                    let conn =
+                        find_player(&join_order, &players, target).ok_or("no such player")?;
+                    let item_type =
+                        schema.enum_value("ItemType", item).ok_or("unknown item")? as i32;
+                    let options = serde_json::from_str::<sl_game::keycards::CardOptions>(
+                        &std::fs::read_to_string(settings)?,
+                    )?;
+                    Ok(session
+                        .inventories_mut()
+                        .ok_or("inventories unavailable")?
+                        .give_card(
+                            conn,
+                            item_type,
+                            &options,
+                            &players,
+                            &mut world,
+                            &mut driver.mirror,
+                            now,
+                        )?)
+                })();
+                match result {
+                    Ok(s) => log(format!("custom card given (serial {s})")),
+                    Err(e) => log(format!("givecard: {e}")),
                 }
                 continue;
             }
@@ -791,6 +823,14 @@ fn run() -> Result<(), Box<dyn Error>> {
                         || id == message_id(sl_game::pickups::SEARCH_INVALIDATION) =>
                 {
                     if !session.on_search(conn, id, &payload, &mut world, &mut driver.mirror, now) {
+                        driver.mirror.disconnect(conn);
+                    }
+                }
+                ServerEvent::Message { conn, id, payload }
+                    if id == message_id(sl_game::item_states::RADIO_COMMAND)
+                        || id == message_id(sl_game::item_states::LIGHT_MESSAGE) =>
+                {
+                    if !session.on_item_state_message(conn, id, &payload) {
                         driver.mirror.disconnect(conn);
                     }
                 }

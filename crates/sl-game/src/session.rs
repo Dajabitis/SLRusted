@@ -449,9 +449,7 @@ impl Session {
         let Some(role) = self.roles.get(&conn).copied() else {
             return true;
         };
-        if !matches!(role.role, 1 | 4 | 6 | 8 | 11..=15 | 18..=20)
-            || !role.position.iter().all(|v| v.is_finite())
-        {
+        if !crate::roles::is_human(role.role) || !role.position.iter().all(|v| v.is_finite()) {
             return true;
         }
         let Some(inv) = &mut self.inventories else {
@@ -472,11 +470,17 @@ impl Session {
             source: sl_mapgen::pickups::PickupSource::Spawnpoint("dropped".into()),
             deferred: None,
         };
-        let Ok(object) =
+        let Ok(mut object) =
             crate::pickups::instantiate_pickup(&self.schema, &template, &pickup, serial)
         else {
             return true;
         };
+        if inv
+            .apply_pickup_state(&self.schema, &template, &mut object, serial)
+            .is_err()
+        {
+            return true;
+        }
         if inv
             .release_item(conn, serial, players, world, server, now)
             .is_none()
@@ -502,6 +506,24 @@ impl Session {
         };
         self.searches
             .on_message(conn, id, payload, &self.roles, inv, world, server, now)
+    }
+
+    pub fn on_item_state_message(&mut self, conn: ConnectionId, id: u16, payload: &[u8]) -> bool {
+        if !self
+            .roles
+            .get(&conn)
+            .is_some_and(|r| crate::roles::is_human(r.role))
+        {
+            return true;
+        }
+        let Some(inv) = &mut self.inventories else {
+            return true;
+        };
+        if id == message_id(crate::item_states::RADIO_COMMAND) {
+            inv.on_radio_command(conn, payload)
+        } else {
+            inv.on_light(conn, payload)
+        }
     }
 
     /// `server_tickrate`: positions go out at this rate, between 10 and 60 per second.
@@ -690,6 +712,11 @@ impl Session {
         }
         for conn in std::mem::take(&mut self.pending_firearm_sync) {
             self.send_firearm_sync(conn, server, now);
+            if let Some(inv) = &self.inventories {
+                for message in inv.radio_snapshots(players) {
+                    server.send_packed(conn, &message, RELIABLE, now);
+                }
+            }
         }
         if let Some(inv) = &mut self.inventories {
             self.searches
@@ -1304,6 +1331,9 @@ impl Session {
         let Some(inv) = &self.inventories else {
             return;
         };
+        for message in inv.item_snapshots() {
+            server.send_packed(conn, &message, RELIABLE, now);
+        }
         let codes = inv.firearms.codes();
         let mut w = NetworkWriter::new();
         w.write_i32(codes.len() as i32);
@@ -1335,6 +1365,13 @@ impl Session {
             return Vec::new();
         };
         let outbox = inv.take_outbox();
+        let mut item_messages = inv.take_item_messages();
+        item_messages.extend(inv.take_radio_updates(players));
+        for message in item_messages {
+            for &receiver in self.order.iter().filter(|c| **c != HOST_CONNECTION) {
+                server.send_packed(receiver, &message, RELIABLE, now);
+            }
+        }
         let mut logs = Vec::new();
         let mut ammo_changed: Vec<ConnectionId> = Vec::new();
         for o in outbox {

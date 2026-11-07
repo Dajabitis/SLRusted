@@ -40,11 +40,12 @@ def extract_items(ex) -> dict:
             "script": script,
             "prefab": go.m_Name,
             "category": tree["Category"],
+            "radio_ranges": _plain(tree.get("Ranges")) if script.endswith(".RadioItem") else None,
             "tier_flags": tree["TierFlags"],
             "fields": {k: v for k, v in tree.items() if _is_scalar_field(k, v)},
             "pickup": _pickup(ex, reader, tree.get("PickupDropModel")),
             "keycard_extra_weight": _keycard_extra_weight(ex, reader, tree.get("<KeycardGfx>k__BackingField")),
-            "keycard_details": _keycard_details(ex, reader, tree.get("<Details>k__BackingField")),
+            "keycard_details": _keycard_details(ex, reader, tree.get("<Details>k__BackingField"), tree.get("<KeycardGfx>k__BackingField")),
             "firearm": _firearm(ex, reader, tree) if script == "InventorySystem.Items.Firearms.Firearm" else None,
         })
     return {"items": items}
@@ -121,7 +122,7 @@ def _pickup(ex, owner, ref: dict | None) -> dict | None:
     }
 
 
-def _keycard_details(ex, owner, refs: list | None) -> list[dict] | None:
+def _keycard_details(ex, owner, refs: list | None, gfx_ref=None) -> list[dict] | None:
     """`KeycardItem.Details`: each detail's script and serialized fields (levels of
     PredefinedPermsDetail give the keycard's door permissions)."""
     if refs is None:
@@ -133,7 +134,14 @@ def _keycard_details(ex, owner, refs: list | None) -> list[dict] | None:
         reader = ex.pptr(owner, ref).deref()
         script = ex.script_name(reader)
         tree = ex.typetree(reader, script) or {}
-        details.append({"script": script, "fields": {k: v for k, v in tree.items() if _is_scalar_field(k, v)}})
+        fields = {k: v for k, v in tree.items() if _is_scalar_field(k, v)}
+        if script.endswith(".CustomRankDetail"):
+            fields["rank_count"] = len(tree.get("_options") or [])
+        if script.endswith(".CustomWearDetail") and gfx_ref and gfx_ref.get("m_PathID"):
+            gfx = ex.pptr(owner, gfx_ref).deref()
+            gfx_tree = ex.typetree(gfx, ex.script_name(gfx)) or {}
+            fields["variant_count"] = len(gfx_tree.get("<ElementVariants>k__BackingField") or [])
+        details.append({"script": script, "fields": fields})
     return details
 
 
