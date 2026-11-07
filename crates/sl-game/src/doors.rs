@@ -102,6 +102,8 @@ pub struct Doors {
     templates: HashMap<u32, ObjectTemplate>,
     checkpoints: HashMap<(u32, usize), Checkpoint>,
     hash: u16,
+    /// Door objects whose `TargetState` changed since `take_changed`.
+    changed: Vec<u32>,
 }
 
 fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
@@ -147,6 +149,7 @@ impl Doors {
             templates: HashMap::new(),
             checkpoints: HashMap::new(),
             hash: function_hash(CMD_SERVER_INTERACT),
+            changed: Vec::new(),
         }
     }
 
@@ -280,6 +283,15 @@ impl Doors {
             .collect()
     }
 
+    /// Door objects whose state changed since the last call, and whether they are open now.
+    pub fn take_changed(&mut self, world: &World) -> Vec<(u32, bool)> {
+        let changed = std::mem::take(&mut self.changed);
+        changed
+            .into_iter()
+            .map(|n| (n, self.target_states(world, n).into_iter().any(|o| o)))
+            .collect()
+    }
+
     /// Every door object and whether it is open (any of its door components).
     pub fn open_states(&self, world: &World) -> Vec<(u32, bool)> {
         let mut states: HashMap<u32, bool> = HashMap::new();
@@ -335,6 +347,9 @@ impl Doors {
             return;
         }
         self.set_var(world, net_id, component, "TargetState", vec![value as u8]);
+        if !self.changed.contains(&net_id) {
+            self.changed.push(net_id);
+        }
         if let Some(d) = self.doors.get_mut(&(net_id, component)) {
             d.anim_cooldown = d.cooldown;
             d.open_for = value.then_some(0.0);

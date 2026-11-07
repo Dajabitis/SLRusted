@@ -132,5 +132,20 @@ fn facility_collisions() {
         }
     }
     eprintln!("teleports {landed}/{tried}");
+    // Query cost: line of sight checks between spawnpoints.
+    let started = std::time::Instant::now();
+    let mut blocked = 0;
+    let n = 20_000;
+    for i in 0..n {
+        let a = samples[i % samples.len()];
+        let b = samples[(i * 7 + 3) % samples.len()];
+        if world.linecast([a[0], a[1] + 1.5, a[2]], [b[0], b[1] + 1.5, b[2]], solid) {
+            blocked += 1;
+        }
+    }
+    eprintln!(
+        "{n} linecasts in {:?} ({blocked} blocked)",
+        started.elapsed()
+    );
     assert!(landed * 4 >= tried, "{landed}/{tried}");
 }

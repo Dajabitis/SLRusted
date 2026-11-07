@@ -783,8 +783,12 @@ fn run() -> Result<(), Box<dyn Error>> {
         doors.update(&mut world, (now - last_frame) as f32);
         if let Some(physics) = collisions.as_ref().and_then(|c| c.try_recv().ok()) {
             session.set_physics(physics);
+            session.sync_doors(doors.open_states(&world));
         }
-        session.sync_doors(doors.open_states(&world));
+        let changed = doors.take_changed(&world);
+        if !changed.is_empty() {
+            session.sync_doors(changed);
+        }
         last_frame = now;
         let ready_clients: Vec<(ConnectionId, String)> = join_order
             .iter()

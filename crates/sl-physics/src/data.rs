@@ -8,15 +8,13 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
 
-use crate::math::{Affine, Vec3, add, cross, dot, scale, sub};
-use crate::{Layers, PhysicsWorld, TriangleMesh};
+use crate::math::{Affine, Vec3, add, cross, dot, normalized, scale, sub};
+use crate::{Layers, PhysicsWorld, Placement, Shape, TriangleMesh};
 
 /// Heightmap samples per terrain triangle edge (the surface terrain is 1025² at 14 cm).
-const TERRAIN_STEP: usize = 4;
+const TERRAIN_STEP: usize = 8;
 /// `TerrainData.kMaxHeight`.
 const TERRAIN_MAX_HEIGHT: f32 = 32766.0;
-const SPHERE_SEGMENTS: usize = 12;
-const SPHERE_RINGS: usize = 8;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DataError {
@@ -43,7 +41,7 @@ pub struct TerrainData {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "shape", rename_all = "lowercase")]
-pub enum Shape {
+pub enum ShapeData {
     Box {
         center: Vec3,
         size: Vec3,
@@ -79,7 +77,7 @@ pub struct ColliderData {
     pub identity: Option<String>,
     pub path: String,
     #[serde(flatten)]
-    pub shape: Shape,
+    pub shape: ShapeData,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -95,8 +93,9 @@ pub struct ColliderFile {
 impl ColliderFile {
     pub fn load(path: &Path) -> Result<Self, DataError> {
         let name = path.display().to_string();
-        let text = std::fs::read_to_string(path).map_err(|e| DataError::Io(name.clone(), e))?;
-        serde_json::from_str(&text).map_err(|e| DataError::Json(name, e))
+        // Streamed: the file is not held in memory as a whole.
+        let file = std::fs::File::open(path).map_err(|e| DataError::Io(name.clone(), e))?;
+        serde_json::from_reader(std::io::BufReader::new(file)).map_err(|e| DataError::Json(name, e))
     }
 }
 
@@ -162,90 +161,6 @@ fn outward(
     TriangleMesh::new(vertices, triangles)
 }
 
-/// A box collider as 12 triangles.
-pub fn box_mesh(center: Vec3, size: Vec3) -> TriangleMesh {
-    let h = size.map(|s| s.abs() * 0.5);
-    let vertices: Vec<Vec3> = (0..8)
-        .map(|k| {
-            [
-                center[0] + if k & 1 == 0 { -h[0] } else { h[0] },
-                center[1] + if k & 2 == 0 { -h[1] } else { h[1] },
-                center[2] + if k & 4 == 0 { -h[2] } else { h[2] },
-            ]
-        })
-        .collect();
-    let faces = [
-        [0, 2, 6, 4],
-        [1, 3, 7, 5],
-        [0, 1, 5, 4],
-        [2, 3, 7, 6],
-        [0, 1, 3, 2],
-        [4, 5, 7, 6],
-    ];
-    let triangles = faces
-        .iter()
-        .flat_map(|f| [[f[0], f[1], f[2]], [f[0], f[2], f[3]]])
-        .collect();
-    outward(vertices, triangles, |_| center)
-}
-
-/// A capsule along `axis` (a sphere when `half_segment` is 0) as rings of vertices.
-fn capsule_mesh(center: Vec3, radius: f32, half_segment: f32, axis: usize) -> TriangleMesh {
-    // Built along y, then the axes are swapped.
-    let mut rings: Vec<Vec<Vec3>> = Vec::new();
-    for half in [-1.0f32, 1.0] {
-        for r in 0..=SPHERE_RINGS / 2 {
-            let lat = std::f32::consts::FRAC_PI_2 * (r as f32 / (SPHERE_RINGS / 2) as f32);
-            let lat = if half < 0.0 {
-                -std::f32::consts::FRAC_PI_2 + lat
-            } else {
-                lat
-            };
-            let y = lat.sin() * radius + half * half_segment;
-            let ring_r = lat.cos() * radius;
-            rings.push(
-                (0..SPHERE_SEGMENTS)
-                    .map(|s| {
-                        let a = std::f32::consts::TAU * s as f32 / SPHERE_SEGMENTS as f32;
-                        [a.cos() * ring_r, y, a.sin() * ring_r]
-                    })
-                    .collect(),
-            );
-        }
-    }
-    let swap = |p: Vec3| -> Vec3 {
-        match axis {
-            0 => [p[1], p[0], p[2]],
-            2 => [p[0], p[2], p[1]],
-            _ => p,
-        }
-    };
-    let mut vertices = Vec::new();
-    let mut triangles = Vec::new();
-    for ring in &rings {
-        vertices.extend(ring.iter().map(|&p| add(center, swap(p))));
-    }
-    let n = SPHERE_SEGMENTS as u32;
-    for r in 0..rings.len() as u32 - 1 {
-        for s in 0..n {
-            let a = r * n + s;
-            let b = r * n + (s + 1) % n;
-            let c = (r + 1) * n + s;
-            let d = (r + 1) * n + (s + 1) % n;
-            triangles.push([a, b, d]);
-            triangles.push([a, d, c]);
-        }
-    }
-    // Outward from the closest point on the segment.
-    outward(vertices, triangles, move |p| {
-        let local = sub(p, center);
-        let along = local[axis].clamp(-half_segment, half_segment);
-        let mut c = center;
-        c[axis] += along;
-        c
-    })
-}
-
 fn terrain_mesh(t: &TerrainData) -> Result<TriangleMesh, DataError> {
     let raw = decode(&t.heights)?;
     let heights: Vec<i16> = raw
@@ -258,11 +173,10 @@ fn terrain_mesh(t: &TerrainData) -> Result<TriangleMesh, DataError> {
     if heights.len() < res * res || res < 2 {
         return Err(DataError::Invalid("terrain heightmap too small".into()));
     }
-    let samples: Vec<usize> = (0..res)
+    let mut samples: Vec<usize> = (0..res)
         .step_by(TERRAIN_STEP)
         .chain(std::iter::once(res - 1))
         .collect();
-    let mut samples = samples;
     samples.dedup();
     let n = samples.len();
     let mut vertices = Vec::with_capacity(n * n);
@@ -288,14 +202,30 @@ fn terrain_mesh(t: &TerrainData) -> Result<TriangleMesh, DataError> {
     Ok(outward(vertices, triangles, |p| [p[0], p[1] - 1.0, p[2]]))
 }
 
+/// The length of a transform's column `i` (the scale along that local axis).
+fn axis_scale(m: &Affine, i: usize) -> f32 {
+    let c = [m.0[0][i], m.0[1][i], m.0[2][i]];
+    dot(c, c).sqrt()
+}
+
+/// A box collider's unit cube transform: the GameObject's transform, then the box's center and
+/// size.
+pub fn box_transform(transform: &Affine, center: Vec3, size: Vec3) -> Affine {
+    transform.then(&Affine([
+        [size[0].abs(), 0.0, 0.0, center[0]],
+        [0.0, size[1].abs(), 0.0, center[1]],
+        [0.0, 0.0, size[2].abs(), center[2]],
+    ]))
+}
+
 /// Builds the collision world from prefabs placed in the world.
 pub struct WorldBuilder<'a> {
     data: &'a ColliderFile,
     meshes: Vec<TriangleMesh>,
     /// Shared meshes of `data.meshes`, by index, once built.
-    shared: HashMap<usize, usize>,
-    terrains: HashMap<usize, usize>,
-    placed: Vec<(usize, Affine, u8, bool, u32)>,
+    shared: HashMap<usize, u32>,
+    terrains: HashMap<usize, u32>,
+    placed: Vec<Placement>,
 }
 
 impl<'a> WorldBuilder<'a> {
@@ -323,43 +253,64 @@ impl<'a> WorldBuilder<'a> {
         };
         let root = Affine::from_pose(position, rotation);
         for c in colliders {
-            let local = Affine::from_rows(&c.matrix);
-            let mut transform = root.then(&local);
-            let mesh = match &c.shape {
-                Shape::Box { center, size } => self.push(box_mesh(*center, *size)),
-                Shape::Sphere { center, radius } => {
-                    self.push(capsule_mesh(*center, *radius, 0.0, 1))
+            let transform = root.then(&Affine::from_rows(&c.matrix));
+            let (shape, placed) = match &c.shape {
+                ShapeData::Box { center, size } => {
+                    (Shape::Box, box_transform(&transform, *center, *size))
                 }
-                Shape::Capsule {
+                ShapeData::Sphere { center, radius } => {
+                    // SphereCollider: the largest scale of the three axes.
+                    let s = (0..3)
+                        .map(|i| axis_scale(&transform, i))
+                        .fold(0.0, f32::max);
+                    let shape = Shape::Sphere {
+                        center: transform.point(*center),
+                        radius: radius * s,
+                    };
+                    (shape, Affine::IDENTITY)
+                }
+                ShapeData::Capsule {
                     center,
                     radius,
                     height,
                     direction,
                 } => {
-                    let half_segment = (height * 0.5 - radius).max(0.0);
-                    self.push(capsule_mesh(
-                        *center,
-                        *radius,
-                        half_segment,
-                        (*direction as usize).min(2),
-                    ))
+                    // CapsuleCollider: the radius scales with the larger of the other two axes,
+                    // the height with its own.
+                    let axis = (*direction as usize).min(2);
+                    let s = (0..3)
+                        .filter(|&i| i != axis)
+                        .map(|i| axis_scale(&transform, i))
+                        .fold(0.0, f32::max);
+                    let r = radius * s;
+                    let half = (height * axis_scale(&transform, axis) * 0.5 - r).max(0.0);
+                    let mut dir = [0.0; 3];
+                    dir[axis] = 1.0;
+                    let c0 = transform.point(*center);
+                    let along = normalized(transform.vector(dir));
+                    let shape = Shape::Capsule {
+                        a: sub(c0, scale(along, half)),
+                        b: add(c0, scale(along, half)),
+                        radius: r,
+                    };
+                    (shape, Affine::IDENTITY)
                 }
-                Shape::Mesh { mesh, .. } => match self.shared.get(mesh) {
-                    Some(&m) => m,
-                    None => {
-                        let data =
-                            self.data.meshes.get(*mesh).ok_or_else(|| {
+                ShapeData::Mesh { mesh, .. } => {
+                    let m = match self.shared.get(mesh) {
+                        Some(&m) => m,
+                        None => {
+                            let data = self.data.meshes.get(*mesh).ok_or_else(|| {
                                 DataError::Invalid(format!("mesh {mesh} missing"))
                             })?;
-                        let m = self.push(mesh_from_data(data)?);
-                        self.shared.insert(*mesh, m);
-                        m
-                    }
-                },
-                Shape::Terrain { terrain } => {
-                    // Terrains ignore rotation and scale.
-                    transform = Affine::translation(transform.point([0.0; 3]));
-                    match self.terrains.get(terrain) {
+                            let m = self.push(mesh_from_data(data)?);
+                            self.shared.insert(*mesh, m);
+                            m
+                        }
+                    };
+                    (Shape::Mesh(m), transform)
+                }
+                ShapeData::Terrain { terrain } => {
+                    let m = match self.terrains.get(terrain) {
                         Some(&m) => m,
                         None => {
                             let data = self.data.terrains.get(*terrain).ok_or_else(|| {
@@ -369,18 +320,23 @@ impl<'a> WorldBuilder<'a> {
                             self.terrains.insert(*terrain, m);
                             m
                         }
-                    }
+                    };
+                    // Terrains ignore rotation and scale.
+                    (
+                        Shape::Mesh(m),
+                        Affine::translation(transform.point([0.0; 3])),
+                    )
                 }
             };
             self.placed
-                .push((mesh, transform, c.layer, c.trigger, group(c)));
+                .push((shape, placed, c.layer, c.trigger, group(c)));
         }
         Ok(true)
     }
 
-    fn push(&mut self, mesh: TriangleMesh) -> usize {
+    fn push(&mut self, mesh: TriangleMesh) -> u32 {
         self.meshes.push(mesh);
-        self.meshes.len() - 1
+        self.meshes.len() as u32 - 1
     }
 
     pub fn build(self) -> PhysicsWorld {
@@ -397,26 +353,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn primitives_face_outward() {
-        let world = PhysicsWorld::new(
-            Layers {
-                names: vec!["Default".into()],
-                collision_matrix: vec![1],
-            },
-            vec![capsule_mesh([0.0; 3], 0.5, 0.5, 1)],
-            vec![(0, Affine::translation([0.0, 0.0, 3.0]), 0, false, 0)],
+    fn primitives_from_data() {
+        let file: ColliderFile = serde_json::from_str(
+            r#"{"layers": ["Default"], "collision_matrix": [1], "meshes": [], "terrains": [],
+                "prefabs": {"room:x": [
+                  {"layer": 0, "matrix": [2,0,0,0, 0,2,0,0, 0,0,2,0], "identity": null,
+                   "path": "x/c", "shape": "capsule", "center": [0, 0, 0], "radius": 0.25,
+                   "height": 1, "direction": 1},
+                  {"layer": 0, "matrix": [1,0,0,0, 0,1,0,0, 0,0,1,0], "identity": null,
+                   "path": "x/b", "shape": "box", "center": [0, 0, 10], "size": [2, 2, 2]}
+                ]}}"#,
+        )
+        .unwrap();
+        let mut b = WorldBuilder::new(&file);
+        assert!(
+            b.add_prefab("room:x", [0.0, 0.0, 3.0], [0.0, 0.0, 0.0, 1.0], |_| 0)
+                .unwrap()
         );
+        let world = b.build();
+        // Scaled by 2: radius 0.5, height 2 (caps 1 m above and below the center).
         let hit = world
             .raycast([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 10.0, 1)
             .unwrap();
-        assert!((hit.distance - 2.5).abs() < 0.02, "{hit:?}");
-        // The top of the capsule is 1 m above its center.
+        assert!((hit.distance - 2.5).abs() < 1e-4, "{hit:?}");
         let top = world
             .raycast([0.0, 3.0, 3.0], [0.0, -1.0, 0.0], 10.0, 1)
             .unwrap();
-        assert!((top.distance - 2.0).abs() < 0.02, "{top:?}");
-        let boxed = box_mesh([0.0; 3], [2.0, 2.0, 2.0]);
-        assert_eq!(boxed.triangles.len(), 12);
+        assert!((top.distance - 2.0).abs() < 1e-4, "{top:?}");
+        // The box at z = 13 (center 10 + prefab 3), 2 m wide.
+        let far = world
+            .raycast([0.0, 0.0, 4.0], [0.0, 0.0, 1.0], 20.0, 1)
+            .unwrap();
+        assert!((far.distance - 8.0).abs() < 1e-4, "{far:?}");
     }
 
     #[test]
@@ -427,7 +395,7 @@ mod tests {
                 "center": [0, 1, 0], "size": [1, 2, 0.1]}"#,
         )
         .unwrap();
-        assert!(matches!(c.shape, Shape::Box { .. }));
+        assert!(matches!(c.shape, ShapeData::Box { .. }));
         assert_eq!(c.identity.as_deref(), Some("Door"));
     }
 }
