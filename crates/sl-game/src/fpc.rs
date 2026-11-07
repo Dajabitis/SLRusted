@@ -43,32 +43,12 @@ pub struct SyncData {
     pub custom: bool,
 }
 
-fn read_relative(r: &mut NetworkReader) -> Result<RelativePosition, ReadError> {
-    let waypoint = r.read_u8()?;
-    if waypoint == 0 {
-        return Ok(RelativePosition {
-            waypoint,
-            x: 0,
-            y: 0,
-            z: 0,
-            out_of_range: false,
-        });
-    }
-    Ok(RelativePosition {
-        waypoint,
-        x: r.read_i16()?,
-        y: r.read_i16()?,
-        z: r.read_i16()?,
-        out_of_range: false,
-    })
-}
-
 impl SyncData {
     /// `new FpcSyncData(reader)`: bits 0-4 movement state, 5 mouse look, 6 position, 7 custom.
     pub fn read(r: &mut NetworkReader) -> Result<Self, ReadError> {
         let flags = r.read_u8()?;
         let position = if flags & 0x40 != 0 {
-            Some(read_relative(r)?)
+            Some(RelativePosition::read(r)?)
         } else {
             None
         };
@@ -124,11 +104,23 @@ impl SyncData {
 }
 
 /// `WriteRecyclablePlayerId`: 255s then the remainder.
-fn write_player_id(w: &mut NetworkWriter, id: i32) {
+pub fn write_player_id(w: &mut NetworkWriter, id: i32) {
     let mut n = id;
     while n >= 0 {
         w.write_u8(n.min(255) as u8);
         n -= 255;
+    }
+}
+
+/// `ReadRecyclablePlayerId`: bytes summed up to the first one below 255.
+pub fn read_player_id(r: &mut NetworkReader) -> Result<i32, ReadError> {
+    let mut id = 0i32;
+    loop {
+        let b = r.read_u8()?;
+        id += b as i32;
+        if b != 255 {
+            return Ok(id);
+        }
     }
 }
 

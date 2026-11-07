@@ -70,9 +70,13 @@ with their spawnpoints, role sync, player stats (health...), and movement relay 
 `players`; role: name or number), `players`, `quit`. Starting loadouts (scientists, guards), selecting items,
 and doors opened by their buttons or panels with the keycard in hand (doors that need more deny
 with a beep), SCPs at round start (SCP-173, 106, 049, 096 and 939: selection by tickets and
-preferences, spawnpoints, health and hume shield; no abilities yet). Not yet: SCP-079, SCP
-abilities, item behaviour (firearms, medical items...), pickups, lockers,
-elevators, other interactables.
+preferences, spawnpoints, health and hume shield). SCP-173's abilities: observers freeze it
+(view angle per the client's aspect ratio), the blink and its teleport, the neck snap and the
+teleport kill, breakneck speeds; a kill turns the victim into a spectator with the death screen and
+leaves a ragdoll. There are no collisions yet, so walls do not hide SCP-173, a teleport lands on
+the floor height it stands on, and hits use capsules instead of hitboxes; the tantrum is missing.
+Not yet: the other SCPs' abilities, SCP-079, damage other than SCP kills, item behaviour
+(firearms, medical items...), pickups, lockers, elevators, other interactables.
 
 ## Oracle plugin
 

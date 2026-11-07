@@ -1,0 +1,887 @@
+//! SCP-173 (`Scp173Role` and its subroutines): who is looking at it (`Scp173ObserversTracker`),
+//! the blink it may teleport with while observed (`Scp173BlinkTimer`, `Scp173TeleportAbility`),
+//! the neck snap (`Scp173SnapAbility`), breakneck speeds and its sounds.
+//!
+//! There is no collision world yet: line of sight is not checked (walls do not hide SCP-173), a
+//! teleport lands on the floor height SCP-173 stands on, and hits are tested against upright
+//! capsules instead of hitboxes. The tantrum needs the floor below and the `Stained` effect, so
+//! it is not ported.
+
+use std::collections::HashSet;
+
+use mirror_proto::{NetworkReader, NetworkWriter, ReadError};
+use sl_net::ConnectionId;
+
+use crate::fpc::read_player_id;
+use crate::geometry::{
+    Bounds, Camera, Vec3, add, angle_2d, dot, length, move_towards, normalize_quaternion,
+    normalized, ray_capsule, rotate, scale, sub,
+};
+use crate::spawnpoints::{HumanRoleData, base_role};
+use crate::subroutines::AbilityCooldown;
+use crate::waypoints::Waypoints;
+
+pub const ROLE: i8 = 0;
+
+/// `AspectRatioSync.YScreenEdge` with the default 70° field of view.
+pub const Y_SCREEN_EDGE: f32 = 35.0;
+/// `AspectRatioSync.XScreenEdge` before a client reports its aspect ratio.
+pub const DEFAULT_X_SCREEN_EDGE: f32 = 35.0;
+
+/// `AspectRatioSync.CmdSetAspectRatio`: the horizontal half angle of the view.
+pub fn x_screen_edge(aspect_ratio: f32) -> f32 {
+    let aspect = if aspect_ratio < 1.0 {
+        1.0
+    } else {
+        aspect_ratio
+    };
+    let tan = (70.0f32.to_radians() * 0.5).tan();
+    (tan * aspect).atan() * 57.29578
+}
+
+/// `VisionInformation.SameFloorDistanceThreshold`.
+const SAME_FLOOR: f32 = 50.0;
+/// Surface positions are above the facility zones (the surface room is at y 300).
+const SURFACE_MIN_Y: f32 = 200.0;
+/// `Scp173BlinkTimer`.
+const COOLDOWN_BASELINE: f32 = 3.0;
+const BREAKNECK_COOLDOWN_MULTIPLIER: f32 = 0.5;
+const SUSTAIN_TIME: f64 = 2.0;
+/// `Scp173TeleportAbility`.
+const BLINK_DISTANCE: f32 = 8.0;
+const BREAKNECK_DISTANCE_MULTIPLIER: f32 = 1.8;
+const KILL_RADIUS_SQR: f32 = 1.66;
+const KILL_HEIGHT: f32 = 2.2;
+const CLIENT_DISTANCE_ADDITION: f32 = 0.1;
+/// `Scp173MovementModule.RaycastCcRadiusMultiplier`.
+const CC_RADIUS_MULTIPLIER: f32 = 1.2;
+/// `Scp173SnapAbility`.
+const SNAP_RAY_DISTANCE: f32 = 1.5;
+pub const TARGET_BACKTRACKING: f64 = 0.4;
+pub const OWNER_BACKTRACKING: f64 = 0.1;
+/// Hitboxes are a little wider than the character controller.
+const HITBOX_MARGIN: f32 = 0.15;
+/// `Scp173BreakneckSpeedsAbility`.
+const RECHARGE_TIME: f64 = 40.0;
+const STARE_LIMIT: f32 = 10.0;
+const MINIMAL_TIME: f32 = 1.0;
+
+/// `CmdTeleportData.WantsToTeleport` (`Aiming` is 1).
+const WANTS_TO_TELEPORT: u8 = 2;
+
+/// `Scp173AudioPlayer.Scp173SoundId`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sound {
+    Hit = 0,
+    Teleport = 1,
+    Snap = 2,
+}
+
+/// SCP-173's prefab data: subroutine sync indices and serialized settings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Scp173Params {
+    pub audio: u8,
+    pub blink: u8,
+    pub observers: u8,
+    pub snap: u8,
+    pub tantrum: u8,
+    pub breakneck: u8,
+    pub teleport: u8,
+    pub model_width: f32,
+    pub max_view_distance: f32,
+    /// `_visibilityReferencePoints`, for the line of sight checks once there are collisions.
+    pub reference_points: Vec<[f32; 2]>,
+    /// `MaxDistance` by sound id.
+    pub sound_distances: [f32; 3],
+    pub radius: f32,
+    pub height: f32,
+}
+
+impl Scp173Params {
+    pub fn from_roles(roles: &[HumanRoleData]) -> Option<Self> {
+        let data = base_role(roles, ROLE as i32)?;
+        let index = |name: &str| {
+            data.subroutines
+                .iter()
+                .position(|s| s.script.ends_with(name))
+                .map(|i| i as u8 + 1)
+        };
+        let fields = |name: &str| {
+            data.subroutines
+                .iter()
+                .find(|s| s.script.ends_with(name))
+                .map(|s| &s.fields)
+        };
+        let observers = fields(".Scp173ObserversTracker")?;
+        let float = |v: &serde_json::Value| v.as_f64().map(|f| f as f32);
+        let reference_points = observers["_visibilityReferencePoints"]
+            .as_array()?
+            .iter()
+            .filter_map(|p| Some([float(&p["x"])?, float(&p["y"])?]))
+            .collect();
+        let mut sound_distances = [0.0; 3];
+        for s in fields(".Scp173AudioPlayer")?["_sounds"].as_array()? {
+            if let (Some(id), Some(d)) = (s["Id"].as_u64(), float(&s["MaxDistance"]))
+                && (id as usize) < 3
+            {
+                sound_distances[id as usize] = d;
+            }
+        }
+        let movement = data.movement.as_ref()?;
+        Some(Self {
+            audio: index(".Scp173AudioPlayer")?,
+            blink: index(".Scp173BlinkTimer")?,
+            observers: index(".Scp173ObserversTracker")?,
+            snap: index(".Scp173SnapAbility")?,
+            tantrum: index(".Scp173TantrumAbility")?,
+            breakneck: index(".Scp173BreakneckSpeedsAbility")?,
+            teleport: index(".Scp173TeleportAbility")?,
+            model_width: float(&observers["_modelWidth"])?,
+            max_view_distance: float(&observers["_maxViewDistance"])?,
+            reference_points,
+            sound_distances,
+            radius: movement.radius,
+            height: movement.height,
+        })
+    }
+}
+
+/// Another player as SCP-173's abilities see it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Viewer {
+    pub conn: ConnectionId,
+    pub player_id: i32,
+    /// `PlayerRoles.Team`.
+    pub team: i32,
+    /// Whether the role is a first person one (has a position).
+    pub fpc: bool,
+    pub position: Vec3,
+    pub camera: Camera,
+    /// `AspectRatioSync.XScreenEdge`.
+    pub x_screen_edge: f32,
+    /// Where the player has been over the last `TARGET_BACKTRACKING` seconds (the teleport kill
+    /// backtracks as far).
+    pub recent: Bounds,
+    pub radius: f32,
+    pub height: f32,
+}
+
+/// `HitboxIdentity.IsEnemy(Team.SCPs, team)`: everyone alive outside the SCPs.
+pub fn is_enemy_of_scps(team: i32) -> bool {
+    // Team.SCPs = 0, Team.Dead = 5.
+    team != 0 && team != 5
+}
+
+/// SCP-173 itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Me {
+    pub player_id: i32,
+    pub position: Vec3,
+    /// Where SCP-173 has been over the last `OWNER_BACKTRACKING` seconds.
+    pub recent: Bounds,
+}
+
+/// Who a subroutine RPC goes to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Recipients {
+    /// `NetworkServer.SendToReady`.
+    All,
+    Only(Vec<ConnectionId>),
+    /// `Scp173AudioPlayer`: players without a body, and those within the distance.
+    Near {
+        position: Vec3,
+        distance: f32,
+    },
+}
+
+/// What the session does for SCP-173.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    Rpc {
+        index: u8,
+        payload: Vec<u8>,
+        to: Recipients,
+    },
+    /// `ServerOverridePosition`.
+    Teleport(Vec3),
+    /// `DealDamage(ScpDamageHandler)` with an instant kill.
+    Kill(ConnectionId),
+    /// `Hitmarker.SendHitmarkerDirectly(owner, 1)`.
+    Hitmarker,
+}
+
+/// The server-side state of one SCP-173.
+#[derive(Clone, Debug)]
+pub struct Scp173 {
+    pub observers: HashSet<ConnectionId>,
+    current_observers: i32,
+    total_cooldown: f32,
+    initial_stop_time: f64,
+    end_sustain_time: f64,
+    /// When breakneck speeds were turned on.
+    breakneck_since: Option<f64>,
+    disable_time: f32,
+    breakneck_cooldown: AbilityCooldown,
+    cmd_data: u8,
+}
+
+impl Scp173 {
+    /// `ResetObject` and `SpawnObject`: breakneck speeds start recharging.
+    pub fn spawn(now: f64) -> Self {
+        let mut breakneck_cooldown = AbilityCooldown::default();
+        breakneck_cooldown.trigger(RECHARGE_TIME, now);
+        Self {
+            observers: HashSet::new(),
+            current_observers: 0,
+            total_cooldown: 0.0,
+            initial_stop_time: 0.0,
+            end_sustain_time: 0.0,
+            breakneck_since: None,
+            disable_time: 0.0,
+            breakneck_cooldown,
+            cmd_data: 0,
+        }
+    }
+
+    pub fn is_observed(&self) -> bool {
+        self.current_observers > 0
+    }
+
+    pub fn current_observers(&self) -> i32 {
+        self.current_observers
+    }
+
+    pub fn breakneck_active(&self) -> bool {
+        self.breakneck_since.is_some()
+    }
+
+    fn breakneck_elapsed(&self, now: f64) -> f32 {
+        self.breakneck_since.map_or(0.0, |s| (now - s) as f32)
+    }
+
+    fn total_cooldown_server(&self) -> f32 {
+        self.total_cooldown
+            * if self.breakneck_active() {
+                BREAKNECK_COOLDOWN_MULTIPLIER
+            } else {
+                1.0
+            }
+    }
+
+    fn remaining_sustain_percent(&self, now: f64) -> f32 {
+        if self.end_sustain_time != -1.0 {
+            ((self.end_sustain_time - now) as f32).clamp(0.0, SUSTAIN_TIME as f32)
+                / SUSTAIN_TIME as f32
+        } else {
+            1.0
+        }
+    }
+
+    fn remaining_blink_cooldown(&self, now: f64) -> f32 {
+        ((self.initial_stop_time + self.total_cooldown_server() as f64 - now) as f32).max(0.0)
+    }
+
+    /// `Scp173BlinkTimer.AbilityReady`.
+    pub fn blink_ready(&self, now: f64) -> bool {
+        self.remaining_sustain_percent(now) > 0.0 && self.remaining_blink_cooldown(now) <= 0.0
+    }
+
+    fn effective_blink_distance(&self) -> f32 {
+        BLINK_DISTANCE
+            * if self.breakneck_active() {
+                BREAKNECK_DISTANCE_MULTIPLIER
+            } else {
+                1.0
+            }
+    }
+
+    fn blink_rpc(&self, p: &Scp173Params) -> Action {
+        let mut w = NetworkWriter::new();
+        w.write_f64(self.initial_stop_time)
+            .write_f64(self.end_sustain_time)
+            .write_f32(self.total_cooldown_server());
+        Action::Rpc {
+            index: p.blink,
+            payload: w.into_bytes(),
+            to: Recipients::All,
+        }
+    }
+
+    fn breakneck_rpc(&self, p: &Scp173Params) -> Action {
+        let mut w = NetworkWriter::new();
+        w.write_bool(self.breakneck_active());
+        if !self.breakneck_active() {
+            self.breakneck_cooldown.write(&mut w);
+        }
+        Action::Rpc {
+            index: p.breakneck,
+            payload: w.into_bytes(),
+            to: Recipients::All,
+        }
+    }
+
+    fn sound(
+        &self,
+        p: &Scp173Params,
+        sound: Sound,
+        position: Vec3,
+        waypoints: &Waypoints,
+    ) -> Action {
+        let mut w = NetworkWriter::new();
+        w.write_u8(sound as u8);
+        waypoints.relative(position).write(&mut w);
+        Action::Rpc {
+            index: p.audio,
+            payload: w.into_bytes(),
+            to: Recipients::Near {
+                position,
+                distance: p.sound_distances[sound as usize],
+            },
+        }
+    }
+
+    /// `Scp173BlinkTimer.OnObserversChanged`.
+    fn on_observers_changed(
+        &mut self,
+        p: &Scp173Params,
+        prev: i32,
+        current: i32,
+        now: f64,
+    ) -> Action {
+        if prev == 0 && self.remaining_sustain_percent(now) == 0.0 {
+            self.initial_stop_time = now;
+            self.total_cooldown = COOLDOWN_BASELINE;
+        }
+        self.end_sustain_time = if current > 0 {
+            -1.0
+        } else {
+            now + SUSTAIN_TIME
+        };
+        self.blink_rpc(p)
+    }
+
+    fn set_observers(&mut self, p: &Scp173Params, value: i32, now: f64, out: &mut Vec<Action>) {
+        if value != self.current_observers {
+            let prev = self.current_observers;
+            self.current_observers = value;
+            out.push(self.on_observers_changed(p, prev, value, now));
+        }
+    }
+
+    /// `IsObservedBy`: whether the viewer's camera has SCP-173 in view (`VisionInformation`
+    /// without fog and line of sight) and one of the reference points is unobstructed (always,
+    /// with no collision world).
+    fn is_observed_by(&self, p: &Scp173Params, me: Vec3, viewer: &Viewer) -> bool {
+        let mut max_distance = p.max_view_distance;
+        if me[1] > SURFACE_MIN_Y {
+            max_distance *= 2.0;
+        }
+        let cam = &viewer.camera;
+        if (cam.position[1] - me[1]).abs() >= SAME_FLOOR {
+            return false;
+        }
+        let magnitude = length(sub(me, cam.position));
+        if magnitude > max_distance {
+            return false;
+        }
+        if magnitude < p.model_width {
+            return dot(cam.body_forward(), normalized(sub(me, viewer.position))) > 0.0;
+        }
+        // TargetInCustomViewDirection.
+        let mut local = cam.inverse_transform_point(me);
+        local[0] = move_towards(local[0], 0.0, p.model_width);
+        local[1] = move_towards(local[1], 0.0, p.model_width);
+        angle_2d([0.0, 1.0], [local[0], local[2]]) < viewer.x_screen_edge
+            && angle_2d([0.0, 1.0], [local[1], local[2]]) < Y_SCREEN_EDGE
+    }
+
+    /// `UpdateObservers`: +1/-1 per viewer that started or stopped looking.
+    pub fn update_observers(
+        &mut self,
+        p: &Scp173Params,
+        me: Vec3,
+        viewers: &[Viewer],
+        now: f64,
+        out: &mut Vec<Action>,
+    ) {
+        let mut count = self.current_observers;
+        for v in viewers {
+            if !is_enemy_of_scps(v.team) || !v.fpc {
+                if self.observers.remove(&v.conn) {
+                    count -= 1;
+                }
+                continue;
+            }
+            let looking = self.is_observed_by(p, me, v);
+            let known = self.observers.contains(&v.conn);
+            if looking && !known {
+                self.observers.insert(v.conn);
+                count += 1;
+            } else if !looking && known {
+                self.observers.remove(&v.conn);
+                count -= 1;
+            }
+        }
+        self.set_observers(p, count, now, out);
+    }
+
+    /// `ReferenceHub.OnPlayerRemoved`.
+    pub fn on_player_removed(
+        &mut self,
+        p: &Scp173Params,
+        conn: ConnectionId,
+        now: f64,
+    ) -> Vec<Action> {
+        let mut out = Vec::new();
+        if self.observers.remove(&conn) {
+            self.set_observers(p, self.current_observers - 1, now, &mut out);
+        }
+        out
+    }
+
+    fn set_breakneck(&mut self, p: &Scp173Params, active: bool, now: f64, out: &mut Vec<Action>) {
+        if active == self.breakneck_active() {
+            return;
+        }
+        if active {
+            self.breakneck_since = Some(now);
+            self.disable_time = 0.0;
+        } else {
+            self.breakneck_since = None;
+            self.breakneck_cooldown.trigger(RECHARGE_TIME, now);
+        }
+        out.push(self.breakneck_rpc(p));
+        // OnToggled: the blink timer's cooldown depends on it.
+        out.push(self.blink_rpc(p));
+    }
+
+    /// The frame update: observers (and their count to everyone), then breakneck speeds running
+    /// out under a stare.
+    pub fn update(
+        &mut self,
+        p: &Scp173Params,
+        me: &Me,
+        viewers: &[Viewer],
+        now: f64,
+    ) -> Vec<Action> {
+        let mut out = Vec::new();
+        self.update_observers(p, me.position, viewers, now, &mut out);
+        out.push(Action::Rpc {
+            index: p.observers,
+            payload: vec![self.current_observers.clamp(0, 255) as u8],
+            to: Recipients::All,
+        });
+        if self.breakneck_active() {
+            let elapsed = self.breakneck_elapsed(now);
+            if self.disable_time > 0.0 {
+                if elapsed >= self.disable_time {
+                    self.set_breakneck(p, false, now, &mut out);
+                }
+            } else if self.is_observed() {
+                self.disable_time = elapsed + STARE_LIMIT;
+            }
+        }
+        out
+    }
+
+    /// A `SubroutineMessage` from SCP-173's owner.
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_command(
+        &mut self,
+        p: &Scp173Params,
+        index: u8,
+        payload: &[u8],
+        me: &Me,
+        viewers: &[Viewer],
+        waypoints: &Waypoints,
+        now: f64,
+    ) -> Result<Vec<Action>, ReadError> {
+        let mut r = NetworkReader::new(payload);
+        let mut out = Vec::new();
+        if index == p.teleport {
+            self.on_teleport(p, &mut r, me, viewers, waypoints, now, &mut out)?;
+        } else if index == p.snap {
+            self.on_snap(p, &mut r, me, viewers, waypoints, now, &mut out)?;
+        } else if index == p.breakneck {
+            if self.breakneck_active() {
+                if self.breakneck_elapsed(now) >= MINIMAL_TIME {
+                    self.set_breakneck(p, false, now, &mut out);
+                }
+            } else if self.breakneck_cooldown.is_ready(now) {
+                self.set_breakneck(p, true, now, &mut out);
+            }
+        }
+        Ok(out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn on_teleport(
+        &mut self,
+        p: &Scp173Params,
+        r: &mut NetworkReader,
+        me: &Me,
+        viewers: &[Viewer],
+        waypoints: &Waypoints,
+        now: f64,
+        out: &mut Vec<Action>,
+    ) -> Result<(), ReadError> {
+        let cmd = r.read_u8()?;
+        self.cmd_data = cmd;
+        if cmd & WANTS_TO_TELEPORT == 0 {
+            out.push(Action::Rpc {
+                index: p.teleport,
+                payload: vec![cmd],
+                to: Recipients::All,
+            });
+            return Ok(());
+        }
+        if !self.blink_ready(now) {
+            return Ok(());
+        }
+        let mut prev_observers = self.observers.clone();
+        out.push(Action::Rpc {
+            index: p.teleport,
+            payload: vec![0],
+            to: Recipients::All,
+        });
+        let rotation = [r.read_f32()?, r.read_f32()?, r.read_f32()?, r.read_f32()?];
+        let distance = r.read_f32()?;
+        // TryBlink.
+        let max = distance.clamp(0.0, self.effective_blink_distance());
+        let Some(ground) = self.teleport_position(p, me.position, rotation, max) else {
+            return Ok(());
+        };
+        let position = add(ground, [0.0, p.height / 2.0, 0.0]);
+        // ServerBlink.
+        let before = self.current_observers;
+        out.push(Action::Teleport(position));
+        self.initial_stop_time = now;
+        self.update_observers(p, position, viewers, now, out);
+        if before == self.current_observers {
+            out.push(self.blink_rpc(p));
+        }
+        prev_observers.extend(self.observers.iter().copied());
+        let mut w = NetworkWriter::new();
+        w.write_u8(self.cmd_data);
+        waypoints.relative(position).write(&mut w);
+        out.push(Action::Rpc {
+            index: p.teleport,
+            payload: w.into_bytes(),
+            to: Recipients::Only(prev_observers.into_iter().collect()),
+        });
+        out.push(self.sound(p, Sound::Teleport, position, waypoints));
+        if self.breakneck_active() {
+            return Ok(());
+        }
+        let target = read_player_id(r)?;
+        let Some(victim) = viewers
+            .iter()
+            .find(|v| v.player_id == target && target != 0)
+        else {
+            return Ok(());
+        };
+        if !is_enemy_of_scps(victim.team) || !victim.fpc {
+            return Ok(());
+        }
+        let mut bounds = victim.recent;
+        bounds.encapsulate(add(victim.position, [0.0, KILL_HEIGHT / 2.0, 0.0]));
+        bounds.encapsulate(add(victim.position, [0.0, -KILL_HEIGHT / 2.0, 0.0]));
+        if bounds.sqr_distance(position) <= KILL_RADIUS_SQR {
+            out.push(Action::Kill(victim.conn));
+            out.push(Action::Hitmarker);
+            out.push(self.sound(p, Sound::Snap, position, waypoints));
+        }
+        Ok(())
+    }
+
+    /// `TryGetTeleportPos` without collisions: the camera ray of `max` metres ends on the floor
+    /// SCP-173 stands on (or lower, where the ray goes down), backing off from what it hit.
+    /// Returns the ground point.
+    fn teleport_position(
+        &self,
+        p: &Scp173Params,
+        position: Vec3,
+        rotation: [f32; 4],
+        max: f32,
+    ) -> Option<Vec3> {
+        let camera = add(position, [0.0, p.height / 2.0 - p.radius + 0.088, 0.0]);
+        let forward = normalized(rotate(normalize_quaternion(rotation), [0.0, 0.0, 1.0]));
+        let feet = position[1] - p.height / 2.0;
+        // The client adds ClientDistanceAddition to the distance of its own hit.
+        let hit_something = max + 1e-3 < self.effective_blink_distance();
+        let hit_distance = if hit_something {
+            (max - CLIENT_DISTANCE_ADDITION).max(0.0)
+        } else {
+            max
+        };
+        let point = add(camera, scale(forward, hit_distance));
+        if point[1] <= feet + 0.05 {
+            // The floor (or a lower one) was hit.
+            return Some(point);
+        }
+        let mut ground = [point[0], feet, point[2]];
+        if hit_something {
+            // A wall: CheckTeleportPosition backs off along its normal.
+            let back = normalized([-forward[0], 0.0, -forward[2]]);
+            ground = add(ground, scale(back, p.radius * CC_RADIUS_MULTIPLIER));
+        }
+        Some(ground)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn on_snap(
+        &mut self,
+        p: &Scp173Params,
+        r: &mut NetworkReader,
+        me: &Me,
+        viewers: &[Viewer],
+        waypoints: &Waypoints,
+        _now: f64,
+        out: &mut Vec<Action>,
+    ) -> Result<(), ReadError> {
+        let target = read_player_id(r)?;
+        if self.is_observed() || self.breakneck_active() {
+            return Ok(());
+        }
+        let Some(target) = viewers
+            .iter()
+            .find(|v| v.player_id == target && target != 0 && v.fpc)
+        else {
+            return Ok(());
+        };
+        let target_claim = waypoints.world(&crate::waypoints::RelativePosition::read(r)?);
+        let owner_claim = waypoints.world(&crate::waypoints::RelativePosition::read(r)?);
+        let q = [r.read_i8()?, r.read_i8()?, r.read_i8()?, r.read_i8()?].map(|c| c as f32 / 127.0);
+        let rotation = normalize_quaternion(q);
+        // The positions both sides claim, within what the server has seen of them recently.
+        let target_position = target.recent.closest_point(target_claim);
+        let owner_position = me.recent.closest_point(owner_claim);
+        let camera = add(
+            owner_position,
+            [0.0, p.height / 2.0 - p.radius + 0.088, 0.0],
+        );
+        let forward = normalized(rotate(rotation, [0.0, 0.0, 1.0]));
+        // TryHitTarget: the first player body within SnapRayDistance.
+        let mut best: Option<(f32, &Viewer)> = None;
+        for v in viewers.iter().filter(|v| v.fpc && v.team != 5) {
+            let center = if v.conn == target.conn {
+                target_position
+            } else {
+                v.position
+            };
+            if let Some(d) = ray_capsule(
+                camera,
+                forward,
+                SNAP_RAY_DISTANCE,
+                center,
+                v.height / 2.0,
+                v.radius + HITBOX_MARGIN,
+            ) && best.is_none_or(|(b, _)| d < b)
+            {
+                best = Some((d, v));
+            }
+        }
+        if let Some((_, hit)) = best
+            && is_enemy_of_scps(hit.team)
+        {
+            out.push(Action::Kill(hit.conn));
+            out.push(Action::Hitmarker);
+            out.push(self.sound(p, Sound::Snap, me.position, waypoints));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn params() -> Scp173Params {
+        Scp173Params {
+            audio: 1,
+            blink: 2,
+            observers: 3,
+            snap: 4,
+            tantrum: 5,
+            breakneck: 6,
+            teleport: 7,
+            model_width: 1.44,
+            max_view_distance: 28.8,
+            reference_points: vec![[0.0, 1.08]],
+            sound_distances: [55.0, 55.0, 80.0],
+            radius: 0.36,
+            height: 1.8,
+        }
+    }
+
+    fn viewer(conn: ConnectionId, position: Vec3, yaw: f32) -> Viewer {
+        Viewer {
+            conn,
+            player_id: conn + 1,
+            team: 4,
+            fpc: true,
+            position,
+            camera: Camera {
+                position: add(position, [0.0, 0.628, 0.0]),
+                yaw,
+                pitch: 0.0,
+            },
+            x_screen_edge: x_screen_edge(16.0 / 9.0),
+            recent: Bounds::point(position),
+            radius: 0.36,
+            height: 1.8,
+        }
+    }
+
+    #[test]
+    fn aspect_ratio_edges() {
+        assert!((x_screen_edge(1.0) - 35.0).abs() < 1e-3);
+        assert!((x_screen_edge(16.0 / 9.0) - 51.2).abs() < 0.1);
+    }
+
+    #[test]
+    fn looking_freezes_and_starts_the_blink() {
+        let p = params();
+        let mut s = Scp173::spawn(0.0);
+        let me = Me {
+            player_id: 1,
+            position: [0.0, 0.0, 10.0],
+            recent: Bounds::point([0.0, 0.0, 10.0]),
+        };
+        // Facing SCP-173 (+z), then turned away.
+        let facing = viewer(5, [0.0, 0.0, 0.0], 0.0);
+        let actions = s.update(&p, &me, std::slice::from_ref(&facing), 1.0);
+        assert!(s.is_observed());
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, Action::Rpc { index: 2, .. }))
+        );
+        assert!(!s.blink_ready(1.0));
+        assert!(s.blink_ready(4.0));
+        let away = viewer(5, [0.0, 0.0, 0.0], 180.0);
+        s.update(&p, &me, &[away], 5.0);
+        assert!(!s.is_observed());
+        // Two seconds of sustain after the last look.
+        assert!(s.blink_ready(6.0));
+        assert!(!s.blink_ready(7.5));
+        // Out of range.
+        let far = viewer(5, [0.0, 0.0, -30.0], 0.0);
+        s.update(&p, &me, &[far], 8.0);
+        assert!(!s.is_observed());
+        // Spectators do not count.
+        let dead = Viewer {
+            team: 5,
+            ..viewer(5, [0.0, 0.0, 0.0], 0.0)
+        };
+        s.update(&p, &me, &[dead], 9.0);
+        assert!(!s.is_observed());
+    }
+
+    #[test]
+    fn teleport_kills_a_target_next_to_the_landing() {
+        let p = params();
+        let w = Waypoints::default();
+        let mut s = Scp173::spawn(0.0);
+        let start = [0.0, 0.9, 0.0];
+        let me = Me {
+            player_id: 1,
+            position: start,
+            recent: Bounds::point(start),
+        };
+        // The victim stands 5 m ahead, looking at SCP-173.
+        let victim = viewer(5, [0.0, 0.9, 5.0], 180.0);
+        s.update(&p, &me, std::slice::from_ref(&victim), 1.0);
+        let mut cmd = NetworkWriter::new();
+        cmd.write_u8(WANTS_TO_TELEPORT)
+            .write_f32(0.0)
+            .write_f32(0.0)
+            .write_f32(0.0)
+            .write_f32(1.0)
+            .write_f32(4.6)
+            .write_u8(6);
+        let out = s
+            .on_command(
+                &p,
+                p.teleport,
+                cmd.as_bytes(),
+                &me,
+                std::slice::from_ref(&victim),
+                &w,
+                4.5,
+            )
+            .unwrap();
+        let landed = out.iter().find_map(|a| match a {
+            Action::Teleport(p) => Some(*p),
+            _ => None,
+        });
+        let landed = landed.expect("teleported");
+        assert!((landed[1] - 0.9).abs() < 1e-4);
+        assert!(landed[2] > 3.5 && landed[2] < 4.5);
+        assert!(out.contains(&Action::Kill(5)));
+    }
+
+    #[test]
+    fn snap_hits_the_body_in_front() {
+        let p = params();
+        let w = Waypoints::default();
+        let mut s = Scp173::spawn(0.0);
+        let start = [0.0, 0.9, 0.0];
+        let me = Me {
+            player_id: 1,
+            position: start,
+            recent: Bounds::point(start),
+        };
+        let victim = viewer(5, [0.0, 0.9, 1.0], 0.0);
+        let mut cmd = NetworkWriter::new();
+        cmd.write_u8(6);
+        crate::waypoints::RelativePosition::NONE.write(&mut cmd);
+        crate::waypoints::RelativePosition::NONE.write(&mut cmd);
+        cmd.write_bytes(&[0, 0, 0, 127]);
+        let out = s
+            .on_command(
+                &p,
+                p.snap,
+                cmd.as_bytes(),
+                &me,
+                std::slice::from_ref(&victim),
+                &w,
+                1.0,
+            )
+            .unwrap();
+        assert!(out.contains(&Action::Kill(5)));
+        // Not while observed.
+        let mut watched = Scp173::spawn(0.0);
+        let facing = viewer(5, [0.0, 0.9, 1.0], 180.0);
+        watched.update(&p, &me, std::slice::from_ref(&facing), 1.0);
+        let out = watched
+            .on_command(&p, p.snap, cmd.as_bytes(), &me, &[facing], &w, 1.0)
+            .unwrap();
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn breakneck_toggles_after_recharging() {
+        let p = params();
+        let w = Waypoints::default();
+        let mut s = Scp173::spawn(0.0);
+        let me = Me {
+            player_id: 1,
+            position: [0.0; 3],
+            recent: Bounds::point([0.0; 3]),
+        };
+        assert!(
+            s.on_command(&p, p.breakneck, &[], &me, &[], &w, 10.0)
+                .unwrap()
+                .is_empty()
+        );
+        let on = s
+            .on_command(&p, p.breakneck, &[], &me, &[], &w, 40.0)
+            .unwrap();
+        assert!(s.breakneck_active());
+        assert_eq!(on.len(), 2);
+        s.on_command(&p, p.breakneck, &[], &me, &[], &w, 41.5)
+            .unwrap();
+        assert!(!s.breakneck_active());
+    }
+}

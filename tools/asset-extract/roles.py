@@ -2,7 +2,9 @@
 
 Writes roles.json: for every HumanRole prefab, its `_roleId`, `_team`, whether its GameObject is
 active (inactive roles are not loaded), and the spawnpoint handler's script with its
-`RoomRoleSpawnpoint` entries.
+`RoomRoleSpawnpoint` entries. Also the movement module (speeds, character controller size),
+the ragdoll prefab and, for SCPs, the subroutines in `SubroutineManagerModule.AllSubroutines`
+order (their index + 1 is the `SyncIndex` of `SubroutineMessage`) with their plain fields.
 """
 
 from __future__ import annotations
@@ -85,6 +87,77 @@ def _hume_shield(ex, obj, ref) -> dict | None:
     }
 
 
+def _plain(v):
+    """Serialized values without object references (PPtrs) and what is left empty without them."""
+    if isinstance(v, dict):
+        if set(v) == {"m_FileID", "m_PathID"}:
+            return None
+        out = {k: p for k, p in ((k, _plain(x)) for k, x in v.items()) if p is not None and p != {}}
+        return out
+    if isinstance(v, list):
+        return [p for p in (_plain(x) for x in v) if p is not None]
+    return _json_float(v)
+
+
+def _movement(ex, obj, ref) -> dict | None:
+    """The FirstPersonMovementModule: speeds and the CharacterControllerSettingsPreset."""
+    if not ref or not ref.get("m_PathID"):
+        return None
+    reader = ex.pptr(obj, ref).deref()
+    script = ex.script_name(reader)
+    tree = ex.typetree(reader, script) or {}
+    out = {
+        "script": script,
+        "walk_speed": tree.get("WalkSpeed", 0.0),
+        "sprint_speed": tree.get("SprintSpeed", 0.0),
+        "jump_speed": tree.get("JumpSpeed", 0.0),
+        "crouch_height_ratio": tree.get("CrouchHeightRatio", 0.0),
+    }
+    cc_ref = tree.get("CharacterControllerSettings")
+    if cc_ref and cc_ref.get("m_PathID"):
+        cc = ex.pptr(reader, cc_ref).deref()
+        cc_tree = ex.typetree(cc, ex.script_name(cc)) or {}
+        out["radius"] = cc_tree.get("Radius", 0.5)
+        out["height"] = cc_tree.get("Height", 2.5)
+    return out
+
+
+def _ragdoll(ex, obj, ref) -> dict | None:
+    """The BasicRagdoll prefab: its object (a network prefab) and the Transform that offsets it."""
+    if not ref or not ref.get("m_PathID"):
+        return None
+    reader = ex.pptr(obj, ref).deref()
+    go = ex.game_object(reader)
+    if go is None:
+        return None
+    out = {"script": ex.script_name(reader), "object": go.m_Name}
+    t = ex.transform_of(go)
+    if t:
+        out.update(t)
+    try:
+        for comp in go.m_Component:
+            tr = comp.component.read()
+            if tr.object_reader.type.name == "Transform":
+                sc = tr.m_LocalScale
+                out["local_scale"] = [sc.x, sc.y, sc.z]
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def _subroutines(ex, obj, ref) -> list[dict]:
+    if not ref or not ref.get("m_PathID"):
+        return []
+    reader = ex.pptr(obj, ref).deref()
+    tree = ex.typetree(reader, ex.script_name(reader)) or {}
+    out = []
+    for sref in tree.get("AllSubroutines") or []:
+        sub = ex.pptr(reader, sref).deref()
+        script = ex.script_name(sub)
+        out.append({"script": script, "fields": _plain(ex.typetree(sub, script) or {})})
+    return out
+
+
 def extract_roles(ex, files: list[str]) -> list[dict]:
     roles = []
     env = ex.load(*files)
@@ -102,10 +175,13 @@ def extract_roles(ex, files: list[str]) -> list[dict]:
             "object": go.m_Name,
             "active": bool(go.m_IsActive),
             "spawnpoint_handler": _handler(ex, obj, tree.get("_spawnpointHandler")),
+            "movement": _movement(ex, obj, tree.get("<FpcModule>k__BackingField")),
+            "ragdoll": _ragdoll(ex, obj, tree.get("<Ragdoll>k__BackingField")),
         }
         if not human:
             entry["max_health"] = tree.get("_maxHealth", 0)
             entry["hume_shield"] = _hume_shield(ex, obj, tree.get("<HumeShieldModule>k__BackingField"))
+            entry["subroutines"] = _subroutines(ex, obj, tree.get("<SubroutineModule>k__BackingField"))
         roles.append(entry)
     roles.sort(key=lambda r: (r["role"], r["object"]))
     return roles

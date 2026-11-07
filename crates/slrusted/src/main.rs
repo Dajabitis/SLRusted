@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use litenet::Config as TransportConfig;
-use mirror_proto::{NetworkWriter, message_id, pack};
+use mirror_proto::{NetworkWriter, function_hash, message_id, pack};
 use rand::Rng;
 use sl_auth::auth::random_string;
 use sl_auth::central::{
@@ -27,6 +27,7 @@ use sl_auth::preauth::{
 };
 use sl_config::Config;
 use sl_game::auth::{AuthSettings, Authentication, ConnectionInfo, FIXED_DELTA_TIME};
+use sl_game::damage::Ragdolls;
 use sl_game::doors::{Doors, Interactor};
 use sl_game::inventory::{Inventories, ItemData};
 use sl_game::map::{apply_spawn_state, map_objects};
@@ -34,6 +35,7 @@ use sl_game::objects::{SceneConfig, spawn_scene_objects};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
 use sl_game::roles::{is_supported, parse_role, role_name};
+use sl_game::scp173::Scp173Params;
 use sl_game::session::{Session, SessionConfig};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
 use sl_game::waypoints::Waypoints;
@@ -400,6 +402,11 @@ fn run() -> Result<(), Box<dyn Error>> {
     )?)?;
     log(format!("{} keycards", item_data.keycard_permissions.len()));
     session.set_inventories(Inventories::new(item_data));
+    match Scp173Params::from_roles(&roles) {
+        Some(p) => session.set_scp173(p),
+        None => log("roles.json has no SCP-173 subroutines: re-run tools/asset-extract"),
+    }
+    session.set_ragdolls(Ragdolls::new(&roles, &templates));
     let mut join_order: Vec<ConnectionId> = Vec::new();
     let console = spawn_console();
 
@@ -435,6 +442,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         .flat_map(|b| b.remote_calls.iter().map(|r| (r.hash, r.signature.clone())))
         .collect();
     let mut seen: std::collections::HashSet<(ConnectionId, u16)> = std::collections::HashSet::new();
+    let aspect_ratio_hash =
+        function_hash("System.Void AspectRatioSync::CmdSetAspectRatio(System.Single)");
     let mut preauthenticated: HashMap<SocketAddr, Preauthenticated> = HashMap::new();
     let mut addresses: HashMap<ConnectionId, SocketAddr> = HashMap::new();
     let mut fixed_time = now;
@@ -596,6 +605,19 @@ fn run() -> Result<(), Box<dyn Error>> {
                         driver.mirror.disconnect(conn);
                     }
                 }
+                ServerEvent::Message { conn, id, payload } if id == session.subroutine_id() => {
+                    match session.on_subroutine(
+                        conn,
+                        &payload,
+                        &players,
+                        &mut world,
+                        &mut driver.mirror,
+                        now,
+                    ) {
+                        Ok(logs) => logs.into_iter().for_each(log),
+                        Err(_) => driver.mirror.disconnect(conn),
+                    }
+                }
                 ServerEvent::Message { conn, id, payload }
                     if id == session.fpc_from_client_id() =>
                 {
@@ -627,6 +649,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                             "{} authenticated as {:?} (connection {})",
                             j.user_id, j.nickname, j.conn
                         ));
+                        session.set_nickname(j.conn, j.nickname.clone());
                         if let Some(l) = session.on_ready_client(
                             j.conn,
                             &players,
@@ -674,6 +697,12 @@ fn run() -> Result<(), Box<dyn Error>> {
                         log(format!(
                             "connection {conn} holds item {item} (serial {serial})"
                         ));
+                    }
+                }
+                ServerEvent::Command { conn, call } if call.function_hash == aspect_ratio_hash => {
+                    let own = players.get(conn).is_some_and(|h| h.net_id == call.net_id);
+                    if own && !session.on_aspect_ratio(conn, &call.payload) {
+                        driver.mirror.disconnect(conn);
                     }
                 }
                 ServerEvent::Command { conn, call } => {

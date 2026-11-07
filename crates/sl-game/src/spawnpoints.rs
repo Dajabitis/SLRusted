@@ -49,6 +49,74 @@ pub struct HumanRoleData {
     pub max_health: Option<f32>,
     #[serde(default)]
     pub hume_shield: Option<HumeShieldData>,
+    /// The `FirstPersonMovementModule`.
+    #[serde(default)]
+    pub movement: Option<MovementData>,
+    /// The `BasicRagdoll` prefab.
+    #[serde(default)]
+    pub ragdoll: Option<RagdollPrefabData>,
+    /// `SubroutineManagerModule.AllSubroutines` (`SyncIndex` - 1 order).
+    #[serde(default)]
+    pub subroutines: Vec<SubroutineData>,
+}
+
+/// A `FirstPersonMovementModule` and its `CharacterControllerSettingsPreset`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct MovementData {
+    pub script: String,
+    pub walk_speed: f32,
+    pub sprint_speed: f32,
+    #[serde(default = "default_radius")]
+    pub radius: f32,
+    #[serde(default = "default_height")]
+    pub height: f32,
+}
+
+fn default_radius() -> f32 {
+    0.5
+}
+
+fn default_height() -> f32 {
+    2.5
+}
+
+/// A role's ragdoll prefab and the Transform offset it is spawned with.
+#[derive(Clone, Debug, Deserialize)]
+pub struct RagdollPrefabData {
+    pub script: String,
+    pub object: String,
+    #[serde(default)]
+    pub local_position: [f32; 3],
+    #[serde(default = "identity")]
+    pub local_rotation: [f32; 4],
+    #[serde(default = "one")]
+    pub local_scale: [f32; 3],
+}
+
+fn identity() -> [f32; 4] {
+    [0.0, 0.0, 0.0, 1.0]
+}
+
+fn one() -> [f32; 3] {
+    [1.0; 3]
+}
+
+/// A subroutine of an SCP role with its serialized fields (object references left out).
+#[derive(Clone, Debug, Deserialize)]
+pub struct SubroutineData {
+    pub script: String,
+    #[serde(default)]
+    pub fields: serde_json::Value,
+}
+
+/// The data of a role's main prefab (no holiday variant).
+pub fn base_role(roles: &[HumanRoleData], role: i32) -> Option<&HumanRoleData> {
+    roles.iter().find(|r| {
+        r.role == role
+            && r.active
+            && !r.object.contains("Halloween")
+            && !r.object.contains("Christmas")
+    })
 }
 
 /// A `DynamicHumeShieldController`.
@@ -65,6 +133,16 @@ pub struct RoleStats {
     pub max_health: f32,
     /// `ShieldOverHealth.Evaluate(1)` for hume shielded roles (the shield starts full).
     pub hume_shield: Option<f32>,
+    /// The character controller.
+    pub radius: f32,
+    pub height: f32,
+}
+
+impl RoleStats {
+    /// `FpcStateProcessor`: the camera pivot above the position, standing.
+    pub fn camera_height(&self) -> f32 {
+        self.height / 2.0 - self.radius + 0.088
+    }
 }
 
 /// `BoundsRoleSpawnpoint`: shuffled grid positions handed out in turn, and a yaw range.
@@ -335,6 +413,8 @@ impl RoleSpawnpoints {
                 RoleStats {
                     max_health: r.max_health.unwrap_or(100.0),
                     hume_shield,
+                    radius: r.movement.as_ref().map_or(0.36, |m| m.radius),
+                    height: r.movement.as_ref().map_or(1.8, |m| m.height),
                 },
             );
             if let Some(h) = &r.spawnpoint_handler {

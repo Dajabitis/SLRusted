@@ -4,7 +4,7 @@
 //! The waypoints here are the `NetIdWaypoint`s of spawned objects: clients number them from 32
 //! in the order of their net ids, so both sides agree on the ids without sending them.
 
-use mirror_proto::NetworkWriter;
+use mirror_proto::{NetworkReader, NetworkWriter, ReadError};
 
 /// `NetIdWaypoint.Offset`.
 const FIRST_ID: u8 = 32;
@@ -113,6 +113,21 @@ impl RelativePosition {
         z: 0,
         out_of_range: false,
     };
+
+    /// `ReadRelativePosition`.
+    pub fn read(r: &mut NetworkReader) -> Result<Self, ReadError> {
+        let waypoint = r.read_u8()?;
+        if waypoint == 0 {
+            return Ok(Self::NONE);
+        }
+        Ok(Self {
+            waypoint,
+            x: r.read_i16()?,
+            y: r.read_i16()?,
+            z: r.read_i16()?,
+            out_of_range: false,
+        })
+    }
 
     pub fn write(&self, w: &mut NetworkWriter) {
         w.write_u8(self.waypoint);

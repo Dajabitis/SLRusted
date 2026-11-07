@@ -1,8 +1,10 @@
 //! Game logic: players, roles, rounds.
 
 pub mod auth;
+pub mod damage;
 pub mod doors;
 pub mod fpc;
+pub mod geometry;
 pub mod inventory;
 pub mod map;
 pub mod nickname;
@@ -11,8 +13,10 @@ pub mod player;
 pub mod players;
 pub mod roles;
 pub mod round;
+pub mod scp173;
 pub mod scp_spawner;
 pub mod session;
 pub mod spawnpoints;
 pub mod stats;
+pub mod subroutines;
 pub mod waypoints;
