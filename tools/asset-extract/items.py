@@ -41,6 +41,9 @@ def extract_items(ex) -> dict:
             "prefab": go.m_Name,
             "category": tree["Category"],
             "radio_ranges": _plain(tree.get("Ranges")) if script.endswith(".RadioItem") else None,
+            "armor_ammo_limits": _plain(tree.get("AmmoLimits")) if script.endswith(".BodyArmor") else None,
+            "armor_category_limits": _plain(tree.get("CategoryLimits")) if script.endswith(".BodyArmor") else None,
+            "heal_curve": _curve(tree.get("_healProgress")),
             "tier_flags": tree["TierFlags"],
             "fields": {k: v for k, v in tree.items() if _is_scalar_field(k, v)},
             "pickup": _pickup(ex, reader, tree.get("PickupDropModel")),
@@ -49,6 +52,18 @@ def extract_items(ex) -> dict:
             "firearm": _firearm(ex, reader, tree) if script == "InventorySystem.Items.Firearms.Firearm" else None,
         })
     return {"items": items}
+
+
+def _curve(value):
+    if not value:
+        return None
+    def number(v):
+        if isinstance(v, float) and v in (float("inf"), -float("inf")):
+            return "Infinity" if v > 0 else "-Infinity"
+        return v
+    return {"keys": [{k: number(key[k]) for k in ("time", "value", "inSlope", "outSlope", "weightedMode", "inWeight", "outWeight")}
+                     for key in value["m_Curve"]],
+            "pre_infinity": value["m_PreInfinity"], "post_infinity": value["m_PostInfinity"]}
 
 
 def _plain(v):

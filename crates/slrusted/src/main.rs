@@ -827,6 +827,13 @@ fn run() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 ServerEvent::Message { conn, id, payload }
+                    if id == message_id(sl_game::medicines::STATUS) =>
+                {
+                    if !session.on_usable(conn, &payload, &mut driver.mirror, now) {
+                        driver.mirror.disconnect(conn);
+                    }
+                }
+                ServerEvent::Message { conn, id, payload }
                     if id == message_id(sl_game::item_states::RADIO_COMMAND)
                         || id == message_id(sl_game::item_states::LIGHT_MESSAGE) =>
                 {
@@ -961,6 +968,22 @@ fn run() -> Result<(), Box<dyn Error>> {
                         log(format!(
                             "connection {conn} holds item {item} (serial {serial})"
                         ));
+                    }
+                }
+                ServerEvent::Command { conn, call }
+                    if call.function_hash == function_hash(sl_game::inventory::CMD_DROP_AMMO) =>
+                {
+                    if players.get(conn).is_some_and(|p| p.net_id == call.net_id)
+                        && !session.on_drop_ammo(
+                            conn,
+                            &call.payload,
+                            &players,
+                            &mut world,
+                            &mut driver.mirror,
+                            now,
+                        )
+                    {
+                        driver.mirror.disconnect(conn);
                     }
                 }
                 ServerEvent::Command { conn, call }

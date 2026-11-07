@@ -23,6 +23,8 @@ pub const CMD_SELECT_ITEM: &str =
     "System.Void InventorySystem.Inventory::CmdSelectItem(System.UInt16)";
 pub const CMD_DROP_ITEM: &str =
     "System.Void InventorySystem.Inventory::CmdDropItem(System.UInt16,System.Boolean)";
+pub const CMD_DROP_AMMO: &str =
+    "System.Void InventorySystem.Inventory::CmdDropAmmo(System.Byte,System.UInt16)";
 const TARGET_REFRESH_ITEMS: &str = "System.Void InventorySystem.Inventory::TargetRefreshItems(InventorySystem.Items.ItemIdentifier[])";
 const TARGET_REFRESH_AMMO: &str =
     "System.Void InventorySystem.Inventory::TargetRefreshAmmo(System.Byte[],System.UInt16[])";
@@ -133,6 +135,12 @@ struct RawItem {
     fields: HashMap<String, serde_json::Value>,
     #[serde(default)]
     radio_ranges: Option<Vec<serde_json::Value>>,
+    #[serde(default)]
+    armor_ammo_limits: Option<Vec<serde_json::Value>>,
+    #[serde(default)]
+    armor_category_limits: Option<Vec<serde_json::Value>>,
+    #[serde(default)]
+    heal_curve: Option<sl_mapgen::data::AnimationCurveData>,
 }
 
 #[derive(Deserialize)]
@@ -167,6 +175,9 @@ pub struct ItemData {
     pub keycard_details: HashMap<i32, Vec<String>>,
     pub card_variant_counts: HashMap<i32, (usize, usize)>,
     pub radio_idle_costs: Vec<f32>,
+    pub armor_ammo_limits: HashMap<i32, HashMap<i32, i32>>,
+    pub armor_category_limits: HashMap<i32, HashMap<i32, i32>>,
+    pub medicines: HashMap<i32, crate::medicines::Config>,
     /// `PredefinedPermsDetail` of each keycard.
     pub keycard_permissions: HashMap<i32, u16>,
     /// `ItemCategory.Ammo` items (they do not take inventory slots).
@@ -181,6 +192,47 @@ impl ItemData {
         let raw: RawItems = serde_json::from_str(items_json)?;
         let mut data = ItemData::default();
         for i in raw.items {
+            if matches!(i.item_type, 14 | 17 | 34) {
+                if let (Some(use_time), Some(activation), Some(cancel_time)) = (
+                    i.fields.get("UseTime").and_then(|v| v.as_f64()),
+                    i.fields.get("_activationTime").and_then(|v| v.as_f64()),
+                    i.fields.get("MaxCancellableTime").and_then(|v| v.as_f64()),
+                ) {
+                    data.medicines.insert(
+                        i.item_type,
+                        crate::medicines::Config {
+                            use_time,
+                            activation,
+                            cancel_time,
+                            curve: i.heal_curve,
+                            regen_duration: if i.item_type == 17 { 10.0 } else { 15.0 },
+                            regen_health: if i.item_type == 17 { 100.0 } else { 50.0 },
+                        },
+                    );
+                }
+            }
+            if let Some(limits) = i.armor_ammo_limits {
+                data.armor_ammo_limits.insert(
+                    i.item_type,
+                    limits
+                        .iter()
+                        .filter_map(|l| {
+                            Some((l["AmmoType"].as_i64()? as i32, l["Limit"].as_i64()? as i32))
+                        })
+                        .collect(),
+                );
+            }
+            if let Some(limits) = i.armor_category_limits {
+                data.armor_category_limits.insert(
+                    i.item_type,
+                    limits
+                        .iter()
+                        .filter_map(|l| {
+                            Some((l["Category"].as_i64()? as i32, l["Limit"].as_i64()? as i32))
+                        })
+                        .collect(),
+                );
+            }
             if let Some(ranges) = i.radio_ranges {
                 data.radio_idle_costs = ranges
                     .iter()
@@ -290,6 +342,9 @@ pub struct Inventories {
     radio_sent: HashMap<ConnectionId, Vec<u8>>,
     lights: HashMap<u16, bool>,
     coin_flips: HashMap<u16, f64>,
+    dirty_capacity: std::collections::HashSet<ConnectionId>,
+    armor_sent: HashMap<ConnectionId, Vec<u8>>,
+    use_locks: HashMap<u16, bool>,
 }
 
 impl Inventories {
@@ -309,6 +364,9 @@ impl Inventories {
             radio_sent: HashMap::new(),
             lights: HashMap::new(),
             coin_flips: HashMap::new(),
+            dirty_capacity: Default::default(),
+            armor_sent: Default::default(),
+            use_locks: Default::default(),
         }
     }
 
@@ -342,6 +400,38 @@ impl Inventories {
             .find(|(s, _)| *s == p.current && p.current != 0)
     }
 
+    pub fn medicine_configs(&self) -> HashMap<i32, crate::medicines::Config> {
+        self.data.medicines.clone()
+    }
+    pub fn use_lock(&mut self, serial: u16, activated: Option<bool>) {
+        match activated {
+            Some(a) => {
+                self.use_locks.insert(serial, a);
+            }
+            None => {
+                self.use_locks.remove(&serial);
+            }
+        }
+    }
+    pub fn consume(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        self.use_locks.remove(&serial);
+        if self.current(conn).is_some_and(|(s, _)| s == serial) {
+            self.set_current(conn, 0, -1, players, world);
+        }
+        if let Some(p) = self.players.get_mut(&conn) {
+            p.items.retain(|(s, _)| *s != serial);
+        }
+        self.send(conn, players, world, server, now);
+    }
+
     /// `Inventory.TryGetBodyArmor`: helmet and vest efficacy of the armor carried.
     pub fn body_armor(&self, conn: ConnectionId) -> Option<(i32, i32)> {
         let p = self.players.get(&conn)?;
@@ -354,20 +444,155 @@ impl Inventories {
         self.data.ammo.contains(&item_type)
     }
 
-    /// Ordinary items and supported automatic firearms. Ammo, armor and SCP items
-    /// need specialized pickup completors that are not handled here yet.
+    pub fn worn_armor(&self, conn: ConnectionId) -> Option<(u16, i32)> {
+        self.items(conn)
+            .into_iter()
+            .find(|(_, t)| self.data.armor.contains_key(t))
+    }
+    pub fn is_armor(&self, item_type: i32) -> bool {
+        self.data.armor.contains_key(&item_type)
+    }
+    pub fn contains_serial(&self, serial: u16) -> bool {
+        self.players
+            .values()
+            .any(|p| p.items.iter().any(|(s, _)| *s == serial))
+    }
+    pub fn reserve_ammo(&self, conn: ConnectionId, item_type: i32) -> u16 {
+        self.players.get(&conn).map_or(0, |p| p.ammo(item_type))
+    }
+    pub fn ammo_limit(&self, conn: ConnectionId, item_type: i32) -> u16 {
+        let base = match item_type {
+            19 => 14,
+            27 => 18,
+            22 | 28 | 29 => 40,
+            _ => u16::MAX as i32,
+        };
+        let extra = self
+            .worn_armor(conn)
+            .and_then(|(_, t)| self.data.armor_ammo_limits.get(&t))
+            .and_then(|m| m.get(&item_type))
+            .copied()
+            .unwrap_or(0);
+        (base + extra).clamp(0, u16::MAX as i32) as u16
+    }
+    pub fn category_limit(&self, conn: ConnectionId, category: i32) -> usize {
+        let base: i32 = match category {
+            1 | 2 | 6 => 3,
+            3 | 7 | 9 => -1,
+            4 => 1,
+            5 => 2,
+            _ => 8,
+        };
+        let extra = self
+            .worn_armor(conn)
+            .and_then(|(_, t)| self.data.armor_category_limits.get(&t))
+            .and_then(|m| m.get(&category))
+            .copied()
+            .unwrap_or(0);
+        (base + extra).clamp(-8, 8).unsigned_abs() as usize
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn collect_ammo(
+        &mut self,
+        conn: ConnectionId,
+        item_type: i32,
+        amount: u16,
+        players: &Players,
+        world: &World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> u16 {
+        if !self.is_ammo(item_type) || players.get(conn).is_none() {
+            return 0;
+        }
+        let take = amount.min(
+            self.ammo_limit(conn, item_type)
+                .saturating_sub(self.reserve_ammo(conn, item_type)),
+        );
+        if let Some(p) = self.players.get_mut(&conn) {
+            p.add_ammo(item_type, take as i32);
+        } else {
+            return 0;
+        }
+        self.send(conn, players, world, server, now);
+        take
+    }
+    pub fn remove_ammo(
+        &mut self,
+        conn: ConnectionId,
+        item_type: i32,
+        amount: u16,
+        players: &Players,
+        world: &World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        if amount == 0 || !self.is_ammo(item_type) || self.reserve_ammo(conn, item_type) < amount {
+            return false;
+        }
+        self.players
+            .get_mut(&conn)
+            .unwrap()
+            .add_ammo(item_type, -(amount as i32));
+        self.send(conn, players, world, server, now);
+        true
+    }
+    pub fn take_capacity_overflow(&mut self) -> Vec<(ConnectionId, Vec<u16>, Vec<(i32, u16)>)> {
+        let dirty: Vec<_> = self.dirty_capacity.drain().collect();
+        dirty
+            .into_iter()
+            .filter_map(|conn| {
+                let p = self.players.get(&conn)?;
+                let mut counts = HashMap::<i32, usize>::new();
+                let mut items = Vec::new();
+                for &(s, t) in &p.items {
+                    let Some(&category) = self.data.categories.get(&t) else {
+                        continue;
+                    };
+                    if category == 9 {
+                        continue;
+                    }
+                    let count = counts.entry(category).or_default();
+                    *count += 1;
+                    if *count > self.category_limit(conn, category) {
+                        items.push(s);
+                    }
+                }
+                let ammo = p
+                    .ammo
+                    .iter()
+                    .filter_map(|(t, n)| {
+                        let excess = n.saturating_sub(self.ammo_limit(conn, *t));
+                        (excess > 0).then_some((*t, excess))
+                    })
+                    .collect();
+                Some((conn, items, ammo))
+            })
+            .collect()
+    }
+
+    /// Capacity check shared by searches; specialized pickups finish in `Searches`.
     pub fn can_collect(&self, conn: ConnectionId, item_type: i32) -> bool {
         let Some(&category) = self.data.categories.get(&item_type) else {
             return false;
         };
-        let limit = match category {
-            0 => MAX_ITEMS,
-            1 | 2 => 3,
-            3 => 1,
-            4 if self.firearms.is_firearm(item_type) => 1,
-            5 => 2,
-            _ => return false,
-        };
+        if category == 8 {
+            return self.players.contains_key(&conn)
+                && self.reserve_ammo(conn, item_type) < self.ammo_limit(conn, item_type);
+        }
+        if category == 9 {
+            return self
+                .players
+                .get(&conn)
+                .is_some_and(|p| p.items.len() < MAX_ITEMS || self.worn_armor(conn).is_some());
+        }
+        if !matches!(category, 0 | 1 | 2 | 3 | 5)
+            && !(category == 4 && self.firearms.is_firearm(item_type))
+            && !self.data.medicines.contains_key(&item_type)
+        {
+            return false;
+        }
+        let limit = self.category_limit(conn, category);
         let Some(inv) = self.players.get(&conn) else {
             return false;
         };
@@ -402,6 +627,10 @@ impl Inventories {
         {
             return false;
         }
+        if self.is_ammo(item_type) || (self.is_armor(item_type) && self.worn_armor(conn).is_some())
+        {
+            return false;
+        }
         if self.firearms.is_firearm(item_type)
             && !self
                 .firearms
@@ -415,6 +644,9 @@ impl Inventories {
             .unwrap()
             .items
             .push((serial, item_type));
+        if self.is_armor(item_type) {
+            self.dirty_capacity.insert(conn);
+        }
         let effects = self.firearms.resync(serial);
         self.push_effects(conn, serial, item_type, effects);
         self.send(conn, players, world, server, now);
@@ -506,6 +738,27 @@ impl Inventories {
                 Some(self.radios.get(serial)?.message(players.get(*conn)?.net_id))
             })
             .collect()
+    }
+
+    pub fn armor_snapshots(&self, players: &Players) -> Vec<(ConnectionId, Vec<u8>)> {
+        self.players.keys().filter_map(|&conn| {
+            let net_id=players.get(conn)?.net_id;
+            let armor=self.worn_armor(conn).map(|(_, t)| t);
+            let mut w=NetworkWriter::new();
+            w.write_u32(net_id).write_u8(if armor.is_some(){4}else{0}).write_u8(if armor.is_some(){1}else{0});
+            if let Some(t)=armor {w.write_i8(t as i8);}
+            Some((conn,mirror_proto::pack(mirror_proto::message_id("PlayerRoles.FirstPersonControl.Thirdperson.Subcontrollers.Wearables.WearableSyncMessage"),w.as_bytes())))
+        }).collect()
+    }
+    pub fn take_armor_updates(&mut self, players: &Players) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        for (conn, msg) in self.armor_snapshots(players) {
+            if self.armor_sent.get(&conn) != Some(&msg) {
+                self.armor_sent.insert(conn, msg.clone());
+                out.push(msg);
+            }
+        }
+        out
     }
 
     pub fn radio_state(&self, serial: u16) -> Option<crate::item_states::RadioState> {
@@ -664,11 +917,15 @@ impl Inventories {
         server: &mut MirrorServer,
         now: f64,
     ) -> Option<i32> {
+        if self.use_locks.contains_key(&serial) {
+            return None;
+        }
         let p = self.players.get(&conn)?;
         let &(_, item_type) = p.items.iter().find(|(s, _)| *s == serial)?;
         let category = self.data.categories.get(&item_type).copied()?;
-        if !matches!(category, 0 | 1 | 2 | 3 | 5)
+        if !matches!(category, 0 | 1 | 2 | 3 | 5 | 9)
             && !(category == 4 && self.firearms.is_firearm(item_type))
+            && !self.data.medicines.contains_key(&item_type)
         {
             return None;
         }
@@ -681,6 +938,9 @@ impl Inventories {
             .get_mut(&conn)?
             .items
             .retain(|(s, _)| *s != serial);
+        if category == 9 {
+            self.dirty_capacity.insert(conn);
+        }
         // Firearms stay in the serial-indexed registry while on the ground.
         self.send(conn, players, world, server, now);
         Some(item_type)
@@ -874,10 +1134,13 @@ impl Inventories {
             for (s, _) in p.items {
                 self.firearms.on_removed(s);
                 self.radios.remove(&s);
+                self.use_locks.remove(&s);
             }
         }
         self.preferences.remove(&conn);
         self.radio_sent.remove(&conn);
+        self.armor_sent.remove(&conn);
+        self.dirty_capacity.remove(&conn);
         self.outbox.retain(|o| o.owner != conn);
     }
 
@@ -917,6 +1180,7 @@ impl Inventories {
             for (s, _) in old.items.clone() {
                 self.firearms.on_removed(s);
                 self.radios.remove(&s);
+                self.use_locks.remove(&s);
             }
         }
         // Ammo first: starting firearms load their magazine from it.
@@ -1014,11 +1278,17 @@ impl Inventories {
             return None;
         }
         let previous = self.current(conn);
+        if previous.is_some_and(|(s, _)| self.use_locks.get(&s) == Some(&false)) {
+            return None;
+        }
         let next = if serial == 0 {
             None
         } else {
             Some(*p.items.iter().find(|(s, _)| *s == serial)?)
         };
+        if next.is_some_and(|(_, t)| self.is_armor(t) || self.is_ammo(t)) {
+            return None;
+        }
         // OnHolstered, then OnEquipped.
         if let Some((s, t)) = previous {
             let effects = self.firearms.on_holstered(s);

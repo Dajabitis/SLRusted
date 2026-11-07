@@ -12,6 +12,7 @@ pub mod inventory;
 pub mod item_states;
 pub mod keycards;
 pub mod map;
+pub mod medicines;
 pub mod nickname;
 pub mod objects;
 pub mod pickups;
