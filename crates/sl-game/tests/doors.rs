@@ -18,6 +18,73 @@ fn command(net_id: u32, collider: u8) -> Vec<u8> {
 }
 
 #[test]
+fn airlock_switches_both_leaf_identities_and_parent_copies() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    if !root.join("world/identities.json").exists() {
+        return;
+    }
+    let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());
+    let templates =
+        sl_proto::Templates::load(&schema, &root.join("world/identities.json")).unwrap();
+    let parent = &templates.nested[&("LCZ_Airlock".into(), "LCZ_Airlock/Airlock Doors".into())];
+    let Some(data) = parent.behaviours.iter().find_map(|b| b.airlock.as_ref()) else {
+        panic!("re-run asset-extract identities for airlock settings");
+    };
+    let mut server = MirrorServer::new(ServerConfig::default());
+    let mut world = World::new();
+    let mut doors = Doors::new(schema);
+    let path = "LCZ_Airlock/Airlock Doors";
+    let mut owners = std::collections::HashMap::new();
+    let parent_id = world.spawn(
+        &mut server,
+        sl_game::objects::instantiate(parent),
+        None,
+        0.0,
+    );
+    doors.add(parent_id, parent, [0.0; 3], [0.0, 0.0, 0.0, 1.0]);
+    owners.insert((0, path.to_owned()), parent_id);
+    let mut leaves = Vec::new();
+    for name in &data.doors {
+        let path = format!("{path}/{name}");
+        let t = &templates.nested[&("LCZ_Airlock".into(), path.clone())];
+        let id = world.spawn(&mut server, sl_game::objects::instantiate(t), None, 0.0);
+        doors.add(id, t, [0.0; 3], [0.0, 0.0, 0.0, 1.0]);
+        owners.insert((0, path), id);
+        leaves.push(id);
+    }
+    doors.initialize_airlocks(&mut world, &owners);
+    assert_eq!(doors.target_states(&world, leaves[0]), vec![true]);
+    assert_eq!(doors.target_states(&world, leaves[1]), vec![false]);
+    for turn in 0..4 {
+        doors.update(&mut world, 2.0);
+        let id = leaves[turn % 2];
+        let (_, collider, point) = doors
+            .interaction_points(0)
+            .into_iter()
+            .find(|p| p.0 == id)
+            .unwrap();
+        assert!(matches!(
+            doors.interact(
+                &mut world,
+                &mut server,
+                &command(id, collider),
+                Interactor {
+                    position: point,
+                    alive: true,
+                    permissions: 0,
+                },
+                turn as f64 * 2.0
+            ),
+            Interaction::Opened(_) | Interaction::Closed(_)
+        ));
+        let a = turn % 2 != 0;
+        assert_eq!(doors.target_states(&world, leaves[0]), vec![a]);
+        assert_eq!(doors.target_states(&world, leaves[1]), vec![!a]);
+        assert_eq!(doors.target_states(&world, parent_id), vec![a, !a]);
+    }
+}
+
+#[test]
 fn doors_open_close_and_deny() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let paths = [

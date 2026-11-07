@@ -64,7 +64,7 @@ fn client_joins_the_server_binary() {
             "--data",
         ])
         .arg(&data)
-        .stdout(Stdio::null())
+        .stdout(Stdio::inherit())
         .stdin(Stdio::piped())
         .spawn()
         .unwrap();
@@ -100,6 +100,48 @@ fn client_joins_the_server_binary() {
         .unwrap();
 
     let seed_id = message_id("MapGeneration.SeedSynchronizer+SeedMessage");
+    let item_data: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(data.join("world/items.json")).unwrap())
+            .unwrap();
+    let pickup_assets: std::collections::HashSet<u32> = item_data["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|i| i["pickup"]["asset_id"].as_u64().map(|a| a as u32))
+        .collect();
+    let mut pickup_spawns = 0;
+    let collectable_assets: std::collections::HashMap<u32, i32> = item_data["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["category"] == 1)
+        .filter_map(|i| {
+            Some((
+                i["pickup"]["asset_id"].as_u64()? as u32,
+                i["item_type"].as_i64()? as i32,
+            ))
+        })
+        .collect();
+    // Several keycard types share one pickup prefab; the type comes from PickupSyncInfo,
+    // not from the asset id used to recognize its scene object.
+    let keycard_types: std::collections::HashSet<i32> = item_data["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["category"] == 1)
+        .map(|i| i["item_type"].as_i64().unwrap() as i32)
+        .collect();
+    let schema = sl_proto::Schema::load(&data.join("schema/schema.json")).unwrap();
+    let templates =
+        sl_proto::Templates::load(&schema, &data.join("world/identities.json")).unwrap();
+    let facility = sl_mapgen::MapGenerator::new(
+        &sl_mapgen::MapGenData::load(data.join("world/mapgen.json")).unwrap(),
+    )
+    .unwrap()
+    .generate(12345);
+    let (client_map, _) = sl_game::map::map_objects(&facility, &templates);
+    let mut anchors = Vec::new();
+    let mut collect_target = None;
     let (mut scene, mut seed, mut sent_ready) = (false, None, false);
     let mut spawns = Vec::new();
     let mut finished = false;
@@ -120,6 +162,22 @@ fn client_joins_the_server_binary() {
                         scene = scene_name.as_deref() == Some("Facility")
                     }
                     Some(Message::Spawn(s)) => {
+                        if let Some(o) = client_map
+                            .get((s.net_id as usize).wrapping_sub(templates.scene.len() + 1))
+                        {
+                            assert_eq!(s.asset_id, o.object.asset_id);
+                            if o.template.net_id_waypoint {
+                                anchors.push((s.net_id, o.world_position));
+                            }
+                        }
+                        if collect_target.is_none() {
+                            if let Some(&item_type) = collectable_assets.get(&s.asset_id) {
+                                collect_target = Some((s.net_id, item_type, s.position));
+                            }
+                        }
+                        if pickup_assets.contains(&s.asset_id) {
+                            pickup_spawns += 1;
+                        }
                         if s.is_local_player {
                             own_net_id = s.net_id;
                         }
@@ -151,6 +209,7 @@ fn client_joins_the_server_binary() {
     assert!(scene, "SceneMessage");
     assert_eq!(seed, Some(12345));
     assert!(finished, "ObjectSpawnFinished");
+    assert!(pickup_spawns > 0, "floor pickups reach the joining client");
     // The eight scene objects, the host, then our own player.
     let scene_objects = spawns.iter().filter(|(id, _)| *id != 0).count();
     assert_eq!(scene_objects, 8);
@@ -242,4 +301,129 @@ fn client_joins_the_server_binary() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(new_role, Some(6), "Scientist");
+
+    // Repeated role changes must reach the owner, including the spectator's private
+    // spawn data and reinforcement humans' public position / unit-name prefix.
+    for expected in [2, 13, 11, 12, 4, 8, 18, 19, 20, 0, 1] {
+        writeln!(server.0.stdin.as_mut().unwrap(), "forceclass 1 {expected}").unwrap();
+        server.0.stdin.as_mut().unwrap().flush().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut changed = false;
+        while !changed && Instant::now() < deadline {
+            client.poll().unwrap();
+            while let Some(event) = client.host.poll_event() {
+                let Event::Receive { data, .. } = event else {
+                    continue;
+                };
+                for m in unbatch(&data).unwrap().1 {
+                    let (id, payload) = unpack(m).unwrap();
+                    if id != role_sync {
+                        continue;
+                    }
+                    let mut r = NetworkReader::new(payload);
+                    if r.read_u32().unwrap() != own_net_id {
+                        continue;
+                    }
+                    assert_eq!(r.read_i8().unwrap(), expected);
+                    if expected == 2 {
+                        assert_eq!(r.read_u8().unwrap(), 0, "no death screen");
+                    } else {
+                        if matches!(expected, 4 | 11..=13) {
+                            assert_eq!(r.read_u8().unwrap(), 0, "unit name id");
+                        }
+                        let position = sl_game::waypoints::RelativePosition::read(&mut r).unwrap();
+                        assert!(
+                            position.waypoint >= 32,
+                            "role {expected} has a map spawnpoint"
+                        );
+                        r.read_u16().unwrap(); // yaw
+                    }
+                    changed = true;
+                }
+            }
+            client.flush().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(changed, "role {expected} was not synchronized");
+    }
+
+    // The client generates the facility and knows its NetIdWaypoint positions. Move
+    // next to a floor keycard, then use the game's actual search messages over UDP.
+    let (target, _, position) = collect_target.expect("a floor keycard");
+    let waypoints = sl_game::waypoints::Waypoints::from_net_ids(anchors);
+    let movement = sl_game::fpc::SyncData {
+        movement_state: 0,
+        position: Some(waypoints.relative(position)),
+        rotation: None,
+        custom: false,
+    };
+    let mut w = mirror_proto::NetworkWriter::new();
+    movement.write(&mut w);
+    let mut b = Batcher::new(usize::MAX);
+    b.add_message(
+        &mirror_proto::pack(message_id(sl_game::fpc::FPC_FROM_CLIENT), w.as_bytes()),
+        0.0,
+    );
+    let mut w = mirror_proto::NetworkWriter::new();
+    w.write_u8(42)
+        .write_u32(target)
+        .write_f64(0.0)
+        .write_f64(0.0);
+    b.add_message(
+        &mirror_proto::pack(message_id(sl_game::pickups::SEARCH_REQUEST), w.as_bytes()),
+        0.0,
+    );
+    client
+        .host
+        .send(
+            peer,
+            0,
+            DeliveryMethod::ReliableOrdered,
+            &b.take_batch().unwrap(),
+        )
+        .unwrap();
+    let refresh = mirror_proto::function_hash(
+        "System.Void InventorySystem.Inventory::TargetRefreshItems(InventorySystem.Items.ItemIdentifier[])",
+    );
+    let (mut promise, mut collected, mut destroyed) = (false, false, false);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !(promise && collected && destroyed) && Instant::now() < deadline {
+        client.poll().unwrap();
+        while let Some(event) = client.host.poll_event() {
+            let Event::Receive { data, .. } = event else {
+                continue;
+            };
+            for m in unbatch(&data).unwrap().1 {
+                let (id, payload) = unpack(m).unwrap();
+                if id == message_id(sl_game::pickups::SEARCH_SESSION) {
+                    let mut r = NetworkReader::new(payload);
+                    if r.read_u32().unwrap() == target {
+                        let start = r.read_f64().unwrap();
+                        assert!(r.read_f64().unwrap() > start);
+                        promise = true;
+                    }
+                }
+                match Message::decode(m).unwrap() {
+                    Some(Message::ObjectDestroy { net_id }) if net_id == target => destroyed = true,
+                    Some(Message::Rpc(call)) if call.function_hash == refresh => {
+                        let mut r = NetworkReader::new(&call.payload);
+                        for _ in 0..r.read_array_len().unwrap().unwrap_or(0) {
+                            let t = r.read_i32().unwrap();
+                            let serial = r.read_u16().unwrap();
+                            if keycard_types.contains(&t) && serial != 0 {
+                                collected = true;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        client.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        promise && collected && destroyed,
+        "pickup flow: promise={promise}, inventory={collected}, destroyed={destroyed}"
+    );
 }

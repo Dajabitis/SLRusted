@@ -41,6 +41,11 @@ tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/
 
 ## Running the server
 
+On Windows, after building and generating the local data, double-click `start.cmd`.
+It starts the release binary from the project directory. Connect through the game's
+Direct Connect menu to `127.0.0.1:7777`. Type `quit` in the server console to stop it.
+Settings are saved in `slrusted.toml`; flags such as `start.cmd --offline` are supported.
+
 Needs `data/schema/schema.json` and `data/world/identities.json` (see above).
 
 ```sh
@@ -86,8 +91,25 @@ walls and damage falloff, hitmarkers and damage indicators.
 Elevators: a chamber per group, called from the floors and inside, closing and opening their
 floor doors while travelling, with positions inside the chamber relative to it. SCP-173's gate
 unlocks (and opens) 25 s into the round.
-Not yet: the other SCPs' abilities, SCP-079, the revolver, shotgun, SCP-127 and other items
-(medical items, grenades...), pickups, lockers, other interactables.
+LCZ airlocks initialize with one leaf open and switch both leaves when either door is used.
+Floor pickups are network-spawned from the item distributor with their type, serial and pose.
+Humans can search and collect ordinary floor items (keycards, medical items, radios, grenades,
+and items without a category): the server validates distance and inventory capacity, reserves
+the pickup for one player, waits for the search timer, preserves its serial, and removes it
+for all observers. Abort, walking away, role changes and disconnects release the reservation.
+Searches currently use the standard category limits and server-time durations without latency
+compensation. Item use (healing, throwing grenades, radio communication) is still unimplemented.
+Regenerate `identities.json` with `extract.py ... identities` after updating to get airlock links.
+Not yet: airlock alarm lockdown / warhead / decontamination integration, collection of firearms,
+ammo, armor and SCP items, pickup physics, door-triggered item spawns, locker contents, the other SCPs' abilities,
+SCP-079, the revolver, shotgun, SCP-127 and other items (medical items, grenades...), other interactables.
+
+`forceclass` also supports all NTF and Chaos human roles (names or numeric IDs):
+`NtfSpecialist` (4), `NtfSergeant` (11), `NtfCaptain` (12), `NtfPrivate` (13),
+`ChaosConscript` (8), `ChaosRifleman` (18), `ChaosMarauder` (19), `ChaosRepressor` (20).
+For example, use `players`, then `forceclass 1 NtfPrivate` for connection 1.
+These console changes use the role's standard spawnpoints and starting inventory;
+automatic reinforcement waves are not implemented yet.
 
 ## Oracle plugin
 

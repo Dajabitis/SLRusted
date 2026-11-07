@@ -123,6 +123,7 @@ pub struct Session {
     last_update: Option<f64>,
     /// Inventories, when item data is available.
     inventories: Option<Inventories>,
+    searches: crate::pickups::Searches,
     /// SCP-173's prefab data, when roles.json has it; without it SCP-173 has no abilities.
     scp173_params: Option<Scp173Params>,
     scp173: HashMap<ConnectionId, Scp173>,
@@ -200,6 +201,7 @@ impl Session {
             send_cooldown: 0.0,
             last_update: None,
             inventories: None,
+            searches: crate::pickups::Searches::default(),
             scp173_params: None,
             scp173: HashMap::new(),
             pending_actions: Vec::new(),
@@ -415,6 +417,26 @@ impl Session {
         self.inventories.as_mut()
     }
 
+    pub fn register_pickup(&mut self, world: &World, net_id: u32, template: &ObjectTemplate) {
+        self.searches.register(world, net_id, template);
+    }
+
+    pub fn on_search(
+        &mut self,
+        conn: ConnectionId,
+        id: u16,
+        payload: &[u8],
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let Some(inv) = &self.inventories else {
+            return true;
+        };
+        self.searches
+            .on_message(conn, id, payload, &self.roles, inv, world, server, now)
+    }
+
     /// `server_tickrate`: positions go out at this rate, between 10 and 60 per second.
     pub fn set_tickrate(&mut self, tickrate: u32) {
         self.send_rate = 1.0 / tickrate.clamp(10, 60) as f64;
@@ -500,6 +522,7 @@ impl Session {
     }
 
     pub fn on_disconnected(&mut self, conn: ConnectionId) {
+        self.searches.forget(conn);
         if let Some(p) = &self.scp173_params {
             let now = self.last_update.unwrap_or(0.0);
             for (owner, s) in &mut self.scp173 {
@@ -602,6 +625,8 @@ impl Session {
             self.send_firearm_sync(conn, server, now);
         }
         if let Some(inv) = &mut self.inventories {
+            self.searches
+                .update(&self.roles, inv, players, world, server, now);
             inv.update(now);
         }
         logs.extend(self.process_firearms(players, world, server, now));
@@ -740,6 +765,7 @@ impl Session {
         now: f64,
         rng: &mut impl Rng,
     ) {
+        self.searches.cancel(conn, world, server, now);
         let mut state = PlayerRole {
             role: r,
             ..self.roles.get(&conn).copied().unwrap_or_default()

@@ -12,6 +12,7 @@ pub mod inventory;
 pub mod map;
 pub mod nickname;
 pub mod objects;
+pub mod pickups;
 pub mod player;
 pub mod players;
 pub mod roles;
