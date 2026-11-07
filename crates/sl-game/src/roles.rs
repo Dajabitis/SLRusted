@@ -110,10 +110,10 @@ pub fn is_scp(r: i8) -> bool {
     matches!(r, 0 | 3 | 5 | 9 | 16 | 23)
 }
 
-/// Roles whose spawn data is ported: humans that spawn at round start, the tutorial and the
-/// non-playing roles.
+/// Roles whose spawn data is ported, including reinforcement humans changed by the console.
 pub fn is_supported(role: i8) -> bool {
     is_scp(role)
+        || matches!(role, 4 | 8 | 11..=13 | 18..=20)
         || matches!(
             role,
             role::NONE
@@ -178,10 +178,11 @@ pub fn write_role_sync(
             || x == role::SCIENTIST
             || x == role::TUTORIAL
             || x == role::FACILITY_GUARD
+            || matches!(x, 4 | 8 | 11..=13 | 18..=20)
             || is_scp(x) =>
         {
             // HumanRole: Foundation Forces carry a unit name id (0 at round start).
-            if r.role == role::FACILITY_GUARD {
+            if r.role == role::FACILITY_GUARD || matches!(r.role, 4 | 11..=13) {
                 w.write_u8(0);
             }
             // FpcStandardRoleBase.WritePublicSpawnData.

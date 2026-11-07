@@ -341,9 +341,11 @@ impl SpawnpointHandler {
     pub fn new(data: &SpawnpointHandlerData, facility: &Facility, rng: &mut impl Rng) -> Self {
         let kind = match data.script.rsplit('.').next() {
             // ScpStandardSpawnpoint has a single RoomRoleSpawnpoint: the same thing.
-            Some("StandardSpawnpointHandler") | Some("ScpStandardSpawnpoint") => {
-                HandlerKind::Standard
-            }
+            // Console changes use the standard fallback of ConditionalSpawnpointHandler;
+            // respawn-wave conditions are handled separately when waves are implemented.
+            Some("StandardSpawnpointHandler")
+            | Some("ScpStandardSpawnpoint")
+            | Some("ConditionalSpawnpointHandler") => HandlerKind::Standard,
             Some("RoundConsistentSpawnpointHandler") => HandlerKind::RoundConsistent,
             _ => HandlerKind::Unsupported,
         };

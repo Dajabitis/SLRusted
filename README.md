@@ -41,6 +41,11 @@ tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/
 
 ## Running the server
 
+On Windows, after building and generating the local data, double-click `start.cmd`.
+It starts the release binary from the project directory. Connect through the game's
+Direct Connect menu to `127.0.0.1:7777`. Type `quit` in the server console to stop it.
+Settings are saved in `slrusted.toml`; flags such as `start.cmd --offline` are supported.
+
 Needs `data/schema/schema.json` and `data/world/identities.json` (see above).
 
 ```sh
@@ -88,6 +93,13 @@ floor doors while travelling, with positions inside the chamber relative to it. 
 unlocks (and opens) 25 s into the round.
 Not yet: the other SCPs' abilities, SCP-079, the revolver, shotgun, SCP-127 and other items
 (medical items, grenades...), pickups, lockers, other interactables.
+
+`forceclass` also supports all NTF and Chaos human roles (names or numeric IDs):
+`NtfSpecialist` (4), `NtfSergeant` (11), `NtfCaptain` (12), `NtfPrivate` (13),
+`ChaosConscript` (8), `ChaosRifleman` (18), `ChaosMarauder` (19), `ChaosRepressor` (20).
+For example, use `players`, then `forceclass 1 NtfPrivate` for connection 1.
+These console changes use the role's standard spawnpoints and starting inventory;
+automatic reinforcement waves are not implemented yet.
 
 ## Oracle plugin
 

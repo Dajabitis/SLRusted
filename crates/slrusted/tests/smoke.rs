@@ -64,7 +64,7 @@ fn client_joins_the_server_binary() {
             "--data",
         ])
         .arg(&data)
-        .stdout(Stdio::null())
+        .stdout(Stdio::inherit())
         .stdin(Stdio::piped())
         .spawn()
         .unwrap();
@@ -242,4 +242,49 @@ fn client_joins_the_server_binary() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(new_role, Some(6), "Scientist");
+
+    // Repeated role changes must reach the owner, including the spectator's private
+    // spawn data and reinforcement humans' public position / unit-name prefix.
+    for expected in [2, 13, 11, 12, 4, 8, 18, 19, 20, 0, 1] {
+        writeln!(server.0.stdin.as_mut().unwrap(), "forceclass 1 {expected}").unwrap();
+        server.0.stdin.as_mut().unwrap().flush().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut changed = false;
+        while !changed && Instant::now() < deadline {
+            client.poll().unwrap();
+            while let Some(event) = client.host.poll_event() {
+                let Event::Receive { data, .. } = event else {
+                    continue;
+                };
+                for m in unbatch(&data).unwrap().1 {
+                    let (id, payload) = unpack(m).unwrap();
+                    if id != role_sync {
+                        continue;
+                    }
+                    let mut r = NetworkReader::new(payload);
+                    if r.read_u32().unwrap() != own_net_id {
+                        continue;
+                    }
+                    assert_eq!(r.read_i8().unwrap(), expected);
+                    if expected == 2 {
+                        assert_eq!(r.read_u8().unwrap(), 0, "no death screen");
+                    } else {
+                        if matches!(expected, 4 | 11..=13) {
+                            assert_eq!(r.read_u8().unwrap(), 0, "unit name id");
+                        }
+                        let position = sl_game::waypoints::RelativePosition::read(&mut r).unwrap();
+                        assert!(
+                            position.waypoint >= 32,
+                            "role {expected} has a map spawnpoint"
+                        );
+                        r.read_u16().unwrap(); // yaw
+                    }
+                    changed = true;
+                }
+            }
+            client.flush().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(changed, "role {expected} was not synchronized");
+    }
 }
