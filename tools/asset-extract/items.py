@@ -8,6 +8,7 @@ Layout of items.json (consumed by crates/sl-world):
            firearm  for firearms: the subcomponents in AllSubcomponents order (their index is the
                     Autosync sync id) with their plain fields, and the EventManagerModule's
                     animation events (state hash, frame, clip sample rate and length, calls)
+           throwable  the thrown grenade prefab, its fuse, throw settings and effect curves
 
 Weights that are computed in code (constants, firearms, ammo, keycards) are resolved elsewhere;
 see tools/schema-extract (item_weights) and the oracle item dump.
@@ -50,6 +51,7 @@ def extract_items(ex) -> dict:
             "keycard_extra_weight": _keycard_extra_weight(ex, reader, tree.get("<KeycardGfx>k__BackingField")),
             "keycard_details": _keycard_details(ex, reader, tree.get("<Details>k__BackingField"), tree.get("<KeycardGfx>k__BackingField")),
             "firearm": _firearm(ex, reader, tree) if script == "InventorySystem.Items.Firearms.Firearm" else None,
+            "throwable": _throwable(ex, reader, tree) if script.endswith(".ThrowableItem") else None,
         })
     return {"items": items}
 
@@ -146,6 +148,45 @@ def _pickup(ex, owner, ref: dict | None) -> dict | None:
         "prefab": go.m_Name,
         "asset_id": asset_id,
         "fields": {k: v for k, v in tree.items() if _is_scalar_field(k, v)},
+    }
+
+
+def _throwable(ex, owner, tree: dict) -> dict | None:
+    ref = tree.get("Projectile")
+    projectile = _pickup(ex, owner, ref)
+    if not projectile or not projectile["script"].endswith((".ExplosionGrenade", ".FlashbangGrenade")):
+        return None
+    reader = ex.pptr(owner, ref).deref()
+    fields = ex.typetree(reader, projectile["script"])
+    for key in ("BlindingMask", "DetectionMask"):
+        if key in fields:
+            projectile["fields"][key] = fields[key]["m_Bits"]
+    projectile["curves"] = {key: _curve(value) for key, value in fields.items()
+                            if isinstance(value, dict) and "m_Curve" in value}
+    # The world uses a swept sphere for the body. The physical radius is taken
+    # from the projectile collider rather than from the ground pickup.
+    for comp in reader.read().m_GameObject.read().m_Component:
+        r = comp.component.deref()
+        if r.type.name == "Rigidbody":
+            body = r.read_typetree()
+            projectile["linear_damping"] = body.get("m_LinearDamping", body.get("m_Drag", 0.0))
+            projectile["angular_damping"] = body.get("m_AngularDamping", body.get("m_AngularDrag", 0.0))
+        elif r.type.name in ("SphereCollider", "CapsuleCollider") and "radius" not in projectile:
+            collider = r.read_typetree()
+            material = collider.get("m_Material")
+            if material and material["m_PathID"]:
+                m = ex.pptr(r, material).deref().read_typetree()
+                projectile["bounciness"] = m["m_Bounciness"]
+                projectile["dynamic_friction"] = m["m_DynamicFriction"]
+            projectile["radius"] = collider["m_Radius"]
+    return {
+        "projectile": projectile,
+        "weak": _plain(tree["WeakThrowSettings"]),
+        "full": _plain(tree["FullThrowSettings"]),
+        "throw_time": tree["ThrowingAnimTime"],
+        "cancel_time": tree["CancelAnimTime"],
+        "pin_time": tree["_pinPullTime"],
+        "remove_time": tree["_postThrownAnimationTime"],
     }
 
 

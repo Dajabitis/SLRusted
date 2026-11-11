@@ -139,6 +139,11 @@ impl Authentication {
         self.players.remove(&conn);
     }
 
+    /// The next scene has fresh authentication components; the server's token key persists.
+    pub fn clear_scene(&mut self) {
+        self.players.clear();
+    }
+
     pub fn user_id(&self, conn: ConnectionId) -> Option<&str> {
         self.players.get(&conn).and_then(|p| p.user_id.as_deref())
     }

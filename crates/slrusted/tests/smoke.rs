@@ -34,22 +34,16 @@ fn request(challenge: Option<(i32, &[u8])>) -> Vec<u8> {
     w.into_bytes()
 }
 
-#[test]
-fn client_joins_the_server_binary() {
-    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
-    if !data.join("schema/schema.json").exists() || !data.join("world/identities.json").exists() {
-        eprintln!("skipped: extracted data missing");
-        return;
-    }
+fn connect(data: &Path, settings: &str) -> (Server, UdpHost, litenet::PeerId, Instant) {
     // A port that is free right now: bind to port 0 and let the system pick one.
     let port = std::net::UdpSocket::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap()
         .port();
-    // A config of its own (created with the defaults), listening on loopback only.
+    // A config of its own, listening on loopback only.
     let config = std::env::temp_dir().join(format!("slrusted-smoke-{port}.toml"));
-    let _ = std::fs::remove_file(&config);
+    std::fs::write(&config, settings).unwrap();
     let child = Command::new(env!("CARGO_BIN_EXE_slrusted"))
         .arg("--config")
         .arg(&config)
@@ -63,13 +57,18 @@ fn client_joins_the_server_binary() {
             "12345",
             "--data",
         ])
-        .arg(&data)
+        .arg(data)
         .stdout(Stdio::inherit())
         .stdin(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut server = Server(child);
+    let server = Server(child);
     let server_addr: SocketAddr = ([127, 0, 0, 1], port).into();
+    let (client, peer, deadline) = connect_client(server_addr);
+    (server, client, peer, deadline)
+}
+
+fn connect_client(server_addr: SocketAddr) -> (UdpHost, litenet::PeerId, Instant) {
     let mut client = UdpHost::bind("127.0.0.1:0".parse().unwrap(), Config::default()).unwrap();
 
     // Preauthentication: the first request is answered with a challenge (repeat until the
@@ -98,6 +97,292 @@ fn client_joins_the_server_binary() {
         .host
         .connect(server_addr, &request(Some((id, &bytes))))
         .unwrap();
+
+    (client, peer, deadline)
+}
+
+fn send_reliable(host: &mut litenet::Host, peer: litenet::PeerId, messages: &[Vec<u8>]) {
+    let mut batch = Batcher::new(usize::MAX);
+    for message in messages {
+        batch.add_message(message, 0.0);
+    }
+    host.send(
+        peer,
+        0,
+        DeliveryMethod::ReliableOrdered,
+        &batch.take_batch().unwrap(),
+    )
+    .unwrap();
+}
+
+fn wait_for_local_player(client: &mut UdpHost, peer: litenet::PeerId) -> u32 {
+    let mut scene = false;
+    let mut seed = false;
+    let mut sent = false;
+    let seed_id = message_id("MapGeneration.SeedSynchronizer+SeedMessage");
+    client
+        .run_until(
+            Duration::from_secs(10),
+            Duration::from_millis(5),
+            |client, event| {
+                let Event::Receive { data, .. } = event else {
+                    return None;
+                };
+                for msg in unbatch(&data).unwrap().1 {
+                    if unpack(msg).unwrap().0 == seed_id {
+                        seed = true;
+                    }
+                    match Message::decode(msg).unwrap() {
+                        Some(Message::Scene { .. }) => scene = true,
+                        Some(Message::Spawn(s)) if s.is_local_player => return Some(s.net_id),
+                        _ => {}
+                    }
+                }
+                if scene && seed && !sent {
+                    send_reliable(
+                        client,
+                        peer,
+                        &[Message::Ready.encode(), Message::AddPlayer.encode()],
+                    );
+                    sent = true;
+                }
+                None
+            },
+        )
+        .unwrap()
+        .expect("local player")
+}
+
+#[test]
+fn voice_and_transmitter_position_are_relayed_over_udp() {
+    use std::io::Write;
+
+    use mirror_proto::{NetworkWriter, pack};
+    use sl_game::{
+        fpc::write_player_id,
+        roles::role,
+        voice::{self, Channel},
+    };
+
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    if !data.join("schema/schema.json").exists() || !data.join("world/identities.json").exists() {
+        return;
+    }
+    let (mut server, mut first, peer, _) = connect(&data, "");
+    let first_id = wait_for_local_player(&mut first, peer);
+    let address = first.host.peer_addr(peer).unwrap();
+    let (mut second, second_peer, _) = connect_client(address);
+    let second_id = wait_for_local_player(&mut second, second_peer);
+    assert_ne!(first_id, second_id);
+
+    let stdin = server.0.stdin.as_mut().unwrap();
+    writeln!(stdin, "forceclass 1 FacilityGuard\nforceclass 2 ClassD").unwrap();
+    stdin.flush().unwrap();
+    let role_sync = message_id("PlayerRoles.RoleSyncInfo");
+    first
+        .run_until(Duration::from_secs(5), Duration::from_millis(5), |_, e| {
+            let Event::Receive { data, .. } = e else {
+                return None;
+            };
+            for msg in unbatch(&data).unwrap().1 {
+                let (id, payload) = unpack(msg).unwrap();
+                if id == role_sync {
+                    let mut r = NetworkReader::new(payload);
+                    if r.read_u32().unwrap() == second_id && r.read_i8().unwrap() == role::CLASS_D {
+                        return Some(());
+                    }
+                }
+            }
+            None
+        })
+        .unwrap()
+        .expect("both roles assigned");
+
+    let frame = |speaker, opus: &[u8]| {
+        let mut w = NetworkWriter::new();
+        write_player_id(&mut w, speaker);
+        w.write_u8(Channel::Radio as u8)
+            .write_u16(opus.len() as u16)
+            .write_bytes(opus);
+        pack(message_id(voice::MESSAGE), w.as_bytes())
+    };
+    // Player IDs start at one for the host, then two and three for the clients.
+    let valid = frame(2, &[0xf8, 0xff, 0xfe]);
+    send_reliable(
+        &mut first.host,
+        peer,
+        &[frame(3, &[0xf8, 0xff, 0xfd]), valid.clone()],
+    );
+    first.flush().unwrap();
+    let mut audio = false;
+    let mut position = false;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !(audio && position) && Instant::now() < deadline {
+        first.poll().unwrap();
+        while first.host.poll_event().is_some() {}
+        second.poll().unwrap();
+        while let Some(e) = second.host.poll_event() {
+            let Event::Receive { data, .. } = e else {
+                continue;
+            };
+            for msg in unbatch(&data).unwrap().1 {
+                let (id, payload) = unpack(msg).unwrap();
+                if id == message_id(voice::MESSAGE) {
+                    assert_eq!(
+                        msg, valid,
+                        "only the real speaker's radio frame is forwarded"
+                    );
+                    audio = true;
+                } else if id == message_id(voice::RADIO_POSITION) {
+                    let mut r = NetworkReader::new(payload);
+                    assert_eq!(sl_game::fpc::read_player_id(&mut r).unwrap(), 2);
+                    assert!(r.read_u8().unwrap() >= 32);
+                    assert_eq!(r.remaining(), 0);
+                    position = true;
+                }
+            }
+        }
+        first.flush().unwrap();
+        second.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        audio && position,
+        "radio audio={audio}, transmitter waypoint={position}"
+    );
+    writeln!(stdin, "quit").unwrap();
+    stdin.flush().unwrap();
+    assert!(server.0.wait().unwrap().success());
+}
+
+#[test]
+fn client_reloads_the_facility_after_a_round_on_the_same_connection() {
+    use std::io::Write;
+
+    use mirror_proto::function_hash;
+    use sl_game::{roles::role, round_end};
+
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    if !data.join("schema/schema.json").exists() || !data.join("world/identities.json").exists() {
+        return;
+    }
+    let (mut server, mut client, peer, deadline) = connect(
+        &data,
+        "[gameplay]\nend_round_on_one_player = true\nauto_round_restart_time = 5\n",
+    );
+    let seed_id = message_id("MapGeneration.SeedSynchronizer+SeedMessage");
+    let role_sync = message_id("PlayerRoles.RoleSyncInfo");
+    let restart_id = message_id("RoundRestarting.RoundRestartMessage");
+    let mut scenes = 0;
+    let mut seeds = 0;
+    let mut ready_sent = 0;
+    let mut players = Vec::new();
+    let mut class_ds = 0;
+    let (mut shown, mut dimmed, mut restart, mut not_ready) = (false, false, false, false);
+    let ready = || {
+        let mut batch = Batcher::new(usize::MAX);
+        batch.add_message(&Message::Ready.encode(), 0.0);
+        batch.add_message(&Message::AddPlayer.encode(), 0.0);
+        batch.take_batch().unwrap()
+    };
+
+    while Instant::now() < deadline && class_ds < 2 {
+        client.poll().unwrap();
+        while let Some(event) = client.host.poll_event() {
+            let data = match event {
+                Event::Receive { data, .. } => data,
+                Event::Disconnected { .. } => panic!("scene reload disconnected the client"),
+                _ => continue,
+            };
+            for msg in unbatch(&data).unwrap().1 {
+                let (id, payload) = unpack(msg).unwrap();
+                if id == seed_id {
+                    seeds += 1;
+                    assert_eq!(NetworkReader::new(payload).read_i32().unwrap(), 12345);
+                } else if id == restart_id {
+                    assert!(dimmed && !restart);
+                    assert_eq!(payload, [1]); // RoundRestartType.FastRestart
+                    restart = true;
+                    // A queued Ready/AddPlayer for the old scene cannot republish it.
+                    client
+                        .host
+                        .send(peer, 0, DeliveryMethod::ReliableOrdered, &ready())
+                        .unwrap();
+                } else if id == role_sync {
+                    let mut r = NetworkReader::new(payload);
+                    let net_id = r.read_u32().unwrap();
+                    if players.last() == Some(&net_id) && r.read_i8().unwrap() == role::CLASS_D {
+                        class_ds += 1;
+                        assert_eq!(class_ds, players.len());
+                    }
+                }
+                match Message::decode(msg).unwrap() {
+                    Some(Message::Scene { scene_name, .. }) => {
+                        assert_eq!(scene_name.as_deref(), Some("Facility"));
+                        if scenes == 1 {
+                            assert!(not_ready);
+                        }
+                        scenes += 1;
+                    }
+                    Some(Message::NotReady) => {
+                        assert!(restart);
+                        not_ready = true;
+                    }
+                    Some(Message::Spawn(spawn)) if spawn.is_local_player => {
+                        assert_eq!(ready_sent, players.len() + 1);
+                        if let Some(previous) = players.last() {
+                            assert!(spawn.net_id > *previous, "new scene gets fresh identities");
+                        }
+                        players.push(spawn.net_id);
+                        let stdin = server.0.stdin.as_mut().unwrap();
+                        writeln!(stdin, "forcestart").unwrap();
+                        stdin.flush().unwrap();
+                    }
+                    Some(Message::Rpc(call))
+                        if call.function_hash == function_hash(round_end::SHOW) =>
+                    {
+                        assert_eq!(class_ds, 1);
+                        assert!(!shown);
+                        assert_eq!(call.payload.len(), 85);
+                        assert_eq!(call.payload[64], round_end::Winner::ChaosInsurgency as u8);
+                        shown = true;
+                    }
+                    Some(Message::Rpc(call))
+                        if call.function_hash == function_hash(round_end::DIM) =>
+                    {
+                        assert!(shown && !dimmed);
+                        dimmed = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if scenes == seeds && scenes > ready_sent {
+            client
+                .host
+                .send(peer, 0, DeliveryMethod::ReliableOrdered, &ready())
+                .unwrap();
+            ready_sent += 1;
+        }
+        client.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!((scenes, seeds, players.len(), class_ds), (2, 2, 2, 2));
+    assert!(shown && dimmed && restart && not_ready);
+    let stdin = server.0.stdin.as_mut().unwrap();
+    writeln!(stdin, "quit").unwrap();
+    stdin.flush().unwrap();
+    assert!(server.0.wait().unwrap().success());
+}
+
+#[test]
+fn client_joins_the_server_binary() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    if !data.join("schema/schema.json").exists() || !data.join("world/identities.json").exists() {
+        eprintln!("skipped: extracted data missing");
+        return;
+    }
+    let (mut server, mut client, peer, deadline) = connect(&data, "");
 
     let seed_id = message_id("MapGeneration.SeedSynchronizer+SeedMessage");
     let item_data: serde_json::Value =

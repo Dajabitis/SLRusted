@@ -1,0 +1,204 @@
+//! Civilians leave the surface exit, keep eligible gear and drop it if killed later.
+
+use std::{path::Path, sync::Arc};
+
+use mirror_proto::{NetworkReader, message_id, unbatch, unpack};
+use sl_game::{
+    damage::{Attacker, DamageHandler, translation},
+    escape,
+    inventory::{Inventories, ItemData, item},
+    player::{PlayerConfig, PlayerFactory},
+    players::Players,
+    roles::role,
+    session::{Session, SessionConfig},
+    spawnpoints::{HumanRoleData, RoleSpawnpoints},
+    waypoints::Waypoints,
+};
+use sl_mapgen::{MapGenData, MapGenerator};
+use sl_net::{MirrorServer, ServerConfig, world::World};
+
+#[test]
+fn escape_changes_teams_and_death_drops_the_same_items() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let paths = [
+        "schema/schema.json",
+        "world/identities.json",
+        "world/mapgen.json",
+        "world/roles.json",
+        "world/items.json",
+    ]
+    .map(|p| root.join(p));
+    if paths.iter().any(|p| !p.exists()) {
+        return;
+    }
+    let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
+    let templates = sl_proto::Templates::load(&schema, &paths[1]).unwrap();
+    let facility = MapGenerator::new(&MapGenData::load(&paths[2]).unwrap())
+        .unwrap()
+        .generate(12345);
+    let roles: Vec<HumanRoleData> =
+        serde_json::from_str(&std::fs::read_to_string(&paths[3]).unwrap()).unwrap();
+    let items = ItemData::parse(&std::fs::read_to_string(&paths[4]).unwrap()).unwrap();
+    let db = sl_world::ItemDatabase::load(&paths[4], &paths[0]).unwrap();
+    let mut rng = rand::thread_rng();
+    let exit = [124.0, 289.0, 31.0];
+    let mut session = Session::new(
+        SessionConfig::default(),
+        schema.clone(),
+        RoleSpawnpoints::new(&roles, &facility, &mut rng),
+        Waypoints::from_net_ids(vec![(100, exit)]),
+        None,
+        20,
+    );
+    session.set_inventories(Inventories::new(items));
+    let mut pickup_templates = std::collections::HashMap::new();
+    for (&id, item) in &db.available(0) {
+        if let Some(template) = item
+            .pickup
+            .as_ref()
+            .and_then(|p| p.asset_id)
+            .and_then(|id| templates.prefabs.get(&id))
+        {
+            let weight = match item.weight {
+                sl_world::ItemWeight::Known(w) => Some(w),
+                sl_world::ItemWeight::Firearm => None,
+            };
+            session.add_pickup_template(id, template.clone(), weight);
+            pickup_templates.insert(id, template);
+        }
+    }
+
+    let mut server = MirrorServer::new(ServerConfig::default());
+    let mut world = World::new();
+    let mut players = Players::new(
+        PlayerFactory::new(schema, &templates, PlayerConfig::default(), 0).unwrap(),
+        "salt".into(),
+    );
+    players.spawn_host(&mut world, &mut server, 0.0).unwrap();
+    let ready = [(1, "Class-D".into()), (2, "Scientist".into())];
+    for (conn, role) in [(1, role::CLASS_D), (2, role::SCIENTIST)] {
+        server.on_connected(conn, 0.0);
+        players
+            .on_add_player(&mut world, &mut server, conn, 0.0)
+            .unwrap()
+            .unwrap();
+        session.on_player_added(conn);
+        session.set_role(conn, role, &players, &mut world, &mut server, 1.0, &mut rng);
+        assert!(session.teleport(conn, exit, &mut server, 1.1));
+    }
+    let inv = session.inventories_mut().unwrap();
+    inv.give(1, item::COIN, 1, &players, &mut world, &mut server, 1.2);
+    inv.give(
+        1,
+        item::ARMOR_LIGHT,
+        1,
+        &players,
+        &mut world,
+        &mut server,
+        1.2,
+    );
+    inv.give(1, item::AMMO_9, 15, &players, &mut world, &mut server, 1.2);
+    let carried = inv.items(1);
+    let coin = carried.iter().find(|(_, t)| *t == item::COIN).unwrap().0;
+    let light_armor = carried
+        .iter()
+        .find(|(_, t)| *t == item::ARMOR_LIGHT)
+        .unwrap()
+        .0;
+
+    session.update(&players, &mut world, &mut server, &ready, 10.0);
+    session.update(&players, &mut world, &mut server, &ready, 10.99);
+    assert_eq!(session.role(1).unwrap().role, role::CLASS_D);
+    assert_eq!(session.role(2).unwrap().role, role::SCIENTIST);
+    session.update(&players, &mut world, &mut server, &ready, 11.05);
+    assert_eq!(session.role(1).unwrap().role, role::CHAOS_CONSCRIPT);
+    assert_eq!(session.role(2).unwrap().role, role::NTF_SPECIALIST);
+    let inv = session.inventories().unwrap();
+    assert!(inv.items(1).contains(&(coin, item::COIN)));
+    assert_eq!(inv.reserve_ammo(1, item::AMMO_9), 15);
+    let ak = inv
+        .items(1)
+        .into_iter()
+        .find(|(_, t)| *t == item::GUN_AK)
+        .unwrap()
+        .0;
+    let original_magazine = inv.firearms.get(ak).unwrap().magazine_ammo();
+    assert!(!inv.contains_serial(light_armor));
+
+    let mut notices = Vec::new();
+    server.broadcast(11.05, |_| Vec::new());
+    while let Some(transmission) = server.poll_transmit() {
+        for message in unbatch(&transmission.data).unwrap().1 {
+            let (id, payload) = unpack(message).unwrap();
+            if id == message_id(escape::MESSAGE) {
+                let mut reader = NetworkReader::new(payload);
+                notices.push((
+                    transmission.conn,
+                    reader.read_u8().unwrap(),
+                    reader.read_u16().unwrap(),
+                ));
+                assert_eq!(reader.remaining(), 0);
+            }
+        }
+    }
+    assert_eq!(
+        notices,
+        vec![
+            (1, escape::Scenario::ClassD as u8, 11),
+            (2, escape::Scenario::Scientist as u8, 11)
+        ]
+    );
+
+    let handler = DamageHandler::scp_kill(
+        Attacker {
+            net_id: 0,
+            player_id: 0,
+            nickname: "SCP".into(),
+            role: sl_game::scp173::ROLE,
+        },
+        translation::SCP173,
+    );
+    assert!(session.kill(1, &handler, &players, &mut world, &mut server, 12.0));
+    assert_eq!(session.role(1).unwrap().role, role::SPECTATOR);
+    let inv = session.inventories().unwrap();
+    assert!(inv.items(1).is_empty());
+    assert_eq!(inv.reserve_ammo(1, item::AMMO_9), 0);
+    assert_eq!(
+        inv.firearms.get(ak).unwrap().magazine_ammo(),
+        original_magazine
+    );
+
+    let spawned = |item: i32| {
+        let template = pickup_templates[&item];
+        let (index, info) = template
+            .behaviours
+            .iter()
+            .enumerate()
+            .find_map(|(i, b)| b.sync_var_index("Info").map(|v| (i, v)))
+            .unwrap();
+        world
+            .objects()
+            .filter(move |(_, o)| o.asset_id == template.asset_id)
+            .map(move |(_, o)| {
+                let vars = &o.components[index].state().sync_vars;
+                let mut r = NetworkReader::new(vars.get(info));
+                assert_eq!(r.read_i8().unwrap() as i32, item);
+                let ammo = template.behaviours[index]
+                    .sync_var_index("SavedAmmo")
+                    .map(|v| NetworkReader::new(vars.get(v)).read_u16().unwrap());
+                (r.read_u16().unwrap(), ammo)
+            })
+    };
+    assert_eq!(
+        spawned(item::ARMOR_LIGHT).collect::<Vec<_>>(),
+        [(light_armor, None)]
+    );
+    assert_eq!(spawned(item::COIN).collect::<Vec<_>>(), [(coin, None)]);
+    assert_eq!(spawned(item::GUN_AK).collect::<Vec<_>>(), [(ak, None)]);
+    assert_eq!(
+        spawned(item::AMMO_9)
+            .map(|(_, amount)| amount)
+            .collect::<Vec<_>>(),
+        [Some(15)]
+    );
+}

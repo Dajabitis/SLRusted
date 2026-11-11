@@ -11,7 +11,7 @@ use sl_net::{ConnectionId, MirrorServer};
 use sl_proto::{ObjectTemplate, Templates};
 
 use crate::fpc::write_player_id;
-use crate::geometry::{add, multiply, yaw_rotation};
+use crate::geometry::{add, multiply, scale, yaw_rotation};
 use crate::objects::instantiate;
 use crate::spawnpoints::{HumanRoleData, RagdollPrefabData, base_role};
 use crate::waypoints::Waypoints;
@@ -23,6 +23,7 @@ pub const DAMAGE_INDICATOR: &str =
 /// `DamageHandlers.DefinedConstructors` indices.
 const FIREARM_DAMAGE_HANDLER: u8 = 1;
 const SCP_DAMAGE_HANDLER: u8 = 4;
+const EXPLOSION_DAMAGE_HANDLER: u8 = 9;
 /// `SpectatorSpawnReason.KilledByPlayer`.
 const KILLED_BY_PLAYER: u8 = 1;
 /// `HitmarkerType.Regular`.
@@ -67,7 +68,12 @@ pub struct Attacker {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
     /// `ScpDamageHandler` with its `DeathTranslation.Id`.
-    Scp { translation: u8 },
+    Scp {
+        translation: u8,
+    },
+    Explosion {
+        force: [f32; 3],
+    },
     /// `FirearmDamageHandler`.
     Firearm {
         weapon: i32,
@@ -113,14 +119,19 @@ impl DamageHandler {
         w.write_u8(match self.kind {
             Kind::Scp { .. } => SCP_DAMAGE_HANDLER,
             Kind::Firearm { .. } => FIREARM_DAMAGE_HANDLER,
+            Kind::Explosion { .. } => EXPLOSION_DAMAGE_HANDLER,
         });
         // StartVelocity.y = Max(y, 0).
-        let v = [velocity[0], velocity[1].max(0.0), velocity[2]];
+        let mut v = [velocity[0], velocity[1].max(0.0), velocity[2]];
+        if let Kind::Explosion { force } = self.kind {
+            v = add(v, scale(force, 1.3));
+        }
         for c in v {
             w.write_i16((c * 100.0).round_ties_even().clamp(-32768.0, 32767.0) as i16);
         }
         write_player_id(w, self.attacker.player_id);
         match &self.kind {
+            Kind::Explosion { .. } => {}
             Kind::Scp { translation } => {
                 w.write_u8(*translation);
             }
@@ -300,7 +311,7 @@ pub enum Outcome {
 }
 
 /// `BodyArmorUtils.ProcessDamage`.
-fn armored(efficacy: i32, damage: f32, penetration_percent: i32) -> f32 {
+pub(crate) fn armored(efficacy: i32, damage: f32, penetration_percent: i32) -> f32 {
     let e = efficacy as f32 / 100.0;
     let p = penetration_percent as f32 / 100.0;
     damage * (1.0 - e * (1.0 - p))
@@ -324,9 +335,11 @@ pub fn apply_damage(
     if let Kind::Firearm { hitbox, .. } = &handler.kind {
         handler.damage *= hitbox.multiplier();
     }
-    // AttackerDamageHandler.ProcessDamage: no self damage, friendly fire scaled.
+    // AttackerDamageHandler.ProcessDamage: explosions allow self damage.
     if victim.is_attacker {
-        handler.damage = 0.0;
+        if !matches!(handler.kind, Kind::Explosion { .. }) {
+            handler.damage = 0.0;
+        }
     } else if !victim.enemy {
         handler.damage *= ff_multiplier;
     }

@@ -80,7 +80,7 @@ fn ammo_partial_collection_and_armor_changes_conserve_items_and_ammunition() {
             PlayerRole {
                 role: 1,
                 position: [0.0; 3],
-                yaw: 0.0,
+                ..PlayerRole::default()
             },
         );
     }

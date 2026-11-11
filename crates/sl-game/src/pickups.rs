@@ -148,6 +148,37 @@ impl Searches {
         self.catalog.insert(item_type, (template, weight));
     }
 
+    /// `InventoryItemProvider.SpawnPreviousInventoryPickups`: armor stays on the ground.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn reclaim_after_escape(
+        &mut self,
+        conn: ConnectionId,
+        net_id: u32,
+        inventories: &mut Inventories,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let Some(pickup) = self.pickups.get(&net_id) else {
+            return;
+        };
+        if !inventories.is_armor(pickup.item)
+            && inventories.collect(
+                conn,
+                pickup.serial,
+                pickup.item,
+                players,
+                world,
+                server,
+                now,
+            )
+        {
+            self.pickups.remove(&net_id);
+            world.destroy(server, net_id, now);
+        }
+    }
+
     pub fn template(&self, item_type: i32) -> Option<&(ObjectTemplate, Option<f32>)> {
         self.catalog.get(&item_type)
     }

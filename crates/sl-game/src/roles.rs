@@ -21,6 +21,7 @@ pub mod role {
     pub const NTF_SPECIALIST: i8 = 4;
     pub const SCIENTIST: i8 = 6;
     pub const CHAOS_CONSCRIPT: i8 = 8;
+    pub const SCP_049_2: i8 = 10;
     pub const NTF_SERGEANT: i8 = 11;
     pub const NTF_CAPTAIN: i8 = 12;
     pub const NTF_PRIVATE: i8 = 13;
@@ -36,8 +37,12 @@ pub mod role {
 pub mod team {
     pub const SCPS: u8 = 0;
     pub const FOUNDATION_FORCES: u8 = 1;
+    pub const CHAOS_INSURGENCY: u8 = 2;
     pub const SCIENTISTS: u8 = 3;
     pub const CLASS_D: u8 = 4;
+    pub const DEAD: u8 = 5;
+    pub const OTHER_ALIVE: u8 = 6;
+    pub const FLAMINGOS: u8 = 7;
 }
 
 /// `RoleTypeId` names, by value from -1 (None) on.
@@ -160,6 +165,8 @@ pub struct PlayerRole {
     pub position: [f32; 3],
     /// `FpcMouseLook.CurrentHorizontal`, degrees.
     pub yaw: f32,
+    /// `HumanRole.UnitNameId`, assigned when the role is set.
+    pub unit_name_id: u8,
 }
 
 impl Default for PlayerRole {
@@ -168,6 +175,7 @@ impl Default for PlayerRole {
             role: role::NONE,
             position: [0.0; 3],
             yaw: 0.0,
+            unit_name_id: 0,
         }
     }
 }
@@ -202,9 +210,9 @@ pub fn write_role_sync(
     w.write_u32(target_net_id).write_i8(r.role);
     match r.role {
         x if is_human(x) || is_scp(x) => {
-            // HumanRole: Foundation Forces carry a unit name id (0 at round start).
+            // HumanRole: Foundation Forces carry a unit name id.
             if uses_unit_names(r.role) {
-                w.write_u8(0);
+                w.write_u8(r.unit_name_id);
             }
             // FpcStandardRoleBase.WritePublicSpawnData.
             waypoints.relative(r.position).write(w);
@@ -405,6 +413,7 @@ mod tests {
                 role: role::CLASS_D,
                 position: [1.0, 0.0, 0.0],
                 yaw: 180.0,
+                unit_name_id: 0,
             },
             false,
             &w,

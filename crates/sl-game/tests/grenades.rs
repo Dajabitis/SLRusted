@@ -1,0 +1,300 @@
+//! Exercise throw requests, the pickup wire state, timed detonation and cover.
+
+use std::{path::Path, sync::Arc};
+
+use mirror_proto::{
+    Message, NetworkReader, NetworkWriter, function_hash, message_id, unbatch, unpack,
+};
+use sl_game::{
+    grenades,
+    inventory::{Inventories, ItemData, item},
+    player::{PlayerConfig, PlayerFactory},
+    players::Players,
+    roles::role,
+    session::{Session, SessionConfig},
+    spawnpoints::{HumanRoleData, RoleSpawnpoints},
+    waypoints::{RelativePosition, Waypoints},
+};
+use sl_mapgen::{MapGenData, MapGenerator};
+use sl_net::{MirrorServer, ServerConfig, world::World};
+use sl_physics::{Layers, PhysicsWorld, Shape, math::Affine};
+
+fn request(serial: u16, action: u8, pose: RelativePosition) -> Vec<u8> {
+    let mut w = NetworkWriter::new();
+    w.write_u16(serial).write_u8(action);
+    if matches!(action, 1 | 2) {
+        w.write_bytes(&[0, 0, 0, 127]);
+        pose.write(&mut w);
+        for _ in 0..3 {
+            w.write_f32(0.0);
+        }
+    }
+    w.into_bytes()
+}
+
+#[test]
+fn priming_bouncing_cover_and_fuses() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let paths = [
+        "schema/schema.json",
+        "world/identities.json",
+        "world/mapgen.json",
+        "world/roles.json",
+        "world/items.json",
+    ]
+    .map(|p| root.join(p));
+    if paths.iter().any(|p| !p.exists()) {
+        return;
+    }
+    let items_json = std::fs::read_to_string(&paths[4]).unwrap();
+    // Existing extractions remain usable. Run the current asset extractor for this fixture.
+    if !items_json.contains("\"throwable\"") {
+        return;
+    }
+    let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
+    let templates = sl_proto::Templates::load(&schema, &paths[1]).unwrap();
+    let facility = MapGenerator::new(&MapGenData::load(&paths[2]).unwrap())
+        .unwrap()
+        .generate(12345);
+    let roles: Vec<HumanRoleData> =
+        serde_json::from_str(&std::fs::read_to_string(&paths[3]).unwrap()).unwrap();
+    let items = ItemData::parse(&items_json).unwrap();
+    let mut rng = rand::thread_rng();
+    let waypoints = Waypoints::from_net_ids(vec![(100, [0.0; 3])]);
+    let mut session = Session::new(
+        SessionConfig::default(),
+        schema.clone(),
+        RoleSpawnpoints::new(&roles, &facility, &mut rng),
+        waypoints.clone(),
+        None,
+        20,
+    );
+    session.set_inventories(Inventories::new(items));
+    assert_eq!(session.set_grenade_templates(&templates), 2);
+    let layers = Layers {
+        names: vec!["Default".into(), "Grenade".into()],
+        collision_matrix: vec![3, 3],
+    };
+    let floor = Affine([
+        [100.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, -0.5],
+        [0.0, 0.0, 100.0, 0.0],
+    ]);
+    let wall = Affine([
+        [0.4, 0.0, 0.0, 1.5],
+        [0.0, 5.0, 0.0, 2.5],
+        [0.0, 0.0, 30.0, 0.0],
+    ]);
+    session.set_physics(PhysicsWorld::new(
+        layers,
+        vec![],
+        vec![
+            (Shape::Box, floor, 0, false, 0),
+            (Shape::Box, wall, 0, false, 0),
+        ],
+    ));
+    let mut server = MirrorServer::new(ServerConfig::default());
+    let mut world = World::new();
+    let mut players = Players::new(
+        PlayerFactory::new(schema, &templates, PlayerConfig::default(), 0).unwrap(),
+        "salt".into(),
+    );
+    players.spawn_host(&mut world, &mut server, 0.0).unwrap();
+    for (conn, role, position) in [
+        (1, role::CLASS_D, [0.0, 1.0, 0.0]),
+        (2, role::SCIENTIST, [0.0, 1.0, 6.0]),
+        (3, role::SCIENTIST, [3.0, 1.0, 6.0]),
+        (4, role::CLASS_D, [0.5, 1.0, 6.0]),
+    ] {
+        server.on_connected(conn, 0.0);
+        world.on_ready(&mut server, conn, 0.0);
+        players
+            .on_add_player(&mut world, &mut server, conn, 0.0)
+            .unwrap()
+            .unwrap();
+        session.on_player_added(conn);
+        session.set_role(conn, role, &players, &mut world, &mut server, 0.0, &mut rng);
+        assert!(session.teleport(conn, position, &mut server, 0.0));
+    }
+    let grenade_id = |world: &World, prefab| {
+        let asset = templates
+            .prefabs
+            .values()
+            .find(|t| t.object == prefab)
+            .unwrap()
+            .asset_id;
+        world
+            .objects()
+            .find(|(_, o)| o.asset_id == asset)
+            .map(|(id, _)| id)
+    };
+    let intensity = |world: &World, conn, script| {
+        let component = players
+            .factory
+            .component_index("PlayerEffectsController")
+            .unwrap() as usize;
+        let index = players.factory.effect_index(script).unwrap();
+        world
+            .get(players.get(conn).unwrap().net_id)
+            .unwrap()
+            .components[component]
+            .state()
+            .lists[0]
+            .items()[index][0]
+    };
+    let pose = waypoints.relative([0.0, 1.6, 0.0]);
+    let send = |session: &mut Session,
+                world: &mut World,
+                server: &mut MirrorServer,
+                conn,
+                serial,
+                action,
+                now| {
+        assert!(session.on_throwable(
+            conn,
+            &request(serial, action, pose),
+            &players,
+            world,
+            server,
+            now
+        ));
+    };
+    let give_and_select =
+        |session: &mut Session, world: &mut World, server: &mut MirrorServer, item, now| {
+            let inv = session.inventories_mut().unwrap();
+            inv.give(1, item, 1, &players, world, server, now);
+            let serial = inv
+                .items(1)
+                .into_iter()
+                .find(|&(_, t)| t == item)
+                .unwrap()
+                .0;
+            assert!(
+                inv.select(1, &serial.to_le_bytes(), &players, world)
+                    .is_some()
+            );
+            serial
+        };
+
+    let flash = give_and_select(
+        &mut session,
+        &mut world,
+        &mut server,
+        item::GRENADE_FLASH,
+        0.1,
+    );
+    send(&mut session, &mut world, &mut server, 2, flash, 0, 0.2);
+    send(&mut session, &mut world, &mut server, 1, flash, 1, 0.3);
+    assert!(grenade_id(&world, "FlashbangProjectile").is_none());
+    send(&mut session, &mut world, &mut server, 1, flash, 0, 1.0);
+    send(&mut session, &mut world, &mut server, 1, flash, 1, 1.4);
+    assert!(grenade_id(&world, "FlashbangProjectile").is_none());
+    send(&mut session, &mut world, &mut server, 1, flash, 3, 2.0);
+    assert!(
+        session
+            .inventories_mut()
+            .unwrap()
+            .select(1, &[0, 0], &players, &mut world)
+            .is_none()
+    );
+    session.update(&players, &mut world, &mut server, &[], 3.7);
+    assert!(
+        session
+            .inventories()
+            .unwrap()
+            .items(1)
+            .contains(&(flash, item::GRENADE_FLASH))
+    );
+    assert!(
+        session
+            .inventories_mut()
+            .unwrap()
+            .select(1, &[0, 0], &players, &mut world)
+            .is_some()
+    );
+    assert!(
+        session
+            .inventories_mut()
+            .unwrap()
+            .select(1, &flash.to_le_bytes(), &players, &mut world)
+            .is_some()
+    );
+
+    send(&mut session, &mut world, &mut server, 1, flash, 0, 4.0);
+    send(&mut session, &mut world, &mut server, 1, flash, 1, 5.0);
+    let flash_id = grenade_id(&world, "FlashbangProjectile").unwrap();
+    send(&mut session, &mut world, &mut server, 1, flash, 2, 5.1);
+    assert_eq!(grenade_id(&world, "FlashbangProjectile"), Some(flash_id));
+    let origin = world.get(flash_id).unwrap().position;
+    assert!(origin[1] > 1.0 && origin[1] < 2.0);
+    session.update(&players, &mut world, &mut server, &[], 5.5);
+    assert!(world.get(flash_id).unwrap().position[2] > 1.0);
+    session.update(&players, &mut world, &mut server, &[], 6.0);
+    assert!(session.inventories().unwrap().items(1).is_empty());
+    session.update(&players, &mut world, &mut server, &[], 7.79);
+    let flash_pos = world.get(flash_id).unwrap().position;
+    assert!(
+        flash_pos[1] >= 0.0,
+        "flashbang bounced on the floor: {flash_pos:?}"
+    );
+    assert!(session.teleport(2, [0.0, 1.0, flash_pos[2] - 1.0], &mut server, 7.79));
+    assert!(session.teleport(3, [3.0, 1.0, flash_pos[2] - 1.0], &mut server, 7.79));
+    assert!(session.teleport(4, [0.5, 1.0, flash_pos[2] - 1.0], &mut server, 7.79));
+    session.update(&players, &mut world, &mut server, &[], 7.81);
+    assert!(world.get(flash_id).is_none());
+    assert_eq!(intensity(&world, 2, "CustomPlayerEffects.Flashed"), 1);
+    assert_eq!(intensity(&world, 2, "CustomPlayerEffects.Deafened"), 1);
+    assert_eq!(intensity(&world, 3, "CustomPlayerEffects.Flashed"), 0);
+    assert_eq!(intensity(&world, 4, "CustomPlayerEffects.Flashed"), 0);
+    assert_eq!(session.health(2).unwrap().health, 100.0);
+    session.update(&players, &mut world, &mut server, &[], 14.0);
+    assert_eq!(intensity(&world, 2, "CustomPlayerEffects.Flashed"), 0);
+
+    let he = give_and_select(
+        &mut session,
+        &mut world,
+        &mut server,
+        item::GRENADE_HE,
+        15.0,
+    );
+    send(&mut session, &mut world, &mut server, 1, he, 0, 15.0);
+    send(&mut session, &mut world, &mut server, 1, he, 1, 16.0);
+    let he_id = grenade_id(&world, "HegProjectile").unwrap();
+    session.update(&players, &mut world, &mut server, &[], 19.49);
+    let he_pos = world.get(he_id).unwrap().position;
+    assert!(he_pos[1] >= 0.0, "HE bounced on the floor: {he_pos:?}");
+    assert!(session.teleport(2, [0.0, 1.0, he_pos[2] - 1.0], &mut server, 19.49));
+    assert!(session.teleport(3, [3.0, 1.0, he_pos[2] - 1.0], &mut server, 19.49));
+    assert!(session.teleport(4, [0.5, 1.0, he_pos[2] - 1.0], &mut server, 19.49));
+    session.update(&players, &mut world, &mut server, &[], 19.51);
+    assert!(world.get(he_id).is_none());
+    assert_eq!(session.role(2).unwrap().role, role::SPECTATOR);
+    assert_eq!(session.health(3).unwrap().health, 100.0);
+    assert_eq!(session.health(4).unwrap().health, 100.0);
+
+    server.broadcast(19.52, |_| Vec::new());
+    let mut blasts = Vec::new();
+    let mut snapshots = 0;
+    while let Some(tx) = server.poll_transmit() {
+        if tx.conn != 3 {
+            continue;
+        }
+        for message in unbatch(&tx.data).unwrap().1 {
+            let (id, payload) = unpack(message).unwrap();
+            if id == message_id(grenades::EXPLOSION) {
+                let mut r = NetworkReader::new(payload);
+                blasts.push(r.read_u8().unwrap());
+                let rel = RelativePosition::read(&mut r).unwrap();
+                assert_eq!(rel.waypoint, pose.waypoint);
+                assert_eq!(r.remaining(), 0);
+            }
+            if let Ok(Some(Message::Rpc(call))) = Message::decode(message)
+                && call.function_hash == function_hash(grenades::PHYSICS_RPC)
+            {
+                snapshots += 1;
+            }
+        }
+    }
+    assert_eq!(blasts, [item::GRENADE_FLASH as u8, item::GRENADE_HE as u8]);
+    assert!(snapshots >= 3);
+}

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use litenet::Config as TransportConfig;
-use mirror_proto::{NetworkWriter, function_hash, message_id, pack};
+use mirror_proto::{function_hash, message_id, pack};
 use rand::Rng;
 use sl_auth::auth::random_string;
 use sl_auth::central::{
@@ -47,11 +47,16 @@ use sl_mapgen::{MapGenData, MapGenerator};
 use sl_net::driver::{NetDriver, NetHandler, RequestAnswer};
 use sl_net::server::RELIABLE;
 use sl_net::world::World;
-use sl_net::{ConnectionId, ServerConfig, ServerEvent};
+use sl_net::{ConnectionId, MirrorServer, ServerConfig, ServerEvent};
 use sl_physics::data::ColliderFile;
 use sl_proto::{Schema, Templates};
 
 const SEED_MESSAGE: &str = "MapGeneration.SeedSynchronizer+SeedMessage";
+const ROUND_RESTART_MESSAGE: &str = "RoundRestarting.RoundRestartMessage";
+// RoundRestartType.FastRestart has no fields after the type byte.
+const FAST_RESTART: u8 = 1;
+/// `CustomNetworkManager.FastRestartDelay`.
+const FAST_RESTART_DELAY: f64 = 3.2;
 const USAGE: &str =
     "usage: slrusted [--config FILE] [--bind IP] [--port N] [--data DIR] [--seed N] [--slots N] \
 [--tickrate N] [--title TEXT] [--offline]
@@ -72,6 +77,21 @@ fn find_player(
             .copied()
             .find(|c| players.get(*c).is_some_and(|h| h.player_id == n))
     })
+}
+
+fn round_seed(config: &Config) -> i32 {
+    config
+        .seed()
+        .unwrap_or_else(|| rand::thread_rng().gen_range(1..i32::MAX))
+}
+
+fn send_seed(server: &mut MirrorServer, conn: ConnectionId, seed: i32, now: f64) {
+    server.send_packed(
+        conn,
+        &pack(message_id(SEED_MESSAGE), &seed.to_le_bytes()),
+        RELIABLE,
+        now,
+    );
 }
 
 /// Builds the collision world in the background (it takes a moment); it arrives on the channel.
@@ -313,6 +333,232 @@ fn main() {
     }
 }
 
+struct RoundScene {
+    players: Players,
+    session: Session,
+    doors: Doors,
+    distribution: Distribution,
+    collisions: Option<mpsc::Receiver<sl_physics::PhysicsWorld>>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_round(
+    config: &Config,
+    schema: &Arc<Schema>,
+    templates: &Templates,
+    mapgen: &MapGenData,
+    world: &mut World,
+    server: &mut MirrorServer,
+    seed: i32,
+    now: f64,
+) -> Result<RoundScene, Box<dyn Error>> {
+    let scene_config = SceneConfig {
+        player_list_title: config.lobby.player_list_title.clone(),
+    };
+    let scene = spawn_scene_objects(schema, &templates.scene, &scene_config, world, server, now)?;
+    log(format!("spawned {} scene objects", scene.len()));
+
+    // The facility: the client generates the same rooms from the seed; the server spawns their
+    // networked objects and the room connectors.
+    let facility = MapGenerator::new(mapgen)?.generate(seed);
+    for warning in &facility.warnings {
+        log(format!("map generation: {warning}"));
+    }
+    let (mut map, missing) = map_objects(&facility, templates);
+    for m in &missing {
+        log(format!("WARNING: no template for map object {m}"));
+    }
+    let mut door_id_clock = 0;
+    apply_spawn_state(schema, &mut map, &mut door_id_clock)?;
+    let map_count = map.len();
+    let mut anchors = Vec::new();
+    let mut doors = Doors::new(schema.clone());
+    // (prefab instance, identity path) -> net id, for the door panels of the collision world.
+    let mut owners: HashMap<(usize, String), u32> = HashMap::new();
+    let mut elevators = match ElevatorData::load(&config.world.data.join("world/elevators.json")) {
+        Ok(data) => Elevators::new(data),
+        Err(e) => {
+            log(format!("no elevators ({e}): re-run tools/asset-extract"));
+            Elevators::default()
+        }
+    };
+    for o in map {
+        let owner_key = (o.instance, o.path.clone());
+        let has_waypoint = o.template.net_id_waypoint;
+        let position = o.world_position;
+        let net_id = world.spawn(server, o.object, None, now);
+        owners.insert(owner_key, net_id);
+        doors.add(net_id, &o.template, o.world_position, o.world_rotation);
+        elevators.add_door(net_id, &o.template, o.world_position, o.world_rotation);
+        if has_waypoint {
+            anchors.push((net_id, position));
+        }
+    }
+    doors.initialize_airlocks(world, &owners);
+    let waypoints = Waypoints::from_net_ids(anchors);
+    // ElevatorManager.SpawnAllChambers, once the map is generated.
+    for w in elevators.spawn_chambers(
+        schema,
+        templates,
+        world,
+        server,
+        &mut rand::thread_rng(),
+        now,
+    ) {
+        log(format!("WARNING: {w}"));
+    }
+    log(format!("{} elevator chambers", elevators.chamber_count()));
+    log(format!(
+        "generated {} rooms, spawned {map_count} map objects",
+        facility.rooms.len()
+    ));
+
+    let player_config = PlayerConfig {
+        slots: config.network.slots,
+        ..Default::default()
+    };
+    let factory = PlayerFactory::new(schema.clone(), templates, player_config, 0)?;
+    let server_random = random_string(32);
+    log(format!("generated random salt: {server_random}"));
+    let mut players = Players::new(factory, server_random);
+    players.spawn_host(world, server, now)?;
+
+    let roles: Vec<HumanRoleData> = serde_json::from_str(&std::fs::read_to_string(
+        config.world.data.join("world/roles.json"),
+    )?)?;
+    let spawnpoints = RoleSpawnpoints::new(&roles, &facility, &mut rand::thread_rng());
+    let round_start = templates
+        .scene
+        .iter()
+        .zip(&scene)
+        .find(|(t, _)| t.behaviour_index("GameCore.RoundStart").is_some())
+        .map(|(t, id)| (*id, t.clone()));
+    log(format!(
+        "{} relative positioning waypoints",
+        waypoints.len()
+    ));
+    let mut session = Session::new(
+        SessionConfig {
+            team_queue: config.roles.team_queue.clone(),
+            allow_scp_overflow: config.roles.allow_scp_overflow,
+            lobby_waiting_time: config.lobby.waiting_time,
+            late_join_time: config.roles.late_join_time,
+            friendly_fire_multiplier: config.gameplay.effective_friendly_fire(),
+            end_round_on_one_player: config.gameplay.end_round_on_one_player,
+            auto_round_restart_time: config.gameplay.auto_round_restart_time,
+            keep_items_after_escaping: config.gameplay.keep_items_after_escaping,
+        },
+        schema.clone(),
+        spawnpoints,
+        waypoints,
+        round_start,
+        config.network.slots as usize,
+    );
+    session.set_tickrate(config.network.tickrate);
+    if let Some((template, &id)) = templates
+        .scene
+        .iter()
+        .zip(&scene)
+        .find(|(t, _)| t.behaviour_index(sl_game::round_end::COMPONENT).is_some())
+    {
+        session.set_round_summary(id, template.clone(), now);
+    }
+    session.set_elevators(elevators);
+    let item_data = ItemData::parse(&std::fs::read_to_string(
+        config.world.data.join("world/items.json"),
+    )?)?;
+    log(format!(
+        "{} keycards, {} firearms",
+        item_data.keycard_permissions.len(),
+        item_data.firearms.len()
+    ));
+    let inventories = Inventories::new(item_data);
+    let db = sl_world::ItemDatabase::load(
+        config.world.data.join("world/items.json"),
+        config.world.data.join("schema/schema.json"),
+    )?;
+    let available = db.available(0);
+    for (&item_type, item) in &available {
+        if let Some(t) = item
+            .pickup
+            .as_ref()
+            .and_then(|p| p.asset_id)
+            .and_then(|a| templates.prefabs.get(&a))
+        {
+            let weight = match item.weight {
+                sl_world::ItemWeight::Known(w) => Some(w),
+                sl_world::ItemWeight::Firearm => None,
+            };
+            session.add_pickup_template(item_type, t.clone(), weight);
+        }
+    }
+    session.set_inventories(inventories);
+    log(format!(
+        "{} throwable grenades",
+        session.set_grenade_templates(templates)
+    ));
+    // The distributors: structures (lockers, pedestals, wall medkits, generators, workstations),
+    // locker contents and floor items. They run on UnityEngine.Random in the game, not the seed.
+    let mut rng = sl_mapgen::DotNetRandom::new(rand::random());
+    let structures = sl_mapgen::distribute_structures(mapgen, &facility, &mut rng)?;
+    let contents = sl_mapgen::fill_lockers(
+        &sl_mapgen::locker_instances(mapgen, &facility, &structures),
+        &available,
+        &mut rng,
+    );
+    let floor = sl_mapgen::distribute_items(mapgen, &facility, &available, &mut rng);
+    let mut distribution =
+        Distribution::new(structures, contents, door_names(mapgen, &facility, &owners));
+    let in_rooms = distribution.add_room_lockers(
+        mapgen,
+        &facility,
+        templates,
+        &owners,
+        &mut session,
+        world,
+        server,
+        now,
+    );
+    let placed = distribution.spawn(
+        mapgen,
+        schema,
+        templates,
+        floor,
+        &mut session,
+        world,
+        server,
+        now,
+    );
+    for w in std::mem::take(&mut distribution.warnings) {
+        log(format!("WARNING: {w}"));
+    }
+    log(format!(
+        "spawned {} structures, {} lockers ({} in rooms), {} pickups; {} wait for their doors",
+        placed.structures,
+        placed.lockers + in_rooms.lockers,
+        in_rooms.lockers,
+        placed.pickups + in_rooms.pickups,
+        placed.waiting
+    ));
+    match Scp173Params::from_roles(&roles) {
+        Some(p) => session.set_scp173(p),
+        None => log("roles.json has no SCP-173 subroutines: re-run tools/asset-extract"),
+    }
+    session.set_ragdolls(Ragdolls::new(&roles, templates));
+    let collisions = load_collisions(
+        config.world.data.join("world/colliders.json"),
+        facility,
+        owners,
+    );
+    Ok(RoundScene {
+        players,
+        session,
+        doors,
+        distribution,
+        collisions,
+    })
+}
+
 fn run() -> Result<(), Box<dyn Error>> {
     let config = load_config()?;
     log(format!("slrusted {}", env!("CARGO_PKG_VERSION")));
@@ -351,9 +597,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         log("offline mode: players are not authenticated");
     }
 
-    let seed = config
-        .seed()
-        .unwrap_or_else(|| rand::thread_rng().gen_range(1..i32::MAX));
+    let mut seed = round_seed(&config);
     log(format!("map seed {seed}"));
 
     let bind = config.bind_address();
@@ -367,202 +611,25 @@ fn run() -> Result<(), Box<dyn Error>> {
         driver.mirror.register(id);
     }
 
-    let scene_config = SceneConfig {
-        player_list_title: config.lobby.player_list_title.clone(),
-    };
+    let mapgen = MapGenData::load(config.world.data.join("world/mapgen.json"))?;
     let mut world = World::new();
     let now = driver.now();
-    let scene = spawn_scene_objects(
+    let RoundScene {
+        mut players,
+        mut session,
+        mut doors,
+        mut distribution,
+        mut collisions,
+    } = build_round(
+        &config,
         &schema,
-        &templates.scene,
-        &scene_config,
+        &templates,
+        &mapgen,
         &mut world,
         &mut driver.mirror,
+        seed,
         now,
     )?;
-    log(format!("spawned {} scene objects", scene.len()));
-
-    // The facility: the client generates the same rooms from the seed; the server spawns their
-    // networked objects and the room connectors.
-    let mapgen = MapGenData::load(config.world.data.join("world/mapgen.json"))?;
-    let facility = MapGenerator::new(&mapgen)?.generate(seed);
-    for warning in &facility.warnings {
-        log(format!("map generation: {warning}"));
-    }
-    let (mut map, missing) = map_objects(&facility, &templates);
-    for m in &missing {
-        log(format!("WARNING: no template for map object {m}"));
-    }
-    let mut door_id_clock = 0;
-    apply_spawn_state(&schema, &mut map, &mut door_id_clock)?;
-    let map_count = map.len();
-    let mut anchors = Vec::new();
-    let mut doors = Doors::new(schema.clone());
-    // (prefab instance, identity path) -> net id, for the door panels of the collision world.
-    let mut owners: HashMap<(usize, String), u32> = HashMap::new();
-    let mut elevators = match ElevatorData::load(&config.world.data.join("world/elevators.json")) {
-        Ok(data) => Elevators::new(data),
-        Err(e) => {
-            log(format!("no elevators ({e}): re-run tools/asset-extract"));
-            Elevators::default()
-        }
-    };
-    for o in map {
-        let owner_key = (o.instance, o.path.clone());
-        let has_waypoint = o.template.net_id_waypoint;
-        let position = o.world_position;
-        let net_id = world.spawn(&mut driver.mirror, o.object, None, now);
-        owners.insert(owner_key, net_id);
-        doors.add(net_id, &o.template, o.world_position, o.world_rotation);
-        elevators.add_door(net_id, &o.template, o.world_position, o.world_rotation);
-        if has_waypoint {
-            anchors.push((net_id, position));
-        }
-    }
-    doors.initialize_airlocks(&mut world, &owners);
-    let waypoints = Waypoints::from_net_ids(anchors);
-    // ElevatorManager.SpawnAllChambers, once the map is generated.
-    for w in elevators.spawn_chambers(
-        &schema,
-        &templates,
-        &mut world,
-        &mut driver.mirror,
-        &mut rand::thread_rng(),
-        now,
-    ) {
-        log(format!("WARNING: {w}"));
-    }
-    log(format!("{} elevator chambers", elevators.chamber_count()));
-    log(format!(
-        "generated {} rooms, spawned {map_count} map objects",
-        facility.rooms.len()
-    ));
-
-    let player_config = PlayerConfig {
-        slots: config.network.slots,
-        ..Default::default()
-    };
-    let factory = PlayerFactory::new(schema.clone(), &templates, player_config, 0)?;
-    let server_random = random_string(32);
-    log(format!("generated random salt: {server_random}"));
-    let mut players = Players::new(factory, server_random);
-    players.spawn_host(&mut world, &mut driver.mirror, now)?;
-
-    let roles: Vec<HumanRoleData> = serde_json::from_str(&std::fs::read_to_string(
-        config.world.data.join("world/roles.json"),
-    )?)?;
-    let spawnpoints = RoleSpawnpoints::new(&roles, &facility, &mut rand::thread_rng());
-    let round_start = templates
-        .scene
-        .iter()
-        .zip(&scene)
-        .find(|(t, _)| t.behaviour_index("GameCore.RoundStart").is_some())
-        .map(|(t, id)| (*id, t.clone()));
-    log(format!(
-        "{} relative positioning waypoints",
-        waypoints.len()
-    ));
-    let mut session = Session::new(
-        SessionConfig {
-            team_queue: config.roles.team_queue.clone(),
-            allow_scp_overflow: config.roles.allow_scp_overflow,
-            lobby_waiting_time: config.lobby.waiting_time,
-            late_join_time: config.roles.late_join_time,
-            friendly_fire_multiplier: config.gameplay.effective_friendly_fire(),
-        },
-        schema.clone(),
-        spawnpoints,
-        waypoints,
-        round_start,
-        config.network.slots as usize,
-    );
-    session.set_tickrate(config.network.tickrate);
-    session.set_elevators(elevators);
-    let item_data = ItemData::parse(&std::fs::read_to_string(
-        config.world.data.join("world/items.json"),
-    )?)?;
-    log(format!(
-        "{} keycards, {} firearms",
-        item_data.keycard_permissions.len(),
-        item_data.firearms.len()
-    ));
-    let inventories = Inventories::new(item_data);
-    let db = sl_world::ItemDatabase::load(
-        config.world.data.join("world/items.json"),
-        config.world.data.join("schema/schema.json"),
-    )?;
-    let available = db.available(0);
-    for (&item_type, item) in &available {
-        if let Some(t) = item
-            .pickup
-            .as_ref()
-            .and_then(|p| p.asset_id)
-            .and_then(|a| templates.prefabs.get(&a))
-        {
-            let weight = match item.weight {
-                sl_world::ItemWeight::Known(w) => Some(w),
-                sl_world::ItemWeight::Firearm => None,
-            };
-            session.add_pickup_template(item_type, t.clone(), weight);
-        }
-    }
-    session.set_inventories(inventories);
-    // The distributors: structures (lockers, pedestals, wall medkits, generators, workstations),
-    // locker contents and floor items. They run on UnityEngine.Random in the game, not the seed.
-    let mut rng = sl_mapgen::DotNetRandom::new(rand::random());
-    let structures = sl_mapgen::distribute_structures(&mapgen, &facility, &mut rng)?;
-    let contents = sl_mapgen::fill_lockers(
-        &sl_mapgen::locker_instances(&mapgen, &facility, &structures),
-        &available,
-        &mut rng,
-    );
-    let floor = sl_mapgen::distribute_items(&mapgen, &facility, &available, &mut rng);
-    let mut distribution = Distribution::new(
-        structures,
-        contents,
-        door_names(&mapgen, &facility, &owners),
-    );
-    let in_rooms = distribution.add_room_lockers(
-        &mapgen,
-        &facility,
-        &templates,
-        &owners,
-        &mut session,
-        &mut world,
-        &mut driver.mirror,
-        now,
-    );
-    let placed = distribution.spawn(
-        &mapgen,
-        &schema,
-        &templates,
-        floor,
-        &mut session,
-        &mut world,
-        &mut driver.mirror,
-        now,
-    );
-    for w in std::mem::take(&mut distribution.warnings) {
-        log(format!("WARNING: {w}"));
-    }
-    log(format!(
-        "spawned {} structures, {} lockers ({} in rooms), {} pickups; {} wait for their doors",
-        placed.structures,
-        placed.lockers + in_rooms.lockers,
-        in_rooms.lockers,
-        placed.pickups + in_rooms.pickups,
-        placed.waiting
-    ));
-    match Scp173Params::from_roles(&roles) {
-        Some(p) => session.set_scp173(p),
-        None => log("roles.json has no SCP-173 subroutines: re-run tools/asset-extract"),
-    }
-    session.set_ragdolls(Ragdolls::new(&roles, &templates));
-    let collisions = load_collisions(
-        config.world.data.join("world/colliders.json"),
-        facility.clone(),
-        owners,
-    );
     let mut join_order: Vec<ConnectionId> = Vec::new();
     let console = spawn_console();
 
@@ -585,7 +652,6 @@ fn run() -> Result<(), Box<dyn Error>> {
     // CharacterClassManager.Start on the host stops delaying connections.
     preauth.delay_connections = false;
 
-    let seed_id = message_id(SEED_MESSAGE);
     // Names for the log: what clients send that is not handled yet.
     let message_names: HashMap<u16, String> = schema
         .messages
@@ -602,6 +668,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         function_hash("System.Void AspectRatioSync::CmdSetAspectRatio(System.Single)");
     let mut preauthenticated: HashMap<SocketAddr, Preauthenticated> = HashMap::new();
     let mut addresses: HashMap<ConnectionId, SocketAddr> = HashMap::new();
+    let mut connection_info = HashMap::<ConnectionId, ConnectionInfo>::new();
+    let mut restart_at = None;
     let mut fixed_time = now;
     let mut last_frame = now;
     let mut last_tick = Instant::now();
@@ -609,7 +677,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         "listening on UDP {} ({} slots, tickrate {})",
         bind, config.network.slots, config.network.tickrate
     ));
-    log("waiting for players... (console: forcestart, forceclass, give, tp, players, help, quit)");
+    log(
+        "waiting for players... (console: forcestart, forcewave, forceclass, give, tp, players, help, quit)",
+    );
 
     loop {
         if let Some(rx) = &key_updates {
@@ -621,6 +691,29 @@ fn run() -> Result<(), Box<dyn Error>> {
 
         while let Ok(line) = console.try_recv() {
             let words: Vec<&str> = line.split_whitespace().collect();
+            if restart_at.is_some() && !matches!(words.first(), Some(&("quit" | "exit" | "stop"))) {
+                log("round is restarting");
+                continue;
+            }
+            if let [cmd, side] = words[..]
+                && cmd.eq_ignore_ascii_case("forcewave")
+            {
+                let wave = match side.to_ascii_lowercase().as_str() {
+                    "ntf" => Some(sl_game::respawn::Wave::Ntf),
+                    "chaos" => Some(sl_game::respawn::Wave::Chaos),
+                    _ => None,
+                };
+                match wave {
+                    Some(wave) if session.force_wave(wave) => {
+                        log(format!("queued a {wave:?} wave"))
+                    }
+                    Some(_) => {
+                        log("no wave can be queued now (round phase, pending wave or tokens)")
+                    }
+                    None => log("usage: forcewave <ntf|chaos>"),
+                }
+                continue;
+            }
             if let [cmd, who, to] = words[..]
                 && cmd.eq_ignore_ascii_case("tp")
             {
@@ -763,7 +856,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     return Ok(());
                 }
                 "help" => log(
-                    "commands: forcestart (fs), forceclass <player> <role>, give <player> <item> [ammo amount], tp <player> <to player>, players (list), quit (exit, stop)",
+                    "commands: forcestart (fs), forcewave <ntf|chaos>, forceclass <player> <role>, give <player> <item> [ammo amount], tp <player> <to player>, players (list), quit (exit, stop)",
                 ),
                 other => log(format!("unknown command: {other} (try help)")),
             }
@@ -783,6 +876,14 @@ fn run() -> Result<(), Box<dyn Error>> {
         let now = driver.now();
 
         while let Some(event) = driver.mirror.poll_event() {
+            if restart_at.is_some()
+                && !matches!(
+                    event,
+                    ServerEvent::Connected(_) | ServerEvent::Disconnected(_)
+                )
+            {
+                continue;
+            }
             match event {
                 ServerEvent::Connected(conn) => {
                     let addr = driver.peer_addr(conn);
@@ -793,27 +894,25 @@ fn run() -> Result<(), Box<dyn Error>> {
                         "connection {conn} from {}",
                         addr.map_or("?".into(), |a| a.to_string())
                     ));
-                    // SeedSynchronizer.OnNewPlayerConnected, after the scene message.
-                    let mut w = NetworkWriter::new();
-                    w.write_i32(seed);
-                    driver
-                        .mirror
-                        .send_packed(conn, &pack(seed_id, w.as_bytes()), RELIABLE, now);
+                    let pre = addr.and_then(|a| preauthenticated.remove(&a));
+                    connection_info.insert(
+                        conn,
+                        ConnectionInfo {
+                            address: addr.map_or_else(String::new, |a| a.ip().to_string()),
+                            preauth_user_id: pre.map(|p| p.user_id).filter(|u| !u.is_empty()),
+                            fast_reload: false,
+                        },
+                    );
+                    if restart_at.is_none() {
+                        // SeedSynchronizer.OnNewPlayerConnected, after the scene message.
+                        send_seed(&mut driver.mirror, conn, seed, now);
+                    }
                 }
                 ServerEvent::Ready(conn) => world.on_ready(&mut driver.mirror, conn, now),
                 ServerEvent::AddPlayer(conn) => {
                     match players.on_add_player(&mut world, &mut driver.mirror, conn, now)? {
                         Some(handle) => {
-                            let addr = addresses.get(&conn).copied();
-                            let pre = addr.and_then(|a| preauthenticated.remove(&a));
-                            let info = ConnectionInfo {
-                                address: addr.map_or_else(String::new, |a| a.ip().to_string()),
-                                preauth_user_id: pre
-                                    .as_ref()
-                                    .map(|p| p.user_id.clone())
-                                    .filter(|u| !u.is_empty()),
-                                fast_reload: false,
-                            };
+                            let info = connection_info.get(&conn).cloned().unwrap_or_default();
                             auth.on_player_added(conn, info);
                             session.on_player_added(conn);
                             join_order.push(conn);
@@ -838,10 +937,40 @@ fn run() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 ServerEvent::Message { conn, id, payload }
+                    if id == message_id(sl_game::voice::MESSAGE) =>
+                {
+                    if !session.on_voice(conn, &payload, &players, &mut driver.mirror, now, |c| {
+                        !config.network.online || auth.user_id(c).is_some()
+                    }) {
+                        driver.mirror.disconnect(conn);
+                    }
+                }
+                ServerEvent::Message { conn, id, payload }
+                    if id == message_id(sl_game::voice::GROUP_MUTE) =>
+                {
+                    if !session.on_voice_preferences(conn, &payload) {
+                        driver.mirror.disconnect(conn);
+                    }
+                }
+                ServerEvent::Message { conn, id, payload }
                     if id == message_id(sl_game::pickups::SEARCH_REQUEST)
                         || id == message_id(sl_game::pickups::SEARCH_INVALIDATION) =>
                 {
                     if !session.on_search(conn, id, &payload, &mut world, &mut driver.mirror, now) {
+                        driver.mirror.disconnect(conn);
+                    }
+                }
+                ServerEvent::Message { conn, id, payload }
+                    if id == message_id(sl_game::grenades::REQUEST) =>
+                {
+                    if !session.on_throwable(
+                        conn,
+                        &payload,
+                        &players,
+                        &mut world,
+                        &mut driver.mirror,
+                        now,
+                    ) {
                         driver.mirror.disconnect(conn);
                     }
                 }
@@ -1084,6 +1213,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     auth.on_disconnected(conn);
                     session.on_disconnected(conn);
                     join_order.retain(|c| *c != conn);
+                    connection_info.remove(&conn);
                     let addr = addresses.remove(&conn);
                     log(format!(
                         "connection {conn} ({}) disconnected",
@@ -1091,6 +1221,51 @@ fn run() -> Result<(), Box<dyn Error>> {
                     ));
                 }
             }
+        }
+
+        if let Some(at) = restart_at {
+            if now >= at {
+                seed = round_seed(&config);
+                log(format!("reloading Facility, map seed {seed}"));
+                world.clear_scene();
+                auth.clear_scene();
+                join_order.clear();
+                seen.clear();
+                let mut next = build_round(
+                    &config,
+                    &schema,
+                    &templates,
+                    &mapgen,
+                    &mut world,
+                    &mut driver.mirror,
+                    seed,
+                    now,
+                )?;
+                next.session.carry_role_history(&mut session);
+                RoundScene {
+                    players,
+                    session,
+                    doors,
+                    distribution,
+                    collisions,
+                } = next;
+                let now = driver.now();
+                driver.mirror.finish_scene_reload(now);
+                let connections: Vec<_> = driver.mirror.connections().collect();
+                for conn in connections {
+                    send_seed(&mut driver.mirror, conn, seed, now);
+                }
+                preauth.delay_connections = false;
+                restart_at = None;
+                fixed_time = now;
+                last_frame = now;
+                log("new lobby ready");
+            }
+            let tick = Instant::now();
+            preauth.tick(tick - last_tick, tick);
+            last_tick = tick;
+            std::thread::sleep(Duration::from_millis(1));
+            continue;
         }
 
         while fixed_time + FIXED_DELTA_TIME as f64 <= now {
@@ -1151,6 +1326,16 @@ fn run() -> Result<(), Box<dyn Error>> {
             now,
         ) {
             log(l);
+        }
+        if session.take_restart_request() {
+            let msg = pack(message_id(ROUND_RESTART_MESSAGE), &[FAST_RESTART]);
+            let connections: Vec<_> = driver.mirror.connections().collect();
+            for conn in connections {
+                driver.mirror.send_packed(conn, &msg, RELIABLE, now);
+            }
+            driver.mirror.begin_scene_reload(now);
+            preauth.delay_connections = true;
+            restart_at = Some(now + FAST_RESTART_DELAY);
         }
 
         let tick = Instant::now();

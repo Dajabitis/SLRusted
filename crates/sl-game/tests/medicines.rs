@@ -193,6 +193,24 @@ fn medicine_timers_cancellation_consumption_and_regeneration() {
     assert!(select(&mut session, adrenaline, &players, &mut world));
     session.on_usable(1, &request(adrenaline, true), &mut server, 71.0);
     session.update(&players, &mut world, &mut server, &[], 71.95);
+    let effect_component = players
+        .factory
+        .component_index("PlayerEffectsController")
+        .unwrap() as usize;
+    let invigorated = players
+        .factory
+        .effect_index("CustomPlayerEffects.Invigorated")
+        .unwrap();
+    let effect_intensity = |world: &World| {
+        world
+            .get(players.get(1).unwrap().net_id)
+            .unwrap()
+            .components[effect_component]
+            .state()
+            .lists[0]
+            .items()[invigorated][0]
+    };
+    assert_eq!(effect_intensity(&world), 1);
     let h = session.health(1).unwrap();
     assert_eq!(h.health, 20.0);
     assert!((h.ahp.value() - 40.0).abs() < 1e-3, "{}", h.ahp.value());
@@ -201,8 +219,10 @@ fn medicine_timers_cancellation_consumption_and_regeneration() {
     assert!((h.health - 17.0).abs() < 1e-3, "{}", h.health);
     assert!((h.ahp.value() - 33.0).abs() < 0.1, "{}", h.ahp.value());
     session.update(&players, &mut world, &mut server, &[], 75.0);
+    assert_eq!(effect_intensity(&world), 1);
     assert!(session.inventories().unwrap().items(1).is_empty());
     session.update(&players, &mut world, &mut server, &[], 80.0);
+    assert_eq!(effect_intensity(&world), 0);
     let left = session.health(1).unwrap().ahp.value();
     assert!(left > 20.0 && left < 30.0, "decayed to {left}");
 }

@@ -62,7 +62,7 @@ fn search_times_reserves_cancels_and_transfers_to_only_one_player() {
             PlayerRole {
                 role: 1,
                 position: [0.0; 3],
-                yaw: 0.0,
+                ..PlayerRole::default()
             },
         );
     }
