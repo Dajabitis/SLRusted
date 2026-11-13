@@ -1,7 +1,10 @@
 # SLRusted
 
-SCP: Secret Laboratory dedicated server reimplemented in Rust. Early stage: the tooling and the
-first building blocks exist, the server is not playable yet. The roadmap lives in [PLAN.md](PLAN.md).
+SCP: Secret Laboratory dedicated server reimplemented in Rust. The server supports a partial
+gameplay loop, with further mechanics and compatibility checks still in progress.
+
+See the [implementation status and remaining work](STATUS.md) for the current feature checklist
+(in Russian), [PLAN.md](PLAN.md) for the roadmap and [item status](docs/items.md) for item details.
 
 Target game version: **14.2.9** (Unity 6000.0.43f1).
 
