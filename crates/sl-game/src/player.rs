@@ -4,7 +4,7 @@
 //! Only the parts that change replicated state are ported here; each step names the game code it
 //! follows.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use mirror_proto::component::ListChange;
@@ -88,6 +88,8 @@ pub struct PlayerFactory {
     template: ObjectTemplate,
     /// Ordered effects kept by `PlayerEffectsController.Awake`.
     effects: Vec<String>,
+    /// `TickingEffectBase.TimeBetweenTicks` by effect script.
+    tick_intervals: HashMap<String, f32>,
     pub config: PlayerConfig,
 }
 
@@ -124,10 +126,16 @@ impl PlayerFactory {
             })
             .map(|e| e.script.clone())
             .collect();
+        let tick_intervals = template.behaviours[index]
+            .effects
+            .iter()
+            .filter_map(|e| Some((e.script.clone(), e.time_between_ticks?)))
+            .collect();
         let factory = Self {
             schema,
             template,
             effects,
+            tick_intervals,
             config,
         };
         for script in [
@@ -151,6 +159,11 @@ impl PlayerFactory {
 
     pub fn effect_count(&self) -> usize {
         self.effects.len()
+    }
+
+    /// `TickingEffectBase.TimeBetweenTicks` of a ticking effect.
+    pub fn tick_interval(&self, script: &str) -> Option<f32> {
+        self.tick_intervals.get(script).copied()
     }
 
     pub fn effect_index(&self, script: &str) -> Option<usize> {

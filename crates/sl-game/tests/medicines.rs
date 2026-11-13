@@ -36,12 +36,12 @@ fn hurt(
     damage: f32,
 ) {
     let handler = DamageHandler {
-        attacker: Attacker {
+        attacker: Some(Attacker {
             net_id: 0,
             player_id: 0,
             nickname: "test".into(),
             role: 0,
-        },
+        }),
         damage,
         kind: Kind::Scp { translation: 16 },
     };

@@ -314,7 +314,7 @@ impl Session {
                         [0.0, he.lift, 0.0],
                     );
                     let handler = DamageHandler {
-                        attacker: projectile.attacker.clone(),
+                        attacker: Some(projectile.attacker.clone()),
                         damage: armored(vest, damage, 50),
                         kind: Kind::Explosion { force },
                     };

@@ -1,0 +1,249 @@
+//! `DecontaminationController`: the Light Containment Zone's countdown. Clients play the
+//! announcements from `RoundStartTime`; the server follows the same phases to send subtitles,
+//! open the zone's doors for the evacuation and, at the end, lock the zone, send its elevators
+//! up and give everyone left inside `Decontaminating`.
+
+use mirror_proto::{NetworkWriter, message_id, pack};
+use serde_json::json;
+use sl_net::world::World;
+use sl_proto::{ObjectTemplate, Schema};
+
+use crate::objects::set_sync_var;
+
+pub const COMPONENT: &str = "LightContainmentZoneDecontamination.DecontaminationController";
+pub const SUBTITLE: &str = "Subtitles.SubtitleMessage";
+/// `KillPlayers`: zone checks for the effect once a second.
+pub const KILL_CHECK_INTERVAL: f64 = 1.0;
+
+/// `DecontaminationController.DecontaminationStatus`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Status {
+    None = 0,
+    Disabled = 1,
+    Forced = 2,
+}
+
+/// `DecontaminationPhase.PhaseFunction`.
+mod function {
+    pub const GLOBALLY_AUDIBLE: u8 = 1;
+    pub const OPEN_CHECKPOINTS: u8 = 2;
+    pub const FINAL: u8 = 3;
+}
+
+/// `Subtitles.SubtitleType`.
+mod subtitle {
+    pub const DECONTAMINATION_START: u8 = 19;
+    pub const DECONTAMINATION_MINUTES: u8 = 20;
+    pub const DECONTAMINATION_1_MINUTE: u8 = 21;
+    pub const DECONTAMINATION_COUNTDOWN: u8 = 22;
+    pub const DECONTAMINATION_LOCKDOWN: u8 = 23;
+}
+
+/// What the controller asks of the rest of the server.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    /// A phase's announcement: the `SubtitleMessage` for players who can hear it, everyone if
+    /// `global`, else those in the zone.
+    Announce { message: Vec<u8>, global: bool },
+    /// `OpenCheckpoints`: `DoorEventOpenerExtension` `DeconEvac`.
+    Evacuate,
+    /// `FinishDecontamination`: `DeconFinish`, `DisableElevators`, then `KillPlayers`.
+    Finish,
+    /// The override set back to `None` or `Disabled`: `EnableElevators` and
+    /// `ServerDisableDecontamination` (`DeconReset`, the effect lifted in the zone).
+    Reset,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Phase {
+    /// `TimeTrigger`, in seconds (`Start` scales the serialized minutes).
+    trigger: f32,
+    function: u8,
+    announcement: bool,
+}
+
+pub struct Decontamination {
+    net_id: u32,
+    template: ObjectTemplate,
+    phases: Vec<Phase>,
+    round_start: f64,
+    status: Status,
+    next_phase: usize,
+    stop_updating: bool,
+    begun: bool,
+}
+
+impl Decontamination {
+    /// The scene's controller, if its template carries the phases.
+    pub fn new(net_id: u32, template: &ObjectTemplate) -> Option<Self> {
+        let behaviour = &template.behaviours[template.behaviour_index(COMPONENT)?];
+        let phases: Vec<Phase> = behaviour
+            .decontamination
+            .iter()
+            .map(|p| Phase {
+                trigger: p.time_trigger * 60.0,
+                function: p.function,
+                announcement: p.announcement,
+            })
+            .collect();
+        if phases.is_empty() {
+            return None;
+        }
+        Some(Self {
+            net_id,
+            template: template.clone(),
+            phases,
+            round_start: 0.0,
+            status: Status::None,
+            next_phase: 0,
+            stop_updating: false,
+            begun: false,
+        })
+    }
+
+    pub fn status(&self) -> Status {
+        self.status
+    }
+
+    /// `IsDecontaminating`.
+    pub fn is_decontaminating(&self) -> bool {
+        self.begun
+    }
+
+    /// The `KillPlayers` coroutine runs.
+    pub fn killing(&self) -> bool {
+        self.begun && self.status == Status::Forced
+    }
+
+    /// Seconds into the countdown (`GetServerTime`, without `TimeOffset`).
+    pub fn elapsed(&self, now: f64) -> Option<f64> {
+        (self.round_start > 0.0).then_some(now - self.round_start)
+    }
+
+    /// `ServersideSetup` once the round has started: `RoundStartTime` is set.
+    pub fn start(&mut self, schema: &Schema, world: &mut World, now: f64) {
+        if self.status != Status::None || self.round_start != 0.0 {
+            return;
+        }
+        // NetworkTime.time is never 0 on a running server; keep the "unset" marker apart.
+        self.round_start = now.max(f64::MIN_POSITIVE);
+        self.set_var(schema, world, "RoundStartTime", json!(self.round_start));
+    }
+
+    /// The `DecontaminationOverride` setter.
+    pub fn set_status(&mut self, schema: &Schema, world: &mut World, status: Status) -> Vec<Event> {
+        self.status = status;
+        self.set_var(
+            schema,
+            world,
+            "_decontaminationOverride",
+            json!(status as u8),
+        );
+        match status {
+            Status::Forced => {
+                self.begun = true;
+                vec![Event::Finish]
+            }
+            Status::None | Status::Disabled => vec![Event::Reset],
+        }
+    }
+
+    /// `UpdateTime`: at most one phase per frame, as the original.
+    pub fn update(&mut self, schema: &Schema, world: &mut World, now: f64) -> Vec<Event> {
+        let mut events = Vec::new();
+        if self.stop_updating || self.status != Status::None {
+            return events;
+        }
+        let Some(elapsed) = self.elapsed(now) else {
+            return events;
+        };
+        let Some(phase) = self.phases.get(self.next_phase).copied() else {
+            self.stop_updating = true;
+            return events;
+        };
+        if elapsed as f32 <= phase.trigger {
+            return events;
+        }
+        if phase.announcement {
+            events.push(Event::Announce {
+                message: subtitle_message(self.next_phase),
+                global: matches!(phase.function, function::GLOBALLY_AUDIBLE | function::FINAL),
+            });
+        }
+        if phase.function == function::FINAL {
+            events.extend(self.set_status(schema, world, Status::Forced));
+        }
+        if phase.function == function::OPEN_CHECKPOINTS {
+            events.push(Event::Evacuate);
+        }
+        if self.next_phase == self.phases.len() - 1 {
+            self.stop_updating = true;
+        } else {
+            self.next_phase += 1;
+        }
+        events
+    }
+
+    fn set_var(&self, schema: &Schema, world: &mut World, name: &str, value: serde_json::Value) {
+        if let Some(object) = world.get_mut(self.net_id) {
+            let _ = set_sync_var(schema, &self.template, object, COMPONENT, name, value);
+        }
+    }
+}
+
+/// The subtitles `UpdateTime` sends for a phase (by its index), as a packed `SubtitleMessage`.
+fn subtitle_message(phase: usize) -> Vec<u8> {
+    let part: Option<(u8, Option<&str>)> = match phase {
+        0 => Some((subtitle::DECONTAMINATION_START, None)),
+        1 => Some((subtitle::DECONTAMINATION_MINUTES, Some("10"))),
+        2 => Some((subtitle::DECONTAMINATION_MINUTES, Some("5"))),
+        3 => Some((subtitle::DECONTAMINATION_1_MINUTE, None)),
+        4 => Some((subtitle::DECONTAMINATION_COUNTDOWN, None)),
+        6 => Some((subtitle::DECONTAMINATION_LOCKDOWN, None)),
+        _ => None,
+    };
+    let mut w = NetworkWriter::new();
+    // SubtitleMessageExtensions.WriteSubtitleMessage: the part count, then each part's optional
+    // strings and its type.
+    match part {
+        None => {
+            w.write_u8(0);
+        }
+        Some((kind, data)) => {
+            w.write_u8(1);
+            match data {
+                Some(text) => {
+                    w.write_u8(1).write_string(Some(text));
+                }
+                None => {
+                    w.write_u8(0);
+                }
+            }
+            w.write_u8(kind);
+        }
+    }
+    pack(message_id(SUBTITLE), w.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mirror_proto::unpack;
+
+    #[test]
+    fn subtitles_match_the_phases() {
+        let message = subtitle_message(0);
+        let (_, payload) = unpack(&message).unwrap();
+        assert_eq!(payload, &[1, 0, subtitle::DECONTAMINATION_START]);
+        let message = subtitle_message(1);
+        let (_, payload) = unpack(&message).unwrap();
+        assert_eq!(
+            payload,
+            &[1, 1, 3, 0, b'1', b'0', subtitle::DECONTAMINATION_MINUTES]
+        );
+        let message = subtitle_message(5);
+        let (_, payload) = unpack(&message).unwrap();
+        assert_eq!(payload, &[0]);
+    }
+}

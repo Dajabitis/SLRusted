@@ -34,16 +34,42 @@ pub mod permission {
     pub const SCP_OVERRIDE: u16 = 1024;
 }
 
+/// `DoorLockReason`.
+pub mod lock {
+    pub const REGULAR_079: u16 = 1;
+    pub const LOCKDOWN_079: u16 = 2;
+    pub const WARHEAD: u16 = 4;
+    pub const ADMIN_COMMAND: u16 = 8;
+    pub const DECONT_LOCKDOWN: u16 = 16;
+    pub const DECONT_EVACUATE: u16 = 32;
+    pub const SPECIAL_DOOR_FEATURE: u16 = 64;
+    pub const NO_POWER: u16 = 128;
+    pub const ISOLATION: u16 = 256;
+    pub const LOCKDOWN_2176: u16 = 512;
+}
+
+/// `DoorEventOpenerExtension.OpenerEventType` (the warhead events are not ported yet).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenerEvent {
+    DeconEvac,
+    DeconFinish,
+    DeconReset,
+}
+
 /// `StandardDistanceVerification`: 2.42 m, with lag compensation.
 pub(crate) const MAX_DISTANCE: f32 = 2.42 * 1.4;
 /// `DoorVariant.DeniedCooldown`.
 const DENIED_COOLDOWN: f32 = 1.0;
 
 /// `DoorLockReason` bits by `DoorLockUtils.GetMode`.
-const FULL_LOCK: u16 = 8 | 0x10 | 0x40 | 0x80 | 0x200;
-const SCP_OVERRIDE: u16 = 1 | 2;
-const CAN_OPEN_ONLY: u16 = 4 | 0x20;
-const CAN_CLOSE_ONLY: u16 = 0x100;
+const FULL_LOCK: u16 = lock::ADMIN_COMMAND
+    | lock::DECONT_LOCKDOWN
+    | lock::SPECIAL_DOOR_FEATURE
+    | lock::NO_POWER
+    | lock::LOCKDOWN_2176;
+const SCP_OVERRIDE: u16 = lock::REGULAR_079 | lock::LOCKDOWN_079;
+const CAN_OPEN_ONLY: u16 = lock::WARHEAD | lock::DECONT_EVACUATE;
+const CAN_CLOSE_ONLY: u16 = lock::ISOLATION;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -63,6 +89,10 @@ struct Door {
     denied_cooldown: f32,
     /// Seconds since the door was last told to open, while it stays open.
     open_for: Option<f32>,
+    /// Has a `DoorEventOpenerExtension`.
+    event_opener: bool,
+    /// World position of the door's object.
+    position: [f32; 3],
 }
 
 /// `CheckpointDoor.SequenceState`.
@@ -198,6 +228,8 @@ impl Doors {
                     anim_cooldown: 0.0,
                     denied_cooldown: 0.0,
                     open_for: None,
+                    event_opener: d.event_opener,
+                    position: world_position,
                 },
             );
             if !d.sub_doors.is_empty() {
@@ -391,7 +423,7 @@ impl Doors {
                 net_id,
                 component,
                 "ActiveLocks",
-                (locks & !0x40).to_le_bytes().to_vec(),
+                (locks & !lock::SPECIAL_DOOR_FEATURE).to_le_bytes().to_vec(),
             );
             if scp173_alive {
                 self.set_target_state(world, (net_id, component), true);
@@ -399,6 +431,83 @@ impl Doors {
             }
         }
         opened
+    }
+
+    /// `DoorVariant.ServerChangeLock` on every door component of an object.
+    pub fn change_lock(&mut self, world: &mut World, net_id: u32, reason: u16, state: bool) {
+        let keys: Vec<(u32, usize)> = self
+            .doors
+            .keys()
+            .copied()
+            .filter(|(n, _)| *n == net_id)
+            .collect();
+        for key in keys {
+            self.change_lock_of(world, key, reason, state);
+        }
+    }
+
+    fn change_lock_of(&mut self, world: &mut World, key: (u32, usize), reason: u16, state: bool) {
+        let locks = self.locks_of(world, key);
+        let new = if state {
+            locks | reason
+        } else {
+            locks & !reason
+        };
+        if new != locks {
+            self.set_var(
+                world,
+                key.0,
+                key.1,
+                "ActiveLocks",
+                new.to_le_bytes().to_vec(),
+            );
+        }
+    }
+
+    /// `DoorEventOpenerExtension.TriggerAction`: every door with the extension reacts, unless
+    /// a special feature locks it. `zone_of` is `Vector3.GetZone`.
+    pub fn trigger_event(
+        &mut self,
+        world: &mut World,
+        event: OpenerEvent,
+        zone_of: impl Fn([f32; 3]) -> i32,
+    ) {
+        let mut keys: Vec<(u32, usize)> = self
+            .doors
+            .iter()
+            .filter(|(_, d)| d.event_opener)
+            .map(|(k, _)| *k)
+            .collect();
+        keys.sort();
+        for key in keys {
+            if self.locks_of(world, key) & lock::SPECIAL_DOOR_FEATURE != 0 {
+                continue;
+            }
+            let Some(door) = self.doors.get(&key) else {
+                continue;
+            };
+            if zone_of(door.position) != crate::zones::zone::LIGHT_CONTAINMENT {
+                continue;
+            }
+            let checkpoint = door.kind == Kind::Checkpoint;
+            match event {
+                OpenerEvent::DeconEvac => {
+                    self.set_target_state(world, key, true);
+                    if checkpoint {
+                        self.change_lock_of(world, key, lock::DECONT_EVACUATE, true);
+                    }
+                }
+                OpenerEvent::DeconFinish => {
+                    self.set_target_state(world, key, false);
+                    self.change_lock_of(world, key, lock::DECONT_EVACUATE, false);
+                    self.change_lock_of(world, key, lock::DECONT_LOCKDOWN, true);
+                }
+                OpenerEvent::DeconReset => {
+                    self.change_lock_of(world, key, lock::DECONT_EVACUATE, false);
+                    self.change_lock_of(world, key, lock::DECONT_LOCKDOWN, false);
+                }
+            }
+        }
     }
 
     /// Door objects whose state changed since the last call, and whether they are open now.
@@ -789,9 +898,13 @@ mod tests {
     #[test]
     fn lock_modes() {
         assert!(lock_allows(0, false));
-        assert!(!lock_allows(0x40, false));
-        assert!(lock_allows(4, false) && !lock_allows(4, true));
-        assert!(!lock_allows(0x100, false) && lock_allows(0x100, true));
-        assert!(!lock_allows(1, false));
+        assert!(!lock_allows(lock::SPECIAL_DOOR_FEATURE, false));
+        assert!(lock_allows(lock::WARHEAD, false) && !lock_allows(lock::WARHEAD, true));
+        assert!(!lock_allows(lock::ISOLATION, false) && lock_allows(lock::ISOLATION, true));
+        assert!(!lock_allows(lock::REGULAR_079, false));
+        // Decontamination: evacuation keeps doors open, the lockdown keeps them shut.
+        assert!(lock_allows(lock::DECONT_EVACUATE, false));
+        assert!(!lock_allows(lock::DECONT_EVACUATE, true));
+        assert!(!lock_allows(lock::DECONT_LOCKDOWN, false));
     }
 }

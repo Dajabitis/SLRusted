@@ -3,6 +3,7 @@
 pub mod auth;
 pub mod collision;
 pub mod damage;
+pub mod decontamination;
 pub mod distribution;
 pub mod doors;
 mod effects;
@@ -35,3 +36,4 @@ pub mod stats;
 pub mod subroutines;
 pub mod voice;
 pub mod waypoints;
+pub mod zones;

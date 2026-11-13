@@ -71,7 +71,7 @@ player list title (`--title`, red "SL: Rusted" by default), the lobby countdown 
 start (`forcestart` in the console), round start roles for humans (Class-D, guards, scientists)
 with their spawnpoints, role sync, player stats (health...), and movement relay between players
 (client positions are trusted; the server-side motor is not ported). Console commands:
-`forcestart` (`fs`), `forcewave <ntf|chaos>`, `forceclass <player> <role>` (player: connection or player id from
+`forcestart` (`fs`), `forcewave <ntf|chaos>`, `decontamination <force|disable|enable>`, `forceclass <player> <role>` (player: connection or player id from
 `players`; role: name or number), `give <player> <item> [amount]` (item: `ItemType` name or
 number; ammo takes an amount, 30 by default), `tp <player> <to player>`, `players`, `quit`. Starting loadouts (scientists, guards), selecting items,
 and doors opened by their buttons or panels with the keycard in hand (doors that need more deny
@@ -140,7 +140,20 @@ beep RPC. Their items stay locked until the chamber is first opened, and chamber
 first opening spawn their items then. The Micro-HID pedestal never opens; its Micro-HID unlocks
 when the room's keycard door opens. Structures and items waiting for a named door spawn when
 that door first opens.
-Not yet: airlock alarm lockdown / warhead / decontamination integration, collection of other firearms,
+LCZ decontamination: the controller's phases (extracted from the scene) run from the round
+start. Each announcement's subtitles go to players in the zone, and the final one goes to
+everyone. At the evacuation phase, the zone's doors with a `DoorEventOpenerExtension` open and
+its checkpoints lock open. At the end, the zone's doors close and lock, the four LCZ elevators
+lock and go up, and every living player whose last known zone is LCZ gets `Decontaminating`.
+That effect ticks for a tenth of max health plus 5 more each tick, until the player dies or
+leaves. `decontamination enable` resets all of it, and `gameplay.disable_decontamination` turns
+the countdown off. The rooms are looked up by grid cell, so a player in an elevator shaft or a
+multi-cell room keeps their last known zone; the original also raycasts room colliders. Not
+ported for decontamination: subtitles to spectators of a listener, the automatic broadcast
+(`auto_decon_broadcast_enabled`), the time offset and the CASSIE line for SCPs lost in it.
+Regenerate `identities.json` (`extract.py ... identities`) to get the phases, the door
+extensions and effect tick intervals.
+Not yet: airlock alarm lockdown / warhead integration, collection of other firearms,
 specialized SCP items, pickup physics, collision of spawned structures, the Halloween lantern in
 lockers, spawns for SCP-079 cameras and pocket dimension escapes, generator and workstation
 behaviour, the other SCPs' abilities, SCP-079, intercom and SCP voice abilities, the revolver,

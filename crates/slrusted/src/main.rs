@@ -464,6 +464,24 @@ fn build_round(
         session.set_round_summary(id, template.clone(), now);
     }
     session.set_elevators(elevators);
+    session.set_rooms(sl_game::zones::Rooms::new(&facility));
+    match templates.scene.iter().zip(&scene).find(|(t, _)| {
+        t.behaviour_index(sl_game::decontamination::COMPONENT)
+            .is_some()
+    }) {
+        Some((template, &id)) if session.set_decontamination(id, template) => {
+            // DecontaminationController.Start: disable_decontamination.
+            if config.gameplay.disable_decontamination {
+                session.set_decontamination_status(
+                    sl_game::decontamination::Status::Disabled,
+                    world,
+                    &mut doors,
+                );
+                log("LCZ decontamination is disabled");
+            }
+        }
+        _ => log("no LCZ decontamination phases: re-run tools/asset-extract identities"),
+    }
     let item_data = ItemData::parse(&std::fs::read_to_string(
         config.world.data.join("world/items.json"),
     )?)?;
@@ -678,7 +696,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         bind, config.network.slots, config.network.tickrate
     ));
     log(
-        "waiting for players... (console: forcestart, forcewave, forceclass, give, tp, players, help, quit)",
+        "waiting for players... (console: forcestart, forcewave, decontamination, forceclass, give, tp, players, help, quit)",
     );
 
     loop {
@@ -711,6 +729,34 @@ fn run() -> Result<(), Box<dyn Error>> {
                         log("no wave can be queued now (round phase, pending wave or tokens)")
                     }
                     None => log("usage: forcewave <ntf|chaos>"),
+                }
+                continue;
+            }
+            if let [cmd, action] = words[..]
+                && cmd.eq_ignore_ascii_case("decontamination")
+            {
+                use sl_game::decontamination::Status;
+                // CommandSystem.Commands.RemoteAdmin.Decontamination: force keeps a disabled
+                // countdown disabled; repeating the current state does nothing.
+                let current = session.decontamination().map(|d| d.status());
+                let status = match action.to_ascii_lowercase().as_str() {
+                    "force" | "f" => Some(Status::Forced),
+                    "disable" | "d" | "0" | "off" => Some(Status::Disabled),
+                    "enable" | "e" | "1" | "on" => Some(Status::None),
+                    _ => None,
+                };
+                match (current, status) {
+                    (_, None) => log("usage: decontamination <force|disable|enable>"),
+                    (None, _) => log("LCZ decontamination is not available"),
+                    (Some(c), Some(s))
+                        if c == s || (s == Status::Forced && c == Status::Disabled) =>
+                    {
+                        log(format!("LCZ decontamination stays {c:?}"))
+                    }
+                    (Some(_), Some(s)) => {
+                        session.set_decontamination_status(s, &mut world, &mut doors);
+                        log(format!("LCZ decontamination set to {s:?}"));
+                    }
                 }
                 continue;
             }
@@ -856,7 +902,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     return Ok(());
                 }
                 "help" => log(
-                    "commands: forcestart (fs), forcewave <ntf|chaos>, forceclass <player> <role>, give <player> <item> [ammo amount], tp <player> <to player>, players (list), quit (exit, stop)",
+                    "commands: forcestart (fs), forcewave <ntf|chaos>, decontamination <force|disable|enable>, forceclass <player> <role>, give <player> <item> [ammo amount], tp <player> <to player>, players (list), quit (exit, stop)",
                 ),
                 other => log(format!("unknown command: {other} (try help)")),
             }

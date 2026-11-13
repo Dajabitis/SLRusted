@@ -15,6 +15,8 @@ from pathlib import Path
 SCRIPT_IDENTITY = "Mirror.NetworkIdentity"
 SCRIPT_EFFECTS = "PlayerEffectsController"
 SCRIPT_COLLIDER = "Interactables.InteractableCollider"
+SCRIPT_EVENT_OPENER = "Interactables.Interobjects.DoorUtils.DoorEventOpenerExtension"
+SCRIPT_DECONTAMINATION = "LightContainmentZoneDecontamination.DecontaminationController"
 
 
 def _jsonable(v):
@@ -89,6 +91,12 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                             if ref and ref.get("m_PathID"):
                                 names.append(ex.pptr(reader, ref).deref().read().m_GameObject.read().m_Name)
                         entry["door"]["sub_doors"] = names
+                    # DoorVariantExtension.TargetDoor is the door on the same GameObject.
+                    entry["door"]["event_opener"] = any(
+                        c.component.deref().type.name == "MonoBehaviour"
+                        and ex.script_name(c.component.deref()) == SCRIPT_EVENT_OPENER
+                        for c in go.m_Component
+                    )
                 if script == "Interactables.Interobjects.ElevatorDoor":
                     entry["elevator"] = {
                         "group": tree.get("_group", 0),
@@ -101,6 +109,13 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                         "doors": [ex.pptr(reader, tree[name]).deref().read().m_GameObject.read().m_Name
                                   for name in ("_doorA", "_doorB")],
                     }
+                if script == SCRIPT_DECONTAMINATION:
+                    # DecontaminationPhase: TimeTrigger in minutes (Start scales it by 60).
+                    entry["decontamination"] = [
+                        {"time_trigger": p["TimeTrigger"], "function": p["Function"],
+                         "announcement": bool(p["AnnouncementLine"]["m_PathID"])}
+                        for p in tree["DecontaminationPhases"]
+                    ]
                 if script == SCRIPT_EFFECTS:
                     entry["effects"] = _effects(ex, ex.pptr(reader, tree["effectsGameObject"]).read())
             result.append(entry)
@@ -125,7 +140,13 @@ def _effects(ex, root_go) -> list[dict]:
         for comp in go.m_Component:
             reader = comp.component.deref()
             if reader.type.name == "MonoBehaviour":
-                result.append({"script": ex.script_name(reader), "object": go.m_Name, "active": active})
+                script = ex.script_name(reader)
+                entry = {"script": script, "object": go.m_Name, "active": active}
+                tree = ex.typetree(reader, script) if script.startswith("CustomPlayerEffects.") else None
+                if tree is not None and "TimeBetweenTicks" in tree:
+                    # TickingEffectBase.TimeBetweenTicks.
+                    entry["time_between_ticks"] = tree["TimeBetweenTicks"]
+                result.append(entry)
         transform = _transform(go)
         for child_ptr in transform.m_Children if transform is not None else []:
             walk(child_ptr.read().m_GameObject.read(), active)

@@ -67,6 +67,7 @@ const POSITION_OVERRIDE: &str =
 /// How long positions are kept for backtracking (`FpcBacktracker`).
 const HISTORY_SECONDS: f64 = 1.0;
 
+mod decontamination;
 mod grenade_actions;
 
 #[derive(Clone, Debug)]
@@ -176,6 +177,14 @@ pub struct Session {
     health: HashMap<ConnectionId, Health>,
     elevators: Elevators,
     lockers: Lockers,
+    /// The scene's `DecontaminationController`, when its phases are extracted.
+    decontamination: Option<crate::decontamination::Decontamination>,
+    /// Controller events waiting for the players' side of `update`.
+    decontamination_events: Vec<crate::decontamination::Event>,
+    /// When `KillPlayers` next checks zones.
+    decontamination_check: f64,
+    /// The facility's rooms by grid cell, and each player's last known zone.
+    rooms: crate::zones::Rooms,
     /// Whether `Timed173PryableDoor` has opened this round.
     timed_173_done: bool,
     /// Players who still need the firearm state of everyone (`ServerOnPlayerConnected`).
@@ -264,6 +273,10 @@ impl Session {
             death_screens: HashMap::new(),
             health: HashMap::new(),
             elevators: Elevators::default(),
+            decontamination: None,
+            decontamination_events: Vec::new(),
+            decontamination_check: 0.0,
+            rooms: crate::zones::Rooms::default(),
             lockers: Lockers::default(),
             timed_173_done: false,
             pending_firearm_sync: Vec::new(),
@@ -379,8 +392,10 @@ impl Session {
     /// The frame update of the map's moving parts: elevator chambers, and SCP-173's gate opening
     /// 25 s into the round (`Timed173PryableDoor`). Returns something to log.
     pub fn update_map(&mut self, world: &mut World, doors: &mut Doors, now: f64) -> Option<Log> {
+        self.elevators.apply_queued(&self.schema, world);
         self.elevators
             .update(world, doors, &mut self.waypoints, now);
+        self.update_decontamination_map(world, doors, now);
         let started = self.started_at?;
         if self.timed_173_done || now - started < 25.0 {
             return None;
@@ -1011,6 +1026,7 @@ impl Session {
         self.searches.forget(conn);
         self.medicines.reset(conn);
         self.effects.forget(conn);
+        self.rooms.forget(conn);
         self.grenades.held.remove(&conn);
         self.voice.on_disconnected(conn);
         if let Some(inv) = &mut self.inventories {
@@ -1372,6 +1388,7 @@ impl Session {
             inv.update_with_transmitters(now, self.voice.radio_speakers(now));
         }
         self.effects.advance(now, players, world);
+        logs.extend(self.update_decontamination(players, world, server, now));
         self.update_medicines(players, world, server, now);
         self.update_grenades(players, world, server, now);
         logs.extend(self.process_firearms(players, world, server, now));
@@ -1454,6 +1471,7 @@ impl Session {
     ) -> Vec<Log> {
         let mut logs = vec!["the round has started".to_owned()];
         self.started_at = Some(now);
+        self.start_decontamination(world, now);
         self.waves.begin(now);
         // NetworkRoundStarted = true and RpcRoundStarted on the host's CharacterClassManager.
         if let Some(host) = players.host() {
@@ -1926,7 +1944,7 @@ impl Session {
                 if self.kill(victim, &kill, players, world, server, now) {
                     vec![format!(
                         "connection {victim} was killed by {} (connection {owner})",
-                        role_name(kill.attacker.role)
+                        role_name(kill.attacker_role().unwrap_or(role::NONE))
                     )]
                 } else {
                     Vec::new()
@@ -1964,7 +1982,10 @@ impl Session {
             return false;
         }
         self.record_kill_objective(victim, kill, world);
-        if self.spawnpoints.team(kill.attacker.role as i32) == Some(team::SCPS as i32)
+        if kill
+            .attacker_role()
+            .and_then(|r| self.spawnpoints.team(r as i32))
+            == Some(team::SCPS as i32)
             && let Some(summary) = &mut self.summary
         {
             summary.end.scp_kills += 1;
@@ -1996,7 +2017,7 @@ impl Session {
         }
         self.drop_items_at(victim, state.position, players, world, server, now);
         let mut screen = NetworkWriter::new();
-        kill.write_death_screen(&mut screen);
+        kill.write_death_screen(&mut screen, dead.velocity);
         self.death_screens.insert(victim, screen.into_bytes());
         self.set_role(
             victim,
@@ -2016,14 +2037,13 @@ impl Session {
         handler: &DamageHandler,
         world: &World,
     ) {
-        if world
-            .get(handler.attacker.net_id)
-            .and_then(|o| o.owner())
-            .is_none()
-        {
+        let Some(attacker) = &handler.attacker else {
+            return;
+        };
+        if world.get(attacker.net_id).and_then(|o| o.owner()).is_none() {
             return;
         }
-        let Some(attacker_team) = self.spawnpoints.team(handler.attacker.role as i32) else {
+        let Some(attacker_team) = self.spawnpoints.team(attacker.role as i32) else {
             return;
         };
         let Some(wave) = Wave::for_team(attacker_team as u8) else {
@@ -2061,9 +2081,9 @@ impl Session {
         {
             return;
         }
-        let Some(wave) = self
-            .spawnpoints
-            .team(handler.attacker.role as i32)
+        let Some(wave) = handler
+            .attacker_role()
+            .and_then(|r| self.spawnpoints.team(r as i32))
             .and_then(|t| Wave::for_team(t as u8))
         else {
             return;
@@ -2128,15 +2148,19 @@ impl Session {
         let grenade = matches!(handler.kind, Kind::Explosion { .. });
         let info = Victim {
             is_attacker: if grenade {
-                players
-                    .get(victim)
-                    .is_some_and(|p| p.net_id == handler.attacker.net_id)
+                players.get(victim).is_some_and(|p| {
+                    handler
+                        .attacker
+                        .as_ref()
+                        .is_some_and(|a| a.net_id == p.net_id)
+                })
             } else {
                 attacker == Some(victim)
             },
             enemy: if grenade {
-                self.spawnpoints
-                    .team(handler.attacker.role as i32)
+                handler
+                    .attacker_role()
+                    .and_then(|r| self.spawnpoints.team(r as i32))
                     .is_none_or(|t| is_enemy(t, self.team_of(victim)))
             } else {
                 attacker.is_none_or(|a| is_enemy(self.team_of(a), self.team_of(victim)))
@@ -2456,7 +2480,7 @@ impl Session {
                 shot.damage * (1.0 - beyond / template.falloff_distance).clamp(0.0, 1.0)
             };
             let handler = DamageHandler {
-                attacker: attacker.clone(),
+                attacker: Some(attacker.clone()),
                 damage,
                 kind: Kind::Firearm {
                     weapon: shot.item_type,

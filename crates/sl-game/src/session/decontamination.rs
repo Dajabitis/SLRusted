@@ -1,0 +1,210 @@
+//! The LCZ decontamination in the round: the controller's events applied to doors, elevators,
+//! subtitles and the `Decontaminating` effect.
+
+use sl_net::server::RELIABLE;
+use sl_net::world::{HOST_CONNECTION, World};
+use sl_net::{ConnectionId, MirrorServer};
+use sl_proto::ObjectTemplate;
+
+use super::{Log, Session};
+use crate::damage::{DamageHandler, translation};
+use crate::decontamination::{Decontamination, Event, KILL_CHECK_INTERVAL, Status};
+use crate::doors::{Doors, OpenerEvent, lock};
+use crate::effects::Effect;
+use crate::elevators::group;
+use crate::players::Players;
+use crate::zones::{Rooms, zone};
+
+/// `DecontaminationController.GroupsToLock`.
+const GROUPS_TO_LOCK: [i32; 4] = [
+    group::LCZ_A01,
+    group::LCZ_A02,
+    group::LCZ_B01,
+    group::LCZ_B02,
+];
+/// `DisableElevators` sends every locked chamber to this level.
+const EVACUATION_LEVEL: usize = 1;
+
+impl Session {
+    /// Enables the LCZ decontamination with the scene's controller.
+    pub fn set_decontamination(&mut self, net_id: u32, template: &ObjectTemplate) -> bool {
+        self.decontamination = Decontamination::new(net_id, template);
+        self.decontamination.is_some()
+    }
+
+    /// The facility's rooms, for zone checks.
+    pub fn set_rooms(&mut self, rooms: Rooms) {
+        self.rooms = rooms;
+    }
+
+    pub fn decontamination(&self) -> Option<&Decontamination> {
+        self.decontamination.as_ref()
+    }
+
+    /// `DecontaminationOverride = status` (the `decontamination` command). Returns false
+    /// without a controller.
+    pub fn set_decontamination_status(
+        &mut self,
+        status: Status,
+        world: &mut World,
+        doors: &mut Doors,
+    ) -> bool {
+        let Some(d) = &mut self.decontamination else {
+            return false;
+        };
+        let events = d.set_status(&self.schema, world, status);
+        self.apply_decontamination(events, world, doors);
+        true
+    }
+
+    /// `ServersideSetup` at the start of the round.
+    pub(super) fn start_decontamination(&mut self, world: &mut World, now: f64) {
+        if let Some(d) = &mut self.decontamination {
+            d.start(&self.schema, world, now);
+        }
+    }
+
+    /// `DecontaminationController.Update` (from `update_map`): the phases due now.
+    pub(super) fn update_decontamination_map(
+        &mut self,
+        world: &mut World,
+        doors: &mut Doors,
+        now: f64,
+    ) {
+        let Some(d) = &mut self.decontamination else {
+            return;
+        };
+        let events = d.update(&self.schema, world, now);
+        self.apply_decontamination(events, world, doors);
+    }
+
+    /// The door and elevator side of the events; the rest waits for `update`, which has the
+    /// players.
+    fn apply_decontamination(&mut self, events: Vec<Event>, world: &mut World, doors: &mut Doors) {
+        let rooms = &self.rooms;
+        for event in &events {
+            match event {
+                Event::Announce { .. } => {}
+                Event::Evacuate => {
+                    doors.trigger_event(world, OpenerEvent::DeconEvac, |p| rooms.zone_at(p))
+                }
+                Event::Finish => {
+                    doors.trigger_event(world, OpenerEvent::DeconFinish, |p| rooms.zone_at(p));
+                    // DisableElevators.
+                    for g in GROUPS_TO_LOCK {
+                        self.elevators
+                            .lock_group(world, doors, g, lock::DECONT_LOCKDOWN, true);
+                        if self.elevators.destination(g) != Some(EVACUATION_LEVEL) {
+                            self.elevators.set_destination(
+                                &self.schema,
+                                world,
+                                g,
+                                EVACUATION_LEVEL,
+                                true,
+                            );
+                        }
+                    }
+                }
+                Event::Reset => {
+                    // EnableElevators, then ServerDisableDecontamination.
+                    for g in GROUPS_TO_LOCK {
+                        self.elevators
+                            .lock_group(world, doors, g, lock::DECONT_LOCKDOWN, false);
+                    }
+                    doors.trigger_event(world, OpenerEvent::DeconReset, |p| rooms.zone_at(p));
+                }
+            }
+        }
+        self.decontamination_events.extend(events);
+    }
+
+    /// The player side: subtitles, `KillPlayers` and the effect's damage ticks.
+    pub(super) fn update_decontamination(
+        &mut self,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Vec<Log> {
+        let mut logs = Vec::new();
+        // CurrentRoomPlayerCache.
+        let alive: Vec<(ConnectionId, [f32; 3])> = self
+            .order
+            .iter()
+            .filter_map(|c| {
+                let r = self.roles.get(c)?;
+                r.is_alive().then_some((*c, r.position))
+            })
+            .collect();
+        let mut current = Vec::with_capacity(alive.len());
+        for &(conn, position) in &alive {
+            current.push((conn, self.rooms.track(conn, position)));
+        }
+        for event in std::mem::take(&mut self.decontamination_events) {
+            match event {
+                Event::Announce { message, global } => {
+                    // IsAudibleForClient: everyone for a global phase, else whoever is in the
+                    // zone now (their spectators are not tracked yet).
+                    for &conn in &self.order {
+                        let inside = current
+                            .iter()
+                            .any(|&(c, z)| c == conn && z == zone::LIGHT_CONTAINMENT);
+                        if conn != HOST_CONNECTION && (global || inside) {
+                            server.send_packed(conn, &message, RELIABLE, now);
+                        }
+                    }
+                }
+                Event::Evacuate => logs.push("LCZ decontamination: checkpoints open".into()),
+                Event::Finish => {
+                    self.decontamination_check = now + KILL_CHECK_INTERVAL;
+                    logs.push("LCZ decontamination started".into());
+                }
+                Event::Reset => {
+                    for &(conn, _) in &alive {
+                        if self.rooms.last_known_zone(conn) == zone::LIGHT_CONTAINMENT {
+                            self.effects
+                                .disable(conn, Effect::Decontaminating, players, world);
+                        }
+                    }
+                }
+            }
+        }
+        if self
+            .decontamination
+            .as_ref()
+            .is_some_and(Decontamination::killing)
+            && now >= self.decontamination_check
+        {
+            self.decontamination_check = now + KILL_CHECK_INTERVAL;
+            for &(conn, _) in &alive {
+                let inside = self.rooms.last_known_zone(conn) == zone::LIGHT_CONTAINMENT;
+                let active = self.effects.active(conn, Effect::Decontaminating, now);
+                if !active && inside {
+                    self.effects.enable_until_disabled(
+                        conn,
+                        Effect::Decontaminating,
+                        now,
+                        players,
+                        world,
+                    );
+                } else if active && !inside {
+                    self.effects
+                        .disable(conn, Effect::Decontaminating, players, world);
+                }
+            }
+        }
+        for (conn, effect, ticks) in self.effects.take_ticks(now) {
+            if effect != Effect::Decontaminating {
+                continue;
+            }
+            // Decontaminating.OnTick: a tenth of the max health, 5 more every tick.
+            let Some(max) = self.health.get(&conn).map(|h| h.max_health) else {
+                continue;
+            };
+            let damage = max / 10.0 + 5.0 * ticks as f32;
+            let handler = DamageHandler::universal(damage, translation::DECONTAMINATION);
+            self.deal_damage(conn, handler, None, players, world, server, now);
+        }
+        logs
+    }
+}

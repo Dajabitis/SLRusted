@@ -22,6 +22,14 @@ use crate::objects::{instantiate, set_sync_var};
 use crate::waypoints::Waypoints;
 
 const CHAMBER: &str = "Interactables.Interobjects.ElevatorChamber";
+/// `ElevatorGroup`.
+pub mod group {
+    pub const LCZ_A01: i32 = 2;
+    pub const LCZ_A02: i32 = 3;
+    pub const LCZ_B01: i32 = 4;
+    pub const LCZ_B02: i32 = 5;
+}
+
 /// How far from a floor door or the chamber a panel can be used (panels are not extracted).
 const PANEL_REACH: f32 = 4.0;
 
@@ -337,6 +345,72 @@ impl Elevators {
         self.chambers[i].destination = next;
         self.set_destination_var(schema, world, i, next);
         true
+    }
+
+    /// `ElevatorChamber.ServerLockAllDoors` for the group's chamber: every floor door.
+    pub fn lock_group(
+        &self,
+        world: &mut World,
+        doors: &mut Doors,
+        group: i32,
+        reason: u16,
+        state: bool,
+    ) {
+        for c in self.chambers.iter().filter(|c| c.group == group) {
+            for d in &c.doors {
+                doors.change_lock(world, d.net_id, reason, state);
+            }
+        }
+    }
+
+    /// The group's chamber's `DestinationLevel`.
+    pub fn destination(&self, group: i32) -> Option<usize> {
+        self.chambers
+            .iter()
+            .find(|c| c.group == group)
+            .map(|c| c.destination)
+    }
+
+    /// `ElevatorChamber.ServerSetDestination` for the group's chamber: a busy chamber queues the
+    /// level when `allow_queueing`.
+    pub fn set_destination(
+        &mut self,
+        schema: &Schema,
+        world: &mut World,
+        group: i32,
+        level: usize,
+        allow_queueing: bool,
+    ) {
+        let Some(i) = self
+            .chambers
+            .iter()
+            .position(|c| c.group == group && level < c.doors.len())
+        else {
+            return;
+        };
+        let c = &mut self.chambers[i];
+        if c.sequence == Sequence::Ready || !allow_queueing {
+            c.destination = level;
+            c.queued = None;
+            self.set_destination_var(schema, world, i, level);
+        } else {
+            c.queued = Some(level);
+        }
+    }
+
+    /// The start of `UpdateDestination`: a queued level is taken once the chamber is ready.
+    pub fn apply_queued(&mut self, schema: &Schema, world: &mut World) {
+        for i in 0..self.chambers.len() {
+            let c = &mut self.chambers[i];
+            if c.sequence != Sequence::Ready {
+                continue;
+            }
+            let Some(level) = c.queued.take() else {
+                continue;
+            };
+            c.destination = level;
+            self.set_destination_var(schema, world, i, level);
+        }
     }
 
     /// `ElevatorChamber.Update` of every chamber: the destination, the sequence and the movement;

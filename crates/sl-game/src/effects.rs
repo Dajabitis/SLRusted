@@ -1,4 +1,5 @@
-//! Timed `StatusEffectBase` states. The player's SyncList carries their intensities.
+//! `StatusEffectBase` states, timed or (duration 0) until disabled, and the ticks of
+//! `TickingEffectBase`. The player's SyncList carries their intensities.
 
 use std::collections::HashMap;
 
@@ -15,6 +16,7 @@ pub(crate) enum Effect {
     Deafened,
     Flashed,
     Blurred,
+    Decontaminating,
 }
 
 impl Effect {
@@ -26,6 +28,7 @@ impl Effect {
             Self::Deafened => "CustomPlayerEffects.Deafened",
             Self::Flashed => "CustomPlayerEffects.Flashed",
             Self::Blurred => "CustomPlayerEffects.Blurred",
+            Self::Decontaminating => "CustomPlayerEffects.Decontaminating",
         }
     }
 
@@ -39,9 +42,17 @@ impl Effect {
     }
 }
 
+/// `TickingEffectBase`: the next tick and the ticks so far.
+struct Ticks {
+    interval: f64,
+    next: f64,
+    count: u32,
+}
+
 #[derive(Default)]
 pub(crate) struct Effects {
     expires: HashMap<(ConnectionId, Effect), f64>,
+    ticks: HashMap<(ConnectionId, Effect), Ticks>,
 }
 
 impl Effects {
@@ -62,6 +73,64 @@ impl Effects {
         Self::sync(conn, effect, 1, players, world);
     }
 
+    /// `EnableEffect(duration: 0)`: on until disabled. A ticking effect ticks every
+    /// `TimeBetweenTicks` from now.
+    pub(crate) fn enable_until_disabled(
+        &mut self,
+        conn: ConnectionId,
+        effect: Effect,
+        now: f64,
+        players: &Players,
+        world: &mut World,
+    ) {
+        if self.expires.insert((conn, effect), f64::INFINITY) == Some(f64::INFINITY) {
+            return;
+        }
+        if let Some(interval) = players.factory.tick_interval(effect.script())
+            && interval > 0.0
+        {
+            let interval = f64::from(interval);
+            self.ticks.insert(
+                (conn, effect),
+                Ticks {
+                    interval,
+                    next: now + interval,
+                    count: 0,
+                },
+            );
+        }
+        Self::sync(conn, effect, 1, players, world);
+    }
+
+    /// `DisableEffect`.
+    pub(crate) fn disable(
+        &mut self,
+        conn: ConnectionId,
+        effect: Effect,
+        players: &Players,
+        world: &mut World,
+    ) {
+        self.ticks.remove(&(conn, effect));
+        if self.expires.remove(&(conn, effect)).is_some() {
+            Self::sync(conn, effect, 0, players, world);
+        }
+    }
+
+    /// `TickingEffectBase.OnEffectUpdate`: the ticks due by `now`, each with how many ticks came
+    /// before it.
+    pub(crate) fn take_ticks(&mut self, now: f64) -> Vec<(ConnectionId, Effect, u32)> {
+        let mut due = Vec::new();
+        for (&(conn, effect), t) in &mut self.ticks {
+            while t.next <= now {
+                due.push((conn, effect, t.count));
+                t.count += 1;
+                t.next += t.interval;
+            }
+        }
+        due.sort_by_key(|(conn, _, count)| (*conn, *count));
+        due
+    }
+
     pub(crate) fn active(&self, conn: ConnectionId, effect: Effect, now: f64) -> bool {
         self.expires.get(&(conn, effect)).is_some_and(|t| *t > now)
     }
@@ -71,6 +140,7 @@ impl Effects {
             if *expires > now {
                 return true;
             }
+            self.ticks.remove(&(conn, effect));
             Self::sync(conn, effect, 0, players, world);
             false
         });
@@ -93,6 +163,7 @@ impl Effects {
     }
 
     pub(crate) fn reset(&mut self, conn: ConnectionId, players: &Players, world: &mut World) {
+        self.ticks.retain(|&(owner, _), _| owner != conn);
         self.expires.retain(|&(owner, effect), _| {
             if owner != conn {
                 return true;
@@ -104,6 +175,7 @@ impl Effects {
 
     pub(crate) fn forget(&mut self, conn: ConnectionId) {
         self.expires.retain(|&(owner, _), _| owner != conn);
+        self.ticks.retain(|&(owner, _), _| owner != conn);
     }
 
     fn sync(

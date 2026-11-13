@@ -58,6 +58,8 @@ end_round_on_one_player = false
 auto_round_restart_time = 10
 # Recover eligible equipment and keep reserve ammo when a civilian escapes.
 keep_items_after_escaping = true
+# Turn the LCZ decontamination countdown off (disable_decontamination).
+disable_decontamination = false
 
 [authentication]
 # Seconds a client has to authenticate (authentication_timeout).
@@ -153,6 +155,7 @@ pub struct Gameplay {
     pub end_round_on_one_player: bool,
     pub auto_round_restart_time: i32,
     pub keep_items_after_escaping: bool,
+    pub disable_decontamination: bool,
 }
 
 impl Default for Gameplay {
@@ -163,6 +166,7 @@ impl Default for Gameplay {
             end_round_on_one_player: false,
             auto_round_restart_time: 10,
             keep_items_after_escaping: true,
+            disable_decontamination: false,
         }
     }
 }
