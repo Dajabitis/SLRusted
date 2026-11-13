@@ -7,6 +7,7 @@ use mirror_proto::{Message, NetworkReader, NetworkWriter, function_hash, unbatch
 use sl_game::inventory::{Inventories, ItemData, item, level_permissions};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
+use sl_game::respawn::{UNIT_NAME, WAVE_UPDATE};
 use sl_game::roles::role;
 use sl_game::session::{Session, SessionConfig};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
@@ -125,4 +126,58 @@ fn guard_gets_a_loadout_and_its_keycard_opens_doors() {
         session.inventories().unwrap().held_permissions(guard),
         level_permissions(1, 1, 1)
     );
+
+    // The first wave is NTF at 330 seconds of round time. A dead guard can be picked.
+    session.set_role(
+        guard,
+        role::SPECTATOR,
+        &players,
+        &mut world,
+        &mut server,
+        2.0,
+        &mut rand::thread_rng(),
+    );
+    session.update(&players, &mut world, &mut server, &ready, 330.9);
+    assert_eq!(session.role(guard).unwrap().role, role::SPECTATOR);
+    session.update(&players, &mut world, &mut server, &ready, 331.0);
+    session.update(&players, &mut world, &mut server, &ready, 348.94);
+    assert_eq!(session.role(guard).unwrap().role, role::SPECTATOR);
+    session.update(&players, &mut world, &mut server, &ready, 349.0);
+    let spawned = session.role(guard).unwrap();
+    assert_eq!(spawned.role, role::NTF_PRIVATE);
+    assert_eq!(spawned.unit_name_id, 1);
+    assert!(
+        session
+            .inventories()
+            .unwrap()
+            .items(guard)
+            .iter()
+            .any(|(_, t)| *t == item::GUN_CROSSVEC)
+    );
+
+    server.broadcast(349.0, |_| vec![]);
+    let mut wave_flags = Vec::new();
+    let mut unit_names = Vec::new();
+    while let Some(t) = server.poll_transmit() {
+        if t.conn != guard {
+            continue;
+        }
+        for m in unbatch(&t.data).unwrap().1 {
+            let (id, payload) = mirror_proto::unpack(m).unwrap();
+            if id == mirror_proto::message_id(WAVE_UPDATE) {
+                let mut r = NetworkReader::new(payload);
+                if r.read_i32().unwrap() == 0 {
+                    // NtfSpawnWave index
+                    wave_flags.push(r.read_u8().unwrap());
+                }
+            } else if id == mirror_proto::message_id(UNIT_NAME) {
+                unit_names.push(payload.to_vec());
+            }
+        }
+    }
+    let triggered = wave_flags.iter().position(|f| f & 4 != 0).unwrap();
+    let spawned = wave_flags.iter().position(|f| f & 16 != 0).unwrap();
+    assert!(triggered < spawned);
+    assert_eq!(unit_names.len(), 1, "new callsign for the reinforcement");
+    assert_eq!(unit_names[0][0], sl_game::roles::team::FOUNDATION_FORCES);
 }

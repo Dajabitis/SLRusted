@@ -71,7 +71,7 @@ player list title (`--title`, red "SL: Rusted" by default), the lobby countdown 
 start (`forcestart` in the console), round start roles for humans (Class-D, guards, scientists)
 with their spawnpoints, role sync, player stats (health...), and movement relay between players
 (client positions are trusted; the server-side motor is not ported). Console commands:
-`forcestart` (`fs`), `forceclass <player> <role>` (player: connection or player id from
+`forcestart` (`fs`), `forcewave <ntf|chaos>`, `forceclass <player> <role>` (player: connection or player id from
 `players`; role: name or number), `give <player> <item> [amount]` (item: `ItemType` name or
 number; ammo takes an amount, 30 by default), `tp <player> <to player>`, `players`, `quit`. Starting loadouts (scientists, guards), selecting items,
 and doors opened by their buttons or panels with the keycard in hand (doors that need more deny
@@ -106,26 +106,29 @@ stay in the original pickup. Armor collection replaces the old vest, synchronize
 appearance and drops inventory/ammo exceeding the new capacity instead of deleting the excess.
 Medkits heal 65 HP; painkillers and SCP-500 use the extracted regeneration curves (SCP-500 also
 heals 100 HP immediately). Consumable activation, cancellation and removal are timed by the server;
-healing is capped at the role's maximum health. Medical status-effect cures are not implemented.
+healing is capped at the role's maximum health. Adrenaline restores stamina, adds 40 AHP and
+grants eight seconds of Invigorated. Medicines clear the grenade effects they cure in SCP:SL.
+HE and flashbangs use the server-timed pin, weak/full throw and cancel protocol. The server
+replicates the projectile pose and fuse, checks walls and closed doors, and applies HE damage or
+flash effects. Flight uses a swept sphere against map colliders.
 Supported firearms keep one state by serial on the ground and in inventories: attachment code,
 magazine, chambered rounds and action flags. Pickup does not refill or recreate the weapon;
 late joiners receive the same state for ground and owned firearms. Map firearms start with a
 full magazine and default attachments. Ordinary items and supported firearms can be dropped
-and collected by another player. Drops currently spawn stationary near the player; throw
-velocity and rigidbody simulation are not ported.
+and collected by another player. Ordinary drops spawn stationary near the player.
 Custom keycards now keep their permissions and graphic details by serial across pickup/drop
 and late joining. Use `givecard <player> <ItemType> <settings.json>` in the server console;
 for example `givecard 1 KeycardCustomTaskForce examples/custom-card.json`. RGBA colors are
 byte arrays. Rank and wear indices are validated against the selected prefab's variants;
 only details present on that card model are used.
-Radio enable/range commands and idle battery drain are synchronized and survive ownership
-changes; ground radio visuals follow its enable/range state. Voice transmission and its extra
-battery drain remain unimplemented. Flashlight/lantern toggles are authorized against the
+Radio enable/range commands and battery drain are synchronized and survive ownership
+changes; ground radio visuals follow its enable/range state. Voice relays player, SCP, spectator
+and radio channels according to role and mute settings. Transmitting drains the radio and
+provides the talker's position. Flashlight/lantern toggles are authorized against the
 held serial, broadcast and included in late-join snapshots. Coin flips use a server-selected
 result and a 0.6 s cooldown.
 Regenerate item metadata with `extract.py <SCPSL_Data> data/world items` for radio drain rates,
-custom-card variant counts, armor limits and medical regeneration curves. The local Windows
-setup has already been regenerated.
+custom-card variant counts, armor limits, medical regeneration and thrown grenades.
 Regenerate `identities.json` with `extract.py ... identities` after updating to get airlock links.
 Structures and lockers: the structure distributor's lockers, SCP pedestals, wall medkits, rifle
 racks, the experimental weapon locker, generators and workstations are network-spawned at their
@@ -140,16 +143,23 @@ that door first opens.
 Not yet: airlock alarm lockdown / warhead / decontamination integration, collection of other firearms,
 specialized SCP items, pickup physics, collision of spawned structures, the Halloween lantern in
 lockers, spawns for SCP-079 cameras and pocket dimension escapes, generator and workstation
-behaviour, the other SCPs' abilities, SCP-079, the revolver, shotgun, SCP-127 and other items
-(throwable use...), other interactables.
+behaviour, the other SCPs' abilities, SCP-079, intercom and SCP voice abilities, the revolver,
+shotgun, SCP-127 and other special weapons, and other interactables.
 See [item implementation status](docs/items.md) for the working and unfinished item mechanics.
 
 `forceclass` also supports all NTF and Chaos human roles (names or numeric IDs):
 `NtfSpecialist` (4), `NtfSergeant` (11), `NtfCaptain` (12), `NtfPrivate` (13),
 `ChaosConscript` (8), `ChaosRifleman` (18), `ChaosMarauder` (19), `ChaosRepressor` (20).
 For example, use `players`, then `forceclass 1 NtfPrivate` for connection 1.
-These console changes use the role's standard spawnpoints and starting inventory;
-automatic reinforcement waves are not implemented yet.
+The primary NTF and Chaos waves use spectator eligibility, faction influence, tokens and
+countdowns. NTF gets a shared callsign. `forcewave` exercises the same animation and spawn path.
+Class-D and scientists can escape on the surface and change faction. Eligible equipment keeps its
+serial through escape if `gameplay.keep_items_after_escaping` is enabled. Supported equipment
+and reserve ammo become pickups on death. Restrained escape is still pending.
+
+When the round ends, the server sends the summary and reloads the Facility over the same UDP
+connection. `gameplay.auto_round_restart_time` controls the summary countdown.
+`gameplay.end_round_on_one_player` enables victory checks during solo testing.
 
 ## Oracle plugin
 

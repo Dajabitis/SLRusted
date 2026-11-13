@@ -52,6 +52,12 @@ late_join_time = 0.0
 # (friendly_fire_multiplier).
 friendly_fire = false
 friendly_fire_multiplier = 0.4
+# Allow victory checks with fewer than two players connected.
+end_round_on_one_player = false
+# Seconds to show the round summary before reloading the Facility (5-1000).
+auto_round_restart_time = 10
+# Recover eligible equipment and keep reserve ammo when a civilian escapes.
+keep_items_after_escaping = true
 
 [authentication]
 # Seconds a client has to authenticate (authentication_timeout).
@@ -144,6 +150,9 @@ impl Default for Roles {
 pub struct Gameplay {
     pub friendly_fire: bool,
     pub friendly_fire_multiplier: f32,
+    pub end_round_on_one_player: bool,
+    pub auto_round_restart_time: i32,
+    pub keep_items_after_escaping: bool,
 }
 
 impl Default for Gameplay {
@@ -151,6 +160,9 @@ impl Default for Gameplay {
         Self {
             friendly_fire: false,
             friendly_fire_multiplier: 0.4,
+            end_round_on_one_player: false,
+            auto_round_restart_time: 10,
+            keep_items_after_escaping: true,
         }
     }
 }

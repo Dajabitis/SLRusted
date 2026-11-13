@@ -7,6 +7,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use mirror_proto::component::ListChange;
 use serde_json::{Value, json};
 
 use crate::objects::{ObjectError, instantiate, set_sync_var};
@@ -85,8 +86,8 @@ const SERVER_TIME: &str = "ServerTime";
 pub struct PlayerFactory {
     schema: Arc<Schema>,
     template: ObjectTemplate,
-    /// Number of status effects `PlayerEffectsController.Awake` keeps.
-    effects: usize,
+    /// Ordered effects kept by `PlayerEffectsController.Awake`.
+    effects: Vec<String>,
     pub config: PlayerConfig,
 }
 
@@ -121,7 +122,8 @@ impl PlayerFactory {
                     .as_ref()
                     .is_none_or(|h| h.is_empty() || h.contains(&active_holiday)),
             })
-            .count();
+            .map(|e| e.script.clone())
+            .collect();
         let factory = Self {
             schema,
             template,
@@ -148,7 +150,29 @@ impl PlayerFactory {
     }
 
     pub fn effect_count(&self) -> usize {
-        self.effects
+        self.effects.len()
+    }
+
+    pub fn effect_index(&self, script: &str) -> Option<usize> {
+        self.effects.iter().position(|name| name == script)
+    }
+
+    pub(crate) fn set_effect(&self, object: &mut NetObject, script: &str, intensity: u8) {
+        let Some(index) = self.effect_index(script) else {
+            return;
+        };
+        let component = self
+            .template
+            .behaviour_index(EFFECTS)
+            .expect("effects component");
+        let list = &mut object.components[component].state_mut().lists[0];
+        if list
+            .items()
+            .get(index)
+            .is_some_and(|bytes| bytes != &[intensity])
+        {
+            list.apply(ListChange::Set(index as u32, vec![intensity]));
+        }
     }
 
     fn component(&self, script: &str) -> Result<usize, PlayerError> {
@@ -190,7 +214,7 @@ impl PlayerFactory {
         self.set(&mut object, HUB, "_playerId", json!({ "Value": player_id }))?;
         // PlayerEffectsController.Awake: one intensity byte per effect.
         let effects = self.component(EFFECTS)?;
-        object.components[effects].state_mut().lists[0].reset(vec![vec![0]; self.effects]);
+        object.components[effects].state_mut().lists[0].reset(vec![vec![0]; self.effects.len()]);
         // Inventory: CurItem = ItemIdentifier.None (field initializer).
         self.set(
             &mut object,

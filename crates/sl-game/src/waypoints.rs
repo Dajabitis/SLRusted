@@ -174,6 +174,16 @@ impl Waypoints {
             None => offset,
         }
     }
+
+    /// `WaypointBase.GetRelativeRotation`: only movable waypoints change orientation.
+    pub(crate) fn relative_rotation(&self, id: u8, rotation: [f32; 4]) -> [f32; 4] {
+        self.movable
+            .iter()
+            .find(|m| m.id == id)
+            .map_or(rotation, |m| {
+                crate::geometry::multiply(conjugate(m.rotation), rotation)
+            })
+    }
 }
 
 impl RelativePosition {

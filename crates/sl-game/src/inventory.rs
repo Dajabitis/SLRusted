@@ -5,7 +5,7 @@
 //! Items are tracked by type and serial; firearms with an automatic action work (see
 //! `firearms`), other item behaviour (medical items, grenades...) is not ported yet.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use mirror_proto::{NetworkReader, NetworkWriter, RemoteCall, function_hash};
 use serde::Deserialize;
@@ -36,6 +36,7 @@ pub mod item {
     pub const KEYCARD_MTF_PRIVATE: i32 = 5;
     pub const KEYCARD_MTF_OPERATIVE: i32 = 7;
     pub const KEYCARD_MTF_CAPTAIN: i32 = 8;
+    pub const KEYCARD_CHAOS_INSURGENCY: i32 = 10;
     pub const KEYCARD_O5: i32 = 11;
     pub const RADIO: i32 = 12;
     pub const MEDKIT: i32 = 14;
@@ -46,6 +47,7 @@ pub mod item {
     pub const GUN_CROSSVEC: i32 = 21;
     pub const AMMO_556: i32 = 22;
     pub const GUN_FSP9: i32 = 23;
+    pub const GUN_LOGICER: i32 = 24;
     pub const GRENADE_HE: i32 = 25;
     pub const GRENADE_FLASH: i32 = 26;
     pub const AMMO_44CAL: i32 = 27;
@@ -57,6 +59,9 @@ pub mod item {
     pub const ARMOR_LIGHT: i32 = 36;
     pub const ARMOR_COMBAT: i32 = 37;
     pub const ARMOR_HEAVY: i32 = 38;
+    pub const GUN_REVOLVER: i32 = 39;
+    pub const GUN_AK: i32 = 40;
+    pub const GUN_SHOTGUN: i32 = 41;
     pub const GUN_FRMG0: i32 = 52;
     pub const LANTERN: i32 = 54;
 }
@@ -92,7 +97,7 @@ fn medicine_effects(item_type: i32) -> Option<MedicineEffects> {
         item::SCP500 => (100.0, 0.0, Some((10.0, 100.0))),
         // Painkillers: 50 over 15 s.
         item::PAINKILLERS => (0.0, 0.0, Some((15.0, 50.0))),
-        // Adrenaline: 40 AHP (and Invigorated, an effect not ported).
+        // Adrenaline: 40 AHP. Session handles stamina and Invigorated.
         item::ADRENALINE => (0.0, 40.0, None),
         _ => return None,
     })
@@ -165,6 +170,48 @@ fn loadout(r: i8) -> (&'static [i32], &'static [(i32, u16)]) {
             ],
             &[(AMMO_9, 40), (AMMO_556, 230)],
         ),
+        role::CHAOS_CONSCRIPT => (
+            &[
+                KEYCARD_CHAOS_INSURGENCY,
+                GUN_AK,
+                MEDKIT,
+                MEDKIT,
+                PAINKILLERS,
+                ARMOR_COMBAT,
+            ],
+            &[(AMMO_762, 150), (AMMO_12GAUGE, 14)],
+        ),
+        role::CHAOS_RIFLEMAN => (
+            &[
+                KEYCARD_CHAOS_INSURGENCY,
+                GUN_AK,
+                MEDKIT,
+                PAINKILLERS,
+                ARMOR_COMBAT,
+            ],
+            &[(AMMO_762, 120), (AMMO_12GAUGE, 7)],
+        ),
+        role::CHAOS_MARAUDER => (
+            &[
+                KEYCARD_CHAOS_INSURGENCY,
+                GUN_SHOTGUN,
+                GUN_REVOLVER,
+                MEDKIT,
+                PAINKILLERS,
+                ARMOR_COMBAT,
+            ],
+            &[(AMMO_44CAL, 24), (AMMO_12GAUGE, 49)],
+        ),
+        role::CHAOS_REPRESSOR => (
+            &[
+                KEYCARD_CHAOS_INSURGENCY,
+                GUN_LOGICER,
+                MEDKIT,
+                ADRENALINE,
+                ARMOR_HEAVY,
+            ],
+            &[(AMMO_762, 200)],
+        ),
         _ => (&[], &[]),
     }
 }
@@ -190,6 +237,8 @@ struct RawItem {
     armor_category_limits: Option<Vec<serde_json::Value>>,
     #[serde(default)]
     heal_curve: Option<sl_mapgen::data::AnimationCurveData>,
+    #[serde(default)]
+    throwable: Option<crate::grenades::RawConfig>,
 }
 
 #[derive(Deserialize)]
@@ -224,9 +273,11 @@ pub struct ItemData {
     pub keycard_details: HashMap<i32, Vec<String>>,
     pub card_variant_counts: HashMap<i32, (usize, usize)>,
     pub radio_idle_costs: Vec<f32>,
+    radio_talking_costs: Vec<f32>,
     pub armor_ammo_limits: HashMap<i32, HashMap<i32, i32>>,
     pub armor_category_limits: HashMap<i32, HashMap<i32, i32>>,
     pub medicines: HashMap<i32, crate::medicines::Config>,
+    grenades: HashMap<i32, crate::grenades::RawConfig>,
     /// `PredefinedPermsDetail` of each keycard.
     pub keycard_permissions: HashMap<i32, u16>,
     /// `ItemCategory.Ammo` items (they do not take inventory slots).
@@ -241,6 +292,9 @@ impl ItemData {
         let raw: RawItems = serde_json::from_str(items_json)?;
         let mut data = ItemData::default();
         for i in raw.items {
+            if let Some(config) = i.throwable {
+                data.grenades.insert(i.item_type, config);
+            }
             if let (
                 Some((instant_heal, ahp, regen)),
                 Some(use_time),
@@ -293,6 +347,10 @@ impl ItemData {
                 data.radio_idle_costs = ranges
                     .iter()
                     .map(|r| r["MinuteCostWhenIdle"].as_f64().unwrap_or(0.0) as f32)
+                    .collect();
+                data.radio_talking_costs = ranges
+                    .iter()
+                    .map(|r| r["MinuteCostWhenTalking"].as_f64().unwrap_or(0.0) as f32)
                     .collect();
             }
             data.categories.insert(i.item_type, i.category);
@@ -455,8 +513,23 @@ impl Inventories {
             .find(|(s, _)| *s == p.current && p.current != 0)
     }
 
+    pub(crate) fn holds_weapon(&self, conn: ConnectionId) -> bool {
+        self.current(conn)
+            .and_then(|(_, t)| self.data.categories.get(&t))
+            .is_some_and(|c| {
+                matches!(
+                    *c,
+                    category::FIREARM | category::SPECIAL_WEAPON | category::GRENADE
+                )
+            })
+    }
+
     pub fn medicine_configs(&self) -> HashMap<i32, crate::medicines::Config> {
         self.data.medicines.clone()
+    }
+
+    pub(crate) fn take_grenade_configs(&mut self) -> HashMap<i32, crate::grenades::RawConfig> {
+        std::mem::take(&mut self.data.grenades)
     }
     pub fn use_lock(&mut self, serial: u16, activated: Option<bool>) {
         match activated {
@@ -467,6 +540,10 @@ impl Inventories {
                 self.use_locks.remove(&serial);
             }
         }
+    }
+
+    pub(crate) fn take_use_lock(&mut self, serial: u16) -> bool {
+        self.use_locks.remove(&serial).unwrap_or(false)
     }
     pub fn consume(
         &mut self,
@@ -763,11 +840,7 @@ impl Inventories {
         if *command > 2 {
             return false;
         }
-        let Some((serial, _)) = self
-            .items(conn)
-            .into_iter()
-            .find(|(_, t)| *t == item::RADIO)
-        else {
+        let Some(serial) = self.first_radio(conn) else {
             return true;
         };
         let count = self.data.radio_idle_costs.len().max(4);
@@ -775,6 +848,20 @@ impl Inventories {
             state.command(*command, count);
         }
         true
+    }
+
+    fn first_radio(&self, conn: ConnectionId) -> Option<u16> {
+        self.players
+            .get(&conn)?
+            .items
+            .iter()
+            .find_map(|&(s, t)| (t == item::RADIO).then_some(s))
+    }
+
+    pub(crate) fn radio_usable(&self, conn: ConnectionId) -> bool {
+        self.first_radio(conn)
+            .and_then(|s| self.radios.get(&s))
+            .is_some_and(|r| r.enabled && r.battery > 0.0)
     }
 
     pub fn on_light(&mut self, conn: ConnectionId, payload: &[u8]) -> bool {
@@ -1146,23 +1233,33 @@ impl Inventories {
 
     /// The frame update of firearms in hand.
     pub fn update(&mut self, now: f64) {
+        self.update_with_transmitters(now, std::iter::empty());
+    }
+
+    pub(crate) fn update_with_transmitters(
+        &mut self,
+        now: f64,
+        transmitters: impl Iterator<Item = ConnectionId>,
+    ) {
+        let transmitting: HashSet<_> = transmitters.filter(|c| self.radio_usable(*c)).collect();
         let dt = (now - self.last_now).max(0.0) as f32;
         for (&serial, radio) in &mut self.radios {
             if !radio.enabled {
                 continue;
             }
-            let owned = self
+            let owner = self
                 .players
-                .values()
-                .any(|p| p.items.iter().any(|(s, _)| *s == serial));
-            let cost = self
-                .data
-                .radio_idle_costs
-                .get(radio.range as usize)
-                .copied()
-                .unwrap_or(0.0);
-            radio.battery =
-                (radio.battery - dt * cost / 6000.0 * if owned { 0.5 } else { 1.0 }).max(0.0);
+                .iter()
+                .find_map(|(&conn, p)| p.items.iter().any(|(s, _)| *s == serial).then_some(conn));
+            let costs = if owner.is_some_and(|c| transmitting.contains(&c)) {
+                &self.data.radio_talking_costs
+            } else {
+                &self.data.radio_idle_costs
+            };
+            let cost = costs.get(radio.range as usize).copied().unwrap_or(0.0);
+            radio.battery = (radio.battery
+                - dt * cost / 6000.0 * if owner.is_some() { 0.5 } else { 1.0 })
+            .max(0.0);
             if radio.battery == 0.0 {
                 radio.enabled = false;
             }
@@ -1206,6 +1303,12 @@ impl Inventories {
             .get(&conn)
             .map(|p| p.items.clone())
             .unwrap_or_default()
+    }
+
+    pub(crate) fn ammo_entries(&self, conn: ConnectionId) -> Vec<(i32, u16)> {
+        self.players
+            .get(&conn)
+            .map_or_else(Vec::new, |p| p.ammo.clone())
     }
 
     pub fn on_disconnected(&mut self, conn: ConnectionId) {
@@ -1253,27 +1356,40 @@ impl Inventories {
         server: &mut MirrorServer,
         now: f64,
     ) {
+        self.grant_loadout_with_reserve(conn, r, players, world, server, now, false);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn grant_loadout_with_reserve(
+        &mut self,
+        conn: ConnectionId,
+        r: i8,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+        keep_reserve: bool,
+    ) {
         let (items, ammo) = loadout(r);
-        let had_item = self.players.get(&conn).is_some_and(|p| p.current != 0);
-        if let Some(old) = self.players.get(&conn) {
-            for (s, _) in old.items.clone() {
-                self.firearms.on_removed(s);
-                self.radios.remove(&s);
-                self.use_locks.remove(&s);
-            }
+        let old = self.players.remove(&conn).unwrap_or_default();
+        for (s, _) in old.items {
+            self.firearms.on_removed(s);
+            self.radios.remove(&s);
+            self.use_locks.remove(&s);
         }
         // Ammo first: starting firearms load their magazine from it.
-        self.players.insert(
-            conn,
-            PlayerInventory {
-                ammo: ammo.to_vec(),
-                ..Default::default()
-            },
-        );
+        let mut replacement = PlayerInventory::default();
+        if keep_reserve {
+            replacement.ammo = old.ammo;
+        }
+        for &(item_type, count) in ammo {
+            replacement.add_ammo(item_type, count.into());
+        }
+        self.players.insert(conn, replacement);
         for &t in items {
             self.add_item(conn, t, AddReason::StartingItem);
         }
-        if had_item {
+        if old.current != 0 {
             self.set_current(conn, 0, -1, players, world);
         }
         self.send(conn, players, world, server, now);
