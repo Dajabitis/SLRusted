@@ -108,10 +108,13 @@ def _movement(ex, obj, ref) -> dict | None:
     tree = ex.typetree(reader, script) or {}
     out = {
         "script": script,
+        "crouch_speed": tree.get("CrouchSpeed", 0.0),
+        "sneak_speed": tree.get("SneakSpeed", 0.0),
         "walk_speed": tree.get("WalkSpeed", 0.0),
         "sprint_speed": tree.get("SprintSpeed", 0.0),
         "jump_speed": tree.get("JumpSpeed", 0.0),
         "crouch_height_ratio": tree.get("CrouchHeightRatio", 0.0),
+        "fall_damage": _fall_damage(ex, reader, tree.get("FallDamageSettings")),
     }
     cc_ref = tree.get("CharacterControllerSettings")
     if cc_ref and cc_ref.get("m_PathID"):
@@ -121,6 +124,24 @@ def _movement(ex, obj, ref) -> dict | None:
         out["height"] = cc_tree.get("Height", 2.5)
     out["hitboxes"] = _hitboxes(ex, reader, tree.get("CharacterModelTemplate"))
     return out
+
+
+def _fall_damage(ex, owner, ref) -> dict | None:
+    """The module's `FallDamageSettings` ScriptableObject."""
+    if not ref or not ref.get("m_PathID"):
+        return None
+    reader = ex.pptr(owner, ref).deref()
+    tree = ex.typetree(reader, ex.script_name(reader)) or {}
+    return {
+        "name": reader.read().m_Name,
+        "enabled": bool(tree.get("Enabled", 0)),
+        "min_velocity": tree.get("MinVelocity", 0.0),
+        "power": tree.get("Power", 0.0),
+        "multiplier": tree.get("Multiplier", 0.0),
+        "absolute": tree.get("Absolute", 0.0),
+        "immunity_time": tree.get("ImmunityTime", 0.0),
+        "max_damage": tree.get("MaxDamage", 0.0),
+    }
 
 
 def _hitboxes(ex, owner, ref) -> list[int]:

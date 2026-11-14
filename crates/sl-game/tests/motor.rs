@@ -1,0 +1,228 @@
+//! The server's movement module on a generated facility: stamina drains while sprinting, walls
+//! and speed limit how far the server follows the client (which gets its position overridden),
+//! and a long fall deals fall damage. Needs the extracted data (skipped otherwise).
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use mirror_proto::{NetworkWriter, message_id, unbatch, unpack};
+use sl_game::collision::build_collisions;
+use sl_game::fpc::SyncData;
+use sl_game::map::map_objects;
+use sl_game::motor::state;
+use sl_game::player::{PlayerConfig, PlayerFactory};
+use sl_game::players::Players;
+use sl_game::roles::role;
+use sl_game::session::{Session, SessionConfig};
+use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
+use sl_game::stats::STAT_MESSAGE;
+use sl_game::waypoints::Waypoints;
+use sl_mapgen::{MapGenData, MapGenerator};
+use sl_net::world::World;
+use sl_net::{ConnectionId, MirrorServer, ServerConfig};
+use sl_physics::data::ColliderFile;
+
+const OVERRIDE: &str = "PlayerRoles.FirstPersonControl.NetworkMessages.FpcPositionOverrideMessage";
+const FALL: &str = "PlayerRoles.FirstPersonControl.NetworkMessages.FpcFallDamageMessage";
+
+fn received(server: &mut MirrorServer, now: f64) -> Vec<(ConnectionId, Vec<u8>)> {
+    server.broadcast(now, |_| vec![]);
+    let mut out = Vec::new();
+    while let Some(t) = server.poll_transmit() {
+        out.extend(
+            unbatch(&t.data)
+                .unwrap()
+                .1
+                .into_iter()
+                .map(|m| (t.conn, m.to_vec())),
+        );
+    }
+    out
+}
+
+fn ids(messages: &[(ConnectionId, Vec<u8>)], name: &str) -> Vec<Vec<u8>> {
+    messages
+        .iter()
+        .filter(|(c, m)| *c == 1 && unpack(m).unwrap().0 == message_id(name))
+        .map(|(_, m)| unpack(m).unwrap().1.to_vec())
+        .collect()
+}
+
+#[test]
+fn server_motor_on_the_facility() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let paths = [
+        "schema/schema.json",
+        "world/identities.json",
+        "world/mapgen.json",
+        "world/roles.json",
+        "world/colliders.json",
+    ]
+    .map(|p| root.join(p));
+    if paths.iter().any(|p| !p.exists()) {
+        eprintln!("skipped: extracted data missing");
+        return;
+    }
+    let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
+    let templates = sl_proto::Templates::load(&schema, &paths[1]).unwrap();
+    let facility = MapGenerator::new(&MapGenData::load(&paths[2]).unwrap())
+        .unwrap()
+        .generate(12345);
+    let roles: Vec<HumanRoleData> =
+        serde_json::from_str(&std::fs::read_to_string(&paths[3]).unwrap()).unwrap();
+    assert!(
+        roles
+            .iter()
+            .any(|r| r.movement.as_ref().is_some_and(|m| m.fall_damage.is_some())),
+        "roles.json has no fall damage settings: regenerate it (extract.py ... identities)"
+    );
+    let (objects, _) = map_objects(&facility, &templates);
+    let owners: HashMap<(usize, String), u32> = objects
+        .iter()
+        .enumerate()
+        .map(|(i, o)| ((o.instance, o.path.clone()), 100 + i as u32))
+        .collect();
+    let (physics, _) =
+        build_collisions(&ColliderFile::load(&paths[4]).unwrap(), &facility, &owners).unwrap();
+    let mask = physics
+        .layers
+        .colliding_with(physics.layers.index("Player").unwrap());
+    let waypoints = Waypoints::from_net_ids(
+        objects
+            .iter()
+            .enumerate()
+            .map(|(i, o)| (100 + i as u32, o.world_position))
+            .collect(),
+    );
+
+    let mut rng = rand::thread_rng();
+    let mut server = MirrorServer::new(ServerConfig::default());
+    let mut world = World::new();
+    let factory =
+        PlayerFactory::new(schema.clone(), &templates, PlayerConfig::default(), 0).unwrap();
+    let mut players = Players::new(factory, "salt".into());
+    players.spawn_host(&mut world, &mut server, 0.0).unwrap();
+    let mut session = Session::new(
+        SessionConfig::default(),
+        schema,
+        RoleSpawnpoints::new(&roles, &facility, &mut rng),
+        waypoints.clone(),
+        None,
+        60,
+    );
+    session.set_physics(physics.clone());
+    server.on_connected(1, 0.0);
+    players
+        .on_add_player(&mut world, &mut server, 1, 0.0)
+        .unwrap()
+        .unwrap();
+    session.on_player_added(1);
+    let ready = vec![(1, "ID_Offline_1".to_owned())];
+    session.update(&players, &mut world, &mut server, &ready, 0.0);
+    session.set_role(
+        1,
+        role::CLASS_D,
+        &players,
+        &mut world,
+        &mut server,
+        1.0,
+        &mut rng,
+    );
+    let spawn = session.role(1).unwrap().position;
+
+    let mut now = 1.0;
+    let send = |session: &mut Session, s: u8, at: Option<[f32; 3]>| {
+        let data = SyncData {
+            movement_state: s,
+            position: at.map(|p| waypoints.relative(p)),
+            rotation: None,
+            custom: false,
+        };
+        let mut w = NetworkWriter::new();
+        data.write(&mut w);
+        assert!(session.on_fpc_from_client(1, w.as_bytes()));
+    };
+    let step = |session: &mut Session,
+                server: &mut MirrorServer,
+                world: &mut World,
+                now: &mut f64,
+                dt: f64| {
+        *now += dt;
+        session.update(&players, world, server, &ready, *now);
+        received(server, *now)
+    };
+
+    // Stamina: sprinting in place drains 0.05/s once the 3 s spawn immunity is over.
+    send(&mut session, state::SPRINTING, None);
+    let mut stamina = Vec::new();
+    while now < 14.0 {
+        let out = step(&mut session, &mut server, &mut world, &mut now, 0.1);
+        let net_id = players.get(1).unwrap().net_id;
+        stamina.extend(
+            ids(&out, STAT_MESSAGE).into_iter().filter_map(|p| {
+                (p[..4] == net_id.to_le_bytes() && p[4..6] == [2, 0]).then_some(p[6])
+            }),
+        );
+    }
+    // About 10 s of drain: 0.5 left (Mathf.RoundToInt(0.5 * 255) = 128).
+    let last = *stamina.last().expect("stamina updates");
+    assert!((124..=133).contains(&last), "stamina byte {last}");
+    send(&mut session, state::WALKING, None);
+    step(&mut session, &mut server, &mut world, &mut now, 0.1);
+
+    // A wall within 3 m of the spawnpoint, at the capsule's center.
+    let (dir, wall) = (0..16)
+        .find_map(|k| {
+            let a = k as f32 * std::f32::consts::PI / 8.0;
+            let dir = [a.cos(), 0.0, a.sin()];
+            physics
+                .raycast(spawn, dir, 3.0, mask)
+                .map(|h| (dir, h.distance))
+        })
+        .expect("a wall near the spawnpoint");
+    let along = |p: [f32; 3]| (p[0] - spawn[0]) * dir[0] + (p[2] - spawn[2]) * dir[2];
+    // Walk through it at walking speed: the server stops at the wall and, once the client is
+    // too far ahead, overrides its position.
+    let mut overrides = 0;
+    for i in 1..=60 {
+        let d = 0.13 * i as f32;
+        let p = [spawn[0] + dir[0] * d, spawn[1], spawn[2] + dir[2] * d];
+        send(&mut session, state::WALKING, Some(p));
+        let out = step(&mut session, &mut server, &mut world, &mut now, 1.0 / 30.0);
+        overrides += ids(&out, OVERRIDE).len();
+        assert!(
+            along(session.role(1).unwrap().position) < wall,
+            "went through the wall at {d} m"
+        );
+    }
+    assert!(overrides > 0, "no position override");
+
+    // A long fall: from 8 m above the spawnpoint, 17.7 m/s at the ground, 3.2 m/s over the
+    // human minimum: (3.2^0.8) * 31.4 + 10 = 90 damage.
+    let top = [spawn[0], spawn[1] + 8.0, spawn[2]];
+    assert!(session.teleport(1, top, &mut server, now));
+    step(&mut session, &mut server, &mut world, &mut now, 0.02);
+    let mut t = 0.0f32;
+    let mut fell = Vec::new();
+    loop {
+        t += 0.02;
+        let y = (top[1] - 0.5 * 19.6 * t * t).max(spawn[1]);
+        send(&mut session, state::WALKING, Some([spawn[0], y, spawn[2]]));
+        let out = step(&mut session, &mut server, &mut world, &mut now, 0.02);
+        fell.extend(ids(&out, FALL));
+        if y == spawn[1] && t > 2.0 {
+            break;
+        }
+    }
+    let health = session.health(1).expect("still alive").health;
+    assert!(
+        (5.0..20.0).contains(&health),
+        "health after the fall {health}"
+    );
+    assert_eq!(
+        fell,
+        vec![vec![players.get(1).unwrap().player_id as u8]],
+        "FpcFallDamageMessage names the player"
+    );
+}

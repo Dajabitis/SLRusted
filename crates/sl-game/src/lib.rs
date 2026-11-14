@@ -19,6 +19,7 @@ pub mod keycards;
 pub mod lockers;
 pub mod map;
 pub mod medicines;
+pub mod motor;
 pub mod nickname;
 pub mod objects;
 pub mod pickups;

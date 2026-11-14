@@ -760,6 +760,24 @@ fn run() -> Result<(), Box<dyn Error>> {
                 }
                 continue;
             }
+            if let [cmd, who, x, y, z] = words[..]
+                && cmd.eq_ignore_ascii_case("tp")
+            {
+                let position = [x, y, z].map(|v| v.parse::<f32>().ok().filter(|v| v.is_finite()));
+                match (find_player(&join_order, &players, who), position) {
+                    (None, _) => log(format!("no player {who} (see players)")),
+                    (Some(conn), [Some(x), Some(y), Some(z)]) => {
+                        let now = driver.now();
+                        if session.teleport(conn, [x, y, z], &mut driver.mirror, now) {
+                            log(format!("connection {conn} teleported to {x} {y} {z}"));
+                        } else {
+                            log(format!("connection {conn} is not alive"));
+                        }
+                    }
+                    _ => log("usage: tp <player> <x> <y> <z>"),
+                }
+                continue;
+            }
             if let [cmd, who, to] = words[..]
                 && cmd.eq_ignore_ascii_case("tp")
             {
@@ -902,7 +920,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     return Ok(());
                 }
                 "help" => log(
-                    "commands: forcestart (fs), forcewave <ntf|chaos>, decontamination <force|disable|enable>, forceclass <player> <role>, give <player> <item> [ammo amount], tp <player> <to player>, players (list), quit (exit, stop)",
+                    "commands: forcestart (fs), forcewave <ntf|chaos>, decontamination <force|disable|enable>, forceclass <player> <role>, give <player> <item> [ammo amount], tp <player> <to player | x y z>, players (list), quit (exit, stop)",
                 ),
                 other => log(format!("unknown command: {other} (try help)")),
             }

@@ -425,7 +425,6 @@ fn client_joins_the_server_binary() {
     .unwrap()
     .generate(12345);
     let (client_map, _) = sl_game::map::map_objects(&facility, &templates);
-    let mut anchors = Vec::new();
     let mut collect_target = None;
     let (mut scene, mut seed, mut sent_ready) = (false, None, false);
     let mut spawns = Vec::new();
@@ -451,9 +450,6 @@ fn client_joins_the_server_binary() {
                             .get((s.net_id as usize).wrapping_sub(templates.scene.len() + 1))
                         {
                             assert_eq!(s.asset_id, o.object.asset_id);
-                            if o.template.net_id_waypoint {
-                                anchors.push((s.net_id, o.world_position));
-                            }
                         }
                         if collect_target.is_none()
                             && let Some(&item_type) = collectable_assets.get(&s.asset_id)
@@ -632,23 +628,38 @@ fn client_joins_the_server_binary() {
         assert!(changed, "role {expected} was not synchronized");
     }
 
-    // The client generates the facility and knows its NetIdWaypoint positions. Move
-    // next to a floor keycard, then use the game's actual search messages over UDP.
+    // Walking there would take a while and the server's motor rejects a client jumping across
+    // the map: teleport next to a floor keycard from the console, wait for the position
+    // override, then use the game's actual search messages over UDP.
     let (target, _, position) = collect_target.expect("a floor keycard");
-    let waypoints = sl_game::waypoints::Waypoints::from_net_ids(anchors);
-    let movement = sl_game::fpc::SyncData {
-        movement_state: 0,
-        position: Some(waypoints.relative(position)),
-        rotation: None,
-        custom: false,
-    };
-    let mut w = mirror_proto::NetworkWriter::new();
-    movement.write(&mut w);
+    let stdin = server.0.stdin.as_mut().unwrap();
+    writeln!(
+        stdin,
+        "tp 1 {} {} {}",
+        position[0], position[1], position[2]
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+    let override_id =
+        message_id("PlayerRoles.FirstPersonControl.NetworkMessages.FpcPositionOverrideMessage");
+    let mut moved = false;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !moved && Instant::now() < deadline {
+        client.poll().unwrap();
+        while let Some(event) = client.host.poll_event() {
+            if let Event::Receive { data, .. } = event {
+                moved |= unbatch(&data)
+                    .unwrap()
+                    .1
+                    .into_iter()
+                    .any(|m| unpack(m).unwrap().0 == override_id);
+            }
+        }
+        client.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(moved, "teleported next to the keycard");
     let mut b = Batcher::new(usize::MAX);
-    b.add_message(
-        &mirror_proto::pack(message_id(sl_game::fpc::FPC_FROM_CLIENT), w.as_bytes()),
-        0.0,
-    );
     let mut w = mirror_proto::NetworkWriter::new();
     w.write_u8(42)
         .write_u32(target)

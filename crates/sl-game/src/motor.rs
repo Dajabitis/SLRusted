@@ -1,0 +1,412 @@
+//! The server side of first person movement: `FpcStateProcessor.UpdateMovementState` (stamina
+//! and the movement state others see), how far `FpcMotor.DesiredMove` lets the server's copy of
+//! a player follow the position the client sends, and `FpcMotor.UpdateGrounded`'s fall damage.
+//!
+//! The original moves a `CharacterController` toward the received position every frame. Here the
+//! server's position follows the received one at the role's speed, stops at walls (a linecast at
+//! the capsule's center) and takes the received height; grounding is a sphere cast below the
+//! capsule.
+
+use serde::Deserialize;
+use sl_mapgen::curve::AnimationCurve;
+use sl_mapgen::data::{AnimationCurveData, KeyframeData};
+
+use crate::geometry::Vec3;
+
+/// `PlayerMovementState`.
+pub mod state {
+    pub const CROUCHING: u8 = 0;
+    pub const SNEAKING: u8 = 1;
+    pub const WALKING: u8 = 2;
+    pub const SPRINTING: u8 = 3;
+}
+
+/// `FpcGravityController.DefaultGravity` (the y component).
+pub const GRAVITY: f32 = 19.6;
+/// `FpcMotor.MinMoveDiff`.
+const MIN_MOVE_DIFF: f32 = 0.03;
+/// `FpcMotor.DesiredMove`: how much farther than its speed the received position may be.
+const MOVE_TOLERANCE: f32 = 0.5;
+/// `FpcMotor.PositionOverrideCooldown`.
+pub const OVERRIDE_COOLDOWN: f64 = 0.4;
+/// How far below the capsule's lowest sphere the ground still counts (the character
+/// controller's skin and the step it snaps down).
+const GROUND_DISTANCE: f32 = 0.15;
+
+/// A `FallDamageSettings` asset.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+pub struct FallDamage {
+    pub enabled: bool,
+    pub min_velocity: f32,
+    pub power: f32,
+    pub multiplier: f32,
+    pub absolute: f32,
+    pub immunity_time: f32,
+    pub max_damage: f32,
+}
+
+impl FallDamage {
+    /// `FallDamageSettings.CalculateDamage`.
+    pub fn damage(&self, speed: f32) -> f32 {
+        (speed.powf(self.power) * self.multiplier + self.absolute).clamp(0.0, self.max_damage)
+    }
+
+    /// `FpcMotor.UpdateGrounded`: the damage of landing at `speed`, if any. `since_immunity` is
+    /// the time since the role spawned or the server last moved it.
+    pub fn on_landing(&self, speed: f32, since_immunity: f64) -> Option<f32> {
+        (self.enabled && speed > self.min_velocity && since_immunity >= self.immunity_time as f64)
+            .then(|| self.damage(speed - self.min_velocity))
+    }
+}
+
+/// The speeds of a `FirstPersonMovementModule`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Speeds {
+    pub crouch: f32,
+    pub sneak: f32,
+    pub walk: f32,
+    pub sprint: f32,
+    pub jump: f32,
+}
+
+impl Speeds {
+    /// `ValidateMovementState`: states without a speed fall back to walking.
+    pub fn validate(&self, s: u8) -> u8 {
+        let speed = match s {
+            state::CROUCHING => self.crouch,
+            state::SNEAKING => self.sneak,
+            state::SPRINTING => self.sprint,
+            state::WALKING => return s,
+            _ => 0.0,
+        };
+        if speed != 0.0 { s } else { state::WALKING }
+    }
+
+    /// `VelocityForState(state, applyCrouch: false)` without inventory and effect modifiers
+    /// (they only slow down the roles ported so far).
+    pub fn for_state(&self, s: u8) -> f32 {
+        match self.validate(s) {
+            state::CROUCHING => self.crouch,
+            state::SNEAKING => self.sneak,
+            state::SPRINTING => self.sprint,
+            _ => self.walk,
+        }
+    }
+}
+
+/// `FpcStateProcessor.DefaultUseRate` (`stamina_balance_use`).
+const STAMINA_USE_RATE: f32 = 0.05;
+/// `FpcStateProcessor.DefaultSpawnImmunity` (`stamina_balance_immunity`).
+const STAMINA_SPAWN_IMMUNITY: f64 = 3.0;
+/// `FpcStateProcessor.DefaultRegenCooldown` (`stamina_balance_regen_cd`).
+const STAMINA_REGEN_COOLDOWN: f32 = 1.0;
+/// `FpcStateProcessor.DefaultRegenSpeed`: 0.126 * `stamina_balance_regen_speed`.
+const STAMINA_REGEN_SPEED: f32 = 0.126;
+/// `FpcStateProcessor.DefaultRampupTime`.
+const STAMINA_RAMPUP_TIME: f32 = 3.11;
+
+/// `new FpcStateProcessor(...)`: regeneration is 0 for the cooldown, then ramps up.
+fn regeneration_curve() -> AnimationCurveData {
+    let key = |time, value, slope| KeyframeData {
+        time,
+        value,
+        in_slope: slope,
+        out_slope: slope,
+        weighted_mode: 0,
+        in_weight: 0.0,
+        out_weight: 0.0,
+    };
+    AnimationCurveData {
+        keys: vec![
+            key(0.0, 0.0, 0.0),
+            key(STAMINA_REGEN_COOLDOWN, 0.0, 0.0),
+            key(
+                STAMINA_RAMPUP_TIME + STAMINA_REGEN_COOLDOWN,
+                STAMINA_REGEN_SPEED,
+                0.00926,
+            ),
+        ],
+        // A new AnimationCurve clamps both ends (WrapMode.ClampForever).
+        pre_infinity: 2,
+        post_infinity: 2,
+    }
+}
+
+/// A player's `StaminaStat` and the `FpcStateProcessor` that drains and regenerates it.
+#[derive(Clone, Debug)]
+pub struct Stamina {
+    pub value: f32,
+    /// 0 for non-human roles, whose state processor leaves stamina alone.
+    use_rate: f32,
+    /// `_regenStopwatch` was last restarted at this time.
+    regen_since: f64,
+    curve: AnimationCurveData,
+}
+
+impl Stamina {
+    /// `FpcStateProcessor` of a newly spawned role; `StaminaStat.ClassChanged` fills it.
+    pub fn new(human: bool, now: f64) -> Self {
+        Self {
+            value: 1.0,
+            use_rate: if human { STAMINA_USE_RATE } else { 0.0 },
+            regen_since: now,
+            curve: regeneration_curve(),
+        }
+    }
+
+    /// `StaminaStat.ToByte`, what is synced.
+    pub fn synced(&self) -> u8 {
+        (self.value.clamp(0.0, 1.0) * 255.0).round_ties_even() as u8
+    }
+
+    /// `UpdateMovementState`: the state others see (`SyncMovementState`). `active_time` is
+    /// the role's; `usage_multiplier` combines the active `IStaminaModifier`s.
+    pub fn update(
+        &mut self,
+        mut s: u8,
+        dt: f32,
+        active_time: f64,
+        usage_multiplier: f32,
+        sprinting_disabled: bool,
+        now: f64,
+    ) -> u8 {
+        if self.use_rate == 0.0 {
+            return s;
+        }
+        if s == state::SPRINTING {
+            if self.value > 0.0 && !sprinting_disabled {
+                // ServerUseRate: nothing while the spawn immunity lasts.
+                let rate = if active_time <= STAMINA_SPAWN_IMMUNITY {
+                    0.0
+                } else {
+                    self.use_rate * usage_multiplier
+                };
+                self.value = (self.value - dt * rate).clamp(0.0, 1.0);
+                self.regen_since = now;
+                return state::SPRINTING;
+            }
+            s = state::WALKING;
+        }
+        if self.value < 1.0 {
+            let regen = AnimationCurve::new(&self.curve)
+                .map_or(0.0, |c| c.evaluate((now - self.regen_since) as f32));
+            self.value = (self.value + regen * dt).clamp(0.0, 1.0);
+        }
+        s
+    }
+}
+
+/// What following the received position did this frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Follow {
+    /// Moved (or stayed) at this position.
+    Moved(Vec3),
+    /// The received position is too far: the server keeps its position and corrects the client
+    /// (`ServerOverridePosition`) unless it did within the cooldown.
+    Rejected,
+}
+
+/// `FpcMotor.DesiredMove` and `GetFrameMove` on the server: the server's position `current`
+/// moves toward the client's `target` by at most `max_speed * dt` horizontally, unless the
+/// target is farther than `max_speed + 0.5` m, rises or drops more than allowed (the jump speed
+/// or the current fall speed), or `blocked` (a wall between the two positions).
+pub fn follow(
+    current: Vec3,
+    target: Vec3,
+    max_speed: f32,
+    vertical_limit: f32,
+    dt: f32,
+    blocked: impl Fn(Vec3, Vec3) -> bool,
+) -> Follow {
+    if !target.iter().all(|v| v.is_finite()) {
+        return Follow::Rejected;
+    }
+    let (dx, dy, dz) = (
+        target[0] - current[0],
+        target[1] - current[1],
+        target[2] - current[2],
+    );
+    let horizontal = (dx * dx + dz * dz).sqrt();
+    if horizontal - MOVE_TOLERANCE >= max_speed || dy.abs() >= vertical_limit {
+        return Follow::Rejected;
+    }
+    if horizontal < MIN_MOVE_DIFF {
+        return Follow::Moved([current[0], target[1], current[2]]);
+    }
+    let step = (max_speed * dt).min(horizontal) / horizontal;
+    let next = [current[0] + dx * step, target[1], current[2] + dz * step];
+    if blocked(current, next) {
+        return Follow::Moved(current);
+    }
+    Follow::Moved(next)
+}
+
+/// Fall tracking between two groundings (`_maxFallSpeed`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Fall {
+    /// The highest point since the player left the ground.
+    apex: Option<f32>,
+}
+
+impl Fall {
+    /// Forget the current fall (the server moved the player).
+    pub fn reset(&mut self) {
+        self.apex = None;
+    }
+
+    /// The speed a fall from the highest point to `y` reaches (gravity is constant, so this is
+    /// what the motor's integration ends with).
+    pub fn speed(&self, y: f32) -> f32 {
+        self.apex
+            .map_or(0.0, |apex| (2.0 * GRAVITY * (apex - y).max(0.0)).sqrt())
+    }
+
+    /// One frame at height `y`: the landing speed when the player touches the ground again.
+    pub fn update(&mut self, y: f32, grounded: bool) -> Option<f32> {
+        if grounded {
+            let speed = self.apex.map(|_| self.speed(y));
+            self.apex = None;
+            return speed;
+        }
+        self.apex = Some(self.apex.map_or(y, |a| a.max(y)));
+        None
+    }
+}
+
+/// The sphere cast that decides whether a capsule centered at `position` stands on something:
+/// origin, radius and distance.
+pub fn ground_probe(position: Vec3, radius: f32, height: f32) -> (Vec3, f32, f32) {
+    (position, radius, height / 2.0 - radius + GROUND_DISTANCE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HUMAN: Speeds = Speeds {
+        crouch: 0.0,
+        sneak: 1.6,
+        walk: 3.9,
+        sprint: 5.4,
+        jump: 4.9,
+    };
+
+    // Human Default Fall Damage Settings.
+    const HUMAN_FALL: FallDamage = FallDamage {
+        enabled: true,
+        min_velocity: 14.5,
+        power: 0.8,
+        multiplier: 31.4,
+        absolute: 10.0,
+        immunity_time: 2.5,
+        max_damage: 1_000_000.0,
+    };
+
+    #[test]
+    fn states_without_speed_walk() {
+        assert_eq!(HUMAN.validate(state::CROUCHING), state::WALKING);
+        assert_eq!(HUMAN.validate(state::SNEAKING), state::SNEAKING);
+        assert_eq!(HUMAN.validate(31), state::WALKING);
+        assert_eq!(HUMAN.for_state(state::SPRINTING), 5.4);
+        assert_eq!(HUMAN.for_state(state::CROUCHING), 3.9);
+    }
+
+    #[test]
+    fn sprinting_drains_after_the_spawn_immunity_and_regenerates_after_a_second() {
+        let mut s = Stamina::new(true, 0.0);
+        // Spawn immunity: no drain, but the regeneration stopwatch restarts.
+        assert_eq!(s.update(state::SPRINTING, 1.0, 2.0, 1.0, false, 2.0), 3);
+        assert_eq!(s.value, 1.0);
+        // 0.05 per second.
+        for i in 0..10 {
+            s.update(
+                state::SPRINTING,
+                1.0,
+                4.0 + i as f64,
+                1.0,
+                false,
+                4.0 + i as f64,
+            );
+        }
+        assert!((s.value - 0.5).abs() < 1e-5);
+        // Mathf.RoundToInt: 127.5 rounds to even.
+        let mut half = s.clone();
+        half.value = 0.5;
+        assert_eq!(half.synced(), 128);
+        // Invigorated: no drain.
+        s.update(state::SPRINTING, 1.0, 20.0, 0.0, false, 14.0);
+        assert!((s.value - 0.5).abs() < 1e-5);
+        // Nothing during the regeneration cooldown, then up to 0.126 per second.
+        s.update(state::WALKING, 0.5, 21.0, 1.0, false, 14.5);
+        assert!((s.value - 0.5).abs() < 1e-5);
+        s.update(state::WALKING, 1.0, 30.0, 1.0, false, 30.0);
+        assert!((s.value - 0.626).abs() < 1e-4);
+    }
+
+    #[test]
+    fn exhausted_or_disabled_sprint_walks() {
+        let mut s = Stamina::new(true, 0.0);
+        s.value = 0.0;
+        assert_eq!(s.update(state::SPRINTING, 0.1, 10.0, 1.0, false, 10.0), 2);
+        let mut s = Stamina::new(true, 0.0);
+        assert_eq!(s.update(state::SPRINTING, 0.1, 10.0, 1.0, true, 10.0), 2);
+        // SCPs keep whatever they send.
+        let mut scp = Stamina::new(false, 0.0);
+        scp.value = 0.0;
+        assert_eq!(scp.update(state::SPRINTING, 0.1, 10.0, 1.0, false, 10.0), 3);
+    }
+
+    #[test]
+    fn follows_at_the_role_speed_and_rejects_jumps() {
+        let open = |_: Vec3, _: Vec3| false;
+        // 1 m away, 3.9 m/s for 0.1 s: 0.39 m.
+        let Follow::Moved(p) = follow([0.0; 3], [1.0, 0.2, 0.0], 3.9, 4.9, 0.1, open) else {
+            panic!("rejected");
+        };
+        assert!((p[0] - 0.39).abs() < 1e-5 && p[1] == 0.2);
+        // Close enough to take as is.
+        assert_eq!(
+            follow([0.0; 3], [0.2, 0.0, 0.0], 3.9, 4.9, 0.1, open),
+            Follow::Moved([0.2, 0.0, 0.0])
+        );
+        // 4.4 m or more is too far for 3.9 m/s.
+        assert_eq!(
+            follow([0.0; 3], [4.4, 0.0, 0.0], 3.9, 4.9, 0.1, open),
+            Follow::Rejected
+        );
+        assert_eq!(
+            follow([0.0; 3], [0.0, 5.0, 0.0], 3.9, 4.9, 0.1, open),
+            Follow::Rejected
+        );
+        assert_eq!(
+            follow([0.0; 3], [f32::NAN, 0.0, 0.0], 3.9, 4.9, 0.1, open),
+            Follow::Rejected
+        );
+        // A wall stops the server's copy, so the client falls behind and gets corrected.
+        assert_eq!(
+            follow([0.0; 3], [1.0, 0.0, 0.0], 3.9, 4.9, 0.1, |_, _| true),
+            Follow::Moved([0.0; 3])
+        );
+    }
+
+    #[test]
+    fn landing_speed_and_fall_damage() {
+        let mut fall = Fall::default();
+        assert_eq!(fall.update(10.0, true), None);
+        // A jump: up 0.6 m, back down to the same floor.
+        fall.update(10.0, false);
+        fall.update(10.6, false);
+        let jump = fall.update(10.0, true).unwrap();
+        assert!((jump - (2.0f32 * GRAVITY * 0.6).sqrt()).abs() < 1e-4);
+        assert_eq!(HUMAN_FALL.on_landing(jump, 10.0), None);
+        // 10 m down: 19.8 m/s, 5.3 over the minimum.
+        fall.update(20.0, false);
+        let speed = fall.update(10.0, true).unwrap();
+        assert!((speed - 19.799).abs() < 1e-2);
+        let damage = HUMAN_FALL.on_landing(speed, 10.0).unwrap();
+        assert!((damage - ((speed - 14.5).powf(0.8) * 31.4 + 10.0)).abs() < 1e-3);
+        assert!(damage > 100.0);
+        // Spawn immunity.
+        assert_eq!(HUMAN_FALL.on_landing(speed, 2.0), None);
+    }
+}

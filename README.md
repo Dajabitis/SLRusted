@@ -72,11 +72,20 @@ scene objects, the networked objects of the rooms and the room connectors (doors
 windows, workstations...), the host player, joining players and their authentication, and the
 player list title (`--title`, red "SL: Rusted" by default), the lobby countdown and the round
 start (`forcestart` in the console), round start roles for humans (Class-D, guards, scientists)
-with their spawnpoints, role sync, player stats (health...), and movement relay between players
-(client positions are trusted; the server-side motor is not ported). Console commands:
+with their spawnpoints, role sync, player stats (health...), and movement relay between players.
+The server keeps its own copy of each player's movement: it follows the client's position at the
+role's speed (humans), stops at walls and overrides the client's position when it gets too far
+ahead (`FpcPositionOverrideMessage`, 0.4 s cooldown); stamina drains while sprinting (0.05/s after
+the 3 s spawn immunity, none while Invigorated), regenerates after a second and turns an
+exhausted sprint into walking for others; falls end in the role's `FallDamageSettings` damage and
+`FpcFallDamageMessage`. Simplifications: no `CharacterController` sweep (a linecast at the
+capsule's center), the height is taken from the client, SCP movement modules are not speed
+checked, inventory and effect speed/stamina modifiers other than Invigorated, the stamina config
+keys, jumping, crouch height and noclip permissions are not ported. Regenerate `roles.json`
+(`extract.py ... identities`) for the speeds and fall damage settings. Console commands:
 `forcestart` (`fs`), `forcewave <ntf|chaos>`, `decontamination <force|disable|enable>`, `forceclass <player> <role>` (player: connection or player id from
 `players`; role: name or number), `give <player> <item> [amount]` (item: `ItemType` name or
-number; ammo takes an amount, 30 by default), `tp <player> <to player>`, `players`, `quit`. Starting loadouts (scientists, guards), selecting items,
+number; ammo takes an amount, 30 by default), `tp <player> <to player>`, `tp <player> <x> <y> <z>`, `players`, `quit`. Starting loadouts (scientists, guards), selecting items,
 and doors opened by their buttons or panels with the keycard in hand (doors that need more deny
 with a beep), SCPs at round start (SCP-173, 106, 049, 096 and 939: selection by tickets and
 preferences, spawnpoints, health and hume shield). SCP-173's abilities: observers freeze it
@@ -234,6 +243,8 @@ Tests that need locally generated data are skipped when it is absent:
 - `sl-game` sends an elevator of a generated facility to the next floor and back to ready.
 - `sl-game` builds the collision world of a generated facility: floors under the spawnpoints,
   walls around them, door panels, and SCP-173 finding teleport destinations.
+- `sl-game` drains a sprinting Class-D's stamina, stops it at a wall of a generated facility with
+  a position override, and deals fall damage after an 8 m fall.
 - `slrusted` starts the server binary offline and joins it with a LiteNetLib client (preauth
   challenge, scene and seed, Ready/AddPlayer, spawns), then starts the round from the console
   and checks the player's role and its waypoint-relative position.
