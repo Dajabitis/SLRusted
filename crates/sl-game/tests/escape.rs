@@ -106,6 +106,8 @@ fn escape_changes_teams_and_death_drops_the_same_items() {
         .unwrap()
         .0;
 
+    server.set_ready(1);
+    server.set_ready(2);
     session.update(&players, &mut world, &mut server, &ready, 10.0);
     session.update(&players, &mut world, &mut server, &ready, 10.99);
     assert_eq!(session.role(1).unwrap().role, role::CLASS_D);
@@ -126,6 +128,7 @@ fn escape_changes_teams_and_death_drops_the_same_items() {
     assert!(!inv.contains_serial(light_armor));
 
     let mut notices = Vec::new();
+    let mut objective_completions = Vec::new();
     server.broadcast(11.05, |_| Vec::new());
     while let Some(transmission) = server.poll_transmit() {
         for message in unbatch(&transmission.data).unwrap().1 {
@@ -138,6 +141,13 @@ fn escape_changes_teams_and_death_drops_the_same_items() {
                     reader.read_u16().unwrap(),
                 ));
                 assert_eq!(reader.remaining(), 0);
+            } else if id == message_id(sl_game::objectives::COMPLETION_MESSAGE) {
+                let mut reader = NetworkReader::new(payload);
+                objective_completions.push((
+                    reader.read_i32().unwrap(),
+                    reader.read_f32().unwrap(),
+                    reader.read_f32().unwrap(),
+                ));
             }
         }
     }
@@ -146,6 +156,15 @@ fn escape_changes_teams_and_death_drops_the_same_items() {
         vec![
             (1, escape::Scenario::ClassD as u8, 11),
             (2, escape::Scenario::Scientist as u8, 11)
+        ]
+    );
+    assert_eq!(
+        objective_completions,
+        [
+            (1, 5.0, -20.0),
+            (1, 5.0, -30.0),
+            (1, 5.0, -20.0),
+            (1, 5.0, -30.0)
         ]
     );
 
@@ -200,5 +219,233 @@ fn escape_changes_teams_and_death_drops_the_same_items() {
             .map(|(_, amount)| amount)
             .collect::<Vec<_>>(),
         [Some(15)]
+    );
+    // The normal DisarmMessage path must feed restrained escapes.
+    let disarm = |target: u32, cuff: bool| {
+        let mut w = mirror_proto::NetworkWriter::new();
+        w.write_u32(target).write_bool(cuff);
+        w.into_bytes()
+    };
+    server.set_ready(1);
+    server.set_ready(2);
+    session.set_role(
+        1,
+        role::CLASS_D,
+        &players,
+        &mut world,
+        &mut server,
+        20.0,
+        &mut rng,
+    );
+    session.set_role(
+        2,
+        role::FACILITY_GUARD,
+        &players,
+        &mut world,
+        &mut server,
+        20.0,
+        &mut rng,
+    );
+    let gun = session
+        .inventories()
+        .unwrap()
+        .items(2)
+        .into_iter()
+        .find(|(_, t)| *t == item::GUN_FSP9)
+        .unwrap()
+        .0;
+    session
+        .inventories_mut()
+        .unwrap()
+        .select(2, &gun.to_le_bytes(), &players, &mut world)
+        .unwrap();
+    session.teleport(1, exit, &mut server, 20.0);
+    session.teleport(2, exit, &mut server, 20.0);
+    let target = players.get(1).unwrap().net_id;
+    assert!(!session.on_disarm(2, &[1, 2], &players, &mut server, 21.0));
+    assert!(session.on_disarm(2, &disarm(target, true), &players, &mut server, 21.0));
+    assert!(session.is_disarmed(1));
+    assert!(!session.can_interact(1));
+    session.config.allow_disarmed_interaction = true;
+    assert!(session.can_interact(1));
+    session.config.allow_disarmed_interaction = false;
+    let inventory_before_search = session.inventories().unwrap().items(1);
+    let mut search = mirror_proto::NetworkWriter::new();
+    search
+        .write_u8(7)
+        .write_u32(0)
+        .write_f64(21.0)
+        .write_f64(22.0);
+    assert!(session.on_search(
+        1,
+        message_id(sl_game::pickups::SEARCH_REQUEST),
+        search.as_bytes(),
+        &mut world,
+        &mut server,
+        21.0,
+    ));
+    assert!(!session.on_search(
+        1,
+        message_id(sl_game::pickups::SEARCH_REQUEST),
+        &[7, 0],
+        &mut world,
+        &mut server,
+        21.1,
+    ));
+    session.update(&players, &mut world, &mut server, &ready, 22.0);
+    assert_eq!(
+        session.inventories().unwrap().items(1),
+        inventory_before_search
+    );
+    session.update(&players, &mut world, &mut server, &ready, 22.1);
+    session.config.cuffed_escape_changes_team = false;
+    session.update(&players, &mut world, &mut server, &ready, 30.1);
+    assert_eq!(session.role(1).unwrap().role, role::CLASS_D);
+    session.config.cuffed_escape_changes_team = true;
+    session.update(&players, &mut world, &mut server, &ready, 30.2);
+    assert_eq!(session.role(1).unwrap().role, role::NTF_PRIVATE);
+    assert!(!session.is_disarmed(1));
+    assert!(session.can_interact(1));
+
+    session.set_role(
+        1,
+        role::SCIENTIST,
+        &players,
+        &mut world,
+        &mut server,
+        40.0,
+        &mut rng,
+    );
+    session.set_role(
+        2,
+        role::CHAOS_RIFLEMAN,
+        &players,
+        &mut world,
+        &mut server,
+        40.0,
+        &mut rng,
+    );
+    let gun = session
+        .inventories()
+        .unwrap()
+        .items(2)
+        .into_iter()
+        .find(|(_, t)| *t == item::GUN_AK)
+        .unwrap()
+        .0;
+    session
+        .inventories_mut()
+        .unwrap()
+        .select(2, &gun.to_le_bytes(), &players, &mut world)
+        .unwrap();
+    session.teleport(1, exit, &mut server, 40.0);
+    session.teleport(2, exit, &mut server, 40.0);
+    assert!(session.on_disarm(2, &disarm(target, true), &players, &mut server, 41.0));
+    assert!(session.is_disarmed(1));
+    session.update(&players, &mut world, &mut server, &ready, 41.1);
+    assert!(session.inventories().unwrap().items(1).is_empty());
+    session.update(&players, &mut world, &mut server, &ready, 50.1);
+    assert_eq!(session.role(1).unwrap().role, role::CHAOS_CONSCRIPT);
+    assert!(!session.is_disarmed(1));
+
+    let mut cuffed_notices = Vec::new();
+    server.broadcast(50.2, |_| Vec::new());
+    while let Some(tx) = server.poll_transmit() {
+        for message in unbatch(&tx.data).unwrap().1 {
+            let (id, payload) = unpack(message).unwrap();
+            if id == message_id(escape::MESSAGE) {
+                cuffed_notices.push(payload[0]);
+            }
+        }
+    }
+    assert_eq!(
+        cuffed_notices,
+        [
+            escape::Scenario::CuffedClassD as u8,
+            escape::Scenario::CuffedScientist as u8
+        ]
+    );
+
+    // Losing contact with the escort or its inventory releases custody.
+    session.set_role(
+        1,
+        role::SCIENTIST,
+        &players,
+        &mut world,
+        &mut server,
+        60.0,
+        &mut rng,
+    );
+    session.teleport(1, exit, &mut server, 60.0);
+    session.teleport(2, exit, &mut server, 60.0);
+    session.on_disarm(2, &disarm(target, true), &players, &mut server, 61.0);
+    assert!(session.is_disarmed(1));
+    session.on_disarm(2, &disarm(target, false), &players, &mut server, 62.0);
+    assert!(!session.is_disarmed(1));
+    session.on_disarm(2, &disarm(target, true), &players, &mut server, 63.0);
+    session.teleport(2, [exit[0] + 100.0, exit[1], exit[2]], &mut server, 63.1);
+    session.update(&players, &mut world, &mut server, &ready, 63.2);
+    assert!(!session.is_disarmed(1));
+    session.teleport(2, exit, &mut server, 64.0);
+    session.on_disarm(2, &disarm(target, true), &players, &mut server, 64.0);
+    assert!(session.is_disarmed(1));
+    session.set_role(
+        2,
+        role::SPECTATOR,
+        &players,
+        &mut world,
+        &mut server,
+        64.1,
+        &mut rng,
+    );
+    session.update(&players, &mut world, &mut server, &ready, 64.2);
+    assert!(!session.is_disarmed(1));
+    session.set_role(
+        2,
+        role::CHAOS_RIFLEMAN,
+        &players,
+        &mut world,
+        &mut server,
+        65.0,
+        &mut rng,
+    );
+    session.teleport(2, exit, &mut server, 65.0);
+    // A weapon must be in hand to initiate custody.
+    session.on_disarm(2, &disarm(target, true), &players, &mut server, 66.0);
+    assert!(!session.is_disarmed(1));
+    let gun = session
+        .inventories()
+        .unwrap()
+        .items(2)
+        .into_iter()
+        .find(|(_, t)| *t == item::GUN_AK)
+        .unwrap()
+        .0;
+    session
+        .inventories_mut()
+        .unwrap()
+        .select(2, &gun.to_le_bytes(), &players, &mut world)
+        .unwrap();
+    session.on_disarm(2, &disarm(target, true), &players, &mut server, 67.0);
+    assert!(session.is_disarmed(1));
+    session
+        .inventories_mut()
+        .unwrap()
+        .select(2, &[0, 0], &players, &mut world)
+        .unwrap();
+    session.update(&players, &mut world, &mut server, &ready, 67.1);
+    assert!(
+        session.is_disarmed(1),
+        "holstering retains custody while a weapon is carried"
+    );
+    session
+        .inventories_mut()
+        .unwrap()
+        .release_item(2, gun, &players, &mut world, &mut server, 67.2)
+        .unwrap();
+    session.update(&players, &mut world, &mut server, &ready, 67.3);
+    assert!(
+        !session.is_disarmed(1),
+        "losing the last carried weapon releases custody"
     );
 }

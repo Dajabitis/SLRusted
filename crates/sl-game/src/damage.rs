@@ -22,6 +22,7 @@ pub const DAMAGE_INDICATOR: &str =
 
 /// `DamageHandlers.DefinedConstructors` indices.
 const FIREARM_DAMAGE_HANDLER: u8 = 1;
+const WARHEAD_DAMAGE_HANDLER: u8 = 2;
 const UNIVERSAL_DAMAGE_HANDLER: u8 = 3;
 const SCP_DAMAGE_HANDLER: u8 = 4;
 const EXPLOSION_DAMAGE_HANDLER: u8 = 9;
@@ -72,6 +73,8 @@ pub struct Attacker {
 /// The kind of `AttackerDamageHandler`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
+    /// `WarheadDamageHandler`, without attacker or additional handler data.
+    Warhead,
     /// `UniversalDamageHandler` with its `DeathTranslation.Id`; it has no attacker.
     Universal {
         translation: u8,
@@ -149,6 +152,7 @@ impl DamageHandler {
     /// cm/s), `AttackerDamageHandler` (the attacker) and the handler's own data.
     pub fn write_handler(&self, w: &mut NetworkWriter, velocity: [f32; 3]) {
         w.write_u8(match self.kind {
+            Kind::Warhead => WARHEAD_DAMAGE_HANDLER,
             Kind::Universal { .. } => UNIVERSAL_DAMAGE_HANDLER,
             Kind::Scp { .. } => SCP_DAMAGE_HANDLER,
             Kind::Firearm { .. } => FIREARM_DAMAGE_HANDLER,
@@ -166,7 +170,7 @@ impl DamageHandler {
             write_player_id(w, attacker.player_id);
         }
         match &self.kind {
-            Kind::Explosion { .. } => {}
+            Kind::Warhead | Kind::Explosion { .. } => {}
             Kind::Scp { translation } | Kind::Universal { translation } => {
                 w.write_u8(*translation);
             }
@@ -517,6 +521,34 @@ impl Ragdolls {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warhead_death_screen_uses_its_own_handler_without_translation_or_attacker() {
+        let handler = DamageHandler {
+            attacker: None,
+            damage: KILL,
+            kind: Kind::Warhead,
+        };
+        let mut w = NetworkWriter::new();
+        handler.write_death_screen(&mut w, [1.0, -2.0, 0.5]);
+        assert_eq!(
+            w.as_bytes(),
+            &[
+                SPAWN_REASON_OTHER,
+                0,
+                0,
+                0,
+                0,
+                WARHEAD_DAMAGE_HANDLER,
+                100,
+                0,
+                0,
+                0,
+                50,
+                0
+            ]
+        );
+    }
 
     #[test]
     fn death_screen_and_handler() {

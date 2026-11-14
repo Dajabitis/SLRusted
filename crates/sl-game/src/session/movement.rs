@@ -111,7 +111,10 @@ impl Session {
         };
         let active_time = now - self.role_started_at.get(&conn).copied().unwrap_or(now);
         // Invigorated is the only IStaminaModifier ported so far: no stamina use.
-        let usage = if self.effects.active(conn, Status::Invigorated, now) {
+        let usage = if self
+            .effects
+            .active(conn, Status::Invigorated, self.simulation_now)
+        {
             0.0
         } else {
             1.0

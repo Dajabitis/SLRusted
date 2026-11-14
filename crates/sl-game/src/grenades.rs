@@ -447,7 +447,9 @@ impl Grenades {
             sequence: 0,
             resting: false,
         };
-        let Ok(mut object) = instantiate_pickup(schema, &config.template, &pickup, serial) else {
+        let Ok(mut object) =
+            instantiate_pickup(schema, &config.template, &pickup, serial, waypoints)
+        else {
             return false;
         };
         let component = config.component as usize;
@@ -483,6 +485,7 @@ impl Grenades {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        simulation_scale: f32,
     ) -> Vec<Projectile> {
         let flight_mask = physics
             .and_then(|p| {
@@ -495,7 +498,13 @@ impl Grenades {
         self.active.retain_mut(|p| {
             let config = &self.configs[&p.item];
             let due = now >= p.end;
-            p.simulate(config, physics, flight_mask, now.min(p.end));
+            p.simulate(
+                config,
+                physics,
+                flight_mask,
+                now.min(p.end),
+                simulation_scale,
+            );
             if waypoints.relative(p.position).out_of_range {
                 world.destroy(server, p.net_id, now);
                 return false;
@@ -571,11 +580,19 @@ impl Projectile {
 
     /// Swept sphere against the extracted map. PhysX contact manifolds and rigidbody-to-rigidbody
     /// collisions are outside this approximation.
-    fn simulate(&mut self, config: &Config, physics: Option<&PhysicsWorld>, mask: u32, end: f64) {
+    fn simulate(
+        &mut self,
+        config: &Config,
+        physics: Option<&PhysicsWorld>,
+        mask: u32,
+        end: f64,
+        simulation_scale: f32,
+    ) {
         let p = &config.raw.projectile;
         while !self.resting && self.simulated + PHYSICS_STEP <= end + f64::EPSILON {
             self.simulated += PHYSICS_STEP;
-            let dt = PHYSICS_STEP as f32;
+            // `IdleMode.SetIdleMode` scales fixedDeltaTime along with timeScale.
+            let dt = PHYSICS_STEP as f32 * simulation_scale;
             self.velocity = scale(
                 add(self.velocity, scale(GRAVITY, dt)),
                 (1.0 - p.linear_damping * dt).max(0.0),

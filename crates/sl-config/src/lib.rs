@@ -58,8 +58,43 @@ end_round_on_one_player = false
 auto_round_restart_time = 10
 # Recover eligible equipment and keep reserve ammo when a civilian escapes.
 keep_items_after_escaping = true
+# Allow detained civilians to escape into the opposing faction (cuffed_escapee_change_team).
+cuffed_escape_changes_team = true
 # Turn the LCZ decontamination countdown off (disable_decontamination).
 disable_decontamination = false
+# Permit standard door, locker and elevator interactions while detained.
+allow_disarmed_interaction = false
+
+[respawning]
+# StandardWaveConfig<T> enabled flags, in the game's config naming.
+ntfspawnwave_enabled = true
+chaosspawnwave_enabled = true
+ntfminiwave_enabled = true
+chaosminiwave_enabled = true
+# PrimaryWaveConfig<T>.SizePercentage, applied to the hub count.
+ntfspawnwave_size_percentage = 0.65
+chaosspawnwave_size_percentage = 0.65
+
+[idle]
+# Allow the dedicated server to reduce gameplay updates while empty (the local host remains).
+idle_mode_enabled = true
+# Milliseconds without player activity before entering idle mode (idle_mode_time).
+idle_mode_time = 5000
+# Milliseconds after a preauthentication attempt before idle mode can resume (idle_mode_preauth_time).
+idle_mode_preauth_time = 30000
+# Gameplay updates per second in idle mode (idle_mode_tickrate; native default 1).
+idle_mode_tickrate = 1
+
+[warhead]
+# Native Alpha Warhead countdown and door settings. Scenarios come from identities.json.
+warhead_tminus_start_duration = 90
+warhead_cooldown = 40
+open_doors_on_countdown = true
+lock_gates_on_countdown = true
+isolate_zones_on_countdown = false
+# 0 disables the automatic countdown.
+auto_warhead_start_minutes = 0.0
+auto_warhead_lock = false
 
 [authentication]
 # Seconds a client has to authenticate (authentication_timeout).
@@ -155,7 +190,9 @@ pub struct Gameplay {
     pub end_round_on_one_player: bool,
     pub auto_round_restart_time: i32,
     pub keep_items_after_escaping: bool,
+    pub cuffed_escape_changes_team: bool,
     pub disable_decontamination: bool,
+    pub allow_disarmed_interaction: bool,
 }
 
 impl Default for Gameplay {
@@ -166,7 +203,9 @@ impl Default for Gameplay {
             end_round_on_one_player: false,
             auto_round_restart_time: 10,
             keep_items_after_escaping: true,
+            cuffed_escape_changes_team: true,
             disable_decontamination: false,
+            allow_disarmed_interaction: false,
         }
     }
 }
@@ -179,6 +218,68 @@ impl Gameplay {
         } else {
             0.0
         }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Respawning {
+    pub ntfspawnwave_enabled: bool,
+    pub chaosspawnwave_enabled: bool,
+    pub ntfminiwave_enabled: bool,
+    pub chaosminiwave_enabled: bool,
+    pub ntfspawnwave_size_percentage: f32,
+    pub chaosspawnwave_size_percentage: f32,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Idle {
+    pub idle_mode_enabled: bool,
+    pub idle_mode_time: u32,
+    pub idle_mode_preauth_time: u32,
+    pub idle_mode_tickrate: i16,
+}
+
+impl Default for Idle {
+    fn default() -> Self {
+        Self {
+            idle_mode_enabled: true,
+            idle_mode_time: 5000,
+            idle_mode_preauth_time: 30000,
+            idle_mode_tickrate: 1,
+        }
+    }
+}
+
+impl Default for Respawning {
+    fn default() -> Self {
+        Self {
+            ntfspawnwave_enabled: true,
+            chaosspawnwave_enabled: true,
+            ntfminiwave_enabled: true,
+            chaosminiwave_enabled: true,
+            ntfspawnwave_size_percentage: 0.65,
+            chaosspawnwave_size_percentage: 0.65,
+        }
+    }
+}
+
+impl Respawning {
+    pub fn enabled(&self) -> [bool; 4] {
+        [
+            self.ntfspawnwave_enabled,
+            self.chaosspawnwave_enabled,
+            self.ntfminiwave_enabled,
+            self.chaosminiwave_enabled,
+        ]
+    }
+
+    pub fn primary_sizes(&self) -> [f32; 2] {
+        [
+            self.ntfspawnwave_size_percentage,
+            self.chaosspawnwave_size_percentage,
+        ]
     }
 }
 
@@ -213,6 +314,35 @@ pub struct Config {
     pub roles: Roles,
     pub gameplay: Gameplay,
     pub authentication: Authentication,
+    pub respawning: Respawning,
+    pub idle: Idle,
+    pub warhead: Warhead,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Warhead {
+    pub warhead_tminus_start_duration: i32,
+    pub warhead_cooldown: u32,
+    pub open_doors_on_countdown: bool,
+    pub lock_gates_on_countdown: bool,
+    pub isolate_zones_on_countdown: bool,
+    pub auto_warhead_start_minutes: f64,
+    pub auto_warhead_lock: bool,
+}
+
+impl Default for Warhead {
+    fn default() -> Self {
+        Self {
+            warhead_tminus_start_duration: 90,
+            warhead_cooldown: 40,
+            open_doors_on_countdown: true,
+            lock_gates_on_countdown: true,
+            isolate_zones_on_countdown: false,
+            auto_warhead_start_minutes: 0.0,
+            auto_warhead_lock: false,
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -236,6 +366,11 @@ impl Config {
     }
 
     fn validate(&self) -> Result<(), String> {
+        if !self.warhead.auto_warhead_start_minutes.is_finite()
+            || self.warhead.auto_warhead_start_minutes < 0.0
+        {
+            return Err("warhead.auto_warhead_start_minutes must be finite and nonnegative".into());
+        }
         if self.network.slots == 0 {
             return Err("network.slots must be at least 1".into());
         }
@@ -249,6 +384,14 @@ impl Config {
             .any(|c| matches!(c, '0'..='7'))
         {
             return Err("roles.team_queue needs at least one team digit".into());
+        }
+        if self
+            .respawning
+            .primary_sizes()
+            .iter()
+            .any(|v| !v.is_finite() || *v < 0.0)
+        {
+            return Err("respawning size percentages must be finite and nonnegative".into());
         }
         Ok(())
     }
@@ -282,12 +425,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn warhead_options_preserve_native_defaults_and_validate_auto_start() {
+        let c = Config::parse("[warhead]\nwarhead_tminus_start_duration = 70\nwarhead_cooldown = 25\nauto_warhead_start_minutes = 15.0", "x").unwrap();
+        assert_eq!(c.warhead.warhead_tminus_start_duration, 70);
+        assert_eq!(c.warhead.warhead_cooldown, 25);
+        assert_eq!(c.warhead.auto_warhead_start_minutes, 15.0);
+        assert!(c.warhead.lock_gates_on_countdown);
+        for value in ["nan", "inf", "-1.0"] {
+            assert!(
+                Config::parse(
+                    &format!("[warhead]\nauto_warhead_start_minutes = {value}"),
+                    "x"
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn template_is_the_defaults() {
         assert_eq!(
             Config::parse(TEMPLATE, "template").unwrap(),
             Config::default()
         );
         assert_eq!(Config::parse("", "empty").unwrap(), Config::default());
+    }
+
+    #[test]
+    fn reinforcement_options_support_old_files_and_reject_invalid_sizes() {
+        let c = Config::parse(
+            "[respawning]\nntfminiwave_enabled = false\nntfspawnwave_size_percentage = 0.4",
+            "x",
+        )
+        .unwrap();
+        assert_eq!(c.respawning.enabled(), [true, true, false, true]);
+        assert_eq!(c.respawning.primary_sizes(), [0.4, 0.65]);
+        for value in ["nan", "inf", "-0.1"] {
+            assert!(
+                Config::parse(
+                    &format!("[respawning]\nchaosspawnwave_size_percentage = {value}"),
+                    "x"
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn idle_options_match_native_defaults_and_partial_files() {
+        let defaults = Config::default().idle;
+        assert!(defaults.idle_mode_enabled);
+        assert_eq!(defaults.idle_mode_time, 5000);
+        assert_eq!(defaults.idle_mode_preauth_time, 30000);
+        assert_eq!(defaults.idle_mode_tickrate, 1);
+
+        let parsed = Config::parse(
+            "[idle]\nidle_mode_enabled = false\nidle_mode_tickrate = -1",
+            "x",
+        )
+        .unwrap();
+        assert!(!parsed.idle.idle_mode_enabled);
+        assert_eq!(parsed.idle.idle_mode_time, 5000);
+        assert_eq!(parsed.idle.idle_mode_tickrate, -1);
     }
 
     #[test]

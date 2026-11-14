@@ -53,7 +53,9 @@ use crate::scp173::{
     Scp173, Scp173Params, TARGET_BACKTRACKING, Viewer,
 };
 use crate::spawnpoints::RoleSpawnpoints;
-use crate::stats::{STAT_MESSAGE, StatValues, SyncMode, can_receive, class_changed, write_stat};
+use crate::stats::{
+    STAT_MESSAGE, StatValues, SyncMode, can_receive_for_target, class_changed, write_stat,
+};
 use crate::subroutines::{SUBROUTINE_MESSAGE, SubroutineMessage};
 use crate::voice::{self, Voice, VoiceRole};
 use crate::waypoints::Waypoints;
@@ -68,8 +70,12 @@ const POSITION_OVERRIDE: &str =
 const HISTORY_SECONDS: f64 = 1.0;
 
 mod decontamination;
+mod disarming;
 mod grenade_actions;
 mod movement;
+mod objectives;
+pub mod spectating;
+mod warhead;
 
 #[derive(Clone, Debug)]
 pub struct SessionConfig {
@@ -90,6 +96,8 @@ pub struct SessionConfig {
     pub auto_round_restart_time: i32,
     /// `keep_items_after_escaping`.
     pub keep_items_after_escaping: bool,
+    pub cuffed_escape_changes_team: bool,
+    pub allow_disarmed_interaction: bool,
 }
 
 impl Default for SessionConfig {
@@ -103,6 +111,8 @@ impl Default for SessionConfig {
             end_round_on_one_player: false,
             auto_round_restart_time: 10,
             keep_items_after_escaping: true,
+            cuffed_escape_changes_team: true,
+            allow_disarmed_interaction: false,
         }
     }
 }
@@ -151,12 +161,16 @@ pub struct Session {
     send_rate: f64,
     send_cooldown: f64,
     last_update: Option<f64>,
+    simulation_now: f64,
     /// Inventories, when item data is available.
     inventories: Option<Inventories>,
     searches: crate::pickups::Searches,
+    generators: crate::generators::Generators,
     medicines: crate::medicines::Medicines,
     effects: Effects,
     grenades: Grenades,
+    spectating: spectating::Spectating,
+    disarming: crate::disarming::Disarming,
     voice: Voice,
     /// SCP-173's prefab data, when roles.json has it; without it SCP-173 has no abilities.
     scp173_params: Option<Scp173Params>,
@@ -186,6 +200,9 @@ pub struct Session {
     decontamination_events: Vec<crate::decontamination::Event>,
     /// When `KillPlayers` next checks zones.
     decontamination_check: f64,
+    warhead: Option<crate::warhead::Warhead>,
+    warhead_panels: crate::warhead::Panels,
+    warhead_events: Vec<crate::warhead::Event>,
     /// The facility's rooms by grid cell, and each player's last known zone.
     rooms: crate::zones::Rooms,
     /// Whether `Timed173PryableDoor` has opened this round.
@@ -259,11 +276,15 @@ impl Session {
             send_rate: 1.0 / 60.0,
             send_cooldown: 0.0,
             last_update: None,
+            simulation_now: 0.0,
             inventories: None,
             searches: crate::pickups::Searches::with_schema(schema),
+            generators: crate::generators::Generators::default(),
             medicines: Default::default(),
             effects: Effects::default(),
             grenades: Grenades::default(),
+            spectating: Default::default(),
+            disarming: Default::default(),
             voice: Voice::default(),
             scp173_params: None,
             scp173: HashMap::new(),
@@ -280,6 +301,9 @@ impl Session {
             decontamination: None,
             decontamination_events: Vec::new(),
             decontamination_check: 0.0,
+            warhead: None,
+            warhead_panels: Default::default(),
+            warhead_events: Vec::new(),
             rooms: crate::zones::Rooms::default(),
             lockers: Lockers::default(),
             timed_173_done: false,
@@ -390,6 +414,12 @@ impl Session {
     }
 
     /// An elevator panel used by a player: the target net id and the player's position.
+    /// `StandardDistanceVerification`: detained players need the config override.
+    pub fn can_interact(&self, conn: ConnectionId) -> bool {
+        self.roles.get(&conn).is_some_and(|r| r.is_alive())
+            && (self.config.allow_disarmed_interaction || !self.is_disarmed(conn))
+    }
+
     pub fn elevator_interact(
         &mut self,
         conn: ConnectionId,
@@ -397,7 +427,10 @@ impl Session {
         world: &mut World,
         doors: &Doors,
     ) -> bool {
-        let Some(state) = self.roles.get(&conn).copied().filter(|r| r.is_alive()) else {
+        if !self.can_interact(conn) {
+            return false;
+        }
+        let Some(state) = self.roles.get(&conn).copied() else {
             return false;
         };
         self.elevators
@@ -412,6 +445,7 @@ impl Session {
             .update(world, doors, &mut self.waypoints, now);
         self.pose_chambers();
         self.update_decontamination_map(world, doors, now);
+        self.update_warhead_map(world, doors, now);
         let started = self.started_at?;
         if self.timed_173_done || now - started < 25.0 {
             return None;
@@ -482,10 +516,67 @@ impl Session {
         self.pending_firearm_sync.push(conn);
     }
 
+    /// `SpectatorNetworking.SpectatedNetIdSyncMessage`: apply the observer's selected target.
+    pub fn on_spectated_net_id(
+        &mut self,
+        conn: ConnectionId,
+        payload: &[u8],
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        if !server.is_ready(conn) {
+            return true;
+        }
+        let Ok(net_id) = spectating::Spectating::read_target(payload) else {
+            return false;
+        };
+        let Some(observer_role) = self.roles.get(&conn).copied() else {
+            return true;
+        };
+        let target_conn = self.order.iter().copied().find(|&target| {
+            players
+                .get(target)
+                .is_some_and(|handle| handle.net_id == net_id)
+        });
+        // The Rust role model has no SpectatableVisibilityManager yet. Living role modules
+        // implement ISpectatableRole; unknown net ids remain accepted, as in the game handler.
+        let target_allowed = if net_id == 0 {
+            None
+        } else {
+            target_conn.map(|target| {
+                self.roles
+                    .get(&target)
+                    .is_some_and(|r| crate::roles::is_spectatable(r.role))
+            })
+        };
+        let previous = self.spectating.target_of(conn);
+        let accepted = self
+            .spectating
+            .set_target(conn, observer_role, net_id, target_allowed)
+            .unwrap_or(false);
+        if accepted
+            && previous != Some(net_id)
+            && let Some(target_conn) = target_conn
+            && self
+                .roles
+                .get(&target_conn)
+                .is_some_and(|r| crate::roles::is_spectatable(r.role))
+        {
+            self.send_stats(target_conn, players, server, now);
+        }
+        // A valid but disallowed selection is ignored by the native message handler.
+        true
+    }
+
     /// Enables inventories: role changes grant loadouts.
     pub fn set_inventories(&mut self, inventories: Inventories) {
         self.medicines.configs = inventories.medicine_configs();
         self.inventories = Some(inventories);
+    }
+
+    pub fn configure_waves(&mut self, enabled: [bool; 4], size: [f32; 2]) {
+        self.waves.configure(enabled, size);
     }
 
     pub fn inventories(&self) -> Option<&Inventories> {
@@ -518,9 +609,14 @@ impl Session {
         let inv = self.inventories.as_mut().ok_or("no item data")?;
         let serial = inv.next_serial();
         inv.distribute_pickup(serial, pickup.item_type);
-        let mut object =
-            crate::pickups::instantiate_pickup(&self.schema, &template, pickup, serial)
-                .map_err(|e| e.to_string())?;
+        let mut object = crate::pickups::instantiate_pickup(
+            &self.schema,
+            &template,
+            pickup,
+            serial,
+            &self.waypoints,
+        )
+        .map_err(|e| e.to_string())?;
         inv.apply_pickup_state(&self.schema, &template, &mut object, serial)
             .map_err(|e| e.to_string())?;
         let net_id = world.spawn(server, object, None, now);
@@ -553,6 +649,9 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> LockerInteraction {
+        if !self.can_interact(conn) {
+            return LockerInteraction::Ignored;
+        }
         let role = self.roles.get(&conn).copied().unwrap_or_default();
         let player = crate::doors::Interactor {
             position: role.position,
@@ -641,6 +740,7 @@ impl Session {
             world,
             server,
             now,
+            &self.waypoints,
         );
         true
     }
@@ -657,8 +757,17 @@ impl Session {
         let Some(inv) = &self.inventories else {
             return true;
         };
-        self.searches
-            .on_message(conn, id, payload, &self.roles, inv, world, server, now)
+        self.searches.on_message_with_custody(
+            conn,
+            id,
+            payload,
+            self.is_disarmed(conn),
+            &self.roles,
+            inv,
+            world,
+            server,
+            now,
+        )
     }
 
     pub fn on_drop_ammo(
@@ -694,6 +803,7 @@ impl Session {
                 world,
                 server,
                 now,
+                &self.waypoints,
             );
         }
         true
@@ -869,6 +979,8 @@ impl Session {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        simulation_now: f64,
+        simulation_dt: f32,
     ) {
         let held = self
             .roles
@@ -877,7 +989,6 @@ impl Session {
             .filter_map(|(&c, _)| Some((c, self.inventories.as_ref()?.current(c)?)))
             .collect();
         // AhpStat.Update: processes decay (or wait out their sustain) every frame.
-        let dt = self.last_update.map_or(0.0, |t| (now - t).max(0.0)) as f32;
         let decaying: Vec<ConnectionId> = self
             .health
             .iter()
@@ -886,13 +997,16 @@ impl Session {
             .collect();
         for c in decaying {
             if let Some(h) = self.health.get_mut(&c) {
-                h.ahp.update(dt);
+                h.ahp.update(simulation_dt);
                 if h.ahp.synced() != h.ahp.sent {
                     self.send_health(c, players, server, now);
                 }
             }
         }
-        for event in self.medicines.advance(&held, now) {
+        for event in self
+            .medicines
+            .advance_with_simulation(&held, now, simulation_now)
+        {
             use crate::medicines::Event;
             let heal = match event {
                 Event::Activated(c, s, item) => {
@@ -901,8 +1015,14 @@ impl Session {
                     }
                     self.effects.use_medicine(c, item, players, world);
                     if item == crate::inventory::item::ADRENALINE {
-                        self.effects
-                            .enable(c, Status::Invigorated, 8.0, now, players, world);
+                        self.effects.enable(
+                            c,
+                            Status::Invigorated,
+                            8.0,
+                            simulation_now,
+                            players,
+                            world,
+                        );
                         // Sent with the next movement update.
                         if let Some(m) = self.motors.get_mut(&c) {
                             m.set_stamina(1.0);
@@ -1037,7 +1157,11 @@ impl Session {
         scale(sub(p1, p0), 1.0 / dt)
     }
 
-    pub fn on_disconnected(&mut self, conn: ConnectionId) {
+    pub fn on_disconnected(&mut self, conn: ConnectionId, net_id: Option<u32>) {
+        if let Some(net_id) = net_id {
+            self.spectating.on_disconnected(conn, net_id);
+        }
+        self.disarming.forget(conn);
         self.searches.forget(conn);
         self.medicines.reset(conn);
         self.effects.forget(conn);
@@ -1136,7 +1260,7 @@ impl Session {
             &mut rand::thread_rng(),
         );
         if r != role::SPECTATOR {
-            self.record_round_spawn(conn, r);
+            self.record_round_spawn(conn);
         }
         Some(format!("connection {conn} joined late: role {r}"))
     }
@@ -1150,6 +1274,66 @@ impl Session {
         });
     }
 
+    /// Set the native static `RoundSummary.RoundLock` flag; it does not cancel an active ending.
+    pub fn set_round_locked(&mut self, locked: bool) -> bool {
+        let Some(summary) = &mut self.summary else {
+            return false;
+        };
+        summary.end.set_locked(locked);
+        true
+    }
+
+    /// `RoundSummary.CancelRoundEnding` (separate from the static `RoundLock` flag).
+    pub fn cancel_round_ending(
+        &mut self,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let Some(summary) = &mut self.summary else {
+            return false;
+        };
+        if !summary.end.cancel_round_ending() {
+            return false;
+        }
+        if let Some(component_index) = summary.template.behaviour_index(round_end::COMPONENT) {
+            for signature in [round_end::HIDE, round_end::UNDIM] {
+                world.send_rpc(
+                    server,
+                    RemoteCall {
+                        net_id: summary.net_id,
+                        component_index: component_index as u8,
+                        function_hash: function_hash(signature),
+                        payload: Vec::new(),
+                    },
+                    true,
+                    RELIABLE,
+                    now,
+                );
+            }
+        }
+        true
+    }
+
+    /// Set `RoundSummary.ExtraTargets`, the native extra living faction target count.
+    pub fn set_extra_round_targets(&mut self, count: i32, world: &mut World) -> bool {
+        let Some(summary) = &mut self.summary else {
+            return false;
+        };
+        summary.end.set_extra_targets(count);
+        if let Some(object) = world.get_mut(summary.net_id) {
+            let _ = set_sync_var(
+                &self.schema,
+                &summary.template,
+                object,
+                round_end::COMPONENT,
+                "_extraTargets",
+                json!(summary.end.extra_targets()),
+            );
+        }
+        true
+    }
+
     pub fn take_restart_request(&mut self) -> bool {
         std::mem::take(&mut self.restart_requested)
     }
@@ -1159,10 +1343,30 @@ impl Session {
         self.assigner = std::mem::take(&mut previous.assigner);
     }
 
-    fn record_round_spawn(&mut self, conn: ConnectionId, role: i8) {
+    fn record_round_spawn(&mut self, conn: ConnectionId) {
         let team = self.team_of(conn) as u8;
         if let Some(summary) = &mut self.summary {
-            summary.end.starting.add(role, team);
+            summary.end.starting.add_start_role(team);
+        }
+    }
+
+    fn sync_round_target_count(&self, world: &mut World) {
+        let Some(summary) = &self.summary else {
+            return;
+        };
+        let mut class_list = ClassList::default();
+        for (&conn, state) in &self.roles {
+            class_list.add(state.role, self.team_of(conn) as u8);
+        }
+        if let Some(object) = world.get_mut(summary.net_id) {
+            let _ = set_sync_var(
+                &self.schema,
+                &summary.template,
+                object,
+                round_end::COMPONENT,
+                "_targetCount",
+                json!(class_list.targets()),
+            );
         }
     }
 
@@ -1185,6 +1389,12 @@ impl Session {
             };
             let alive_time = now - started;
             let Some(scenario) = Scenario::for_player(state.role, state.position, alive_time)
+                .and_then(|s| {
+                    s.restrained(
+                        self.is_disarmed(conn),
+                        self.config.cuffed_escape_changes_team,
+                    )
+                })
             else {
                 continue;
             };
@@ -1193,14 +1403,29 @@ impl Session {
                 match scenario {
                     Scenario::ClassD => summary.end.escaped_class_ds += 1,
                     Scenario::Scientist => summary.end.escaped_scientists += 1,
+                    Scenario::CuffedClassD | Scenario::CuffedScientist => {}
                 }
             }
-            // EscapeObjective: uncuffed Class-D and Scientist grant 5 influence and 20/30 seconds.
-            match scenario {
-                Scenario::ClassD => self.waves.reward(Wave::Chaos, 20.0, 5.0),
-                Scenario::Scientist => self.waves.reward(Wave::Ntf, 30.0, 5.0),
-            }
             let role = scenario.new_role();
+            // EscapeObjective: the footprint reports negative time; the wave timer advances positively.
+            let (wave, time) = match scenario {
+                Scenario::ClassD => (Wave::Chaos, -20.0),
+                Scenario::Scientist => (Wave::Ntf, -30.0),
+                Scenario::CuffedClassD => (Wave::Ntf, -10.0),
+                Scenario::CuffedScientist => (Wave::Chaos, -20.0),
+            };
+            self.waves.reward(wave, -time, 5.0);
+            if let Some(actor) = self.objective_hub(conn) {
+                self.send_objective(
+                    crate::objectives::Completion::Escape {
+                        actor: crate::objectives::HubFootprint::new(actor.nickname, role),
+                        influence: 5.0,
+                        time: time as f32,
+                    },
+                    server,
+                    now,
+                );
+            }
             self.change_role(
                 conn,
                 role,
@@ -1270,7 +1495,7 @@ impl Session {
                     .map(|c| {
                         // WaveSpawner.CalculatePriority: 15 seconds per point, 3 for prior faction.
                         let active = self.role_started_at.get(&c).map_or(0.0, |t| now - t);
-                        let same_team = if self.previous_wave.get(&c) == Some(&wave) {
+                        let same_team = if self.previous_wave.get(&c) == Some(&wave.primary()) {
                             3.0
                         } else {
                             0.0
@@ -1279,10 +1504,11 @@ impl Session {
                     })
                     .collect();
                 ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
-                ranked.truncate(wave.capacity(self.order.len()));
+                ranked.truncate(self.waves.capacity(wave, self.order.len()));
                 ranked.shuffle(&mut rng);
                 let count = ranked.len();
-                if wave == Wave::Ntf
+                if count > 0
+                    && wave.primary() == Wave::Ntf
                     && let Some(packet) = self.unit_names.add(&mut rng)
                 {
                     for &conn in &self.order {
@@ -1294,7 +1520,32 @@ impl Session {
                 for ((conn, _), role) in ranked.into_iter().zip(wave.roles(count)) {
                     self.set_role(conn, role, players, world, server, now, &mut rng);
                 }
-                self.waves.complete_spawn(wave, count);
+                if count > 0 {
+                    let scps = self
+                        .roles
+                        .values()
+                        .filter(|r| {
+                            self.spawnpoints.team(r.role as i32) == Some(team::SCPS as i32)
+                                && r.role != role::SCP_049_2
+                        })
+                        .count();
+                    let callsign = self.unit_names.current_name();
+                    let packet =
+                        crate::announcements::wave_packet(wave, callsign.as_deref(), scps, count);
+                    for &(conn, _) in ready_clients {
+                        server.send_packed(conn, &packet, RELIABLE, now);
+                    }
+                }
+                self.waves.complete_spawn_with_spectators(
+                    wave,
+                    count,
+                    ready_clients
+                        .iter()
+                        .filter(|(c, _)| {
+                            self.roles.get(c).is_some_and(|r| r.role == role::SPECTATOR)
+                        })
+                        .count(),
+                );
                 Some(format!(
                     "{wave:?} reinforcement wave spawned {count} players"
                 ))
@@ -1322,16 +1573,27 @@ impl Session {
             for (&conn, state) in &self.roles {
                 finish.add(state.role, self.team_of(conn) as u8);
             }
+            finish.set_warhead_kills(
+                self.warhead
+                    .as_ref()
+                    .and_then(crate::warhead::Warhead::kills)
+                    .unwrap_or(-1),
+            );
             let summary = self.summary.as_mut()?;
             if let Some(object) = world.get_mut(summary.net_id) {
-                let _ = set_sync_var(
-                    &self.schema,
-                    &summary.template,
-                    object,
-                    round_end::COMPONENT,
-                    "_targetCount",
-                    json!(finish.targets()),
-                );
+                for (name, value) in [
+                    ("_targetCount", finish.targets()),
+                    ("_extraTargets", summary.end.extra_targets()),
+                ] {
+                    let _ = set_sync_var(
+                        &self.schema,
+                        &summary.template,
+                        object,
+                        round_end::COMPONENT,
+                        name,
+                        json!(value),
+                    );
+                }
             }
             let connections = self.order.len() - 1; // the host is not a player
             if let Some(started_at) = self.started_at
@@ -1383,12 +1645,31 @@ impl Session {
         ready_clients: &[(ConnectionId, String)],
         now: f64,
     ) -> Vec<Log> {
+        let dt = self
+            .last_update
+            .map_or(0.0, |previous| (now - previous).max(0.0));
+        self.update_with_simulation(players, world, server, ready_clients, now, now, dt)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_with_simulation(
+        &mut self,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        ready_clients: &[(ConnectionId, String)],
+        now: f64,
+        simulation_now: f64,
+        simulation_dt: f64,
+    ) -> Vec<Log> {
+        self.simulation_now = simulation_now;
         let mut logs = Vec::new();
         for conn in std::mem::take(&mut self.pending_pack) {
             self.send_role_pack(conn, players, server, now);
         }
         for conn in std::mem::take(&mut self.pending_firearm_sync) {
             self.send_firearm_sync(conn, server, now);
+            server.send_packed(conn, &self.disarming.snapshot(players), RELIABLE, now);
             if let Some(inv) = &self.inventories {
                 for message in inv.radio_snapshots(players) {
                     server.send_packed(conn, &message, RELIABLE, now);
@@ -1398,15 +1679,43 @@ impl Session {
                 }
             }
         }
+        self.update_disarming(players, world, server, now);
+        self.update_generators(world, server, now, simulation_dt as f32);
         if let Some(inv) = &mut self.inventories {
-            self.searches
-                .update(&self.roles, inv, players, world, server, now);
+            self.searches.update(
+                &self.roles,
+                inv,
+                players,
+                world,
+                server,
+                now,
+                &self.waypoints,
+            );
             inv.update_with_transmitters(now, self.voice.radio_speakers(now));
         }
-        self.effects.advance(now, players, world);
-        logs.extend(self.update_decontamination(players, world, server, now));
-        self.update_medicines(players, world, server, now);
-        self.update_grenades(players, world, server, now);
+        for (conn, item_type) in self.searches.take_objective_pickups() {
+            self.record_scp_pickup_objective(conn, item_type, server, now);
+        }
+        self.effects.advance(simulation_now, players, world);
+        logs.extend(self.update_decontamination(players, world, server, now, simulation_now));
+        logs.extend(self.update_warhead(players, world, server, now));
+        self.update_medicines(
+            players,
+            world,
+            server,
+            now,
+            simulation_now,
+            simulation_dt as f32,
+        );
+        let wall_dt = self
+            .last_update
+            .map_or(0.0, |previous| (now - previous).max(0.0));
+        let simulation_scale = if wall_dt > 0.0 {
+            (simulation_dt / wall_dt).clamp(0.0, 1.0) as f32
+        } else {
+            1.0
+        };
+        self.update_grenades(players, world, server, now, simulation_scale);
         logs.extend(self.process_firearms(players, world, server, now));
         for conn in std::mem::take(&mut self.pending_stats) {
             self.send_stats(conn, players, server, now);
@@ -1489,6 +1798,7 @@ impl Session {
     ) -> Vec<Log> {
         let mut logs = vec!["the round has started".to_owned()];
         self.started_at = Some(now);
+        self.searches.reset_objectives();
         self.start_decontamination(world, now);
         self.waves.begin(now);
         // NetworkRoundStarted = true and RpcRoundStarted on the host's CharacterClassManager.
@@ -1534,7 +1844,7 @@ impl Session {
         for (index, r) in assignment.roles {
             let conn = eligible[index].0;
             self.set_role(conn, r, players, world, server, now, &mut rng);
-            self.record_round_spawn(conn, r);
+            self.record_round_spawn(conn);
             logs.push(format!("connection {conn} spawned as role {r}"));
         }
         logs
@@ -1567,6 +1877,7 @@ impl Session {
         rng: &mut impl Rng,
         keep_escaped_items: bool,
     ) {
+        self.disarming.release(conn);
         self.searches.cancel(conn, world, server, now);
         self.reset_medicine(conn, players, world, server, now);
         self.reset_throw(conn, players, world, server, now);
@@ -1589,6 +1900,13 @@ impl Session {
             state.yaw = yaw;
         }
         self.roles.insert(conn, state);
+        self.sync_round_target_count(world);
+        self.spectating
+            .on_role_changed(conn, matches!(r, role::SPECTATOR | role::OVERWATCH));
+        if let Some(target) = players.get(conn) {
+            self.spectating
+                .on_target_role_changed(target.net_id, state.is_alive());
+        }
         self.voice.on_role_changed(conn);
         self.role_started_at.insert(conn, now);
         // Subroutines are reset with the old role and spawned with the new one.
@@ -1743,6 +2061,7 @@ impl Session {
                     world,
                     server,
                     now,
+                    &self.waypoints,
                 )
             })
             .collect()
@@ -2001,7 +2320,10 @@ impl Session {
         if !state.is_alive() {
             return false;
         }
-        self.record_kill_objective(victim, kill, world);
+        if let Some(wave) = Wave::for_team(self.team_of(victim) as u8) {
+            self.waves.on_death(wave);
+        }
+        self.record_kill_objective(victim, kill, world, server, now);
         if kill
             .attacker_role()
             .and_then(|r| self.spawnpoints.team(r as i32))
@@ -2031,7 +2353,16 @@ impl Session {
             let position = add(state.position, [0.0, 0.25, 0.0]);
             for (item, amount) in inv.ammo_entries(victim) {
                 self.searches.drop_ammo(
-                    victim, item, amount, position, inv, players, world, server, now,
+                    victim,
+                    item,
+                    amount,
+                    position,
+                    inv,
+                    players,
+                    world,
+                    server,
+                    now,
+                    &self.waypoints,
                 );
             }
         }
@@ -2056,6 +2387,8 @@ impl Session {
         victim: ConnectionId,
         handler: &DamageHandler,
         world: &World,
+        server: &mut MirrorServer,
+        now: f64,
     ) {
         let Some(attacker) = &handler.attacker else {
             return;
@@ -2089,6 +2422,28 @@ impl Session {
             _ => return,
         };
         self.waves.reward(wave, reward.0, reward.1);
+        let Some(victim_role) = self.roles.get(&victim).map(|r| r.role) else {
+            return;
+        };
+        self.send_objective(
+            crate::objectives::Completion::Kill {
+                actor: crate::objectives::HubFootprint::new(
+                    attacker.nickname.clone(),
+                    attacker.role,
+                ),
+                victim: crate::objectives::HubFootprint::new(
+                    self.nicknames
+                        .get(&victim)
+                        .cloned()
+                        .unwrap_or_else(|| "???".into()),
+                    victim_role,
+                ),
+                influence: reward.1,
+                time: -reward.0 as f32,
+            },
+            server,
+            now,
+        );
     }
 
     fn record_damage_objective(
@@ -2096,6 +2451,8 @@ impl Session {
         victim: ConnectionId,
         handler: &DamageHandler,
         stats: &Health,
+        server: &mut MirrorServer,
+        now: f64,
     ) {
         if self.team_of(victim) != team::SCPS as i32 || self.roles[&victim].role == role::SCP_049_2
         {
@@ -2116,6 +2473,30 @@ impl Session {
             *recorded = step;
             self.waves
                 .reward(wave, 2.0 * f64::from(gained), gained as f32);
+            if let (Some(attacker), Some(victim_role)) = (
+                handler.attacker.as_ref(),
+                self.roles.get(&victim).map(|r| r.role),
+            ) {
+                self.send_objective(
+                    crate::objectives::Completion::Damage {
+                        actor: crate::objectives::HubFootprint::new(
+                            attacker.nickname.clone(),
+                            attacker.role,
+                        ),
+                        victim: crate::objectives::HubFootprint::new(
+                            self.nicknames
+                                .get(&victim)
+                                .cloned()
+                                .unwrap_or_else(|| "???".into()),
+                            victim_role,
+                        ),
+                        influence: gained as f32,
+                        time: -2.0 * gained as f32,
+                    },
+                    server,
+                    now,
+                );
+            }
         }
     }
 
@@ -2192,7 +2573,11 @@ impl Session {
                 self.inventories.as_ref().and_then(|i| i.body_armor(victim))
             },
         };
-        if handler.damage > 0.0 && self.effects.active(victim, Status::Burned, now) {
+        if handler.damage > 0.0
+            && self
+                .effects
+                .active(victim, Status::Burned, self.simulation_now)
+        {
             handler.damage *= 1.25;
         }
         let outcome = apply_damage(
@@ -2204,8 +2589,8 @@ impl Session {
         match outcome {
             Outcome::Nothing => {}
             Outcome::Damaged { .. } => {
-                if attacker.is_some() {
-                    self.record_damage_objective(victim, &handler, &stats);
+                if handler.attacker.is_some() {
+                    self.record_damage_objective(victim, &handler, &stats, server, now);
                 }
                 self.health.insert(victim, stats);
                 self.send_health(victim, players, server, now);
@@ -2258,11 +2643,15 @@ impl Session {
         write_stat(&mut w, net_id, stat, false);
         let packed = pack(self.stat_id, w.as_bytes());
         for &receiver in &self.order {
-            let Some(receiver_role) = self.roles.get(&receiver) else {
+            let Some(_receiver_role) = self.roles.get(&receiver) else {
                 continue;
             };
             if receiver != HOST_CONNECTION
-                && can_receive(stat.mode, receiver == owner, receiver_role)
+                && can_receive_for_target(
+                    stat.mode,
+                    receiver == owner,
+                    self.spectating.is_spectating(receiver, net_id),
+                )
             {
                 server.send_packed(receiver, &packed, RELIABLE, now);
             }
@@ -2681,18 +3070,36 @@ impl Session {
             return;
         };
         let health = self.spawn_health(&state);
+        let current_health = self.health.get(&conn);
         let hume_shield = self
             .spawnpoints
             .stats(state.role as i32)
             .filter(|_| state.is_alive())
             .and_then(|s| s.hume_shield);
-        for stat in class_changed(health.map_or(0.0, |h| h.max_health), hume_shield, 0) {
+        for mut stat in class_changed(health.map_or(0.0, |h| h.max_health), hume_shield, 0) {
+            if let Some(current) = current_health {
+                let current_value = match stat.sync_id {
+                    0 => Some(current.health),
+                    1 => Some(current.ahp.value()),
+                    4 => Some(current.hume_shield),
+                    _ => None,
+                };
+                if let Some(value) = current_value {
+                    stat.current = (value.ceil().clamp(0.0, 65535.0) as u16)
+                        .to_le_bytes()
+                        .to_vec();
+                }
+            }
             for &receiver in &self.order {
-                let Some(receiver_role) = self.roles.get(&receiver) else {
+                let Some(_receiver_role) = self.roles.get(&receiver) else {
                     continue;
                 };
                 if receiver == HOST_CONNECTION
-                    || !can_receive(stat.mode, receiver == conn, receiver_role)
+                    || !can_receive_for_target(
+                        stat.mode,
+                        receiver == conn,
+                        self.spectating.is_spectating(receiver, target.net_id),
+                    )
                 {
                     continue;
                 }

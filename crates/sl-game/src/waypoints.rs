@@ -98,6 +98,11 @@ impl Waypoints {
         self.movable.iter().any(|m| m.id == id)
     }
 
+    /// `ElevatorChamber.WorldspaceBounds.Contains`, including the surface cabins.
+    pub fn inside_elevator(&self, position: [f32; 3]) -> bool {
+        self.movable.iter().any(|m| m.contains(position))
+    }
+
     /// Places a movable waypoint (an elevator chamber).
     pub fn set_movable(
         &mut self,

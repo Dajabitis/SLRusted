@@ -1,9 +1,11 @@
 //! Game logic: players, roles, rounds.
 
+pub mod announcements;
 pub mod auth;
 pub mod collision;
 pub mod damage;
 pub mod decontamination;
+pub mod disarming;
 pub mod distribution;
 pub mod doors;
 mod effects;
@@ -11,8 +13,10 @@ pub mod elevators;
 pub mod escape;
 pub mod firearms;
 pub mod fpc;
+pub mod generators;
 pub mod geometry;
 pub mod grenades;
+pub mod idle;
 pub mod inventory;
 pub mod item_states;
 pub mod keycards;
@@ -21,6 +25,7 @@ pub mod map;
 pub mod medicines;
 pub mod motor;
 pub mod nickname;
+pub mod objectives;
 pub mod objects;
 pub mod pickups;
 pub mod player;
@@ -36,5 +41,6 @@ pub mod spawnpoints;
 pub mod stats;
 pub mod subroutines;
 pub mod voice;
+pub mod warhead;
 pub mod waypoints;
 pub mod zones;

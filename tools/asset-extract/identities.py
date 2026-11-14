@@ -74,6 +74,20 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                 entry["sync_direction"] = tree.get("syncDirection", 0)
                 entry["sync_interval"] = tree.get("syncInterval", 0.0)
                 entry["sync_vars"] = {n: _jsonable(tree.get(n)) for n in info.sync_var_names(script)}
+                keys = {
+                    "MapGeneration.Distributors.Scp079Generator": (
+                        "_requiredPermission", "_deniedCooldownTime", "_doorToggleCooldownTime",
+                        "_unlockCooldownTime", "_leverDelay"),
+                    "AlphaWarheadActivationPanel": (
+                        "_keycardColliderId", "_activatorColliderId", "_deniedCooldownDuration"),
+                }.get(script, ())
+                entry["settings"] = {key: _jsonable(tree[key]) for key in keys if key in tree}
+                if script == "AlphaWarheadController":
+                    entry["settings"] = {
+                        "DefaultScenarioId": tree["DefaultScenarioId"],
+                        **{key: [{"time": v["TimeToDetonate"], "additional": v["AdditionalTime"]}
+                                 for v in tree[key]] for key in ("StartScenarios", "ResumeScenarios")},
+                    }
                 policy = tree.get("RequiredPermissions")
                 if isinstance(policy, dict) and "RequiredPermissions" in policy:
                     entry["door"] = {
@@ -247,6 +261,22 @@ def _identity(ex, info: Behaviours, obj) -> dict | None:
         return None
     t = _transform(go)
     s = t.m_LocalScale if t is not None else None
+    behaviours = _behaviours(ex, info, go)
+    colliders = _colliders(ex, go)
+    if t is not None and t.m_Father.m_PathID and any(
+        b["script"] == "AlphaWarheadActivationPanel" for b in behaviours
+    ):
+        # The scanner and start button are siblings of the panel's NetworkIdentity.
+        parent = t.m_Father.read().m_GameObject.read()
+        pos, rot = t.m_LocalPosition, t.m_LocalRotation
+        for collider in _colliders(ex, parent):
+            target = collider["target"]
+            if target and target["script"] == "AlphaWarheadActivationPanel" and target["object"] == go.m_Name:
+                if any(c["collider_id"] == collider["collider_id"] and c["target"] == target for c in colliders):
+                    continue
+                x, y, z = collider["point"]
+                collider["point"] = _rotate([-rot.x, -rot.y, -rot.z, rot.w], [x-pos.x, y-pos.y, z-pos.z])
+                colliders.append(collider)
     return {
         "scene_id": f"{tree['sceneId']:016X}",
         "asset_id": tree["_assetId"],
@@ -258,8 +288,8 @@ def _identity(ex, info: Behaviours, obj) -> dict | None:
         "local_position": [t.m_LocalPosition.x, t.m_LocalPosition.y, t.m_LocalPosition.z] if t is not None else [0.0] * 3,
         "local_rotation": [t.m_LocalRotation.x, t.m_LocalRotation.y, t.m_LocalRotation.z, t.m_LocalRotation.w]
         if t is not None else [0.0, 0.0, 0.0, 1.0],
-        "behaviours": _behaviours(ex, info, go),
-        "colliders": _colliders(ex, go),
+        "behaviours": behaviours,
+        "colliders": colliders,
         "net_id_waypoint": any(
             c.component.deref().type.name == "MonoBehaviour"
             and ex.script_name(c.component.deref()) == "RelativePositioning.NetIdWaypoint"

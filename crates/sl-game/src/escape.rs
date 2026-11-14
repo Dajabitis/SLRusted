@@ -1,4 +1,4 @@
-//! `Escape.ServerHandlePlayer` for unrestrained civilians at the surface exit.
+//! `Escape.ServerHandlePlayer` for civilians at the surface exit.
 
 use mirror_proto::{NetworkWriter, message_id, pack};
 
@@ -19,7 +19,9 @@ const MIN_ALIVE_TIME: f64 = 10.0;
 #[repr(u8)]
 pub enum Scenario {
     ClassD = 1,
+    CuffedClassD = 2,
     Scientist = 3,
+    CuffedScientist = 4,
 }
 
 impl Scenario {
@@ -34,9 +36,19 @@ impl Scenario {
         }
     }
 
+    pub fn restrained(self, cuffed: bool, changes_team: bool) -> Option<Self> {
+        match (self, cuffed, changes_team) {
+            (_, true, false) => None,
+            (Self::ClassD, true, true) => Some(Self::CuffedClassD),
+            (Self::Scientist, true, true) => Some(Self::CuffedScientist),
+            _ => Some(self),
+        }
+    }
+
     pub fn new_role(self) -> i8 {
         match self {
-            Self::ClassD => role::CHAOS_CONSCRIPT,
+            Self::ClassD | Self::CuffedScientist => role::CHAOS_CONSCRIPT,
+            Self::CuffedClassD => role::NTF_PRIVATE,
             Self::Scientist => role::NTF_SPECIALIST,
         }
     }
@@ -51,6 +63,25 @@ impl Scenario {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restrained_scenarios_follow_the_native_roles_and_config() {
+        for (free, cuffed, role) in [
+            (Scenario::ClassD, Scenario::CuffedClassD, role::NTF_PRIVATE),
+            (
+                Scenario::Scientist,
+                Scenario::CuffedScientist,
+                role::CHAOS_CONSCRIPT,
+            ),
+        ] {
+            assert_eq!(free.restrained(true, true), Some(cuffed));
+            assert_eq!(free.restrained(true, false), None);
+            assert_eq!(free.restrained(false, false), Some(free));
+            assert_eq!(cuffed.new_role(), role);
+            let packet = cuffed.message(10.01);
+            assert_eq!(&packet[2..], &[cuffed as u8, 11, 0]);
+        }
+    }
 
     #[test]
     fn civilian_only_after_ten_seconds_inside_the_surface_zone() {
