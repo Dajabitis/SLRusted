@@ -74,7 +74,7 @@ player list title (`--title`, red "SL: Rusted" by default), the lobby countdown 
 start (`forcestart` in the console), round start roles for humans (Class-D, guards, scientists)
 with their spawnpoints, role sync, player stats (health...), and movement relay between players
 (client positions are trusted; the server-side motor is not ported). Console commands:
-`forcestart` (`fs`), `forcewave <ntf|chaos|ntf-mini|chaos-mini>`, `decontamination <force|disable|enable>`, `forceclass <player> <role>` (player: connection or player id from
+`forcestart` (`fs`), `forcewave <ntf|chaos|ntf-mini|chaos-mini>`, `decontamination <force|disable|enable>`, `warhead <start|cancel>`, `forceclass <player> <role>` (player: connection or player id from
 `players`; role: name or number), `give <player> <item> [amount]` (item: `ItemType` name or
 number; ammo takes an amount, 30 by default), `tp <player> <to player>`, `players`, `quit`. Starting loadouts (scientists, guards), selecting items,
 and doors opened by their buttons or panels with the keycard in hand (doors that need more deny
@@ -132,7 +132,8 @@ held serial, broadcast and included in late-join snapshots. Coin flips use a ser
 result and a 0.6 s cooldown.
 Regenerate item metadata with `extract.py <SCPSL_Data> data/world items` for radio drain rates,
 custom-card variant counts, armor limits, medical regeneration and thrown grenades.
-Regenerate `identities.json` with `extract.py ... identities` after updating to get airlock links.
+Regenerate `identities.json` with `extract.py ... identities` after updating to get airlock links,
+generator permissions/timers, warhead scenarios and the exterior panel's interactable colliders.
 Structures and lockers: the structure distributor's lockers, SCP pedestals, wall medkits, rifle
 racks, the experimental weapon locker, generators and workstations are network-spawned at their
 spawnpoints, and the lockers built into rooms are registered. Lockers are filled by their loot
@@ -144,7 +145,7 @@ first opening spawn their items then. The Micro-HID pedestal never opens; its Mi
 when the room's keycard door opens. Structures and items waiting for a named door spawn when
 that door first opens.
 LCZ decontamination: the controller's phases (extracted from the scene) run from the round
-start. Each announcement's subtitles go to players in the zone, and the final one goes to
+start. Each announcement's subtitles go to players in the zone and their selected spectators, and the final one goes to
 everyone. At the evacuation phase, the zone's doors with a `DoorEventOpenerExtension` open and
 its checkpoints lock open. At the end, the zone's doors close and lock, the four LCZ elevators
 lock and go up, and every living player whose last known zone is LCZ gets `Decontaminating`.
@@ -152,13 +153,24 @@ That effect ticks for a tenth of max health plus 5 more each tick, until the pla
 leaves. `decontamination enable` resets all of it, and `gameplay.disable_decontamination` turns
 the countdown off. The rooms are looked up by grid cell, so a player in an elevator shaft or a
 multi-cell room keeps their last known zone; the original also raycasts room colliders. Not
-ported for decontamination: subtitles to spectators of a listener, the automatic broadcast
+ported for decontamination: the automatic broadcast
 (`auto_decon_broadcast_enabled`), the time offset and the CASSIE line for SCPs lost in it.
 Regenerate `identities.json` (`extract.py ... identities`) to get the phases, the door
 extensions and effect tick intervals.
-Not yet: airlock alarm lockdown / warhead integration, collection of other firearms,
+Alpha Warhead: the interior lever and cancel button, exterior keycard reader and activation
+button use the extracted collider positions and permissions. Start/resume scenarios come from
+the scene, with cancellation cooldown, the final ten-second cutoff, subtitles, door/gate locks,
+blast doors, detonation damage and the shake RPC. Surface players survive except inside an
+elevator cabin; the round summary includes warhead kills. Detonation disables decontamination
+and resets all four reinforcement timers to 210 seconds. The `[warhead]` settings also support
+automatic start and locking. Deadman Switch and SCP-244 destruction remain unported.
+Generators now unlock, open, start, stop, decay progress and engage using the prefab timings.
+Engagement grants its original activating faction an objective reward while SCP-079 exists.
+SCP-079 recontainment, its announcements and the three-generator overcharge sequence remain unported.
+
+Not yet: airlock alarm lockdown integration, collection of other firearms,
 specialized SCP items, pickup physics, collision of spawned structures, the Halloween lantern in
-lockers, spawns for SCP-079 cameras and pocket dimension escapes, generator and workstation
+lockers, spawns for SCP-079 cameras and pocket dimension escapes, workstation
 behaviour, the other SCPs' abilities, SCP-079, intercom and SCP voice abilities, the revolver,
 shotgun, SCP-127 and other special weapons, and other interactables.
 See [item implementation status](docs/items.md) for the working and unfinished item mechanics.
@@ -169,6 +181,10 @@ See [item implementation status](docs/items.md) for the working and unfinished i
 For example, use `players`, then `forceclass 1 NtfPrivate` for connection 1.
 The primary NTF and Chaos waves and their miniwaves use spectator eligibility, faction influence, tokens and
 countdowns. NTF gets a shared callsign. `forcewave` exercises the same animation and spawn path, requiring an available token.
+Primary waves and miniwaves send their CASSIE lines and translated subtitles. The seasonal
+Christmas NTF announcement is not implemented. Kill, damage, escape, generator and ordinary
+SCP-item pickup objectives send the native completion feed; repeated collection of the same
+serial cannot farm rewards. Unsupported item mechanics and SCP-914 upgrade paths remain pending.
 After a primary wave, its faction has 150 seconds to unlock a miniwave by gaining 10 influence,
 with two points of credit per remaining eligible spectator. Failure unlocks the opposing
 miniwave. A miniwave uses 20% of the hub count, with one NTF Sergeant or Chaos Marauder and
@@ -186,9 +202,18 @@ item that permits holstering. The server checks distance and request cooldown, d
 gear/ammo and synchronizes the custody list, including late joiners. Custody ends on release,
 incompatible roles, disconnect, loss of the escort's last weapon or separation beyond 90 m.
 Detained players cannot search for pickups. Standard door, locker and elevator interactions
-are blocked unless `gameplay.allow_disarmed_interaction` is enabled. Special-weapon initiation,
-blockers from future effects/abilities and objective notification UI still need implementation.
-The new custody and miniwave paths also need graphical-client verification.
+are blocked unless `gameplay.allow_disarmed_interaction` is enabled. Remaining firearm action modules, effect/ability blockers and inventory roles such as
+disguised SCP-3114 still need their respective ports. Only native Firearm implements
+IDisarmingItem; carrying a special weapon can maintain existing custody.
+The new round paths also need [graphical-client acceptance testing](docs/round-validation.md).
+
+Spectators select a target through the native network message; private-and-spectator stats
+reach the owner and observers of that target. Selecting a target sends its current health,
+AHP and Hume Shield, and role changes/disconnects clear stale selections. Overwatch does not
+join reinforcement waves. Administrative visibility settings and Filmmaker controls remain pending.
+The `[idle]` settings reduce gameplay updates on an empty server, with native inactivity and
+preauth grace periods; transport and authentication keep polling. Normal updates follow
+`network.tickrate`. Unity's idle `timeScale = 0.01` is not emulated for simulation timers.
 
 When the round ends, the server sends the summary and reloads the Facility over the same UDP
 connection. `gameplay.auto_round_restart_time` controls the summary countdown.

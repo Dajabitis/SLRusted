@@ -75,6 +75,27 @@ chaosminiwave_enabled = true
 ntfspawnwave_size_percentage = 0.65
 chaosspawnwave_size_percentage = 0.65
 
+[idle]
+# Allow the dedicated server to reduce gameplay updates while empty (the local host remains).
+idle_mode_enabled = true
+# Milliseconds without player activity before entering idle mode (idle_mode_time).
+idle_mode_time = 5000
+# Milliseconds after a preauthentication attempt before idle mode can resume (idle_mode_preauth_time).
+idle_mode_preauth_time = 30000
+# Gameplay updates per second in idle mode (idle_mode_tickrate; native default 1).
+idle_mode_tickrate = 1
+
+[warhead]
+# Native Alpha Warhead countdown and door settings. Scenarios come from identities.json.
+warhead_tminus_start_duration = 90
+warhead_cooldown = 40
+open_doors_on_countdown = true
+lock_gates_on_countdown = true
+isolate_zones_on_countdown = false
+# 0 disables the automatic countdown.
+auto_warhead_start_minutes = 0.0
+auto_warhead_lock = false
+
 [authentication]
 # Seconds a client has to authenticate (authentication_timeout).
 timeout = 45
@@ -211,6 +232,26 @@ pub struct Respawning {
     pub chaosspawnwave_size_percentage: f32,
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Idle {
+    pub idle_mode_enabled: bool,
+    pub idle_mode_time: u32,
+    pub idle_mode_preauth_time: u32,
+    pub idle_mode_tickrate: i16,
+}
+
+impl Default for Idle {
+    fn default() -> Self {
+        Self {
+            idle_mode_enabled: true,
+            idle_mode_time: 5000,
+            idle_mode_preauth_time: 30000,
+            idle_mode_tickrate: 1,
+        }
+    }
+}
+
 impl Default for Respawning {
     fn default() -> Self {
         Self {
@@ -274,6 +315,34 @@ pub struct Config {
     pub gameplay: Gameplay,
     pub authentication: Authentication,
     pub respawning: Respawning,
+    pub idle: Idle,
+    pub warhead: Warhead,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Warhead {
+    pub warhead_tminus_start_duration: i32,
+    pub warhead_cooldown: u32,
+    pub open_doors_on_countdown: bool,
+    pub lock_gates_on_countdown: bool,
+    pub isolate_zones_on_countdown: bool,
+    pub auto_warhead_start_minutes: f64,
+    pub auto_warhead_lock: bool,
+}
+
+impl Default for Warhead {
+    fn default() -> Self {
+        Self {
+            warhead_tminus_start_duration: 90,
+            warhead_cooldown: 40,
+            open_doors_on_countdown: true,
+            lock_gates_on_countdown: true,
+            isolate_zones_on_countdown: false,
+            auto_warhead_start_minutes: 0.0,
+            auto_warhead_lock: false,
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -297,6 +366,11 @@ impl Config {
     }
 
     fn validate(&self) -> Result<(), String> {
+        if !self.warhead.auto_warhead_start_minutes.is_finite()
+            || self.warhead.auto_warhead_start_minutes < 0.0
+        {
+            return Err("warhead.auto_warhead_start_minutes must be finite and nonnegative".into());
+        }
         if self.network.slots == 0 {
             return Err("network.slots must be at least 1".into());
         }
@@ -351,6 +425,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn warhead_options_preserve_native_defaults_and_validate_auto_start() {
+        let c = Config::parse("[warhead]\nwarhead_tminus_start_duration = 70\nwarhead_cooldown = 25\nauto_warhead_start_minutes = 15.0", "x").unwrap();
+        assert_eq!(c.warhead.warhead_tminus_start_duration, 70);
+        assert_eq!(c.warhead.warhead_cooldown, 25);
+        assert_eq!(c.warhead.auto_warhead_start_minutes, 15.0);
+        assert!(c.warhead.lock_gates_on_countdown);
+        for value in ["nan", "inf", "-1.0"] {
+            assert!(
+                Config::parse(
+                    &format!("[warhead]\nauto_warhead_start_minutes = {value}"),
+                    "x"
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn template_is_the_defaults() {
         assert_eq!(
             Config::parse(TEMPLATE, "template").unwrap(),
@@ -377,6 +469,24 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn idle_options_match_native_defaults_and_partial_files() {
+        let defaults = Config::default().idle;
+        assert!(defaults.idle_mode_enabled);
+        assert_eq!(defaults.idle_mode_time, 5000);
+        assert_eq!(defaults.idle_mode_preauth_time, 30000);
+        assert_eq!(defaults.idle_mode_tickrate, 1);
+
+        let parsed = Config::parse(
+            "[idle]\nidle_mode_enabled = false\nidle_mode_tickrate = -1",
+            "x",
+        )
+        .unwrap();
+        assert!(!parsed.idle.idle_mode_enabled);
+        assert_eq!(parsed.idle.idle_mode_time, 5000);
+        assert_eq!(parsed.idle.idle_mode_tickrate, -1);
     }
 
     #[test]

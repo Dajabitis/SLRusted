@@ -7,6 +7,8 @@ use crate::roles::{role, team};
 pub const COMPONENT: &str = "RoundSummary";
 pub const SHOW: &str = "System.Void RoundSummary::RpcShowRoundSummary(RoundSummary/SumInfo_ClassList,RoundSummary/SumInfo_ClassList,RoundSummary/LeadingTeam,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32)";
 pub const DIM: &str = "System.Void RoundSummary::RpcDimScreen()";
+pub const HIDE: &str = "System.Void RoundSummary::RpcHideRoundSummary()";
+pub const UNDIM: &str = "System.Void RoundSummary::RpcUndimScreen()";
 
 const CHECK_INTERVAL: f64 = 2.5;
 const MIN_SCENE_AGE: f64 = 15.0;
@@ -37,6 +39,25 @@ pub struct ClassList {
 }
 
 impl ClassList {
+    pub fn set_warhead_kills(&mut self, count: i32) {
+        self.warhead_kills = count;
+    }
+
+    /// `RoundSummary.ModifySpawnedTeam`, used to maintain `classlistStart` on
+    /// RoundStart/LateJoin role changes. SCP-049-2 is initially counted with SCPs;
+    /// only a Revived role change increments the separate zombie start counter.
+    pub fn add_start_role(&mut self, team_id: u8) {
+        let count = match team_id {
+            team::CLASS_D => &mut self.class_ds,
+            team::SCIENTISTS => &mut self.scientists,
+            team::CHAOS_INSURGENCY => &mut self.chaos,
+            team::FOUNDATION_FORCES => &mut self.foundation,
+            team::SCPS => &mut self.scps,
+            _ => return,
+        };
+        *count += 1;
+    }
+
     pub fn add(&mut self, role_id: i8, team_id: u8) {
         let count = match team_id {
             team::CLASS_D => &mut self.class_ds,
@@ -55,17 +76,24 @@ impl ClassList {
         self.class_ds + self.scientists + self.chaos + self.foundation + self.flamingos
     }
 
+    fn faction_count(&self) -> usize {
+        [
+            self.scientists + self.foundation > 0,
+            self.class_ds + self.chaos > 0,
+            self.scps + self.zombies > 0,
+            self.flamingos > 0,
+        ]
+        .into_iter()
+        .filter(|alive| *alive)
+        .count()
+    }
+
     fn winner(&self, escaped_class_ds: i32, escaped_scientists: i32) -> Option<Winner> {
         let foundation = self.foundation + self.scientists > 0;
         let chaos = self.chaos + self.class_ds > 0;
         let anomalies = self.scps + self.zombies > 0;
         let flamingos = self.flamingos > 0;
-        if [foundation, chaos, anomalies, flamingos]
-            .into_iter()
-            .filter(|alive| *alive)
-            .count()
-            > 1
-        {
+        if self.faction_count() > 1 {
             return None;
         }
         Some(match (foundation, chaos, anomalies, flamingos) {
@@ -155,6 +183,8 @@ pub struct RoundEnd {
     pub scp_kills: i32,
     pub escaped_class_ds: i32,
     pub escaped_scientists: i32,
+    locked: bool,
+    extra_targets: i32,
 }
 
 impl RoundEnd {
@@ -167,6 +197,8 @@ impl RoundEnd {
             scp_kills: 0,
             escaped_class_ds: 0,
             escaped_scientists: 0,
+            locked: false,
+            extra_targets: 0,
         }
     }
 
@@ -176,6 +208,31 @@ impl RoundEnd {
 
     pub fn showing(&self) -> bool {
         matches!(self.phase, Phase::Showing { .. } | Phase::Dimmed { .. })
+    }
+
+    /// Set the static `RoundSummary.RoundLock` flag and report whether it changed.
+    pub fn set_locked(&mut self, locked: bool) -> bool {
+        let changed = self.locked != locked;
+        self.locked = locked;
+        changed
+    }
+
+    /// `RoundSummary.CancelRoundEnding`: independently cancels an active end sequence.
+    pub fn cancel_round_ending(&mut self) -> bool {
+        if !self.playing() {
+            self.phase = Phase::Playing;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn set_extra_targets(&mut self, count: i32) {
+        self.extra_targets = count;
+    }
+
+    pub fn extra_targets(&self) -> i32 {
+        self.extra_targets
     }
 
     pub fn check_due(&mut self, now: f64) -> bool {
@@ -188,17 +245,22 @@ impl RoundEnd {
 
     pub fn try_finish(
         &mut self,
-        mut finish: ClassList,
+        finish: ClassList,
         started_at: f64,
         restart_time: i32,
         now: f64,
     ) -> Option<Winner> {
-        if !self.playing() || now - self.loaded_at < MIN_SCENE_AGE {
+        if !self.playing() || self.locked || now - self.loaded_at < MIN_SCENE_AGE {
             return None;
         }
-        let winner = finish.winner(self.escaped_class_ds, self.escaped_scientists)?;
-        // The warhead has not detonated (AlphaWarheadController.Detonated).
-        finish.warhead_kills = -1;
+        let winner = if self.extra_targets > 0 {
+            if finish.faction_count() > 0 {
+                return None;
+            }
+            Winner::Draw
+        } else {
+            finish.winner(self.escaped_class_ds, self.escaped_scientists)?
+        };
         let summary = Summary {
             start: self.starting,
             finish,
@@ -271,6 +333,17 @@ mod tests {
     }
 
     #[test]
+    fn classlist_start_counts_role_changes_by_team_not_finish_class() {
+        let mut start = ClassList::default();
+        start.add_start_role(team::SCPS);
+        assert_eq!((start.scps, start.zombies), (1, 0));
+
+        let mut finish = ClassList::default();
+        finish.add(role::SCP_049_2, team::SCPS);
+        assert_eq!((finish.scps, finish.zombies), (0, 1));
+    }
+
+    #[test]
     fn summary_wire_layout_and_restart_timing() {
         let mut end = RoundEnd::new(0.0);
         end.starting.add(role::CLASS_D, team::CLASS_D);
@@ -278,6 +351,7 @@ mod tests {
         end.escaped_scientists = 1;
         let finish = ClassList {
             foundation: 1,
+            warhead_kills: 7,
             ..ClassList::default()
         };
         assert_eq!(end.try_finish(finish, 10.0, 1, 14.9), None);
@@ -296,7 +370,7 @@ mod tests {
             assert_eq!(list, want);
         };
         read_list([1, 0, 0, 0, 0, 0, 0, 0]);
-        read_list([0, 0, 0, 1, 0, 0, -1, 0]);
+        read_list([0, 0, 0, 1, 0, 0, 7, 0]);
         assert_eq!(r.read_u8().unwrap(), Winner::FacilityForces as u8);
         assert_eq!(
             (
@@ -313,5 +387,49 @@ mod tests {
         assert_eq!(end.advance(21.49), None);
         assert_eq!(end.advance(21.5), Some(Action::Restart));
         assert_eq!(end.advance(22.0), None);
+    }
+
+    #[test]
+    fn round_lock_and_extra_targets_block_ending_but_cancel_is_separate() {
+        let mut end = RoundEnd::new(0.0);
+        let finish = ClassList {
+            foundation: 1,
+            ..ClassList::default()
+        };
+        end.set_extra_targets(1);
+        assert_eq!(end.try_finish(finish, 0.0, 10, 15.0), None);
+        end.set_extra_targets(-1);
+        assert_eq!(end.extra_targets(), -1);
+        end.set_locked(true);
+        assert_eq!(end.try_finish(finish, 0.0, 10, 15.0), None);
+        end.set_locked(false);
+        assert_eq!(
+            end.try_finish(finish, 0.0, 10, 15.0),
+            Some(Winner::FacilityForces)
+        );
+        assert!(end.cancel_round_ending());
+        assert!(end.playing());
+        assert_eq!(end.advance(20.0), None);
+
+        assert_eq!(
+            end.try_finish(finish, 0.0, 10, 20.0),
+            Some(Winner::FacilityForces)
+        );
+    }
+
+    #[test]
+    fn positive_extra_target_is_one_additional_faction() {
+        let mut end = RoundEnd::new(0.0);
+        end.set_extra_targets(1);
+        assert_eq!(
+            end.try_finish(ClassList::default(), 0.0, 10, 15.0),
+            Some(Winner::Draw)
+        );
+        let mut another = RoundEnd::new(0.0);
+        another.set_extra_targets(2);
+        assert_eq!(
+            another.try_finish(ClassList::default(), 0.0, 10, 15.0),
+            Some(Winner::Draw)
+        );
     }
 }

@@ -42,6 +42,7 @@ pub mod item {
     pub const MEDKIT: i32 = 14;
     pub const FLASHLIGHT: i32 = 15;
     pub const SCP500: i32 = 17;
+    pub const SCP207: i32 = 18;
     pub const AMMO_12GAUGE: i32 = 19;
     pub const GUN_E11SR: i32 = 20;
     pub const GUN_CROSSVEC: i32 = 21;
@@ -62,6 +63,10 @@ pub mod item {
     pub const GUN_REVOLVER: i32 = 39;
     pub const GUN_AK: i32 = 40;
     pub const GUN_SHOTGUN: i32 = 41;
+    pub const SCP330: i32 = 42;
+    pub const SCP1853: i32 = 46;
+    pub const SCP021J: i32 = 69;
+    pub const ANTI_SCP207: i32 = 51;
     pub const GUN_FRMG0: i32 = 52;
     pub const LANTERN: i32 = 54;
 }
@@ -226,6 +231,7 @@ struct RawItems {
 #[derive(Deserialize)]
 struct RawItem {
     item_type: i32,
+    script: String,
     category: i32,
     #[serde(default)]
     tier_flags: u8,
@@ -274,6 +280,7 @@ pub fn level_permissions(containment: i64, armory: i64, admin: i64) -> u16 {
 #[derive(Debug, Default)]
 pub struct ItemData {
     tiers: HashMap<i32, u8>,
+    consumables: HashSet<i32>,
     pub categories: HashMap<i32, i32>,
     pub keycard_details: HashMap<i32, Vec<String>>,
     pub card_variant_counts: HashMap<i32, (usize, usize)>,
@@ -293,11 +300,26 @@ pub struct ItemData {
 }
 
 impl ItemData {
+    pub fn is_consumable(&self, item_type: i32) -> bool {
+        self.consumables.contains(&item_type)
+    }
+
     pub fn parse(items_json: &str) -> serde_json::Result<Self> {
         let raw: RawItems = serde_json::from_str(items_json)?;
         let mut data = ItemData::default();
         for i in raw.items {
             data.tiers.insert(i.item_type, i.tier_flags);
+            // These installed SCP-item classes directly derive from Consumable in Assembly-CSharp.
+            if matches!(
+                i.script.as_str(),
+                "InventorySystem.Items.Usables.AntiScp207"
+                    | "InventorySystem.Items.Usables.Scp021J"
+                    | "InventorySystem.Items.Usables.Scp207"
+                    | "InventorySystem.Items.Usables.Scp1853Item"
+                    | "InventorySystem.Items.Usables.Scp500"
+            ) {
+                data.consumables.insert(i.item_type);
+            }
             if let Some(config) = i.throwable {
                 data.grenades.insert(i.item_type, config);
             }
@@ -601,6 +623,17 @@ impl Inventories {
 
     pub fn is_ammo(&self, item_type: i32) -> bool {
         self.data.ammo.contains(&item_type)
+    }
+
+    /// `Item.Category == SCPItem`, excluding the objectively blacklisted SCP-330.
+    pub fn is_scp_objective_item(&self, item_type: i32) -> bool {
+        item_type != item::SCP330
+            && self.data.categories.get(&item_type) == Some(&category::SCP_ITEM)
+    }
+
+    /// `ScpItemPickupObjective`: SCP items implementing `Consumable` use the shorter reward.
+    pub fn is_consumable(&self, item_type: i32) -> bool {
+        self.data.is_consumable(item_type)
     }
 
     pub fn worn_armor(&self, conn: ConnectionId) -> Option<(u16, i32)> {

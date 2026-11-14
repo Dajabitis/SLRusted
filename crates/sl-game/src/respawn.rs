@@ -66,6 +66,17 @@ impl UnitNames {
         self.names.iter().copied().map(Self::packet)
     }
 
+    /// NineTailedFoxNamingRule.ReadName, using its asset-independent NATO code table.
+    pub fn current_name(&self) -> Option<String> {
+        const CODES: [&str; 26] = [
+            "ALPHA", "BRAVO", "CHARLIE", "DELTA", "ECHO", "FOXTROT", "GOLF", "HOTEL", "INDIA",
+            "JULIETT", "KILO", "LIMA", "MIKE", "NOVEMBER", "OSCAR", "PAPA", "QUEBEC", "ROMEO",
+            "SIERRA", "TANGO", "UNIFORM", "VICTOR", "WHISKEY", "XRAY", "YANKEE", "ZULU",
+        ];
+        let [letter, number] = *self.names.last()?;
+        Some(format!("{}-{number:02}", CODES.get(letter as usize)?))
+    }
+
     pub fn current_id(&self) -> u8 {
         self.names.len().saturating_sub(1) as u8
     }
@@ -261,6 +272,15 @@ impl Waves {
 
     pub fn begin(&mut self, now: f64) {
         self.last_update = Some(now);
+        self.dirty = true;
+    }
+
+    /// `WaveManager.OnWarheadDetonate`: all four timers reset to 210 seconds.
+    pub fn on_warhead_detonated(&mut self) {
+        for clock in &mut self.clocks {
+            clock.interval = 210.0;
+            clock.elapsed = 0.0;
+        }
         self.dirty = true;
     }
 
@@ -473,6 +493,25 @@ impl Waves {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warhead_resets_every_timer_without_spending_tokens_or_influence() {
+        let mut waves = Waves::default();
+        waves.begin(1.0);
+        waves.reward(Wave::Ntf, 25.0, 7.0);
+        waves.advance(10.0, true);
+        let before = waves.clocks.each_ref().map(|c| (c.tokens, c.influence));
+        waves.on_warhead_detonated();
+        assert_eq!(
+            waves.clocks.each_ref().map(|c| (c.interval, c.elapsed)),
+            [(210.0, 0.0); 4]
+        );
+        assert_eq!(
+            waves.clocks.each_ref().map(|c| (c.tokens, c.influence)),
+            before
+        );
+        assert!(waves.take_dirty());
+    }
 
     #[test]
     fn wait_for_spectators_then_animate_spawn_and_spend_a_token() {

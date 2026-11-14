@@ -106,6 +106,8 @@ fn escape_changes_teams_and_death_drops_the_same_items() {
         .unwrap()
         .0;
 
+    server.set_ready(1);
+    server.set_ready(2);
     session.update(&players, &mut world, &mut server, &ready, 10.0);
     session.update(&players, &mut world, &mut server, &ready, 10.99);
     assert_eq!(session.role(1).unwrap().role, role::CLASS_D);
@@ -126,6 +128,7 @@ fn escape_changes_teams_and_death_drops_the_same_items() {
     assert!(!inv.contains_serial(light_armor));
 
     let mut notices = Vec::new();
+    let mut objective_completions = Vec::new();
     server.broadcast(11.05, |_| Vec::new());
     while let Some(transmission) = server.poll_transmit() {
         for message in unbatch(&transmission.data).unwrap().1 {
@@ -138,6 +141,13 @@ fn escape_changes_teams_and_death_drops_the_same_items() {
                     reader.read_u16().unwrap(),
                 ));
                 assert_eq!(reader.remaining(), 0);
+            } else if id == message_id(sl_game::objectives::COMPLETION_MESSAGE) {
+                let mut reader = NetworkReader::new(payload);
+                objective_completions.push((
+                    reader.read_i32().unwrap(),
+                    reader.read_f32().unwrap(),
+                    reader.read_f32().unwrap(),
+                ));
             }
         }
     }
@@ -146,6 +156,15 @@ fn escape_changes_teams_and_death_drops_the_same_items() {
         vec![
             (1, escape::Scenario::ClassD as u8, 11),
             (2, escape::Scenario::Scientist as u8, 11)
+        ]
+    );
+    assert_eq!(
+        objective_completions,
+        [
+            (1, 5.0, -20.0),
+            (1, 5.0, -30.0),
+            (1, 5.0, -20.0),
+            (1, 5.0, -30.0)
         ]
     );
 

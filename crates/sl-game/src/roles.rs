@@ -16,12 +16,18 @@ pub const ROLE_SYNC_INFO_PACK: &str = "PlayerRoles.RoleSyncInfoPack";
 /// `PlayerRoles.RoleTypeId`.
 pub mod role {
     pub const NONE: i8 = -1;
+    pub const SCP_173: i8 = 0;
     pub const CLASS_D: i8 = 1;
     pub const SPECTATOR: i8 = 2;
+    pub const SCP_106: i8 = 3;
+    pub const SCP_049: i8 = 5;
+    pub const SCP_096: i8 = 9;
+    pub const SCP_049_2: i8 = 10;
+    pub const SCP_939: i8 = 16;
+    pub const SCP_079: i8 = 7;
     pub const NTF_SPECIALIST: i8 = 4;
     pub const SCIENTIST: i8 = 6;
     pub const CHAOS_CONSCRIPT: i8 = 8;
-    pub const SCP_049_2: i8 = 10;
     pub const NTF_SERGEANT: i8 = 11;
     pub const NTF_CAPTAIN: i8 = 12;
     pub const NTF_PRIVATE: i8 = 13;
@@ -31,6 +37,14 @@ pub mod role {
     pub const CHAOS_MARAUDER: i8 = 19;
     pub const CHAOS_REPRESSOR: i8 = 20;
     pub const OVERWATCH: i8 = 21;
+    pub const FILMMAKER: i8 = 22;
+    pub const SCP_3114: i8 = 23;
+    pub const DESTROYED: i8 = 24;
+    pub const FLAMINGO: i8 = 25;
+    pub const ALPHA_FLAMINGO: i8 = 26;
+    pub const ZOMBIE_FLAMINGO: i8 = 27;
+    pub const NTF_FLAMINGO: i8 = 28;
+    pub const CHAOS_FLAMINGO: i8 = 29;
 }
 
 /// `PlayerRoles.Team`.
@@ -120,7 +134,31 @@ pub fn is_enemy(a: i32, b: i32) -> bool {
 
 /// The SCP roles with a first person body that spawn at round start.
 pub fn is_scp(r: i8) -> bool {
-    matches!(r, 0 | 3 | 5 | 9 | 16 | 23)
+    matches!(
+        r,
+        role::SCP_173
+            | role::SCP_106
+            | role::SCP_049
+            | role::SCP_049_2
+            | role::SCP_096
+            | role::SCP_939
+            | role::SCP_3114
+    )
+}
+
+/// Roles whose native role class implements `ISpectatableRole`.
+pub fn is_spectatable(r: i8) -> bool {
+    is_human(r)
+        || is_scp(r)
+        || r == role::SCP_079
+        || matches!(
+            r,
+            role::FLAMINGO
+                | role::ALPHA_FLAMINGO
+                | role::ZOMBIE_FLAMINGO
+                | role::NTF_FLAMINGO
+                | role::CHAOS_FLAMINGO
+        )
 }
 
 /// Nine-Tailed Fox roles.
@@ -185,7 +223,7 @@ impl PlayerRole {
     pub fn is_alive(&self) -> bool {
         !matches!(
             self.role,
-            role::NONE | role::SPECTATOR | role::OVERWATCH | 24
+            role::NONE | role::SPECTATOR | role::OVERWATCH | role::DESTROYED
         )
     }
 }
@@ -372,6 +410,48 @@ mod tests {
         assert_eq!(parse_role("30"), None);
         assert_eq!(parse_role("Janitor"), None);
         assert_eq!(role_name(role::CLASS_D), "ClassD");
+    }
+
+    #[test]
+    fn spectatable_roles_match_native_role_implementers() {
+        for role_id in [
+            role::SCP_173,
+            role::CLASS_D,
+            role::SCP_106,
+            role::NTF_SPECIALIST,
+            role::SCP_049,
+            role::SCIENTIST,
+            role::SCP_079,
+            role::CHAOS_CONSCRIPT,
+            role::SCP_096,
+            role::SCP_049_2,
+            role::NTF_SERGEANT,
+            role::NTF_CAPTAIN,
+            role::NTF_PRIVATE,
+            role::TUTORIAL,
+            role::FACILITY_GUARD,
+            role::SCP_939,
+            role::CHAOS_RIFLEMAN,
+            role::CHAOS_MARAUDER,
+            role::CHAOS_REPRESSOR,
+            role::SCP_3114,
+            role::FLAMINGO,
+            role::ALPHA_FLAMINGO,
+            role::ZOMBIE_FLAMINGO,
+            role::NTF_FLAMINGO,
+            role::CHAOS_FLAMINGO,
+        ] {
+            assert!(is_spectatable(role_id), "role id {role_id}");
+        }
+        for role_id in [
+            role::NONE,
+            role::SPECTATOR,
+            role::OVERWATCH,
+            role::FILMMAKER,
+            role::DESTROYED,
+        ] {
+            assert!(!is_spectatable(role_id), "role id {role_id}");
+        }
     }
 
     #[test]

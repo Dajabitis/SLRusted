@@ -143,13 +143,24 @@ impl Session {
         for event in std::mem::take(&mut self.decontamination_events) {
             match event {
                 Event::Announce { message, global } => {
-                    // IsAudibleForClient: everyone for a global phase, else whoever is in the
-                    // zone now (their spectators are not tracked yet).
+                    // IsAudibleForClient: everyone for a global phase, else players in the zone
+                    // and spectators currently observing one of them.
                     for &conn in &self.order {
                         let inside = current
                             .iter()
                             .any(|&(c, z)| c == conn && z == zone::LIGHT_CONTAINMENT);
-                        if conn != HOST_CONNECTION && (global || inside) {
+                        let observes_inside =
+                            self.spectating
+                                .target_of(conn)
+                                .is_some_and(|target_net_id| {
+                                    current.iter().any(|&(target_conn, z)| {
+                                        z == zone::LIGHT_CONTAINMENT
+                                            && players.get(target_conn).is_some_and(|target| {
+                                                target.net_id == target_net_id
+                                            })
+                                    })
+                                });
+                        if conn != HOST_CONNECTION && (global || inside || observes_inside) {
                             server.send_packed(conn, &message, RELIABLE, now);
                         }
                     }

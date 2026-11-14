@@ -203,26 +203,27 @@ fn subtitle_message(phase: usize) -> Vec<u8> {
         6 => Some((subtitle::DECONTAMINATION_LOCKDOWN, None)),
         _ => None,
     };
+    match part {
+        Some((kind, data)) => subtitle(kind, data),
+        None => pack(message_id(SUBTITLE), &[0]),
+    }
+}
+
+/// `SubtitleMessageExtensions.WriteSubtitleMessage`: one part with optional parameters.
+pub(crate) fn subtitle(kind: u8, data: Option<&str>) -> Vec<u8> {
     let mut w = NetworkWriter::new();
     // SubtitleMessageExtensions.WriteSubtitleMessage: the part count, then each part's optional
     // strings and its type.
-    match part {
+    w.write_u8(1);
+    match data {
+        Some(text) => {
+            w.write_u8(1).write_string(Some(text));
+        }
         None => {
             w.write_u8(0);
         }
-        Some((kind, data)) => {
-            w.write_u8(1);
-            match data {
-                Some(text) => {
-                    w.write_u8(1).write_string(Some(text));
-                }
-                None => {
-                    w.write_u8(0);
-                }
-            }
-            w.write_u8(kind);
-        }
     }
+    w.write_u8(kind);
     pack(message_id(SUBTITLE), w.as_bytes())
 }
 

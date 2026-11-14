@@ -91,6 +91,19 @@ pub fn can_receive(mode: SyncMode, receiver_is_owner: bool, receiver: &PlayerRol
     }
 }
 
+/// `SyncedStatBase.CanReceive` with `SpectatorRole.SyncedSpectatedNetId` applied.
+pub fn can_receive_for_target(
+    mode: SyncMode,
+    receiver_is_owner: bool,
+    receiver_is_spectating_target: bool,
+) -> bool {
+    match mode {
+        SyncMode::Private => receiver_is_owner,
+        SyncMode::PrivateAndSpectators => receiver_is_owner || receiver_is_spectating_target,
+        SyncMode::Public => true,
+    }
+}
+
 /// `SyncedStatMessages.Serialize`: net id, sync id, type (0 current, 1 max), value.
 pub fn write_stat(w: &mut NetworkWriter, net_id: u32, stat: &StatValues, max: bool) {
     w.write_u32(net_id)
@@ -120,5 +133,15 @@ mod tests {
             ..Default::default()
         };
         assert!(!can_receive(SyncMode::PrivateAndSpectators, false, &alive));
+    }
+
+    #[test]
+    fn private_and_spectator_stats_only_reach_the_selected_observer() {
+        let mode = SyncMode::PrivateAndSpectators;
+        assert!(can_receive_for_target(mode, true, false));
+        assert!(can_receive_for_target(mode, false, true));
+        assert!(!can_receive_for_target(mode, false, false));
+        assert!(!can_receive_for_target(SyncMode::Private, false, true));
+        assert!(can_receive_for_target(SyncMode::Public, false, false));
     }
 }

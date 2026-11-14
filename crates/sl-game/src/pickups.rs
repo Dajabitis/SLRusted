@@ -45,6 +45,8 @@ pub struct Searches {
     pickups: HashMap<u32, Pickup>,
     active: HashMap<ConnectionId, Search>,
     last_request: HashMap<ConnectionId, f64>,
+    objective_blacklisted_serials: std::collections::HashSet<u16>,
+    objective_pickups: Vec<(ConnectionId, i32)>,
 }
 
 impl Searches {
@@ -53,6 +55,16 @@ impl Searches {
             schema: Some(schema),
             ..Default::default()
         }
+    }
+
+    /// Completed ordinary pickups eligible for `ScpItemPickupObjective`.
+    pub fn take_objective_pickups(&mut self) -> Vec<(ConnectionId, i32)> {
+        std::mem::take(&mut self.objective_pickups)
+    }
+
+    pub fn reset_objectives(&mut self) {
+        self.objective_blacklisted_serials.clear();
+        self.objective_pickups.clear();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -487,7 +499,13 @@ impl Searches {
                 }
             }
             let p = &self.pickups[&s.target];
-            if inventories.collect(conn, p.serial, p.item, players, world, server, now) {
+            let (serial, item) = (p.serial, p.item);
+            if inventories.collect(conn, serial, item, players, world, server, now) {
+                if inventories.is_scp_objective_item(item)
+                    && self.objective_blacklisted_serials.insert(serial)
+                {
+                    self.objective_pickups.push((conn, item));
+                }
                 self.active.remove(&conn);
                 self.pickups.remove(&s.target);
                 world.destroy(server, s.target, now);

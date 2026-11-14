@@ -1,0 +1,422 @@
+//! Alpha Warhead scenarios and controls require the extracted 14.2.9 scene/prefab data.
+
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use mirror_proto::NetworkReader;
+use sl_game::decontamination::Status;
+use sl_game::doors::Doors;
+use sl_game::doors::{Interactor, permission};
+use sl_game::objects::instantiate;
+use sl_game::player::{PlayerConfig, PlayerFactory};
+use sl_game::players::Players;
+use sl_game::roles::role;
+use sl_game::session::{Session, SessionConfig};
+use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
+use sl_game::warhead::{self, Config, Event, PanelAction, Panels, Warhead};
+use sl_game::waypoints::Waypoints;
+use sl_game::zones::{Rooms, zone};
+use sl_mapgen::{MapGenData, MapGenerator};
+use sl_net::world::World;
+use sl_net::{MirrorServer, ServerConfig};
+use sl_proto::{ObjectTemplate, Schema, Templates};
+
+fn fixture() -> Option<(Arc<Schema>, Templates)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let schema_path = root.join("schema/schema.json");
+    let identities_path = root.join("world/identities.json");
+    if !schema_path.exists() || !identities_path.exists() {
+        eprintln!("skipped: extracted schema/identity data missing");
+        return None;
+    }
+    let schema = Arc::new(Schema::load(&schema_path).unwrap());
+    let templates = Templates::load(&schema, &identities_path).unwrap();
+    Some((schema, templates))
+}
+
+fn data_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data")
+}
+
+fn warhead_template(templates: &Templates) -> &ObjectTemplate {
+    templates
+        .scene
+        .iter()
+        .find(|t| t.behaviour_index(warhead::COMPONENT).is_some())
+        .expect("regenerate identities.json with the AlphaWarheadController scene object")
+}
+
+fn settings(template: &ObjectTemplate, key: &str) -> Vec<(i32, f64)> {
+    let b = &template.behaviours[template.behaviour_index(warhead::COMPONENT).unwrap()];
+    serde_json::from_value::<Vec<ScenarioValue>>(b.settings[key].clone())
+        .expect("warhead scenario data in identities.json")
+        .into_iter()
+        .map(|s| (s.time, s.additional))
+        .collect()
+}
+
+#[derive(serde::Deserialize)]
+struct ScenarioValue {
+    time: i32,
+    additional: f64,
+}
+
+#[test]
+fn countdown_cancel_resume_and_syncvar_wire_match_native_scenarios() {
+    let Some((schema, templates)) = fixture() else {
+        return;
+    };
+    let template = warhead_template(&templates);
+    let starts = settings(template, "StartScenarios");
+    let resumes = settings(template, "ResumeScenarios");
+    let behaviour = &template.behaviours[template.behaviour_index(warhead::COMPONENT).unwrap()];
+    let default_scenario_id = behaviour.settings["DefaultScenarioId"].as_u64().unwrap() as u8;
+    let selected_scenario_id = starts
+        .iter()
+        .rposition(|(time, _)| *time == Config::default().start_duration)
+        .map_or(default_scenario_id, |index| index as u8);
+    let start_kind = schema.enum_value("WarheadScenarioType", "Start").unwrap() as u8;
+    let mut server = MirrorServer::new(ServerConfig::default());
+    let mut world = World::new();
+    let id = world.spawn(&mut server, instantiate(template), None, 0.0);
+    let mut bomb = Warhead::new(id, template, Config::default())
+        .expect("regenerate identities.json warhead scenario settings");
+    bomb.sync(&schema, &mut world);
+
+    assert!(bomb.start(&schema, &mut world, 100.0, false));
+    let total = starts
+        .iter()
+        .rev()
+        .find(|(time, _)| *time == Config::default().start_duration)
+        .map_or_else(
+            || starts[0].1 + f64::from(starts[0].0),
+            |s| s.1 + f64::from(s.0),
+        );
+    assert!((bomb.remaining(100.0) - total).abs() < 0.01);
+
+    let component = template.behaviour_index(warhead::COMPONENT).unwrap();
+    let behaviour = &template.behaviours[component];
+    let info_index = behaviour.sync_var_index("Info").unwrap();
+    let info = &world.get(id).unwrap().components[component]
+        .state()
+        .sync_vars
+        .get(info_index);
+    let mut reader = NetworkReader::new(info);
+    assert_eq!(reader.read_f64().unwrap(), 100.0);
+    assert_eq!(reader.read_u8().unwrap(), selected_scenario_id);
+    assert_eq!(reader.read_u8().unwrap(), start_kind);
+    assert_eq!(reader.remaining(), 0);
+
+    const INEVITABLE_TIME: f64 = 10.0;
+    assert!(!bomb.cancel(&schema, &mut world, 100.0 + total - INEVITABLE_TIME));
+    assert!(bomb.cancel(&schema, &mut world, 110.0));
+    assert!(!bomb.start(&schema, &mut world, 149.9, false));
+    assert!(bomb.start(&schema, &mut world, 150.0, false));
+    let native_resume_floor =
+        (total - INEVITABLE_TIME).min(f64::from(Config::default().start_duration)) as i32;
+    let resume = resumes
+        .iter()
+        .filter(|(seconds, _)| *seconds >= native_resume_floor)
+        .min_by_key(|(seconds, _)| *seconds)
+        .unwrap();
+    assert!((bomb.remaining(150.0) - (f64::from(resume.0) + resume.1)).abs() < 0.01);
+}
+
+#[test]
+fn countdown_opens_doors_then_shuts_blast_doors_and_detonates_once() {
+    let Some((schema, templates)) = fixture() else {
+        return;
+    };
+    let template = warhead_template(&templates);
+    let starts = settings(template, "StartScenarios");
+    let scenario = starts
+        .iter()
+        .find(|(time, _)| *time == Config::default().start_duration)
+        .unwrap();
+    let duration = f64::from(scenario.0) + scenario.1;
+    let mut server = MirrorServer::new(ServerConfig::default());
+    let mut world = World::new();
+    let id = world.spawn(&mut server, instantiate(template), None, 0.0);
+    let mut bomb = Warhead::new(id, template, Config::default()).unwrap();
+    assert!(bomb.start(&schema, &mut world, 100.0, false));
+    assert!(
+        !bomb
+            .update(&schema, &mut world, 100.1, None)
+            .contains(&Event::OpenDoors)
+    );
+    assert!(
+        !bomb
+            .update(&schema, &mut world, 100.0 + scenario.1, None)
+            .contains(&Event::OpenDoors)
+    );
+    assert!(
+        bomb.update(&schema, &mut world, 100.0 + scenario.1 + 0.01, None)
+            .contains(&Event::OpenDoors)
+    );
+    assert!(
+        bomb.update(&schema, &mut world, 100.0 + duration - 1.9, None)
+            .contains(&Event::CloseBlastDoors)
+    );
+    let final_events = bomb.update(&schema, &mut world, 100.0 + duration, None);
+    assert!(final_events.contains(&Event::Detonate));
+    assert!(bomb.detonated());
+    assert!(
+        !bomb
+            .update(&schema, &mut world, 101.0 + duration, None)
+            .contains(&Event::Detonate)
+    );
+}
+
+#[test]
+fn actual_nukesite_and_activation_panels_enforce_range_and_permission() {
+    let Some((schema, templates)) = fixture() else {
+        return;
+    };
+    let internal = templates
+        .nested
+        .values()
+        .find(|t| t.behaviour_index(warhead::INTERNAL_PANEL).is_some())
+        .expect("regenerate identities.json with the Nuke Panel prefab");
+    let activation = templates
+        .nested
+        .values()
+        .find(|t| t.behaviour_index(warhead::ACTIVATION_PANEL).is_some())
+        .expect("regenerate identities.json with the surface activation panel prefab");
+    let mut server = MirrorServer::new(ServerConfig::default());
+    let mut world = World::new();
+    let internal_id = world.spawn(&mut server, instantiate(internal), None, 0.0);
+    let activation_id = world.spawn(&mut server, instantiate(activation), None, 0.0);
+    let mut panels = Panels::default();
+    let rotation = [0.0, 0.0, 0.0, 1.0];
+    assert!(panels.add(internal_id, internal, [0.0; 3], rotation, 0.0));
+    assert!(panels.add(activation_id, activation, [0.0; 3], rotation, 0.0));
+
+    let collider_point = |template: &ObjectTemplate, script: &str, collider: u8| {
+        template
+            .colliders
+            .iter()
+            .find(|c| {
+                c.collider_id == collider && c.target.as_ref().is_some_and(|t| t.script == script)
+            })
+            .expect("actual panel collider in extracted identities")
+            .point
+    };
+    const LEVER_COLLIDER: u8 = 2;
+    let lever = collider_point(internal, warhead::INTERNAL_PANEL, LEVER_COLLIDER);
+    let player = |position, permissions| Interactor {
+        position,
+        alive: true,
+        permissions,
+    };
+    assert_eq!(
+        panels.interact(
+            internal_id,
+            LEVER_COLLIDER,
+            player(lever, permission::ALPHA_WARHEAD),
+            &schema,
+            &mut world,
+            &mut server,
+            1.0,
+        ),
+        PanelAction::None
+    );
+    for _ in 0..26 {
+        panels.update();
+    }
+    let settings = &activation.behaviours[activation
+        .behaviour_index(warhead::ACTIVATION_PANEL)
+        .unwrap()]
+    .settings;
+    let scanner = settings["_keycardColliderId"].as_u64().unwrap() as u8;
+    let activator = settings["_activatorColliderId"].as_u64().unwrap() as u8;
+    let scan_point = collider_point(activation, warhead::ACTIVATION_PANEL, scanner);
+    let activate_point = collider_point(activation, warhead::ACTIVATION_PANEL, activator);
+
+    assert_eq!(
+        panels.interact(
+            activation_id,
+            scanner,
+            player(scan_point, 0),
+            &schema,
+            &mut world,
+            &mut server,
+            2.0,
+        ),
+        PanelAction::None
+    );
+    assert_eq!(
+        panels.interact(
+            activation_id,
+            scanner,
+            player(scan_point, permission::ALPHA_WARHEAD),
+            &schema,
+            &mut world,
+            &mut server,
+            4.0,
+        ),
+        PanelAction::None
+    );
+    assert_eq!(
+        panels.interact(
+            activation_id,
+            activator,
+            player([1000.0; 3], permission::ALPHA_WARHEAD),
+            &schema,
+            &mut world,
+            &mut server,
+            5.0,
+        ),
+        PanelAction::None
+    );
+    assert_eq!(
+        panels.interact(
+            activation_id,
+            activator,
+            player(activate_point, permission::ALPHA_WARHEAD),
+            &schema,
+            &mut world,
+            &mut server,
+            6.0,
+        ),
+        PanelAction::Start
+    );
+}
+
+#[test]
+fn detonation_kills_underground_and_surface_elevator_players_but_not_surface_player() {
+    let root = data_root();
+    let paths = [
+        "schema/schema.json",
+        "world/identities.json",
+        "world/mapgen.json",
+        "world/roles.json",
+    ]
+    .map(|p| root.join(p));
+    if paths.iter().any(|p| !p.exists()) {
+        eprintln!("skipped: extracted warhead/map data missing");
+        return;
+    }
+    let schema = Arc::new(Schema::load(&paths[0]).unwrap());
+    let templates = Templates::load(&schema, &paths[1]).unwrap();
+    let warhead_template = warhead_template(&templates);
+    let decon_template = templates
+        .scene
+        .iter()
+        .find(|t| {
+            t.behaviour_index("LightContainmentZoneDecontamination.DecontaminationController")
+                .is_some()
+        })
+        .expect("regenerate identities.json with the decontamination controller");
+    let facility = MapGenerator::new(&MapGenData::load(&paths[2]).unwrap())
+        .unwrap()
+        .generate(12345);
+    let roles: Vec<HumanRoleData> =
+        serde_json::from_str(&std::fs::read_to_string(&paths[3]).unwrap()).unwrap();
+    let underground = facility
+        .rooms
+        .iter()
+        .find(|r| r.zone == zone::HEAVY_CONTAINMENT)
+        .expect("generated facility needs HCZ");
+    let surface_rooms: Vec<_> = facility
+        .rooms
+        .iter()
+        .filter(|r| r.zone == zone::SURFACE)
+        .collect();
+    let elevator_room = surface_rooms
+        .first()
+        .expect("generated facility needs surface");
+    // Extend the extracted one-room Surface grid with a second valid cell for the survivor.
+    let mut rooms_facility = facility.clone();
+    let mut survivor_room = (*elevator_room).clone();
+    survivor_room.position[0] += 30.0;
+    let surface_position = survivor_room.position;
+    rooms_facility.rooms.push(survivor_room);
+    let rooms = Rooms::new(&rooms_facility);
+    assert_eq!(rooms.zone_at(surface_position), zone::SURFACE);
+
+    let mut server = MirrorServer::new(ServerConfig::default());
+    let mut world = World::new();
+    let warhead_id = world.spawn(&mut server, instantiate(warhead_template), None, 0.0);
+    let decon_id = world.spawn(&mut server, instantiate(decon_template), None, 0.0);
+    let waypoints = {
+        let mut waypoints = Waypoints::from_net_ids(vec![
+            (1, underground.position),
+            (2, surface_position),
+            (3, elevator_room.position),
+        ]);
+        waypoints.set_movable(
+            4,
+            elevator_room.position,
+            [0.0, 0.0, 0.0, 1.0],
+            [0.0; 3],
+            [8.0; 3],
+        );
+        assert!(!waypoints.inside_elevator(surface_position));
+        waypoints
+    };
+    let mut rng = rand::thread_rng();
+    let mut session = Session::new(
+        SessionConfig::default(),
+        schema.clone(),
+        RoleSpawnpoints::new(&roles, &facility, &mut rng),
+        waypoints,
+        None,
+        20,
+    );
+    session.set_rooms(rooms);
+    assert!(session.set_warhead(warhead_id, warhead_template, Config::default(), &mut world));
+    assert!(session.set_decontamination(decon_id, decon_template));
+
+    let mut players = Players::new(
+        PlayerFactory::new(schema.clone(), &templates, PlayerConfig::default(), 0).unwrap(),
+        "warhead-test-salt".into(),
+    );
+    players.spawn_host(&mut world, &mut server, 0.0).unwrap();
+    for conn in [1, 2, 3] {
+        server.on_connected(conn, 0.0);
+        players
+            .on_add_player(&mut world, &mut server, conn, 0.0)
+            .unwrap()
+            .unwrap();
+        session.on_player_added(conn);
+    }
+    session.force_start(&mut world);
+    for (conn, r, point) in [
+        (1, role::CLASS_D, underground.position),
+        (2, role::SCIENTIST, surface_position),
+        (3, role::CLASS_D, elevator_room.position),
+    ] {
+        session.set_role(conn, r, &players, &mut world, &mut server, 1.0, &mut rng);
+        assert!(session.teleport(conn, point, &mut server, 1.0,));
+    }
+    assert!(session.role(2).unwrap().is_alive());
+    let mut doors = Doors::new(schema);
+    assert!(session.start_warhead(&mut world, 100.0));
+    let duration = settings(warhead_template, "StartScenarios")
+        .iter()
+        .find(|(time, _)| *time == Config::default().start_duration)
+        .map(|(time, additional)| f64::from(*time) + additional)
+        .unwrap();
+    let detonation_time = 100.0 + duration;
+    session.update_map(&mut world, &mut doors, detonation_time);
+    session.update(&players, &mut world, &mut server, &[], detonation_time);
+
+    assert!(!session.role(1).unwrap().is_alive());
+    assert!(session.role(2).unwrap().is_alive());
+    assert!(!session.role(3).unwrap().is_alive());
+    assert_eq!(session.warhead().unwrap().kills(), Some(2));
+    assert_eq!(
+        session.decontamination().unwrap().status(),
+        Status::Disabled
+    );
+    session.update_map(&mut world, &mut doors, detonation_time + 1.0);
+    session.update(
+        &players,
+        &mut world,
+        &mut server,
+        &[],
+        detonation_time + 1.0,
+    );
+    assert_eq!(session.warhead().unwrap().kills(), Some(2));
+}
