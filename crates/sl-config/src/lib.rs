@@ -58,8 +58,22 @@ end_round_on_one_player = false
 auto_round_restart_time = 10
 # Recover eligible equipment and keep reserve ammo when a civilian escapes.
 keep_items_after_escaping = true
+# Allow detained civilians to escape into the opposing faction (cuffed_escapee_change_team).
+cuffed_escape_changes_team = true
 # Turn the LCZ decontamination countdown off (disable_decontamination).
 disable_decontamination = false
+# Permit standard door, locker and elevator interactions while detained.
+allow_disarmed_interaction = false
+
+[respawning]
+# StandardWaveConfig<T> enabled flags, in the game's config naming.
+ntfspawnwave_enabled = true
+chaosspawnwave_enabled = true
+ntfminiwave_enabled = true
+chaosminiwave_enabled = true
+# PrimaryWaveConfig<T>.SizePercentage, applied to the hub count.
+ntfspawnwave_size_percentage = 0.65
+chaosspawnwave_size_percentage = 0.65
 
 [authentication]
 # Seconds a client has to authenticate (authentication_timeout).
@@ -155,7 +169,9 @@ pub struct Gameplay {
     pub end_round_on_one_player: bool,
     pub auto_round_restart_time: i32,
     pub keep_items_after_escaping: bool,
+    pub cuffed_escape_changes_team: bool,
     pub disable_decontamination: bool,
+    pub allow_disarmed_interaction: bool,
 }
 
 impl Default for Gameplay {
@@ -166,7 +182,9 @@ impl Default for Gameplay {
             end_round_on_one_player: false,
             auto_round_restart_time: 10,
             keep_items_after_escaping: true,
+            cuffed_escape_changes_team: true,
             disable_decontamination: false,
+            allow_disarmed_interaction: false,
         }
     }
 }
@@ -179,6 +197,48 @@ impl Gameplay {
         } else {
             0.0
         }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Respawning {
+    pub ntfspawnwave_enabled: bool,
+    pub chaosspawnwave_enabled: bool,
+    pub ntfminiwave_enabled: bool,
+    pub chaosminiwave_enabled: bool,
+    pub ntfspawnwave_size_percentage: f32,
+    pub chaosspawnwave_size_percentage: f32,
+}
+
+impl Default for Respawning {
+    fn default() -> Self {
+        Self {
+            ntfspawnwave_enabled: true,
+            chaosspawnwave_enabled: true,
+            ntfminiwave_enabled: true,
+            chaosminiwave_enabled: true,
+            ntfspawnwave_size_percentage: 0.65,
+            chaosspawnwave_size_percentage: 0.65,
+        }
+    }
+}
+
+impl Respawning {
+    pub fn enabled(&self) -> [bool; 4] {
+        [
+            self.ntfspawnwave_enabled,
+            self.chaosspawnwave_enabled,
+            self.ntfminiwave_enabled,
+            self.chaosminiwave_enabled,
+        ]
+    }
+
+    pub fn primary_sizes(&self) -> [f32; 2] {
+        [
+            self.ntfspawnwave_size_percentage,
+            self.chaosspawnwave_size_percentage,
+        ]
     }
 }
 
@@ -213,6 +273,7 @@ pub struct Config {
     pub roles: Roles,
     pub gameplay: Gameplay,
     pub authentication: Authentication,
+    pub respawning: Respawning,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -249,6 +310,14 @@ impl Config {
             .any(|c| matches!(c, '0'..='7'))
         {
             return Err("roles.team_queue needs at least one team digit".into());
+        }
+        if self
+            .respawning
+            .primary_sizes()
+            .iter()
+            .any(|v| !v.is_finite() || *v < 0.0)
+        {
+            return Err("respawning size percentages must be finite and nonnegative".into());
         }
         Ok(())
     }
@@ -288,6 +357,26 @@ mod tests {
             Config::default()
         );
         assert_eq!(Config::parse("", "empty").unwrap(), Config::default());
+    }
+
+    #[test]
+    fn reinforcement_options_support_old_files_and_reject_invalid_sizes() {
+        let c = Config::parse(
+            "[respawning]\nntfminiwave_enabled = false\nntfspawnwave_size_percentage = 0.4",
+            "x",
+        )
+        .unwrap();
+        assert_eq!(c.respawning.enabled(), [true, true, false, true]);
+        assert_eq!(c.respawning.primary_sizes(), [0.4, 0.65]);
+        for value in ["nan", "inf", "-0.1"] {
+            assert!(
+                Config::parse(
+                    &format!("[respawning]\nchaosspawnwave_size_percentage = {value}"),
+                    "x"
+                )
+                .is_err()
+            );
+        }
     }
 
     #[test]

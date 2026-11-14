@@ -4,6 +4,7 @@ pub mod auth;
 pub mod collision;
 pub mod damage;
 pub mod decontamination;
+pub mod disarming;
 pub mod distribution;
 pub mod doors;
 mod effects;

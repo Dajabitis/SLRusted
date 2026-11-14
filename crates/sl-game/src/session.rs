@@ -68,6 +68,7 @@ const POSITION_OVERRIDE: &str =
 const HISTORY_SECONDS: f64 = 1.0;
 
 mod decontamination;
+mod disarming;
 mod grenade_actions;
 
 #[derive(Clone, Debug)]
@@ -89,6 +90,8 @@ pub struct SessionConfig {
     pub auto_round_restart_time: i32,
     /// `keep_items_after_escaping`.
     pub keep_items_after_escaping: bool,
+    pub cuffed_escape_changes_team: bool,
+    pub allow_disarmed_interaction: bool,
 }
 
 impl Default for SessionConfig {
@@ -102,6 +105,8 @@ impl Default for SessionConfig {
             end_round_on_one_player: false,
             auto_round_restart_time: 10,
             keep_items_after_escaping: true,
+            cuffed_escape_changes_team: true,
+            allow_disarmed_interaction: false,
         }
     }
 }
@@ -142,7 +147,7 @@ pub struct Session {
     fpc_from_client_id: u16,
     /// The movement of every player with a first person role.
     fpc: HashMap<ConnectionId, FpcState>,
-    /// `FpcServerPositionDistributor.PreviouslySent`: (receiver, target) → what it last got.
+    /// `FpcServerPositionDistributor.PreviouslySent`: (receiver, target) в†’ what it last got.
     sent: HashMap<(ConnectionId, ConnectionId), FpcState>,
     /// Seconds per position message (`1 / clamp(server_tickrate, 10, 60)`).
     send_rate: f64,
@@ -154,6 +159,7 @@ pub struct Session {
     medicines: crate::medicines::Medicines,
     effects: Effects,
     grenades: Grenades,
+    disarming: crate::disarming::Disarming,
     voice: Voice,
     /// SCP-173's prefab data, when roles.json has it; without it SCP-173 has no abilities.
     scp173_params: Option<Scp173Params>,
@@ -260,6 +266,7 @@ impl Session {
             medicines: Default::default(),
             effects: Effects::default(),
             grenades: Grenades::default(),
+            disarming: Default::default(),
             voice: Voice::default(),
             scp173_params: None,
             scp173: HashMap::new(),
@@ -375,6 +382,12 @@ impl Session {
     }
 
     /// An elevator panel used by a player: the target net id and the player's position.
+    /// `StandardDistanceVerification`: detained players need the config override.
+    pub fn can_interact(&self, conn: ConnectionId) -> bool {
+        self.roles.get(&conn).is_some_and(|r| r.is_alive())
+            && (self.config.allow_disarmed_interaction || !self.is_disarmed(conn))
+    }
+
     pub fn elevator_interact(
         &mut self,
         conn: ConnectionId,
@@ -382,7 +395,10 @@ impl Session {
         world: &mut World,
         doors: &Doors,
     ) -> bool {
-        let Some(state) = self.roles.get(&conn).copied().filter(|r| r.is_alive()) else {
+        if !self.can_interact(conn) {
+            return false;
+        }
+        let Some(state) = self.roles.get(&conn).copied() else {
             return false;
         };
         self.elevators
@@ -476,6 +492,10 @@ impl Session {
         self.inventories = Some(inventories);
     }
 
+    pub fn configure_waves(&mut self, enabled: [bool; 4], size: [f32; 2]) {
+        self.waves.configure(enabled, size);
+    }
+
     pub fn inventories(&self) -> Option<&Inventories> {
         self.inventories.as_ref()
     }
@@ -541,6 +561,9 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> LockerInteraction {
+        if !self.can_interact(conn) {
+            return LockerInteraction::Ignored;
+        }
         let role = self.roles.get(&conn).copied().unwrap_or_default();
         let player = crate::doors::Interactor {
             position: role.position,
@@ -645,8 +668,17 @@ impl Session {
         let Some(inv) = &self.inventories else {
             return true;
         };
-        self.searches
-            .on_message(conn, id, payload, &self.roles, inv, world, server, now)
+        self.searches.on_message_with_custody(
+            conn,
+            id,
+            payload,
+            self.is_disarmed(conn),
+            &self.roles,
+            inv,
+            world,
+            server,
+            now,
+        )
     }
 
     pub fn on_drop_ammo(
@@ -1023,6 +1055,7 @@ impl Session {
     }
 
     pub fn on_disconnected(&mut self, conn: ConnectionId) {
+        self.disarming.forget(conn);
         self.searches.forget(conn);
         self.medicines.reset(conn);
         self.effects.forget(conn);
@@ -1169,6 +1202,12 @@ impl Session {
             };
             let alive_time = now - started;
             let Some(scenario) = Scenario::for_player(state.role, state.position, alive_time)
+                .and_then(|s| {
+                    s.restrained(
+                        self.is_disarmed(conn),
+                        self.config.cuffed_escape_changes_team,
+                    )
+                })
             else {
                 continue;
             };
@@ -1177,12 +1216,15 @@ impl Session {
                 match scenario {
                     Scenario::ClassD => summary.end.escaped_class_ds += 1,
                     Scenario::Scientist => summary.end.escaped_scientists += 1,
+                    Scenario::CuffedClassD | Scenario::CuffedScientist => {}
                 }
             }
             // EscapeObjective: uncuffed Class-D and Scientist grant 5 influence and 20/30 seconds.
             match scenario {
                 Scenario::ClassD => self.waves.reward(Wave::Chaos, 20.0, 5.0),
                 Scenario::Scientist => self.waves.reward(Wave::Ntf, 30.0, 5.0),
+                Scenario::CuffedClassD => self.waves.reward(Wave::Ntf, 10.0, 5.0),
+                Scenario::CuffedScientist => self.waves.reward(Wave::Chaos, 20.0, 5.0),
             }
             let role = scenario.new_role();
             self.change_role(
@@ -1254,7 +1296,7 @@ impl Session {
                     .map(|c| {
                         // WaveSpawner.CalculatePriority: 15 seconds per point, 3 for prior faction.
                         let active = self.role_started_at.get(&c).map_or(0.0, |t| now - t);
-                        let same_team = if self.previous_wave.get(&c) == Some(&wave) {
+                        let same_team = if self.previous_wave.get(&c) == Some(&wave.primary()) {
                             3.0
                         } else {
                             0.0
@@ -1263,10 +1305,11 @@ impl Session {
                     })
                     .collect();
                 ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
-                ranked.truncate(wave.capacity(self.order.len()));
+                ranked.truncate(self.waves.capacity(wave, self.order.len()));
                 ranked.shuffle(&mut rng);
                 let count = ranked.len();
-                if wave == Wave::Ntf
+                if count > 0
+                    && wave.primary() == Wave::Ntf
                     && let Some(packet) = self.unit_names.add(&mut rng)
                 {
                     for &conn in &self.order {
@@ -1278,7 +1321,16 @@ impl Session {
                 for ((conn, _), role) in ranked.into_iter().zip(wave.roles(count)) {
                     self.set_role(conn, role, players, world, server, now, &mut rng);
                 }
-                self.waves.complete_spawn(wave, count);
+                self.waves.complete_spawn_with_spectators(
+                    wave,
+                    count,
+                    ready_clients
+                        .iter()
+                        .filter(|(c, _)| {
+                            self.roles.get(c).is_some_and(|r| r.role == role::SPECTATOR)
+                        })
+                        .count(),
+                );
                 Some(format!(
                     "{wave:?} reinforcement wave spawned {count} players"
                 ))
@@ -1373,6 +1425,7 @@ impl Session {
         }
         for conn in std::mem::take(&mut self.pending_firearm_sync) {
             self.send_firearm_sync(conn, server, now);
+            server.send_packed(conn, &self.disarming.snapshot(players), RELIABLE, now);
             if let Some(inv) = &self.inventories {
                 for message in inv.radio_snapshots(players) {
                     server.send_packed(conn, &message, RELIABLE, now);
@@ -1382,6 +1435,7 @@ impl Session {
                 }
             }
         }
+        self.update_disarming(players, world, server, now);
         if let Some(inv) = &mut self.inventories {
             self.searches
                 .update(&self.roles, inv, players, world, server, now);
@@ -1549,6 +1603,7 @@ impl Session {
         rng: &mut impl Rng,
         keep_escaped_items: bool,
     ) {
+        self.disarming.release(conn);
         self.searches.cancel(conn, world, server, now);
         self.reset_medicine(conn, players, world, server, now);
         self.reset_throw(conn, players, world, server, now);
@@ -1980,6 +2035,9 @@ impl Session {
         };
         if !state.is_alive() {
             return false;
+        }
+        if let Some(wave) = Wave::for_team(self.team_of(victim) as u8) {
+            self.waves.on_death(wave);
         }
         self.record_kill_objective(victim, kill, world);
         if kill

@@ -108,6 +108,8 @@ pub type Overflow = (ConnectionId, Vec<u16>, Vec<(i32, u16)>);
 
 /// `UserInventory` limit for non-ammo items.
 const MAX_ITEMS: usize = 8;
+/// `ItemTierFlags.Common` from the schema.
+const COMMON_TIER: u8 = 0;
 
 /// `StartingInventories.DefinedInventories`: items and reserve ammo (roles spawned so far).
 fn loadout(r: i8) -> (&'static [i32], &'static [(i32, u16)]) {
@@ -226,6 +228,8 @@ struct RawItem {
     item_type: i32,
     category: i32,
     #[serde(default)]
+    tier_flags: u8,
+    #[serde(default)]
     keycard_details: Option<Vec<RawDetail>>,
     #[serde(default)]
     fields: HashMap<String, serde_json::Value>,
@@ -269,6 +273,7 @@ pub fn level_permissions(containment: i64, armory: i64, admin: i64) -> u16 {
 /// Item facts the server needs: categories and keycard permissions (`items.json`).
 #[derive(Debug, Default)]
 pub struct ItemData {
+    tiers: HashMap<i32, u8>,
     pub categories: HashMap<i32, i32>,
     pub keycard_details: HashMap<i32, Vec<String>>,
     pub card_variant_counts: HashMap<i32, (usize, usize)>,
@@ -292,6 +297,7 @@ impl ItemData {
         let raw: RawItems = serde_json::from_str(items_json)?;
         let mut data = ItemData::default();
         for i in raw.items {
+            data.tiers.insert(i.item_type, i.tier_flags);
             if let Some(config) = i.throwable {
                 data.grenades.insert(i.item_type, config);
             }
@@ -511,6 +517,27 @@ impl Inventories {
             .iter()
             .copied()
             .find(|(s, _)| *s == p.current && p.current != 0)
+    }
+
+    /// `ItemTierFlags.Common` and `ItemBase.AllowHolster`.
+    pub(crate) fn cuffable(&self, conn: ConnectionId) -> bool {
+        self.current(conn).is_none_or(|(s, t)| {
+            self.data.tiers.get(&t) == Some(&COMMON_TIER) && self.use_locks.get(&s) != Some(&false)
+        })
+    }
+
+    pub(crate) fn carries_weapon(&self, conn: ConnectionId) -> bool {
+        self.items(conn).iter().any(|(_, t)| {
+            self.data
+                .categories
+                .get(t)
+                .is_some_and(|c| matches!(*c, category::FIREARM | category::SPECIAL_WEAPON))
+        })
+    }
+
+    pub(crate) fn can_disarm(&self, conn: ConnectionId) -> bool {
+        self.current(conn)
+            .is_some_and(|(serial, _)| self.firearms.get(serial).is_some())
     }
 
     pub(crate) fn holds_weapon(&self, conn: ConnectionId) -> bool {

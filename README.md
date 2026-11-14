@@ -74,7 +74,7 @@ player list title (`--title`, red "SL: Rusted" by default), the lobby countdown 
 start (`forcestart` in the console), round start roles for humans (Class-D, guards, scientists)
 with their spawnpoints, role sync, player stats (health...), and movement relay between players
 (client positions are trusted; the server-side motor is not ported). Console commands:
-`forcestart` (`fs`), `forcewave <ntf|chaos>`, `decontamination <force|disable|enable>`, `forceclass <player> <role>` (player: connection or player id from
+`forcestart` (`fs`), `forcewave <ntf|chaos|ntf-mini|chaos-mini>`, `decontamination <force|disable|enable>`, `forceclass <player> <role>` (player: connection or player id from
 `players`; role: name or number), `give <player> <item> [amount]` (item: `ItemType` name or
 number; ammo takes an amount, 30 by default), `tp <player> <to player>`, `players`, `quit`. Starting loadouts (scientists, guards), selecting items,
 and doors opened by their buttons or panels with the keycard in hand (doors that need more deny
@@ -167,11 +167,28 @@ See [item implementation status](docs/items.md) for the working and unfinished i
 `NtfSpecialist` (4), `NtfSergeant` (11), `NtfCaptain` (12), `NtfPrivate` (13),
 `ChaosConscript` (8), `ChaosRifleman` (18), `ChaosMarauder` (19), `ChaosRepressor` (20).
 For example, use `players`, then `forceclass 1 NtfPrivate` for connection 1.
-The primary NTF and Chaos waves use spectator eligibility, faction influence, tokens and
-countdowns. NTF gets a shared callsign. `forcewave` exercises the same animation and spawn path.
+The primary NTF and Chaos waves and their miniwaves use spectator eligibility, faction influence, tokens and
+countdowns. NTF gets a shared callsign. `forcewave` exercises the same animation and spawn path, requiring an available token.
+After a primary wave, its faction has 150 seconds to unlock a miniwave by gaining 10 influence,
+with two points of credit per remaining eligible spectator. Failure unlocks the opposing
+miniwave. A miniwave uses 20% of the hub count, with one NTF Sergeant or Chaos Marauder and
+Privates or Riflemen for the rest, and delays its faction's primary timer by 60 seconds.
+The `[respawning]` section supports `ntfspawnwave_enabled`, `chaosspawnwave_enabled`,
+`ntfminiwave_enabled`, `chaosminiwave_enabled` and each primary wave's `_size_percentage`
+(default 0.65). Missing settings in older files use the defaults.
 Class-D and scientists can escape on the surface and change faction. Eligible equipment keeps its
 serial through escape if `gameplay.keep_items_after_escaping` is enabled. Supported equipment
-and reserve ammo become pickups on death. Restrained escape is still pending.
+and reserve ammo become pickups on death. Detained Class-D escape as NTF Private and detained scientists as Chaos Conscript. Their
+escape rewards go to the opposing faction and do not increment the free-escape counters.
+`gameplay.cuffed_escape_changes_team` controls this behavior (enabled by default).
+Supported firearms can initiate custody against an enemy human holding no item or a common-tier
+item that permits holstering. The server checks distance and request cooldown, drops supported
+gear/ammo and synchronizes the custody list, including late joiners. Custody ends on release,
+incompatible roles, disconnect, loss of the escort's last weapon or separation beyond 90 m.
+Detained players cannot search for pickups. Standard door, locker and elevator interactions
+are blocked unless `gameplay.allow_disarmed_interaction` is enabled. Special-weapon initiation,
+blockers from future effects/abilities and objective notification UI still need implementation.
+The new custody and miniwave paths also need graphical-client verification.
 
 When the round ends, the server sends the summary and reloads the Facility over the same UDP
 connection. `gameplay.auto_round_restart_time` controls the summary countdown.

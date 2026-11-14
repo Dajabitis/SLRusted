@@ -316,6 +316,32 @@ impl Searches {
         server: &mut MirrorServer,
         now: f64,
     ) -> bool {
+        self.on_message_with_custody(
+            conn,
+            id,
+            payload,
+            false,
+            roles,
+            inventories,
+            world,
+            server,
+            now,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_message_with_custody(
+        &mut self,
+        conn: ConnectionId,
+        id: u16,
+        payload: &[u8],
+        disarmed: bool,
+        roles: &HashMap<ConnectionId, PlayerRole>,
+        inventories: &Inventories,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
         let mut r = NetworkReader::new(payload);
         let Ok(request_id) = r.read_u8() else {
             return false;
@@ -335,6 +361,11 @@ impl Searches {
         };
         if r.remaining() != 0 || !initial.is_finite() || !finish.is_finite() {
             return false;
+        }
+        if disarmed {
+            self.cancel(conn, world, server, now);
+            Self::invalidate(server, conn, request_id, now);
+            return true;
         }
         if self
             .last_request

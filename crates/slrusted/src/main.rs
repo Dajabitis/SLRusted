@@ -447,6 +447,8 @@ fn build_round(
             end_round_on_one_player: config.gameplay.end_round_on_one_player,
             auto_round_restart_time: config.gameplay.auto_round_restart_time,
             keep_items_after_escaping: config.gameplay.keep_items_after_escaping,
+            cuffed_escape_changes_team: config.gameplay.cuffed_escape_changes_team,
+            allow_disarmed_interaction: config.gameplay.allow_disarmed_interaction,
         },
         schema.clone(),
         spawnpoints,
@@ -455,6 +457,10 @@ fn build_round(
         config.network.slots as usize,
     );
     session.set_tickrate(config.network.tickrate);
+    session.configure_waves(
+        config.respawning.enabled(),
+        config.respawning.primary_sizes(),
+    );
     if let Some((template, &id)) = templates
         .scene
         .iter()
@@ -719,6 +725,8 @@ fn run() -> Result<(), Box<dyn Error>> {
                 let wave = match side.to_ascii_lowercase().as_str() {
                     "ntf" => Some(sl_game::respawn::Wave::Ntf),
                     "chaos" => Some(sl_game::respawn::Wave::Chaos),
+                    "ntf-mini" => Some(sl_game::respawn::Wave::NtfMini),
+                    "chaos-mini" => Some(sl_game::respawn::Wave::ChaosMini),
                     _ => None,
                 };
                 match wave {
@@ -728,7 +736,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     Some(_) => {
                         log("no wave can be queued now (round phase, pending wave or tokens)")
                     }
-                    None => log("usage: forcewave <ntf|chaos>"),
+                    None => log("usage: forcewave <ntf|chaos|ntf-mini|chaos-mini>"),
                 }
                 continue;
             }
@@ -902,7 +910,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     return Ok(());
                 }
                 "help" => log(
-                    "commands: forcestart (fs), forcewave <ntf|chaos>, decontamination <force|disable|enable>, forceclass <player> <role>, give <player> <item> [ammo amount], tp <player> <to player>, players (list), quit (exit, stop)",
+                    "commands: forcestart (fs), forcewave <ntf|chaos|ntf-mini|chaos-mini>, decontamination <force|disable|enable>, forceclass <player> <role>, give <player> <item> [ammo amount], tp <player> <to player>, players (list), quit (exit, stop)",
                 ),
                 other => log(format!("unknown command: {other} (try help)")),
             }
@@ -980,6 +988,13 @@ fn run() -> Result<(), Box<dyn Error>> {
                             ));
                         }
                         None => log(format!("connection {conn} asked for a second player")),
+                    }
+                }
+                ServerEvent::Message { conn, id, payload }
+                    if id == message_id(sl_game::disarming::REQUEST) =>
+                {
+                    if !session.on_disarm(conn, &payload, &players, &mut driver.mirror, now) {
+                        driver.mirror.disconnect(conn);
                     }
                 }
                 ServerEvent::Message { conn, id, payload }
@@ -1176,7 +1191,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     if own {
                         let player = Interactor {
                             position: role.position,
-                            alive: role.is_alive(),
+                            alive: session.can_interact(conn),
                             permissions: session
                                 .inventories()
                                 .map_or(0, |i| i.held_permissions(conn)),
