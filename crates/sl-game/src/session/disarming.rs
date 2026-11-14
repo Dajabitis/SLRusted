@@ -121,6 +121,7 @@ impl Session {
                         world,
                         server,
                         now,
+                        &self.waypoints,
                     );
                 }
             }

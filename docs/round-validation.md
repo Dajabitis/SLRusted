@@ -1,8 +1,10 @@
 # Round acceptance for SCP:SL 14.2.9
 
 Automated tests exercise Rust Session, Mirror messages, generated maps and extracted game data.
-They do not establish graphical-client compatibility or a live Central Server authentication
-result. Run this checklist with at least two official clients on the owner's private server.
+The owner's November 14 client log confirms successful online authentication. After switching
+to the current build, the owner reported stable gameplay without errors. This confirms the
+general client playtest; individual scenarios below remain pending unless explicitly checked.
+Run this checklist with at least two official clients on the owner's private server.
 The coding agent must not launch the game client.
 
 Before testing, regenerate `data/world/identities.json` with `extract.py ... identities`, build
@@ -13,6 +15,7 @@ keys local. See [README](../README.md#running-the-server) for startup and config
 |---|---|---|
 | Start empty, wait through idle/preauth grace | Idle enters; a join wakes it and authentication completes | Pending |
 | Online lobby with two players | Countdown starts; initial roles, spawnpoints and inventory match | Pending |
+| Floor, locker, dropped and thrown pickups on join and after reload | No pickup EndOfStream/size mismatch or firearm None errors; item type, serial and pose remain correct | Pending |
 | Join before/after `roles.late_join_time` | Eligible late join gets its role; later join remains spectator | Pending |
 | Detain, release, change role, leave, separate by 90 m | Custody snapshots and pickup restrictions remain consistent | Pending |
 | Free and detained Class-D/scientist escapes | Correct role, retained eligible serials, faction reward and free-escape counts | Pending |
@@ -30,8 +33,12 @@ keys local. See [README](../README.md#running-the-server) for startup and config
 
 Remaining dependencies tracked in [STATUS section 1](../STATUS.md#1-раунд-игроки-и-цели):
 remaining firearm modules, inventory roles and effect blockers; administrative spectator visibility/Overwatch
-tools/Filmmaker; Unity idle scaled simulation time. Other facility work includes Deadman Switch,
+tools/Filmmaker. Idle simulation timing is covered for doors, effects, AHP, regeneration,
+generator progress and grenade integration; verify these during the empty-server scenario.
+Other facility work includes Deadman Switch,
 SCP-079 overcharge/recontainment and SCP-244 interaction with detonation.
 
 Record the build commit, seed, configuration, player count and actual result when checking a row.
+The offline UDP smoke test exercises three consecutive reloads on one connection, including
+stale Ready/AddPlayer messages during reload. Live online authentication still requires this checklist.
 Record a failure with its precise trigger and client/server logs; do not include tokens or keys.

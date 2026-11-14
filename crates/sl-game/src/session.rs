@@ -158,6 +158,7 @@ pub struct Session {
     send_rate: f64,
     send_cooldown: f64,
     last_update: Option<f64>,
+    simulation_now: f64,
     /// Inventories, when item data is available.
     inventories: Option<Inventories>,
     searches: crate::pickups::Searches,
@@ -271,6 +272,7 @@ impl Session {
             send_rate: 1.0 / 60.0,
             send_cooldown: 0.0,
             last_update: None,
+            simulation_now: 0.0,
             inventories: None,
             searches: crate::pickups::Searches::with_schema(schema),
             generators: crate::generators::Generators::default(),
@@ -595,9 +597,14 @@ impl Session {
         let inv = self.inventories.as_mut().ok_or("no item data")?;
         let serial = inv.next_serial();
         inv.distribute_pickup(serial, pickup.item_type);
-        let mut object =
-            crate::pickups::instantiate_pickup(&self.schema, &template, pickup, serial)
-                .map_err(|e| e.to_string())?;
+        let mut object = crate::pickups::instantiate_pickup(
+            &self.schema,
+            &template,
+            pickup,
+            serial,
+            &self.waypoints,
+        )
+        .map_err(|e| e.to_string())?;
         inv.apply_pickup_state(&self.schema, &template, &mut object, serial)
             .map_err(|e| e.to_string())?;
         let net_id = world.spawn(server, object, None, now);
@@ -721,6 +728,7 @@ impl Session {
             world,
             server,
             now,
+            &self.waypoints,
         );
         true
     }
@@ -783,6 +791,7 @@ impl Session {
                 world,
                 server,
                 now,
+                &self.waypoints,
             );
         }
         true
@@ -958,6 +967,8 @@ impl Session {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        simulation_now: f64,
+        simulation_dt: f32,
     ) {
         let held = self
             .roles
@@ -966,7 +977,6 @@ impl Session {
             .filter_map(|(&c, _)| Some((c, self.inventories.as_ref()?.current(c)?)))
             .collect();
         // AhpStat.Update: processes decay (or wait out their sustain) every frame.
-        let dt = self.last_update.map_or(0.0, |t| (now - t).max(0.0)) as f32;
         let decaying: Vec<ConnectionId> = self
             .health
             .iter()
@@ -975,13 +985,16 @@ impl Session {
             .collect();
         for c in decaying {
             if let Some(h) = self.health.get_mut(&c) {
-                h.ahp.update(dt);
+                h.ahp.update(simulation_dt);
                 if h.ahp.synced() != h.ahp.sent {
                     self.send_health(c, players, server, now);
                 }
             }
         }
-        for event in self.medicines.advance(&held, now) {
+        for event in self
+            .medicines
+            .advance_with_simulation(&held, now, simulation_now)
+        {
             use crate::medicines::Event;
             let heal = match event {
                 Event::Activated(c, s, item) => {
@@ -990,8 +1003,14 @@ impl Session {
                     }
                     self.effects.use_medicine(c, item, players, world);
                     if item == crate::inventory::item::ADRENALINE {
-                        self.effects
-                            .enable(c, Status::Invigorated, 8.0, now, players, world);
+                        self.effects.enable(
+                            c,
+                            Status::Invigorated,
+                            8.0,
+                            simulation_now,
+                            players,
+                            world,
+                        );
                         let stamina = StatValues {
                             sync_id: 2,
                             mode: SyncMode::PrivateAndSpectators,
@@ -1610,6 +1629,24 @@ impl Session {
         ready_clients: &[(ConnectionId, String)],
         now: f64,
     ) -> Vec<Log> {
+        let dt = self
+            .last_update
+            .map_or(0.0, |previous| (now - previous).max(0.0));
+        self.update_with_simulation(players, world, server, ready_clients, now, now, dt)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_with_simulation(
+        &mut self,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        ready_clients: &[(ConnectionId, String)],
+        now: f64,
+        simulation_now: f64,
+        simulation_dt: f64,
+    ) -> Vec<Log> {
+        self.simulation_now = simulation_now;
         let mut logs = Vec::new();
         for conn in std::mem::take(&mut self.pending_pack) {
             self.send_role_pack(conn, players, server, now);
@@ -1627,20 +1664,42 @@ impl Session {
             }
         }
         self.update_disarming(players, world, server, now);
-        self.update_generators(world, server, now);
+        self.update_generators(world, server, now, simulation_dt as f32);
         if let Some(inv) = &mut self.inventories {
-            self.searches
-                .update(&self.roles, inv, players, world, server, now);
+            self.searches.update(
+                &self.roles,
+                inv,
+                players,
+                world,
+                server,
+                now,
+                &self.waypoints,
+            );
             inv.update_with_transmitters(now, self.voice.radio_speakers(now));
         }
         for (conn, item_type) in self.searches.take_objective_pickups() {
             self.record_scp_pickup_objective(conn, item_type, server, now);
         }
-        self.effects.advance(now, players, world);
-        logs.extend(self.update_decontamination(players, world, server, now));
+        self.effects.advance(simulation_now, players, world);
+        logs.extend(self.update_decontamination(players, world, server, now, simulation_now));
         logs.extend(self.update_warhead(players, world, server, now));
-        self.update_medicines(players, world, server, now);
-        self.update_grenades(players, world, server, now);
+        self.update_medicines(
+            players,
+            world,
+            server,
+            now,
+            simulation_now,
+            simulation_dt as f32,
+        );
+        let wall_dt = self
+            .last_update
+            .map_or(0.0, |previous| (now - previous).max(0.0));
+        let simulation_scale = if wall_dt > 0.0 {
+            (simulation_dt / wall_dt).clamp(0.0, 1.0) as f32
+        } else {
+            1.0
+        };
+        self.update_grenades(players, world, server, now, simulation_scale);
         logs.extend(self.process_firearms(players, world, server, now));
         for conn in std::mem::take(&mut self.pending_stats) {
             self.send_stats(conn, players, server, now);
@@ -1982,6 +2041,7 @@ impl Session {
                     world,
                     server,
                     now,
+                    &self.waypoints,
                 )
             })
             .collect()
@@ -2273,7 +2333,16 @@ impl Session {
             let position = add(state.position, [0.0, 0.25, 0.0]);
             for (item, amount) in inv.ammo_entries(victim) {
                 self.searches.drop_ammo(
-                    victim, item, amount, position, inv, players, world, server, now,
+                    victim,
+                    item,
+                    amount,
+                    position,
+                    inv,
+                    players,
+                    world,
+                    server,
+                    now,
+                    &self.waypoints,
                 );
             }
         }
@@ -2484,7 +2553,11 @@ impl Session {
                 self.inventories.as_ref().and_then(|i| i.body_armor(victim))
             },
         };
-        if handler.damage > 0.0 && self.effects.active(victim, Status::Burned, now) {
+        if handler.damage > 0.0
+            && self
+                .effects
+                .active(victim, Status::Burned, self.simulation_now)
+        {
             handler.damage *= 1.25;
         }
         let outcome = apply_damage(

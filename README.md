@@ -44,7 +44,13 @@ tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/
 
 ## Running the server
 
+Idle mode uses a separate simulation clock for door cooldowns, AHP, regeneration, effects,
+generator progress and grenade integration. Transport, authentication and network-clock deadlines
+(including grenade fuses) continue in real time.
+
 On Windows, after building and generating the local data, double-click `start.cmd`.
+Build and launch from the same checkout. Each Git worktree has its own `target/release` binary;
+running `start.cmd` in another checkout can launch an older build without the current fixes.
 It starts the release binary from the project directory. Connect through the game's
 Direct Connect menu to `127.0.0.1:7777`. Type `quit` in the server console to stop it.
 Settings are saved in `slrusted.toml`; flags such as `start.cmd --offline` are supported.
@@ -99,6 +105,9 @@ floor doors while travelling, with positions inside the chamber relative to it. 
 unlocks (and opens) 25 s into the round.
 LCZ airlocks initialize with one leaf open and switch both leaves when either door is used.
 Floor pickups are network-spawned from the item distributor with their type, serial and pose.
+Their initial physics SyncList includes the waypoint-relative pose and velocities, so the
+client can deserialize the pickup before reading its item information. This fixes the empty
+physics payload errors seen in client logs; dynamic pickup contacts remain unfinished.
 Humans can search and collect ordinary floor items (keycards, medical items, radios, grenades,
 items without a category) and supported automatic firearms: the server validates distance and inventory capacity, reserves
 the pickup for one player, waits for the search timer, preserves its serial, and removes it

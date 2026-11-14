@@ -10,6 +10,7 @@ use crate::objects::{ObjectError, instantiate, set_sync_var};
 use crate::inventory::Inventories;
 use crate::players::Players;
 use crate::roles::PlayerRole;
+use crate::waypoints::Waypoints;
 use mirror_proto::{NetworkReader, NetworkWriter, message_id, pack};
 use sl_net::server::RELIABLE;
 use sl_net::world::World;
@@ -78,6 +79,7 @@ impl Searches {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        waypoints: &Waypoints,
     ) -> Option<u32> {
         let schema = self.schema.as_ref()?;
         let (_, item_type) = inventories
@@ -94,7 +96,7 @@ impl Searches {
             source: sl_mapgen::pickups::PickupSource::Spawnpoint("dropped".into()),
             deferred: None,
         };
-        let mut object = instantiate_pickup(schema, &template, &pickup, serial).ok()?;
+        let mut object = instantiate_pickup(schema, &template, &pickup, serial, waypoints).ok()?;
         inventories
             .apply_pickup_state(schema, &template, &mut object, serial)
             .ok()?;
@@ -116,6 +118,7 @@ impl Searches {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        waypoints: &Waypoints,
     ) -> Option<u32> {
         if amount == 0
             || !inventories.is_ammo(item_type)
@@ -134,8 +137,14 @@ impl Searches {
             source: sl_mapgen::pickups::PickupSource::Spawnpoint("dropped ammo".into()),
             deferred: None,
         };
-        let mut object =
-            instantiate_pickup(schema, &template, &pickup, inventories.next_serial()).ok()?;
+        let mut object = instantiate_pickup(
+            schema,
+            &template,
+            &pickup,
+            inventories.next_serial(),
+            waypoints,
+        )
+        .ok()?;
         let b = template
             .behaviours
             .iter()
@@ -417,6 +426,7 @@ impl Searches {
         true
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
         roles: &HashMap<ConnectionId, PlayerRole>,
@@ -425,6 +435,7 @@ impl Searches {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        waypoints: &Waypoints,
     ) {
         for (target, p) in &self.pickups {
             if let (Some((enabled, range)), Some(state), Some(object)) = (
@@ -491,6 +502,7 @@ impl Searches {
                         world,
                         server,
                         now,
+                        waypoints,
                     )
                     .is_none()
                 {
@@ -519,7 +531,17 @@ impl Searches {
             };
             let pos = crate::geometry::add(role.position, [0.0, 0.25, 0.0]);
             for serial in items {
-                self.drop_item(conn, serial, pos, inventories, players, world, server, now);
+                self.drop_item(
+                    conn,
+                    serial,
+                    pos,
+                    inventories,
+                    players,
+                    world,
+                    server,
+                    now,
+                    waypoints,
+                );
             }
             for (item, amount) in ammo {
                 self.drop_ammo(
@@ -532,6 +554,7 @@ impl Searches {
                     world,
                     server,
                     now,
+                    waypoints,
                 );
             }
         }
@@ -543,14 +566,15 @@ pub fn instantiate_pickup(
     template: &ObjectTemplate,
     pickup: &SpawnedPickup,
     serial: u16,
+    waypoints: &Waypoints,
 ) -> Result<NetObject, ObjectError> {
     let mut object = instantiate(template);
     object.position = pickup.position;
     object.rotation = pickup.rotation;
-    let behaviour = template
+    let physics = template
         .behaviours
         .iter()
-        .find(|b| b.sync_var_index("Info").is_some())
+        .position(|b| b.sync_var_index("Info").is_some())
         .ok_or_else(|| {
             ObjectError::MissingComponent(template.object.clone(), "ItemPickupBase".into())
         })?;
@@ -558,7 +582,7 @@ pub fn instantiate_pickup(
         schema,
         template,
         &mut object,
-        &behaviour.script,
+        &template.behaviours[physics].script,
         "Info",
         json!({
             "ItemId": pickup.item_type,
@@ -567,5 +591,23 @@ pub fn instantiate_pickup(
             "SyncedFlags": if pickup.locked { 1 } else { 0 },
         }),
     )?;
+    // `PickupStandardPhysics` initializes this list in its server-side constructor. The client
+    // applies every item from the initial SyncList during deserialization.
+    let relative = waypoints.relative(pickup.position);
+    let relative_rotation = waypoints.relative_rotation(relative.waypoint, pickup.rotation);
+    let mut w = NetworkWriter::new();
+    w.write_u8(0);
+    relative.write(&mut w);
+    for component in relative_rotation {
+        w.write_i8((component * 127.0) as i8);
+    }
+    w.write_vector3([0.0; 3]).write_vector3([0.0; 3]);
+    let Some(physics_list) = object.components[physics].state_mut().lists.first_mut() else {
+        return Err(ObjectError::MissingComponent(
+            template.object.clone(),
+            "ItemPickupBase.PhysicsModuleSyncData".into(),
+        ));
+    };
+    physics_list.reset(w.into_bytes().into_iter().map(|byte| vec![byte]).collect());
     Ok(object)
 }

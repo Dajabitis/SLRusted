@@ -97,8 +97,11 @@ impl Session {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        simulation_dt: f32,
     ) {
-        let events = self.generators.update(world, now);
+        let events = self
+            .generators
+            .update_with_simulation(world, now, simulation_dt);
         let scp079_alive = self
             .roles
             .values()

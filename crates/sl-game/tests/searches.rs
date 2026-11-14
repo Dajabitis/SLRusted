@@ -87,7 +87,14 @@ fn search_times_reserves_cancels_and_transfers_to_only_one_player() {
         source: PickupSource::Spawnpoint("test".into()),
         deferred: None,
     };
-    let object = instantiate_pickup(&schema, template, &pickup, serial).unwrap();
+    let object = instantiate_pickup(
+        &schema,
+        template,
+        &pickup,
+        serial,
+        &sl_game::waypoints::Waypoints::default(),
+    )
+    .unwrap();
     let id = world.spawn(&mut server, object, None, 0.0);
     searches.register(&world, id, template);
     while server.poll_transmit().is_some() {}
@@ -131,12 +138,28 @@ fn search_times_reserves_cancels_and_transfers_to_only_one_player() {
         }
     }
     assert!(promised && rejected_competitor);
-    searches.update(&roles, &mut inv, &players, &mut world, &mut server, 1.1);
+    searches.update(
+        &roles,
+        &mut inv,
+        &players,
+        &mut world,
+        &mut server,
+        1.1,
+        &sl_game::waypoints::Waypoints::default(),
+    );
     assert!(
         inv.items(1).is_empty(),
         "client timestamps cannot skip the search"
     );
-    searches.update(&roles, &mut inv, &players, &mut world, &mut server, 1.5);
+    searches.update(
+        &roles,
+        &mut inv,
+        &players,
+        &mut world,
+        &mut server,
+        1.5,
+        &sl_game::waypoints::Waypoints::default(),
+    );
     assert_eq!(inv.items(1), vec![(serial, 1)]);
     assert!(inv.items(2).is_empty());
     assert!(world.get(id).is_none());
@@ -157,7 +180,14 @@ fn search_times_reserves_cancels_and_transfers_to_only_one_player() {
     let serial = inv.next_serial();
     let id = world.spawn(
         &mut server,
-        instantiate_pickup(&schema, template, &pickup, serial).unwrap(),
+        instantiate_pickup(
+            &schema,
+            template,
+            &pickup,
+            serial,
+            &sl_game::waypoints::Waypoints::default(),
+        )
+        .unwrap(),
         None,
         2.0,
     );
@@ -214,7 +244,15 @@ fn search_times_reserves_cancels_and_transfers_to_only_one_player() {
         2.3,
     );
     roles.get_mut(&2).unwrap().position = [100.0; 3];
-    searches.update(&roles, &mut inv, &players, &mut world, &mut server, 2.4);
+    searches.update(
+        &roles,
+        &mut inv,
+        &players,
+        &mut world,
+        &mut server,
+        2.4,
+        &sl_game::waypoints::Waypoints::default(),
+    );
     assert!(
         world.get(id).is_some(),
         "walking away cancels rather than consumes the pickup"
@@ -230,7 +268,15 @@ fn search_times_reserves_cancels_and_transfers_to_only_one_player() {
         &mut server,
         3.0,
     );
-    searches.update(&roles, &mut inv, &players, &mut world, &mut server, 4.0);
+    searches.update(
+        &roles,
+        &mut inv,
+        &players,
+        &mut world,
+        &mut server,
+        4.0,
+        &sl_game::waypoints::Waypoints::default(),
+    );
     assert!(inv.items(2).is_empty());
     roles.get_mut(&2).unwrap().position = [0.0; 3];
     roles.get_mut(&2).unwrap().role = 0;
@@ -244,7 +290,15 @@ fn search_times_reserves_cancels_and_transfers_to_only_one_player() {
         &mut server,
         4.0,
     );
-    searches.update(&roles, &mut inv, &players, &mut world, &mut server, 5.0);
+    searches.update(
+        &roles,
+        &mut inv,
+        &players,
+        &mut world,
+        &mut server,
+        5.0,
+        &sl_game::waypoints::Waypoints::default(),
+    );
     assert!(inv.items(2).is_empty(), "SCP cannot collect human items");
     roles.get_mut(&2).unwrap().role = 1;
     searches.on_message(
@@ -259,7 +313,15 @@ fn search_times_reserves_cancels_and_transfers_to_only_one_player() {
     );
     roles.remove(&2);
     searches.forget(2);
-    searches.update(&roles, &mut inv, &players, &mut world, &mut server, 5.1);
+    searches.update(
+        &roles,
+        &mut inv,
+        &players,
+        &mut world,
+        &mut server,
+        5.1,
+        &sl_game::waypoints::Waypoints::default(),
+    );
     searches.on_message(
         1,
         message_id(SEARCH_REQUEST),
@@ -270,7 +332,15 @@ fn search_times_reserves_cancels_and_transfers_to_only_one_player() {
         &mut server,
         5.2,
     );
-    searches.update(&roles, &mut inv, &players, &mut world, &mut server, 6.0);
+    searches.update(
+        &roles,
+        &mut inv,
+        &players,
+        &mut world,
+        &mut server,
+        6.0,
+        &sl_game::waypoints::Waypoints::default(),
+    );
     assert!(
         inv.items(1).contains(&(serial, 1)),
         "disconnect releases the reservation"
@@ -304,7 +374,14 @@ fn search_times_reserves_cancels_and_transfers_to_only_one_player() {
     };
     let id = world.spawn(
         &mut server,
-        instantiate_pickup(&schema, gun_template, &gun_pickup, gun).unwrap(),
+        instantiate_pickup(
+            &schema,
+            gun_template,
+            &gun_pickup,
+            gun,
+            &sl_game::waypoints::Waypoints::default(),
+        )
+        .unwrap(),
         None,
         6.0,
     );
@@ -320,7 +397,15 @@ fn search_times_reserves_cancels_and_transfers_to_only_one_player() {
         &mut server,
         6.1,
     );
-    searches.update(&roles, &mut inv, &players, &mut world, &mut server, 6.9);
+    searches.update(
+        &roles,
+        &mut inv,
+        &players,
+        &mut world,
+        &mut server,
+        6.9,
+        &sl_game::waypoints::Waypoints::default(),
+    );
     assert!(inv.items(2).contains(&(gun, 23)));
     assert!(!inv.items(1).iter().any(|(s, _)| *s == gun));
     assert!(world.get(id).is_none());
@@ -363,7 +448,14 @@ fn search_times_reserves_cancels_and_transfers_to_only_one_player() {
     };
     let scp_net_id = world.spawn(
         &mut server,
-        instantiate_pickup(&schema, scp500_template, &scp_pickup, scp_serial).unwrap(),
+        instantiate_pickup(
+            &schema,
+            scp500_template,
+            &scp_pickup,
+            scp_serial,
+            &sl_game::waypoints::Waypoints::default(),
+        )
+        .unwrap(),
         None,
         8.0,
     );
@@ -378,7 +470,15 @@ fn search_times_reserves_cancels_and_transfers_to_only_one_player() {
         &mut server,
         8.0,
     ));
-    searches.update(&roles, &mut inv, &players, &mut world, &mut server, 9.0);
+    searches.update(
+        &roles,
+        &mut inv,
+        &players,
+        &mut world,
+        &mut server,
+        9.0,
+        &sl_game::waypoints::Waypoints::default(),
+    );
     assert_eq!(searches.take_objective_pickups(), [(1, item::SCP500)]);
     let dropped = searches
         .drop_item(
@@ -390,6 +490,7 @@ fn search_times_reserves_cancels_and_transfers_to_only_one_player() {
             &mut world,
             &mut server,
             10.0,
+            &sl_game::waypoints::Waypoints::default(),
         )
         .unwrap();
     assert!(searches.on_message(
@@ -402,7 +503,15 @@ fn search_times_reserves_cancels_and_transfers_to_only_one_player() {
         &mut server,
         11.0,
     ));
-    searches.update(&roles, &mut inv, &players, &mut world, &mut server, 12.0);
+    searches.update(
+        &roles,
+        &mut inv,
+        &players,
+        &mut world,
+        &mut server,
+        12.0,
+        &sl_game::waypoints::Waypoints::default(),
+    );
     assert!(inv.items(2).contains(&(scp_serial, item::SCP500)));
     assert!(
         searches.take_objective_pickups().is_empty(),

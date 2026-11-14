@@ -125,6 +125,7 @@ impl Session {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        simulation_now: f64,
     ) -> Vec<Log> {
         let mut logs = Vec::new();
         // CurrentRoomPlayerCache.
@@ -189,12 +190,14 @@ impl Session {
             self.decontamination_check = now + KILL_CHECK_INTERVAL;
             for &(conn, _) in &alive {
                 let inside = self.rooms.last_known_zone(conn) == zone::LIGHT_CONTAINMENT;
-                let active = self.effects.active(conn, Effect::Decontaminating, now);
+                let active = self
+                    .effects
+                    .active(conn, Effect::Decontaminating, simulation_now);
                 if !active && inside {
                     self.effects.enable_until_disabled(
                         conn,
                         Effect::Decontaminating,
-                        now,
+                        simulation_now,
                         players,
                         world,
                     );
@@ -204,7 +207,7 @@ impl Session {
                 }
             }
         }
-        for (conn, effect, ticks) in self.effects.take_ticks(now) {
+        for (conn, effect, ticks) in self.effects.take_ticks(simulation_now) {
             if effect != Effect::Decontaminating {
                 continue;
             }

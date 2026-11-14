@@ -194,3 +194,30 @@ impl Effects {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ticking_effect_deadlines_follow_the_supplied_simulation_clock() {
+        let mut effects = Effects::default();
+        effects.ticks.insert(
+            (1, Effect::Decontaminating),
+            Ticks {
+                interval: 1.0,
+                next: 2.0,
+                count: 0,
+            },
+        );
+        assert!(effects.take_ticks(1.99).is_empty());
+        assert_eq!(
+            effects.take_ticks(2.01),
+            vec![(1, Effect::Decontaminating, 0)]
+        );
+        assert_eq!(
+            effects.take_ticks(3.01),
+            vec![(1, Effect::Decontaminating, 1)]
+        );
+    }
+}

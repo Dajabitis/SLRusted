@@ -215,6 +215,7 @@ impl Session {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        simulation_scale: f32,
     ) {
         let finished: Vec<_> = self
             .grenades
@@ -232,10 +233,14 @@ impl Session {
         for conn in finished {
             self.reset_throw(conn, players, world, server, now);
         }
-        for projectile in
-            self.grenades
-                .update(self.physics.as_ref(), &self.waypoints, world, server, now)
-        {
+        for projectile in self.grenades.update(
+            self.physics.as_ref(),
+            &self.waypoints,
+            world,
+            server,
+            now,
+            simulation_scale,
+        ) {
             self.broadcast_grenade(&projectile.explosion_message(&self.waypoints), server, now);
             projectile.destroy(world, server, now);
             self.explode_grenade(projectile, players, world, server, now);
@@ -322,8 +327,14 @@ impl Session {
                         self.deal_damage(conn, handler, attacker, players, world, server, now);
                     if matches!(outcome, Outcome::Damaged { .. }) {
                         for (effect, seconds) in he.effects_at(distance) {
-                            self.effects
-                                .enable(conn, effect, seconds, now, players, world);
+                            self.effects.enable(
+                                conn,
+                                effect,
+                                seconds,
+                                self.simulation_now,
+                                players,
+                                world,
+                            );
                         }
                     }
                     if outcome != Outcome::Nothing
@@ -355,8 +366,14 @@ impl Session {
                         if effect == Effect::Flashed && seconds > 0.0 {
                             flash_hits += 1.0;
                         }
-                        self.effects
-                            .enable(conn, effect, seconds, now, players, world);
+                        self.effects.enable(
+                            conn,
+                            effect,
+                            seconds,
+                            self.simulation_now,
+                            players,
+                            world,
+                        );
                     }
                 }
             }

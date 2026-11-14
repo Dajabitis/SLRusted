@@ -316,10 +316,29 @@ impl Generators {
 
     /// Advance the native activation/deactivation timer and return newly engaged generators.
     pub fn update(&mut self, world: &mut World, now: f64) -> Vec<Activated> {
+        self.update_inner(world, now, None)
+    }
+
+    /// Native lever delay is wall-clock; activation progress follows Unity `Time.deltaTime`.
+    pub fn update_with_simulation(
+        &mut self,
+        world: &mut World,
+        now: f64,
+        simulation_dt: f32,
+    ) -> Vec<Activated> {
+        self.update_inner(world, now, Some(simulation_dt.max(0.0)))
+    }
+
+    fn update_inner(
+        &mut self,
+        world: &mut World,
+        now: f64,
+        simulation_dt: Option<f32>,
+    ) -> Vec<Activated> {
         let mut events = Vec::new();
         for (&net_id, g) in &mut self.entries {
             let previous_update = g.last_update;
-            let dt = (now - previous_update).max(0.0) as f32;
+            let dt = simulation_dt.unwrap_or((now - previous_update).max(0.0) as f32);
             g.last_update = now;
             let previous_flags = g.flags;
             let previous_sync_time = g.sync_time;
@@ -338,9 +357,21 @@ impl Generators {
                     g.activation_started = None;
                     events.push(Activated { net_id, actor });
                 } else if !was_full {
-                    let active_dt = g.activation_started.map_or(dt, |start| {
-                        (now - previous_update.max(start)).max(0.0) as f32
-                    });
+                    let active_dt = if let Some(scaled_dt) = simulation_dt {
+                        let wall_dt = (now - previous_update).max(0.0);
+                        if wall_dt == 0.0 {
+                            0.0
+                        } else {
+                            let active_wall_dt = (now
+                                - previous_update.max(g.activation_started.unwrap_or(now)))
+                            .clamp(0.0, wall_dt);
+                            scaled_dt * (active_wall_dt / wall_dt) as f32
+                        }
+                    } else {
+                        g.activation_started.map_or(dt, |start| {
+                            (now - previous_update.max(start)).max(0.0) as f32
+                        })
+                    };
                     g.progress = (g.progress + active_dt).min(g.total_activation);
                 }
             } else if !was_full && g.progress > 0.0 {
@@ -359,5 +390,50 @@ impl Generators {
             vars.set(g.flags_index, vec![g.flags]);
             vars.set(g.sync_time_index, g.sync_time.to_le_bytes().to_vec());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn generator(flags: u8, progress: f32) -> Generator {
+        Generator {
+            component: 0,
+            flags_index: 0,
+            sync_time_index: 0,
+            flags,
+            sync_time: 100,
+            total_activation: 100.0,
+            total_deactivation: 100.0,
+            required_permission: 0,
+            denied_cooldown: 0.0,
+            door_cooldown: 0.0,
+            unlock_cooldown: 0.0,
+            lever_delay: 0.0,
+            target_cooldown: 0.0,
+            next_interaction: 0.0,
+            next_denied: 0.0,
+            colliders: Vec::new(),
+            progress,
+            last_update: 0.0,
+            activation_started: (flags & ACTIVATING != 0).then_some(0.0),
+            activator: None,
+        }
+    }
+
+    #[test]
+    fn generator_progress_and_retraction_follow_scaled_delta() {
+        let mut generators = Generators::default();
+        let mut activating = generator(ACTIVATING, 0.0);
+        activating.activation_started = Some(0.5);
+        generators.entries.insert(7, activating);
+        let mut world = World::default();
+        generators.update_with_simulation(&mut world, 1.0, 0.01);
+        assert!((generators.entries[&7].progress - 0.005).abs() < f32::EPSILON);
+
+        generators.entries.insert(7, generator(0, 50.0));
+        generators.update_with_simulation(&mut world, 2.0, 0.01);
+        assert!((generators.entries[&7].progress - 49.99).abs() < 1e-4);
     }
 }

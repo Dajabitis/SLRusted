@@ -773,8 +773,8 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut connection_info = HashMap::<ConnectionId, ConnectionInfo>::new();
     let mut restart_at = None;
     let mut fixed_time = now;
-    let mut last_frame = now;
     let mut last_tick = Instant::now();
+    let mut last_gameplay_simulation_time = 0.0;
     log(format!(
         "listening on UDP {} ({} slots, tickrate {})",
         bind, config.network.slots, config.network.tickrate
@@ -1019,6 +1019,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             peers: addresses.len(),
             slots: config.network.slots as usize,
         };
+        idle.simulation_time(Instant::now());
         let mut frame = Frame {
             preauth: &mut preauth,
             view,
@@ -1026,6 +1027,8 @@ fn run() -> Result<(), Box<dyn Error>> {
             world: &mut world,
             idle: &mut idle,
         };
+        // Accumulate using the state that governed the elapsed interval. A transition handled
+        // later in this iteration affects only the next interval.
         driver.poll(&mut frame)?;
         let now = driver.now();
 
@@ -1454,6 +1457,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         if let Some(transition) = idle.update(Instant::now(), join_order.len() + 1) {
             log_idle_transition(transition);
         }
+        let simulation_now = idle.simulation_time(Instant::now());
 
         if let Some(at) = restart_at {
             if now >= at {
@@ -1490,8 +1494,8 @@ fn run() -> Result<(), Box<dyn Error>> {
                 preauth.delay_connections = false;
                 restart_at = None;
                 fixed_time = now;
-                last_frame = now;
                 idle.facility_loaded(Instant::now());
+                last_gameplay_simulation_time = idle.simulation_time(Instant::now());
                 log("new lobby ready");
             }
             let tick = Instant::now();
@@ -1510,9 +1514,11 @@ fn run() -> Result<(), Box<dyn Error>> {
             auth.fixed_update(&players, &world, &mut driver.mirror, now);
         }
         let gameplay_due = idle.gameplay_due(Instant::now());
+        let simulation_dt = (simulation_now - last_gameplay_simulation_time).max(0.0);
         if gameplay_due {
+            last_gameplay_simulation_time = simulation_now;
             players.update(&mut world, now)?;
-            doors.update(&mut world, (now - last_frame) as f32);
+            doors.update(&mut world, simulation_dt as f32);
             if let Some(l) = session.update_map(&mut world, &mut doors, now) {
                 log(l);
             }
@@ -1550,7 +1556,6 @@ fn run() -> Result<(), Box<dyn Error>> {
             if !changed.is_empty() {
                 session.sync_doors(changed);
             }
-            last_frame = now;
         }
         if gameplay_due {
             let ready_clients: Vec<(ConnectionId, String)> = join_order
@@ -1561,12 +1566,14 @@ fn run() -> Result<(), Box<dyn Error>> {
                     None => None,
                 })
                 .collect();
-            for l in session.update(
+            for l in session.update_with_simulation(
                 &players,
                 &mut world,
                 &mut driver.mirror,
                 &ready_clients,
                 now,
+                simulation_now,
+                simulation_dt,
             ) {
                 log(l);
             }

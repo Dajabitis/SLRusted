@@ -8,6 +8,35 @@ pub enum Transition {
     Exited,
 }
 
+/// Unity's `Time.time` clock: idle mode slows simulation but leaves wall/network time untouched.
+#[derive(Debug)]
+pub struct SimulationClock {
+    last: Instant,
+    elapsed: f64,
+}
+
+impl SimulationClock {
+    pub fn new(now: Instant) -> Self {
+        Self {
+            last: now,
+            elapsed: 0.0,
+        }
+    }
+
+    /// Advance by scaled Unity time and return the scaled delta for this interval.
+    pub fn advance(&mut self, now: Instant, idle: bool) -> f64 {
+        let scale = if idle { 0.01 } else { 1.0 };
+        let dt = now.saturating_duration_since(self.last).as_secs_f64() * scale;
+        self.last = now;
+        self.elapsed += dt;
+        dt
+    }
+
+    pub fn now(&self) -> f64 {
+        self.elapsed
+    }
+}
+
 #[derive(Debug)]
 pub struct IdleMode {
     enabled: bool,
@@ -19,6 +48,7 @@ pub struct IdleMode {
     preauth_since: Option<Instant>,
     next_gameplay_tick: Instant,
     normal_interval: Duration,
+    simulation_clock: SimulationClock,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -47,11 +77,18 @@ impl IdleMode {
             preauth_since: Some(now),
             next_gameplay_tick: now,
             normal_interval: Duration::from_secs_f64(1.0 / 60.0),
+            simulation_clock: SimulationClock::new(now),
         }
     }
 
     pub fn active(&self) -> bool {
         self.active
+    }
+
+    /// Unity `Time.time` equivalent, advanced under the current idle state.
+    pub fn simulation_time(&mut self, now: Instant) -> f64 {
+        self.simulation_clock.advance(now, self.active);
+        self.simulation_clock.now()
     }
 
     /// `Application.targetFrameRate = ServerStatic.ServerTickrate` outside idle mode.
@@ -137,6 +174,7 @@ impl IdleMode {
         if self.active == active {
             return None;
         }
+        self.simulation_clock.advance(now, self.active);
         self.active = active;
         if active {
             self.next_gameplay_tick = now;
@@ -169,6 +207,16 @@ mod tests {
             preauth_time_ms: 30000,
             tickrate: 1,
         }
+    }
+
+    #[test]
+    fn simulation_clock_scales_idle_intervals_and_keeps_cumulative_time() {
+        let start = Instant::now();
+        let mut clock = SimulationClock::new(start);
+        assert_eq!(clock.advance(start + Duration::from_secs(2), false), 2.0);
+        assert_eq!(clock.advance(start + Duration::from_secs(12), true), 0.1);
+        assert_eq!(clock.advance(start + Duration::from_secs(13), false), 1.0);
+        assert!((clock.now() - 3.1).abs() < 1e-9);
     }
 
     #[test]
@@ -216,6 +264,25 @@ mod tests {
             idle.update(attempt + Duration::from_secs(30), 0),
             Some(Transition::Entered)
         );
+    }
+
+    #[test]
+    fn idle_transitions_split_simulation_time_at_their_boundaries() {
+        let start = Instant::now();
+        let mut idle = IdleMode::new(config(), start);
+        assert_eq!(idle.simulation_time(start + Duration::from_secs(2)), 2.0);
+        assert_eq!(
+            idle.update(start + Duration::from_secs(30), 1),
+            Some(Transition::Entered)
+        );
+        let after_idle = idle.simulation_time(start + Duration::from_secs(40));
+        assert!((after_idle - 30.1).abs() < 1e-9);
+        assert_eq!(
+            idle.player_added(start + Duration::from_secs(41)),
+            Some(Transition::Exited)
+        );
+        let awake = idle.simulation_time(start + Duration::from_secs(42));
+        assert!((awake - 31.11).abs() < 1e-9);
     }
 
     #[test]
