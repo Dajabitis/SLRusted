@@ -222,7 +222,8 @@ AHP and Hume Shield, and role changes/disconnects clear stale selections. Overwa
 join reinforcement waves. Administrative visibility settings and Filmmaker controls remain pending.
 The `[idle]` settings reduce gameplay updates on an empty server, with native inactivity and
 preauth grace periods; transport and authentication keep polling. Normal updates follow
-`network.tickrate`. Unity's idle `timeScale = 0.01` is not emulated for simulation timers.
+`network.tickrate`. Unity's idle `timeScale = 0.01` is applied through the simulation clock
+described under "Running the server"; full Unity physics is not emulated.
 
 When the round ends, the server sends the summary and reloads the Facility over the same UDP
 connection. `gameplay.auto_round_restart_time` controls the summary countdown.

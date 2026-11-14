@@ -20,19 +20,19 @@ pub mod role {
     pub const CLASS_D: i8 = 1;
     pub const SPECTATOR: i8 = 2;
     pub const SCP_106: i8 = 3;
+    pub const NTF_SPECIALIST: i8 = 4;
     pub const SCP_049: i8 = 5;
+    pub const SCIENTIST: i8 = 6;
+    pub const SCP_079: i8 = 7;
+    pub const CHAOS_CONSCRIPT: i8 = 8;
     pub const SCP_096: i8 = 9;
     pub const SCP_049_2: i8 = 10;
-    pub const SCP_939: i8 = 16;
-    pub const SCP_079: i8 = 7;
-    pub const NTF_SPECIALIST: i8 = 4;
-    pub const SCIENTIST: i8 = 6;
-    pub const CHAOS_CONSCRIPT: i8 = 8;
     pub const NTF_SERGEANT: i8 = 11;
     pub const NTF_CAPTAIN: i8 = 12;
     pub const NTF_PRIVATE: i8 = 13;
     pub const TUTORIAL: i8 = 14;
     pub const FACILITY_GUARD: i8 = 15;
+    pub const SCP_939: i8 = 16;
     pub const CHAOS_RIFLEMAN: i8 = 18;
     pub const CHAOS_MARAUDER: i8 = 19;
     pub const CHAOS_REPRESSOR: i8 = 20;
@@ -132,7 +132,7 @@ pub fn is_enemy(a: i32, b: i32) -> bool {
     faction(a) != faction(b)
 }
 
-/// The SCP roles with a first person body that spawn at round start.
+/// The SCP roles with a first person body (`FpcStandardScp`), SCP-049-2 included.
 pub fn is_scp(r: i8) -> bool {
     matches!(
         r,
