@@ -32,6 +32,7 @@ use sl_game::damage::Ragdolls;
 use sl_game::distribution::{Distribution, door_names};
 use sl_game::doors::{Doors, Interactor};
 use sl_game::elevators::{ElevatorData, Elevators};
+use sl_game::idle::{IdleMode, Settings as IdleSettings, Transition as IdleTransition};
 use sl_game::inventory::{Inventories, ItemData};
 use sl_game::lockers::LockerInteraction;
 use sl_game::map::{apply_spawn_state, map_objects};
@@ -57,6 +58,9 @@ const ROUND_RESTART_MESSAGE: &str = "RoundRestarting.RoundRestartMessage";
 const FAST_RESTART: u8 = 1;
 /// `CustomNetworkManager.FastRestartDelay`.
 const FAST_RESTART_DELAY: f64 = 3.2;
+/// Keep transport and preauthentication responsive while idle without spinning at the game rate.
+const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(20);
+const POLL_INTERVAL: Duration = Duration::from_millis(1);
 const USAGE: &str =
     "usage: slrusted [--config FILE] [--bind IP] [--port N] [--data DIR] [--seed N] [--slots N] \
 [--tickrate N] [--title TEXT] [--offline]
@@ -186,6 +190,13 @@ fn log(text: impl AsRef<str>) {
     );
 }
 
+fn log_idle_transition(transition: IdleTransition) {
+    match transition {
+        IdleTransition::Entered => log("server entered idle mode"),
+        IdleTransition::Exited => log("server exited idle mode"),
+    }
+}
+
 /// What preauthentication needs to know about the server. No bans, whitelist or reserved slots
 /// are configured yet.
 struct View {
@@ -229,6 +240,7 @@ struct Frame<'a> {
     view: View,
     preauthenticated: &'a mut HashMap<SocketAddr, Preauthenticated>,
     world: &'a mut World,
+    idle: &'a mut IdleMode,
 }
 
 impl NetHandler for Frame<'_> {
@@ -238,6 +250,9 @@ impl NetHandler for Frame<'_> {
         data: &[u8],
         pending: usize,
     ) -> RequestAnswer {
+        if let Some(transition) = self.idle.preauth_attempt(Instant::now()) {
+            log_idle_transition(transition);
+        }
         match self
             .preauth
             .process(addr, data, pending, Utc::now().timestamp(), &self.view)
@@ -372,6 +387,7 @@ fn build_round(
     apply_spawn_state(schema, &mut map, &mut door_id_clock)?;
     let map_count = map.len();
     let mut anchors = Vec::new();
+    let mut warhead_objects = Vec::new();
     let mut doors = Doors::new(schema.clone());
     // (prefab instance, identity path) -> net id, for the door panels of the collision world.
     let mut owners: HashMap<(usize, String), u32> = HashMap::new();
@@ -390,6 +406,21 @@ fn build_round(
         owners.insert(owner_key, net_id);
         doors.add(net_id, &o.template, o.world_position, o.world_rotation);
         elevators.add_door(net_id, &o.template, o.world_position, o.world_rotation);
+        if [
+            sl_game::warhead::INTERNAL_PANEL,
+            sl_game::warhead::ACTIVATION_PANEL,
+            "BlastDoor",
+        ]
+        .iter()
+        .any(|s| o.template.behaviour_index(s).is_some())
+        {
+            warhead_objects.push((
+                net_id,
+                o.template.clone(),
+                o.world_position,
+                o.world_rotation,
+            ));
+        }
         if has_waypoint {
             anchors.push((net_id, position));
         }
@@ -447,6 +478,8 @@ fn build_round(
             end_round_on_one_player: config.gameplay.end_round_on_one_player,
             auto_round_restart_time: config.gameplay.auto_round_restart_time,
             keep_items_after_escaping: config.gameplay.keep_items_after_escaping,
+            cuffed_escape_changes_team: config.gameplay.cuffed_escape_changes_team,
+            allow_disarmed_interaction: config.gameplay.allow_disarmed_interaction,
         },
         schema.clone(),
         spawnpoints,
@@ -455,6 +488,10 @@ fn build_round(
         config.network.slots as usize,
     );
     session.set_tickrate(config.network.tickrate);
+    session.configure_waves(
+        config.respawning.enabled(),
+        config.respawning.primary_sizes(),
+    );
     if let Some((template, &id)) = templates
         .scene
         .iter()
@@ -465,6 +502,40 @@ fn build_round(
     }
     session.set_elevators(elevators);
     session.set_rooms(sl_game::zones::Rooms::new(&facility));
+    for (template, &id) in templates.scene.iter().zip(&scene) {
+        if template
+            .behaviour_index(sl_game::warhead::COMPONENT)
+            .is_some()
+        {
+            let w = &config.warhead;
+            if !session.set_warhead(
+                id,
+                template,
+                sl_game::warhead::Config {
+                    start_duration: w.warhead_tminus_start_duration,
+                    cooldown: f64::from(w.warhead_cooldown),
+                    open_doors: w.open_doors_on_countdown,
+                    lock_gates: w.lock_gates_on_countdown,
+                    isolate_checkpoints: w.isolate_zones_on_countdown,
+                    auto_start: w.auto_warhead_start_minutes * 60.0,
+                    auto_lock: w.auto_warhead_lock,
+                },
+                world,
+            ) {
+                log("no Alpha Warhead scenarios: re-run tools/asset-extract identities");
+            }
+        }
+        session.add_warhead_object(
+            id,
+            template,
+            template.local_position,
+            template.local_rotation,
+            now,
+        );
+    }
+    for (id, template, position, rotation) in warhead_objects {
+        session.add_warhead_object(id, &template, position, rotation, now);
+    }
     match templates.scene.iter().zip(&scene).find(|(t, _)| {
         t.behaviour_index(sl_game::decontamination::COMPONENT)
             .is_some()
@@ -525,8 +596,9 @@ fn build_round(
         &mut rng,
     );
     let floor = sl_mapgen::distribute_items(mapgen, &facility, &available, &mut rng);
-    let mut distribution =
-        Distribution::new(structures, contents, door_names(mapgen, &facility, &owners));
+    let names = door_names(mapgen, &facility, &owners);
+    doors.set_names(names.clone());
+    let mut distribution = Distribution::new(structures, contents, names);
     let in_rooms = distribution.add_room_lockers(
         mapgen,
         &facility,
@@ -648,6 +720,18 @@ fn run() -> Result<(), Box<dyn Error>> {
         seed,
         now,
     )?;
+    let monotonic_now = Instant::now();
+    let mut idle = IdleMode::new(
+        IdleSettings {
+            enabled: config.idle.idle_mode_enabled,
+            idle_time_ms: config.idle.idle_mode_time,
+            preauth_time_ms: config.idle.idle_mode_preauth_time,
+            tickrate: config.idle.idle_mode_tickrate,
+        },
+        monotonic_now,
+    );
+    idle.facility_loaded(monotonic_now);
+    idle.set_normal_tickrate(config.network.tickrate);
     let mut join_order: Vec<ConnectionId> = Vec::new();
     let console = spawn_console();
 
@@ -689,8 +773,8 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut connection_info = HashMap::<ConnectionId, ConnectionInfo>::new();
     let mut restart_at = None;
     let mut fixed_time = now;
-    let mut last_frame = now;
     let mut last_tick = Instant::now();
+    let mut last_gameplay_simulation_time = 0.0;
     log(format!(
         "listening on UDP {} ({} slots, tickrate {})",
         bind, config.network.slots, config.network.tickrate
@@ -719,6 +803,8 @@ fn run() -> Result<(), Box<dyn Error>> {
                 let wave = match side.to_ascii_lowercase().as_str() {
                     "ntf" => Some(sl_game::respawn::Wave::Ntf),
                     "chaos" => Some(sl_game::respawn::Wave::Chaos),
+                    "ntf-mini" => Some(sl_game::respawn::Wave::NtfMini),
+                    "chaos-mini" => Some(sl_game::respawn::Wave::ChaosMini),
                     _ => None,
                 };
                 match wave {
@@ -728,7 +814,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     Some(_) => {
                         log("no wave can be queued now (round phase, pending wave or tokens)")
                     }
-                    None => log("usage: forcewave <ntf|chaos>"),
+                    None => log("usage: forcewave <ntf|chaos|ntf-mini|chaos-mini>"),
                 }
                 continue;
             }
@@ -758,6 +844,27 @@ fn run() -> Result<(), Box<dyn Error>> {
                         log(format!("LCZ decontamination set to {s:?}"));
                     }
                 }
+                continue;
+            }
+            if let [cmd, action] = words[..]
+                && cmd.eq_ignore_ascii_case("warhead")
+            {
+                let result = match action.to_ascii_lowercase().as_str() {
+                    "start" => session.start_warhead(&mut world, now),
+                    "cancel" => session.cancel_warhead(&mut world, now),
+                    _ => {
+                        log("usage: warhead <start|cancel>");
+                        continue;
+                    }
+                };
+                log(format!(
+                    "warhead {action}: {}",
+                    if result {
+                        "accepted"
+                    } else {
+                        "unavailable or blocked by state"
+                    }
+                ));
                 continue;
             }
             if let [cmd, who, to] = words[..]
@@ -902,7 +1009,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     return Ok(());
                 }
                 "help" => log(
-                    "commands: forcestart (fs), forcewave <ntf|chaos>, decontamination <force|disable|enable>, forceclass <player> <role>, give <player> <item> [ammo amount], tp <player> <to player>, players (list), quit (exit, stop)",
+                    "commands: forcestart (fs), forcewave <ntf|chaos|ntf-mini|chaos-mini>, decontamination <force|disable|enable>, warhead <start|cancel>, forceclass <player> <role>, give <player> <item> [ammo amount], tp <player> <to player>, players (list), quit (exit, stop)",
                 ),
                 other => log(format!("unknown command: {other} (try help)")),
             }
@@ -912,12 +1019,16 @@ fn run() -> Result<(), Box<dyn Error>> {
             peers: addresses.len(),
             slots: config.network.slots as usize,
         };
+        idle.simulation_time(Instant::now());
         let mut frame = Frame {
             preauth: &mut preauth,
             view,
             preauthenticated: &mut preauthenticated,
             world: &mut world,
+            idle: &mut idle,
         };
+        // Accumulate using the state that governed the elapsed interval. A transition handled
+        // later in this iteration affects only the next interval.
         driver.poll(&mut frame)?;
         let now = driver.now();
 
@@ -958,6 +1069,9 @@ fn run() -> Result<(), Box<dyn Error>> {
                 ServerEvent::AddPlayer(conn) => {
                     match players.on_add_player(&mut world, &mut driver.mirror, conn, now)? {
                         Some(handle) => {
+                            if let Some(transition) = idle.player_added(Instant::now()) {
+                                log_idle_transition(transition);
+                            }
                             let info = connection_info.get(&conn).cloned().unwrap_or_default();
                             auth.on_player_added(conn, info);
                             session.on_player_added(conn);
@@ -980,6 +1094,29 @@ fn run() -> Result<(), Box<dyn Error>> {
                             ));
                         }
                         None => log(format!("connection {conn} asked for a second player")),
+                    }
+                }
+                ServerEvent::Message { conn, id, payload }
+                    if id
+                        == message_id(
+                            sl_game::session::spectating::SPECTATED_NET_ID_SYNC_MESSAGE,
+                        ) =>
+                {
+                    if !session.on_spectated_net_id(
+                        conn,
+                        &payload,
+                        &players,
+                        &mut driver.mirror,
+                        now,
+                    ) {
+                        driver.mirror.disconnect(conn);
+                    }
+                }
+                ServerEvent::Message { conn, id, payload }
+                    if id == message_id(sl_game::disarming::REQUEST) =>
+                {
+                    if !session.on_disarm(conn, &payload, &players, &mut driver.mirror, now) {
+                        driver.mirror.disconnect(conn);
                     }
                 }
                 ServerEvent::Message { conn, id, payload }
@@ -1128,7 +1265,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 }
                 ServerEvent::Command { conn, call }
                     if call.function_hash == doors.command_hash()
-                        && call.payload.len() >= 5
+                        && call.payload.len() == 5
                         && session.locker_handles(u32::from_le_bytes(
                             call.payload[..4].try_into().unwrap(),
                         )) =>
@@ -1170,13 +1307,47 @@ fn run() -> Result<(), Box<dyn Error>> {
                 ServerEvent::Command { conn, call }
                     if call.function_hash == doors.command_hash() =>
                 {
+                    if call.payload.len() != 5 {
+                        driver.mirror.disconnect(conn);
+                        continue;
+                    }
                     // A command needs authority: only the player's own object.
                     let own = players.get(conn).is_some_and(|h| h.net_id == call.net_id);
                     let role = session.role(conn).unwrap_or_default();
                     if own {
+                        let target = u32::from_le_bytes([
+                            call.payload[0],
+                            call.payload[1],
+                            call.payload[2],
+                            call.payload[3],
+                        ]);
+                        if session.generator_handles(target) {
+                            let result = session.interact_generator(
+                                conn,
+                                target,
+                                call.payload[4],
+                                &players,
+                                &mut world,
+                                &mut driver.mirror,
+                                now,
+                            );
+                            log(format!("connection {conn}: generator {result:?}"));
+                            continue;
+                        }
+                        if session.warhead_handles(target) {
+                            session.interact_warhead(
+                                conn,
+                                target,
+                                call.payload[4],
+                                &mut world,
+                                &mut driver.mirror,
+                                now,
+                            );
+                            continue;
+                        }
                         let player = Interactor {
                             position: role.position,
-                            alive: role.is_alive(),
+                            alive: session.can_interact(conn),
                             permissions: session
                                 .inventories()
                                 .map_or(0, |i| i.held_permissions(conn)),
@@ -1255,9 +1426,11 @@ fn run() -> Result<(), Box<dyn Error>> {
                 }
                 ServerEvent::EntityState { .. } => {}
                 ServerEvent::Disconnected(conn) => {
+                    let net_id = players.get(conn).map(|handle| handle.net_id);
+                    let had_player = net_id.is_some();
+                    session.on_disconnected(conn, net_id);
                     players.on_disconnected(&mut world, &mut driver.mirror, conn, now);
                     auth.on_disconnected(conn);
-                    session.on_disconnected(conn);
                     join_order.retain(|c| *c != conn);
                     connection_info.remove(&conn);
                     let addr = addresses.remove(&conn);
@@ -1265,9 +1438,26 @@ fn run() -> Result<(), Box<dyn Error>> {
                         "connection {conn} ({}) disconnected",
                         addr.map_or("?".into(), |a| a.to_string())
                     ));
+                    let idle_now = Instant::now();
+                    if had_player
+                        && join_order.len() <= 1
+                        && let Some(transition) =
+                            idle.player_removed(join_order.len() + 1, idle_now)
+                    {
+                        log_idle_transition(transition);
+                    } else if addresses.is_empty()
+                        && let Some(transition) = idle.peers_empty(idle_now)
+                    {
+                        log_idle_transition(transition);
+                    }
                 }
             }
         }
+
+        if let Some(transition) = idle.update(Instant::now(), join_order.len() + 1) {
+            log_idle_transition(transition);
+        }
+        let simulation_now = idle.simulation_time(Instant::now());
 
         if let Some(at) = restart_at {
             if now >= at {
@@ -1304,13 +1494,18 @@ fn run() -> Result<(), Box<dyn Error>> {
                 preauth.delay_connections = false;
                 restart_at = None;
                 fixed_time = now;
-                last_frame = now;
+                idle.facility_loaded(Instant::now());
+                last_gameplay_simulation_time = idle.simulation_time(Instant::now());
                 log("new lobby ready");
             }
             let tick = Instant::now();
             preauth.tick(tick - last_tick, tick);
             last_tick = tick;
-            std::thread::sleep(Duration::from_millis(1));
+            std::thread::sleep(if idle.active() {
+                IDLE_POLL_INTERVAL
+            } else {
+                POLL_INTERVAL
+            });
             continue;
         }
 
@@ -1318,60 +1513,70 @@ fn run() -> Result<(), Box<dyn Error>> {
             fixed_time += FIXED_DELTA_TIME as f64;
             auth.fixed_update(&players, &world, &mut driver.mirror, now);
         }
-        players.update(&mut world, now)?;
-        doors.update(&mut world, (now - last_frame) as f32);
-        if let Some(l) = session.update_map(&mut world, &mut doors, now) {
-            log(l);
+        let gameplay_due = idle.gameplay_due(Instant::now());
+        let simulation_dt = (simulation_now - last_gameplay_simulation_time).max(0.0);
+        if gameplay_due {
+            last_gameplay_simulation_time = simulation_now;
+            players.update(&mut world, now)?;
+            doors.update(&mut world, simulation_dt as f32);
+            if let Some(l) = session.update_map(&mut world, &mut doors, now) {
+                log(l);
+            }
         }
         if let Some(physics) = collisions.as_ref().and_then(|c| c.try_recv().ok()) {
             session.set_physics(physics);
             session.sync_doors(doors.open_states(&world));
         }
-        let changed = doors.take_changed(&world);
-        for &(door, open) in &changed {
-            if open {
-                session.on_door_opened(door, &mut world);
-                let spawned = distribution.on_door_opened(
-                    door,
-                    &mapgen,
-                    &schema,
-                    &templates,
-                    &mut session,
-                    &mut world,
-                    &mut driver.mirror,
-                    now,
-                );
-                if spawned != Default::default() {
-                    log(format!(
-                        "door {door} opened: spawned {} structures, {} pickups",
-                        spawned.structures, spawned.pickups
-                    ));
-                }
-                for w in std::mem::take(&mut distribution.warnings) {
-                    log(format!("WARNING: {w}"));
+        if gameplay_due {
+            let changed = doors.take_changed(&world);
+            for &(door, open) in &changed {
+                if open {
+                    session.on_door_opened(door, &mut world);
+                    let spawned = distribution.on_door_opened(
+                        door,
+                        &mapgen,
+                        &schema,
+                        &templates,
+                        &mut session,
+                        &mut world,
+                        &mut driver.mirror,
+                        now,
+                    );
+                    if spawned != Default::default() {
+                        log(format!(
+                            "door {door} opened: spawned {} structures, {} pickups",
+                            spawned.structures, spawned.pickups
+                        ));
+                    }
+                    for w in std::mem::take(&mut distribution.warnings) {
+                        log(format!("WARNING: {w}"));
+                    }
                 }
             }
+            if !changed.is_empty() {
+                session.sync_doors(changed);
+            }
         }
-        if !changed.is_empty() {
-            session.sync_doors(changed);
-        }
-        last_frame = now;
-        let ready_clients: Vec<(ConnectionId, String)> = join_order
-            .iter()
-            .filter_map(|c| match auth.user_id(*c) {
-                Some(u) => Some((*c, u.to_owned())),
-                None if !config.network.online => Some((*c, format!("ID_Offline_{c}"))),
-                None => None,
-            })
-            .collect();
-        for l in session.update(
-            &players,
-            &mut world,
-            &mut driver.mirror,
-            &ready_clients,
-            now,
-        ) {
-            log(l);
+        if gameplay_due {
+            let ready_clients: Vec<(ConnectionId, String)> = join_order
+                .iter()
+                .filter_map(|c| match auth.user_id(*c) {
+                    Some(u) => Some((*c, u.to_owned())),
+                    None if !config.network.online => Some((*c, format!("ID_Offline_{c}"))),
+                    None => None,
+                })
+                .collect();
+            for l in session.update_with_simulation(
+                &players,
+                &mut world,
+                &mut driver.mirror,
+                &ready_clients,
+                now,
+                simulation_now,
+                simulation_dt,
+            ) {
+                log(l);
+            }
         }
         if session.take_restart_request() {
             let msg = pack(message_id(ROUND_RESTART_MESSAGE), &[FAST_RESTART]);
@@ -1387,6 +1592,10 @@ fn run() -> Result<(), Box<dyn Error>> {
         let tick = Instant::now();
         preauth.tick(tick - last_tick, tick);
         last_tick = tick;
-        std::thread::sleep(Duration::from_millis(1));
+        std::thread::sleep(if idle.active() {
+            IDLE_POLL_INTERVAL
+        } else {
+            POLL_INTERVAL
+        });
     }
 }

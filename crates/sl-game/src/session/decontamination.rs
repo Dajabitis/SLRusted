@@ -125,6 +125,7 @@ impl Session {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        simulation_now: f64,
     ) -> Vec<Log> {
         let mut logs = Vec::new();
         // CurrentRoomPlayerCache.
@@ -143,13 +144,24 @@ impl Session {
         for event in std::mem::take(&mut self.decontamination_events) {
             match event {
                 Event::Announce { message, global } => {
-                    // IsAudibleForClient: everyone for a global phase, else whoever is in the
-                    // zone now (their spectators are not tracked yet).
+                    // IsAudibleForClient: everyone for a global phase, else players in the zone
+                    // and spectators currently observing one of them.
                     for &conn in &self.order {
                         let inside = current
                             .iter()
                             .any(|&(c, z)| c == conn && z == zone::LIGHT_CONTAINMENT);
-                        if conn != HOST_CONNECTION && (global || inside) {
+                        let observes_inside =
+                            self.spectating
+                                .target_of(conn)
+                                .is_some_and(|target_net_id| {
+                                    current.iter().any(|&(target_conn, z)| {
+                                        z == zone::LIGHT_CONTAINMENT
+                                            && players.get(target_conn).is_some_and(|target| {
+                                                target.net_id == target_net_id
+                                            })
+                                    })
+                                });
+                        if conn != HOST_CONNECTION && (global || inside || observes_inside) {
                             server.send_packed(conn, &message, RELIABLE, now);
                         }
                     }
@@ -178,12 +190,14 @@ impl Session {
             self.decontamination_check = now + KILL_CHECK_INTERVAL;
             for &(conn, _) in &alive {
                 let inside = self.rooms.last_known_zone(conn) == zone::LIGHT_CONTAINMENT;
-                let active = self.effects.active(conn, Effect::Decontaminating, now);
+                let active = self
+                    .effects
+                    .active(conn, Effect::Decontaminating, simulation_now);
                 if !active && inside {
                     self.effects.enable_until_disabled(
                         conn,
                         Effect::Decontaminating,
-                        now,
+                        simulation_now,
                         players,
                         world,
                     );
@@ -193,7 +207,7 @@ impl Session {
                 }
             }
         }
-        for (conn, effect, ticks) in self.effects.take_ticks(now) {
+        for (conn, effect, ticks) in self.effects.take_ticks(simulation_now) {
             if effect != Effect::Decontaminating {
                 continue;
             }

@@ -7,6 +7,7 @@ use mirror_proto::{Message, NetworkReader, NetworkWriter, function_hash, unbatch
 use sl_game::inventory::{Inventories, ItemData, item, level_permissions};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
+use sl_game::respawn::Wave;
 use sl_game::respawn::{UNIT_NAME, WAVE_UPDATE};
 use sl_game::roles::role;
 use sl_game::session::{Session, SessionConfig};
@@ -15,6 +16,9 @@ use sl_game::waypoints::Waypoints;
 use sl_mapgen::{MapGenData, MapGenerator};
 use sl_net::world::World;
 use sl_net::{MirrorServer, ServerConfig};
+
+const WAVE_TRIGGER_FLAG: u8 = 1 << 2;
+const WAVE_SPAWN_FLAG: u8 = 1 << 4;
 
 #[test]
 fn guard_gets_a_loadout_and_its_keycard_opens_doors() {
@@ -180,4 +184,77 @@ fn guard_gets_a_loadout_and_its_keycard_opens_doors() {
     assert!(triggered < spawned);
     assert_eq!(unit_names.len(), 1, "new callsign for the reinforcement");
     assert_eq!(unit_names[0][0], sl_game::roles::team::FOUNDATION_FORCES);
+
+    // The NTF main wave starts a mini-wave objective. With no NTF mini-wave
+    // influence, its 150-second window expires and unlocks the Chaos mini-wave.
+    // Keep the guard spectating so the ordinary Session update path can select it.
+    session.set_role(
+        guard,
+        role::SPECTATOR,
+        &players,
+        &mut world,
+        &mut server,
+        350.0,
+        &mut rand::thread_rng(),
+    );
+    session.update(&players, &mut world, &mut server, &ready, 499.0);
+    session.update(&players, &mut world, &mut server, &ready, 529.0);
+    server.broadcast(529.0, |_| vec![]);
+    let mut mini_triggered = false;
+    let mut wave_indices = [false; 4];
+    while let Some(t) = server.poll_transmit() {
+        if t.conn != guard {
+            continue;
+        }
+        for m in unbatch(&t.data).unwrap().1 {
+            let (id, payload) = mirror_proto::unpack(m).unwrap();
+            if id == mirror_proto::message_id(WAVE_UPDATE) {
+                let mut r = NetworkReader::new(payload);
+                let wave_index = r.read_i32().unwrap();
+                if let Ok(index) = usize::try_from(wave_index)
+                    && let Some(seen) = wave_indices.get_mut(index)
+                {
+                    *seen = true;
+                }
+                if wave_index == Wave::ChaosMini as i32 {
+                    mini_triggered |= r.read_u8().unwrap() & WAVE_TRIGGER_FLAG != 0;
+                }
+            }
+        }
+    }
+    assert_eq!(wave_indices, [true; 4], "all four WaveUpdate indices");
+    assert!(mini_triggered, "Chaos mini-wave trigger packet (index 3)");
+    assert_eq!(
+        session.role(guard).unwrap().role,
+        role::SPECTATOR,
+        "the incoming mini-wave animation has not spawned the spectator yet"
+    );
+
+    session.update(&players, &mut world, &mut server, &ready, 542.49);
+    let spawned = session.role(guard).unwrap();
+    assert_eq!(spawned.role, role::CHAOS_MARAUDER);
+    assert!(
+        !session.inventories().unwrap().items(guard).is_empty(),
+        "mini-wave role receives the normal Chaos loadout"
+    );
+    assert!(server.is_ready(guard), "mini-wave player remains ready");
+    assert!(server.broadcast(542.49, |_| vec![]), "flush spawn update");
+    let mut mini_spawn_flags = Vec::new();
+    while let Some(t) = server.poll_transmit() {
+        for m in unbatch(&t.data).unwrap().1 {
+            let (id, payload) = mirror_proto::unpack(m).unwrap();
+            if id == mirror_proto::message_id(WAVE_UPDATE) {
+                let mut r = NetworkReader::new(payload);
+                if r.read_i32().unwrap() == Wave::ChaosMini as i32 {
+                    mini_spawn_flags.push(r.read_u8().unwrap());
+                }
+            }
+        }
+    }
+    assert!(
+        mini_spawn_flags
+            .iter()
+            .any(|flags| flags & WAVE_SPAWN_FLAG != 0),
+        "Chaos mini-wave spawn packet (index 3), flags from all clients: {mini_spawn_flags:?}"
+    );
 }

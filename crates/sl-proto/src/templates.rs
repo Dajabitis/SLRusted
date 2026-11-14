@@ -31,6 +31,8 @@ struct RawBehaviour {
     #[serde(default)]
     effects: Vec<EffectSlot>,
     #[serde(default)]
+    settings: HashMap<String, Value>,
+    #[serde(default)]
     door: Option<DoorData>,
     #[serde(default)]
     elevator: Option<ElevatorDoorData>,
@@ -160,6 +162,8 @@ pub struct BehaviourTemplate {
     pub sync_vars: Vec<(String, String)>,
     /// Effects found under `effectsGameObject` (PlayerEffectsController only).
     pub effects: Vec<EffectSlot>,
+    /// Selected serialized gameplay settings, extracted from the installed assets.
+    pub settings: HashMap<String, Value>,
     /// Door settings, for doors.
     pub door: Option<DoorData>,
     /// Elevator door settings.
@@ -350,6 +354,7 @@ fn behaviour(
         unset,
         sync_vars: names,
         effects: raw.effects.clone(),
+        settings: raw.settings.clone(),
         decontamination: raw.decontamination.clone(),
         door: raw.door.clone(),
         elevator: raw.elevator.clone(),

@@ -37,7 +37,14 @@ fn spawn(
     };
     world.spawn(
         server,
-        instantiate_pickup(schema, t, &p, serial).unwrap(),
+        instantiate_pickup(
+            schema,
+            t,
+            &p,
+            serial,
+            &sl_game::waypoints::Waypoints::default(),
+        )
+        .unwrap(),
         None,
         0.0,
     )
@@ -133,6 +140,7 @@ fn ammo_partial_collection_and_armor_changes_conserve_items_and_ammunition() {
             &mut world,
             &mut server,
             now + 1.0,
+            &sl_game::waypoints::Waypoints::default(),
         );
         assert_eq!(inv.reserve_ammo(1, item), limit);
         assert_eq!(inv.items(1).len(), 8, "ammo does not use slots");
@@ -158,7 +166,8 @@ fn ammo_partial_collection_and_armor_changes_conserve_items_and_ammunition() {
                     &players,
                     &mut world,
                     &mut server,
-                    now + 1.1
+                    now + 1.1,
+                    &sl_game::waypoints::Waypoints::default()
                 )
                 .is_some()
         );
@@ -177,6 +186,7 @@ fn ammo_partial_collection_and_armor_changes_conserve_items_and_ammunition() {
             &mut world,
             &mut server,
             now,
+            &sl_game::waypoints::Waypoints::default(),
         )
         .unwrap();
     let heavy = inv.next_serial();
@@ -199,6 +209,7 @@ fn ammo_partial_collection_and_armor_changes_conserve_items_and_ammunition() {
         &mut world,
         &mut server,
         now + 1.0,
+        &sl_game::waypoints::Waypoints::default(),
     );
     assert_eq!(inv.worn_armor(1), Some((heavy, 38)));
     assert_eq!(inv.ammo_limit(1, 29), 210);
@@ -231,6 +242,7 @@ fn ammo_partial_collection_and_armor_changes_conserve_items_and_ammunition() {
                 &mut world,
                 &mut server,
                 now + 1.1,
+                &sl_game::waypoints::Waypoints::default(),
             )
             .unwrap();
     }
@@ -260,6 +272,7 @@ fn ammo_partial_collection_and_armor_changes_conserve_items_and_ammunition() {
         &mut world,
         &mut server,
         now + 3.0,
+        &sl_game::waypoints::Waypoints::default(),
     );
     assert_eq!(inv.worn_armor(1), Some((light, 36)));
     assert_eq!(inv.reserve_ammo(1, 29), 70);
@@ -307,6 +320,7 @@ fn ammo_partial_collection_and_armor_changes_conserve_items_and_ammunition() {
             &mut world,
             &mut server,
             now + 4.0,
+            &sl_game::waypoints::Waypoints::default(),
         )
         .unwrap();
     searches.update(
@@ -316,6 +330,7 @@ fn ammo_partial_collection_and_armor_changes_conserve_items_and_ammunition() {
         &mut world,
         &mut server,
         now + 4.1,
+        &sl_game::waypoints::Waypoints::default(),
     );
     assert_eq!(inv.reserve_ammo(1, 29), 40);
     assert!(inv.worn_armor(1).is_none());

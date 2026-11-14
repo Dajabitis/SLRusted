@@ -214,6 +214,11 @@ fn medicine_timers_cancellation_consumption_and_regeneration() {
     let h = session.health(1).unwrap();
     assert_eq!(h.health, 20.0);
     assert!((h.ahp.value() - 40.0).abs() < 1e-3, "{}", h.ahp.value());
+    // A wall second advances only 0.01 s of Unity-scaled AHP decay while idle.
+    session.update_with_simulation(&players, &mut world, &mut server, &[], 72.0, 71.96, 0.01);
+    let h = session.health(1).unwrap();
+    assert!((h.ahp.value() - 39.988).abs() < 0.002, "{}", h.ahp.value());
+    assert_eq!(effect_intensity(&world), 1);
     hurt(&mut session, &players, &mut world, &mut server, 72.0, 10.0);
     let h = session.health(1).unwrap();
     assert!((h.health - 17.0).abs() < 1e-3, "{}", h.health);

@@ -297,4 +297,40 @@ fn priming_bouncing_cover_and_fuses() {
     }
     assert_eq!(blasts, [item::GRENADE_FLASH as u8, item::GRENADE_HE as u8]);
     assert!(snapshots >= 3);
+    // Idle scales rigidbody integration; TimeGrenade.TargetTime remains NetworkTime.
+    let slow = give_and_select(
+        &mut session,
+        &mut world,
+        &mut server,
+        item::GRENADE_FLASH,
+        20.0,
+    );
+    send(&mut session, &mut world, &mut server, 1, slow, 0, 20.0);
+    send(&mut session, &mut world, &mut server, 1, slow, 1, 21.0);
+    let slow_id = grenade_id(&world, "FlashbangProjectile").unwrap();
+    let origin = world.get(slow_id).unwrap().position;
+    session.update(&players, &mut world, &mut server, &[], 21.0);
+    session.update_with_simulation(&players, &mut world, &mut server, &[], 22.0, 21.01, 0.01);
+    let moved = world.get(slow_id).unwrap().position;
+    assert!(
+        (moved[2] - origin[2]).abs() < 0.5,
+        "idle flight advanced too far: {moved:?}"
+    );
+    assert!(
+        (moved[1] - origin[1]).abs() < 0.1,
+        "idle gravity advanced too far: {moved:?}"
+    );
+    session.update_with_simulation(
+        &players,
+        &mut world,
+        &mut server,
+        &[],
+        23.81,
+        21.0281,
+        0.0181,
+    );
+    assert!(
+        world.get(slow_id).is_none(),
+        "network-time fuse must still detonate during idle"
+    );
 }

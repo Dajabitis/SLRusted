@@ -151,6 +151,7 @@ pub struct Doors {
     changed: Vec<u32>,
     /// The two leaf identities of an airlock; parent copies share the same scene components.
     airlocks: Vec<[Vec<(u32, usize)>; 2]>,
+    names: HashMap<u32, String>,
 }
 
 fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
@@ -198,12 +199,85 @@ impl Doors {
             hash: function_hash(CMD_SERVER_INTERACT),
             changed: Vec::new(),
             airlocks: Vec::new(),
+            names: HashMap::new(),
         }
     }
 
     /// The command this module handles.
     pub fn command_hash(&self) -> u16 {
         self.hash
+    }
+
+    pub fn set_names(&mut self, names: HashMap<u32, String>) {
+        self.names = names;
+    }
+
+    /// `DoorEventOpenerExtension.Trigger`: warhead events apply throughout the facility.
+    pub fn warhead_event(
+        &mut self,
+        world: &mut World,
+        start: bool,
+        isolate: bool,
+        lock_gates: bool,
+    ) {
+        let keys: Vec<_> = self
+            .doors
+            .iter()
+            .filter(|(_, d)| d.event_opener)
+            .map(|(k, _)| *k)
+            .collect();
+        for key in keys {
+            if self.locks_of(world, key) & lock::SPECIAL_DOOR_FEATURE != 0 {
+                continue;
+            }
+            if !start {
+                self.change_lock_of(world, key, lock::WARHEAD, false);
+                self.change_lock_of(world, key, lock::ISOLATION, false);
+                continue;
+            }
+            if isolate
+                && self
+                    .doors
+                    .get(&key)
+                    .is_some_and(|d| d.kind == Kind::Checkpoint)
+            {
+                self.change_lock_of(world, key, lock::ISOLATION, true);
+                continue;
+            }
+            let pryable = self
+                .templates
+                .get(&key.0)
+                .and_then(|t| t.behaviours.get(key.1))
+                .is_some_and(|b| {
+                    self.schema
+                        .hierarchy(&b.script)
+                        .iter()
+                        .any(|c| c.name == "Interactables.Interobjects.PryableDoor")
+                });
+            let gate = self.names.get(&key.0).is_some_and(|s| s.contains("GATE"));
+            if lock_gates || !pryable || !gate {
+                self.set_target_state(world, key, true);
+                self.change_lock_of(world, key, lock::WARHEAD, true);
+            }
+        }
+    }
+
+    /// `AlphaWarheadController.Detonate`: lift doors retain the Warhead opening lock.
+    pub fn lock_elevators_for_warhead(&mut self, world: &mut World) {
+        let keys: Vec<_> = self
+            .doors
+            .keys()
+            .copied()
+            .filter(|(id, i)| {
+                self.templates
+                    .get(id)
+                    .and_then(|t| t.behaviours.get(*i))
+                    .is_some_and(|b| b.elevator.is_some())
+            })
+            .collect();
+        for key in keys {
+            self.change_lock_of(world, key, lock::WARHEAD, true);
+        }
     }
 
     /// Registers the doors and colliders of a spawned map object.

@@ -1,4 +1,4 @@
-//! `WaveManager`, `WaveTimer`, and the two primary reinforcement waves.
+//! `WaveManager`, `WaveTimer`, primary reinforcement waves and miniwaves.
 
 use mirror_proto::{NetworkWriter, message_id, pack};
 use rand::Rng;
@@ -11,6 +11,14 @@ pub const UNIT_NAME: &str = "Respawning.NamingRules.UnitNameMessage";
 // NtfSpawnWave/ChaosSpawnWave.InitialSpawnInterval and InitialRespawnTokens.
 const INITIAL_INTERVAL: f64 = 330.0;
 const INITIAL_TOKENS: i32 = 1;
+// MiniWaveBase constants.
+const MINI_INTERVAL: f64 = 150.0;
+const MINI_WINDOW: f64 = 150.0;
+const MINI_INFLUENCE: f32 = 10.0;
+const MINI_INFLUENCE_PER_SPECTATOR: f32 = 2.0;
+const MINI_PENALTY: f64 = 60.0;
+const MINI_DEATH_COMPENSATION: f64 = 5.0;
+const MINI_REDUCTION_THRESHOLD: f64 = 120.0;
 // TimeBasedWave.AdditionalSecondsPerSpawn and WaveTimer.CountdownPauseThresholdSeconds.
 const SECONDS_PER_PLAYER: f64 = 10.0;
 const COUNTDOWN_PAUSE_THRESHOLD: f64 = 30.0;
@@ -58,6 +66,17 @@ impl UnitNames {
         self.names.iter().copied().map(Self::packet)
     }
 
+    /// NineTailedFoxNamingRule.ReadName, using its asset-independent NATO code table.
+    pub fn current_name(&self) -> Option<String> {
+        const CODES: [&str; 26] = [
+            "ALPHA", "BRAVO", "CHARLIE", "DELTA", "ECHO", "FOXTROT", "GOLF", "HOTEL", "INDIA",
+            "JULIETT", "KILO", "LIMA", "MIKE", "NOVEMBER", "OSCAR", "PAPA", "QUEBEC", "ROMEO",
+            "SIERRA", "TANGO", "UNIFORM", "VICTOR", "WHISKEY", "XRAY", "YANKEE", "ZULU",
+        ];
+        let [letter, number] = *self.names.last()?;
+        Some(format!("{}-{number:02}", CODES.get(letter as usize)?))
+    }
+
     pub fn current_id(&self) -> u8 {
         self.names.len().saturating_sub(1) as u8
     }
@@ -69,10 +88,30 @@ impl UnitNames {
 pub enum Wave {
     Ntf = 0,
     Chaos = 1,
+    NtfMini = 2,
+    ChaosMini = 3,
 }
 
 impl Wave {
-    pub const ALL: [Self; 2] = [Self::Ntf, Self::Chaos];
+    pub const ALL: [Self; 4] = [Self::Ntf, Self::Chaos, Self::NtfMini, Self::ChaosMini];
+
+    pub fn primary(self) -> Self {
+        match self {
+            Self::Ntf | Self::NtfMini => Self::Ntf,
+            Self::Chaos | Self::ChaosMini => Self::Chaos,
+        }
+    }
+
+    pub fn is_mini(self) -> bool {
+        matches!(self, Self::NtfMini | Self::ChaosMini)
+    }
+
+    fn mini(self) -> Self {
+        match self.primary() {
+            Self::Ntf => Self::NtfMini,
+            _ => Self::ChaosMini,
+        }
+    }
 
     pub fn for_team(team: u8) -> Option<Self> {
         match team {
@@ -84,34 +123,34 @@ impl Wave {
 
     fn faction_id(self) -> u8 {
         // PlayerRoles.Faction.FoundationStaff / FoundationEnemy.
-        match self {
+        match self.primary() {
             Self::Ntf => 1,
-            Self::Chaos => 2,
+            _ => 2,
         }
     }
 
     pub fn animation_duration(self) -> f64 {
-        match self {
+        match self.primary() {
             Self::Ntf => 17.95,
-            Self::Chaos => 13.49,
+            _ => 13.49,
         }
     }
 
     pub fn capacity(self, hub_count: usize) -> usize {
         // PrimaryWaveConfig.SizePercentage (default 0.65).
-        (hub_count as f32 * 0.65).ceil() as usize
+        (hub_count as f32 * if self.is_mini() { 0.2 } else { 0.65 }).ceil() as usize
     }
 
     pub fn roles(self, count: usize) -> impl Iterator<Item = i8> {
         let (top, top_share, mid, low) = match self {
             // NtfSpawnWave.CaptainPercent / ChaosSpawnWave.LogicerPercent.
-            Self::Ntf => (
+            Self::Ntf | Self::NtfMini => (
                 role::NTF_CAPTAIN,
                 0.125,
                 role::NTF_SERGEANT,
                 role::NTF_PRIVATE,
             ),
-            Self::Chaos => (
+            Self::Chaos | Self::ChaosMini => (
                 role::CHAOS_REPRESSOR,
                 0.2,
                 role::CHAOS_MARAUDER,
@@ -121,9 +160,18 @@ impl Wave {
         let top_count = (count as f32 * top_share).floor() as usize;
         // NtfSpawnWave.SergeantPercent / ChaosSpawnWave.ShotgunPercent.
         let mid_count = (count as f32 * 0.3).floor() as usize;
-        std::iter::repeat_n(top, top_count)
-            .chain(std::iter::repeat_n(mid, mid_count))
-            .chain(std::iter::repeat_n(low, count - top_count - mid_count))
+        let roles = if self.is_mini() {
+            std::iter::once(mid)
+                .take(count)
+                .chain(std::iter::repeat_n(low, count.saturating_sub(1)))
+                .collect::<Vec<_>>()
+        } else {
+            std::iter::repeat_n(top, top_count)
+                .chain(std::iter::repeat_n(mid, mid_count))
+                .chain(std::iter::repeat_n(low, count - top_count - mid_count))
+                .collect()
+        };
+        roles.into_iter()
     }
 }
 
@@ -165,9 +213,20 @@ impl Default for Clock {
     }
 }
 
+#[derive(Debug, Default)]
+struct MiniObjective {
+    main_active: bool,
+    deadline: f64,
+    cached_influence: f32,
+    failed: bool,
+}
+
 #[derive(Debug)]
 pub struct Waves {
-    clocks: [Clock; 2],
+    clocks: [Clock; 4],
+    minis: [MiniObjective; 2],
+    enabled: [bool; 4],
+    primary_size: [f32; 2],
     extra_tokens: u8,
     phase: Phase,
     last_update: Option<f64>,
@@ -177,7 +236,18 @@ pub struct Waves {
 impl Default for Waves {
     fn default() -> Self {
         Self {
-            clocks: Default::default(),
+            clocks: std::array::from_fn(|i| Clock {
+                interval: if i < 2 {
+                    INITIAL_INTERVAL
+                } else {
+                    MINI_INTERVAL
+                },
+                tokens: if i < 2 { INITIAL_TOKENS } else { 0 },
+                ..Default::default()
+            }),
+            minis: Default::default(),
+            enabled: [true; 4],
+            primary_size: [0.65; 2],
             extra_tokens: EXTRA_TOKENS,
             phase: Phase::Idle,
             last_update: None,
@@ -187,13 +257,36 @@ impl Default for Waves {
 }
 
 impl Waves {
+    pub fn configure(&mut self, enabled: [bool; 4], primary_size: [f32; 2]) {
+        self.enabled = enabled;
+        self.primary_size = primary_size.map(|v| if v.is_finite() { v.max(0.0) } else { 0.65 });
+    }
+
+    pub fn capacity(&self, wave: Wave, hubs: usize) -> usize {
+        if wave.is_mini() {
+            wave.capacity(hubs)
+        } else {
+            (hubs as f32 * self.primary_size[wave as usize]).ceil() as usize
+        }
+    }
+
     pub fn begin(&mut self, now: f64) {
         self.last_update = Some(now);
         self.dirty = true;
     }
 
+    /// `WaveManager.OnWarheadDetonate`: all four timers reset to 210 seconds.
+    pub fn on_warhead_detonated(&mut self) {
+        for clock in &mut self.clocks {
+            clock.interval = 210.0;
+            clock.elapsed = 0.0;
+        }
+        self.dirty = true;
+    }
+
     pub fn request(&mut self, wave: Wave) -> bool {
         if self.last_update.is_none()
+            || !self.enabled[wave as usize]
             || !matches!(self.phase, Phase::Idle)
             || self.clocks[wave as usize].tokens <= 0
         {
@@ -221,10 +314,41 @@ impl Waves {
                 (clock.interval - clock.elapsed - COUNTDOWN_PAUSE_THRESHOLD).max(0.0);
             clock.elapsed += paused.min(until_threshold) + (dt - paused);
         }
+        // MiniWaveBase unlocks the counter wave when its availability expires. Advance timers
+        // first so a wave with no token remains paused at the 30-second countdown threshold
+        // for the elapsed portion of this tick.
+        for side in 0..2 {
+            let objective = &mut self.minis[side];
+            if objective.main_active
+                && !objective.failed
+                && objective.deadline <= now
+                && self.clocks[side + 2].tokens <= 0
+            {
+                objective.failed = true;
+                let counter = 3 - side;
+                if self.enabled[counter] {
+                    self.clocks[counter].tokens = 1;
+                    let unlocked_at = objective.deadline.max(last).min(now);
+                    let unlocked_dt = (now - unlocked_at).max(0.0);
+                    let pause_after_unlock = match self.phase {
+                        Phase::Animating { ends_at, .. } => {
+                            (ends_at.min(now) - unlocked_at).max(0.0)
+                        }
+                        _ => 0.0,
+                    };
+                    let clock = &mut self.clocks[counter];
+                    let until_threshold =
+                        (clock.interval - clock.elapsed - COUNTDOWN_PAUSE_THRESHOLD).max(0.0);
+                    clock.elapsed += pause_after_unlock.min(until_threshold)
+                        + (unlocked_dt - pause_after_unlock);
+                    self.dirty = true;
+                }
+            }
+        }
         if matches!(self.phase, Phase::Idle)
             && let Some(wave) = Wave::ALL.into_iter().find(|wave| {
                 let c = &self.clocks[*wave as usize];
-                c.tokens > 0 && c.elapsed >= c.interval
+                self.enabled[*wave as usize] && c.tokens > 0 && c.elapsed >= c.interval
             })
         {
             self.phase = Phase::Waiting(wave);
@@ -246,17 +370,61 @@ impl Waves {
     }
 
     pub fn complete_spawn(&mut self, wave: Wave, count: usize) {
-        for clock in &mut self.clocks {
-            clock.elapsed = 0.0;
+        self.complete_spawn_with_spectators(wave, count, 0);
+    }
+
+    pub fn complete_spawn_with_spectators(&mut self, wave: Wave, count: usize, remaining: usize) {
+        let now = self.last_update.unwrap_or(0.0);
+        self.clocks[wave as usize].tokens -= 1;
+        if !wave.is_mini() {
+            for clock in &mut self.clocks {
+                clock.elapsed = 0.0;
+            }
+            self.clocks[wave as usize].interval =
+                INITIAL_INTERVAL + count as f64 * SECONDS_PER_PLAYER;
         }
-        let spawned = &mut self.clocks[wave as usize];
-        spawned.interval = INITIAL_INTERVAL + count as f64 * SECONDS_PER_PLAYER;
-        spawned.tokens -= 1;
+        for primary in [Wave::Ntf, Wave::Chaos] {
+            let side = primary as usize;
+            let mini = primary.mini();
+            let objective = &mut self.minis[side];
+            objective.main_active = wave == primary;
+            if wave == mini {
+                // MiniWaveBase.OnAnyWaveSpawned calls Unlock before RespawnTokensManager's
+                // OnWaveSpawned callback spends the mini wave token. Final count is zero.
+                self.clocks[side].elapsed -= MINI_PENALTY;
+                continue;
+            }
+            self.clocks[mini as usize].elapsed = 0.0;
+            self.clocks[mini as usize].interval = MINI_INTERVAL;
+            if objective.main_active {
+                objective.failed = false;
+                objective.deadline = now + MINI_WINDOW;
+                objective.cached_influence =
+                    self.clocks[side].influence - remaining as f32 * MINI_INFLUENCE_PER_SPECTATOR;
+            } else {
+                self.clocks[mini as usize].tokens = 0;
+            }
+        }
         self.phase = Phase::Idle;
+        self.dirty = true;
+    }
+
+    /// MiniWaveBase.OnPlayerDeath only compensates the first 30 seconds of its countdown.
+    pub fn on_death(&mut self, primary: Wave) {
+        let side = primary.primary() as usize;
+        let mini = &mut self.clocks[side + 2];
+        if self.minis[side].main_active && mini.interval - mini.elapsed > MINI_REDUCTION_THRESHOLD {
+            mini.elapsed += MINI_DEATH_COMPENSATION;
+            self.dirty = true;
+        }
     }
 
     /// The implemented objectives advance one side's timer and award influence milestones.
     pub fn reward(&mut self, wave: Wave, seconds: f64, influence: f32) {
+        if wave.is_mini() {
+            return;
+        }
+        let wave = wave.primary();
         let clock = &mut self.clocks[wave as usize];
         clock.elapsed += seconds;
         clock.influence += influence;
@@ -268,6 +436,14 @@ impl Waves {
             clock.milestone += 1;
             clock.tokens += 1;
             self.extra_tokens -= 1;
+        }
+        let objective = &self.minis[wave as usize];
+        if objective.main_active
+            && self.last_update.is_some_and(|now| now < objective.deadline)
+            && clock.influence - objective.cached_influence >= MINI_INFLUENCE
+            && self.enabled[wave.mini() as usize]
+        {
+            self.clocks[wave.mini() as usize].tokens = 1;
         }
         self.dirty = true;
     }
@@ -293,7 +469,7 @@ impl Waves {
         if event == Some(Event::Spawn(wave)) {
             flags |= SPAWN;
         }
-        if self.extra_tokens == 0 {
+        if self.extra_tokens == 0 && !wave.is_mini() {
             flags |= MAX;
         }
         let mut w = NetworkWriter::new();
@@ -308,7 +484,8 @@ impl Waves {
         w.write_bool(false); // Timer.IsForcefullyPaused
         let timer = pack(message_id(WAVE_UPDATE), w.as_bytes());
         let mut w = NetworkWriter::new();
-        w.write_u8(wave.faction_id()).write_f32(clock.influence);
+        w.write_u8(wave.faction_id())
+            .write_f32(self.clocks[wave.primary() as usize].influence);
         [timer, pack(message_id(INFLUENCE_UPDATE), w.as_bytes())]
     }
 }
@@ -316,6 +493,25 @@ impl Waves {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warhead_resets_every_timer_without_spending_tokens_or_influence() {
+        let mut waves = Waves::default();
+        waves.begin(1.0);
+        waves.reward(Wave::Ntf, 25.0, 7.0);
+        waves.advance(10.0, true);
+        let before = waves.clocks.each_ref().map(|c| (c.tokens, c.influence));
+        waves.on_warhead_detonated();
+        assert_eq!(
+            waves.clocks.each_ref().map(|c| (c.interval, c.elapsed)),
+            [(210.0, 0.0); 4]
+        );
+        assert_eq!(
+            waves.clocks.each_ref().map(|c| (c.tokens, c.influence)),
+            before
+        );
+        assert!(waves.take_dirty());
+    }
 
     #[test]
     fn wait_for_spectators_then_animate_spawn_and_spend_a_token() {
@@ -346,7 +542,7 @@ mod tests {
         assert_eq!(waves.extra_tokens, 0);
         assert_eq!(
             waves.clocks.map(|c| (c.tokens, c.elapsed)),
-            [(2, 40.0), (2, 20.0)]
+            [(2, 40.0), (2, 20.0), (0, 0.0), (0, 0.0)]
         );
     }
 
@@ -370,5 +566,110 @@ mod tests {
             ]
             .concat()
         );
+    }
+
+    #[test]
+    fn main_spawn_opens_minis_objective_and_spectator_adjusted_unlocks() {
+        let mut waves = Waves::default();
+        waves.begin(0.0);
+        waves.clocks[Wave::Ntf as usize].influence = 12.0;
+        waves.complete_spawn_with_spectators(Wave::Ntf, 4, 2);
+        assert!(waves.minis[0].main_active);
+        assert_eq!(waves.minis[0].deadline, MINI_WINDOW);
+        assert_eq!(waves.minis[0].cached_influence, 8.0);
+        assert_eq!(waves.clocks[Wave::NtfMini as usize].tokens, 0);
+
+        waves.reward(Wave::Ntf, 0.0, 10.0);
+        assert_eq!(waves.clocks[Wave::NtfMini as usize].tokens, 1);
+        assert_eq!(waves.clocks[Wave::ChaosMini as usize].tokens, 0);
+    }
+
+    #[test]
+    fn mini_spawn_spends_its_token_penalizes_parent_and_does_not_reward_mini_timer() {
+        let mut waves = Waves::default();
+        waves.begin(0.0);
+        waves.clocks[Wave::NtfMini as usize].tokens = 1;
+        waves.clocks[Wave::Ntf as usize].elapsed = 100.0;
+        let mini_elapsed = waves.clocks[Wave::NtfMini as usize].elapsed;
+        waves.complete_spawn(Wave::NtfMini, 3);
+        assert_eq!(waves.clocks[Wave::NtfMini as usize].tokens, 0);
+        assert_eq!(waves.clocks[Wave::Ntf as usize].elapsed, 40.0);
+        assert!(!waves.minis[0].main_active);
+
+        let primary_elapsed = waves.clocks[Wave::Ntf as usize].elapsed;
+        waves.reward(Wave::NtfMini, 50.0, 40.0);
+        assert_eq!(waves.clocks[Wave::NtfMini as usize].elapsed, mini_elapsed);
+        assert_eq!(waves.clocks[Wave::Ntf as usize].elapsed, primary_elapsed);
+    }
+
+    #[test]
+    fn failed_objective_unlocks_counter_mini_only_when_configured() {
+        let mut waves = Waves::default();
+        waves.begin(0.0);
+        waves.complete_spawn(Wave::Ntf, 1);
+        assert_eq!(waves.advance(MINI_WINDOW, false), None);
+        assert!(waves.minis[0].failed);
+        assert_eq!(waves.clocks[Wave::ChaosMini as usize].tokens, 1);
+
+        let mut disabled = Waves::default();
+        disabled.configure([true, true, true, false], [0.5, 0.8]);
+        disabled.begin(0.0);
+        disabled.complete_spawn(Wave::Ntf, 1);
+        disabled.advance(MINI_WINDOW, false);
+        assert!(disabled.minis[0].failed);
+        assert_eq!(disabled.clocks[Wave::ChaosMini as usize].tokens, 0);
+    }
+
+    #[test]
+    fn counter_wave_keeps_its_final_thirty_seconds_paused_until_objective_fails() {
+        let mut waves = Waves::default();
+        waves.begin(349.0);
+        waves.complete_spawn(Wave::Ntf, 1);
+
+        assert_eq!(waves.advance(499.0, false), None);
+        assert!(waves.minis[0].failed);
+        assert_eq!(waves.clocks[Wave::ChaosMini as usize].tokens, 1);
+        assert_eq!(waves.clocks[Wave::ChaosMini as usize].elapsed, 120.0);
+        assert_eq!(
+            waves.advance(529.0, true),
+            Some(Event::Trigger(Wave::ChaosMini))
+        );
+    }
+
+    #[test]
+    fn counter_wave_credits_elapsed_time_after_expiry_in_a_long_tick() {
+        let mut waves = Waves::default();
+        waves.begin(349.0);
+        waves.complete_spawn(Wave::Ntf, 1);
+
+        assert_eq!(
+            waves.advance(550.0, true),
+            Some(Event::Trigger(Wave::ChaosMini))
+        );
+        assert_eq!(waves.clocks[Wave::ChaosMini as usize].elapsed, 171.0);
+    }
+
+    #[test]
+    fn death_compensation_stops_at_the_last_120_seconds() {
+        let mut waves = Waves::default();
+        waves.begin(0.0);
+        waves.complete_spawn(Wave::Ntf, 1);
+        waves.clocks[Wave::NtfMini as usize].elapsed = 20.0;
+        waves.on_death(Wave::Ntf);
+        assert_eq!(waves.clocks[Wave::NtfMini as usize].elapsed, 25.0);
+        waves.clocks[Wave::NtfMini as usize].elapsed = 30.0;
+        waves.on_death(Wave::Ntf);
+        assert_eq!(waves.clocks[Wave::NtfMini as usize].elapsed, 30.0);
+    }
+
+    #[test]
+    fn configure_controls_enabled_waves_and_primary_capacity() {
+        let mut waves = Waves::default();
+        waves.configure([true, false, true, true], [0.5, 0.8]);
+        waves.begin(0.0);
+        assert!(!waves.request(Wave::Chaos));
+        assert_eq!(waves.capacity(Wave::Ntf, 11), 6);
+        assert_eq!(waves.capacity(Wave::Chaos, 11), 9);
+        assert_eq!(waves.capacity(Wave::NtfMini, 11), 3);
     }
 }

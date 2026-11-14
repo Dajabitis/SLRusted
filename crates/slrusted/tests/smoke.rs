@@ -256,7 +256,7 @@ fn voice_and_transmitter_position_are_relayed_over_udp() {
 }
 
 #[test]
-fn client_reloads_the_facility_after_a_round_on_the_same_connection() {
+fn client_reloads_the_facility_three_times_on_the_same_connection() {
     use std::io::Write;
 
     use mirror_proto::function_hash;
@@ -266,10 +266,11 @@ fn client_reloads_the_facility_after_a_round_on_the_same_connection() {
     if !data.join("schema/schema.json").exists() || !data.join("world/identities.json").exists() {
         return;
     }
-    let (mut server, mut client, peer, deadline) = connect(
+    let (mut server, mut client, peer, _) = connect(
         &data,
         "[gameplay]\nend_round_on_one_player = true\nauto_round_restart_time = 5\n",
     );
+    let deadline = Instant::now() + Duration::from_secs(120);
     let seed_id = message_id("MapGeneration.SeedSynchronizer+SeedMessage");
     let role_sync = message_id("PlayerRoles.RoleSyncInfo");
     let restart_id = message_id("RoundRestarting.RoundRestartMessage");
@@ -278,6 +279,7 @@ fn client_reloads_the_facility_after_a_round_on_the_same_connection() {
     let mut ready_sent = 0;
     let mut players = Vec::new();
     let mut class_ds = 0;
+    let mut reloads = 0;
     let (mut shown, mut dimmed, mut restart, mut not_ready) = (false, false, false, false);
     let ready = || {
         let mut batch = Batcher::new(usize::MAX);
@@ -286,7 +288,7 @@ fn client_reloads_the_facility_after_a_round_on_the_same_connection() {
         batch.take_batch().unwrap()
     };
 
-    while Instant::now() < deadline && class_ds < 2 {
+    while Instant::now() < deadline && class_ds < 4 {
         client.poll().unwrap();
         while let Some(event) = client.host.poll_event() {
             let data = match event {
@@ -319,8 +321,10 @@ fn client_reloads_the_facility_after_a_round_on_the_same_connection() {
                 match Message::decode(msg).unwrap() {
                     Some(Message::Scene { scene_name, .. }) => {
                         assert_eq!(scene_name.as_deref(), Some("Facility"));
-                        if scenes == 1 {
+                        if scenes > 0 {
                             assert!(not_ready);
+                            reloads += 1;
+                            (shown, dimmed, restart, not_ready) = (false, false, false, false);
                         }
                         scenes += 1;
                     }
@@ -341,7 +345,7 @@ fn client_reloads_the_facility_after_a_round_on_the_same_connection() {
                     Some(Message::Rpc(call))
                         if call.function_hash == function_hash(round_end::SHOW) =>
                     {
-                        assert_eq!(class_ds, 1);
+                        assert_eq!(class_ds, players.len());
                         assert!(!shown);
                         assert_eq!(call.payload.len(), 85);
                         assert_eq!(call.payload[64], round_end::Winner::ChaosInsurgency as u8);
@@ -367,8 +371,8 @@ fn client_reloads_the_facility_after_a_round_on_the_same_connection() {
         client.flush().unwrap();
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!((scenes, seeds, players.len(), class_ds), (2, 2, 2, 2));
-    assert!(shown && dimmed && restart && not_ready);
+    assert_eq!((scenes, seeds, players.len(), class_ds), (4, 4, 4, 4));
+    assert_eq!(reloads, 3);
     let stdin = server.0.stdin.as_mut().unwrap();
     writeln!(stdin, "quit").unwrap();
     stdin.flush().unwrap();

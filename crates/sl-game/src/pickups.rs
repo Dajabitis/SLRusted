@@ -10,6 +10,7 @@ use crate::objects::{ObjectError, instantiate, set_sync_var};
 use crate::inventory::Inventories;
 use crate::players::Players;
 use crate::roles::PlayerRole;
+use crate::waypoints::Waypoints;
 use mirror_proto::{NetworkReader, NetworkWriter, message_id, pack};
 use sl_net::server::RELIABLE;
 use sl_net::world::World;
@@ -45,6 +46,8 @@ pub struct Searches {
     pickups: HashMap<u32, Pickup>,
     active: HashMap<ConnectionId, Search>,
     last_request: HashMap<ConnectionId, f64>,
+    objective_blacklisted_serials: std::collections::HashSet<u16>,
+    objective_pickups: Vec<(ConnectionId, i32)>,
 }
 
 impl Searches {
@@ -53,6 +56,16 @@ impl Searches {
             schema: Some(schema),
             ..Default::default()
         }
+    }
+
+    /// Completed ordinary pickups eligible for `ScpItemPickupObjective`.
+    pub fn take_objective_pickups(&mut self) -> Vec<(ConnectionId, i32)> {
+        std::mem::take(&mut self.objective_pickups)
+    }
+
+    pub fn reset_objectives(&mut self) {
+        self.objective_blacklisted_serials.clear();
+        self.objective_pickups.clear();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -66,6 +79,7 @@ impl Searches {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        waypoints: &Waypoints,
     ) -> Option<u32> {
         let schema = self.schema.as_ref()?;
         let (_, item_type) = inventories
@@ -82,7 +96,7 @@ impl Searches {
             source: sl_mapgen::pickups::PickupSource::Spawnpoint("dropped".into()),
             deferred: None,
         };
-        let mut object = instantiate_pickup(schema, &template, &pickup, serial).ok()?;
+        let mut object = instantiate_pickup(schema, &template, &pickup, serial, waypoints).ok()?;
         inventories
             .apply_pickup_state(schema, &template, &mut object, serial)
             .ok()?;
@@ -104,6 +118,7 @@ impl Searches {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        waypoints: &Waypoints,
     ) -> Option<u32> {
         if amount == 0
             || !inventories.is_ammo(item_type)
@@ -122,8 +137,14 @@ impl Searches {
             source: sl_mapgen::pickups::PickupSource::Spawnpoint("dropped ammo".into()),
             deferred: None,
         };
-        let mut object =
-            instantiate_pickup(schema, &template, &pickup, inventories.next_serial()).ok()?;
+        let mut object = instantiate_pickup(
+            schema,
+            &template,
+            &pickup,
+            inventories.next_serial(),
+            waypoints,
+        )
+        .ok()?;
         let b = template
             .behaviours
             .iter()
@@ -316,6 +337,32 @@ impl Searches {
         server: &mut MirrorServer,
         now: f64,
     ) -> bool {
+        self.on_message_with_custody(
+            conn,
+            id,
+            payload,
+            false,
+            roles,
+            inventories,
+            world,
+            server,
+            now,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_message_with_custody(
+        &mut self,
+        conn: ConnectionId,
+        id: u16,
+        payload: &[u8],
+        disarmed: bool,
+        roles: &HashMap<ConnectionId, PlayerRole>,
+        inventories: &Inventories,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
         let mut r = NetworkReader::new(payload);
         let Ok(request_id) = r.read_u8() else {
             return false;
@@ -335,6 +382,11 @@ impl Searches {
         };
         if r.remaining() != 0 || !initial.is_finite() || !finish.is_finite() {
             return false;
+        }
+        if disarmed {
+            self.cancel(conn, world, server, now);
+            Self::invalidate(server, conn, request_id, now);
+            return true;
         }
         if self
             .last_request
@@ -374,6 +426,7 @@ impl Searches {
         true
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
         roles: &HashMap<ConnectionId, PlayerRole>,
@@ -382,6 +435,7 @@ impl Searches {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        waypoints: &Waypoints,
     ) {
         for (target, p) in &self.pickups {
             if let (Some((enabled, range)), Some(state), Some(object)) = (
@@ -448,6 +502,7 @@ impl Searches {
                         world,
                         server,
                         now,
+                        waypoints,
                     )
                     .is_none()
                 {
@@ -456,7 +511,13 @@ impl Searches {
                 }
             }
             let p = &self.pickups[&s.target];
-            if inventories.collect(conn, p.serial, p.item, players, world, server, now) {
+            let (serial, item) = (p.serial, p.item);
+            if inventories.collect(conn, serial, item, players, world, server, now) {
+                if inventories.is_scp_objective_item(item)
+                    && self.objective_blacklisted_serials.insert(serial)
+                {
+                    self.objective_pickups.push((conn, item));
+                }
                 self.active.remove(&conn);
                 self.pickups.remove(&s.target);
                 world.destroy(server, s.target, now);
@@ -470,7 +531,17 @@ impl Searches {
             };
             let pos = crate::geometry::add(role.position, [0.0, 0.25, 0.0]);
             for serial in items {
-                self.drop_item(conn, serial, pos, inventories, players, world, server, now);
+                self.drop_item(
+                    conn,
+                    serial,
+                    pos,
+                    inventories,
+                    players,
+                    world,
+                    server,
+                    now,
+                    waypoints,
+                );
             }
             for (item, amount) in ammo {
                 self.drop_ammo(
@@ -483,6 +554,7 @@ impl Searches {
                     world,
                     server,
                     now,
+                    waypoints,
                 );
             }
         }
@@ -494,14 +566,15 @@ pub fn instantiate_pickup(
     template: &ObjectTemplate,
     pickup: &SpawnedPickup,
     serial: u16,
+    waypoints: &Waypoints,
 ) -> Result<NetObject, ObjectError> {
     let mut object = instantiate(template);
     object.position = pickup.position;
     object.rotation = pickup.rotation;
-    let behaviour = template
+    let physics = template
         .behaviours
         .iter()
-        .find(|b| b.sync_var_index("Info").is_some())
+        .position(|b| b.sync_var_index("Info").is_some())
         .ok_or_else(|| {
             ObjectError::MissingComponent(template.object.clone(), "ItemPickupBase".into())
         })?;
@@ -509,7 +582,7 @@ pub fn instantiate_pickup(
         schema,
         template,
         &mut object,
-        &behaviour.script,
+        &template.behaviours[physics].script,
         "Info",
         json!({
             "ItemId": pickup.item_type,
@@ -518,5 +591,23 @@ pub fn instantiate_pickup(
             "SyncedFlags": if pickup.locked { 1 } else { 0 },
         }),
     )?;
+    // `PickupStandardPhysics` initializes this list in its server-side constructor. The client
+    // applies every item from the initial SyncList during deserialization.
+    let relative = waypoints.relative(pickup.position);
+    let relative_rotation = waypoints.relative_rotation(relative.waypoint, pickup.rotation);
+    let mut w = NetworkWriter::new();
+    w.write_u8(0);
+    relative.write(&mut w);
+    for component in relative_rotation {
+        w.write_i8((component * 127.0) as i8);
+    }
+    w.write_vector3([0.0; 3]).write_vector3([0.0; 3]);
+    let Some(physics_list) = object.components[physics].state_mut().lists.first_mut() else {
+        return Err(ObjectError::MissingComponent(
+            template.object.clone(),
+            "ItemPickupBase.PhysicsModuleSyncData".into(),
+        ));
+    };
+    physics_list.reset(w.into_bytes().into_iter().map(|byte| vec![byte]).collect());
     Ok(object)
 }
