@@ -103,6 +103,8 @@ fn load_collisions(
     path: PathBuf,
     facility: sl_mapgen::Facility,
     owners: HashMap<(usize, String), u32>,
+    structures: Vec<sl_mapgen::SpawnedStructure>,
+    chambers: Vec<(u32, String)>,
 ) -> Option<mpsc::Receiver<sl_physics::PhysicsWorld>> {
     if !path.exists() {
         log("no world/colliders.json: walls do not block sight (re-run tools/asset-extract)");
@@ -111,8 +113,12 @@ fn load_collisions(
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let started = Instant::now();
-        let built =
-            ColliderFile::load(&path).and_then(|data| build_collisions(&data, &facility, &owners));
+        let extras = sl_game::collision::Extras {
+            structures: &structures,
+            chambers: &chambers,
+        };
+        let built = ColliderFile::load(&path)
+            .and_then(|data| build_collisions(&data, &facility, &owners, extras));
         match built {
             Ok((physics, missing)) => {
                 for m in &missing {
@@ -590,6 +596,7 @@ fn build_round(
     // locker contents and floor items. They run on UnityEngine.Random in the game, not the seed.
     let mut rng = sl_mapgen::DotNetRandom::new(rand::random());
     let structures = sl_mapgen::distribute_structures(mapgen, &facility, &mut rng)?;
+    let structure_colliders = structures.clone();
     let contents = sl_mapgen::fill_lockers(
         &sl_mapgen::locker_instances(mapgen, &facility, &structures),
         &available,
@@ -639,6 +646,8 @@ fn build_round(
         config.world.data.join("world/colliders.json"),
         facility,
         owners,
+        structure_colliders,
+        session.elevators().chamber_prefabs(),
     );
     Ok(RoundScene {
         players,
@@ -846,6 +855,24 @@ fn run() -> Result<(), Box<dyn Error>> {
                 }
                 continue;
             }
+            if let [cmd, who, x, y, z] = words[..]
+                && cmd.eq_ignore_ascii_case("tp")
+            {
+                let position = [x, y, z].map(|v| v.parse::<f32>().ok().filter(|v| v.is_finite()));
+                match (find_player(&join_order, &players, who), position) {
+                    (None, _) => log(format!("no player {who} (see players)")),
+                    (Some(conn), [Some(x), Some(y), Some(z)]) => {
+                        let now = driver.now();
+                        if session.teleport(conn, [x, y, z], &mut driver.mirror, now) {
+                            log(format!("connection {conn} teleported to {x} {y} {z}"));
+                        } else {
+                            log(format!("connection {conn} is not alive"));
+                        }
+                    }
+                    _ => log("usage: tp <player> <x> <y> <z>"),
+                }
+                continue;
+            }
             if let [cmd, action] = words[..]
                 && cmd.eq_ignore_ascii_case("warhead")
             {
@@ -1009,7 +1036,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     return Ok(());
                 }
                 "help" => log(
-                    "commands: forcestart (fs), forcewave <ntf|chaos|ntf-mini|chaos-mini>, decontamination <force|disable|enable>, warhead <start|cancel>, forceclass <player> <role>, give <player> <item> [ammo amount], tp <player> <to player>, players (list), quit (exit, stop)",
+                    "commands: forcestart (fs), forcewave <ntf|chaos|ntf-mini|chaos-mini>, decontamination <force|disable|enable>, warhead <start|cancel>, forceclass <player> <role>, give <player> <item> [ammo amount], tp <player> <to player | x y z>, players (list), quit (exit, stop)",
                 ),
                 other => log(format!("unknown command: {other} (try help)")),
             }

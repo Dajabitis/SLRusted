@@ -1,0 +1,331 @@
+//! The server's copy of every first person player's movement (`FirstPersonMovementModule`
+//! updated on the server): stamina and the synced movement state, the position the server
+//! accepts from the client, grounding and fall damage.
+
+use mirror_proto::{NetworkWriter, message_id, pack};
+use sl_net::server::RELIABLE;
+use sl_net::world::{HOST_CONNECTION, World};
+use sl_net::{ConnectionId, MirrorServer};
+use sl_physics::Filter;
+
+use super::Session;
+use crate::damage::{DamageHandler, Outcome, translation};
+use crate::effects::Effect as Status;
+use crate::motor::{
+    Fall, Follow, OVERRIDE_COOLDOWN, Stamina, follow, ground_probe, state as movement,
+};
+use crate::players::Players;
+use crate::roles::is_human;
+use crate::stats::{StatValues, SyncMode};
+use crate::waypoints::RelativePosition;
+
+pub(super) const FALL_DAMAGE_MESSAGE: &str =
+    "PlayerRoles.FirstPersonControl.NetworkMessages.FpcFallDamageMessage";
+/// `StaminaStat`'s index among the synced stats.
+const STAMINA_SYNC_ID: u8 = 2;
+
+/// What the server keeps of a player's movement module besides its synced `FpcState`.
+#[derive(Clone, Debug)]
+pub(super) struct Motor {
+    /// `CurrentMovementState`: what the client asked for.
+    requested: u8,
+    /// `FpcMotor.ReceivedPosition`.
+    received: Option<RelativePosition>,
+    stamina: Stamina,
+    /// The stamina last sent (`SyncedStatBase._lastSent`).
+    sent_stamina: u8,
+    fall: Fall,
+    /// `_fallDamageImmunity` was started at this time.
+    immunity_since: f64,
+    /// `_lastOverrideTime`.
+    last_override: f64,
+}
+
+impl Motor {
+    pub(super) fn new(role: i8, now: f64) -> Self {
+        let stamina = Stamina::new(is_human(role), now);
+        Self {
+            requested: movement::WALKING,
+            received: None,
+            sent_stamina: stamina.synced(),
+            stamina,
+            fall: Fall::default(),
+            immunity_since: now,
+            last_override: f64::NEG_INFINITY,
+        }
+    }
+
+    /// The server moved the player: what the client sent before no longer applies.
+    pub(super) fn on_server_moved(&mut self) {
+        self.received = None;
+        self.fall.reset();
+    }
+
+    /// `FpcSyncData.TryApply`: the requested state and position from `FpcFromClientMessage`.
+    pub(super) fn receive(&mut self, state: u8, position: Option<RelativePosition>) {
+        self.requested = state;
+        if position.is_some() {
+            self.received = position;
+        }
+    }
+
+    /// Adrenaline and the like set the stamina directly.
+    pub(super) fn set_stamina(&mut self, value: f32) {
+        self.stamina.value = value.clamp(0.0, 1.0);
+    }
+}
+
+impl Session {
+    /// `FirstPersonMovementModule.UpdateMovement` on the server for every player, once per
+    /// update before positions are distributed.
+    pub(super) fn update_movement(
+        &mut self,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        dt: f32,
+        now: f64,
+    ) {
+        let mut conns: Vec<ConnectionId> = self.motors.keys().copied().collect();
+        conns.sort_unstable();
+        for conn in conns {
+            self.update_motor(conn, players, world, server, dt, now);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_motor(
+        &mut self,
+        conn: ConnectionId,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        dt: f32,
+        now: f64,
+    ) {
+        let Some(role) = self.roles.get(&conn).map(|r| r.role) else {
+            return;
+        };
+        let Some(stats) = self.spawnpoints.stats(role as i32) else {
+            return;
+        };
+        let active_time = now - self.role_started_at.get(&conn).copied().unwrap_or(now);
+        // Invigorated is the only IStaminaModifier ported so far: no stamina use.
+        let usage = if self
+            .effects
+            .active(conn, Status::Invigorated, self.simulation_now)
+        {
+            0.0
+        } else {
+            1.0
+        };
+        let player_mask = self.physics.as_ref().and_then(|p| {
+            p.layers
+                .index("Player")
+                .map(|layer| p.layers.colliding_with(layer))
+        });
+        let (Some(motor), Some(fpc)) = (self.motors.get_mut(&conn), self.fpc.get_mut(&conn)) else {
+            return;
+        };
+        let requested = stats.speeds.validate(motor.requested);
+        fpc.movement_state = motor
+            .stamina
+            .update(requested, dt, active_time, usage, false, now);
+        let stamina = motor.stamina.synced();
+        let stamina_changed = stamina != motor.sent_stamina;
+        motor.sent_stamina = stamina;
+
+        let mut position = self.waypoints.world(&fpc.position);
+        let mut moved = false;
+        let mut rejected = false;
+        if let Some(received) = motor.received {
+            let target = self.waypoints.world(&received);
+            let result = match (&self.physics, player_mask) {
+                (Some(physics), Some(mask)) if stats.standard_movement => {
+                    let limit = stats.speeds.jump.max(motor.fall.speed(position[1]));
+                    follow(
+                        position,
+                        target,
+                        stats.speeds.for_state(fpc.movement_state),
+                        limit,
+                        dt,
+                        |a, b| physics.linecast(a, b, Filter::solid(mask)),
+                    )
+                }
+                _ => Follow::Moved(target),
+            };
+            match result {
+                Follow::Moved(p) if p == target => {
+                    moved = fpc.position != received;
+                    fpc.position = received;
+                    position = target;
+                }
+                Follow::Moved(p) => {
+                    let relative = self.waypoints.relative(p);
+                    moved = fpc.position != relative;
+                    fpc.position = relative;
+                    position = p;
+                }
+                Follow::Rejected => {
+                    if now - motor.last_override >= OVERRIDE_COOLDOWN {
+                        motor.last_override = now;
+                        rejected = true;
+                    }
+                }
+            }
+        }
+
+        // FpcMotor.UpdatePosition: grounded or falling; the chambers of elevators are not in
+        // the collision world, so riding one counts as standing.
+        let mut landing = None;
+        if let (Some(physics), Some(mask)) = (&self.physics, player_mask) {
+            let (origin, radius, distance) = ground_probe(position, stats.radius, stats.height);
+            fpc.grounded = self.waypoints.is_movable(fpc.position.waypoint)
+                || physics
+                    .sphere_cast(
+                        origin,
+                        radius,
+                        [0.0, -1.0, 0.0],
+                        distance,
+                        Filter::solid(mask),
+                    )
+                    .is_some();
+            landing = motor
+                .fall
+                .update(position[1], fpc.grounded)
+                .zip(stats.fall_damage)
+                .and_then(|(speed, fall)| fall.on_landing(speed, now - motor.immunity_since));
+        }
+        let relative = fpc.position;
+
+        if moved {
+            if let Some(r) = self.roles.get_mut(&conn) {
+                r.position = position;
+            }
+            self.record_position(conn, position, now);
+        }
+        if rejected {
+            self.send_position_override(conn, relative, server, now);
+        }
+        if stamina_changed && let Some(target) = players.get(conn) {
+            let stat = StatValues {
+                sync_id: STAMINA_SYNC_ID,
+                mode: SyncMode::PrivateAndSpectators,
+                current: vec![stamina],
+                max: Vec::new(),
+            };
+            self.send_current_stat(conn, target.net_id, &stat, server, now);
+        }
+        if let Some(damage) = landing {
+            self.fall_damage(conn, damage, role, relative, players, world, server, now);
+        }
+    }
+
+    /// `FpcMotor.ServerProcessFall`: the damage, then `FpcFallDamageMessage` to everyone when
+    /// it was dealt.
+    #[allow(clippy::too_many_arguments)]
+    fn fall_damage(
+        &mut self,
+        conn: ConnectionId,
+        damage: f32,
+        role: i8,
+        position: RelativePosition,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let handler = DamageHandler::universal(damage, translation::FALLDOWN);
+        let (outcome, _) = self.deal_damage(conn, handler, None, players, world, server, now);
+        if outcome == Outcome::Nothing {
+            return;
+        }
+        let Some(handle) = players.get(conn) else {
+            return;
+        };
+        let alive = self.roles.get(&conn).is_some_and(|r| r.is_alive());
+        let mut w = NetworkWriter::new();
+        write_fall_damage(&mut w, alive.then_some(handle.player_id), position, role);
+        let packet = pack(message_id(FALL_DAMAGE_MESSAGE), w.as_bytes());
+        for &receiver in &self.order {
+            if receiver != HOST_CONNECTION {
+                server.send_packed(receiver, &packet, RELIABLE, now);
+            }
+        }
+    }
+
+    /// `FirstPersonMovementModule.ServerOverridePosition`.
+    pub(super) fn send_position_override(
+        &self,
+        conn: ConnectionId,
+        position: RelativePosition,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let mut w = NetworkWriter::new();
+        position.write(&mut w);
+        server.send_packed(
+            conn,
+            &pack(self.position_override_id, w.as_bytes()),
+            RELIABLE,
+            now,
+        );
+    }
+}
+
+/// `FpcFallDamageMessage.Write`: the living player, or (after a deadly fall) no player, the
+/// position and the role it had.
+fn write_fall_damage(
+    w: &mut NetworkWriter,
+    alive_player: Option<i32>,
+    position: RelativePosition,
+    role: i8,
+) {
+    match alive_player {
+        Some(id) => crate::fpc::write_player_id(w, id),
+        None => {
+            crate::fpc::write_player_id(w, 0);
+            position.write(w);
+            w.write_i8(role);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fall_damage_message_names_the_living_player_or_the_place() {
+        let mut w = NetworkWriter::new();
+        write_fall_damage(&mut w, Some(3), RelativePosition::NONE, 1);
+        assert_eq!(w.as_bytes(), &[3]);
+        let mut w = NetworkWriter::new();
+        let at = RelativePosition {
+            waypoint: 40,
+            x: 1,
+            y: 2,
+            z: 3,
+            out_of_range: false,
+        };
+        write_fall_damage(&mut w, None, at, 1);
+        let mut expected = NetworkWriter::new();
+        expected.write_u8(0);
+        at.write(&mut expected);
+        expected.write_i8(1);
+        assert_eq!(w.as_bytes(), expected.as_bytes());
+    }
+
+    #[test]
+    fn motor_forgets_the_client_position_when_the_server_moves_it() {
+        let mut m = Motor::new(crate::roles::role::CLASS_D, 0.0);
+        m.receive(movement::SPRINTING, Some(RelativePosition::NONE));
+        m.receive(movement::WALKING, None);
+        assert_eq!(m.received, Some(RelativePosition::NONE));
+        assert_eq!(m.requested, movement::WALKING);
+        m.on_server_moved();
+        assert_eq!(m.received, None);
+        m.set_stamina(2.0);
+        assert_eq!(m.stamina.value, 1.0);
+    }
+}

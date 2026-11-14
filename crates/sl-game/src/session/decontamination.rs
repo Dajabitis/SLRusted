@@ -82,14 +82,16 @@ impl Session {
     /// players.
     fn apply_decontamination(&mut self, events: Vec<Event>, world: &mut World, doors: &mut Doors) {
         let rooms = &self.rooms;
+        let physics = self.physics.as_ref();
         for event in &events {
             match event {
                 Event::Announce { .. } => {}
-                Event::Evacuate => {
-                    doors.trigger_event(world, OpenerEvent::DeconEvac, |p| rooms.zone_at(p))
-                }
+                Event::Evacuate => doors
+                    .trigger_event(world, OpenerEvent::DeconEvac, |p| rooms.zone_at(p, physics)),
                 Event::Finish => {
-                    doors.trigger_event(world, OpenerEvent::DeconFinish, |p| rooms.zone_at(p));
+                    doors.trigger_event(world, OpenerEvent::DeconFinish, |p| {
+                        rooms.zone_at(p, physics)
+                    });
                     // DisableElevators.
                     for g in GROUPS_TO_LOCK {
                         self.elevators
@@ -111,7 +113,9 @@ impl Session {
                         self.elevators
                             .lock_group(world, doors, g, lock::DECONT_LOCKDOWN, false);
                     }
-                    doors.trigger_event(world, OpenerEvent::DeconReset, |p| rooms.zone_at(p));
+                    doors.trigger_event(world, OpenerEvent::DeconReset, |p| {
+                        rooms.zone_at(p, physics)
+                    });
                 }
             }
         }
@@ -139,7 +143,10 @@ impl Session {
             .collect();
         let mut current = Vec::with_capacity(alive.len());
         for &(conn, position) in &alive {
-            current.push((conn, self.rooms.track(conn, position)));
+            current.push((
+                conn,
+                self.rooms.track(conn, position, self.physics.as_ref()),
+            ));
         }
         for event in std::mem::take(&mut self.decontamination_events) {
             match event {

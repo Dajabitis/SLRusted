@@ -72,6 +72,7 @@ const HISTORY_SECONDS: f64 = 1.0;
 mod decontamination;
 mod disarming;
 mod grenade_actions;
+mod movement;
 mod objectives;
 pub mod spectating;
 mod warhead;
@@ -152,6 +153,8 @@ pub struct Session {
     fpc_from_client_id: u16,
     /// The movement of every player with a first person role.
     fpc: HashMap<ConnectionId, FpcState>,
+    /// The server side of each first person player's movement module.
+    motors: HashMap<ConnectionId, movement::Motor>,
     /// `FpcServerPositionDistributor.PreviouslySent`: (receiver, target) → what it last got.
     sent: HashMap<(ConnectionId, ConnectionId), FpcState>,
     /// Seconds per position message (`1 / clamp(server_tickrate, 10, 60)`).
@@ -268,6 +271,7 @@ impl Session {
             fpc_position_id: message_id(FPC_POSITION),
             fpc_from_client_id: message_id(FPC_FROM_CLIENT),
             fpc: HashMap::new(),
+            motors: HashMap::new(),
             sent: HashMap::new(),
             send_rate: 1.0 / 60.0,
             send_cooldown: 0.0,
@@ -323,6 +327,17 @@ impl Session {
     /// Enables collision checks.
     pub fn set_physics(&mut self, physics: PhysicsWorld) {
         self.physics = Some(physics);
+        self.pose_chambers();
+    }
+
+    /// The chambers' collision bodies follow the chambers.
+    fn pose_chambers(&mut self) {
+        let Some(physics) = &mut self.physics else {
+            return;
+        };
+        for (net_id, position, rotation) in self.elevators.chamber_poses() {
+            physics.set_body_pose(net_id, position, rotation);
+        }
     }
 
     pub fn physics(&self) -> Option<&PhysicsWorld> {
@@ -428,6 +443,7 @@ impl Session {
         self.elevators.apply_queued(&self.schema, world);
         self.elevators
             .update(world, doors, &mut self.waypoints, now);
+        self.pose_chambers();
         self.update_decontamination_map(world, doors, now);
         self.update_warhead_map(world, doors, now);
         let started = self.started_at?;
@@ -456,18 +472,14 @@ impl Session {
         if let Some(f) = self.fpc.get_mut(&conn) {
             f.position = relative;
         }
+        if let Some(m) = self.motors.get_mut(&conn) {
+            m.on_server_moved();
+        }
         if let Some(r) = self.roles.get_mut(&conn) {
             r.position = world_position;
         }
         self.record_position(conn, world_position, now);
-        let mut w = NetworkWriter::new();
-        relative.write(&mut w);
-        server.send_packed(
-            conn,
-            &pack(self.position_override_id, w.as_bytes()),
-            RELIABLE,
-            now,
-        );
+        self.send_position_override(conn, relative, server, now);
         true
     }
 
@@ -1011,14 +1023,9 @@ impl Session {
                             players,
                             world,
                         );
-                        let stamina = StatValues {
-                            sync_id: 2,
-                            mode: SyncMode::PrivateAndSpectators,
-                            current: vec![u8::MAX],
-                            max: Vec::new(),
-                        };
-                        if let Some(target) = players.get(c) {
-                            self.send_current_stat(c, target.net_id, &stamina, server, now);
+                        // Sent with the next movement update.
+                        if let Some(m) = self.motors.get_mut(&c) {
+                            m.set_stamina(1.0);
                         }
                     }
                     let (instant, ahp) = self
@@ -1084,8 +1091,8 @@ impl Session {
         self.fpc_from_client_id
     }
 
-    /// `FpcFromClientMessage.ProcessMessage`: the player's own movement, trusted as sent (the
-    /// server-side motor and its checks are not ported).
+    /// `FpcFromClientMessage.ProcessMessage`: the player's own movement. With a motor the
+    /// requested state and position wait for `update_movement`; the rotation applies now.
     pub fn on_fpc_from_client(&mut self, conn: ConnectionId, payload: &[u8]) -> bool {
         let Some(state) = self.fpc.get_mut(&conn) else {
             return true;
@@ -1093,6 +1100,14 @@ impl Session {
         let Ok(data) = SyncData::read(&mut NetworkReader::new(payload)) else {
             return false;
         };
+        if let Some(motor) = self.motors.get_mut(&conn) {
+            motor.receive(data.movement_state, data.position);
+            if let Some((h, v)) = data.rotation {
+                state.rot_h = h;
+                state.rot_v = v;
+            }
+            return true;
+        }
         data.apply(state);
         if data.position.is_some() {
             let world = self.waypoints.world(&state.position);
@@ -1173,6 +1188,7 @@ impl Session {
         self.health.remove(&conn);
         self.pending_firearm_sync.retain(|c| *c != conn);
         self.fpc.remove(&conn);
+        self.motors.remove(&conn);
         self.sent.retain(|(r, t), _| *r != conn && *t != conn);
         self.roles.remove(&conn);
         self.role_started_at.remove(&conn);
@@ -1704,6 +1720,8 @@ impl Session {
         for conn in std::mem::take(&mut self.pending_stats) {
             self.send_stats(conn, players, server, now);
         }
+        let dt = self.last_update.map_or(0.0, |t| (now - t).max(0.0)) as f32;
+        self.update_movement(players, world, server, dt, now);
         let tick = self.distribute_positions(players, server, ready_clients, now);
         for (owner, a) in std::mem::take(&mut self.pending_actions) {
             logs.extend(self.run_action(owner, a, players, world, server, now));
@@ -1921,8 +1939,10 @@ impl Session {
                 ..Default::default()
             };
             self.fpc.insert(conn, fpc);
+            self.motors.insert(conn, movement::Motor::new(r, now));
         } else {
             self.fpc.remove(&conn);
+            self.motors.remove(&conn);
         }
         let Some(target) = players.get(conn) else {
             return;

@@ -9,6 +9,8 @@ use rand::seq::SliceRandom;
 use serde::Deserialize;
 use sl_mapgen::{Facility, SpawnedRoom};
 
+use crate::motor::{FallDamage, Speeds};
+
 /// `RoomRoleSpawnpoint.ExcludedRooms`: `HczCheckpointToEntranceZone`.
 const EXCLUDED_ROOMS: [i32; 1] = [13];
 
@@ -67,8 +69,17 @@ pub struct HumanRoleData {
 #[derive(Clone, Debug, Deserialize)]
 pub struct MovementData {
     pub script: String,
+    #[serde(default)]
+    pub crouch_speed: f32,
+    #[serde(default)]
+    pub sneak_speed: f32,
     pub walk_speed: f32,
     pub sprint_speed: f32,
+    #[serde(default)]
+    pub jump_speed: f32,
+    /// The `FallDamageSettings` asset.
+    #[serde(default)]
+    pub fall_damage: Option<FallDamage>,
     #[serde(default = "default_radius")]
     pub radius: f32,
     #[serde(default = "default_height")]
@@ -147,6 +158,12 @@ pub struct RoleStats {
     /// The index in `CharacterModel.Hitboxes` of the first hitbox of each `HitboxType` (body,
     /// limb, head), 0 when the model has none.
     pub hitbox_index: [u8; 3],
+    /// The movement module's speeds.
+    pub speeds: Speeds,
+    /// Whether the role uses the plain `FirstPersonMovementModule` (no subclass changes its
+    /// speeds), so the server can check how fast it moves.
+    pub standard_movement: bool,
+    pub fall_damage: Option<FallDamage>,
 }
 
 impl RoleStats {
@@ -435,6 +452,26 @@ impl RoleSpawnpoints {
                             .and_then(|m| m.hitboxes.iter().position(|&h| h as usize == t))
                             .unwrap_or(0) as u8
                     }),
+                    speeds: r.movement.as_ref().map_or(
+                        Speeds {
+                            crouch: 0.0,
+                            sneak: 0.0,
+                            walk: 0.0,
+                            sprint: 0.0,
+                            jump: 0.0,
+                        },
+                        |m| Speeds {
+                            crouch: m.crouch_speed,
+                            sneak: m.sneak_speed,
+                            walk: m.walk_speed,
+                            sprint: m.sprint_speed,
+                            jump: m.jump_speed,
+                        },
+                    ),
+                    standard_movement: r.movement.as_ref().is_some_and(|m| {
+                        m.script == "PlayerRoles.FirstPersonControl.FirstPersonMovementModule"
+                    }),
+                    fall_damage: r.movement.as_ref().and_then(|m| m.fall_damage),
                 },
             );
             if let Some(h) = &r.spawnpoint_handler {

@@ -93,6 +93,11 @@ impl Waypoints {
         self.list.is_empty()
     }
 
+    /// Whether `id` is a movable waypoint (an elevator chamber).
+    pub fn is_movable(&self, id: u8) -> bool {
+        self.movable.iter().any(|m| m.id == id)
+    }
+
     /// `ElevatorChamber.WorldspaceBounds.Contains`, including the surface cabins.
     pub fn inside_elevator(&self, position: [f32; 3]) -> bool {
         self.movable.iter().any(|m| m.contains(position))
