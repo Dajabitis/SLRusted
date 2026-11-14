@@ -83,8 +83,13 @@ fn server_motor_on_the_facility() {
         .enumerate()
         .map(|(i, o)| ((o.instance, o.path.clone()), 100 + i as u32))
         .collect();
-    let (physics, _) =
-        build_collisions(&ColliderFile::load(&paths[4]).unwrap(), &facility, &owners).unwrap();
+    let (physics, _) = build_collisions(
+        &ColliderFile::load(&paths[4]).unwrap(),
+        &facility,
+        &owners,
+        Default::default(),
+    )
+    .unwrap();
     let mask = physics
         .layers
         .colliding_with(physics.layers.index("Player").unwrap());

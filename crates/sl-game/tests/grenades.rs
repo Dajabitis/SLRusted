@@ -89,8 +89,8 @@ fn priming_bouncing_cover_and_fuses() {
         layers,
         vec![],
         vec![
-            (Shape::Box, floor, 0, false, 0),
-            (Shape::Box, wall, 0, false, 0),
+            (Shape::Box, floor, 0, false, 0, 0),
+            (Shape::Box, wall, 0, false, 0, 0),
         ],
     ));
     let mut server = MirrorServer::new(ServerConfig::default());

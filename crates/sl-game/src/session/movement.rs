@@ -6,6 +6,7 @@ use mirror_proto::{NetworkWriter, message_id, pack};
 use sl_net::server::RELIABLE;
 use sl_net::world::{HOST_CONNECTION, World};
 use sl_net::{ConnectionId, MirrorServer};
+use sl_physics::Filter;
 
 use super::Session;
 use crate::damage::{DamageHandler, Outcome, translation};
@@ -145,7 +146,7 @@ impl Session {
                         stats.speeds.for_state(fpc.movement_state),
                         limit,
                         dt,
-                        |a, b| physics.linecast(a, b, mask),
+                        |a, b| physics.linecast(a, b, Filter::solid(mask)),
                     )
                 }
                 _ => Follow::Moved(target),
@@ -178,7 +179,13 @@ impl Session {
             let (origin, radius, distance) = ground_probe(position, stats.radius, stats.height);
             fpc.grounded = self.waypoints.is_movable(fpc.position.waypoint)
                 || physics
-                    .sphere_cast(origin, radius, [0.0, -1.0, 0.0], distance, mask)
+                    .sphere_cast(
+                        origin,
+                        radius,
+                        [0.0, -1.0, 0.0],
+                        distance,
+                        Filter::solid(mask),
+                    )
                     .is_some();
             landing = motor
                 .fall

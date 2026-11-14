@@ -507,6 +507,21 @@ impl Elevators {
         }
     }
 
+    /// Every chamber's net id and prefab name (its collision body).
+    pub fn chamber_prefabs(&self) -> Vec<(u32, String)> {
+        self.chambers
+            .iter()
+            .map(|c| (c.net_id, c.data.object.clone()))
+            .collect()
+    }
+
+    /// Every chamber's net id, position and rotation.
+    pub fn chamber_poses(&self) -> impl Iterator<Item = (u32, Vec3, [f32; 4])> + '_ {
+        self.chambers
+            .iter()
+            .map(|c| (c.net_id, c.position, c.rotation))
+    }
+
     /// The floor door a chamber is headed to (or stands at), and the chamber's position.
     pub fn chamber(&self, index: usize) -> Option<(u32, Vec3)> {
         let c = self.chambers.get(index)?;

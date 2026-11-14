@@ -159,14 +159,14 @@ its checkpoints lock open. At the end, the zone's doors close and lock, the four
 lock and go up, and every living player whose last known zone is LCZ gets `Decontaminating`.
 That effect ticks for a tenth of max health plus 5 more each tick, until the player dies or
 leaves. `decontamination enable` resets all of it, and `gameplay.disable_decontamination` turns
-the countdown off. The rooms are looked up by grid cell, so a player in an elevator shaft or a
-multi-cell room keeps their last known zone; the original also raycasts room colliders. Not
+the countdown off. Rooms are looked up by grid cell, then (as `RoomUtils.TryGetRoom`) by the
+room colliders 15 m above and below, so multi-cell rooms, shafts and the surface resolve. Not
 ported for decontamination: subtitles to spectators of a listener, the automatic broadcast
 (`auto_decon_broadcast_enabled`), the time offset and the CASSIE line for SCPs lost in it.
 Regenerate `identities.json` (`extract.py ... identities`) to get the phases, the door
 extensions and effect tick intervals.
 Not yet: airlock alarm lockdown / warhead integration, collection of other firearms,
-specialized SCP items, pickup physics, collision of spawned structures, the Halloween lantern in
+specialized SCP items, pickup physics, the Halloween lantern in
 lockers, spawns for SCP-079 cameras and pocket dimension escapes, generator and workstation
 behaviour, the other SCPs' abilities, SCP-079, intercom and SCP voice abilities, the revolver,
 shotgun, SCP-127 and other special weapons, and other interactables.
@@ -243,6 +243,8 @@ Tests that need locally generated data are skipped when it is absent:
 - `sl-game` sends an elevator of a generated facility to the next floor and back to ready.
 - `sl-game` builds the collision world of a generated facility: floors under the spawnpoints,
   walls around them, door panels, and SCP-173 finding teleport destinations.
+- `sl-game` puts the distributor's structures and an elevator chamber body in the collision
+  world and finds the surface zone at the exit through the terrain below.
 - `sl-game` drains a sprinting Class-D's stamina, stops it at a wall of a generated facility with
   a position override, and deals fall damage after an 8 m fall.
 - `slrusted` starts the server binary offline and joins it with a LiteNetLib client (preauth

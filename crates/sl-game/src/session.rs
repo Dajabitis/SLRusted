@@ -303,6 +303,17 @@ impl Session {
     /// Enables collision checks.
     pub fn set_physics(&mut self, physics: PhysicsWorld) {
         self.physics = Some(physics);
+        self.pose_chambers();
+    }
+
+    /// The chambers' collision bodies follow the chambers.
+    fn pose_chambers(&mut self) {
+        let Some(physics) = &mut self.physics else {
+            return;
+        };
+        for (net_id, position, rotation) in self.elevators.chamber_poses() {
+            physics.set_body_pose(net_id, position, rotation);
+        }
     }
 
     pub fn physics(&self) -> Option<&PhysicsWorld> {
@@ -399,6 +410,7 @@ impl Session {
         self.elevators.apply_queued(&self.schema, world);
         self.elevators
             .update(world, doors, &mut self.waypoints, now);
+        self.pose_chambers();
         self.update_decontamination_map(world, doors, now);
         let started = self.started_at?;
         if self.timed_173_done || now - started < 25.0 {

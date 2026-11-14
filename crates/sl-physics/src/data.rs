@@ -226,6 +226,7 @@ pub struct WorldBuilder<'a> {
     shared: HashMap<usize, u32>,
     terrains: HashMap<usize, u32>,
     placed: Vec<Placement>,
+    bodies: Vec<(u32, Vec<Placement>)>,
 }
 
 impl<'a> WorldBuilder<'a> {
@@ -236,23 +237,58 @@ impl<'a> WorldBuilder<'a> {
             shared: HashMap::new(),
             terrains: HashMap::new(),
             placed: Vec::new(),
+            bodies: Vec::new(),
         }
     }
 
-    /// Places a prefab's colliders at a position and rotation. `group` gives the group of each
-    /// collider (0 for always on). Returns false for an unknown prefab.
+    /// Places a prefab's colliders at a position and rotation, owned by `owner`. `group` gives
+    /// the group of each collider (0 for always on). Returns false for an unknown prefab.
     pub fn add_prefab(
         &mut self,
         key: &str,
         position: Vec3,
         rotation: [f32; 4],
-        mut group: impl FnMut(&ColliderData) -> u32,
+        owner: u32,
+        group: impl FnMut(&ColliderData) -> u32,
     ) -> Result<bool, DataError> {
-        let Some(colliders) = self.data.prefabs.get(key) else {
+        let root = Affine::from_pose(position, rotation);
+        let Some(placed) = self.place(key, &root, owner, group, |_| true)? else {
             return Ok(false);
         };
-        let root = Affine::from_pose(position, rotation);
-        for c in colliders {
+        self.placed.extend(placed);
+        Ok(true)
+    }
+
+    /// Adds a prefab as a moving body (`PhysicsWorld::set_body_pose`), keeping the colliders
+    /// `keep` accepts. Returns false for an unknown prefab.
+    pub fn add_body(
+        &mut self,
+        id: u32,
+        key: &str,
+        owner: u32,
+        keep: impl FnMut(&ColliderData) -> bool,
+    ) -> Result<bool, DataError> {
+        let Some(placed) = self.place(key, &Affine::IDENTITY, owner, |_| 0, keep)? else {
+            return Ok(false);
+        };
+        self.bodies.push((id, placed));
+        Ok(true)
+    }
+
+    /// A prefab's colliders under `root`.
+    fn place(
+        &mut self,
+        key: &str,
+        root: &Affine,
+        owner: u32,
+        mut group: impl FnMut(&ColliderData) -> u32,
+        mut keep: impl FnMut(&ColliderData) -> bool,
+    ) -> Result<Option<Vec<Placement>>, DataError> {
+        let Some(colliders) = self.data.prefabs.get(key) else {
+            return Ok(None);
+        };
+        let mut out = Vec::new();
+        for c in colliders.iter().filter(|c| keep(c)) {
             let transform = root.then(&Affine::from_rows(&c.matrix));
             let (shape, placed) = match &c.shape {
                 ShapeData::Box { center, size } => {
@@ -328,10 +364,9 @@ impl<'a> WorldBuilder<'a> {
                     )
                 }
             };
-            self.placed
-                .push((shape, placed, c.layer, c.trigger, group(c)));
+            out.push((shape, placed, c.layer, c.trigger, group(c), owner));
         }
-        Ok(true)
+        Ok(Some(out))
     }
 
     fn push(&mut self, mesh: TriangleMesh) -> u32 {
@@ -344,7 +379,11 @@ impl<'a> WorldBuilder<'a> {
             names: self.data.layers.clone(),
             collision_matrix: self.data.collision_matrix.clone(),
         };
-        PhysicsWorld::new(layers, self.meshes, self.placed)
+        let mut world = PhysicsWorld::new(layers, self.meshes, self.placed);
+        for (id, placed) in self.bodies {
+            world.add_body(id, placed);
+        }
+        world
     }
 }
 
@@ -367,7 +406,7 @@ mod tests {
         .unwrap();
         let mut b = WorldBuilder::new(&file);
         assert!(
-            b.add_prefab("room:x", [0.0, 0.0, 3.0], [0.0, 0.0, 0.0, 1.0], |_| 0)
+            b.add_prefab("room:x", [0.0, 0.0, 3.0], [0.0, 0.0, 0.0, 1.0], 1, |_| 0)
                 .unwrap()
         );
         let world = b.build();

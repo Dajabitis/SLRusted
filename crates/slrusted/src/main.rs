@@ -99,6 +99,8 @@ fn load_collisions(
     path: PathBuf,
     facility: sl_mapgen::Facility,
     owners: HashMap<(usize, String), u32>,
+    structures: Vec<sl_mapgen::SpawnedStructure>,
+    chambers: Vec<(u32, String)>,
 ) -> Option<mpsc::Receiver<sl_physics::PhysicsWorld>> {
     if !path.exists() {
         log("no world/colliders.json: walls do not block sight (re-run tools/asset-extract)");
@@ -107,8 +109,12 @@ fn load_collisions(
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let started = Instant::now();
-        let built =
-            ColliderFile::load(&path).and_then(|data| build_collisions(&data, &facility, &owners));
+        let extras = sl_game::collision::Extras {
+            structures: &structures,
+            chambers: &chambers,
+        };
+        let built = ColliderFile::load(&path)
+            .and_then(|data| build_collisions(&data, &facility, &owners, extras));
         match built {
             Ok((physics, missing)) => {
                 for m in &missing {
@@ -519,6 +525,7 @@ fn build_round(
     // locker contents and floor items. They run on UnityEngine.Random in the game, not the seed.
     let mut rng = sl_mapgen::DotNetRandom::new(rand::random());
     let structures = sl_mapgen::distribute_structures(mapgen, &facility, &mut rng)?;
+    let structure_colliders = structures.clone();
     let contents = sl_mapgen::fill_lockers(
         &sl_mapgen::locker_instances(mapgen, &facility, &structures),
         &available,
@@ -567,6 +574,8 @@ fn build_round(
         config.world.data.join("world/colliders.json"),
         facility,
         owners,
+        structure_colliders,
+        session.elevators().chamber_prefabs(),
     );
     Ok(RoundScene {
         players,
