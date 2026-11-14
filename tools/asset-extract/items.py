@@ -39,6 +39,7 @@ def extract_items(ex) -> dict:
         items.append({
             "item_type": tree["ItemTypeId"],
             "script": script,
+            "scp914": _scp914(ex, go),
             "prefab": go.m_Name,
             "category": tree["Category"],
             "radio_ranges": _plain(tree.get("Ranges")) if script.endswith(".RadioItem") else None,
@@ -54,6 +55,18 @@ def extract_items(ex) -> dict:
             "throwable": _throwable(ex, reader, tree) if script.endswith(".ThrowableItem") else None,
         })
     return {"items": items}
+
+
+def _scp914(ex, go):
+    """Scp914Upgrader.TryGetProcessor uses the registered item's root component."""
+    for component in go.m_Component:
+        reader = component.component.deref()
+        if reader.type.name != "MonoBehaviour":
+            continue
+        script = ex.script_name(reader)
+        if script.startswith("Scp914.Processors."):
+            return {"script": script, "fields": _plain(ex.typetree(reader, script) or {})}
+    return None
 
 
 def _curve(value):

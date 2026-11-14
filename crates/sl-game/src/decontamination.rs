@@ -50,9 +50,37 @@ pub enum Event {
     Evacuate,
     /// `FinishDecontamination`: `DeconFinish`, `DisableElevators`, then `KillPlayers`.
     Finish,
+    /// The configured `DeconBroadcastDeconMessage` sent by `Broadcast.RpcAddElement`.
+    Broadcast {
+        net_id: u32,
+        component_index: u8,
+        text: String,
+        duration: u16,
+    },
     /// The override set back to `None` or `Disabled`: `EnableElevators` and
     /// `ServerDisableDecontamination` (`DeconReset`, the effect lifted in the zone).
     Reset,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AutoBroadcast {
+    pub enabled: bool,
+    pub text: String,
+    pub duration: u16,
+    pub net_id: u32,
+    pub component_index: u8,
+}
+
+impl Default for AutoBroadcast {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            text: "Light Containment Zone is being decontaminated".to_owned(),
+            duration: 10,
+            net_id: 0,
+            component_index: 0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -68,10 +96,14 @@ pub struct Decontamination {
     template: ObjectTemplate,
     phases: Vec<Phase>,
     round_start: f64,
+    time_offset: f32,
+    just_joined_cooldown: f32,
+    last_update: Option<f64>,
     status: Status,
     next_phase: usize,
     stop_updating: bool,
     begun: bool,
+    auto_broadcast: AutoBroadcast,
 }
 
 impl Decontamination {
@@ -95,10 +127,14 @@ impl Decontamination {
             template: template.clone(),
             phases,
             round_start: 0.0,
+            time_offset: 0.0,
+            just_joined_cooldown: 0.0,
+            last_update: None,
             status: Status::None,
             next_phase: 0,
             stop_updating: false,
             begun: false,
+            auto_broadcast: AutoBroadcast::default(),
         })
     }
 
@@ -116,9 +152,22 @@ impl Decontamination {
         self.begun && self.status == Status::Forced
     }
 
-    /// Seconds into the countdown (`GetServerTime`, without `TimeOffset`).
+    /// `DecontaminationController.TimeOffset`.
+    pub fn time_offset(&self) -> f32 {
+        self.time_offset
+    }
+
+    pub fn set_auto_broadcast(&mut self, config: AutoBroadcast) {
+        self.auto_broadcast = config;
+    }
+
+    /// Seconds into the countdown (`GetServerTime`).
     pub fn elapsed(&self, now: f64) -> Option<f64> {
-        (self.round_start > 0.0).then_some(now - self.round_start)
+        (self.round_start > 0.0).then_some(server_time_elapsed(
+            now,
+            self.round_start,
+            self.time_offset,
+        ))
     }
 
     /// `ServersideSetup` once the round has started: `RoundStartTime` is set.
@@ -129,6 +178,17 @@ impl Decontamination {
         // NetworkTime.time is never 0 on a running server; keep the "unset" marker apart.
         self.round_start = now.max(f64::MIN_POSITIVE);
         self.set_var(schema, world, "RoundStartTime", json!(self.round_start));
+    }
+
+    /// `TimeOffset` setter: give a newly adjusted clock one second before its next announcement.
+    pub fn set_time_offset(&mut self, schema: &Schema, world: &mut World, value: f32, now: f64) {
+        if !value.is_finite() {
+            return;
+        }
+        self.time_offset = value;
+        self.just_joined_cooldown = 9.0;
+        self.last_update = Some(now);
+        self.set_var(schema, world, "_timeOffset", json!(value));
     }
 
     /// The `DecontaminationOverride` setter.
@@ -142,8 +202,18 @@ impl Decontamination {
         );
         match status {
             Status::Forced => {
+                let first_start = !self.begun;
                 self.begun = true;
-                vec![Event::Finish]
+                let mut events = vec![Event::Finish];
+                if first_start && self.auto_broadcast.enabled {
+                    events.push(Event::Broadcast {
+                        net_id: self.auto_broadcast.net_id,
+                        component_index: self.auto_broadcast.component_index,
+                        text: self.auto_broadcast.text.clone(),
+                        duration: self.auto_broadcast.duration,
+                    });
+                }
+                events
             }
             Status::None | Status::Disabled => vec![Event::Reset],
         }
@@ -151,6 +221,19 @@ impl Decontamination {
 
     /// `UpdateTime`: at most one phase per frame, as the original.
     pub fn update(&mut self, schema: &Schema, world: &mut World, now: f64) -> Vec<Event> {
+        let dt = self
+            .last_update
+            .map_or(0.0, |last| (now - last).max(0.0) as f32);
+        self.update_with_delta(schema, world, now, dt)
+    }
+
+    pub fn update_with_delta(
+        &mut self,
+        schema: &Schema,
+        world: &mut World,
+        now: f64,
+        dt: f32,
+    ) -> Vec<Event> {
         let mut events = Vec::new();
         if self.stop_updating || self.status != Status::None {
             return events;
@@ -158,6 +241,8 @@ impl Decontamination {
         let Some(elapsed) = self.elapsed(now) else {
             return events;
         };
+        self.last_update = Some(now);
+        self.just_joined_cooldown = (self.just_joined_cooldown + dt).min(10.0);
         let Some(phase) = self.phases.get(self.next_phase).copied() else {
             self.stop_updating = true;
             return events;
@@ -165,7 +250,7 @@ impl Decontamination {
         if elapsed as f32 <= phase.trigger {
             return events;
         }
-        if phase.announcement {
+        if phase.announcement && self.just_joined_cooldown >= 10.0 {
             events.push(Event::Announce {
                 message: subtitle_message(self.next_phase),
                 global: matches!(phase.function, function::GLOBALLY_AUDIBLE | function::FINAL),
@@ -189,6 +274,21 @@ impl Decontamination {
         if let Some(object) = world.get_mut(self.net_id) {
             let _ = set_sync_var(schema, &self.template, object, COMPONENT, name, value);
         }
+    }
+}
+
+fn server_time_elapsed(now: f64, round_start: f64, time_offset: f32) -> f64 {
+    now - round_start + f64::from(time_offset)
+}
+
+#[cfg(test)]
+mod offset_tests {
+    use super::*;
+
+    #[test]
+    fn offset_changes_server_time_and_non_finite_values_are_ignored() {
+        assert_eq!(server_time_elapsed(105.0, 100.0, 0.0), 5.0);
+        assert_eq!(server_time_elapsed(105.0, 100.0, 30.0), 35.0);
     }
 }
 

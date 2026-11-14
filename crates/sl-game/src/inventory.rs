@@ -31,6 +31,7 @@ const TARGET_REFRESH_AMMO: &str =
 
 /// `ItemType` values the server handles by type.
 pub mod item {
+    pub const NONE: i32 = 0;
     pub const KEYCARD_SCIENTIST: i32 = 1;
     pub const KEYCARD_GUARD: i32 = 4;
     pub const KEYCARD_MTF_PRIVATE: i32 = 5;
@@ -64,11 +65,17 @@ pub mod item {
     pub const GUN_AK: i32 = 40;
     pub const GUN_SHOTGUN: i32 = 41;
     pub const SCP330: i32 = 42;
+    pub const SCP244A: i32 = 44;
+    pub const SCP244B: i32 = 45;
     pub const SCP1853: i32 = 46;
     pub const SCP021J: i32 = 69;
     pub const ANTI_SCP207: i32 = 51;
     pub const GUN_FRMG0: i32 = 52;
     pub const LANTERN: i32 = 54;
+    pub const PARTICLE_DISRUPTOR: i32 = 47;
+    pub const SCP2176: i32 = 43;
+    pub const JAILBIRD: i32 = 50;
+    pub const SCP1344: i32 = 55;
 }
 
 /// `ItemCategory`.
@@ -539,6 +546,27 @@ impl Inventories {
             .iter()
             .copied()
             .find(|(s, _)| *s == p.current && p.current != 0)
+    }
+
+    /// `AttachmentsServerHandler.ServerReceiveChangeRequest`: the held firearm only.
+    pub fn on_workstation_attachment_change(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        requested: u32,
+    ) -> bool {
+        if self.current(conn).is_none_or(|(held, _)| held != serial) {
+            return false;
+        }
+        let Some((item_type, code)) = self.firearms.apply_attachment_code(serial, requested) else {
+            return false;
+        };
+        self.preferences
+            .entry(conn)
+            .or_default()
+            .insert(item_type, code);
+        self.push_effects(conn, serial, item_type, vec![Effect::AttachmentCode(code)]);
+        true
     }
 
     /// `ItemTierFlags.Common` and `ItemBase.AllowHolster`.

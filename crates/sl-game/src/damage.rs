@@ -39,6 +39,7 @@ pub const KILL: f32 = -1.0;
 pub mod translation {
     pub const DECONTAMINATION: u8 = 8;
     pub const SCP173: u8 = 16;
+    pub const POCKET_DECAY: u8 = 7;
 }
 
 /// `HitboxType`.

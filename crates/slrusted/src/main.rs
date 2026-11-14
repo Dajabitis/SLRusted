@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use litenet::Config as TransportConfig;
-use mirror_proto::{function_hash, message_id, pack};
+use mirror_proto::{NetworkReader, function_hash, message_id, pack};
 use rand::Rng;
 use sl_auth::auth::random_string;
 use sl_auth::central::{
@@ -388,6 +388,7 @@ fn build_round(
     let map_count = map.len();
     let mut anchors = Vec::new();
     let mut warhead_objects = Vec::new();
+    let mut facility_objects = Vec::new();
     let mut doors = Doors::new(schema.clone());
     // (prefab instance, identity path) -> net id, for the door panels of the collision world.
     let mut owners: HashMap<(usize, String), u32> = HashMap::new();
@@ -403,6 +404,13 @@ fn build_round(
         let has_waypoint = o.template.net_id_waypoint;
         let position = o.world_position;
         let net_id = world.spawn(server, o.object, None, now);
+        facility_objects.push((
+            net_id,
+            o.template.clone(),
+            o.world_position,
+            o.world_rotation,
+            Some(o.instance),
+        ));
         owners.insert(owner_key, net_id);
         doors.add(net_id, &o.template, o.world_position, o.world_rotation);
         elevators.add_door(net_id, &o.template, o.world_position, o.world_rotation);
@@ -470,6 +478,8 @@ fn build_round(
     ));
     let mut session = Session::new(
         SessionConfig {
+            dms_enabled: config.warhead.dms_enabled,
+            dms_activation_time: config.warhead.dms_activation_time,
             team_queue: config.roles.team_queue.clone(),
             allow_scp_overflow: config.roles.allow_scp_overflow,
             lobby_waiting_time: config.lobby.waiting_time,
@@ -503,6 +513,14 @@ fn build_round(
     session.set_elevators(elevators);
     session.set_rooms(sl_game::zones::Rooms::new(&facility));
     for (template, &id) in templates.scene.iter().zip(&scene) {
+        session.register_facility_object(
+            id,
+            template,
+            template.local_position,
+            template.local_rotation,
+            None,
+            world,
+        );
         if template
             .behaviour_index(sl_game::warhead::COMPONENT)
             .is_some()
@@ -533,6 +551,21 @@ fn build_round(
             now,
         );
     }
+    for (id, template, position, rotation, room) in &facility_objects {
+        session.register_facility_object(*id, template, *position, *rotation, *room, world);
+    }
+    for (id, template, position, rotation, _) in &facility_objects {
+        if template
+            .behaviour_index("Scp914.Scp914Controller")
+            .is_some()
+            && let Err(e) = session.add_scp914(*id, template, *position, *rotation)
+        {
+            log(format!("SCP-914 unavailable: {e}"));
+        }
+    }
+    if config.warhead.dms_enabled && session.warhead().is_some_and(|w| !w.deadman_available()) {
+        log("Deadman Switch scenario missing: re-run tools/asset-extract identities");
+    }
     for (id, template, position, rotation) in warhead_objects {
         session.add_warhead_object(id, &template, position, rotation, now);
     }
@@ -553,15 +586,33 @@ fn build_round(
         }
         _ => log("no LCZ decontamination phases: re-run tools/asset-extract identities"),
     }
-    let item_data = ItemData::parse(&std::fs::read_to_string(
-        config.world.data.join("world/items.json"),
-    )?)?;
+    if let Some((template, &net_id)) = templates
+        .scene
+        .iter()
+        .zip(&scene)
+        .find(|(t, _)| t.behaviour_index("Broadcast").is_some())
+    {
+        session.set_decontamination_broadcast(sl_game::decontamination::AutoBroadcast {
+            enabled: config.gameplay.auto_decon_broadcast_enabled,
+            text: config.gameplay.auto_decon_broadcast_message.clone(),
+            duration: config.gameplay.auto_decon_broadcast_time,
+            net_id,
+            component_index: template
+                .behaviour_index("Broadcast")
+                .expect("selected Broadcast template") as u8,
+        });
+    }
+
+    let items_json = std::fs::read_to_string(config.world.data.join("world/items.json"))?;
+    let item_data = ItemData::parse(&items_json)?;
     log(format!(
         "{} keycards, {} firearms",
         item_data.keycard_permissions.len(),
         item_data.firearms.len()
     ));
     let inventories = Inventories::new(item_data);
+    let recipe_data: serde_json::Value = serde_json::from_str(&items_json)?;
+    session.set_scp914_recipes(sl_game::scp914::Recipes::from_items_value(&recipe_data)?);
     let db = sl_world::ItemDatabase::load(
         config.world.data.join("world/items.json"),
         config.world.data.join("schema/schema.json"),
@@ -818,6 +869,23 @@ fn run() -> Result<(), Box<dyn Error>> {
                 }
                 continue;
             }
+            if let [cmd, "time", value] = words[..]
+                && cmd.eq_ignore_ascii_case("decontamination")
+            {
+                match value.parse::<f32>().ok().filter(|v| v.is_finite()) {
+                    Some(value)
+                        if session.set_decontamination_time_offset(
+                            value,
+                            &mut world,
+                            driver.now(),
+                        ) =>
+                    {
+                        log(format!("LCZ time offset set to {value} seconds"))
+                    }
+                    _ => log("usage: decontamination time <finite offset seconds>"),
+                }
+                continue;
+            }
             if let [cmd, action] = words[..]
                 && cmd.eq_ignore_ascii_case("decontamination")
             {
@@ -832,7 +900,9 @@ fn run() -> Result<(), Box<dyn Error>> {
                     _ => None,
                 };
                 match (current, status) {
-                    (_, None) => log("usage: decontamination <force|disable|enable>"),
+                    (_, None) => log(
+                        "usage: decontamination <force|disable|enable> or decontamination time <seconds>",
+                    ),
                     (None, _) => log("LCZ decontamination is not available"),
                     (Some(c), Some(s))
                         if c == s || (s == Status::Forced && c == Status::Disabled) =>
@@ -1009,7 +1079,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     return Ok(());
                 }
                 "help" => log(
-                    "commands: forcestart (fs), forcewave <ntf|chaos|ntf-mini|chaos-mini>, decontamination <force|disable|enable>, warhead <start|cancel>, forceclass <player> <role>, give <player> <item> [ammo amount], tp <player> <to player>, players (list), quit (exit, stop)",
+                    "commands: forcestart (fs), forcewave <ntf|chaos|ntf-mini|chaos-mini>, decontamination <force|disable|enable> or decontamination time <seconds>, warhead <start|cancel>, forceclass <player> <role>, give <player> <item> [ammo amount], tp <player> <to player>, players (list), quit (exit, stop)",
                 ),
                 other => log(format!("unknown command: {other} (try help)")),
             }
@@ -1135,6 +1205,24 @@ fn run() -> Result<(), Box<dyn Error>> {
                         driver.mirror.disconnect(conn);
                     }
                 }
+                ServerEvent::Message { conn, id, payload } if id == message_id("TeslaHitMsg") => {
+                    let mut reader = NetworkReader::new(&payload);
+                    match reader.read_u32() {
+                        Ok(gate) if reader.remaining() == 0 => {
+                            if !session.on_tesla_hit_message(
+                                conn,
+                                gate,
+                                &players,
+                                &mut world,
+                                &mut driver.mirror,
+                                now,
+                            ) {
+                                driver.mirror.disconnect(conn);
+                            }
+                        }
+                        _ => driver.mirror.disconnect(conn),
+                    }
+                }
                 ServerEvent::Message { conn, id, payload }
                     if id == message_id(sl_game::pickups::SEARCH_REQUEST)
                         || id == message_id(sl_game::pickups::SEARCH_INVALIDATION) =>
@@ -1187,6 +1275,16 @@ fn run() -> Result<(), Box<dyn Error>> {
                     if id == session.attachment_preference_id() =>
                 {
                     if !session.on_attachment_preference(conn, &payload) {
+                        driver.mirror.disconnect(conn);
+                    }
+                }
+                ServerEvent::Message { conn, id, payload }
+                    if id
+                        == message_id(
+                            "InventorySystem.Items.Firearms.Attachments.AttachmentsChangeRequest",
+                        ) =>
+                {
+                    if !session.on_attachment_change(conn, &payload) {
                         driver.mirror.disconnect(conn);
                     }
                 }
@@ -1332,6 +1430,28 @@ fn run() -> Result<(), Box<dyn Error>> {
                                 now,
                             );
                             log(format!("connection {conn}: generator {result:?}"));
+                            continue;
+                        }
+                        if session.coffee_handles(target) {
+                            session.interact_coffee(conn, target, call.payload[4], &mut world);
+                            continue;
+                        }
+                        if session.workstation_handles(target) {
+                            if !session.on_workstation_interact(conn, &mut world, &call.payload) {
+                                driver.mirror.disconnect(conn);
+                            }
+                            continue;
+                        }
+                        if session.scp914_handles(target) {
+                            session.interact_scp914(
+                                conn,
+                                target,
+                                call.payload[4],
+                                &players,
+                                &mut world,
+                                &mut driver.mirror,
+                                now,
+                            );
                             continue;
                         }
                         if session.warhead_handles(target) {
@@ -1519,7 +1639,22 @@ fn run() -> Result<(), Box<dyn Error>> {
             last_gameplay_simulation_time = simulation_now;
             players.update(&mut world, now)?;
             doors.update(&mut world, simulation_dt as f32);
-            if let Some(l) = session.update_map(&mut world, &mut doors, now) {
+            for message in session.update_scp914(
+                &players,
+                &mut world,
+                &mut driver.mirror,
+                &mut doors,
+                now,
+                simulation_dt,
+            ) {
+                log(message);
+            }
+            if let Some(l) = session.update_map_with_simulation(
+                &mut world,
+                &mut doors,
+                now,
+                simulation_dt as f32,
+            ) {
                 log(l);
             }
         }

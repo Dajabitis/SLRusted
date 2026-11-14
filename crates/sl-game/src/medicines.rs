@@ -62,6 +62,24 @@ pub fn status_message(serial: u16, start: bool) -> Vec<u8> {
 }
 
 impl Medicines {
+    pub fn add_regeneration(
+        &mut self,
+        conn: ConnectionId,
+        curve: AnimationCurveData,
+        duration: f64,
+        health: f32,
+        now: f64,
+    ) {
+        self.regens.push(Regen {
+            conn,
+            curve,
+            started: now,
+            last: now,
+            carry: 0.0,
+            duration,
+            health,
+        });
+    }
     /// Returns the accepted transition, never trusting the client to finish a use.
     pub fn request(
         &mut self,

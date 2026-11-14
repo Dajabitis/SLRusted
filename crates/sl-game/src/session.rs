@@ -69,15 +69,24 @@ const POSITION_OVERRIDE: &str =
 /// How long positions are kept for backtracking (`FpcBacktracker`).
 const HISTORY_SECONDS: f64 = 1.0;
 
+mod deadman;
 mod decontamination;
 mod disarming;
+mod facility;
 mod grenade_actions;
+pub mod intercom;
 mod objectives;
+mod pocket_dimension;
+mod scp914;
 pub mod spectating;
+mod tesla;
 mod warhead;
+pub mod workstations;
 
 #[derive(Clone, Debug)]
 pub struct SessionConfig {
+    pub dms_enabled: bool,
+    pub dms_activation_time: f64,
     /// `team_respawn_queue`.
     pub team_queue: String,
     /// `allow_scp_overflow`.
@@ -102,6 +111,8 @@ pub struct SessionConfig {
 impl Default for SessionConfig {
     fn default() -> Self {
         Self {
+            dms_enabled: true,
+            dms_activation_time: crate::deadman::DEFAULT_ACTIVATION_TIME,
             team_queue: crate::roles::DEFAULT_TEAM_QUEUE.into(),
             allow_scp_overflow: false,
             lobby_waiting_time: 20,
@@ -117,6 +128,14 @@ impl Default for SessionConfig {
 }
 
 pub struct Session {
+    facility: crate::facility::FacilityObjects,
+    teslas: crate::tesla::TeslaGates,
+    scp914: Option<crate::scp914::Instance>,
+    scp914_recipes: crate::scp914::Recipes,
+    pocket_dimension: crate::pocket_dimension::PocketDimension,
+    intercom: Option<intercom::IntercomRuntime>,
+    workstations: workstations::Workstations,
+    deadman: crate::deadman::DeadmanSwitch,
     pub config: SessionConfig,
     pub round: Round,
     pub waypoints: Waypoints,
@@ -152,7 +171,7 @@ pub struct Session {
     fpc_from_client_id: u16,
     /// The movement of every player with a first person role.
     fpc: HashMap<ConnectionId, FpcState>,
-    /// `FpcServerPositionDistributor.PreviouslySent`: (receiver, target) → what it last got.
+    /// `FpcServerPositionDistributor.PreviouslySent`: (receiver, target) РІвЂ вЂ™ what it last got.
     sent: HashMap<(ConnectionId, ConnectionId), FpcState>,
     /// Seconds per position message (`1 / clamp(server_tickrate, 10, 60)`).
     send_rate: f64,
@@ -240,6 +259,14 @@ impl Session {
         let mut unit_names = UnitNames::default();
         unit_names.add(&mut rand::thread_rng());
         Self {
+            facility: Default::default(),
+            teslas: Default::default(),
+            scp914: None,
+            scp914_recipes: crate::scp914::Recipes::default(),
+            pocket_dimension: Default::default(),
+            intercom: None,
+            workstations: workstations::Workstations::default(),
+            deadman: crate::deadman::DeadmanSwitch::new(config.dms_activation_time),
             config,
             round,
             waypoints,
@@ -425,10 +452,30 @@ impl Session {
     /// The frame update of the map's moving parts: elevator chambers, and SCP-173's gate opening
     /// 25 s into the round (`Timed173PryableDoor`). Returns something to log.
     pub fn update_map(&mut self, world: &mut World, doors: &mut Doors, now: f64) -> Option<Log> {
+        self.update_map_inner(world, doors, now, None)
+    }
+
+    pub fn update_map_with_simulation(
+        &mut self,
+        world: &mut World,
+        doors: &mut Doors,
+        now: f64,
+        dt: f32,
+    ) -> Option<Log> {
+        self.update_map_inner(world, doors, now, Some(dt))
+    }
+
+    fn update_map_inner(
+        &mut self,
+        world: &mut World,
+        doors: &mut Doors,
+        now: f64,
+        dt: Option<f32>,
+    ) -> Option<Log> {
         self.elevators.apply_queued(&self.schema, world);
         self.elevators
             .update(world, doors, &mut self.waypoints, now);
-        self.update_decontamination_map(world, doors, now);
+        self.update_decontamination_map(world, doors, now, dt);
         self.update_warhead_map(world, doors, now);
         let started = self.started_at?;
         if self.timed_173_done || now - started < 25.0 {
@@ -857,6 +904,13 @@ impl Session {
         if !role.may_send(channel, radio_usable) || !self.voice.accept(conn, channel, now) {
             return true;
         }
+        let channel = if channel != voice::Channel::Scp1576
+            && self.intercom_permits(conn, speaker.position)
+        {
+            voice::Channel::Intercom
+        } else {
+            channel
+        };
         let summary = self.summary.as_ref().is_some_and(|s| s.end.showing());
         let original = frame.pack(channel);
         let mut summary_frame = None;
@@ -1143,6 +1197,7 @@ impl Session {
     }
 
     pub fn on_disconnected(&mut self, conn: ConnectionId, net_id: Option<u32>) {
+        self.facility.forget(conn);
         if let Some(net_id) = net_id {
             self.spectating.on_disconnected(conn, net_id);
         }
@@ -1470,6 +1525,7 @@ impl Session {
         let event = self.waves.advance(now, !spectators.is_empty());
         let log = match event {
             Some(respawn::Event::Trigger(wave)) => {
+                self.deadman.on_wave_spawned(wave.is_mini());
                 Some(format!("{wave:?} reinforcement wave incoming"))
             }
             Some(respawn::Event::Spawn(wave)) => {
@@ -1647,8 +1703,12 @@ impl Session {
         simulation_dt: f64,
     ) -> Vec<Log> {
         self.simulation_now = simulation_now;
+        let wall_dt = self
+            .last_update
+            .map_or(0.0, |previous| (now - previous).max(0.0)) as f32;
         let mut logs = Vec::new();
         for conn in std::mem::take(&mut self.pending_pack) {
+            self.sync_deadman_to(conn, server, now);
             self.send_role_pack(conn, players, server, now);
         }
         for conn in std::mem::take(&mut self.pending_firearm_sync) {
@@ -1663,6 +1723,11 @@ impl Session {
                 }
             }
         }
+        self.facility
+            .update(&self.schema, world, simulation_dt as f32);
+        self.update_intercom(world, server, now);
+        self.update_workstations(world, wall_dt);
+        self.update_tesla(players, world, server, now, simulation_dt as f32);
         self.update_disarming(players, world, server, now);
         self.update_generators(world, server, now, simulation_dt as f32);
         if let Some(inv) = &mut self.inventories {
@@ -1723,6 +1788,7 @@ impl Session {
         }
         logs.extend(self.update_round_end(world, server, now));
         logs.extend(self.update_waves(players, world, server, ready_clients, now));
+        logs.extend(self.update_deadman(players, world, server, now, simulation_dt));
         logs
     }
 
@@ -1859,6 +1925,7 @@ impl Session {
         rng: &mut impl Rng,
         keep_escaped_items: bool,
     ) {
+        self.facility.forget(conn);
         self.disarming.release(conn);
         self.searches.cancel(conn, world, server, now);
         self.reset_medicine(conn, players, world, server, now);

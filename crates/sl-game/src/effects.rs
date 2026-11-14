@@ -17,6 +17,9 @@ pub(crate) enum Effect {
     Flashed,
     Blurred,
     Decontaminating,
+    PocketCorroding,
+    Disabled,
+    Traumatized,
 }
 
 impl Effect {
@@ -29,6 +32,9 @@ impl Effect {
             Self::Flashed => "CustomPlayerEffects.Flashed",
             Self::Blurred => "CustomPlayerEffects.Blurred",
             Self::Decontaminating => "CustomPlayerEffects.Decontaminating",
+            Self::PocketCorroding => "CustomPlayerEffects.PocketCorroding",
+            Self::Disabled => "CustomPlayerEffects.Disabled",
+            Self::Traumatized => "CustomPlayerEffects.Traumatized",
         }
     }
 

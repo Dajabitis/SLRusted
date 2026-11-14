@@ -80,17 +80,44 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                         "_unlockCooldownTime", "_leverDelay"),
                     "AlphaWarheadActivationPanel": (
                         "_keycardColliderId", "_activatorColliderId", "_deniedCooldownDuration"),
+                    "TeslaGate": ("sizeOfTrigger", "distanceToIdle", "windupTime", "cooldownTime", "InactiveTime", "sizeOfKiller"),
+                    "Scp914.Scp914Controller": ("KnobChangeCooldown", "TotalSequenceTime", "DoorCloseTime", "ItemUpgradeTime", "DoorOpenTime", "ChamberSize"),
                 }.get(script, ())
                 entry["settings"] = {key: _jsonable(tree[key]) for key in keys if key in tree}
+                if script == "PlayerRoles.Voice.Intercom":
+                    entry["settings"] = {key: tree[source] for key, source in (
+                        ("range", "_range"), ("wakeup_time", "_wakeupTime"),
+                        ("sustain_time", "_sustainTime"), ("clip_cooldown", "_clipCooldown"))}
+                if script == "InventorySystem.Items.Firearms.Attachments.WorkstationController":
+                    collider = ex.pptr(reader, tree["ActivateCollider"]).deref()
+                    entry["settings"]["activate_collider_id"] = ex.typetree(collider, ex.script_name(collider))["ColliderId"]
+                if script == "Coffee":
+                    from items import _curve
+                    entry["settings"]["heal_curve"] = _curve(tree["_healProgress"])
+                if script == "Scp914.Scp914Controller":
+                    from facility import relative_transform
+                    for name in ("IntakeChamber", "OutputChamber"):
+                        entry["settings"][name] = relative_transform(ex, reader, tree[f"<{name}>k__BackingField"], root_go)
+                    entry["settings"]["Doors"] = [
+                        ex.pptr(reader, door).deref().read().m_GameObject.read().m_Name
+                        for door in tree["Doors"]]
                 if script == "AlphaWarheadController":
                     entry["settings"] = {
                         "DefaultScenarioId": tree["DefaultScenarioId"],
+                        "DeadmanSwitchScenario": {
+                            "time": tree["DeadmanSwitchScenario"]["TimeToDetonate"],
+                            "additional": tree["DeadmanSwitchScenario"]["AdditionalTime"],
+                        },
                         **{key: [{"time": v["TimeToDetonate"], "additional": v["AdditionalTime"]}
                                  for v in tree[key]] for key in ("StartScenarios", "ResumeScenarios")},
                     }
                 policy = tree.get("RequiredPermissions")
                 if isinstance(policy, dict) and "RequiredPermissions" in policy:
                     entry["door"] = {
+                        "max_health": tree.get("_maxHealth"),
+                        "ignored_damage_sources": tree.get("_ignoredDamageSources", 0),
+                        "damageable": bool((tree.get("_brokenPrefab") or {}).get("m_PathID"))
+                                      and bool((tree.get("_objectToReplace") or {}).get("m_PathID")),
                         "permissions": policy["RequiredPermissions"],
                         "require_all": bool(policy.get("RequireAll")),
                         "cooldown": tree.get("_cooldownDuration", 0.0),
@@ -122,6 +149,8 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                     entry["airlock"] = {
                         "doors": [ex.pptr(reader, tree[name]).deref().read().m_GameObject.read().m_Name
                                   for name in ("_doorA", "_doorB")],
+                        "lockdown_duration": tree["_lockdownDuration"],
+                        "lockdown_cooldown": tree["_lockdownCooldown"],
                     }
                 if script == SCRIPT_DECONTAMINATION:
                     # DecontaminationPhase: TimeTrigger in minutes (Start scales it by 60).
