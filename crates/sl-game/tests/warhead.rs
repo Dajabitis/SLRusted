@@ -477,7 +477,7 @@ fn detonation_kills_underground_and_surface_elevator_players_but_not_surface_pla
     let surface_position = survivor_room.position;
     rooms_facility.rooms.push(survivor_room);
     let rooms = Rooms::new(&rooms_facility);
-    assert_eq!(rooms.zone_at(surface_position), zone::SURFACE);
+    assert_eq!(rooms.zone_at(surface_position, None), zone::SURFACE);
 
     let mut server = MirrorServer::new(ServerConfig::default());
     let mut world = World::new();

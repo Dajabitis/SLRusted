@@ -127,7 +127,8 @@ fn movement_reaches_the_other_player() {
         out_of_range: false,
     };
     let data = SyncData {
-        movement_state: 1,
+        // Walking: every role has a walking speed (sneaking would be validated away for SCPs).
+        movement_state: 2,
         position: Some(moved),
         rotation: Some((1000, 30000)),
         custom: false,
@@ -135,8 +136,10 @@ fn movement_reaches_the_other_player() {
     let mut w = NetworkWriter::new();
     data.write(&mut w);
     assert!(session.on_fpc_from_client(1, w.as_bytes()));
-    assert_eq!(session.role(1).unwrap().position, [42.0, 0.0, -1.0]);
+    // The server's motor takes the position on the next update (no collision world here, so
+    // nothing limits it).
     session.update(&players, &mut world, &mut server, &ready, 1.1);
+    assert_eq!(session.role(1).unwrap().position, [42.0, 0.0, -1.0]);
     let to_2: Vec<Vec<u8>> = received(&mut server, 1.1)
         .into_iter()
         .filter(|(c, m)| *c == 2 && unpack(m).unwrap().0 == message_id(FPC_POSITION))
@@ -152,7 +155,7 @@ fn movement_reaches_the_other_player() {
     let got = SyncData::read(&mut r).unwrap();
     assert_eq!(
         (got.movement_state, got.position, got.rotation),
-        (1, Some(moved), Some((1000, 30000)))
+        (2, Some(moved), Some((1000, 30000)))
     );
 
     // Nothing changed since: the next message carries no position or rotation.

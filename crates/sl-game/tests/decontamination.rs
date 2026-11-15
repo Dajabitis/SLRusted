@@ -102,7 +102,7 @@ fn lcz_is_evacuated_locked_and_decontaminated() {
             .iter()
             .find(|b| b.door.as_ref().is_some_and(|d| d.event_opener));
         if let Some(b) = opener
-            && rooms.zone_at(p) == zone::LIGHT_CONTAINMENT
+            && rooms.zone_at(p, None) == zone::LIGHT_CONTAINMENT
         {
             if b.script.ends_with("CheckpointDoor") {
                 checkpoints.push(net_id);
