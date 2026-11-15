@@ -40,6 +40,7 @@ pub mod translation {
     pub const FALLDOWN: u8 = 6;
     pub const DECONTAMINATION: u8 = 8;
     pub const SCP173: u8 = 16;
+    pub const POCKET_DECAY: u8 = 7;
 }
 
 /// `HitboxType`.

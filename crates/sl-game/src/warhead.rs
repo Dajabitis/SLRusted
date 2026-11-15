@@ -17,10 +17,14 @@ pub const ACTIVATION_PANEL: &str = "AlphaWarheadActivationPanel";
 /// `WarheadScenarioType`, checked against schema.json.
 const START: u8 = 0;
 const RESUME: u8 = 1;
+/// `WarheadScenarioType.DeadmanSwitch`, from schema.json.
+const DEADMAN_SWITCH: u8 = 2;
 /// `SubtitleType`.
 const ENGAGED: u8 = 24;
 const CANCELLED: u8 = 25;
 const RESUMED: u8 = 26;
+/// `DeadMansSwitchAnnouncer.Subtitle`: `SubtitleType.DeadMansSwitch` in schema.json.
+pub const DEADMAN_ANNOUNCEMENT: u8 = 31;
 const INEVITABLE_TIME: f64 = 10.0;
 
 #[derive(Clone, Debug)]
@@ -53,6 +57,21 @@ impl Default for Config {
 struct Scenario {
     time: i32,
     additional: f64,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+struct DeadmanScenario {
+    time: i32,
+    additional: f64,
+}
+
+impl DeadmanScenario {
+    fn scenario(self) -> Scenario {
+        Scenario {
+            time: self.time,
+            additional: self.additional,
+        }
+    }
 }
 
 impl Scenario {
@@ -312,6 +331,7 @@ pub struct Warhead {
     template: ObjectTemplate,
     starts: Vec<Scenario>,
     resumes: Vec<Scenario>,
+    deadman: Option<Scenario>,
     scenario_id: u8,
     scenario_type: u8,
     started: f64,
@@ -343,6 +363,12 @@ impl Warhead {
         };
         let starts = read("StartScenarios")?;
         let resumes = read("ResumeScenarios")?;
+        let deadman = b
+            .settings
+            .get("DeadmanSwitchScenario")
+            .and_then(|v| serde_json::from_value::<DeadmanScenario>(v.clone()).ok())
+            .filter(|s| s.time > 0 && s.additional.is_finite() && s.additional >= 0.0)
+            .map(DeadmanScenario::scenario);
         let default_id = usize::try_from(b.settings.get("DefaultScenarioId")?.as_u64()?).ok()?;
         let id = starts
             .iter()
@@ -358,6 +384,7 @@ impl Warhead {
             template: template.clone(),
             starts,
             resumes,
+            deadman,
             scenario_id: id as u8,
             scenario_type: START,
             started: 0.0,
@@ -372,12 +399,13 @@ impl Warhead {
     }
 
     fn scenario(&self) -> Scenario {
-        let list = if self.scenario_type == START {
-            &self.starts
-        } else {
-            &self.resumes
-        };
-        list[usize::from(self.scenario_id)]
+        match self.scenario_type {
+            DEADMAN_SWITCH => self
+                .deadman
+                .unwrap_or(self.starts[usize::from(self.scenario_id)]),
+            RESUME => self.resumes[usize::from(self.scenario_id)],
+            _ => self.starts[usize::from(self.scenario_id)],
+        }
     }
 
     pub fn in_progress(&self) -> bool {
@@ -390,6 +418,14 @@ impl Warhead {
 
     pub fn detonated(&self) -> bool {
         self.detonated
+    }
+
+    pub fn deadman_started(&self) -> bool {
+        self.scenario_type == DEADMAN_SWITCH
+    }
+
+    pub fn deadman_available(&self) -> bool {
+        self.deadman.is_some()
     }
 
     pub fn kills(&self) -> Option<i32> {
@@ -442,15 +478,41 @@ impl Warhead {
             self.automatic_available = false;
         }
         self.sync(schema, world);
-        let kind = if self.scenario_type == START {
-            ENGAGED
-        } else {
-            RESUMED
+        let kind = match self.scenario_type {
+            DEADMAN_SWITCH => DEADMAN_ANNOUNCEMENT,
+            RESUME => RESUMED,
+            _ => ENGAGED,
         };
         self.events.push(Event::Subtitle(subtitle(
             kind,
             Some(&self.scenario().time.to_string()),
         )));
+        true
+    }
+
+    /// `DeadmanSwitch.StartWarhead`: select the extracted DMS duration, instant-prepare, start,
+    /// and lock the controller. Missing local DMS scenario data fails closed.
+    pub fn start_deadman(&mut self, schema: &Schema, world: &mut World, now: f64) -> bool {
+        if self.deadman.is_none() {
+            return false;
+        }
+        if self.scenario_type == DEADMAN_SWITCH {
+            return true;
+        }
+        if !now.is_finite() || now <= 0.0 || self.detonated {
+            return false;
+        }
+        self.started = 0.0;
+        self.cooldown_end = 0.0;
+        self.scenario_type = DEADMAN_SWITCH;
+        self.scenario_id = 0;
+        self.sync(schema, world);
+        self.locked = false;
+        if !self.start(schema, world, now, false) {
+            return false;
+        }
+        self.locked = true;
+        self.sync(schema, world);
         true
     }
 

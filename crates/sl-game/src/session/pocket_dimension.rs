@@ -1,0 +1,205 @@
+use sl_net::world::World;
+use sl_net::{ConnectionId, MirrorServer};
+
+use crate::damage::{DamageHandler, Outcome, translation};
+use crate::effects::Effect as Status;
+use crate::players::Players;
+use crate::session::Session;
+
+impl Session {
+    /// Register a scene PocketDimensionTeleport after its identity has been instantiated.
+    pub fn add_pocket_teleport(
+        &mut self,
+        net_id: u32,
+        _template: &sl_proto::ObjectTemplate,
+        position: [f32; 3],
+        _rotation: [f32; 4],
+        radius: f32,
+    ) {
+        self.pocket_dimension.add_teleport(net_id, position, radius);
+    }
+
+    pub fn remove_pocket_teleport(&mut self, net_id: u32) {
+        self.pocket_dimension.remove_teleport(net_id);
+    }
+
+    /// Register a spawned pickup already tracked by Searches after it enters Pocket.
+    pub fn add_pocket_item(
+        &mut self,
+        net_id: u32,
+        rarity: usize,
+        return_position: [f32; 3],
+        now: f64,
+    ) {
+        self.pocket_dimension
+            .add_item(net_id, rarity, return_position, now);
+    }
+
+    pub fn remove_pocket_item(&mut self, net_id: u32) {
+        self.pocket_dimension.remove_item(net_id);
+    }
+
+    /// Process `Scp106PocketItemManager.Update` recycle/return actions. The pickup position is
+    /// changed on the authoritative object; subsequent spawn snapshots carry the returned pose.
+    pub fn update_pocket_items(
+        &mut self,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Vec<crate::pocket_dimension::ItemAction> {
+        let actions = self.pocket_dimension.take_item_actions(now);
+        for action in &actions {
+            match *action {
+                crate::pocket_dimension::ItemAction::Warn { .. } => {}
+                crate::pocket_dimension::ItemAction::Destroy { net_id } => {
+                    world.destroy(server, net_id, now);
+                    self.pocket_dimension.remove_item(net_id);
+                }
+                crate::pocket_dimension::ItemAction::Return { net_id, position } => {
+                    if let Some(object) = world.get_mut(net_id) {
+                        object.position = position;
+                    }
+                    self.pocket_dimension.remove_item(net_id);
+                }
+            }
+        }
+        actions
+    }
+
+    /// Called by SCP-106's validated attack subroutine after the target receives its initial hit.
+    /// A target already carrying Corroding is captured on the next successful hit.
+    pub fn capture_in_pocket_dimension(
+        &mut self,
+        victim: ConnectionId,
+        pocket_position: [f32; 3],
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let Some(position) = self
+            .roles
+            .get(&victim)
+            .filter(|r| r.is_alive())
+            .map(|r| r.position)
+        else {
+            return false;
+        };
+        if !self.teleport(victim, pocket_position, server, now) {
+            return false;
+        }
+        self.pocket_dimension.capture(victim, position, now);
+        self.effects
+            .enable_until_disabled(victim, Status::PocketCorroding, now, players, world);
+        true
+    }
+
+    /// Process one trigger enter after checking the victim's role and active time.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pocket_dimension_trigger(
+        &mut self,
+        victim: ConnectionId,
+        teleport_id: u32,
+        debug: bool,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let Some(action) = self.pocket_dimension.trigger(
+            teleport_id,
+            self.warhead
+                .as_ref()
+                .is_some_and(crate::warhead::Warhead::detonated),
+            debug,
+        ) else {
+            return false;
+        };
+        match action {
+            crate::pocket_dimension::TriggerAction::Exit => {
+                let position = self
+                    .pocket_dimension
+                    .escaped(victim)
+                    .or_else(|| self.roles.get(&victim).map(|r| r.position));
+                let Some(position) = position else {
+                    return false;
+                };
+                let returned = self.teleport(victim, position, server, now);
+                if returned {
+                    self.effects
+                        .disable(victim, Status::PocketCorroding, players, world);
+                    self.effects
+                        .enable(victim, Status::Disabled, 10.0, now, players, world);
+                    self.effects.enable_until_disabled(
+                        victim,
+                        Status::Traumatized,
+                        now,
+                        players,
+                        world,
+                    );
+                }
+                returned
+            }
+            crate::pocket_dimension::TriggerAction::Kill => {
+                self.pocket_dimension.decayed(victim);
+                self.effects
+                    .disable(victim, Status::PocketCorroding, players, world);
+                self.kill(
+                    victim,
+                    &DamageHandler::universal(crate::damage::KILL, translation::POCKET_DECAY),
+                    players,
+                    world,
+                    server,
+                    now,
+                )
+            }
+        }
+    }
+
+    /// `PocketCorroding.OnTick`: escalating damage while the victim remains in Pocket.
+    pub fn update_pocket_dimension(
+        &mut self,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Vec<(ConnectionId, Outcome, f32)> {
+        let mut outcomes = Vec::new();
+        let positions: std::collections::HashMap<_, _> = self
+            .roles
+            .iter()
+            .filter_map(|(&conn, state)| {
+                (state.is_alive() && self.fpc.contains_key(&conn)).then_some((conn, state.position))
+            })
+            .collect();
+        let entries = self.pocket_dimension.trigger_entries(&positions);
+        for (victim, teleport_id) in entries {
+            if !self
+                .role_started_at
+                .get(&victim)
+                .is_some_and(|started| now - *started >= 1.0)
+            {
+                continue;
+            }
+            self.pocket_dimension_trigger(victim, teleport_id, false, players, world, server, now);
+        }
+        for (victim, amount) in self.pocket_dimension.take_damage_ticks(now) {
+            let (outcome, actual) = self.deal_damage(
+                victim,
+                DamageHandler::universal(amount, translation::POCKET_DECAY),
+                None,
+                players,
+                world,
+                server,
+                now,
+            );
+            if matches!(outcome, Outcome::Death) {
+                self.pocket_dimension.decayed(victim);
+                self.effects
+                    .disable(victim, Status::PocketCorroding, players, world);
+            }
+            outcomes.push((victim, outcome, actual));
+        }
+        outcomes
+    }
+}

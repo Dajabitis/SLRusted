@@ -8,7 +8,7 @@ use sl_proto::ObjectTemplate;
 
 use super::{Log, Session};
 use crate::damage::{DamageHandler, translation};
-use crate::decontamination::{Decontamination, Event, KILL_CHECK_INTERVAL, Status};
+use crate::decontamination::{AutoBroadcast, Decontamination, Event, KILL_CHECK_INTERVAL, Status};
 use crate::doors::{Doors, OpenerEvent, lock};
 use crate::effects::Effect;
 use crate::elevators::group;
@@ -41,6 +41,28 @@ impl Session {
         self.decontamination.as_ref()
     }
 
+    /// Supplies the game's `auto_decon_broadcast_*` setting and the `Broadcast` RPC target.
+    pub fn set_decontamination_broadcast(&mut self, config: AutoBroadcast) -> bool {
+        let Some(d) = &mut self.decontamination else {
+            return false;
+        };
+        d.set_auto_broadcast(config);
+        true
+    }
+
+    pub fn set_decontamination_time_offset(
+        &mut self,
+        value: f32,
+        world: &mut World,
+        now: f64,
+    ) -> bool {
+        let Some(d) = &mut self.decontamination else {
+            return false;
+        };
+        d.set_time_offset(&self.schema, world, value, now);
+        true
+    }
+
     /// `DecontaminationOverride = status` (the `decontamination` command). Returns false
     /// without a controller.
     pub fn set_decontamination_status(
@@ -70,11 +92,15 @@ impl Session {
         world: &mut World,
         doors: &mut Doors,
         now: f64,
+        simulation_dt: Option<f32>,
     ) {
         let Some(d) = &mut self.decontamination else {
             return;
         };
-        let events = d.update(&self.schema, world, now);
+        let events = match simulation_dt {
+            Some(dt) => d.update_with_delta(&self.schema, world, now, dt),
+            None => d.update(&self.schema, world, now),
+        };
         self.apply_decontamination(events, world, doors);
     }
 
@@ -86,9 +112,11 @@ impl Session {
         for event in &events {
             match event {
                 Event::Announce { .. } => {}
+                Event::Broadcast { .. } => {}
                 Event::Evacuate => doors
                     .trigger_event(world, OpenerEvent::DeconEvac, |p| rooms.zone_at(p, physics)),
                 Event::Finish => {
+                    doors.decontamination_finished(world);
                     doors.trigger_event(world, OpenerEvent::DeconFinish, |p| {
                         rooms.zone_at(p, physics)
                     });
@@ -172,6 +200,22 @@ impl Session {
                             server.send_packed(conn, &message, RELIABLE, now);
                         }
                     }
+                }
+                Event::Broadcast {
+                    net_id,
+                    component_index,
+                    text,
+                    duration,
+                } => {
+                    crate::newbroadcast::decontamination(
+                        world,
+                        server,
+                        net_id,
+                        component_index,
+                        &text,
+                        duration,
+                        now,
+                    );
                 }
                 Event::Evacuate => logs.push("LCZ decontamination: checkpoints open".into()),
                 Event::Finish => {

@@ -145,6 +145,7 @@ impl Session {
                     }
                 }
                 Event::Detonate => {
+                    self.searches.destroy_scp244_pickups(world, server, now);
                     let victims: Vec<_> = self
                         .roles
                         .iter()

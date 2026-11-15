@@ -97,7 +97,7 @@ and -106 their walk speed, SCP-096 its docile 4.2 m/s (the abilities that raise 
 ported). Simplifications: no slope limit; firearm and other
 effect speed/stamina penalties, crouch height and noclip permissions are not ported. Regenerate `roles.json`
 (`extract.py ... identities`) for the speeds and fall damage settings. Console commands:
-`forcestart` (`fs`), `forcewave <ntf|chaos|ntf-mini|chaos-mini>`, `decontamination <force|disable|enable>`, `warhead <start|cancel>`, `forceclass <player> <role>` (player: connection or player id from
+`forcestart` (`fs`), `forcewave <ntf|chaos|ntf-mini|chaos-mini>`, `decontamination <force|disable|enable>`, `decontamination time <offset seconds>`, `warhead <start|cancel>`, `forceclass <player> <role>` (player: connection or player id from
 `players`; role: name or number), `give <player> <item> [amount]` (item: `ItemType` name or
 number; ammo takes an amount, 30 by default), `tp <player> <to player>`, `tp <player> <x> <y> <z>`, `players`, `quit`. Starting loadouts (scientists, guards), selecting items,
 and doors opened by their buttons or panels with the keycard in hand (doors that need more deny
@@ -189,12 +189,12 @@ the scene, with cancellation cooldown, the final ten-second cutoff, subtitles, d
 blast doors, detonation damage and the shake RPC. Surface players survive except inside an
 elevator cabin; the round summary includes warhead kills. Detonation disables decontamination
 and resets all four reinforcement timers to 210 seconds. The `[warhead]` settings also support
-automatic start and locking. Deadman Switch and SCP-244 destruction remain unported.
+automatic start and locking. Deadman Switch now uses exhausted wave tokens, its extracted scenario, native SCP healing and late-join state sync. SCP-244 destruction remains unported.
 Generators now unlock, open, start, stop, decay progress and engage using the prefab timings.
 Engagement grants its original activating faction an objective reward while SCP-079 exists.
 SCP-079 recontainment, its announcements and the three-generator overcharge sequence remain unported.
 
-Not yet: airlock alarm lockdown integration, collection of other firearms,
+Not yet: SCP-079 control of airlock lockdown and door destruction, collection of other firearms,
 specialized SCP items, pickup physics, the Halloween lantern in
 lockers, spawns for SCP-079 cameras and pocket dimension escapes, workstation
 behaviour, the other SCPs' abilities, SCP-079, intercom and SCP voice abilities, the revolver,
@@ -322,3 +322,45 @@ Tests that need locally generated data are skipped when it is absent:
   Mirror's own messages, SyncVar and `SyncList` state, component safety bytes) byte for byte with the game's Mirror.dll (`tests/fixtures/mirror_vectors.json`).
 
 Print the layout for a seed: `cargo run -p sl-mapgen --example layout -- <seed>`.
+
+## Facility event settings
+
+Regenerate `data/world/identities.json` with `extract.py ... identities` after this update:
+Deadman Switch needs its prefab scenario; airlock lockdown needs its duration and cooldown.
+The data remains local and is not included in the repository.
+
+`[warhead]` accepts `dms_enabled` (true) and `dms_activation_time` (240 seconds).
+`[gameplay]` accepts `auto_decon_broadcast_enabled` (false),
+`auto_decon_broadcast_message` and `auto_decon_broadcast_time` (10 seconds).
+`decontamination time <seconds>` changes the controller's time offset and delays its next
+announcement by one simulation second. Native phase audio is played by the client.
+
+Airlocks react to warhead start/cancel and decontamination completion. Their server lockdown
+API sends the alarm RPC, locks both leaves temporarily and restores their complementary state.
+The stock LCZ airlock has no separate human alarm button; SCP-079 control is still pending.
+
+
+## Facility object port: current limits
+
+This update adds Intercom state/voice routing, workstation access and attachment requests,
+Tesla detection/timing/RPC/damage handling, room light initialization/blackout APIs, and a
+Coffee interaction API. Workstations and Intercom still need client acceptance tests; Intercom administrative mute is pending.
+Tesla exposes SCP-079/SCP-106 state hooks; those roles' complete ability pipelines are pending.
+Coffee has no active prefab in the current extracted map; its interaction is covered by an
+original test fixture. FacilitySoundtrack and AnnouncementSource mix/play audio on clients;
+their server inputs still require the remaining event integrations.
+
+Door health, ignored damage sources, destruction/repair SyncVars and collision changes are
+implemented as server APIs. Firearm/explosion damage routing to these APIs remains pending.
+Warhead detonation now removes SCP-244a/b pickups and cancels their active searches.
+
+SCP-914 currently has controls, cycle timing, door/sound events, player transport and basic
+inventory recipes. Dropped-pickup processing, special processor state changes, charge/ammo/
+attachment preservation and the complete per-setting player effects are **not complete**.
+Pocket Dimension has state/API groundwork and tests, but SCP-106 attack dispatch, exact exit
+trigger registration, item tracking/return synchronization and native exit selection are still
+pending. SCP termination CASSIE announcements are not implemented.
+
+Regenerate both `data/world/identities.json` (`extract.py ... identities`) and
+`data/world/items.json` (`extract.py ... items`) for the new settings/recipes. Generated game
+data stays local. See [STATUS.md](STATUS.md), section 5, for the remaining checklist.

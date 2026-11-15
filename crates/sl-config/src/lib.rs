@@ -62,6 +62,10 @@ keep_items_after_escaping = true
 cuffed_escape_changes_team = true
 # Turn the LCZ decontamination countdown off (disable_decontamination).
 disable_decontamination = false
+# Optional native decontamination broadcast (GameCore.ConfigFile).
+auto_decon_broadcast_enabled = false
+auto_decon_broadcast_message = "Light Containment Zone is being decontaminated"
+auto_decon_broadcast_time = 10
 # Permit standard door, locker and elevator interactions while detained.
 allow_disarmed_interaction = false
 # Stamina used per second of sprinting (stamina_balance_use).
@@ -103,6 +107,9 @@ isolate_zones_on_countdown = false
 # 0 disables the automatic countdown.
 auto_warhead_start_minutes = 0.0
 auto_warhead_lock = false
+# Deadman Switch begins after both primary factions exhaust their respawn tokens.
+dms_enabled = true
+dms_activation_time = 240.0
 
 [authentication]
 # Seconds a client has to authenticate (authentication_timeout).
@@ -200,6 +207,9 @@ pub struct Gameplay {
     pub keep_items_after_escaping: bool,
     pub cuffed_escape_changes_team: bool,
     pub disable_decontamination: bool,
+    pub auto_decon_broadcast_enabled: bool,
+    pub auto_decon_broadcast_message: String,
+    pub auto_decon_broadcast_time: u16,
     pub allow_disarmed_interaction: bool,
     pub stamina_balance_use: f32,
     pub stamina_balance_immunity: f32,
@@ -217,6 +227,9 @@ impl Default for Gameplay {
             keep_items_after_escaping: true,
             cuffed_escape_changes_team: true,
             disable_decontamination: false,
+            auto_decon_broadcast_enabled: false,
+            auto_decon_broadcast_message: "Light Containment Zone is being decontaminated".into(),
+            auto_decon_broadcast_time: 10,
             allow_disarmed_interaction: false,
             stamina_balance_use: 0.05,
             stamina_balance_immunity: 3.0,
@@ -338,6 +351,8 @@ pub struct Config {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Warhead {
+    pub dms_enabled: bool,
+    pub dms_activation_time: f64,
     pub warhead_tminus_start_duration: i32,
     pub warhead_cooldown: u32,
     pub open_doors_on_countdown: bool,
@@ -350,6 +365,8 @@ pub struct Warhead {
 impl Default for Warhead {
     fn default() -> Self {
         Self {
+            dms_enabled: true,
+            dms_activation_time: 240.0,
             warhead_tminus_start_duration: 90,
             warhead_cooldown: 40,
             open_doors_on_countdown: true,
@@ -382,6 +399,9 @@ impl Config {
     }
 
     fn validate(&self) -> Result<(), String> {
+        if !self.warhead.dms_activation_time.is_finite() || self.warhead.dms_activation_time < 0.0 {
+            return Err("warhead.dms_activation_time must be finite and nonnegative".into());
+        }
         if !self.warhead.auto_warhead_start_minutes.is_finite()
             || self.warhead.auto_warhead_start_minutes < 0.0
         {
@@ -439,6 +459,25 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn facility_options_load_defaults_overrides_and_reject_invalid_deadman_time() {
+        let c = Config::parse("[warhead]\ndms_enabled = false\ndms_activation_time = 123.0\n[gameplay]\nauto_decon_broadcast_enabled = true\nauto_decon_broadcast_message = \"Evacuate\"\nauto_decon_broadcast_time = 15", "facility").unwrap();
+        assert!(!c.warhead.dms_enabled);
+        assert_eq!(c.warhead.dms_activation_time, 123.0);
+        assert!(c.gameplay.auto_decon_broadcast_enabled);
+        assert_eq!(c.gameplay.auto_decon_broadcast_message, "Evacuate");
+        assert_eq!(c.gameplay.auto_decon_broadcast_time, 15);
+        for value in ["nan", "inf", "-1.0"] {
+            assert!(
+                Config::parse(
+                    &format!("[warhead]\ndms_activation_time = {value}"),
+                    "facility"
+                )
+                .is_err()
+            );
+        }
+    }
 
     #[test]
     fn warhead_options_preserve_native_defaults_and_validate_auto_start() {
