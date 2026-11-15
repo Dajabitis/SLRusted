@@ -13,7 +13,7 @@ use crate::damage::{DamageHandler, Outcome, translation};
 use crate::effects::Effect as Status;
 use crate::motor::{
     Capsule, Follow, OVERRIDE_COOLDOWN, Stamina, StaminaSettings, Vertical, follow,
-    state as movement,
+    state as movement, sweep,
 };
 use crate::players::Players;
 use crate::roles::is_human;
@@ -172,8 +172,13 @@ impl Session {
                         f32::INFINITY
                     };
                     let result = if stats.standard_movement {
-                        follow(position, target, max_speed, limit, dt, |a, b| {
-                            physics.linecast(a, b, solid)
+                        let step = capsule.step_offset(rise, stats.speeds.jump);
+                        follow(position, target, max_speed, limit, dt, |from, to| {
+                            sweep(from, to, &capsule, step, |o, dir, max| {
+                                physics
+                                    .sphere_cast(o, capsule.radius, dir, max, solid)
+                                    .map(|h| (h.distance, h.normal))
+                            })
                         })
                     } else if rise.abs() >= limit || !target.iter().all(|v| v.is_finite()) {
                         Follow::Rejected

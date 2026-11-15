@@ -214,6 +214,47 @@ fn server_motor_on_the_facility() {
         "stands at {ground}, spawnpoint {}",
         spawn[1]
     );
+    // Walking 1 m where nothing is in the way: no corrections, the server keeps up.
+    let open = (0..16)
+        .map(|k| {
+            let a = k as f32 * std::f32::consts::PI / 8.0;
+            [a.cos(), 0.0, a.sin()]
+        })
+        .find(|d| {
+            [-0.5f32, 0.0, 0.5].iter().all(|h| {
+                physics
+                    .raycast([spawn[0], ground + h, spawn[2]], *d, 2.0, mask)
+                    .is_none()
+            })
+        });
+    if let Some(d) = open {
+        let start = session.role(1).unwrap().position;
+        let mut corrections = 0;
+        for i in 1..=8 {
+            let k = 0.125 * i as f32;
+            send(
+                &mut session,
+                state::WALKING,
+                Some([start[0] + d[0] * k, start[1], start[2] + d[2] * k]),
+            );
+            let out = step(&mut session, &mut server, &mut world, &mut now, 1.0 / 30.0);
+            corrections += ids(&out, OVERRIDE).len();
+        }
+        for _ in 0..10 {
+            step(&mut session, &mut server, &mut world, &mut now, 1.0 / 30.0);
+        }
+        let end = session.role(1).unwrap().position;
+        let walked = ((end[0] - start[0]).powi(2) + (end[2] - start[2]).powi(2)).sqrt();
+        assert_eq!(corrections, 0, "walking in the open was corrected");
+        assert!((walked - 1.0).abs() < 0.1, "walked {walked}");
+        assert!(session.teleport(1, spawn, &mut server, now));
+        for _ in 0..90 {
+            step(&mut session, &mut server, &mut world, &mut now, 1.0 / 60.0);
+        }
+    } else {
+        eprintln!("no open direction at this spawnpoint");
+    }
+
     // The jump bit: up about 0.6 m (4.9 m/s), then back on the floor.
     let jump = SyncData {
         movement_state: state::WALKING,

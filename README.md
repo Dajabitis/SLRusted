@@ -88,8 +88,9 @@ civilians), regenerates after a second and turns an exhausted sprint into walkin
 damage and `FpcFallDamageMessage`. The height is the server's: it falls with gravity, jumps when
 the client sends the jump bit, stands on what a sphere cast finds below the capsule and steps up
 as far as the controller's step offset allows; a client more than the jump speed above or below
-is overridden. Simplifications: no `CharacterController` sweep (a linecast at the capsule's
-center, no slope limit), SCP movement modules are checked only vertically; firearm and other
+is overridden. Walls stop the capsule a skin width short (sphere casts of its end spheres, the
+lower one above the step offset) and it slides along them. Simplifications: no slope limit, SCP
+movement modules are checked only vertically; firearm and other
 effect speed/stamina penalties, crouch height and noclip permissions are not ported. Regenerate `roles.json`
 (`extract.py ... identities`) for the speeds and fall damage settings. Console commands:
 `forcestart` (`fs`), `forcewave <ntf|chaos|ntf-mini|chaos-mini>`, `decontamination <force|disable|enable>`, `warhead <start|cancel>`, `forceclass <player> <role>` (player: connection or player id from

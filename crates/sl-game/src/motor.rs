@@ -233,14 +233,15 @@ pub enum Follow {
 /// `FpcMotor.DesiredMove` and `GetFrameMove` on the server: the server's position `current`
 /// moves toward the client's `target` by at most `max_speed * dt` horizontally, unless the
 /// target is farther than `max_speed + 0.5` m, rises or drops more than allowed (the jump speed
-/// or the current fall speed), or `blocked` (a wall between the two positions).
+/// or the current fall speed). `sweep` moves the capsule from one position toward another and
+/// returns where it ends (`CharacterController.Move` against walls, see `sweep`).
 pub fn follow(
     current: Vec3,
     target: Vec3,
     max_speed: f32,
     vertical_limit: f32,
     dt: f32,
-    blocked: impl Fn(Vec3, Vec3) -> bool,
+    sweep: impl Fn(Vec3, Vec3) -> Vec3,
 ) -> Follow {
     if !target.iter().all(|v| v.is_finite()) {
         return Follow::Rejected;
@@ -260,10 +261,61 @@ pub fn follow(
     }
     let step = (max_speed * dt).min(horizontal) / horizontal;
     let next = [current[0] + dx * step, current[1], current[2] + dz * step];
-    if blocked(current, next) {
-        return Follow::Moved(current);
+    Follow::Moved(sweep(current, next))
+}
+
+/// How many times a horizontal move slides along what it hits.
+const SLIDE_ITERATIONS: usize = 3;
+
+/// The horizontal part of `CharacterController.Move`: the capsule centered at `from` moves
+/// toward `to` (same height), stopping a skin width short of what it hits and sliding along it.
+/// `cast` sweeps a sphere of the capsule's radius from an origin along a direction within a
+/// distance and returns the hit distance and normal. The lowest sphere is swept from the step
+/// offset up, so steps and the floor do not stop the move (the vertical step climbs them).
+pub fn sweep(
+    from: Vec3,
+    to: Vec3,
+    capsule: &Capsule,
+    step_offset: f32,
+    cast: impl Fn(Vec3, Vec3, f32) -> Option<(f32, Vec3)>,
+) -> Vec3 {
+    let half = capsule.half();
+    let mut p = from;
+    let mut d = [to[0] - from[0], 0.0, to[2] - from[2]];
+    for _ in 0..SLIDE_ITERATIONS {
+        let dist = (d[0] * d[0] + d[2] * d[2]).sqrt();
+        if dist < 1e-5 {
+            break;
+        }
+        let dir = [d[0] / dist, 0.0, d[2] / dist];
+        let low = (step_offset).min(2.0 * half);
+        let origins = [[p[0], p[1] - half + low, p[2]], [p[0], p[1] + half, p[2]]];
+        let hit = origins
+            .iter()
+            .filter_map(|&o| cast(o, dir, dist + capsule.skin_width))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((t, normal)) = hit else {
+            p = [p[0] + d[0], p[1], p[2] + d[2]];
+            break;
+        };
+        let travel = (t - capsule.skin_width).clamp(0.0, dist);
+        p = [p[0] + dir[0] * travel, p[1], p[2] + dir[2] * travel];
+        // Slide: what is left, without its part into the surface (horizontally).
+        let n_len = (normal[0] * normal[0] + normal[2] * normal[2]).sqrt();
+        let left = dist - travel;
+        if n_len < 1e-5 || left < 1e-5 {
+            break;
+        }
+        let n = [normal[0] / n_len, 0.0, normal[2] / n_len];
+        let rest = [dir[0] * left, 0.0, dir[2] * left];
+        let into = rest[0] * n[0] + rest[2] * n[2];
+        d = if into < 0.0 {
+            [rest[0] - n[0] * into, 0.0, rest[2] - n[2] * into]
+        } else {
+            rest
+        };
     }
-    Follow::Moved(next)
+    p
 }
 
 /// A role's `CharacterController` (`CharacterControllerSettingsPreset`).
@@ -500,7 +552,7 @@ mod tests {
 
     #[test]
     fn follows_at_the_role_speed_and_rejects_jumps() {
-        let open = |_: Vec3, _: Vec3| false;
+        let open = |_: Vec3, to: Vec3| to;
         // 1 m away, 3.9 m/s for 0.1 s: 0.39 m; the height stays the server's.
         let Follow::Moved(p) = follow([0.0; 3], [1.0, 0.2, 0.0], 3.9, 4.9, 0.1, open) else {
             panic!("rejected");
@@ -530,8 +582,43 @@ mod tests {
         );
         // A wall stops the server's copy, so the client falls behind and gets corrected.
         assert_eq!(
-            follow([0.0; 3], [1.0, 0.0, 0.0], 3.9, 4.9, 0.1, |_, _| true),
+            follow([0.0; 3], [1.0, 0.0, 0.0], 3.9, 4.9, 0.1, |from, _| from),
             Follow::Moved([0.0; 3])
+        );
+    }
+
+    /// A wall: the plane x = `x` facing -x, as a sphere cast of the capsule's radius sees it.
+    fn wall_at(x: f32) -> impl Fn(Vec3, Vec3, f32) -> Option<(f32, Vec3)> {
+        move |o: Vec3, dir: Vec3, max: f32| {
+            if dir[0] <= 0.0 {
+                return None;
+            }
+            let t = (x - CAPSULE.radius - o[0]) / dir[0];
+            (t >= 0.0 && t <= max).then_some((t, [-1.0, 0.0, 0.0]))
+        }
+    }
+
+    #[test]
+    fn the_capsule_stops_at_walls_and_slides_along_them() {
+        let free = |_: Vec3, _: Vec3, _: f32| None;
+        assert_eq!(
+            sweep([0.0; 3], [1.0, 0.0, 1.0], &CAPSULE, 0.22, free),
+            [1.0, 0.0, 1.0]
+        );
+        // Straight into a wall 1 m away: stops a skin width before the capsule touches it.
+        let p = sweep([0.0; 3], [2.0, 0.0, 0.0], &CAPSULE, 0.22, wall_at(1.0));
+        assert!((p[0] - (1.0 - 0.36 - 0.06)).abs() < 1e-4, "{p:?}");
+        // Diagonally along it: the x part stops, the z part goes on.
+        let p = sweep(
+            [0.5, 0.0, 0.0],
+            [0.9, 0.0, 0.4],
+            &CAPSULE,
+            0.22,
+            wall_at(1.0),
+        );
+        assert!(
+            p[0] <= 1.0 - 0.36 + 1e-4 && (p[2] - 0.4).abs() < 0.1,
+            "{p:?}"
         );
     }
 
