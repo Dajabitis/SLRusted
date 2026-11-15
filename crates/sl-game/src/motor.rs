@@ -3,9 +3,10 @@
 //! a player follow the position the client sends, and `FpcMotor.UpdateGrounded`'s fall damage.
 //!
 //! The original moves a `CharacterController` toward the received position every frame. Here the
-//! server's position follows the received one at the role's speed, stops at walls (a linecast at
-//! the capsule's center) and takes the received height; grounding is a sphere cast below the
-//! capsule.
+//! server's position follows the received one horizontally at the role's speed and stops at walls
+//! (a linecast at the capsule's center); vertically it falls with gravity, jumps when the client
+//! asks to and stands on what a sphere cast below the capsule finds, stepping up as far as the
+//! controller's step offset allows.
 
 use serde::Deserialize;
 use sl_mapgen::curve::AnimationCurve;
@@ -29,9 +30,11 @@ const MIN_MOVE_DIFF: f32 = 0.03;
 const MOVE_TOLERANCE: f32 = 0.5;
 /// `FpcMotor.PositionOverrideCooldown`.
 pub const OVERRIDE_COOLDOWN: f64 = 0.4;
-/// How far below the capsule's lowest sphere the ground still counts (the character
-/// controller's skin and the step it snaps down).
-const GROUND_DISTANCE: f32 = 0.15;
+/// `FpcJumpController.StickToGroundForce`: the downward speed of a grounded controller.
+const STICK_TO_GROUND: f32 = 10.0;
+/// `FpcMotor.JumpToStepOffsetRatio` and `StepDiffMultiplier`.
+const JUMP_TO_STEP_OFFSET: f32 = 0.35;
+const STEP_DIFF_MULTIPLIER: f32 = 1.6;
 
 /// A `FallDamageSettings` asset.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
@@ -251,53 +254,149 @@ pub fn follow(
     if horizontal - MOVE_TOLERANCE >= max_speed || dy.abs() >= vertical_limit {
         return Follow::Rejected;
     }
+    // The server's DesiredMove has no height: gravity, jumps and the ground decide it.
     if horizontal < MIN_MOVE_DIFF {
-        return Follow::Moved([current[0], target[1], current[2]]);
+        return Follow::Moved(current);
     }
     let step = (max_speed * dt).min(horizontal) / horizontal;
-    let next = [current[0] + dx * step, target[1], current[2] + dz * step];
+    let next = [current[0] + dx * step, current[1], current[2] + dz * step];
     if blocked(current, next) {
         return Follow::Moved(current);
     }
     Follow::Moved(next)
 }
 
-/// Fall tracking between two groundings (`_maxFallSpeed`).
+/// A role's `CharacterController` (`CharacterControllerSettingsPreset`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Capsule {
+    pub radius: f32,
+    pub height: f32,
+    pub step_offset: f32,
+    pub skin_width: f32,
+}
+
+impl Capsule {
+    /// From the capsule's center to the center of its lowest (and highest) sphere.
+    fn half(&self) -> f32 {
+        (self.height / 2.0 - self.radius).max(0.0)
+    }
+
+    /// `FpcMotor.DesiredMove` on the server: the step offset grows while the client is above
+    /// the server's position, up to the height.
+    pub fn step_offset(&self, target_rise: f32, jump_speed: f32) -> f32 {
+        let extra =
+            (target_rise * STEP_DIFF_MULTIPLIER).clamp(0.0, JUMP_TO_STEP_OFFSET * jump_speed);
+        (self.step_offset + extra).min(self.height)
+    }
+}
+
+/// The vertical motion of the server's character controller: `MoveDirection.y`, grounding and
+/// `_maxFallSpeed` (`FpcMotor.UpdateGrounded` and `UpdateFloating`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Fall {
-    /// The highest point since the player left the ground.
-    apex: Option<f32>,
+pub struct Vertical {
+    pub velocity: f32,
+    pub grounded: bool,
+    max_fall: f32,
+    /// `FpcJumpController.WantsToJump`: the client sent the jump bit.
+    pub wants_jump: bool,
 }
 
-impl Fall {
-    /// Forget the current fall (the server moved the player).
+/// What a vertical step did.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VerticalStep {
+    pub y: f32,
+    /// The highest fall speed of a fall that just ended.
+    pub landed: Option<f32>,
+    /// A jump started this frame.
+    pub jumped: bool,
+}
+
+impl Vertical {
+    /// Forget the motion (the server moved the player): it falls until it finds the ground.
     pub fn reset(&mut self) {
-        self.apex = None;
+        *self = Self::default();
     }
 
-    /// The speed a fall from the highest point to `y` reaches (gravity is constant, so this is
-    /// what the motor's integration ends with).
-    pub fn speed(&self, y: f32) -> f32 {
-        self.apex
-            .map_or(0.0, |apex| (2.0 * GRAVITY * (apex - y).max(0.0)).sqrt())
+    /// `|MoveDirection.y|`, what the received height may differ by beyond the jump speed.
+    pub fn speed(&self) -> f32 {
+        self.velocity.abs()
     }
 
-    /// One frame at height `y`: the landing speed when the player touches the ground again.
-    pub fn update(&mut self, y: f32, grounded: bool) -> Option<f32> {
-        if grounded {
-            let speed = self.apex.map(|_| self.speed(y));
-            self.apex = None;
-            return speed;
+    /// One frame of a capsule centered at `position` (already moved horizontally). `cast`
+    /// sweeps a sphere of the capsule's radius from an origin (the center of an end sphere) up
+    /// (`1.0`) or down (`-1.0`) and returns the distance to the first surface.
+    pub fn step(
+        &mut self,
+        position: Vec3,
+        capsule: &Capsule,
+        step_offset: f32,
+        jump_speed: f32,
+        dt: f32,
+        cast: impl Fn(Vec3, f32, f32) -> Option<f32>,
+    ) -> VerticalStep {
+        let half = capsule.half();
+        let mut out = VerticalStep {
+            y: position[1],
+            landed: None,
+            jumped: false,
+        };
+        if self.grounded {
+            // FpcJumpController.ProcessJump.
+            if self.wants_jump && jump_speed > 0.0 {
+                self.wants_jump = false;
+                self.grounded = false;
+                self.velocity = jump_speed;
+                out.jumped = true;
+            } else {
+                self.wants_jump = false;
+                // Move with the stick-to-ground speed: the ground below (or a step up to the
+                // step offset) keeps it grounded.
+                let origin = [position[0], position[1] - half + step_offset, position[2]];
+                let reach = step_offset + STICK_TO_GROUND * dt + capsule.skin_width;
+                if let Some(t) = cast(origin, -1.0, reach) {
+                    out.y = origin[1] - t + half;
+                    self.velocity = 0.0;
+                    return out;
+                }
+                // Walked off a ledge: the vertical speed starts from zero.
+                self.grounded = false;
+                self.velocity = 0.0;
+            }
         }
-        self.apex = Some(self.apex.map_or(y, |a| a.max(y)));
-        None
+        // UpdateFloating: half the gravity before the move, half after.
+        let half_g = 0.5 * dt * GRAVITY;
+        self.velocity -= half_g;
+        let dy = self.velocity * dt;
+        if dy < 0.0 {
+            let bottom = [position[0], position[1] - half, position[2]];
+            match cast(bottom, -1.0, capsule.skin_width - dy) {
+                Some(t) => {
+                    out.y = position[1] - t;
+                    self.velocity -= half_g;
+                    let speed = self.max_fall.max(-self.velocity);
+                    self.max_fall = 0.0;
+                    self.velocity = 0.0;
+                    self.grounded = true;
+                    out.landed = Some(speed);
+                    return out;
+                }
+                None => out.y = position[1] + dy,
+            }
+        } else if dy > 0.0 {
+            let top = [position[0], position[1] + half, position[2]];
+            match cast(top, 1.0, dy) {
+                // A ceiling stops the rise.
+                Some(t) => {
+                    out.y = position[1] + t;
+                    self.velocity = 0.0;
+                }
+                None => out.y = position[1] + dy,
+            }
+        }
+        self.velocity -= half_g;
+        self.max_fall = self.max_fall.max(-self.velocity);
+        out
     }
-}
-
-/// The sphere cast that decides whether a capsule centered at `position` stands on something:
-/// origin, radius and distance.
-pub fn ground_probe(position: Vec3, radius: f32, height: f32) -> (Vec3, f32, f32) {
-    (position, radius, height / 2.0 - radius + GROUND_DISTANCE)
 }
 
 #[cfg(test)]
@@ -402,15 +501,19 @@ mod tests {
     #[test]
     fn follows_at_the_role_speed_and_rejects_jumps() {
         let open = |_: Vec3, _: Vec3| false;
-        // 1 m away, 3.9 m/s for 0.1 s: 0.39 m.
+        // 1 m away, 3.9 m/s for 0.1 s: 0.39 m; the height stays the server's.
         let Follow::Moved(p) = follow([0.0; 3], [1.0, 0.2, 0.0], 3.9, 4.9, 0.1, open) else {
             panic!("rejected");
         };
-        assert!((p[0] - 0.39).abs() < 1e-5 && p[1] == 0.2);
+        assert!((p[0] - 0.39).abs() < 1e-5 && p[1] == 0.0);
         // Close enough to take as is.
         assert_eq!(
             follow([0.0; 3], [0.2, 0.0, 0.0], 3.9, 4.9, 0.1, open),
             Follow::Moved([0.2, 0.0, 0.0])
+        );
+        assert_eq!(
+            follow([0.0; 3], [0.01, 3.0, 0.0], 3.9, 4.9, 0.1, open),
+            Follow::Moved([0.0; 3])
         );
         // 4.4 m or more is too far for 3.9 m/s.
         assert_eq!(
@@ -432,24 +535,154 @@ mod tests {
         );
     }
 
+    const CAPSULE: Capsule = Capsule {
+        radius: 0.36,
+        height: 1.8,
+        step_offset: 0.22,
+        skin_width: 0.06,
+    };
+
+    /// A floor at `floor` (the capsule's end sphere touches it when its center is `half` above)
+    /// and a ceiling at `ceiling`.
+    fn room(floor: f32, ceiling: f32) -> impl Fn(Vec3, f32, f32) -> Option<f32> {
+        move |o: Vec3, dir: f32, max: f32| {
+            let t = if dir < 0.0 {
+                o[1] - CAPSULE.radius - floor
+            } else {
+                ceiling - CAPSULE.radius - o[1]
+            };
+            (t >= 0.0 && t <= max).then_some(t)
+        }
+    }
+
+    /// Steps until grounded: the frames, the height and the landing speed.
+    fn fall(v: &mut Vertical, mut y: f32, floor: f32, jump: f32) -> (usize, f32, Option<f32>) {
+        let cast = room(floor, 100.0);
+        for frame in 1..2000 {
+            let s = v.step(
+                [0.0, y, 0.0],
+                &CAPSULE,
+                CAPSULE.step_offset,
+                jump,
+                1.0 / 60.0,
+                &cast,
+            );
+            y = s.y;
+            if s.landed.is_some() {
+                return (frame, y, s.landed);
+            }
+        }
+        (0, y, None)
+    }
+
     #[test]
-    fn landing_speed_and_fall_damage() {
-        let mut fall = Fall::default();
-        assert_eq!(fall.update(10.0, true), None);
-        // A jump: up 0.6 m, back down to the same floor.
-        fall.update(10.0, false);
-        fall.update(10.6, false);
-        let jump = fall.update(10.0, true).unwrap();
-        assert!((jump - (2.0f32 * GRAVITY * 0.6).sqrt()).abs() < 1e-4);
-        assert_eq!(HUMAN_FALL.on_landing(jump, 10.0), None);
-        // 10 m down: 19.8 m/s, 5.3 over the minimum.
-        fall.update(20.0, false);
-        let speed = fall.update(10.0, true).unwrap();
-        assert!((speed - 19.799).abs() < 1e-2);
+    fn gravity_lands_on_the_floor_with_the_fall_speed() {
+        // Standing on the floor: the center is half the height above it.
+        let half = CAPSULE.height / 2.0;
+        let mut v = Vertical::default();
+        // 10 m above the floor: about 1.01 s, 19.8 m/s.
+        let (frames, y, landed) = fall(&mut v, 10.0 + half, 0.0, 4.9);
+        assert!((58..=62).contains(&frames), "{frames}");
+        assert!((y - half).abs() < 1e-4, "{y}");
+        let speed = landed.unwrap();
+        assert!(
+            (speed - (2.0 * GRAVITY * 10.0f32).sqrt()).abs() < 0.4,
+            "{speed}"
+        );
+        assert!(v.grounded);
         let damage = HUMAN_FALL.on_landing(speed, 10.0).unwrap();
-        assert!((damage - ((speed - 14.5).powf(0.8) * 31.4 + 10.0)).abs() < 1e-3);
-        assert!(damage > 100.0);
+        assert!(damage > 100.0, "{damage}");
         // Spawn immunity.
         assert_eq!(HUMAN_FALL.on_landing(speed, 2.0), None);
+        // Grounded, it stays on the floor and steps up a 0.2 m step.
+        let floor = room(0.0, 100.0);
+        let s = v.step(
+            [0.0, half, 0.0],
+            &CAPSULE,
+            CAPSULE.step_offset,
+            4.9,
+            1.0 / 60.0,
+            &floor,
+        );
+        assert_eq!((s.y, s.landed, v.grounded), (half, None, true));
+        let step = room(0.2, 100.0);
+        let s = v.step(
+            [0.0, half, 0.0],
+            &CAPSULE,
+            CAPSULE.step_offset,
+            4.9,
+            1.0 / 60.0,
+            &step,
+        );
+        assert!((s.y - (half + 0.2)).abs() < 1e-4 && v.grounded);
+    }
+
+    #[test]
+    fn a_jump_needs_the_ground_and_a_ceiling_stops_it() {
+        // Standing on the floor: the center is half the height above it.
+        let half = CAPSULE.height / 2.0;
+        let mut v = Vertical {
+            grounded: true,
+            wants_jump: true,
+            ..Default::default()
+        };
+        let cast = room(0.0, 100.0);
+        let s = v.step(
+            [0.0, half, 0.0],
+            &CAPSULE,
+            CAPSULE.step_offset,
+            4.9,
+            1.0 / 60.0,
+            &cast,
+        );
+        assert!(s.jumped && !v.grounded && v.velocity > 4.0);
+        // The jump peaks at v^2 / 2g = 0.61 m and lands at about 4.9 m/s, under any damage.
+        let (_, y, landed) = fall(&mut v, s.y, 0.0, 4.9);
+        assert!((y - half).abs() < 1e-4);
+        assert!((landed.unwrap() - 4.9).abs() < 0.4);
+        assert_eq!(HUMAN_FALL.on_landing(landed.unwrap(), 10.0), None);
+        // In the air a jump request waits for the ground.
+        let mut v = Vertical {
+            wants_jump: true,
+            ..Default::default()
+        };
+        let s = v.step(
+            [0.0, 5.0, 0.0],
+            &CAPSULE,
+            CAPSULE.step_offset,
+            4.9,
+            1.0 / 60.0,
+            &cast,
+        );
+        assert!(!s.jumped && v.velocity < 0.0);
+        // A low ceiling: the rise stops under it.
+        let mut v = Vertical {
+            grounded: true,
+            wants_jump: true,
+            ..Default::default()
+        };
+        let low = room(0.0, CAPSULE.height + 0.05);
+        let mut y = half;
+        for _ in 0..10 {
+            y = v
+                .step(
+                    [0.0, y, 0.0],
+                    &CAPSULE,
+                    CAPSULE.step_offset,
+                    4.9,
+                    1.0 / 60.0,
+                    &low,
+                )
+                .y;
+        }
+        assert!(y <= half + 0.05 + 1e-4, "{y}");
+    }
+
+    #[test]
+    fn step_offset_grows_toward_a_higher_client() {
+        assert_eq!(CAPSULE.step_offset(0.0, 4.9), 0.22);
+        assert!((CAPSULE.step_offset(0.5, 4.9) - (0.22 + 0.8)).abs() < 1e-5);
+        // 0.22 + 0.35 * 4.9 is above the height.
+        assert_eq!(CAPSULE.step_offset(5.0, 4.9), CAPSULE.height);
     }
 }

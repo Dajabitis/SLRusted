@@ -122,6 +122,9 @@ def _movement(ex, obj, ref) -> dict | None:
         cc_tree = ex.typetree(cc, ex.script_name(cc)) or {}
         out["radius"] = cc_tree.get("Radius", 0.5)
         out["height"] = cc_tree.get("Height", 2.5)
+        out["step_offset"] = cc_tree.get("StepOffset", 0.3)
+        out["slope_limit"] = cc_tree.get("SlopeLimit", 45.0)
+        out["skin_width"] = cc_tree.get("SkinWidth", 0.08)
     out["hitboxes"] = _hitboxes(ex, reader, tree.get("CharacterModelTemplate"))
     return out
 

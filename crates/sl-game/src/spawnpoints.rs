@@ -84,6 +84,11 @@ pub struct MovementData {
     pub radius: f32,
     #[serde(default = "default_height")]
     pub height: f32,
+    /// `CharacterControllerSettingsPreset.StepOffset` and `SkinWidth`.
+    #[serde(default = "default_step_offset")]
+    pub step_offset: f32,
+    #[serde(default = "default_skin_width")]
+    pub skin_width: f32,
     /// `CharacterModel.Hitboxes`: the `HitboxType` of each.
     #[serde(default)]
     pub hitboxes: Vec<u8>,
@@ -95,6 +100,15 @@ fn default_radius() -> f32 {
 
 fn default_height() -> f32 {
     2.5
+}
+
+/// `CharacterControllerSettingsPreset` defaults.
+fn default_step_offset() -> f32 {
+    0.3
+}
+
+fn default_skin_width() -> f32 {
+    0.08
 }
 
 /// A role's ragdoll prefab and the Transform offset it is spawned with.
@@ -153,6 +167,8 @@ pub struct RoleStats {
     /// The character controller.
     pub radius: f32,
     pub height: f32,
+    pub step_offset: f32,
+    pub skin_width: f32,
     /// SCP armor efficacy (every hitbox).
     pub armor: Option<i32>,
     /// The index in `CharacterModel.Hitboxes` of the first hitbox of each `HitboxType` (body,
@@ -445,6 +461,8 @@ impl RoleSpawnpoints {
                     hume_shield,
                     radius: r.movement.as_ref().map_or(0.36, |m| m.radius),
                     height: r.movement.as_ref().map_or(1.8, |m| m.height),
+                    step_offset: r.movement.as_ref().map_or(0.3, |m| m.step_offset),
+                    skin_width: r.movement.as_ref().map_or(0.08, |m| m.skin_width),
                     armor: r.armor_efficacy,
                     hitbox_index: std::array::from_fn(|t| {
                         r.movement

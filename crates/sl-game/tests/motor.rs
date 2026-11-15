@@ -203,6 +203,53 @@ fn server_motor_on_the_facility() {
     }
     assert!(overrides > 0, "no position override");
 
+    // Back at the spawnpoint the server's copy settles on the floor.
+    assert!(session.teleport(1, spawn, &mut server, now));
+    for _ in 0..90 {
+        step(&mut session, &mut server, &mut world, &mut now, 1.0 / 60.0);
+    }
+    let ground = session.role(1).unwrap().position[1];
+    assert!(
+        (ground - spawn[1]).abs() < 1.5,
+        "stands at {ground}, spawnpoint {}",
+        spawn[1]
+    );
+    // The jump bit: up about 0.6 m (4.9 m/s), then back on the floor.
+    let jump = SyncData {
+        movement_state: state::WALKING,
+        position: None,
+        rotation: None,
+        custom: true,
+    };
+    let mut w = NetworkWriter::new();
+    jump.write(&mut w);
+    assert!(session.on_fpc_from_client(1, w.as_bytes()));
+    let mut peak = ground;
+    for _ in 0..90 {
+        step(&mut session, &mut server, &mut world, &mut now, 1.0 / 60.0);
+        peak = peak.max(session.role(1).unwrap().position[1]);
+    }
+    assert!(
+        (peak - ground - 0.61).abs() < 0.15,
+        "jump peak {}",
+        peak - ground
+    );
+    assert!((session.role(1).unwrap().position[1] - ground).abs() < 0.05);
+    // Flying: a client 6 m up is overridden and the server's copy stays on the floor.
+    let mut overrides = 0;
+    for _ in 0..30 {
+        let up = session.role(1).unwrap().position;
+        send(
+            &mut session,
+            state::WALKING,
+            Some([up[0], ground + 6.0, up[2]]),
+        );
+        let out = step(&mut session, &mut server, &mut world, &mut now, 1.0 / 30.0);
+        overrides += ids(&out, OVERRIDE).len();
+    }
+    assert!(overrides > 0, "no override for a flying client");
+    assert!((session.role(1).unwrap().position[1] - ground).abs() < 0.05);
+
     // A long fall: from 8 m above the spawnpoint, 17.7 m/s at the ground, 3.2 m/s over the
     // human minimum: (3.2^0.8) * 31.4 + 10 = 90 damage.
     let top = [spawn[0], spawn[1] + 8.0, spawn[2]];

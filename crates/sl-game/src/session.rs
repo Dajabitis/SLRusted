@@ -1104,7 +1104,7 @@ impl Session {
             return false;
         };
         if let Some(motor) = self.motors.get_mut(&conn) {
-            motor.receive(data.movement_state, data.position);
+            motor.receive(data.movement_state, data.position, data.custom);
             if let Some((h, v)) = data.rotation {
                 state.rot_h = h;
                 state.rot_v = v;
