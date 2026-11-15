@@ -81,8 +81,25 @@ scene objects, the networked objects of the rooms and the room connectors (doors
 windows, workstations...), the host player, joining players and their authentication, and the
 player list title (`--title`, red "SL: Rusted" by default), the lobby countdown and the round
 start (`forcestart` in the console), round start roles for humans (Class-D, guards, scientists)
-with their spawnpoints, role sync, player stats (health...), and movement relay between players
-(client positions are trusted; the server-side motor is not ported). The server console runs
+with their spawnpoints, role sync, player stats (health...), and movement relay between players.
+The server keeps its own copy of each player's movement: it follows the client's position at the
+role's speed (humans), stops at walls and overrides the client's position when it gets too far
+ahead (`FpcPositionOverrideMessage`, 0.4 s cooldown); stamina drains while sprinting (0.05/s after
+the 3 s spawn immunity, none while Invigorated, more with body armor and more still for
+civilians), regenerates after a second and turns an exhausted sprint into walking for others; the
+`[gameplay] stamina_balance_*` settings change it. Shots hit the hitbox colliders of the role's
+model (`HitboxIdentity`, in the model's default pose turned with the player's look; the original
+animates them). Falls end in the role's `FallDamageSettings`
+damage and `FpcFallDamageMessage`. The height is the server's: it falls with gravity, jumps when
+the client sends the jump bit, stands on what a sphere cast finds below the capsule and steps up
+as far as the controller's step offset allows; a client more than the jump speed above or below
+is overridden. Walls stop the capsule a skin width short (sphere casts of its end spheres, the
+lower one above the step offset) and it slides along them. SCP movement modules give their own
+speed: SCP-173 its normal or breakneck speed and none once observed for 0.4 s, SCP-049, -049-2
+and -106 their walk speed, SCP-096 its docile 4.2 m/s (the abilities that raise these are not
+ported). Simplifications: no slope limit; firearm and other
+effect speed/stamina penalties and crouch height are not ported. Regenerate `roles.json`
+(`extract.py ... identities`) for the speeds and fall damage settings. The server console runs
 the game's console commands and, with a `/` in front, Remote Admin commands (see "Remote
 Admin" below), for example `forcestart`, `/forceclass 2 Scientist`, `/give 2 23`,
 `/wave spawn ntf`, `/decontamination force`, `/warhead detonate`, `players`, `quit`. Players
@@ -164,8 +181,8 @@ its checkpoints lock open. At the end, the zone's doors close and lock, the four
 lock and go up, and every living player whose last known zone is LCZ gets `Decontaminating`.
 That effect ticks for a tenth of max health plus 5 more each tick, until the player dies or
 leaves. `decontamination enable` resets all of it, and `gameplay.disable_decontamination` turns
-the countdown off. The rooms are looked up by grid cell, so a player in an elevator shaft or a
-multi-cell room keeps their last known zone; the original also raycasts room colliders. Not
+the countdown off. Rooms are looked up by grid cell, then (as `RoomUtils.TryGetRoom`) by the
+room colliders 15 m above and below, so multi-cell rooms, shafts and the surface resolve. Not
 ported for decontamination: the automatic broadcast
 (`auto_decon_broadcast_enabled`), the time offset and the CASSIE line for SCPs lost in it.
 Regenerate `identities.json` (`extract.py ... identities`) to get the phases, the door
@@ -176,13 +193,13 @@ the scene, with cancellation cooldown, the final ten-second cutoff, subtitles, d
 blast doors, detonation damage and the shake RPC. Surface players survive except inside an
 elevator cabin; the round summary includes warhead kills. Detonation disables decontamination
 and resets all four reinforcement timers to 210 seconds. The `[warhead]` settings also support
-automatic start and locking. Deadman Switch and SCP-244 destruction remain unported.
+automatic start and locking. Deadman Switch now uses exhausted wave tokens, its extracted scenario, native SCP healing and late-join state sync. SCP-244 destruction remains unported.
 Generators now unlock, open, start, stop, decay progress and engage using the prefab timings.
 Engagement grants its original activating faction an objective reward while SCP-079 exists.
 SCP-079 recontainment, its announcements and the three-generator overcharge sequence remain unported.
 
-Not yet: airlock alarm lockdown integration, collection of other firearms,
-specialized SCP items, pickup physics, collision of spawned structures, the Halloween lantern in
+Not yet: SCP-079 control of airlock lockdown and door destruction, collection of other firearms,
+specialized SCP items, pickup physics, the Halloween lantern in
 lockers, spawns for SCP-079 cameras and pocket dimension escapes, workstation
 behaviour, the other SCPs' abilities, SCP-079, intercom and SCP voice abilities, the revolver,
 shotgun, SCP-127 and other special weapons, and other interactables.
@@ -268,7 +285,8 @@ Remote Admin commands: `ban`, `offlineban` (`oban`), `unban`, `mute`, `unmute`, 
 `wave spawn`, `help`, `players`, `perm`, `hidetag`, `showtag`, `globaltag`, `nextround`,
 `restartnextround`, `stopnextround` (with a redirect port), `softrestart`, `quit`, `uptime`,
 `tps`, `buildinfo`, `config reload`, `srvcfg`, `contact`, `echo`, `noop`, `hello`. Server
-console only: `seed`, `itemlist`, `rolelist`, `idle`, `args`, `roundrestart`, `givecard`.
+console only: `seed`, `itemlist`, `rolelist`, `idle`, `args`, `roundrestart`, `givecard`, and
+SLRusted's `tp <player id> <x> <y> <z>` and `decontime <offset seconds>` (the LCZ countdown offset).
 Game console (`.` in the client): `help`, `groups`, `hidetag`, `showtag`, `globaltag`,
 `srvcfg`, `contact`, `overwatch`.
 
@@ -346,6 +364,10 @@ Tests that need locally generated data are skipped when it is absent:
 - `sl-game` sends an elevator of a generated facility to the next floor and back to ready.
 - `sl-game` builds the collision world of a generated facility: floors under the spawnpoints,
   walls around them, door panels, and SCP-173 finding teleport destinations.
+- `sl-game` puts the distributor's structures and an elevator chamber body in the collision
+  world and finds the surface zone at the exit through the terrain below.
+- `sl-game` drains a sprinting Class-D's stamina, stops it at a wall of a generated facility with
+  a position override, and deals fall damage after an 8 m fall.
 - `slrusted` starts the server binary offline and joins it with a LiteNetLib client (preauth
   challenge, scene and seed, Ready/AddPlayer, spawns), then starts the round from the console
   and checks the player's role and its waypoint-relative position.
@@ -361,3 +383,45 @@ Tests that need locally generated data are skipped when it is absent:
   Mirror's own messages, SyncVar and `SyncList` state, component safety bytes) byte for byte with the game's Mirror.dll (`tests/fixtures/mirror_vectors.json`).
 
 Print the layout for a seed: `cargo run -p sl-mapgen --example layout -- <seed>`.
+
+## Facility event settings
+
+Regenerate `data/world/identities.json` with `extract.py ... identities` after this update:
+Deadman Switch needs its prefab scenario; airlock lockdown needs its duration and cooldown.
+The data remains local and is not included in the repository.
+
+`[warhead]` accepts `dms_enabled` (true) and `dms_activation_time` (240 seconds).
+`[gameplay]` accepts `auto_decon_broadcast_enabled` (false),
+`auto_decon_broadcast_message` and `auto_decon_broadcast_time` (10 seconds).
+`decontamination time <seconds>` changes the controller's time offset and delays its next
+announcement by one simulation second. Native phase audio is played by the client.
+
+Airlocks react to warhead start/cancel and decontamination completion. Their server lockdown
+API sends the alarm RPC, locks both leaves temporarily and restores their complementary state.
+The stock LCZ airlock has no separate human alarm button; SCP-079 control is still pending.
+
+
+## Facility object port: current limits
+
+This update adds Intercom state/voice routing, workstation access and attachment requests,
+Tesla detection/timing/RPC/damage handling, room light initialization/blackout APIs, and a
+Coffee interaction API. Workstations and Intercom still need client acceptance tests; Intercom administrative mute is pending.
+Tesla exposes SCP-079/SCP-106 state hooks; those roles' complete ability pipelines are pending.
+Coffee has no active prefab in the current extracted map; its interaction is covered by an
+original test fixture. FacilitySoundtrack and AnnouncementSource mix/play audio on clients;
+their server inputs still require the remaining event integrations.
+
+Door health, ignored damage sources, destruction/repair SyncVars and collision changes are
+implemented as server APIs. Firearm/explosion damage routing to these APIs remains pending.
+Warhead detonation now removes SCP-244a/b pickups and cancels their active searches.
+
+SCP-914 currently has controls, cycle timing, door/sound events, player transport and basic
+inventory recipes. Dropped-pickup processing, special processor state changes, charge/ammo/
+attachment preservation and the complete per-setting player effects are **not complete**.
+Pocket Dimension has state/API groundwork and tests, but SCP-106 attack dispatch, exact exit
+trigger registration, item tracking/return synchronization and native exit selection are still
+pending. SCP termination CASSIE announcements are not implemented.
+
+Regenerate both `data/world/identities.json` (`extract.py ... identities`) and
+`data/world/items.json` (`extract.py ... items`) for the new settings/recipes. Generated game
+data stays local. See [STATUS.md](STATUS.md), section 5, for the remaining checklist.

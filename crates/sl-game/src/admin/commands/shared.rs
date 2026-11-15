@@ -205,6 +205,24 @@ pub fn commands() -> Vec<Entry> {
             .usage(&["PlayerId", "ItemType", "settings.json"]),
         ),
         Entry::new(
+            "SLRusted.TeleportCommand",
+            CommandDef::new(
+                "tp",
+                "Teleports a player to a position (SLRusted).",
+                teleport,
+            )
+            .usage(&["PlayerId", "X", "Y", "Z"]),
+        ),
+        Entry::new(
+            "SLRusted.DecontaminationTimeCommand",
+            CommandDef::new(
+                "decontime",
+                "Sets the LCZ decontamination time offset in seconds (SLRusted).",
+                decontamination_time,
+            )
+            .usage(&["Seconds"]),
+        ),
+        Entry::new(
             "Console.RoundRestartCommand",
             CommandDef::new("roundrestart", "Restarts the round.", round_restart)
                 .aliases(&["rr", "restart"]),
@@ -887,6 +905,73 @@ fn give_card(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         Ok(serial) => (true, format!("Custom card given (serial {serial}).")),
         Err(e) => (false, format!("givecard: {e}")),
     }
+}
+
+/// SLRusted's `tp <player id> <x> <y> <z>`: moves a living player to a world position.
+fn teleport(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::PLAYERS_MANAGEMENT) {
+        return (false, e);
+    }
+    let [player, x, y, z] = args[..] else {
+        return (false, "Usage: tp <player id> <x> <y> <z>".to_owned());
+    };
+    let Some(conn) = player
+        .parse::<i32>()
+        .ok()
+        .and_then(|id| ctx.by_player_id(id))
+    else {
+        return (false, format!("No player with id {player}."));
+    };
+    let [Some(x), Some(y), Some(z)] =
+        [x, y, z].map(|v| v.parse::<f32>().ok().filter(|v| v.is_finite()))
+    else {
+        return (false, "Usage: tp <player id> <x> <y> <z>".to_owned());
+    };
+    if !ctx.session.teleport(conn, [x, y, z], ctx.server, ctx.now) {
+        return (false, format!("Player {player} is not alive."));
+    }
+    let text = format!(
+        "{} teleported player {} to {x} {y} {z}.",
+        ctx.log_name(sender),
+        ctx.logged_name(conn)
+    );
+    ctx.server_log(
+        Module::Administrative,
+        &text,
+        LogType::RemoteAdminActivityGameChanging,
+    );
+    (true, format!("Teleported player {player} to {x} {y} {z}."))
+}
+
+/// SLRusted's `decontime <seconds>`: `DecontaminationController.TimeOffset`.
+fn decontamination_time(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::ROUND_EVENTS) {
+        return (false, e);
+    }
+    let Some(value) = args
+        .first()
+        .filter(|_| args.len() == 1)
+        .and_then(|v| v.parse::<f32>().ok())
+        .filter(|v| v.is_finite())
+    else {
+        return (false, "Usage: decontime <finite offset seconds>".to_owned());
+    };
+    if !ctx
+        .session
+        .set_decontamination_time_offset(value, ctx.world, ctx.now)
+    {
+        return (false, "LCZ decontamination is not available.".to_owned());
+    }
+    let text = format!(
+        "{} set the LCZ decontamination time offset to {value} seconds.",
+        ctx.log_name(sender)
+    );
+    ctx.server_log(
+        Module::Administrative,
+        &text,
+        LogType::RemoteAdminActivityGameChanging,
+    );
+    (true, format!("LCZ time offset set to {value} seconds."))
 }
 
 /// `Console.RoundRestartCommand`.

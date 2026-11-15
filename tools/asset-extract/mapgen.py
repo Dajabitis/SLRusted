@@ -150,6 +150,7 @@ def extract_structures(ex, scene_file: str) -> dict:
         reader = ex.pptr(settings_reader, ref).deref()
         st = ex.typetree(reader, ex.script_name(reader))
         go = reader.read().m_GameObject.read()
+        ex.structure_game_objects[go.m_Name] = go
         asset_id, _ = _asset_id_and_door(ex, go)
         curve = st["MinMaxProbability"]
         templates.append({

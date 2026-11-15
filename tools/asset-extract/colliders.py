@@ -6,8 +6,9 @@ Writes colliders.json:
   meshes            MeshCollider meshes, each once: vertices (float32 x, y, z) and triangle
                     indices (uint32), base64 little-endian
   terrains          TerrainCollider heightmaps: resolution, scale and heights (int16, base64)
-  prefabs           by "room:<mapgen room key>" and "connector:<prefab name>": the colliders of
-                    the prefab, in prefab root space
+  prefabs           by "room:<mapgen room key>", "connector:<prefab name>", "structure:<prefab
+                    name>" (the structure distributor's spawnables) and "elevator:<prefab name>"
+                    (elevator chambers): the colliders of the prefab, in prefab root space
 
 A collider has its layer, whether it is a trigger (Unity's queries hit triggers by default), the
 matrix from its GameObject to the prefab root (3x4, rows), its shape and the path of the closest
@@ -158,7 +159,7 @@ def _physics_settings(ex) -> tuple[list[str], list[int]]:
 
 
 def extract_colliders(ex) -> dict:
-    """Run after extract_mapgen, which records the room and connector prefab roots."""
+    """Run after extract_mapgen and extract_elevators, which record the prefab roots."""
     layers, matrix = _physics_settings(ex)
     collector = _Collector(ex)
     prefabs: dict[str, list[dict]] = {}
@@ -166,6 +167,10 @@ def extract_colliders(ex) -> dict:
         prefabs[f"room:{key}"] = collector.prefab(go)
     for name, go in ex.connector_game_objects.items():
         prefabs[f"connector:{name}"] = collector.prefab(go)
+    for name, go in ex.structure_game_objects.items():
+        prefabs[f"structure:{name}"] = collector.prefab(go)
+    for name, go in ex.chamber_game_objects.items():
+        prefabs[f"elevator:{name}"] = collector.prefab(go)
     return {
         "layers": layers,
         "collision_matrix": matrix,

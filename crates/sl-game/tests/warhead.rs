@@ -124,6 +124,150 @@ fn countdown_cancel_resume_and_syncvar_wire_match_native_scenarios() {
 }
 
 #[test]
+fn deadman_switch_uses_extracted_scenario_duration_and_locks_controller() {
+    let Some((schema, templates)) = fixture() else {
+        return;
+    };
+    let template = warhead_template(&templates);
+    let behaviour = &template.behaviours[template.behaviour_index(warhead::COMPONENT).unwrap()];
+    let scenario_value = behaviour
+        .settings
+        .get("DeadmanSwitchScenario")
+        .expect("regenerate identities.json with DeadmanSwitchScenario");
+    let scenario: ScenarioValue = serde_json::from_value(scenario_value.clone()).unwrap();
+    let duration = f64::from(scenario.time) + scenario.additional;
+    let mut server = MirrorServer::new(ServerConfig::default());
+    let mut world = World::new();
+    let id = world.spawn(&mut server, instantiate(template), None, 0.0);
+    let mut bomb = Warhead::new(id, template, Config::default()).unwrap();
+    assert!(bomb.start_deadman(&schema, &mut world, 100.0));
+    assert!(bomb.update(&schema, &mut world, 100.0, None).iter().any(|event| {
+        matches!(event, Event::Subtitle(message) if mirror_proto::unpack(message).unwrap().1.last() == Some(&warhead::DEADMAN_ANNOUNCEMENT))
+    }), "DMS uses its own announcer subtitle");
+    assert!(bomb.locked);
+    assert!((bomb.remaining(100.0) - duration).abs() < 0.01);
+
+    let component = template.behaviour_index(warhead::COMPONENT).unwrap();
+    let info_index = template.behaviours[component]
+        .sync_var_index("Info")
+        .unwrap();
+    let mut reader = NetworkReader::new(
+        world.get(id).unwrap().components[component]
+            .state()
+            .sync_vars
+            .get(info_index),
+    );
+    assert_eq!(reader.read_f64().unwrap(), 100.0);
+    assert_eq!(reader.read_u8().unwrap(), 0);
+    assert_eq!(
+        reader.read_u8().unwrap(),
+        schema
+            .enum_value("WarheadScenarioType", "DeadmanSwitch")
+            .unwrap() as u8
+    );
+}
+
+#[test]
+fn session_deadman_activation_heals_scps_and_updates_active_state() {
+    let root = data_root();
+    let paths = [
+        "schema/schema.json",
+        "world/identities.json",
+        "world/mapgen.json",
+        "world/roles.json",
+    ]
+    .map(|p| root.join(p));
+    if paths.iter().any(|p| !p.exists()) {
+        eprintln!("skipped: extracted DMS/session data missing");
+        return;
+    }
+    let schema = Arc::new(Schema::load(&paths[0]).unwrap());
+    let templates = Templates::load(&schema, &paths[1]).unwrap();
+    let warhead_template = warhead_template(&templates);
+    assert!(
+        warhead_template.behaviours[warhead_template
+            .behaviour_index(warhead::COMPONENT)
+            .unwrap()]
+        .settings
+        .contains_key("DeadmanSwitchScenario"),
+        "regenerate identities.json with DeadmanSwitchScenario"
+    );
+    let facility = MapGenerator::new(&MapGenData::load(&paths[2]).unwrap())
+        .unwrap()
+        .generate(12345);
+    let roles: Vec<HumanRoleData> =
+        serde_json::from_str(&std::fs::read_to_string(&paths[3]).unwrap()).unwrap();
+    let mut rng = rand::thread_rng();
+    let mut server = MirrorServer::new(ServerConfig::default());
+    let mut world = World::new();
+    let id = world.spawn(&mut server, instantiate(warhead_template), None, 0.0);
+    let waypoints = Waypoints::from_net_ids(vec![(1, facility.rooms[0].position)]);
+    let config = SessionConfig {
+        dms_activation_time: 0.0,
+        ..SessionConfig::default()
+    };
+    let mut session = Session::new(
+        config,
+        schema.clone(),
+        RoleSpawnpoints::new(&roles, &facility, &mut rng),
+        waypoints,
+        None,
+        4,
+    );
+    assert!(session.set_warhead(id, warhead_template, Config::default(), &mut world));
+    let mut players = Players::new(
+        PlayerFactory::new(schema.clone(), &templates, PlayerConfig::default(), 0).unwrap(),
+        "dms-session-test".into(),
+    );
+    players.spawn_host(&mut world, &mut server, 0.0).unwrap();
+    assert!(session.force_start(&mut world));
+    session.set_role(
+        sl_net::world::HOST_CONNECTION,
+        role::SCP_173,
+        &players,
+        &mut world,
+        &mut server,
+        1.0,
+        &mut rng,
+    );
+    let before = session.health(sl_net::world::HOST_CONNECTION).unwrap();
+    session.set_deadman_force_countdown(true);
+    assert_eq!(
+        session
+            .update_deadman(&players, &mut world, &mut server, 100.0, 0.1)
+            .len(),
+        1
+    );
+    let after = session.health(sl_net::world::HOST_CONNECTION).unwrap();
+    assert!(session.deadman_sequence_active());
+    assert!(session.warhead().unwrap().locked);
+    assert_eq!(after.health, before.health);
+    // A player joining after activation receives the current sequence state.
+    server.on_connected(1, 100.0);
+    players
+        .on_add_player(&mut world, &mut server, 1, 100.0)
+        .unwrap()
+        .unwrap();
+    session.on_player_added(1);
+    session.sync_deadman_to(1, &mut server, 100.1);
+    server.broadcast(100.1, |_| vec![]);
+    let mut received = false;
+    while let Some(tx) = server.poll_transmit() {
+        if tx.conn != 1 {
+            continue;
+        }
+        for msg in mirror_proto::unbatch(&tx.data).unwrap().1 {
+            let (id, bytes) = mirror_proto::unpack(msg).unwrap();
+            if id == mirror_proto::message_id("DeadmanSwitch+DeadMansSequenceActiveMessage") {
+                assert_eq!(bytes, [1]);
+                received = true;
+            }
+        }
+    }
+    assert!(received, "late join must receive active DMS state");
+}
+
+#[test]
 fn countdown_opens_doors_then_shuts_blast_doors_and_detonates_once() {
     let Some((schema, templates)) = fixture() else {
         return;
@@ -334,7 +478,7 @@ fn detonation_kills_underground_and_surface_elevator_players_but_not_surface_pla
     let surface_position = survivor_room.position;
     rooms_facility.rooms.push(survivor_room);
     let rooms = Rooms::new(&rooms_facility);
-    assert_eq!(rooms.zone_at(surface_position), zone::SURFACE);
+    assert_eq!(rooms.zone_at(surface_position, None), zone::SURFACE);
 
     let mut server = MirrorServer::new(ServerConfig::default());
     let mut world = World::new();

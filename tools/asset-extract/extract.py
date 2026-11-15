@@ -81,6 +81,8 @@ class Extractor:
         # connector prefab name -> GameObject.
         self.room_game_objects: dict = {}
         self.connector_game_objects: dict = {}
+        self.structure_game_objects: dict = {}
+        self.chamber_game_objects: dict = {}
 
     # -- helpers -------------------------------------------------------------------------------
 
@@ -298,6 +300,7 @@ def main() -> int:
         # Room keys are path ids as resolved in this run: mapgen.json is rewritten with them.
         mapgen = extract_mapgen(ex, facility_level)
         (out_dir / "mapgen.json").write_text(json.dumps(mapgen, indent=1), encoding="utf-8")
+        extract_elevators(ex, facility_level)
         write_colliders(ex, out_dir)
         return 0
     identities = extract_identities(ex, facility_level, identity_files, schema_path)
@@ -316,8 +319,8 @@ def main() -> int:
     map_generation = ex.map_generation(facility_level, out_dir / "atlases")
     mapgen = extract_mapgen(ex, facility_level)
     (out_dir / "mapgen.json").write_text(json.dumps(mapgen, indent=1), encoding="utf-8")
-    write_colliders(ex, out_dir)
     elevators = extract_elevators(ex, facility_level)
+    write_colliders(ex, out_dir)
     (out_dir / "elevators.json").write_text(json.dumps(elevators, indent=1), encoding="utf-8")
     print(f"elevators.json     default chamber {elevators['default']['object']}, "
           f"{len(elevators['custom'])} custom groups")

@@ -18,7 +18,7 @@ fn command(net_id: u32, collider: u8) -> Vec<u8> {
 }
 
 #[test]
-fn airlock_switches_both_leaf_identities_and_parent_copies() {
+fn breakable_door_damage_honors_ignored_sources_and_repairs() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     if !root.join("world/identities.json").exists() {
         return;
@@ -26,10 +26,112 @@ fn airlock_switches_both_leaf_identities_and_parent_copies() {
     let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());
     let templates =
         sl_proto::Templates::load(&schema, &root.join("world/identities.json")).unwrap();
-    let parent = &templates.nested[&("LCZ_Airlock".into(), "LCZ_Airlock/Airlock Doors".into())];
-    let Some(data) = parent.behaviours.iter().find_map(|b| b.airlock.as_ref()) else {
-        panic!("re-run asset-extract identities for airlock settings");
-    };
+    let eligible_sources = [
+        sl_game::doors::damage_type::GRENADE,
+        sl_game::doors::damage_type::WEAPON,
+        sl_game::doors::damage_type::PARTICLE_DISRUPTOR,
+    ];
+    let template = templates
+        .nested
+        .values()
+        .find(|t| {
+            t.behaviours.iter().any(|b| {
+                b.door.as_ref().is_some_and(|d| {
+                    d.damageable
+                        && d.max_health.is_some()
+                        && eligible_sources
+                            .iter()
+                            .any(|source| d.ignored_damage_sources & u32::from(*source) == 0)
+                })
+            })
+        })
+        .expect("no extracted damageable doors; regenerate data/world/identities.json");
+    let door_component = template
+        .behaviours
+        .iter()
+        .position(|b| {
+            b.door
+                .as_ref()
+                .is_some_and(|d| d.damageable && d.max_health.is_some())
+        })
+        .unwrap();
+    let data = template.behaviours[door_component].door.as_ref().unwrap();
+    let damage_source = eligible_sources
+        .into_iter()
+        .find(|source| data.ignored_damage_sources & u32::from(*source) == 0);
+    let damage_source = damage_source
+        .expect("no allowed grenade/weapon damage source; regenerate data/world/identities.json");
+    let ignored_source = (0..8).find(|bit| data.ignored_damage_sources & (1 << bit) != 0);
+    let mut server = MirrorServer::new(ServerConfig::default());
+    let mut world = World::new();
+    let id = world.spawn(
+        &mut server,
+        sl_game::objects::instantiate(template),
+        None,
+        0.0,
+    );
+    let mut doors = Doors::new(schema);
+    doors.add(id, template, [0.0; 3], [0.0, 0.0, 0.0, 1.0]);
+    if let Some(bit) = ignored_source {
+        assert_eq!(
+            doors.apply_damage(&mut world, id, door_component, 1.0, 1 << bit),
+            sl_game::doors::DoorDamageResult::Ignored
+        );
+    }
+    assert_eq!(
+        doors.apply_damage(
+            &mut world,
+            id,
+            door_component,
+            data.max_health.unwrap(),
+            damage_source,
+        ),
+        sl_game::doors::DoorDamageResult::Destroyed
+    );
+    assert_eq!(
+        doors
+            .open_states(&world)
+            .iter()
+            .find(|(door, _)| *door == id),
+        Some(&(id, true))
+    );
+    assert_eq!(doors.take_changed(&world), vec![(id, true)]);
+    assert!(doors.repair(&mut world, id, door_component));
+    assert_eq!(
+        doors
+            .open_states(&world)
+            .iter()
+            .find(|(door, _)| *door == id),
+        Some(&(id, false))
+    );
+    assert_eq!(doors.take_changed(&world), vec![(id, false)]);
+    assert!(!doors.repair(&mut world, id, door_component));
+}
+
+#[test]
+fn airlock_switches_both_leaf_identities_and_parent_copies() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    if !root.join("world/identities.json").exists() {
+        return;
+    }
+    let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());
+    let mut templates =
+        sl_proto::Templates::load(&schema, &root.join("world/identities.json")).unwrap();
+    let parent_key = ("LCZ_Airlock".into(), "LCZ_Airlock/Airlock Doors".into());
+    let parent = templates.nested.get_mut(&parent_key).unwrap();
+    let data = parent
+        .behaviours
+        .iter_mut()
+        .find_map(|b| b.airlock.as_mut())
+        .unwrap();
+    data.lockdown_duration = Some(1.0);
+    data.lockdown_cooldown = Some(2.0);
+    let parent = &templates.nested[&parent_key];
+    let data = parent
+        .behaviours
+        .iter()
+        .find_map(|b| b.airlock.as_ref())
+        .unwrap();
     let mut server = MirrorServer::new(ServerConfig::default());
     let mut world = World::new();
     let mut doors = Doors::new(schema);
@@ -55,6 +157,22 @@ fn airlock_switches_both_leaf_identities_and_parent_copies() {
     doors.initialize_airlocks(&mut world, &owners);
     assert_eq!(doors.target_states(&world, leaves[0]), vec![true]);
     assert_eq!(doors.target_states(&world, leaves[1]), vec![false]);
+    doors.update(&mut world, data.lockdown_cooldown.unwrap() + 0.1);
+    let result = doors.trigger_airlock_lockdown(&mut world, &mut server, parent_id, 0.0);
+    assert_eq!(result, Interaction::AirlockAlarm(parent_id));
+    assert_eq!(doors.target_states(&world, leaves[0]), vec![false]);
+    assert_eq!(doors.target_states(&world, leaves[1]), vec![false]);
+    assert_ne!(
+        doors.locks(&world, leaves[0]) & sl_game::doors::lock::SPECIAL_DOOR_FEATURE,
+        0
+    );
+    doors.update(&mut world, data.lockdown_duration.unwrap() + 0.1);
+    assert_eq!(doors.target_states(&world, leaves[0]), vec![false]);
+    assert_eq!(doors.target_states(&world, leaves[1]), vec![true]);
+    assert_eq!(
+        doors.locks(&world, leaves[0]) & sl_game::doors::lock::SPECIAL_DOOR_FEATURE,
+        0
+    );
     for turn in 0..4 {
         doors.update(&mut world, 2.0);
         let id = leaves[turn % 2];
@@ -78,11 +196,25 @@ fn airlock_switches_both_leaf_identities_and_parent_copies() {
             ),
             Interaction::Opened(_) | Interaction::Closed(_)
         ));
-        let a = turn % 2 != 0;
+        let a = turn % 2 == 0;
         assert_eq!(doors.target_states(&world, leaves[0]), vec![a]);
         assert_eq!(doors.target_states(&world, leaves[1]), vec![!a]);
         assert_eq!(doors.target_states(&world, parent_id), vec![a, !a]);
     }
+    doors.warhead_event(&mut world, true, false, false);
+    assert_eq!(doors.target_states(&world, leaves[0]), vec![true]);
+    assert_eq!(doors.target_states(&world, leaves[1]), vec![true]);
+    assert_ne!(
+        doors.locks(&world, leaves[0]) & sl_game::doors::lock::WARHEAD,
+        0
+    );
+    doors.warhead_event(&mut world, false, false, false);
+    assert_eq!(doors.target_states(&world, leaves[0]), vec![false]);
+    assert_eq!(doors.target_states(&world, leaves[1]), vec![true]);
+    assert_eq!(
+        doors.locks(&world, leaves[0]) & sl_game::doors::lock::WARHEAD,
+        0
+    );
 }
 
 #[test]

@@ -18,6 +18,7 @@ const DENIED_ANIMS: &str = "System.Void Interactables.Interobjects.BasicDoor::Pl
 const CHECKPOINT_BEEP: &str =
     "System.Void Interactables.Interobjects.CheckpointDoor::RpcPlayDeniedBeep()";
 const CHECKPOINT_DENIED_ANIMS: &str = "System.Void Interactables.Interobjects.CheckpointDoor::PlayDeniedButtonAnims(Interactables.Interobjects.DoorUtils.DoorPermissionFlags)";
+const AIRLOCK_ALARM: &str = "System.Void Interactables.Interobjects.AirlockController::RpcAlarm()";
 
 /// `DoorPermissionFlags`.
 pub mod permission {
@@ -47,6 +48,16 @@ pub mod lock {
     pub const NO_POWER: u16 = 128;
     pub const ISOLATION: u16 = 256;
     pub const LOCKDOWN_2176: u16 = 512;
+}
+
+/// `DoorDamageType` flag values from schema.
+pub mod damage_type {
+    pub const NONE: u8 = 1;
+    pub const SERVER_COMMAND: u8 = 2;
+    pub const GRENADE: u8 = 4;
+    pub const WEAPON: u8 = 8;
+    pub const SCP096: u8 = 16;
+    pub const PARTICLE_DISRUPTOR: u8 = 32;
 }
 
 /// `DoorEventOpenerExtension.OpenerEventType` (the warhead events are not ported yet).
@@ -96,6 +107,9 @@ struct Door {
     position: [f32; 3],
     /// The object's `transform.forward`.
     forward: [f32; 3],
+    max_health: Option<f32>,
+    ignored_damage_sources: u32,
+    damageable: bool,
 }
 
 /// A door as the Remote Admin door commands see it (`DoorVariant.AllDoors`).
@@ -131,6 +145,20 @@ struct Checkpoint {
     sequence: u8,
 }
 
+/// State owned by `AirlockController` for its two door leaves.
+#[derive(Clone)]
+struct Airlock {
+    controller: (u32, usize),
+    doors: [Vec<(u32, usize)>; 2],
+    duration: f32,
+    cooldown: f32,
+    timer: f32,
+    target_a: bool,
+    doors_locked: bool,
+    warhead_in_progress: bool,
+    disabled: bool,
+}
+
 /// An interactable collider in the world.
 struct Collider {
     id: u8,
@@ -158,6 +186,7 @@ pub enum Interaction {
     Closed(u32),
     Denied(u32),
     Locked(u32),
+    AirlockAlarm(u32),
     /// Ignored: no door, too far, busy, or the player cannot interact.
     Ignored,
 }
@@ -173,8 +202,17 @@ pub struct Doors {
     /// Door objects whose `TargetState` changed since `take_changed`.
     changed: Vec<u32>,
     /// The two leaf identities of an airlock; parent copies share the same scene components.
-    airlocks: Vec<[Vec<(u32, usize)>; 2]>,
+    airlocks: Vec<Airlock>,
     names: HashMap<u32, String>,
+    remaining_health: HashMap<(u32, usize), f32>,
+}
+
+/// Result of applying the game's `BreakableDoor.ServerDamage` rules.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DoorDamageResult {
+    Ignored,
+    Damaged { remaining: f32 },
+    Destroyed,
 }
 
 fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
@@ -223,6 +261,7 @@ impl Doors {
             changed: Vec::new(),
             airlocks: Vec::new(),
             names: HashMap::new(),
+            remaining_health: HashMap::new(),
         }
     }
 
@@ -283,6 +322,27 @@ impl Doors {
                 self.change_lock_of(world, key, lock::WARHEAD, true);
             }
         }
+        for index in 0..self.airlocks.len() {
+            self.airlocks[index].warhead_in_progress = start;
+            let doors = self.airlocks[index].doors.clone();
+            let target_a = if start {
+                self.airlocks[index].target_a
+            } else {
+                !self.airlocks[index].target_a
+            };
+            self.airlocks[index].target_a = target_a;
+            for (side, keys) in doors.iter().enumerate() {
+                for &key in keys {
+                    self.change_lock_of(world, key, lock::WARHEAD, start);
+                    if start {
+                        self.set_target_state(world, key, true);
+                    } else {
+                        let target = if side == 0 { !target_a } else { target_a };
+                        self.set_target_state(world, key, target);
+                    }
+                }
+            }
+        }
     }
 
     /// `AlphaWarheadController.Detonate`: lift doors retain the Warhead opening lock.
@@ -300,6 +360,19 @@ impl Doors {
             .collect();
         for key in keys {
             self.change_lock_of(world, key, lock::WARHEAD, true);
+        }
+    }
+
+    /// `AirlockController.EventTriggerred(DeconFinish)` closes and permanently locks both leaves.
+    pub fn decontamination_finished(&mut self, world: &mut World) {
+        for index in 0..self.airlocks.len() {
+            let doors = self.airlocks[index].doors.clone();
+            self.airlocks[index].doors_locked = true;
+            self.airlocks[index].timer = 65535.0;
+            for key in doors.iter().flatten().copied() {
+                self.change_lock_of(world, key, lock::DECONT_LOCKDOWN, true);
+                self.set_target_state(world, key, false);
+            }
         }
     }
 
@@ -328,6 +401,9 @@ impl Doors {
                     event_opener: d.event_opener,
                     position: world_position,
                     forward: rotate(world_rotation, [0.0, 0.0, 1.0]),
+                    max_health: d.max_health,
+                    ignored_damage_sources: d.ignored_damage_sources,
+                    damageable: d.damageable,
                 },
             );
             if !d.sub_doors.is_empty() {
@@ -379,6 +455,91 @@ impl Doors {
         self.templates.insert(net_id, t.clone());
     }
 
+    /// Apply `BreakableDoor.ServerDamage`; `damage_type` is a `DoorDamageType` flag from schema.
+    pub fn apply_damage(
+        &mut self,
+        world: &mut World,
+        net_id: u32,
+        component: usize,
+        damage: f32,
+        damage_type: u8,
+    ) -> DoorDamageResult {
+        let key = (net_id, component);
+        let Some(door) = self.doors.get(&key) else {
+            return DoorDamageResult::Ignored;
+        };
+        let Some(max_health) = door.max_health.filter(|_| door.damageable) else {
+            return DoorDamageResult::Ignored;
+        };
+        if !damage.is_finite()
+            || damage <= 0.0
+            || damage_type == 0
+            || door.ignored_damage_sources & u32::from(damage_type) != 0
+            || self
+                .get_var(world, net_id, component, "_destroyed")
+                .is_some_and(|v| v.first() == Some(&1))
+        {
+            return DoorDamageResult::Ignored;
+        }
+        let hp = self
+            .remaining_health
+            .entry(key)
+            .or_insert_with(|| max_health);
+        *hp = (*hp - damage).max(0.0);
+        if *hp <= 0.0 {
+            self.set_var(world, net_id, component, "_destroyed", vec![1]);
+            if !self.changed.contains(&net_id) {
+                self.changed.push(net_id);
+            }
+            for airlock in &mut self.airlocks {
+                if airlock.doors.iter().flatten().any(|&door| door == key) {
+                    airlock.disabled = true;
+                }
+            }
+            DoorDamageResult::Destroyed
+        } else {
+            DoorDamageResult::Damaged { remaining: *hp }
+        }
+    }
+
+    /// Apply `BreakableDoor.ServerRepair`; destroyed doors return to their extracted maximum health.
+    pub fn repair(&mut self, world: &mut World, net_id: u32, component: usize) -> bool {
+        let key = (net_id, component);
+        let Some(door) = self.doors.get(&key) else {
+            return false;
+        };
+        let Some(max_health) = door.max_health.filter(|_| door.damageable) else {
+            return false;
+        };
+        if !self
+            .get_var(world, net_id, component, "_destroyed")
+            .is_some_and(|v| v.first() == Some(&1))
+        {
+            return false;
+        }
+        self.set_var(world, net_id, component, "_destroyed", vec![0]);
+        if !self.changed.contains(&net_id) {
+            self.changed.push(net_id);
+        }
+        self.remaining_health.insert(key, max_health);
+        let enabled: Vec<bool> = self
+            .airlocks
+            .iter()
+            .map(|airlock| {
+                !airlock.doors.iter().flatten().any(|door| {
+                    self.get_var(world, door.0, door.1, "_destroyed")
+                        .is_some_and(|v| v.first() == Some(&1))
+                })
+            })
+            .collect();
+        for (airlock, enabled) in self.airlocks.iter_mut().zip(enabled) {
+            if airlock.doors.iter().flatten().any(|&door| door == key) {
+                airlock.disabled = !enabled;
+            }
+        }
+        true
+    }
+
     /// Connect each controller to its leaf identities and initialize complementary states.
     pub fn initialize_airlocks(
         &mut self,
@@ -391,6 +552,17 @@ impl Doors {
             };
             for b in &t.behaviours {
                 let Some(a) = &b.airlock else { continue };
+                let Some((duration, cooldown)) = a.lockdown_duration.zip(a.lockdown_cooldown)
+                else {
+                    continue;
+                };
+                let Some(controller_component) = t
+                    .behaviours
+                    .iter()
+                    .position(|candidate| candidate.script == b.script && candidate.path == b.path)
+                else {
+                    continue;
+                };
                 let mut pair: [Vec<(u32, usize)>; 2] = Default::default();
                 for (side, name) in a.doors.iter().enumerate() {
                     if let Some(&leaf) = owners.get(&(*instance, format!("{path}/{name}")))
@@ -411,13 +583,23 @@ impl Doors {
                     }
                 }
                 if pair.iter().all(|side| side.len() == 2) {
-                    self.airlocks.push(pair);
+                    self.airlocks.push(Airlock {
+                        controller: (*net_id, controller_component),
+                        doors: pair,
+                        duration: duration.abs(),
+                        cooldown: cooldown.abs(),
+                        timer: 0.0,
+                        target_a: false,
+                        doors_locked: false,
+                        warhead_in_progress: false,
+                        disabled: false,
+                    });
                 }
             }
         }
         // AirlockController.Update starts with A open and B closed.
-        for pair in self.airlocks.clone() {
-            for (side, keys) in pair.iter().enumerate() {
+        for airlock in self.airlocks.clone() {
+            for (side, keys) in airlock.doors.iter().enumerate() {
                 for &key in keys {
                     self.set_target_state(world, key, side == 0);
                 }
@@ -452,6 +634,20 @@ impl Doors {
         }
         out.sort_by_key(|(id, _, _)| *id);
         out
+    }
+
+    /// Alarm-button colliders for registered airlock controllers.
+    pub fn airlock_interaction_points(&self) -> Vec<(u32, u8, [f32; 3])> {
+        self.airlocks
+            .iter()
+            .filter_map(|a| {
+                self.colliders
+                    .get(&a.controller.0)?
+                    .iter()
+                    .find(|c| c.component == a.controller.1)
+                    .map(|c| (a.controller.0, c.id, c.point))
+            })
+            .collect()
     }
 
     /// The sequence of the checkpoint on an object (`CheckpointDoor.CurSequence`).
@@ -660,7 +856,17 @@ impl Doors {
         let changed = std::mem::take(&mut self.changed);
         changed
             .into_iter()
-            .map(|n| (n, self.target_states(world, n).into_iter().any(|o| o)))
+            .map(|n| {
+                let destroyed = self
+                    .doors
+                    .keys()
+                    .filter(|(net_id, _)| *net_id == n)
+                    .any(|&key| self.destroyed(world, key));
+                (
+                    n,
+                    destroyed || self.target_states(world, n).into_iter().any(|o| o),
+                )
+            })
             .collect()
     }
 
@@ -668,10 +874,24 @@ impl Doors {
     pub fn open_states(&self, world: &World) -> Vec<(u32, bool)> {
         let mut states: HashMap<u32, bool> = HashMap::new();
         for &key in self.doors.keys() {
-            let open = self.target_state(world, key);
+            let open = self.destroyed(world, key) || self.target_state(world, key);
             *states.entry(key.0).or_default() |= open;
         }
         states.into_iter().collect()
+    }
+
+    /// Damageable door components and positions for firearm/explosion collision routing.
+    pub fn damageable_components(&self) -> Vec<(u32, usize, [f32; 3])> {
+        self.doors
+            .iter()
+            .filter_map(|(&(net_id, component), door)| {
+                (door.damageable && door.max_health.is_some()).then_some((
+                    net_id,
+                    component,
+                    door.position,
+                ))
+            })
+            .collect()
     }
 
     pub fn len(&self) -> usize {
@@ -694,6 +914,34 @@ impl Doors {
         let keys: Vec<(u32, usize)> = self.checkpoints.keys().copied().collect();
         for key in keys {
             self.update_checkpoint(world, key, dt);
+        }
+        for index in 0..self.airlocks.len() {
+            let keys_to_unlock = {
+                let airlock = &mut self.airlocks[index];
+                if airlock.timer > -airlock.cooldown {
+                    airlock.timer -= dt;
+                    if airlock.doors_locked && airlock.timer <= 0.0 {
+                        airlock.doors_locked = false;
+                        Some((airlock.doors.clone(), airlock.target_a))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some((doors, target_a)) = keys_to_unlock {
+                for (side, keys) in doors.iter().enumerate() {
+                    for key in keys.iter().copied() {
+                        self.change_lock_of(world, key, lock::SPECIAL_DOOR_FEATURE, false);
+                        self.set_target_state(
+                            world,
+                            key,
+                            if side == 0 { target_a } else { !target_a },
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -813,6 +1061,11 @@ impl Doors {
         )
     }
 
+    fn destroyed(&self, world: &World, (net_id, component): (u32, usize)) -> bool {
+        self.get_var(world, net_id, component, "_destroyed")
+            .is_some_and(|bytes| bytes.first() == Some(&1))
+    }
+
     fn set_var(
         &self,
         world: &mut World,
@@ -876,6 +1129,25 @@ impl Doors {
         let Some(t) = self.templates.get(&net_id) else {
             return Interaction::Ignored;
         };
+        let airlock_controller = t.behaviours.iter().position(|b| {
+            b.script == "Interactables.Interobjects.AirlockController" && !b.path.contains('/')
+        });
+        if let Some(component) = airlock_controller {
+            let Some(c) = self.colliders.get(&net_id).and_then(|cs| {
+                cs.iter()
+                    .find(|c| c.component == component && c.id == collider_id)
+            }) else {
+                return Interaction::Ignored;
+            };
+            let distance = (0..3)
+                .map(|k| (position[k] - c.point[k]).powi(2))
+                .sum::<f32>()
+                .sqrt();
+            if distance > MAX_DISTANCE {
+                return Interaction::Ignored;
+            }
+            return self.trigger_airlock_lockdown(world, server, net_id, now);
+        }
         let Some(component) = t
             .behaviours
             .iter()
@@ -898,6 +1170,37 @@ impl Doors {
             return Interaction::Ignored;
         }
         self.server_interact(world, server, (net_id, component), permissions, bypass, now)
+    }
+
+    pub fn trigger_airlock_lockdown(
+        &mut self,
+        world: &mut World,
+        server: &mut MirrorServer,
+        controller_net_id: u32,
+        now: f64,
+    ) -> Interaction {
+        let Some(index) = self
+            .airlocks
+            .iter()
+            .position(|a| a.controller.0 == controller_net_id)
+        else {
+            return Interaction::Ignored;
+        };
+        let controller = self.airlocks[index].controller;
+        let airlock = &self.airlocks[index];
+        if airlock.disabled || airlock.timer > -airlock.cooldown {
+            return Interaction::Ignored;
+        }
+        let doors = airlock.doors.clone();
+        let duration = airlock.duration;
+        self.airlocks[index].timer = duration;
+        self.airlocks[index].doors_locked = true;
+        for key in doors.iter().flatten().copied() {
+            self.change_lock_of(world, key, lock::SPECIAL_DOOR_FEATURE, true);
+            self.set_target_state(world, key, false);
+        }
+        self.rpc(world, server, controller, AIRLOCK_ALARM, Vec::new(), now);
+        Interaction::AirlockAlarm(controller.0)
     }
 
     /// `DoorVariant.ServerInteract`.
@@ -963,11 +1266,18 @@ impl Doors {
             return Interaction::Ignored;
         }
         if can_open {
-            if let Some(pair) = self
+            if let Some((index, pair)) = self
                 .airlocks
                 .iter()
-                .find(|pair| pair.iter().flatten().any(|k| *k == (net_id, component)))
-                .cloned()
+                .enumerate()
+                .find(|(_, airlock)| {
+                    airlock
+                        .doors
+                        .iter()
+                        .flatten()
+                        .any(|k| *k == (net_id, component))
+                })
+                .map(|(i, airlock)| (i, airlock.doors.clone()))
             {
                 // The controller reacts to either leaf's action and toggles both. Validate
                 // both before changing either, including animation cooldowns and locks.
@@ -977,11 +1287,13 @@ impl Doors {
                     return Interaction::Ignored;
                 }
                 let a_open = self.target_state(world, pair[0][0]);
+                let next_a = !a_open;
                 for (side, keys) in pair.iter().enumerate() {
                     for &key in keys {
-                        self.set_target_state(world, key, if side == 0 { !a_open } else { a_open });
+                        self.set_target_state(world, key, if side == 0 { next_a } else { !next_a });
                     }
                 }
+                self.airlocks[index].target_a = next_a;
                 return if open {
                     Interaction::Closed(net_id)
                 } else {

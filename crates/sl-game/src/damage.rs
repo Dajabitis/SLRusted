@@ -38,8 +38,10 @@ pub const KILL: f32 = -1.0;
 /// `DeathTranslations` ids.
 pub mod translation {
     pub const UNKNOWN: u8 = 3;
+    pub const FALLDOWN: u8 = 6;
     pub const DECONTAMINATION: u8 = 8;
     pub const SCP173: u8 = 16;
+    pub const POCKET_DECAY: u8 = 7;
 }
 
 /// `HitboxType`.
@@ -51,6 +53,15 @@ pub enum Hitbox {
 }
 
 impl Hitbox {
+    /// From a `HitboxType` value (unknown ones count as the body).
+    pub fn from_type(kind: u8) -> Self {
+        match kind {
+            1 => Hitbox::Limb,
+            2 => Hitbox::Headshot,
+            _ => Hitbox::Body,
+        }
+    }
+
     /// `FirearmDamageHandler.HitboxDamageMultipliers`.
     fn multiplier(self) -> f32 {
         match self {

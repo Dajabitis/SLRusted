@@ -180,12 +180,14 @@ impl Session {
                     }
                 }
                 Event::Detonate => {
+                    self.searches.destroy_scp244_pickups(world, server, now);
                     let victims: Vec<_> = self
                         .roles
                         .iter()
                         .filter(|(_, r)| {
                             r.is_alive()
-                                && (self.rooms.zone_at(r.position) != zone::SURFACE
+                                && (self.rooms.zone_at(r.position, self.physics.as_ref())
+                                    != zone::SURFACE
                                     || self.waypoints.inside_elevator(r.position))
                         })
                         .map(|(conn, _)| *conn)

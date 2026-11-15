@@ -57,6 +57,10 @@ pub struct DecontaminationPhase {
 #[derive(Clone, Debug, Deserialize)]
 pub struct AirlockData {
     pub doors: [String; 2],
+    #[serde(default)]
+    pub lockdown_duration: Option<f32>,
+    #[serde(default)]
+    pub lockdown_cooldown: Option<f32>,
 }
 
 /// An `ElevatorDoor`: its group and the chamber's stops, local to the door.
@@ -71,6 +75,12 @@ pub struct ElevatorDoorData {
 /// A door's serialized settings (`DoorVariant.RequiredPermissions`, `BasicDoor._cooldownDuration`).
 #[derive(Clone, Debug, Deserialize)]
 pub struct DoorData {
+    #[serde(default)]
+    pub max_health: Option<f32>,
+    #[serde(default)]
+    pub ignored_damage_sources: u32,
+    #[serde(default)]
+    pub damageable: bool,
     pub permissions: u16,
     pub require_all: bool,
     pub cooldown: f32,

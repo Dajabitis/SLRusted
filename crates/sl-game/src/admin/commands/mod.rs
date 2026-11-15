@@ -209,6 +209,8 @@ pub const GAME_CONSOLE: &[&str] = &[
     "Console.RoundRestartCommand",
     // SLRusted's own console commands, after the game's.
     "SLRusted.GiveCardCommand",
+    "SLRusted.TeleportCommand",
+    "SLRusted.DecontaminationTimeCommand",
 ];
 
 /// `ClientCommandHandler.LoadGeneratedCommands` order.
@@ -305,5 +307,21 @@ mod tests {
         }
         // Registering panics on duplicate names or aliases.
         let _ = Handlers::new();
+    }
+
+    #[test]
+    fn slrusted_console_commands_are_server_console_only() {
+        let h = Handlers::new();
+        for name in ["tp", "decontime", "givecard"] {
+            assert!(h.game_console.get(name).is_some(), "{name} on the console");
+            assert!(
+                h.remote_admin.get(name).is_none(),
+                "{name} not in Remote Admin"
+            );
+            assert!(
+                h.client.get(name).is_none(),
+                "{name} not in the game console"
+            );
+        }
     }
 }

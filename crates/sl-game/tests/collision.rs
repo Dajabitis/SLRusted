@@ -43,7 +43,8 @@ fn facility_collisions() {
         .map(|(i, o)| ((o.instance, o.path.clone()), 100 + i as u32))
         .collect();
     let data = ColliderFile::load(&paths[4]).unwrap();
-    let (mut world, missing) = build_collisions(&data, &facility, &owners).unwrap();
+    let (mut world, missing) =
+        build_collisions(&data, &facility, &owners, Default::default()).unwrap();
     assert!(missing.is_empty(), "{missing:?}");
     let default = world.layers.mask(&["Default"]);
     let solid = world.layers.mask(&["Default", "Door"]);

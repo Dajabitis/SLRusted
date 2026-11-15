@@ -275,6 +275,12 @@ impl Waves {
         self.dirty = true;
     }
 
+    /// `ILimitedWave.RespawnTokens`, sampled by `DeadmanSwitch.OnUpdate`.
+    pub fn respawn_tokens(&self, wave: Wave) -> Option<i32> {
+        (!wave.is_mini() && self.enabled[wave as usize])
+            .then_some(self.clocks[wave as usize].tokens)
+    }
+
     /// `WaveManager.OnWarheadDetonate`: all four timers reset to 210 seconds.
     pub fn on_warhead_detonated(&mut self) {
         for clock in &mut self.clocks {

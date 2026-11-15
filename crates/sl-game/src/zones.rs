@@ -4,7 +4,9 @@ use std::collections::HashMap;
 
 use sl_mapgen::Facility;
 use sl_net::ConnectionId;
+use sl_physics::PhysicsWorld;
 
+use crate::collision::ELEVATOR_OWNER;
 use crate::geometry::Vec3;
 
 /// `MapGeneration.FacilityZone`.
@@ -19,6 +21,10 @@ pub mod zone {
 
 /// `RoomIdentifier.GridScale`.
 const GRID_SCALE: Vec3 = [15.0, 100.0, 15.0];
+/// `RoomUtils.TryRaycastRoom`: how far up and down room colliders are looked for.
+const RAYCAST_DISTANCE: f32 = 15.0;
+/// `RoomUtils.RoomDetectionMask`.
+const DETECTION_LAYERS: [&str; 3] = ["Default", "InvisibleCollider", "Fence"];
 
 /// `RoomUtils.PositionToCoords` (`Mathf.RoundToInt` rounds halves to even).
 pub fn coords(position: Vec3) -> [i32; 3] {
@@ -29,6 +35,8 @@ pub fn coords(position: Vec3) -> [i32; 3] {
 #[derive(Default)]
 pub struct Rooms {
     zones: HashMap<[i32; 3], i32>,
+    /// (position, zone) of every room by index: what collider owners point to.
+    rooms: Vec<(Vec3, i32)>,
     /// `CurrentRoomPlayerCache.TryGetLastValid`: the zone of the last room each player was in.
     last_known: HashMap<ConnectionId, i32>,
 }
@@ -41,22 +49,63 @@ impl Rooms {
                 .iter()
                 .map(|r| (coords(r.position), r.zone))
                 .collect(),
+            rooms: facility
+                .rooms
+                .iter()
+                .map(|r| (r.position, r.zone))
+                .collect(),
             last_known: HashMap::new(),
         }
     }
 
-    /// `Vector3.GetZone`: the zone of the room registered at the position's cell. The original
-    /// falls back to raycasting room colliders above and below; that fallback is not ported.
-    pub fn zone_at(&self, position: Vec3) -> i32 {
-        self.zones
-            .get(&coords(position))
-            .copied()
-            .unwrap_or(zone::NONE)
+    /// `Vector3.GetZone` (`TryGetRoom`): the zone of the room registered at the position's
+    /// cell, else of the room whose collider is within 15 m above, else below (multi-cell rooms,
+    /// shafts, connectors). A chamber's collider gives the room closest to the hit.
+    pub fn zone_at(&self, position: Vec3, physics: Option<&PhysicsWorld>) -> i32 {
+        if let Some(&z) = self.zones.get(&coords(position)) {
+            return z;
+        }
+        let Some(physics) = physics else {
+            return zone::NONE;
+        };
+        let mask = physics.layers.mask(&DETECTION_LAYERS);
+        for dir in [[0.0, 1.0, 0.0], [0.0, -1.0, 0.0]] {
+            let Some(hit) = physics.raycast(position, dir, RAYCAST_DISTANCE, mask) else {
+                continue;
+            };
+            let zone = match hit.owner {
+                0 => None,
+                ELEVATOR_OWNER => self.closest(hit.point),
+                owner => self.rooms.get(owner as usize - 1).map(|r| r.1),
+            };
+            if let Some(z) = zone {
+                return z;
+            }
+        }
+        zone::NONE
+    }
+
+    fn closest(&self, position: Vec3) -> Option<i32> {
+        self.rooms
+            .iter()
+            .map(|(p, z)| {
+                (
+                    (0..3).map(|i| (p[i] - position[i]).powi(2)).sum::<f32>(),
+                    *z,
+                )
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, z)| z)
     }
 
     /// `CurrentRoomPlayerCache` update: a player's current zone, remembered while it is valid.
-    pub fn track(&mut self, conn: ConnectionId, position: Vec3) -> i32 {
-        let zone = self.zone_at(position);
+    pub fn track(
+        &mut self,
+        conn: ConnectionId,
+        position: Vec3,
+        physics: Option<&PhysicsWorld>,
+    ) -> i32 {
+        let zone = self.zone_at(position, physics);
         if zone != zone::NONE {
             self.last_known.insert(conn, zone);
         }
@@ -88,8 +137,11 @@ mod tests {
     fn last_known_zone_survives_unknown_cells() {
         let mut rooms = Rooms::default();
         rooms.zones.insert([0, 0, 0], zone::LIGHT_CONTAINMENT);
-        assert_eq!(rooms.track(1, [1.0, 1.0, 1.0]), zone::LIGHT_CONTAINMENT);
-        assert_eq!(rooms.track(1, [500.0, 1.0, 1.0]), zone::NONE);
+        assert_eq!(
+            rooms.track(1, [1.0, 1.0, 1.0], None),
+            zone::LIGHT_CONTAINMENT
+        );
+        assert_eq!(rooms.track(1, [500.0, 1.0, 1.0], None), zone::NONE);
         assert_eq!(rooms.last_known_zone(1), zone::LIGHT_CONTAINMENT);
         rooms.forget(1);
         assert_eq!(rooms.last_known_zone(1), zone::NONE);

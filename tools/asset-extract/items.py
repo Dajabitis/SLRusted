@@ -39,6 +39,7 @@ def extract_items(ex) -> dict:
         items.append({
             "item_type": tree["ItemTypeId"],
             "script": script,
+            "scp914": _scp914(ex, go),
             "prefab": go.m_Name,
             "category": tree["Category"],
             "radio_ranges": _plain(tree.get("Ranges")) if script.endswith(".RadioItem") else None,
@@ -48,12 +49,25 @@ def extract_items(ex) -> dict:
             "tier_flags": tree["TierFlags"],
             "fields": {k: v for k, v in tree.items() if _is_scalar_field(k, v)},
             "pickup": _pickup(ex, reader, tree.get("PickupDropModel")),
+            "throw_torque": _plain(tree.get("ThrowSettings")),
             "keycard_extra_weight": _keycard_extra_weight(ex, reader, tree.get("<KeycardGfx>k__BackingField")),
             "keycard_details": _keycard_details(ex, reader, tree.get("<Details>k__BackingField"), tree.get("<KeycardGfx>k__BackingField")),
             "firearm": _firearm(ex, reader, tree) if script == "InventorySystem.Items.Firearms.Firearm" else None,
             "throwable": _throwable(ex, reader, tree) if script.endswith(".ThrowableItem") else None,
         })
     return {"items": items}
+
+
+def _scp914(ex, go):
+    """Scp914Upgrader.TryGetProcessor uses the registered item's root component."""
+    for component in go.m_Component:
+        reader = component.component.deref()
+        if reader.type.name != "MonoBehaviour":
+            continue
+        script = ex.script_name(reader)
+        if script.startswith("Scp914.Processors."):
+            return {"script": script, "fields": _plain(ex.typetree(reader, script) or {})}
+    return None
 
 
 def _curve(value):
@@ -148,7 +162,52 @@ def _pickup(ex, owner, ref: dict | None) -> dict | None:
         "prefab": go.m_Name,
         "asset_id": asset_id,
         "fields": {k: v for k, v in tree.items() if _is_scalar_field(k, v)},
+        "physics": _rigidbody(ex, go),
     }
+
+
+def _rigidbody(ex, go) -> dict:
+    """The server simulates a pickup as a sphere: the Rigidbody's mass and damping, and from the
+    first collider of the object or its children its radius (a box's smallest half extent) and
+    physic material."""
+    out = {"mass": 1.0, "linear_damping": 0.0, "angular_damping": 0.05, "radius": 0.1,
+           "bounciness": 0.0, "dynamic_friction": 0.6}
+    found = False
+
+    def walk(g):
+        nonlocal found
+        transform = None
+        for comp in g.m_Component:
+            r = comp.component.deref()
+            kind = r.type.name
+            if kind in ("Transform", "RectTransform"):
+                transform = r.read()
+            elif kind == "Rigidbody":
+                body = r.read_typetree()
+                out["mass"] = body.get("m_Mass", 1.0)
+                out["linear_damping"] = body.get("m_LinearDamping", body.get("m_Drag", 0.0))
+                out["angular_damping"] = body.get("m_AngularDamping", body.get("m_AngularDrag", 0.05))
+            elif kind in ("SphereCollider", "CapsuleCollider", "BoxCollider") and not found:
+                collider = r.read_typetree()
+                if collider.get("m_IsTrigger"):
+                    continue
+                found = True
+                if kind == "BoxCollider":
+                    size = collider["m_Size"]
+                    out["radius"] = min(abs(size["x"]), abs(size["y"]), abs(size["z"])) / 2
+                else:
+                    out["radius"] = collider["m_Radius"]
+                material = collider.get("m_Material")
+                if material and material["m_PathID"]:
+                    m = ex.pptr(r, material).deref().read_typetree()
+                    out["bounciness"] = m["m_Bounciness"]
+                    out["dynamic_friction"] = m["m_DynamicFriction"]
+        if transform is not None:
+            for child in transform.m_Children:
+                walk(child.read().m_GameObject.read())
+
+    walk(go)
+    return out
 
 
 def _throwable(ex, owner, tree: dict) -> dict | None:
@@ -163,22 +222,9 @@ def _throwable(ex, owner, tree: dict) -> dict | None:
             projectile["fields"][key] = fields[key]["m_Bits"]
     projectile["curves"] = {key: _curve(value) for key, value in fields.items()
                             if isinstance(value, dict) and "m_Curve" in value}
-    # The world uses a swept sphere for the body. The physical radius is taken
-    # from the projectile collider rather than from the ground pickup.
-    for comp in reader.read().m_GameObject.read().m_Component:
-        r = comp.component.deref()
-        if r.type.name == "Rigidbody":
-            body = r.read_typetree()
-            projectile["linear_damping"] = body.get("m_LinearDamping", body.get("m_Drag", 0.0))
-            projectile["angular_damping"] = body.get("m_AngularDamping", body.get("m_AngularDrag", 0.0))
-        elif r.type.name in ("SphereCollider", "CapsuleCollider") and "radius" not in projectile:
-            collider = r.read_typetree()
-            material = collider.get("m_Material")
-            if material and material["m_PathID"]:
-                m = ex.pptr(r, material).deref().read_typetree()
-                projectile["bounciness"] = m["m_Bounciness"]
-                projectile["dynamic_friction"] = m["m_DynamicFriction"]
-            projectile["radius"] = collider["m_Radius"]
+    # The world uses a swept sphere for the body: the projectile's own rigidbody and collider.
+    projectile.update({k: projectile["physics"][k] for k in
+                       ("radius", "bounciness", "dynamic_friction", "linear_damping", "angular_damping")})
     return {
         "projectile": projectile,
         "weak": _plain(tree["WeakThrowSettings"]),

@@ -796,6 +796,14 @@ impl Firearms {
         self.instances.remove(&serial);
     }
 
+    /// `Firearm.ApplyAttachmentsCode(code, reValidate: true)`.
+    pub fn apply_attachment_code(&mut self, serial: u16, code: u32) -> Option<(i32, u32)> {
+        let firearm = self.instances.get_mut(&serial)?;
+        let template = self.templates.get(firearm.item_type)?;
+        firearm.code = template.validate_code(code);
+        Some((firearm.item_type, firearm.code))
+    }
+
     /// A world pickup and its inventory item share the same serial-indexed state.
     /// Collecting it resends the current snapshot instead of running OnAdded again.
     pub fn resync(&self, serial: u16) -> Vec<Effect> {
@@ -1356,6 +1364,18 @@ mod tests {
         assert_eq!(t.impact_effects(0b101).unwrap().1, None);
         let (sync_id, over, settings) = t.impact_effects(0b110).unwrap();
         assert_eq!((sync_id, over, settings.bullethole), (8, Some(0), 3));
+    }
+
+    #[test]
+    fn workstation_attachment_code_is_revalidated_before_becoming_state() {
+        let mut fa = Firearms::new(FirearmTemplates {
+            templates: [(23, template())].into(),
+        });
+        let mut bank = Bank([(29, 70u16)].into());
+        fa.on_added(5, 23, AddReason::StartingItem, 0b101, &mut bank);
+        assert_eq!(fa.apply_attachment_code(5, 0b011), Some((23, 0b101)));
+        assert_eq!(fa.get(5).unwrap().code, 0b101);
+        assert_eq!(fa.apply_attachment_code(99, 0b110), None);
     }
 
     #[test]

@@ -32,6 +32,17 @@ struct Pickup {
     ammo_index: Option<usize>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct PickupView {
+    pub net_id: u32,
+    pub item_type: i32,
+    pub serial: u16,
+    pub position: [f32; 3],
+    pub rotation: [f32; 4],
+    pub locked: bool,
+    pub saved_ammo: Option<u16>,
+}
+
 #[derive(Clone, Copy)]
 struct Search {
     id: u8,
@@ -203,6 +214,34 @@ impl Searches {
     pub fn template(&self, item_type: i32) -> Option<&(ObjectTemplate, Option<f32>)> {
         self.catalog.get(&item_type)
     }
+
+    pub fn pickup_views(&self, world: &World) -> Vec<PickupView> {
+        self.pickups
+            .iter()
+            .filter_map(|(&id, p)| {
+                let object = world.get(id)?;
+                let saved_ammo = p.ammo_index.and_then(|i| {
+                    NetworkReader::new(object.components[p.component].state().sync_vars.get(i))
+                        .read_u16()
+                        .ok()
+                });
+                Some(PickupView {
+                    net_id: id,
+                    item_type: p.item,
+                    serial: p.serial,
+                    position: object.position,
+                    rotation: object.rotation,
+                    locked: p.flags & 1 != 0,
+                    saved_ammo,
+                })
+            })
+            .collect()
+    }
+
+    pub fn forget_pickup(&mut self, id: u32) {
+        self.pickups.remove(&id);
+        self.active.retain(|_, s| s.target != id);
+    }
     pub fn register(&mut self, world: &World, net_id: u32, template: &ObjectTemplate) {
         let Some(object) = world.get(net_id) else {
             return;
@@ -241,6 +280,55 @@ impl Searches {
                 ammo_index: template.behaviours[component].sync_var_index("SavedAmmo"),
             },
         );
+    }
+
+    /// Destroy spawned pickups whose item type is affected by a world event.
+    pub fn destroy_item_pickups(
+        &mut self,
+        item_types: &[i32],
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> usize {
+        let targets: std::collections::HashSet<u32> = self
+            .pickups
+            .iter()
+            .filter_map(|(&net_id, pickup)| item_types.contains(&pickup.item).then_some(net_id))
+            .collect();
+        if targets.is_empty() {
+            return 0;
+        }
+        let searching: Vec<_> = self
+            .active
+            .iter()
+            .filter_map(|(&conn, search)| targets.contains(&search.target).then_some(conn))
+            .collect();
+        for conn in searching {
+            self.cancel(conn, world, server, now);
+        }
+        for &net_id in &targets {
+            self.pickups.remove(&net_id);
+            world.destroy(server, net_id, now);
+        }
+        targets.len()
+    }
+
+    /// `Warhead.Detonate`: deployed SCP-244a and SCP-244b pickups are destroyed.
+    pub fn destroy_scp244_pickups(
+        &mut self,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> usize {
+        self.destroy_item_pickups(
+            &[
+                crate::inventory::item::SCP244A,
+                crate::inventory::item::SCP244B,
+            ],
+            world,
+            server,
+            now,
+        )
     }
 
     /// `PickupSyncInfo.Locked`: locked pickups cannot be searched (locker contents until their
@@ -610,4 +698,69 @@ pub fn instantiate_pickup(
     };
     physics_list.reset(w.into_bytes().into_iter().map(|byte| vec![byte]).collect());
     Ok(object)
+}
+
+#[cfg(test)]
+mod pocket_tests {
+    use super::*;
+    use mirror_proto::component::{ComponentState, SyncVars};
+
+    #[test]
+    fn warhead_destroys_only_scp244_pickups_cancels_search_and_is_idempotent() {
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        let mut world = World::new();
+        let object = || {
+            NetObject::new(
+                0,
+                0,
+                vec![Box::new(ComponentState::new(
+                    SyncVars::new(vec![8], vec![vec![0; 8]; 8]),
+                    0,
+                ))],
+            )
+        };
+        let scp244 = world.spawn(&mut server, object(), None, 0.0);
+        let regular = world.spawn(&mut server, object(), None, 0.0);
+        let mut searches = Searches::default();
+        for (id, item) in [
+            (scp244, crate::inventory::item::SCP244A),
+            (regular, crate::inventory::item::SCP500),
+        ] {
+            searches.pickups.insert(
+                id,
+                Pickup {
+                    item,
+                    serial: id as u16,
+                    weight: 1.0,
+                    component: 0,
+                    info_index: 0,
+                    flags: 0,
+                    radio_fields: None,
+                    ammo_index: None,
+                },
+            );
+        }
+        searches.active.insert(
+            7,
+            Search {
+                id: 3,
+                target: scp244,
+                finish: 20.0,
+            },
+        );
+        assert_eq!(
+            searches.destroy_scp244_pickups(&mut world, &mut server, 1.0),
+            1
+        );
+        assert!(world.get(scp244).is_none());
+        assert!(world.get(regular).is_some());
+        assert!(!searches.pickups.contains_key(&scp244));
+        assert!(searches.pickups.contains_key(&regular));
+        assert!(!searches.active.contains_key(&7));
+        assert_eq!(
+            searches.destroy_scp244_pickups(&mut world, &mut server, 2.0),
+            0
+        );
+        assert!(world.get(regular).is_some());
+    }
 }

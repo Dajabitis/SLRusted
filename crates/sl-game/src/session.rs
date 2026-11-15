@@ -70,15 +70,25 @@ const POSITION_OVERRIDE: &str =
 const HISTORY_SECONDS: f64 = 1.0;
 
 pub mod admin;
+mod deadman;
 mod decontamination;
 mod disarming;
+mod facility;
 mod grenade_actions;
+pub mod intercom;
+mod movement;
 mod objectives;
+mod pocket_dimension;
+mod scp914;
 pub mod spectating;
+mod tesla;
 mod warhead;
+pub mod workstations;
 
 #[derive(Clone, Debug)]
 pub struct SessionConfig {
+    pub dms_enabled: bool,
+    pub dms_activation_time: f64,
     /// `team_respawn_queue`.
     pub team_queue: String,
     /// `allow_scp_overflow`.
@@ -98,11 +108,15 @@ pub struct SessionConfig {
     pub keep_items_after_escaping: bool,
     pub cuffed_escape_changes_team: bool,
     pub allow_disarmed_interaction: bool,
+    /// `stamina_balance_*`.
+    pub stamina: crate::motor::StaminaSettings,
 }
 
 impl Default for SessionConfig {
     fn default() -> Self {
         Self {
+            dms_enabled: true,
+            dms_activation_time: crate::deadman::DEFAULT_ACTIVATION_TIME,
             team_queue: crate::roles::DEFAULT_TEAM_QUEUE.into(),
             allow_scp_overflow: false,
             lobby_waiting_time: 20,
@@ -113,11 +127,20 @@ impl Default for SessionConfig {
             keep_items_after_escaping: true,
             cuffed_escape_changes_team: true,
             allow_disarmed_interaction: false,
+            stamina: Default::default(),
         }
     }
 }
 
 pub struct Session {
+    facility: crate::facility::FacilityObjects,
+    teslas: crate::tesla::TeslaGates,
+    scp914: Option<crate::scp914::Instance>,
+    scp914_recipes: crate::scp914::Recipes,
+    pocket_dimension: crate::pocket_dimension::PocketDimension,
+    intercom: Option<intercom::IntercomRuntime>,
+    workstations: workstations::Workstations,
+    deadman: crate::deadman::DeadmanSwitch,
     pub config: SessionConfig,
     pub round: Round,
     pub waypoints: Waypoints,
@@ -153,6 +176,8 @@ pub struct Session {
     fpc_from_client_id: u16,
     /// The movement of every player with a first person role.
     fpc: HashMap<ConnectionId, FpcState>,
+    /// The server side of each first person player's movement module.
+    motors: HashMap<ConnectionId, movement::Motor>,
     /// `FpcServerPositionDistributor.PreviouslySent`: (receiver, target) → what it last got.
     sent: HashMap<(ConnectionId, ConnectionId), FpcState>,
     /// Seconds per position message (`1 / clamp(server_tickrate, 10, 60)`).
@@ -247,6 +272,14 @@ impl Session {
         let mut unit_names = UnitNames::default();
         unit_names.add(&mut rand::thread_rng());
         Self {
+            facility: Default::default(),
+            teslas: Default::default(),
+            scp914: None,
+            scp914_recipes: crate::scp914::Recipes::default(),
+            pocket_dimension: Default::default(),
+            intercom: None,
+            workstations: workstations::Workstations::default(),
+            deadman: crate::deadman::DeadmanSwitch::new(config.dms_activation_time),
             config,
             round,
             waypoints,
@@ -275,6 +308,7 @@ impl Session {
             fpc_position_id: message_id(FPC_POSITION),
             fpc_from_client_id: message_id(FPC_FROM_CLIENT),
             fpc: HashMap::new(),
+            motors: HashMap::new(),
             sent: HashMap::new(),
             send_rate: 1.0 / 60.0,
             send_cooldown: 0.0,
@@ -333,6 +367,17 @@ impl Session {
     /// Enables collision checks.
     pub fn set_physics(&mut self, physics: PhysicsWorld) {
         self.physics = Some(physics);
+        self.pose_chambers();
+    }
+
+    /// The chambers' collision bodies follow the chambers.
+    fn pose_chambers(&mut self) {
+        let Some(physics) = &mut self.physics else {
+            return;
+        };
+        for (net_id, position, rotation) in self.elevators.chamber_poses() {
+            physics.set_body_pose(net_id, position, rotation);
+        }
     }
 
     pub fn physics(&self) -> Option<&PhysicsWorld> {
@@ -435,10 +480,31 @@ impl Session {
     /// The frame update of the map's moving parts: elevator chambers, and SCP-173's gate opening
     /// 25 s into the round (`Timed173PryableDoor`). Returns something to log.
     pub fn update_map(&mut self, world: &mut World, doors: &mut Doors, now: f64) -> Option<Log> {
+        self.update_map_inner(world, doors, now, None)
+    }
+
+    pub fn update_map_with_simulation(
+        &mut self,
+        world: &mut World,
+        doors: &mut Doors,
+        now: f64,
+        dt: f32,
+    ) -> Option<Log> {
+        self.update_map_inner(world, doors, now, Some(dt))
+    }
+
+    fn update_map_inner(
+        &mut self,
+        world: &mut World,
+        doors: &mut Doors,
+        now: f64,
+        dt: Option<f32>,
+    ) -> Option<Log> {
         self.elevators.apply_queued(&self.schema, world);
         self.elevators
             .update(world, doors, &mut self.waypoints, now);
-        self.update_decontamination_map(world, doors, now);
+        self.pose_chambers();
+        self.update_decontamination_map(world, doors, now, dt);
         self.update_warhead_map(world, doors, now);
         let started = self.started_at?;
         if self.timed_173_done || now - started < 25.0 {
@@ -466,18 +532,14 @@ impl Session {
         if let Some(f) = self.fpc.get_mut(&conn) {
             f.position = relative;
         }
+        if let Some(m) = self.motors.get_mut(&conn) {
+            m.on_server_moved();
+        }
         if let Some(r) = self.roles.get_mut(&conn) {
             r.position = world_position;
         }
         self.record_position(conn, world_position, now);
-        let mut w = NetworkWriter::new();
-        relative.write(&mut w);
-        server.send_packed(
-            conn,
-            &pack(self.position_override_id, w.as_bytes()),
-            RELIABLE,
-            now,
-        );
+        self.send_position_override(conn, relative, server, now);
         true
     }
 
@@ -869,6 +931,13 @@ impl Session {
         {
             return true;
         }
+        let channel = if channel != voice::Channel::Scp1576
+            && self.intercom_permits(conn, speaker.position)
+        {
+            voice::Channel::Intercom
+        } else {
+            channel
+        };
         let summary = self.summary.as_ref().is_some_and(|s| s.end.showing());
         let original = frame.pack(channel);
         let mut summary_frame = None;
@@ -1023,14 +1092,9 @@ impl Session {
                             players,
                             world,
                         );
-                        let stamina = StatValues {
-                            sync_id: 2,
-                            mode: SyncMode::PrivateAndSpectators,
-                            current: vec![u8::MAX],
-                            max: Vec::new(),
-                        };
-                        if let Some(target) = players.get(c) {
-                            self.send_current_stat(c, target.net_id, &stamina, server, now);
+                        // Sent with the next movement update.
+                        if let Some(m) = self.motors.get_mut(&c) {
+                            m.set_stamina(1.0);
                         }
                     }
                     let (instant, ahp) = self
@@ -1096,8 +1160,8 @@ impl Session {
         self.fpc_from_client_id
     }
 
-    /// `FpcFromClientMessage.ProcessMessage`: the player's own movement, trusted as sent (the
-    /// server-side motor and its checks are not ported).
+    /// `FpcFromClientMessage.ProcessMessage`: the player's own movement. With a motor the
+    /// requested state and position wait for `update_movement`; the rotation applies now.
     pub fn on_fpc_from_client(&mut self, conn: ConnectionId, payload: &[u8]) -> bool {
         let Some(state) = self.fpc.get_mut(&conn) else {
             return true;
@@ -1105,6 +1169,14 @@ impl Session {
         let Ok(data) = SyncData::read(&mut NetworkReader::new(payload)) else {
             return false;
         };
+        if let Some(motor) = self.motors.get_mut(&conn) {
+            motor.receive(data.movement_state, data.position, data.custom);
+            if let Some((h, v)) = data.rotation {
+                state.rot_h = h;
+                state.rot_v = v;
+            }
+            return true;
+        }
         data.apply(state);
         if data.position.is_some() {
             let world = self.waypoints.world(&state.position);
@@ -1155,6 +1227,7 @@ impl Session {
     }
 
     pub fn on_disconnected(&mut self, conn: ConnectionId, net_id: Option<u32>) {
+        self.facility.forget(conn);
         if let Some(net_id) = net_id {
             self.spectating.on_disconnected(conn, net_id);
         }
@@ -1188,6 +1261,7 @@ impl Session {
         self.health.remove(&conn);
         self.pending_firearm_sync.retain(|c| *c != conn);
         self.fpc.remove(&conn);
+        self.motors.remove(&conn);
         self.sent.retain(|(r, t), _| *r != conn && *t != conn);
         self.roles.remove(&conn);
         self.role_started_at.remove(&conn);
@@ -1485,6 +1559,7 @@ impl Session {
         let event = self.waves.advance(now, !spectators.is_empty());
         let log = match event {
             Some(respawn::Event::Trigger(wave)) => {
+                self.deadman.on_wave_spawned(wave.is_mini());
                 Some(format!("{wave:?} reinforcement wave incoming"))
             }
             Some(respawn::Event::Spawn(wave)) => {
@@ -1662,8 +1737,12 @@ impl Session {
         simulation_dt: f64,
     ) -> Vec<Log> {
         self.simulation_now = simulation_now;
+        let wall_dt = self
+            .last_update
+            .map_or(0.0, |previous| (now - previous).max(0.0)) as f32;
         let mut logs = Vec::new();
         for conn in std::mem::take(&mut self.pending_pack) {
+            self.sync_deadman_to(conn, server, now);
             self.send_role_pack(conn, players, server, now);
         }
         for conn in std::mem::take(&mut self.pending_firearm_sync) {
@@ -1678,6 +1757,11 @@ impl Session {
                 }
             }
         }
+        self.facility
+            .update(&self.schema, world, simulation_dt as f32);
+        self.update_intercom(world, server, now);
+        self.update_workstations(world, wall_dt);
+        self.update_tesla(players, world, server, now, simulation_dt as f32);
         self.update_disarming(players, world, server, now);
         self.update_generators(world, server, now, simulation_dt as f32);
         if let Some(inv) = &mut self.inventories {
@@ -1719,6 +1803,8 @@ impl Session {
         for conn in std::mem::take(&mut self.pending_stats) {
             self.send_stats(conn, players, server, now);
         }
+        let dt = self.last_update.map_or(0.0, |t| (now - t).max(0.0)) as f32;
+        self.update_movement(players, world, server, dt, now);
         let tick = self.distribute_positions(players, server, ready_clients, now);
         for (owner, a) in std::mem::take(&mut self.pending_actions) {
             logs.extend(self.run_action(owner, a, players, world, server, now));
@@ -1738,6 +1824,7 @@ impl Session {
         }
         logs.extend(self.update_round_end(world, server, now));
         logs.extend(self.update_waves(players, world, server, ready_clients, now));
+        logs.extend(self.update_deadman(players, world, server, now, simulation_dt));
         logs
     }
 
@@ -1874,6 +1961,7 @@ impl Session {
         rng: &mut impl Rng,
         keep_escaped_items: bool,
     ) {
+        self.facility.forget(conn);
         self.disarming.release(conn);
         self.searches.cancel(conn, world, server, now);
         self.reset_medicine(conn, players, world, server, now);
@@ -1936,8 +2024,11 @@ impl Session {
                 ..Default::default()
             };
             self.fpc.insert(conn, fpc);
+            self.motors
+                .insert(conn, movement::Motor::new(r, &self.config.stamina, now));
         } else {
             self.fpc.remove(&conn);
+            self.motors.remove(&conn);
         }
         let Some(target) = players.get(conn) else {
             return;
@@ -2805,7 +2896,7 @@ impl Session {
                 })
             })
             .flatten();
-        let mut targets: Vec<(ConnectionId, Vec3, f32, f32)> = Vec::new();
+        let mut targets: Vec<(ConnectionId, Vec3, f32, f32, i8, f32)> = Vec::new();
         for &conn in &self.order {
             if conn == HOST_CONNECTION || conn == owner || !self.fpc.contains_key(&conn) {
                 continue;
@@ -2822,7 +2913,11 @@ impl Session {
             }
             let stats = self.spawnpoints.stats(r.role as i32);
             let (radius, height) = stats.map_or((0.36, 1.8), |s| (s.radius, s.height));
-            targets.push((conn, center, radius, height));
+            let yaw = self
+                .fpc
+                .get(&conn)
+                .map_or(r.yaw, |f| f.rot_h as f32 / 65535.0 * 360.0);
+            targets.push((conn, center, radius, height, r.role, yaw));
         }
         let max = template.falloff_distance + template.full_damage_distance;
         let walls = self
@@ -2846,16 +2941,44 @@ impl Session {
                 _ => None,
             };
             let wall = wall_hit.as_ref().map_or(max, |h| h.distance);
-            let mut best: Option<(f32, ConnectionId, Vec3, f32)> = None;
-            for &(conn, center, radius, height) in &targets {
-                // Hitboxes reach a little past the character controller.
-                if let Some(d) = ray_capsule(camera, dir, wall, center, height / 2.0, radius + 0.1)
+            // The closest hitbox: (distance, victim, HitboxType, index in CharacterModel.Hitboxes).
+            let mut best: Option<(f32, ConnectionId, Hitbox, u8)> = None;
+            for &(conn, center, radius, height, role, yaw) in &targets {
+                let hit = match self.spawnpoints.model(role as i32) {
+                    // The model's hitboxes, once the ray comes near the player at all.
+                    Some(model) => {
+                        ray_capsule(camera, dir, wall, center, height / 2.0, radius + 1.0)
+                            .and_then(|_| model.raycast(center, yaw, camera, dir, wall))
+                            .map(|h| (h.distance, Hitbox::from_type(h.kind), h.index))
+                    }
+                    // Without extracted hitboxes: a capsule a little past the character
+                    // controller, its top as the head and its lower part as limbs.
+                    None => ray_capsule(camera, dir, wall, center, height / 2.0, radius + 0.1).map(
+                        |d| {
+                            let point = add(camera, scale(dir, d));
+                            let relative = (point[1] - (center[1] - height / 2.0)) / height;
+                            let hitbox = if relative >= 0.85 {
+                                Hitbox::Headshot
+                            } else if relative < 0.45 {
+                                Hitbox::Limb
+                            } else {
+                                Hitbox::Body
+                            };
+                            let index = self
+                                .spawnpoints
+                                .stats(role as i32)
+                                .map_or(0, |s| s.hitbox_index[hitbox as usize]);
+                            (d, hitbox, index)
+                        },
+                    ),
+                };
+                if let Some((d, hitbox, index)) = hit
                     && best.is_none_or(|b| d < b.0)
                 {
-                    best = Some((d, conn, center, height));
+                    best = Some((d, conn, hitbox, index));
                 }
             }
-            let Some((distance, victim, center, height)) = best else {
+            let Some((distance, victim, hitbox, hitbox_index)) = best else {
                 // ServerApplyObstacleDamage: the wall's impact effects.
                 if let Some(h) = wall_hit {
                     impacts.push(Impact::Surface {
@@ -2873,14 +2996,6 @@ impl Session {
                 continue;
             }
             let point = add(camera, scale(dir, distance));
-            let relative = (point[1] - (center[1] - height / 2.0)) / height;
-            let hitbox = if relative >= 0.85 {
-                Hitbox::Headshot
-            } else if relative < 0.45 {
-                Hitbox::Limb
-            } else {
-                Hitbox::Body
-            };
             // DamageAtDistance.
             let beyond = distance - template.full_damage_distance;
             let damage = if beyond <= 0.0 {
@@ -2912,7 +3027,7 @@ impl Session {
             impacts.push(Impact::Player {
                 point,
                 victim,
-                hitbox,
+                hitbox_index,
                 bleeds: damage > 0.0,
             });
             if enemy || self.config.friendly_fire_multiplier > 0.0 {
@@ -3019,7 +3134,7 @@ impl Session {
                 }
                 Impact::Player {
                     victim,
-                    hitbox,
+                    hitbox_index,
                     bleeds,
                     ..
                 } => {
@@ -3030,10 +3145,7 @@ impl Session {
                     if !bleeds || settings.disable_bleeding {
                         continue;
                     }
-                    let index = self
-                        .spawnpoints
-                        .stats(r.role as i32)
-                        .map_or(0, |s| s.hitbox_index[hitbox as usize]);
+                    let index = hitbox_index;
                     let mut w = NetworkWriter::new();
                     w.write_u8(sync_id).write_u8(impact_rpc::PLAYER_HIT);
                     crate::fpc::write_player_id(&mut w, handle.player_id);
@@ -3151,11 +3263,12 @@ impl Session {
 enum Impact {
     /// A wall, door or window (`glass`: the Glass layer).
     Surface { point: Vec3, glass: bool },
-    /// A player's hitbox; `bleeds` when damage was dealt.
+    /// A player's hitbox (its index in `CharacterModel.Hitboxes`); `bleeds` when damage was
+    /// dealt.
     Player {
         point: Vec3,
         victim: ConnectionId,
-        hitbox: Hitbox,
+        hitbox_index: u8,
         bleeds: bool,
     },
 }

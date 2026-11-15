@@ -31,6 +31,8 @@ pub enum Channel {
     Spectator = 4,
     RoundSummary = 5,
     PreGameLobby = 9,
+    Intercom = 6,
+    Scp1576 = 8,
 }
 
 impl Channel {
@@ -41,6 +43,8 @@ impl Channel {
             Self::ScpChat,
             Self::Spectator,
             Self::PreGameLobby,
+            Self::Intercom,
+            Self::Scp1576,
         ]
         .into_iter()
         .find(|c| *c as u8 == value)
@@ -148,6 +152,9 @@ impl VoiceRole {
         if summary && flags & MUTE_SUMMARY == 0 {
             return Some(Channel::RoundSummary);
         }
+        if channel == Channel::Intercom {
+            return Some(Channel::Intercom);
+        }
         match (self, channel) {
             (Self::Human, Channel::Proximity | Channel::Radio)
             | (Self::Scp, Channel::ScpChat | Channel::Radio)
@@ -173,6 +180,7 @@ struct PeerState {
     window_start: f64,
     packets: u16,
     radio_until: f64,
+    speaking_until: f64,
 }
 
 #[derive(Default)]
@@ -217,7 +225,15 @@ impl Voice {
         } else {
             now
         };
+        peer.speaking_until = now + 0.1;
         true
+    }
+
+    /// `VoiceModuleBase.ServerIsSending`: accepted voice has a 0.1 s silence tolerance.
+    pub fn is_sending(&self, conn: ConnectionId, now: f64) -> bool {
+        self.peers
+            .get(&conn)
+            .is_some_and(|peer| now < peer.speaking_until)
     }
 
     pub fn radio_speakers(&self, now: f64) -> impl Iterator<Item = ConnectionId> + '_ {
@@ -250,12 +266,21 @@ mod tests {
     fn channels_respect_roles_and_listener_preferences() {
         use Channel::*;
         assert!(!VoiceRole::Human.may_send(Radio, false));
+        assert!(!VoiceRole::Human.may_send(Intercom, true));
         assert!(VoiceRole::Human.may_send(Radio, true));
         assert!(!VoiceRole::Spectator.may_send(Proximity, true));
         assert!(!VoiceRole::Human.may_send(RoundSummary, true));
         assert_eq!(
             VoiceRole::Human.receive(Spectator, 0, true, false, true),
             None
+        );
+        assert_eq!(
+            VoiceRole::Scp.receive(Intercom, 0, true, false, false),
+            Some(Intercom)
+        );
+        assert_eq!(
+            VoiceRole::Human.receive(Intercom, 0, true, true, false),
+            Some(RoundSummary)
         );
         assert_eq!(
             VoiceRole::Human.receive(Spectator, 0, true, true, true),
@@ -286,5 +311,14 @@ mod tests {
         assert_eq!(voice.radio_speakers(1.01).collect::<Vec<_>>(), [1]);
         assert_eq!(voice.radio_speakers(1.11).count(), 0);
         assert!(voice.accept(1, Channel::Proximity, 1.5));
+    }
+
+    #[test]
+    fn speaking_uses_the_vanilla_silence_tolerance() {
+        let mut voice = Voice::default();
+        assert!(voice.accept(42, Channel::Proximity, 10.0));
+        assert!(voice.is_sending(42, 10.099));
+        assert!(!voice.is_sending(42, 10.1));
+        assert!(!voice.is_sending(41, 10.05));
     }
 }

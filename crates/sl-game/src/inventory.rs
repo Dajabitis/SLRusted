@@ -31,6 +31,7 @@ const TARGET_REFRESH_AMMO: &str =
 
 /// `ItemType` values the server handles by type.
 pub mod item {
+    pub const NONE: i32 = 0;
     pub const KEYCARD_SCIENTIST: i32 = 1;
     pub const KEYCARD_GUARD: i32 = 4;
     pub const KEYCARD_MTF_PRIVATE: i32 = 5;
@@ -64,11 +65,17 @@ pub mod item {
     pub const GUN_AK: i32 = 40;
     pub const GUN_SHOTGUN: i32 = 41;
     pub const SCP330: i32 = 42;
+    pub const SCP244A: i32 = 44;
+    pub const SCP244B: i32 = 45;
     pub const SCP1853: i32 = 46;
     pub const SCP021J: i32 = 69;
     pub const ANTI_SCP207: i32 = 51;
     pub const GUN_FRMG0: i32 = 52;
     pub const LANTERN: i32 = 54;
+    pub const PARTICLE_DISRUPTOR: i32 = 47;
+    pub const SCP2176: i32 = 43;
+    pub const JAILBIRD: i32 = 50;
+    pub const SCP1344: i32 = 55;
 }
 
 /// `ItemCategory`.
@@ -299,10 +306,42 @@ pub struct ItemData {
     pub ammo: Vec<i32>,
     /// `BodyArmor`: helmet and vest efficacy.
     pub armor: HashMap<i32, (i32, i32)>,
+    /// `BodyArmor`: `_staminaUseMultiplier`, `_movementSpeedMultiplier` and
+    /// `CivilianClassDownsidesMultiplier`.
+    pub armor_mobility: HashMap<i32, ArmorMobility>,
     pub firearms: FirearmTemplates,
     /// `AmmoPickup.SavedAmmo` of each ammo type's `PickupDropModel`: what `AmmoItem.OnAdded`
     /// adds when the item is given without a pickup.
     pub ammo_drop_amounts: HashMap<i32, u16>,
+}
+
+/// What a worn `BodyArmor` does to its wearer's movement.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArmorMobility {
+    pub stamina_use: f32,
+    pub movement_speed: f32,
+    pub civilian_downsides: f32,
+}
+
+impl ArmorMobility {
+    /// `ProcessMultiplier`: Class-D and scientists get the downside scaled.
+    fn process(&self, f: f32, civilian: bool) -> f32 {
+        if civilian {
+            (f - 1.0) * self.civilian_downsides + 1.0
+        } else {
+            f
+        }
+    }
+
+    /// `StaminaUsageMultiplier` and `MovementSpeedMultiplier` for a wearer of `team`.
+    pub fn multipliers(&self, team: u8) -> (f32, f32) {
+        let civilian =
+            team == crate::roles::team::CLASS_D || team == crate::roles::team::SCIENTISTS;
+        (
+            self.process(self.stamina_use, civilian),
+            self.process(self.movement_speed, civilian),
+        )
+    }
 }
 
 impl ItemData {
@@ -425,6 +464,16 @@ impl ItemData {
                 i.fields.get("VestEfficacy").and_then(|v| v.as_i64()),
             ) {
                 data.armor.insert(i.item_type, (h as i32, v as i32));
+                let field =
+                    |k: &str| i.fields.get(k).and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+                data.armor_mobility.insert(
+                    i.item_type,
+                    ArmorMobility {
+                        stamina_use: field("_staminaUseMultiplier"),
+                        movement_speed: field("_movementSpeedMultiplier"),
+                        civilian_downsides: field("CivilianClassDownsidesMultiplier"),
+                    },
+                );
             }
             for d in i.keycard_details.iter().flatten() {
                 if d.script.ends_with("PredefinedPermsDetail") {
@@ -572,6 +621,27 @@ impl Inventories {
             .find(|(s, _)| *s == p.current && p.current != 0)
     }
 
+    /// `AttachmentsServerHandler.ServerReceiveChangeRequest`: the held firearm only.
+    pub fn on_workstation_attachment_change(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        requested: u32,
+    ) -> bool {
+        if self.current(conn).is_none_or(|(held, _)| held != serial) {
+            return false;
+        }
+        let Some((item_type, code)) = self.firearms.apply_attachment_code(serial, requested) else {
+            return false;
+        };
+        self.preferences
+            .entry(conn)
+            .or_default()
+            .insert(item_type, code);
+        self.push_effects(conn, serial, item_type, vec![Effect::AttachmentCode(code)]);
+        true
+    }
+
     /// `ItemTierFlags.Common` and `ItemBase.AllowHolster`.
     pub(crate) fn cuffable(&self, conn: ConnectionId) -> bool {
         self.current(conn).is_none_or(|(s, t)| {
@@ -672,6 +742,13 @@ impl Inventories {
             .into_iter()
             .find(|(_, t)| self.data.armor.contains_key(t))
     }
+    /// The worn armor's mobility modifiers (`Inventory.RefreshModifiers` with only armor
+    /// among the ported items having any).
+    pub fn armor_mobility(&self, conn: ConnectionId) -> Option<ArmorMobility> {
+        let (_, t) = self.worn_armor(conn)?;
+        self.data.armor_mobility.get(&t).copied()
+    }
+
     pub fn is_armor(&self, item_type: i32) -> bool {
         self.data.armor.contains_key(&item_type)
     }
@@ -1633,6 +1710,20 @@ impl Inventories {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn armor_downsides_are_scaled_for_civilians() {
+        // Heavy armor: 1.2 stamina use, 1.125 for civilians.
+        let heavy = ArmorMobility {
+            stamina_use: 1.2,
+            movement_speed: 1.0,
+            civilian_downsides: 1.125,
+        };
+        let (use_guard, speed) = heavy.multipliers(crate::roles::team::FOUNDATION_FORCES);
+        assert!((use_guard - 1.2).abs() < 1e-6 && speed == 1.0);
+        let (use_d, _) = heavy.multipliers(crate::roles::team::CLASS_D);
+        assert!((use_d - 1.225).abs() < 1e-6);
+    }
 
     #[test]
     fn keycard_levels() {
