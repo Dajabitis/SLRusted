@@ -16,6 +16,7 @@ pub mod fpc;
 pub mod generators;
 pub mod geometry;
 pub mod grenades;
+pub mod hitboxes;
 pub mod idle;
 pub mod inventory;
 pub mod item_states;

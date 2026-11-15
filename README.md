@@ -82,12 +82,20 @@ with their spawnpoints, role sync, player stats (health...), and movement relay 
 The server keeps its own copy of each player's movement: it follows the client's position at the
 role's speed (humans), stops at walls and overrides the client's position when it gets too far
 ahead (`FpcPositionOverrideMessage`, 0.4 s cooldown); stamina drains while sprinting (0.05/s after
-the 3 s spawn immunity, none while Invigorated), regenerates after a second and turns an
-exhausted sprint into walking for others; falls end in the role's `FallDamageSettings` damage and
-`FpcFallDamageMessage`. Simplifications: no `CharacterController` sweep (a linecast at the
-capsule's center), the height is taken from the client, SCP movement modules are not speed
-checked, inventory and effect speed/stamina modifiers other than Invigorated, the stamina config
-keys, jumping, crouch height and noclip permissions are not ported. Regenerate `roles.json`
+the 3 s spawn immunity, none while Invigorated, more with body armor and more still for
+civilians), regenerates after a second and turns an exhausted sprint into walking for others; the
+`[gameplay] stamina_balance_*` settings change it. Shots hit the hitbox colliders of the role's
+model (`HitboxIdentity`, in the model's default pose turned with the player's look; the original
+animates them). Falls end in the role's `FallDamageSettings`
+damage and `FpcFallDamageMessage`. The height is the server's: it falls with gravity, jumps when
+the client sends the jump bit, stands on what a sphere cast finds below the capsule and steps up
+as far as the controller's step offset allows; a client more than the jump speed above or below
+is overridden. Walls stop the capsule a skin width short (sphere casts of its end spheres, the
+lower one above the step offset) and it slides along them. SCP movement modules give their own
+speed: SCP-173 its normal or breakneck speed and none once observed for 0.4 s, SCP-049, -049-2
+and -106 their walk speed, SCP-096 its docile 4.2 m/s (the abilities that raise these are not
+ported). Simplifications: no slope limit; firearm and other
+effect speed/stamina penalties, crouch height and noclip permissions are not ported. Regenerate `roles.json`
 (`extract.py ... identities`) for the speeds and fall damage settings. Console commands:
 `forcestart` (`fs`), `forcewave <ntf|chaos|ntf-mini|chaos-mini>`, `decontamination <force|disable|enable>`, `warhead <start|cancel>`, `forceclass <player> <role>` (player: connection or player id from
 `players`; role: name or number), `give <player> <item> [amount]` (item: `ItemType` name or

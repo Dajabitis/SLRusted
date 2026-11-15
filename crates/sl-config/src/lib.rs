@@ -64,6 +64,14 @@ cuffed_escape_changes_team = true
 disable_decontamination = false
 # Permit standard door, locker and elevator interactions while detained.
 allow_disarmed_interaction = false
+# Stamina used per second of sprinting (stamina_balance_use).
+stamina_balance_use = 0.05
+# Seconds after spawning without stamina use (stamina_balance_immunity).
+stamina_balance_immunity = 3.0
+# Seconds after sprinting before stamina regenerates (stamina_balance_regen_cd).
+stamina_balance_regen_cd = 1.0
+# Multiplier of the regeneration speed (stamina_balance_regen_speed).
+stamina_balance_regen_speed = 1.0
 
 [respawning]
 # StandardWaveConfig<T> enabled flags, in the game's config naming.
@@ -193,6 +201,10 @@ pub struct Gameplay {
     pub cuffed_escape_changes_team: bool,
     pub disable_decontamination: bool,
     pub allow_disarmed_interaction: bool,
+    pub stamina_balance_use: f32,
+    pub stamina_balance_immunity: f32,
+    pub stamina_balance_regen_cd: f32,
+    pub stamina_balance_regen_speed: f32,
 }
 
 impl Default for Gameplay {
@@ -206,6 +218,10 @@ impl Default for Gameplay {
             cuffed_escape_changes_team: true,
             disable_decontamination: false,
             allow_disarmed_interaction: false,
+            stamina_balance_use: 0.05,
+            stamina_balance_immunity: 3.0,
+            stamina_balance_regen_cd: 1.0,
+            stamina_balance_regen_speed: 1.0,
         }
     }
 }

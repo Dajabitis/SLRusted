@@ -3,9 +3,10 @@
 //! a player follow the position the client sends, and `FpcMotor.UpdateGrounded`'s fall damage.
 //!
 //! The original moves a `CharacterController` toward the received position every frame. Here the
-//! server's position follows the received one at the role's speed, stops at walls (a linecast at
-//! the capsule's center) and takes the received height; grounding is a sphere cast below the
-//! capsule.
+//! server's position follows the received one horizontally at the role's speed and stops at walls
+//! (a linecast at the capsule's center); vertically it falls with gravity, jumps when the client
+//! asks to and stands on what a sphere cast below the capsule finds, stepping up as far as the
+//! controller's step offset allows.
 
 use serde::Deserialize;
 use sl_mapgen::curve::AnimationCurve;
@@ -29,9 +30,11 @@ const MIN_MOVE_DIFF: f32 = 0.03;
 const MOVE_TOLERANCE: f32 = 0.5;
 /// `FpcMotor.PositionOverrideCooldown`.
 pub const OVERRIDE_COOLDOWN: f64 = 0.4;
-/// How far below the capsule's lowest sphere the ground still counts (the character
-/// controller's skin and the step it snaps down).
-const GROUND_DISTANCE: f32 = 0.15;
+/// `FpcJumpController.StickToGroundForce`: the downward speed of a grounded controller.
+const STICK_TO_GROUND: f32 = 10.0;
+/// `FpcMotor.JumpToStepOffsetRatio` and `StepDiffMultiplier`.
+const JUMP_TO_STEP_OFFSET: f32 = 0.35;
+const STEP_DIFF_MULTIPLIER: f32 = 1.6;
 
 /// A `FallDamageSettings` asset.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
@@ -94,19 +97,92 @@ impl Speeds {
     }
 }
 
-/// `FpcStateProcessor.DefaultUseRate` (`stamina_balance_use`).
-const STAMINA_USE_RATE: f32 = 0.05;
-/// `FpcStateProcessor.DefaultSpawnImmunity` (`stamina_balance_immunity`).
-const STAMINA_SPAWN_IMMUNITY: f64 = 3.0;
-/// `FpcStateProcessor.DefaultRegenCooldown` (`stamina_balance_regen_cd`).
-const STAMINA_REGEN_COOLDOWN: f32 = 1.0;
+/// `Scp096MovementModule.NormalSpeed`: SCP-096 while docile.
+const SCP096_NORMAL_SPEED: f32 = 4.2;
+/// `Scp173MovementModule.ServerStopTime`: how long the server still lets SCP-173 move once it
+/// is observed.
+pub const SCP173_STOP_TIME: f64 = 0.4;
+
+/// The horizontal speed and the jump speed a role's movement module gives a movement state on
+/// the server. `scp173` is (observed, breakneck speeds active, seconds since it was last not
+/// observed) for SCP-173.
+pub fn role_speed(
+    role: i8,
+    speeds: &Speeds,
+    s: u8,
+    scp173: Option<(bool, bool, f64)>,
+) -> (f32, f32) {
+    use crate::roles::role;
+    match role {
+        // Scp049MovementModule, ZombieMovementModule and Scp106MovementModule set one speed for
+        // every state: the walk speed without a sense target, bloodlust, stalking or a speed
+        // boost (none of those abilities are ported).
+        role::SCP_049 | role::SCP_049_2 | role::SCP_106 => (speeds.walk, speeds.jump),
+        // Scp096MovementModule: docile (rage is not ported).
+        role::SCP_096 => (SCP096_NORMAL_SPEED, speeds.jump),
+        role::SCP_173 => {
+            let (observed, breakneck, since_free) = scp173.unwrap_or((false, false, 0.0));
+            // TargetSpeed, then ServerSpeed's grace period after being seen.
+            let target = if observed {
+                0.0
+            } else if breakneck {
+                speeds.sprint
+            } else {
+                speeds.walk
+            };
+            let speed = if target > 0.0 {
+                target
+            } else if since_free < SCP173_STOP_TIME {
+                speeds.walk
+            } else {
+                0.0
+            };
+            // MovementSpeed: no jumping slower than the normal speed.
+            (
+                speed,
+                if speed < speeds.walk {
+                    0.0
+                } else {
+                    speeds.jump
+                },
+            )
+        }
+        _ => (speeds.for_state(s), speeds.jump),
+    }
+}
+
 /// `FpcStateProcessor.DefaultRegenSpeed`: 0.126 * `stamina_balance_regen_speed`.
 const STAMINA_REGEN_SPEED: f32 = 0.126;
 /// `FpcStateProcessor.DefaultRampupTime`.
 const STAMINA_RAMPUP_TIME: f32 = 3.11;
 
+/// The `stamina_balance_*` config values of `FpcStateProcessor`'s default constructor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StaminaSettings {
+    /// `stamina_balance_use`: stamina per second of sprinting.
+    pub use_rate: f32,
+    /// `stamina_balance_immunity`: seconds after spawning without any use.
+    pub spawn_immunity: f32,
+    /// `stamina_balance_regen_cd`: seconds after sprinting before regeneration starts.
+    pub regen_cooldown: f32,
+    /// `stamina_balance_regen_speed`: a multiplier of the 0.126 per second.
+    pub regen_speed: f32,
+}
+
+impl Default for StaminaSettings {
+    /// The config defaults (`DefaultUseRate`, `DefaultSpawnImmunity`, ...).
+    fn default() -> Self {
+        Self {
+            use_rate: 0.05,
+            spawn_immunity: 3.0,
+            regen_cooldown: 1.0,
+            regen_speed: 1.0,
+        }
+    }
+}
+
 /// `new FpcStateProcessor(...)`: regeneration is 0 for the cooldown, then ramps up.
-fn regeneration_curve() -> AnimationCurveData {
+fn regeneration_curve(settings: &StaminaSettings) -> AnimationCurveData {
     let key = |time, value, slope| KeyframeData {
         time,
         value,
@@ -119,10 +195,10 @@ fn regeneration_curve() -> AnimationCurveData {
     AnimationCurveData {
         keys: vec![
             key(0.0, 0.0, 0.0),
-            key(STAMINA_REGEN_COOLDOWN, 0.0, 0.0),
+            key(settings.regen_cooldown, 0.0, 0.0),
             key(
-                STAMINA_RAMPUP_TIME + STAMINA_REGEN_COOLDOWN,
-                STAMINA_REGEN_SPEED,
+                STAMINA_RAMPUP_TIME + settings.regen_cooldown,
+                STAMINA_REGEN_SPEED * settings.regen_speed,
                 0.00926,
             ),
         ],
@@ -138,6 +214,7 @@ pub struct Stamina {
     pub value: f32,
     /// 0 for non-human roles, whose state processor leaves stamina alone.
     use_rate: f32,
+    spawn_immunity: f64,
     /// `_regenStopwatch` was last restarted at this time.
     regen_since: f64,
     curve: AnimationCurveData,
@@ -145,12 +222,13 @@ pub struct Stamina {
 
 impl Stamina {
     /// `FpcStateProcessor` of a newly spawned role; `StaminaStat.ClassChanged` fills it.
-    pub fn new(human: bool, now: f64) -> Self {
+    pub fn new(human: bool, settings: &StaminaSettings, now: f64) -> Self {
         Self {
             value: 1.0,
-            use_rate: if human { STAMINA_USE_RATE } else { 0.0 },
+            use_rate: if human { settings.use_rate } else { 0.0 },
+            spawn_immunity: settings.spawn_immunity as f64,
             regen_since: now,
-            curve: regeneration_curve(),
+            curve: regeneration_curve(settings),
         }
     }
 
@@ -176,7 +254,7 @@ impl Stamina {
         if s == state::SPRINTING {
             if self.value > 0.0 && !sprinting_disabled {
                 // ServerUseRate: nothing while the spawn immunity lasts.
-                let rate = if active_time <= STAMINA_SPAWN_IMMUNITY {
+                let rate = if active_time <= self.spawn_immunity {
                     0.0
                 } else {
                     self.use_rate * usage_multiplier
@@ -209,14 +287,15 @@ pub enum Follow {
 /// `FpcMotor.DesiredMove` and `GetFrameMove` on the server: the server's position `current`
 /// moves toward the client's `target` by at most `max_speed * dt` horizontally, unless the
 /// target is farther than `max_speed + 0.5` m, rises or drops more than allowed (the jump speed
-/// or the current fall speed), or `blocked` (a wall between the two positions).
+/// or the current fall speed). `sweep` moves the capsule from one position toward another and
+/// returns where it ends (`CharacterController.Move` against walls, see `sweep`).
 pub fn follow(
     current: Vec3,
     target: Vec3,
     max_speed: f32,
     vertical_limit: f32,
     dt: f32,
-    blocked: impl Fn(Vec3, Vec3) -> bool,
+    sweep: impl Fn(Vec3, Vec3) -> Vec3,
 ) -> Follow {
     if !target.iter().all(|v| v.is_finite()) {
         return Follow::Rejected;
@@ -230,53 +309,200 @@ pub fn follow(
     if horizontal - MOVE_TOLERANCE >= max_speed || dy.abs() >= vertical_limit {
         return Follow::Rejected;
     }
+    // The server's DesiredMove has no height: gravity, jumps and the ground decide it.
     if horizontal < MIN_MOVE_DIFF {
-        return Follow::Moved([current[0], target[1], current[2]]);
-    }
-    let step = (max_speed * dt).min(horizontal) / horizontal;
-    let next = [current[0] + dx * step, target[1], current[2] + dz * step];
-    if blocked(current, next) {
         return Follow::Moved(current);
     }
-    Follow::Moved(next)
+    let step = (max_speed * dt).min(horizontal) / horizontal;
+    let next = [current[0] + dx * step, current[1], current[2] + dz * step];
+    Follow::Moved(sweep(current, next))
 }
 
-/// Fall tracking between two groundings (`_maxFallSpeed`).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Fall {
-    /// The highest point since the player left the ground.
-    apex: Option<f32>,
-}
+/// How many times a horizontal move slides along what it hits.
+const SLIDE_ITERATIONS: usize = 3;
 
-impl Fall {
-    /// Forget the current fall (the server moved the player).
-    pub fn reset(&mut self) {
-        self.apex = None;
-    }
-
-    /// The speed a fall from the highest point to `y` reaches (gravity is constant, so this is
-    /// what the motor's integration ends with).
-    pub fn speed(&self, y: f32) -> f32 {
-        self.apex
-            .map_or(0.0, |apex| (2.0 * GRAVITY * (apex - y).max(0.0)).sqrt())
-    }
-
-    /// One frame at height `y`: the landing speed when the player touches the ground again.
-    pub fn update(&mut self, y: f32, grounded: bool) -> Option<f32> {
-        if grounded {
-            let speed = self.apex.map(|_| self.speed(y));
-            self.apex = None;
-            return speed;
+/// The horizontal part of `CharacterController.Move`: the capsule centered at `from` moves
+/// toward `to` (same height), stopping a skin width short of what it hits and sliding along it.
+/// `cast` sweeps a sphere of the capsule's radius from an origin along a direction within a
+/// distance and returns the hit distance and normal. The lowest sphere is swept from the step
+/// offset up, so steps and the floor do not stop the move (the vertical step climbs them).
+pub fn sweep(
+    from: Vec3,
+    to: Vec3,
+    capsule: &Capsule,
+    step_offset: f32,
+    cast: impl Fn(Vec3, Vec3, f32) -> Option<(f32, Vec3)>,
+) -> Vec3 {
+    let half = capsule.half();
+    let mut p = from;
+    let mut d = [to[0] - from[0], 0.0, to[2] - from[2]];
+    for _ in 0..SLIDE_ITERATIONS {
+        let dist = (d[0] * d[0] + d[2] * d[2]).sqrt();
+        if dist < 1e-5 {
+            break;
         }
-        self.apex = Some(self.apex.map_or(y, |a| a.max(y)));
-        None
+        let dir = [d[0] / dist, 0.0, d[2] / dist];
+        let low = (step_offset).min(2.0 * half);
+        let origins = [[p[0], p[1] - half + low, p[2]], [p[0], p[1] + half, p[2]]];
+        let hit = origins
+            .iter()
+            .filter_map(|&o| cast(o, dir, dist + capsule.skin_width))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((t, normal)) = hit else {
+            p = [p[0] + d[0], p[1], p[2] + d[2]];
+            break;
+        };
+        let travel = (t - capsule.skin_width).clamp(0.0, dist);
+        p = [p[0] + dir[0] * travel, p[1], p[2] + dir[2] * travel];
+        // Slide: what is left, without its part into the surface (horizontally).
+        let n_len = (normal[0] * normal[0] + normal[2] * normal[2]).sqrt();
+        let left = dist - travel;
+        if n_len < 1e-5 || left < 1e-5 {
+            break;
+        }
+        let n = [normal[0] / n_len, 0.0, normal[2] / n_len];
+        let rest = [dir[0] * left, 0.0, dir[2] * left];
+        let into = rest[0] * n[0] + rest[2] * n[2];
+        d = if into < 0.0 {
+            [rest[0] - n[0] * into, 0.0, rest[2] - n[2] * into]
+        } else {
+            rest
+        };
+    }
+    p
+}
+
+/// A role's `CharacterController` (`CharacterControllerSettingsPreset`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Capsule {
+    pub radius: f32,
+    pub height: f32,
+    pub step_offset: f32,
+    pub skin_width: f32,
+}
+
+impl Capsule {
+    /// From the capsule's center to the center of its lowest (and highest) sphere.
+    fn half(&self) -> f32 {
+        (self.height / 2.0 - self.radius).max(0.0)
+    }
+
+    /// `FpcMotor.DesiredMove` on the server: the step offset grows while the client is above
+    /// the server's position, up to the height.
+    pub fn step_offset(&self, target_rise: f32, jump_speed: f32) -> f32 {
+        let extra =
+            (target_rise * STEP_DIFF_MULTIPLIER).clamp(0.0, JUMP_TO_STEP_OFFSET * jump_speed);
+        (self.step_offset + extra).min(self.height)
     }
 }
 
-/// The sphere cast that decides whether a capsule centered at `position` stands on something:
-/// origin, radius and distance.
-pub fn ground_probe(position: Vec3, radius: f32, height: f32) -> (Vec3, f32, f32) {
-    (position, radius, height / 2.0 - radius + GROUND_DISTANCE)
+/// The vertical motion of the server's character controller: `MoveDirection.y`, grounding and
+/// `_maxFallSpeed` (`FpcMotor.UpdateGrounded` and `UpdateFloating`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Vertical {
+    pub velocity: f32,
+    pub grounded: bool,
+    max_fall: f32,
+    /// `FpcJumpController.WantsToJump`: the client sent the jump bit.
+    pub wants_jump: bool,
+}
+
+/// What a vertical step did.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VerticalStep {
+    pub y: f32,
+    /// The highest fall speed of a fall that just ended.
+    pub landed: Option<f32>,
+    /// A jump started this frame.
+    pub jumped: bool,
+}
+
+impl Vertical {
+    /// Forget the motion (the server moved the player): it falls until it finds the ground.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// `|MoveDirection.y|`, what the received height may differ by beyond the jump speed.
+    pub fn speed(&self) -> f32 {
+        self.velocity.abs()
+    }
+
+    /// One frame of a capsule centered at `position` (already moved horizontally). `cast`
+    /// sweeps a sphere of the capsule's radius from an origin (the center of an end sphere) up
+    /// (`1.0`) or down (`-1.0`) and returns the distance to the first surface.
+    pub fn step(
+        &mut self,
+        position: Vec3,
+        capsule: &Capsule,
+        step_offset: f32,
+        jump_speed: f32,
+        dt: f32,
+        cast: impl Fn(Vec3, f32, f32) -> Option<f32>,
+    ) -> VerticalStep {
+        let half = capsule.half();
+        let mut out = VerticalStep {
+            y: position[1],
+            landed: None,
+            jumped: false,
+        };
+        if self.grounded {
+            // FpcJumpController.ProcessJump.
+            if self.wants_jump && jump_speed > 0.0 {
+                self.wants_jump = false;
+                self.grounded = false;
+                self.velocity = jump_speed;
+                out.jumped = true;
+            } else {
+                self.wants_jump = false;
+                // Move with the stick-to-ground speed: the ground below (or a step up to the
+                // step offset) keeps it grounded.
+                let origin = [position[0], position[1] - half + step_offset, position[2]];
+                let reach = step_offset + STICK_TO_GROUND * dt + capsule.skin_width;
+                if let Some(t) = cast(origin, -1.0, reach) {
+                    out.y = origin[1] - t + half;
+                    self.velocity = 0.0;
+                    return out;
+                }
+                // Walked off a ledge: the vertical speed starts from zero.
+                self.grounded = false;
+                self.velocity = 0.0;
+            }
+        }
+        // UpdateFloating: half the gravity before the move, half after.
+        let half_g = 0.5 * dt * GRAVITY;
+        self.velocity -= half_g;
+        let dy = self.velocity * dt;
+        if dy < 0.0 {
+            let bottom = [position[0], position[1] - half, position[2]];
+            match cast(bottom, -1.0, capsule.skin_width - dy) {
+                Some(t) => {
+                    out.y = position[1] - t;
+                    self.velocity -= half_g;
+                    let speed = self.max_fall.max(-self.velocity);
+                    self.max_fall = 0.0;
+                    self.velocity = 0.0;
+                    self.grounded = true;
+                    out.landed = Some(speed);
+                    return out;
+                }
+                None => out.y = position[1] + dy,
+            }
+        } else if dy > 0.0 {
+            let top = [position[0], position[1] + half, position[2]];
+            match cast(top, 1.0, dy) {
+                // A ceiling stops the rise.
+                Some(t) => {
+                    out.y = position[1] + t;
+                    self.velocity = 0.0;
+                }
+                None => out.y = position[1] + dy,
+            }
+        }
+        self.velocity -= half_g;
+        self.max_fall = self.max_fall.max(-self.velocity);
+        out
+    }
 }
 
 #[cfg(test)]
@@ -303,6 +529,44 @@ mod tests {
     };
 
     #[test]
+    fn scp_movement_modules_pick_their_speed() {
+        use crate::roles::role;
+        let scp173 = Speeds {
+            crouch: 0.0,
+            sneak: 0.0,
+            walk: 7.3,
+            sprint: 12.4,
+            jump: 5.0,
+        };
+        let free = Some((false, false, 0.0));
+        assert_eq!(role_speed(role::SCP_173, &scp173, 2, free), (7.3, 5.0));
+        assert_eq!(
+            role_speed(role::SCP_173, &scp173, 2, Some((false, true, 0.0))),
+            (12.4, 5.0)
+        );
+        // Observed: the normal speed for 0.4 s, then nothing and no jumping.
+        assert_eq!(
+            role_speed(role::SCP_173, &scp173, 2, Some((true, false, 0.2))),
+            (7.3, 5.0)
+        );
+        assert_eq!(
+            role_speed(role::SCP_173, &scp173, 2, Some((true, true, 0.5))),
+            (0.0, 0.0)
+        );
+        let scp049 = Speeds {
+            crouch: 0.0,
+            sneak: 0.0,
+            walk: 4.6,
+            sprint: 5.8,
+            jump: 4.9,
+        };
+        assert_eq!(role_speed(role::SCP_049, &scp049, 3, None), (4.6, 4.9));
+        assert_eq!(role_speed(role::SCP_096, &scp049, 3, None).0, 4.2);
+        assert_eq!(role_speed(role::SCP_939, &scp049, 3, None).0, 5.8);
+        assert_eq!(role_speed(role::CLASS_D, &HUMAN, 3, None), (5.4, 4.9));
+    }
+
+    #[test]
     fn states_without_speed_walk() {
         assert_eq!(HUMAN.validate(state::CROUCHING), state::WALKING);
         assert_eq!(HUMAN.validate(state::SNEAKING), state::SNEAKING);
@@ -313,7 +577,7 @@ mod tests {
 
     #[test]
     fn sprinting_drains_after_the_spawn_immunity_and_regenerates_after_a_second() {
-        let mut s = Stamina::new(true, 0.0);
+        let mut s = Stamina::new(true, &StaminaSettings::default(), 0.0);
         // Spawn immunity: no drain, but the regeneration stopwatch restarts.
         assert_eq!(s.update(state::SPRINTING, 1.0, 2.0, 1.0, false, 2.0), 3);
         assert_eq!(s.value, 1.0);
@@ -344,30 +608,56 @@ mod tests {
     }
 
     #[test]
+    fn config_changes_use_immunity_and_regeneration() {
+        let settings = StaminaSettings {
+            use_rate: 0.1,
+            spawn_immunity: 0.0,
+            regen_cooldown: 2.0,
+            regen_speed: 2.0,
+        };
+        let mut s = Stamina::new(true, &settings, 0.0);
+        s.update(state::SPRINTING, 1.0, 1.0, 1.0, false, 1.0);
+        assert!((s.value - 0.9).abs() < 1e-5);
+        // Body armor: 1.2 times the use.
+        s.update(state::SPRINTING, 1.0, 2.0, 1.2, false, 2.0);
+        assert!((s.value - 0.78).abs() < 1e-5);
+        // Still nothing 1.5 s later (2 s cooldown), then twice the usual regeneration.
+        s.update(state::WALKING, 1.0, 3.5, 1.0, false, 3.5);
+        assert!((s.value - 0.78).abs() < 1e-5);
+        s.update(state::WALKING, 0.5, 20.0, 1.0, false, 20.0);
+        assert!((s.value - (0.78 + 0.126)).abs() < 1e-4);
+    }
+
+    #[test]
     fn exhausted_or_disabled_sprint_walks() {
-        let mut s = Stamina::new(true, 0.0);
+        let defaults = StaminaSettings::default();
+        let mut s = Stamina::new(true, &defaults, 0.0);
         s.value = 0.0;
         assert_eq!(s.update(state::SPRINTING, 0.1, 10.0, 1.0, false, 10.0), 2);
-        let mut s = Stamina::new(true, 0.0);
+        let mut s = Stamina::new(true, &defaults, 0.0);
         assert_eq!(s.update(state::SPRINTING, 0.1, 10.0, 1.0, true, 10.0), 2);
         // SCPs keep whatever they send.
-        let mut scp = Stamina::new(false, 0.0);
+        let mut scp = Stamina::new(false, &defaults, 0.0);
         scp.value = 0.0;
         assert_eq!(scp.update(state::SPRINTING, 0.1, 10.0, 1.0, false, 10.0), 3);
     }
 
     #[test]
     fn follows_at_the_role_speed_and_rejects_jumps() {
-        let open = |_: Vec3, _: Vec3| false;
-        // 1 m away, 3.9 m/s for 0.1 s: 0.39 m.
+        let open = |_: Vec3, to: Vec3| to;
+        // 1 m away, 3.9 m/s for 0.1 s: 0.39 m; the height stays the server's.
         let Follow::Moved(p) = follow([0.0; 3], [1.0, 0.2, 0.0], 3.9, 4.9, 0.1, open) else {
             panic!("rejected");
         };
-        assert!((p[0] - 0.39).abs() < 1e-5 && p[1] == 0.2);
+        assert!((p[0] - 0.39).abs() < 1e-5 && p[1] == 0.0);
         // Close enough to take as is.
         assert_eq!(
             follow([0.0; 3], [0.2, 0.0, 0.0], 3.9, 4.9, 0.1, open),
             Follow::Moved([0.2, 0.0, 0.0])
+        );
+        assert_eq!(
+            follow([0.0; 3], [0.01, 3.0, 0.0], 3.9, 4.9, 0.1, open),
+            Follow::Moved([0.0; 3])
         );
         // 4.4 m or more is too far for 3.9 m/s.
         assert_eq!(
@@ -384,29 +674,194 @@ mod tests {
         );
         // A wall stops the server's copy, so the client falls behind and gets corrected.
         assert_eq!(
-            follow([0.0; 3], [1.0, 0.0, 0.0], 3.9, 4.9, 0.1, |_, _| true),
+            follow([0.0; 3], [1.0, 0.0, 0.0], 3.9, 4.9, 0.1, |from, _| from),
             Follow::Moved([0.0; 3])
         );
     }
 
+    /// A wall: the plane x = `x` facing -x, as a sphere cast of the capsule's radius sees it.
+    fn wall_at(x: f32) -> impl Fn(Vec3, Vec3, f32) -> Option<(f32, Vec3)> {
+        move |o: Vec3, dir: Vec3, max: f32| {
+            if dir[0] <= 0.0 {
+                return None;
+            }
+            let t = (x - CAPSULE.radius - o[0]) / dir[0];
+            (t >= 0.0 && t <= max).then_some((t, [-1.0, 0.0, 0.0]))
+        }
+    }
+
     #[test]
-    fn landing_speed_and_fall_damage() {
-        let mut fall = Fall::default();
-        assert_eq!(fall.update(10.0, true), None);
-        // A jump: up 0.6 m, back down to the same floor.
-        fall.update(10.0, false);
-        fall.update(10.6, false);
-        let jump = fall.update(10.0, true).unwrap();
-        assert!((jump - (2.0f32 * GRAVITY * 0.6).sqrt()).abs() < 1e-4);
-        assert_eq!(HUMAN_FALL.on_landing(jump, 10.0), None);
-        // 10 m down: 19.8 m/s, 5.3 over the minimum.
-        fall.update(20.0, false);
-        let speed = fall.update(10.0, true).unwrap();
-        assert!((speed - 19.799).abs() < 1e-2);
+    fn the_capsule_stops_at_walls_and_slides_along_them() {
+        let free = |_: Vec3, _: Vec3, _: f32| None;
+        assert_eq!(
+            sweep([0.0; 3], [1.0, 0.0, 1.0], &CAPSULE, 0.22, free),
+            [1.0, 0.0, 1.0]
+        );
+        // Straight into a wall 1 m away: stops a skin width before the capsule touches it.
+        let p = sweep([0.0; 3], [2.0, 0.0, 0.0], &CAPSULE, 0.22, wall_at(1.0));
+        assert!((p[0] - (1.0 - 0.36 - 0.06)).abs() < 1e-4, "{p:?}");
+        // Diagonally along it: the x part stops, the z part goes on.
+        let p = sweep(
+            [0.5, 0.0, 0.0],
+            [0.9, 0.0, 0.4],
+            &CAPSULE,
+            0.22,
+            wall_at(1.0),
+        );
+        assert!(
+            p[0] <= 1.0 - 0.36 + 1e-4 && (p[2] - 0.4).abs() < 0.1,
+            "{p:?}"
+        );
+    }
+
+    const CAPSULE: Capsule = Capsule {
+        radius: 0.36,
+        height: 1.8,
+        step_offset: 0.22,
+        skin_width: 0.06,
+    };
+
+    /// A floor at `floor` (the capsule's end sphere touches it when its center is `half` above)
+    /// and a ceiling at `ceiling`.
+    fn room(floor: f32, ceiling: f32) -> impl Fn(Vec3, f32, f32) -> Option<f32> {
+        move |o: Vec3, dir: f32, max: f32| {
+            let t = if dir < 0.0 {
+                o[1] - CAPSULE.radius - floor
+            } else {
+                ceiling - CAPSULE.radius - o[1]
+            };
+            (t >= 0.0 && t <= max).then_some(t)
+        }
+    }
+
+    /// Steps until grounded: the frames, the height and the landing speed.
+    fn fall(v: &mut Vertical, mut y: f32, floor: f32, jump: f32) -> (usize, f32, Option<f32>) {
+        let cast = room(floor, 100.0);
+        for frame in 1..2000 {
+            let s = v.step(
+                [0.0, y, 0.0],
+                &CAPSULE,
+                CAPSULE.step_offset,
+                jump,
+                1.0 / 60.0,
+                &cast,
+            );
+            y = s.y;
+            if s.landed.is_some() {
+                return (frame, y, s.landed);
+            }
+        }
+        (0, y, None)
+    }
+
+    #[test]
+    fn gravity_lands_on_the_floor_with_the_fall_speed() {
+        // Standing on the floor: the center is half the height above it.
+        let half = CAPSULE.height / 2.0;
+        let mut v = Vertical::default();
+        // 10 m above the floor: about 1.01 s, 19.8 m/s.
+        let (frames, y, landed) = fall(&mut v, 10.0 + half, 0.0, 4.9);
+        assert!((58..=62).contains(&frames), "{frames}");
+        assert!((y - half).abs() < 1e-4, "{y}");
+        let speed = landed.unwrap();
+        assert!(
+            (speed - (2.0 * GRAVITY * 10.0f32).sqrt()).abs() < 0.4,
+            "{speed}"
+        );
+        assert!(v.grounded);
         let damage = HUMAN_FALL.on_landing(speed, 10.0).unwrap();
-        assert!((damage - ((speed - 14.5).powf(0.8) * 31.4 + 10.0)).abs() < 1e-3);
-        assert!(damage > 100.0);
+        assert!(damage > 100.0, "{damage}");
         // Spawn immunity.
         assert_eq!(HUMAN_FALL.on_landing(speed, 2.0), None);
+        // Grounded, it stays on the floor and steps up a 0.2 m step.
+        let floor = room(0.0, 100.0);
+        let s = v.step(
+            [0.0, half, 0.0],
+            &CAPSULE,
+            CAPSULE.step_offset,
+            4.9,
+            1.0 / 60.0,
+            &floor,
+        );
+        assert_eq!((s.y, s.landed, v.grounded), (half, None, true));
+        let step = room(0.2, 100.0);
+        let s = v.step(
+            [0.0, half, 0.0],
+            &CAPSULE,
+            CAPSULE.step_offset,
+            4.9,
+            1.0 / 60.0,
+            &step,
+        );
+        assert!((s.y - (half + 0.2)).abs() < 1e-4 && v.grounded);
+    }
+
+    #[test]
+    fn a_jump_needs_the_ground_and_a_ceiling_stops_it() {
+        // Standing on the floor: the center is half the height above it.
+        let half = CAPSULE.height / 2.0;
+        let mut v = Vertical {
+            grounded: true,
+            wants_jump: true,
+            ..Default::default()
+        };
+        let cast = room(0.0, 100.0);
+        let s = v.step(
+            [0.0, half, 0.0],
+            &CAPSULE,
+            CAPSULE.step_offset,
+            4.9,
+            1.0 / 60.0,
+            &cast,
+        );
+        assert!(s.jumped && !v.grounded && v.velocity > 4.0);
+        // The jump peaks at v^2 / 2g = 0.61 m and lands at about 4.9 m/s, under any damage.
+        let (_, y, landed) = fall(&mut v, s.y, 0.0, 4.9);
+        assert!((y - half).abs() < 1e-4);
+        assert!((landed.unwrap() - 4.9).abs() < 0.4);
+        assert_eq!(HUMAN_FALL.on_landing(landed.unwrap(), 10.0), None);
+        // In the air a jump request waits for the ground.
+        let mut v = Vertical {
+            wants_jump: true,
+            ..Default::default()
+        };
+        let s = v.step(
+            [0.0, 5.0, 0.0],
+            &CAPSULE,
+            CAPSULE.step_offset,
+            4.9,
+            1.0 / 60.0,
+            &cast,
+        );
+        assert!(!s.jumped && v.velocity < 0.0);
+        // A low ceiling: the rise stops under it.
+        let mut v = Vertical {
+            grounded: true,
+            wants_jump: true,
+            ..Default::default()
+        };
+        let low = room(0.0, CAPSULE.height + 0.05);
+        let mut y = half;
+        for _ in 0..10 {
+            y = v
+                .step(
+                    [0.0, y, 0.0],
+                    &CAPSULE,
+                    CAPSULE.step_offset,
+                    4.9,
+                    1.0 / 60.0,
+                    &low,
+                )
+                .y;
+        }
+        assert!(y <= half + 0.05 + 1e-4, "{y}");
+    }
+
+    #[test]
+    fn step_offset_grows_toward_a_higher_client() {
+        assert_eq!(CAPSULE.step_offset(0.0, 4.9), 0.22);
+        assert!((CAPSULE.step_offset(0.5, 4.9) - (0.22 + 0.8)).abs() < 1e-5);
+        // 0.22 + 0.35 * 4.9 is above the height.
+        assert_eq!(CAPSULE.step_offset(5.0, 4.9), CAPSULE.height);
     }
 }

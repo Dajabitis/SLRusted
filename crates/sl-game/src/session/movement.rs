@@ -12,7 +12,8 @@ use super::Session;
 use crate::damage::{DamageHandler, Outcome, translation};
 use crate::effects::Effect as Status;
 use crate::motor::{
-    Fall, Follow, OVERRIDE_COOLDOWN, Stamina, follow, ground_probe, state as movement,
+    Capsule, Follow, OVERRIDE_COOLDOWN, Stamina, StaminaSettings, Vertical, follow, role_speed,
+    state as movement, sweep,
 };
 use crate::players::Players;
 use crate::roles::is_human;
@@ -34,38 +35,45 @@ pub(super) struct Motor {
     stamina: Stamina,
     /// The stamina last sent (`SyncedStatBase._lastSent`).
     sent_stamina: u8,
-    fall: Fall,
+    vertical: Vertical,
     /// `_fallDamageImmunity` was started at this time.
     immunity_since: f64,
     /// `_lastOverrideTime`.
     last_override: f64,
+    /// SCP-173: when it was last not observed (`Scp173MovementModule._lookStopwatch`).
+    free_at: f64,
 }
 
 impl Motor {
-    pub(super) fn new(role: i8, now: f64) -> Self {
-        let stamina = Stamina::new(is_human(role), now);
+    pub(super) fn new(role: i8, settings: &StaminaSettings, now: f64) -> Self {
+        let stamina = Stamina::new(is_human(role), settings, now);
         Self {
             requested: movement::WALKING,
             received: None,
             sent_stamina: stamina.synced(),
             stamina,
-            fall: Fall::default(),
+            vertical: Vertical::default(),
             immunity_since: now,
             last_override: f64::NEG_INFINITY,
+            free_at: now,
         }
     }
 
     /// The server moved the player: what the client sent before no longer applies.
     pub(super) fn on_server_moved(&mut self) {
         self.received = None;
-        self.fall.reset();
+        self.vertical.reset();
     }
 
-    /// `FpcSyncData.TryApply`: the requested state and position from `FpcFromClientMessage`.
-    pub(super) fn receive(&mut self, state: u8, position: Option<RelativePosition>) {
+    /// `FpcSyncData.TryApply` and `FpcFromClientMessage.ProcessMessage`: the requested state,
+    /// the position and a jump request from `FpcFromClientMessage`.
+    pub(super) fn receive(&mut self, state: u8, position: Option<RelativePosition>, jump: bool) {
         self.requested = state;
         if position.is_some() {
             self.received = position;
+        }
+        if jump {
+            self.vertical.wants_jump = true;
         }
     }
 
@@ -110,15 +118,25 @@ impl Session {
             return;
         };
         let active_time = now - self.role_started_at.get(&conn).copied().unwrap_or(now);
-        // Invigorated is the only IStaminaModifier ported so far: no stamina use.
+        // Inventory.StaminaUsageMultiplier and MovementSpeedMultiplier: body armor (firearm
+        // penalties are not ported); Invigorated is the only IStaminaModifier effect ported.
+        let (armor_use, armor_speed) = self
+            .inventories
+            .as_ref()
+            .and_then(|i| i.armor_mobility(conn))
+            .map_or((1.0, 1.0), |a| a.multipliers(self.team_of(conn) as u8));
         let usage = if self
             .effects
             .active(conn, Status::Invigorated, self.simulation_now)
         {
             0.0
         } else {
-            1.0
+            armor_use
         };
+        let scp173 = self
+            .scp173
+            .get(&conn)
+            .map(|s| (s.is_observed(), s.breakneck_active()));
         let player_mask = self.physics.as_ref().and_then(|p| {
             p.layers
                 .index("Player")
@@ -135,66 +153,91 @@ impl Session {
         let stamina_changed = stamina != motor.sent_stamina;
         motor.sent_stamina = stamina;
 
-        let mut position = self.waypoints.world(&fpc.position);
-        let mut moved = false;
+        if scp173.is_some_and(|(observed, _)| !observed) {
+            motor.free_at = now;
+        }
+        let (role_speed, jump_speed) = role_speed(
+            role,
+            &stats.speeds,
+            fpc.movement_state,
+            scp173.map(|(observed, breakneck)| (observed, breakneck, now - motor.free_at)),
+        );
+        let start = self.waypoints.world(&fpc.position);
+        let mut position = start;
         let mut rejected = false;
-        if let Some(received) = motor.received {
-            let target = self.waypoints.world(&received);
-            let result = match (&self.physics, player_mask) {
-                (Some(physics), Some(mask)) if stats.standard_movement => {
-                    let limit = stats.speeds.jump.max(motor.fall.speed(position[1]));
-                    follow(
+        let mut landing = None;
+        match (&self.physics, player_mask) {
+            (Some(physics), Some(mask)) => {
+                let solid = Filter::solid(mask);
+                let capsule = Capsule {
+                    radius: stats.radius,
+                    height: stats.height,
+                    step_offset: stats.step_offset,
+                    skin_width: stats.skin_width,
+                };
+                let mut rise = 0.0;
+                if let Some(received) = motor.received {
+                    let target = self.waypoints.world(&received);
+                    rise = target[1] - position[1];
+                    let limit = jump_speed.max(motor.vertical.speed());
+                    let step = capsule.step_offset(rise, jump_speed);
+                    let result = follow(
                         position,
                         target,
-                        stats.speeds.for_state(fpc.movement_state),
+                        role_speed * armor_speed,
                         limit,
                         dt,
-                        |a, b| physics.linecast(a, b, Filter::solid(mask)),
-                    )
-                }
-                _ => Follow::Moved(target),
-            };
-            match result {
-                Follow::Moved(p) if p == target => {
-                    moved = fpc.position != received;
-                    fpc.position = received;
-                    position = target;
-                }
-                Follow::Moved(p) => {
-                    let relative = self.waypoints.relative(p);
-                    moved = fpc.position != relative;
-                    fpc.position = relative;
-                    position = p;
-                }
-                Follow::Rejected => {
-                    if now - motor.last_override >= OVERRIDE_COOLDOWN {
-                        motor.last_override = now;
-                        rejected = true;
+                        |from, to| {
+                            sweep(from, to, &capsule, step, |o, dir, max| {
+                                physics
+                                    .sphere_cast(o, capsule.radius, dir, max, solid)
+                                    .map(|h| (h.distance, h.normal))
+                            })
+                        },
+                    );
+                    match result {
+                        Follow::Moved(p) => position = p,
+                        Follow::Rejected => {
+                            if now - motor.last_override >= OVERRIDE_COOLDOWN {
+                                motor.last_override = now;
+                                rejected = true;
+                            }
+                        }
                     }
+                }
+                // FpcMotor.UpdatePosition: gravity, jumps and the ground.
+                let step = motor.vertical.step(
+                    position,
+                    &capsule,
+                    capsule.step_offset(rise, jump_speed),
+                    jump_speed,
+                    dt,
+                    |origin, dir, max| {
+                        physics
+                            .sphere_cast(origin, capsule.radius, [0.0, dir, 0.0], max, solid)
+                            .map(|h| h.distance)
+                    },
+                );
+                position[1] = step.y;
+                fpc.grounded = motor.vertical.grounded;
+                landing = step
+                    .landed
+                    .zip(stats.fall_damage)
+                    .and_then(|(speed, fall)| fall.on_landing(speed, now - motor.immunity_since));
+            }
+            // Without a collision world the client's position is taken as is.
+            _ => {
+                if let Some(received) = motor.received {
+                    position = self.waypoints.world(&received);
                 }
             }
         }
-
-        // FpcMotor.UpdatePosition: grounded or falling; the chambers of elevators are not in
-        // the collision world, so riding one counts as standing.
-        let mut landing = None;
-        if let (Some(physics), Some(mask)) = (&self.physics, player_mask) {
-            let (origin, radius, distance) = ground_probe(position, stats.radius, stats.height);
-            fpc.grounded = self.waypoints.is_movable(fpc.position.waypoint)
-                || physics
-                    .sphere_cast(
-                        origin,
-                        radius,
-                        [0.0, -1.0, 0.0],
-                        distance,
-                        Filter::solid(mask),
-                    )
-                    .is_some();
-            landing = motor
-                .fall
-                .update(position[1], fpc.grounded)
-                .zip(stats.fall_damage)
-                .and_then(|(speed, fall)| fall.on_landing(speed, now - motor.immunity_since));
+        let moved = position != start;
+        if moved {
+            fpc.position = match motor.received {
+                Some(r) if self.waypoints.world(&r) == position => r,
+                _ => self.waypoints.relative(position),
+            };
         }
         let relative = fpc.position;
 
@@ -318,13 +361,19 @@ mod tests {
 
     #[test]
     fn motor_forgets_the_client_position_when_the_server_moves_it() {
-        let mut m = Motor::new(crate::roles::role::CLASS_D, 0.0);
-        m.receive(movement::SPRINTING, Some(RelativePosition::NONE));
-        m.receive(movement::WALKING, None);
+        let mut m = Motor::new(
+            crate::roles::role::CLASS_D,
+            &StaminaSettings::default(),
+            0.0,
+        );
+        m.receive(movement::SPRINTING, Some(RelativePosition::NONE), false);
+        m.receive(movement::WALKING, None, true);
         assert_eq!(m.received, Some(RelativePosition::NONE));
         assert_eq!(m.requested, movement::WALKING);
+        assert!(m.vertical.wants_jump);
         m.on_server_moved();
         assert_eq!(m.received, None);
+        assert!(!m.vertical.wants_jump);
         m.set_stamina(2.0);
         assert_eq!(m.stamina.value, 1.0);
     }

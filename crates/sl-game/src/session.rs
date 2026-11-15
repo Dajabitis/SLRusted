@@ -98,6 +98,8 @@ pub struct SessionConfig {
     pub keep_items_after_escaping: bool,
     pub cuffed_escape_changes_team: bool,
     pub allow_disarmed_interaction: bool,
+    /// `stamina_balance_*`.
+    pub stamina: crate::motor::StaminaSettings,
 }
 
 impl Default for SessionConfig {
@@ -113,6 +115,7 @@ impl Default for SessionConfig {
             keep_items_after_escaping: true,
             cuffed_escape_changes_team: true,
             allow_disarmed_interaction: false,
+            stamina: Default::default(),
         }
     }
 }
@@ -1101,7 +1104,7 @@ impl Session {
             return false;
         };
         if let Some(motor) = self.motors.get_mut(&conn) {
-            motor.receive(data.movement_state, data.position);
+            motor.receive(data.movement_state, data.position, data.custom);
             if let Some((h, v)) = data.rotation {
                 state.rot_h = h;
                 state.rot_v = v;
@@ -1939,7 +1942,8 @@ impl Session {
                 ..Default::default()
             };
             self.fpc.insert(conn, fpc);
-            self.motors.insert(conn, movement::Motor::new(r, now));
+            self.motors
+                .insert(conn, movement::Motor::new(r, &self.config.stamina, now));
         } else {
             self.fpc.remove(&conn);
             self.motors.remove(&conn);
@@ -2805,7 +2809,7 @@ impl Session {
                 })
             })
             .flatten();
-        let mut targets: Vec<(ConnectionId, Vec3, f32, f32)> = Vec::new();
+        let mut targets: Vec<(ConnectionId, Vec3, f32, f32, i8, f32)> = Vec::new();
         for &conn in &self.order {
             if conn == HOST_CONNECTION || conn == owner || !self.fpc.contains_key(&conn) {
                 continue;
@@ -2822,7 +2826,11 @@ impl Session {
             }
             let stats = self.spawnpoints.stats(r.role as i32);
             let (radius, height) = stats.map_or((0.36, 1.8), |s| (s.radius, s.height));
-            targets.push((conn, center, radius, height));
+            let yaw = self
+                .fpc
+                .get(&conn)
+                .map_or(r.yaw, |f| f.rot_h as f32 / 65535.0 * 360.0);
+            targets.push((conn, center, radius, height, r.role, yaw));
         }
         let max = template.falloff_distance + template.full_damage_distance;
         let walls = self
@@ -2846,16 +2854,44 @@ impl Session {
                 _ => None,
             };
             let wall = wall_hit.as_ref().map_or(max, |h| h.distance);
-            let mut best: Option<(f32, ConnectionId, Vec3, f32)> = None;
-            for &(conn, center, radius, height) in &targets {
-                // Hitboxes reach a little past the character controller.
-                if let Some(d) = ray_capsule(camera, dir, wall, center, height / 2.0, radius + 0.1)
+            // The closest hitbox: (distance, victim, HitboxType, index in CharacterModel.Hitboxes).
+            let mut best: Option<(f32, ConnectionId, Hitbox, u8)> = None;
+            for &(conn, center, radius, height, role, yaw) in &targets {
+                let hit = match self.spawnpoints.model(role as i32) {
+                    // The model's hitboxes, once the ray comes near the player at all.
+                    Some(model) => {
+                        ray_capsule(camera, dir, wall, center, height / 2.0, radius + 1.0)
+                            .and_then(|_| model.raycast(center, yaw, camera, dir, wall))
+                            .map(|h| (h.distance, Hitbox::from_type(h.kind), h.index))
+                    }
+                    // Without extracted hitboxes: a capsule a little past the character
+                    // controller, its top as the head and its lower part as limbs.
+                    None => ray_capsule(camera, dir, wall, center, height / 2.0, radius + 0.1).map(
+                        |d| {
+                            let point = add(camera, scale(dir, d));
+                            let relative = (point[1] - (center[1] - height / 2.0)) / height;
+                            let hitbox = if relative >= 0.85 {
+                                Hitbox::Headshot
+                            } else if relative < 0.45 {
+                                Hitbox::Limb
+                            } else {
+                                Hitbox::Body
+                            };
+                            let index = self
+                                .spawnpoints
+                                .stats(role as i32)
+                                .map_or(0, |s| s.hitbox_index[hitbox as usize]);
+                            (d, hitbox, index)
+                        },
+                    ),
+                };
+                if let Some((d, hitbox, index)) = hit
                     && best.is_none_or(|b| d < b.0)
                 {
-                    best = Some((d, conn, center, height));
+                    best = Some((d, conn, hitbox, index));
                 }
             }
-            let Some((distance, victim, center, height)) = best else {
+            let Some((distance, victim, hitbox, hitbox_index)) = best else {
                 // ServerApplyObstacleDamage: the wall's impact effects.
                 if let Some(h) = wall_hit {
                     impacts.push(Impact::Surface {
@@ -2873,14 +2909,6 @@ impl Session {
                 continue;
             }
             let point = add(camera, scale(dir, distance));
-            let relative = (point[1] - (center[1] - height / 2.0)) / height;
-            let hitbox = if relative >= 0.85 {
-                Hitbox::Headshot
-            } else if relative < 0.45 {
-                Hitbox::Limb
-            } else {
-                Hitbox::Body
-            };
             // DamageAtDistance.
             let beyond = distance - template.full_damage_distance;
             let damage = if beyond <= 0.0 {
@@ -2912,7 +2940,7 @@ impl Session {
             impacts.push(Impact::Player {
                 point,
                 victim,
-                hitbox,
+                hitbox_index,
                 bleeds: damage > 0.0,
             });
             if enemy || self.config.friendly_fire_multiplier > 0.0 {
@@ -3019,7 +3047,7 @@ impl Session {
                 }
                 Impact::Player {
                     victim,
-                    hitbox,
+                    hitbox_index,
                     bleeds,
                     ..
                 } => {
@@ -3030,10 +3058,7 @@ impl Session {
                     if !bleeds || settings.disable_bleeding {
                         continue;
                     }
-                    let index = self
-                        .spawnpoints
-                        .stats(r.role as i32)
-                        .map_or(0, |s| s.hitbox_index[hitbox as usize]);
+                    let index = hitbox_index;
                     let mut w = NetworkWriter::new();
                     w.write_u8(sync_id).write_u8(impact_rpc::PLAYER_HIT);
                     crate::fpc::write_player_id(&mut w, handle.player_id);
@@ -3147,11 +3172,12 @@ impl Session {
 enum Impact {
     /// A wall, door or window (`glass`: the Glass layer).
     Surface { point: Vec3, glass: bool },
-    /// A player's hitbox; `bleeds` when damage was dealt.
+    /// A player's hitbox (its index in `CharacterModel.Hitboxes`); `bleeds` when damage was
+    /// dealt.
     Player {
         point: Vec3,
         victim: ConnectionId,
-        hitbox: Hitbox,
+        hitbox_index: u8,
         bleeds: bool,
     },
 }

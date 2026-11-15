@@ -203,6 +203,94 @@ fn server_motor_on_the_facility() {
     }
     assert!(overrides > 0, "no position override");
 
+    // Back at the spawnpoint the server's copy settles on the floor.
+    assert!(session.teleport(1, spawn, &mut server, now));
+    for _ in 0..90 {
+        step(&mut session, &mut server, &mut world, &mut now, 1.0 / 60.0);
+    }
+    let ground = session.role(1).unwrap().position[1];
+    assert!(
+        (ground - spawn[1]).abs() < 1.5,
+        "stands at {ground}, spawnpoint {}",
+        spawn[1]
+    );
+    // Walking 1 m where nothing is in the way: no corrections, the server keeps up.
+    let open = (0..16)
+        .map(|k| {
+            let a = k as f32 * std::f32::consts::PI / 8.0;
+            [a.cos(), 0.0, a.sin()]
+        })
+        .find(|d| {
+            [-0.5f32, 0.0, 0.5].iter().all(|h| {
+                physics
+                    .raycast([spawn[0], ground + h, spawn[2]], *d, 2.0, mask)
+                    .is_none()
+            })
+        });
+    if let Some(d) = open {
+        let start = session.role(1).unwrap().position;
+        let mut corrections = 0;
+        for i in 1..=8 {
+            let k = 0.125 * i as f32;
+            send(
+                &mut session,
+                state::WALKING,
+                Some([start[0] + d[0] * k, start[1], start[2] + d[2] * k]),
+            );
+            let out = step(&mut session, &mut server, &mut world, &mut now, 1.0 / 30.0);
+            corrections += ids(&out, OVERRIDE).len();
+        }
+        for _ in 0..10 {
+            step(&mut session, &mut server, &mut world, &mut now, 1.0 / 30.0);
+        }
+        let end = session.role(1).unwrap().position;
+        let walked = ((end[0] - start[0]).powi(2) + (end[2] - start[2]).powi(2)).sqrt();
+        assert_eq!(corrections, 0, "walking in the open was corrected");
+        assert!((walked - 1.0).abs() < 0.1, "walked {walked}");
+        assert!(session.teleport(1, spawn, &mut server, now));
+        for _ in 0..90 {
+            step(&mut session, &mut server, &mut world, &mut now, 1.0 / 60.0);
+        }
+    } else {
+        eprintln!("no open direction at this spawnpoint");
+    }
+
+    // The jump bit: up about 0.6 m (4.9 m/s), then back on the floor.
+    let jump = SyncData {
+        movement_state: state::WALKING,
+        position: None,
+        rotation: None,
+        custom: true,
+    };
+    let mut w = NetworkWriter::new();
+    jump.write(&mut w);
+    assert!(session.on_fpc_from_client(1, w.as_bytes()));
+    let mut peak = ground;
+    for _ in 0..90 {
+        step(&mut session, &mut server, &mut world, &mut now, 1.0 / 60.0);
+        peak = peak.max(session.role(1).unwrap().position[1]);
+    }
+    assert!(
+        (peak - ground - 0.61).abs() < 0.15,
+        "jump peak {}",
+        peak - ground
+    );
+    assert!((session.role(1).unwrap().position[1] - ground).abs() < 0.05);
+    // Flying: a client 6 m up is overridden and the server's copy stays on the floor.
+    let mut overrides = 0;
+    for _ in 0..30 {
+        let up = session.role(1).unwrap().position;
+        send(
+            &mut session,
+            state::WALKING,
+            Some([up[0], ground + 6.0, up[2]]),
+        );
+        let out = step(&mut session, &mut server, &mut world, &mut now, 1.0 / 30.0);
+        overrides += ids(&out, OVERRIDE).len();
+    }
+    assert!(overrides > 0, "no override for a flying client");
+    assert!((session.role(1).unwrap().position[1] - ground).abs() < 0.05);
+
     // A long fall: from 8 m above the spawnpoint, 17.7 m/s at the ground, 3.2 m/s over the
     // human minimum: (3.2^0.8) * 31.4 + 10 = 90 damage.
     let top = [spawn[0], spawn[1] + 8.0, spawn[2]];
