@@ -53,6 +53,24 @@ late_join_time = 0.0
 friendly_fire = false
 friendly_fire_multiplier = 0.4
 
+[warhead]
+# Seconds the panels wait after a cancellation (warhead_cooldown).
+cooldown = 40.0
+# The start scenario with this countdown is used (warhead_tminus_start_duration).
+tminus_start_duration = 90
+# Minutes until the automatic start; 0 disables it (auto_warhead_start_minutes).
+auto_start_minutes = 0.0
+# An automatic start locks the controls (auto_warhead_lock).
+auto_lock = false
+# Doors open and lock with TimeToDetonate seconds left (open_doors_on_countdown).
+open_doors = true
+# Checkpoints lock with Isolation instead of opening (isolate_zones_on_countdown).
+isolate_checkpoints = false
+
+[decontamination]
+# The LCZ decontamination is off (disable_decontamination).
+disable = false
+
 [authentication]
 # Seconds a client has to authenticate (authentication_timeout).
 timeout = 45
@@ -166,6 +184,44 @@ impl Gameplay {
     }
 }
 
+/// `AlphaWarheadController.Start` reads these keys of `config_gameplay.txt`.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Warhead {
+    /// `warhead_cooldown`: seconds the panel waits after a cancellation.
+    pub cooldown: f64,
+    /// `warhead_tminus_start_duration`: the start scenario with this `TimeToDetonate` is used.
+    pub tminus_start_duration: i32,
+    /// `auto_warhead_start_minutes`: minutes until the automatic start; 0 disables it.
+    pub auto_start_minutes: f32,
+    /// `auto_warhead_lock`: an automatic start locks the controls.
+    pub auto_lock: bool,
+    /// `open_doors_on_countdown`: doors open and lock at `TimeToDetonate` left.
+    pub open_doors: bool,
+    /// `isolate_zones_on_countdown`: checkpoints lock instead of opening.
+    pub isolate_checkpoints: bool,
+}
+
+impl Default for Warhead {
+    fn default() -> Self {
+        Self {
+            cooldown: 40.0,
+            tminus_start_duration: 90,
+            auto_start_minutes: 0.0,
+            auto_lock: false,
+            open_doors: true,
+            isolate_checkpoints: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Decontamination {
+    /// `disable_decontamination`: the decontamination is off (`DecontaminationStatus.Disabled`).
+    pub disable: bool,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Authentication {
@@ -196,6 +252,8 @@ pub struct Config {
     pub lobby: Lobby,
     pub roles: Roles,
     pub gameplay: Gameplay,
+    pub warhead: Warhead,
+    pub decontamination: Decontamination,
     pub authentication: Authentication,
 }
 

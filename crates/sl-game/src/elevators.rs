@@ -279,6 +279,57 @@ impl Elevators {
         }
     }
 
+    /// The chamber of an elevator group (`ElevatorChamber.TryGetChamber`), if it has floor doors.
+    pub fn chamber_index(&self, group: i32) -> Option<usize> {
+        self.chambers.iter().position(|c| c.group == group)
+    }
+
+    /// `ElevatorChamber.ServerSetDestination`: the level is set at once when the chamber is
+    /// ready (or `allow_queueing` is false), queued otherwise.
+    pub fn set_destination(
+        &mut self,
+        schema: &Schema,
+        world: &mut World,
+        index: usize,
+        level: usize,
+        allow_queueing: bool,
+    ) {
+        if self.chambers[index].ready_for_input() || !allow_queueing {
+            self.chambers[index].destination = level;
+            self.chambers[index].queued = None;
+            self.set_destination_var(schema, world, index, level);
+        } else {
+            self.chambers[index].queued = Some(level);
+        }
+    }
+
+    /// `ElevatorChamber.ServerLockAllDoors`: every floor door of a chamber.
+    pub fn lock_floor_doors(
+        &self,
+        world: &mut World,
+        doors: &mut Doors,
+        index: usize,
+        bit: u16,
+        state: bool,
+    ) {
+        for d in &self.chambers[index].doors {
+            doors.change_lock_all(world, d.net_id, bit, state);
+        }
+    }
+
+    /// `DoorVariant.AllDoors is ElevatorDoor`: every floor door of every chamber locks.
+    pub fn lock_all_floor_doors(
+        &self,
+        world: &mut World,
+        doors: &mut Doors,
+        bit: u16,
+        state: bool,
+    ) {
+        for i in 0..self.chambers.len() {
+            self.lock_floor_doors(world, doors, i, bit, state);
+        }
+    }
+
     /// The chamber a door interaction targets: a floor door's group's chamber (only while its
     /// door is unlocked) or a chamber itself.
     fn chamber_for(&self, net_id: u32) -> Option<(usize, Option<u32>)> {
@@ -343,11 +394,21 @@ impl Elevators {
     /// floor doors open and close through `doors`, and the chamber waypoints follow.
     pub fn update(
         &mut self,
+        schema: &Schema,
         world: &mut World,
         doors: &mut Doors,
         waypoints: &mut Waypoints,
         now: f64,
     ) {
+        // UpdateDestination: a queued destination applies once the chamber is ready.
+        for i in 0..self.chambers.len() {
+            if self.chambers[i].ready_for_input()
+                && let Some(level) = self.chambers[i].queued.take()
+            {
+                self.chambers[i].destination = level;
+                self.set_destination_var(schema, world, i, level);
+            }
+        }
         for c in &mut self.chambers {
             // UpdateDestination.
             if c.last_set != Some(c.destination) {

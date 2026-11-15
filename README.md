@@ -123,6 +123,18 @@ changes; ground radio visuals follow its enable/range state. Voice transmission 
 battery drain remain unimplemented. Flashlight/lantern toggles are authorized against the
 held serial, broadcast and included in late-join snapshots. Coin flips use a server-selected
 result and a 0.6 s cooldown.
+The Alpha Warhead: the countdown of the controller's extracted scenarios (the
+`warhead_tminus_start_duration` one is the start scenario), the activation panels
+(the keycard reader unlocks the button, the button starts, with the denial cooldown and
+beep), the nukesite lever and cancel panel, the blast doors shutting 2 s before detonation,
+the automatic start (`[warhead]` in the config: `auto_start_minutes`, `auto_lock`), the
+door triggers on the countdown (open and lock, or checkpoints locked with Isolation), the
+detonation (everyone not on the surface and not inside an elevator chamber dies, elevator
+doors lock), the cooldown after a cancellation and the CASSIE subtitles. The scenario
+announcer, the sound and the shake run client-side from the synced `Info`. The deadman
+switch scenario is not triggered (it needs the respawn waves). Console commands:
+`warhead start`, `warhead cancel`, `warhead enable|disable` (the site's lever),
+`warhead lock|unlock` (remote admin), `warhead status`.
 Regenerate item metadata with `extract.py <SCPSL_Data> data/world items` for radio drain rates,
 custom-card variant counts, armor limits and medical regeneration curves. The local Windows
 setup has already been regenerated.
@@ -137,7 +149,8 @@ beep RPC. Their items stay locked until the chamber is first opened, and chamber
 first opening spawn their items then. The Micro-HID pedestal never opens; its Micro-HID unlocks
 when the room's keycard door opens. Structures and items waiting for a named door spawn when
 that door first opens.
-Not yet: airlock alarm lockdown / warhead / decontamination integration, collection of other firearms,
+Not yet: airlock alarm lockdown, the decontamination integration of the warhead (it is
+coming next), collection of other firearms,
 specialized SCP items, pickup physics, collision of spawned structures, the Halloween lantern in
 lockers, spawns for SCP-079 cameras and pocket dimension escapes, generator and workstation
 behaviour, the other SCPs' abilities, SCP-079, the revolver, shotgun, SCP-127 and other items
@@ -223,3 +236,24 @@ Tests that need locally generated data are skipped when it is absent:
   Mirror's own messages, SyncVar and `SyncList` state, component safety bytes) byte for byte with the game's Mirror.dll (`tests/fixtures/mirror_vectors.json`).
 
 Print the layout for a seed: `cargo run -p sl-mapgen --example layout -- <seed>`.
+
+## Local Rust patch proposals
+
+With LM Studio and Python installed, use `tools/local-rust.py` for focused Rust edits. Start the
+local API and load the model once per session:
+
+```powershell
+lms server start --bind 127.0.0.1 --port 1234
+lms load temper-2-axon --context-length 8192 --yes
+$task = "Return the complete updated tests module, keeping its existing tests. Add a test called locked_lobby_does_not_start: create let mut r = Round::new(1, 20); then set r.lobby_lock = true; then for tick in 0..=4 { r.update(tick as f64, 2); }. Assert assert_eq!(r.timer(), -2); and assert!(!r.started());."
+python -I tools/local-rust.py crates/sl-game/src/round.rs:117-143 $task --context crates/sl-game/src/round.rs:64-114
+```
+
+The script sends `AGENTS.md`, the task and the selected Rust ranges to the loopback API. Use
+`--context` again for more read-only source or `--model` to select another model. If the API
+requires authentication, set `LM_STUDIO_API_TOKEN` in the local shell.
+
+Proposals are saved under `target/local-rust/` and checked with `git apply --check`. Review the
+printed patch before applying it. After applying, run `cargo fmt --all` and the relevant tests.
+For protocol or gameplay changes, include verified rules in the task and check the result
+against the game schema and assets. Git checks that a patch applies; tests establish behavior.

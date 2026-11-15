@@ -50,6 +50,7 @@ use crate::spawnpoints::RoleSpawnpoints;
 use crate::stats::{STAT_MESSAGE, can_receive, class_changed, write_stat};
 use crate::subroutines::{SUBROUTINE_MESSAGE, SubroutineMessage};
 use crate::waypoints::Waypoints;
+use crate::zones::Zones;
 
 const SPAWN_PREFERENCES: &str = "PlayerRoles.RoleAssign.ScpSpawnPreferences+SpawnPreferences";
 const RPC_ROUND_STARTED: &str = "System.Void CharacterClassManager::RpcRoundStarted()";
@@ -148,6 +149,8 @@ pub struct Session {
     health: HashMap<ConnectionId, Health>,
     elevators: Elevators,
     lockers: Lockers,
+    /// The generated facility's rooms, for zone lookups.
+    zones: Zones,
     /// Whether `Timed173PryableDoor` has opened this round.
     timed_173_done: bool,
     /// Players who still need the firearm state of everyone (`ServerOnPlayerConnected`).
@@ -219,6 +222,7 @@ impl Session {
             health: HashMap::new(),
             elevators: Elevators::default(),
             lockers: Lockers::default(),
+            zones: Zones::default(),
             timed_173_done: false,
             pending_firearm_sync: Vec::new(),
             damage_indicator_id: message_id(DAMAGE_INDICATOR),
@@ -306,6 +310,16 @@ impl Session {
         self.elevators = elevators;
     }
 
+    /// The generated facility's rooms, for zone lookups.
+    pub fn set_zones(&mut self, zones: Zones) {
+        self.zones = zones;
+    }
+
+    /// Whether the round has started, and when (`NetworkRoundStarted`).
+    pub fn round_started_at(&self) -> Option<f64> {
+        self.started_at
+    }
+
     pub fn elevators(&self) -> &Elevators {
         &self.elevators
     }
@@ -334,7 +348,7 @@ impl Session {
     /// 25 s into the round (`Timed173PryableDoor`). Returns something to log.
     pub fn update_map(&mut self, world: &mut World, doors: &mut Doors, now: f64) -> Option<Log> {
         self.elevators
-            .update(world, doors, &mut self.waypoints, now);
+            .update(&self.schema, world, doors, &mut self.waypoints, now);
         let started = self.started_at?;
         if self.timed_173_done || now - started < 25.0 {
             return None;
@@ -1457,7 +1471,7 @@ impl Session {
         self.ragdolls
             .spawn(world, server, &self.waypoints, &dead, kill, now);
         let mut screen = NetworkWriter::new();
-        kill.write_death_screen(&mut screen);
+        kill.write_death_screen(&mut screen, dead.velocity);
         self.death_screens.insert(victim, screen.into_bytes());
         self.set_role(
             victim,
@@ -1542,6 +1556,44 @@ impl Session {
             }
         }
         (outcome, handler.damage)
+    }
+
+    /// `AlphaWarheadController.Detonate`: everyone who is not on the surface and not inside an
+    /// elevator chamber dies (`WarheadDamageHandler`). Returns how many died.
+    pub fn warhead_detonate(
+        &mut self,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> usize {
+        let victims: Vec<ConnectionId> = self
+            .roles
+            .iter()
+            .filter(|(_, r)| r.is_alive())
+            .map(|(&c, r)| (c, r.position))
+            .filter(|(_, position)| {
+                self.zones.zone_of(*position) != crate::zones::zone::SURFACE
+                    || self.waypoints.in_movable(*position)
+            })
+            .map(|(c, _)| c)
+            .collect();
+        let mut killed = 0;
+        for conn in victims {
+            let (outcome, _) = self.deal_damage(
+                conn,
+                DamageHandler::warhead(),
+                None,
+                players,
+                world,
+                server,
+                now,
+            );
+            if outcome == Outcome::Death {
+                killed += 1;
+            }
+        }
+        killed
     }
 
     /// `HealthStat`, `AhpStat` and `HumeShieldStat` current values to the owner and spectators.

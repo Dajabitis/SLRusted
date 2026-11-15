@@ -34,16 +34,34 @@ pub mod permission {
     pub const SCP_OVERRIDE: u16 = 1024;
 }
 
+/// `DoorLockReason` bits.
+pub mod lock {
+    pub const REGULAR_079: u16 = 1;
+    pub const LOCKDOWN_079: u16 = 2;
+    pub const WARHEAD: u16 = 4;
+    pub const ADMIN_COMMAND: u16 = 8;
+    pub const DECONT_LOCKDOWN: u16 = 16;
+    pub const DECONT_EVACUATE: u16 = 32;
+    pub const SPECIAL_DOOR_FEATURE: u16 = 64;
+    pub const NO_POWER: u16 = 128;
+    pub const ISOLATION: u16 = 256;
+    pub const LOCKDOWN_2176: u16 = 512;
+}
+
 /// `StandardDistanceVerification`: 2.42 m, with lag compensation.
 pub(crate) const MAX_DISTANCE: f32 = 2.42 * 1.4;
 /// `DoorVariant.DeniedCooldown`.
 const DENIED_COOLDOWN: f32 = 1.0;
 
 /// `DoorLockReason` bits by `DoorLockUtils.GetMode`.
-const FULL_LOCK: u16 = 8 | 0x10 | 0x40 | 0x80 | 0x200;
-const SCP_OVERRIDE: u16 = 1 | 2;
-const CAN_OPEN_ONLY: u16 = 4 | 0x20;
-const CAN_CLOSE_ONLY: u16 = 0x100;
+const FULL_LOCK: u16 = lock::ADMIN_COMMAND
+    | lock::DECONT_LOCKDOWN
+    | lock::SPECIAL_DOOR_FEATURE
+    | lock::NO_POWER
+    | lock::LOCKDOWN_2176;
+const SCP_OVERRIDE: u16 = lock::REGULAR_079 | lock::LOCKDOWN_079;
+const CAN_OPEN_ONLY: u16 = lock::WARHEAD | lock::DECONT_EVACUATE;
+const CAN_CLOSE_ONLY: u16 = lock::ISOLATION;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -56,6 +74,8 @@ enum Kind {
 
 struct Door {
     kind: Kind,
+    /// `PryableDoor` (a BasicDoor subclass gates may be based on).
+    pryable: bool,
     permissions: u16,
     require_all: bool,
     cooldown: f32,
@@ -63,6 +83,18 @@ struct Door {
     denied_cooldown: f32,
     /// Seconds since the door was last told to open, while it stays open.
     open_for: Option<f32>,
+    /// World position of the door object (`DoorVariant.transform.position`).
+    position: [f32; 3],
+}
+
+/// `DoorEventOpenerExtension.OpenerEventType`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenerEvent {
+    WarheadStart,
+    WarheadCancel,
+    DeconEvac,
+    DeconFinish,
+    DeconReset,
 }
 
 /// `CheckpointDoor.SequenceState`.
@@ -121,6 +153,8 @@ pub struct Doors {
     changed: Vec<u32>,
     /// The two leaf identities of an airlock; parent copies share the same scene components.
     airlocks: Vec<[Vec<(u32, usize)>; 2]>,
+    /// Door net id -> its `DoorNametagExtension` name.
+    names: HashMap<u32, String>,
 }
 
 fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
@@ -138,22 +172,23 @@ fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-fn kind_of(schema: &Schema, script: &str) -> Kind {
+fn kind_of(schema: &Schema, script: &str) -> (Kind, bool) {
     let chain: Vec<&str> = schema
         .hierarchy(script)
         .iter()
         .map(|b| b.name.as_str())
         .collect();
+    let pryable = chain.contains(&"Interactables.Interobjects.PryableDoor");
     if chain.contains(&"Interactables.Interobjects.CheckpointDoor") {
-        Kind::Checkpoint
+        (Kind::Checkpoint, pryable)
     } else if chain.contains(&"Interactables.Interobjects.ElevatorDoor")
         || chain.contains(&"Interactables.Interobjects.DummyDoor")
     {
-        Kind::NoInteraction
+        (Kind::NoInteraction, pryable)
     } else if chain.contains(&"Interactables.Interobjects.BasicDoor") {
-        Kind::Basic
+        (Kind::Basic, pryable)
     } else {
-        Kind::NoInteraction
+        (Kind::NoInteraction, pryable)
     }
 }
 
@@ -168,6 +203,7 @@ impl Doors {
             hash: function_hash(CMD_SERVER_INTERACT),
             changed: Vec::new(),
             airlocks: Vec::new(),
+            names: HashMap::new(),
         }
     }
 
@@ -187,17 +223,20 @@ impl Doors {
         let mut any = false;
         for (i, b) in t.behaviours.iter().enumerate() {
             let Some(d) = &b.door else { continue };
+            let (kind, pryable) = kind_of(&self.schema, &b.script);
             any = true;
             self.doors.insert(
                 (net_id, i),
                 Door {
-                    kind: kind_of(&self.schema, &b.script),
+                    kind,
+                    pryable,
                     permissions: d.permissions,
                     require_all: d.require_all,
                     cooldown: d.cooldown,
                     anim_cooldown: 0.0,
                     denied_cooldown: 0.0,
                     open_for: None,
+                    position: world_position,
                 },
             );
             if !d.sub_doors.is_empty() {
@@ -295,6 +334,97 @@ impl Doors {
         }
     }
 
+    /// Names (`DoorNametagExtension.NamedDoors`) of the spawned doors, by net id.
+    pub fn set_names(&mut self, names: HashMap<u32, String>) {
+        self.names = names;
+    }
+
+    /// The nametag name of a door object, e.g. `SURFACE_NUKE`.
+    pub fn name_of(&self, net_id: u32) -> Option<&str> {
+        self.names.get(&net_id).map(String::as_str)
+    }
+
+    /// `DoorVariant.ServerChangeLock`: `ActiveLocks |= bit` (or clears it). No door events.
+    pub fn change_lock(
+        &mut self,
+        world: &mut World,
+        (net_id, component): (u32, usize),
+        bit: u16,
+        state: bool,
+    ) {
+        let locks = self.locks_of(world, (net_id, component));
+        let next = if state { locks | bit } else { locks & !bit };
+        if next != locks {
+            self.set_var(
+                world,
+                net_id,
+                component,
+                "ActiveLocks",
+                next.to_le_bytes().to_vec(),
+            );
+        }
+    }
+
+    /// `DoorEventOpenerExtension.TriggerAction` for every door with the opener: all door
+    /// prefabs of the game carry one (except elevator and dummy doors).
+    pub fn trigger_action(
+        &mut self,
+        world: &mut World,
+        event: OpenerEvent,
+        zone_of: impl Fn([f32; 3]) -> i32,
+        isolate_checkpoints: bool,
+    ) {
+        let keys: Vec<(u32, usize)> = self.doors.keys().copied().collect();
+        for key in keys {
+            let (kind, pryable, position) = {
+                let d = &self.doors[&key];
+                (d.kind, d.pryable, d.position)
+            };
+            // ((DoorLockReason)TargetDoor.ActiveLocks).HasFlagFast(SpecialDoorFeature).
+            if kind == Kind::NoInteraction
+                || self.locks_of(world, key) & lock::SPECIAL_DOOR_FEATURE != 0
+            {
+                continue;
+            }
+            let lcz = zone_of(position) == crate::zones::zone::LIGHT_CONTAINMENT;
+            match event {
+                OpenerEvent::WarheadStart => {
+                    if isolate_checkpoints && kind == Kind::Checkpoint {
+                        self.change_lock(world, key, lock::ISOLATION, true);
+                    } else if !pryable || !self.name_of(key.0).is_some_and(|n| n.contains("GATE")) {
+                        self.set_target_state(world, key, true);
+                        self.change_lock(world, key, lock::WARHEAD, true);
+                    }
+                }
+                OpenerEvent::WarheadCancel => {
+                    self.change_lock(world, key, lock::WARHEAD, false);
+                    self.change_lock(world, key, lock::ISOLATION, false);
+                }
+                OpenerEvent::DeconEvac => {
+                    if lcz {
+                        self.set_target_state(world, key, true);
+                        if kind == Kind::Checkpoint {
+                            self.change_lock(world, key, lock::DECONT_EVACUATE, true);
+                        }
+                    }
+                }
+                OpenerEvent::DeconFinish => {
+                    if lcz {
+                        self.set_target_state(world, key, false);
+                        self.change_lock(world, key, lock::DECONT_EVACUATE, false);
+                        self.change_lock(world, key, lock::DECONT_LOCKDOWN, true);
+                    }
+                }
+                OpenerEvent::DeconReset => {
+                    if lcz {
+                        self.change_lock(world, key, lock::DECONT_EVACUATE, false);
+                        self.change_lock(world, key, lock::DECONT_LOCKDOWN, false);
+                    }
+                }
+            }
+        }
+    }
+
     /// Doors with these permissions: net id, collider id, and verification point.
     pub fn interaction_points(&self, permissions: u16) -> Vec<(u32, u8, [f32; 3])> {
         let mut out = Vec::new();
@@ -357,6 +487,19 @@ impl Doors {
             .collect();
         for k in keys {
             self.set_target_state(world, k, open);
+        }
+    }
+
+    /// `DoorVariant.ServerChangeLock` on every door component of an object.
+    pub fn change_lock_all(&mut self, world: &mut World, net_id: u32, bit: u16, state: bool) {
+        let keys: Vec<(u32, usize)> = self
+            .doors
+            .keys()
+            .copied()
+            .filter(|(n, _)| *n == net_id)
+            .collect();
+        for k in keys {
+            self.change_lock(world, k, bit, state);
         }
     }
 

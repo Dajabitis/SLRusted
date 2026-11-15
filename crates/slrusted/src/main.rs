@@ -42,7 +42,9 @@ use sl_game::roles::{is_supported, parse_role, role_name};
 use sl_game::scp173::Scp173Params;
 use sl_game::session::{Session, SessionConfig};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
+use sl_game::warhead::{self, Event as WarheadEvent, Warhead, WarheadData};
 use sl_game::waypoints::Waypoints;
+use sl_game::zones::Zones;
 use sl_mapgen::{MapGenData, MapGenerator};
 use sl_net::driver::{NetDriver, NetHandler, RequestAnswer};
 use sl_net::server::RELIABLE;
@@ -396,6 +398,34 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut door_id_clock = 0;
     apply_spawn_state(&schema, &mut map, &mut door_id_clock)?;
     let map_count = map.len();
+    // The Alpha Warhead: its controller is a scene object, its panels and blast doors are map
+    // objects.
+    let warhead_data = match WarheadData::load(&config.world.data.join("world/identities.json")) {
+        Ok(d) => d,
+        Err(e) => {
+            log(format!("no warhead data ({e}): re-run tools/asset-extract"));
+            WarheadData::default()
+        }
+    };
+    let warhead_controller = templates
+        .scene
+        .iter()
+        .zip(&scene)
+        .find(|(t, _)| t.behaviour_index(warhead::CONTROLLER).is_some())
+        .map(|(t, id)| (*id, t.clone()));
+    let mut warhead = Warhead::new(
+        warhead_controller,
+        warhead_data,
+        sl_game::warhead::Settings {
+            cooldown: config.warhead.cooldown,
+            tminus_start_duration: config.warhead.tminus_start_duration,
+            auto_start_minutes: config.warhead.auto_start_minutes,
+            auto_lock: config.warhead.auto_lock,
+            open_doors: config.warhead.open_doors,
+            isolate_checkpoints: config.warhead.isolate_checkpoints,
+        },
+    );
+    let zones = Zones::new(facility.rooms.iter().map(|r| (r.position, r.zone)));
     let mut anchors = Vec::new();
     let mut doors = Doors::new(schema.clone());
     // (prefab instance, identity path) -> net id, for the door panels of the collision world.
@@ -415,6 +445,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         owners.insert(owner_key, net_id);
         doors.add(net_id, &o.template, o.world_position, o.world_rotation);
         elevators.add_door(net_id, &o.template, o.world_position, o.world_rotation);
+        warhead.add(net_id, &o.template, o.world_position, o.world_rotation);
         if has_waypoint {
             anchors.push((net_id, position));
         }
@@ -478,6 +509,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     );
     session.set_tickrate(config.network.tickrate);
     session.set_elevators(elevators);
+    session.set_zones(zones.clone());
     let item_data = ItemData::parse(&std::fs::read_to_string(
         config.world.data.join("world/items.json"),
     )?)?;
@@ -762,8 +794,58 @@ fn run() -> Result<(), Box<dyn Error>> {
                     log("shutting down");
                     return Ok(());
                 }
+                "warhead start" => {
+                    let now = driver.now();
+                    if warhead.start_detonation(&schema, &mut world, false, now) {
+                        log("the warhead countdown started");
+                    } else {
+                        log("the warhead cannot start (in progress, cooling down or locked)");
+                    }
+                }
+                "warhead cancel" => {
+                    let now = driver.now();
+                    if warhead.cancel_detonation(
+                        &schema,
+                        &mut world,
+                        &mut doors,
+                        &zones,
+                        &join_order,
+                        &mut driver.mirror,
+                        now,
+                    ) {
+                        log("the warhead countdown cancelled");
+                    } else {
+                        log("no cancellable countdown");
+                    }
+                }
+                "warhead enable" | "warhead disable" => {
+                    let now = driver.now();
+                    let enabled = line.ends_with("enable");
+                    if warhead.set_enabled(&schema, &mut world, &mut driver.mirror, enabled, now) {
+                        log(format!(
+                            "the warhead site is {}",
+                            if enabled { "on" } else { "off" }
+                        ));
+                    } else {
+                        log("the warhead site is already in that state");
+                    }
+                }
+                "warhead lock" | "warhead unlock" => {
+                    let locked = line.ends_with("lock") && !line.ends_with("unlock");
+                    if warhead.set_locked(locked) {
+                        log(format!(
+                            "the warhead controls are {}",
+                            if locked { "locked" } else { "unlocked" }
+                        ));
+                    } else {
+                        log("the warhead controls are already in that state");
+                    }
+                }
+                "warhead status" => {
+                    log(format!("warhead: {}", warhead.status(driver.now())));
+                }
                 "help" => log(
-                    "commands: forcestart (fs), forceclass <player> <role>, give <player> <item> [ammo amount], tp <player> <to player>, players (list), quit (exit, stop)",
+                    "commands: forcestart (fs), forceclass <player> <role>, give <player> <item> [ammo amount], tp <player> <to player>, players (list), warhead start|cancel|enable|disable|lock|unlock|status, quit (exit, stop)",
                 ),
                 other => log(format!("unknown command: {other} (try help)")),
             }
@@ -993,6 +1075,40 @@ fn run() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 ServerEvent::Command { conn, call }
+                    if call.function_hash == doors.command_hash()
+                        && call.payload.len() >= 5
+                        && warhead
+                            .handles(u32::from_le_bytes(call.payload[..4].try_into().unwrap())) =>
+                {
+                    // CmdServerInteract on a warhead activation or nukesite panel.
+                    let own = players.get(conn).is_some_and(|h| h.net_id == call.net_id);
+                    if own {
+                        let role = session.role(conn).unwrap_or_default();
+                        let player = Interactor {
+                            position: role.position,
+                            alive: role.is_alive(),
+                            permissions: session
+                                .inventories()
+                                .map_or(0, |i| i.held_permissions(conn)),
+                        };
+                        let result = warhead.interact(
+                            &schema,
+                            &mut world,
+                            &mut driver.mirror,
+                            &mut doors,
+                            &zones,
+                            u32::from_le_bytes(call.payload[..4].try_into().unwrap()),
+                            call.payload[4],
+                            &player,
+                            &join_order,
+                            now,
+                        );
+                        log(format!(
+                            "connection {conn}: warhead panel interaction {result:?}"
+                        ));
+                    }
+                }
+                ServerEvent::Command { conn, call }
                     if call.function_hash == doors.command_hash() =>
                 {
                     // A command needs authority: only the player's own object.
@@ -1099,6 +1215,32 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         players.update(&mut world, now)?;
         doors.update(&mut world, (now - last_frame) as f32);
+        // AlphaWarheadController.ServerUpdate: the automatic start, the blast doors, the door
+        // triggers and the detonation.
+        let warhead_events = warhead.update(
+            &schema,
+            &mut world,
+            &mut driver.mirror,
+            &mut doors,
+            session.elevators(),
+            &zones,
+            session.round_started_at().is_some(),
+            session.round_started_at(),
+            (now - last_frame) as f32,
+            now,
+        );
+        for e in warhead_events {
+            match e {
+                WarheadEvent::Detonate => {
+                    let killed =
+                        session.warhead_detonate(&players, &mut world, &mut driver.mirror, now);
+                    log(format!("the warhead detonated, {killed} killed"));
+                }
+                WarheadEvent::DisableDecontamination => {
+                    log("the detonation disabled the LCZ decontamination")
+                }
+            }
+        }
         if let Some(l) = session.update_map(&mut world, &mut doors, now) {
             log(l);
         }

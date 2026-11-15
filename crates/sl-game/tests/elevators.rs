@@ -64,7 +64,7 @@ fn chambers_travel_between_floors() {
         "{} chambers",
         elevators.chamber_count()
     );
-    elevators.update(&mut world, &mut doors, &mut waypoints, 0.0);
+    elevators.update(&schema, &mut world, &mut doors, &mut waypoints, 0.0);
     doors.take_changed(&world);
 
     // Every chamber stands at one open floor door.
@@ -95,7 +95,7 @@ fn chambers_travel_between_floors() {
     let mut seen = Vec::new();
     while t < 15.0 {
         t += 0.05;
-        elevators.update(&mut world, &mut doors, &mut waypoints, t);
+        elevators.update(&schema, &mut world, &mut doors, &mut waypoints, t);
         let s = elevators.states()[0].1;
         if seen.last() != Some(&s) {
             seen.push(s);
