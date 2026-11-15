@@ -84,7 +84,9 @@ role's speed (humans), stops at walls and overrides the client's position when i
 ahead (`FpcPositionOverrideMessage`, 0.4 s cooldown); stamina drains while sprinting (0.05/s after
 the 3 s spawn immunity, none while Invigorated, more with body armor and more still for
 civilians), regenerates after a second and turns an exhausted sprint into walking for others; the
-`[gameplay] stamina_balance_*` settings change it. Falls end in the role's `FallDamageSettings`
+`[gameplay] stamina_balance_*` settings change it. Shots hit the hitbox colliders of the role's
+model (`HitboxIdentity`, in the model's default pose turned with the player's look; the original
+animates them). Falls end in the role's `FallDamageSettings`
 damage and `FpcFallDamageMessage`. The height is the server's: it falls with gravity, jumps when
 the client sends the jump bit, stands on what a sphere cast finds below the capsule and steps up
 as far as the controller's step offset allows; a client more than the jump speed above or below

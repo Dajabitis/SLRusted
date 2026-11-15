@@ -92,6 +92,9 @@ pub struct MovementData {
     /// `CharacterModel.Hitboxes`: the `HitboxType` of each.
     #[serde(default)]
     pub hitboxes: Vec<u8>,
+    /// The model's hitbox colliders.
+    #[serde(default)]
+    pub model: Option<crate::hitboxes::ModelData>,
 }
 
 fn default_radius() -> f32 {
@@ -430,6 +433,7 @@ pub struct RoleSpawnpoints {
     handlers: HashMap<i32, SpawnpointHandler>,
     teams: HashMap<i32, i32>,
     stats: HashMap<i32, RoleStats>,
+    models: HashMap<i32, std::sync::Arc<crate::hitboxes::ModelHitboxes>>,
 }
 
 impl RoleSpawnpoints {
@@ -437,10 +441,19 @@ impl RoleSpawnpoints {
         let mut handlers = HashMap::new();
         let mut teams = HashMap::new();
         let mut stats = HashMap::new();
+        let mut models = HashMap::new();
         for r in roles.iter().filter(|r| {
             r.active && !r.object.contains("Halloween") && !r.object.contains("Christmas")
         }) {
             teams.insert(r.role, r.team);
+            if let Some(m) = r
+                .movement
+                .as_ref()
+                .and_then(|m| m.model.as_ref())
+                .and_then(crate::hitboxes::ModelHitboxes::new)
+            {
+                models.insert(r.role, std::sync::Arc::new(m));
+            }
             let hume_shield = r
                 .hume_shield
                 .as_ref()
@@ -494,7 +507,13 @@ impl RoleSpawnpoints {
             handlers,
             teams,
             stats,
+            models,
         }
+    }
+
+    /// The role's model hitboxes, when extracted.
+    pub fn model(&self, role: i32) -> Option<&crate::hitboxes::ModelHitboxes> {
+        self.models.get(&role).map(|m| m.as_ref())
     }
 
     /// `IHealthbarRole.MaxHealth` and the hume shield of a role; `None` for roles without a

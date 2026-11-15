@@ -9,6 +9,8 @@ order (their index + 1 is the `SyncIndex` of `SubroutineMessage`) with their pla
 
 from __future__ import annotations
 
+from mapgen import _mul, _trs
+
 SCRIPT_HUMAN_ROLE = "PlayerRoles.HumanRole"
 # FpcStandardScp subclasses (the playable SCPs and SCP-049-2).
 SCP_ROLE_SCRIPTS = {
@@ -126,6 +128,7 @@ def _movement(ex, obj, ref) -> dict | None:
         out["slope_limit"] = cc_tree.get("SlopeLimit", 45.0)
         out["skin_width"] = cc_tree.get("SkinWidth", 0.08)
     out["hitboxes"] = _hitboxes(ex, reader, tree.get("CharacterModelTemplate"))
+    out["model"] = _hitbox_colliders(ex, reader, tree.get("CharacterModelTemplate"))
     return out
 
 
@@ -170,6 +173,90 @@ def _hitboxes(ex, owner, ref) -> list[int]:
                 out.append(ht.get("_dmgMultiplier", 0))
         return out
     return []
+
+
+def _transform(go):
+    for comp in go.m_Component:
+        reader = comp.component.deref()
+        if reader.type.name in ("Transform", "RectTransform"):
+            return reader.read()
+    return None
+
+
+def _v(v) -> list[float]:
+    return [v.x, v.y, v.z]
+
+
+def _hitbox_colliders(ex, owner, ref) -> dict | None:
+    """The character model's hitbox colliders in its default pose: the model root's local pose
+    under the player (`CharacterModel.Setup` keeps the template's), and for every hitbox (index in
+    `CharacterModel.Hitboxes`, `HitboxType`) the colliders of its GameObject with the matrix from
+    the model root (3x4 rows, the root's scale included). Disabled colliders are kept: hitboxes
+    switch them on and off themselves."""
+    if not ref or not ref.get("m_PathID"):
+        return None
+    root = ex.pptr(owner, ref).deref().read()
+    root_t = _transform(root)
+    if root_t is None:
+        return None
+    s = root_t.m_LocalScale
+    root_scale = [[s.x, 0, 0, 0], [0, s.y, 0, 0], [0, 0, s.z, 0], [0, 0, 0, 1]]
+    root_id = root_t.object_reader.path_id
+
+    def matrix_to_root(t):
+        m = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+        while t is not None and t.object_reader.path_id != root_id:
+            m = _mul(_trs(t), m)
+            father = t.m_Father
+            t = father.read() if father and father.m_PathID else None
+        return _mul(root_scale, m)
+
+    colliders = []
+    index = 0
+    for comp in root.m_Component:
+        reader = comp.component.deref()
+        if reader.type.name != "MonoBehaviour":
+            continue
+        tree = ex.typetree(reader, ex.script_name(reader)) or {}
+        if "Hardpoints" not in tree:
+            continue
+        for hp in tree["Hardpoints"]:
+            if not hp.get("m_PathID"):
+                continue
+            h = ex.pptr(reader, hp).deref()
+            ht = ex.typetree(h, ex.script_name(h)) or {}
+            if not ht.get("Type", 0) & 2:
+                continue
+            go = h.read().m_GameObject.read()
+            t = _transform(go)
+            m = matrix_to_root(t)
+            for c in go.m_Component:
+                cr = c.component.deref()
+                kind = cr.type.name
+                if kind not in ("BoxCollider", "SphereCollider", "CapsuleCollider"):
+                    continue
+                col = cr.read()
+                entry = {
+                    "hitbox": index,
+                    "type": ht.get("_dmgMultiplier", 0),
+                    "matrix": [x for row in m[:3] for x in row],
+                }
+                if kind == "BoxCollider":
+                    entry.update(shape="box", center=_v(col.m_Center), size=_v(col.m_Size))
+                elif kind == "SphereCollider":
+                    entry.update(shape="sphere", center=_v(col.m_Center), radius=col.m_Radius)
+                else:
+                    entry.update(shape="capsule", center=_v(col.m_Center), radius=col.m_Radius,
+                                 height=col.m_Height, direction=col.m_Direction)
+                colliders.append(entry)
+            index += 1
+        break
+    p, r = root_t.m_LocalPosition, root_t.m_LocalRotation
+    return {
+        "local_position": [p.x, p.y, p.z],
+        "local_rotation": [r.x, r.y, r.z, r.w],
+        "colliders": colliders,
+    }
 
 
 def _ragdoll(ex, obj, ref) -> dict | None:
