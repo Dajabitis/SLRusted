@@ -89,8 +89,10 @@ damage and `FpcFallDamageMessage`. The height is the server's: it falls with gra
 the client sends the jump bit, stands on what a sphere cast finds below the capsule and steps up
 as far as the controller's step offset allows; a client more than the jump speed above or below
 is overridden. Walls stop the capsule a skin width short (sphere casts of its end spheres, the
-lower one above the step offset) and it slides along them. Simplifications: no slope limit, SCP
-movement modules are checked only vertically; firearm and other
+lower one above the step offset) and it slides along them. SCP movement modules give their own
+speed: SCP-173 its normal or breakneck speed and none once observed for 0.4 s, SCP-049, -049-2
+and -106 their walk speed, SCP-096 its docile 4.2 m/s (the abilities that raise these are not
+ported). Simplifications: no slope limit; firearm and other
 effect speed/stamina penalties, crouch height and noclip permissions are not ported. Regenerate `roles.json`
 (`extract.py ... identities`) for the speeds and fall damage settings. Console commands:
 `forcestart` (`fs`), `forcewave <ntf|chaos|ntf-mini|chaos-mini>`, `decontamination <force|disable|enable>`, `warhead <start|cancel>`, `forceclass <player> <role>` (player: connection or player id from

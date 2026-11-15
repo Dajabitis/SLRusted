@@ -97,6 +97,60 @@ impl Speeds {
     }
 }
 
+/// `Scp096MovementModule.NormalSpeed`: SCP-096 while docile.
+const SCP096_NORMAL_SPEED: f32 = 4.2;
+/// `Scp173MovementModule.ServerStopTime`: how long the server still lets SCP-173 move once it
+/// is observed.
+pub const SCP173_STOP_TIME: f64 = 0.4;
+
+/// The horizontal speed and the jump speed a role's movement module gives a movement state on
+/// the server. `scp173` is (observed, breakneck speeds active, seconds since it was last not
+/// observed) for SCP-173.
+pub fn role_speed(
+    role: i8,
+    speeds: &Speeds,
+    s: u8,
+    scp173: Option<(bool, bool, f64)>,
+) -> (f32, f32) {
+    use crate::roles::role;
+    match role {
+        // Scp049MovementModule, ZombieMovementModule and Scp106MovementModule set one speed for
+        // every state: the walk speed without a sense target, bloodlust, stalking or a speed
+        // boost (none of those abilities are ported).
+        role::SCP_049 | role::SCP_049_2 | role::SCP_106 => (speeds.walk, speeds.jump),
+        // Scp096MovementModule: docile (rage is not ported).
+        role::SCP_096 => (SCP096_NORMAL_SPEED, speeds.jump),
+        role::SCP_173 => {
+            let (observed, breakneck, since_free) = scp173.unwrap_or((false, false, 0.0));
+            // TargetSpeed, then ServerSpeed's grace period after being seen.
+            let target = if observed {
+                0.0
+            } else if breakneck {
+                speeds.sprint
+            } else {
+                speeds.walk
+            };
+            let speed = if target > 0.0 {
+                target
+            } else if since_free < SCP173_STOP_TIME {
+                speeds.walk
+            } else {
+                0.0
+            };
+            // MovementSpeed: no jumping slower than the normal speed.
+            (
+                speed,
+                if speed < speeds.walk {
+                    0.0
+                } else {
+                    speeds.jump
+                },
+            )
+        }
+        _ => (speeds.for_state(s), speeds.jump),
+    }
+}
+
 /// `FpcStateProcessor.DefaultRegenSpeed`: 0.126 * `stamina_balance_regen_speed`.
 const STAMINA_REGEN_SPEED: f32 = 0.126;
 /// `FpcStateProcessor.DefaultRampupTime`.
@@ -473,6 +527,44 @@ mod tests {
         immunity_time: 2.5,
         max_damage: 1_000_000.0,
     };
+
+    #[test]
+    fn scp_movement_modules_pick_their_speed() {
+        use crate::roles::role;
+        let scp173 = Speeds {
+            crouch: 0.0,
+            sneak: 0.0,
+            walk: 7.3,
+            sprint: 12.4,
+            jump: 5.0,
+        };
+        let free = Some((false, false, 0.0));
+        assert_eq!(role_speed(role::SCP_173, &scp173, 2, free), (7.3, 5.0));
+        assert_eq!(
+            role_speed(role::SCP_173, &scp173, 2, Some((false, true, 0.0))),
+            (12.4, 5.0)
+        );
+        // Observed: the normal speed for 0.4 s, then nothing and no jumping.
+        assert_eq!(
+            role_speed(role::SCP_173, &scp173, 2, Some((true, false, 0.2))),
+            (7.3, 5.0)
+        );
+        assert_eq!(
+            role_speed(role::SCP_173, &scp173, 2, Some((true, true, 0.5))),
+            (0.0, 0.0)
+        );
+        let scp049 = Speeds {
+            crouch: 0.0,
+            sneak: 0.0,
+            walk: 4.6,
+            sprint: 5.8,
+            jump: 4.9,
+        };
+        assert_eq!(role_speed(role::SCP_049, &scp049, 3, None), (4.6, 4.9));
+        assert_eq!(role_speed(role::SCP_096, &scp049, 3, None).0, 4.2);
+        assert_eq!(role_speed(role::SCP_939, &scp049, 3, None).0, 5.8);
+        assert_eq!(role_speed(role::CLASS_D, &HUMAN, 3, None), (5.4, 4.9));
+    }
 
     #[test]
     fn states_without_speed_walk() {

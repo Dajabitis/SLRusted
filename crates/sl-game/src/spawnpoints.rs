@@ -176,9 +176,6 @@ pub struct RoleStats {
     pub hitbox_index: [u8; 3],
     /// The movement module's speeds.
     pub speeds: Speeds,
-    /// Whether the role uses the plain `FirstPersonMovementModule` (no subclass changes its
-    /// speeds), so the server can check how fast it moves.
-    pub standard_movement: bool,
     pub fall_damage: Option<FallDamage>,
 }
 
@@ -486,9 +483,6 @@ impl RoleSpawnpoints {
                             jump: m.jump_speed,
                         },
                     ),
-                    standard_movement: r.movement.as_ref().is_some_and(|m| {
-                        m.script == "PlayerRoles.FirstPersonControl.FirstPersonMovementModule"
-                    }),
                     fall_damage: r.movement.as_ref().and_then(|m| m.fall_damage),
                 },
             );

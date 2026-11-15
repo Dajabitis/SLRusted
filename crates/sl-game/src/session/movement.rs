@@ -12,7 +12,7 @@ use super::Session;
 use crate::damage::{DamageHandler, Outcome, translation};
 use crate::effects::Effect as Status;
 use crate::motor::{
-    Capsule, Follow, OVERRIDE_COOLDOWN, Stamina, StaminaSettings, Vertical, follow,
+    Capsule, Follow, OVERRIDE_COOLDOWN, Stamina, StaminaSettings, Vertical, follow, role_speed,
     state as movement, sweep,
 };
 use crate::players::Players;
@@ -40,6 +40,8 @@ pub(super) struct Motor {
     immunity_since: f64,
     /// `_lastOverrideTime`.
     last_override: f64,
+    /// SCP-173: when it was last not observed (`Scp173MovementModule._lookStopwatch`).
+    free_at: f64,
 }
 
 impl Motor {
@@ -53,6 +55,7 @@ impl Motor {
             vertical: Vertical::default(),
             immunity_since: now,
             last_override: f64::NEG_INFINITY,
+            free_at: now,
         }
     }
 
@@ -130,6 +133,10 @@ impl Session {
         } else {
             armor_use
         };
+        let scp173 = self
+            .scp173
+            .get(&conn)
+            .map(|s| (s.is_observed(), s.breakneck_active()));
         let player_mask = self.physics.as_ref().and_then(|p| {
             p.layers
                 .index("Player")
@@ -146,6 +153,15 @@ impl Session {
         let stamina_changed = stamina != motor.sent_stamina;
         motor.sent_stamina = stamina;
 
+        if scp173.is_some_and(|(observed, _)| !observed) {
+            motor.free_at = now;
+        }
+        let (role_speed, jump_speed) = role_speed(
+            role,
+            &stats.speeds,
+            fpc.movement_state,
+            scp173.map(|(observed, breakneck)| (observed, breakneck, now - motor.free_at)),
+        );
         let start = self.waypoints.world(&fpc.position);
         let mut position = start;
         let mut rejected = false;
@@ -163,28 +179,22 @@ impl Session {
                 if let Some(received) = motor.received {
                     let target = self.waypoints.world(&received);
                     rise = target[1] - position[1];
-                    let limit = stats.speeds.jump.max(motor.vertical.speed());
-                    // Roles with their own movement modules (abilities change their speed) are
-                    // only checked vertically.
-                    let max_speed = if stats.standard_movement {
-                        stats.speeds.for_state(fpc.movement_state) * armor_speed
-                    } else {
-                        f32::INFINITY
-                    };
-                    let result = if stats.standard_movement {
-                        let step = capsule.step_offset(rise, stats.speeds.jump);
-                        follow(position, target, max_speed, limit, dt, |from, to| {
+                    let limit = jump_speed.max(motor.vertical.speed());
+                    let step = capsule.step_offset(rise, jump_speed);
+                    let result = follow(
+                        position,
+                        target,
+                        role_speed * armor_speed,
+                        limit,
+                        dt,
+                        |from, to| {
                             sweep(from, to, &capsule, step, |o, dir, max| {
                                 physics
                                     .sphere_cast(o, capsule.radius, dir, max, solid)
                                     .map(|h| (h.distance, h.normal))
                             })
-                        })
-                    } else if rise.abs() >= limit || !target.iter().all(|v| v.is_finite()) {
-                        Follow::Rejected
-                    } else {
-                        Follow::Moved([target[0], position[1], target[2]])
-                    };
+                        },
+                    );
                     match result {
                         Follow::Moved(p) => position = p,
                         Follow::Rejected => {
@@ -199,8 +209,8 @@ impl Session {
                 let step = motor.vertical.step(
                     position,
                     &capsule,
-                    capsule.step_offset(rise, stats.speeds.jump),
-                    stats.speeds.jump,
+                    capsule.step_offset(rise, jump_speed),
+                    jump_speed,
                     dt,
                     |origin, dir, max| {
                         physics
