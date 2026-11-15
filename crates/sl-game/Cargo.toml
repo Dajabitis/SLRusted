@@ -18,7 +18,9 @@ sl-proto = { path = "../sl-proto" }
 thiserror = { workspace = true }
 chrono = { workspace = true }
 sha2 = { workspace = true }
+sl-admin = { path = "../sl-admin" }
 sl-auth = { path = "../sl-auth" }
+sl-console = { path = "../sl-console" }
 sl-crypto = { path = "../sl-crypto" }
 unicode-general-category = { workspace = true }
 

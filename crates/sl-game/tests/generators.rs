@@ -76,6 +76,7 @@ fn generator_native_collider_sequence_unlocks_opens_and_engages() {
         position: point(id),
         alive: true,
         permissions: required_permission,
+        bypass: false,
     };
     assert_eq!(
         generators.interact(

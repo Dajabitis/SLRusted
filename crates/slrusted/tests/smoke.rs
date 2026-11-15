@@ -58,6 +58,9 @@ fn connect(data: &Path, settings: &str) -> (Server, UdpHost, litenet::PeerId, In
             "--data",
         ])
         .arg(data)
+        // Remote Admin files and server logs go to a temporary app folder.
+        .arg("-appdatapath")
+        .arg(std::env::temp_dir().join(format!("slrusted-smoke-{port}")))
         .stdout(Stdio::inherit())
         .stdin(Stdio::piped())
         .spawn()
@@ -176,7 +179,8 @@ fn voice_and_transmitter_position_are_relayed_over_udp() {
     assert_ne!(first_id, second_id);
 
     let stdin = server.0.stdin.as_mut().unwrap();
-    writeln!(stdin, "forceclass 1 FacilityGuard\nforceclass 2 ClassD").unwrap();
+    // Remote Admin commands from the console take player ids (the host is 1).
+    writeln!(stdin, "/forceclass 2 FacilityGuard\n/forceclass 3 ClassD").unwrap();
     stdin.flush().unwrap();
     let role_sync = message_id("PlayerRoles.RoleSyncInfo");
     first
@@ -561,11 +565,11 @@ fn client_joins_the_server_binary() {
         "position relative to a NetIdWaypoint (got waypoint {waypoint})"
     );
 
-    // forceclass from the console: our player becomes a scientist.
+    // forceclass (a Remote Admin command) from the console: our player becomes a scientist.
     let stdin = server.0.stdin.as_mut().unwrap();
     stdin
         .write_all(
-            b"forceclass 1 Scientist
+            b"/forceclass 2 Scientist
 ",
         )
         .unwrap();
@@ -594,7 +598,7 @@ fn client_joins_the_server_binary() {
     // Repeated role changes must reach the owner, including the spectator's private
     // spawn data and reinforcement humans' public position / unit-name prefix.
     for expected in [2, 13, 11, 12, 4, 8, 18, 19, 20, 0, 1] {
-        writeln!(server.0.stdin.as_mut().unwrap(), "forceclass 1 {expected}").unwrap();
+        writeln!(server.0.stdin.as_mut().unwrap(), "/forceclass 2 {expected}").unwrap();
         server.0.stdin.as_mut().unwrap().flush().unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut changed = false;

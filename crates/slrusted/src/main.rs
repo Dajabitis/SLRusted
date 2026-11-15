@@ -5,18 +5,20 @@
 //! the map seed, and authentication. The server is not registered on the server list; players
 //! join by address.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::error::Error;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::mpsc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use litenet::Config as TransportConfig;
 use mirror_proto::{function_hash, message_id, pack};
 use rand::Rng;
+use sl_admin::{AdminData, AdminPaths};
 use sl_auth::auth::random_string;
 use sl_auth::central::{
     CentralConfig, REFRESH_INTERVAL, TokenKey, parse_public_key_response,
@@ -26,6 +28,8 @@ use sl_auth::preauth::{
     BanDetails, Decision, Preauth, PreauthConfig, Preauthenticated, ServerView,
 };
 use sl_config::Config;
+use sl_console::{Console, ConsoleColor, Logger, OutputCode, ServerArgs};
+use sl_game::admin::{self, Ctx, Handlers, NextRoundAction, Requests, ServerRoles};
 use sl_game::auth::{AuthSettings, Authentication, ConnectionInfo, FIXED_DELTA_TIME};
 use sl_game::collision::build_collisions;
 use sl_game::damage::Ragdolls;
@@ -39,7 +43,6 @@ use sl_game::map::{apply_spawn_state, map_objects};
 use sl_game::objects::{SceneConfig, spawn_scene_objects};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
-use sl_game::roles::{is_supported, parse_role, role_name};
 use sl_game::scp173::Scp173Params;
 use sl_game::session::{Session, SessionConfig};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
@@ -56,32 +59,30 @@ const SEED_MESSAGE: &str = "MapGeneration.SeedSynchronizer+SeedMessage";
 const ROUND_RESTART_MESSAGE: &str = "RoundRestarting.RoundRestartMessage";
 // RoundRestartType.FastRestart has no fields after the type byte.
 const FAST_RESTART: u8 = 1;
+/// `RoundRestartType.FullRestart`.
+const FULL_RESTART: u8 = 0;
+/// `RoundRestartType.RedirectRestart`.
+const REDIRECT_RESTART: u8 = 2;
+/// `RoundRestart.ChangeLevel`: redirected players reconnect after 0.1 s.
+const REDIRECT_DELAY: f32 = 0.1;
+/// `full_restart_rejoin_time`: seconds clients wait before rejoining a restarted server.
+const FULL_RESTART_REJOIN_TIME: f32 = 25.0;
+/// `ServerLogs.AppendLog` writes queued entries every 100 ms.
+const SERVER_LOGS_FLUSH_INTERVAL: Duration = Duration::from_millis(100);
 /// `CustomNetworkManager.FastRestartDelay`.
 const FAST_RESTART_DELAY: f64 = 3.2;
 /// Keep transport and preauthentication responsive while idle without spinning at the game rate.
 const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const POLL_INTERVAL: Duration = Duration::from_millis(1);
+/// `ServerStatic.ProcessServerArgs` arguments followed by a separate value.
+const OFFICIAL_ARGS_WITH_VALUE: [&str; 4] =
+    ["-appdatapath", "-configpath", "-txbuffer", "-rxbuffer"];
 const USAGE: &str =
     "usage: slrusted [--config FILE] [--bind IP] [--port N] [--data DIR] [--seed N] [--slots N] \
 [--tickrate N] [--title TEXT] [--offline]
 
 Settings come from the config file (slrusted.toml by default, created with every setting
 documented when missing); the flags override it.";
-
-/// A player by connection or player id, as `players` lists them.
-fn find_player(
-    join_order: &[ConnectionId],
-    players: &Players,
-    target: &str,
-) -> Option<ConnectionId> {
-    let n = target.parse::<i32>().ok()?;
-    join_order.iter().copied().find(|c| *c == n).or_else(|| {
-        join_order
-            .iter()
-            .copied()
-            .find(|c| players.get(*c).is_some_and(|h| h.player_id == n))
-    })
-}
 
 fn round_seed(config: &Config) -> i32 {
     config
@@ -141,7 +142,18 @@ fn load_config() -> Result<Config, Box<dyn Error>> {
     }
     let mut path = PathBuf::from("slrusted.toml");
     let mut overrides = Vec::new();
-    let mut it = args.into_iter();
+    // Single-dash arguments are the official server's (LocalAdmin passes them, some with a
+    // value after them); ServerArgs reads those.
+    let mut ours = Vec::new();
+    let mut official = args.into_iter();
+    while let Some(arg) = official.next() {
+        if arg.starts_with("--") || !arg.starts_with('-') {
+            ours.push(arg);
+        } else if OFFICIAL_ARGS_WITH_VALUE.contains(&arg.as_str()) {
+            official.next();
+        }
+    }
+    let mut it = ours.into_iter();
     while let Some(arg) = it.next() {
         if arg == "--offline" {
             overrides.push((arg, String::new()));
@@ -182,46 +194,92 @@ fn load_config() -> Result<Config, Box<dyn Error>> {
     Ok(config)
 }
 
+/// The server console's output (`ServerConsole.AddLog`): LocalAdmin or stdout.
+static LOGGER: OnceLock<Logger> = OnceLock::new();
+
 fn log(text: impl AsRef<str>) {
-    println!(
-        "[{}] {}",
-        chrono::Local::now().format("%H:%M:%S%.3f"),
-        text.as_ref()
-    );
+    log_color(text, ConsoleColor::Gray);
+}
+
+fn log_color(text: impl AsRef<str>, color: ConsoleColor) {
+    match LOGGER.get() {
+        Some(logger) => logger.log(text.as_ref(), color),
+        None => println!("{}", text.as_ref()),
+    }
+}
+
+fn send_code(code: OutputCode) {
+    if let Some(logger) = LOGGER.get() {
+        logger.send_code(code);
+    }
 }
 
 fn log_idle_transition(transition: IdleTransition) {
     match transition {
-        IdleTransition::Entered => log("server entered idle mode"),
-        IdleTransition::Exited => log("server exited idle mode"),
+        IdleTransition::Entered => {
+            send_code(OutputCode::IdleEnter);
+            log("Server has entered the idle mode.")
+        }
+        IdleTransition::Exited => {
+            send_code(OutputCode::IdleExit);
+            log("Server has exited the idle mode.")
+        }
     }
 }
 
-/// What preauthentication needs to know about the server. No bans, whitelist or reserved slots
-/// are configured yet.
-struct View {
+/// What preauthentication needs to know about the server.
+struct View<'a> {
     peers: usize,
     slots: usize,
+    /// `BanHandler.QueryBan` drops expired bans as it reads, hence the cell.
+    data: RefCell<&'a mut AdminData>,
+    online: bool,
 }
 
-impl ServerView for View {
-    fn query_ban(&self, _: Option<&str>, _: &str) -> (Option<BanDetails>, Option<BanDetails>) {
-        (None, None)
+/// `BanDetails` as preauthentication reports it to the client.
+fn ban_for_client(ban: sl_admin::BanDetails) -> BanDetails {
+    BanDetails {
+        expires: ban.expires,
+        reason: ban.reason,
     }
-    fn is_whitelisted(&self, _: &str) -> bool {
-        true
+}
+
+impl ServerView for View<'_> {
+    fn query_ban(
+        &self,
+        user_id: Option<&str>,
+        ip: &str,
+    ) -> (Option<BanDetails>, Option<BanDetails>) {
+        match self
+            .data
+            .borrow_mut()
+            .bans
+            .query_ban(user_id, Some(ip), Utc::now())
+        {
+            Ok((user, ip)) => (user.map(ban_for_client), ip.map(ban_for_client)),
+            Err(e) => {
+                log(format!("reading the ban lists failed: {e}"));
+                (None, None)
+            }
+        }
     }
-    fn is_on_whitelist(&self, _: &str) -> bool {
-        false
+    fn is_whitelisted(&self, user_id: &str) -> bool {
+        self.data.borrow().whitelist.is_whitelisted(user_id)
     }
-    fn has_reserved_slot(&self, _: &str) -> bool {
-        false
+    fn is_on_whitelist(&self, user_id: &str) -> bool {
+        self.data.borrow().whitelist.is_on_whitelist(user_id)
+    }
+    fn has_reserved_slot(&self, user_id: &str) -> bool {
+        self.data
+            .borrow()
+            .reserved_slots
+            .has_reserved_slot(user_id, self.online)
     }
     fn ban_team_slots(&self) -> bool {
-        false
+        self.data.borrow().permissions.ban_team_slots()
     }
     fn ban_team_bypass_geo(&self) -> bool {
-        false
+        self.data.borrow().permissions.ban_team_bypass_geo()
     }
     fn connected_peers(&self) -> usize {
         self.peers
@@ -230,6 +288,7 @@ impl ServerView for View {
         self.slots
     }
     fn reserved_slots(&self) -> usize {
+        // CustomNetworkManager.ReservedMaxPlayers: no slots beyond max_players are configured.
         0
     }
 }
@@ -237,7 +296,7 @@ impl ServerView for View {
 /// The driver's view of the game during one poll.
 struct Frame<'a> {
     preauth: &'a mut Preauth,
-    view: View,
+    view: View<'a>,
     preauthenticated: &'a mut HashMap<SocketAddr, Preauthenticated>,
     world: &'a mut World,
     idle: &'a mut IdleMode,
@@ -320,22 +379,6 @@ fn spawn_key_refresh(master_pem: String, data: PathBuf) -> mpsc::Receiver<TokenK
                 Err(e) => log(format!("getting the Central Server key failed: {e}")),
             }
             std::thread::sleep(REFRESH_INTERVAL);
-        }
-    });
-    rx
-}
-
-/// Lines typed into the server console.
-fn spawn_console() -> mpsc::Receiver<String> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let stdin = std::io::stdin();
-        let mut line = String::new();
-        while stdin.read_line(&mut line).is_ok_and(|n| n > 0) {
-            if tx.send(line.trim().to_owned()).is_err() {
-                return;
-            }
-            line.clear();
         }
     });
     rx
@@ -650,7 +693,17 @@ fn build_round(
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
-    let config = load_config()?;
+    // ServerStatic.ProcessServerArgs: what LocalAdmin passes (-console, -port, -appdatapath...).
+    let server_args = ServerArgs::parse(std::env::args())?;
+    let mut console = Console::from_args(&server_args)?;
+    let _ = LOGGER.set(console.logger());
+    let mut config = load_config()?;
+    if let Some(port) = server_args.port {
+        config.network.port = port;
+    }
+    if let Some(path) = &server_args.app_data_path {
+        config.admin.app_folder = PathBuf::from(path);
+    }
     log(format!("slrusted {}", env!("CARGO_PKG_VERSION")));
 
     let schema = Arc::new(Schema::load(&config.world.data.join("schema/schema.json"))?);
@@ -733,7 +786,77 @@ fn run() -> Result<(), Box<dyn Error>> {
     idle.facility_loaded(monotonic_now);
     idle.set_normal_tickrate(config.network.tickrate);
     let mut join_order: Vec<ConnectionId> = Vec::new();
-    let console = spawn_console();
+
+    // Remote Admin: groups, bans, lists and logs under the app folder.
+    let admin_paths = AdminPaths::new(&config.admin.app_folder, config.network.port);
+    log(format!(
+        "Config files loaded from {}",
+        admin_paths.config.display()
+    ));
+    let mut admin_data = AdminData::load(admin_paths, config.admin.enable_whitelist, Utc::now())?;
+    for w in admin_data.permissions.warnings() {
+        log_color(w, ConsoleColor::Yellow);
+    }
+    let named_colors = match admin::roles::load_named_colors(
+        &config.world.data.join("world/server_roles.json"),
+    ) {
+        Ok(colors) => colors,
+        Err(e) => {
+            log(format!(
+                "no world/server_roles.json ({e}): badges use the default colour (re-run tools/asset-extract server_roles)"
+            ));
+            Vec::new()
+        }
+    };
+    let mut roles = ServerRoles::new(named_colors);
+    players.override_password_enabled = admin_data.permissions.override_enabled();
+    if let Some(refusal) = admin_data.permissions.override_refusal() {
+        log(refusal);
+    }
+    roles.rate_limit = (
+        config.admin.ratelimit_commands_threshold,
+        f64::from(config.admin.ratelimit_commands_window),
+    );
+    roles.rate_limit_kick = config.admin.ratelimit_kick;
+    let handlers = Handlers::new();
+    let mut server_info = admin::ServerInfo {
+        started: Instant::now(),
+        tickrate: config.network.tickrate,
+        tps: f64::from(config.network.tickrate),
+        port: config.network.port,
+        seed,
+        online: config.network.online,
+        max_players: u32::from(config.network.slots),
+        server_name: config.lobby.player_list_title.clone(),
+        whitelist: config.admin.enable_whitelist,
+        args: std::env::args().skip(1).collect(),
+        ip: config.network.bind.to_string(),
+        config_seed: config.world.seed,
+        contact_email: config.admin.contact_email.clone(),
+        bans: admin::BanSettings {
+            ip_banning: config.admin.ip_banning,
+            broadcast_kicks: config.admin.broadcast_kicks,
+            broadcast_kick_text: config.admin.broadcast_kick_text.clone(),
+            broadcast_kick_duration: config.admin.broadcast_kick_duration,
+            broadcast_bans: config.admin.broadcast_bans,
+            broadcast_ban_text: config.admin.broadcast_ban_text.clone(),
+            broadcast_ban_duration: config.admin.broadcast_ban_duration,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut requests = Requests::default();
+    let mut restart_by_admin = false;
+    let mut deferred_commands: Vec<String> = Vec::new();
+    let mut last_logs_flush = Instant::now();
+    let log_start = sl_admin::logs::LogStartInfo::default();
+    if let Err(e) = admin_data
+        .logs
+        .start_logging(chrono::Local::now().fixed_offset(), &log_start)
+    {
+        log(format!("server logs: {e}"));
+    }
+    send_code(OutputCode::RoundRestart);
 
     let auth_settings = AuthSettings {
         online_mode: config.network.online,
@@ -768,6 +891,8 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut seen: std::collections::HashSet<(ConnectionId, u16)> = std::collections::HashSet::new();
     let aspect_ratio_hash =
         function_hash("System.Void AspectRatioSync::CmdSetAspectRatio(System.Single)");
+    let tag_preferences_hash = function_hash(admin::roles::CMD_SET_LOCAL_TAG_PREFERENCES);
+    let password_hash = function_hash(sl_game::auth::CMD_HANDLE_PASSWORD_AUTHENTICATION);
     let mut preauthenticated: HashMap<SocketAddr, Preauthenticated> = HashMap::new();
     let mut addresses: HashMap<ConnectionId, SocketAddr> = HashMap::new();
     let mut connection_info = HashMap::<ConnectionId, ConnectionInfo>::new();
@@ -779,9 +904,31 @@ fn run() -> Result<(), Box<dyn Error>> {
         "listening on UDP {} ({} slots, tickrate {})",
         bind, config.network.slots, config.network.tickrate
     ));
-    log(
-        "waiting for players... (console: forcestart, forcewave, decontamination, forceclass, give, tp, players, help, quit)",
-    );
+    log("waiting for players... (type help for the console commands, /help for Remote Admin)");
+
+    // The Remote Admin's view of the server for one query.
+    macro_rules! admin_ctx {
+        ($now:expr) => {
+            Ctx {
+                handlers: &handlers,
+                handler: admin::HandlerKind::RemoteAdmin,
+                info: &server_info,
+                session: &mut session,
+                players: &players,
+                world: &mut world,
+                server: &mut driver.mirror,
+                doors: &mut doors,
+                auth: &mut auth,
+                roles: &mut roles,
+                data: &mut admin_data,
+                join_order: &join_order,
+                schema: &schema,
+                now: $now,
+                utc: Utc::now(),
+                requests: &mut requests,
+            }
+        };
+    }
 
     loop {
         if let Some(rx) = &key_updates {
@@ -791,233 +938,27 @@ fn run() -> Result<(), Box<dyn Error>> {
             }
         }
 
-        while let Ok(line) = console.try_recv() {
-            let words: Vec<&str> = line.split_whitespace().collect();
-            if restart_at.is_some() && !matches!(words.first(), Some(&("quit" | "exit" | "stop"))) {
-                log("round is restarting");
-                continue;
-            }
-            if let [cmd, side] = words[..]
-                && cmd.eq_ignore_ascii_case("forcewave")
-            {
-                let wave = match side.to_ascii_lowercase().as_str() {
-                    "ntf" => Some(sl_game::respawn::Wave::Ntf),
-                    "chaos" => Some(sl_game::respawn::Wave::Chaos),
-                    "ntf-mini" => Some(sl_game::respawn::Wave::NtfMini),
-                    "chaos-mini" => Some(sl_game::respawn::Wave::ChaosMini),
-                    _ => None,
-                };
-                match wave {
-                    Some(wave) if session.force_wave(wave) => {
-                        log(format!("queued a {wave:?} wave"))
-                    }
-                    Some(_) => {
-                        log("no wave can be queued now (round phase, pending wave or tokens)")
-                    }
-                    None => log("usage: forcewave <ntf|chaos|ntf-mini|chaos-mini>"),
-                }
-                continue;
-            }
-            if let [cmd, action] = words[..]
-                && cmd.eq_ignore_ascii_case("decontamination")
-            {
-                use sl_game::decontamination::Status;
-                // CommandSystem.Commands.RemoteAdmin.Decontamination: force keeps a disabled
-                // countdown disabled; repeating the current state does nothing.
-                let current = session.decontamination().map(|d| d.status());
-                let status = match action.to_ascii_lowercase().as_str() {
-                    "force" | "f" => Some(Status::Forced),
-                    "disable" | "d" | "0" | "off" => Some(Status::Disabled),
-                    "enable" | "e" | "1" | "on" => Some(Status::None),
-                    _ => None,
-                };
-                match (current, status) {
-                    (_, None) => log("usage: decontamination <force|disable|enable>"),
-                    (None, _) => log("LCZ decontamination is not available"),
-                    (Some(c), Some(s))
-                        if c == s || (s == Status::Forced && c == Status::Disabled) =>
-                    {
-                        log(format!("LCZ decontamination stays {c:?}"))
-                    }
-                    (Some(_), Some(s)) => {
-                        session.set_decontamination_status(s, &mut world, &mut doors);
-                        log(format!("LCZ decontamination set to {s:?}"));
-                    }
-                }
-                continue;
-            }
-            if let [cmd, action] = words[..]
-                && cmd.eq_ignore_ascii_case("warhead")
-            {
-                let result = match action.to_ascii_lowercase().as_str() {
-                    "start" => session.start_warhead(&mut world, now),
-                    "cancel" => session.cancel_warhead(&mut world, now),
-                    _ => {
-                        log("usage: warhead <start|cancel>");
-                        continue;
-                    }
-                };
-                log(format!(
-                    "warhead {action}: {}",
-                    if result {
-                        "accepted"
-                    } else {
-                        "unavailable or blocked by state"
-                    }
-                ));
-                continue;
-            }
-            if let [cmd, who, to] = words[..]
-                && cmd.eq_ignore_ascii_case("tp")
-            {
-                let from = find_player(&join_order, &players, who);
-                let dest = find_player(&join_order, &players, to)
-                    .and_then(|c| session.role(c))
-                    .filter(|r| r.is_alive());
-                match (from, dest) {
-                    (None, _) => log(format!("no player {who} (see players)")),
-                    (_, None) => log(format!("player {to} is not alive")),
-                    (Some(conn), Some(r)) => {
-                        let now = driver.now();
-                        if session.teleport(conn, r.position, &mut driver.mirror, now) {
-                            log(format!("connection {conn} teleported to player {to}"));
-                        } else {
-                            log(format!("connection {conn} is not alive"));
-                        }
-                    }
-                }
-                continue;
-            }
-            if let [cmd, target, item, settings] = words[..]
-                && cmd.eq_ignore_ascii_case("givecard")
-            {
+        server_info.idle = idle.active();
+        server_info.seed = seed;
+        // ServerConsole: commands typed while the Facility reloads wait for the new lobby.
+        deferred_commands.extend(console.poll_commands());
+        if restart_at.is_none() {
+            for line in std::mem::take(&mut deferred_commands) {
                 let now = driver.now();
-                let result = (|| -> Result<u16, Box<dyn std::error::Error>> {
-                    let conn =
-                        find_player(&join_order, &players, target).ok_or("no such player")?;
-                    let item_type =
-                        schema.enum_value("ItemType", item).ok_or("unknown item")? as i32;
-                    let options = serde_json::from_str::<sl_game::keycards::CardOptions>(
-                        &std::fs::read_to_string(settings)?,
-                    )?;
-                    Ok(session
-                        .inventories_mut()
-                        .ok_or("inventories unavailable")?
-                        .give_card(
-                            conn,
-                            item_type,
-                            &options,
-                            &players,
-                            &mut world,
-                            &mut driver.mirror,
-                            now,
-                        )?)
-                })();
-                match result {
-                    Ok(s) => log(format!("custom card given (serial {s})")),
-                    Err(e) => log(format!("givecard: {e}")),
-                }
-                continue;
+                admin::console_command(&mut admin_ctx!(now), line.trim());
             }
-            if let [cmd, target, item, ref rest @ ..] = words[..]
-                && cmd.eq_ignore_ascii_case("give")
-                && rest.len() <= 1
-            {
-                let conn = find_player(&join_order, &players, target);
-                let amount = rest
-                    .first()
-                    .and_then(|a| a.parse::<u16>().ok())
-                    .unwrap_or(30);
-                match (conn, schema.enum_value("ItemType", item)) {
-                    (None, _) => log(format!("no player {target} (see players)")),
-                    (_, None) => log(format!("unknown item {item}")),
-                    (Some(conn), Some(t)) => {
-                        let now = driver.now();
-                        let name = schema.enum_name("ItemType", t).unwrap_or("?").to_owned();
-                        let given = session.inventories_mut().and_then(|inv| {
-                            inv.give(
-                                conn,
-                                t as i32,
-                                amount,
-                                &players,
-                                &mut world,
-                                &mut driver.mirror,
-                                now,
-                            )
-                        });
-                        match given {
-                            Some(0) => log(format!("connection {conn} got {amount} {name}")),
-                            Some(serial) => {
-                                log(format!("connection {conn} got {name} (serial {serial})"))
-                            }
-                            None => log(format!("connection {conn} has no room for {name}")),
-                        }
-                    }
-                }
-                continue;
-            }
-            if let [cmd, target, class] = words[..]
-                && cmd.eq_ignore_ascii_case("forceclass")
-            {
-                let conn = find_player(&join_order, &players, target);
-                match (conn, parse_role(class)) {
-                    (None, _) => log(format!("no player {target} (see players)")),
-                    (_, None) => log(format!("unknown role {class}")),
-                    (Some(_), Some(r)) if !is_supported(r) => {
-                        log(format!("role {} is not ported yet", role_name(r)))
-                    }
-                    (Some(conn), Some(r)) => {
-                        let now = driver.now();
-                        let mut rng = rand::thread_rng();
-                        session.set_role(
-                            conn,
-                            r,
-                            &players,
-                            &mut world,
-                            &mut driver.mirror,
-                            now,
-                            &mut rng,
-                        );
-                        log(format!("connection {conn} is now {}", role_name(r)));
-                    }
-                }
-                continue;
-            }
-            match line.to_lowercase().as_str() {
-                "" => {}
-                "forcestart" | "fs" => {
-                    if session.force_start(&mut world) {
-                        log("the round will start");
-                    } else {
-                        log("the round has already started");
-                    }
-                }
-                "players" | "list" => {
-                    log(format!("{} player(s)", join_order.len()));
-                    for conn in &join_order {
-                        let user = auth.user_id(*conn).unwrap_or("(not authenticated)");
-                        let r = session.role(*conn).map_or(-1, |r| r.role);
-                        let id = players.get(*conn).map_or(0, |h| h.player_id);
-                        log(format!(
-                            "  connection {conn}, player id {id}: {user}, {}",
-                            role_name(r)
-                        ));
-                    }
-                }
-                "quit" | "exit" | "stop" => {
-                    log("shutting down");
-                    return Ok(());
-                }
-                "help" => log(
-                    "commands: forcestart (fs), forcewave <ntf|chaos|ntf-mini|chaos-mini>, decontamination <force|disable|enable>, warhead <start|cancel>, forceclass <player> <role>, give <player> <item> [ammo amount], tp <player> <to player>, players (list), quit (exit, stop)",
-                ),
-                other => log(format!("unknown command: {other} (try help)")),
-            }
+        }
+        if console.local_admin_lost().is_some() {
+            // ServerStatic.OnConsoleExited.
+            log("LocalAdmin closed the console connection; shutting down.");
+            return Ok(());
         }
 
         let view = View {
             peers: addresses.len(),
             slots: config.network.slots as usize,
+            data: RefCell::new(&mut admin_data),
+            online: config.network.online,
         };
         idle.simulation_time(Instant::now());
         let mut frame = Frame {
@@ -1075,6 +1016,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                             let info = connection_info.get(&conn).cloned().unwrap_or_default();
                             auth.on_player_added(conn, info);
                             session.on_player_added(conn);
+                            roles.on_player_added(conn);
                             join_order.push(conn);
                             if !config.network.online {
                                 // PlayerAuthenticationManager.Start: offline players are ready clients.
@@ -1110,6 +1052,15 @@ fn run() -> Result<(), Box<dyn Error>> {
                         now,
                     ) {
                         driver.mirror.disconnect(conn);
+                    }
+                }
+                ServerEvent::Message { conn, id, .. }
+                    if id == message_id(sl_game::session::admin::NOCLIP_TOGGLE_MESSAGE) =>
+                {
+                    if let Some(text) =
+                        session.on_noclip_toggle(conn, &players, &mut driver.mirror, now)
+                    {
+                        auth.console(&mut driver.mirror, conn, text, "yellow", now);
                     }
                 }
                 ServerEvent::Message { conn, id, payload }
@@ -1218,6 +1169,13 @@ fn run() -> Result<(), Box<dyn Error>> {
                             "connection {conn} sent {name} (not handled yet; logged once)"
                         ));
                     }
+                    let bans = RefCell::new(&mut admin_data.bans);
+                    // PlayerAuthenticationManager.CheckBans: a local user id ban.
+                    let is_user_banned = |user_id: &str| {
+                        bans.borrow_mut()
+                            .query_ban(Some(user_id), None, Utc::now())
+                            .is_ok_and(|(ban, _)| ban.is_some())
+                    };
                     let joined = auth.on_message(
                         &mut players,
                         &mut world,
@@ -1227,14 +1185,33 @@ fn run() -> Result<(), Box<dyn Error>> {
                         &payload,
                         now,
                         Utc::now(),
-                        &|_| false,
+                        &is_user_banned,
                     );
+                    for (from, channel, content) in auth.take_inbox() {
+                        admin::on_channel_message(&mut admin_ctx!(now), from, channel, &content);
+                    }
                     if let Some(j) = joined {
                         log(format!(
                             "{} authenticated as {:?} (connection {})",
                             j.user_id, j.nickname, j.conn
                         ));
                         session.set_nickname(j.conn, j.nickname.clone());
+                        // VoiceChatMutes flags, then ServerRoles.RefreshPermissions and the
+                        // real id for admins.
+                        let mutes = admin_data.mutes.flags_on_auth(
+                            &j.user_id,
+                            j.global_mute.as_deref().unwrap_or_default(),
+                            true,
+                            true,
+                            false,
+                            j.bypass_bans,
+                        );
+                        session.set_mute_flags(j.conn, mutes, &mut driver.mirror, now);
+                        {
+                            let mut ctx = admin_ctx!(now);
+                            admin::roles::refresh_permissions(&mut ctx, j.conn, false);
+                            admin::roles::refresh_real_id(&mut ctx, j.conn);
+                        }
                         if let Some(l) = session.on_ready_client(
                             j.conn,
                             &players,
@@ -1348,9 +1325,11 @@ fn run() -> Result<(), Box<dyn Error>> {
                         let player = Interactor {
                             position: role.position,
                             alive: session.can_interact(conn),
-                            permissions: session
-                                .inventories()
-                                .map_or(0, |i| i.held_permissions(conn)),
+                            permissions: session.door_permissions(conn),
+                            bypass: session.has_admin_flag(
+                                conn,
+                                sl_game::session::admin::admin_flag::BYPASS_MODE,
+                            ),
                         };
                         let result = doors.interact(
                             &mut world,
@@ -1408,6 +1387,32 @@ fn run() -> Result<(), Box<dyn Error>> {
                         driver.mirror.disconnect(conn);
                     }
                 }
+                ServerEvent::Command { conn, call } if call.function_hash == password_hash => {
+                    let own = players.get(conn).is_some_and(|h| h.net_id == call.net_id);
+                    if own
+                        && !admin::password::on_password_authentication(
+                            &mut admin_ctx!(now),
+                            conn,
+                            &call.payload,
+                        )
+                    {
+                        driver.mirror.disconnect(conn);
+                    }
+                }
+                ServerEvent::Command { conn, call }
+                    if call.function_hash == tag_preferences_hash =>
+                {
+                    let own = players.get(conn).is_some_and(|h| h.net_id == call.net_id);
+                    if own
+                        && !admin::roles::on_tag_preferences(
+                            &mut admin_ctx!(now),
+                            conn,
+                            &call.payload,
+                        )
+                    {
+                        driver.mirror.disconnect(conn);
+                    }
+                }
                 ServerEvent::Command { conn, call } if call.function_hash == aspect_ratio_hash => {
                     let own = players.get(conn).is_some_and(|h| h.net_id == call.net_id);
                     if own && !session.on_aspect_ratio(conn, &call.payload) {
@@ -1431,6 +1436,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     session.on_disconnected(conn, net_id);
                     players.on_disconnected(&mut world, &mut driver.mirror, conn, now);
                     auth.on_disconnected(conn);
+                    roles.on_disconnected(conn);
                     join_order.retain(|c| *c != conn);
                     connection_info.remove(&conn);
                     let addr = addresses.remove(&conn);
@@ -1465,6 +1471,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 log(format!("reloading Facility, map seed {seed}"));
                 world.clear_scene();
                 auth.clear_scene();
+                roles.clear();
                 join_order.clear();
                 seen.clear();
                 let mut next = build_round(
@@ -1478,6 +1485,10 @@ fn run() -> Result<(), Box<dyn Error>> {
                     now,
                 )?;
                 next.session.carry_role_history(&mut session);
+                // RoundSummary.RoundLock and RoundStart.LobbyLock are static: they outlive
+                // the round.
+                next.session.set_round_locked(session.round_locked());
+                next.session.round.lobby_lock = session.round.lobby_lock;
                 RoundScene {
                     players,
                     session,
@@ -1485,6 +1496,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     distribution,
                     collisions,
                 } = next;
+                players.override_password_enabled = admin_data.permissions.override_enabled();
                 let now = driver.now();
                 driver.mirror.finish_scene_reload(now);
                 let connections: Vec<_> = driver.mirror.connections().collect();
@@ -1496,6 +1508,15 @@ fn run() -> Result<(), Box<dyn Error>> {
                 fixed_time = now;
                 idle.facility_loaded(Instant::now());
                 last_gameplay_simulation_time = idle.simulation_time(Instant::now());
+                // CharacterClassManager.Start on the new host.
+                if let Err(e) = admin_data
+                    .logs
+                    .start_logging(chrono::Local::now().fixed_offset(), &log_start)
+                {
+                    log(format!("server logs: {e}"));
+                }
+                send_code(OutputCode::RoundRestart);
+                server_info.rounds += 1;
                 log("new lobby ready");
             }
             let tick = Instant::now();
@@ -1516,6 +1537,10 @@ fn run() -> Result<(), Box<dyn Error>> {
         let gameplay_due = idle.gameplay_due(Instant::now());
         let simulation_dt = (simulation_now - last_gameplay_simulation_time).max(0.0);
         if gameplay_due {
+            // Time.smoothDeltaTime, roughly: an average over the last few frames.
+            if simulation_dt > 0.0 {
+                server_info.tps += (1.0 / simulation_dt - server_info.tps) * 0.1;
+            }
             last_gameplay_simulation_time = simulation_now;
             players.update(&mut world, now)?;
             doors.update(&mut world, simulation_dt as f32);
@@ -1578,7 +1603,107 @@ fn run() -> Result<(), Box<dyn Error>> {
                 log(l);
             }
         }
-        if session.take_restart_request() {
+        // What the commands asked for.
+        for (text, color) in std::mem::take(&mut requests.logs) {
+            log_color(text, color);
+        }
+        if std::mem::take(&mut requests.reload_admin_data) {
+            for e in admin_data.reload(config.admin.enable_whitelist, Utc::now()) {
+                log_color(e, ConsoleColor::Red);
+            }
+            players.override_password_enabled = admin_data.permissions.override_enabled();
+            if let Some(refusal) = admin_data.permissions.override_refusal() {
+                log(refusal);
+            }
+        }
+        if let Some(state) = requests.idle.take() {
+            // IdleMode.SetIdleMode.
+            if let Some(transition) = idle.set_active(state, Instant::now()) {
+                log_idle_transition(transition);
+            }
+        }
+        if let Some(port) = requests.redirect_port.take() {
+            server_info.redirect_port = port;
+        }
+        if let Some(action) = requests.next_round.take() {
+            server_info.next_round = action;
+            send_code(match action {
+                NextRoundAction::DoNothing => OutputCode::ExitActionReset,
+                NextRoundAction::Restart => OutputCode::ExitActionRestart,
+                NextRoundAction::Shutdown => OutputCode::ExitActionShutdown,
+            });
+        }
+        if std::mem::take(&mut requests.shutdown) {
+            // ServerShutdown: players are told the server is going down (a full restart
+            // without reconnecting).
+            send_code(OutputCode::ExitActionShutdown);
+            let mut payload = vec![FULL_RESTART, 0];
+            payload.extend_from_slice(&0f32.to_le_bytes());
+            let msg = pack(message_id(ROUND_RESTART_MESSAGE), &payload);
+            let connections: Vec<_> = driver.mirror.connections().collect();
+            for conn in connections {
+                driver.mirror.send_packed(conn, &msg, RELIABLE, now);
+            }
+            let _ = driver.flush();
+            let _ = admin_data.logs.flush();
+            log("Shutting down the server...");
+            return Ok(());
+        }
+        if std::mem::take(&mut requests.restart_round) && restart_at.is_none() {
+            restart_by_admin = true;
+        }
+        if last_logs_flush.elapsed() >= SERVER_LOGS_FLUSH_INTERVAL {
+            last_logs_flush = Instant::now();
+            if let Err(e) = admin_data.logs.flush() {
+                log(format!("server logs: {e}"));
+            }
+        }
+
+        if (session.take_restart_request() || std::mem::take(&mut restart_by_admin))
+            && restart_at.is_none()
+        {
+            // RoundRestart.ChangeLevel: StopNextRound decides whether the server restarts or
+            // quits instead of loading a new round.
+            if server_info.next_round != NextRoundAction::DoNothing {
+                let restart = server_info.next_round == NextRoundAction::Restart;
+                if restart {
+                    send_code(OutputCode::ExitActionRestart);
+                    log("Restarting the server (RestartNextRound command was used)...");
+                } else {
+                    send_code(OutputCode::ExitActionShutdown);
+                    log("Shutting down the server (StopNextRound command was used)...");
+                }
+                // FullRestart with reconnect when restarting; RedirectRestart to another port or
+                // a plain shutdown otherwise.
+                let port = server_info.redirect_port;
+                let mut payload = if restart {
+                    vec![FULL_RESTART, 1, 1]
+                } else if port != 0 {
+                    log(format!("Redirecting players to port {port}..."));
+                    let mut p = vec![REDIRECT_RESTART];
+                    p.extend_from_slice(&port.to_le_bytes());
+                    p.push(0);
+                    p
+                } else {
+                    vec![FULL_RESTART, 0]
+                };
+                let offset = if restart {
+                    FULL_RESTART_REJOIN_TIME
+                } else if port != 0 {
+                    REDIRECT_DELAY
+                } else {
+                    0.0
+                };
+                payload.extend_from_slice(&offset.to_le_bytes());
+                let msg = pack(message_id(ROUND_RESTART_MESSAGE), &payload);
+                let connections: Vec<_> = driver.mirror.connections().collect();
+                for conn in connections {
+                    driver.mirror.send_packed(conn, &msg, RELIABLE, now);
+                }
+                let _ = driver.flush();
+                let _ = admin_data.logs.flush();
+                return Ok(());
+            }
             let msg = pack(message_id(ROUND_RESTART_MESSAGE), &[FAST_RESTART]);
             let connections: Vec<_> = driver.mirror.connections().collect();
             for conn in connections {

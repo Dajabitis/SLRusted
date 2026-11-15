@@ -50,7 +50,7 @@ cargo test --workspace                      # all suites must pass
 
 SL="D:/SteamLibrary/steamapps/common/SCP Secret Laboratory Dedicated Server"
 dotnet run -c Release --project tools/schema-extract -- "$SL/SCPSL_Data/Managed" data/schema/schema.json
-tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/SCPSL_Data" data/world [identities|colliders|items]
+tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/SCPSL_Data" data/world [identities|colliders|items|server_roles]
 ```
 
 To read the game's code, decompile it into a git-ignored folder (`*.decompiled/`) or a temp

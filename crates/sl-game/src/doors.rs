@@ -2,7 +2,7 @@
 //! `DoorVariant.ServerInteract` (locks, permissions, the animation cooldown) and the doors'
 //! denial RPCs.
 //!
-//! Permissions come from the keycard the player holds; bypass mode is not ported.
+//! Permissions come from the keycard the player holds; bypass mode opens everything.
 
 use std::collections::HashMap;
 
@@ -21,6 +21,7 @@ const CHECKPOINT_DENIED_ANIMS: &str = "System.Void Interactables.Interobjects.Ch
 
 /// `DoorPermissionFlags`.
 pub mod permission {
+    pub const ALL: u16 = 65535;
     pub const CHECKPOINTS: u16 = 1;
     pub const EXIT_GATES: u16 = 2;
     pub const INTERCOM: u16 = 4;
@@ -93,6 +94,25 @@ struct Door {
     event_opener: bool,
     /// World position of the door's object.
     position: [f32; 3],
+    /// The object's `transform.forward`.
+    forward: [f32; 3],
+}
+
+/// A door as the Remote Admin door commands see it (`DoorVariant.AllDoors`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DoorInfo {
+    pub net_id: u32,
+    pub component: usize,
+    /// `DoorNametagExtension.GetName` of the door's object.
+    pub name: Option<String>,
+    /// The component sits on the object itself (not a checkpoint's sub door).
+    pub main: bool,
+    pub open: bool,
+    pub locks: u16,
+    /// `RequiredPermissions.RequiredPermissions > 0`.
+    pub card_required: bool,
+    pub position: [f32; 3],
+    pub forward: [f32; 3],
 }
 
 /// `CheckpointDoor.SequenceState`.
@@ -125,7 +145,10 @@ struct Collider {
 pub struct Interactor {
     pub position: [f32; 3],
     pub alive: bool,
+    /// `GetCombinedPermissions`: `All` in bypass mode.
     pub permissions: u16,
+    /// `ServerRoles.BypassMode`: locks do not stop the player (`TryResolveLock`).
+    pub bypass: bool,
 }
 
 /// What an interaction did, for logs.
@@ -304,6 +327,7 @@ impl Doors {
                     open_for: None,
                     event_opener: d.event_opener,
                     position: world_position,
+                    forward: rotate(world_rotation, [0.0, 0.0, 1.0]),
                 },
             );
             if !d.sub_doors.is_empty() {
@@ -463,6 +487,53 @@ impl Doors {
             .collect();
         for k in keys {
             self.set_target_state(world, k, open);
+        }
+    }
+
+    /// Every door component, ordered by object and component.
+    pub fn ra_doors(&self, world: &World) -> Vec<DoorInfo> {
+        let mut keys: Vec<(u32, usize)> = self.doors.keys().copied().collect();
+        keys.sort_unstable();
+        keys.into_iter()
+            .map(|key| {
+                let d = &self.doors[&key];
+                let main = self
+                    .templates
+                    .get(&key.0)
+                    .and_then(|t| t.behaviours.get(key.1))
+                    .is_some_and(|b| !b.path.contains('/'));
+                DoorInfo {
+                    net_id: key.0,
+                    component: key.1,
+                    name: self.names.get(&key.0).cloned(),
+                    main,
+                    open: self.target_state(world, key),
+                    locks: self.locks_of(world, key),
+                    card_required: d.permissions > 0,
+                    position: d.position,
+                    forward: d.forward,
+                }
+            })
+            .collect()
+    }
+
+    /// `DoorVariant.NetworkTargetState` of one door component.
+    pub fn set_component_open(&mut self, world: &mut World, key: (u32, usize), open: bool) {
+        if self.doors.contains_key(&key) {
+            self.set_target_state(world, key, open);
+        }
+    }
+
+    /// `DoorVariant.ServerChangeLock` of one door component.
+    pub fn change_component_lock(
+        &mut self,
+        world: &mut World,
+        key: (u32, usize),
+        reason: u16,
+        state: bool,
+    ) {
+        if self.doors.contains_key(&key) {
+            self.change_lock_of(world, key, reason, state);
         }
     }
 
@@ -792,6 +863,7 @@ impl Doors {
             position,
             alive,
             permissions,
+            bypass,
         } = player;
         let mut r = NetworkReader::new(payload);
         let (Ok(net_id), Ok(collider_id)) = (r.read_u32(), r.read_u8()) else {
@@ -825,16 +897,18 @@ impl Doors {
         if distance > MAX_DISTANCE {
             return Interaction::Ignored;
         }
-        self.server_interact(world, server, (net_id, component), permissions, now)
+        self.server_interact(world, server, (net_id, component), permissions, bypass, now)
     }
 
-    /// `DoorVariant.ServerInteract` for a player without bypass mode.
+    /// `DoorVariant.ServerInteract`.
+    #[allow(clippy::too_many_arguments)]
     fn server_interact(
         &mut self,
         world: &mut World,
         server: &mut MirrorServer,
         (net_id, component): (u32, usize),
         held: u16,
+        bypass: bool,
         now: f64,
     ) -> Interaction {
         let locks = self
@@ -856,7 +930,7 @@ impl Doors {
             (BEEP, DENIED_ANIMS)
         };
 
-        if locks > 0 && !lock_allows(locks, open) {
+        if locks > 0 && !bypass && !lock_allows(locks, open) {
             let door = self.doors.get_mut(&(net_id, component)).unwrap();
             if door.denied_cooldown <= 0.0 {
                 door.denied_cooldown = DENIED_COOLDOWN;

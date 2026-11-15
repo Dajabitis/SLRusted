@@ -210,6 +210,11 @@ impl RoundEnd {
         matches!(self.phase, Phase::Showing { .. } | Phase::Dimmed { .. })
     }
 
+    /// `RoundSummary.RoundLock`.
+    pub fn locked(&self) -> bool {
+        self.locked
+    }
+
     /// Set the static `RoundSummary.RoundLock` flag and report whether it changed.
     pub fn set_locked(&mut self, locked: bool) -> bool {
         let changed = self.locked != locked;

@@ -81,6 +81,7 @@ const NICKNAME: &str = "NicknameSync";
 const AUTH: &str = "CentralAuth.PlayerAuthenticationManager";
 const ENCRYPTION: &str = "EncryptedChannelManager";
 const SERVER_TIME: &str = "ServerTime";
+const QUERY_PROCESSOR: &str = "RemoteAdmin.QueryProcessor";
 
 /// Builds player objects from the prefab template.
 pub struct PlayerFactory {
@@ -244,7 +245,15 @@ impl PlayerFactory {
         object: &mut NetObject,
         is_host: bool,
         server_random: &str,
+        override_password_enabled: bool,
     ) -> Result<(), PlayerError> {
+        // QueryProcessor.Start: whether the Remote Admin panel offers password login.
+        self.set(
+            object,
+            QUERY_PROCESSOR,
+            "OverridePasswordEnabled",
+            json!(override_password_enabled),
+        )?;
         // NicknameSync.Start.
         self.set(
             object,

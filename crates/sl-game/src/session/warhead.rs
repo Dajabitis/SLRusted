@@ -57,10 +57,8 @@ impl Session {
         let player = Interactor {
             position: state.position,
             alive: self.can_interact(conn),
-            permissions: self
-                .inventories
-                .as_ref()
-                .map_or(0, |i| i.held_permissions(conn)),
+            permissions: self.door_permissions(conn),
+            bypass: self.has_admin_flag(conn, crate::session::admin::admin_flag::BYPASS_MODE),
         };
         let action =
             self.warhead_panels
@@ -92,6 +90,43 @@ impl Session {
 
     pub fn warhead(&self) -> Option<&Warhead> {
         self.warhead.as_ref()
+    }
+
+    /// `AlphaWarheadController.ForceTime` (`warhead instant`, `warhead settime`).
+    pub fn force_warhead_time(&mut self, world: &mut World, now: f64, remaining: f64) -> bool {
+        let Some(w) = self.warhead.as_mut() else {
+            return false;
+        };
+        w.force_time(&self.schema, world, now, remaining);
+        true
+    }
+
+    /// `InstantPrepare` then `StartDetonation` (`SERVER_EVENT DETONATION_START`).
+    pub fn start_warhead_prepared(&mut self, world: &mut World, now: f64) -> bool {
+        let Some(w) = self.warhead.as_mut() else {
+            return false;
+        };
+        w.instant_prepare(&self.schema, world);
+        w.start(&self.schema, world, now, false)
+    }
+
+    /// `AlphaWarheadController.IsLocked`.
+    pub fn set_warhead_locked(&mut self, locked: bool) -> bool {
+        let Some(w) = self.warhead.as_mut() else {
+            return false;
+        };
+        w.locked = locked;
+        true
+    }
+
+    /// `AlphaWarheadOutsitePanel.nukeside.enabled`.
+    pub fn warhead_enabled(&self) -> bool {
+        self.warhead_panels.nukesite_enabled()
+    }
+
+    pub fn set_warhead_enabled(&mut self, world: &mut World, enabled: bool) {
+        self.warhead_panels
+            .set_nukesite_enabled(&self.schema, world, enabled);
     }
 
     pub(super) fn update_warhead_map(&mut self, world: &mut World, doors: &mut Doors, now: f64) {

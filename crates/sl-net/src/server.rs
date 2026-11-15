@@ -388,6 +388,12 @@ impl MirrorServer {
     /// `NetworkLateUpdate`: at `sendRate`, for every connection: the inactivity check, then for
     /// ready ones a time snapshot and the entity states from `entity_states`, then the ping and
     /// the batches. Returns whether this was a send tick.
+    /// Sends what is batched right away, whatever the send rate (before shutting down).
+    pub fn flush(&mut self, now: f64) {
+        self.last_send_time = f64::NEG_INFINITY;
+        self.broadcast(now, |_| Vec::new());
+    }
+
     pub fn broadcast(
         &mut self,
         now: f64,

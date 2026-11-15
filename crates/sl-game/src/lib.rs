@@ -1,5 +1,6 @@
 //! Game logic: players, roles, rounds.
 
+pub mod admin;
 pub mod announcements;
 pub mod auth;
 pub mod collision;

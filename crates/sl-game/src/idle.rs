@@ -167,7 +167,8 @@ impl IdleMode {
         true
     }
 
-    fn set_active(&mut self, active: bool, now: Instant) -> Option<Transition> {
+    /// `IdleMode.SetIdleMode`: entering needs idle mode to be enabled.
+    pub fn set_active(&mut self, active: bool, now: Instant) -> Option<Transition> {
         if active && !self.enabled {
             return None;
         }

@@ -107,6 +107,31 @@ skip_enforcement_for_local = true
 use_global_bans = true
 # Let one account join more than once (same_account_joining).
 same_account_joining = false
+
+[admin]
+# The app folder, laid out like the official server's (-appdatapath overrides it):
+# config/<port>/ holds config_remoteadmin.txt and the ban, whitelist, reserved slot and mute
+# lists; ServerLogs/<port>/ the round logs. Missing files are created with defaults.
+app_folder = "AppData"
+# Only players on config/<port>/UserIDWhitelist.txt may join (enable_whitelist).
+enable_whitelist = false
+# Remote Admin and game console commands a player may send per window (seconds); going over
+# the limit drops the command and, with ratelimit_kick, kicks the player.
+ratelimit_commands_threshold = 150
+ratelimit_commands_window = 3
+ratelimit_kick = true
+# Bans also ban the player's IP address (ip_banning).
+ip_banning = true
+# Announce kicks and bans to everyone (broadcast_kicks, broadcast_bans); %nick% is the
+# player's name. Durations are in seconds.
+broadcast_kicks = false
+broadcast_kick_text = "%nick% has been kicked from this server."
+broadcast_kick_duration = 5
+broadcast_bans = true
+broadcast_ban_text = "%nick% has been banned from this server."
+broadcast_ban_duration = 5
+# Shown by the contact command (contact_email).
+contact_email = ""
 "#;
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -317,6 +342,52 @@ pub struct Config {
     pub respawning: Respawning,
     pub idle: Idle,
     pub warhead: Warhead,
+    pub admin: Admin,
+}
+
+/// Remote Admin data and command limits.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Admin {
+    /// `FileManager.GetAppFolder()`.
+    pub app_folder: PathBuf,
+    /// `enable_whitelist`.
+    pub enable_whitelist: bool,
+    /// `ratelimit_commands_threshold`.
+    pub ratelimit_commands_threshold: u32,
+    /// `ratelimit_commands_window`.
+    pub ratelimit_commands_window: u32,
+    /// `ratelimit_kick`.
+    pub ratelimit_kick: bool,
+    /// `ip_banning`.
+    pub ip_banning: bool,
+    pub broadcast_kicks: bool,
+    pub broadcast_kick_text: String,
+    pub broadcast_kick_duration: u16,
+    pub broadcast_bans: bool,
+    pub broadcast_ban_text: String,
+    pub broadcast_ban_duration: u16,
+    pub contact_email: String,
+}
+
+impl Default for Admin {
+    fn default() -> Self {
+        Self {
+            app_folder: PathBuf::from("AppData"),
+            enable_whitelist: false,
+            ratelimit_commands_threshold: 150,
+            ratelimit_commands_window: 3,
+            ratelimit_kick: true,
+            ip_banning: true,
+            broadcast_kicks: false,
+            broadcast_kick_text: "%nick% has been kicked from this server.".to_owned(),
+            broadcast_kick_duration: 5,
+            broadcast_bans: true,
+            broadcast_ban_text: "%nick% has been banned from this server.".to_owned(),
+            broadcast_ban_duration: 5,
+            contact_email: String::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

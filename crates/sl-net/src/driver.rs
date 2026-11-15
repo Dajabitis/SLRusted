@@ -110,6 +110,14 @@ impl NetDriver {
         self.udp.flush()
     }
 
+    /// Sends everything queued now (before shutting down).
+    pub fn flush(&mut self) -> io::Result<()> {
+        let now = self.now();
+        self.mirror.flush(now);
+        self.pump();
+        self.udp.flush()
+    }
+
     /// Hands queued batches and disconnects to the transport.
     fn pump(&mut self) {
         while let Some(t) = self.mirror.poll_transmit() {

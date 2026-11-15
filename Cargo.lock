@@ -972,6 +972,10 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 [[package]]
 name = "sl-admin"
 version = "0.1.0"
+dependencies = [
+ "chrono",
+ "thiserror",
+]
 
 [[package]]
 name = "sl-auth"
@@ -1002,6 +1006,13 @@ dependencies = [
 [[package]]
 name = "sl-console"
 version = "0.1.0"
+dependencies = [
+ "chrono",
+ "rand",
+ "sha2",
+ "sl-crypto",
+ "socket2",
+]
 
 [[package]]
 name = "sl-crypto"
@@ -1009,6 +1020,7 @@ version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "base64",
+ "hmac",
  "md-5",
  "p256",
  "p384",
@@ -1031,7 +1043,9 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sl-admin",
  "sl-auth",
+ "sl-console",
  "sl-crypto",
  "sl-mapgen",
  "sl-net",
@@ -1112,8 +1126,10 @@ dependencies = [
  "mirror-proto",
  "rand",
  "serde_json",
+ "sl-admin",
  "sl-auth",
  "sl-config",
+ "sl-console",
  "sl-crypto",
  "sl-game",
  "sl-mapgen",

@@ -69,6 +69,7 @@ const POSITION_OVERRIDE: &str =
 /// How long positions are kept for backtracking (`FpcBacktracker`).
 const HISTORY_SECONDS: f64 = 1.0;
 
+pub mod admin;
 mod decontamination;
 mod disarming;
 mod grenade_actions;
@@ -178,8 +179,14 @@ pub struct Session {
     history: HashMap<ConnectionId, VecDeque<(f64, Vec3)>>,
     /// `AspectRatioSync.XScreenEdge`.
     x_screen_edges: HashMap<ConnectionId, f32>,
-    /// `NicknameSync.DisplayName`.
+    /// `NicknameSync.MyNick`.
     nicknames: HashMap<ConnectionId, String>,
+    /// `AdminFlagsStat.Flags`.
+    admin_flags: HashMap<ConnectionId, u8>,
+    /// `VoiceChatMutes.Flags`.
+    mute_flags: HashMap<ConnectionId, u8>,
+    /// `FpcNoclip.PermittedPlayers`.
+    noclip_permitted: std::collections::HashSet<ConnectionId>,
     ragdolls: Ragdolls,
     /// The facility's collisions, when colliders.json is available.
     physics: Option<PhysicsWorld>,
@@ -288,6 +295,9 @@ impl Session {
             history: HashMap::new(),
             x_screen_edges: HashMap::new(),
             nicknames: HashMap::new(),
+            admin_flags: HashMap::new(),
+            mute_flags: HashMap::new(),
+            noclip_permitted: Default::default(),
             ragdolls: Ragdolls::default(),
             physics: None,
             door_states: HashMap::new(),
@@ -644,10 +654,8 @@ impl Session {
         let player = crate::doors::Interactor {
             position: role.position,
             alive: role.is_alive(),
-            permissions: self
-                .inventories
-                .as_ref()
-                .map_or(0, |i| i.held_permissions(conn)),
+            permissions: self.door_permissions(conn),
+            bypass: self.has_admin_flag(conn, crate::session::admin::admin_flag::BYPASS_MODE),
         };
         let result = self
             .lockers
@@ -854,7 +862,11 @@ impl Session {
             .inventories
             .as_ref()
             .is_some_and(|i| i.radio_usable(conn));
-        if !role.may_send(channel, radio_usable) || !self.voice.accept(conn, channel, now) {
+        // VoiceModule.CheckRateLimit, then VoiceChatMutes.IsMuted.
+        if !role.may_send(channel, radio_usable)
+            || !self.voice.accept(conn, channel, now)
+            || self.is_muted(conn)
+        {
             return true;
         }
         let summary = self.summary.as_ref().is_some_and(|s| s.end.showing());
@@ -1169,6 +1181,9 @@ impl Session {
         self.history.remove(&conn);
         self.x_screen_edges.remove(&conn);
         self.nicknames.remove(&conn);
+        self.admin_flags.remove(&conn);
+        self.mute_flags.remove(&conn);
+        self.noclip_permitted.remove(&conn);
         self.death_screens.remove(&conn);
         self.health.remove(&conn);
         self.pending_firearm_sync.retain(|c| *c != conn);
@@ -2499,7 +2514,8 @@ impl Session {
         })
     }
 
-    fn team_of(&self, conn: ConnectionId) -> i32 {
+    /// `PlayerRolesUtils.GetTeam`: the dead for players without a living role.
+    pub fn team_of(&self, conn: ConnectionId) -> i32 {
         match self.roles.get(&conn) {
             Some(r) if r.is_alive() => self
                 .spawnpoints
@@ -2522,6 +2538,10 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> (Outcome, f32) {
+        // PlayerStats.DealDamage: god mode takes nothing.
+        if self.has_admin_flag(victim, admin::admin_flag::GOD_MODE) {
+            return (Outcome::Nothing, 0.0);
+        }
         let Some(mut stats) = self.health.get(&victim).cloned() else {
             return (Outcome::Nothing, 0.0);
         };
@@ -3056,7 +3076,11 @@ impl Session {
             .stats(state.role as i32)
             .filter(|_| state.is_alive())
             .and_then(|s| s.hume_shield);
-        for mut stat in class_changed(health.map_or(0.0, |h| h.max_health), hume_shield, 0) {
+        for mut stat in class_changed(
+            health.map_or(0.0, |h| h.max_health),
+            hume_shield,
+            self.admin_flags(conn),
+        ) {
             if let Some(current) = current_health {
                 let current_value = match stat.sync_id {
                     0 => Some(current.health),

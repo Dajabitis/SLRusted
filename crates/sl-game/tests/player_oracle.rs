@@ -75,7 +75,8 @@ fn host_player_matches() {
     let salt = std::str::from_utf8(&bytes[3..]).unwrap();
 
     let mut player = factory.instantiate(1).unwrap();
-    factory.start(&mut player, true, salt).unwrap();
+    // The oracle server has no override password (`OverridePasswordEnabled` false).
+    factory.start(&mut player, true, salt, false).unwrap();
     factory.set_server_time(&mut player, 2).unwrap();
     assert_matches(&player, host);
 }

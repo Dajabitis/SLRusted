@@ -25,6 +25,9 @@ pub struct Players {
     /// When the host player started (`InvokeRepeating("IncreaseTime", 1f, 1f)`).
     host_started: Option<f64>,
     server_time: i32,
+    /// `PermissionsHandler.OverrideEnabled`, synced by every player's `QueryProcessor` when it
+    /// starts.
+    pub override_password_enabled: bool,
 }
 
 impl Players {
@@ -37,11 +40,17 @@ impl Players {
             server_random,
             host_started: None,
             server_time: 0,
+            override_password_enabled: false,
         }
     }
 
     pub fn get(&self, conn: ConnectionId) -> Option<PlayerHandle> {
         self.by_connection.get(&conn).copied()
+    }
+
+    /// `EncryptedChannelManager.ServerRandom` of the host.
+    pub fn server_random(&self) -> &str {
+        &self.server_random
     }
 
     pub fn host(&self) -> Option<PlayerHandle> {
@@ -114,7 +123,12 @@ impl Players {
                 continue;
             };
             let is_host = conn == HOST_CONNECTION;
-            self.factory.start(object, is_host, &self.server_random)?;
+            self.factory.start(
+                object,
+                is_host,
+                &self.server_random,
+                self.override_password_enabled,
+            )?;
             if is_host {
                 self.host_started = Some(now);
             }

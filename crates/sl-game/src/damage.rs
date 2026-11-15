@@ -37,6 +37,7 @@ pub const KILL: f32 = -1.0;
 
 /// `DeathTranslations` ids.
 pub mod translation {
+    pub const UNKNOWN: u8 = 3;
     pub const DECONTAMINATION: u8 = 8;
     pub const SCP173: u8 = 16;
 }

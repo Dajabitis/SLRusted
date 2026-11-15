@@ -26,7 +26,10 @@ Also writes elevators.json: the elevator chamber prefabs (elevators.py).
 Also writes colliders.json: the collision geometry of rooms and room connectors (colliders.py),
 keyed like mapgen.json's rooms; `extract.py ... colliders` runs only these two steps.
 
-Usage: python extract.py <SCPSL_Data dir> <output dir> [identities|colliders]
+Also writes server_roles.json: `ServerRoles` of the player prefab, with its badge colours
+(server_roles.py); `extract.py ... server_roles` runs only this step.
+
+Usage: python extract.py <SCPSL_Data dir> <output dir> [identities|colliders|items|server_roles]
 """
 
 from __future__ import annotations
@@ -48,6 +51,7 @@ from roles import extract_roles  # noqa: E402
 from mapgen import extract_mapgen  # noqa: E402
 from colliders import extract_colliders  # noqa: E402
 from elevators import extract_elevators  # noqa: E402
+from server_roles import extract_server_roles  # noqa: E402
 
 FACILITY_SCENE = "Assets/_Scenes/Facility.unity"
 PREFAB_FILES = ["sharedassets2.assets", "resources.assets"]
@@ -262,8 +266,16 @@ def write_colliders(ex, out_dir: Path) -> None:
           f"{colliders['failures']} unreadable")
 
 
+def write_server_roles(ex, out_dir: Path, prefab_files: list[str]) -> None:
+    server_roles = extract_server_roles(ex, prefab_files)
+    (out_dir / "server_roles.json").write_text(json.dumps(server_roles, indent=1), encoding="utf-8")
+    print(f"server_roles.json  {len(server_roles['named_colors'])} named colours "
+          f"({sum(1 for c in server_roles['named_colors'] if c['restricted'])} restricted)")
+
+
 def main() -> int:
-    if len(sys.argv) not in (3, 4) or sys.argv[3:] not in ([], ["identities"], ["colliders"], ["items"]):
+    targets = ([], ["identities"], ["colliders"], ["items"], ["server_roles"])
+    if len(sys.argv) not in (3, 4) or sys.argv[3:] not in targets:
         print(__doc__.strip().splitlines()[-1], file=sys.stderr)
         return 2
     data_dir, out_dir = Path(sys.argv[1]), Path(sys.argv[2])
@@ -275,6 +287,9 @@ def main() -> int:
         return 0
 
     identity_files = sorted(p.name for p in data_dir.glob("sharedassets*.assets")) + ["resources.assets"]
+    if sys.argv[3:] == ["server_roles"]:
+        write_server_roles(ex, out_dir, identity_files)
+        return 0
     scenes = ex.build_scenes()
     facility_level = f"level{scenes.index(FACILITY_SCENE)}"
     schema_path = out_dir.parent / "schema" / "schema.json"
@@ -306,6 +321,7 @@ def main() -> int:
     (out_dir / "elevators.json").write_text(json.dumps(elevators, indent=1), encoding="utf-8")
     print(f"elevators.json     default chamber {elevators['default']['object']}, "
           f"{len(elevators['custom'])} custom groups")
+    write_server_roles(ex, out_dir, identity_files)
     items = extract_items(ex)
     (out_dir / "items.json").write_text(json.dumps(items, indent=1), encoding="utf-8")
 

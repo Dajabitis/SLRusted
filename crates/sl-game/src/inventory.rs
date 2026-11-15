@@ -249,6 +249,9 @@ struct RawItem {
     heal_curve: Option<sl_mapgen::data::AnimationCurveData>,
     #[serde(default)]
     throwable: Option<crate::grenades::RawConfig>,
+    /// The `PickupDropModel`.
+    #[serde(default)]
+    pickup: Option<RawDetail>,
 }
 
 #[derive(Deserialize)]
@@ -297,6 +300,9 @@ pub struct ItemData {
     /// `BodyArmor`: helmet and vest efficacy.
     pub armor: HashMap<i32, (i32, i32)>,
     pub firearms: FirearmTemplates,
+    /// `AmmoPickup.SavedAmmo` of each ammo type's `PickupDropModel`: what `AmmoItem.OnAdded`
+    /// adds when the item is given without a pickup.
+    pub ammo_drop_amounts: HashMap<i32, u16>,
 }
 
 impl ItemData {
@@ -404,6 +410,15 @@ impl ItemData {
             }
             if i.category == category::AMMO {
                 data.ammo.push(i.item_type);
+                if let Some(n) = i
+                    .pickup
+                    .as_ref()
+                    .and_then(|p| p.fields.get("SavedAmmo"))
+                    .and_then(|v| v.as_u64())
+                {
+                    data.ammo_drop_amounts
+                        .insert(i.item_type, u16::try_from(n).unwrap_or(u16::MAX));
+                }
             }
             if let (Some(h), Some(v)) = (
                 i.fields.get("HelmetEfficacy").and_then(|v| v.as_i64()),
@@ -509,6 +524,22 @@ impl Inventories {
             armor_sent: Default::default(),
             use_locks: Default::default(),
         }
+    }
+
+    /// `AmmoPickup.SavedAmmo` of an ammo type's drop model (0 when unknown).
+    pub fn ammo_drop_amount(&self, item_type: i32) -> u16 {
+        self.data
+            .ammo_drop_amounts
+            .get(&item_type)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// `InventoryItemLoader.AvailableItems`: every item type with a template, ascending.
+    pub fn item_types(&self) -> Vec<i32> {
+        let mut types: Vec<i32> = self.data.categories.keys().copied().collect();
+        types.sort_unstable();
+        types
     }
 
     /// Firearm effects since the last call.
@@ -1452,6 +1483,36 @@ impl Inventories {
         if old.current != 0 {
             self.set_current(conn, 0, -1, players, world);
         }
+        self.send(conn, players, world, server, now);
+    }
+
+    /// `ServerRemoveItem` for every item, then `ReserveAmmo.Clear()` (the `strip` command).
+    pub fn clear(
+        &mut self,
+        conn: ConnectionId,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let Some(old) = self.players.get(&conn).cloned() else {
+            return;
+        };
+        for (serial, item_type) in &old.items {
+            let effects = self.firearms.on_holstered(*serial);
+            self.push_effects(conn, *serial, *item_type, effects);
+            self.firearms.on_removed(*serial);
+            self.radios.remove(serial);
+            self.use_locks.remove(serial);
+        }
+        if old.current != 0 {
+            self.set_current(conn, 0, -1, players, world);
+        }
+        if let Some(p) = self.players.get_mut(&conn) {
+            p.items.clear();
+            p.ammo.clear();
+        }
+        self.dirty_capacity.insert(conn);
         self.send(conn, players, world, server, now);
     }
 

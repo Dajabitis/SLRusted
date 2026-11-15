@@ -448,6 +448,39 @@ impl Waves {
         self.dirty = true;
     }
 
+    /// `RaTeamStatus` data for the four waves, in clock order: tokens, faction influence (a
+    /// miniwave reports the influence gained since its main wave), the next token milestone
+    /// (-1 when none is left; miniwaves always need 10) and the time left.
+    pub fn ra_status(&self) -> Vec<crate::session::admin::WaveStatus> {
+        (0..self.clocks.len())
+            .map(|i| {
+                let clock = &self.clocks[i];
+                let side = i % 2;
+                let primary = &self.clocks[side];
+                let mini = i >= 2;
+                let influence = if mini {
+                    primary.influence - self.minis[side].cached_influence
+                } else {
+                    clock.influence
+                };
+                let threshold = if mini {
+                    MINI_INFLUENCE
+                } else if self.extra_tokens == 0 {
+                    -1.0
+                } else {
+                    MILESTONES.get(clock.milestone).copied().unwrap_or(-1.0)
+                };
+                crate::session::admin::WaveStatus {
+                    tokens: clock.tokens,
+                    influence,
+                    threshold,
+                    time_left: (clock.interval - clock.elapsed).max(0.0) as f32,
+                    paused: false,
+                }
+            })
+            .collect()
+    }
+
     pub fn take_dirty(&mut self) -> bool {
         std::mem::take(&mut self.dirty)
     }

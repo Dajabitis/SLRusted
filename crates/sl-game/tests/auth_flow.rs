@@ -17,7 +17,7 @@ use sl_auth::token::SignedToken;
 use sl_crypto::{EcdhKeys, SigningKey};
 use sl_game::auth::{
     AUTHENTICATION_RESPONSE, AuthSettings, Authentication, ConnectionInfo, ENCRYPTED_MESSAGE,
-    Joined,
+    Joined, PasswordOutcome,
 };
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
@@ -318,4 +318,131 @@ fn other_messages_are_not_handled_here() {
         &|_| false,
     );
     assert!(joined.is_none());
+}
+
+const PASSWORD: &str = "Override123";
+const CLIENT_SALT: &str = "abcdefghijklmnopqrstuvwxyzABCDEF";
+const FINISH_EXCHANGE: &str = "System.Void CentralAuth.PlayerAuthenticationManager::RpcFinishExchange(System.String,System.Byte[])";
+const ANIMATE_INVALID: &str =
+    "System.Void CentralAuth.PlayerAuthenticationManager::RpcAnimateInvalidPassword()";
+
+/// `CmdHandlePasswordAuthentication` as the client builds it: `HMAC-SHA512` of `signed` with
+/// `DerivePassword(password, ServerRandom, clientSalt)`.
+fn password_request(password: &str, signed: &str, ecdh: Option<&str>) -> Vec<u8> {
+    let key = sl_crypto::password::derive_password(password, "salt", CLIENT_SALT);
+    let mac = sl_crypto::password::hmac_sha512(&key, signed.as_bytes());
+    let mut w = NetworkWriter::new();
+    w.write_string(Some(CLIENT_SALT))
+        .write_bytes_and_size(Some(&mac))
+        .write_string(ecdh);
+    w.into_bytes()
+}
+
+impl Game {
+    fn password(&mut self, payload: &[u8]) -> Option<PasswordOutcome> {
+        self.auth.on_password_authentication(
+            &self.players,
+            &self.world,
+            &mut self.server,
+            1,
+            payload,
+            Some(PASSWORD),
+            self.now,
+        )
+    }
+}
+
+#[test]
+fn online_password_signs_the_synced_user_id() {
+    let Some(mut g) = game() else { return };
+    let (challenge, _) = g.request();
+    let (client_key, client_ecdh) = (SigningKey::generate(), EcdhKeys::generate());
+    g.respond(&g.answer(&challenge, &client_key, &client_ecdh))
+        .expect("authenticated");
+    let _ = g.sent();
+
+    assert_eq!(
+        g.password(&password_request("Wrong12345", USER, None)),
+        Some(PasswordOutcome::Invalid)
+    );
+    assert!(rpc(&g.sent(), ANIMATE_INVALID).is_some());
+    // 1.8 s between attempts.
+    assert_eq!(
+        g.password(&password_request(PASSWORD, USER, None)),
+        Some(PasswordOutcome::Refused)
+    );
+    for _ in 0..100 {
+        g.fixed_update();
+    }
+    assert_eq!(
+        g.password(&password_request(PASSWORD, USER, None)),
+        Some(PasswordOutcome::Accepted)
+    );
+    // Disabled login, a bad salt and a truncated payload.
+    assert_eq!(
+        g.auth.on_password_authentication(
+            &g.players,
+            &g.world,
+            &mut g.server,
+            1,
+            &password_request(PASSWORD, USER, None),
+            None,
+            g.now,
+        ),
+        Some(PasswordOutcome::Refused)
+    );
+    assert!(g.password(&[1, 2]).is_none());
+}
+
+#[test]
+fn offline_password_sets_up_the_encrypted_channel() {
+    let Some(mut g) = game() else { return };
+    g.auth.settings.online_mode = false;
+    let client_ecdh = EcdhKeys::generate();
+    let client_pem = client_ecdh.public_key_pem();
+    assert!(!g.auth.has_encryption_key(1));
+    assert_eq!(
+        g.password(&password_request(PASSWORD, &client_pem, Some(&client_pem))),
+        Some(PasswordOutcome::Accepted)
+    );
+    assert!(g.auth.has_encryption_key(1));
+    let call = rpc(&g.sent(), FINISH_EXCHANGE).expect("RpcFinishExchange");
+    let mut r = NetworkReader::new(&call.payload);
+    let server_pem = r.read_string().unwrap().unwrap();
+    let mac = r.read_bytes_and_size().unwrap().unwrap().to_vec();
+    let key = sl_crypto::password::derive_password(PASSWORD, "salt", CLIENT_SALT);
+    assert_eq!(
+        mac,
+        sl_crypto::password::hmac_sha512(&key, server_pem.as_bytes())
+    );
+    // Both sides now share the channel key.
+    let mut client_channel = EncryptedChannel::default();
+    client_channel.set_key(client_ecdh.derive_key(&server_pem).unwrap());
+    g.auth.console(&mut g.server, 1, "hello", "green", g.now);
+    assert_eq!(console(&g.sent(), &mut client_channel)[0].1, "green#hello");
+}
+
+#[test]
+fn three_wrong_passwords_lock_the_player_out() {
+    let Some(mut g) = game() else { return };
+    g.auth.settings.online_mode = false;
+    let pem = EcdhKeys::generate().public_key_pem();
+    for _ in 0..3 {
+        assert_eq!(
+            g.password(&password_request("Wrong12345", &pem, Some(&pem))),
+            Some(PasswordOutcome::Invalid)
+        );
+        for _ in 0..100 {
+            g.fixed_update();
+        }
+    }
+    assert_eq!(
+        g.password(&password_request(PASSWORD, &pem, Some(&pem))),
+        Some(PasswordOutcome::Refused)
+    );
+    g.auth.reset_password_attempts(1);
+    assert_eq!(
+        g.password(&password_request(PASSWORD, &pem, Some(&pem))),
+        Some(PasswordOutcome::Accepted)
+    );
 }

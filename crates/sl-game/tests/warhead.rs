@@ -208,6 +208,7 @@ fn actual_nukesite_and_activation_panels_enforce_range_and_permission() {
         position,
         alive: true,
         permissions,
+        bypass: false,
     };
     assert_eq!(
         panels.interact(

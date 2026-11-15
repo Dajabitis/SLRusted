@@ -42,6 +42,9 @@ tools/asset-extract/.venv/Scripts/python -m pip install UnityPy TypeTreeGenerato
 tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/SCPSL_Data" data/world
 ```
 
+`data/world/server_roles.json` (the badge colours of `ServerRoles`) is written with the rest;
+`extract.py ... server_roles` writes only it. Without it badges fall back to the default colour.
+
 ## Running the server
 
 Idle mode uses a separate simulation clock for door cooldowns, AHP, regeneration, effects,
@@ -79,10 +82,11 @@ windows, workstations...), the host player, joining players and their authentica
 player list title (`--title`, red "SL: Rusted" by default), the lobby countdown and the round
 start (`forcestart` in the console), round start roles for humans (Class-D, guards, scientists)
 with their spawnpoints, role sync, player stats (health...), and movement relay between players
-(client positions are trusted; the server-side motor is not ported). Console commands:
-`forcestart` (`fs`), `forcewave <ntf|chaos|ntf-mini|chaos-mini>`, `decontamination <force|disable|enable>`, `warhead <start|cancel>`, `forceclass <player> <role>` (player: connection or player id from
-`players`; role: name or number), `give <player> <item> [amount]` (item: `ItemType` name or
-number; ammo takes an amount, 30 by default), `tp <player> <to player>`, `players`, `quit`. Starting loadouts (scientists, guards), selecting items,
+(client positions are trusted; the server-side motor is not ported). The server console runs
+the game's console commands and, with a `/` in front, Remote Admin commands (see "Remote
+Admin" below), for example `forcestart`, `/forceclass 2 Scientist`, `/give 2 23`,
+`/wave spawn ntf`, `/decontamination force`, `/warhead detonate`, `players`, `quit`. Players
+are addressed by player id (`players` lists them; the host is 1). Starting loadouts (scientists, guards), selecting items,
 and doors opened by their buttons or panels with the keycard in hand (doors that need more deny
 with a beep), SCPs at round start (SCP-173, 106, 049, 096 and 939: selection by tickets and
 preferences, spawnpoints, health and hume shield). SCP-173's abilities: observers freeze it
@@ -129,8 +133,8 @@ late joiners receive the same state for ground and owned firearms. Map firearms 
 full magazine and default attachments. Ordinary items and supported firearms can be dropped
 and collected by another player. Ordinary drops spawn stationary near the player.
 Custom keycards now keep their permissions and graphic details by serial across pickup/drop
-and late joining. Use `givecard <player> <ItemType> <settings.json>` in the server console;
-for example `givecard 1 KeycardCustomTaskForce examples/custom-card.json`. RGBA colors are
+and late joining. Use `givecard <player id> <ItemType> <settings.json>` in the server console;
+for example `givecard 2 KeycardCustomTaskForce examples/custom-card.json`. RGBA colors are
 byte arrays. Rank and wear indices are validated against the selected prefab's variants;
 only details present on that card model are used.
 Radio enable/range commands and battery drain are synchronized and survive ownership
@@ -228,6 +232,62 @@ described under "Running the server"; full Unity physics is not emulated.
 When the round ends, the server sends the summary and reloads the Facility over the same UDP
 connection. `gameplay.auto_round_restart_time` controls the summary countdown.
 `gameplay.end_round_on_one_player` enables victory checks during solo testing.
+
+## Remote Admin
+
+The admin panel of the game client works for players in a group of
+`config_remoteadmin.txt` (online mode: a group is assigned by user id under `Members`, for
+example ` - 76561198000000000@steam: owner`). The file and the other lists live in the app
+folder, laid out like the official server's (`app_folder` in `[admin]`, or `-appdatapath`):
+
+| File | What |
+|---|---|
+| `config/<port>/config_remoteadmin.txt` | Groups, badges, permissions, kick power, members (created with SLRusted's defaults) |
+| `config/<port>/UserIdBans.txt`, `IpBans.txt` | Bans, checked at preauthentication and authentication |
+| `config/<port>/mutes.txt` | Voice and intercom mutes, applied when a player authenticates |
+| `config/<port>/UserIDWhitelist.txt` | Whitelist (`enable_whitelist`) |
+| `config/<port>/UserIDReservedSlots.txt` | Reserved slots |
+| `ServerLogs/<port>/Round <start>.txt` | Server logs (`ServerLogs`), one file per round |
+
+What works: the panel opens for group members and lists the commands, the player list and
+player info requests, the server and wave status, the admin chat, badges (shown, hidden,
+`hidetag`/`showtag`, hidden badges for those allowed to see them), real user ids for admins,
+the command rate limit, and the commands below with the game's texts, permissions and log lines.
+Mutes silence the player's voice. God mode blocks damage, bypass mode opens every door, locker,
+generator and the warhead panel and ignores door locks, noclip is toggled by the player's
+noclip key once permitted.
+
+Remote Admin commands: `ban`, `offlineban` (`oban`), `unban`, `mute`, `unmute`, `imute`,
+`iunmute`, `setgroup`, `permissionsmanagement` (`pm`: `groups`, `users`, `setgroup`, `reload`,
+`group info/grant/revoke/setcolor/settag/enablecover/disablecover`), `forcerole` (`fc`,
+`forceclass`), `give`, `strip`, `heal`, `hp`, `kill`, `god`, `noclip`, `bypass`, `overwatch`,
+`bring`, `goto`, `roundlock`, `lobbylock`, `roundtime`, `forcestart`, `roundrestart`,
+`warhead` (`detonate`, `cancel`, `instant`, `settime`, `lock`, `enable`, `disable`, `status`),
+`SERVER_EVENT`, `decontamination` (`force`, `enable`, `disable`, `status`), `broadcast`,
+`playerbroadcast`, `clearbroadcasts`, `open`, `close`, `lock`, `unlock`, `doorslist`, `doortp`,
+`wave spawn`, `help`, `players`, `perm`, `hidetag`, `showtag`, `globaltag`, `nextround`,
+`restartnextround`, `stopnextround` (with a redirect port), `softrestart`, `quit`, `uptime`,
+`tps`, `buildinfo`, `config reload`, `srvcfg`, `contact`, `echo`, `noop`, `hello`. Server
+console only: `seed`, `itemlist`, `rolelist`, `idle`, `args`, `roundrestart`, `givecard`.
+Game console (`.` in the client): `help`, `groups`, `hidetag`, `showtag`, `globaltag`,
+`srvcfg`, `contact`, `overwatch`.
+
+Password login: set `override_password` in `config_remoteadmin.txt` (at least 8 characters,
+mixed case, with a digit or symbol, as the game requires; the console says why a password is
+refused) and the panel offers a password field. A correct password gives the
+`override_password_role` group (`owner` by default) until the player leaves; three wrong
+passwords lock the player out until a group grants Remote Admin access. In offline mode this
+is the only way into the panel, and it also sets up the player's encrypted channel
+(`RpcFinishExchange`).
+
+Under LocalAdmin the server talks the TcpConsole protocol (`-console<port>`, `-port<port>`,
+`-heartbeat`, `-appdatapath`), so `LocalAdmin.exe` can start it in place of `SCPSL.exe`.
+
+Not yet: CASSIE, effects, disarm/release, destroying and repairing doors, lockdown, elevators,
+cleanup, `raconfig`, intercom, dummies and toys commands, `wave list/set/pause/debug` and
+forced wave spawns, the Query server (protocol in `sl-console`, not wired to commands),
+global badges and bans, config sharing, and the game's `config_gameplay.txt` (settings are in
+`slrusted.toml`).
 
 ## Oracle plugin
 

@@ -72,6 +72,7 @@ fn airlock_switches_both_leaf_identities_and_parent_copies() {
                     position: point,
                     alive: true,
                     permissions: 0,
+                    bypass: false,
                 },
                 turn as f64 * 2.0
             ),
@@ -128,7 +129,8 @@ fn doors_open_close_and_deny() {
             Interactor {
                 position: near,
                 alive: true,
-                permissions: 0
+                permissions: 0,
+                bypass: false,
             },
             1.0
         ),
@@ -143,7 +145,8 @@ fn doors_open_close_and_deny() {
             Interactor {
                 position: near,
                 alive: true,
-                permissions: 0
+                permissions: 0,
+                bypass: false,
             },
             1.1
         ),
@@ -158,7 +161,8 @@ fn doors_open_close_and_deny() {
             Interactor {
                 position: near,
                 alive: true,
-                permissions: 0
+                permissions: 0,
+                bypass: false,
             },
             3.0
         ),
@@ -175,7 +179,8 @@ fn doors_open_close_and_deny() {
             Interactor {
                 position: far,
                 alive: true,
-                permissions: 0
+                permissions: 0,
+                bypass: false,
             },
             5.0
         ),
@@ -189,7 +194,8 @@ fn doors_open_close_and_deny() {
             Interactor {
                 position: near,
                 alive: false,
-                permissions: 0
+                permissions: 0,
+                bypass: false,
             },
             5.0
         ),
@@ -215,7 +221,8 @@ fn doors_open_close_and_deny() {
             Interactor {
                 position: point,
                 alive: true,
-                permissions: 0
+                permissions: 0,
+                bypass: false,
             },
             7.0
         ),
@@ -248,6 +255,7 @@ fn doors_open_close_and_deny() {
             position: point,
             alive: true,
             permissions: guard,
+            bypass: false,
         },
         9.0,
     );
@@ -260,6 +268,7 @@ fn doors_open_close_and_deny() {
         position: point,
         alive: true,
         permissions: guard,
+        bypass: false,
     };
     assert_eq!(
         doors.interact(
@@ -306,5 +315,45 @@ fn doors_open_close_and_deny() {
     assert!(
         doors.target_states(&world, gate).iter().all(|s| !*s),
         "everything closes again"
+    );
+
+    // The `lock` Remote Admin command: the door refuses everyone but bypass mode
+    // (DoorVariant.TryResolveLock), which also grants every permission.
+    let (admin_locked, collider, point) = doors.interaction_points(16)[1];
+    doors.change_lock(
+        &mut world,
+        admin_locked,
+        sl_game::doors::lock::ADMIN_COMMAND,
+        true,
+    );
+    let player = |bypass| Interactor {
+        position: point,
+        alive: true,
+        permissions: if bypass {
+            sl_game::doors::permission::ALL
+        } else {
+            guard
+        },
+        bypass,
+    };
+    assert_eq!(
+        doors.interact(
+            &mut world,
+            &mut server,
+            &command(admin_locked, collider),
+            player(false),
+            30.0
+        ),
+        Interaction::Locked(admin_locked)
+    );
+    assert_eq!(
+        doors.interact(
+            &mut world,
+            &mut server,
+            &command(admin_locked, collider),
+            player(true),
+            31.0
+        ),
+        Interaction::Opened(admin_locked)
     );
 }

@@ -171,18 +171,21 @@
 
 ## 8. Администрирование и эксплуатация
 
-Существуют TOML/CLI-настройки и stdin-команды `forcestart`, `forcewave`, `forceclass`, `give`, `givecard`, `tp`, `players`, `decontamination`, `quit`. Криптографический канал аутентификации не заменяет полноценный Remote Admin. Крейтам `sl-admin`, `sl-console` и `sl-plugin-api` ещё требуется реализация.
+Remote Admin работает: панель клиента открывается у игроков из групп `config_remoteadmin.txt` (онлайн-режим, по user id), список игроков, инфо об игроке, статус сервера и волн, админ-чат, команды RA, серверной консоли (`/команда` — RA, `@текст` — админ-чат) и «точечные» команды клиента. Сервер запускается под LocalAdmin (`-console<port>`, `-port`, `-appdatapath`, heartbeat, коды idle/restart/exit). Файлы лежат как у официального сервера: `<app>/config/<port>/`, `<app>/ServerLogs/<port>/`. Подробности и список команд — README, раздел «Remote Admin».
 
-- [ ] Совместимый ConfigFile, sharing/default/overrides и hot reload.
-- [ ] Группы/права Remote Admin, badges, kick power и скрытые группы.
-- [ ] RA player lists, запросы/ответы, команды и формат вывода.
-- [ ] Локальные user/IP bans, mute, whitelist и reserved slots, персистентность и команды управления.
-- [ ] Полная интеграция глобальных банов и остальных Central Server флагов.
+- [x] Группы/права Remote Admin (`config_remoteadmin.txt`), badges, kick power, скрытые бейджи, `pm`-управление с записью в файл.
+- [x] RA player list/info/server status/team status, команды и формат вывода (портированная часть — в README).
+- [x] Локальные user/IP bans, mute (с глушением голоса), whitelist и reserved slots в preauth/аутентификации, персистентность и команды управления.
+- [x] LocalAdmin TcpConsole, heartbeat/idle/restart/exit сообщения.
+- [x] ServerLogs (формат и файлы раундов).
+- [ ] Совместимый ConfigFile для игровых настроек (сейчас `slrusted.toml`), config sharing и hot reload игровых настроек.
+- [x] Вход в RA по паролю (`override_password`), в том числе в офлайн-режиме (с установкой шифрованного канала).
+- [ ] Остальные RA-команды: CASSIE, эффекты, disarm/release, destroy/repair/lockdown дверей, лифты, cleanup, raconfig, intercom, dummies, toys и т.д.
+- [ ] Полная интеграция глобальных банов, глобальных бейджей и остальных Central Server флагов.
 - [ ] Регистрация, heartbeat, verification и прочие требуемые клиентские вызовы настоящего Central Server.
-- [ ] LocalAdmin TcpConsole, heartbeat/idle/restart/exit сообщения и запуск под супервизором.
-- [ ] Query server, аутентификация и разрешённое выполнение команд.
-- [ ] ServerLogs, переводы серверных ответов и совместимость CLI с оригинальным сервером.
-- [ ] Graceful shutdown/restart, сохранение необходимых данных и восстановление после ошибки.
+- [ ] Query server: протокол готов в `sl-console`, но к выполнению команд не подключён.
+- [ ] Переводы серверных ответов.
+- [ ] Восстановление после ошибки.
 
 Публичный листинг требует отдельного согласования статуса сервера с Northwood, как предусмотрено в PLAN.md. Игровые данные и ключи генерируются и хранятся локально.
 

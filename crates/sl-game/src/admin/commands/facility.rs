@@ -1,0 +1,1127 @@
+//! Round and facility commands: locks (`RoundLockCommand`, `LobbyLockCommand`),
+//! `RoundTimeCommand`, the warhead (`WarheadCommand`, `ServerEventCommand`),
+//! `DecontaminationCommand`, broadcasts, doors (`BaseDoorCommand` and its children,
+//! `DoorsListCommand`, `DoorTPCommand`) and waves (`WaveCommand spawn`).
+//!
+//! Not ported yet: CASSIE (`CassieCommand` and friends: no voice lines), `DestroyDoorCommand`
+//! and `RepairDoorCommand` (door health), `LockdownCommand`, `ElevatorCommand`,
+//! `CleanupCommand`, `RAConfigCommand`, the intercom commands, and the other `wave`
+//! subcommands (`list`, `set`, `pause`, `debug`).
+
+use sl_admin::logs::{LogType, Module};
+use sl_admin::permissions::perm;
+
+use super::Entry;
+use crate::admin::command::{CommandDef, Outcome, Registry};
+use crate::admin::text::format_arguments;
+use crate::admin::{Ctx, Sender, broadcast, targets};
+use crate::decontamination::Status;
+use crate::doors::{DoorInfo, lock};
+use crate::respawn::Wave;
+
+pub fn commands() -> Vec<Entry> {
+    vec![
+        Entry::new(
+            "RoundLockCommand",
+            CommandDef::new(
+                "roundlock",
+                "Locks or unlocks the current round (prevents it from ending).",
+                round_lock,
+            )
+            .aliases(&["rl", "rlock"]),
+        ),
+        Entry::new(
+            "LobbyLockCommand",
+            CommandDef::new(
+                "lobbylock",
+                "Locks or unlocks the lobby (prevents the round from starting).",
+                lobby_lock,
+            )
+            .aliases(&["ll", "llock"]),
+        ),
+        Entry::new(
+            "RoundTimeCommand",
+            CommandDef::new(
+                "roundtime",
+                "Displays the current round duration.",
+                round_time,
+            )
+            .aliases(&["rtime", "rt"]),
+        ),
+        Entry::new(
+            "WarheadCommand",
+            CommandDef::new("warhead", "Manages the alpha warhead.", warhead)
+                .aliases(&["wh"])
+                .usage(&["SubCommand"])
+                .subcommands(warhead_subcommands),
+        ),
+        Entry::new(
+            "ServerEventCommand",
+            CommandDef::new(
+                "SERVER_EVENT",
+                "Various server event controls",
+                server_event,
+            )
+            .usage(&["SubCommand"])
+            .subcommands(server_event_subcommands),
+        ),
+        Entry::new(
+            "DecontaminationCommand",
+            CommandDef::new(
+                "decontamination",
+                "Controls the LCZ decontamination.",
+                decontamination,
+            )
+            .aliases(&["decont"])
+            .usage(&["status/enable/disable"])
+            .subcommands(decontamination_subcommands),
+        ),
+        Entry::new(
+            "BroadcastCommand",
+            CommandDef::new(
+                "broadcast",
+                "Sends an administrative broadcast to all players.",
+                broadcast_all,
+            )
+            .aliases(&["bc", "alert"])
+            .usage(&["Duration", "BroadcastFlag (Optional)", "Message"]),
+        ),
+        Entry::new(
+            "PlayerBroadcastCommand",
+            CommandDef::new(
+                "playerbroadcast",
+                "Sends an administrative broadcast to specific player(s).",
+                broadcast_players,
+            )
+            .aliases(&["pbc"])
+            .usage(&[
+                "%player%",
+                "Duration",
+                "BroadcastFlag (Optional)",
+                "Message",
+            ]),
+        ),
+        Entry::new(
+            "ClearBroadcastCommand",
+            CommandDef::new(
+                "clearbroadcasts",
+                "Clears all active administrative broadcasts.",
+                clear_broadcasts,
+            )
+            .aliases(&["cl", "clearbc", "bcclear", "clearalert", "alertclear"]),
+        ),
+        Entry::new(
+            "OpenDoorCommand",
+            CommandDef::new("open", "Opens a specified door.", open_door)
+                .aliases(&["opendoor", "o"])
+                .usage(&["%door%"]),
+        ),
+        Entry::new(
+            "CloseDoorCommand",
+            CommandDef::new("close", "Closes a specified door.", close_door)
+                .aliases(&["closedoor", "c"])
+                .usage(&["%door%"]),
+        ),
+        Entry::new(
+            "LockDoorCommand",
+            CommandDef::new("lock", "Locks a specified door.", lock_door)
+                .aliases(&["lockdoor", "l"])
+                .usage(&["%door%"]),
+        ),
+        Entry::new(
+            "UnlockDoorCommand",
+            CommandDef::new("unlock", "Unlocks a specified door.", unlock_door)
+                .aliases(&["unlockdoor", "ul"])
+                .usage(&["%door%"]),
+        ),
+        Entry::new(
+            "DoorsListCommand",
+            CommandDef::new("doorslist", "Lists all valid door names.", doors_list)
+                .aliases(&["doors", "dl"]),
+        ),
+        Entry::new(
+            "DoorTPCommand",
+            CommandDef::new(
+                "doortp",
+                "Teleports player(s) to the specified door.",
+                door_tp,
+            )
+            .aliases(&["dtp", "doorteleport"])
+            .usage(&["%player%", "%door%"]),
+        ),
+        Entry::new(
+            "WaveCommand",
+            CommandDef::new(
+                "wave",
+                "Controls or displays information about the Wave system.",
+                wave,
+            )
+            .aliases(&["wv"])
+            .usage(&["set/get/list/spawn", "<wave>", "[type] [value]"])
+            .subcommands(wave_subcommands),
+        ),
+    ]
+}
+
+fn game_changing(ctx: &mut Ctx, text: &str) {
+    ctx.server_log(
+        Module::Administrative,
+        text,
+        LogType::RemoteAdminActivityGameChanging,
+    );
+}
+
+/// `RoundLockCommand`: toggles, or sets with an enable/disable argument.
+fn round_lock(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::ROUND_EVENTS) {
+        return (false, e);
+    }
+    let mut locked = !ctx.session.round_locked();
+    if let Some(a) = args.first() {
+        match a.to_lowercase().as_str() {
+            "1" | "true" | "enable" | "on" => locked = true,
+            "0" | "false" | "disable" | "off" => locked = false,
+            _ => {}
+        }
+    }
+    ctx.session.set_round_locked(locked);
+    if locked {
+        ctx.session
+            .cancel_round_ending(ctx.world, ctx.server, ctx.now);
+    }
+    let state = if locked { "enabled" } else { "disabled" };
+    let text = format!("{} {state} round lock.", ctx.log_name(sender));
+    game_changing(ctx, &text);
+    (true, format!("Round lock {state}!"))
+}
+
+/// `LobbyLockCommand`.
+fn lobby_lock(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::ROUND_EVENTS) {
+        return (false, e);
+    }
+    if ctx.session.round.started() {
+        return (
+            false,
+            "This command can only be ran while in the lobby.".to_owned(),
+        );
+    }
+    ctx.session.round.lobby_lock = !ctx.session.round.lobby_lock;
+    let state = if ctx.session.round.lobby_lock {
+        "enabled"
+    } else {
+        "disabled"
+    };
+    let text = format!("{} {state} lobby lock.", ctx.log_name(sender));
+    game_changing(ctx, &text);
+    (true, format!("Lobby lock {state}!"))
+}
+
+/// `TimeSpan.ToString("hh\:mm\:ss\.fff")`.
+fn format_round_time(seconds: f64) -> String {
+    let ms = (seconds * 1000.0).floor() as u64;
+    format!(
+        "{:02}:{:02}:{:02}.{:03}",
+        (ms / 3_600_000) % 24,
+        (ms / 60_000) % 60,
+        (ms / 1000) % 60,
+        ms % 1000
+    )
+}
+
+/// `RoundTimeCommand`.
+fn round_time(_: &[&str], _: &Sender, ctx: &mut Ctx) -> Outcome {
+    match ctx.session.round_length(ctx.now) {
+        Some(t) if t > 0.0 => (true, format!("Round time: {}", format_round_time(t))),
+        _ => (false, "The round has not started yet!".to_owned()),
+    }
+}
+
+fn warhead_subcommands() -> Registry {
+    Registry::of([
+        CommandDef::new(
+            "cancel",
+            "Stops the alpha warhead detonation sequence.",
+            warhead_cancel,
+        )
+        .aliases(&["stop", "c"]),
+        CommandDef::new(
+            "detonate",
+            "Starts the alpha warhead detonation sequence.",
+            warhead_detonate,
+        )
+        .aliases(&["det", "start"]),
+        CommandDef::new("disable", "Disables the alpha warhead.", warhead_disable).aliases(&["d"]),
+        CommandDef::new("enable", "Enables the alpha warhead.", warhead_enable).aliases(&["e"]),
+        CommandDef::new(
+            "instant",
+            "Instantly detonates the alpha warhead.",
+            warhead_instant,
+        )
+        .aliases(&["insdet", "inst", "i"]),
+        CommandDef::new(
+            "lock",
+            "Locks the alpha warhead detonation so it cannot be activated.",
+            warhead_lock,
+        )
+        .aliases(&["l", "lck"]),
+        CommandDef::new(
+            "settime",
+            "Sets the remaining time to detonation.",
+            warhead_set_time,
+        )
+        .aliases(&["time", "st"])
+        .usage(&["time (seconds)"]),
+        CommandDef::new(
+            "status",
+            "Returns the status of the alpha warhead.",
+            warhead_status,
+        )
+        .aliases(&["s"]),
+    ])
+}
+
+/// `WarheadCommand`.
+fn warhead(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    warhead_subcommands().execute_parent(args, sender, ctx, |_, _, _| {
+        (false, "Please specify a valid subcommand!".to_owned())
+    })
+}
+
+/// The `WarheadEvents` check and the log line most warhead commands share.
+fn warhead_action(sender: &Sender, ctx: &mut Ctx, log: &str) -> Result<(), Outcome> {
+    ctx.check_permission(sender, perm::WARHEAD_EVENTS)
+        .map_err(|e| (false, e))?;
+    let text = format!("{} {log}", ctx.log_name(sender));
+    game_changing(ctx, &text);
+    Ok(())
+}
+
+fn warhead_cancel(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(o) = warhead_action(sender, ctx, "cancelled warhead detonation.") {
+        return o;
+    }
+    ctx.session.cancel_warhead(ctx.world, ctx.now);
+    (true, "Detonation has been canceled.".to_owned())
+}
+
+fn warhead_detonate(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(o) = warhead_action(sender, ctx, "started warhead detonation.") {
+        return o;
+    }
+    ctx.session.start_warhead(ctx.world, ctx.now);
+    (true, "Detonation sequence started.".to_owned())
+}
+
+fn warhead_disable(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(o) = warhead_action(sender, ctx, "disabled the warhead.") {
+        return o;
+    }
+    ctx.session.set_warhead_enabled(ctx.world, false);
+    (true, "Warhead has been disabled.".to_owned())
+}
+
+fn warhead_enable(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(o) = warhead_action(sender, ctx, "enabled the warhead.") {
+        return o;
+    }
+    ctx.session.set_warhead_enabled(ctx.world, true);
+    (true, "Warhead has been enabled.".to_owned())
+}
+
+fn warhead_instant(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(o) = warhead_action(sender, ctx, "instantly detonated the warhead.") {
+        return o;
+    }
+    ctx.session.force_warhead_time(ctx.world, ctx.now, 0.0);
+    (true, "Instant detonation started.".to_owned())
+}
+
+fn warhead_lock(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::WARHEAD_EVENTS) {
+        return (false, e);
+    }
+    let Some(locked) = ctx.session.warhead().map(|w| w.locked) else {
+        return (false, "Warhead not found".to_owned());
+    };
+    let text = format!(
+        "{} locked the alpha warhead detonation.",
+        ctx.log_name(sender)
+    );
+    game_changing(ctx, &text);
+    ctx.session.set_warhead_locked(!locked);
+    let state = if locked { "disabled!" } else { "enabled!" };
+    (true, format!("Alpha Warhead Lock {state}"))
+}
+
+/// `float.TryParse` for the Remote Admin: finite numbers only.
+fn parse_float(text: &str) -> Option<f32> {
+    text.parse::<f32>().ok().filter(|v| v.is_finite())
+}
+
+fn warhead_set_time(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::WARHEAD_EVENTS) {
+        return (false, e);
+    }
+    if args.is_empty() {
+        return (
+            false,
+            "To execute this command provide at least 1 argument!\nUsage: settime [time (seconds)] "
+                .to_owned(),
+        );
+    }
+    let Some(time) = parse_float(args[0]) else {
+        return (
+            false,
+            "The specified time must be a valid number.".to_owned(),
+        );
+    };
+    let unit = if (time - 1.0).abs() < 0.0001 {
+        " second."
+    } else {
+        " seconds."
+    };
+    let shown = crate::admin::text::format_float(time);
+    let text = format!(
+        "{} set remaining time to warhead detonation to {shown}{unit}",
+        ctx.log_name(sender)
+    );
+    game_changing(ctx, &text);
+    ctx.session
+        .force_warhead_time(ctx.world, ctx.now, f64::from(time));
+    (
+        true,
+        format!("Time remaining to detonation set to {shown}{unit}"),
+    )
+}
+
+fn warhead_status(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::WARHEAD_EVENTS) {
+        return (false, e);
+    }
+    let enabled = ctx.session.warhead_enabled();
+    let text = match ctx.session.warhead() {
+        Some(w) if w.detonated() => "Warhead has been detonated.",
+        Some(w) if w.in_progress() => "Detonation is in progress.",
+        _ if !enabled => "Warhead is disabled.",
+        Some(w) if w.cooling_down(ctx.now) => "Warhead is restarting.",
+        _ => "Warhead is ready to detonation.",
+    };
+    (true, text.to_owned())
+}
+
+fn server_event_subcommands() -> Registry {
+    Registry::of([
+        CommandDef::new(
+            "DETONATION_CANCEL",
+            "Cancels the alpha warhead detonation sequence.",
+            event_detonation_cancel,
+        ),
+        CommandDef::new(
+            "DETONATION_INSTANT",
+            "Instantly detonates the alpha warhead.",
+            event_detonation_instant,
+        ),
+        CommandDef::new(
+            "DETONATION_START",
+            "Force the alpha warhead detonation to start.",
+            event_detonation_start,
+        ),
+        CommandDef::new(
+            "ROUND_RESTART",
+            "Restarts the current round.",
+            event_round_restart,
+        )
+        .aliases(&["RR", "RESTART", "ROUNDRESTART"]),
+        CommandDef::new(
+            "TERMINATE_UNCONN",
+            "Terminates unconnected players.",
+            event_terminate_unconnected,
+        ),
+    ])
+}
+
+/// `ServerEventCommand`.
+fn server_event(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    server_event_subcommands().execute_parent(args, sender, ctx, |_, _, _| {
+        (false, "Invalid subcommand!".to_owned())
+    })
+}
+
+/// Runs `f` with the warhead lock lifted, as the server event commands do.
+fn unlocked_warhead(ctx: &mut Ctx, f: impl FnOnce(&mut Ctx)) {
+    let locked = ctx.session.warhead().is_some_and(|w| w.locked);
+    ctx.session.set_warhead_locked(false);
+    f(ctx);
+    ctx.session.set_warhead_locked(locked);
+}
+
+fn event_detonation_cancel(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::WARHEAD_EVENTS) {
+        return (false, e);
+    }
+    unlocked_warhead(ctx, |ctx| {
+        ctx.session.cancel_warhead(ctx.world, ctx.now);
+    });
+    let text = format!("{} cancelled warhead detonation.", ctx.log_name(sender));
+    game_changing(ctx, &text);
+    (true, "Warhead detonation cancelled.".to_owned())
+}
+
+fn event_detonation_instant(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::WARHEAD_EVENTS) {
+        return (false, e);
+    }
+    ctx.session.force_warhead_time(ctx.world, ctx.now, 0.0);
+    let text = format!("{} instantly detonated the warhead.", ctx.log_name(sender));
+    game_changing(ctx, &text);
+    (true, "Warhead will detonate instantly.".to_owned())
+}
+
+/// `DetonationStartCommand`: `InstantPrepare` clears the cooldown, then a start with the lock
+/// lifted.
+fn event_detonation_start(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::WARHEAD_EVENTS) {
+        return (false, e);
+    }
+    unlocked_warhead(ctx, |ctx| {
+        ctx.session.start_warhead_prepared(ctx.world, ctx.now);
+    });
+    let text = format!("{} started warhead detonation.", ctx.log_name(sender));
+    game_changing(ctx, &text);
+    (true, "Warhead detonation started.".to_owned())
+}
+
+fn event_round_restart(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::ROUND_EVENTS) {
+        return (false, e);
+    }
+    let text = format!("{} forced round restart.", ctx.log_name(sender));
+    game_changing(ctx, &text);
+    ctx.requests.restart_round = true;
+    (true, "Round restart forced.".to_owned())
+}
+
+/// `TerminateUnconnectedCommand`: connections without a player object.
+fn event_terminate_unconnected(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::ROUND_EVENTS) {
+        return (false, e);
+    }
+    let unconnected: Vec<_> = ctx
+        .server
+        .connections()
+        .filter(|c| ctx.players.get(*c).is_none())
+        .collect();
+    for conn in unconnected {
+        ctx.server.disconnect(conn);
+    }
+    let text = format!("{} terminated unconnected players.", ctx.log_name(sender));
+    game_changing(ctx, &text);
+    (true, "Terminated unconnected players.".to_owned())
+}
+
+fn decontamination_subcommands() -> Registry {
+    Registry::of([
+        CommandDef::new(
+            "disable",
+            "Disables the LCZ decontamination.",
+            decont_disable,
+        )
+        .aliases(&["d", "0", "off"]),
+        CommandDef::new("enable", "Enables the LCZ decontamination.", decont_enable)
+            .aliases(&["e", "1", "on"]),
+        CommandDef::new(
+            "force",
+            "Forces the LCZ decontamination to begin.",
+            decont_force,
+        )
+        .aliases(&["f"]),
+        CommandDef::new(
+            "status",
+            "Returns status of the LCZ decontamination.",
+            decont_status,
+        )
+        .aliases(&["s", "c", "check"]),
+    ])
+}
+
+/// `DecontaminationCommand`.
+fn decontamination(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    decontamination_subcommands().execute_parent(args, sender, ctx, |_, _, _| {
+        (
+            false,
+            "Please specify a valid subcommand (status/enable/disable)!".to_owned(),
+        )
+    })
+}
+
+/// `DecontaminationController.DecontaminationOverride`; `None` without a controller.
+fn decont_override(ctx: &Ctx) -> Option<Status> {
+    ctx.session.decontamination().map(|d| d.status())
+}
+
+fn decont_set(
+    sender: &Sender,
+    ctx: &mut Ctx,
+    status: Status,
+    unchanged: (Status, &str),
+    log: &str,
+    response: &str,
+) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::ROUND_EVENTS) {
+        return (false, e);
+    }
+    let Some(current) = decont_override(ctx) else {
+        return (false, "LCZ decontamination is not available.".to_owned());
+    };
+    if current == unchanged.0 {
+        return (true, unchanged.1.to_owned());
+    }
+    let text = format!("{} {log}", ctx.log_name(sender));
+    game_changing(ctx, &text);
+    ctx.session
+        .set_decontamination_status(status, ctx.world, ctx.doors);
+    (true, response.to_owned())
+}
+
+fn decont_disable(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    decont_set(
+        sender,
+        ctx,
+        Status::Disabled,
+        (Status::Disabled, "Decontamination is already disabled."),
+        "disabled the LCZ decontamination.",
+        "Decontamination has been disabled.",
+    )
+}
+
+fn decont_enable(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    decont_set(
+        sender,
+        ctx,
+        Status::None,
+        (Status::None, "Decontamination is already enabled."),
+        "enabled the LCZ decontamination.",
+        "Decontamination has been enabled.",
+    )
+}
+
+fn decont_force(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    decont_set(
+        sender,
+        ctx,
+        Status::Forced,
+        (Status::Disabled, "Decontamination is currently disabled."),
+        "forced the LCZ decontamination to begin.",
+        "Decontamination has begun.",
+    )
+}
+
+fn decont_status(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::ROUND_EVENTS) {
+        return (false, e);
+    }
+    let state = if decont_override(ctx) == Some(Status::Disabled) {
+        "DISABLED"
+    } else {
+        "ENABLED"
+    };
+    (true, format!("Decontamination is {state}."))
+}
+
+/// `BroadcastCommandBase.IsValidDuration`: a `ushort` above 0.
+fn broadcast_duration(text: &str) -> Option<u16> {
+    text.parse::<u16>().ok().filter(|t| *t > 0)
+}
+
+/// `BroadcastCommandBase.HasInputFlag`: a flag name (not digits) when there are enough
+/// arguments for it.
+fn broadcast_flag(text: &str, argument_count: usize) -> Option<u8> {
+    // RAUtils.IsDigit: ^(\d*\.?\d*)$
+    let digits = text.chars().filter(|c| *c == '.').count() <= 1
+        && text.chars().all(|c| c.is_ascii_digit() || c == '.');
+    if digits || argument_count < 3 {
+        return None;
+    }
+    broadcast::flags::ALL
+        .iter()
+        .find(|(_, name)| name.eq_ignore_ascii_case(text))
+        .map(|(v, _)| *v)
+}
+
+fn flag_name(flag: u8) -> &'static str {
+    broadcast::flags::ALL
+        .iter()
+        .find(|(v, _)| *v == flag)
+        .map_or("Normal", |(_, n)| n)
+}
+
+fn broadcast_usage(name: &str) -> String {
+    let def = commands()
+        .into_iter()
+        .map(|e| e.def)
+        .find(|c| c.name == name)
+        .expect("broadcast command");
+    format!("{name} {}", def.display_usage())
+}
+
+/// `BroadcastCommand`.
+fn broadcast_all(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::BROADCASTING) {
+        return (false, e);
+    }
+    if args.len() < 2 {
+        return (
+            false,
+            format!(
+                "To execute this command provide at least 2 arguments!\nUsage: {}",
+                broadcast_usage("broadcast")
+            ),
+        );
+    }
+    let Some(time) = broadcast_duration(args[0]) else {
+        return (
+            false,
+            format!(
+                "Invalid argument for duration: {} Usage: {}",
+                args[0],
+                broadcast_usage("broadcast")
+            ),
+        );
+    };
+    let flag = broadcast_flag(args[1], args.len());
+    let text = format_arguments(args, if flag.is_some() { 2 } else { 1 });
+    let flag = flag.unwrap_or(broadcast::flags::NORMAL);
+    broadcast::rpc_add_element(ctx, &text, time, flag);
+    let log = format!(
+        "{} broadcast text \"{text}\". Duration: {} seconds. Broadcast Flag: {}.",
+        ctx.log_name(sender),
+        args[0],
+        flag_name(flag)
+    );
+    game_changing(ctx, &log);
+    (true, "Global broadcast sent.".to_owned())
+}
+
+/// `PlayerBroadcastCommand`.
+fn broadcast_players(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::BROADCASTING) {
+        return (false, e);
+    }
+    let usage = broadcast_usage("playerbroadcast");
+    if args.len() < 2 {
+        return (
+            false,
+            format!("To execute this command provide at least 2 arguments!\nUsage: {usage}"),
+        );
+    }
+    let t = targets::process(ctx, args, 0, false);
+    let rest = t.rest.unwrap_or_default();
+    if rest.len() < 2 {
+        return (
+            false,
+            format!("To execute this command provide at least 3 arguments!\nUsage: {usage}"),
+        );
+    }
+    let Some(time) = broadcast_duration(&rest[0]) else {
+        return (
+            false,
+            format!("Invalid argument for duration: {} Usage: {usage}", rest[0]),
+        );
+    };
+    let flag = broadcast_flag(&rest[1], rest.len());
+    let words: Vec<&str> = rest[1..].iter().map(String::as_str).collect();
+    let text = format_arguments(&words, usize::from(flag.is_some()));
+    let flag = flag.unwrap_or(broadcast::flags::NORMAL);
+    let mut names = Vec::new();
+    for target in &t.players {
+        names.push(ctx.logged_name(*target));
+        broadcast::target_add_element(ctx, *target, &text, time, flag);
+    }
+    let log = format!(
+        "{} broadcast text \"{text}\" to {} players. Duration: {time} seconds. Affected players: {}. Broadcast Flag: {}.",
+        ctx.log_name(sender),
+        names.len(),
+        names.join(", "),
+        flag_name(flag)
+    );
+    game_changing(ctx, &log);
+    (true, format!("Broadcast sent to {} players.", names.len()))
+}
+
+/// `ClearBroadcastCommand`.
+fn clear_broadcasts(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::BROADCASTING) {
+        return (false, e);
+    }
+    let text = format!("{} cleared all broadcasts.", ctx.log_name(sender));
+    game_changing(ctx, &text);
+    broadcast::rpc_clear_elements(ctx);
+    (true, "All broadcasts cleared.".to_owned())
+}
+
+/// `BaseDoorCommand`'s door selection: `*` every named door, `!*` every unnamed door, `**`
+/// every door, otherwise `name.name` (case-insensitive). Returns the doors and the names
+/// (with the wildcard first) for the response.
+fn select_doors(doors: &[DoorInfo], query: &str) -> (Vec<(u32, usize)>, Vec<String>) {
+    let text = query.to_uppercase();
+    let wanted: Vec<&str> = text.split('.').collect();
+    let mut names = Vec::new();
+    if matches!(text.as_str(), "*" | "!*" | "**") {
+        names.push(text.clone());
+    }
+    let mut keys = Vec::new();
+    for d in doors {
+        let named = d.main && d.name.is_some();
+        match text.as_str() {
+            "*" if !named => continue,
+            "!*" if d.name.is_some() => continue,
+            "*" | "!*" | "**" => {}
+            _ => {
+                let Some(name) = d
+                    .name
+                    .as_ref()
+                    .filter(|n| d.main && wanted.iter().any(|w| w.eq_ignore_ascii_case(n)))
+                else {
+                    continue;
+                };
+                names.push(name.clone());
+            }
+        }
+        keys.push((d.net_id, d.component));
+    }
+    (keys, names)
+}
+
+/// `BaseDoorCommand.Execute` with the action for each door found.
+fn door_command(
+    name: &str,
+    args: &[&str],
+    sender: &Sender,
+    ctx: &mut Ctx,
+    action: fn(&mut Ctx, (u32, usize)),
+) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::FACILITY_MANAGEMENT) {
+        return (false, e);
+    }
+    let Some(first) = args.first() else {
+        return (
+            false,
+            format!(
+                "To execute this command provide at least 1 argument!\nUsage: {name} [Door Name] "
+            ),
+        );
+    };
+    if first.is_empty() {
+        return (false, "Please specify a door first.".to_owned());
+    }
+    let doors = ctx.doors.ra_doors(ctx.world);
+    let (keys, names) = select_doors(&doors, first);
+    if keys.is_empty() {
+        return (
+            false,
+            format!(
+                "Can't find any door(s) using \"{}\".",
+                first.to_uppercase().replace('.', ", ")
+            ),
+        );
+    }
+    for key in keys {
+        action(ctx, key);
+    }
+    let list = names.join(", ");
+    let text = format!(
+        "{} ran {name} on the following door(s): {list}",
+        ctx.log_name(sender)
+    );
+    game_changing(ctx, &text);
+    (true, format!("Affected the following door(s): {list}"))
+}
+
+fn open_door(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    door_command("open", args, sender, ctx, |ctx, key| {
+        ctx.doors.set_component_open(ctx.world, key, true)
+    })
+}
+
+fn close_door(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    door_command("close", args, sender, ctx, |ctx, key| {
+        ctx.doors.set_component_open(ctx.world, key, false)
+    })
+}
+
+fn lock_door(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    door_command("lock", args, sender, ctx, |ctx, key| {
+        ctx.doors
+            .change_component_lock(ctx.world, key, lock::ADMIN_COMMAND, true)
+    })
+}
+
+fn unlock_door(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    door_command("unlock", args, sender, ctx, |ctx, key| {
+        ctx.doors
+            .change_component_lock(ctx.world, key, lock::ADMIN_COMMAND, false)
+    })
+}
+
+/// `DoorsListCommand`: named doors with their state, sorted.
+fn doors_list(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::FACILITY_MANAGEMENT) {
+        return (false, e);
+    }
+    let mut lines: Vec<String> = ctx
+        .doors
+        .ra_doors(ctx.world)
+        .into_iter()
+        .filter(|d| d.main)
+        .filter_map(|d| {
+            let name = d.name.clone().filter(|n| !n.is_empty())?;
+            Some(format!(
+                "{name} - {}{}{}",
+                if d.open {
+                    "<color=green>OPENED</color>"
+                } else {
+                    "<color=orange>CLOSED</color>"
+                },
+                if d.locks > 0 {
+                    " <color=red>[LOCKED]</color>"
+                } else {
+                    ""
+                },
+                if d.card_required {
+                    " <color=blue>[CARD REQUIRED]</color>"
+                } else {
+                    ""
+                }
+            ))
+        })
+        .collect();
+    lines.sort();
+    (
+        true,
+        format!("List of named doors in the facility:\n{}", lines.join("\n")),
+    )
+}
+
+/// `DoorTPCommand.EnsurePositionSafety`: one metre above the door, stepped forward until a
+/// 0.35 m sphere is clear of what blocks players.
+fn safe_door_position(ctx: &Ctx, door: &DoorInfo) -> [f32; 3] {
+    const RADIUS: f32 = 0.35;
+    let mut p = [door.position[0], door.position[1] + 1.0, door.position[2]];
+    let Some(physics) = ctx.session.physics() else {
+        return p;
+    };
+    let layers = &physics.layers;
+    let mask = layers
+        .index("Player")
+        .map_or(layers.mask(&["Default"]), |l| layers.colliding_with(l));
+    // The C# loops without a limit; a door buried in geometry would hang it.
+    for _ in 0..64 {
+        if !physics.check_sphere(p, RADIUS, mask) {
+            break;
+        }
+        for (k, f) in door.forward.iter().enumerate() {
+            p[k] += f * RADIUS;
+        }
+    }
+    p
+}
+
+/// `DoorTPCommand`.
+fn door_tp(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::PLAYERS_MANAGEMENT) {
+        return (false, e);
+    }
+    if args.len() < 2 {
+        return (
+            false,
+            "To execute this command provide at least 2 arguments!\nUsage: doortp [PlayerIDs/PlayerNames] [Door Name]  [Door name]".to_owned(),
+        );
+    }
+    let t = targets::process(ctx, args, 0, false);
+    let Some(arg) = t
+        .rest
+        .as_ref()
+        .and_then(|r| r.first())
+        .filter(|a| !a.is_empty())
+        .cloned()
+    else {
+        return (false, "Invalid door name provided.".to_owned());
+    };
+    let name = arg.split('.').next().unwrap_or_default().to_uppercase();
+    let doors = ctx.doors.ra_doors(ctx.world);
+    let Some(door) = doors.iter().find(|d| {
+        d.main
+            && d.name
+                .as_deref()
+                .is_some_and(|n| n.eq_ignore_ascii_case(&name))
+    }) else {
+        return (false, format!("Can't find door {name}."));
+    };
+    let position = safe_door_position(ctx, door);
+    let mut names = Vec::new();
+    for target in t.players {
+        if ctx.session.teleport(target, position, ctx.server, ctx.now) {
+            names.push(ctx.logged_name(target));
+        }
+    }
+    if !names.is_empty() {
+        let text = format!(
+            "{} teleported player{}{} to door {}.",
+            ctx.log_name(sender),
+            if names.len() == 1 { " " } else { "s " },
+            names.join(", "),
+            arg.trim_end_matches('.')
+        );
+        game_changing(ctx, &text);
+    }
+    let n = names.len();
+    (
+        true,
+        format!(
+            "Done! The request affected {n} player{}",
+            if n == 1 { "!" } else { "s!" }
+        ),
+    )
+}
+
+fn wave_subcommands() -> Registry {
+    Registry::of([
+        CommandDef::new("spawn", "Sets the value of the specified flag.", wave_spawn)
+            .aliases(&["sp", "fs", "force"]),
+    ])
+}
+
+/// `WaveCommand`.
+fn wave(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    wave_subcommands().execute_parent(args, sender, ctx, |_, _, _| {
+        (
+            false,
+            "Unknown subcommand.\nUsage: wave [set/get/list/spawn] [<wave>] [[type] [value]] ."
+                .to_owned(),
+        )
+    })
+}
+
+/// `TargetWaveCommandBase.TranslateWaveName` + the `WaveManager.Waves` class names.
+fn parse_wave(text: &str) -> Option<(Wave, &'static str)> {
+    const WAVES: [(Wave, &str, &[&str]); 4] = [
+        (
+            Wave::Ntf,
+            "NtfSpawnWave",
+            &["NTF", "MTF", "MobileTaskForces", "NineTailedFox"],
+        ),
+        (
+            Wave::Chaos,
+            "ChaosSpawnWave",
+            &["CI", "Chaos", "ChaosInsurgency"],
+        ),
+        (
+            Wave::NtfMini,
+            "NtfMiniWave",
+            &["NTFMini", "MTFMini", "MiniMTF", "MiniNTF"],
+        ),
+        (
+            Wave::ChaosMini,
+            "ChaosMiniWave",
+            &["ChaosMini", "CIMini", "MiniCI", "MiniChaos"],
+        ),
+    ];
+    WAVES
+        .iter()
+        .find(|(_, class, aliases)| {
+            class.eq_ignore_ascii_case(text) || aliases.iter().any(|a| a.eq_ignore_ascii_case(text))
+        })
+        .map(|(w, class, _)| (*w, *class))
+}
+
+fn wave_syntax(context: &str) -> String {
+    format!("{context}. The correct syntax is \"wave spawn <wave> [forceSpawn? (true/false)]")
+}
+
+/// `WaveSpawnCommand`: `WaveManager.InitiateRespawn`. Spawning at once (`true`) is not
+/// ported.
+fn wave_spawn(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::RESPAWN_EVENTS) {
+        return (false, e);
+    }
+    let Some(first) = args.first() else {
+        return (false, wave_syntax("Not enough arguments"));
+    };
+    let force = args.get(1).is_some_and(|a| a.eq_ignore_ascii_case("true"));
+    let Some((wave, class)) = parse_wave(first) else {
+        return (false, wave_syntax("No wave was found"));
+    };
+    if force {
+        return (
+            false,
+            "Force spawning a wave is not ported yet; use \"wave spawn <wave>\".".to_owned(),
+        );
+    }
+    ctx.session.force_wave(wave);
+    let text = format!("{} spawned {class}.", ctx.log_name(sender));
+    game_changing(ctx, &text);
+    (true, format!("Action completed, {class} was spawned."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn door(net_id: u32, name: Option<&str>, main: bool) -> DoorInfo {
+        DoorInfo {
+            net_id,
+            component: 0,
+            name: name.map(str::to_owned),
+            main,
+            open: false,
+            locks: 0,
+            card_required: false,
+            position: [0.0; 3],
+            forward: [0.0, 0.0, 1.0],
+        }
+    }
+
+    #[test]
+    fn door_selection() {
+        let doors = [
+            door(1, Some("GATE_A"), true),
+            door(2, None, true),
+            door(3, Some("LCZ_ARMORY"), true),
+            door(3, Some("LCZ_ARMORY"), false),
+        ];
+        assert_eq!(select_doors(&doors, "*").0.len(), 2);
+        assert_eq!(select_doors(&doors, "!*").0, vec![(2, 0)]);
+        assert_eq!(select_doors(&doors, "**").0.len(), 4);
+        let (keys, names) = select_doors(&doors, "gate_a.lcz_armory");
+        assert_eq!(keys.len(), 2);
+        assert_eq!(names, ["GATE_A", "LCZ_ARMORY"]);
+    }
+
+    #[test]
+    fn broadcast_arguments() {
+        assert_eq!(broadcast_duration("5"), Some(5));
+        assert_eq!(broadcast_duration("0"), None);
+        assert_eq!(
+            broadcast_flag("truncated", 3),
+            Some(broadcast::flags::TRUNCATED)
+        );
+        assert_eq!(broadcast_flag("truncated", 2), None);
+        assert_eq!(broadcast_flag("12", 5), None);
+    }
+
+    #[test]
+    fn round_time_format() {
+        assert_eq!(format_round_time(3725.5), "01:02:05.500");
+    }
+
+    #[test]
+    fn wave_names() {
+        assert_eq!(parse_wave("mtf").map(|w| w.1), Some("NtfSpawnWave"));
+        assert_eq!(
+            parse_wave("ChaosMiniWave").map(|w| w.0),
+            Some(Wave::ChaosMini)
+        );
+        assert!(parse_wave("nope").is_none());
+    }
+}

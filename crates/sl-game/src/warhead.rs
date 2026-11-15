@@ -198,6 +198,25 @@ impl Panels {
         }
     }
 
+    /// `AlphaWarheadOutsitePanel.nukeside.enabled`: the lever in the warhead room.
+    pub fn nukesite_enabled(&self) -> bool {
+        self.entries
+            .values()
+            .any(|p| p.script == INTERNAL_PANEL && p.enabled)
+    }
+
+    /// `nukeside.Networkenabled = value` (the `warhead enable/disable` commands).
+    pub fn set_nukesite_enabled(&mut self, schema: &Schema, world: &mut World, value: bool) {
+        for (id, panel) in self
+            .entries
+            .iter_mut()
+            .filter(|(_, p)| p.script == INTERNAL_PANEL)
+        {
+            panel.enabled = value;
+            panel.set(schema, world, *id, "enabled", value);
+        }
+    }
+
     pub fn close_blast_doors(&self, schema: &Schema, world: &mut World) {
         for (id, template) in &self.blast_doors {
             if let Some(o) = world.get_mut(*id) {
@@ -426,6 +445,40 @@ impl Warhead {
 
     /// `StartDetonation`: a locked controller or its cooldown rejects the button.
     pub fn start(&mut self, schema: &Schema, world: &mut World, now: f64, automatic: bool) -> bool {
+        self.start_with(schema, world, now, automatic, false)
+    }
+
+    /// `InstantPrepare`: no countdown and no cooldown.
+    pub fn instant_prepare(&mut self, schema: &Schema, world: &mut World) {
+        self.started = 0.0;
+        self.cooldown_end = 0.0;
+        self.sync(schema, world);
+    }
+
+    /// `CooldownEndTime > NetworkTime.time`: the warhead is restarting after a cancel.
+    pub fn cooling_down(&self, now: f64) -> bool {
+        self.cooldown_end > now
+    }
+
+    /// `ForceTime(remaining)`: `InstantPrepare`, a start without subtitles, then the start time
+    /// moved so `remaining` seconds are left (also when the locked controller refused to
+    /// start, as in C#).
+    pub fn force_time(&mut self, schema: &Schema, world: &mut World, now: f64, remaining: f64) {
+        self.started = 0.0;
+        self.cooldown_end = 0.0;
+        self.start_with(schema, world, now, false, true);
+        self.started = now + remaining - self.scenario().total();
+        self.sync(schema, world);
+    }
+
+    fn start_with(
+        &mut self,
+        schema: &Schema,
+        world: &mut World,
+        now: f64,
+        automatic: bool,
+        suppress_subtitles: bool,
+    ) -> bool {
         if self.in_progress()
             || self.cooldown_end > now
             || self.locked
@@ -442,6 +495,9 @@ impl Warhead {
             self.automatic_available = false;
         }
         self.sync(schema, world);
+        if suppress_subtitles {
+            return true;
+        }
         let kind = if self.scenario_type == START {
             ENGAGED
         } else {

@@ -71,10 +71,8 @@ impl Session {
         let interactor = Interactor {
             position: role.position,
             alive: role.is_alive(),
-            permissions: self
-                .inventories
-                .as_ref()
-                .map_or(0, |inv| inv.held_permissions(conn)),
+            permissions: self.door_permissions(conn),
+            bypass: self.has_admin_flag(conn, crate::session::admin::admin_flag::BYPASS_MODE),
         };
         let Some(actor) = self.objective_hub(conn) else {
             return GeneratorInteraction::Ignored;

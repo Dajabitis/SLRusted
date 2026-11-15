@@ -24,7 +24,16 @@ pub const AUTHENTICATION_RESPONSE: &str = "CentralAuth.AuthenticationResponse";
 pub const ENCRYPTED_MESSAGE: &str = "EncryptedChannelManager+EncryptedMessageOutside";
 const RPC_REQUEST_AUTHENTICATION: &str = "System.Void CentralAuth.PlayerAuthenticationManager::RpcRequestAuthentication(System.String,System.String)";
 const TARGET_SET_DISCONNECT_ERROR: &str = "System.Void CharacterClassManager::TargetSetDisconnectError(Mirror.NetworkConnection,System.String)";
+const TARGET_SET_REAL_ID: &str = "System.Void CentralAuth.PlayerAuthenticationManager::TargetSetRealId(Mirror.NetworkConnection,System.String)";
+const RPC_FINISH_EXCHANGE: &str = "System.Void CentralAuth.PlayerAuthenticationManager::RpcFinishExchange(System.String,System.Byte[])";
+const RPC_ANIMATE_INVALID_PASSWORD: &str =
+    "System.Void CentralAuth.PlayerAuthenticationManager::RpcAnimateInvalidPassword()";
+pub const CMD_HANDLE_PASSWORD_AUTHENTICATION: &str = "System.Void CentralAuth.PlayerAuthenticationManager::CmdHandlePasswordAuthentication(System.String,System.Byte[],System.String)";
 const AUTH_MANAGER: &str = "CentralAuth.PlayerAuthenticationManager";
+/// `CmdHandlePasswordAuthentication`: more wrong passwords than this lock the player out.
+const MAX_PASSWORD_ATTEMPTS: u32 = 2;
+/// `_passwordCooldown` after each attempt.
+const PASSWORD_COOLDOWN: f32 = 1.8;
 const CLASS_MANAGER: &str = "CharacterClassManager";
 const NICKNAME: &str = "NicknameSync";
 
@@ -88,6 +97,16 @@ struct PlayerAuth {
     channel: EncryptedChannel,
     /// `_privUserId`.
     user_id: Option<String>,
+    /// `PlayerAuthenticationManager.DoNotTrack`.
+    do_not_track: bool,
+    /// `GetAuthToken`: the signed token as JSON.
+    auth_token: Option<String>,
+    /// `SyncedUserId`.
+    synced_user_id: Option<String>,
+    /// `_passwordAttempts`.
+    password_attempts: u32,
+    /// `_passwordCooldown`, seconds.
+    password_cooldown: f32,
     disconnect_in: Option<u32>,
 }
 
@@ -97,6 +116,10 @@ pub struct Joined {
     pub conn: ConnectionId,
     pub user_id: String,
     pub nickname: String,
+    /// The token's `GlobalBan` when it is a global mute (`M1` voice, `M2` intercom).
+    pub global_mute: Option<String>,
+    /// The token's `BypassBans`.
+    pub bypass_bans: bool,
 }
 
 pub struct Authentication {
@@ -106,6 +129,8 @@ pub struct Authentication {
     players: HashMap<ConnectionId, PlayerAuth>,
     response_id: u16,
     encrypted_id: u16,
+    /// Decrypted Remote Admin and admin chat messages waiting for their handlers.
+    inbox: Vec<(ConnectionId, Channel, String)>,
 }
 
 impl Authentication {
@@ -116,6 +141,7 @@ impl Authentication {
             players: HashMap::new(),
             response_id: message_id(AUTHENTICATION_RESPONSE),
             encrypted_id: message_id(ENCRYPTED_MESSAGE),
+            inbox: Vec::new(),
         }
     }
 
@@ -148,6 +174,33 @@ impl Authentication {
         self.players.get(&conn).and_then(|p| p.user_id.as_deref())
     }
 
+    /// `connectionToClient.address`.
+    pub fn address(&self, conn: ConnectionId) -> Option<&str> {
+        self.players.get(&conn).map(|p| p.info.address.as_str())
+    }
+
+    /// `EncryptedChannelManager.EncryptionKey != null`.
+    pub fn has_encryption_key(&self, conn: ConnectionId) -> bool {
+        self.players.get(&conn).is_some_and(|p| p.channel.has_key())
+    }
+
+    /// `PlayerAuthenticationManager.DoNotTrack`.
+    pub fn do_not_track(&self, conn: ConnectionId) -> bool {
+        self.players.get(&conn).is_some_and(|p| p.do_not_track)
+    }
+
+    /// `PlayerAuthenticationManager.GetAuthToken`.
+    pub fn auth_token(&self, conn: ConnectionId) -> Option<&str> {
+        self.players
+            .get(&conn)
+            .and_then(|p| p.auth_token.as_deref())
+    }
+
+    /// Encrypted channel messages received since the last call: (sender, channel, text).
+    pub fn take_inbox(&mut self) -> Vec<(ConnectionId, Channel, String)> {
+        std::mem::take(&mut self.inbox)
+    }
+
     /// `PlayerAuthenticationManager.FixedUpdate` for every player, and pending disconnects.
     pub fn fixed_update(
         &mut self,
@@ -159,6 +212,9 @@ impl Authentication {
         let conns: Vec<ConnectionId> = self.players.keys().copied().collect();
         for conn in conns {
             let p = self.players.get_mut(&conn).unwrap();
+            if p.password_cooldown > 0.0 {
+                p.password_cooldown -= FIXED_DELTA_TIME;
+            }
             if let Some(frames) = &mut p.disconnect_in {
                 *frames = frames.saturating_sub(1);
                 if *frames == 0 {
@@ -234,10 +290,17 @@ impl Authentication {
         if id == self.encrypted_id {
             // Encrypted messages from the client (game console commands, Remote Admin) are
             // unpacked here; their handlers come later.
+            // EncryptedChannelManager.ServerReceivePackedMessage: messages that fail to decrypt,
+            // replay a counter or skip required encryption are dropped.
             if let (Some(p), Some((level, data))) =
                 (self.players.get_mut(&conn), decode_outside(payload))
+                && let Ok((channel, content)) = p.channel.unpack(level, &data)
             {
-                let _ = p.channel.unpack(level, &data);
+                self.inbox.push((
+                    conn,
+                    channel,
+                    String::from_utf8_lossy(&content).into_owned(),
+                ));
             }
             return None;
         }
@@ -361,6 +424,11 @@ impl Authentication {
         // for privacy; everything else as the SHA-512 of the id.
         let raw_id = auth.token.user_id.clone();
         p.user_id = Some(raw_id.clone());
+        p.do_not_track = auth.do_not_track;
+        p.auth_token = response
+            .signed_auth_token
+            .as_ref()
+            .map(|t| json!({ "token": t.token, "signature": t.signature }).to_string());
         let synced = if raw_id.ends_with("@steam") && !auth.do_not_track && !auth.token.sync_hashed
         {
             raw_id.clone()
@@ -375,6 +443,9 @@ impl Authentication {
         let factory = &players.factory;
         // The setters only fail on a malformed template, which PlayerFactory::new rules out.
         let _ = factory.set(object, AUTH_MANAGER, "SyncedUserId", json!(synced));
+        if let Some(p) = self.players.get_mut(&conn) {
+            p.synced_user_id = Some(synced);
+        }
         let _ = factory.set(object, NICKNAME, "_myNickSync", json!(nickname.synced()));
         if nickname == Nickname::Empty {
             self.kick(
@@ -419,6 +490,8 @@ impl Authentication {
             conn,
             user_id: auth.user_id,
             nickname: nick,
+            global_mute: auth.global_mute,
+            bypass_bans: auth.token.bypass_bans,
         })
     }
 
@@ -449,8 +522,9 @@ impl Authentication {
         );
     }
 
-    /// `ServerConsole.Disconnect` → `CharacterClassManager.DisconnectClient`.
-    fn kick(
+    /// `ServerConsole.Disconnect` → `CharacterClassManager.DisconnectClient`: the reason, then
+    /// the transport disconnect a few frames later.
+    pub fn kick(
         &mut self,
         players: &Players,
         world: &World,
@@ -486,13 +560,29 @@ impl Authentication {
         color: &str,
         now: f64,
     ) {
+        self.send_channel(
+            server,
+            conn,
+            Channel::GameConsole,
+            format!("{color}#{text}").as_bytes(),
+            now,
+        );
+    }
+
+    /// `EncryptedChannelManager.TrySendMessageToClient`: nothing is sent on a channel that
+    /// needs encryption before the key exists.
+    pub fn send_channel(
+        &mut self,
+        server: &mut MirrorServer,
+        conn: ConnectionId,
+        channel: Channel,
+        content: &[u8],
+        now: f64,
+    ) {
         let Some(p) = self.players.get_mut(&conn) else {
             return;
         };
-        let Ok((level, data)) = p
-            .channel
-            .pack(Channel::GameConsole, format!("{color}#{text}").as_bytes())
-        else {
+        let Ok((level, data)) = p.channel.pack(channel, content) else {
             return;
         };
         server.send_packed(
@@ -501,6 +591,164 @@ impl Authentication {
             RELIABLE,
             now,
         );
+    }
+}
+
+impl Authentication {
+    /// `PlayerAuthenticationManager.TargetSetRealId(conn, userId)` on `owner`'s object, sent to
+    /// `to`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn target_set_real_id(
+        &self,
+        players: &Players,
+        world: &World,
+        server: &mut MirrorServer,
+        owner: ConnectionId,
+        to: ConnectionId,
+        user_id: Option<&str>,
+        now: f64,
+    ) {
+        let (Some(handle), Some(component)) = (
+            players.get(owner),
+            players.factory.component_index(AUTH_MANAGER),
+        ) else {
+            return;
+        };
+        let mut w = NetworkWriter::new();
+        w.write_string(user_id);
+        let call = RemoteCall {
+            net_id: handle.net_id,
+            component_index: component,
+            function_hash: function_hash(TARGET_SET_REAL_ID),
+            payload: w.into_bytes(),
+        };
+        world.send_target_rpc(server, call, Some(to), RELIABLE, now);
+    }
+}
+
+/// What `CmdHandlePasswordAuthentication` decided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasswordOutcome {
+    /// Refused before checking the password; the player was told why.
+    Refused,
+    /// A wrong password (`RpcAnimateInvalidPassword` sent, attempt counted).
+    Invalid,
+    /// The password matched; the caller assigns the override group.
+    Accepted,
+}
+
+/// `_saltRegex`: `^[a-zA-Z0-9]{32}$`.
+fn valid_client_salt(salt: &str) -> bool {
+    salt.len() == 32 && salt.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+impl Authentication {
+    /// `ResetPasswordAttempts` (when a group grants Remote Admin access).
+    pub fn reset_password_attempts(&mut self, conn: ConnectionId) {
+        if let Some(p) = self.players.get_mut(&conn) {
+            p.password_attempts = 0;
+        }
+    }
+
+    /// `CmdHandlePasswordAuthentication(clientSalt, signature, ecdhPublicKey)`: the client
+    /// proves it knows the override password with
+    /// `HMAC-SHA512(DerivePassword(password, ServerRandom, clientSalt), SyncedUserId)`. In
+    /// offline mode it signs its ECDH public key instead and the encrypted channel is set up
+    /// here (`RpcFinishExchange`), as there was no authentication to do it. `password` is
+    /// `Some` when password login is enabled (`PermissionsHandler.OverrideEnabled`). `None`
+    /// for a payload that does not deserialize.
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_password_authentication(
+        &mut self,
+        players: &Players,
+        world: &World,
+        server: &mut MirrorServer,
+        conn: ConnectionId,
+        payload: &[u8],
+        password: Option<&str>,
+        now: f64,
+    ) -> Option<PasswordOutcome> {
+        let mut r = NetworkReader::new(payload);
+        let client_salt = r.read_string().ok()?;
+        let signature = r.read_bytes_and_size().ok()?.map(<[u8]>::to_vec);
+        let ecdh_public_key = r.read_string().ok()?;
+        let p = self.players.get_mut(&conn)?;
+        let refused = if p.password_attempts > MAX_PASSWORD_ATTEMPTS {
+            Some("Limit of RA password auth attempts exceeded.")
+        } else if p.password_cooldown > 0.0 {
+            Some("Please wait before trying to use password again!")
+        } else {
+            p.password_cooldown = PASSWORD_COOLDOWN;
+            if password.is_none() {
+                Some("Password authentication is disabled on this server!")
+            } else if client_salt.is_none() || signature.is_none() {
+                Some("Invalid password auth request - null parameters.")
+            } else if !client_salt.as_deref().is_some_and(valid_client_salt) {
+                Some("Invalid password auth request - invalid client salt.")
+            } else if self.settings.online_mode && p.synced_user_id.is_none() {
+                Some(
+                    "Can't process password auth request - not authenticated while server is in online mode.",
+                )
+            } else if !self.settings.online_mode && ecdh_public_key.is_none() {
+                Some("Can't process password auth request - ecdhPublicKey is null in offline mode.")
+            } else {
+                None
+            }
+        };
+        if let Some(text) = refused {
+            self.console(server, conn, text, "red", now);
+            return Some(PasswordOutcome::Refused);
+        }
+        let (Some(password), Some(client_salt), Some(signature)) =
+            (password, client_salt, signature)
+        else {
+            return Some(PasswordOutcome::Refused);
+        };
+        let p = self.players.get_mut(&conn)?;
+        let signed = if self.settings.online_mode {
+            p.synced_user_id.clone()?
+        } else {
+            ecdh_public_key?
+        };
+        let key =
+            sl_crypto::password::derive_password(password, players.server_random(), &client_salt);
+        if sl_crypto::password::hmac_sha512(&key, signed.as_bytes())[..] != signature[..] {
+            p.password_attempts += 1;
+            target_rpc(
+                players,
+                world,
+                server,
+                conn,
+                AUTH_MANAGER,
+                RPC_ANIMATE_INVALID_PASSWORD,
+                Vec::new(),
+                now,
+            );
+            return Some(PasswordOutcome::Invalid);
+        }
+        if !self.settings.online_mode {
+            // PrepareExchange and ServerProcessExchange, then our key signed with the password.
+            let keys = p.ecdh.get_or_insert_with(EcdhKeys::generate);
+            if !p.channel.has_key() {
+                let shared = keys.derive_key(&signed).ok()?;
+                p.channel.set_key(shared);
+            }
+            let pem = keys.public_key_pem();
+            let mac = sl_crypto::password::hmac_sha512(&key, pem.as_bytes());
+            let mut w = NetworkWriter::new();
+            w.write_string(Some(&pem)).write_bytes_and_size(Some(&mac));
+            target_rpc(
+                players,
+                world,
+                server,
+                conn,
+                AUTH_MANAGER,
+                RPC_FINISH_EXCHANGE,
+                w.into_bytes(),
+                now,
+            );
+        }
+        Some(PasswordOutcome::Accepted)
     }
 }
 

@@ -33,6 +33,7 @@ pub mod role {
     pub const TUTORIAL: i8 = 14;
     pub const FACILITY_GUARD: i8 = 15;
     pub const SCP_939: i8 = 16;
+    pub const CUSTOM_ROLE: i8 = 17;
     pub const CHAOS_RIFLEMAN: i8 = 18;
     pub const CHAOS_MARAUDER: i8 = 19;
     pub const CHAOS_REPRESSOR: i8 = 20;
