@@ -210,7 +210,7 @@ See [item implementation status](docs/items.md) for the working and unfinished i
 `ChaosConscript` (8), `ChaosRifleman` (18), `ChaosMarauder` (19), `ChaosRepressor` (20).
 For example, use `players`, then `forceclass 1 NtfPrivate` for connection 1.
 The primary NTF and Chaos waves and their miniwaves use spectator eligibility, faction influence, tokens and
-countdowns. NTF gets a shared callsign. `forcewave` exercises the same animation and spawn path, requiring an available token.
+countdowns. NTF gets a shared callsign. `/wave spawn <ntf|chaos|NtfMini|ChaosMini>` exercises the same animation and spawn path, requiring an available token.
 Primary waves and miniwaves send their CASSIE lines and translated subtitles. The seasonal
 Christmas NTF announcement is not implemented. Kill, damage, escape, generator and ordinary
 SCP-item pickup objectives send the native completion feed; repeated collection of the same
@@ -393,7 +393,7 @@ The data remains local and is not included in the repository.
 `[warhead]` accepts `dms_enabled` (true) and `dms_activation_time` (240 seconds).
 `[gameplay]` accepts `auto_decon_broadcast_enabled` (false),
 `auto_decon_broadcast_message` and `auto_decon_broadcast_time` (10 seconds).
-`decontamination time <seconds>` changes the controller's time offset and delays its next
+The console command `decontime <seconds>` changes the controller's time offset and delays its next
 announcement by one simulation second. Native phase audio is played by the client.
 
 Airlocks react to warhead start/cancel and decontamination completion. Their server lockdown
