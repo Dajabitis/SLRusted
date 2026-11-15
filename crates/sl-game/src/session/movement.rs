@@ -12,7 +12,8 @@ use super::Session;
 use crate::damage::{DamageHandler, Outcome, translation};
 use crate::effects::Effect as Status;
 use crate::motor::{
-    Fall, Follow, OVERRIDE_COOLDOWN, Stamina, follow, ground_probe, state as movement,
+    Fall, Follow, OVERRIDE_COOLDOWN, Stamina, StaminaSettings, follow, ground_probe,
+    state as movement,
 };
 use crate::players::Players;
 use crate::roles::is_human;
@@ -42,8 +43,8 @@ pub(super) struct Motor {
 }
 
 impl Motor {
-    pub(super) fn new(role: i8, now: f64) -> Self {
-        let stamina = Stamina::new(is_human(role), now);
+    pub(super) fn new(role: i8, settings: &StaminaSettings, now: f64) -> Self {
+        let stamina = Stamina::new(is_human(role), settings, now);
         Self {
             requested: movement::WALKING,
             received: None,
@@ -110,14 +111,20 @@ impl Session {
             return;
         };
         let active_time = now - self.role_started_at.get(&conn).copied().unwrap_or(now);
-        // Invigorated is the only IStaminaModifier ported so far: no stamina use.
+        // Inventory.StaminaUsageMultiplier and MovementSpeedMultiplier: body armor (firearm
+        // penalties are not ported); Invigorated is the only IStaminaModifier effect ported.
+        let (armor_use, armor_speed) = self
+            .inventories
+            .as_ref()
+            .and_then(|i| i.armor_mobility(conn))
+            .map_or((1.0, 1.0), |a| a.multipliers(self.team_of(conn) as u8));
         let usage = if self
             .effects
             .active(conn, Status::Invigorated, self.simulation_now)
         {
             0.0
         } else {
-            1.0
+            armor_use
         };
         let player_mask = self.physics.as_ref().and_then(|p| {
             p.layers
@@ -146,7 +153,7 @@ impl Session {
                     follow(
                         position,
                         target,
-                        stats.speeds.for_state(fpc.movement_state),
+                        stats.speeds.for_state(fpc.movement_state) * armor_speed,
                         limit,
                         dt,
                         |a, b| physics.linecast(a, b, Filter::solid(mask)),
@@ -318,7 +325,11 @@ mod tests {
 
     #[test]
     fn motor_forgets_the_client_position_when_the_server_moves_it() {
-        let mut m = Motor::new(crate::roles::role::CLASS_D, 0.0);
+        let mut m = Motor::new(
+            crate::roles::role::CLASS_D,
+            &StaminaSettings::default(),
+            0.0,
+        );
         m.receive(movement::SPRINTING, Some(RelativePosition::NONE));
         m.receive(movement::WALKING, None);
         assert_eq!(m.received, Some(RelativePosition::NONE));

@@ -69,7 +69,8 @@
 - [x] Серверная копия движения: следование за клиентом со скоростью роли, стены, `FpcPositionOverrideMessage` с cooldown.
 - [ ] Эмуляция `CharacterController` (sweep, step offset, slope limit) вместо linecast; проверка скорости SCP со своими модулями движения; права noclip.
 - [x] Sprint и стамина: расход после иммунитета спавна, Invigorated, регенерация по кривой, бег без стамины становится ходьбой.
-- [ ] Прыжок и приседание на сервере, модификаторы скорости/стамины от инвентаря и остальных эффектов, конфиги `stamina_balance_*`.
+- [x] Конфиги `stamina_balance_*` и модификаторы брони (`_staminaUseMultiplier`, `_movementSpeedMultiplier`, штраф для гражданских).
+- [ ] Прыжок и приседание на сервере, штрафы оружия (`MovementPenaltyModule`) и остальных эффектов.
 - [x] Grounded по sphere cast, урон от падения по `FallDamageSettings` роли, `FpcFallDamageMessage`.
 - [ ] Гравитация на сервере (высота берётся от клиента), `GravityMessage` и смена гравитации.
 - [ ] Настоящие hitbox моделей и проверка поз вместо приближённых капсул.

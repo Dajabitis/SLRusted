@@ -94,19 +94,38 @@ impl Speeds {
     }
 }
 
-/// `FpcStateProcessor.DefaultUseRate` (`stamina_balance_use`).
-const STAMINA_USE_RATE: f32 = 0.05;
-/// `FpcStateProcessor.DefaultSpawnImmunity` (`stamina_balance_immunity`).
-const STAMINA_SPAWN_IMMUNITY: f64 = 3.0;
-/// `FpcStateProcessor.DefaultRegenCooldown` (`stamina_balance_regen_cd`).
-const STAMINA_REGEN_COOLDOWN: f32 = 1.0;
 /// `FpcStateProcessor.DefaultRegenSpeed`: 0.126 * `stamina_balance_regen_speed`.
 const STAMINA_REGEN_SPEED: f32 = 0.126;
 /// `FpcStateProcessor.DefaultRampupTime`.
 const STAMINA_RAMPUP_TIME: f32 = 3.11;
 
+/// The `stamina_balance_*` config values of `FpcStateProcessor`'s default constructor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StaminaSettings {
+    /// `stamina_balance_use`: stamina per second of sprinting.
+    pub use_rate: f32,
+    /// `stamina_balance_immunity`: seconds after spawning without any use.
+    pub spawn_immunity: f32,
+    /// `stamina_balance_regen_cd`: seconds after sprinting before regeneration starts.
+    pub regen_cooldown: f32,
+    /// `stamina_balance_regen_speed`: a multiplier of the 0.126 per second.
+    pub regen_speed: f32,
+}
+
+impl Default for StaminaSettings {
+    /// The config defaults (`DefaultUseRate`, `DefaultSpawnImmunity`, ...).
+    fn default() -> Self {
+        Self {
+            use_rate: 0.05,
+            spawn_immunity: 3.0,
+            regen_cooldown: 1.0,
+            regen_speed: 1.0,
+        }
+    }
+}
+
 /// `new FpcStateProcessor(...)`: regeneration is 0 for the cooldown, then ramps up.
-fn regeneration_curve() -> AnimationCurveData {
+fn regeneration_curve(settings: &StaminaSettings) -> AnimationCurveData {
     let key = |time, value, slope| KeyframeData {
         time,
         value,
@@ -119,10 +138,10 @@ fn regeneration_curve() -> AnimationCurveData {
     AnimationCurveData {
         keys: vec![
             key(0.0, 0.0, 0.0),
-            key(STAMINA_REGEN_COOLDOWN, 0.0, 0.0),
+            key(settings.regen_cooldown, 0.0, 0.0),
             key(
-                STAMINA_RAMPUP_TIME + STAMINA_REGEN_COOLDOWN,
-                STAMINA_REGEN_SPEED,
+                STAMINA_RAMPUP_TIME + settings.regen_cooldown,
+                STAMINA_REGEN_SPEED * settings.regen_speed,
                 0.00926,
             ),
         ],
@@ -138,6 +157,7 @@ pub struct Stamina {
     pub value: f32,
     /// 0 for non-human roles, whose state processor leaves stamina alone.
     use_rate: f32,
+    spawn_immunity: f64,
     /// `_regenStopwatch` was last restarted at this time.
     regen_since: f64,
     curve: AnimationCurveData,
@@ -145,12 +165,13 @@ pub struct Stamina {
 
 impl Stamina {
     /// `FpcStateProcessor` of a newly spawned role; `StaminaStat.ClassChanged` fills it.
-    pub fn new(human: bool, now: f64) -> Self {
+    pub fn new(human: bool, settings: &StaminaSettings, now: f64) -> Self {
         Self {
             value: 1.0,
-            use_rate: if human { STAMINA_USE_RATE } else { 0.0 },
+            use_rate: if human { settings.use_rate } else { 0.0 },
+            spawn_immunity: settings.spawn_immunity as f64,
             regen_since: now,
-            curve: regeneration_curve(),
+            curve: regeneration_curve(settings),
         }
     }
 
@@ -176,7 +197,7 @@ impl Stamina {
         if s == state::SPRINTING {
             if self.value > 0.0 && !sprinting_disabled {
                 // ServerUseRate: nothing while the spawn immunity lasts.
-                let rate = if active_time <= STAMINA_SPAWN_IMMUNITY {
+                let rate = if active_time <= self.spawn_immunity {
                     0.0
                 } else {
                     self.use_rate * usage_multiplier
@@ -313,7 +334,7 @@ mod tests {
 
     #[test]
     fn sprinting_drains_after_the_spawn_immunity_and_regenerates_after_a_second() {
-        let mut s = Stamina::new(true, 0.0);
+        let mut s = Stamina::new(true, &StaminaSettings::default(), 0.0);
         // Spawn immunity: no drain, but the regeneration stopwatch restarts.
         assert_eq!(s.update(state::SPRINTING, 1.0, 2.0, 1.0, false, 2.0), 3);
         assert_eq!(s.value, 1.0);
@@ -344,14 +365,36 @@ mod tests {
     }
 
     #[test]
+    fn config_changes_use_immunity_and_regeneration() {
+        let settings = StaminaSettings {
+            use_rate: 0.1,
+            spawn_immunity: 0.0,
+            regen_cooldown: 2.0,
+            regen_speed: 2.0,
+        };
+        let mut s = Stamina::new(true, &settings, 0.0);
+        s.update(state::SPRINTING, 1.0, 1.0, 1.0, false, 1.0);
+        assert!((s.value - 0.9).abs() < 1e-5);
+        // Body armor: 1.2 times the use.
+        s.update(state::SPRINTING, 1.0, 2.0, 1.2, false, 2.0);
+        assert!((s.value - 0.78).abs() < 1e-5);
+        // Still nothing 1.5 s later (2 s cooldown), then twice the usual regeneration.
+        s.update(state::WALKING, 1.0, 3.5, 1.0, false, 3.5);
+        assert!((s.value - 0.78).abs() < 1e-5);
+        s.update(state::WALKING, 0.5, 20.0, 1.0, false, 20.0);
+        assert!((s.value - (0.78 + 0.126)).abs() < 1e-4);
+    }
+
+    #[test]
     fn exhausted_or_disabled_sprint_walks() {
-        let mut s = Stamina::new(true, 0.0);
+        let defaults = StaminaSettings::default();
+        let mut s = Stamina::new(true, &defaults, 0.0);
         s.value = 0.0;
         assert_eq!(s.update(state::SPRINTING, 0.1, 10.0, 1.0, false, 10.0), 2);
-        let mut s = Stamina::new(true, 0.0);
+        let mut s = Stamina::new(true, &defaults, 0.0);
         assert_eq!(s.update(state::SPRINTING, 0.1, 10.0, 1.0, true, 10.0), 2);
         // SCPs keep whatever they send.
-        let mut scp = Stamina::new(false, 0.0);
+        let mut scp = Stamina::new(false, &defaults, 0.0);
         scp.value = 0.0;
         assert_eq!(scp.update(state::SPRINTING, 0.1, 10.0, 1.0, false, 10.0), 3);
     }

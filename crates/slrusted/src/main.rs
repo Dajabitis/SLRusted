@@ -486,6 +486,12 @@ fn build_round(
             keep_items_after_escaping: config.gameplay.keep_items_after_escaping,
             cuffed_escape_changes_team: config.gameplay.cuffed_escape_changes_team,
             allow_disarmed_interaction: config.gameplay.allow_disarmed_interaction,
+            stamina: sl_game::motor::StaminaSettings {
+                use_rate: config.gameplay.stamina_balance_use,
+                spawn_immunity: config.gameplay.stamina_balance_immunity,
+                regen_cooldown: config.gameplay.stamina_balance_regen_cd,
+                regen_speed: config.gameplay.stamina_balance_regen_speed,
+            },
         },
         schema.clone(),
         spawnpoints,

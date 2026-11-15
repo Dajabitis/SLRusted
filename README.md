@@ -82,12 +82,13 @@ with their spawnpoints, role sync, player stats (health...), and movement relay 
 The server keeps its own copy of each player's movement: it follows the client's position at the
 role's speed (humans), stops at walls and overrides the client's position when it gets too far
 ahead (`FpcPositionOverrideMessage`, 0.4 s cooldown); stamina drains while sprinting (0.05/s after
-the 3 s spawn immunity, none while Invigorated), regenerates after a second and turns an
-exhausted sprint into walking for others; falls end in the role's `FallDamageSettings` damage and
-`FpcFallDamageMessage`. Simplifications: no `CharacterController` sweep (a linecast at the
-capsule's center), the height is taken from the client, SCP movement modules are not speed
-checked, inventory and effect speed/stamina modifiers other than Invigorated, the stamina config
-keys, jumping, crouch height and noclip permissions are not ported. Regenerate `roles.json`
+the 3 s spawn immunity, none while Invigorated, more with body armor and more still for
+civilians), regenerates after a second and turns an exhausted sprint into walking for others; the
+`[gameplay] stamina_balance_*` settings change it. Falls end in the role's `FallDamageSettings`
+damage and `FpcFallDamageMessage`. Simplifications: no `CharacterController` sweep (a linecast at
+the capsule's center), the height is taken from the client, SCP movement modules are not speed
+checked; firearm and other effect speed/stamina penalties, jumping, crouch height and noclip
+permissions are not ported. Regenerate `roles.json`
 (`extract.py ... identities`) for the speeds and fall damage settings. Console commands:
 `forcestart` (`fs`), `forcewave <ntf|chaos|ntf-mini|chaos-mini>`, `decontamination <force|disable|enable>`, `warhead <start|cancel>`, `forceclass <player> <role>` (player: connection or player id from
 `players`; role: name or number), `give <player> <item> [amount]` (item: `ItemType` name or

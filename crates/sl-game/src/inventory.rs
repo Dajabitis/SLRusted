@@ -296,7 +296,39 @@ pub struct ItemData {
     pub ammo: Vec<i32>,
     /// `BodyArmor`: helmet and vest efficacy.
     pub armor: HashMap<i32, (i32, i32)>,
+    /// `BodyArmor`: `_staminaUseMultiplier`, `_movementSpeedMultiplier` and
+    /// `CivilianClassDownsidesMultiplier`.
+    pub armor_mobility: HashMap<i32, ArmorMobility>,
     pub firearms: FirearmTemplates,
+}
+
+/// What a worn `BodyArmor` does to its wearer's movement.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArmorMobility {
+    pub stamina_use: f32,
+    pub movement_speed: f32,
+    pub civilian_downsides: f32,
+}
+
+impl ArmorMobility {
+    /// `ProcessMultiplier`: Class-D and scientists get the downside scaled.
+    fn process(&self, f: f32, civilian: bool) -> f32 {
+        if civilian {
+            (f - 1.0) * self.civilian_downsides + 1.0
+        } else {
+            f
+        }
+    }
+
+    /// `StaminaUsageMultiplier` and `MovementSpeedMultiplier` for a wearer of `team`.
+    pub fn multipliers(&self, team: u8) -> (f32, f32) {
+        let civilian =
+            team == crate::roles::team::CLASS_D || team == crate::roles::team::SCIENTISTS;
+        (
+            self.process(self.stamina_use, civilian),
+            self.process(self.movement_speed, civilian),
+        )
+    }
 }
 
 impl ItemData {
@@ -410,6 +442,16 @@ impl ItemData {
                 i.fields.get("VestEfficacy").and_then(|v| v.as_i64()),
             ) {
                 data.armor.insert(i.item_type, (h as i32, v as i32));
+                let field =
+                    |k: &str| i.fields.get(k).and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+                data.armor_mobility.insert(
+                    i.item_type,
+                    ArmorMobility {
+                        stamina_use: field("_staminaUseMultiplier"),
+                        movement_speed: field("_movementSpeedMultiplier"),
+                        civilian_downsides: field("CivilianClassDownsidesMultiplier"),
+                    },
+                );
             }
             for d in i.keycard_details.iter().flatten() {
                 if d.script.ends_with("PredefinedPermsDetail") {
@@ -641,6 +683,13 @@ impl Inventories {
             .into_iter()
             .find(|(_, t)| self.data.armor.contains_key(t))
     }
+    /// The worn armor's mobility modifiers (`Inventory.RefreshModifiers` with only armor
+    /// among the ported items having any).
+    pub fn armor_mobility(&self, conn: ConnectionId) -> Option<ArmorMobility> {
+        let (_, t) = self.worn_armor(conn)?;
+        self.data.armor_mobility.get(&t).copied()
+    }
+
     pub fn is_armor(&self, item_type: i32) -> bool {
         self.data.armor.contains_key(&item_type)
     }
@@ -1572,6 +1621,20 @@ impl Inventories {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn armor_downsides_are_scaled_for_civilians() {
+        // Heavy armor: 1.2 stamina use, 1.125 for civilians.
+        let heavy = ArmorMobility {
+            stamina_use: 1.2,
+            movement_speed: 1.0,
+            civilian_downsides: 1.125,
+        };
+        let (use_guard, speed) = heavy.multipliers(crate::roles::team::FOUNDATION_FORCES);
+        assert!((use_guard - 1.2).abs() < 1e-6 && speed == 1.0);
+        let (use_d, _) = heavy.multipliers(crate::roles::team::CLASS_D);
+        assert!((use_d - 1.225).abs() < 1e-6);
+    }
 
     #[test]
     fn keycard_levels() {

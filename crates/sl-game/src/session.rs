@@ -98,6 +98,8 @@ pub struct SessionConfig {
     pub keep_items_after_escaping: bool,
     pub cuffed_escape_changes_team: bool,
     pub allow_disarmed_interaction: bool,
+    /// `stamina_balance_*`.
+    pub stamina: crate::motor::StaminaSettings,
 }
 
 impl Default for SessionConfig {
@@ -113,6 +115,7 @@ impl Default for SessionConfig {
             keep_items_after_escaping: true,
             cuffed_escape_changes_team: true,
             allow_disarmed_interaction: false,
+            stamina: Default::default(),
         }
     }
 }
@@ -1939,7 +1942,8 @@ impl Session {
                 ..Default::default()
             };
             self.fpc.insert(conn, fpc);
-            self.motors.insert(conn, movement::Motor::new(r, now));
+            self.motors
+                .insert(conn, movement::Motor::new(r, &self.config.stamina, now));
         } else {
             self.fpc.remove(&conn);
             self.motors.remove(&conn);
