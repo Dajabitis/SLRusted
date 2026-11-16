@@ -1,11 +1,11 @@
-use mirror_proto::{NetworkWriter, pack};
+use mirror_proto::{NetworkWriter, message_id, pack};
 use sl_net::{ConnectionId, MirrorServer, server::RELIABLE, world::World};
 use sl_proto::Templates;
 
 use super::Session;
-use crate::damage::{DamageHandler, Kind, Outcome, armored, write_hitmarker};
+use crate::damage::{Attacker, DamageHandler, Kind, Outcome, armored, write_hitmarker};
 use crate::effects::Effect;
-use crate::geometry::{add, dot, euler, length, normalized, scale, sqr_distance, sub};
+use crate::geometry::{Vec3, add, dot, euler, length, normalized, scale, sqr_distance, sub};
 use crate::grenades::{Blast, Held, Projectile, Request};
 use crate::players::Players;
 use crate::roles::{is_enemy, is_human, is_scp};
@@ -268,14 +268,24 @@ impl Session {
             .get(projectile.owner)
             .filter(|p| p.net_id == projectile.attacker.net_id)
             .map(|_| projectile.owner);
-        let attacker_team = self.spawnpoints.team(projectile.attacker.role as i32);
-        let vest = attacker
-            .and_then(|c| self.inventories.as_ref()?.body_armor(c))
-            .map_or(0, |(_, vest)| vest);
-        let range = match &config.blast {
-            Blast::He(he) => he.radius,
-            Blast::Flash(flash) => flash.radius,
+        if let Blast::He(he) = &config.blast {
+            self.explode_blast(
+                he,
+                projectile.position,
+                attacker,
+                &projectile.attacker,
+                players,
+                world,
+                server,
+                now,
+            );
+            return;
+        }
+        let Blast::Flash(flash) = &config.blast else {
+            return;
         };
+        let attacker_team = self.spawnpoints.team(projectile.attacker.role as i32);
+        let range = flash.radius;
         let center = projectile.position;
         let candidates: Vec<_> = self
             .order
@@ -290,91 +300,31 @@ impl Session {
         let mut flash_hits = 0.0;
         for (conn, role) in candidates {
             let body = role.position;
-            match &config.blast {
-                Blast::He(he) => {
-                    if self
-                        .physics
-                        .as_ref()
-                        .is_some_and(|p| p.linecast(body, center, hit_blocker_mask(p)))
-                    {
-                        continue;
-                    }
-                    let delta = sub(body, center);
-                    let distance = length(delta);
-                    let mut damage = he.damage_at(distance);
-                    if is_scp(role.role) {
-                        damage *= he.scp_multiplier;
-                        let shield = self.health[&conn].hume_shield;
-                        damage = if damage * he.shield_multiplier < shield {
-                            damage * he.shield_multiplier
-                        } else {
-                            damage + shield / he.shield_multiplier
-                        };
-                    }
-                    if damage <= 0.0 {
-                        continue;
-                    }
-                    let force = add(
-                        scale(normalized(delta), he.force * (1.0 - distance / he.radius)),
-                        [0.0, he.lift, 0.0],
-                    );
-                    let handler = DamageHandler {
-                        attacker: Some(projectile.attacker.clone()),
-                        damage: armored(vest, damage, 50),
-                        kind: Kind::Explosion { force },
-                    };
-                    let (outcome, _) =
-                        self.deal_damage(conn, handler, attacker, players, world, server, now);
-                    if matches!(outcome, Outcome::Damaged { .. }) {
-                        for (effect, seconds) in he.effects_at(distance) {
-                            self.effects.enable(
-                                conn,
-                                effect,
-                                seconds,
-                                self.simulation_now,
-                                players,
-                                world,
-                            );
-                        }
-                    }
-                    if outcome != Outcome::Nothing
-                        && let Some(c) = attacker.filter(|&c| c != conn)
-                    {
-                        self.grenade_hitmarker(c, 1.0, server, now);
-                    }
+            {
+                if attacker == Some(conn)
+                    || (self.config.friendly_fire_multiplier <= 0.0
+                        && attacker_team.is_some_and(|t| !is_enemy(t, self.team_of(conn))))
+                {
+                    continue;
                 }
-                Blast::Flash(flash) => {
-                    if attacker == Some(conn)
-                        || (self.config.friendly_fire_multiplier <= 0.0
-                            && attacker_team.is_some_and(|t| !is_enemy(t, self.team_of(conn))))
-                    {
-                        continue;
+                let camera = self.camera(conn, &role);
+                if self
+                    .physics
+                    .as_ref()
+                    .is_some_and(|p| p.linecast(center, camera.position, flash.mask))
+                {
+                    continue;
+                }
+                let delta = sub(center, camera.position);
+                let facing = dot(camera.forward(), normalized(delta)) >= 0.5;
+                // The Surface room is on its own 100 m floor in the generated Facility.
+                let surface = (body[1] / 100.0).round_ties_even() == 3.0;
+                for (effect, seconds) in flash.effects_at(length(delta), facing, surface) {
+                    if effect == Effect::Flashed && seconds > 0.0 {
+                        flash_hits += 1.0;
                     }
-                    let camera = self.camera(conn, &role);
-                    if self
-                        .physics
-                        .as_ref()
-                        .is_some_and(|p| p.linecast(center, camera.position, flash.mask))
-                    {
-                        continue;
-                    }
-                    let delta = sub(center, camera.position);
-                    let facing = dot(camera.forward(), normalized(delta)) >= 0.5;
-                    // The Surface room is on its own 100 m floor in the generated Facility.
-                    let surface = (body[1] / 100.0).round_ties_even() == 3.0;
-                    for (effect, seconds) in flash.effects_at(length(delta), facing, surface) {
-                        if effect == Effect::Flashed && seconds > 0.0 {
-                            flash_hits += 1.0;
-                        }
-                        self.effects.enable(
-                            conn,
-                            effect,
-                            seconds,
-                            self.simulation_now,
-                            players,
-                            world,
-                        );
-                    }
+                    self.effects
+                        .enable(conn, effect, seconds, self.simulation_now, players, world);
                 }
             }
         }
@@ -383,6 +333,124 @@ impl Session {
         {
             self.grenade_hitmarker(conn, flash_hits, server, now);
         }
+    }
+
+    /// `ExplosionGrenade.Explode` with HE settings: the damage, the throw force and the timed
+    /// effects for everyone near `center` with line of sight.
+    #[allow(clippy::too_many_arguments)]
+    fn explode_blast(
+        &mut self,
+        he: &crate::grenades::He,
+        center: Vec3,
+        attacker: Option<ConnectionId>,
+        attacker_role: &Attacker,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let vest = attacker
+            .and_then(|c| self.inventories.as_ref()?.body_armor(c))
+            .map_or(0, |(_, vest)| vest);
+        let candidates: Vec<_> = self
+            .order
+            .iter()
+            .filter_map(|&conn| {
+                let role = *self.roles.get(&conn)?;
+                (self.health.contains_key(&conn)
+                    && sqr_distance(role.position, center) <= he.radius * he.radius)
+                    .then_some((conn, role))
+            })
+            .collect();
+        for (conn, role) in candidates {
+            let body = role.position;
+            if self
+                .physics
+                .as_ref()
+                .is_some_and(|p| p.linecast(body, center, hit_blocker_mask(p)))
+            {
+                continue;
+            }
+            let delta = sub(body, center);
+            let distance = length(delta);
+            let mut damage = he.damage_at(distance);
+            if is_scp(role.role) {
+                damage *= he.scp_multiplier;
+                let shield = self.health[&conn].hume_shield;
+                damage = if damage * he.shield_multiplier < shield {
+                    damage * he.shield_multiplier
+                } else {
+                    damage + shield / he.shield_multiplier
+                };
+            }
+            if damage <= 0.0 {
+                continue;
+            }
+            let force = add(
+                scale(normalized(delta), he.force * (1.0 - distance / he.radius)),
+                [0.0, he.lift, 0.0],
+            );
+            let handler = DamageHandler {
+                attacker: Some(attacker_role.clone()),
+                damage: armored(vest, damage, 50),
+                kind: Kind::Explosion { force },
+            };
+            let (outcome, _) =
+                self.deal_damage(conn, handler, attacker, players, world, server, now);
+            if matches!(outcome, Outcome::Damaged { .. }) {
+                for (effect, seconds) in he.effects_at(distance) {
+                    self.effects
+                        .enable(conn, effect, seconds, self.simulation_now, players, world);
+                }
+            }
+            if outcome != Outcome::Nothing
+                && let Some(c) = attacker.filter(|&c| c != conn)
+            {
+                self.grenade_hitmarker(c, 1.0, server, now);
+            }
+        }
+    }
+
+    /// `ExplosionUtils.ServerExplode(position, footprint, ExplosionType.Cola)`: the HE
+    /// grenade's settings explode at `position` with the drinker as the attacker.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn explode_cola(
+        &mut self,
+        position: Vec3,
+        owner: ConnectionId,
+        attacker: &Attacker,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let Some(config) = self
+            .grenades
+            .configs
+            .get(&crate::inventory::item::GRENADE_HE)
+            .cloned()
+        else {
+            return;
+        };
+        let Blast::He(he) = &config.blast else {
+            return;
+        };
+        // ExplosionUtils.ServerSpawnEffect: the clients play the explosion effects.
+        let mut w = NetworkWriter::new();
+        w.write_u8(crate::inventory::item::GRENADE_HE as u8);
+        self.waypoints.relative(position).write(&mut w);
+        let message = pack(message_id(crate::grenades::EXPLOSION), w.as_bytes());
+        self.broadcast_grenade(&message, server, now);
+        self.explode_blast(
+            he,
+            position,
+            Some(owner),
+            attacker,
+            players,
+            world,
+            server,
+            now,
+        );
     }
 
     fn grenade_hitmarker(

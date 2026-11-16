@@ -70,6 +70,7 @@ const POSITION_OVERRIDE: &str =
 const HISTORY_SECONDS: f64 = 1.0;
 
 pub mod admin;
+pub mod cola;
 mod deadman;
 mod decontamination;
 mod disarming;
@@ -192,6 +193,8 @@ pub struct Session {
     medicines: crate::medicines::Medicines,
     effects: Effects,
     grenades: Grenades,
+    /// The cola state: conflict explosions on their timers and the previous tick positions.
+    cola: cola::Colas,
     spectating: spectating::Spectating,
     disarming: crate::disarming::Disarming,
     voice: Voice,
@@ -320,6 +323,7 @@ impl Session {
             medicines: Default::default(),
             effects: Effects::default(),
             grenades: Grenades::default(),
+            cola: cola::Colas::default(),
             spectating: Default::default(),
             disarming: Default::default(),
             voice: Voice::default(),
@@ -1083,7 +1087,9 @@ impl Session {
                         inv.use_lock(s, Some(true));
                     }
                     self.effects.use_medicine(c, item, players, world);
-                    if item == crate::inventory::item::ADRENALINE {
+                    if Self::cola_effect(item).is_some() {
+                        self.activate_cola(c, item, players, world);
+                    } else if item == crate::inventory::item::ADRENALINE {
                         self.effects.enable(
                             c,
                             Status::Invigorated,
@@ -1709,6 +1715,35 @@ impl Session {
         log
     }
 
+    /// `TickingEffectBase.OnEffectUpdate`: every effect whose tick is due, dispatched to the
+    /// code that owns it.
+    fn update_effect_ticks(
+        &mut self,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+        simulation_now: f64,
+    ) {
+        for (conn, effect, ticks) in self.effects.take_ticks(simulation_now) {
+            match effect {
+                Status::Decontaminating => {
+                    // Decontaminating.OnTick: a tenth of the max health, 5 more every tick.
+                    let Some(max) = self.health.get(&conn).map(|h| h.max_health) else {
+                        continue;
+                    };
+                    let damage = max / 10.0 + 5.0 * ticks as f32;
+                    let handler = DamageHandler::universal(damage, translation::DECONTAMINATION);
+                    self.deal_damage(conn, handler, None, players, world, server, now);
+                }
+                Status::Scp207 | Status::AntiScp207 => {
+                    self.cola_tick(conn, effect, players, world, server, now);
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// The frame update: role packs for players who just started, and the lobby.
     /// `ready_clients` are the eligible players with their user ids, in join order.
     pub fn update(
@@ -1781,6 +1816,7 @@ impl Session {
         }
         self.effects.advance(simulation_now, players, world);
         logs.extend(self.update_decontamination(players, world, server, now, simulation_now));
+        self.update_effect_ticks(players, world, server, now, simulation_now);
         logs.extend(self.update_warhead(players, world, server, now));
         self.update_medicines(
             players,
@@ -1790,6 +1826,7 @@ impl Session {
             simulation_now,
             simulation_dt as f32,
         );
+        self.update_cola(players, world, server, now, simulation_now);
         let wall_dt = self
             .last_update
             .map_or(0.0, |previous| (now - previous).max(0.0));

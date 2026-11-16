@@ -107,6 +107,10 @@ fn medicine_effects(item_type: i32) -> Option<MedicineEffects> {
         item::MEDKIT => (65.0, 0.0, None),
         // Scp500: ServerHeal(100), then 100 over 10 s.
         item::SCP500 => (100.0, 0.0, Some((10.0, 100.0))),
+        // Scp207.InstantHealth: ServerHeal(30); the session handles the effect stacks.
+        item::SCP207 => (30.0, 0.0, None),
+        // AntiScp207: no instant heal; the session handles the effect stacks.
+        item::ANTI_SCP207 => (0.0, 0.0, None),
         // Painkillers: 50 over 15 s.
         item::PAINKILLERS => (0.0, 0.0, Some((15.0, 50.0))),
         // Adrenaline: 40 AHP. Session handles stamina and Invigorated.

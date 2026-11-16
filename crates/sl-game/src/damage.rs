@@ -40,6 +40,7 @@ pub mod translation {
     pub const UNKNOWN: u8 = 3;
     pub const FALLDOWN: u8 = 6;
     pub const DECONTAMINATION: u8 = 8;
+    pub const SCP207: u8 = 10;
     pub const SCP173: u8 = 16;
     pub const POCKET_DECAY: u8 = 7;
 }
@@ -227,6 +228,9 @@ struct AhpProcess {
     decay: f32,
     efficacy: f32,
     sustain: f32,
+    /// `AhpProcess.Persistant`: kept even while its amount is 0 (the anti-cola's growing
+    /// process starts at 0).
+    persistant: bool,
 }
 
 impl Ahp {
@@ -250,7 +254,34 @@ impl Ahp {
 
     /// `ServerAddProcess(amount)`: up to the max, decaying 1.2 per second, absorbing 70%.
     pub fn add(&mut self, amount: f32) {
-        self.add_process(amount, Self::DEFAULT_MAX, 1.2, 0.7, 0.0);
+        self.add_process(amount, Self::DEFAULT_MAX, 1.2, 0.7, 0.0, false);
+    }
+
+    /// `AntiScp207.OnTick`: the persistent cola process grows at the heal rate only while
+    /// the health is full (`grow`); the game holds its decay at 0 while healing the health.
+    pub(crate) fn update_cola(&mut self, heal_rate: f32, grow: bool) {
+        match self
+            .processes
+            .iter_mut()
+            .find(|p| p.persistant && p.decay <= 0.0)
+        {
+            Some(p) => p.decay = if grow { -heal_rate } else { 0.0 },
+            None if grow => {
+                self.add_process(0.0, Self::DEFAULT_MAX, -heal_rate, 0.7, 0.0, true);
+            }
+            None => {}
+        }
+    }
+
+    /// `AntiScp207.Disabled`: its process decays at 1 per second again and goes.
+    pub(crate) fn stop_cola(&mut self) {
+        if let Some(p) = self
+            .processes
+            .iter_mut()
+            .find(|p| p.persistant && p.decay <= 0.0)
+        {
+            p.decay = 1.0;
+        }
     }
 
     fn add_process(
@@ -260,6 +291,7 @@ impl Ahp {
         decay: f32,
         efficacy: f32,
         sustain: f32,
+        persistant: bool,
     ) {
         let total: f32 = self.processes.iter().map(|p| p.amount).sum();
         let over = total + amount - self.processes.iter().fold(limit, |m, p| m.max(p.limit));
@@ -272,6 +304,7 @@ impl Ahp {
             decay,
             efficacy,
             sustain,
+            persistant,
         };
         let at = self
             .processes
@@ -308,7 +341,8 @@ impl Ahp {
                 p.amount = (p.amount - p.decay * dt).clamp(0.0, p.limit);
             }
         }
-        self.processes.retain(|p| p.amount > 0.0 || p.sustain > 0.0);
+        self.processes
+            .retain(|p| p.amount > 0.0 || p.sustain > 0.0 || p.persistant);
     }
 
     pub fn is_active(&self) -> bool {

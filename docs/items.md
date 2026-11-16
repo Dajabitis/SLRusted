@@ -22,6 +22,8 @@ tools/asset-extract/.venv/Scripts/python tools/asset-extract/extract.py <SCPSL_D
 | Painkillers | Server-timed activation/cancel/consumption and asset-curve regeneration (50 HP over approximately 15 s), cures Concussed. |
 | SCP-500 | Pickup/drop, server-timed activation/cancel/consumption, immediate 100 HP healing and asset-curve regeneration (100 HP over approximately 10 s), cures Burned, Concussed and Deafened. |
 | Adrenaline | 40 AHP, full stamina, eight seconds of Invigorated and cures Concussed. |
+| SCP-207 | Pickup/drop, server-timed consumption, 30 HP and full stamina on activation, four intensities with the extracted stack damage and movement multipliers, no sprint stamina cost, SCP-500 cure. Mixing it with Anti-SCP-207 disables the fresh drink and explodes the drinker after 1.05 s. |
+| Anti-SCP-207 | Pickup/drop, server-timed consumption, the extracted stack healing at full or missing health and the growing persistent AHP process once full, speed penalty, SCP-500 cure. The damage modifier (death save, tesla immunity) and the `Vitality` override are not ported. |
 | HE and flashbang | Pin, weak/full throw, cancel, drop after pin pull, synchronized fuse and motion, blast cover, damage and timed effects. |
 
 Search reservations, distance/role checks and cancellation apply to supported pickups.
@@ -33,8 +35,9 @@ Supported equipment keeps its serial when dropped on death or recovered after es
   mechanics for SCP-018, SCP-2176, snowballs and coal.
 - Revolver, shotgun, Particle Disruptor and SCP-127 action/ammo/hitreg/state machines.
 - Micro HID, Jailbird, Marshmallow and SCP-1509 charge, attacks, effects and network state.
-- SCP-207/Anti-SCP-207, SCP-268, SCP-1853,
-  SCP-1576, SCP-244, SCP-1344 and SCP-021-J use, cooldowns and effects.
+- SCP-268, SCP-1853, SCP-1576, SCP-244, SCP-1344 and SCP-021-J use, cooldowns and effects.
+- Anti-SCP-207's damage modifier (the death save and tesla immunity) and the `Vitality`
+  movement override.
 - SCP-330 candy state, selection and candy effects; seasonal/special/debug item behaviors.
 - Remaining status effects and cures, wearable combinations beyond armor,
   armor movement/stamina modifiers.

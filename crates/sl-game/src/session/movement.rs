@@ -119,20 +119,18 @@ impl Session {
         };
         let active_time = now - self.role_started_at.get(&conn).copied().unwrap_or(now);
         // Inventory.StaminaUsageMultiplier and MovementSpeedMultiplier: body armor (firearm
-        // penalties are not ported); Invigorated is the only IStaminaModifier effect ported.
+        // penalties are not ported), Invigorated and Scp207 (StaminaUsageMultiplier 0).
         let (armor_use, armor_speed) = self
             .inventories
             .as_ref()
             .and_then(|i| i.armor_mobility(conn))
             .map_or((1.0, 1.0), |a| a.multipliers(self.team_of(conn) as u8));
-        let usage = if self
+        let uses_stamina = !self
             .effects
             .active(conn, Status::Invigorated, self.simulation_now)
-        {
-            0.0
-        } else {
-            armor_use
-        };
+            && self.effects.intensity(conn, Status::Scp207) == 0;
+        let usage = if uses_stamina { armor_use } else { 0.0 };
+        let cola_speed = self.cola_speed_multiplier(conn, players);
         let scp173 = self
             .scp173
             .get(&conn)
@@ -184,7 +182,7 @@ impl Session {
                     let result = follow(
                         position,
                         target,
-                        role_speed * armor_speed,
+                        role_speed * armor_speed * cola_speed,
                         limit,
                         dt,
                         |from, to| {
