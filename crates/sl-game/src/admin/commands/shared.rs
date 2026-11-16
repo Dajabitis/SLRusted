@@ -1,0 +1,1008 @@
+//! `CommandSystem.Commands.Shared` and `CommandSystem.Commands.Console`: the commands the
+//! Remote Admin, the server console and the game console share, and the console-only ones.
+//!
+//! Not ported: `QueryCommand` (needs the query server wired to commands), `IpCommand` (asks
+//! the Central Server), `RedirectCommand`, `Subscribe`/`Unsubscribe` (server log live feed),
+//! `HttpInfoCommand`, `DisconnectCommand` and the client-only debug commands.
+
+use sl_admin::PermissionsHandler;
+use sl_admin::config_file::GAME_VERSION;
+use sl_admin::logs::{LogType, Module};
+use sl_admin::permissions::{PERMISSION_CODES, perm, permission_type, permission_type_color};
+
+use super::Entry;
+use crate::admin::command::{CommandDef, Outcome, Registry};
+use crate::admin::{Ctx, NextRoundAction, Sender, roles};
+use crate::roles::{role, role_name};
+
+pub fn commands() -> Vec<Entry> {
+    vec![
+        Entry::new(
+            "HelloCommand",
+            CommandDef::new("hello", "Hi!", hello),
+        ),
+        Entry::new(
+            "ForceStartCommand",
+            CommandDef::new("forcestart", "Forces the round to start.", force_start)
+                .aliases(&["fs", "rs", "start", "roundstart"]),
+        ),
+        Entry::new(
+            "HelpCommand",
+            CommandDef::new(
+                "help",
+                "Returns all commands with their descriptions and aliases or displays help for specified command.",
+                help,
+            )
+            .usage(&["Command (Optional)"]),
+        ),
+        Entry::new(
+            "PlayersCommand",
+            CommandDef::new("players", "Displays a list of all players.", players)
+                .aliases(&["pl", "list"]),
+        ),
+        Entry::new(
+            "QuitCommand",
+            CommandDef::new("quit", "Quit the game.", quit).aliases(&["exit", "stop"]),
+        ),
+        Entry::new(
+            "NextRoundCommand",
+            CommandDef::new(
+                "nextround",
+                "Manages server behavior when the current round ends.",
+                next_round,
+            )
+            .aliases(&["nr"]),
+        ),
+        Entry::new(
+            "RestartNextRoundCommand",
+            CommandDef::new(
+                "restartnextround",
+                "Restarts the server after the current round is finished.",
+                restart_next_round,
+            )
+            .aliases(&["rnr"]),
+        ),
+        Entry::new(
+            "StopNextRoundCommand",
+            CommandDef::new(
+                "stopnextround",
+                "Stops the server after the next round.",
+                stop_next_round,
+            )
+            .aliases(&["snr"])
+            .usage(&["Port number to redirect players (Optional)"]),
+        ),
+        Entry::new(
+            "SoftRestartCommand",
+            CommandDef::new(
+                "softrestart",
+                "Restarts the server, but tells all the players to reconnect after the restart.",
+                soft_restart,
+            )
+            .aliases(&["srestart", "sr"]),
+        ),
+        Entry::new(
+            "UptimeRoundsCommand",
+            CommandDef::new("uptime", "Displays the uptime of the game.", uptime)
+                .aliases(&["rounds"]),
+        ),
+        Entry::new(
+            "TpsCommand",
+            CommandDef::new(
+                "tps",
+                "Returns information about server current tps / max tps",
+                tps,
+            ),
+        ),
+        Entry::new(
+            "EchoCommand",
+            CommandDef::new("echo", "Echoes the input back to the sender.", echo).hidden(),
+        ),
+        Entry::new(
+            "NoopCommand",
+            CommandDef::new(
+                "noop",
+                "Technical command that doesn't do anything (noop = no operation).",
+                noop,
+            )
+            .hidden(),
+        ),
+        Entry::new(
+            "BuildInfoCommand",
+            CommandDef::new(
+                "buildinfo",
+                "Displays information about the current build.",
+                build_info,
+            )
+            .aliases(&["v", "ver", "version"]),
+        ),
+        Entry::new(
+            "ContactCommand",
+            CommandDef::new(
+                "contact",
+                "Return the contact email address of the server.",
+                contact,
+            ),
+        ),
+        Entry::new(
+            "Shared.SrvCfgCommand",
+            CommandDef::new("srvcfg", "Displays the server config.", srvcfg),
+        ),
+        Entry::new(
+            "Console.SrvCfgCommand",
+            CommandDef::new("srvcfg", "Displays the server config.", srvcfg),
+        ),
+        Entry::new(
+            "ConfigCommand",
+            CommandDef::new(
+                "config",
+                "Allows for config debugging and reloading",
+                config,
+            )
+            .aliases(&["cfg"])
+            .usage(&["Reload/Path/Value/Open"])
+            .subcommands(config_subcommands),
+        ),
+        Entry::new(
+            "RefreshCommandsCommand",
+            CommandDef::new("refreshcommands", "Reloads all commands.", refresh_commands),
+        ),
+        Entry::new(
+            "PermCommand",
+            CommandDef::new("perm", "Lists your permissions.", perm_command),
+        ),
+        Entry::new(
+            "GroupsCommand",
+            CommandDef::new("groups", "Lists all defined server groups.", groups),
+        ),
+        Entry::new(
+            "HideTagCommand",
+            CommandDef::new("hidetag", "Hides your tag.", hide_tag).aliases(&["htag", "ht"]),
+        ),
+        Entry::new(
+            "ShowTagCommand",
+            CommandDef::new("showtag", "Shows your local tag.", show_tag)
+                .aliases(&["tag", "stag", "st", "sh"]),
+        ),
+        Entry::new(
+            "GlobalTagCommand",
+            CommandDef::new("globaltag", "Shows your global tag.", global_tag)
+                .aliases(&["gtag", "gtg", "gt"]),
+        ),
+        Entry::new(
+            "SeedCommand",
+            CommandDef::new("seed", "Displays the seed for the current round.", seed),
+        ),
+        Entry::new(
+            "ItemListCommand",
+            CommandDef::new("itemlist", "Displays a list of items.", item_list),
+        ),
+        Entry::new(
+            "RoleListCommand",
+            CommandDef::new("rolelist", "Display a list of roles.", role_list),
+        ),
+        Entry::new(
+            "IdleCommand",
+            CommandDef::new("idle", "Controls server idle mode", idle)
+                .aliases(&["i"])
+                .usage(&["Enable/Disable/ForceEnable (Optional)"]),
+        ),
+        Entry::new(
+            "ArgsCommand",
+            CommandDef::new("args", "Prints all startup args", args),
+        ),
+        Entry::new(
+            "LennyCommand",
+            CommandDef::new("lenny", "( \u{0361}° \u{035c}ʖ \u{0361}°)", lenny).hidden(),
+        ),
+        Entry::new(
+            "SLRusted.GiveCardCommand",
+            CommandDef::new(
+                "givecard",
+                "Gives a custom keycard described by a JSON file (SLRusted; CustomKeycardCommand is not ported).",
+                give_card,
+            )
+            .usage(&["PlayerId", "ItemType", "settings.json"]),
+        ),
+        Entry::new(
+            "SLRusted.TeleportCommand",
+            CommandDef::new(
+                "tp",
+                "Teleports a player to a position (SLRusted).",
+                teleport,
+            )
+            .usage(&["PlayerId", "X", "Y", "Z"]),
+        ),
+        Entry::new(
+            "SLRusted.DecontaminationTimeCommand",
+            CommandDef::new(
+                "decontime",
+                "Sets the LCZ decontamination time offset in seconds (SLRusted).",
+                decontamination_time,
+            )
+            .usage(&["Seconds"]),
+        ),
+        Entry::new(
+            "Console.RoundRestartCommand",
+            CommandDef::new("roundrestart", "Restarts the round.", round_restart)
+                .aliases(&["rr", "restart"]),
+        ),
+    ]
+}
+
+/// `HelloCommand`.
+fn hello(_: &[&str], _: &Sender, _: &mut Ctx) -> Outcome {
+    (true, "Hello World!".to_owned())
+}
+
+/// `ForceStartCommand`.
+fn force_start(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::ROUND_EVENTS) {
+        return (false, e);
+    }
+    if ctx.session.round.started() {
+        return (
+            false,
+            "This command can only be ran while in the lobby.".to_owned(),
+        );
+    }
+    let forced = ctx.session.force_start(ctx.world);
+    if forced {
+        let text = format!("{} forced round start.", ctx.log_name(sender));
+        ctx.server_log(
+            Module::Administrative,
+            &text,
+            LogType::RemoteAdminActivityGameChanging,
+        );
+    }
+    (
+        forced,
+        if forced {
+            "Done! Forced round start."
+        } else {
+            "Failed to force start."
+        }
+        .to_owned(),
+    )
+}
+
+/// `HelpCommand.GetCommandList`: visible commands with descriptions and aliases.
+fn command_list(registry: &Registry, header: &str) -> String {
+    let mut out = header.to_owned();
+    for c in registry.all().iter().filter(|c| !c.hidden) {
+        out.push('\n');
+        out.push_str(c.name);
+        out.push_str(" - ");
+        out.push_str(c.description);
+        if !c.aliases.is_empty() {
+            out.push_str(" - Aliases: ");
+            out.push_str(&c.aliases.join(", "));
+        }
+    }
+    out
+}
+
+/// `HelpCommand`: the handler it runs in, or one command (following subcommands).
+fn help(args: &[&str], _: &Sender, ctx: &mut Ctx) -> Outcome {
+    let registry = ctx.handlers.get(ctx.handler);
+    let Some(first) = args.first() else {
+        return (true, command_list(registry, "Command list:"));
+    };
+    let Some(mut command) = registry.get(first).copied() else {
+        return (false, format!("Help for {first} isn't available!"));
+    };
+    let mut name = command.name.to_owned();
+    let mut rest = &args[1..];
+    while let (Some(next), Some(subs)) = (rest.first(), command.subcommands) {
+        let Some(sub) = subs().get(next).copied() else {
+            break;
+        };
+        rest = &rest[1..];
+        command = sub;
+        name = format!("{name} {}", sub.name);
+    }
+    let mut response = format!("{name} - {}", command.description);
+    if !command.aliases.is_empty() {
+        response.push_str("\nAliases: ");
+        response.push_str(&command.aliases.join(", "));
+    }
+    if let Some(subs) = command.subcommands {
+        response.push_str(&command_list(&subs(), "\nSubcommand list:"));
+    }
+    (true, response)
+}
+
+/// `PlayersCommand`.
+fn players(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::PLAYER_SENSITIVE_DATA_ACCESS) {
+        return (false, e);
+    }
+    let mut out = format!(
+        "<color=cyan>List of players ({}):</color>\n",
+        ctx.join_order.len()
+    );
+    for &conn in ctx.join_order {
+        let nickname = ctx.session.nickname(conn).unwrap_or("(no nickname)");
+        let user_id = ctx.auth.user_id(conn).unwrap_or("(no UserID)");
+        let id = ctx.player_id(conn).unwrap_or_default();
+        out.push_str(&format!("- {nickname}: {user_id} [{id}]\n"));
+    }
+    (true, out)
+}
+
+/// `QuitCommand`. A player has to confirm with `-y`.
+fn quit(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if matches!(sender, Sender::Player(_))
+        && !args.first().is_some_and(|a| a.eq_ignore_ascii_case("-y"))
+    {
+        return (
+            false,
+            "[WARNING] This command stops the entire server. It doesn't disconnect you from the server.\nTo confirm server shutdown add \"-y\" argument.".to_owned(),
+        );
+    }
+    if let Err(e) = ctx.check_permission(sender, perm::SERVER_CONSOLE_COMMANDS) {
+        return (false, e);
+    }
+    let text = format!("{} stopped the server.", ctx.log_name(sender));
+    ctx.server_log(
+        Module::Administrative,
+        &text,
+        LogType::RemoteAdminActivityGameChanging,
+    );
+    ctx.requests.shutdown = true;
+    (true, "<size=50>GOODBYE!</size>".to_owned())
+}
+
+/// The `StopNextRound` state after this query's requests.
+fn pending_next_round(ctx: &Ctx) -> NextRoundAction {
+    ctx.requests.next_round.unwrap_or(ctx.info.next_round)
+}
+
+fn pending_redirect_port(ctx: &Ctx) -> u16 {
+    ctx.requests.redirect_port.unwrap_or(ctx.info.redirect_port)
+}
+
+/// `NextRoundCommand`.
+fn next_round(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::SERVER_CONSOLE_COMMANDS) {
+        return (false, e);
+    }
+    let port = pending_redirect_port(ctx);
+    let response = match pending_next_round(ctx) {
+        NextRoundAction::Restart => "Server will RESTART.".to_owned(),
+        NextRoundAction::Shutdown if port != 0 => {
+            format!("Server will SHUTDOWN and all players will be redirected to port {port}.")
+        }
+        NextRoundAction::Shutdown => "Server will SHUTDOWN.".to_owned(),
+        NextRoundAction::DoNothing => "Round will normally restart.".to_owned(),
+    };
+    (true, response)
+}
+
+fn log_game_changing(ctx: &mut Ctx, text: &str) {
+    ctx.server_log(
+        Module::Administrative,
+        text,
+        LogType::RemoteAdminActivityGameChanging,
+    );
+}
+
+/// `RestartNextRoundCommand`: toggles a restart after the round.
+fn restart_next_round(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::SERVER_CONSOLE_COMMANDS) {
+        return (false, e);
+    }
+    let name = ctx.log_name(sender);
+    if pending_next_round(ctx) == NextRoundAction::Restart {
+        log_game_changing(
+            ctx,
+            &format!("{name} canceled server restart after the round end."),
+        );
+        ctx.requests.next_round = Some(NextRoundAction::DoNothing);
+        (true, "Server WON'T restart after next round.".to_owned())
+    } else {
+        log_game_changing(
+            ctx,
+            &format!("{name} scheduled server restart after the round end."),
+        );
+        ctx.requests.next_round = Some(NextRoundAction::Restart);
+        (true, "Server WILL restart after next round.".to_owned())
+    }
+}
+
+/// `StopNextRoundCommand`: toggles a shutdown after the round, optionally redirecting the
+/// players to another port.
+fn stop_next_round(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::SERVER_CONSOLE_COMMANDS) {
+        return (false, e);
+    }
+    let name = ctx.log_name(sender);
+    if let Some(arg) = args.first() {
+        let Ok(port) = arg.parse::<u16>() else {
+            return (
+                false,
+                "First argument, if set, must be a valid port number.".to_owned(),
+            );
+        };
+        if port == pending_redirect_port(ctx) {
+            return (
+                true,
+                format!("Server is already set to redirect players to port {port}."),
+            );
+        }
+        log_game_changing(
+            ctx,
+            &format!("{name} set the server shutdown redirection port to {port}."),
+        );
+        ctx.requests.redirect_port = Some(port);
+    } else if pending_redirect_port(ctx) != 0 {
+        log_game_changing(
+            ctx,
+            &format!("{name} cleared the server shutdown redirection port."),
+        );
+        ctx.requests.redirect_port = Some(0);
+    }
+    let port = pending_redirect_port(ctx);
+    if pending_next_round(ctx) == NextRoundAction::Shutdown && port == 0 {
+        log_game_changing(
+            ctx,
+            &format!("{name} canceled server stop after the round end."),
+        );
+        ctx.requests.next_round = Some(NextRoundAction::DoNothing);
+        (true, "Server WON'T stop after next round.".to_owned())
+    } else {
+        log_game_changing(
+            ctx,
+            &format!("{name} scheduled server stop after the round end."),
+        );
+        ctx.requests.next_round = Some(NextRoundAction::Shutdown);
+        let redirect = if port == 0 {
+            String::new()
+        } else {
+            format!(" and players will be redirected to port {port}")
+        };
+        (
+            true,
+            format!("Server WILL stop after next round{redirect}."),
+        )
+    }
+}
+
+/// `SoftRestartCommand`: restart now, players reconnect.
+fn soft_restart(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::SERVER_CONSOLE_COMMANDS) {
+        return (false, e);
+    }
+    let text = format!("{} performed a soft server restart.", ctx.log_name(sender));
+    log_game_changing(ctx, &text);
+    ctx.requests.next_round = Some(NextRoundAction::Restart);
+    ctx.requests.restart_round = true;
+    (
+        true,
+        "Server will softly restart in a couple of seconds.".to_owned(),
+    )
+}
+
+/// `UptimeRoundsCommand`.
+fn uptime(_: &[&str], _: &Sender, ctx: &mut Ctx) -> Outcome {
+    (
+        true,
+        format!(
+            "Server uptime: {} seconds, {} rounds.",
+            crate::admin::text::format_float(ctx.info.started.elapsed().as_secs_f32()),
+            ctx.info.rounds
+        ),
+    )
+}
+
+/// `TpsCommand`.
+fn tps(_: &[&str], _: &Sender, ctx: &mut Ctx) -> Outcome {
+    (
+        true,
+        format!("TPS: {}/{}", ctx.info.tps.round(), ctx.info.tickrate),
+    )
+}
+
+/// `EchoCommand`: Remote Admin users only.
+fn echo(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Sender::Player(conn) = sender
+        && !ctx.roles.get(*conn).is_some_and(|p| p.remote_admin)
+    {
+        return (
+            false,
+            "You don't have permissions to use this command!".to_owned(),
+        );
+    }
+    (true, format!("Echo response: {}", args.join(" ")))
+}
+
+/// `NoopCommand`: no response.
+fn noop(_: &[&str], _: &Sender, _: &mut Ctx) -> Outcome {
+    (true, String::new())
+}
+
+/// `BuildInfoCommand.BuildInfoString` with the 14.2.9 release values (`GameCore.Version`).
+fn build_info(_: &[&str], _: &Sender, _: &mut Ctx) -> Outcome {
+    (
+        true,
+        format!(
+            "Build info:\nGame version: {GAME_VERSION}\nPreauth version: {GAME_VERSION}\nBackward compatibility: False\nBuild timestamp: 2026-11-04 22:12:14Z\nBuild type: Release\nHoliday type: None\nAlways accept release builds: False\nBuild GUID: (none, SLRusted {})\nUnity version: 6000.0.43f1\n\nPrivate beta: False\nPublic beta: False\nRelease candidate: False\nStreaming allowed: True\nHeadless: True\nModded: True\nMod Description:\nSLRusted, a Rust port of the dedicated server",
+            env!("CARGO_PKG_VERSION")
+        ),
+    )
+}
+
+/// `ContactCommand`.
+fn contact(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Sender::Player(conn) = sender
+        && !ctx.roles.get(*conn).is_some_and(|p| p.remote_admin)
+    {
+        return (
+            false,
+            "You don't have permissions to execute this command.".to_owned(),
+        );
+    }
+    (
+        true,
+        format!("Contact email address: {}", ctx.info.contact_email),
+    )
+}
+
+fn yes_no(b: bool) -> &'static str {
+    if b { "True" } else { "False" }
+}
+
+/// `Shared.SrvCfgCommand` (and `Console.SrvCfgCommand`, which runs `.srvcfg` locally): the
+/// extended view for the console and for players with `ServerConsoleCommands` or
+/// `ServerConfigs`.
+fn srvcfg(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    let info = ctx.info;
+    let extended = match sender {
+        Sender::Console => true,
+        Sender::Player(_) => PermissionsHandler::is_permitted(
+            ctx.permissions(sender),
+            perm::SERVER_CONSOLE_COMMANDS | perm::SERVER_CONFIGS,
+        ),
+    };
+    let password = yes_no(ctx.data.permissions.override_enabled());
+    let friendly_fire = yes_no(ctx.session.config.friendly_fire_multiplier > 0.0);
+    let online = yes_no(info.online);
+    let whitelist = yes_no(info.whitelist);
+    let mut out = String::new();
+    if extended {
+        out.push_str("Extended server configuration:\n");
+        out.push_str(&format!("Server name: {}\n", info.server_name));
+        out.push_str(&format!("Server IP: {}\n", info.ip));
+        out.push_str(&format!("Current Server IP: {}\n", info.ip));
+        out.push_str(&format!("Server port: {}\n", info.port));
+        out.push_str("Server pastebin ID: \n");
+        out.push_str(&format!("Server max players: {}\n", info.max_players));
+        out.push_str(&format!("Online mode: {online}\n"));
+        out.push_str(&format!("RA password authentication: {password}\n"));
+        out.push_str("IP banning: True\n");
+        out.push_str(&format!("Whitelist: {whitelist}\n"));
+        out.push_str("Query status: False with port shift 0\n");
+        out.push_str(&format!("Friendly fire: {friendly_fire}\n"));
+        out.push_str(&format!("Map seed: {}\n", info.config_seed));
+    } else {
+        out.push_str("Basic server configuration:\n");
+        out.push_str(&format!("Server name: {}\n", info.server_name));
+        out.push_str("Server pastebin ID: \n");
+        out.push_str(&format!("Server max players: {}\n", info.max_players));
+        out.push_str(&format!("RA password authentication: {password}\n"));
+        out.push_str(&format!("Online mode: {online}\n"));
+        out.push_str(&format!("Whitelist: {whitelist}\n"));
+        out.push_str(&format!("Friendly fire: {friendly_fire}\n"));
+    }
+    (true, out)
+}
+
+fn config_subcommands() -> Registry {
+    Registry::of([
+        CommandDef::new("reload", "Reloads the games config", config_reload).aliases(&["r", "rld"]),
+    ])
+}
+
+/// `ConfigCommand` (`Open`, `Path` and `Value` are not ported: the game config is
+/// `slrusted.toml`).
+fn config(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    config_subcommands().execute_parent(args, sender, ctx, |_, _, _| {
+        (
+            false,
+            "Please specify a valid subcommand! The valid commands are: Reload/Path/Value/Open."
+                .to_owned(),
+        )
+    })
+}
+
+/// `ConfigCommand.ReloadCommand`: the Remote Admin config and the lists (`slrusted.toml` is
+/// read at startup only).
+fn config_reload(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::SERVER_CONFIGS) {
+        return (false, e);
+    }
+    let text = format!(
+        "{} reloaded configuration and permissions files.",
+        ctx.log_name(sender)
+    );
+    ctx.server_log(
+        Module::Administrative,
+        &text,
+        LogType::RemoteAdminActivityMisc,
+    );
+    ctx.requests.reload_admin_data = true;
+    (
+        true,
+        "Configuration file successfully reloaded. Some of the changes will be applied in the next round.".to_owned(),
+    )
+}
+
+/// `RefreshCommandsCommand`: the command lists are built in, so there is nothing to reload.
+fn refresh_commands(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::SERVER_CONSOLE_COMMANDS) {
+        return (false, e);
+    }
+    (true, "Successfully reloaded all commands!".to_owned())
+}
+
+/// `PermCommand`.
+fn perm_command(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    let required = match sender {
+        Sender::Player(conn) => ctx
+            .roles
+            .get(*conn)
+            .and_then(|p| p.group.as_ref())
+            .map_or("0".to_owned(), |g| g.required_kick_power.to_string()),
+        Sender::Console => "N/A".to_owned(),
+    };
+    let permissions = ctx.permissions(sender);
+    let handler = &ctx.data.permissions;
+    let mut out = format!(
+        "Your kick power: {}\nKick power required to kick you: {required}\nYour permissions:",
+        ctx.kick_power(sender)
+    );
+    for (name, value) in handler.permissions() {
+        let star = if handler.is_ra_permitted(*value) {
+            "*"
+        } else {
+            ""
+        };
+        let yes = if handler.is_permitted_name(permissions, name) {
+            "YES"
+        } else {
+            "NO"
+        };
+        out.push_str(&format!("\n{name}{star} ({value}): {yes}"));
+    }
+    (true, out)
+}
+
+/// `GroupsCommand`.
+pub(super) fn groups(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(_e) = ctx.check_permission(sender, perm::PERMISSIONS_MANAGEMENT) {
+        return (
+            false,
+            "You don't have permissions to execute this command.".to_owned(),
+        );
+    }
+    let mut out = "Groups defined on this server:".to_owned();
+    for group in ctx.data.permissions.groups() {
+        match ctx.roles.named_color(&group.badge_color) {
+            Some(color) => out.push_str(&format!(
+                "\n{} ({}) - <color=#{}>{}</color> in color {}",
+                group.name, group.permissions, color.color_hex, group.badge_text, group.badge_color
+            )),
+            None => out.push_str(&format!(
+                "\n{} ({}) - <color=#>{}</color> in color {}",
+                group.name, group.permissions, group.badge_text, group.badge_color
+            )),
+        }
+        for (value, code) in PERMISSION_CODES {
+            if PermissionsHandler::is_permitted(group.permissions, value) {
+                out.push_str(&format!(
+                    "<color={}> {code}</color>",
+                    permission_type_color(permission_type(value))
+                ));
+            }
+        }
+    }
+    (true, out)
+}
+
+/// `HideTagCommand`.
+fn hide_tag(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    let Sender::Player(conn) = *sender else {
+        return (false, "You must be in-game to use this command!".to_owned());
+    };
+    if ctx
+        .roles
+        .get(conn)
+        .is_some_and(|p| p.hidden_badge.as_deref().is_some_and(|b| !b.is_empty()))
+    {
+        return (false, "Your badge is already hidden.".to_owned());
+    }
+    if !roles::try_hide_tag(ctx, conn) {
+        return (false, "Your don't have any badge.".to_owned());
+    }
+    (true, "Tag hidden.".to_owned())
+}
+
+/// `ShowTagCommand`.
+fn show_tag(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    let Sender::Player(conn) = *sender else {
+        return (false, "You must be in-game to use this command!".to_owned());
+    };
+    roles::refresh_local_tag(ctx, conn);
+    (true, "Local tag refreshed.".to_owned())
+}
+
+/// `GlobalTagCommand`: global badges come from the Central Server badge token, which is not
+/// ported, so nobody has one.
+fn global_tag(_: &[&str], sender: &Sender, _: &mut Ctx) -> Outcome {
+    if !matches!(sender, Sender::Player(_)) {
+        return (false, "You must be in-game to use this command!".to_owned());
+    }
+    (false, "You don't have a global tag.".to_owned())
+}
+
+/// `SeedCommand`.
+fn seed(_: &[&str], _: &Sender, ctx: &mut Ctx) -> Outcome {
+    (true, format!("Map seed is: {}", ctx.info.seed))
+}
+
+/// `ItemListCommand`: every item with a template.
+fn item_list(_: &[&str], _: &Sender, ctx: &mut Ctx) -> Outcome {
+    let mut out = "<size=25>Item List:</size>\n".to_owned();
+    let types = ctx
+        .session
+        .inventories()
+        .map(|i| i.item_types())
+        .unwrap_or_default();
+    for t in types {
+        let name = ctx
+            .schema
+            .enum_name("ItemType", i64::from(t))
+            .unwrap_or("?");
+        out.push_str(&format!("ITEM#{t:03} : {name}\n"));
+    }
+    (true, out)
+}
+
+/// `RoleListCommand`: every role prefab but the hidden `Destroyed`. The names are the
+/// `RoleTypeId` names: the translated ones (`RoleTranslations`) are not extracted.
+fn role_list(_: &[&str], _: &Sender, _: &mut Ctx) -> Outcome {
+    let mut out = "<size=25>List of role:</size>\n".to_owned();
+    let roles =
+        (0..=role::CHAOS_FLAMINGO).filter(|r| !matches!(*r, role::CUSTOM_ROLE | role::DESTROYED));
+    for r in roles {
+        let name = role_name(r);
+        out.push_str(&format!("Role #{r:03} : {name} - \"{name}\"\n"));
+    }
+    (true, out)
+}
+
+/// `IdleCommand`.
+fn idle(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::SERVER_CONSOLE_COMMANDS) {
+        return (false, e);
+    }
+    let active = ctx.requests.idle.unwrap_or(ctx.info.idle);
+    let Some(arg) = args.first() else {
+        let not = if active { "" } else { "**NOT** " };
+        return (true, format!("Server is {not}currently in idle mode."));
+    };
+    let console = matches!(sender, Sender::Console);
+    let name = ctx.log_name(sender);
+    let (state, log, response) = match arg.to_uppercase().as_str() {
+        "E" | "-E" | "ENABLE" => {
+            if active {
+                return (false, "Server is already in the idle mode.".to_owned());
+            }
+            if !ctx.join_order.is_empty() {
+                return (
+                    false,
+                    "You can't enable the idle mode when players are connected to the server."
+                        .to_owned(),
+                );
+            }
+            (true, "enabled the idle mode.", "Idle mode enabled.")
+        }
+        "F" | "-F" | "FORCE" => {
+            if active {
+                return (false, "Server is already in the idle mode.".to_owned());
+            }
+            (
+                true,
+                "force enabled the idle mode.",
+                "Idle mode force enabled.",
+            )
+        }
+        "D" | "-D" | "DISABLE" => {
+            if !active {
+                return (false, "Server isn't in idle mode.".to_owned());
+            }
+            (false, "disabled the idle mode.", "Idle mode disabled")
+        }
+        _ => {
+            return (
+                false,
+                "Unknown subcommand.\nUsage: idle [Enable/Disable/ForceEnable (Optional)] ."
+                    .to_owned(),
+            );
+        }
+    };
+    ctx.requests.idle = Some(state);
+    if console {
+        return (true, String::new());
+    }
+    log_game_changing(ctx, &format!("{name} {log}"));
+    (true, response.to_owned())
+}
+
+/// `ArgsCommand`.
+fn args(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::SERVER_CONSOLE_COMMANDS) {
+        return (false, e);
+    }
+    let mut out = "Startup args:\n".to_owned();
+    for a in &ctx.info.args {
+        out.push_str(&format!("- {a}\n"));
+    }
+    (true, out)
+}
+
+/// `LennyCommand`.
+fn lenny(_: &[&str], _: &Sender, _: &mut Ctx) -> Outcome {
+    (
+        true,
+        "<size=200>( \u{0361}° \u{035c}ʖ \u{0361}°)</size>".to_owned(),
+    )
+}
+
+/// SLRusted's `givecard <player id> <ItemType> <settings.json>`: a customizable keycard with
+/// the options in the file (`keycards::CardOptions`).
+fn give_card(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::GIVING_ITEMS) {
+        return (false, e);
+    }
+    let [player, item, settings] = args[..] else {
+        return (
+            false,
+            "Usage: givecard <player id> <ItemType> <settings.json>".to_owned(),
+        );
+    };
+    let Some(conn) = player
+        .parse::<i32>()
+        .ok()
+        .and_then(|id| ctx.by_player_id(id))
+    else {
+        return (false, format!("No player with id {player}."));
+    };
+    let Some(item_type) = ctx.schema.enum_value("ItemType", item) else {
+        return (false, format!("Unknown item {item}."));
+    };
+    let options = match std::fs::read_to_string(settings)
+        .map_err(|e| e.to_string())
+        .and_then(|t| {
+            serde_json::from_str::<crate::keycards::CardOptions>(&t).map_err(|e| e.to_string())
+        }) {
+        Ok(o) => o,
+        Err(e) => return (false, format!("{settings}: {e}")),
+    };
+    let (players, world, server, now) = (ctx.players, &mut *ctx.world, &mut *ctx.server, ctx.now);
+    let Some(inv) = ctx.session.inventories_mut() else {
+        return (false, "Inventories are not loaded.".to_owned());
+    };
+    match inv.give_card(
+        conn,
+        item_type as i32,
+        &options,
+        players,
+        world,
+        server,
+        now,
+    ) {
+        Ok(serial) => (true, format!("Custom card given (serial {serial}).")),
+        Err(e) => (false, format!("givecard: {e}")),
+    }
+}
+
+/// SLRusted's `tp <player id> <x> <y> <z>`: moves a living player to a world position.
+fn teleport(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::PLAYERS_MANAGEMENT) {
+        return (false, e);
+    }
+    let [player, x, y, z] = args[..] else {
+        return (false, "Usage: tp <player id> <x> <y> <z>".to_owned());
+    };
+    let Some(conn) = player
+        .parse::<i32>()
+        .ok()
+        .and_then(|id| ctx.by_player_id(id))
+    else {
+        return (false, format!("No player with id {player}."));
+    };
+    let [Some(x), Some(y), Some(z)] =
+        [x, y, z].map(|v| v.parse::<f32>().ok().filter(|v| v.is_finite()))
+    else {
+        return (false, "Usage: tp <player id> <x> <y> <z>".to_owned());
+    };
+    if !ctx.session.teleport(conn, [x, y, z], ctx.server, ctx.now) {
+        return (false, format!("Player {player} is not alive."));
+    }
+    let text = format!(
+        "{} teleported player {} to {x} {y} {z}.",
+        ctx.log_name(sender),
+        ctx.logged_name(conn)
+    );
+    ctx.server_log(
+        Module::Administrative,
+        &text,
+        LogType::RemoteAdminActivityGameChanging,
+    );
+    (true, format!("Teleported player {player} to {x} {y} {z}."))
+}
+
+/// SLRusted's `decontime <seconds>`: `DecontaminationController.TimeOffset`.
+fn decontamination_time(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::ROUND_EVENTS) {
+        return (false, e);
+    }
+    let Some(value) = args
+        .first()
+        .filter(|_| args.len() == 1)
+        .and_then(|v| v.parse::<f32>().ok())
+        .filter(|v| v.is_finite())
+    else {
+        return (false, "Usage: decontime <finite offset seconds>".to_owned());
+    };
+    if !ctx
+        .session
+        .set_decontamination_time_offset(value, ctx.world, ctx.now)
+    {
+        return (false, "LCZ decontamination is not available.".to_owned());
+    }
+    let text = format!(
+        "{} set the LCZ decontamination time offset to {value} seconds.",
+        ctx.log_name(sender)
+    );
+    ctx.server_log(
+        Module::Administrative,
+        &text,
+        LogType::RemoteAdminActivityGameChanging,
+    );
+    (true, format!("LCZ time offset set to {value} seconds."))
+}
+
+/// `Console.RoundRestartCommand`.
+fn round_restart(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::ROUND_EVENTS) {
+        return (false, e);
+    }
+    let text = format!("{} forced round restart.", ctx.log_name(sender));
+    log_game_changing(ctx, &text);
+    ctx.requests.restart_round = true;
+    (true, "Round restart forced.".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_list_skips_hidden_commands() {
+        let r = Registry::of([
+            CommandDef::new("a", "A.", noop).aliases(&["x", "y"]),
+            CommandDef::new("b", "B.", noop).hidden(),
+        ]);
+        assert_eq!(
+            command_list(&r, "Command list:"),
+            "Command list:\na - A. - Aliases: x, y"
+        );
+    }
+
+    #[test]
+    fn config_has_reload() {
+        assert!(config_subcommands().get("rld").is_some());
+    }
+}

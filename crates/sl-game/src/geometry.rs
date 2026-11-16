@@ -175,6 +175,10 @@ pub struct Bounds {
 }
 
 impl Bounds {
+    pub fn contains(&self, p: Vec3) -> bool {
+        (0..3).all(|i| (self.min[i]..=self.max[i]).contains(&p[i]))
+    }
+
     pub fn point(p: Vec3) -> Self {
         Self { min: p, max: p }
     }

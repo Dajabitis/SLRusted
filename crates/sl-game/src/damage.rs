@@ -11,7 +11,7 @@ use sl_net::{ConnectionId, MirrorServer};
 use sl_proto::{ObjectTemplate, Templates};
 
 use crate::fpc::write_player_id;
-use crate::geometry::{add, multiply, yaw_rotation};
+use crate::geometry::{add, multiply, scale, yaw_rotation};
 use crate::objects::instantiate;
 use crate::spawnpoints::{HumanRoleData, RagdollPrefabData, base_role};
 use crate::waypoints::Waypoints;
@@ -21,15 +21,14 @@ pub const DAMAGE_INDICATOR: &str =
     "InventorySystem.Items.Firearms.BasicMessages.DamageIndicatorMessage";
 
 /// `DamageHandlers.DefinedConstructors` indices.
-pub const FIREARM_DAMAGE_HANDLER: u8 = 1;
-/// `WarheadDamageHandler`.
-pub const WARHEAD_DAMAGE_HANDLER: u8 = 2;
-/// `UniversalDamageHandler`.
-pub const UNIVERSAL_DAMAGE_HANDLER: u8 = 3;
-pub const SCP_DAMAGE_HANDLER: u8 = 4;
+const FIREARM_DAMAGE_HANDLER: u8 = 1;
+const WARHEAD_DAMAGE_HANDLER: u8 = 2;
+const UNIVERSAL_DAMAGE_HANDLER: u8 = 3;
+const SCP_DAMAGE_HANDLER: u8 = 4;
+const EXPLOSION_DAMAGE_HANDLER: u8 = 9;
 /// `SpectatorSpawnReason.KilledByPlayer`.
 const KILLED_BY_PLAYER: u8 = 1;
-/// `SpectatorSpawnReason.Other`: the death screen of handlers without an attacker.
+/// `SpectatorSpawnReason.Other`.
 const SPAWN_REASON_OTHER: u8 = 2;
 /// `HitmarkerType.Regular`.
 const HITMARKER_REGULAR: i32 = 1;
@@ -38,13 +37,11 @@ pub const KILL: f32 = -1.0;
 
 /// `DeathTranslations` ids.
 pub mod translation {
-    pub const SCP173: u8 = 16;
-    /// `DeathTranslations.Warhead`.
-    pub const WARHEAD: u8 = 1;
-    /// `DeathTranslations.Decontamination`.
+    pub const UNKNOWN: u8 = 3;
+    pub const FALLDOWN: u8 = 6;
     pub const DECONTAMINATION: u8 = 8;
-    /// `DeathTranslations.Tesla`.
-    pub const TESLA: u8 = 13;
+    pub const SCP173: u8 = 16;
+    pub const POCKET_DECAY: u8 = 7;
 }
 
 /// `HitboxType`.
@@ -56,6 +53,15 @@ pub enum Hitbox {
 }
 
 impl Hitbox {
+    /// From a `HitboxType` value (unknown ones count as the body).
+    pub fn from_type(kind: u8) -> Self {
+        match kind {
+            1 => Hitbox::Limb,
+            2 => Hitbox::Headshot,
+            _ => Hitbox::Body,
+        }
+    }
+
     /// `FirearmDamageHandler.HitboxDamageMultipliers`.
     fn multiplier(self) -> f32 {
         match self {
@@ -75,21 +81,22 @@ pub struct Attacker {
     pub role: i8,
 }
 
-impl Attacker {
-    /// For handlers without an attacker; never written out.
-    pub const NONE: Attacker = Attacker {
-        net_id: 0,
-        player_id: 0,
-        nickname: String::new(),
-        role: -1,
-    };
-}
-
-/// The kind of `DamageHandlerBase`.
+/// The kind of `AttackerDamageHandler`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
+    /// `WarheadDamageHandler`, without attacker or additional handler data.
+    Warhead,
+    /// `UniversalDamageHandler` with its `DeathTranslation.Id`; it has no attacker.
+    Universal {
+        translation: u8,
+    },
     /// `ScpDamageHandler` with its `DeathTranslation.Id`.
-    Scp { translation: u8 },
+    Scp {
+        translation: u8,
+    },
+    Explosion {
+        force: [f32; 3],
+    },
     /// `FirearmDamageHandler`.
     Firearm {
         weapon: i32,
@@ -100,24 +107,13 @@ pub enum Kind {
         /// `EffectivePenetration`.
         penetration: f32,
     },
-    /// `WarheadDamageHandler`: an instant kill by the Alpha Warhead, no attacker.
-    Warhead,
-    /// `UniversalDamageHandler`: an instant or scripted kill without an attacker, by its
-    /// `DeathTranslation.Id`.
-    Universal { translation: u8 },
-}
-
-impl Kind {
-    /// Whether `WriteAdditionalData` carries the `Footprint` of an attacker.
-    fn has_attacker(&self) -> bool {
-        matches!(self, Kind::Scp { .. } | Kind::Firearm { .. })
-    }
 }
 
 /// A damage handler on its way to `DealDamage`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DamageHandler {
-    pub attacker: Attacker,
+    /// `AttackerDamageHandler.Attacker`; `None` for handlers without one (`Kind::Universal`).
+    pub attacker: Option<Attacker>,
     /// `KILL` kills outright.
     pub damage: f32,
     pub kind: Kind,
@@ -127,55 +123,66 @@ impl DamageHandler {
     /// `new ScpDamageHandler(hub, translation)`: an instant kill.
     pub fn scp_kill(attacker: Attacker, translation: u8) -> Self {
         Self {
-            attacker,
+            attacker: Some(attacker),
             damage: KILL,
             kind: Kind::Scp { translation },
         }
     }
 
-    /// `new WarheadDamageHandler()`: an instant kill by the Alpha Warhead.
-    pub fn warhead() -> Self {
+    /// `new UniversalDamageHandler(damage, translation)`.
+    pub fn universal(damage: f32, translation: u8) -> Self {
         Self {
-            attacker: Attacker::NONE,
-            damage: KILL,
-            kind: Kind::Warhead,
+            attacker: None,
+            damage,
+            kind: Kind::Universal { translation },
         }
     }
 
-    /// `AttackerDamageHandler.WriteDeathScreen` (or `DamageHandlerBase.WriteDeathScreen` for
-    /// handlers without an attacker): the spectator's private spawn data.
+    pub fn attacker_role(&self) -> Option<i8> {
+        self.attacker.as_ref().map(|a| a.role)
+    }
+
+    /// The spectator's private spawn data: `AttackerDamageHandler.WriteDeathScreen` names the
+    /// attacker, `DamageHandlerBase.WriteDeathScreen` carries the handler itself.
     pub fn write_death_screen(&self, w: &mut NetworkWriter, velocity: [f32; 3]) {
-        if !self.kind.has_attacker() {
-            w.write_u8(SPAWN_REASON_OTHER).write_u32(0);
-            self.write_handler(w, velocity);
-            return;
+        match &self.attacker {
+            Some(attacker) => {
+                w.write_u8(KILLED_BY_PLAYER)
+                    .write_u32(attacker.net_id)
+                    .write_string(Some(&attacker.nickname))
+                    .write_i8(attacker.role);
+            }
+            None => {
+                w.write_u8(SPAWN_REASON_OTHER).write_u32(0);
+                self.write_handler(w, velocity);
+            }
         }
-        w.write_u8(KILLED_BY_PLAYER)
-            .write_u32(self.attacker.net_id)
-            .write_string(Some(&self.attacker.nickname))
-            .write_i8(self.attacker.role);
     }
 
     /// `WriteDamageHandler`: the id, then `StandardDamageHandler` (the victim's velocity in
-    /// cm/s), `AttackerDamageHandler` (the attacker, when there is one) and the handler's own
-    /// data.
+    /// cm/s), `AttackerDamageHandler` (the attacker) and the handler's own data.
     pub fn write_handler(&self, w: &mut NetworkWriter, velocity: [f32; 3]) {
-        w.write_u8(match &self.kind {
-            Kind::Scp { .. } => SCP_DAMAGE_HANDLER,
-            Kind::Firearm { .. } => FIREARM_DAMAGE_HANDLER,
+        w.write_u8(match self.kind {
             Kind::Warhead => WARHEAD_DAMAGE_HANDLER,
             Kind::Universal { .. } => UNIVERSAL_DAMAGE_HANDLER,
+            Kind::Scp { .. } => SCP_DAMAGE_HANDLER,
+            Kind::Firearm { .. } => FIREARM_DAMAGE_HANDLER,
+            Kind::Explosion { .. } => EXPLOSION_DAMAGE_HANDLER,
         });
         // StartVelocity.y = Max(y, 0).
-        let v = [velocity[0], velocity[1].max(0.0), velocity[2]];
+        let mut v = [velocity[0], velocity[1].max(0.0), velocity[2]];
+        if let Kind::Explosion { force } = self.kind {
+            v = add(v, scale(force, 1.3));
+        }
         for c in v {
             w.write_i16((c * 100.0).round_ties_even().clamp(-32768.0, 32767.0) as i16);
         }
-        if self.kind.has_attacker() {
-            write_player_id(w, self.attacker.player_id);
+        if let Some(attacker) = &self.attacker {
+            write_player_id(w, attacker.player_id);
         }
         match &self.kind {
-            Kind::Scp { translation } => {
+            Kind::Warhead | Kind::Explosion { .. } => {}
+            Kind::Scp { translation } | Kind::Universal { translation } => {
                 w.write_u8(*translation);
             }
             Kind::Firearm {
@@ -191,19 +198,6 @@ impl DamageHandler {
                     .write_i8(direction[0])
                     .write_i8(direction[1]);
             }
-            Kind::Warhead => {}
-            Kind::Universal { translation } => {
-                w.write_u8(*translation);
-            }
-        }
-    }
-
-    /// `new UniversalDamageHandler(damage, translation)`: a scripted kill without an attacker.
-    pub fn universal(translation: u8, damage: f32) -> Self {
-        Self {
-            attacker: Attacker::NONE,
-            damage,
-            kind: Kind::Universal { translation },
         }
     }
 }
@@ -367,7 +361,7 @@ pub enum Outcome {
 }
 
 /// `BodyArmorUtils.ProcessDamage`.
-fn armored(efficacy: i32, damage: f32, penetration_percent: i32) -> f32 {
+pub(crate) fn armored(efficacy: i32, damage: f32, penetration_percent: i32) -> f32 {
     let e = efficacy as f32 / 100.0;
     let p = penetration_percent as f32 / 100.0;
     damage * (1.0 - e * (1.0 - p))
@@ -391,11 +385,16 @@ pub fn apply_damage(
     if let Kind::Firearm { hitbox, .. } = &handler.kind {
         handler.damage *= hitbox.multiplier();
     }
-    // AttackerDamageHandler.ProcessDamage: no self damage, friendly fire scaled.
-    if victim.is_attacker {
-        handler.damage = 0.0;
-    } else if !victim.enemy {
-        handler.damage *= ff_multiplier;
+    // AttackerDamageHandler.ProcessDamage (attacker handlers only): explosions allow self
+    // damage.
+    if handler.attacker.is_some() {
+        if victim.is_attacker {
+            if !matches!(handler.kind, Kind::Explosion { .. }) {
+                handler.damage = 0.0;
+            }
+        } else if !victim.enemy {
+            handler.damage *= ff_multiplier;
+        }
     }
     // Armor, with the hume shield's share taken out first.
     if let Kind::Firearm {
@@ -535,6 +534,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn warhead_death_screen_uses_its_own_handler_without_translation_or_attacker() {
+        let handler = DamageHandler {
+            attacker: None,
+            damage: KILL,
+            kind: Kind::Warhead,
+        };
+        let mut w = NetworkWriter::new();
+        handler.write_death_screen(&mut w, [1.0, -2.0, 0.5]);
+        assert_eq!(
+            w.as_bytes(),
+            &[
+                SPAWN_REASON_OTHER,
+                0,
+                0,
+                0,
+                0,
+                WARHEAD_DAMAGE_HANDLER,
+                100,
+                0,
+                0,
+                0,
+                50,
+                0
+            ]
+        );
+    }
+
+    #[test]
     fn death_screen_and_handler() {
         let kill = DamageHandler::scp_kill(
             Attacker {
@@ -551,35 +578,52 @@ mod tests {
         let mut w = NetworkWriter::new();
         kill.write_handler(&mut w, [1.0, -3.0, 0.005]);
         assert_eq!(w.as_bytes(), &[4, 100, 0, 0, 0, 0, 0, 2, 16]);
-        // A handler without an attacker: the reason is Other, there is no footprint, and the
-        // handler follows the death screen.
-        let mut w = NetworkWriter::new();
-        DamageHandler::universal(translation::TESLA, 250.0)
-            .write_death_screen(&mut w, [1.0, -3.0, 0.0]);
-        assert_eq!(w.as_bytes(), &[2, 0, 0, 0, 0, 3, 100, 0, 0, 0, 0, 0, 13]);
-        // `WarheadDamageHandler` has no attacker and no own data: it only inherits
-        // `StandardDamageHandler.WriteAdditionalData` (the velocity).
-        let mut w = NetworkWriter::new();
-        DamageHandler {
-            attacker: Attacker::NONE,
-            damage: KILL,
-            kind: Kind::Warhead,
-        }
-        .write_death_screen(&mut w, [0.0; 3]);
-        assert_eq!(w.as_bytes(), &[2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0]);
         let mut w = NetworkWriter::new();
         write_hitmarker(&mut w, 1.0);
         assert_eq!(w.as_bytes(), &[100, 1, 1, 0, 0, 0]);
     }
 
+    #[test]
+    fn universal_handler_has_no_attacker() {
+        let melt = DamageHandler::universal(10.0, translation::DECONTAMINATION);
+        let mut w = NetworkWriter::new();
+        melt.write_handler(&mut w, [0.0, 1.0, 0.0]);
+        // Id, the velocity in cm/s, the translation; no attacker footprint.
+        assert_eq!(w.as_bytes(), &[3, 0, 0, 100, 0, 0, 0, 8]);
+        // SpectatorSpawnReason.Other, no killer net id, then the handler.
+        let mut w = NetworkWriter::new();
+        melt.write_death_screen(&mut w, [0.0; 3]);
+        assert_eq!(w.as_bytes(), &[2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 8]);
+        // Not an attacker's handler: no friendly fire scaling.
+        let mut hp = Health {
+            health: 100.0,
+            max_health: 100.0,
+            ..Default::default()
+        };
+        let mut melt = melt;
+        let anyone = Victim {
+            is_attacker: false,
+            enemy: false,
+            role_armor: None,
+            body_armor: Some((50, 50)),
+        };
+        assert_eq!(
+            apply_damage(&mut melt, &mut hp, &anyone, 0.0),
+            Outcome::Damaged {
+                health: 10.0,
+                hume_shield: 0.0
+            }
+        );
+    }
+
     fn shot(hitbox: Hitbox, damage: f32) -> DamageHandler {
         DamageHandler {
-            attacker: Attacker {
+            attacker: Some(Attacker {
                 net_id: 9,
                 player_id: 2,
                 nickname: "a".into(),
                 role: 15,
-            },
+            }),
             damage,
             kind: Kind::Firearm {
                 weapon: 23,

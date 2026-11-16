@@ -16,28 +16,48 @@ pub const ROLE_SYNC_INFO_PACK: &str = "PlayerRoles.RoleSyncInfoPack";
 /// `PlayerRoles.RoleTypeId`.
 pub mod role {
     pub const NONE: i8 = -1;
+    pub const SCP_173: i8 = 0;
     pub const CLASS_D: i8 = 1;
     pub const SPECTATOR: i8 = 2;
+    pub const SCP_106: i8 = 3;
     pub const NTF_SPECIALIST: i8 = 4;
+    pub const SCP_049: i8 = 5;
     pub const SCIENTIST: i8 = 6;
+    pub const SCP_079: i8 = 7;
     pub const CHAOS_CONSCRIPT: i8 = 8;
+    pub const SCP_096: i8 = 9;
+    pub const SCP_049_2: i8 = 10;
     pub const NTF_SERGEANT: i8 = 11;
     pub const NTF_CAPTAIN: i8 = 12;
     pub const NTF_PRIVATE: i8 = 13;
     pub const TUTORIAL: i8 = 14;
     pub const FACILITY_GUARD: i8 = 15;
+    pub const SCP_939: i8 = 16;
+    pub const CUSTOM_ROLE: i8 = 17;
     pub const CHAOS_RIFLEMAN: i8 = 18;
     pub const CHAOS_MARAUDER: i8 = 19;
     pub const CHAOS_REPRESSOR: i8 = 20;
     pub const OVERWATCH: i8 = 21;
+    pub const FILMMAKER: i8 = 22;
+    pub const SCP_3114: i8 = 23;
+    pub const DESTROYED: i8 = 24;
+    pub const FLAMINGO: i8 = 25;
+    pub const ALPHA_FLAMINGO: i8 = 26;
+    pub const ZOMBIE_FLAMINGO: i8 = 27;
+    pub const NTF_FLAMINGO: i8 = 28;
+    pub const CHAOS_FLAMINGO: i8 = 29;
 }
 
 /// `PlayerRoles.Team`.
 pub mod team {
     pub const SCPS: u8 = 0;
     pub const FOUNDATION_FORCES: u8 = 1;
+    pub const CHAOS_INSURGENCY: u8 = 2;
     pub const SCIENTISTS: u8 = 3;
     pub const CLASS_D: u8 = 4;
+    pub const DEAD: u8 = 5;
+    pub const OTHER_ALIVE: u8 = 6;
+    pub const FLAMINGOS: u8 = 7;
 }
 
 /// `RoleTypeId` names, by value from -1 (None) on.
@@ -113,9 +133,33 @@ pub fn is_enemy(a: i32, b: i32) -> bool {
     faction(a) != faction(b)
 }
 
-/// The SCP roles with a first person body that spawn at round start.
+/// The SCP roles with a first person body (`FpcStandardScp`), SCP-049-2 included.
 pub fn is_scp(r: i8) -> bool {
-    matches!(r, 0 | 3 | 5 | 9 | 16 | 23)
+    matches!(
+        r,
+        role::SCP_173
+            | role::SCP_106
+            | role::SCP_049
+            | role::SCP_049_2
+            | role::SCP_096
+            | role::SCP_939
+            | role::SCP_3114
+    )
+}
+
+/// Roles whose native role class implements `ISpectatableRole`.
+pub fn is_spectatable(r: i8) -> bool {
+    is_human(r)
+        || is_scp(r)
+        || r == role::SCP_079
+        || matches!(
+            r,
+            role::FLAMINGO
+                | role::ALPHA_FLAMINGO
+                | role::ZOMBIE_FLAMINGO
+                | role::NTF_FLAMINGO
+                | role::CHAOS_FLAMINGO
+        )
 }
 
 /// Nine-Tailed Fox roles.
@@ -160,6 +204,8 @@ pub struct PlayerRole {
     pub position: [f32; 3],
     /// `FpcMouseLook.CurrentHorizontal`, degrees.
     pub yaw: f32,
+    /// `HumanRole.UnitNameId`, assigned when the role is set.
+    pub unit_name_id: u8,
 }
 
 impl Default for PlayerRole {
@@ -168,6 +214,7 @@ impl Default for PlayerRole {
             role: role::NONE,
             position: [0.0; 3],
             yaw: 0.0,
+            unit_name_id: 0,
         }
     }
 }
@@ -177,7 +224,7 @@ impl PlayerRole {
     pub fn is_alive(&self) -> bool {
         !matches!(
             self.role,
-            role::NONE | role::SPECTATOR | role::OVERWATCH | 24
+            role::NONE | role::SPECTATOR | role::OVERWATCH | role::DESTROYED
         )
     }
 }
@@ -202,9 +249,9 @@ pub fn write_role_sync(
     w.write_u32(target_net_id).write_i8(r.role);
     match r.role {
         x if is_human(x) || is_scp(x) => {
-            // HumanRole: Foundation Forces carry a unit name id (0 at round start).
+            // HumanRole: Foundation Forces carry a unit name id.
             if uses_unit_names(r.role) {
-                w.write_u8(0);
+                w.write_u8(r.unit_name_id);
             }
             // FpcStandardRoleBase.WritePublicSpawnData.
             waypoints.relative(r.position).write(w);
@@ -367,6 +414,48 @@ mod tests {
     }
 
     #[test]
+    fn spectatable_roles_match_native_role_implementers() {
+        for role_id in [
+            role::SCP_173,
+            role::CLASS_D,
+            role::SCP_106,
+            role::NTF_SPECIALIST,
+            role::SCP_049,
+            role::SCIENTIST,
+            role::SCP_079,
+            role::CHAOS_CONSCRIPT,
+            role::SCP_096,
+            role::SCP_049_2,
+            role::NTF_SERGEANT,
+            role::NTF_CAPTAIN,
+            role::NTF_PRIVATE,
+            role::TUTORIAL,
+            role::FACILITY_GUARD,
+            role::SCP_939,
+            role::CHAOS_RIFLEMAN,
+            role::CHAOS_MARAUDER,
+            role::CHAOS_REPRESSOR,
+            role::SCP_3114,
+            role::FLAMINGO,
+            role::ALPHA_FLAMINGO,
+            role::ZOMBIE_FLAMINGO,
+            role::NTF_FLAMINGO,
+            role::CHAOS_FLAMINGO,
+        ] {
+            assert!(is_spectatable(role_id), "role id {role_id}");
+        }
+        for role_id in [
+            role::NONE,
+            role::SPECTATOR,
+            role::OVERWATCH,
+            role::FILMMAKER,
+            role::DESTROYED,
+        ] {
+            assert!(!is_spectatable(role_id), "role id {role_id}");
+        }
+    }
+
+    #[test]
     fn queue_and_history() {
         let mut a = RoleAssigner::default();
         let mut rng = rand::thread_rng();
@@ -405,6 +494,7 @@ mod tests {
                 role: role::CLASS_D,
                 position: [1.0, 0.0, 0.0],
                 yaw: 180.0,
+                unit_name_id: 0,
             },
             false,
             &w,

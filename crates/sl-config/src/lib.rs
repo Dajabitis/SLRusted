@@ -52,24 +52,64 @@ late_join_time = 0.0
 # (friendly_fire_multiplier).
 friendly_fire = false
 friendly_fire_multiplier = 0.4
+# Allow victory checks with fewer than two players connected.
+end_round_on_one_player = false
+# Seconds to show the round summary before reloading the Facility (5-1000).
+auto_round_restart_time = 10
+# Recover eligible equipment and keep reserve ammo when a civilian escapes.
+keep_items_after_escaping = true
+# Allow detained civilians to escape into the opposing faction (cuffed_escapee_change_team).
+cuffed_escape_changes_team = true
+# Turn the LCZ decontamination countdown off (disable_decontamination).
+disable_decontamination = false
+# Optional native decontamination broadcast (GameCore.ConfigFile).
+auto_decon_broadcast_enabled = false
+auto_decon_broadcast_message = "Light Containment Zone is being decontaminated"
+auto_decon_broadcast_time = 10
+# Permit standard door, locker and elevator interactions while detained.
+allow_disarmed_interaction = false
+# Stamina used per second of sprinting (stamina_balance_use).
+stamina_balance_use = 0.05
+# Seconds after spawning without stamina use (stamina_balance_immunity).
+stamina_balance_immunity = 3.0
+# Seconds after sprinting before stamina regenerates (stamina_balance_regen_cd).
+stamina_balance_regen_cd = 1.0
+# Multiplier of the regeneration speed (stamina_balance_regen_speed).
+stamina_balance_regen_speed = 1.0
+
+[respawning]
+# StandardWaveConfig<T> enabled flags, in the game's config naming.
+ntfspawnwave_enabled = true
+chaosspawnwave_enabled = true
+ntfminiwave_enabled = true
+chaosminiwave_enabled = true
+# PrimaryWaveConfig<T>.SizePercentage, applied to the hub count.
+ntfspawnwave_size_percentage = 0.65
+chaosspawnwave_size_percentage = 0.65
+
+[idle]
+# Allow the dedicated server to reduce gameplay updates while empty (the local host remains).
+idle_mode_enabled = true
+# Milliseconds without player activity before entering idle mode (idle_mode_time).
+idle_mode_time = 5000
+# Milliseconds after a preauthentication attempt before idle mode can resume (idle_mode_preauth_time).
+idle_mode_preauth_time = 30000
+# Gameplay updates per second in idle mode (idle_mode_tickrate; native default 1).
+idle_mode_tickrate = 1
 
 [warhead]
-# Seconds the panels wait after a cancellation (warhead_cooldown).
-cooldown = 40.0
-# The start scenario with this countdown is used (warhead_tminus_start_duration).
-tminus_start_duration = 90
-# Minutes until the automatic start; 0 disables it (auto_warhead_start_minutes).
-auto_start_minutes = 0.0
-# An automatic start locks the controls (auto_warhead_lock).
-auto_lock = false
-# Doors open and lock with TimeToDetonate seconds left (open_doors_on_countdown).
-open_doors = true
-# Checkpoints lock with Isolation instead of opening (isolate_zones_on_countdown).
-isolate_checkpoints = false
-
-[decontamination]
-# The LCZ decontamination is off (disable_decontamination).
-disable = false
+# Native Alpha Warhead countdown and door settings. Scenarios come from identities.json.
+warhead_tminus_start_duration = 90
+warhead_cooldown = 40
+open_doors_on_countdown = true
+lock_gates_on_countdown = true
+isolate_zones_on_countdown = false
+# 0 disables the automatic countdown.
+auto_warhead_start_minutes = 0.0
+auto_warhead_lock = false
+# Deadman Switch begins after both primary factions exhaust their respawn tokens.
+dms_enabled = true
+dms_activation_time = 240.0
 
 [authentication]
 # Seconds a client has to authenticate (authentication_timeout).
@@ -82,6 +122,31 @@ skip_enforcement_for_local = true
 use_global_bans = true
 # Let one account join more than once (same_account_joining).
 same_account_joining = false
+
+[admin]
+# The app folder, laid out like the official server's (-appdatapath overrides it):
+# config/<port>/ holds config_remoteadmin.txt and the ban, whitelist, reserved slot and mute
+# lists; ServerLogs/<port>/ the round logs. Missing files are created with defaults.
+app_folder = "AppData"
+# Only players on config/<port>/UserIDWhitelist.txt may join (enable_whitelist).
+enable_whitelist = false
+# Remote Admin and game console commands a player may send per window (seconds); going over
+# the limit drops the command and, with ratelimit_kick, kicks the player.
+ratelimit_commands_threshold = 150
+ratelimit_commands_window = 3
+ratelimit_kick = true
+# Bans also ban the player's IP address (ip_banning).
+ip_banning = true
+# Announce kicks and bans to everyone (broadcast_kicks, broadcast_bans); %nick% is the
+# player's name. Durations are in seconds.
+broadcast_kicks = false
+broadcast_kick_text = "%nick% has been kicked from this server."
+broadcast_kick_duration = 5
+broadcast_bans = true
+broadcast_ban_text = "%nick% has been banned from this server."
+broadcast_ban_duration = 5
+# Shown by the contact command (contact_email).
+contact_email = ""
 "#;
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -162,6 +227,19 @@ impl Default for Roles {
 pub struct Gameplay {
     pub friendly_fire: bool,
     pub friendly_fire_multiplier: f32,
+    pub end_round_on_one_player: bool,
+    pub auto_round_restart_time: i32,
+    pub keep_items_after_escaping: bool,
+    pub cuffed_escape_changes_team: bool,
+    pub disable_decontamination: bool,
+    pub auto_decon_broadcast_enabled: bool,
+    pub auto_decon_broadcast_message: String,
+    pub auto_decon_broadcast_time: u16,
+    pub allow_disarmed_interaction: bool,
+    pub stamina_balance_use: f32,
+    pub stamina_balance_immunity: f32,
+    pub stamina_balance_regen_cd: f32,
+    pub stamina_balance_regen_speed: f32,
 }
 
 impl Default for Gameplay {
@@ -169,6 +247,19 @@ impl Default for Gameplay {
         Self {
             friendly_fire: false,
             friendly_fire_multiplier: 0.4,
+            end_round_on_one_player: false,
+            auto_round_restart_time: 10,
+            keep_items_after_escaping: true,
+            cuffed_escape_changes_team: true,
+            disable_decontamination: false,
+            auto_decon_broadcast_enabled: false,
+            auto_decon_broadcast_message: "Light Containment Zone is being decontaminated".into(),
+            auto_decon_broadcast_time: 10,
+            allow_disarmed_interaction: false,
+            stamina_balance_use: 0.05,
+            stamina_balance_immunity: 3.0,
+            stamina_balance_regen_cd: 1.0,
+            stamina_balance_regen_speed: 1.0,
         }
     }
 }
@@ -184,42 +275,66 @@ impl Gameplay {
     }
 }
 
-/// `AlphaWarheadController.Start` reads these keys of `config_gameplay.txt`.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
-pub struct Warhead {
-    /// `warhead_cooldown`: seconds the panel waits after a cancellation.
-    pub cooldown: f64,
-    /// `warhead_tminus_start_duration`: the start scenario with this `TimeToDetonate` is used.
-    pub tminus_start_duration: i32,
-    /// `auto_warhead_start_minutes`: minutes until the automatic start; 0 disables it.
-    pub auto_start_minutes: f32,
-    /// `auto_warhead_lock`: an automatic start locks the controls.
-    pub auto_lock: bool,
-    /// `open_doors_on_countdown`: doors open and lock at `TimeToDetonate` left.
-    pub open_doors: bool,
-    /// `isolate_zones_on_countdown`: checkpoints lock instead of opening.
-    pub isolate_checkpoints: bool,
+pub struct Respawning {
+    pub ntfspawnwave_enabled: bool,
+    pub chaosspawnwave_enabled: bool,
+    pub ntfminiwave_enabled: bool,
+    pub chaosminiwave_enabled: bool,
+    pub ntfspawnwave_size_percentage: f32,
+    pub chaosspawnwave_size_percentage: f32,
 }
 
-impl Default for Warhead {
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Idle {
+    pub idle_mode_enabled: bool,
+    pub idle_mode_time: u32,
+    pub idle_mode_preauth_time: u32,
+    pub idle_mode_tickrate: i16,
+}
+
+impl Default for Idle {
     fn default() -> Self {
         Self {
-            cooldown: 40.0,
-            tminus_start_duration: 90,
-            auto_start_minutes: 0.0,
-            auto_lock: false,
-            open_doors: true,
-            isolate_checkpoints: false,
+            idle_mode_enabled: true,
+            idle_mode_time: 5000,
+            idle_mode_preauth_time: 30000,
+            idle_mode_tickrate: 1,
         }
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default, deny_unknown_fields)]
-pub struct Decontamination {
-    /// `disable_decontamination`: the decontamination is off (`DecontaminationStatus.Disabled`).
-    pub disable: bool,
+impl Default for Respawning {
+    fn default() -> Self {
+        Self {
+            ntfspawnwave_enabled: true,
+            chaosspawnwave_enabled: true,
+            ntfminiwave_enabled: true,
+            chaosminiwave_enabled: true,
+            ntfspawnwave_size_percentage: 0.65,
+            chaosspawnwave_size_percentage: 0.65,
+        }
+    }
+}
+
+impl Respawning {
+    pub fn enabled(&self) -> [bool; 4] {
+        [
+            self.ntfspawnwave_enabled,
+            self.chaosspawnwave_enabled,
+            self.ntfminiwave_enabled,
+            self.chaosminiwave_enabled,
+        ]
+    }
+
+    pub fn primary_sizes(&self) -> [f32; 2] {
+        [
+            self.ntfspawnwave_size_percentage,
+            self.chaosspawnwave_size_percentage,
+        ]
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -252,9 +367,86 @@ pub struct Config {
     pub lobby: Lobby,
     pub roles: Roles,
     pub gameplay: Gameplay,
-    pub warhead: Warhead,
-    pub decontamination: Decontamination,
     pub authentication: Authentication,
+    pub respawning: Respawning,
+    pub idle: Idle,
+    pub warhead: Warhead,
+    pub admin: Admin,
+}
+
+/// Remote Admin data and command limits.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Admin {
+    /// `FileManager.GetAppFolder()`.
+    pub app_folder: PathBuf,
+    /// `enable_whitelist`.
+    pub enable_whitelist: bool,
+    /// `ratelimit_commands_threshold`.
+    pub ratelimit_commands_threshold: u32,
+    /// `ratelimit_commands_window`.
+    pub ratelimit_commands_window: u32,
+    /// `ratelimit_kick`.
+    pub ratelimit_kick: bool,
+    /// `ip_banning`.
+    pub ip_banning: bool,
+    pub broadcast_kicks: bool,
+    pub broadcast_kick_text: String,
+    pub broadcast_kick_duration: u16,
+    pub broadcast_bans: bool,
+    pub broadcast_ban_text: String,
+    pub broadcast_ban_duration: u16,
+    pub contact_email: String,
+}
+
+impl Default for Admin {
+    fn default() -> Self {
+        Self {
+            app_folder: PathBuf::from("AppData"),
+            enable_whitelist: false,
+            ratelimit_commands_threshold: 150,
+            ratelimit_commands_window: 3,
+            ratelimit_kick: true,
+            ip_banning: true,
+            broadcast_kicks: false,
+            broadcast_kick_text: "%nick% has been kicked from this server.".to_owned(),
+            broadcast_kick_duration: 5,
+            broadcast_bans: true,
+            broadcast_ban_text: "%nick% has been banned from this server.".to_owned(),
+            broadcast_ban_duration: 5,
+            contact_email: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Warhead {
+    pub dms_enabled: bool,
+    pub dms_activation_time: f64,
+    pub warhead_tminus_start_duration: i32,
+    pub warhead_cooldown: u32,
+    pub open_doors_on_countdown: bool,
+    pub lock_gates_on_countdown: bool,
+    pub isolate_zones_on_countdown: bool,
+    pub auto_warhead_start_minutes: f64,
+    pub auto_warhead_lock: bool,
+}
+
+impl Default for Warhead {
+    fn default() -> Self {
+        Self {
+            dms_enabled: true,
+            dms_activation_time: 240.0,
+            warhead_tminus_start_duration: 90,
+            warhead_cooldown: 40,
+            open_doors_on_countdown: true,
+            lock_gates_on_countdown: true,
+            isolate_zones_on_countdown: false,
+            auto_warhead_start_minutes: 0.0,
+            auto_warhead_lock: false,
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -278,6 +470,14 @@ impl Config {
     }
 
     fn validate(&self) -> Result<(), String> {
+        if !self.warhead.dms_activation_time.is_finite() || self.warhead.dms_activation_time < 0.0 {
+            return Err("warhead.dms_activation_time must be finite and nonnegative".into());
+        }
+        if !self.warhead.auto_warhead_start_minutes.is_finite()
+            || self.warhead.auto_warhead_start_minutes < 0.0
+        {
+            return Err("warhead.auto_warhead_start_minutes must be finite and nonnegative".into());
+        }
         if self.network.slots == 0 {
             return Err("network.slots must be at least 1".into());
         }
@@ -291,6 +491,14 @@ impl Config {
             .any(|c| matches!(c, '0'..='7'))
         {
             return Err("roles.team_queue needs at least one team digit".into());
+        }
+        if self
+            .respawning
+            .primary_sizes()
+            .iter()
+            .any(|v| !v.is_finite() || *v < 0.0)
+        {
+            return Err("respawning size percentages must be finite and nonnegative".into());
         }
         Ok(())
     }
@@ -324,12 +532,87 @@ mod tests {
     use super::*;
 
     #[test]
+    fn facility_options_load_defaults_overrides_and_reject_invalid_deadman_time() {
+        let c = Config::parse("[warhead]\ndms_enabled = false\ndms_activation_time = 123.0\n[gameplay]\nauto_decon_broadcast_enabled = true\nauto_decon_broadcast_message = \"Evacuate\"\nauto_decon_broadcast_time = 15", "facility").unwrap();
+        assert!(!c.warhead.dms_enabled);
+        assert_eq!(c.warhead.dms_activation_time, 123.0);
+        assert!(c.gameplay.auto_decon_broadcast_enabled);
+        assert_eq!(c.gameplay.auto_decon_broadcast_message, "Evacuate");
+        assert_eq!(c.gameplay.auto_decon_broadcast_time, 15);
+        for value in ["nan", "inf", "-1.0"] {
+            assert!(
+                Config::parse(
+                    &format!("[warhead]\ndms_activation_time = {value}"),
+                    "facility"
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn warhead_options_preserve_native_defaults_and_validate_auto_start() {
+        let c = Config::parse("[warhead]\nwarhead_tminus_start_duration = 70\nwarhead_cooldown = 25\nauto_warhead_start_minutes = 15.0", "x").unwrap();
+        assert_eq!(c.warhead.warhead_tminus_start_duration, 70);
+        assert_eq!(c.warhead.warhead_cooldown, 25);
+        assert_eq!(c.warhead.auto_warhead_start_minutes, 15.0);
+        assert!(c.warhead.lock_gates_on_countdown);
+        for value in ["nan", "inf", "-1.0"] {
+            assert!(
+                Config::parse(
+                    &format!("[warhead]\nauto_warhead_start_minutes = {value}"),
+                    "x"
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn template_is_the_defaults() {
         assert_eq!(
             Config::parse(TEMPLATE, "template").unwrap(),
             Config::default()
         );
         assert_eq!(Config::parse("", "empty").unwrap(), Config::default());
+    }
+
+    #[test]
+    fn reinforcement_options_support_old_files_and_reject_invalid_sizes() {
+        let c = Config::parse(
+            "[respawning]\nntfminiwave_enabled = false\nntfspawnwave_size_percentage = 0.4",
+            "x",
+        )
+        .unwrap();
+        assert_eq!(c.respawning.enabled(), [true, true, false, true]);
+        assert_eq!(c.respawning.primary_sizes(), [0.4, 0.65]);
+        for value in ["nan", "inf", "-0.1"] {
+            assert!(
+                Config::parse(
+                    &format!("[respawning]\nchaosspawnwave_size_percentage = {value}"),
+                    "x"
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn idle_options_match_native_defaults_and_partial_files() {
+        let defaults = Config::default().idle;
+        assert!(defaults.idle_mode_enabled);
+        assert_eq!(defaults.idle_mode_time, 5000);
+        assert_eq!(defaults.idle_mode_preauth_time, 30000);
+        assert_eq!(defaults.idle_mode_tickrate, 1);
+
+        let parsed = Config::parse(
+            "[idle]\nidle_mode_enabled = false\nidle_mode_tickrate = -1",
+            "x",
+        )
+        .unwrap();
+        assert!(!parsed.idle.idle_mode_enabled);
+        assert_eq!(parsed.idle.idle_mode_time, 5000);
+        assert_eq!(parsed.idle.idle_mode_tickrate, -1);
     }
 
     #[test]

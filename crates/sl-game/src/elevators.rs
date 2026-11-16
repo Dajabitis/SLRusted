@@ -22,21 +22,14 @@ use crate::objects::{instantiate, set_sync_var};
 use crate::waypoints::Waypoints;
 
 const CHAMBER: &str = "Interactables.Interobjects.ElevatorChamber";
-
-/// `Interactables.Interobjects.ElevatorGroup`.
+/// `ElevatorGroup`.
 pub mod group {
-    pub const GATE_A01: i32 = 0;
-    pub const GATE_B: i32 = 1;
     pub const LCZ_A01: i32 = 2;
     pub const LCZ_A02: i32 = 3;
     pub const LCZ_B01: i32 = 4;
     pub const LCZ_B02: i32 = 5;
-    pub const NUKE01: i32 = 6;
-    pub const SCP049: i32 = 7;
-    pub const NUKE02: i32 = 8;
-    pub const SERVER_ROOM: i32 = 9;
-    pub const GATE_A02: i32 = 10;
 }
+
 /// How far from a floor door or the chamber a panel can be used (panels are not extracted).
 const PANEL_REACH: f32 = 4.0;
 
@@ -294,62 +287,6 @@ impl Elevators {
         }
     }
 
-    /// The chamber of an elevator group (`ElevatorChamber.TryGetChamber`), if it has floor doors.
-    pub fn chamber_index(&self, group: i32) -> Option<usize> {
-        self.chambers.iter().position(|c| c.group == group)
-    }
-
-    /// `ElevatorChamber.DestinationLevel`.
-    pub fn destination_level(&self, index: usize) -> usize {
-        self.chambers[index].destination
-    }
-
-    /// `ElevatorChamber.ServerSetDestination`: the level is set at once when the chamber is
-    /// ready (or `allow_queueing` is false), queued otherwise.
-    pub fn set_destination(
-        &mut self,
-        schema: &Schema,
-        world: &mut World,
-        index: usize,
-        level: usize,
-        allow_queueing: bool,
-    ) {
-        if self.chambers[index].ready_for_input() || !allow_queueing {
-            self.chambers[index].destination = level;
-            self.chambers[index].queued = None;
-            self.set_destination_var(schema, world, index, level);
-        } else {
-            self.chambers[index].queued = Some(level);
-        }
-    }
-
-    /// `ElevatorChamber.ServerLockAllDoors`: every floor door of a chamber.
-    pub fn lock_floor_doors(
-        &self,
-        world: &mut World,
-        doors: &mut Doors,
-        index: usize,
-        bit: u16,
-        state: bool,
-    ) {
-        for d in &self.chambers[index].doors {
-            doors.change_lock_all(world, d.net_id, bit, state);
-        }
-    }
-
-    /// `DoorVariant.AllDoors is ElevatorDoor`: every floor door of every chamber locks.
-    pub fn lock_all_floor_doors(
-        &self,
-        world: &mut World,
-        doors: &mut Doors,
-        bit: u16,
-        state: bool,
-    ) {
-        for i in 0..self.chambers.len() {
-            self.lock_floor_doors(world, doors, i, bit, state);
-        }
-    }
-
     /// The chamber a door interaction targets: a floor door's group's chamber (only while its
     /// door is unlocked) or a chamber itself.
     fn chamber_for(&self, net_id: u32) -> Option<(usize, Option<u32>)> {
@@ -410,25 +347,81 @@ impl Elevators {
         true
     }
 
+    /// `ElevatorChamber.ServerLockAllDoors` for the group's chamber: every floor door.
+    pub fn lock_group(
+        &self,
+        world: &mut World,
+        doors: &mut Doors,
+        group: i32,
+        reason: u16,
+        state: bool,
+    ) {
+        for c in self.chambers.iter().filter(|c| c.group == group) {
+            for d in &c.doors {
+                doors.change_lock(world, d.net_id, reason, state);
+            }
+        }
+    }
+
+    /// The group's chamber's `DestinationLevel`.
+    pub fn destination(&self, group: i32) -> Option<usize> {
+        self.chambers
+            .iter()
+            .find(|c| c.group == group)
+            .map(|c| c.destination)
+    }
+
+    /// `ElevatorChamber.ServerSetDestination` for the group's chamber: a busy chamber queues the
+    /// level when `allow_queueing`.
+    pub fn set_destination(
+        &mut self,
+        schema: &Schema,
+        world: &mut World,
+        group: i32,
+        level: usize,
+        allow_queueing: bool,
+    ) {
+        let Some(i) = self
+            .chambers
+            .iter()
+            .position(|c| c.group == group && level < c.doors.len())
+        else {
+            return;
+        };
+        let c = &mut self.chambers[i];
+        if c.sequence == Sequence::Ready || !allow_queueing {
+            c.destination = level;
+            c.queued = None;
+            self.set_destination_var(schema, world, i, level);
+        } else {
+            c.queued = Some(level);
+        }
+    }
+
+    /// The start of `UpdateDestination`: a queued level is taken once the chamber is ready.
+    pub fn apply_queued(&mut self, schema: &Schema, world: &mut World) {
+        for i in 0..self.chambers.len() {
+            let c = &mut self.chambers[i];
+            if c.sequence != Sequence::Ready {
+                continue;
+            }
+            let Some(level) = c.queued.take() else {
+                continue;
+            };
+            c.destination = level;
+            self.set_destination_var(schema, world, i, level);
+        }
+    }
+
     /// `ElevatorChamber.Update` of every chamber: the destination, the sequence and the movement;
     /// floor doors open and close through `doors`, and the chamber waypoints follow.
     pub fn update(
         &mut self,
-        schema: &Schema,
         world: &mut World,
         doors: &mut Doors,
         waypoints: &mut Waypoints,
         now: f64,
     ) {
-        // UpdateDestination: a queued destination applies once the chamber is ready.
-        for i in 0..self.chambers.len() {
-            if self.chambers[i].ready_for_input()
-                && let Some(level) = self.chambers[i].queued.take()
-            {
-                self.chambers[i].destination = level;
-                self.set_destination_var(schema, world, i, level);
-            }
-        }
         for c in &mut self.chambers {
             // UpdateDestination.
             if c.last_set != Some(c.destination) {
@@ -512,6 +505,21 @@ impl Elevators {
                 size,
             );
         }
+    }
+
+    /// Every chamber's net id and prefab name (its collision body).
+    pub fn chamber_prefabs(&self) -> Vec<(u32, String)> {
+        self.chambers
+            .iter()
+            .map(|c| (c.net_id, c.data.object.clone()))
+            .collect()
+    }
+
+    /// Every chamber's net id, position and rotation.
+    pub fn chamber_poses(&self) -> impl Iterator<Item = (u32, Vec3, [f32; 4])> + '_ {
+        self.chambers
+            .iter()
+            .map(|c| (c.net_id, c.position, c.rotation))
     }
 
     /// The floor door a chamber is headed to (or stands at), and the chamber's position.

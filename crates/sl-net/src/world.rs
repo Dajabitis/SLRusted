@@ -77,6 +77,13 @@ impl World {
         Self::default()
     }
 
+    /// The scene reload removes these identities on each client. Net IDs remain monotonic.
+    pub fn clear_scene(&mut self) {
+        self.objects.clear();
+        self.players.clear();
+        self.tick = None;
+    }
+
     pub fn get(&self, net_id: u32) -> Option<&NetObject> {
         self.objects.get(&net_id)
     }

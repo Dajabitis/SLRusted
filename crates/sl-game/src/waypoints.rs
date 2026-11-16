@@ -93,6 +93,16 @@ impl Waypoints {
         self.list.is_empty()
     }
 
+    /// Whether `id` is a movable waypoint (an elevator chamber).
+    pub fn is_movable(&self, id: u8) -> bool {
+        self.movable.iter().any(|m| m.id == id)
+    }
+
+    /// `ElevatorChamber.WorldspaceBounds.Contains`, including the surface cabins.
+    pub fn inside_elevator(&self, position: [f32; 3]) -> bool {
+        self.movable.iter().any(|m| m.contains(position))
+    }
+
     /// Places a movable waypoint (an elevator chamber).
     pub fn set_movable(
         &mut self,
@@ -179,6 +189,16 @@ impl Waypoints {
             Some((_, p)) => std::array::from_fn(|i| p[i] + offset[i]),
             None => offset,
         }
+    }
+
+    /// `WaypointBase.GetRelativeRotation`: only movable waypoints change orientation.
+    pub(crate) fn relative_rotation(&self, id: u8, rotation: [f32; 4]) -> [f32; 4] {
+        self.movable
+            .iter()
+            .find(|m| m.id == id)
+            .map_or(rotation, |m| {
+                crate::geometry::multiply(conjugate(m.rotation), rotation)
+            })
     }
 }
 

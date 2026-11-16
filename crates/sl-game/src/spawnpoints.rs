@@ -9,6 +9,8 @@ use rand::seq::SliceRandom;
 use serde::Deserialize;
 use sl_mapgen::{Facility, SpawnedRoom};
 
+use crate::motor::{FallDamage, Speeds};
+
 /// `RoomRoleSpawnpoint.ExcludedRooms`: `HczCheckpointToEntranceZone`.
 const EXCLUDED_ROOMS: [i32; 1] = [13];
 
@@ -67,15 +69,32 @@ pub struct HumanRoleData {
 #[derive(Clone, Debug, Deserialize)]
 pub struct MovementData {
     pub script: String,
+    #[serde(default)]
+    pub crouch_speed: f32,
+    #[serde(default)]
+    pub sneak_speed: f32,
     pub walk_speed: f32,
     pub sprint_speed: f32,
+    #[serde(default)]
+    pub jump_speed: f32,
+    /// The `FallDamageSettings` asset.
+    #[serde(default)]
+    pub fall_damage: Option<FallDamage>,
     #[serde(default = "default_radius")]
     pub radius: f32,
     #[serde(default = "default_height")]
     pub height: f32,
+    /// `CharacterControllerSettingsPreset.StepOffset` and `SkinWidth`.
+    #[serde(default = "default_step_offset")]
+    pub step_offset: f32,
+    #[serde(default = "default_skin_width")]
+    pub skin_width: f32,
     /// `CharacterModel.Hitboxes`: the `HitboxType` of each.
     #[serde(default)]
     pub hitboxes: Vec<u8>,
+    /// The model's hitbox colliders.
+    #[serde(default)]
+    pub model: Option<crate::hitboxes::ModelData>,
 }
 
 fn default_radius() -> f32 {
@@ -84,6 +103,15 @@ fn default_radius() -> f32 {
 
 fn default_height() -> f32 {
     2.5
+}
+
+/// `CharacterControllerSettingsPreset` defaults.
+fn default_step_offset() -> f32 {
+    0.3
+}
+
+fn default_skin_width() -> f32 {
+    0.08
 }
 
 /// A role's ragdoll prefab and the Transform offset it is spawned with.
@@ -142,11 +170,16 @@ pub struct RoleStats {
     /// The character controller.
     pub radius: f32,
     pub height: f32,
+    pub step_offset: f32,
+    pub skin_width: f32,
     /// SCP armor efficacy (every hitbox).
     pub armor: Option<i32>,
     /// The index in `CharacterModel.Hitboxes` of the first hitbox of each `HitboxType` (body,
     /// limb, head), 0 when the model has none.
     pub hitbox_index: [u8; 3],
+    /// The movement module's speeds.
+    pub speeds: Speeds,
+    pub fall_damage: Option<FallDamage>,
 }
 
 impl RoleStats {
@@ -400,6 +433,7 @@ pub struct RoleSpawnpoints {
     handlers: HashMap<i32, SpawnpointHandler>,
     teams: HashMap<i32, i32>,
     stats: HashMap<i32, RoleStats>,
+    models: HashMap<i32, std::sync::Arc<crate::hitboxes::ModelHitboxes>>,
 }
 
 impl RoleSpawnpoints {
@@ -407,10 +441,19 @@ impl RoleSpawnpoints {
         let mut handlers = HashMap::new();
         let mut teams = HashMap::new();
         let mut stats = HashMap::new();
+        let mut models = HashMap::new();
         for r in roles.iter().filter(|r| {
             r.active && !r.object.contains("Halloween") && !r.object.contains("Christmas")
         }) {
             teams.insert(r.role, r.team);
+            if let Some(m) = r
+                .movement
+                .as_ref()
+                .and_then(|m| m.model.as_ref())
+                .and_then(crate::hitboxes::ModelHitboxes::new)
+            {
+                models.insert(r.role, std::sync::Arc::new(m));
+            }
             let hume_shield = r
                 .hume_shield
                 .as_ref()
@@ -428,6 +471,8 @@ impl RoleSpawnpoints {
                     hume_shield,
                     radius: r.movement.as_ref().map_or(0.36, |m| m.radius),
                     height: r.movement.as_ref().map_or(1.8, |m| m.height),
+                    step_offset: r.movement.as_ref().map_or(0.3, |m| m.step_offset),
+                    skin_width: r.movement.as_ref().map_or(0.08, |m| m.skin_width),
                     armor: r.armor_efficacy,
                     hitbox_index: std::array::from_fn(|t| {
                         r.movement
@@ -435,6 +480,23 @@ impl RoleSpawnpoints {
                             .and_then(|m| m.hitboxes.iter().position(|&h| h as usize == t))
                             .unwrap_or(0) as u8
                     }),
+                    speeds: r.movement.as_ref().map_or(
+                        Speeds {
+                            crouch: 0.0,
+                            sneak: 0.0,
+                            walk: 0.0,
+                            sprint: 0.0,
+                            jump: 0.0,
+                        },
+                        |m| Speeds {
+                            crouch: m.crouch_speed,
+                            sneak: m.sneak_speed,
+                            walk: m.walk_speed,
+                            sprint: m.sprint_speed,
+                            jump: m.jump_speed,
+                        },
+                    ),
+                    fall_damage: r.movement.as_ref().and_then(|m| m.fall_damage),
                 },
             );
             if let Some(h) = &r.spawnpoint_handler {
@@ -445,7 +507,13 @@ impl RoleSpawnpoints {
             handlers,
             teams,
             stats,
+            models,
         }
+    }
+
+    /// The role's model hitboxes, when extracted.
+    pub fn model(&self, role: i32) -> Option<&crate::hitboxes::ModelHitboxes> {
+        self.models.get(&role).map(|m| m.as_ref())
     }
 
     /// `IHealthbarRole.MaxHealth` and the hume shield of a role; `None` for roles without a

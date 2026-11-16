@@ -272,6 +272,8 @@ impl Distribution {
         }
         let (position, rotation) = (s.position, s.rotation);
         let net_id = world.spawn(server, object, None, now);
+        session.register_facility_object(net_id, template, position, rotation, None, world);
+        session.add_generator(net_id, template, position, rotation, now);
         spawned.structures += 1;
         if let Some(locker) = &data.structures.templates[s.template].locker {
             let reference = LockerRef::Structure(index);

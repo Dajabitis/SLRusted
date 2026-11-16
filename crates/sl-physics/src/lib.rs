@@ -3,7 +3,9 @@
 //!
 //! Mesh colliders (and the terrain) are triangle meshes shared between their instances; boxes,
 //! spheres and capsules are tested analytically. Every instance carries its layer and an
-//! optional group; groups (door panels) can be switched off. As in Unity with
+//! optional group; groups (door panels) can be switched off. Bodies (elevator chambers) are sets
+//! of colliders that move together; they stay out of the hierarchy and are tested one by one.
+//! Every collider can name its owner (the room it belongs to). As in Unity with
 //! `queriesHitBackfaces` off, rays and casts only hit the front of surfaces, so a query starting
 //! inside a collider does not see it; sphere casts ignore what the sphere overlaps at its start.
 
@@ -94,12 +96,24 @@ pub struct Instance {
     pub trigger: bool,
     /// 0 for none; groups can be disabled (door panels by door net id).
     pub group: u32,
+    /// What the collider belongs to, 0 for nothing (see `Placement`).
+    pub owner: u32,
     pub bounds: Aabb,
 }
 
 /// A collider to place: shape, transform (identity for spheres and capsules, which are in world
-/// space), layer, trigger flag and group.
-pub type Placement = (Shape, Affine, u8, bool, u32);
+/// space), layer, trigger flag, group and owner (a number the caller gives meaning to, 0 for
+/// none).
+pub type Placement = (Shape, Affine, u8, bool, u32, u32);
+
+/// Colliders that move together, in the body's space.
+#[derive(Clone, Debug)]
+struct Body {
+    id: u32,
+    local: Vec<Placement>,
+    /// Their first index in `PhysicsWorld::dynamic`.
+    first: usize,
+}
 
 /// What a query hit.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -110,8 +124,36 @@ pub struct Hit {
     pub normal: Vec3,
     pub layer: u8,
     pub group: u32,
-    /// Index of the instance that was hit.
+    pub owner: u32,
+    /// Index of the instance that was hit (see `PhysicsWorld::instance`).
     pub instance: usize,
+}
+
+/// What a query looks at: a layer mask, and whether triggers count (`QueryTriggerInteraction`;
+/// a plain mask hits them, as Unity's queries do by default).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Filter {
+    pub layers: u32,
+    pub triggers: bool,
+}
+
+impl Filter {
+    /// `QueryTriggerInteraction.Ignore`, also what a `CharacterController` collides with.
+    pub fn solid(layers: u32) -> Self {
+        Self {
+            layers,
+            triggers: false,
+        }
+    }
+}
+
+impl From<u32> for Filter {
+    fn from(layers: u32) -> Self {
+        Self {
+            layers,
+            triggers: true,
+        }
+    }
 }
 
 /// `Physics.GetIgnoreLayerCollision` data and layer names.
@@ -211,7 +253,7 @@ fn ray_capsule(origin: Vec3, dir: Vec3, a: Vec3, b: Vec3, radius: f32) -> Option
     best
 }
 
-/// The static collision world.
+/// The collision world: static colliders in a hierarchy, and moving bodies.
 #[derive(Clone, Debug)]
 pub struct PhysicsWorld {
     pub layers: Layers,
@@ -219,41 +261,74 @@ pub struct PhysicsWorld {
     instances: Vec<Instance>,
     tlas: Bvh,
     disabled: HashSet<u32>,
+    bodies: Vec<Body>,
+    /// The colliders of every body where it is now; hit indices continue after `instances`.
+    dynamic: Vec<Instance>,
+}
+
+/// A placed collider with its bounds, or `None` when its transform cannot be inverted or its
+/// mesh is missing.
+fn make_instance(meshes: &[TriangleMesh], placement: Placement) -> Option<Instance> {
+    let (shape, transform, layer, trigger, group, owner) = placement;
+    let unit = Aabb {
+        min: [-0.5; 3],
+        max: [0.5; 3],
+    };
+    let inverse = transform.inverse()?;
+    let bounds = match shape {
+        Shape::Mesh(m) => meshes.get(m as usize)?.bounds.transformed(&transform),
+        Shape::Box => unit.transformed(&transform),
+        Shape::Sphere { center, radius } => Aabb {
+            min: center.map(|c| c - radius),
+            max: center.map(|c| c + radius),
+        },
+        Shape::Capsule { a, b, radius } => Aabb {
+            min: std::array::from_fn(|i| a[i].min(b[i]) - radius),
+            max: std::array::from_fn(|i| a[i].max(b[i]) + radius),
+        },
+    };
+    Some(Instance {
+        shape,
+        transform,
+        inverse,
+        mirrored: transform.determinant() < 0.0,
+        layer,
+        trigger,
+        group,
+        owner,
+        bounds,
+    })
+}
+
+/// A placement moved by `pose` (spheres and capsules carry their coordinates in the shape).
+fn posed(pose: &Affine, p: &Placement) -> Placement {
+    let (shape, transform, layer, trigger, group, owner) = *p;
+    let (shape, transform) = match shape {
+        Shape::Sphere { center, radius } => (
+            Shape::Sphere {
+                center: pose.point(center),
+                radius,
+            },
+            transform,
+        ),
+        Shape::Capsule { a, b, radius } => (
+            Shape::Capsule {
+                a: pose.point(a),
+                b: pose.point(b),
+                radius,
+            },
+            transform,
+        ),
+        other => (other, pose.then(&transform)),
+    };
+    (shape, transform, layer, trigger, group, owner)
 }
 
 impl PhysicsWorld {
     pub fn new(layers: Layers, meshes: Vec<TriangleMesh>, placed: Vec<Placement>) -> Self {
-        let unit = Aabb {
-            min: [-0.5; 3],
-            max: [0.5; 3],
-        };
         let mut instances: Vec<Instance> = placed
             .into_iter()
-            .filter_map(|(shape, transform, layer, trigger, group)| {
-                let inverse = transform.inverse()?;
-                let bounds = match shape {
-                    Shape::Mesh(m) => meshes.get(m as usize)?.bounds.transformed(&transform),
-                    Shape::Box => unit.transformed(&transform),
-                    Shape::Sphere { center, radius } => Aabb {
-                        min: center.map(|c| c - radius),
-                        max: center.map(|c| c + radius),
-                    },
-                    Shape::Capsule { a, b, radius } => Aabb {
-                        min: std::array::from_fn(|i| a[i].min(b[i]) - radius),
-                        max: std::array::from_fn(|i| a[i].max(b[i]) + radius),
-                    },
-                };
-                Some(Instance {
-                    shape,
-                    transform,
-                    inverse,
-                    mirrored: transform.determinant() < 0.0,
-                    layer,
-                    trigger,
-                    group,
-                    bounds,
-                })
-            })
+            .filter_map(|p| make_instance(&meshes, p))
             .collect();
         let boxes: Vec<Aabb> = instances.iter().map(|i| i.bounds).collect();
         let (tlas, order) = Bvh::build_ordered(&boxes);
@@ -267,11 +342,64 @@ impl PhysicsWorld {
             tlas,
             instances,
             disabled: HashSet::new(),
+            bodies: Vec::new(),
+            dynamic: Vec::new(),
         }
     }
 
+    /// The static colliders.
     pub fn instances(&self) -> &[Instance] {
         &self.instances
+    }
+
+    /// A collider by the index a hit names (static ones, then the bodies').
+    pub fn instance(&self, index: usize) -> Option<&Instance> {
+        match index.checked_sub(self.instances.len()) {
+            None => self.instances.get(index),
+            Some(i) => self.dynamic.get(i),
+        }
+    }
+
+    /// Adds a body (replacing one with the same id): colliders in its own space, at the origin
+    /// until `set_body_pose`. Mesh shapes index this world's meshes (`WorldBuilder::add_body`).
+    pub fn add_body(&mut self, id: u32, local: Vec<Placement>) {
+        self.bodies.retain(|b| b.id != id);
+        // Only colliders that can be placed keep a slot.
+        let local = local
+            .into_iter()
+            .filter(|p| make_instance(&self.meshes, *p).is_some())
+            .collect();
+        self.bodies.push(Body {
+            id,
+            local,
+            first: 0,
+        });
+        self.dynamic.clear();
+        for body in &mut self.bodies {
+            body.first = self.dynamic.len();
+            for p in &body.local {
+                if let Some(i) = make_instance(&self.meshes, *p) {
+                    self.dynamic.push(i);
+                }
+            }
+        }
+    }
+
+    /// Moves a body. Returns false for an unknown id.
+    pub fn set_body_pose(&mut self, id: u32, position: Vec3, rotation: [f32; 4]) -> bool {
+        let Some(body) = self.bodies.iter().find(|b| b.id == id) else {
+            return false;
+        };
+        let pose = Affine::from_pose(position, rotation);
+        for (k, p) in body.local.iter().enumerate() {
+            if let (Some(i), Some(slot)) = (
+                make_instance(&self.meshes, posed(&pose, p)),
+                self.dynamic.get_mut(body.first + k),
+            ) {
+                *slot = i;
+            }
+        }
+        true
     }
 
     /// Triangles stored (shared meshes once).
@@ -288,8 +416,10 @@ impl PhysicsWorld {
         }
     }
 
-    fn active(&self, i: &Instance, mask: u32) -> bool {
-        mask & (1 << i.layer) != 0 && (i.group == 0 || !self.disabled.contains(&i.group))
+    fn active(&self, i: &Instance, filter: Filter) -> bool {
+        filter.layers & (1 << i.layer) != 0
+            && (filter.triggers || !i.trigger)
+            && (i.group == 0 || !self.disabled.contains(&i.group))
     }
 
     /// The front-face hit of one instance within `limit`: distance and world normal.
@@ -367,7 +497,14 @@ impl PhysicsWorld {
     }
 
     /// `Physics.Raycast`: the closest front face along `dir` within `max`.
-    pub fn raycast(&self, origin: Vec3, dir: Vec3, max: f32, mask: u32) -> Option<Hit> {
+    pub fn raycast(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        max: f32,
+        filter: impl Into<Filter>,
+    ) -> Option<Hit> {
+        let mask = filter.into();
         let dir = normalized(dir);
         if dir == [0.0; 3] {
             return None;
@@ -390,17 +527,40 @@ impl PhysicsWorld {
                     normal,
                     layer: inst.layer,
                     group: inst.group,
+                    owner: inst.owner,
                     instance: index as usize,
                 });
                 return Some(dist);
             }
             Some(limit)
         });
+        for (k, inst) in self.dynamic.iter().enumerate() {
+            let limit = best.map_or(max, |h| h.distance);
+            if !self.active(inst, mask)
+                || inst
+                    .bounds
+                    .ray(origin, dir.map(|d| 1.0 / d), limit)
+                    .is_none()
+            {
+                continue;
+            }
+            if let Some((dist, normal)) = self.ray_instance(inst, origin, dir, limit) {
+                best = Some(Hit {
+                    distance: dist,
+                    point: add(origin, scale(dir, dist)),
+                    normal,
+                    layer: inst.layer,
+                    group: inst.group,
+                    owner: inst.owner,
+                    instance: self.instances.len() + k,
+                });
+            }
+        }
         best
     }
 
     /// `Physics.Linecast`: whether anything is between `from` and `to`.
-    pub fn linecast(&self, from: Vec3, to: Vec3, mask: u32) -> bool {
+    pub fn linecast(&self, from: Vec3, to: Vec3, mask: impl Into<Filter>) -> bool {
         let d = sub(to, from);
         let len = length(d);
         len > 0.0 && self.raycast(from, d, len, mask).is_some()
@@ -412,17 +572,57 @@ impl PhysicsWorld {
         &self,
         center: Vec3,
         radius: f32,
-        mask: u32,
+        mask: Filter,
         mut visit: impl FnMut(usize, u32, Vec3, Vec3) -> bool,
     ) {
         let query = Aabb {
             min: center.map(|c| c - radius),
             max: center.map(|c| c + radius),
         };
-        let r2 = radius * radius;
+        let mut keep_going = true;
         self.tlas.overlap(&query, |index| {
-            let inst = &self.instances[index as usize];
-            if !self.active(inst, mask) || !inst.bounds.overlaps(&query) {
+            keep_going = self.instance_contacts(
+                index as usize,
+                &self.instances[index as usize],
+                center,
+                radius,
+                mask,
+                &query,
+                &mut visit,
+            );
+            keep_going
+        });
+        for (k, inst) in self.dynamic.iter().enumerate() {
+            if !keep_going {
+                return;
+            }
+            keep_going = self.instance_contacts(
+                self.instances.len() + k,
+                inst,
+                center,
+                radius,
+                mask,
+                &query,
+                &mut visit,
+            );
+        }
+    }
+
+    /// `sphere_contacts` for one collider; false once `visit` asks to stop.
+    #[allow(clippy::too_many_arguments)]
+    fn instance_contacts(
+        &self,
+        index: usize,
+        inst: &Instance,
+        center: Vec3,
+        radius: f32,
+        mask: Filter,
+        query: &Aabb,
+        visit: &mut impl FnMut(usize, u32, Vec3, Vec3) -> bool,
+    ) -> bool {
+        let r2 = radius * radius;
+        {
+            if !self.active(inst, mask) || !inst.bounds.overlaps(query) {
                 return true;
             }
             let near = |p: Vec3| {
@@ -446,7 +646,7 @@ impl PhysicsWorld {
                             if inst.mirrored {
                                 n = scale(n, -1.0);
                             }
-                            keep_going = visit(index as usize, t, p, n);
+                            keep_going = visit(index, t, p, n);
                         }
                         keep_going
                     });
@@ -457,7 +657,7 @@ impl PhysicsWorld {
                     let clamped = local.map(|c| c.clamp(-0.5, 0.5));
                     let p = inst.transform.point(clamped);
                     if near(p) {
-                        visit(index as usize, 0, p, outward(p, [0.0, 1.0, 0.0]))
+                        visit(index, 0, p, outward(p, [0.0, 1.0, 0.0]))
                     } else {
                         true
                     }
@@ -470,7 +670,7 @@ impl PhysicsWorld {
                     let p = add(c, scale(dir, r));
                     if length(sub(center, c)) <= r + radius {
                         visit(
-                            index as usize,
+                            index,
                             0,
                             p,
                             if dir == [0.0; 3] {
@@ -489,7 +689,7 @@ impl PhysicsWorld {
                     let p = add(axis, scale(dir, r));
                     if length(sub(center, axis)) <= r + radius {
                         visit(
-                            index as usize,
+                            index,
                             0,
                             p,
                             if dir == [0.0; 3] {
@@ -503,13 +703,13 @@ impl PhysicsWorld {
                     }
                 }
             }
-        });
+        }
     }
 
     /// `Physics.CheckSphere`.
-    pub fn check_sphere(&self, center: Vec3, radius: f32, mask: u32) -> bool {
+    pub fn check_sphere(&self, center: Vec3, radius: f32, mask: impl Into<Filter>) -> bool {
         let mut any = false;
-        self.sphere_contacts(center, radius, mask, |_, _, _, _| {
+        self.sphere_contacts(center, radius, mask.into(), |_, _, _, _| {
             any = true;
             false
         });
@@ -524,8 +724,9 @@ impl PhysicsWorld {
         radius: f32,
         dir: Vec3,
         max: f32,
-        mask: u32,
+        mask: impl Into<Filter>,
     ) -> Option<Hit> {
+        let mask = mask.into();
         let dir = normalized(dir);
         if dir == [0.0; 3] {
             return None;
@@ -570,13 +771,14 @@ impl PhysicsWorld {
                 let (i, p, n) = touching(hi)?;
                 let center = add(origin, scale(dir, hi));
                 let normal = normalized(sub(center, p));
-                let inst = &self.instances[i];
+                let inst = self.instance(i)?;
                 return Some(Hit {
                     distance: hi,
                     point: p,
                     normal: if normal == [0.0; 3] { n } else { normal },
                     layer: inst.layer,
                     group: inst.group,
+                    owner: inst.owner,
                     instance: i,
                 });
             }
@@ -612,6 +814,7 @@ mod tests {
                     0,
                     false,
                     0,
+                    3,
                 ),
                 (
                     Shape::Box,
@@ -619,6 +822,7 @@ mod tests {
                     1,
                     false,
                     7,
+                    0,
                 ),
                 (
                     Shape::Capsule {
@@ -629,6 +833,7 @@ mod tests {
                     Affine::IDENTITY,
                     0,
                     false,
+                    0,
                     0,
                 ),
             ],
@@ -658,6 +863,7 @@ mod tests {
             .raycast([0.0, 1.0, 0.0], [0.0, -1.0, 0.0], 10.0, all)
             .unwrap();
         assert!((down.distance - 1.0).abs() < 1e-4 && down.normal[1] > 0.99);
+        assert_eq!(down.owner, 3);
         // From inside the floor nothing is hit going down (back faces).
         assert!(
             w.raycast([0.0, -0.5, 0.0], [0.0, -1.0, 0.0], 10.0, all)
@@ -675,6 +881,83 @@ mod tests {
             .raycast([5.0, 4.0, 0.0], [0.0, -1.0, 0.0], 10.0, all)
             .unwrap();
         assert!((top.distance - 2.0).abs() < 1e-4 && top.normal[1] > 0.99);
+    }
+
+    #[test]
+    fn solid_queries_skip_triggers() {
+        let layers = Layers {
+            names: vec!["Default".into()],
+            collision_matrix: vec![1],
+        };
+        let w = PhysicsWorld::new(
+            layers,
+            Vec::new(),
+            vec![(
+                Shape::Sphere {
+                    center: [0.0, 0.0, 5.0],
+                    radius: 1.0,
+                },
+                Affine::IDENTITY,
+                0,
+                true,
+                0,
+                0,
+            )],
+        );
+        assert!(w.linecast([0.0; 3], [0.0, 0.0, 10.0], 1));
+        assert!(!w.linecast([0.0; 3], [0.0, 0.0, 10.0], Filter::solid(1)));
+        assert!(!w.check_sphere([0.0, 0.0, 5.0], 0.5, Filter::solid(1)));
+    }
+
+    #[test]
+    fn bodies_move_with_their_pose() {
+        let mut w = world();
+        let all = u32::MAX;
+        // A 2 m wide platform (a box and a sphere on it), placed under (20, 5, 0) and moved.
+        let platform =
+            Affine::from_rows(&[2.0, 0.0, 0.0, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0]);
+        w.add_body(
+            9,
+            vec![
+                (Shape::Box, platform, 0, false, 0, 5),
+                (
+                    Shape::Sphere {
+                        center: [0.0, 0.5, 0.0],
+                        radius: 0.25,
+                    },
+                    Affine::IDENTITY,
+                    0,
+                    false,
+                    0,
+                    5,
+                ),
+            ],
+        );
+        assert!(w.set_body_pose(9, [20.0, 5.0, 0.0], [0.0, 0.0, 0.0, 1.0]));
+        let hit = w
+            .raycast([20.0, 10.0, 0.0], [0.0, -1.0, 0.0], 20.0, all)
+            .unwrap();
+        // The sphere's top at 5.75.
+        assert!((hit.distance - 4.25).abs() < 1e-4, "{hit:?}");
+        assert_eq!(hit.owner, 5);
+        assert_eq!(w.instance(hit.instance).unwrap().owner, 5);
+        let floor = w
+            .raycast([20.6, 10.0, 0.0], [0.0, -1.0, 0.0], 20.0, all)
+            .unwrap();
+        assert!((floor.distance - 4.9).abs() < 1e-4, "{floor:?}");
+        assert!(w.check_sphere([20.0, 5.2, 0.5], 0.15, all));
+        let landing = w
+            .sphere_cast([20.0, 8.0, 0.8], 0.3, [0.0, -1.0, 0.0], 5.0, all)
+            .unwrap();
+        assert!((landing.distance - 2.6).abs() < 0.02, "{landing:?}");
+        // Moved down by 2 m: the old place is empty, the new one is hit.
+        w.set_body_pose(9, [20.0, 3.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
+        assert!(!w.check_sphere([20.0, 5.2, 0.5], 0.15, all));
+        let lower = w
+            .raycast([20.6, 10.0, 0.0], [0.0, -1.0, 0.0], 20.0, all)
+            .unwrap();
+        assert!((lower.distance - 6.9).abs() < 1e-4);
+        assert!(!w.set_body_pose(10, [0.0; 3], [0.0, 0.0, 0.0, 1.0]));
     }
 
     #[test]

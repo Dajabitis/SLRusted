@@ -34,6 +34,7 @@ def _chamber(ex, owner, ref) -> dict:
     reader = ex.pptr(owner, ref).deref()
     tree = ex.typetree(reader, SCRIPT_CHAMBER)
     go = reader.read().m_GameObject.read()
+    ex.chamber_game_objects[go.m_Name] = go
     asset_id = None
     for comp in go.m_Component:
         r = comp.component.deref()

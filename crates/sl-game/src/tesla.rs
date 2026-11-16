@@ -1,318 +1,411 @@
-//! The Tesla gates: `TeslaGate` and `TeslaGateController.FixedUpdate` (the idle and trigger
-//! ranges, the windup and cooldown), and the `TeslaHitMsg` the shocked clients send back.
+//! Server-side Tesla gate detector and burst timing (`TeslaGateController`).
 
-use std::path::Path;
+use std::collections::HashMap;
 
-use mirror_proto::{RemoteCall, function_hash};
-use rand::Rng;
-use serde::Deserialize;
-use sl_net::server::RELIABLE;
+use sl_net::ConnectionId;
 use sl_net::world::World;
-use sl_net::{ConnectionId, MirrorServer};
-use sl_proto::ObjectTemplate;
+use sl_proto::{ObjectTemplate, Schema};
 
-use crate::damage::{self, DamageHandler};
-use crate::players::Players;
-use crate::session::Session;
-
-/// `TeslaGate`.
-pub const GATE: &str = "TeslaGate";
-/// `TeslaGateController`.
-pub const CONTROLLER: &str = "TeslaGateController";
-/// The `TeslaHitMsg` game message.
-pub const TESLA_HIT_MSG: &str = "TeslaHitMsg";
-
-const RPC_DO_IDLE: &str = "System.Void TeslaGate::RpcDoIdle()";
-const RPC_DONE_IDLING: &str = "System.Void TeslaGate::RpcDoneIdling()";
-const RPC_PLAY_ANIMATION: &str = "System.Void TeslaGate::RpcPlayAnimation()";
-
-/// `TeslaGateController.ServerReceiveMessage`: the shock only reaches this far.
-const HIT_DISTANCE_FACTOR: f32 = 2.2;
-/// `TeslaGateController.ServerReceiveMessage`: `Random.Range(200, 300)`.
-const DAMAGE_RANGE: std::ops::Range<i32> = 200..300;
-
-/// The `TeslaGate` parameters (the behaviour's settings in `identities.json`).
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
-pub struct GateData {
-    #[serde(rename = "sizeOfTrigger", default = "default_size_of_trigger")]
-    pub size_of_trigger: f32,
-    #[serde(rename = "distanceToIdle", default = "default_distance_to_idle")]
-    pub distance_to_idle: f32,
-    #[serde(rename = "windupTime", default)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Config {
+    pub trigger_radius: f32,
+    pub idle_radius: f32,
     pub windup_time: f32,
-    #[serde(rename = "cooldownTime", default)]
     pub cooldown_time: f32,
+    pub inactive_time: f32,
 }
 
-fn default_size_of_trigger() -> f32 {
-    5.1
-}
-
-fn default_distance_to_idle() -> f32 {
-    6.55
-}
-
-impl Default for GateData {
-    fn default() -> Self {
-        Self {
-            size_of_trigger: default_size_of_trigger(),
-            distance_to_idle: default_distance_to_idle(),
-            windup_time: 0.75,
-            cooldown_time: 1.0,
+impl Config {
+    pub fn validate(self) -> Result<Self, &'static str> {
+        let values = [
+            self.trigger_radius,
+            self.idle_radius,
+            self.windup_time,
+            self.cooldown_time,
+            self.inactive_time,
+        ];
+        if values.iter().any(|v| !v.is_finite() || *v < 0.0) {
+            return Err("TeslaGate settings must be finite and nonnegative");
         }
+        Ok(self)
     }
 }
 
-/// The gates' data from `identities.json` (the first `TeslaGate` behaviour's settings).
-#[derive(Clone, Debug, Default)]
-pub struct TeslaData {
-    pub gate: Option<GateData>,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Player {
+    pub connection: ConnectionId,
+    pub role: i8,
+    pub position: [f32; 3],
+    pub alive: bool,
+    /// `Scp106Role.CanActivateShock` is false while submerged.
+    pub scp106_submerged: bool,
+    /// SCP-079 idle range is based on its camera position, not its player transform.
+    pub scp079_camera_position: Option<[f32; 3]>,
+    /// SCP-106 idle range is false while Stalking.
+    pub scp106_stalking: bool,
 }
 
-impl TeslaData {
-    /// From `data/world/identities.json`.
-    pub fn load(path: &Path) -> Result<Self, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let json: serde_json::Value =
-            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-        for group in ["scene", "prefabs", "nested"] {
-            let Some(entries) = json.get(group).and_then(|g| g.as_array()) else {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Event {
+    IdleStarted { gate: u32 },
+    IdleStopped { gate: u32 },
+    Triggered { gate: u32, player: ConnectionId },
+    Shocked { gate: u32, player: ConnectionId },
+    BurstComplete { gate: u32 },
+    InstantBurst { gate: u32 },
+}
+
+#[derive(Clone, Debug)]
+struct Gate {
+    config: Config,
+    position: [f32; 3],
+    inactive: f32,
+    idle: bool,
+    in_progress: bool,
+    windup_left: f32,
+    cooldown_left: f32,
+    instant: bool,
+    target: Option<ConnectionId>,
+    shocked: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TeslaGates {
+    gates: Vec<(u32, Gate)>,
+    index: HashMap<u32, usize>,
+    behaviours: HashMap<u32, (u8, usize)>,
+    special_roles: HashMap<ConnectionId, (bool, bool, Option<[f32; 3]>)>,
+    templates: HashMap<u32, ObjectTemplate>,
+}
+
+impl TeslaGates {
+    pub fn add(&mut self, id: u32, position: [f32; 3], config: Config) -> Result<(), &'static str> {
+        let config = config.validate()?;
+        if !position.iter().all(|v| v.is_finite()) {
+            return Err("TeslaGate position must be finite");
+        }
+        if let Some(&i) = self.index.get(&id) {
+            self.gates[i].1 = Gate::new(config, position);
+        } else {
+            self.index.insert(id, self.gates.len());
+            self.gates.push((id, Gate::new(config, position)));
+        }
+        Ok(())
+    }
+
+    pub fn add_from_template(
+        &mut self,
+        id: u32,
+        template: &sl_proto::ObjectTemplate,
+        position: [f32; 3],
+    ) -> Result<(), String> {
+        let i = template
+            .behaviour_index("TeslaGate")
+            .ok_or_else(|| "TeslaGate component missing".to_owned())?;
+        let b = &template.behaviours[i];
+        let f = |key: &str| {
+            b.settings
+                .get(key)
+                .and_then(serde_json::Value::as_f64)
+                .map(|v| v as f32)
+                .ok_or_else(|| {
+                    format!("TeslaGate setting {key} missing; regenerate identities.json")
+                })
+        };
+        let config = Config {
+            trigger_radius: f("sizeOfTrigger")?,
+            idle_radius: f("distanceToIdle")?,
+            windup_time: f("windupTime")?,
+            cooldown_time: f("cooldownTime")?,
+            inactive_time: b
+                .settings
+                .get("InactiveTime")
+                .and_then(serde_json::Value::as_f64)
+                .map(|v| v as f32)
+                .unwrap_or(0.0),
+        };
+        self.add(id, position, config).map_err(str::to_owned)?;
+        let component = u8::try_from(i)
+            .map_err(|_| "TeslaGate component index exceeds protocol range".to_owned())?;
+        let sync_index = b
+            .sync_var_index("InactiveTime")
+            .ok_or_else(|| "TeslaGate InactiveTime SyncVar missing".to_owned())?;
+        self.behaviours.insert(id, (component, sync_index));
+        self.templates.insert(id, template.clone());
+        Ok(())
+    }
+
+    pub fn handles(&self, id: u32) -> bool {
+        self.index.contains_key(&id)
+    }
+    pub fn inactive_time(&self, id: u32) -> Option<f32> {
+        self.index.get(&id).map(|&i| self.gates[i].1.inactive)
+    }
+    pub fn is_in_progress(&self, id: u32) -> bool {
+        self.index
+            .get(&id)
+            .is_some_and(|&i| self.gates[i].1.in_progress)
+    }
+    pub fn network_indices(&self, id: u32) -> Option<(u8, usize)> {
+        self.behaviours.get(&id).copied()
+    }
+    pub fn gate_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.gates.iter().map(|(id, _)| *id)
+    }
+    pub fn special_role_state(
+        &mut self,
+        conn: ConnectionId,
+        submerged: bool,
+        stalking: bool,
+        camera: Option<[f32; 3]>,
+    ) {
+        self.special_roles
+            .insert(conn, (submerged, stalking, camera));
+    }
+    pub fn set_player_role_state(&self, players: &mut [Player]) {
+        for p in players {
+            if let Some((submerged, stalking, camera)) = self.special_roles.get(&p.connection) {
+                p.scp106_submerged = *submerged;
+                p.scp106_stalking = *stalking;
+                p.scp079_camera_position = *camera;
+            }
+        }
+    }
+
+    pub fn sync_inactive_time(&self, id: u32, schema: &Schema, world: &mut World) -> bool {
+        let Some(&i) = self.index.get(&id) else {
+            return false;
+        };
+        let Some(template) = self.templates.get(&id) else {
+            return false;
+        };
+        let Some(object) = world.get_mut(id) else {
+            return false;
+        };
+        crate::objects::set_sync_var(
+            schema,
+            template,
+            object,
+            "TeslaGate",
+            "InactiveTime",
+            serde_json::json!(self.gates[i].1.inactive),
+        )
+        .unwrap_or(false)
+    }
+
+    /// `TeslaGateController.FixedUpdate`; `players` must be in `ReferenceHub.AllHubs` order.
+    pub fn update(&mut self, players: &[Player], fixed_delta: f32) -> Vec<Event> {
+        if !fixed_delta.is_finite() || fixed_delta < 0.0 {
+            return Vec::new();
+        }
+        let mut events = Vec::new();
+        for (id, gate) in &mut self.gates {
+            if gate.inactive > 0.0 {
+                gate.inactive = (gate.inactive - fixed_delta).max(0.0);
                 continue;
-            };
-            for entry in entries {
-                for b in entry
-                    .get("behaviours")
-                    .and_then(|b| b.as_array())
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[])
-                {
-                    if b.get("script").and_then(|s| s.as_str()) == Some(GATE)
-                        && let Some(gate) = b
-                            .get("settings")
-                            .and_then(|s| serde_json::from_value::<GateData>(s.clone()).ok())
-                    {
-                        return Ok(Self { gate: Some(gate) });
+            }
+            let idle_player = players.iter().find(|p| p.alive && is_idle_range(gate, p));
+            let should_idle = idle_player.is_some();
+            if should_idle != gate.idle {
+                gate.idle = should_idle;
+                events.push(if should_idle {
+                    Event::IdleStarted { gate: *id }
+                } else {
+                    Event::IdleStopped { gate: *id }
+                });
+            }
+            let trigger = players.iter().find(|p| {
+                p.alive
+                    && can_shock(gate, p)
+                    && !gate.in_progress
+                    && distance(gate.position, p.position) < gate.config.trigger_radius
+            });
+            if let Some(player) = trigger {
+                gate.in_progress = true;
+                gate.windup_left = gate.config.windup_time;
+                gate.cooldown_left = gate.config.cooldown_time;
+                gate.target = Some(player.connection);
+                gate.instant = false;
+                gate.shocked = false;
+                events.push(Event::Triggered {
+                    gate: *id,
+                    player: player.connection,
+                });
+            }
+            if gate.in_progress {
+                if gate.instant {
+                    gate.cooldown_left -= fixed_delta;
+                    if gate.cooldown_left <= 0.0 {
+                        gate.in_progress = false;
+                        events.push(Event::BurstComplete { gate: *id });
+                    }
+                } else if !gate.shocked {
+                    gate.windup_left -= fixed_delta;
+                    if gate.windup_left <= 0.0 {
+                        if let Some(player) = gate.target {
+                            events.push(Event::Shocked { gate: *id, player });
+                        }
+                        gate.shocked = true;
+                        gate.cooldown_left = gate.config.cooldown_time;
+                    }
+                } else {
+                    gate.cooldown_left -= fixed_delta;
+                    if gate.cooldown_left <= 0.0 {
+                        gate.in_progress = false;
+                        events.push(Event::BurstComplete { gate: *id });
                     }
                 }
             }
         }
-        Ok(Self::default())
+        events
+    }
+
+    /// `TeslaHitMsg`: validates a live gate and native 2.2x trigger-radius distance.
+    pub fn validate_hit_message(&self, id: u32, position: [f32; 3]) -> bool {
+        self.index.get(&id).is_some_and(|&i| {
+            let gate = &self.gates[i].1;
+            position.iter().all(|v| v.is_finite())
+                && distance(gate.position, position) <= gate.config.trigger_radius * 2.2
+        })
+    }
+
+    /// SCP-079's authoritative public action: schedule the gate's short instant burst.
+    pub fn scp079_burst(&mut self, id: u32) -> Option<Event> {
+        let i = *self.index.get(&id)?;
+        let gate = &mut self.gates[i].1;
+        if gate.in_progress || gate.inactive > 0.0 {
+            return None;
+        }
+        gate.in_progress = true;
+        gate.instant = true;
+        gate.shocked = true;
+        gate.windup_left = 0.0;
+        gate.cooldown_left = 0.5;
+        Some(Event::InstantBurst { gate: id })
     }
 }
 
-/// A gate instance.
-struct Gate {
-    net_id: u32,
-    /// The gate behaviour's component index.
-    component: u8,
-    position: [f32; 3],
-    data: GateData,
-    /// `TeslaGate.InProgress`.
-    in_progress: bool,
-    /// `TeslaGate.isIdling`.
-    is_idling: bool,
-    /// The windup and cooldown left while in progress.
-    progress: f32,
-}
-
-/// The server state of every gate.
-#[derive(Default)]
-pub struct Teslas {
-    gates: Vec<Gate>,
-    do_idle: u16,
-    done_idling: u16,
-    play_animation: u16,
-}
-
-impl Teslas {
-    #[allow(clippy::new_without_default)]
-    pub fn new() -> Self {
+impl Gate {
+    fn new(config: Config, position: [f32; 3]) -> Self {
         Self {
-            gates: Vec::new(),
-            do_idle: function_hash(RPC_DO_IDLE),
-            done_idling: function_hash(RPC_DONE_IDLING),
-            play_animation: function_hash(RPC_PLAY_ANIMATION),
-        }
-    }
-
-    /// Registers a spawned map object that is a gate.
-    pub fn add(
-        &mut self,
-        net_id: u32,
-        t: &ObjectTemplate,
-        world_position: [f32; 3],
-        gate: GateData,
-    ) {
-        let Some(component) = t.behaviour_index(GATE) else {
-            return;
-        };
-        self.gates.push(Gate {
-            net_id,
-            component: component as u8,
-            position: world_position,
-            data: gate,
+            inactive: config.inactive_time,
+            config,
+            position,
+            idle: false,
             in_progress: false,
-            is_idling: false,
-            progress: 0.0,
-        });
-    }
-
-    /// The gate a `TeslaHitMsg` targets.
-    fn gate_for(&self, net_id: u32) -> Option<usize> {
-        self.gates.iter().position(|g| g.net_id == net_id)
-    }
-
-    /// `TeslaGateController.FixedUpdate`: the idle loop and the trigger of every gate. The
-    /// positions are of the living players.
-    pub fn update(
-        &mut self,
-        world: &mut World,
-        server: &mut MirrorServer,
-        positions: impl IntoIterator<Item = [f32; 3]>,
-        dt: f32,
-        now: f64,
-    ) {
-        let positions: Vec<[f32; 3]> = positions.into_iter().collect();
-        for gate in &mut self.gates {
-            if gate.in_progress {
-                // ServerSideWaitForAnimation: windup, then cooldown, then InProgress = false.
-                gate.progress -= dt;
-                if gate.progress <= 0.0 {
-                    gate.in_progress = false;
-                }
-                continue;
-            }
-            // The idle and trigger ranges over the living players.
-            let mut idling = false;
-            let mut triggering = false;
-            for p in &positions {
-                let d = distance(gate.position, *p);
-                idling |= d < gate.data.distance_to_idle;
-                triggering |= d < gate.data.size_of_trigger;
-            }
-            if triggering {
-                // ServerSideCode: InProgress = true and the animation RPC.
-                gate.in_progress = true;
-                gate.progress = gate.data.windup_time + gate.data.cooldown_time;
-                let call = RemoteCall {
-                    net_id: gate.net_id,
-                    component_index: gate.component,
-                    function_hash: self.play_animation,
-                    payload: Vec::new(),
-                };
-                world.send_rpc(server, call, true, RELIABLE, now);
-            }
-            if idling != gate.is_idling {
-                gate.is_idling = idling;
-                let hash = if idling {
-                    self.do_idle
-                } else {
-                    self.done_idling
-                };
-                let call = RemoteCall {
-                    net_id: gate.net_id,
-                    component_index: gate.component,
-                    function_hash: hash,
-                    payload: Vec::new(),
-                };
-                world.send_rpc(server, call, true, RELIABLE, now);
-            }
+            windup_left: 0.0,
+            cooldown_left: 0.0,
+            instant: false,
+            target: None,
+            shocked: false,
         }
-    }
-
-    /// `TeslaGateController.ServerReceiveMessage`: the client reports being shocked. The
-    /// distance is validated, then the damage of `Random.Range(200, 300)` is dealt. The CASSIE
-    /// termination announcement is only played for SCP victims (not ported).
-    #[allow(clippy::too_many_arguments)]
-    pub fn on_hit(
-        &mut self,
-        conn: ConnectionId,
-        payload: &[u8],
-        session: &mut Session,
-        players: &Players,
-        world: &mut World,
-        server: &mut MirrorServer,
-        now: f64,
-    ) -> bool {
-        // WriteNetworkBehaviour: the net id, then the component index.
-        let Some((net_id, component)) = decode_hit(payload) else {
-            return false;
-        };
-        let Some(index) = self.gate_for(net_id) else {
-            // "Received non-existing tesla gate!".
-            return true;
-        };
-        let gate = &self.gates[index];
-        if gate.component != component {
-            return false;
-        }
-        let Some(role) = session.role(conn) else {
-            return true;
-        };
-        if !in_shock_range(gate.data, gate.position, role.position) {
-            // "You are too far from a tesla gate!".
-            return true;
-        }
-        let damage = rand::thread_rng().gen_range(DAMAGE_RANGE) as f32;
-        let handler = DamageHandler::universal(damage::translation::TESLA, damage);
-        let _ = session.deal_damage(conn, handler, None, players, world, server, now);
-        true
-    }
-
-    /// `(net id, InProgress, isIdling)` of every gate, for tests and logs.
-    pub fn states(&self) -> Vec<(u32, bool, bool)> {
-        self.gates
-            .iter()
-            .map(|g| (g.net_id, g.in_progress, g.is_idling))
-            .collect()
-    }
-
-    /// The position of a gate, for tests and logs.
-    pub fn position(&self, net_id: u32) -> Option<[f32; 3]> {
-        self.gates
-            .iter()
-            .find(|g| g.net_id == net_id)
-            .map(|g| g.position)
     }
 }
 
-/// The `TeslaHitMsg` payload (`WriteNetworkBehaviour`): the net id, then the component index.
-pub fn decode_hit(payload: &[u8]) -> Option<(u32, u8)> {
-    let bytes = payload.first_chunk::<4>()?;
-    Some((u32::from_le_bytes(*bytes), *payload.get(4)?))
+fn can_shock(gate: &Gate, p: &Player) -> bool {
+    if p.role == crate::roles::role::SCP_079 {
+        return false;
+    }
+    if p.role == crate::roles::role::SCP_106 && p.scp106_submerged {
+        return false;
+    }
+    distance(gate.position, p.position) < gate.config.trigger_radius
 }
 
-/// `TeslaGateController.ServerReceiveMessage`: the shock only reaches `sizeOfTrigger * 2.2`.
-pub fn in_shock_range(data: GateData, gate: [f32; 3], player: [f32; 3]) -> bool {
-    distance(gate, player) <= data.size_of_trigger * HIT_DISTANCE_FACTOR
+fn is_idle_range(gate: &Gate, p: &Player) -> bool {
+    if p.role == crate::roles::role::SCP_079 {
+        return p
+            .scp079_camera_position
+            .is_some_and(|pos| distance(gate.position, pos) == 0.0);
+    }
+    if p.role == crate::roles::role::SCP_106 && p.scp106_stalking {
+        return false;
+    }
+    distance(gate.position, p.position) < gate.config.idle_radius
 }
 
 fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
-    (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>().sqrt()
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
+    fn gate_config() -> Config {
+        Config {
+            trigger_radius: 2.0,
+            idle_radius: 4.0,
+            windup_time: 1.0,
+            cooldown_time: 2.0,
+            inactive_time: 0.0,
+        }
+    }
+    fn player(connection: ConnectionId, position: [f32; 3]) -> Player {
+        Player {
+            connection,
+            role: crate::roles::role::CLASS_D,
+            position,
+            alive: true,
+            scp106_submerged: false,
+            scp079_camera_position: None,
+            scp106_stalking: false,
+        }
+    }
     #[test]
-    fn gate_data_parses_the_extracted_settings() {
-        let g: GateData = serde_json::from_str(
-            r#"{
-                "sizeOfTrigger": 5.099999904632568,
-                "distanceToIdle": 6.550000190734863,
-                "windupTime": 0.75,
-                "cooldownTime": 1.0,
-                "InactiveTime": 0.0,
-                "sizeOfKiller": {"x": 1.2366634607315063, "y": 4.728419303894043, "z": 1.2366634607315063}
-            }"#,
-        )
-        .unwrap();
-        assert!((g.size_of_trigger - 5.1).abs() < 1e-3);
-        assert!((g.distance_to_idle - 6.55).abs() < 1e-3);
-        assert!((g.windup_time - 0.75).abs() < 1e-3);
-        assert!((g.cooldown_time - 1.0).abs() < 1e-3);
-        // The extra serialized fields are ignored.
-        assert!(TeslaData::load(Path::new("no/such/file")).is_err());
+    fn trigger_windup_burst_and_cooldown_are_distinct_events() {
+        let mut gates = TeslaGates::default();
+        gates.add(1, [0.0; 3], gate_config()).unwrap();
+        let p = player(1, [1.0, 0.0, 0.0]);
+        assert_eq!(
+            gates.update(&[p], 0.1),
+            vec![
+                Event::IdleStarted { gate: 1 },
+                Event::Triggered { gate: 1, player: 1 }
+            ]
+        );
+        assert_eq!(
+            gates.update(&[], 1.0),
+            vec![
+                Event::IdleStopped { gate: 1 },
+                Event::Shocked { gate: 1, player: 1 }
+            ]
+        );
+        assert!(gates.is_in_progress(1));
+        assert_eq!(
+            gates.update(&[], 2.0),
+            vec![Event::BurstComplete { gate: 1 }]
+        );
+    }
+    #[test]
+    fn inactive_gate_does_not_idle_or_trigger_and_hit_validation_uses_22_radius() {
+        let mut gates = TeslaGates::default();
+        gates
+            .add(
+                1,
+                [0.0; 3],
+                Config {
+                    inactive_time: 1.0,
+                    ..gate_config()
+                },
+            )
+            .unwrap();
+        assert!(gates.validate_hit_message(1, [4.0, 0.0, 0.0]));
+        assert!(!gates.validate_hit_message(1, [4.5, 0.0, 0.0]));
+        assert!(gates.update(&[player(1, [1.0, 0.0, 0.0])], 0.5).is_empty());
+    }
+    #[test]
+    fn scp106_sinkhole_and_079_never_shock_but_079_exposes_burst_hook() {
+        let mut gates = TeslaGates::default();
+        gates.add(1, [0.0; 3], gate_config()).unwrap();
+        let mut f = player(1, [1.0, 0.0, 0.0]);
+        f.role = crate::roles::role::SCP_106;
+        f.scp106_submerged = true;
+        assert!(
+            !gates
+                .update(&[f], 0.1)
+                .iter()
+                .any(|e| matches!(e, Event::Triggered { .. }))
+        );
+        assert_eq!(gates.scp079_burst(1), Some(Event::InstantBurst { gate: 1 }));
     }
 }

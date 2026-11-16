@@ -5,7 +5,7 @@
 //! Items are tracked by type and serial; firearms with an automatic action work (see
 //! `firearms`), other item behaviour (medical items, grenades...) is not ported yet.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use mirror_proto::{NetworkReader, NetworkWriter, RemoteCall, function_hash};
 use serde::Deserialize;
@@ -31,21 +31,25 @@ const TARGET_REFRESH_AMMO: &str =
 
 /// `ItemType` values the server handles by type.
 pub mod item {
+    pub const NONE: i32 = 0;
     pub const KEYCARD_SCIENTIST: i32 = 1;
     pub const KEYCARD_GUARD: i32 = 4;
     pub const KEYCARD_MTF_PRIVATE: i32 = 5;
     pub const KEYCARD_MTF_OPERATIVE: i32 = 7;
     pub const KEYCARD_MTF_CAPTAIN: i32 = 8;
+    pub const KEYCARD_CHAOS_INSURGENCY: i32 = 10;
     pub const KEYCARD_O5: i32 = 11;
     pub const RADIO: i32 = 12;
     pub const MEDKIT: i32 = 14;
     pub const FLASHLIGHT: i32 = 15;
     pub const SCP500: i32 = 17;
+    pub const SCP207: i32 = 18;
     pub const AMMO_12GAUGE: i32 = 19;
     pub const GUN_E11SR: i32 = 20;
     pub const GUN_CROSSVEC: i32 = 21;
     pub const AMMO_556: i32 = 22;
     pub const GUN_FSP9: i32 = 23;
+    pub const GUN_LOGICER: i32 = 24;
     pub const GRENADE_HE: i32 = 25;
     pub const GRENADE_FLASH: i32 = 26;
     pub const AMMO_44CAL: i32 = 27;
@@ -57,8 +61,21 @@ pub mod item {
     pub const ARMOR_LIGHT: i32 = 36;
     pub const ARMOR_COMBAT: i32 = 37;
     pub const ARMOR_HEAVY: i32 = 38;
+    pub const GUN_REVOLVER: i32 = 39;
+    pub const GUN_AK: i32 = 40;
+    pub const GUN_SHOTGUN: i32 = 41;
+    pub const SCP330: i32 = 42;
+    pub const SCP244A: i32 = 44;
+    pub const SCP244B: i32 = 45;
+    pub const SCP1853: i32 = 46;
+    pub const SCP021J: i32 = 69;
+    pub const ANTI_SCP207: i32 = 51;
     pub const GUN_FRMG0: i32 = 52;
     pub const LANTERN: i32 = 54;
+    pub const PARTICLE_DISRUPTOR: i32 = 47;
+    pub const SCP2176: i32 = 43;
+    pub const JAILBIRD: i32 = 50;
+    pub const SCP1344: i32 = 55;
 }
 
 /// `ItemCategory`.
@@ -92,7 +109,7 @@ fn medicine_effects(item_type: i32) -> Option<MedicineEffects> {
         item::SCP500 => (100.0, 0.0, Some((10.0, 100.0))),
         // Painkillers: 50 over 15 s.
         item::PAINKILLERS => (0.0, 0.0, Some((15.0, 50.0))),
-        // Adrenaline: 40 AHP (and Invigorated, an effect not ported).
+        // Adrenaline: 40 AHP. Session handles stamina and Invigorated.
         item::ADRENALINE => (0.0, 40.0, None),
         _ => return None,
     })
@@ -103,6 +120,8 @@ pub type Overflow = (ConnectionId, Vec<u16>, Vec<(i32, u16)>);
 
 /// `UserInventory` limit for non-ammo items.
 const MAX_ITEMS: usize = 8;
+/// `ItemTierFlags.Common` from the schema.
+const COMMON_TIER: u8 = 0;
 
 /// `StartingInventories.DefinedInventories`: items and reserve ammo (roles spawned so far).
 fn loadout(r: i8) -> (&'static [i32], &'static [(i32, u16)]) {
@@ -165,6 +184,48 @@ fn loadout(r: i8) -> (&'static [i32], &'static [(i32, u16)]) {
             ],
             &[(AMMO_9, 40), (AMMO_556, 230)],
         ),
+        role::CHAOS_CONSCRIPT => (
+            &[
+                KEYCARD_CHAOS_INSURGENCY,
+                GUN_AK,
+                MEDKIT,
+                MEDKIT,
+                PAINKILLERS,
+                ARMOR_COMBAT,
+            ],
+            &[(AMMO_762, 150), (AMMO_12GAUGE, 14)],
+        ),
+        role::CHAOS_RIFLEMAN => (
+            &[
+                KEYCARD_CHAOS_INSURGENCY,
+                GUN_AK,
+                MEDKIT,
+                PAINKILLERS,
+                ARMOR_COMBAT,
+            ],
+            &[(AMMO_762, 120), (AMMO_12GAUGE, 7)],
+        ),
+        role::CHAOS_MARAUDER => (
+            &[
+                KEYCARD_CHAOS_INSURGENCY,
+                GUN_SHOTGUN,
+                GUN_REVOLVER,
+                MEDKIT,
+                PAINKILLERS,
+                ARMOR_COMBAT,
+            ],
+            &[(AMMO_44CAL, 24), (AMMO_12GAUGE, 49)],
+        ),
+        role::CHAOS_REPRESSOR => (
+            &[
+                KEYCARD_CHAOS_INSURGENCY,
+                GUN_LOGICER,
+                MEDKIT,
+                ADRENALINE,
+                ARMOR_HEAVY,
+            ],
+            &[(AMMO_762, 200)],
+        ),
         _ => (&[], &[]),
     }
 }
@@ -177,7 +238,10 @@ struct RawItems {
 #[derive(Deserialize)]
 struct RawItem {
     item_type: i32,
+    script: String,
     category: i32,
+    #[serde(default)]
+    tier_flags: u8,
     #[serde(default)]
     keycard_details: Option<Vec<RawDetail>>,
     #[serde(default)]
@@ -190,6 +254,11 @@ struct RawItem {
     armor_category_limits: Option<Vec<serde_json::Value>>,
     #[serde(default)]
     heal_curve: Option<sl_mapgen::data::AnimationCurveData>,
+    #[serde(default)]
+    throwable: Option<crate::grenades::RawConfig>,
+    /// The `PickupDropModel`.
+    #[serde(default)]
+    pickup: Option<RawDetail>,
 }
 
 #[derive(Deserialize)]
@@ -220,27 +289,85 @@ pub fn level_permissions(containment: i64, armory: i64, admin: i64) -> u16 {
 /// Item facts the server needs: categories and keycard permissions (`items.json`).
 #[derive(Debug, Default)]
 pub struct ItemData {
+    tiers: HashMap<i32, u8>,
+    consumables: HashSet<i32>,
     pub categories: HashMap<i32, i32>,
     pub keycard_details: HashMap<i32, Vec<String>>,
     pub card_variant_counts: HashMap<i32, (usize, usize)>,
     pub radio_idle_costs: Vec<f32>,
+    radio_talking_costs: Vec<f32>,
     pub armor_ammo_limits: HashMap<i32, HashMap<i32, i32>>,
     pub armor_category_limits: HashMap<i32, HashMap<i32, i32>>,
     pub medicines: HashMap<i32, crate::medicines::Config>,
+    grenades: HashMap<i32, crate::grenades::RawConfig>,
     /// `PredefinedPermsDetail` of each keycard.
     pub keycard_permissions: HashMap<i32, u16>,
     /// `ItemCategory.Ammo` items (they do not take inventory slots).
     pub ammo: Vec<i32>,
     /// `BodyArmor`: helmet and vest efficacy.
     pub armor: HashMap<i32, (i32, i32)>,
+    /// `BodyArmor`: `_staminaUseMultiplier`, `_movementSpeedMultiplier` and
+    /// `CivilianClassDownsidesMultiplier`.
+    pub armor_mobility: HashMap<i32, ArmorMobility>,
     pub firearms: FirearmTemplates,
+    /// `AmmoPickup.SavedAmmo` of each ammo type's `PickupDropModel`: what `AmmoItem.OnAdded`
+    /// adds when the item is given without a pickup.
+    pub ammo_drop_amounts: HashMap<i32, u16>,
+}
+
+/// What a worn `BodyArmor` does to its wearer's movement.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArmorMobility {
+    pub stamina_use: f32,
+    pub movement_speed: f32,
+    pub civilian_downsides: f32,
+}
+
+impl ArmorMobility {
+    /// `ProcessMultiplier`: Class-D and scientists get the downside scaled.
+    fn process(&self, f: f32, civilian: bool) -> f32 {
+        if civilian {
+            (f - 1.0) * self.civilian_downsides + 1.0
+        } else {
+            f
+        }
+    }
+
+    /// `StaminaUsageMultiplier` and `MovementSpeedMultiplier` for a wearer of `team`.
+    pub fn multipliers(&self, team: u8) -> (f32, f32) {
+        let civilian =
+            team == crate::roles::team::CLASS_D || team == crate::roles::team::SCIENTISTS;
+        (
+            self.process(self.stamina_use, civilian),
+            self.process(self.movement_speed, civilian),
+        )
+    }
 }
 
 impl ItemData {
+    pub fn is_consumable(&self, item_type: i32) -> bool {
+        self.consumables.contains(&item_type)
+    }
+
     pub fn parse(items_json: &str) -> serde_json::Result<Self> {
         let raw: RawItems = serde_json::from_str(items_json)?;
         let mut data = ItemData::default();
         for i in raw.items {
+            data.tiers.insert(i.item_type, i.tier_flags);
+            // These installed SCP-item classes directly derive from Consumable in Assembly-CSharp.
+            if matches!(
+                i.script.as_str(),
+                "InventorySystem.Items.Usables.AntiScp207"
+                    | "InventorySystem.Items.Usables.Scp021J"
+                    | "InventorySystem.Items.Usables.Scp207"
+                    | "InventorySystem.Items.Usables.Scp1853Item"
+                    | "InventorySystem.Items.Usables.Scp500"
+            ) {
+                data.consumables.insert(i.item_type);
+            }
+            if let Some(config) = i.throwable {
+                data.grenades.insert(i.item_type, config);
+            }
             if let (
                 Some((instant_heal, ahp, regen)),
                 Some(use_time),
@@ -294,6 +421,10 @@ impl ItemData {
                     .iter()
                     .map(|r| r["MinuteCostWhenIdle"].as_f64().unwrap_or(0.0) as f32)
                     .collect();
+                data.radio_talking_costs = ranges
+                    .iter()
+                    .map(|r| r["MinuteCostWhenTalking"].as_f64().unwrap_or(0.0) as f32)
+                    .collect();
             }
             data.categories.insert(i.item_type, i.category);
             if i.category == category::KEYCARD {
@@ -318,12 +449,31 @@ impl ItemData {
             }
             if i.category == category::AMMO {
                 data.ammo.push(i.item_type);
+                if let Some(n) = i
+                    .pickup
+                    .as_ref()
+                    .and_then(|p| p.fields.get("SavedAmmo"))
+                    .and_then(|v| v.as_u64())
+                {
+                    data.ammo_drop_amounts
+                        .insert(i.item_type, u16::try_from(n).unwrap_or(u16::MAX));
+                }
             }
             if let (Some(h), Some(v)) = (
                 i.fields.get("HelmetEfficacy").and_then(|v| v.as_i64()),
                 i.fields.get("VestEfficacy").and_then(|v| v.as_i64()),
             ) {
                 data.armor.insert(i.item_type, (h as i32, v as i32));
+                let field =
+                    |k: &str| i.fields.get(k).and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+                data.armor_mobility.insert(
+                    i.item_type,
+                    ArmorMobility {
+                        stamina_use: field("_staminaUseMultiplier"),
+                        movement_speed: field("_movementSpeedMultiplier"),
+                        civilian_downsides: field("CivilianClassDownsidesMultiplier"),
+                    },
+                );
             }
             for d in i.keycard_details.iter().flatten() {
                 if d.script.ends_with("PredefinedPermsDetail") {
@@ -425,6 +575,22 @@ impl Inventories {
         }
     }
 
+    /// `AmmoPickup.SavedAmmo` of an ammo type's drop model (0 when unknown).
+    pub fn ammo_drop_amount(&self, item_type: i32) -> u16 {
+        self.data
+            .ammo_drop_amounts
+            .get(&item_type)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// `InventoryItemLoader.AvailableItems`: every item type with a template, ascending.
+    pub fn item_types(&self) -> Vec<i32> {
+        let mut types: Vec<i32> = self.data.categories.keys().copied().collect();
+        types.sort_unstable();
+        types
+    }
+
     /// Firearm effects since the last call.
     pub fn take_outbox(&mut self) -> Vec<Outgoing> {
         std::mem::take(&mut self.outbox)
@@ -455,8 +621,65 @@ impl Inventories {
             .find(|(s, _)| *s == p.current && p.current != 0)
     }
 
+    /// `AttachmentsServerHandler.ServerReceiveChangeRequest`: the held firearm only.
+    pub fn on_workstation_attachment_change(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        requested: u32,
+    ) -> bool {
+        if self.current(conn).is_none_or(|(held, _)| held != serial) {
+            return false;
+        }
+        let Some((item_type, code)) = self.firearms.apply_attachment_code(serial, requested) else {
+            return false;
+        };
+        self.preferences
+            .entry(conn)
+            .or_default()
+            .insert(item_type, code);
+        self.push_effects(conn, serial, item_type, vec![Effect::AttachmentCode(code)]);
+        true
+    }
+
+    /// `ItemTierFlags.Common` and `ItemBase.AllowHolster`.
+    pub(crate) fn cuffable(&self, conn: ConnectionId) -> bool {
+        self.current(conn).is_none_or(|(s, t)| {
+            self.data.tiers.get(&t) == Some(&COMMON_TIER) && self.use_locks.get(&s) != Some(&false)
+        })
+    }
+
+    pub(crate) fn carries_weapon(&self, conn: ConnectionId) -> bool {
+        self.items(conn).iter().any(|(_, t)| {
+            self.data
+                .categories
+                .get(t)
+                .is_some_and(|c| matches!(*c, category::FIREARM | category::SPECIAL_WEAPON))
+        })
+    }
+
+    pub(crate) fn can_disarm(&self, conn: ConnectionId) -> bool {
+        self.current(conn)
+            .is_some_and(|(serial, _)| self.firearms.get(serial).is_some())
+    }
+
+    pub(crate) fn holds_weapon(&self, conn: ConnectionId) -> bool {
+        self.current(conn)
+            .and_then(|(_, t)| self.data.categories.get(&t))
+            .is_some_and(|c| {
+                matches!(
+                    *c,
+                    category::FIREARM | category::SPECIAL_WEAPON | category::GRENADE
+                )
+            })
+    }
+
     pub fn medicine_configs(&self) -> HashMap<i32, crate::medicines::Config> {
         self.data.medicines.clone()
+    }
+
+    pub(crate) fn take_grenade_configs(&mut self) -> HashMap<i32, crate::grenades::RawConfig> {
+        std::mem::take(&mut self.data.grenades)
     }
     pub fn use_lock(&mut self, serial: u16, activated: Option<bool>) {
         match activated {
@@ -467,6 +690,10 @@ impl Inventories {
                 self.use_locks.remove(&serial);
             }
         }
+    }
+
+    pub(crate) fn take_use_lock(&mut self, serial: u16) -> bool {
+        self.use_locks.remove(&serial).unwrap_or(false)
     }
     pub fn consume(
         &mut self,
@@ -499,11 +726,29 @@ impl Inventories {
         self.data.ammo.contains(&item_type)
     }
 
+    /// `Item.Category == SCPItem`, excluding the objectively blacklisted SCP-330.
+    pub fn is_scp_objective_item(&self, item_type: i32) -> bool {
+        item_type != item::SCP330
+            && self.data.categories.get(&item_type) == Some(&category::SCP_ITEM)
+    }
+
+    /// `ScpItemPickupObjective`: SCP items implementing `Consumable` use the shorter reward.
+    pub fn is_consumable(&self, item_type: i32) -> bool {
+        self.data.is_consumable(item_type)
+    }
+
     pub fn worn_armor(&self, conn: ConnectionId) -> Option<(u16, i32)> {
         self.items(conn)
             .into_iter()
             .find(|(_, t)| self.data.armor.contains_key(t))
     }
+    /// The worn armor's mobility modifiers (`Inventory.RefreshModifiers` with only armor
+    /// among the ported items having any).
+    pub fn armor_mobility(&self, conn: ConnectionId) -> Option<ArmorMobility> {
+        let (_, t) = self.worn_armor(conn)?;
+        self.data.armor_mobility.get(&t).copied()
+    }
+
     pub fn is_armor(&self, item_type: i32) -> bool {
         self.data.armor.contains_key(&item_type)
     }
@@ -763,11 +1008,7 @@ impl Inventories {
         if *command > 2 {
             return false;
         }
-        let Some((serial, _)) = self
-            .items(conn)
-            .into_iter()
-            .find(|(_, t)| *t == item::RADIO)
-        else {
+        let Some(serial) = self.first_radio(conn) else {
             return true;
         };
         let count = self.data.radio_idle_costs.len().max(4);
@@ -775,6 +1016,20 @@ impl Inventories {
             state.command(*command, count);
         }
         true
+    }
+
+    fn first_radio(&self, conn: ConnectionId) -> Option<u16> {
+        self.players
+            .get(&conn)?
+            .items
+            .iter()
+            .find_map(|&(s, t)| (t == item::RADIO).then_some(s))
+    }
+
+    pub(crate) fn radio_usable(&self, conn: ConnectionId) -> bool {
+        self.first_radio(conn)
+            .and_then(|s| self.radios.get(&s))
+            .is_some_and(|r| r.enabled && r.battery > 0.0)
     }
 
     pub fn on_light(&mut self, conn: ConnectionId, payload: &[u8]) -> bool {
@@ -1146,23 +1401,33 @@ impl Inventories {
 
     /// The frame update of firearms in hand.
     pub fn update(&mut self, now: f64) {
+        self.update_with_transmitters(now, std::iter::empty());
+    }
+
+    pub(crate) fn update_with_transmitters(
+        &mut self,
+        now: f64,
+        transmitters: impl Iterator<Item = ConnectionId>,
+    ) {
+        let transmitting: HashSet<_> = transmitters.filter(|c| self.radio_usable(*c)).collect();
         let dt = (now - self.last_now).max(0.0) as f32;
         for (&serial, radio) in &mut self.radios {
             if !radio.enabled {
                 continue;
             }
-            let owned = self
+            let owner = self
                 .players
-                .values()
-                .any(|p| p.items.iter().any(|(s, _)| *s == serial));
-            let cost = self
-                .data
-                .radio_idle_costs
-                .get(radio.range as usize)
-                .copied()
-                .unwrap_or(0.0);
-            radio.battery =
-                (radio.battery - dt * cost / 6000.0 * if owned { 0.5 } else { 1.0 }).max(0.0);
+                .iter()
+                .find_map(|(&conn, p)| p.items.iter().any(|(s, _)| *s == serial).then_some(conn));
+            let costs = if owner.is_some_and(|c| transmitting.contains(&c)) {
+                &self.data.radio_talking_costs
+            } else {
+                &self.data.radio_idle_costs
+            };
+            let cost = costs.get(radio.range as usize).copied().unwrap_or(0.0);
+            radio.battery = (radio.battery
+                - dt * cost / 6000.0 * if owner.is_some() { 0.5 } else { 1.0 })
+            .max(0.0);
             if radio.battery == 0.0 {
                 radio.enabled = false;
             }
@@ -1206,6 +1471,12 @@ impl Inventories {
             .get(&conn)
             .map(|p| p.items.clone())
             .unwrap_or_default()
+    }
+
+    pub(crate) fn ammo_entries(&self, conn: ConnectionId) -> Vec<(i32, u16)> {
+        self.players
+            .get(&conn)
+            .map_or_else(Vec::new, |p| p.ammo.clone())
     }
 
     pub fn on_disconnected(&mut self, conn: ConnectionId) {
@@ -1253,29 +1524,72 @@ impl Inventories {
         server: &mut MirrorServer,
         now: f64,
     ) {
+        self.grant_loadout_with_reserve(conn, r, players, world, server, now, false);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn grant_loadout_with_reserve(
+        &mut self,
+        conn: ConnectionId,
+        r: i8,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+        keep_reserve: bool,
+    ) {
         let (items, ammo) = loadout(r);
-        let had_item = self.players.get(&conn).is_some_and(|p| p.current != 0);
-        if let Some(old) = self.players.get(&conn) {
-            for (s, _) in old.items.clone() {
-                self.firearms.on_removed(s);
-                self.radios.remove(&s);
-                self.use_locks.remove(&s);
-            }
+        let old = self.players.remove(&conn).unwrap_or_default();
+        for (s, _) in old.items {
+            self.firearms.on_removed(s);
+            self.radios.remove(&s);
+            self.use_locks.remove(&s);
         }
         // Ammo first: starting firearms load their magazine from it.
-        self.players.insert(
-            conn,
-            PlayerInventory {
-                ammo: ammo.to_vec(),
-                ..Default::default()
-            },
-        );
+        let mut replacement = PlayerInventory::default();
+        if keep_reserve {
+            replacement.ammo = old.ammo;
+        }
+        for &(item_type, count) in ammo {
+            replacement.add_ammo(item_type, count.into());
+        }
+        self.players.insert(conn, replacement);
         for &t in items {
             self.add_item(conn, t, AddReason::StartingItem);
         }
-        if had_item {
+        if old.current != 0 {
             self.set_current(conn, 0, -1, players, world);
         }
+        self.send(conn, players, world, server, now);
+    }
+
+    /// `ServerRemoveItem` for every item, then `ReserveAmmo.Clear()` (the `strip` command).
+    pub fn clear(
+        &mut self,
+        conn: ConnectionId,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let Some(old) = self.players.get(&conn).cloned() else {
+            return;
+        };
+        for (serial, item_type) in &old.items {
+            let effects = self.firearms.on_holstered(*serial);
+            self.push_effects(conn, *serial, *item_type, effects);
+            self.firearms.on_removed(*serial);
+            self.radios.remove(serial);
+            self.use_locks.remove(serial);
+        }
+        if old.current != 0 {
+            self.set_current(conn, 0, -1, players, world);
+        }
+        if let Some(p) = self.players.get_mut(&conn) {
+            p.items.clear();
+            p.ammo.clear();
+        }
+        self.dirty_capacity.insert(conn);
         self.send(conn, players, world, server, now);
     }
 
@@ -1396,6 +1710,20 @@ impl Inventories {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn armor_downsides_are_scaled_for_civilians() {
+        // Heavy armor: 1.2 stamina use, 1.125 for civilians.
+        let heavy = ArmorMobility {
+            stamina_use: 1.2,
+            movement_speed: 1.0,
+            civilian_downsides: 1.125,
+        };
+        let (use_guard, speed) = heavy.multipliers(crate::roles::team::FOUNDATION_FORCES);
+        assert!((use_guard - 1.2).abs() < 1e-6 && speed == 1.0);
+        let (use_d, _) = heavy.multipliers(crate::roles::team::CLASS_D);
+        assert!((use_d - 1.225).abs() < 1e-6);
+    }
 
     #[test]
     fn keycard_levels() {

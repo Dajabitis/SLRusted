@@ -62,6 +62,24 @@ pub fn status_message(serial: u16, start: bool) -> Vec<u8> {
 }
 
 impl Medicines {
+    pub fn add_regeneration(
+        &mut self,
+        conn: ConnectionId,
+        curve: AnimationCurveData,
+        duration: f64,
+        health: f32,
+        now: f64,
+    ) {
+        self.regens.push(Regen {
+            conn,
+            curve,
+            started: now,
+            last: now,
+            carry: 0.0,
+            duration,
+            health,
+        });
+    }
     /// Returns the accepted transition, never trusting the client to finish a use.
     pub fn request(
         &mut self,
@@ -110,6 +128,15 @@ impl Medicines {
         self.active.remove(&conn).map(|u| u.serial)
     }
     pub fn advance(&mut self, held: &HashMap<ConnectionId, (u16, i32)>, now: f64) -> Vec<Event> {
+        self.advance_with_simulation(held, now, now)
+    }
+
+    pub fn advance_with_simulation(
+        &mut self,
+        held: &HashMap<ConnectionId, (u16, i32)>,
+        now: f64,
+        simulation_now: f64,
+    ) -> Vec<Event> {
         let mut out = Vec::new();
         for (&conn, u) in &mut self.active {
             if held.get(&conn) != Some(&(u.serial, u.item)) {
@@ -128,8 +155,9 @@ impl Medicines {
                     self.regens.push(Regen {
                         conn,
                         curve: curve.clone(),
-                        started: u.start + config.activation,
-                        last: u.start + config.activation,
+                        // `RegenerationProcess` starts with `_elapsed = 0` when created.
+                        started: simulation_now,
+                        last: simulation_now,
                         carry: 0.0,
                         duration: config.regen_duration,
                         health: config.regen_health,
@@ -150,7 +178,7 @@ impl Medicines {
                 return false;
             };
             let duration = regen.curve.keys.last().map_or(0.0, |k| k.time) as f64;
-            let end = now.min(regen.started + duration * regen.duration);
+            let end = simulation_now.min(regen.started + duration * regen.duration);
             // Small integration steps bound the effect of a delayed server frame.
             while regen.last < end {
                 let dt = (end - regen.last).min(0.02);
@@ -165,7 +193,7 @@ impl Medicines {
             if heal > 0 {
                 out.push(Event::Heal(regen.conn, heal as f32));
             }
-            now < regen.started + duration * regen.duration
+            simulation_now < regen.started + duration * regen.duration
         });
         out
     }

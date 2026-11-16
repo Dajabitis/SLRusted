@@ -15,6 +15,8 @@ from pathlib import Path
 SCRIPT_IDENTITY = "Mirror.NetworkIdentity"
 SCRIPT_EFFECTS = "PlayerEffectsController"
 SCRIPT_COLLIDER = "Interactables.InteractableCollider"
+SCRIPT_EVENT_OPENER = "Interactables.Interobjects.DoorUtils.DoorEventOpenerExtension"
+SCRIPT_DECONTAMINATION = "LightContainmentZoneDecontamination.DecontaminationController"
 
 
 def _jsonable(v):
@@ -72,9 +74,50 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                 entry["sync_direction"] = tree.get("syncDirection", 0)
                 entry["sync_interval"] = tree.get("syncInterval", 0.0)
                 entry["sync_vars"] = {n: _jsonable(tree.get(n)) for n in info.sync_var_names(script)}
+                keys = {
+                    "MapGeneration.Distributors.Scp079Generator": (
+                        "_requiredPermission", "_deniedCooldownTime", "_doorToggleCooldownTime",
+                        "_unlockCooldownTime", "_leverDelay"),
+                    "AlphaWarheadActivationPanel": (
+                        "_keycardColliderId", "_activatorColliderId", "_deniedCooldownDuration"),
+                    "TeslaGate": ("sizeOfTrigger", "distanceToIdle", "windupTime", "cooldownTime", "InactiveTime", "sizeOfKiller"),
+                    "Scp914.Scp914Controller": ("KnobChangeCooldown", "TotalSequenceTime", "DoorCloseTime", "ItemUpgradeTime", "DoorOpenTime", "ChamberSize"),
+                }.get(script, ())
+                entry["settings"] = {key: _jsonable(tree[key]) for key in keys if key in tree}
+                if script == "PlayerRoles.Voice.Intercom":
+                    entry["settings"] = {key: tree[source] for key, source in (
+                        ("range", "_range"), ("wakeup_time", "_wakeupTime"),
+                        ("sustain_time", "_sustainTime"), ("clip_cooldown", "_clipCooldown"))}
+                if script == "InventorySystem.Items.Firearms.Attachments.WorkstationController":
+                    collider = ex.pptr(reader, tree["ActivateCollider"]).deref()
+                    entry["settings"]["activate_collider_id"] = ex.typetree(collider, ex.script_name(collider))["ColliderId"]
+                if script == "Coffee":
+                    from items import _curve
+                    entry["settings"]["heal_curve"] = _curve(tree["_healProgress"])
+                if script == "Scp914.Scp914Controller":
+                    from facility import relative_transform
+                    for name in ("IntakeChamber", "OutputChamber"):
+                        entry["settings"][name] = relative_transform(ex, reader, tree[f"<{name}>k__BackingField"], root_go)
+                    entry["settings"]["Doors"] = [
+                        ex.pptr(reader, door).deref().read().m_GameObject.read().m_Name
+                        for door in tree["Doors"]]
+                if script == "AlphaWarheadController":
+                    entry["settings"] = {
+                        "DefaultScenarioId": tree["DefaultScenarioId"],
+                        "DeadmanSwitchScenario": {
+                            "time": tree["DeadmanSwitchScenario"]["TimeToDetonate"],
+                            "additional": tree["DeadmanSwitchScenario"]["AdditionalTime"],
+                        },
+                        **{key: [{"time": v["TimeToDetonate"], "additional": v["AdditionalTime"]}
+                                 for v in tree[key]] for key in ("StartScenarios", "ResumeScenarios")},
+                    }
                 policy = tree.get("RequiredPermissions")
                 if isinstance(policy, dict) and "RequiredPermissions" in policy:
                     entry["door"] = {
+                        "max_health": tree.get("_maxHealth"),
+                        "ignored_damage_sources": tree.get("_ignoredDamageSources", 0),
+                        "damageable": bool((tree.get("_brokenPrefab") or {}).get("m_PathID"))
+                                      and bool((tree.get("_objectToReplace") or {}).get("m_PathID")),
                         "permissions": policy["RequiredPermissions"],
                         "require_all": bool(policy.get("RequireAll")),
                         "cooldown": tree.get("_cooldownDuration", 0.0),
@@ -89,6 +132,12 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                             if ref and ref.get("m_PathID"):
                                 names.append(ex.pptr(reader, ref).deref().read().m_GameObject.read().m_Name)
                         entry["door"]["sub_doors"] = names
+                    # DoorVariantExtension.TargetDoor is the door on the same GameObject.
+                    entry["door"]["event_opener"] = any(
+                        c.component.deref().type.name == "MonoBehaviour"
+                        and ex.script_name(c.component.deref()) == SCRIPT_EVENT_OPENER
+                        for c in go.m_Component
+                    )
                 if script == "Interactables.Interobjects.ElevatorDoor":
                     entry["elevator"] = {
                         "group": tree.get("_group", 0),
@@ -100,7 +149,16 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                     entry["airlock"] = {
                         "doors": [ex.pptr(reader, tree[name]).deref().read().m_GameObject.read().m_Name
                                   for name in ("_doorA", "_doorB")],
+                        "lockdown_duration": tree["_lockdownDuration"],
+                        "lockdown_cooldown": tree["_lockdownCooldown"],
                     }
+                if script == SCRIPT_DECONTAMINATION:
+                    # DecontaminationPhase: TimeTrigger in minutes (Start scales it by 60).
+                    entry["decontamination"] = [
+                        {"time_trigger": p["TimeTrigger"], "function": p["Function"],
+                         "announcement": bool(p["AnnouncementLine"]["m_PathID"])}
+                        for p in tree["DecontaminationPhases"]
+                    ]
                 if script == SCRIPT_EFFECTS:
                     entry["effects"] = _effects(ex, ex.pptr(reader, tree["effectsGameObject"]).read())
             result.append(entry)
@@ -125,7 +183,13 @@ def _effects(ex, root_go) -> list[dict]:
         for comp in go.m_Component:
             reader = comp.component.deref()
             if reader.type.name == "MonoBehaviour":
-                result.append({"script": ex.script_name(reader), "object": go.m_Name, "active": active})
+                script = ex.script_name(reader)
+                entry = {"script": script, "object": go.m_Name, "active": active}
+                tree = ex.typetree(reader, script) if script.startswith("CustomPlayerEffects.") else None
+                if tree is not None and "TimeBetweenTicks" in tree:
+                    # TickingEffectBase.TimeBetweenTicks.
+                    entry["time_between_ticks"] = tree["TimeBetweenTicks"]
+                result.append(entry)
         transform = _transform(go)
         for child_ptr in transform.m_Children if transform is not None else []:
             walk(child_ptr.read().m_GameObject.read(), active)
@@ -226,6 +290,22 @@ def _identity(ex, info: Behaviours, obj) -> dict | None:
         return None
     t = _transform(go)
     s = t.m_LocalScale if t is not None else None
+    behaviours = _behaviours(ex, info, go)
+    colliders = _colliders(ex, go)
+    if t is not None and t.m_Father.m_PathID and any(
+        b["script"] == "AlphaWarheadActivationPanel" for b in behaviours
+    ):
+        # The scanner and start button are siblings of the panel's NetworkIdentity.
+        parent = t.m_Father.read().m_GameObject.read()
+        pos, rot = t.m_LocalPosition, t.m_LocalRotation
+        for collider in _colliders(ex, parent):
+            target = collider["target"]
+            if target and target["script"] == "AlphaWarheadActivationPanel" and target["object"] == go.m_Name:
+                if any(c["collider_id"] == collider["collider_id"] and c["target"] == target for c in colliders):
+                    continue
+                x, y, z = collider["point"]
+                collider["point"] = _rotate([-rot.x, -rot.y, -rot.z, rot.w], [x-pos.x, y-pos.y, z-pos.z])
+                colliders.append(collider)
     return {
         "scene_id": f"{tree['sceneId']:016X}",
         "asset_id": tree["_assetId"],
@@ -237,8 +317,8 @@ def _identity(ex, info: Behaviours, obj) -> dict | None:
         "local_position": [t.m_LocalPosition.x, t.m_LocalPosition.y, t.m_LocalPosition.z] if t is not None else [0.0] * 3,
         "local_rotation": [t.m_LocalRotation.x, t.m_LocalRotation.y, t.m_LocalRotation.z, t.m_LocalRotation.w]
         if t is not None else [0.0, 0.0, 0.0, 1.0],
-        "behaviours": _behaviours(ex, info, go),
-        "colliders": _colliders(ex, go),
+        "behaviours": behaviours,
+        "colliders": colliders,
         "net_id_waypoint": any(
             c.component.deref().type.name == "MonoBehaviour"
             and ex.script_name(c.component.deref()) == "RelativePositioning.NetIdWaypoint"

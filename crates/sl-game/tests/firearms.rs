@@ -74,7 +74,7 @@ fn wall(layer: u8) -> sl_physics::PhysicsWorld {
     sl_physics::PhysicsWorld::new(
         layers,
         Vec::new(),
-        vec![(sl_physics::Shape::Box, cube, layer, false, 0)],
+        vec![(sl_physics::Shape::Box, cube, layer, false, 0, 0)],
     )
 }
 

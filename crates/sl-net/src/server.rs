@@ -129,6 +129,7 @@ struct Connection {
 #[derive(Debug)]
 pub struct MirrorServer {
     config: ServerConfig,
+    scene_loading: bool,
     connections: BTreeMap<ConnectionId, Connection>,
     registered: HashSet<u16>,
     last_send_time: f64,
@@ -141,6 +142,7 @@ impl MirrorServer {
     pub fn new(config: ServerConfig) -> Self {
         Self {
             config,
+            scene_loading: false,
             connections: BTreeMap::new(),
             registered: HashSet::new(),
             last_send_time: 0.0,
@@ -211,6 +213,12 @@ impl MirrorServer {
             },
         );
         self.events.push_back(ServerEvent::Connected(conn));
+        if !self.scene_loading {
+            self.send_scene(conn, now);
+        }
+    }
+
+    fn send_scene(&mut self, conn: ConnectionId, now: f64) {
         if !self.config.scene_name.is_empty() {
             let scene = Message::Scene {
                 scene_name: Some(self.config.scene_name.clone()),
@@ -218,6 +226,24 @@ impl MirrorServer {
                 custom_handling: false,
             };
             self.send(conn, &scene, RELIABLE, now);
+        }
+    }
+
+    /// `ServerChangeScene`: keep the transport peers but stop publishing the old scene.
+    pub fn begin_scene_reload(&mut self, now: f64) {
+        self.scene_loading = true;
+        let connections: Vec<_> = self.connections().collect();
+        for conn in connections {
+            self.set_not_ready(conn, now);
+        }
+    }
+
+    /// Send the same scene name again. Each client must send `Ready` and `AddPlayer` for it.
+    pub fn finish_scene_reload(&mut self, now: f64) {
+        self.scene_loading = false;
+        let connections: Vec<_> = self.connections().collect();
+        for conn in connections {
+            self.send_scene(conn, now);
         }
     }
 
@@ -260,6 +286,10 @@ impl MirrorServer {
         };
         c.remote_timestamp = timestamp;
         let event = match Message::decode(message) {
+            Ok(Some(Message::Ready | Message::AddPlayer)) if self.scene_loading => {
+                c.last_message_time = now;
+                return true;
+            }
             Ok(Some(Message::Ready)) => {
                 c.ready = true;
                 ServerEvent::Ready(conn)
@@ -358,6 +388,12 @@ impl MirrorServer {
     /// `NetworkLateUpdate`: at `sendRate`, for every connection: the inactivity check, then for
     /// ready ones a time snapshot and the entity states from `entity_states`, then the ping and
     /// the batches. Returns whether this was a send tick.
+    /// Sends what is batched right away, whatever the send rate (before shutting down).
+    pub fn flush(&mut self, now: f64) {
+        self.last_send_time = f64::NEG_INFINITY;
+        self.broadcast(now, |_| Vec::new());
+    }
+
     pub fn broadcast(
         &mut self,
         now: f64,

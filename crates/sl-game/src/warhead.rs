@@ -1,990 +1,653 @@
-//! The Alpha Warhead: `AlphaWarheadController` (the countdown state and its `Info` and
-//! `CooldownEndTime` SyncVars), the activation and nukesite panels (`IServerInteractable`
-//! through the doors' `CmdServerInteract`), the blast doors and the CASSIE subtitles of the
-//! countdown.
-//!
-//! The scenario announcer is client-side: it runs from the synced `Info.StartTime`.
+//! `AlphaWarheadController`: extracted countdown scenarios, cancellation and map events.
 
-use std::path::Path;
+use std::collections::HashMap;
 
-use mirror_proto::{NetworkWriter, RemoteCall, function_hash};
+use mirror_proto::{RemoteCall, function_hash};
 use serde::Deserialize;
 use serde_json::json;
-use sl_net::server::RELIABLE;
-use sl_net::world::World;
-use sl_net::{ConnectionId, MirrorServer};
+use sl_net::{MirrorServer, server::RELIABLE, world::World};
 use sl_proto::{ObjectTemplate, Schema};
 
-use crate::doors::{
-    Doors, Interactor, MAX_DISTANCE, OpenerEvent, check_permissions, lock, permission,
-};
-use crate::elevators::Elevators;
+use crate::decontamination::subtitle;
 use crate::objects::set_sync_var;
-use crate::subtitles::{self, ty as subtitle};
-use crate::zones::Zones;
 
-/// `AlphaWarheadController`.
-pub const CONTROLLER: &str = "AlphaWarheadController";
-/// `AlphaWarheadNukesitePanel`.
-pub const NUKESITE_PANEL: &str = "AlphaWarheadNukesitePanel";
-/// `AlphaWarheadActivationPanel`.
+pub const COMPONENT: &str = "AlphaWarheadController";
+pub const INTERNAL_PANEL: &str = "AlphaWarheadNukesitePanel";
 pub const ACTIVATION_PANEL: &str = "AlphaWarheadActivationPanel";
-/// `BlastDoor`.
-pub const BLAST_DOOR: &str = "BlastDoor";
+/// `WarheadScenarioType`, checked against schema.json.
+const START: u8 = 0;
+const RESUME: u8 = 1;
+/// `WarheadScenarioType.DeadmanSwitch`, from schema.json.
+const DEADMAN_SWITCH: u8 = 2;
+/// `SubtitleType`.
+const ENGAGED: u8 = 24;
+const CANCELLED: u8 = 25;
+const RESUMED: u8 = 26;
+/// `DeadMansSwitchAnnouncer.Subtitle`: `SubtitleType.DeadMansSwitch` in schema.json.
+pub const DEADMAN_ANNOUNCEMENT: u8 = 31;
+const INEVITABLE_TIME: f64 = 10.0;
 
-const RPC_SHAKE: &str = "System.Void AlphaWarheadController::RpcShake(System.Boolean)";
-const RPC_LEVER_SOUND: &str = "System.Void AlphaWarheadNukesitePanel::RpcLeverSound()";
-const RPC_GRANTED: &str = "System.Void AlphaWarheadActivationPanel::RpcGranted()";
-const RPC_DENIED: &str = "System.Void AlphaWarheadActivationPanel::RpcDenied(Interactables.Interobjects.DoorUtils.DoorPermissionFlags)";
-const RPC_RESET: &str = "System.Void AlphaWarheadActivationPanel::RpcReset()";
-
-/// `AlphaWarheadController.InevitableTime`: no cancellations this close to the detonation.
-const INEVITABLE_TIME: f32 = 10.0;
-/// The blast doors shut this long before the detonation.
-const BLAST_DOOR_SHUT_TIME: f32 = 2.0;
-/// `AlphaWarheadNukesitePanel.Update`: the lever animation's progress per frame.
-const LEVER_STEP: f32 = 0.04;
-
-/// `AlphaWarheadNukesitePanel.PanelColliderId`.
-pub mod panel_collider {
-    /// `AlphaWarheadNukesitePanel`: cancels the countdown.
-    pub const CANCEL: u8 = 1;
-    /// `AlphaWarheadNukesitePanel`: toggles the warhead on and off.
-    pub const LEVER: u8 = 2;
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub start_duration: i32,
+    pub cooldown: f64,
+    pub open_doors: bool,
+    pub lock_gates: bool,
+    pub isolate_checkpoints: bool,
+    pub auto_start: f64,
+    pub auto_lock: bool,
 }
 
-/// `AlphaWarheadScenarioType` of the synced `Info`.
-pub mod scenario_type {
-    pub const START: u8 = 0;
-    pub const RESUME: u8 = 1;
-    pub const DEADMAN_SWITCH: u8 = 2;
+impl Default for Config {
+    fn default() -> Self {
+        // AlphaWarheadController.Start and DoorEventOpenerExtension.Trigger config defaults.
+        Self {
+            start_duration: 90,
+            cooldown: 40.0,
+            open_doors: true,
+            lock_gates: true,
+            isolate_checkpoints: false,
+            auto_start: 0.0,
+            auto_lock: false,
+        }
+    }
 }
 
-/// An `AlphaWarheadController.DetonationScenario`.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
-pub struct Scenario {
-    /// `TimeToDetonate`.
-    pub time: i32,
-    /// `AdditionalTime` (the post-detonation screen time).
-    pub additional: f32,
+#[derive(Clone, Copy, Debug, Deserialize)]
+struct Scenario {
+    time: i32,
+    additional: f64,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+struct DeadmanScenario {
+    time: i32,
+    additional: f64,
+}
+
+impl DeadmanScenario {
+    fn scenario(self) -> Scenario {
+        Scenario {
+            time: self.time,
+            additional: self.additional,
+        }
+    }
 }
 
 impl Scenario {
-    /// `DetonationScenario.TotalTime`.
-    fn total_time(&self) -> f64 {
-        self.time as f64 + self.additional as f64
+    fn total(self) -> f64 {
+        f64::from(self.time) + self.additional
     }
 }
 
-/// The controller's serialized scenarios (the `settings` of the `AlphaWarheadController`
-/// behaviour in `identities.json`).
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct Scenarios {
-    #[serde(rename = "DefaultScenarioId", default)]
-    pub default_scenario_id: u8,
-    #[serde(rename = "StartScenarios", default)]
-    pub start: Vec<Scenario>,
-    #[serde(rename = "ResumeScenarios", default)]
-    pub resume: Vec<Scenario>,
-    #[serde(rename = "DeadmanSwitchScenario", default)]
-    pub deadman: Option<Scenario>,
-}
-
-/// The serialized fields of the `AlphaWarheadActivationPanel` behaviour (its `settings` in
-/// `identities.json`).
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
-pub struct PanelSettings {
-    #[serde(rename = "_activatorColliderId", default)]
-    pub activator_collider: u8,
-    #[serde(rename = "_keycardColliderId", default)]
-    pub keycard_collider: u8,
-    #[serde(
-        rename = "_deniedCooldownDuration",
-        default = "default_denied_cooldown"
-    )]
-    pub denied_cooldown: f32,
-}
-
-fn default_denied_cooldown() -> f32 {
-    1.0
-}
-
-/// The warhead's data from `identities.json`: the controller's scenarios and the activation
-/// panel's colliders.
-#[derive(Clone, Debug, Default)]
-pub struct WarheadData {
-    pub scenarios: Option<Scenarios>,
-    pub panel: Option<PanelSettings>,
-}
-
-impl WarheadData {
-    /// From `data/world/identities.json`.
-    pub fn load(path: &Path) -> Result<Self, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let json: serde_json::Value =
-            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-        let mut data = Self::default();
-        for group in ["scene", "prefabs", "nested"] {
-            let Some(entries) = json.get(group).and_then(|g| g.as_array()) else {
-                continue;
-            };
-            for entry in entries {
-                let Some(behaviours) = entry.get("behaviours").and_then(|b| b.as_array()) else {
-                    continue;
-                };
-                for b in behaviours {
-                    let script = b.get("script").and_then(|s| s.as_str()).unwrap_or("");
-                    if script == CONTROLLER && data.scenarios.is_none() {
-                        data.scenarios = b
-                            .get("settings")
-                            .cloned()
-                            .and_then(|s| serde_json::from_value(s).ok());
-                    }
-                    if script == ACTIVATION_PANEL && data.panel.is_none() {
-                        data.panel = b
-                            .get("settings")
-                            .cloned()
-                            .and_then(|s| serde_json::from_value(s).ok());
-                    }
-                }
-            }
-        }
-        Ok(data)
-    }
-}
-
-/// The server configuration of the warhead (`GameCore.ConfigFile` keys, `sl-config`).
 #[derive(Clone, Debug, PartialEq)]
-pub struct Settings {
-    /// `warhead_cooldown`.
-    pub cooldown: f64,
-    /// `warhead_tminus_start_duration`.
-    pub tminus_start_duration: i32,
-    /// `auto_warhead_start_minutes` (0 disables the automatic start).
-    pub auto_start_minutes: f32,
-    /// `auto_warhead_lock`.
-    pub auto_lock: bool,
-    /// `open_doors_on_countdown`.
-    pub open_doors: bool,
-    /// `isolate_zones_on_countdown`.
-    pub isolate_checkpoints: bool,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            cooldown: 40.0,
-            tminus_start_duration: 90,
-            auto_start_minutes: 0.0,
-            auto_lock: false,
-            open_doors: true,
-            isolate_checkpoints: false,
-        }
-    }
-}
-
-/// An activation or nukesite panel instance.
-struct Panel {
-    net_id: u32,
-    template: ObjectTemplate,
-    /// The panel behaviour's component index.
-    component: usize,
-    /// The collider positions in the world, by collider id.
-    colliders: Vec<(u8, [f32; 3])>,
-    /// The activation panel's denial cooldown, seconds left (`_deniedCooldownSw`).
-    denied_cooldown: f32,
-}
-
-/// What an update did, for the caller.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// `Detonate`: `Session::warhead_detonate` kills the players on the facility.
+    OpenDoors,
+    ReleaseDoors,
+    CloseBlastDoors,
     Detonate,
-    /// The detonation disabled the LCZ decontamination (`DecontaminationStatus.Disabled`).
-    DisableDecontamination,
+    Subtitle(Vec<u8>),
 }
 
-/// An interaction with a warhead panel, for logs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PanelInteraction {
-    /// The countdown started or was cancelled.
-    Started,
-    Cancelled,
-    /// The lever switched the warhead on or off.
-    Lever(bool),
-    /// The keycard reader unlocked the activator button.
-    Unlocked,
-    Denied,
-    /// Ignored: unknown panel or collider, too far, or the action is not allowed.
-    Ignored,
-}
+/// `AlphaWarheadNukesitePanel.PanelColliderId`.
+const CANCEL_BUTTON: u8 = 1;
+const LEVER: u8 = 2;
 
-/// The warhead's server state.
-pub struct Warhead {
-    /// The controller object: net id, template, component index of the behaviour.
-    controller: Option<(u32, ObjectTemplate, usize)>,
-    scenarios: Scenarios,
-    settings: Settings,
-    panel: PanelSettings,
-    shake: u16,
-    /// The `AlphaWarheadNukesitePanel.Singleton` and the activation panels, as indexes of
-    /// `panels`.
-    nukesite: Option<usize>,
-    activation: Vec<usize>,
-    panels: Vec<Panel>,
-    /// The `BlastDoor` objects, by net id.
-    blast_doors: Vec<(u32, ObjectTemplate)>,
-    // The controller state.
-    /// `Info.ScenarioId`.
-    scenario_id: u8,
-    /// `Info.ScenarioType`.
-    scenario_type: u8,
-    /// `Info.StartTime`; 0 while the countdown is not running.
-    start_time: f64,
-    /// `CooldownEndTime`.
-    cooldown_end: f64,
-    /// `IsLocked`: remote admin locks; the lever does not.
-    is_locked: bool,
-    already_detonated: bool,
-    doors_already_open: bool,
-    blast_doors_shut: bool,
-    /// `_autoDetonate`: set false once an automatic start has run.
-    auto_detonate: bool,
-    /// `AlphaWarheadNukesitePanel.enabled`.
-    nukesite_enabled: bool,
-    /// `AlphaWarheadNukesitePanel._leverStatus`, 0..1.
-    lever_status: f32,
-    /// `AlphaWarheadActivationPanel._unlocked` (the static `IsUnlocked` of the singleton).
+struct Panel {
+    template: ObjectTemplate,
+    script: &'static str,
+    colliders: Vec<(u8, [f32; 3])>,
+    enabled: bool,
     unlocked: bool,
+    scanner: u8,
+    activator: u8,
+    denied_cooldown: f64,
+    denied_at: f64,
+    lever_status: f32,
 }
 
-impl Warhead {
-    /// The controller of the spawned scene objects: the Warhead Controller's template.
-    pub fn new(
-        controller: Option<(u32, ObjectTemplate)>,
-        data: WarheadData,
-        settings: Settings,
-    ) -> Self {
-        let scenarios = data.scenarios.unwrap_or(Scenarios {
-            default_scenario_id: 0,
-            start: Vec::new(),
-            resume: Vec::new(),
-            deadman: None,
-        });
-        let panel = data.panel.unwrap_or(PanelSettings {
-            activator_collider: 0,
-            keycard_collider: 1,
-            denied_cooldown: 1.0,
-        });
-        let controller = controller.map(|(net_id, t)| {
-            let component = t
-                .behaviours
-                .iter()
-                .position(|b| b.script == CONTROLLER)
-                .unwrap_or_default();
-            (net_id, t, component)
-        });
-        // Start: the scenario of `warhead_tminus_start_duration`, the default otherwise.
-        let mut scenario_id = scenarios.default_scenario_id;
-        for (b, s) in scenarios.start.iter().enumerate() {
-            if s.time == settings.tminus_start_duration {
-                scenario_id = b as u8;
-            }
-        }
-        let auto_detonate = settings.auto_start_minutes > 0.0;
-        let warhead = Self {
-            controller,
-            scenarios,
-            settings,
-            panel,
-            shake: function_hash(RPC_SHAKE),
-            nukesite: None,
-            activation: Vec::new(),
-            panels: Vec::new(),
-            blast_doors: Vec::new(),
-            scenario_id,
-            scenario_type: scenario_type::START,
-            start_time: 0.0,
-            cooldown_end: 0.0,
-            is_locked: false,
-            already_detonated: false,
-            doors_already_open: false,
-            blast_doors_shut: false,
-            auto_detonate,
-            nukesite_enabled: false,
-            lever_status: 0.0,
-            unlocked: false,
-        };
-        // Start: CooldownEndTime = 0; `spawn_scene_objects` resets the template's 3.0 already.
-        warhead
-    }
+#[derive(Default)]
+pub struct Panels {
+    entries: HashMap<u32, Panel>,
+    blast_doors: Vec<(u32, ObjectTemplate)>,
+}
 
-    /// Registers a spawned map object's panels and blast doors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelAction {
+    None,
+    Start,
+    Cancel,
+}
+
+impl Panels {
+    /// The network identity's own interactable colliders, including the exterior reader.
     pub fn add(
         &mut self,
-        net_id: u32,
-        t: &ObjectTemplate,
-        world_position: [f32; 3],
-        world_rotation: [f32; 4],
-    ) {
-        if t.behaviour_index(BLAST_DOOR).is_some() {
-            self.blast_doors.push((net_id, t.clone()));
-            return;
+        id: u32,
+        template: &ObjectTemplate,
+        position: [f32; 3],
+        rotation: [f32; 4],
+        now: f64,
+    ) -> bool {
+        if template.behaviour_index("BlastDoor").is_some() {
+            self.blast_doors.push((id, template.clone()));
         }
-        let nukesite = t.behaviour_index(NUKESITE_PANEL);
-        let activation = t.behaviour_index(ACTIVATION_PANEL);
-        let Some(component) = activation.or(nukesite) else {
-            return;
+        let Some((script, component)) = [INTERNAL_PANEL, ACTIVATION_PANEL]
+            .into_iter()
+            .find_map(|s| template.behaviour_index(s).map(|i| (s, i)))
+        else {
+            return false;
         };
-        let script = t.behaviours[component].script.clone();
-        let colliders = t
+        let b = &template.behaviours[component];
+        let read_bool = |name: &str| {
+            b.sync_var_index(name)
+                .is_some_and(|i| b.state.sync_vars.get(i).first() == Some(&1))
+        };
+        let (scanner, activator, denied_cooldown) = if script == ACTIVATION_PANEL {
+            let Some(scanner) = b
+                .settings
+                .get("_keycardColliderId")
+                .and_then(|v| v.as_u64())
+                .and_then(|v| u8::try_from(v).ok())
+            else {
+                return false;
+            };
+            let Some(activator) = b
+                .settings
+                .get("_activatorColliderId")
+                .and_then(|v| v.as_u64())
+                .and_then(|v| u8::try_from(v).ok())
+            else {
+                return false;
+            };
+            let Some(cooldown) = b
+                .settings
+                .get("_deniedCooldownDuration")
+                .and_then(|v| v.as_f64())
+                .filter(|v| v.is_finite() && *v >= 0.0)
+            else {
+                return false;
+            };
+            (scanner, activator, cooldown)
+        } else {
+            (0, 0, 0.0)
+        };
+        let colliders = template
             .colliders
             .iter()
-            .filter(|c| c.target.as_ref().is_some_and(|tg| tg.script == script))
+            .filter(|c| c.target.as_ref().is_some_and(|t| t.script == script))
             .map(|c| {
-                let offset = crate::geometry::rotate(world_rotation, c.point);
                 (
                     c.collider_id,
-                    std::array::from_fn(|k| world_position[k] + offset[k]),
+                    crate::geometry::add(position, crate::geometry::rotate(rotation, c.point)),
                 )
             })
             .collect();
-        self.panels.push(Panel {
-            net_id,
-            template: t.clone(),
-            component,
-            colliders,
-            denied_cooldown: 0.0,
-        });
-        if nukesite.is_some() {
-            self.nukesite = Some(self.panels.len() - 1);
-        } else {
-            self.activation.push(self.panels.len() - 1);
-        }
+        self.entries.insert(
+            id,
+            Panel {
+                template: template.clone(),
+                script,
+                colliders,
+                enabled: read_bool("enabled"),
+                unlocked: read_bool("_unlocked"),
+                scanner,
+                activator,
+                denied_cooldown,
+                denied_at: now,
+                lever_status: 0.0,
+            },
+        );
+        true
     }
 
-    /// Whether a door interaction command targets a warhead panel.
     pub fn handles(&self, net_id: u32) -> bool {
-        self.panels.iter().any(|p| p.net_id == net_id)
+        self.entries.contains_key(&net_id)
     }
 
-    /// Whether the countdown is running (`AlphaWarheadController.InProgress`).
-    pub fn in_progress(&self) -> bool {
-        self.start_time != 0.0
-    }
-
-    /// `CurScenario.TimeToDetonate`, for status displays.
-    pub fn time_to_detonate(&self) -> i32 {
-        self.scenario().time
-    }
-
-    /// `TimeUntilDetonation`.
-    pub fn time_until_detonation(&self, now: f64) -> f32 {
-        if !self.in_progress() {
-            return 0.0;
+    pub fn update(&mut self) {
+        // AlphaWarheadNukesitePanel.Update advances this animation by 0.04 per frame.
+        for panel in self
+            .entries
+            .values_mut()
+            .filter(|p| p.script == INTERNAL_PANEL)
+        {
+            panel.lever_status =
+                (panel.lever_status + if panel.enabled { 0.04 } else { -0.04 }).clamp(0.0, 1.0);
         }
-        (self.start_time + self.scenario().total_time() - now).max(0.0) as f32
     }
 
-    /// `CurScenario` (a zero-time placeholder when the identities data is missing).
-    fn scenario(&self) -> Scenario {
-        match self.scenario_type {
-            scenario_type::START => self.scenarios.start.get(self.scenario_id as usize).copied(),
-            scenario_type::RESUME => self
-                .scenarios
-                .resume
-                .get(self.scenario_id as usize)
-                .copied(),
-            _ => self.scenarios.deadman,
+    /// `AlphaWarheadOutsitePanel.nukeside.enabled`: the lever in the warhead room.
+    pub fn nukesite_enabled(&self) -> bool {
+        self.entries
+            .values()
+            .any(|p| p.script == INTERNAL_PANEL && p.enabled)
+    }
+
+    /// `nukeside.Networkenabled = value` (the `warhead enable/disable` commands).
+    pub fn set_nukesite_enabled(&mut self, schema: &Schema, world: &mut World, value: bool) {
+        for (id, panel) in self
+            .entries
+            .iter_mut()
+            .filter(|(_, p)| p.script == INTERNAL_PANEL)
+        {
+            panel.enabled = value;
+            panel.set(schema, world, *id, "enabled", value);
         }
-        .unwrap_or(Scenario {
-            time: 0,
-            additional: 0.0,
+    }
+
+    pub fn close_blast_doors(&self, schema: &Schema, world: &mut World) {
+        for (id, template) in &self.blast_doors {
+            if let Some(o) = world.get_mut(*id) {
+                let _ = set_sync_var(schema, template, o, "BlastDoor", "_isOpen", json!(false));
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn interact(
+        &mut self,
+        id: u32,
+        collider_id: u8,
+        player: crate::doors::Interactor,
+        schema: &Schema,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> PanelAction {
+        let armed = self
+            .entries
+            .values()
+            .any(|p| p.script == INTERNAL_PANEL && p.enabled);
+        let Some(panel) = self.entries.get_mut(&id) else {
+            return PanelAction::None;
+        };
+        let near = panel.colliders.iter().any(|(c, p)| {
+            *c == collider_id
+                && crate::geometry::sqr_distance(*p, player.position)
+                    <= crate::doors::MAX_DISTANCE.powi(2)
+        });
+        if !player.alive || !near {
+            return PanelAction::None;
+        }
+        if panel.script == INTERNAL_PANEL {
+            if collider_id == CANCEL_BUTTON {
+                return PanelAction::Cancel;
+            }
+            if collider_id == LEVER && !(panel.lever_status > 0.0 && panel.lever_status < 1.0) {
+                panel.enabled = !panel.enabled;
+                panel.set(schema, world, id, "enabled", panel.enabled);
+                panel.rpc(
+                    world,
+                    server,
+                    id,
+                    "System.Void AlphaWarheadNukesitePanel::RpcLeverSound()",
+                    Vec::new(),
+                    now,
+                );
+            }
+        } else if collider_id == panel.activator {
+            if armed && panel.unlocked {
+                return PanelAction::Start;
+            }
+        } else if collider_id == panel.scanner && !panel.unlocked {
+            if player.permissions & crate::doors::permission::ALPHA_WARHEAD != 0 {
+                panel.unlocked = true;
+                panel.set(schema, world, id, "_unlocked", true);
+                panel.rpc(
+                    world,
+                    server,
+                    id,
+                    "System.Void AlphaWarheadActivationPanel::RpcGranted()",
+                    Vec::new(),
+                    now,
+                );
+            } else if now - panel.denied_at > panel.denied_cooldown {
+                panel.denied_at = now;
+                panel.rpc(world, server, id, "System.Void AlphaWarheadActivationPanel::RpcDenied(Interactables.Interobjects.DoorUtils.DoorPermissionFlags)", player.permissions.to_le_bytes().to_vec(), now);
+            }
+        }
+        PanelAction::None
+    }
+}
+
+impl Panel {
+    fn set(&self, schema: &Schema, world: &mut World, id: u32, name: &str, value: bool) {
+        if let Some(o) = world.get_mut(id) {
+            let _ = set_sync_var(schema, &self.template, o, self.script, name, json!(value));
+        }
+    }
+
+    fn rpc(
+        &self,
+        world: &World,
+        server: &mut MirrorServer,
+        id: u32,
+        signature: &str,
+        payload: Vec<u8>,
+        now: f64,
+    ) {
+        if let Some(i) = self.template.behaviour_index(self.script) {
+            world.send_rpc(
+                server,
+                RemoteCall {
+                    net_id: id,
+                    component_index: i as u8,
+                    function_hash: function_hash(signature),
+                    payload,
+                },
+                true,
+                RELIABLE,
+                now,
+            );
+        }
+    }
+}
+
+pub struct Warhead {
+    pub config: Config,
+    net_id: u32,
+    template: ObjectTemplate,
+    starts: Vec<Scenario>,
+    resumes: Vec<Scenario>,
+    deadman: Option<Scenario>,
+    scenario_id: u8,
+    scenario_type: u8,
+    started: f64,
+    cooldown_end: f64,
+    doors_opened: bool,
+    blast_doors_shut: bool,
+    detonated: bool,
+    pub locked: bool,
+    automatic_available: bool,
+    kills: i32,
+    events: Vec<Event>,
+}
+
+impl Warhead {
+    /// `AlphaWarheadController.Start`: select the configured scenario from the prefab.
+    pub fn new(net_id: u32, template: &ObjectTemplate, config: Config) -> Option<Self> {
+        let b = template
+            .behaviours
+            .get(template.behaviour_index(COMPONENT)?)?;
+        let read = |key: &str| -> Option<Vec<Scenario>> {
+            let scenarios: Vec<Scenario> =
+                serde_json::from_value(b.settings.get(key)?.clone()).ok()?;
+            (!scenarios.is_empty()
+                && scenarios.len() <= usize::from(u8::MAX) + 1
+                && scenarios
+                    .iter()
+                    .all(|s| s.time > 0 && s.additional.is_finite() && s.additional >= 0.0))
+            .then_some(scenarios)
+        };
+        let starts = read("StartScenarios")?;
+        let resumes = read("ResumeScenarios")?;
+        let deadman = b
+            .settings
+            .get("DeadmanSwitchScenario")
+            .and_then(|v| serde_json::from_value::<DeadmanScenario>(v.clone()).ok())
+            .filter(|s| s.time > 0 && s.additional.is_finite() && s.additional >= 0.0)
+            .map(DeadmanScenario::scenario);
+        let default_id = usize::try_from(b.settings.get("DefaultScenarioId")?.as_u64()?).ok()?;
+        let id = starts
+            .iter()
+            .rposition(|s| s.time == config.start_duration)
+            .unwrap_or(default_id);
+        if id >= starts.len() {
+            return None;
+        }
+        Some(Self {
+            automatic_available: config.auto_start > 0.0,
+            config,
+            net_id,
+            template: template.clone(),
+            starts,
+            resumes,
+            deadman,
+            scenario_id: id as u8,
+            scenario_type: START,
+            started: 0.0,
+            cooldown_end: 0.0,
+            doors_opened: false,
+            blast_doors_shut: false,
+            detonated: false,
+            locked: false,
+            kills: 0,
+            events: Vec::new(),
         })
     }
 
-    /// `Info` of the controller, as the SyncVar carries it: `StartTime`, then (when in
-    /// progress) the scenario id and type.
-    fn sync_info(&mut self, schema: &Schema, world: &mut World) {
-        let Some((net_id, template, _)) = &self.controller else {
-            return;
-        };
-        let value = if self.start_time != 0.0 {
-            json!({
-                "StartTime": self.start_time,
-                "ScenarioId": self.scenario_id,
-                "ScenarioType": self.scenario_type,
-            })
-        } else {
-            json!({"StartTime": 0.0})
-        };
-        let Some(object) = world.get_mut(*net_id) else {
-            return;
-        };
-        let _ = set_sync_var(schema, template, object, CONTROLLER, "Info", value);
+    fn scenario(&self) -> Scenario {
+        match self.scenario_type {
+            DEADMAN_SWITCH => self
+                .deadman
+                .unwrap_or(self.starts[usize::from(self.scenario_id)]),
+            RESUME => self.resumes[usize::from(self.scenario_id)],
+            _ => self.starts[usize::from(self.scenario_id)],
+        }
     }
 
-    /// `StartDetonation`: the countdown with the current scenario. `automatic` is the timed
-    /// start (`isAutomatic`). Returns whether it started. The caller syncs `Info`.
-    fn begin_start(&mut self, automatic: bool, now: f64) -> bool {
+    pub fn in_progress(&self) -> bool {
+        self.started != 0.0
+    }
+
+    pub fn remaining(&self, now: f64) -> f64 {
+        (self.started + self.scenario().total() - now).max(0.0)
+    }
+
+    pub fn detonated(&self) -> bool {
+        self.detonated
+    }
+
+    pub fn deadman_started(&self) -> bool {
+        self.scenario_type == DEADMAN_SWITCH
+    }
+
+    pub fn deadman_available(&self) -> bool {
+        self.deadman.is_some()
+    }
+
+    pub fn kills(&self) -> Option<i32> {
+        self.detonated.then_some(self.kills)
+    }
+
+    pub fn add_kill(&mut self) {
+        self.kills += 1;
+    }
+
+    pub fn sync(&self, schema: &Schema, world: &mut World) {
+        if let Some(object) = world.get_mut(self.net_id) {
+            let _ = set_sync_var(
+                schema,
+                &self.template,
+                object,
+                COMPONENT,
+                "Info",
+                json!({
+                    "StartTime": self.started, "ScenarioId": self.scenario_id,
+                    "ScenarioType": self.scenario_type
+                }),
+            );
+            let _ = set_sync_var(
+                schema,
+                &self.template,
+                object,
+                COMPONENT,
+                "CooldownEndTime",
+                json!(self.cooldown_end),
+            );
+        }
+    }
+
+    /// `StartDetonation`: a locked controller or its cooldown rejects the button.
+    pub fn start(&mut self, schema: &Schema, world: &mut World, now: f64, automatic: bool) -> bool {
+        self.start_with(schema, world, now, automatic, false)
+    }
+
+    /// `InstantPrepare`: no countdown and no cooldown.
+    pub fn instant_prepare(&mut self, schema: &Schema, world: &mut World) {
+        self.started = 0.0;
+        self.cooldown_end = 0.0;
+        self.sync(schema, world);
+    }
+
+    /// `CooldownEndTime > NetworkTime.time`: the warhead is restarting after a cancel.
+    pub fn cooling_down(&self, now: f64) -> bool {
+        self.cooldown_end > now
+    }
+
+    /// `ForceTime(remaining)`: `InstantPrepare`, a start without subtitles, then the start time
+    /// moved so `remaining` seconds are left (also when the locked controller refused to
+    /// start, as in C#).
+    pub fn force_time(&mut self, schema: &Schema, world: &mut World, now: f64, remaining: f64) {
+        self.started = 0.0;
+        self.cooldown_end = 0.0;
+        self.start_with(schema, world, now, false, true);
+        self.started = now + remaining - self.scenario().total();
+        self.sync(schema, world);
+    }
+
+    fn start_with(
+        &mut self,
+        schema: &Schema,
+        world: &mut World,
+        now: f64,
+        automatic: bool,
+        suppress_subtitles: bool,
+    ) -> bool {
         if self.in_progress()
             || self.cooldown_end > now
-            || self.is_locked
-            // Without scenario data the countdown cannot run.
-            || self.scenarios.start.get(self.scenario_id as usize).is_none()
+            || self.locked
+            || !now.is_finite()
+            || now <= 0.0
         {
             return false;
         }
-        self.start_time = now;
-        self.scenario_type = scenario_type::START;
-        self.already_detonated = false;
-        self.doors_already_open = false;
+        self.started = now;
+        self.detonated = false;
+        self.doors_opened = false;
         if automatic {
-            // IsLocked |= _autoDetonateLock; _autoDetonate = false.
-            self.is_locked |= self.settings.auto_lock;
-            self.auto_detonate = false;
+            self.locked |= self.config.auto_lock;
+            self.automatic_available = false;
         }
+        self.sync(schema, world);
+        if suppress_subtitles {
+            return true;
+        }
+        let kind = match self.scenario_type {
+            DEADMAN_SWITCH => DEADMAN_ANNOUNCEMENT,
+            RESUME => RESUMED,
+            _ => ENGAGED,
+        };
+        self.events.push(Event::Subtitle(subtitle(
+            kind,
+            Some(&self.scenario().time.to_string()),
+        )));
         true
     }
 
-    /// `StartDetonation` with the `Info` SyncVar.
-    pub fn start_detonation(
-        &mut self,
-        schema: &Schema,
-        world: &mut World,
-        automatic: bool,
-        now: f64,
-    ) -> bool {
-        if !self.begin_start(automatic, now) {
+    /// `DeadmanSwitch.StartWarhead`: select the extracted DMS duration, instant-prepare, start,
+    /// and lock the controller. Missing local DMS scenario data fails closed.
+    pub fn start_deadman(&mut self, schema: &Schema, world: &mut World, now: f64) -> bool {
+        if self.deadman.is_none() {
             return false;
         }
-        self.sync_info(schema, world);
+        if self.scenario_type == DEADMAN_SWITCH {
+            return true;
+        }
+        if !now.is_finite() || now <= 0.0 || self.detonated {
+            return false;
+        }
+        self.started = 0.0;
+        self.cooldown_end = 0.0;
+        self.scenario_type = DEADMAN_SWITCH;
+        self.scenario_id = 0;
+        self.sync(schema, world);
+        self.locked = false;
+        if !self.start(schema, world, now, false) {
+            return false;
+        }
+        self.locked = true;
+        self.sync(schema, world);
         true
     }
 
-    /// The state part of `CancelDetonation`: the countdown stops and becomes resumable.
-    /// Returns whether it cancelled.
-    fn choose_resume(&mut self, now: f64) -> bool {
-        if !self.in_progress()
-            || self.time_until_detonation(now) <= INEVITABLE_TIME
-            || self.is_locked
-        {
+    /// `CancelDetonation`: round the remaining time up to the closest resume scenario.
+    pub fn cancel(&mut self, schema: &Schema, world: &mut World, now: f64) -> bool {
+        if !self.in_progress() || self.remaining(now) <= INEVITABLE_TIME || self.locked {
             return false;
         }
-        // The resume scenario with the smallest TimeToDetonate that still fits the remaining
-        // time; `num3 <= num2` keeps the last of equals, as the game does.
-        let num = self
-            .time_until_detonation(now)
-            .min(self.scenario().time as f32) as i32;
+        let remaining = self.remaining(now).min(f64::from(self.scenario().time)) as i32;
         let mut best = i32::MAX;
-        let mut scenario_id = self.scenario_id;
-        for (b, s) in self.scenarios.resume.iter().enumerate() {
-            let diff = s.time - num;
-            if diff >= 0 && diff <= best {
-                best = diff;
-                scenario_id = b as u8;
+        for (id, scenario) in self.resumes.iter().enumerate() {
+            let delta = scenario.time - remaining;
+            if delta >= 0 && delta <= best {
+                best = delta;
+                self.scenario_id = id as u8;
             }
         }
-        self.start_time = 0.0;
-        self.scenario_type = scenario_type::RESUME;
-        self.scenario_id = scenario_id;
-        self.cooldown_end = now + self.settings.cooldown;
+        self.scenario_type = RESUME;
+        self.started = 0.0;
+        self.cooldown_end = now + self.config.cooldown;
+        self.sync(schema, world);
+        self.events.push(Event::ReleaseDoors);
+        self.events.push(Event::Subtitle(subtitle(CANCELLED, None)));
         true
     }
 
-    /// `CancelDetonation`: the door locks lift and the subtitle goes out. Returns whether it
-    /// cancelled.
-    #[allow(clippy::too_many_arguments)]
-    pub fn cancel_detonation(
-        &mut self,
-        schema: &Schema,
-        world: &mut World,
-        doors: &mut Doors,
-        zones: &Zones,
-        subscribers: &[ConnectionId],
-        server: &mut MirrorServer,
-        now: f64,
-    ) -> bool {
-        if !self.choose_resume(now) {
-            return false;
-        }
-        self.sync_info(schema, world);
-        self.sync_cooldown_end(schema, world);
-        doors.trigger_action(
-            world,
-            OpenerEvent::WarheadCancel,
-            |p| zones.zone_of(p),
-            self.settings.isolate_checkpoints,
-        );
-        subtitles::send(
-            server,
-            subscribers.iter().copied(),
-            &[(subtitle::ALPHA_WARHEAD_CANCELLED, &[])],
-            now,
-        );
-        true
-    }
-
-    /// `RpcShake(true)` on the controller.
-    fn rpc_shake(&self, world: &mut World, server: &mut MirrorServer, now: f64) {
-        let Some((net_id, _, component)) = &self.controller else {
-            return;
-        };
-        let call = RemoteCall {
-            net_id: *net_id,
-            component_index: *component as u8,
-            function_hash: self.shake,
-            payload: vec![1],
-        };
-        world.send_rpc(server, call, true, RELIABLE, now);
-    }
-
-    /// `Detonate` after the caller killed the players: the elevator doors lock and the shock
-    /// wave RPC goes out.
-    fn detonate(
-        &mut self,
-        world: &mut World,
-        server: &mut MirrorServer,
-        doors: &mut Doors,
-        elevators: &Elevators,
-        now: f64,
-    ) {
-        self.already_detonated = true;
-        // Every elevator door locks with the Warhead reason.
-        elevators.lock_all_floor_doors(world, doors, lock::WARHEAD, true);
-        self.rpc_shake(world, server, now);
-    }
-
-    /// `ServerUpdateDetonationTime` and `Update`: the automatic start, the blast doors, the
-    /// door triggers, the detonation, the panel cooldowns and the lever animation.
-    #[allow(clippy::too_many_arguments)]
+    /// `ServerUpdateDetonationTime` and `ServerUpdateAutonuke`.
     pub fn update(
         &mut self,
         schema: &Schema,
         world: &mut World,
-        server: &mut MirrorServer,
-        doors: &mut Doors,
-        elevators: &Elevators,
-        zones: &Zones,
-        round_started: bool,
-        round_started_at: Option<f64>,
-        dt: f32,
         now: f64,
+        round_elapsed: Option<f64>,
     ) -> Vec<Event> {
-        let mut events = Vec::new();
-        self.update_autonuke(schema, world, round_started, round_started_at, now);
         if self.in_progress() {
-            let until = self.time_until_detonation(now);
-            let scenario_time = self.scenario().time as f32;
-            if !self.blast_doors_shut && until < BLAST_DOOR_SHUT_TIME {
+            let remaining = self.remaining(now);
+            if !self.blast_doors_shut && remaining < 2.0 {
                 self.blast_doors_shut = true;
-                self.set_blast_doors(schema, world, false);
+                self.events.push(Event::CloseBlastDoors);
             }
-            if self.settings.open_doors && !self.doors_already_open && until < scenario_time {
-                self.doors_already_open = true;
-                doors.trigger_action(
-                    world,
-                    OpenerEvent::WarheadStart,
-                    |p| zones.zone_of(p),
-                    self.settings.isolate_checkpoints,
-                );
+            if self.config.open_doors
+                && !self.doors_opened
+                && remaining < f64::from(self.scenario().time)
+            {
+                self.doors_opened = true;
+                self.events.push(Event::OpenDoors);
             }
-            if !self.already_detonated && until <= 0.0 {
-                self.detonate(world, server, doors, elevators, now);
-                events.push(Event::Detonate);
-                events.push(Event::DisableDecontamination);
+            if !self.detonated && remaining <= 0.0 {
+                self.detonated = true;
+                self.events.push(Event::Detonate);
             }
         }
-        // Panel cooldowns and the lever animation.
-        for p in &mut self.panels {
-            p.denied_cooldown = (p.denied_cooldown - dt).max(0.0);
+        if self.automatic_available
+            && !self.detonated
+            && !self.in_progress()
+            && round_elapsed.is_some_and(|t| t >= self.config.auto_start)
+        {
+            self.start(schema, world, now, true);
         }
-        if self.nukesite_enabled {
-            self.lever_status = (self.lever_status + LEVER_STEP).min(1.0);
-        } else {
-            self.lever_status = (self.lever_status - LEVER_STEP).max(0.0);
-        }
-        events
+        std::mem::take(&mut self.events)
     }
 
-    /// `ServerUpdateAutonuke`: the automatic start when the round has run long enough.
-    fn update_autonuke(
-        &mut self,
-        schema: &Schema,
-        world: &mut World,
-        round_started: bool,
-        round_started_at: Option<f64>,
-        now: f64,
-    ) {
-        if !round_started || !self.auto_detonate || self.already_detonated || self.in_progress() {
-            return;
-        }
-        let Some(started) = round_started_at else {
+    pub fn shake(&self, world: &World, server: &mut MirrorServer, now: f64) {
+        let Some(index) = self.template.behaviour_index(COMPONENT) else {
             return;
         };
-        if now - started < self.settings.auto_start_minutes as f64 * 60.0 {
-            return;
-        }
-        self.start_detonation(schema, world, true, now);
-    }
-
-    /// `BlastDoor.ServerSetTargetState` of every blast door.
-    fn set_blast_doors(&mut self, schema: &Schema, world: &mut World, open: bool) {
-        for (net_id, template) in self.blast_doors.clone() {
-            let Some(object) = world.get_mut(net_id) else {
-                continue;
-            };
-            let _ = set_sync_var(
-                schema,
-                &template,
-                object,
-                BLAST_DOOR,
-                "_isOpen",
-                json!(open),
-            );
-        }
-    }
-
-    /// The `_unlocked` SyncVar and the granted/reset RPCs of the activation panels.
-    fn set_unlocked(
-        &mut self,
-        schema: &Schema,
-        world: &mut World,
-        server: &mut MirrorServer,
-        unlocked: bool,
-        now: f64,
-    ) {
-        self.unlocked = unlocked;
-        let index = self.activation.clone();
-        for i in index {
-            let Some(p) = self.panels.get(i) else {
-                continue;
-            };
-            let (net_id, component, template) = (p.net_id, p.component, &p.template);
-            let Some(object) = world.get_mut(net_id) else {
-                continue;
-            };
-            let _ = set_sync_var(
-                schema,
-                template,
-                object,
-                ACTIVATION_PANEL,
-                "_unlocked",
-                json!(unlocked),
-            );
-            let signature = if unlocked { RPC_GRANTED } else { RPC_RESET };
-            let call = RemoteCall {
-                net_id,
-                component_index: component as u8,
-                function_hash: function_hash(signature),
-                payload: Vec::new(),
-            };
-            world.send_rpc(server, call, true, RELIABLE, now);
-        }
-    }
-
-    /// The `enabled` SyncVar of the nukesite panel and the lever sound.
-    fn set_nukesite_enabled(
-        &mut self,
-        schema: &Schema,
-        world: &mut World,
-        server: &mut MirrorServer,
-        enabled: bool,
-        now: f64,
-    ) {
-        self.nukesite_enabled = enabled;
-        let Some(i) = self.nukesite else {
-            return;
-        };
-        let Some(p) = self.panels.get(i) else {
-            return;
-        };
-        let (net_id, component, template) = (p.net_id, p.component, &p.template);
-        let Some(object) = world.get_mut(net_id) else {
-            return;
-        };
-        let _ = set_sync_var(
-            schema,
-            template,
-            object,
-            NUKESITE_PANEL,
-            "enabled",
-            json!(enabled),
-        );
-        let call = RemoteCall {
-            net_id,
-            component_index: component as u8,
-            function_hash: function_hash(RPC_LEVER_SOUND),
-            payload: Vec::new(),
-        };
-        world.send_rpc(server, call, true, RELIABLE, now);
-    }
-
-    /// `AlphaWarheadNukesitePanel.ServerInteract` and
-    /// `AlphaWarheadActivationPanel.ServerInteract` of the panel a player used.
-    #[allow(clippy::too_many_arguments)]
-    pub fn interact(
-        &mut self,
-        schema: &Schema,
-        world: &mut World,
-        server: &mut MirrorServer,
-        doors: &mut Doors,
-        zones: &Zones,
-        net_id: u32,
-        collider_id: u8,
-        player: &Interactor,
-        subscribers: &[ConnectionId],
-        now: f64,
-    ) -> PanelInteraction {
-        let Some(index) = self.panels.iter().position(|p| p.net_id == net_id) else {
-            return PanelInteraction::Ignored;
-        };
-        if !player.alive {
-            return PanelInteraction::Ignored;
-        }
-        let Some(collider) = self.panels[index]
-            .colliders
-            .iter()
-            .find(|(id, _)| *id == collider_id)
-            .map(|(_, point)| *point)
-        else {
-            return PanelInteraction::Ignored;
-        };
-        // StandardDistanceVerification.Default.
-        let distance = (0..3)
-            .map(|k| (player.position[k] - collider[k]).powi(2))
-            .sum::<f32>()
-            .sqrt();
-        if distance > MAX_DISTANCE {
-            return PanelInteraction::Ignored;
-        }
-        let is_nukesite = self.nukesite == Some(index);
-        if is_nukesite {
-            return match collider_id {
-                panel_collider::CANCEL => {
-                    if self.cancel_detonation(schema, world, doors, zones, subscribers, server, now)
-                    {
-                        PanelInteraction::Cancelled
-                    } else {
-                        PanelInteraction::Ignored
-                    }
-                }
-                panel_collider::LEVER => {
-                    // The lever only switches at the ends of its animation.
-                    if self.lever_status > 0.0 && self.lever_status < 1.0 {
-                        return PanelInteraction::Ignored;
-                    }
-                    let enabled = !self.nukesite_enabled;
-                    self.set_nukesite_enabled(schema, world, server, enabled, now);
-                    PanelInteraction::Lever(enabled)
-                }
-                _ => PanelInteraction::Ignored,
-            };
-        }
-        match collider_id {
-            id if id == self.panel.activator_collider => {
-                // ServerInteractActivator: unlocked, not locked and the lever is on.
-                if self.unlocked && !self.is_locked && self.nukesite_enabled {
-                    return if self.start_detonation(schema, world, false, now) {
-                        PanelInteraction::Started
-                    } else {
-                        PanelInteraction::Ignored
-                    };
-                }
-                PanelInteraction::Ignored
-            }
-            id if id == self.panel.keycard_collider => {
-                // ServerInteractKeycard.
-                if self.unlocked {
-                    return PanelInteraction::Ignored;
-                }
-                if check_permissions(permission::ALPHA_WARHEAD, false, player.permissions) {
-                    self.set_unlocked(schema, world, server, true, now);
-                    return PanelInteraction::Unlocked;
-                }
-                let Some(p) = self.panels.get_mut(index) else {
-                    return PanelInteraction::Ignored;
-                };
-                if p.denied_cooldown > 0.0 {
-                    return PanelInteraction::Ignored;
-                }
-                p.denied_cooldown = self.panel.denied_cooldown;
-                let mut w = NetworkWriter::new();
-                w.write_u16(player.permissions);
-                let call = RemoteCall {
-                    net_id,
-                    component_index: p.component as u8,
-                    function_hash: function_hash(RPC_DENIED),
-                    payload: w.into_bytes(),
-                };
-                world.send_rpc(server, call, true, RELIABLE, now);
-                PanelInteraction::Denied
-            }
-            _ => PanelInteraction::Ignored,
-        }
-    }
-
-    /// The lever of the console's `warhead enable|disable` (`EnableCommand`/`DisableCommand`).
-    pub fn set_enabled(
-        &mut self,
-        schema: &Schema,
-        world: &mut World,
-        server: &mut MirrorServer,
-        enabled: bool,
-        now: f64,
-    ) -> bool {
-        if self.nukesite.is_none() || self.nukesite_enabled == enabled {
-            return false;
-        }
-        self.set_nukesite_enabled(schema, world, server, enabled, now);
-        true
-    }
-
-    /// Remote admin lock of the warhead (`AlphaWarheadController.IsLocked`).
-    pub fn set_locked(&mut self, locked: bool) -> bool {
-        if self.is_locked == locked {
-            return false;
-        }
-        self.is_locked = locked;
-        true
-    }
-
-    /// The console's `warhead status` (`StatusCommand`).
-    pub fn status(&self, now: f64) -> String {
-        if self.in_progress() {
-            format!(
-                "in progress, {}s until detonation (scenario {} {})",
-                self.time_until_detonation(now) as i32,
-                self.scenario_id,
-                match self.scenario_type {
-                    scenario_type::START => "start",
-                    scenario_type::RESUME => "resume",
-                    _ => "deadman switch",
-                },
-            )
-        } else if !self.nukesite_enabled {
-            "off (the site's lever)".into()
-        } else if self.cooldown_end > now {
-            format!("cooling down, {}s left", (self.cooldown_end - now) as i32)
-        } else if self.already_detonated {
-            "detonated".into()
-        } else {
-            "ready (the site's lever is on)".into()
-        }
-    }
-
-    /// `NetworkCooldownEndTime`.
-    fn sync_cooldown_end(&mut self, schema: &Schema, world: &mut World) {
-        let Some((net_id, template, _)) = &self.controller else {
-            return;
-        };
-        let value = json!(self.cooldown_end);
-        let Some(object) = world.get_mut(*net_id) else {
-            return;
-        };
-        let _ = set_sync_var(
-            schema,
-            template,
-            object,
-            CONTROLLER,
-            "CooldownEndTime",
-            value,
-        );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn scenarios() -> Scenarios {
-        serde_json::from_str(
-            r#"{
-                "DefaultScenarioId": 0,
-                "StartScenarios": [
-                    {"time": 120, "additional": 11.6},
-                    {"time": 110, "additional": 11.6},
-                    {"time": 100, "additional": 11.6},
-                    {"time": 90, "additional": 11.6},
-                    {"time": 80, "additional": 11.6},
-                    {"time": 70, "additional": 11.6}
-                ],
-                "ResumeScenarios": [
-                    {"time": 100, "additional": 7.2},
-                    {"time": 90, "additional": 7.2},
-                    {"time": 80, "additional": 7.2},
-                    {"time": 70, "additional": 7.2},
-                    {"time": 60, "additional": 7.2},
-                    {"time": 50, "additional": 7.2},
-                    {"time": 40, "additional": 7.2},
-                    {"time": 30, "additional": 7.2}
-                ],
-                "DeadmanSwitchScenario": {"time": 90, "additional": 14.0}
-            }"#,
-        )
-        .unwrap()
-    }
-
-    fn warhead(settings: Settings) -> Warhead {
-        Warhead::new(
-            None,
-            WarheadData {
-                scenarios: Some(scenarios()),
-                panel: Some(PanelSettings {
-                    activator_collider: 0,
-                    keycard_collider: 1,
-                    denied_cooldown: 1.0,
-                }),
+        world.send_rpc(
+            server,
+            RemoteCall {
+                net_id: self.net_id,
+                component_index: index as u8,
+                function_hash: function_hash(
+                    "System.Void AlphaWarheadController::RpcShake(System.Boolean)",
+                ),
+                payload: vec![1],
             },
-            settings,
-        )
-    }
-
-    #[test]
-    fn start_scenario_by_config() {
-        // The scenario with TimeToDetonate == warhead_tminus_start_duration.
-        let w = warhead(Settings {
-            tminus_start_duration: 90,
-            ..Default::default()
-        });
-        assert_eq!(w.scenario_id, 3);
-        assert_eq!(w.scenario().time, 90);
-        let w = warhead(Settings {
-            tminus_start_duration: 55, // none matches: the default scenario stays
-            ..Default::default()
-        });
-        assert_eq!(w.scenario_id, 0);
-        assert_eq!(w.scenario().time, 120);
-    }
-
-    #[test]
-    fn countdown_and_cancel() {
-        let mut w = warhead(Settings::default());
-        assert!(!w.in_progress());
-        assert_eq!(w.time_until_detonation(100.0), 0.0);
-        // The 90 s start scenario: 90 + 11.6 total.
-        assert!(w.begin_start(false, 100.0));
-        assert_eq!(w.time_until_detonation(100.0), 101.6);
-        assert!(!w.begin_start(false, 105.0), "already in progress");
-        // No cancellations in the last 10 s.
-        assert!(!w.choose_resume(100.0 + 101.6 - 9.0));
-        assert!(w.choose_resume(130.0));
-        assert!(!w.in_progress());
-        // The remaining 71.6 s round down to 71: the 80 s resume scenario (diff 9) fits, the
-        // 70 s one (diff -1) does not.
-        assert_eq!(w.scenario_type, scenario_type::RESUME);
-        assert_eq!(w.scenario().time, 80);
-        // The cooldown blocks a restart right away.
-        assert!(!w.begin_start(false, 140.0));
-        assert!(w.begin_start(false, 140.0 + 40.0));
-    }
-
-    #[test]
-    fn total_time_of_scenarios() {
-        let s = Scenario {
-            time: 90,
-            additional: 11.6,
-        };
-        assert!((s.total_time() - 101.6).abs() < 1e-4);
+            true,
+            RELIABLE,
+            now,
+        );
     }
 }

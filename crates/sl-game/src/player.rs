@@ -4,9 +4,10 @@
 //! Only the parts that change replicated state are ported here; each step names the game code it
 //! follows.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
+use mirror_proto::component::ListChange;
 use serde_json::{Value, json};
 
 use crate::objects::{ObjectError, instantiate, set_sync_var};
@@ -80,13 +81,16 @@ const NICKNAME: &str = "NicknameSync";
 const AUTH: &str = "CentralAuth.PlayerAuthenticationManager";
 const ENCRYPTION: &str = "EncryptedChannelManager";
 const SERVER_TIME: &str = "ServerTime";
+const QUERY_PROCESSOR: &str = "RemoteAdmin.QueryProcessor";
 
 /// Builds player objects from the prefab template.
 pub struct PlayerFactory {
     schema: Arc<Schema>,
     template: ObjectTemplate,
-    /// Number of status effects `PlayerEffectsController.Awake` keeps.
-    effects: usize,
+    /// Ordered effects kept by `PlayerEffectsController.Awake`.
+    effects: Vec<String>,
+    /// `TickingEffectBase.TimeBetweenTicks` by effect script.
+    tick_intervals: HashMap<String, f32>,
     pub config: PlayerConfig,
 }
 
@@ -121,11 +125,18 @@ impl PlayerFactory {
                     .as_ref()
                     .is_none_or(|h| h.is_empty() || h.contains(&active_holiday)),
             })
-            .count();
+            .map(|e| e.script.clone())
+            .collect();
+        let tick_intervals = template.behaviours[index]
+            .effects
+            .iter()
+            .filter_map(|e| Some((e.script.clone(), e.time_between_ticks?)))
+            .collect();
         let factory = Self {
             schema,
             template,
             effects,
+            tick_intervals,
             config,
         };
         for script in [
@@ -148,7 +159,34 @@ impl PlayerFactory {
     }
 
     pub fn effect_count(&self) -> usize {
-        self.effects
+        self.effects.len()
+    }
+
+    /// `TickingEffectBase.TimeBetweenTicks` of a ticking effect.
+    pub fn tick_interval(&self, script: &str) -> Option<f32> {
+        self.tick_intervals.get(script).copied()
+    }
+
+    pub fn effect_index(&self, script: &str) -> Option<usize> {
+        self.effects.iter().position(|name| name == script)
+    }
+
+    pub(crate) fn set_effect(&self, object: &mut NetObject, script: &str, intensity: u8) {
+        let Some(index) = self.effect_index(script) else {
+            return;
+        };
+        let component = self
+            .template
+            .behaviour_index(EFFECTS)
+            .expect("effects component");
+        let list = &mut object.components[component].state_mut().lists[0];
+        if list
+            .items()
+            .get(index)
+            .is_some_and(|bytes| bytes != &[intensity])
+        {
+            list.apply(ListChange::Set(index as u32, vec![intensity]));
+        }
     }
 
     fn component(&self, script: &str) -> Result<usize, PlayerError> {
@@ -190,7 +228,7 @@ impl PlayerFactory {
         self.set(&mut object, HUB, "_playerId", json!({ "Value": player_id }))?;
         // PlayerEffectsController.Awake: one intensity byte per effect.
         let effects = self.component(EFFECTS)?;
-        object.components[effects].state_mut().lists[0].reset(vec![vec![0]; self.effects]);
+        object.components[effects].state_mut().lists[0].reset(vec![vec![0]; self.effects.len()]);
         // Inventory: CurItem = ItemIdentifier.None (field initializer).
         self.set(
             &mut object,
@@ -207,7 +245,15 @@ impl PlayerFactory {
         object: &mut NetObject,
         is_host: bool,
         server_random: &str,
+        override_password_enabled: bool,
     ) -> Result<(), PlayerError> {
+        // QueryProcessor.Start: whether the Remote Admin panel offers password login.
+        self.set(
+            object,
+            QUERY_PROCESSOR,
+            "OverridePasswordEnabled",
+            json!(override_password_enabled),
+        )?;
         // NicknameSync.Start.
         self.set(
             object,

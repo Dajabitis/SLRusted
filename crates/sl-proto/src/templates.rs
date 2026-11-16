@@ -31,16 +31,36 @@ struct RawBehaviour {
     #[serde(default)]
     effects: Vec<EffectSlot>,
     #[serde(default)]
+    settings: HashMap<String, Value>,
+    #[serde(default)]
     door: Option<DoorData>,
     #[serde(default)]
     elevator: Option<ElevatorDoorData>,
     #[serde(default)]
     airlock: Option<AirlockData>,
+    #[serde(default)]
+    decontamination: Vec<DecontaminationPhase>,
+}
+
+/// `DecontaminationController.DecontaminationPhase`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct DecontaminationPhase {
+    /// `TimeTrigger` as serialized, in minutes.
+    pub time_trigger: f32,
+    /// `DecontaminationPhase.PhaseFunction`.
+    pub function: u8,
+    /// `AnnouncementLine` is set: the phase is announced (with subtitles).
+    #[serde(default)]
+    pub announcement: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct AirlockData {
     pub doors: [String; 2],
+    #[serde(default)]
+    pub lockdown_duration: Option<f32>,
+    #[serde(default)]
+    pub lockdown_cooldown: Option<f32>,
 }
 
 /// An `ElevatorDoor`: its group and the chamber's stops, local to the door.
@@ -55,6 +75,12 @@ pub struct ElevatorDoorData {
 /// A door's serialized settings (`DoorVariant.RequiredPermissions`, `BasicDoor._cooldownDuration`).
 #[derive(Clone, Debug, Deserialize)]
 pub struct DoorData {
+    #[serde(default)]
+    pub max_health: Option<f32>,
+    #[serde(default)]
+    pub ignored_damage_sources: u32,
+    #[serde(default)]
+    pub damageable: bool,
     pub permissions: u16,
     pub require_all: bool,
     pub cooldown: f32,
@@ -65,6 +91,9 @@ pub struct DoorData {
     pub warning_time: f32,
     #[serde(default)]
     pub sub_doors: Vec<String>,
+    /// The door carries a `DoorEventOpenerExtension` (warhead and decontamination events).
+    #[serde(default)]
+    pub event_opener: bool,
 }
 
 /// The interactable an `InteractableCollider` belongs to.
@@ -143,11 +172,15 @@ pub struct BehaviourTemplate {
     pub sync_vars: Vec<(String, String)>,
     /// Effects found under `effectsGameObject` (PlayerEffectsController only).
     pub effects: Vec<EffectSlot>,
+    /// Selected serialized gameplay settings, extracted from the installed assets.
+    pub settings: HashMap<String, Value>,
     /// Door settings, for doors.
     pub door: Option<DoorData>,
     /// Elevator door settings.
     pub elevator: Option<ElevatorDoorData>,
     pub airlock: Option<AirlockData>,
+    /// `DecontaminationController.DecontaminationPhases`.
+    pub decontamination: Vec<DecontaminationPhase>,
 }
 
 /// A MonoBehaviour under a PlayerEffectsController's `effectsGameObject`.
@@ -155,6 +188,9 @@ pub struct BehaviourTemplate {
 pub struct EffectSlot {
     pub script: String,
     pub active: bool,
+    /// `TickingEffectBase.TimeBetweenTicks`, for ticking effects.
+    #[serde(default)]
+    pub time_between_ticks: Option<f32>,
 }
 
 impl BehaviourTemplate {
@@ -328,6 +364,8 @@ fn behaviour(
         unset,
         sync_vars: names,
         effects: raw.effects.clone(),
+        settings: raw.settings.clone(),
+        decontamination: raw.decontamination.clone(),
         door: raw.door.clone(),
         elevator: raw.elevator.clone(),
         airlock: raw.airlock.clone(),
