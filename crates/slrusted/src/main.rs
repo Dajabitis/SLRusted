@@ -43,6 +43,7 @@ use sl_game::roles::{is_supported, parse_role, role_name};
 use sl_game::scp173::Scp173Params;
 use sl_game::session::{Session, SessionConfig};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
+use sl_game::tesla::{TESLA_HIT_MSG, TeslaData, Teslas};
 use sl_game::warhead::{self, Event as WarheadEvent, Warhead, WarheadData};
 use sl_game::waypoints::Waypoints;
 use sl_game::zones::Zones;
@@ -449,6 +450,15 @@ fn run() -> Result<(), Box<dyn Error>> {
         .map(|(t, id)| (*id, t.clone()));
     let mut decon =
         Decontamination::new(decon_controller, decon_data, config.decontamination.disable);
+    // The Tesla gates: the extracted parameters are the same for every gate.
+    let gate_data = match TeslaData::load(&config.world.data.join("world/identities.json")) {
+        Ok(d) => d.gate.unwrap_or_default(),
+        Err(e) => {
+            log(format!("no tesla data ({e}): re-run tools/asset-extract"));
+            Default::default()
+        }
+    };
+    let mut teslas = Teslas::new();
     let mut anchors = Vec::new();
     let mut doors = Doors::new(schema.clone());
     // (prefab instance, identity path) -> net id, for the door panels of the collision world.
@@ -469,6 +479,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         doors.add(net_id, &o.template, o.world_position, o.world_rotation);
         elevators.add_door(net_id, &o.template, o.world_position, o.world_rotation);
         warhead.add(net_id, &o.template, o.world_position, o.world_rotation);
+        teslas.add(net_id, &o.template, o.world_position, gate_data);
         if has_waypoint {
             anchors.push((net_id, position));
         }
@@ -994,6 +1005,20 @@ fn run() -> Result<(), Box<dyn Error>> {
                         driver.mirror.disconnect(conn);
                     }
                 }
+                ServerEvent::Message { conn, id, payload } if id == message_id(TESLA_HIT_MSG) => {
+                    // TeslaGateController.ServerReceiveMessage.
+                    if !teslas.on_hit(
+                        conn,
+                        &payload,
+                        &mut session,
+                        &players,
+                        &mut world,
+                        &mut driver.mirror,
+                        now,
+                    ) {
+                        driver.mirror.disconnect(conn);
+                    }
+                }
                 ServerEvent::Message { conn, id, payload } if id == session.preferences_id() => {
                     if !session.on_preferences(conn, &payload) {
                         driver.mirror.disconnect(conn);
@@ -1278,6 +1303,14 @@ fn run() -> Result<(), Box<dyn Error>> {
             &zones,
             session.round_started_at().is_some(),
             session.round_started_at(),
+            (now - last_frame) as f32,
+            now,
+        );
+        // TeslaGateController.FixedUpdate: the idle loop and the trigger of every gate.
+        teslas.update(
+            &mut world,
+            &mut driver.mirror,
+            session.alive_positions(),
             (now - last_frame) as f32,
             now,
         );

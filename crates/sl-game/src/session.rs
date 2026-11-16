@@ -334,6 +334,19 @@ impl Session {
         self.spawn_health(state).map(|h| h.max_health)
     }
 
+    /// Every tracked connection, including the host.
+    pub fn connections(&self) -> impl Iterator<Item = ConnectionId> + '_ {
+        self.order.iter().copied()
+    }
+
+    /// The positions of the living players.
+    pub fn alive_positions(&self) -> impl Iterator<Item = [f32; 3]> + '_ {
+        self.roles
+            .values()
+            .filter(|r| r.is_alive())
+            .map(|r| r.position)
+    }
+
     pub fn elevators(&self) -> &Elevators {
         &self.elevators
     }

@@ -143,6 +143,15 @@ the LCZ elevators lock and return to level 1, and every living player inside tak
 `MaxHealth / 10 + 5 * ticks` damage every second (the effect's fog is not synced). A warhead
 detonation disables the decontamination (the override SyncVar, doors reset). The config has
 `[decontamination] disable`, and the console has `decon force|enable|disable|status`.
+Tesla gates: every gate map object registers with the extracted parameters (trigger 5.1 m,
+idle 6.55 m, windup 0.75 s, cooldown 1 s). The gates idle when a living player is near
+(`RpcDoIdle`/`RpcDoneIdling`) and fire when one enters the trigger range (`RpcPlayAnimation`,
+the windup and cooldown then run out server-side). A shocked client reports back with
+`TeslaHitMsg`; the server validates the gate's net id, the component index and the distance
+(`sizeOfTrigger * 2.2`), then deals `Random.Range(200, 300)` through the
+`UniversalDamageHandler` (`DeathTranslations.Tesla`). SCP-079's `InactiveTime` freeze and the
+CASSIE termination announcement (only played for SCP victims, whose terminations are not
+ported) are not implemented.
 Regenerate item metadata with `extract.py <SCPSL_Data> data/world items` for radio drain rates,
 custom-card variant counts, armor limits and medical regeneration curves. The local Windows
 setup has already been regenerated.

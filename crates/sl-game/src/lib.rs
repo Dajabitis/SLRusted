@@ -30,6 +30,7 @@ pub mod spawnpoints;
 pub mod stats;
 pub mod subroutines;
 pub mod subtitles;
+pub mod tesla;
 pub mod warhead;
 pub mod waypoints;
 pub mod zones;
