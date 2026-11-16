@@ -189,6 +189,18 @@ def _effects(ex, root_go) -> list[dict]:
                 if tree is not None and "TimeBetweenTicks" in tree:
                     # TickingEffectBase.TimeBetweenTicks.
                     entry["time_between_ticks"] = tree["TimeBetweenTicks"]
+                if tree is not None and "<StackMultipliers>k__BackingField" in tree:
+                    # CokeBase.StackMultipliers: the per-intensity cola stacks. The game's
+                    # field names (Scp207Stack.DamageAmount, AntiScp207Stack.HealAmount,
+                    # ICokeStack.SpeedMultiplier); the absent amount is 0.
+                    entry["cola_stacks"] = [
+                        {
+                            "speed_multiplier": s["<SpeedMultiplier>k__BackingField"],
+                            "damage_amount": s.get("DamageAmount", 0.0),
+                            "heal_amount": s.get("HealAmount", 0.0),
+                        }
+                        for s in tree["<StackMultipliers>k__BackingField"]
+                    ]
                 result.append(entry)
         transform = _transform(go)
         for child_ptr in transform.m_Children if transform is not None else []:

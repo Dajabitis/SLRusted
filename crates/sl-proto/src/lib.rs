@@ -5,4 +5,4 @@ pub mod templates;
 pub mod values;
 
 pub use schema::Schema;
-pub use templates::{ObjectTemplate, Templates};
+pub use templates::{CokeStack, ObjectTemplate, Templates};

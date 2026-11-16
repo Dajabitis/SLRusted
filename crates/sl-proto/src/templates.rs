@@ -191,6 +191,20 @@ pub struct EffectSlot {
     /// `TickingEffectBase.TimeBetweenTicks`, for ticking effects.
     #[serde(default)]
     pub time_between_ticks: Option<f32>,
+    /// `CokeBase.StackMultipliers`, for the cola effects (`Scp207`, `AntiScp207`).
+    #[serde(default)]
+    pub cola_stacks: Option<Vec<CokeStack>>,
+}
+
+/// One `Scp207Stack`/`AntiScp207Stack` entry: the movement speed multiplier and the amount
+/// the tick damages or heals.
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct CokeStack {
+    pub speed_multiplier: f32,
+    #[serde(default)]
+    pub damage_amount: f32,
+    #[serde(default)]
+    pub heal_amount: f32,
 }
 
 impl BehaviourTemplate {

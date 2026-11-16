@@ -169,6 +169,12 @@ impl Waypoints {
         }
     }
 
+    /// Whether a position is inside any elevator chamber's bounds
+    /// (`ElevatorChamber.WorldspaceBounds.Contains`).
+    pub fn in_movable(&self, position: [f32; 3]) -> bool {
+        self.movable.iter().any(|m| m.contains(position))
+    }
+
     /// `RelativePosition.Position`.
     pub fn world(&self, rel: &RelativePosition) -> [f32; 3] {
         let offset = [

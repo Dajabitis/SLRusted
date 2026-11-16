@@ -7,7 +7,6 @@ use sl_net::{ConnectionId, MirrorServer};
 use sl_proto::ObjectTemplate;
 
 use super::{Log, Session};
-use crate::damage::{DamageHandler, translation};
 use crate::decontamination::{AutoBroadcast, Decontamination, Event, KILL_CHECK_INTERVAL, Status};
 use crate::doors::{Doors, OpenerEvent, lock};
 use crate::effects::Effect;
@@ -150,7 +149,7 @@ impl Session {
         self.decontamination_events.extend(events);
     }
 
-    /// The player side: subtitles, `KillPlayers` and the effect's damage ticks.
+    /// The player side: subtitles and `KillPlayers`.
     pub(super) fn update_decontamination(
         &mut self,
         players: &Players,
@@ -257,18 +256,6 @@ impl Session {
                         .disable(conn, Effect::Decontaminating, players, world);
                 }
             }
-        }
-        for (conn, effect, ticks) in self.effects.take_ticks(simulation_now) {
-            if effect != Effect::Decontaminating {
-                continue;
-            }
-            // Decontaminating.OnTick: a tenth of the max health, 5 more every tick.
-            let Some(max) = self.health.get(&conn).map(|h| h.max_health) else {
-                continue;
-            };
-            let damage = max / 10.0 + 5.0 * ticks as f32;
-            let handler = DamageHandler::universal(damage, translation::DECONTAMINATION);
-            self.deal_damage(conn, handler, None, players, world, server, now);
         }
         logs
     }

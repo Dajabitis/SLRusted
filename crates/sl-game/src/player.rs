@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::objects::{ObjectError, instantiate, set_sync_var};
 use sl_net::world::NetObject;
-use sl_proto::{ObjectTemplate, Schema, Templates};
+use sl_proto::{CokeStack, ObjectTemplate, Schema, Templates};
 
 /// `RecyclablePlayerId`'s id pool: freed ids are reused once 16 of them are queued.
 #[derive(Debug, Default)]
@@ -91,6 +91,8 @@ pub struct PlayerFactory {
     effects: Vec<String>,
     /// `TickingEffectBase.TimeBetweenTicks` by effect script.
     tick_intervals: HashMap<String, f32>,
+    /// `CokeBase.StackMultipliers` by effect script.
+    cola_stacks: HashMap<String, Vec<CokeStack>>,
     pub config: PlayerConfig,
 }
 
@@ -132,11 +134,17 @@ impl PlayerFactory {
             .iter()
             .filter_map(|e| Some((e.script.clone(), e.time_between_ticks?)))
             .collect();
+        let cola_stacks = template.behaviours[index]
+            .effects
+            .iter()
+            .filter_map(|e| Some((e.script.clone(), e.cola_stacks.clone()?)))
+            .collect();
         let factory = Self {
             schema,
             template,
             effects,
             tick_intervals,
+            cola_stacks,
             config,
         };
         for script in [
@@ -165,6 +173,12 @@ impl PlayerFactory {
     /// `TickingEffectBase.TimeBetweenTicks` of a ticking effect.
     pub fn tick_interval(&self, script: &str) -> Option<f32> {
         self.tick_intervals.get(script).copied()
+    }
+
+    /// `CokeBase.StackMultipliers` of a cola effect, indexed by intensity (clamped by the
+    /// caller, as `CokeBase.IntensityChanged` does).
+    pub fn cola_stacks(&self, script: &str) -> Option<&[CokeStack]> {
+        self.cola_stacks.get(script).map(Vec::as_slice)
     }
 
     pub fn effect_index(&self, script: &str) -> Option<usize> {

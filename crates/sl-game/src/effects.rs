@@ -20,10 +20,12 @@ pub(crate) enum Effect {
     PocketCorroding,
     Disabled,
     Traumatized,
+    Scp207,
+    AntiScp207,
 }
 
 impl Effect {
-    fn script(self) -> &'static str {
+    pub(crate) fn script(self) -> &'static str {
         match self {
             Self::Invigorated => "CustomPlayerEffects.Invigorated",
             Self::Burned => "CustomPlayerEffects.Burned",
@@ -35,6 +37,18 @@ impl Effect {
             Self::PocketCorroding => "CustomPlayerEffects.PocketCorroding",
             Self::Disabled => "CustomPlayerEffects.Disabled",
             Self::Traumatized => "CustomPlayerEffects.Traumatized",
+            Self::Scp207 => "CustomPlayerEffects.Scp207",
+            Self::AntiScp207 => "CustomPlayerEffects.AntiScp207",
+        }
+    }
+
+    /// The other `CokeBase` on the player, whose conflict disables this one and makes its
+    /// owner explode (`CokeBase.CheckConflicts`).
+    pub(crate) fn other_cola(self) -> Option<Self> {
+        match self {
+            Self::Scp207 => Some(Self::AntiScp207),
+            Self::AntiScp207 => Some(Self::Scp207),
+            _ => None,
         }
     }
 
@@ -43,6 +57,8 @@ impl Effect {
             Self::Burned => matches!(item, item::MEDKIT | item::SCP500),
             Self::Concussed => matches!(item, item::SCP500 | item::ADRENALINE | item::PAINKILLERS),
             Self::Deafened => item == item::SCP500,
+            // CokeBase.IsHealable: SCP-500's UseMedicalItem disables both colas.
+            Self::Scp207 | Self::AntiScp207 => item == item::SCP500,
             _ => false,
         }
     }
@@ -58,6 +74,8 @@ struct Ticks {
 #[derive(Default)]
 pub(crate) struct Effects {
     expires: HashMap<(ConnectionId, Effect), f64>,
+    /// The current intensity of every enabled effect (`StatusEffectBase._intensity`).
+    intensities: HashMap<(ConnectionId, Effect), u8>,
     ticks: HashMap<(ConnectionId, Effect), Ticks>,
 }
 
@@ -76,6 +94,7 @@ impl Effects {
         }
         let expires = self.expires.entry((conn, effect)).or_insert(now);
         *expires = expires.max(now) + f64::from(duration);
+        self.intensities.insert((conn, effect), 1);
         Self::sync(conn, effect, 1, players, world);
     }
 
@@ -105,7 +124,61 @@ impl Effects {
                 },
             );
         }
+        self.intensities.insert((conn, effect), 1);
         Self::sync(conn, effect, 1, players, world);
+    }
+
+    /// `PlayerEffectsController.ChangeState(intensity)` with the default duration: intensity
+    /// 0 disables, anything else leaves the effect on until it is disabled. Returns the cola
+    /// that the fresh one conflicted with (`CokeBase.CheckConflicts`): the effect already on
+    /// stays enabled and goes on to explode, the drink is disabled.
+    pub(crate) fn change_state(
+        &mut self,
+        conn: ConnectionId,
+        effect: Effect,
+        intensity: u8,
+        now: f64,
+        players: &Players,
+        world: &mut World,
+    ) -> Option<Effect> {
+        if intensity == 0 {
+            self.disable(conn, effect, players, world);
+            return None;
+        }
+        let enabling = !self.expires.contains_key(&(conn, effect));
+        // IConflictableEffect.OnEnabled asks the effects already on about the new one.
+        if enabling
+            && let Some(other) = effect.other_cola()
+            && self.expires.contains_key(&(conn, other))
+        {
+            return Some(other);
+        }
+        // StatusEffectBase.Intensity: Enabled (with its tick restart) only runs when the
+        // effect was off; raising the intensity keeps the ticks.
+        if self.expires.insert((conn, effect), f64::INFINITY).is_none() {
+            // TickingEffectBase.Enabled restarts the ticks.
+            if let Some(interval) = players.factory.tick_interval(effect.script())
+                && interval > 0.0
+            {
+                let interval = f64::from(interval);
+                self.ticks.insert(
+                    (conn, effect),
+                    Ticks {
+                        interval,
+                        next: now + interval,
+                        count: 0,
+                    },
+                );
+            }
+        }
+        self.intensities.insert((conn, effect), intensity);
+        Self::sync(conn, effect, intensity, players, world);
+        None
+    }
+
+    /// `StatusEffectBase.Intensity` of an enabled effect, 0 when it is off.
+    pub(crate) fn intensity(&self, conn: ConnectionId, effect: Effect) -> u8 {
+        self.intensities.get(&(conn, effect)).copied().unwrap_or(0)
     }
 
     /// `DisableEffect`.
@@ -117,6 +190,7 @@ impl Effects {
         world: &mut World,
     ) {
         self.ticks.remove(&(conn, effect));
+        self.intensities.remove(&(conn, effect));
         if self.expires.remove(&(conn, effect)).is_some() {
             Self::sync(conn, effect, 0, players, world);
         }
@@ -147,6 +221,7 @@ impl Effects {
                 return true;
             }
             self.ticks.remove(&(conn, effect));
+            self.intensities.remove(&(conn, effect));
             Self::sync(conn, effect, 0, players, world);
             false
         });
@@ -163,6 +238,8 @@ impl Effects {
             if owner != conn || !effect.heals_with(item) {
                 return true;
             }
+            self.ticks.remove(&(owner, effect));
+            self.intensities.remove(&(owner, effect));
             Self::sync(conn, effect, 0, players, world);
             false
         });
@@ -177,10 +254,12 @@ impl Effects {
             Self::sync(conn, effect, 0, players, world);
             false
         });
+        self.intensities.retain(|&(owner, _), _| owner != conn);
     }
 
     pub(crate) fn forget(&mut self, conn: ConnectionId) {
         self.expires.retain(|&(owner, _), _| owner != conn);
+        self.intensities.retain(|&(owner, _), _| owner != conn);
         self.ticks.retain(|&(owner, _), _| owner != conn);
     }
 
