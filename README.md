@@ -135,6 +135,14 @@ announcer, the sound and the shake run client-side from the synced `Info`. The d
 switch scenario is not triggered (it needs the respawn waves). Console commands:
 `warhead start`, `warhead cancel`, `warhead enable|disable` (the site's lever),
 `warhead lock|unlock` (remote admin), `warhead status`.
+LCZ decontamination: the controller's extracted phases run from the synced `RoundStartTime`
+(the announcement sound is client-side), the server sends the subtitles (the players inside
+the LCZ, everyone for the final one; the spectators of LCZ players are not supported), opens
+the checkpoints 11.25 min in, and when the final phase hits: the LCZ doors close and lock,
+the LCZ elevators lock and return to level 1, and every living player inside takes
+`MaxHealth / 10 + 5 * ticks` damage every second (the effect's fog is not synced). A warhead
+detonation disables the decontamination (the override SyncVar, doors reset). The config has
+`[decontamination] disable`, and the console has `decon force|enable|disable|status`.
 Regenerate item metadata with `extract.py <SCPSL_Data> data/world items` for radio drain rates,
 custom-card variant counts, armor limits and medical regeneration curves. The local Windows
 setup has already been regenerated.
@@ -149,8 +157,7 @@ beep RPC. Their items stay locked until the chamber is first opened, and chamber
 first opening spawn their items then. The Micro-HID pedestal never opens; its Micro-HID unlocks
 when the room's keycard door opens. Structures and items waiting for a named door spawn when
 that door first opens.
-Not yet: airlock alarm lockdown, the decontamination integration of the warhead (it is
-coming next), collection of other firearms,
+Not yet: airlock alarm lockdown, collection of other firearms,
 specialized SCP items, pickup physics, collision of spawned structures, the Halloween lantern in
 lockers, spawns for SCP-079 cameras and pocket dimension escapes, generator and workstation
 behaviour, the other SCPs' abilities, SCP-079, the revolver, shotgun, SCP-127 and other items

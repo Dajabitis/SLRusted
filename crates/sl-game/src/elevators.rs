@@ -22,6 +22,21 @@ use crate::objects::{instantiate, set_sync_var};
 use crate::waypoints::Waypoints;
 
 const CHAMBER: &str = "Interactables.Interobjects.ElevatorChamber";
+
+/// `Interactables.Interobjects.ElevatorGroup`.
+pub mod group {
+    pub const GATE_A01: i32 = 0;
+    pub const GATE_B: i32 = 1;
+    pub const LCZ_A01: i32 = 2;
+    pub const LCZ_A02: i32 = 3;
+    pub const LCZ_B01: i32 = 4;
+    pub const LCZ_B02: i32 = 5;
+    pub const NUKE01: i32 = 6;
+    pub const SCP049: i32 = 7;
+    pub const NUKE02: i32 = 8;
+    pub const SERVER_ROOM: i32 = 9;
+    pub const GATE_A02: i32 = 10;
+}
 /// How far from a floor door or the chamber a panel can be used (panels are not extracted).
 const PANEL_REACH: f32 = 4.0;
 
@@ -282,6 +297,11 @@ impl Elevators {
     /// The chamber of an elevator group (`ElevatorChamber.TryGetChamber`), if it has floor doors.
     pub fn chamber_index(&self, group: i32) -> Option<usize> {
         self.chambers.iter().position(|c| c.group == group)
+    }
+
+    /// `ElevatorChamber.DestinationLevel`.
+    pub fn destination_level(&self, index: usize) -> usize {
+        self.chambers[index].destination
     }
 
     /// `ElevatorChamber.ServerSetDestination`: the level is set at once when the chamber is

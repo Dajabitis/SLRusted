@@ -3,6 +3,7 @@
 pub mod auth;
 pub mod collision;
 pub mod damage;
+pub mod decontamination;
 pub mod distribution;
 pub mod doors;
 pub mod elevators;

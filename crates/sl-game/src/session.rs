@@ -320,8 +320,26 @@ impl Session {
         self.started_at
     }
 
+    /// `ReferenceHub.GetCurrentZone` of a living player.
+    pub fn zone_of_alive(&self, conn: ConnectionId) -> i32 {
+        self.roles
+            .get(&conn)
+            .map(|r| self.zones.zone_of(r.position))
+            .unwrap_or(crate::zones::zone::NONE)
+    }
+
+    /// `IHealthbarRole.MaxHealth` of a living player.
+    pub fn max_health(&self, conn: ConnectionId) -> Option<f32> {
+        let state = self.roles.get(&conn)?;
+        self.spawn_health(state).map(|h| h.max_health)
+    }
+
     pub fn elevators(&self) -> &Elevators {
         &self.elevators
+    }
+
+    pub fn elevators_mut(&mut self) -> &mut Elevators {
+        &mut self.elevators
     }
 
     /// Whether a door interaction targets an elevator door or chamber.

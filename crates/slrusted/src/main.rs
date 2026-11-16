@@ -29,6 +29,7 @@ use sl_config::Config;
 use sl_game::auth::{AuthSettings, Authentication, ConnectionInfo, FIXED_DELTA_TIME};
 use sl_game::collision::build_collisions;
 use sl_game::damage::Ragdolls;
+use sl_game::decontamination::{Decontamination, DecontaminationData};
 use sl_game::distribution::{Distribution, door_names};
 use sl_game::doors::{Doors, Interactor};
 use sl_game::elevators::{ElevatorData, Elevators};
@@ -426,6 +427,28 @@ fn run() -> Result<(), Box<dyn Error>> {
         },
     );
     let zones = Zones::new(facility.rooms.iter().map(|r| (r.position, r.zone)));
+    // The LCZ decontamination's controller is a scene object.
+    let decon_data =
+        match DecontaminationData::load(&config.world.data.join("world/identities.json")) {
+            Ok(d) => d,
+            Err(e) => {
+                log(format!(
+                    "no decontamination data ({e}): re-run tools/asset-extract"
+                ));
+                DecontaminationData::default()
+            }
+        };
+    let decon_controller = templates
+        .scene
+        .iter()
+        .zip(&scene)
+        .find(|(t, _)| {
+            t.behaviour_index(sl_game::decontamination::CONTROLLER)
+                .is_some()
+        })
+        .map(|(t, id)| (*id, t.clone()));
+    let mut decon =
+        Decontamination::new(decon_controller, decon_data, config.decontamination.disable);
     let mut anchors = Vec::new();
     let mut doors = Doors::new(schema.clone());
     // (prefab instance, identity path) -> net id, for the door panels of the collision world.
@@ -844,8 +867,37 @@ fn run() -> Result<(), Box<dyn Error>> {
                 "warhead status" => {
                     log(format!("warhead: {}", warhead.status(driver.now())));
                 }
+                "decon force" => {
+                    use sl_game::decontamination::status;
+                    if decon.override_is(status::DISABLED) {
+                        log("the decontamination is disabled by config or the warhead");
+                    } else {
+                        decon.set_override(status::FORCED);
+                        log("the decontamination is forced");
+                    }
+                }
+                "decon enable" | "decon disable" => {
+                    use sl_game::decontamination::status;
+                    let value = if line.ends_with("disable") {
+                        status::DISABLED
+                    } else {
+                        status::NONE
+                    };
+                    decon.set_override(value);
+                    log(format!(
+                        "the decontamination override is {}",
+                        if value == status::DISABLED {
+                            "disabled"
+                        } else {
+                            "none"
+                        }
+                    ));
+                }
+                "decon status" => {
+                    log(format!("decontamination: {}", decon.status_text()));
+                }
                 "help" => log(
-                    "commands: forcestart (fs), forceclass <player> <role>, give <player> <item> [ammo amount], tp <player> <to player>, players (list), warhead start|cancel|enable|disable|lock|unlock|status, quit (exit, stop)",
+                    "commands: forcestart (fs), forceclass <player> <role>, give <player> <item> [ammo amount], tp <player> <to player>, players (list), warhead start|cancel|enable|disable|lock|unlock|status, decon force|enable|disable|status, quit (exit, stop)",
                 ),
                 other => log(format!("unknown command: {other} (try help)")),
             }
@@ -1237,7 +1289,11 @@ fn run() -> Result<(), Box<dyn Error>> {
                     log(format!("the warhead detonated, {killed} killed"));
                 }
                 WarheadEvent::DisableDecontamination => {
-                    log("the detonation disabled the LCZ decontamination")
+                    use sl_game::decontamination::status;
+                    if !decon.override_is(status::DISABLED) {
+                        decon.set_override(status::DISABLED);
+                        log("the detonation disabled the LCZ decontamination");
+                    }
                 }
             }
         }
@@ -1276,6 +1332,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         if !changed.is_empty() {
             session.sync_doors(changed);
         }
+        let frame_dt = (now - last_frame) as f32;
         last_frame = now;
         let ready_clients: Vec<(ConnectionId, String)> = join_order
             .iter()
@@ -1285,6 +1342,23 @@ fn run() -> Result<(), Box<dyn Error>> {
                 None => None,
             })
             .collect();
+        let ready_conns: Vec<ConnectionId> = ready_clients.iter().map(|(c, _)| *c).collect();
+        let round_started = session.round_started_at();
+        // DecontaminationController.Update: the phase triggers and the LCZ gas.
+        for l in decon.update(
+            &schema,
+            &mut world,
+            &mut driver.mirror,
+            &mut doors,
+            &mut session,
+            &players,
+            &ready_conns,
+            round_started.is_some(),
+            frame_dt,
+            now,
+        ) {
+            log(l);
+        }
         for l in session.update(
             &players,
             &mut world,
