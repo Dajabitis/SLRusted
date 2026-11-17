@@ -779,11 +779,12 @@ fn append_validator_block(path: &Path, lines: &[String]) -> io::Result<()> {
         return Ok(());
     }
     let stamp = time::format_time("yyyy/MM/dd HH:mm:ss", &time::local_now());
+    let newline = fileio::NEWLINE;
     fileio::append_string(
         path,
         &format!(
-            "\r\n\r\n#ADDED BY CONFIG VALIDATOR - {stamp} Game version: {GAME_VERSION}\r\n{}",
-            lines.join("\r\n")
+            "{newline}{newline}#ADDED BY CONFIG VALIDATOR - {stamp} Game version: {GAME_VERSION}{newline}{}",
+            lines.join(newline)
         ),
     )
 }
@@ -1026,7 +1027,7 @@ dict:
         );
         assert!(perms.contains(&("Noclip".to_owned(), "[g]".to_owned())));
         let text = fileio::read_text(&path).unwrap();
-        assert!(text.contains(&format!("Game version: {GAME_VERSION}\r\n")));
+        assert!(text.contains(&format!("Game version: {GAME_VERSION}{}", fileio::NEWLINE)));
         // A second load finds nothing to add.
         let before = fileio::read_text(&path).unwrap();
         YamlConfig::load(&path).unwrap();
