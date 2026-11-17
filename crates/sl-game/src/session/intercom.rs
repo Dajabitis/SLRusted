@@ -1,7 +1,7 @@
 //! Session wiring for the facility `Intercom` network behaviour.
 
 use mirror_proto::{NetworkWriter, RemoteCall, function_hash};
-use serde_json::json;
+use serde_json::{Value, json};
 use sl_net::MirrorServer;
 use sl_net::server::RELIABLE;
 use sl_net::world::World;
@@ -13,6 +13,7 @@ use crate::voice::Voice;
 use sl_net::ConnectionId;
 
 const SCRIPT: &str = "PlayerRoles.Voice.Intercom";
+const DISPLAY: &str = "PlayerRoles.Voice.IntercomDisplay";
 const PLAY_CLIP: &str = "System.Void PlayerRoles.Voice.Intercom::RpcPlayClip(System.Boolean)";
 
 #[derive(Clone, Copy)]
@@ -67,12 +68,47 @@ impl IntercomRuntime {
         self.machine.speaker
     }
 
-    pub fn permits(&self, conn: ConnectionId, speaker_position: [f32; 3]) -> bool {
-        self.machine.permits(conn, false)
-            && (0..3)
-                .map(|i| (speaker_position[i] - self.position[i]).powi(2))
-                .sum::<f32>()
-                < self.range * self.range
+    /// `Intercom.CheckPerms`.
+    pub fn permits(&self, conn: ConnectionId, speaker_position: [f32; 3], muted: bool) -> bool {
+        let in_range = (0..3)
+            .map(|i| (speaker_position[i] - self.position[i]).powi(2))
+            .sum::<f32>()
+            < self.range * self.range;
+        self.machine.check_perms(conn, in_range, muted)
+    }
+
+    /// `Intercom.HasOverride`.
+    pub fn has_override(&self, conn: ConnectionId) -> bool {
+        self.machine.has_override(conn)
+    }
+
+    /// `Intercom.TrySetOverride`.
+    pub fn try_set_override(&mut self, conn: ConnectionId, state: bool) -> bool {
+        self.machine.try_set_override(conn, state)
+    }
+
+    pub fn remove_override(&mut self, conn: ConnectionId) {
+        self.machine.remove_override(conn);
+    }
+
+    /// `IntercomDisplay.TrySetDisplay`: the admin override of the intercom label, `None` to
+    /// reset it. False when the scene has no display (`_singleton == null`).
+    pub fn set_display_text(&self, text: Option<&str>, schema: &Schema, world: &mut World) -> bool {
+        if self.template.behaviour_index(DISPLAY).is_none() {
+            return false;
+        }
+        let Some(object) = world.get_mut(self.net_id) else {
+            return false;
+        };
+        set_sync_var(
+            schema,
+            &self.template,
+            object,
+            DISPLAY,
+            "_overrideText",
+            text.map_or(Value::Null, |text| json!(text)),
+        )
+        .is_ok()
     }
 
     pub fn update(
@@ -184,7 +220,8 @@ impl super::Session {
                 Some(Candidate {
                     conn,
                     human: crate::roles::is_human(role.role) && role.is_alive(),
-                    muted: false,
+                    // `VoiceChatMutes.IsMuted(hub, checkIntercom: true)`.
+                    muted: self.mute_flags(conn) != 0,
                     position: role.position,
                 })
             })
@@ -192,6 +229,14 @@ impl super::Session {
         if let Some(intercom) = &mut self.intercom {
             intercom.update(&self.schema, world, server, &self.voice, &candidates, now);
         }
+    }
+
+    /// `IntercomDisplay.TrySetDisplay` through the scene's singleton display.
+    pub fn set_intercom_text(&mut self, text: Option<&str>, world: &mut World) -> bool {
+        let Some(intercom) = &self.intercom else {
+            return false;
+        };
+        intercom.set_display_text(text, &self.schema, world)
     }
 
     /// `Intercom.State` (or `NotFound` when the scene has no intercom).
@@ -221,9 +266,32 @@ impl super::Session {
         }
     }
 
+    /// `Intercom.CheckPerms`.
     pub fn intercom_permits(&self, conn: ConnectionId, speaker_position: [f32; 3]) -> bool {
+        let muted = self.mute_flags(conn) != 0;
         self.intercom
             .as_ref()
-            .is_some_and(|intercom| intercom.permits(conn, speaker_position))
+            .is_some_and(|intercom| intercom.permits(conn, speaker_position, muted))
+    }
+
+    /// `Intercom.HasOverride`.
+    pub fn intercom_override(&self, conn: ConnectionId) -> bool {
+        self.intercom
+            .as_ref()
+            .is_some_and(|intercom| intercom.has_override(conn))
+    }
+
+    /// `Intercom.TrySetOverride`; false without an intercom in the scene.
+    pub fn set_intercom_override(&mut self, conn: ConnectionId, state: bool) -> bool {
+        self.intercom
+            .as_mut()
+            .is_some_and(|intercom| intercom.try_set_override(conn, state))
+    }
+
+    /// `ReferenceHub.OnPlayerRemoved`: the override set only holds live players.
+    pub fn remove_intercom_override(&mut self, conn: ConnectionId) {
+        if let Some(intercom) = &mut self.intercom {
+            intercom.remove_override(conn);
+        }
     }
 }

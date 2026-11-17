@@ -13,8 +13,8 @@ use sl_admin::permissions::perm;
 use sl_admin::{BanDetails, BanType, PermissionsError};
 use sl_net::ConnectionId;
 
-use super::Entry;
 use super::shared::groups;
+use super::{Entry, affected};
 use crate::admin::command::{CommandDef, Outcome, Registry};
 use crate::admin::{Ctx, Sender, broadcast, roles, targets};
 use crate::session::admin::mute_flag;
@@ -126,14 +126,6 @@ fn def_of(name: &str) -> CommandDef {
 
 fn log(ctx: &mut Ctx, module: Module, text: &str, kind: LogType) {
     ctx.server_log(module, text, kind);
-}
-
-/// "Done! The request affected N player(s)".
-fn affected(n: usize) -> String {
-    format!(
-        "Done! The request affected {n} player{}",
-        if n == 1 { "!" } else { "s!" }
-    )
 }
 
 /// `BanPlayer.KickUser`.

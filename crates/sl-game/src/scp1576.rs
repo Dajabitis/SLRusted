@@ -1,0 +1,358 @@
+//! `Scp1576Item`: the headset's four second use, the thirty second transmission that follows
+//! it, the item cooldown and `Scp1576Item.ValidatedReceivers`.
+
+use std::collections::{HashMap, HashSet};
+
+use mirror_proto::{NetworkReader, NetworkWriter, ReadError, message_id, pack};
+use sl_net::ConnectionId;
+
+use crate::geometry::sqr_distance;
+use crate::inventory::item;
+
+pub const COOLDOWN: &str = "InventorySystem.Items.Usables.ItemCooldownMessage";
+
+/// `Scp1576Item.TransmissionDuration`.
+pub const TRANSMISSION_DURATION: f64 = 30.0;
+/// `Scp1576Item.UseCooldown`.
+pub const USE_COOLDOWN: f32 = 120.0;
+/// `Scp1576Item.SqrAudibleRange`: the receiver check compares squared distances against it.
+pub const SQR_AUDIBLE_RANGE: f32 = 110.0;
+/// `Scp1576Item.ServerOnUsingCompleted`: `Effect.ServerSetState(1, 32f)`.
+pub const EFFECT_DURATION: f32 = 32.0;
+
+/// `ItemCooldownMessage`: how long the item stays on cooldown in the owner's drawer.
+pub fn cooldown_message(serial: u16, remaining: f32) -> Vec<u8> {
+    let mut w = NetworkWriter::new();
+    w.write_u16(serial).write_f32(remaining);
+    pack(message_id(COOLDOWN), w.as_bytes())
+}
+
+/// What the session does for the module between updates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Event {
+    /// `ServerOnUsingCompleted`: the effect comes on for `EFFECT_DURATION`.
+    Transmitting(ConnectionId),
+    /// `ServerStopTransmitting`: disable the effect, broadcast the cancel and start the
+    /// cooldown.
+    Stop(ConnectionId, u16),
+}
+
+/// What the sender has to do with a `StatusMessage` it sent for the headset.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Request {
+    /// `StatusMessage.StatusType.Start` accepted: broadcast it like any other use.
+    Start(u16),
+    /// `UsableItemsController.GetCooldown` is still positive: only the sender gets
+    /// `ItemCooldownMessage`, and nothing starts.
+    Cooldown(u16, f32),
+}
+
+#[derive(Clone, Copy)]
+struct Use {
+    serial: u16,
+    start: f64,
+    /// The use completed and the effect is on.
+    transmitting: bool,
+    /// A cancel request arrived after the use completed (`ServerValidateCancelRequest`).
+    stopping: bool,
+}
+
+/// One `ReferenceHub` as `Scp1576Item.RevalidateReceivers` sees it.
+#[derive(Clone, Copy, Debug)]
+pub struct Hub {
+    pub conn: ConnectionId,
+    /// `ReferenceHub.IsAlive`.
+    pub alive: bool,
+    /// `IFpcRole`: humans and the first person SCPs.
+    pub fpc: bool,
+    pub position: [f32; 3],
+    /// `CustomPlayerEffects.Scp1576.IsEnabled`.
+    pub transmitting: bool,
+}
+
+#[derive(Default)]
+pub struct Scp1576 {
+    /// `UseTime` from the item template.
+    use_time: f64,
+    uses: HashMap<ConnectionId, Use>,
+    /// `UsableItemsController.GlobalItemCooldowns`, by item serial.
+    cooldowns: HashMap<u16, f64>,
+    /// `Scp1576Item.ValidatedReceivers`.
+    receivers: HashSet<ConnectionId>,
+}
+
+impl Scp1576 {
+    pub fn configure(&mut self, use_time: f64) {
+        self.use_time = use_time;
+    }
+
+    pub fn use_time(&self) -> f64 {
+        self.use_time
+    }
+
+    pub fn is_receiver(&self, conn: ConnectionId) -> bool {
+        self.receivers.contains(&conn)
+    }
+
+    /// The remaining global cooldown of a serial, in seconds.
+    pub fn cooldown(&self, serial: u16, now: f64) -> f64 {
+        self.cooldowns
+            .get(&serial)
+            .map_or(0.0, |until| (until - now).max(0.0))
+    }
+
+    /// `UsableItemsController.ServerSetGlobalItemCooldown`.
+    pub fn start_cooldown(&mut self, serial: u16, now: f64) {
+        self.cooldowns.insert(serial, now + f64::from(USE_COOLDOWN));
+    }
+
+    /// `UsableItemsController.ServerReceivedStatus` for a held headset.
+    pub fn request(
+        &mut self,
+        conn: ConnectionId,
+        payload: &[u8],
+        held: Option<(u16, i32)>,
+        now: f64,
+    ) -> Result<Option<Request>, ReadError> {
+        let mut r = NetworkReader::new(payload);
+        let status = r.read_u8()?;
+        let serial = r.read_u16()?;
+        if r.remaining() != 0 || status > 1 {
+            return Ok(None);
+        }
+        let Some((serial, _)) = held.filter(|(s, t)| *s == serial && *t == item::SCP1576) else {
+            return Ok(None);
+        };
+        match status {
+            // ServerValidateStartRequest: one use at a time, then the global cooldown.
+            0 => {
+                if self.uses.contains_key(&conn) {
+                    return Ok(None);
+                }
+                let remaining = self.cooldown(serial, now);
+                if remaining > 0.0 {
+                    return Ok(Some(Request::Cooldown(serial, remaining as f32)));
+                }
+                self.uses.insert(
+                    conn,
+                    Use {
+                        serial,
+                        start: now,
+                        transmitting: false,
+                        stopping: false,
+                    },
+                );
+                Ok(Some(Request::Start(serial)))
+            }
+            // MaxCancellableTime is 0: the use cannot be cancelled. A cancel after it
+            // completed stops the transmission (ServerValidateCancelRequest).
+            1 => {
+                if let Some(use_) = self.uses.get_mut(&conn)
+                    && use_.serial == serial
+                    && now >= use_.start + self.use_time
+                {
+                    use_.stopping = true;
+                }
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// `Scp1576Item.EquipUpdate` / `OnHolstered`: the use completes into the effect, and the
+    /// transmission ends after `TransmissionDuration` or when the item leaves the hands.
+    pub fn advance(&mut self, held: &HashMap<ConnectionId, (u16, i32)>, now: f64) -> Vec<Event> {
+        let mut out = Vec::new();
+        for (&conn, u) in &mut self.uses {
+            let stop = u.stopping
+                || held.get(&conn) != Some(&(u.serial, item::SCP1576))
+                || (u.transmitting && now >= u.start + self.use_time + TRANSMISSION_DURATION);
+            if stop {
+                out.push(Event::Stop(conn, u.serial));
+                continue;
+            }
+            if !u.transmitting && now >= u.start + self.use_time {
+                u.transmitting = true;
+                out.push(Event::Transmitting(conn));
+            }
+        }
+        for event in &out {
+            if let Event::Stop(conn, _) = *event {
+                self.uses.remove(&conn);
+            }
+        }
+        out
+    }
+
+    /// `OnHolstered` on a role change or a disconnect: the running stopwatch stops the
+    /// transmission, so the use comes back as a `Stop` for the caller to apply.
+    pub fn reset(&mut self, conn: ConnectionId) -> Option<Event> {
+        self.uses
+            .remove(&conn)
+            .map(|use_| Event::Stop(conn, use_.serial))
+    }
+
+    /// `Scp1576Item.RevalidateReceivers`, run every frame by `StaticUnityMethods.OnUpdate`.
+    pub fn revalidate(&mut self, hubs: &[Hub]) {
+        self.receivers.clear();
+        let active: Vec<[f32; 3]> = hubs
+            .iter()
+            .filter(|h| h.fpc && h.transmitting)
+            .map(|h| h.position)
+            .collect();
+        if active.is_empty() {
+            return;
+        }
+        for hub in hubs {
+            if !hub.fpc {
+                // A living non-FPC hub (SCP-079) always hears a transmission.
+                if hub.alive {
+                    self.receivers.insert(hub.conn);
+                }
+                continue;
+            }
+            if active
+                .iter()
+                .any(|position| sqr_distance(hub.position, *position) <= SQR_AUDIBLE_RANGE)
+            {
+                self.receivers.insert(hub.conn);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hubs() -> Vec<Hub> {
+        vec![
+            Hub {
+                conn: 1,
+                alive: true,
+                fpc: true,
+                position: [0.0; 3],
+                transmitting: true,
+            },
+            Hub {
+                conn: 2,
+                alive: true,
+                fpc: true,
+                position: [10.0, 0.0, 0.0],
+                transmitting: false,
+            },
+            Hub {
+                conn: 3,
+                alive: true,
+                fpc: true,
+                position: [20.0, 0.0, 0.0],
+                transmitting: false,
+            },
+            Hub {
+                conn: 4,
+                alive: true,
+                fpc: false,
+                position: [500.0, 0.0, 0.0],
+                transmitting: false,
+            },
+        ]
+    }
+
+    fn request(serial: u16, start: bool) -> Vec<u8> {
+        let mut w = NetworkWriter::new();
+        w.write_u8(if start { 0 } else { 1 }).write_u16(serial);
+        w.into_bytes()
+    }
+
+    #[test]
+    fn receivers_need_an_active_headset_and_its_range() {
+        let mut module = Scp1576::default();
+        module.revalidate(&hubs());
+        assert!(module.is_receiver(1));
+        // SQR_AUDIBLE_RANGE is 110 square units, so 10 metres in, 20 metres out.
+        assert!(module.is_receiver(2));
+        assert!(!module.is_receiver(3));
+        // SCP-079 has no first person body and is always a receiver while alive.
+        assert!(module.is_receiver(4));
+        // Without a transmitting hub the set is empty, non-FPC hubs included.
+        let mut idle = hubs();
+        idle[0].transmitting = false;
+        module.revalidate(&idle);
+        assert!(!module.is_receiver(4));
+        assert!(!module.is_receiver(1));
+    }
+
+    #[test]
+    fn use_completion_transmission_and_cooldown_follow_the_item() {
+        let mut module = Scp1576::default();
+        module.configure(4.0);
+        let held = HashMap::from([(1, (7, item::SCP1576))]);
+        assert_eq!(
+            module.request(1, &request(7, true), held.get(&1).copied(), 0.0),
+            Ok(Some(Request::Start(7)))
+        );
+        // One use at a time, and an unknown status byte is ignored.
+        assert_eq!(
+            module.request(1, &request(7, true), held.get(&1).copied(), 1.0),
+            Ok(None)
+        );
+        assert_eq!(
+            module.request(1, &[2, 7, 0], held.get(&1).copied(), 1.0),
+            Ok(None)
+        );
+        // The 0 second MaxCancellableTime rejects the cancel during the use.
+        assert_eq!(
+            module.request(1, &request(7, false), held.get(&1).copied(), 2.0),
+            Ok(None)
+        );
+        assert_eq!(module.advance(&held, 2.0), vec![]);
+        assert_eq!(
+            module.advance(&held, 4.1),
+            vec![Event::Transmitting(1)],
+            "the use completes at UseTime"
+        );
+        // The transmission lasts TransmissionDuration from the use start.
+        assert_eq!(module.advance(&held, 33.9), vec![]);
+        assert_eq!(module.advance(&held, 34.0), vec![Event::Stop(1, 7)]);
+        assert_eq!(module.advance(&held, 40.0), vec![]);
+        assert_eq!(module.cooldown(7, 40.0), 0.0);
+        // The session applies the cooldown when it handles the stop.
+        module.start_cooldown(7, 34.0);
+        assert_eq!(module.cooldown(7, 34.0), 120.0);
+        assert_eq!(module.cooldown(7, 154.0), 0.0);
+        // The sender is told how long the cooldown still runs.
+        assert_eq!(
+            module.request(1, &request(7, true), held.get(&1).copied(), 41.0),
+            Ok(Some(Request::Cooldown(7, 113.0)))
+        );
+        assert_eq!(
+            module.request(1, &request(7, true), held.get(&1).copied(), 160.0),
+            Ok(Some(Request::Start(7)))
+        );
+    }
+
+    #[test]
+    fn a_cancel_after_the_use_stops_the_transmission_and_holstering_stops_it_too() {
+        let mut module = Scp1576::default();
+        module.configure(4.0);
+        let held = HashMap::from([(1, (9, item::SCP1576))]);
+        module
+            .request(1, &request(9, true), held.get(&1).copied(), 0.0)
+            .unwrap();
+        module.advance(&held, 4.1);
+        // A cancel once the use completed stops the transmission.
+        assert_eq!(
+            module.request(1, &request(9, false), held.get(&1).copied(), 5.0),
+            Ok(None)
+        );
+        assert_eq!(module.advance(&held, 5.0), vec![Event::Stop(1, 9)]);
+        // Holstering during the use stops it as well (OnHolstered checks the stopwatch).
+        module
+            .request(1, &request(9, true), held.get(&1).copied(), 200.0)
+            .unwrap();
+        assert_eq!(
+            module.advance(&HashMap::new(), 201.0),
+            vec![Event::Stop(1, 9)]
+        );
+    }
+}

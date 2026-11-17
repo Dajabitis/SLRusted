@@ -74,6 +74,7 @@ pub mod item {
     pub const LANTERN: i32 = 54;
     pub const PARTICLE_DISRUPTOR: i32 = 47;
     pub const SCP2176: i32 = 43;
+    pub const SCP1576: i32 = 49;
     pub const JAILBIRD: i32 = 50;
     pub const SCP1344: i32 = 55;
 }
@@ -317,6 +318,8 @@ pub struct ItemData {
     /// `AmmoPickup.SavedAmmo` of each ammo type's `PickupDropModel`: what `AmmoItem.OnAdded`
     /// adds when the item is given without a pickup.
     pub ammo_drop_amounts: HashMap<i32, u16>,
+    /// `Scp1576Item.UseTime` from the item template.
+    pub scp1576_use_time: f64,
 }
 
 /// What a worn `BodyArmor` does to its wearer's movement.
@@ -371,6 +374,11 @@ impl ItemData {
             }
             if let Some(config) = i.throwable {
                 data.grenades.insert(i.item_type, config);
+            }
+            if i.script == "InventorySystem.Items.Usables.Scp1576.Scp1576Item"
+                && let Some(use_time) = i.fields.get("UseTime").and_then(|v| v.as_f64())
+            {
+                data.scp1576_use_time = use_time;
             }
             if let (
                 Some((instant_heal, ahp, regen)),
@@ -680,6 +688,11 @@ impl Inventories {
 
     pub fn medicine_configs(&self) -> HashMap<i32, crate::medicines::Config> {
         self.data.medicines.clone()
+    }
+
+    /// `Scp1576Item.UseTime` of the headset.
+    pub fn scp1576_use_time(&self) -> f64 {
+        self.data.scp1576_use_time
     }
 
     pub(crate) fn take_grenade_configs(&mut self) -> HashMap<i32, crate::grenades::RawConfig> {

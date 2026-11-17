@@ -159,11 +159,16 @@ for example `givecard 2 KeycardCustomTaskForce examples/custom-card.json`. RGBA 
 byte arrays. Rank and wear indices are validated against the selected prefab's variants;
 only details present on that card model are used.
 Radio enable/range commands and battery drain are synchronized and survive ownership
-changes; ground radio visuals follow its enable/range state. Voice relays player, SCP, spectator
-and radio channels according to role and mute settings. Transmitting drains the radio and
-provides the talker's position. Flashlight/lantern toggles are authorized against the
-held serial, broadcast and included in late-join snapshots. Coin flips use a server-selected
-result and a 0.6 s cooldown.
+changes; ground radio visuals follow its enable/range state. Voice relays the player, SCP,
+spectator, overwatch, lobby, intercom, SCP-939 mimicry and SCP-1576 channels through the game's
+own module chain. Proximity is heard within 36 m indoors and 70 m on the surface (the speaker's
+zone picks the range) and only between roles with a first-person body. Intercom routing uses its
+own distance and state rules, honours the admin override (`icom`, `intercomtext`) and follows the
+`Intercom.State` lifecycle. Overwatch's per-channel mutes and spatial audio setting are kept per
+connection. Transmitting drains the radio and provides the talker's position. The SCP-1576
+headset transmits for 30 s after its four-second use and then rests for two minutes per serial.
+Flashlight/lantern toggles are authorized against the held serial, broadcast and included in
+late-join snapshots. Coin flips use a server-selected result and a 0.6 s cooldown.
 Regenerate item metadata with `extract.py <SCPSL_Data> data/world items` for radio drain rates,
 custom-card variant counts, armor limits, medical regeneration and thrown grenades.
 Regenerate `identities.json` with `extract.py ... identities` after updating to get airlock links,
@@ -205,7 +210,7 @@ SCP-079 recontainment, its announcements and the three-generator overcharge sequ
 Not yet: SCP-079 control of airlock lockdown and door destruction, collection of other firearms,
 specialized SCP items, pickup physics, the Halloween lantern in
 lockers, spawns for SCP-079 cameras and pocket dimension escapes, workstation
-behaviour, the other SCPs' abilities, SCP-079, intercom and SCP voice abilities, the revolver,
+behaviour, the other SCPs' abilities, SCP-079 control and SCP voice abilities, the revolver,
 shotgun, SCP-127 and other special weapons, and other interactables.
 See [item implementation status](docs/items.md) for the working and unfinished item mechanics.
 
@@ -285,7 +290,8 @@ Remote Admin commands: `ban`, `offlineban` (`oban`), `unban`, `mute`, `unmute`, 
 `bring`, `goto`, `roundlock`, `lobbylock`, `roundtime`, `forcestart`, `roundrestart`,
 `warhead` (`detonate`, `cancel`, `instant`, `settime`, `lock`, `enable`, `disable`, `status`),
 `SERVER_EVENT`, `decontamination` (`force`, `enable`, `disable`, `status`), `overcharge`
-(`flicker`, `blackout`), `intercom-reset`, `intercom-timeout`, `changecolor`, `cassie`,
+(`flicker`, `blackout`), `intercom-reset`, `intercom-timeout`, `icom` (`speak`),
+`intercomtext` (`icomtxt`), `changecolor`, `cassie`,
 `cassie_silent`, `cassieadvanced`, `clearcassie`, `maxhp` (`setmaxhealth`), `roomtp`, `ping`,
 `wiki`, `deadmanswitch` (`dms`: `force`, `get`, `set`, `toggle`), `pddebug`, `cleanup`
 (`blood`, `bulletholes`, `corpses`, `items`), `playerinventory` (`pinv`), `forceequip`,
@@ -311,7 +317,7 @@ Under LocalAdmin the server talks the TcpConsole protocol (`-console<port>`, `-p
 `-heartbeat`, `-appdatapath`), so `LocalAdmin.exe` can start it in place of `SCPSL.exe`.
 
 Not yet: the CASSIE word list and custom announcements, effects, disarm/release, destroying and
-repairing doors, lockdown, elevators, `raconfig`, intercom text and mute, dummies and toys,
+repairing doors, lockdown, elevators, `raconfig`, dummies and toys,
 loadouts (`giveloadout`) and custom keycards, `enkey`, `rcon`, `wave list/set/pause/debug` and
 forced wave spawns, the Query server (protocol in `sl-console`, not wired to commands), global
 badges and bans, config sharing, and the game's `config_gameplay.txt` (settings are in
@@ -415,7 +421,8 @@ The stock LCZ airlock has no separate human alarm button; SCP-079 control is sti
 
 This update adds Intercom state/voice routing, workstation access and attachment requests,
 Tesla detection/timing/RPC/damage handling, room light initialization/blackout APIs, and a
-Coffee interaction API. Workstations and Intercom still need client acceptance tests; Intercom administrative mute is pending.
+Coffee interaction API. Workstations and Intercom still need client acceptance tests; the
+intercom mute commands (`mute`, `imute`) are ported.
 Tesla exposes SCP-079/SCP-106 state hooks; those roles' complete ability pipelines are pending.
 Coffee has no active prefab in the current extracted map; its interaction is covered by an
 original test fixture. FacilitySoundtrack and AnnouncementSource mix/play audio on clients;

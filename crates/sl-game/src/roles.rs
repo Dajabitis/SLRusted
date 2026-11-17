@@ -147,6 +147,11 @@ pub fn is_scp(r: i8) -> bool {
     )
 }
 
+/// `IFpcRole`: humans and the `FpcStandardScp` roles (SCP-079 has no body).
+pub fn is_fpc(r: i8) -> bool {
+    is_human(r) || is_scp(r)
+}
+
 /// Roles whose native role class implements `ISpectatableRole`.
 pub fn is_spectatable(r: i8) -> bool {
     is_human(r)

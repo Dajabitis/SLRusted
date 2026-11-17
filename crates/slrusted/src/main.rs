@@ -1153,6 +1153,13 @@ fn run() -> Result<(), Box<dyn Error>> {
                         driver.mirror.disconnect(conn);
                     }
                 }
+                ServerEvent::Message { conn, id, payload }
+                    if id == message_id(sl_game::voice::OVERWATCH_SETTINGS) =>
+                {
+                    if !session.on_overwatch_settings(conn, &payload) {
+                        driver.mirror.disconnect(conn);
+                    }
+                }
                 ServerEvent::Message { conn, id, payload } if id == message_id("TeslaHitMsg") => {
                     let mut reader = NetworkReader::new(&payload);
                     match reader.read_u32() {

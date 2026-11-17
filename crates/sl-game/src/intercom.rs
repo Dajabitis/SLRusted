@@ -1,5 +1,7 @@
 //! `PlayerRoles.Voice.Intercom` state machine.
 
+use std::collections::HashSet;
+
 use sl_net::ConnectionId;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -27,6 +29,8 @@ pub struct Intercom {
     pub state: State,
     pub next_time: f64,
     pub speaker: Option<ConnectionId>,
+    /// `Intercom._adminOverrides`: players who can use the intercom from anywhere.
+    overrides: HashSet<ConnectionId>,
     wakeup_time: f32,
     sustain_time: f32,
     speech_time: f32,
@@ -107,8 +111,36 @@ impl Intercom {
         self.state = state;
     }
 
-    pub fn permits(&self, conn: ConnectionId, bypass: bool) -> bool {
-        bypass || (self.state == State::InUse && self.speaker == Some(conn))
+    /// `Intercom.HasOverride`.
+    pub fn has_override(&self, conn: ConnectionId) -> bool {
+        self.overrides.contains(&conn)
+    }
+
+    /// `Intercom.TrySetOverride`; an absent intercom reports false through the caller.
+    pub fn try_set_override(&mut self, conn: ConnectionId, state: bool) -> bool {
+        if state {
+            self.overrides.insert(conn);
+            true
+        } else {
+            self.overrides.remove(&conn)
+        }
+    }
+
+    /// Forgets a player who left; their override must not outlive the connection.
+    pub fn remove_override(&mut self, conn: ConnectionId) {
+        self.overrides.remove(&conn);
+    }
+
+    /// `Intercom.CheckPerms`: the intercom mute comes first, then the admin override, then
+    /// being the current speaker in range while the intercom is in use.
+    pub fn check_perms(&self, conn: ConnectionId, in_range: bool, muted: bool) -> bool {
+        if muted {
+            return false;
+        }
+        if self.has_override(conn) {
+            return true;
+        }
+        self.state == State::InUse && in_range && self.speaker == Some(conn)
     }
 }
 
@@ -137,10 +169,19 @@ mod tests {
         assert_eq!(intercom.state, State::Starting);
         assert_eq!(intercom.update(2.9, &[7], false), Transition::None);
         assert_eq!(intercom.update(3.0, &[7], false), Transition::BeginUsage(7));
-        assert!(intercom.permits(7, false));
+        assert!(intercom.check_perms(7, true, false));
+        // Out of range and muted speakers lose the shared intercom.
+        assert!(!intercom.check_perms(7, false, false));
+        assert!(!intercom.check_perms(7, true, true));
+        assert!(!intercom.check_perms(8, true, false));
         assert_eq!(intercom.update(3.1, &[], false), Transition::None);
         assert_eq!(intercom.update(3.31, &[], false), Transition::EndClip);
-        assert!(!intercom.permits(7, false));
+        assert!(!intercom.check_perms(7, true, false));
+        assert!(intercom.try_set_override(8, true));
+        assert!(intercom.check_perms(8, false, false));
+        assert!(!intercom.check_perms(8, false, true));
+        assert!(intercom.try_set_override(8, false));
+        assert!(!intercom.try_set_override(8, false));
         assert_eq!(intercom.update(13.31, &[], false), Transition::None);
         assert_eq!(intercom.state, State::Ready);
     }

@@ -12,7 +12,7 @@ use sl_admin::logs::{LogType, Module};
 use sl_admin::permissions::perm;
 use sl_net::ConnectionId;
 
-use super::Entry;
+use super::{Entry, affected};
 use crate::admin::command::{CommandDef, Outcome, Registry};
 use crate::admin::{Ctx, Sender, targets};
 use crate::roles::{is_supported, role, role_name};
@@ -232,13 +232,6 @@ fn not_enough(name: &str, count: usize) -> Outcome {
             "To execute this command provide at least {count} {plural}!\nUsage: {name} {}",
             def_of(name).display_usage()
         ),
-    )
-}
-
-fn affected(n: usize) -> String {
-    format!(
-        "Done! The request affected {n} player{}",
-        if n == 1 { "!" } else { "s!" }
     )
 }
 

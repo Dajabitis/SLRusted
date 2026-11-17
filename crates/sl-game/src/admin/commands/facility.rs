@@ -12,7 +12,7 @@ use sl_admin::logs::{LogType, Module};
 use sl_admin::permissions::perm;
 use sl_net::server::RELIABLE;
 
-use super::Entry;
+use super::{Entry, affected};
 use crate::admin::command::{CommandDef, Outcome, Registry};
 use crate::admin::text::{format_arguments, format_float_fixed, parse_float};
 use crate::admin::{Ctx, Sender, broadcast, targets};
@@ -127,6 +127,22 @@ pub fn commands() -> Vec<Entry> {
                 intercom_timeout,
             )
             .aliases(&["icomstop", "icomtimeout", "it"]),
+        ),
+        Entry::new(
+            "IntercomSpeakCommand",
+            CommandDef::new(
+                "icom",
+                "Toggles global voice over the intercom.",
+                intercom_speak,
+            )
+            .aliases(&["speak"])
+            .usage(&["%player%", "enable/disable"]),
+        ),
+        Entry::new(
+            "IntercomTextCommand",
+            CommandDef::new("intercomtext", "Changes the intercom text.", intercom_text)
+                .aliases(&["icomtxt"])
+                .usage(&["text"]),
         ),
         Entry::new(
             "ChangeColorCommand",
@@ -596,6 +612,112 @@ fn intercom_reset(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         LogType::RemoteAdminActivityMisc,
     );
     (true, "Done! Intercom cooldown reset.".to_owned())
+}
+
+/// `IntercomSpeakCommand`: without a target the sender toggles their own override.
+fn intercom_speak(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::BROADCASTING) {
+        return (false, e);
+    }
+    if args.is_empty() {
+        let Sender::Player(conn) = sender else {
+            return (false, "You must be in-game to use this command!".to_owned());
+        };
+        let enabled = !ctx.session.intercom_override(*conn);
+        if !ctx.session.set_intercom_override(*conn, enabled) {
+            return (
+                false,
+                "Failed to set override flags. User or intercom is null.".to_owned(),
+            );
+        }
+        let text = format!(
+            "{} toggled global intercom transmission.",
+            ctx.log_name(sender)
+        );
+        ctx.server_log(
+            Module::Administrative,
+            &text,
+            LogType::RemoteAdminActivityMisc,
+        );
+        return (
+            true,
+            format!(
+                "Done! Global voice over the intercom toggled {}.",
+                if enabled { "on" } else { "off" }
+            ),
+        );
+    }
+    let t = targets::process(ctx, args, 0, false);
+    let Some(rest) = t.rest.as_ref().filter(|rest| !rest.is_empty()) else {
+        return (false, "Invalid argument, state was not defined.".to_owned());
+    };
+    let state = parse_intercom_state(&rest[0]);
+    let mut enabled = false;
+    let mut names = Vec::new();
+    for target in t.players {
+        // An unrecognized word toggles each target, like the command's switch default.
+        let value = state.unwrap_or(!ctx.session.intercom_override(target));
+        enabled = value;
+        if ctx.session.set_intercom_override(target, value) {
+            names.push(ctx.logged_name(target));
+        }
+    }
+    if !names.is_empty() {
+        let text = format!(
+            "{} {} global intercom transmission for player{}{}.",
+            ctx.log_name(sender),
+            if enabled { "enabled" } else { "disabled" },
+            if names.len() == 1 { " " } else { "s " },
+            names.join(", ")
+        );
+        ctx.server_log(
+            Module::Administrative,
+            &text,
+            LogType::RemoteAdminActivityMisc,
+        );
+    }
+    (true, affected(names.len()))
+}
+
+/// `IntercomTextCommand`: without arguments the override text is cleared.
+fn intercom_text(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::BROADCASTING) {
+        return (false, e);
+    }
+    if args.is_empty() {
+        if !ctx.session.set_intercom_text(None, ctx.world) {
+            return (
+                false,
+                "Intercom text reset failed. Display not found.".to_owned(),
+            );
+        }
+        let text = format!("{} cleared the intercom text.", ctx.log_name(sender));
+        game_changing(ctx, &text);
+        return (true, "Reset intercom text.".to_owned());
+    }
+    let text = args.join(" ");
+    let text = text.trim();
+    if !ctx.session.set_intercom_text(Some(text), ctx.world) {
+        return (
+            false,
+            "Intercom text override failed. Display not found.".to_owned(),
+        );
+    }
+    let log = format!(
+        "{} set the intercom text to \"{text}\".",
+        ctx.log_name(sender)
+    );
+    game_changing(ctx, &log);
+    (true, format!("Set intercom text to: {text}"))
+}
+
+/// `IntercomSpeakCommand`'s state word; `None` toggles each target.
+fn parse_intercom_state(text: &str) -> Option<bool> {
+    match text.to_uppercase().as_str() {
+        "ENABLED" | "ENABLE" | "TRUE" | "1" => Some(true),
+        "DISABLED" | "DISABLE" | "FALSE" | "0" => Some(false),
+        _ => None,
+    }
 }
 
 /// `IntercomTimeoutCommand`.
@@ -1900,6 +2022,16 @@ mod tests {
         assert_eq!(parse_zone("surface2"), None);
         assert_eq!(zone_name(zone::LIGHT_CONTAINMENT), "LightContainment");
         assert_eq!(zone_name(99), "99");
+    }
+
+    #[test]
+    fn intercom_state_words() {
+        assert_eq!(parse_intercom_state("ENABLE"), Some(true));
+        assert_eq!(parse_intercom_state("true"), Some(true));
+        assert_eq!(parse_intercom_state("1"), Some(true));
+        assert_eq!(parse_intercom_state("disabled"), Some(false));
+        assert_eq!(parse_intercom_state("0"), Some(false));
+        assert_eq!(parse_intercom_state("toggle"), None);
     }
 
     #[test]

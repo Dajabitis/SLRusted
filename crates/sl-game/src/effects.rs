@@ -22,10 +22,11 @@ pub(crate) enum Effect {
     Traumatized,
     Scp207,
     AntiScp207,
+    Scp1576,
 }
 
 /// `PlayerEffectsController.AllEffects`, the order `TryGetEffect` searches.
-pub(crate) const ALL: [Effect; 12] = [
+pub(crate) const ALL: [Effect; 13] = [
     Effect::Invigorated,
     Effect::Burned,
     Effect::Concussed,
@@ -38,6 +39,7 @@ pub(crate) const ALL: [Effect; 12] = [
     Effect::Traumatized,
     Effect::Scp207,
     Effect::AntiScp207,
+    Effect::Scp1576,
 ];
 
 impl Effect {
@@ -56,6 +58,7 @@ impl Effect {
             Self::Traumatized => "Traumatized",
             Self::Scp207 => "Scp207",
             Self::AntiScp207 => "AntiScp207",
+            Self::Scp1576 => "Scp1576",
         }
     }
 
@@ -73,6 +76,7 @@ impl Effect {
             Self::Traumatized => "CustomPlayerEffects.Traumatized",
             Self::Scp207 => "CustomPlayerEffects.Scp207",
             Self::AntiScp207 => "CustomPlayerEffects.AntiScp207",
+            Self::Scp1576 => "CustomPlayerEffects.Scp1576",
         }
     }
 
@@ -288,6 +292,43 @@ impl Effects {
 
     pub(crate) fn active(&self, conn: ConnectionId, effect: Effect, now: f64) -> bool {
         self.expires.get(&(conn, effect)).is_some_and(|t| *t > now)
+    }
+
+    /// `StatusEffectBase.TimeLeft`: what is left of a timed effect (none when it is off).
+    pub(crate) fn time_left(&self, conn: ConnectionId, effect: Effect, now: f64) -> Option<f32> {
+        let expires = *self.expires.get(&(conn, effect))?;
+        Some((expires - now).max(0.0) as f32)
+    }
+
+    /// `Scp1576.OnEffectUpdate`: the intensity mirrors `TimeLeft`, truncated to a byte, and an
+    /// intensity of 0 disables the effect (`StatusEffectBase.TimeLeft` reaching zero).
+    pub(crate) fn follow_remaining_time(
+        &mut self,
+        effect: Effect,
+        now: f64,
+        players: &Players,
+        world: &mut World,
+    ) {
+        let conns: Vec<ConnectionId> = self
+            .expires
+            .keys()
+            .filter_map(|&(conn, e)| (e == effect).then_some(conn))
+            .collect();
+        for conn in conns {
+            let Some(left) = self.time_left(conn, effect, now) else {
+                continue;
+            };
+            let intensity = left.clamp(0.0, 255.0) as u8;
+            if intensity == 0 {
+                self.disable(conn, effect, players, world);
+                continue;
+            }
+            if self.intensity(conn, effect) == intensity {
+                continue;
+            }
+            self.intensities.insert((conn, effect), intensity);
+            Self::sync(conn, effect, intensity, players, world);
+        }
     }
 
     pub(crate) fn advance(&mut self, now: f64, players: &Players, world: &mut World) {

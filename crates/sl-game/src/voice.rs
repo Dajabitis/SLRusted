@@ -20,9 +20,36 @@ const MAX_PACKETS: u16 = 128;
 const RADIO_TAIL: f64 = 0.1;
 // StandardScpVoiceModule.CheckProximity (without a custom visibility controller).
 pub const SCP_PROXIMITY_RANGE: f32 = 110.0;
+// `FpcVisibilityController.NormalMaxRangeSqr` / `SurfaceMaxRangeSqr`.
+pub const VISIBILITY_RANGE_SQR: f32 = 1300.0;
+pub const VISIBILITY_SURFACE_RANGE_SQR: f32 = 4900.0;
+/// `OverwatchSettingsController.OverwatchSettingsInfoMessage`.
+pub const OVERWATCH_SETTINGS: &str =
+    "PlayerRoles.Spectating.OverwatchSettingsController+OverwatchSettingsInfoMessage";
 
-/// The channels supported by the server's voice modules.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// `FpcVisibilityController.ValidateVisibility` from the listener's controller: the out-of-range
+/// flag is the only one in reach (the SCP-268 and SCP-1344 effects are not modelled, so they
+/// raise nothing and the listener ignores nothing).
+pub fn proximity_visible(
+    speaker_fpc: bool,
+    listener_fpc: bool,
+    speaker: [f32; 3],
+    listener: [f32; 3],
+    listener_on_surface: bool,
+) -> bool {
+    if !speaker_fpc || !listener_fpc {
+        return true;
+    }
+    let max = if listener_on_surface {
+        VISIBILITY_SURFACE_RANGE_SQR
+    } else {
+        VISIBILITY_RANGE_SQR
+    };
+    crate::geometry::sqr_distance(speaker, listener) <= max
+}
+
+/// `VoiceChat.VoiceChatChannel`, as the server's voice modules use it.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Channel {
     Proximity = 1,
@@ -30,9 +57,11 @@ pub enum Channel {
     ScpChat = 3,
     Spectator = 4,
     RoundSummary = 5,
-    PreGameLobby = 9,
     Intercom = 6,
+    Mimicry = 7,
     Scp1576 = 8,
+    PreGameLobby = 9,
+    Scp1507 = 10,
 }
 
 impl Channel {
@@ -42,9 +71,12 @@ impl Channel {
             Self::Radio,
             Self::ScpChat,
             Self::Spectator,
-            Self::PreGameLobby,
+            Self::RoundSummary,
             Self::Intercom,
+            Self::Mimicry,
             Self::Scp1576,
+            Self::PreGameLobby,
+            Self::Scp1507,
         ]
         .into_iter()
         .find(|c| *c as u8 == value)
@@ -105,6 +137,49 @@ pub enum VoiceRole {
     Lobby,
 }
 
+/// `VoiceChatReceivePrefs.GroupMuteFlags`.
+mod group_mute {
+    pub const SPECTATORS: u8 = 1;
+    pub const ALIVE: u8 = 2;
+    pub const LOBBY: u8 = 4;
+    pub const SUMMARY: u8 = 8;
+}
+
+/// What `VoiceModule.ValidateSend` needs besides the requested channel.
+#[derive(Clone, Copy, Debug)]
+pub struct SendContext {
+    /// `PersonalRadioPlayback.RadioUsable`.
+    pub has_radio: bool,
+    /// `Scp939VoiceModule.ValidateSend`.
+    pub scp939: bool,
+    /// `Scp1576Item.ValidatedReceivers.Contains(speaker)`.
+    pub scp1576_receiver: bool,
+}
+
+/// What a listener's voice module needs besides the channel the speaker sent.
+#[derive(Clone, Copy, Debug)]
+pub struct ReceiveContext {
+    /// `VoiceModuleBase.ReceiveFlags`.
+    pub flags: u8,
+    /// `RoundSummary.RoundInProgress()`, i.e. `CharacterClassManager.RoundStarted`.
+    pub round_started: bool,
+    /// `RoundSummary.SummaryActive`.
+    pub summary: bool,
+    /// `Intercom.CheckPerms(speaker)`.
+    pub intercom: bool,
+    /// `FpcVisibilityController.ValidateVisibility(speaker)` as the listener's module runs it:
+    /// `HumanVoiceModule.CheckProximity` and `StandardScpVoiceModule.CheckProximity`.
+    pub proximity_visible: bool,
+    /// `Scp1576Item.ValidatedReceivers.Contains(listener)`.
+    pub scp1576_receiver: bool,
+    /// The speaker's role derives from `SpectatorRole` (overwatch included).
+    pub speaker_is_spectator: bool,
+    /// `OverwatchVoiceModule.DisabledChannels`, by `VoiceChatChannel` value.
+    pub overwatch_disabled: u32,
+    /// `OverwatchVoiceModule.UseSpatialAudio`.
+    pub overwatch_spatial: bool,
+}
+
 impl VoiceRole {
     pub fn for_role(id: i8) -> Option<Self> {
         Some(match id {
@@ -117,70 +192,190 @@ impl VoiceRole {
         })
     }
 
-    pub fn may_send(self, channel: Channel, has_radio: bool) -> bool {
-        matches!(
-            (self, channel),
-            (Self::Human, Channel::Proximity)
-                | (Self::Scp, Channel::ScpChat)
-                | (Self::Spectator | Self::Overwatch, Channel::Spectator)
-                | (Self::Lobby, Channel::PreGameLobby)
-        ) || (self == Self::Human && channel == Channel::Radio && has_radio)
+    /// `VoiceModule.ValidateSend`: the channel actually transmitted, if any.
+    pub fn validate_send(self, channel: Channel, ctx: &SendContext) -> Option<Channel> {
+        match self {
+            // `HumanVoiceModule.ValidateSend`: a would-be SCP-1576 transmission outside the
+            // validated receiver list goes out as proximity.
+            Self::Human => match channel {
+                Channel::Proximity => Some(Channel::Proximity),
+                Channel::Radio if ctx.has_radio => Some(Channel::Radio),
+                Channel::Scp1576 if ctx.scp1576_receiver => Some(Channel::Scp1576),
+                Channel::Scp1576 => Some(Channel::Proximity),
+                _ => None,
+            },
+            // `Scp3114VoiceModule.ValidateSend` would add proximity while disguised, but the
+            // disguise is a holiday-only identity that never spawns in this build.
+            Self::Scp => match channel {
+                Channel::ScpChat => Some(Channel::ScpChat),
+                Channel::Mimicry if ctx.scp939 => Some(Channel::Mimicry),
+                _ => None,
+            },
+            Self::Spectator | Self::Overwatch => (channel == Channel::Spectator).then_some(channel),
+            Self::Lobby => (channel == Channel::PreGameLobby).then_some(channel),
+        }
     }
 
-    pub fn receive(
-        self,
-        channel: Channel,
-        flags: u8,
-        round_started: bool,
-        summary: bool,
-        within_scp_proximity: bool,
-    ) -> Option<Channel> {
-        // VoiceChatReceivePrefs.GroupMuteFlags.
-        const MUTE_SPECTATORS: u8 = 1;
-        const MUTE_ALIVE: u8 = 2;
-        const MUTE_LOBBY: u8 = 4;
-        const MUTE_SUMMARY: u8 = 8;
-        if self == Self::Lobby && flags & MUTE_LOBBY != 0 {
-            return None;
+    /// `VoiceModule.ValidateReceive`: the channel this listener hears, if any.
+    pub fn receive(self, channel: Channel, ctx: &ReceiveContext) -> Option<Channel> {
+        match self {
+            Self::Human => Self::human_receive(channel, ctx),
+            Self::Scp => Self::scp_receive(channel, ctx),
+            Self::Spectator => Self::spectator_receive(channel, ctx),
+            Self::Overwatch => Self::overwatch_receive(channel, ctx),
+            Self::Lobby => Self::lobby_receive(channel, ctx),
         }
-        if self == Self::Spectator && channel == Channel::PreGameLobby && !round_started {
-            return Some(Channel::Spectator);
+    }
+
+    /// `StandardVoiceModule.ValidateReceive`; its subclasses start from this channel.
+    fn standard_receive(channel: Channel, ctx: &ReceiveContext) -> Channel {
+        if channel == Channel::Mimicry {
+            return channel;
         }
-        if self == Self::Overwatch && matches!(channel, Channel::ScpChat | Channel::PreGameLobby) {
+        if ctx.summary && ctx.flags & group_mute::SUMMARY == 0 {
+            return Channel::RoundSummary;
+        }
+        if ctx.intercom && channel != Channel::Scp1576 {
+            return Channel::Intercom;
+        }
+        channel
+    }
+
+    /// `GlobalVoiceModuleBase.ValidateReceive` of a module whose primary channel is `primary`.
+    fn global_receive(primary: Channel, channel: Channel, ctx: &ReceiveContext) -> Option<Channel> {
+        let channel = Self::standard_receive(channel, ctx);
+        if channel == primary {
             return Some(channel);
         }
-        if summary && flags & MUTE_SUMMARY == 0 {
+        match channel {
+            Channel::Radio | Channel::Intercom if ctx.speaker_is_spectator => None,
+            Channel::Radio | Channel::Intercom => Some(channel),
+            Channel::Proximity | Channel::RoundSummary | Channel::Mimicry => Some(channel),
+            _ => None,
+        }
+    }
+
+    /// `HumanVoiceModule.ValidateReceive`: the conversions come first, then the speaker's
+    /// original channel decides.
+    fn human_receive(channel: Channel, ctx: &ReceiveContext) -> Option<Channel> {
+        let converted = Self::standard_receive(channel, ctx);
+        if matches!(converted, Channel::Intercom | Channel::RoundSummary) {
+            return Some(converted);
+        }
+        match channel {
+            // A spectator heard through an active headset nearby.
+            Channel::Spectator if ctx.scp1576_receiver && ctx.proximity_visible => {
+                Some(Channel::Scp1576)
+            }
+            // `case Proximity: if (!CheckProximity) break; goto case Radio`.
+            Channel::Proximity if ctx.proximity_visible && !ctx.speaker_is_spectator => {
+                Some(Channel::Proximity)
+            }
+            // The headset only carries a voice the listener can see.
+            Channel::Scp1576 if ctx.proximity_visible => Some(Channel::Proximity),
+            Channel::Radio | Channel::Mimicry if !ctx.speaker_is_spectator => Some(channel),
+            _ => None,
+        }
+    }
+
+    /// `StandardScpVoiceModule.ValidateReceive`.
+    fn scp_receive(channel: Channel, ctx: &ReceiveContext) -> Option<Channel> {
+        let channel = Self::global_receive(Channel::ScpChat, channel, ctx)?;
+        if channel == Channel::Proximity && !ctx.proximity_visible {
+            return None;
+        }
+        Some(channel)
+    }
+
+    /// `SpectatorVoiceModule.ValidateReceive`.
+    fn spectator_receive(channel: Channel, ctx: &ReceiveContext) -> Option<Channel> {
+        if channel == Channel::PreGameLobby && !ctx.round_started {
+            return Some(Channel::Spectator);
+        }
+        let channel = if channel == Channel::Scp1576 {
+            channel
+        } else {
+            Self::global_receive(Channel::Spectator, channel, ctx)?
+        };
+        match channel {
+            Channel::Spectator if ctx.flags & group_mute::SPECTATORS != 0 => None,
+            Channel::Proximity | Channel::Radio | Channel::Intercom | Channel::Scp1576
+                if ctx.flags & group_mute::ALIVE != 0 =>
+            {
+                None
+            }
+            _ => Some(channel),
+        }
+    }
+
+    /// `OverwatchVoiceModule.ValidateReceive`: SCP chat, the lobby and the SCP-1576 bypass
+    /// `SpectatorVoiceModule`. Without spatial audio the spatial channels fold into the round
+    /// summary, and the window's channel mutes drop a channel entirely.
+    fn overwatch_receive(channel: Channel, ctx: &ReceiveContext) -> Option<Channel> {
+        let channel = match channel {
+            Channel::Scp1576 | Channel::ScpChat | Channel::PreGameLobby => channel,
+            _ => Self::spectator_receive(channel, ctx)?,
+        };
+        let disabled = ctx.overwatch_disabled & (1 << channel as u8) != 0;
+        if !ctx.overwatch_spatial
+            && matches!(
+                channel,
+                Channel::Proximity | Channel::Mimicry | Channel::Radio
+            )
+            && !disabled
+        {
             return Some(Channel::RoundSummary);
         }
-        if channel == Channel::Intercom {
-            return Some(Channel::Intercom);
+        (!disabled).then_some(channel)
+    }
+
+    /// `LobbyVoiceModule.ValidateReceive`: the lobby mute applies to everything, and the role
+    /// is not a `SpectatorRole`, so the pre-round rule does not apply to it.
+    fn lobby_receive(channel: Channel, ctx: &ReceiveContext) -> Option<Channel> {
+        if ctx.flags & group_mute::LOBBY != 0 {
+            return None;
         }
-        match (self, channel) {
-            (Self::Human, Channel::Proximity | Channel::Radio)
-            | (Self::Scp, Channel::ScpChat | Channel::Radio)
-            | (Self::Lobby, Channel::PreGameLobby) => Some(channel),
-            (Self::Scp, Channel::Proximity) if within_scp_proximity => Some(channel),
-            (
-                Self::Spectator | Self::Overwatch | Self::Lobby,
-                Channel::Proximity | Channel::Radio,
-            ) if flags & MUTE_ALIVE == 0 => Some(channel),
-            (Self::Spectator | Self::Overwatch, Channel::Spectator)
-                if flags & MUTE_SPECTATORS == 0 =>
+        let channel = if channel == Channel::Scp1576 {
+            channel
+        } else {
+            Self::global_receive(Channel::PreGameLobby, channel, ctx)?
+        };
+        match channel {
+            Channel::Spectator if ctx.flags & group_mute::SPECTATORS != 0 => None,
+            Channel::Proximity | Channel::Radio | Channel::Intercom | Channel::Scp1576
+                if ctx.flags & group_mute::ALIVE != 0 =>
             {
-                Some(channel)
+                None
             }
-            _ => None,
+            _ => Some(channel),
         }
     }
 }
 
-#[derive(Default)]
 struct PeerState {
     flags: u8,
     window_start: f64,
     packets: u16,
     radio_until: f64,
     speaking_until: f64,
+    /// `OverwatchVoiceModule.DisabledChannels`, as `OverwatchSettingsInfoMessage` packs it.
+    overwatch_disabled: u32,
+    /// `OverwatchVoiceModule.UseSpatialAudio`, on by default.
+    overwatch_spatial: bool,
+}
+
+impl Default for PeerState {
+    fn default() -> Self {
+        Self {
+            flags: 0,
+            window_start: 0.0,
+            packets: 0,
+            radio_until: 0.0,
+            speaking_until: 0.0,
+            overwatch_disabled: 0,
+            overwatch_spatial: true,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -197,6 +392,21 @@ impl Voice {
         self.peers.entry(conn).or_default().flags = flags;
     }
 
+    /// `OverwatchSettingsController.ProcessMessage`: the window's voice settings.
+    pub fn set_overwatch(&mut self, conn: ConnectionId, disabled: u32, spatial: bool) {
+        let peer = self.peers.entry(conn).or_default();
+        peer.overwatch_disabled = disabled;
+        peer.overwatch_spatial = spatial;
+    }
+
+    pub fn overwatch_disabled(&self, conn: ConnectionId) -> u32 {
+        self.peers.get(&conn).map_or(0, |p| p.overwatch_disabled)
+    }
+
+    pub fn overwatch_spatial(&self, conn: ConnectionId) -> bool {
+        self.peers.get(&conn).is_none_or(|p| p.overwatch_spatial)
+    }
+
     pub fn on_role_changed(&mut self, conn: ConnectionId) {
         if let Some(peer) = self.peers.get_mut(&conn) {
             *peer = PeerState {
@@ -210,7 +420,9 @@ impl Voice {
         self.peers.remove(&conn);
     }
 
-    pub fn accept(&mut self, conn: ConnectionId, channel: Channel, now: f64) -> bool {
+    /// `VoiceModuleBase.CheckRateLimit`: at most 128 packets per 0.5 s. Accepted packets keep
+    /// `ServerIsSending` true for the 0.1 s silence tolerance.
+    pub fn check_rate_limit(&mut self, conn: ConnectionId, now: f64) -> bool {
         let peer = self.peers.entry(conn).or_default();
         if now - peer.window_start >= RATE_WINDOW {
             peer.window_start = now;
@@ -220,13 +432,18 @@ impl Voice {
             return false;
         }
         peer.packets += 1;
+        peer.speaking_until = now + 0.1;
+        true
+    }
+
+    /// `VoiceModule.CurrentChannel = channel` for an accepted frame.
+    pub fn set_channel(&mut self, conn: ConnectionId, channel: Channel, now: f64) {
+        let peer = self.peers.entry(conn).or_default();
         peer.radio_until = if channel == Channel::Radio {
             now + RADIO_TAIL
         } else {
             now
         };
-        peer.speaking_until = now + 0.1;
-        true
     }
 
     /// `VoiceModuleBase.ServerIsSending`: accepted voice has a 0.1 s silence tolerance.
@@ -248,6 +465,20 @@ mod tests {
     use super::*;
     use mirror_proto::unpack;
 
+    fn listening(flags: u8) -> ReceiveContext {
+        ReceiveContext {
+            flags,
+            round_started: true,
+            summary: false,
+            intercom: false,
+            proximity_visible: true,
+            scp1576_receiver: false,
+            speaker_is_spectator: false,
+            overwatch_disabled: 0,
+            overwatch_spatial: true,
+        }
+    }
+
     #[test]
     fn voice_frames_reuse_the_game_player_id_codec_and_validate_lengths() {
         let bytes = [255, 2, Channel::Radio as u8, 2, 0, 10, 20];
@@ -260,63 +491,351 @@ mod tests {
         assert_eq!(payload, [255, 2, Channel::ScpChat as u8, 2, 0, 10, 20]);
         assert!(Frame::read(&bytes[..bytes.len() - 1]).is_none());
         assert!(Frame::read(&[1, 2, 1, 2]).is_none());
+        let mimicry = [1, Channel::Mimicry as u8, 1, 0, 9];
+        assert_eq!(
+            Frame::read(&mimicry).and_then(|f| f.channel),
+            Some(Channel::Mimicry)
+        );
     }
 
     #[test]
-    fn channels_respect_roles_and_listener_preferences() {
+    fn send_rules_follow_the_voice_modules() {
         use Channel::*;
-        assert!(!VoiceRole::Human.may_send(Radio, false));
-        assert!(!VoiceRole::Human.may_send(Intercom, true));
-        assert!(VoiceRole::Human.may_send(Radio, true));
-        assert!(!VoiceRole::Spectator.may_send(Proximity, true));
-        assert!(!VoiceRole::Human.may_send(RoundSummary, true));
+        let none = SendContext {
+            has_radio: false,
+            scp939: false,
+            scp1576_receiver: false,
+        };
+        let radio = SendContext {
+            has_radio: true,
+            ..none
+        };
+        let receiver = SendContext {
+            scp1576_receiver: true,
+            ..none
+        };
+        let scp939 = SendContext {
+            scp939: true,
+            ..none
+        };
         assert_eq!(
-            VoiceRole::Human.receive(Spectator, 0, true, false, true),
-            None
+            VoiceRole::Human.validate_send(Proximity, &none),
+            Some(Proximity)
+        );
+        assert_eq!(VoiceRole::Human.validate_send(Radio, &none), None);
+        assert_eq!(VoiceRole::Human.validate_send(Radio, &radio), Some(Radio));
+        assert_eq!(VoiceRole::Human.validate_send(Mimicry, &radio), None);
+        // A would-be headset transmission outside the receiver list goes out as proximity.
+        assert_eq!(
+            VoiceRole::Human.validate_send(Scp1576, &none),
+            Some(Proximity)
         );
         assert_eq!(
-            VoiceRole::Scp.receive(Intercom, 0, true, false, false),
+            VoiceRole::Human.validate_send(Scp1576, &receiver),
+            Some(Scp1576)
+        );
+        assert_eq!(VoiceRole::Human.validate_send(Scp1507, &receiver), None);
+        assert_eq!(VoiceRole::Scp.validate_send(ScpChat, &none), Some(ScpChat));
+        assert_eq!(VoiceRole::Scp.validate_send(Mimicry, &none), None);
+        assert_eq!(
+            VoiceRole::Scp.validate_send(Mimicry, &scp939),
+            Some(Mimicry)
+        );
+        assert_eq!(VoiceRole::Scp.validate_send(Proximity, &scp939), None);
+        assert_eq!(
+            VoiceRole::Spectator.validate_send(Spectator, &none),
+            Some(Spectator)
+        );
+        assert_eq!(VoiceRole::Spectator.validate_send(Proximity, &radio), None);
+        assert_eq!(
+            VoiceRole::Overwatch.validate_send(Spectator, &none),
+            Some(Spectator)
+        );
+        assert_eq!(
+            VoiceRole::Lobby.validate_send(PreGameLobby, &none),
+            Some(PreGameLobby)
+        );
+        assert_eq!(VoiceRole::Lobby.validate_send(ScpChat, &none), None);
+    }
+
+    #[test]
+    fn receive_matrix_matches_the_voice_modules() {
+        use Channel::*;
+        let plain = listening(0);
+        // Humans hear proximity, the radio and mimicry, but not SCP chat or the lobby.
+        assert_eq!(VoiceRole::Human.receive(Proximity, &plain), Some(Proximity));
+        assert_eq!(VoiceRole::Human.receive(Radio, &plain), Some(Radio));
+        assert_eq!(VoiceRole::Human.receive(Mimicry, &plain), Some(Mimicry));
+        assert_eq!(VoiceRole::Human.receive(ScpChat, &plain), None);
+        assert_eq!(VoiceRole::Human.receive(PreGameLobby, &plain), None);
+        assert_eq!(VoiceRole::Human.receive(Spectator, &plain), None);
+        // An SCP hears proximity only within range, and mimicry from anyone.
+        let far = ReceiveContext {
+            proximity_visible: false,
+            ..plain
+        };
+        assert_eq!(VoiceRole::Scp.receive(Proximity, &plain), Some(Proximity));
+        assert_eq!(VoiceRole::Scp.receive(Proximity, &far), None);
+        assert_eq!(VoiceRole::Scp.receive(ScpChat, &plain), Some(ScpChat));
+        assert_eq!(VoiceRole::Scp.receive(Mimicry, &plain), Some(Mimicry));
+        // Spectators hear the living only while alive audio is on, and each other when
+        // spectator audio is on.
+        assert_eq!(
+            VoiceRole::Spectator.receive(Proximity, &plain),
+            Some(Proximity)
+        );
+        assert_eq!(VoiceRole::Spectator.receive(Proximity, &listening(2)), None);
+        assert_eq!(
+            VoiceRole::Spectator.receive(Spectator, &plain),
+            Some(Spectator)
+        );
+        assert_eq!(VoiceRole::Spectator.receive(Spectator, &listening(1)), None);
+        // The lobby folds into the spectator channel before the round starts.
+        let lobby = ReceiveContext {
+            round_started: false,
+            ..plain
+        };
+        assert_eq!(
+            VoiceRole::Spectator.receive(PreGameLobby, &lobby),
+            Some(Spectator)
+        );
+        assert_eq!(VoiceRole::Spectator.receive(PreGameLobby, &plain), None);
+        assert_eq!(
+            VoiceRole::Overwatch.receive(PreGameLobby, &lobby),
+            Some(PreGameLobby)
+        );
+        // Overwatch gets SCP chat regardless of the alive mute.
+        assert_eq!(
+            VoiceRole::Overwatch.receive(ScpChat, &listening(2)),
+            Some(ScpChat)
+        );
+        // Lobby players hear the lobby and the living, and their lobby mute silences all.
+        assert_eq!(
+            VoiceRole::Lobby.receive(PreGameLobby, &plain),
+            Some(PreGameLobby)
+        );
+        assert_eq!(VoiceRole::Lobby.receive(PreGameLobby, &listening(4)), None);
+        assert_eq!(VoiceRole::Lobby.receive(Proximity, &listening(2)), None);
+        // A spectator's voice does not reach humans, SCPs or the radio of spectators.
+        let from_spectator = ReceiveContext {
+            speaker_is_spectator: true,
+            ..plain
+        };
+        assert_eq!(VoiceRole::Human.receive(Proximity, &from_spectator), None);
+        // SCP chat is the module's primary channel, so it is decided before that check.
+        assert_eq!(
+            VoiceRole::Scp.receive(ScpChat, &from_spectator),
+            Some(ScpChat)
+        );
+        assert_eq!(VoiceRole::Spectator.receive(Radio, &from_spectator), None);
+    }
+
+    #[test]
+    fn round_summary_and_intercom_override_the_channel() {
+        use Channel::*;
+        let summary = ReceiveContext {
+            summary: true,
+            ..listening(0)
+        };
+        assert_eq!(
+            VoiceRole::Human.receive(Proximity, &summary),
+            Some(RoundSummary)
+        );
+        assert_eq!(
+            VoiceRole::Scp.receive(ScpChat, &summary),
+            Some(RoundSummary)
+        );
+        assert_eq!(
+            VoiceRole::Spectator.receive(Proximity, &summary),
+            Some(RoundSummary)
+        );
+        // Mimicry is not folded into the summary, and the summary mute keeps the channel.
+        assert_eq!(VoiceRole::Human.receive(Mimicry, &summary), Some(Mimicry));
+        let muted = ReceiveContext {
+            flags: 8,
+            ..summary
+        };
+        assert_eq!(
+            VoiceRole::Spectator.receive(Proximity, &muted),
+            Some(Proximity)
+        );
+        // Intercom.CheckPerms turns every non-SCP-1576 channel into the intercom.
+        let intercom = ReceiveContext {
+            intercom: true,
+            ..listening(0)
+        };
+        assert_eq!(
+            VoiceRole::Human.receive(Proximity, &intercom),
             Some(Intercom)
         );
+        assert_eq!(VoiceRole::Scp.receive(ScpChat, &intercom), Some(Intercom));
         assert_eq!(
-            VoiceRole::Human.receive(Intercom, 0, true, true, false),
+            VoiceRole::Spectator.receive(Proximity, &intercom),
+            Some(Intercom)
+        );
+        let intercom_muted = ReceiveContext {
+            flags: 2,
+            ..intercom
+        };
+        assert_eq!(
+            VoiceRole::Spectator.receive(Proximity, &intercom_muted),
+            None
+        );
+    }
+
+    #[test]
+    fn headset_receivers_and_visibility_follow_the_human_module() {
+        use Channel::*;
+        let plain = listening(0);
+        // A spectator is heard as SCP-1576 through an active nearby headset.
+        let heard = ReceiveContext {
+            scp1576_receiver: true,
+            speaker_is_spectator: true,
+            ..plain
+        };
+        assert_eq!(VoiceRole::Human.receive(Spectator, &heard), Some(Scp1576));
+        assert_eq!(VoiceRole::Human.receive(Spectator, &plain), None);
+        // The receiver must also be able to see the speaker.
+        let hidden = ReceiveContext {
+            proximity_visible: false,
+            ..heard
+        };
+        assert_eq!(VoiceRole::Human.receive(Spectator, &hidden), None);
+        // The headset itself is heard as proximity, and only when the speaker is visible.
+        assert_eq!(VoiceRole::Human.receive(Scp1576, &plain), Some(Proximity));
+        assert_eq!(VoiceRole::Human.receive(Scp1576, &hidden), None);
+        // Proximity is dropped out of range, the radio is not.
+        let far = ReceiveContext {
+            proximity_visible: false,
+            ..plain
+        };
+        assert_eq!(VoiceRole::Human.receive(Proximity, &far), None);
+        assert_eq!(VoiceRole::Human.receive(Radio, &far), Some(Radio));
+        // SCPs use the same visibility check for proximity and always hear SCP chat.
+        assert_eq!(VoiceRole::Scp.receive(Proximity, &far), None);
+        assert_eq!(VoiceRole::Scp.receive(Proximity, &plain), Some(Proximity));
+        assert_eq!(VoiceRole::Scp.receive(ScpChat, &far), Some(ScpChat));
+        // Spectators and overwatch hear the headset through their own module.
+        assert_eq!(VoiceRole::Spectator.receive(Scp1576, &plain), Some(Scp1576));
+        assert_eq!(VoiceRole::Spectator.receive(Scp1576, &listening(2)), None);
+        assert_eq!(
+            VoiceRole::Overwatch.receive(Scp1576, &listening(2)),
+            Some(Scp1576)
+        );
+    }
+
+    #[test]
+    fn proximity_visibility_ranges_match_the_visibility_controller() {
+        // 1300 square units indoors (36 m), 4900 on the surface (70 m).
+        assert!(proximity_visible(
+            true,
+            true,
+            [0.0; 3],
+            [30.0, 0.0, 0.0],
+            false
+        ));
+        assert!(!proximity_visible(
+            true,
+            true,
+            [0.0; 3],
+            [37.0, 0.0, 0.0],
+            false
+        ));
+        assert!(proximity_visible(
+            true,
+            true,
+            [0.0; 3],
+            [60.0, 0.0, 0.0],
+            true
+        ));
+        // A role without a first person body is always visible.
+        assert!(proximity_visible(
+            false,
+            true,
+            [0.0; 3],
+            [500.0, 0.0, 0.0],
+            false
+        ));
+        assert!(proximity_visible(
+            true,
+            false,
+            [0.0; 3],
+            [500.0, 0.0, 0.0],
+            false
+        ));
+    }
+
+    #[test]
+    fn overwatch_mutes_and_spatial_audio_follow_the_window() {
+        use Channel::*;
+        let plain = listening(0);
+        // The window's channel mutes drop a channel entirely.
+        let scp_muted = ReceiveContext {
+            overwatch_disabled: 1 << ScpChat as u8,
+            ..plain
+        };
+        assert_eq!(VoiceRole::Overwatch.receive(ScpChat, &scp_muted), None);
+        assert_eq!(VoiceRole::Overwatch.receive(ScpChat, &plain), Some(ScpChat));
+        // With spatial audio off, the spatial channels fold into the round summary.
+        let flat = ReceiveContext {
+            overwatch_spatial: false,
+            ..plain
+        };
+        assert_eq!(
+            VoiceRole::Overwatch.receive(Proximity, &flat),
             Some(RoundSummary)
         );
         assert_eq!(
-            VoiceRole::Human.receive(Spectator, 0, true, true, true),
+            VoiceRole::Overwatch.receive(Radio, &flat),
             Some(RoundSummary)
         );
         assert_eq!(
-            VoiceRole::Human.receive(Spectator, 8, true, true, true),
-            None
+            VoiceRole::Overwatch.receive(Mimicry, &flat),
+            Some(RoundSummary)
         );
+        // A muted channel stays muted; SCP chat and the headset keep their channel.
+        let muted_and_flat = ReceiveContext {
+            overwatch_disabled: 1 << Proximity as u8,
+            overwatch_spatial: false,
+            ..plain
+        };
         assert_eq!(
-            VoiceRole::Spectator.receive(Radio, 2, true, false, true),
+            VoiceRole::Overwatch.receive(Proximity, &muted_and_flat),
             None
         );
-        assert_eq!(
-            VoiceRole::Scp.receive(Proximity, 0, true, false, false),
-            None
-        );
+        assert_eq!(VoiceRole::Overwatch.receive(ScpChat, &flat), Some(ScpChat));
+        assert_eq!(VoiceRole::Overwatch.receive(Scp1576, &flat), Some(Scp1576));
+        // The settings are kept per connection and reset with the role.
+        let mut voice = Voice::default();
+        voice.set_overwatch(3, 1 << Radio as u8, false);
+        assert_eq!(voice.overwatch_disabled(3), 1 << Radio as u8);
+        assert!(!voice.overwatch_spatial(3));
+        assert!(voice.overwatch_spatial(4));
+        voice.on_role_changed(3);
+        assert_eq!(voice.overwatch_disabled(3), 0);
+        assert!(voice.overwatch_spatial(3));
     }
 
     #[test]
     fn flood_limit_and_radio_tail_are_per_connection() {
         let mut voice = Voice::default();
         for _ in 0..MAX_PACKETS {
-            assert!(voice.accept(1, Channel::Radio, 1.0));
+            assert!(voice.check_rate_limit(1, 1.0));
         }
-        assert!(!voice.accept(1, Channel::Radio, 1.01));
-        assert!(voice.accept(2, Channel::Proximity, 1.01));
+        voice.set_channel(1, Channel::Radio, 1.0);
+        assert!(!voice.check_rate_limit(1, 1.01));
+        assert!(voice.check_rate_limit(2, 1.01));
         assert_eq!(voice.radio_speakers(1.01).collect::<Vec<_>>(), [1]);
         assert_eq!(voice.radio_speakers(1.11).count(), 0);
-        assert!(voice.accept(1, Channel::Proximity, 1.5));
+        assert!(voice.check_rate_limit(1, 1.5));
+        voice.set_channel(1, Channel::Proximity, 1.5);
+        assert_eq!(voice.radio_speakers(1.55).count(), 0);
     }
 
     #[test]
     fn speaking_uses_the_vanilla_silence_tolerance() {
         let mut voice = Voice::default();
-        assert!(voice.accept(42, Channel::Proximity, 10.0));
+        assert!(voice.check_rate_limit(42, 10.0));
         assert!(voice.is_sending(42, 10.099));
         assert!(!voice.is_sending(42, 10.1));
         assert!(!voice.is_sending(41, 10.05));

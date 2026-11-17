@@ -191,6 +191,8 @@ pub struct Session {
     searches: crate::pickups::Searches,
     generators: crate::generators::Generators,
     medicines: crate::medicines::Medicines,
+    /// `Scp1576Item`: the headset use, its transmission and the validated receivers.
+    scp1576: crate::scp1576::Scp1576,
     effects: Effects,
     grenades: Grenades,
     /// The cola state: conflict explosions on their timers and the previous tick positions.
@@ -325,6 +327,7 @@ impl Session {
             searches: crate::pickups::Searches::with_schema(schema),
             generators: crate::generators::Generators::default(),
             medicines: Default::default(),
+            scp1576: Default::default(),
             effects: Effects::default(),
             grenades: Grenades::default(),
             cola: cola::Colas::default(),
@@ -678,6 +681,7 @@ impl Session {
     /// Enables inventories: role changes grant loadouts.
     pub fn set_inventories(&mut self, inventories: Inventories) {
         self.medicines.configs = inventories.medicine_configs();
+        self.scp1576.configure(inventories.scp1576_use_time());
         self.inventories = Some(inventories);
     }
 
@@ -937,6 +941,32 @@ impl Session {
         true
     }
 
+    /// `OverwatchSettingsController.ProcessMessage`: the overwatch window's voice settings.
+    pub fn on_overwatch_settings(&mut self, conn: ConnectionId, payload: &[u8]) -> bool {
+        let mut r = NetworkReader::new(payload);
+        let (Ok(spatial), Ok(disabled), Ok(player_info), Ok(hitreg)) =
+            (r.read_bool(), r.read_u32(), r.read_bool(), r.read_bool())
+        else {
+            return false;
+        };
+        if r.remaining() != 0 {
+            return false;
+        }
+        // The two HUD flags feed the client's info and hitreg windows only;
+        // `ServerHitRegEnabled` is never read by the server.
+        let _ = (player_info, hitreg);
+        // `hub.roleManager.CurrentRole is OverwatchRole { VoiceModule: OverwatchVoiceModule }`.
+        if !self
+            .roles
+            .get(&conn)
+            .is_some_and(|r| r.role == role::OVERWATCH)
+        {
+            return true;
+        }
+        self.voice.set_overwatch(conn, disabled, spatial);
+        true
+    }
+
     /// `VoiceTransceiver.ServerReceiveMessage`. Treat the Opus frame as opaque bytes.
     pub fn on_voice(
         &mut self,
@@ -966,28 +996,41 @@ impl Session {
         {
             return true;
         }
+        // VoiceTransceiver.ServerReceiveMessage: the rate limit runs before the channel and
+        // mute checks.
+        if !self.voice.check_rate_limit(conn, now) || self.is_muted(conn) {
+            return true;
+        }
         let radio_usable = self
             .inventories
             .as_ref()
             .is_some_and(|i| i.radio_usable(conn));
-        // VoiceModule.CheckRateLimit, then VoiceChatMutes.IsMuted.
-        if !role.may_send(channel, radio_usable)
-            || !self.voice.accept(conn, channel, now)
-            || self.is_muted(conn)
-        {
-            return true;
-        }
-        let channel = if channel != voice::Channel::Scp1576
-            && self.intercom_permits(conn, speaker.position)
-        {
-            voice::Channel::Intercom
-        } else {
-            channel
+        let sent = {
+            let ctx = voice::SendContext {
+                has_radio: radio_usable,
+                scp939: speaker.role == role::SCP_939,
+                scp1576_receiver: self.scp1576.is_receiver(conn),
+            };
+            let Some(sent) = role.validate_send(channel, &ctx) else {
+                return true;
+            };
+            sent
         };
+        self.voice.set_channel(conn, sent, now);
         let summary = self.summary.as_ref().is_some_and(|s| s.end.showing());
-        let original = frame.pack(channel);
-        let mut summary_frame = None;
-        let mut spectator_frame = None;
+        let round_started = self.round_started();
+        // Intercom.CheckPerms(speaker) is the same for every listener.
+        let intercom = self.intercom_permits(conn, speaker.position);
+        // `speaker.roleManager.CurrentRole is SpectatorRole`: overwatch derives from it too.
+        let speaker_is_spectator = matches!(
+            VoiceRole::for_role(speaker.role),
+            Some(VoiceRole::Spectator | VoiceRole::Overwatch)
+        );
+        let speaker_fpc = crate::roles::is_fpc(speaker.role);
+        // `observer.GetCurrentZone() == FacilityZone.Surface` picks the visibility range.
+        let speaker_on_surface = self.rooms.zone_at(speaker.position, self.physics.as_ref())
+            == crate::zones::zone::SURFACE;
+        let mut packets: HashMap<voice::Channel, Vec<u8>> = HashMap::new();
         for &target in &self.order {
             if target == conn
                 || target == HOST_CONNECTION
@@ -1002,26 +1045,34 @@ impl Session {
             let Some(role) = VoiceRole::for_role(listener.role) else {
                 continue;
             };
-            let close = sqr_distance(speaker.position, listener.position)
-                <= voice::SCP_PROXIMITY_RANGE.powi(2);
-            let receive = role.receive(
-                channel,
-                self.voice.flags(target),
-                self.round.started(),
+            // `StandardScpVoiceModule.CheckProximity` of SCP-079 falls back to its camera,
+            // which this server does not simulate: the drone hears no proximity.
+            let proximity_visible = listener.role != role::SCP_079
+                && voice::proximity_visible(
+                    speaker_fpc,
+                    crate::roles::is_fpc(listener.role),
+                    speaker.position,
+                    listener.position,
+                    speaker_on_surface,
+                );
+            let ctx = voice::ReceiveContext {
+                flags: self.voice.flags(target),
+                round_started,
                 summary,
-                close,
-            );
-            let packed = match receive {
-                Some(c) if c == channel => &original,
-                Some(voice::Channel::RoundSummary) => {
-                    summary_frame.get_or_insert_with(|| frame.pack(voice::Channel::RoundSummary))
-                }
-                Some(voice::Channel::Spectator) => {
-                    spectator_frame.get_or_insert_with(|| frame.pack(voice::Channel::Spectator))
-                }
-                _ => continue,
+                intercom,
+                proximity_visible,
+                scp1576_receiver: self.scp1576.is_receiver(target),
+                speaker_is_spectator,
+                overwatch_disabled: self.voice.overwatch_disabled(target),
+                overwatch_spatial: self.voice.overwatch_spatial(target),
             };
-            server.send_packed(target, packed, RELIABLE, now);
+            let Some(received) = role.receive(sent, &ctx) else {
+                continue;
+            };
+            let packet = packets
+                .entry(received)
+                .or_insert_with(|| frame.pack(received));
+            server.send_packed(target, packet, RELIABLE, now);
         }
         true
     }
@@ -1066,6 +1117,25 @@ impl Session {
             return true;
         }
         let held = self.inventories.as_ref().and_then(|i| i.current(conn));
+        if held.is_some_and(|(_, item)| item == crate::inventory::item::SCP1576) {
+            return match self.scp1576.request(conn, payload, held, now) {
+                Ok(None) => true,
+                Ok(Some(crate::scp1576::Request::Start(serial))) => {
+                    self.broadcast_use(serial, true, server, now);
+                    true
+                }
+                Ok(Some(crate::scp1576::Request::Cooldown(serial, remaining))) => {
+                    server.send_packed(
+                        conn,
+                        &crate::scp1576::cooldown_message(serial, remaining),
+                        RELIABLE,
+                        now,
+                    );
+                    true
+                }
+                Err(_) => false,
+            };
+        }
         let transition = match self.medicines.request(conn, payload, held, now) {
             Ok(t) => t,
             Err(_) => return false,
@@ -1182,6 +1252,100 @@ impl Session {
         }
     }
 
+    /// One `Scp1576Item` event: the effect at the end of the use, or the stop with its
+    /// cooldown message.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_scp1576_event(
+        &mut self,
+        event: crate::scp1576::Event,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+        simulation_now: f64,
+    ) {
+        match event {
+            crate::scp1576::Event::Transmitting(conn) => {
+                // `ServerOnUsingCompleted`: `Effect.ServerSetState(1, 32f)`.
+                self.effects.set_state(
+                    conn,
+                    Status::Scp1576,
+                    1,
+                    crate::scp1576::EFFECT_DURATION,
+                    simulation_now,
+                    players,
+                    world,
+                );
+            }
+            crate::scp1576::Event::Stop(conn, serial) => {
+                // `Scp1576Item.ServerStopTransmitting`.
+                self.effects.disable(conn, Status::Scp1576, players, world);
+                self.scp1576.start_cooldown(serial, now);
+                self.broadcast_use(serial, false, server, now);
+                if conn != HOST_CONNECTION && server.is_ready(conn) {
+                    server.send_packed(
+                        conn,
+                        &crate::scp1576::cooldown_message(serial, crate::scp1576::USE_COOLDOWN),
+                        RELIABLE,
+                        now,
+                    );
+                }
+            }
+        }
+    }
+
+    /// `Scp1576Item.OnHolstered` when the item leaves the hands for good (role change, death):
+    /// the running use stops with its cooldown message.
+    fn reset_scp1576(
+        &mut self,
+        conn: ConnectionId,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        if let Some(event) = self.scp1576.reset(conn) {
+            self.apply_scp1576_event(event, players, world, server, now, self.simulation_now);
+        }
+    }
+
+    /// `Scp1576Item.Update` (`UsableItemsController.Update` plus `EquipUpdate`), the effect's
+    /// intensity and `Scp1576Item.RevalidateReceivers`, every frame.
+    fn update_scp1576(
+        &mut self,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+        simulation_now: f64,
+    ) {
+        let held: HashMap<ConnectionId, (u16, i32)> = self
+            .order
+            .iter()
+            .filter_map(|&c| Some((c, self.inventories.as_ref()?.current(c)?)))
+            .collect();
+        for event in self.scp1576.advance(&held, now) {
+            self.apply_scp1576_event(event, players, world, server, now, simulation_now);
+        }
+        // `Scp1576.OnEffectUpdate`: the intensity is the truncated TimeLeft.
+        self.effects
+            .follow_remaining_time(Status::Scp1576, simulation_now, players, world);
+        let mut hubs = Vec::with_capacity(self.order.len());
+        for &conn in &self.order {
+            let Some(role) = self.roles.get(&conn) else {
+                continue;
+            };
+            hubs.push(crate::scp1576::Hub {
+                conn,
+                alive: role.is_alive(),
+                fpc: crate::roles::is_fpc(role.role),
+                position: role.position,
+                transmitting: self.effects.active(conn, Status::Scp1576, simulation_now),
+            });
+        }
+        self.scp1576.revalidate(&hubs);
+    }
+
     /// `server_tickrate`: positions go out at this rate, between 10 and 60 per second.
     pub fn set_tickrate(&mut self, tickrate: u32) {
         self.send_rate = 1.0 / tickrate.clamp(10, 60) as f64;
@@ -1282,6 +1446,7 @@ impl Session {
         self.disarming.forget(conn);
         self.searches.forget(conn);
         self.medicines.reset(conn);
+        self.scp1576.reset(conn);
         self.effects.forget(conn);
         self.rooms.forget(conn);
         self.grenades.held.remove(&conn);
@@ -1304,6 +1469,7 @@ impl Session {
         self.nicknames.remove(&conn);
         self.admin_flags.remove(&conn);
         self.mute_flags.remove(&conn);
+        self.remove_intercom_override(conn);
         self.noclip_permitted.remove(&conn);
         self.death_screens.remove(&conn);
         self.health.remove(&conn);
@@ -1868,6 +2034,7 @@ impl Session {
             simulation_now,
             simulation_dt as f32,
         );
+        self.update_scp1576(players, world, server, now, simulation_now);
         self.update_cola(players, world, server, now, simulation_now);
         let wall_dt = self
             .last_update
@@ -2044,6 +2211,7 @@ impl Session {
         self.disarming.release(conn);
         self.searches.cancel(conn, world, server, now);
         self.reset_medicine(conn, players, world, server, now);
+        self.reset_scp1576(conn, players, world, server, now);
         self.reset_throw(conn, players, world, server, now);
         self.effects.reset(conn, players, world);
         if r == role::SPECTATOR
@@ -2516,6 +2684,7 @@ impl Session {
             self.ragdolls_alive.push((net_id, now));
         }
         self.reset_medicine(victim, players, world, server, now);
+        self.reset_scp1576(victim, players, world, server, now);
         if let Some(inv) = &mut self.inventories
             && state.position.iter().all(|v| v.is_finite())
         {

@@ -229,6 +229,14 @@ pub const CLIENT: &[&str] = &[
     "Dot.OverwatchCommand",
 ];
 
+/// "Done! The request affected N player(s)" that most Remote Admin commands reply with.
+pub(super) fn affected(n: usize) -> String {
+    format!(
+        "Done! The request affected {n} player{}",
+        if n == 1 { "!" } else { "s!" }
+    )
+}
+
 /// Every ported command.
 pub fn all() -> Vec<Entry> {
     let mut out = Vec::new();
