@@ -6,7 +6,7 @@
 //! Not ported yet: `DisarmCommand`/`ReleaseCommand` (admin custody without a disarmer),
 //! `EffectCommand`, `ClearEffectsCommand`, `ForceEquipCommand`, `RemoveItemCommand`,
 //! `PlayerInventoryCommand`, `CustomKeycardCommand`, `GiveLoadoutCommand`,
-//! `SetMaxHealthCommand`, name and size commands.
+//! name and size commands.
 
 use sl_admin::logs::{LogType, Module};
 use sl_admin::permissions::perm;
@@ -50,6 +50,94 @@ pub fn commands() -> Vec<Entry> {
                 set_health,
             )
             .aliases(&["sethealth", "sethp"])
+            .usage(&["%player%", "Amount"]),
+        ),
+        Entry::new(
+            "PocketDimensionCommand",
+            CommandDef::new(
+                "pocketdimension",
+                "Banishes yourself to the pocket dimension.",
+                pocket_dimension,
+            )
+            .aliases(&["pocketdim", "shadowrealm", "pd"]),
+        ),
+        Entry::new(
+            "ForceEquipCommand",
+            CommandDef::new(
+                "forceequip",
+                "Forces player to equip item of provided type (if any exists in the inventory).",
+                force_equip,
+            )
+            .aliases(&["fequip", "forceeq"])
+            .usage(&["%player%", "%item%"]),
+        ),
+        Entry::new(
+            "RemoveItemCommand",
+            CommandDef::new(
+                "removeitem",
+                "Remove the specified item from the player(s) inventory.",
+                remove_item,
+            )
+            .usage(&["%player%", "%item%"]),
+        ),
+        Entry::new(
+            "PlayerInventoryCommand",
+            CommandDef::new(
+                "playerinventory",
+                "Displays players inventory.",
+                player_inventory,
+            )
+            .aliases(&["playerinv", "pinv", "pinventory"])
+            .usage(&["%player%"]),
+        ),
+        Entry::new(
+            "PocketDimensionDebug",
+            CommandDef::new(
+                "pddebug",
+                "If true SCP-106s Pocket Dimension has 100% chance for you to escape.",
+                pocket_dimension_debug,
+            )
+            .aliases(&["106debug"])
+            .usage(&["enable/disable (Leave blank for toggle)"]),
+        ),
+        Entry::new(
+            "ExecuteAsCommand",
+            CommandDef::new(
+                "executeas",
+                "Runs a command as another player.",
+                execute_as,
+            )
+            .aliases(&["runas"])
+            .usage(&["%player%", "Command"]),
+        ),
+        Entry::new(
+            "EffectCommand",
+            CommandDef::new(
+                "effect",
+                "Applies a status effect to player(s).",
+                effect,
+            )
+            .aliases(&["pfx"])
+            .usage(&["EffectName", "Intensity", "Duration", "%player%"]),
+        ),
+        Entry::new(
+            "ClearEffectsCommand",
+            CommandDef::new(
+                "cleareffects",
+                "Clears all status effects from the specified player(s).",
+                clear_effects,
+            )
+            .aliases(&["cfx", "clearfx"])
+            .usage(&["%player%"]),
+        ),
+        Entry::new(
+            "SetMaxHealthCommand",
+            CommandDef::new(
+                "maxhp",
+                "Sets the player(s) maximum health to the specified amount.",
+                set_max_health,
+            )
+            .aliases(&["setmaxhealth", "setmaxhp"])
             .usage(&["%player%", "Amount"]),
         ),
         Entry::new(
@@ -109,6 +197,16 @@ pub fn commands() -> Vec<Entry> {
                 bring,
             )
             .usage(&["%player%"]),
+        ),
+        Entry::new(
+            "RoomTPCommand",
+            CommandDef::new(
+                "roomtp",
+                "Teleports you to a room.",
+                room_tp,
+            )
+            .aliases(&["rtp", "ridtp"])
+            .usage(&["RoomID"]),
         ),
         Entry::new(
             "GotoCommand",
@@ -490,6 +588,393 @@ fn set_health(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
             ctx.log_name(sender),
             if names.len() == 1 { " " } else { "s " },
             names.join(", ")
+        );
+        game_changing(ctx, &text);
+    }
+    (true, affected(names.len()))
+}
+
+/// `PocketDimensionCommand`: the sender's own trip into the pocket dimension.
+fn pocket_dimension(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if ctx.players.host().is_none() {
+        return (false, "You are not connected to a local server.".to_owned());
+    }
+    if let Err(e) = ctx.check_permission(sender, perm::PLAYERS_MANAGEMENT) {
+        return (false, e);
+    }
+    if !ctx.session.round_started() {
+        return (
+            false,
+            "Please start round before using this command.".to_owned(),
+        );
+    }
+    let Sender::Player(conn) = sender else {
+        return (false, "Only players can run this command.".to_owned());
+    };
+    let text = format!(
+        "{} teleported to the Pocket Dimension.",
+        ctx.log_name(sender)
+    );
+    game_changing(ctx, &text);
+    ctx.session.set_effect(
+        *conn,
+        crate::effects::Effect::PocketCorroding,
+        1,
+        0.0,
+        ctx.now,
+        ctx.players,
+        ctx.world,
+    );
+    (
+        true,
+        "You banished yourself to the Pocket Dimension!".to_owned(),
+    )
+}
+
+/// The first `ItemType` number in a `1.2.3` list, when the schema defines it.
+fn parse_item_type(ctx: &Ctx, text: &str) -> Option<i32> {
+    let first = text.split('.').next().unwrap_or(text);
+    let value = first.parse::<i32>().ok()?;
+    ctx.schema
+        .enum_name("ItemType", i64::from(value))
+        .map(|_| value)
+}
+
+/// `ForceEquipCommand`: without an item it holsters, and holstering never counts as affected.
+fn force_equip(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::GIVING_ITEMS) {
+        return (false, e);
+    }
+    if args.is_empty() {
+        return not_enough("forceequip", 1);
+    }
+    let t = targets::process(ctx, args, 0, false);
+    let item = t
+        .rest
+        .as_ref()
+        .and_then(|rest| rest.first())
+        .and_then(|text| parse_item_type(ctx, text));
+    let mut affected_players = 0;
+    for target in t.players {
+        let equipped = match item {
+            None => {
+                if ctx.session.inventory_current(target) == 0 {
+                    false
+                } else {
+                    ctx.session
+                        .select_inventory_item(target, 0, ctx.players, ctx.world);
+                    false
+                }
+            }
+            Some(item) => {
+                let found = ctx
+                    .session
+                    .inventory_items(target)
+                    .into_iter()
+                    .find(|(_, item_type)| *item_type == item)
+                    .map(|(serial, _)| serial);
+                if let Some(serial) = found {
+                    ctx.session
+                        .select_inventory_item(target, serial, ctx.players, ctx.world);
+                    true
+                } else {
+                    false
+                }
+            }
+        };
+        if equipped {
+            affected_players += 1;
+        }
+    }
+    (true, affected(affected_players))
+}
+
+/// `RemoveItemCommand`: each listed `ItemType`, one per player, or an ammo drop's amount.
+fn remove_item(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::GIVING_ITEMS) {
+        return (false, e);
+    }
+    if args.len() < 2 {
+        return not_enough("removeitem", 2);
+    }
+    let t = targets::process(ctx, args, 0, false);
+    let Some(rest) = t.rest.as_ref().filter(|rest| !rest.is_empty()) else {
+        return (false, "You must specify item(s) to give.".to_owned());
+    };
+    let items: Vec<i32> = rest
+        .first()
+        .map(|text| {
+            text.split('.')
+                .filter_map(|part| parse_item_type(ctx, part))
+                .collect()
+        })
+        .unwrap_or_default();
+    if items.is_empty() {
+        return (false, "You didn't input any items.".to_owned());
+    }
+    let mut affected_players = 0;
+    for target in t.players {
+        for &item in &items {
+            if ctx
+                .session
+                .remove_inventory_item(target, item, ctx.players, ctx.world)
+            {
+                let name = ctx
+                    .schema
+                    .enum_name("ItemType", i64::from(item))
+                    .unwrap_or("None");
+                let text = format!(
+                    "{} removed item {name} from {}.",
+                    ctx.log_name(sender),
+                    ctx.logged_name(target)
+                );
+                game_changing(ctx, &text);
+            }
+        }
+        affected_players += 1;
+    }
+    (true, affected(affected_players))
+}
+
+/// `PlayerInventoryCommand`: the item types of each target, by their `ItemType` names.
+fn player_inventory(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::PLAYERS_MANAGEMENT) {
+        return (false, e);
+    }
+    if args.is_empty() {
+        return not_enough("playerinventory", 1);
+    }
+    let t = targets::process(ctx, args, 0, false);
+    if t.players.is_empty() {
+        return (
+            false,
+            format!("Cannot find player with id or name: {}", args[0]),
+        );
+    }
+    let mut out = String::new();
+    for target in t.players {
+        let name = ctx.logged_name(target);
+        let text = format!(
+            "{} displayed the inventory of player {name}.",
+            ctx.log_name(sender)
+        );
+        ctx.server_log(Module::DataAccess, &text, LogType::RemoteAdminActivityMisc);
+        out.push_str(&format!("Inventory of {name}:"));
+        if let Some(inv) = ctx.session.inventories() {
+            for (_, item) in inv.items(target) {
+                let item_name = ctx
+                    .schema
+                    .enum_name("ItemType", i64::from(item))
+                    .unwrap_or("None");
+                out.push_str(&format!("\n - {item_name}"));
+            }
+        }
+        out.push('\n');
+    }
+    (true, out.trim().to_owned())
+}
+
+/// `PocketDimensionDebug`: an unrecognized option falls through to the toggle.
+fn pocket_dimension_debug(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::ROUND_EVENTS) {
+        return (false, e);
+    }
+    if let Some(arg) = args.first() {
+        match arg.to_lowercase().as_str() {
+            "1" | "true" | "enable" | "on" => {
+                ctx.session.set_pocket_dimension_debug(true);
+                return (true, "Pocket Dimension debug set to enabled!".to_owned());
+            }
+            "0" | "false" | "disable" | "off" => {
+                ctx.session.set_pocket_dimension_debug(false);
+                return (true, "Pocket Dimension debug set to disabled!".to_owned());
+            }
+            _ => {}
+        }
+    }
+    let debug = ctx.session.toggle_pocket_dimension_debug();
+    (
+        true,
+        format!(
+            "Pocket Dimension debug is now {}",
+            if debug { "enabled!" } else { "disabled!" }
+        ),
+    )
+}
+
+/// `ExecuteAsCommand`: runs the rest of the line as the target player, whose permissions are
+/// cut down to the sender's for the duration of the command.
+fn execute_as(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::EXECUTE_AS) {
+        return (false, e);
+    }
+    if args.is_empty() {
+        return (
+            false,
+            format!(
+                "You must specify the players and the command to run!
+Usage: executeas {}",
+                def_of("executeas").display_usage()
+            ),
+        );
+    }
+    let t = targets::process(ctx, args, 0, false);
+    let text = t.rest.map(|rest| rest.join(" ")).unwrap_or_default();
+    let mask = ctx.permissions(sender);
+    let mut affected_players = 0;
+    for target in t.players {
+        let old = ctx.roles.get(target).map_or(0, |p| p.permissions);
+        let text_log = format!(
+            "{} executed the command {text} as {}",
+            ctx.log_name(sender),
+            ctx.logged_name(target)
+        );
+        ctx.server_log(
+            Module::Administrative,
+            &text_log,
+            LogType::RemoteAdminActivityMisc,
+        );
+        if let Some(p) = ctx.roles.get_mut(target) {
+            p.permissions &= mask;
+        }
+        crate::admin::execute_command(ctx, &Sender::Player(target), &text);
+        if let Some(p) = ctx.roles.get_mut(target) {
+            p.permissions = old;
+        }
+        affected_players += 1;
+    }
+    (true, affected(affected_players))
+}
+
+/// `EffectCommand`: the name is the effect's GameObject name prefix.
+fn effect(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::EFFECTS) {
+        return (false, e);
+    }
+    if args.len() < 4 {
+        return not_enough("effect", 4);
+    }
+    let Ok(intensity) = args[1].parse::<u8>() else {
+        return (
+            false,
+            format!(
+                "Effect intensity must be a byte value between 0-255.
+Usage: effect {}'",
+                def_of("effect").display_usage()
+            ),
+        );
+    };
+    let Some(duration) = crate::admin::text::parse_float(args[2]) else {
+        return (
+            false,
+            format!(
+                "Effect duration must be a valid float value.
+Usage: effect {}'",
+                def_of("effect").display_usage()
+            ),
+        );
+    };
+    let t = targets::process(ctx, args, 3, false);
+    if t.players.is_empty() {
+        return (
+            false,
+            "Couldn't find any player(s) using the specified arguments.".to_owned(),
+        );
+    }
+    let name = args[0];
+    let Some(effect) = crate::effects::by_name(name) else {
+        return (true, affected(0));
+    };
+    let mut applied = 0;
+    for target in t.players {
+        ctx.session.set_effect(
+            target,
+            effect,
+            intensity,
+            duration,
+            ctx.now,
+            ctx.players,
+            ctx.world,
+        );
+        let text = format!(
+            "{} applied a status effect {name} for player {}. Intensity: {intensity} - Duration: {}.",
+            ctx.log_name(sender),
+            ctx.logged_name(target),
+            crate::admin::text::format_float(duration)
+        );
+        game_changing(ctx, &text);
+        applied += 1;
+    }
+    (true, affected(applied))
+}
+
+/// `ClearEffectsCommand`: every effect's intensity goes to 0.
+fn clear_effects(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::EFFECTS) {
+        return (false, e);
+    }
+    if args.is_empty() {
+        return (
+            false,
+            "To execute this command provide at least 1 arguments!
+Usage: cleareffects %player%"
+                .to_owned(),
+        );
+    }
+    let t = targets::process(ctx, args, 0, false);
+    let mut cleared = 0;
+    for target in t.players {
+        ctx.session.clear_effects(target, ctx.players, ctx.world);
+        let text = format!(
+            "{} clear all effects for player {}.",
+            ctx.log_name(sender),
+            ctx.logged_name(target)
+        );
+        game_changing(ctx, &text);
+        cleared += 1;
+    }
+    (true, affected(cleared))
+}
+
+/// `SetMaxHealthCommand`: a negative amount restores the role's own maximum.
+fn set_max_health(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::PLAYERS_MANAGEMENT) {
+        return (false, e);
+    }
+    if args.len() < 2 {
+        return not_enough("maxhp", 2);
+    }
+    let t = targets::process(ctx, args, 0, false);
+    let amount = t
+        .rest
+        .as_ref()
+        .and_then(|r| r.first())
+        .and_then(|a| a.parse::<f32>().ok())
+        .unwrap_or(0.0);
+    let mut names = Vec::new();
+    for target in t.players {
+        let value = if amount < 0.0 {
+            let Some(max) = ctx.session.role_max_health(target) else {
+                continue;
+            };
+            max
+        } else {
+            amount
+        };
+        if ctx
+            .session
+            .set_max_health(target, value, ctx.players, ctx.server, ctx.now)
+        {
+            names.push(ctx.logged_name(target));
+        }
+    }
+    if !names.is_empty() {
+        let text = format!(
+            "{} set maximum health of player{}{} to {}.",
+            ctx.log_name(sender),
+            if names.len() == 1 { " " } else { "s " },
+            names.join(", "),
+            crate::admin::text::format_float(amount)
         );
         game_changing(ctx, &text);
     }
@@ -892,9 +1377,132 @@ fn goto(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     )
 }
 
+/// `MapGeneration.RoomName` values, in enum order.
+const ROOM_NAMES: [&str; 42] = [
+    "Unnamed",
+    "LczClassDSpawn",
+    "LczComputerRoom",
+    "LczCheckpointA",
+    "LczCheckpointB",
+    "LczToilets",
+    "LczArmory",
+    "Lcz173",
+    "LczGlassroom",
+    "Lcz330",
+    "Lcz914",
+    "LczGreenhouse",
+    "LczAirlock",
+    "HczCheckpointToEntranceZone",
+    "HczCheckpointA",
+    "HczCheckpointB",
+    "HczWarhead",
+    "Hcz049",
+    "Hcz079",
+    "Hcz096",
+    "Hcz106",
+    "Hcz939",
+    "HczMicroHID",
+    "HczArmory",
+    "HczServers",
+    "HczTesla",
+    "EzCollapsedTunnel",
+    "EzGateA",
+    "EzGateB",
+    "EzRedroom",
+    "EzEvacShelter",
+    "EzIntercom",
+    "EzOfficeStoried",
+    "EzOfficeLarge",
+    "EzOfficeSmall",
+    "Outside",
+    "Pocket",
+    "HczTestroom",
+    "Hcz127",
+    "HczAcroamaticAbatement",
+    "HczWaysideIncinerator",
+    "HczRampTunnel",
+];
+
+/// `Enum.TryParse<RoomName>`: a name (ignoring case) or a number.
+fn parse_room_name(text: &str) -> Option<i32> {
+    if let Ok(value) = text.parse::<i32>() {
+        return Some(value);
+    }
+    ROOM_NAMES
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case(text))
+        .map(|i| i as i32)
+}
+
+/// `RoomTPCommand`: teleports the sender to a room, at its door when it has one.
+fn room_tp(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    let Sender::Player(conn) = sender else {
+        return (false, "Only players can run this command.".to_owned());
+    };
+    if let Err(e) = ctx.check_permission(sender, perm::PLAYERS_MANAGEMENT) {
+        return (false, e);
+    }
+    if args.is_empty() {
+        return not_enough("roomtp", 1);
+    }
+    let Some(name) = parse_room_name(args[0]).filter(|name| *name != 0) else {
+        return (false, "Room not defined.".to_owned());
+    };
+    let doors = ctx.doors.ra_doors(ctx.world);
+    let mut positions = Vec::new();
+    for room in ctx.session.rooms_named(name) {
+        let Some(position) = ctx.session.room_position(room) else {
+            continue;
+        };
+        match doors.iter().find(|door| door.room == Some(room)) {
+            Some(door) => {
+                let (mut x, mut z) = (
+                    position[0] - door.position[0],
+                    position[2] - door.position[2],
+                );
+                let length = (x * x + z * z).sqrt();
+                if length > 0.0 {
+                    x /= length;
+                    z /= length;
+                }
+                positions.push([
+                    door.position[0] + x,
+                    door.position[1] + 1.0,
+                    door.position[2] + z,
+                ]);
+            }
+            None => positions.push([position[0], position[1] + 1.0, position[2]]),
+        }
+    }
+    let Some(&position) = positions.first() else {
+        return (false, "Room couldn't be found.".to_owned());
+    };
+    if !ctx.session.teleport(*conn, position, ctx.server, ctx.now) {
+        return (
+            false,
+            "Your current character role does not support this operation.".to_owned(),
+        );
+    }
+    let text = format!(
+        "{} teleported themself to room {}.",
+        ctx.log_name(sender),
+        args[0]
+    );
+    game_changing(ctx, &text);
+    (true, "You have been teleported.".to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn room_names_parse_like_the_enum() {
+        assert_eq!(parse_room_name("hczwarhead"), Some(16));
+        assert_eq!(parse_room_name("LCZ914"), Some(10));
+        assert_eq!(parse_room_name("42"), Some(42));
+        assert_eq!(parse_room_name("nope"), None);
+    }
 
     #[test]
     fn modes() {

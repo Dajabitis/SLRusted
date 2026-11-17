@@ -193,7 +193,7 @@ Remote Admin работает: панель клиента открываетс�
 - [x] ServerLogs (формат и файлы раундов).
 - [ ] Совместимый ConfigFile для игровых настроек (сейчас `slrusted.toml`), config sharing и hot reload игровых настроек.
 - [x] Вход в RA по паролю (`override_password`), в том числе в офлайн-режиме (с установкой шифрованного канала).
-- [ ] Остальные RA-команды: CASSIE, эффекты, disarm/release, destroy/repair/lockdown дверей, лифты, cleanup, raconfig, intercom, dummies, toys и т.д.
+- [ ] Остальные RA-команды: список слов CASSIE и announce-режимы, эффекты, disarm/release, destroy/repair/lockdown дверей, лифты, raconfig, intercom text/mute, dummies, toys, `giveloadout`, кастомные ключ-карты, `enkey`, `rcon`, `executeas`-смежные и т.д.
 - [ ] Полная интеграция глобальных банов, глобальных бейджей и остальных Central Server флагов.
 - [ ] Регистрация, heartbeat, verification и прочие требуемые клиентские вызовы настоящего Central Server.
 - [ ] Query server: протокол готов в `sl-console`, но к выполнению команд не подключён.

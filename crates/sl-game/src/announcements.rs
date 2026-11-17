@@ -75,6 +75,29 @@ pub fn wave_packet(
     pack(message_id(CASSIE_TTS_PAYLOAD), writer.as_bytes())
 }
 
+/// `CassieTtsPayload` with `Automatic` (or `None`) subtitles: the announcement commands.
+pub fn tts_packet(content: &str, automatic_subtitles: bool, background: bool) -> Vec<u8> {
+    let mut writer = NetworkWriter::new();
+    writer.write_string(Some(content));
+    let mode = u8::from(automatic_subtitles);
+    writer.write_u8(mode + if background { 127 } else { 0 });
+    pack(message_id(CASSIE_TTS_PAYLOAD), writer.as_bytes())
+}
+
+/// `CassieTtsPayload` with `SubtitleMode.Custom`: `cassieadvanced`.
+pub fn custom_tts_packet(content: &str, subtitles: &str, background: bool) -> Vec<u8> {
+    let mut writer = NetworkWriter::new();
+    writer.write_string(Some(content));
+    writer.write_u8(2 + if background { 127 } else { 0 });
+    writer.write_string(Some(subtitles));
+    pack(message_id(CASSIE_TTS_PAYLOAD), writer.as_bytes())
+}
+
+/// `CassieAnnouncementDispatcher.ClearAll`: an empty custom payload silences the clients.
+pub fn clear_packet() -> Vec<u8> {
+    custom_tts_packet("", "", false)
+}
+
 fn ntf_primary(callsign: Option<&str>, scp_count: usize) -> (String, Vec<Part>) {
     let Some(callsign) = callsign else {
         // Native returns null subtitles when the team's naming rule is unavailable.

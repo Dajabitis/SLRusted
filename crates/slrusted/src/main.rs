@@ -462,6 +462,7 @@ fn build_round(
         ));
         owners.insert(owner_key, net_id);
         doors.add(net_id, &o.template, o.world_position, o.world_rotation);
+        doors.set_room(net_id, o.instance);
         elevators.add_door(net_id, &o.template, o.world_position, o.world_rotation);
         if [
             sl_game::warhead::INTERNAL_PANEL,

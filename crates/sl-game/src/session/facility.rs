@@ -1,6 +1,8 @@
 //! Shared registration and room-object interactions.
 
 use super::Session;
+use crate::doors::{Doors, lock};
+use sl_net::server::RELIABLE;
 use sl_net::{ConnectionId, MirrorServer, world::World};
 use sl_proto::ObjectTemplate;
 
@@ -54,8 +56,87 @@ impl Session {
         true
     }
 
+    /// `ReferenceHub.TryGetCurrentRoom`: the room index of the player's position.
+    pub fn current_room(&self, conn: ConnectionId) -> Option<usize> {
+        let role = self.roles.get(&conn)?;
+        self.rooms.room_at(role.position, self.physics.as_ref())
+    }
+
+    /// Every generated room with `RoomIdentifier.Name == name`.
+    pub fn rooms_named(&self, name: i32) -> Vec<usize> {
+        self.rooms.rooms_named(name)
+    }
+
+    pub fn room_position(&self, room: usize) -> Option<[f32; 3]> {
+        self.rooms.room_position(room)
+    }
+
+    pub fn room_has_light(&self, room: usize) -> bool {
+        self.facility.has_light(room)
+    }
+
+    /// `NetworkUtils.SendToAuthenticated`: a message to everyone whose client is ready.
+    pub fn send_to_authenticated(&self, server: &mut MirrorServer, payload: &[u8], now: f64) {
+        for &conn in &self.order {
+            if server.is_ready(conn) {
+                server.send_packed(conn, payload, RELIABLE, now);
+            }
+        }
+    }
+
+    /// `RoomIdentifier.Zone` of a room index.
+    pub fn room_zone(&self, room: usize) -> i32 {
+        self.rooms.room_zone(room)
+    }
+
+    /// `LockdownCommand.Lockdown`: the admin lock on every door in `zone` (all when `None`),
+    /// or its removal.
+    pub fn set_lockdown(
+        &mut self,
+        world: &mut World,
+        doors: &mut Doors,
+        zone: Option<i32>,
+        locked: bool,
+    ) {
+        for door in doors.ra_doors(world) {
+            if zone.is_some_and(|z| door.room.is_none_or(|r| self.rooms.room_zone(r) != z)) {
+                continue;
+            }
+            doors.change_component_lock(
+                world,
+                (door.net_id, door.component),
+                lock::ADMIN_COMMAND,
+                locked,
+            );
+        }
+    }
+
+    /// `LockdownCommand`'s `Timing.CallDelayed(duration, ...)`: a non-zero duration schedules
+    /// the unlock.
+    pub fn schedule_lockdown_unlock(&mut self, zone: Option<i32>, duration: f32, now: f64) {
+        self.lockdown_unlock = (duration != 0.0).then(|| (zone, now + f64::from(duration)));
+    }
+
+    /// The scheduled lockdown unlock, once its time has come.
+    pub fn update_lockdown(&mut self, world: &mut World, doors: &mut Doors, now: f64) {
+        let Some((zone, at)) = self.lockdown_unlock else {
+            return;
+        };
+        if now < at {
+            return;
+        }
+        self.lockdown_unlock = None;
+        self.set_lockdown(world, doors, zone, false);
+    }
+
     pub fn blackout(&mut self, room: Option<usize>, seconds: f32, world: &mut World) -> usize {
         self.facility.blackout(&self.schema, world, room, seconds)
+    }
+
+    /// `OverchargeCommand`: flickers every room light in `zone` (all rooms when `None`).
+    pub fn overcharge(&mut self, world: &mut World, zone: Option<i32>, seconds: f32) -> usize {
+        self.facility
+            .blackout_zone(&self.schema, world, &self.rooms, zone, seconds)
     }
 
     pub fn set_room_color(&mut self, room: Option<usize>, color: [f32; 4], world: &mut World) {

@@ -19,6 +19,34 @@ impl Session {
         self.deadman.set_force_countdown(force);
     }
 
+    /// `DeadmanSwitch.ForceCountdownToggle`.
+    pub fn deadman_force_countdown(&self) -> bool {
+        self.deadman.force_countdown()
+    }
+
+    /// `DeadmanSwitch.ForceCountdownToggle = !ForceCountdownToggle`: turning it off resets the
+    /// countdown and tells the clients the sequence is no longer active.
+    pub fn toggle_deadman_force_countdown(&mut self, server: &mut MirrorServer, now: f64) -> bool {
+        let force = !self.deadman.force_countdown();
+        self.deadman.set_force_countdown(force);
+        if !force {
+            for &conn in &self.order {
+                self.sync_deadman_to(conn, server, now);
+            }
+        }
+        force
+    }
+
+    /// `DeadmanSwitch.CountdownTimeLeft`.
+    pub fn deadman_countdown(&self) -> f64 {
+        self.deadman.countdown()
+    }
+
+    /// `DeadmanSwitch.CountdownTimeLeft = value`.
+    pub fn set_deadman_countdown(&mut self, seconds: f64) {
+        self.deadman.set_countdown(seconds);
+    }
+
     pub fn configure_deadman(&mut self, enabled: bool, activation_time: f64) {
         self.config.dms_enabled = enabled;
         self.config.dms_activation_time = activation_time;
@@ -61,9 +89,21 @@ impl Session {
                     .is_some_and(crate::warhead::Warhead::detonated),
             },
         );
-        if !start {
+        if !start || !self.initiate_deadman(players, world, server, now) {
             return Vec::new();
         }
+        vec!["Deadman's Switch activated".into()]
+    }
+
+    /// `DeadmanSwitch.InitiateProtocol`: starts the warhead's deadman sequence, heals the SCPs
+    /// by the activation amount and syncs the sequence state.
+    pub fn initiate_deadman(
+        &mut self,
+        players: &crate::players::Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
         let already_started = self
             .warhead
             .as_ref()
@@ -73,7 +113,7 @@ impl Session {
             .as_mut()
             .is_some_and(|w| w.start_deadman(&self.schema, world, now));
         if !self.deadman.activate(allowed) {
-            return Vec::new();
+            return false;
         }
         for (&conn, state) in &self.roles {
             if already_started {
@@ -92,7 +132,7 @@ impl Session {
         for &conn in &self.order {
             self.sync_deadman_to(conn, server, now);
         }
-        vec!["Deadman's Switch activated".into()]
+        true
     }
 
     /// Sends current sequence state to a newly ready player.

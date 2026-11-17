@@ -94,6 +94,16 @@ impl Session {
         true
     }
 
+    /// `PocketDimensionTeleport.DebugBool = ...` from `pddebug`.
+    pub fn set_pocket_dimension_debug(&mut self, debug: bool) {
+        self.pocket_dimension.set_debug(debug);
+    }
+
+    /// The toggle half of `pddebug`.
+    pub fn toggle_pocket_dimension_debug(&mut self) -> bool {
+        self.pocket_dimension.toggle_debug()
+    }
+
     /// Process one trigger enter after checking the victim's role and active time.
     #[allow(clippy::too_many_arguments)]
     pub fn pocket_dimension_trigger(
@@ -181,7 +191,8 @@ impl Session {
             {
                 continue;
             }
-            self.pocket_dimension_trigger(victim, teleport_id, false, players, world, server, now);
+            let debug = self.pocket_dimension.debug();
+            self.pocket_dimension_trigger(victim, teleport_id, debug, players, world, server, now);
         }
         for (victim, amount) in self.pocket_dimension.take_damage_ticks(now) {
             let (outcome, actual) = self.deal_damage(

@@ -68,6 +68,8 @@ pub struct PocketDimension {
     items: HashMap<u32, PocketItem>,
     inside: HashSet<(ConnectionId, u32)>,
     exit_count: usize,
+    /// `PocketDimensionTeleport.DebugBool`: every teleport lets the captive out.
+    debug: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,6 +105,21 @@ impl PocketDimension {
     pub fn remove_teleport(&mut self, net_id: u32) {
         self.teleports.remove(&net_id);
         self.randomize_exits();
+    }
+
+    /// `PocketDimensionTeleport.DebugBool`.
+    pub fn debug(&self) -> bool {
+        self.debug
+    }
+
+    pub fn set_debug(&mut self, debug: bool) {
+        self.debug = debug;
+    }
+
+    /// `DebugBool = !DebugBool`, returning the new value.
+    pub fn toggle_debug(&mut self) -> bool {
+        self.debug = !self.debug;
+        self.debug
     }
 
     fn randomize_exits(&mut self) {
@@ -269,6 +286,32 @@ impl PocketDimension {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_mode_turns_every_teleport_into_an_exit() {
+        let mut pd = PocketDimension::new(1);
+        pd.add_teleport(1, [0.0; 3], 1.0);
+        pd.add_teleport(2, [5.0, 0.0, 0.0], 1.0);
+        let killer_id = [1, 2]
+            .into_iter()
+            .find(|id| pd.teleports[id].kind == TeleportType::Killer)
+            .unwrap();
+        assert!(!pd.debug());
+        assert_eq!(
+            pd.trigger(killer_id, false, pd.debug()),
+            Some(TriggerAction::Kill)
+        );
+        assert!(pd.toggle_debug());
+        assert_eq!(
+            pd.trigger(killer_id, false, pd.debug()),
+            Some(TriggerAction::Exit)
+        );
+        pd.set_debug(false);
+        assert_eq!(
+            pd.trigger(killer_id, false, pd.debug()),
+            Some(TriggerAction::Kill)
+        );
+    }
 
     #[test]
     fn exits_are_selected_and_killers_switch_when_warhead_detonates() {

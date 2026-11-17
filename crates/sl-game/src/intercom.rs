@@ -94,6 +94,19 @@ impl Intercom {
         }
     }
 
+    /// `Intercom.State` setter: `Cooldown` restarts the cooldown timer (zero for a speaker in
+    /// bypass mode); the other states only change the synced value.
+    pub fn set_state(&mut self, state: State, now: f64, bypass: bool) {
+        if state == State::Cooldown {
+            self.next_time = if bypass {
+                0.0
+            } else {
+                now + f64::from(self.cooldown_time)
+            };
+        }
+        self.state = state;
+    }
+
     pub fn permits(&self, conn: ConnectionId, bypass: bool) -> bool {
         bypass || (self.state == State::InUse && self.speaker == Some(conn))
     }
@@ -102,6 +115,19 @@ impl Intercom {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setting_cooldown_restarts_the_timer_unless_bypassing() {
+        let mut intercom = Intercom::default();
+        intercom.configure(2.0, 0.2, 5.0, 10.0);
+        intercom.set_state(State::Cooldown, 3.0, false);
+        assert_eq!(intercom.next_time, 13.0);
+        intercom.set_state(State::Ready, 4.0, false);
+        assert_eq!(intercom.state, State::Ready);
+        assert_eq!(intercom.next_time, 13.0);
+        intercom.set_state(State::Cooldown, 5.0, true);
+        assert_eq!(intercom.next_time, 0.0);
+    }
 
     #[test]
     fn intercom_waits_for_wakeup_then_sustain_and_cooldown() {

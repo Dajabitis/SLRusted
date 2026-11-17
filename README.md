@@ -284,8 +284,13 @@ Remote Admin commands: `ban`, `offlineban` (`oban`), `unban`, `mute`, `unmute`, 
 `forceclass`), `give`, `strip`, `heal`, `hp`, `kill`, `god`, `noclip`, `bypass`, `overwatch`,
 `bring`, `goto`, `roundlock`, `lobbylock`, `roundtime`, `forcestart`, `roundrestart`,
 `warhead` (`detonate`, `cancel`, `instant`, `settime`, `lock`, `enable`, `disable`, `status`),
-`SERVER_EVENT`, `decontamination` (`force`, `enable`, `disable`, `status`), `broadcast`,
-`playerbroadcast`, `clearbroadcasts`, `open`, `close`, `lock`, `unlock`, `doorslist`, `doortp`,
+`SERVER_EVENT`, `decontamination` (`force`, `enable`, `disable`, `status`), `overcharge`
+(`flicker`, `blackout`), `intercom-reset`, `intercom-timeout`, `changecolor`, `cassie`,
+`cassie_silent`, `cassieadvanced`, `clearcassie`, `maxhp` (`setmaxhealth`), `roomtp`, `ping`,
+`wiki`, `deadmanswitch` (`dms`: `force`, `get`, `set`, `toggle`), `pddebug`, `cleanup`
+(`blood`, `bulletholes`, `corpses`, `items`), `playerinventory` (`pinv`), `forceequip`,
+`removeitem`, `pocketdimension` (`pd`), `broadcast`, `playerbroadcast`, `clearbroadcasts`,
+`open`, `close`, `lock`, `unlock`, `doorslist`, `doortp`,
 `wave spawn`, `help`, `players`, `perm`, `hidetag`, `showtag`, `globaltag`, `nextround`,
 `restartnextround`, `stopnextround` (with a redirect port), `softrestart`, `quit`, `uptime`,
 `tps`, `buildinfo`, `config reload`, `srvcfg`, `contact`, `echo`, `noop`, `hello`. Server
@@ -305,10 +310,11 @@ is the only way into the panel, and it also sets up the player's encrypted chann
 Under LocalAdmin the server talks the TcpConsole protocol (`-console<port>`, `-port<port>`,
 `-heartbeat`, `-appdatapath`), so `LocalAdmin.exe` can start it in place of `SCPSL.exe`.
 
-Not yet: CASSIE, effects, disarm/release, destroying and repairing doors, lockdown, elevators,
-cleanup, `raconfig`, intercom, dummies and toys commands, `wave list/set/pause/debug` and
-forced wave spawns, the Query server (protocol in `sl-console`, not wired to commands),
-global badges and bans, config sharing, and the game's `config_gameplay.txt` (settings are in
+Not yet: the CASSIE word list and custom announcements, effects, disarm/release, destroying and
+repairing doors, lockdown, elevators, `raconfig`, intercom text and mute, dummies and toys,
+loadouts (`giveloadout`) and custom keycards, `enkey`, `rcon`, `wave list/set/pause/debug` and
+forced wave spawns, the Query server (protocol in `sl-console`, not wired to commands), global
+badges and bans, config sharing, and the game's `config_gameplay.txt` (settings are in
 `slrusted.toml`).
 
 ## Oracle plugin

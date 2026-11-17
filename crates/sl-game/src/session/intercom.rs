@@ -102,18 +102,29 @@ impl IntercomRuntime {
             Transition::None if self.initialized => return,
             Transition::None => {}
             Transition::StartClip | Transition::EndClip => {
-                let mut payload = NetworkWriter::new();
-                payload.write_bool(transition == Transition::StartClip);
-                let call = RemoteCall {
-                    net_id: self.net_id,
-                    component_index: self.component as u8,
-                    function_hash: function_hash(PLAY_CLIP),
-                    payload: payload.into_bytes(),
-                };
-                world.send_rpc(server, call, true, RELIABLE, now);
+                self.play_clip(transition == Transition::StartClip, world, server, now);
             }
             Transition::BeginUsage(_) => {}
         }
+        self.sync(schema, world);
+        self.initialized = true;
+    }
+
+    /// `Intercom.RpcPlayClip`: tell the clients to start or end the intercom clip.
+    fn play_clip(&self, play: bool, world: &mut World, server: &mut MirrorServer, now: f64) {
+        let mut payload = NetworkWriter::new();
+        payload.write_bool(play);
+        let call = RemoteCall {
+            net_id: self.net_id,
+            component_index: self.component as u8,
+            function_hash: function_hash(PLAY_CLIP),
+            payload: payload.into_bytes(),
+        };
+        world.send_rpc(server, call, true, RELIABLE, now);
+    }
+
+    /// The `_state` and `_nextTime` SyncVars.
+    fn sync(&self, schema: &Schema, world: &mut World) {
         if let Some(object) = world.get_mut(self.net_id) {
             let _ = set_sync_var(
                 schema,
@@ -132,11 +143,28 @@ impl IntercomRuntime {
                 json!(self.machine.next_time),
             );
         }
-        self.initialized = true;
     }
 
     pub fn state(&self) -> State {
         self.machine.state
+    }
+
+    /// `Intercom.State = state`: plays the end clip on a cooldown and syncs the new state.
+    pub fn set_state(
+        &mut self,
+        state: State,
+        schema: &Schema,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+        bypass: bool,
+    ) {
+        if state == State::Cooldown {
+            self.play_clip(false, world, server, now);
+        }
+        self.machine.set_state(state, now, bypass);
+        self.sync(schema, world);
+        self.initialized = true;
     }
 }
 
@@ -163,6 +191,33 @@ impl super::Session {
             .collect();
         if let Some(intercom) = &mut self.intercom {
             intercom.update(&self.schema, world, server, &self.voice, &candidates, now);
+        }
+    }
+
+    /// `Intercom.State` (or `NotFound` when the scene has no intercom).
+    pub fn intercom_state(&self) -> State {
+        self.intercom
+            .as_ref()
+            .map_or(State::NotFound, |intercom| intercom.state())
+    }
+
+    /// `Intercom.State = state`, with the cooldown bypass of the current speaker.
+    pub fn intercom_set_state(
+        &mut self,
+        state: State,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let bypass = self
+            .intercom
+            .as_ref()
+            .and_then(|intercom| intercom.speaker())
+            .is_some_and(|conn| {
+                self.has_admin_flag(conn, crate::session::admin::admin_flag::BYPASS_MODE)
+            });
+        if let Some(intercom) = &mut self.intercom {
+            intercom.set_state(state, &self.schema, world, server, now, bypass);
         }
     }
 

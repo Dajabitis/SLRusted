@@ -95,6 +95,18 @@ pub fn commands() -> Vec<Entry> {
             ),
         ),
         Entry::new(
+            "PingCommand",
+            CommandDef::new("ping", "Pong!", ping),
+        ),
+        Entry::new(
+            "WikiCommand",
+            CommandDef::new(
+                "wiki",
+                "Opens RA help page on the game wiki.",
+                wiki,
+            ),
+        ),
+        Entry::new(
             "EchoCommand",
             CommandDef::new("echo", "Echoes the input back to the sender.", echo).hidden(),
         ),
@@ -501,6 +513,60 @@ fn tps(_: &[&str], _: &Sender, ctx: &mut Ctx) -> Outcome {
         true,
         format!("TPS: {}/{}", ctx.info.tps.round(), ctx.info.tickrate),
     )
+}
+
+/// `LiteNetLib4MirrorServer.Peers[id].Ping * 2`: the round trip time in whole milliseconds.
+fn ping_ms(rtt: Option<f64>) -> i64 {
+    // LiteNetLib's `Ping` is half the round trip.
+    (rtt.unwrap_or(0.0) * 500.0).trunc() as i64 * 2
+}
+
+/// `PingCommand`: your ping, or (with `PlayersManagement`) another player's.
+fn ping(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    match args.len() {
+        0 => {
+            let Sender::Player(conn) = sender else {
+                return (
+                    false,
+                    "This command is only available for players!".to_owned(),
+                );
+            };
+            if *conn == 0 {
+                return (
+                    false,
+                    "This command is not available for the host!".to_owned(),
+                );
+            }
+            (
+                true,
+                format!("Your ping: {}ms", ping_ms(ctx.server.rtt(*conn))),
+            )
+        }
+        1 => {
+            if let Err(e) = ctx.check_permission(sender, perm::PLAYERS_MANAGEMENT) {
+                return (false, e);
+            }
+            let Ok(id) = args[0].parse::<i32>() else {
+                return (false, "Invalid player id!".to_owned());
+            };
+            let Some(conn) = ctx.by_player_id(id) else {
+                return (false, "Invalid player id!".to_owned());
+            };
+            if conn == 0 {
+                return (
+                    false,
+                    "This command is not available for the host!".to_owned(),
+                );
+            }
+            (true, format!("Ping: {}ms", ping_ms(ctx.server.rtt(conn))))
+        }
+        _ => (false, "Too many arguments! (expected 0 or 1)".to_owned()),
+    }
+}
+
+/// `WikiCommand`: the client opens the page itself.
+fn wiki(_: &[&str], _: &Sender, _: &mut Ctx) -> Outcome {
+    (true, "Wiki page has been opened.".to_owned())
 }
 
 /// `EchoCommand`: Remote Admin users only.
@@ -1004,5 +1070,11 @@ mod tests {
     #[test]
     fn config_has_reload() {
         assert!(config_subcommands().get("rld").is_some());
+    }
+    #[test]
+    fn ping_is_the_round_trip_in_milliseconds() {
+        assert_eq!(ping_ms(None), 0);
+        assert_eq!(ping_ms(Some(0.0125)), 12);
+        assert_eq!(ping_ms(Some(0.0126)), 12);
     }
 }

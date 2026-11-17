@@ -10,14 +10,17 @@
 
 use sl_admin::logs::{LogType, Module};
 use sl_admin::permissions::perm;
+use sl_net::server::RELIABLE;
 
 use super::Entry;
 use crate::admin::command::{CommandDef, Outcome, Registry};
-use crate::admin::text::format_arguments;
+use crate::admin::text::{format_arguments, format_float_fixed, parse_float};
 use crate::admin::{Ctx, Sender, broadcast, targets};
 use crate::decontamination::Status;
 use crate::doors::{DoorInfo, lock};
+use crate::intercom::State;
 use crate::respawn::Wave;
+use crate::zones::zone;
 
 pub fn commands() -> Vec<Entry> {
     vec![
@@ -56,6 +59,27 @@ pub fn commands() -> Vec<Entry> {
                 .subcommands(warhead_subcommands),
         ),
         Entry::new(
+            "CleanupCommand",
+            CommandDef::new(
+                "cleanup",
+                "Controls and cleans several elements of the map.",
+                cleanup,
+            )
+            .usage(&["ragdolls/items/decals/blood/bulletholes"])
+            .subcommands(cleanup_subcommands),
+        ),
+        Entry::new(
+            "DmsCommand",
+            CommandDef::new(
+                "deadmanswitch",
+                "Manages the Deadman's Switch.",
+                deadman_switch,
+            )
+            .aliases(&["dms"])
+            .usage(&["force/toggle/get/set"])
+            .subcommands(dms_subcommands),
+        ),
+        Entry::new(
             "ServerEventCommand",
             CommandDef::new(
                 "SERVER_EVENT",
@@ -75,6 +99,77 @@ pub fn commands() -> Vec<Entry> {
             .aliases(&["decont"])
             .usage(&["status/enable/disable"])
             .subcommands(decontamination_subcommands),
+        ),
+        Entry::new(
+            "OverchargeCommand",
+            CommandDef::new(
+                "overcharge",
+                "Turns lights off in heavy and optionally heavy and light.",
+                overcharge,
+            )
+            .aliases(&["ocharge", "flicker", "blackout"])
+            .usage(&["Zone ID", "Duration"]),
+        ),
+        Entry::new(
+            "IntercomResetCommand",
+            CommandDef::new(
+                "intercom-reset",
+                "Resets the timer on the intercom to ready-to-speak.",
+                intercom_reset,
+            )
+            .aliases(&["icomreset", "ir"]),
+        ),
+        Entry::new(
+            "IntercomTimeoutCommand",
+            CommandDef::new(
+                "intercom-timeout",
+                "Times out the intercom system if it's currently in use.",
+                intercom_timeout,
+            )
+            .aliases(&["icomstop", "icomtimeout", "it"]),
+        ),
+        Entry::new(
+            "ChangeColorCommand",
+            CommandDef::new(
+                "changecolor",
+                "Changes the color of the lights in the room you are currently in.",
+                change_color,
+            )
+            .aliases(&["changec", "ccolor"])
+            .usage(&["r", "g", "b"]),
+        ),
+        Entry::new(
+            "CassieClear",
+            CommandDef::new("clearcassie", "Clears cassie message queue.", cassie_clear)
+                .aliases(&["cassieclear"]),
+        ),
+        Entry::new(
+            "CassieCommand",
+            CommandDef::new(
+                "cassie",
+                "Sends an announcement over the CASSIE system.",
+                cassie,
+            )
+            .usage(&["message"]),
+        ),
+        Entry::new(
+            "CassieSilentCommand",
+            CommandDef::new(
+                "cassie_silent",
+                "Sends a silent (no preceding tone) announcement over the CASSIE system.",
+                cassie_silent,
+            )
+            .aliases(&["cassie_silentnoise", "cassie_sn", "cassie_sl"])
+            .usage(&["message"]),
+        ),
+        Entry::new(
+            "CassieAdvancedCommand",
+            CommandDef::new(
+                "cassieadvanced",
+                "Sends an announcement over the CASSIE system with custom subtitle.",
+                cassie_advanced,
+            )
+            .usage(&["message"]),
         ),
         Entry::new(
             "BroadcastCommand",
@@ -140,6 +235,24 @@ pub fn commands() -> Vec<Entry> {
                 .aliases(&["doors", "dl"]),
         ),
         Entry::new(
+            "DestroyDoorCommand",
+            CommandDef::new("destroy", "Destroys a specified door.", destroy_door)
+                .aliases(&["destroydoor"])
+                .usage(&["%door%"]),
+        ),
+        Entry::new(
+            "RepairDoorCommand",
+            CommandDef::new("repair", "Repairs a specified door.", repair_door)
+                .aliases(&["repairdoor"])
+                .usage(&["%door%"]),
+        ),
+        Entry::new(
+            "LockdownCommand",
+            CommandDef::new("lockdown", "Locks all the doors in the facility.", lockdown)
+                .aliases(&["ld"])
+                .usage(&["ZoneID Filter", "Duration (Optional)"]),
+        ),
+        Entry::new(
             "DoorTPCommand",
             CommandDef::new(
                 "doortp",
@@ -161,6 +274,354 @@ pub fn commands() -> Vec<Entry> {
             .subcommands(wave_subcommands),
         ),
     ]
+}
+
+/// `ChangeColorCommand`: the current room's light controller.
+fn change_color(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::FACILITY_MANAGEMENT) {
+        return (false, e);
+    }
+    let Sender::Player(conn) = sender else {
+        return (false, "You must be in-game to use this command!".to_owned());
+    };
+    if !ctx.session.role(*conn).is_some_and(|r| r.is_alive()) {
+        return (
+            false,
+            "You need to be alive to run this command!".to_owned(),
+        );
+    }
+    let Some(room) = ctx.session.current_room(*conn) else {
+        return (false, "You are not in a a room!".to_owned());
+    };
+    if !ctx.session.room_has_light(room) {
+        return (
+            false,
+            "You are not in a room that supports changing lights color!".to_owned(),
+        );
+    }
+    if args.is_empty() {
+        ctx.session
+            .set_room_color(Some(room), [0.0, 0.0, 0.0, 0.0], ctx.world);
+        return (
+            true,
+            "Done! Reset warhead lights to default color.".to_owned(),
+        );
+    }
+    if args.len() < 3 {
+        return (false, "Type 3 numbers, eg: 255 255 255".to_owned());
+    }
+    let mut values = [0.0f32; 3];
+    for (value, arg) in values.iter_mut().zip(&args[..3]) {
+        let Ok(parsed) = arg.parse::<f32>() else {
+            return (
+                false,
+                "Invalid input. Type 3 numbers, eg: 255 255 255".to_owned(),
+            );
+        };
+        *value = parsed;
+    }
+    ctx.session.set_room_color(
+        Some(room),
+        [values[0] / 255.0, values[1] / 255.0, values[2] / 255.0, 1.0],
+        ctx.world,
+    );
+    let text = format!(
+        "{} changed color of lights in a room to {} {} {} .",
+        ctx.log_name(sender),
+        crate::admin::text::format_float(values[0]),
+        crate::admin::text::format_float(values[1]),
+        crate::admin::text::format_float(values[2])
+    );
+    game_changing(ctx, &text);
+    (true, "Done!".to_owned())
+}
+
+/// Sends a CASSIE payload to every ready client (`SendToAuthenticated`).
+fn send_cassie(ctx: &mut Ctx, packet: &[u8]) {
+    for &conn in ctx.join_order {
+        if ctx.server.is_ready(conn) {
+            ctx.server.send_packed(conn, packet, RELIABLE, ctx.now);
+        }
+    }
+}
+
+/// `CassieCommand`.
+fn cassie(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::ANNOUNCER) {
+        return (false, e);
+    }
+    if args.is_empty() {
+        return (
+            false,
+            "To execute this command provide at least 1 argument!
+Usage: cassie [message] "
+                .to_owned(),
+        );
+    }
+    let text = format_arguments(args, 0).to_uppercase();
+    let log = format!(
+        "{} started a cassie announcement: {}.",
+        ctx.log_name(sender),
+        text
+    );
+    game_changing(ctx, &log);
+    let packet = crate::announcements::tts_packet(&text, true, true);
+    send_cassie(ctx, &packet);
+    (true, "Announcement sent!".to_owned())
+}
+
+/// `CassieSilentCommand`.
+fn cassie_silent(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::ANNOUNCER) {
+        return (false, e);
+    }
+    if args.is_empty() {
+        return (
+            false,
+            "To execute this command provide at least 1 argument!
+Usage: cassie_silent [message] "
+                .to_owned(),
+        );
+    }
+    let text = format_arguments(args, 0).to_uppercase();
+    let log = format!(
+        "{} started a silent cassie announcement: {}.",
+        ctx.log_name(sender),
+        text
+    );
+    game_changing(ctx, &log);
+    let packet = crate::announcements::tts_packet(&text, true, false);
+    send_cassie(ctx, &packet);
+    (true, "Silent announcement sent!".to_owned())
+}
+
+/// `CassieTtsPayload.SubtitleMode` names, as `Enum.ToString` prints them.
+const SUBTITLE_MODES: [&str; 4] = ["None", "Automatic", "Custom", "FromTranslation"];
+
+fn parse_subtitle_mode(text: &str) -> Option<usize> {
+    if let Ok(value) = text.parse::<usize>() {
+        return (value < SUBTITLE_MODES.len()).then_some(value);
+    }
+    SUBTITLE_MODES
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case(text))
+}
+
+/// `CassieAdvancedCommand`.
+fn cassie_advanced(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::ANNOUNCER) {
+        return (false, e);
+    }
+    let allowed = [0, 1, 2];
+    let mode = args.first().and_then(|a| parse_subtitle_mode(a));
+    let Some(mode) = mode.filter(|m| allowed.contains(m)) else {
+        return (
+            false,
+            "First argument should specify one of the following subtitle modes: None, Automatic, Custom"
+                .to_owned(),
+        );
+    };
+    let background = match args.get(1) {
+        Some(v) if v.eq_ignore_ascii_case("true") => true,
+        Some(v) if v.eq_ignore_ascii_case("false") => false,
+        _ => {
+            return (
+                false,
+                "Second argument should be a bool specifying if background noises should play."
+                    .to_owned(),
+            );
+        }
+    };
+    if args.len() < 3 {
+        return (false, "Announcement is empty".to_owned());
+    }
+    let packet = if mode == 2 {
+        let Ok(words) = args[2].parse::<usize>() else {
+            return (
+                false,
+                "For custom subtitles, the third argument should represent the number of words to be used as the custom subtitle content."
+                    .to_owned(),
+            );
+        };
+        if args.len() < 4 {
+            return (false, "Announcement is empty".to_owned());
+        }
+        let split = (3 + words).min(args.len());
+        let subtitles = format_arguments(&args[3..split], 0);
+        let content = format_arguments(args, split).to_uppercase();
+        crate::announcements::custom_tts_packet(&content, &subtitles, background)
+    } else {
+        let content = format_arguments(args, 2).to_uppercase();
+        crate::announcements::tts_packet(&content, mode == 1, background)
+    };
+    let log = format!(
+        "{} started an advanced cassie announcement: {}.",
+        ctx.log_name(sender),
+        format_arguments(args, 0)
+    );
+    game_changing(ctx, &log);
+    send_cassie(ctx, &packet);
+    (true, "Announcement sent!".to_owned())
+}
+
+/// `CassieClear`.
+fn cassie_clear(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::ANNOUNCER) {
+        return (false, e);
+    }
+    let text = format!("{} ran the clearcassie command", ctx.log_name(sender));
+    game_changing(ctx, &text);
+    let packet = crate::announcements::clear_packet();
+    send_cassie(ctx, &packet);
+    (true, "Cleared Cassie word queue!".to_owned())
+}
+
+/// `FacilityZone` names, as `Enum.ToString` prints them.
+fn zone_name(zone: i32) -> String {
+    match zone {
+        zone::NONE => "None",
+        zone::LIGHT_CONTAINMENT => "LightContainment",
+        zone::HEAVY_CONTAINMENT => "HeavyContainment",
+        zone::ENTRANCE => "Entrance",
+        zone::SURFACE => "Surface",
+        zone::OTHER => "Other",
+        other => return other.to_string(),
+    }
+    .to_owned()
+}
+
+/// `Enum.TryParse<FacilityZone>`: a name (ignoring case) or a number, `None` included.
+fn parse_zone(text: &str) -> Option<i32> {
+    if let Ok(value) = text.parse::<i32>() {
+        return Some(value);
+    }
+    [
+        zone::NONE,
+        zone::LIGHT_CONTAINMENT,
+        zone::HEAVY_CONTAINMENT,
+        zone::ENTRANCE,
+        zone::SURFACE,
+        zone::OTHER,
+    ]
+    .into_iter()
+    .find(|z| zone_name(*z).eq_ignore_ascii_case(text))
+}
+
+/// `OverchargeCommand`: flickers the lights of a zone, or of the whole facility.
+fn overcharge(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::ROUND_EVENTS) {
+        return (false, e);
+    }
+    if args.is_empty() {
+        return (
+            false,
+            "To use this, type at least 1 argument(s)! (some parameters are missing)
+Usage: overcharge [Zone ID] [Duration] "
+                .to_owned(),
+        );
+    }
+    let has_zone = args.len() >= 2;
+    let Some(duration) = parse_float(args[usize::from(has_zone)]) else {
+        return (false, "Specified duration is invalid.".to_owned());
+    };
+    let zone = if has_zone {
+        match parse_zone(args[0]) {
+            Some(zone) => zone,
+            None => return (false, "Specified zone is invalid.".to_owned()),
+        }
+    } else {
+        zone::NONE
+    };
+    let where_ = if zone == zone::NONE {
+        "the facility".to_owned()
+    } else {
+        zone_name(zone)
+    };
+    let log = format!(
+        "{} has turned off lights in {} for {} seconds.",
+        ctx.log_name(sender),
+        where_,
+        duration
+    );
+    game_changing(ctx, &log);
+    ctx.session
+        .overcharge(ctx.world, (zone != zone::NONE).then_some(zone), duration);
+    let response = if zone == zone::NONE {
+        format!("Turned off lights in the facility for {duration} seconds.")
+    } else {
+        format!("Turned off lights in {where_} for {duration} seconds.")
+    };
+    (true, response)
+}
+
+/// `IntercomState` names, as `Enum.ToString` prints them.
+fn intercom_state_name(state: State) -> &'static str {
+    match state {
+        State::Ready => "Ready",
+        State::Starting => "Starting",
+        State::InUse => "InUse",
+        State::Cooldown => "Cooldown",
+        State::NotFound => "NotFound",
+    }
+}
+
+/// `IntercomResetCommand`.
+fn intercom_reset(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_any_permission(
+        sender,
+        &[
+            perm::ROUND_EVENTS,
+            perm::FACILITY_MANAGEMENT,
+            perm::PLAYERS_MANAGEMENT,
+        ],
+    ) {
+        return (false, e);
+    }
+    let state = ctx.session.intercom_state();
+    if state != State::Cooldown {
+        return (
+            false,
+            format!(
+                "Intercom is not currently on cooldown. Current state: {}",
+                intercom_state_name(state)
+            ),
+        );
+    }
+    ctx.session
+        .intercom_set_state(State::Ready, ctx.world, ctx.server, ctx.now);
+    let text = format!("{} reset the intercom cooldown.", ctx.log_name(sender));
+    ctx.server_log(
+        Module::Administrative,
+        &text,
+        LogType::RemoteAdminActivityMisc,
+    );
+    (true, "Done! Intercom cooldown reset.".to_owned())
+}
+
+/// `IntercomTimeoutCommand`.
+fn intercom_timeout(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_any_permission(
+        sender,
+        &[
+            perm::KICKING_AND_SHORT_TERM_BANNING,
+            perm::BANNING_UP_TO_DAY,
+            perm::LONG_TERM_BANNING,
+            perm::ROUND_EVENTS,
+            perm::FACILITY_MANAGEMENT,
+            perm::PLAYERS_MANAGEMENT,
+        ],
+    ) {
+        return (false, e);
+    }
+    ctx.session
+        .intercom_set_state(State::Cooldown, ctx.world, ctx.server, ctx.now);
+    let text = format!("{} timed out the intercom speaker.", ctx.log_name(sender));
+    ctx.server_log(
+        Module::Administrative,
+        &text,
+        LogType::RemoteAdminActivityMisc,
+    );
+    (true, "Done! Intercom speaker timed out.".to_owned())
 }
 
 fn game_changing(ctx: &mut Ctx, text: &str) {
@@ -288,6 +749,231 @@ fn warhead(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     })
 }
 
+/// `CleanupCommand`.
+fn cleanup(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    cleanup_subcommands().execute_parent(args, sender, ctx, |_, _, _| {
+        (
+            false,
+            "Please specify a valid subcommand (ragdolls/items/decals/blood/bulletholes)."
+                .to_owned(),
+        )
+    })
+}
+
+fn cleanup_subcommands() -> Registry {
+    Registry::of([
+        CommandDef::new("blood", "Cleans up blood from the map.", cleanup_blood).aliases(&["bl"]),
+        CommandDef::new(
+            "bulletholes",
+            "Cleans up bulled holes from the map.",
+            cleanup_bullet_holes,
+        )
+        .aliases(&["bh", "bullets"]),
+        CommandDef::new(
+            "corpses",
+            "Cleans up ragdolls from the map.",
+            cleanup_corpses,
+        )
+        .aliases(&["corpse", "ragdolls", "ragdoll", "r", "c", "0"]),
+        CommandDef::new("items", "Cleans up items from the map.", cleanup_items)
+            .aliases(&["item", "i", "1"]),
+    ])
+}
+
+/// `Cleanup.BloodCommand`.
+fn cleanup_blood(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::FACILITY_MANAGEMENT) {
+        return (false, e);
+    }
+    let amount = args
+        .first()
+        .and_then(|a| a.parse::<i32>().ok())
+        .unwrap_or(i32::MAX);
+    let packet = crate::decals::cleanup_packet(crate::decals::pool::BLOOD, amount);
+    ctx.session
+        .send_to_authenticated(ctx.server, &packet, ctx.now);
+    let text = format!("{} has force-cleaned up blood.", ctx.log_name(sender));
+    game_changing(ctx, &text);
+    (true, "Cleaned up blood!".to_owned())
+}
+
+/// `Cleanup.BulletHolesCommand`: every pool but `None` and `Blood`.
+fn cleanup_bullet_holes(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::FACILITY_MANAGEMENT) {
+        return (false, e);
+    }
+    let amount = args
+        .first()
+        .and_then(|a| a.parse::<i32>().ok())
+        .unwrap_or(i32::MAX);
+    for pool in [
+        crate::decals::pool::BULLET,
+        crate::decals::pool::BUCKSHOT,
+        crate::decals::pool::GLASS_CRACK,
+    ] {
+        let packet = crate::decals::cleanup_packet(pool, amount);
+        ctx.session
+            .send_to_authenticated(ctx.server, &packet, ctx.now);
+    }
+    let text = format!(
+        "{} has force-cleaned up bullet holes.",
+        ctx.log_name(sender)
+    );
+    game_changing(ctx, &text);
+    (true, "Cleaned up bullet holes!".to_owned())
+}
+
+/// `Cleanup.CorpsesCommand`: the newest ragdolls go first.
+fn cleanup_corpses(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::FACILITY_MANAGEMENT) {
+        return (false, e);
+    }
+    let requested = args.first().and_then(|a| a.parse::<i32>().ok());
+    let destroyed = match requested {
+        Some(n) if n < 0 => n,
+        Some(n) => ctx
+            .session
+            .cleanup_ragdolls(n as usize, ctx.world, ctx.server, ctx.now) as i32,
+        None => ctx
+            .session
+            .cleanup_ragdolls(usize::MAX, ctx.world, ctx.server, ctx.now) as i32,
+    };
+    let text = format!(
+        "{} has force-cleaned up {destroyed} ragdolls.",
+        ctx.log_name(sender)
+    );
+    game_changing(ctx, &text);
+    (true, format!("{destroyed} ragdolls have been deleted."))
+}
+
+/// `Cleanup.ItemsCommand`.
+fn cleanup_items(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::FACILITY_MANAGEMENT) {
+        return (false, e);
+    }
+    let requested = args.first().and_then(|a| a.parse::<i32>().ok());
+    let destroyed = match requested {
+        Some(n) if n < 0 => n,
+        Some(n) => ctx
+            .session
+            .cleanup_items(n as usize, ctx.world, ctx.server, ctx.now) as i32,
+        None => ctx
+            .session
+            .cleanup_items(usize::MAX, ctx.world, ctx.server, ctx.now) as i32,
+    };
+    let text = format!(
+        "{} has force-cleaned up {destroyed} items.",
+        ctx.log_name(sender)
+    );
+    game_changing(ctx, &text);
+    (true, format!("{destroyed} items have been deleted."))
+}
+
+/// `DmsCommand` (`deadmanswitch`).
+fn deadman_switch(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    dms_subcommands().execute_parent(args, sender, ctx, |_, _, _| {
+        (false, "Please specify a valid subcommand!".to_owned())
+    })
+}
+
+fn dms_subcommands() -> Registry {
+    Registry::of([
+        CommandDef::new("force", "Forces the Deadman's Switch to begin.", dms_force)
+            .aliases(&["f"]),
+        CommandDef::new(
+            "get",
+            "Gets the current value of the Deadman's Switch timer.",
+            dms_get,
+        )
+        .aliases(&["g"]),
+        CommandDef::new(
+            "set",
+            "Sets the current value of the Deadman's Switch timer.",
+            dms_set,
+        )
+        .aliases(&["s"]),
+        CommandDef::new(
+            "toggle",
+            "Toggles whether the Deadman's Switch is enabled and can tick down.",
+            dms_toggle,
+        )
+        .aliases(&["t"]),
+    ])
+}
+
+/// `Dms.ForceCommand`.
+fn dms_force(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::WARHEAD_EVENTS) {
+        return (false, e);
+    }
+    if ctx.session.deadman_sequence_active() {
+        return (false, "DMS is already in progress.".to_owned());
+    }
+    ctx.session
+        .initiate_deadman(ctx.players, ctx.world, ctx.server, ctx.now);
+    let text = format!("{} forced the DMS sequence.", ctx.log_name(sender));
+    game_changing(ctx, &text);
+    (true, "DMS sequence has been forced.".to_owned())
+}
+
+/// `Dms.GetCommand`.
+fn dms_get(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::WARHEAD_EVENTS) {
+        return (false, e);
+    }
+    if ctx.session.deadman_sequence_active() {
+        return (false, "DMS is already in progress.".to_owned());
+    }
+    (
+        true,
+        format!(
+            "{}s till DMS triggers.",
+            format_float_fixed(ctx.session.deadman_countdown() as f32, 2)
+        ),
+    )
+}
+
+/// `Dms.SetCommand`.
+fn dms_set(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::WARHEAD_EVENTS) {
+        return (false, e);
+    }
+    if ctx.session.deadman_sequence_active() {
+        return (false, "DMS is already in progress.".to_owned());
+    }
+    let Some(seconds) = args.first().and_then(|a| parse_float(a)) else {
+        return (false, "You must input a valid number.".to_owned());
+    };
+    ctx.session.set_deadman_countdown(f64::from(seconds));
+    (
+        true,
+        format!(
+            "DMS will now trigger in {}s.",
+            format_float_fixed(ctx.session.deadman_countdown() as f32, 2)
+        ),
+    )
+}
+
+/// `Dms.ToggleCommand`.
+fn dms_toggle(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::WARHEAD_EVENTS) {
+        return (false, e);
+    }
+    let force = ctx
+        .session
+        .toggle_deadman_force_countdown(ctx.server, ctx.now);
+    let state = if force { "on" } else { "off" };
+    let text = format!(
+        "{} toggled {state} the DMS sequence countdown.",
+        ctx.log_name(sender)
+    );
+    game_changing(ctx, &text);
+    (
+        true,
+        format!("DMS sequence countdown has been toggled {state}."),
+    )
+}
+
 /// The `WarheadEvents` check and the log line most warhead commands share.
 fn warhead_action(sender: &Sender, ctx: &mut Ctx, log: &str) -> Result<(), Outcome> {
     ctx.check_permission(sender, perm::WARHEAD_EVENTS)
@@ -355,10 +1041,6 @@ fn warhead_lock(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
 }
 
 /// `float.TryParse` for the Remote Admin: finite numbers only.
-fn parse_float(text: &str) -> Option<f32> {
-    text.parse::<f32>().ok().filter(|v| v.is_finite())
-}
-
 fn warhead_set_time(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     if let Err(e) = ctx.check_permission(sender, perm::WARHEAD_EVENTS) {
         return (false, e);
@@ -801,6 +1483,18 @@ fn door_command(
     ctx: &mut Ctx,
     action: fn(&mut Ctx, (u32, usize)),
 ) -> Outcome {
+    door_command_filtered(name, args, sender, ctx, true, action)
+}
+
+/// `BaseDoorCommand.Execute` with `AllowNonDamageableTargets == false`.
+fn door_command_filtered(
+    name: &str,
+    args: &[&str],
+    sender: &Sender,
+    ctx: &mut Ctx,
+    allow_non_damageable: bool,
+    action: fn(&mut Ctx, (u32, usize)),
+) -> Outcome {
     if let Err(e) = ctx.check_permission(sender, perm::FACILITY_MANAGEMENT) {
         return (false, e);
     }
@@ -815,7 +1509,10 @@ fn door_command(
     if first.is_empty() {
         return (false, "Please specify a door first.".to_owned());
     }
-    let doors = ctx.doors.ra_doors(ctx.world);
+    let mut doors = ctx.doors.ra_doors(ctx.world);
+    if !allow_non_damageable {
+        doors.retain(|d| d.damageable);
+    }
     let (keys, names) = select_doors(&doors, first);
     if keys.is_empty() {
         return (
@@ -842,6 +1539,80 @@ fn open_door(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     door_command("open", args, sender, ctx, |ctx, key| {
         ctx.doors.set_component_open(ctx.world, key, true)
     })
+}
+
+/// `DestroyDoorCommand`: `ServerDamage(65535, DoorDamageType.ServerCommand)`.
+fn destroy_door(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    door_command_filtered("destroy", args, sender, ctx, false, |ctx, key| {
+        ctx.doors.apply_damage(
+            ctx.world,
+            key.0,
+            key.1,
+            65535.0,
+            crate::doors::damage_type::SERVER_COMMAND,
+        );
+    })
+}
+
+/// `RepairDoorCommand`.
+fn repair_door(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    door_command_filtered("repair", args, sender, ctx, false, |ctx, key| {
+        ctx.doors.repair(ctx.world, key.0, key.1);
+    })
+}
+
+/// `LockdownCommand`: locks every door (optionally in one zone), or unlocks them with a
+/// duration of -1.
+fn lockdown(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::FACILITY_MANAGEMENT) {
+        return (false, e);
+    }
+    let mut filter = zone::NONE;
+    if let Some(arg) = args.first() {
+        match parse_zone(arg) {
+            Some(z) => filter = z,
+            None => return (false, "Specified zone is invalid.".to_owned()),
+        }
+    }
+    let mut duration = 0.0;
+    if let Some(arg) = args.get(1) {
+        match parse_float(arg) {
+            Some(d) => duration = d,
+            None => return (false, "Specified duration is invalid.".to_owned()),
+        }
+    }
+    let shown = crate::admin::text::format_float(duration);
+    let text = format!(
+        "{} has locked down the facility (Filter: {}){}",
+        ctx.log_name(sender),
+        zone_name(filter),
+        if duration == 0.0 {
+            String::new()
+        } else {
+            format!("for {shown} seconds.")
+        }
+    );
+    game_changing(ctx, &text);
+    if ctx.session.round_summary_active() {
+        return (true, String::new());
+    }
+    let zone_filter = (filter != zone::NONE).then_some(filter);
+    let do_lock = duration != -1.0;
+    ctx.session
+        .set_lockdown(ctx.world, ctx.doors, zone_filter, do_lock);
+    ctx.session
+        .schedule_lockdown_unlock(zone_filter, duration, ctx.now);
+    let suffix = if duration == 0.0 {
+        String::new()
+    } else {
+        format!(" for {shown} seconds")
+    };
+    let response = if filter == zone::NONE {
+        format!("Locked down the facility{suffix}.")
+    } else {
+        format!("Locked down {}{suffix}.", zone_name(filter))
+    };
+    (true, response)
 }
 
 fn close_door(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
@@ -1079,6 +1850,8 @@ mod tests {
             card_required: false,
             position: [0.0; 3],
             forward: [0.0, 0.0, 1.0],
+            room: None,
+            damageable: true,
         }
     }
 
@@ -1113,6 +1886,20 @@ mod tests {
     #[test]
     fn round_time_format() {
         assert_eq!(format_round_time(3725.5), "01:02:05.500");
+    }
+
+    #[test]
+    fn overcharge_zones_parse_like_the_enum() {
+        assert_eq!(
+            parse_zone("heavycontainment"),
+            Some(zone::HEAVY_CONTAINMENT)
+        );
+        assert_eq!(parse_zone("Entrance"), Some(zone::ENTRANCE));
+        assert_eq!(parse_zone("none"), Some(zone::NONE));
+        assert_eq!(parse_zone("99"), Some(99));
+        assert_eq!(parse_zone("surface2"), None);
+        assert_eq!(zone_name(zone::LIGHT_CONTAINMENT), "LightContainment");
+        assert_eq!(zone_name(99), "99");
     }
 
     #[test]

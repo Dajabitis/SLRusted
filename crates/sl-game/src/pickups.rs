@@ -313,6 +313,31 @@ impl Searches {
         targets.len()
     }
 
+    /// `Cleanup.ItemsCommand`: destroys up to `limit` spawned pickups (all with `usize::MAX`).
+    pub fn cleanup_items(
+        &mut self,
+        limit: usize,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> usize {
+        let count = limit.min(self.pickups.len());
+        let targets: Vec<u32> = self.pickups.keys().copied().take(count).collect();
+        let searching: Vec<ConnectionId> = self
+            .active
+            .iter()
+            .filter_map(|(&conn, search)| targets.contains(&search.target).then_some(conn))
+            .collect();
+        for conn in searching {
+            self.cancel(conn, world, server, now);
+        }
+        for &net_id in &targets {
+            self.pickups.remove(&net_id);
+            world.destroy(server, net_id, now);
+        }
+        targets.len()
+    }
+
     /// `Warhead.Detonate`: deployed SCP-244a and SCP-244b pickups are destroyed.
     pub fn destroy_scp244_pickups(
         &mut self,
@@ -762,5 +787,62 @@ mod pocket_tests {
             0
         );
         assert!(world.get(regular).is_some());
+    }
+
+    #[test]
+    fn cleanup_items_destroys_up_to_the_limit_and_cancels_searches() {
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        let mut world = World::new();
+        let object = || {
+            NetObject::new(
+                0,
+                0,
+                vec![Box::new(ComponentState::new(
+                    SyncVars::new(vec![8], vec![vec![0; 8]; 8]),
+                    0,
+                ))],
+            )
+        };
+        let first = world.spawn(&mut server, object(), None, 0.0);
+        let second = world.spawn(&mut server, object(), None, 0.0);
+        let mut searches = Searches::default();
+        for (id, item) in [
+            (first, crate::inventory::item::SCP500),
+            (second, crate::inventory::item::KEYCARD_SCIENTIST),
+        ] {
+            searches.pickups.insert(
+                id,
+                Pickup {
+                    item,
+                    serial: id as u16,
+                    weight: 1.0,
+                    component: 0,
+                    info_index: 0,
+                    flags: 0,
+                    radio_fields: None,
+                    ammo_index: None,
+                },
+            );
+        }
+        searches.active.insert(
+            7,
+            Search {
+                id: 3,
+                target: first,
+                finish: 20.0,
+            },
+        );
+        assert_eq!(searches.cleanup_items(1, &mut world, &mut server, 1.0), 1);
+        assert_eq!(searches.pickups.len(), 1);
+        assert_eq!(
+            searches.cleanup_items(usize::MAX, &mut world, &mut server, 2.0),
+            1
+        );
+        assert!(searches.pickups.is_empty());
+        assert!(searches.active.is_empty());
+        assert_eq!(
+            searches.cleanup_items(usize::MAX, &mut world, &mut server, 3.0),
+            0
+        );
     }
 }

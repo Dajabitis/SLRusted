@@ -106,6 +106,12 @@ fn breakable_door_damage_honors_ignored_sources_and_repairs() {
     );
     assert_eq!(doors.take_changed(&world), vec![(id, false)]);
     assert!(!doors.repair(&mut world, id, door_component));
+    let info = doors
+        .ra_doors(&world)
+        .into_iter()
+        .find(|d| d.net_id == id && d.component == door_component)
+        .expect("registered door");
+    assert!(info.damageable);
 }
 
 #[test]

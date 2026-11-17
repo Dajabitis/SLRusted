@@ -201,6 +201,90 @@ impl Session {
         self.health.get(&conn).map(|h| h.max_health)
     }
 
+    /// `HealthStat.MaxValue = value`: the current value is clamped and both are synced.
+    pub fn set_max_health(
+        &mut self,
+        conn: ConnectionId,
+        value: f32,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let Some(h) = self.health.get_mut(&conn) else {
+            return false;
+        };
+        if value == h.max_health {
+            return true;
+        }
+        h.max_health = value;
+        h.health = h.health.min(value);
+        self.send_health(conn, players, server, now);
+        self.send_max_stat(conn, players, server, now);
+        true
+    }
+
+    /// `Inventory.UserInventory.Items` for `playerinventory`.
+    pub fn inventory_items(&self, conn: ConnectionId) -> Vec<(u16, i32)> {
+        self.inventories
+            .as_ref()
+            .map_or_else(Vec::new, |inv| inv.items(conn))
+    }
+
+    /// `Inventory.CurItem.SerialNumber`.
+    pub fn inventory_current(&self, conn: ConnectionId) -> u16 {
+        self.inventories
+            .as_ref()
+            .and_then(|inv| inv.current(conn))
+            .map_or(0, |(serial, _)| serial)
+    }
+
+    /// `Inventory.ServerSelectItem` for `forceequip`.
+    pub fn select_inventory_item(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        players: &Players,
+        world: &mut World,
+    ) {
+        if let Some(inv) = self.inventories.as_mut() {
+            inv.select(conn, &serial.to_le_bytes(), players, world);
+        }
+    }
+
+    /// `RemoveItemCommand.RemoveItem`.
+    pub fn remove_inventory_item(
+        &mut self,
+        conn: ConnectionId,
+        item_type: i32,
+        players: &Players,
+        world: &mut World,
+    ) -> bool {
+        self.inventories
+            .as_mut()
+            .is_some_and(|inv| inv.remove_item(conn, item_type, players, world))
+    }
+
+    /// `StatusEffectBase.ServerSetState` for the `effect` command.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn set_effect(
+        &mut self,
+        conn: ConnectionId,
+        effect: crate::effects::Effect,
+        intensity: u8,
+        duration: f32,
+        now: f64,
+        players: &Players,
+        world: &mut World,
+    ) {
+        self.effects
+            .set_state(conn, effect, intensity, duration, now, players, world);
+    }
+
+    /// `ClearEffectsCommand`: every effect's intensity set to 0.
+    pub fn clear_effects(&mut self, conn: ConnectionId, players: &Players, world: &mut World) {
+        self.effects.reset(conn, players, world);
+    }
+
     /// `StatBase.AddAmount(amount, percentageCap)` on the health stat.
     pub fn add_health(
         &mut self,

@@ -24,7 +24,41 @@ pub(crate) enum Effect {
     AntiScp207,
 }
 
+/// `PlayerEffectsController.AllEffects`, the order `TryGetEffect` searches.
+pub(crate) const ALL: [Effect; 12] = [
+    Effect::Invigorated,
+    Effect::Burned,
+    Effect::Concussed,
+    Effect::Deafened,
+    Effect::Flashed,
+    Effect::Blurred,
+    Effect::Decontaminating,
+    Effect::PocketCorroding,
+    Effect::Disabled,
+    Effect::Traumatized,
+    Effect::Scp207,
+    Effect::AntiScp207,
+];
+
 impl Effect {
+    /// The effect's GameObject name, which `TryGetEffect` matches as a prefix.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Invigorated => "Invigorated",
+            Self::Burned => "Burned",
+            Self::Concussed => "Concussed",
+            Self::Deafened => "Deafened",
+            Self::Flashed => "Flashed",
+            Self::Blurred => "Blurred",
+            Self::Decontaminating => "Decontaminating",
+            Self::PocketCorroding => "PocketCorroding",
+            Self::Disabled => "Disabled",
+            Self::Traumatized => "Traumatized",
+            Self::Scp207 => "Scp207",
+            Self::AntiScp207 => "AntiScp207",
+        }
+    }
+
     pub(crate) fn script(self) -> &'static str {
         match self {
             Self::Invigorated => "CustomPlayerEffects.Invigorated",
@@ -62,6 +96,14 @@ impl Effect {
             _ => false,
         }
     }
+}
+
+/// `PlayerEffectsController.TryGetEffect(string)`: the first effect whose GameObject name
+/// starts with `text`, ignoring case.
+pub(crate) fn by_name(text: &str) -> Option<Effect> {
+    let wanted = text.to_lowercase();
+    ALL.into_iter()
+        .find(|e| e.name().to_lowercase().starts_with(&wanted))
 }
 
 /// `TickingEffectBase`: the next tick and the ticks so far.
@@ -156,24 +198,57 @@ impl Effects {
         // StatusEffectBase.Intensity: Enabled (with its tick restart) only runs when the
         // effect was off; raising the intensity keeps the ticks.
         if self.expires.insert((conn, effect), f64::INFINITY).is_none() {
-            // TickingEffectBase.Enabled restarts the ticks.
-            if let Some(interval) = players.factory.tick_interval(effect.script())
-                && interval > 0.0
-            {
-                let interval = f64::from(interval);
-                self.ticks.insert(
-                    (conn, effect),
-                    Ticks {
-                        interval,
-                        next: now + interval,
-                        count: 0,
-                    },
-                );
-            }
+            self.restart_ticks(conn, effect, now, players);
         }
         self.intensities.insert((conn, effect), intensity);
         Self::sync(conn, effect, intensity, players, world);
         None
+    }
+
+    /// `StatusEffectBase.ServerSetState`: the intensity and a fresh duration (`<= 0` keeps
+    /// the effect on until it is disabled), without the cola conflict check.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn set_state(
+        &mut self,
+        conn: ConnectionId,
+        effect: Effect,
+        intensity: u8,
+        duration: f32,
+        now: f64,
+        players: &Players,
+        world: &mut World,
+    ) {
+        if intensity == 0 {
+            self.disable(conn, effect, players, world);
+            return;
+        }
+        let expires = if duration > 0.0 {
+            now + f64::from(duration)
+        } else {
+            f64::INFINITY
+        };
+        if self.expires.insert((conn, effect), expires).is_none() {
+            self.restart_ticks(conn, effect, now, players);
+        }
+        self.intensities.insert((conn, effect), intensity);
+        Self::sync(conn, effect, intensity, players, world);
+    }
+
+    /// `TickingEffectBase.Enabled` restarts the ticks.
+    fn restart_ticks(&mut self, conn: ConnectionId, effect: Effect, now: f64, players: &Players) {
+        if let Some(interval) = players.factory.tick_interval(effect.script())
+            && interval > 0.0
+        {
+            let interval = f64::from(interval);
+            self.ticks.insert(
+                (conn, effect),
+                Ticks {
+                    interval,
+                    next: now + interval,
+                    count: 0,
+                },
+            );
+        }
     }
 
     /// `StatusEffectBase.Intensity` of an enabled effect, 0 when it is off.
@@ -283,6 +358,16 @@ impl Effects {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn effect_names_match_as_prefixes() {
+        assert_eq!(by_name("invig"), Some(Effect::Invigorated));
+        assert_eq!(by_name("SCP207"), Some(Effect::Scp207));
+        assert_eq!(by_name("Anti"), Some(Effect::AntiScp207));
+        assert_eq!(by_name("deaf"), Some(Effect::Deafened));
+        assert_eq!(by_name("nope"), None);
+        assert_eq!(Effect::Scp207.name(), "Scp207");
+    }
 
     #[test]
     fn ticking_effect_deadlines_follow_the_supplied_simulation_clock() {

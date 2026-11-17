@@ -1,5 +1,5 @@
 use mirror_proto::{NetworkReader, unpack};
-use sl_game::announcements::wave_packet;
+use sl_game::announcements::{clear_packet, custom_tts_packet, tts_packet, wave_packet};
 use sl_game::respawn::Wave;
 
 const FROM_TRANSLATION_BACKGROUND: u8 = 130;
@@ -78,4 +78,37 @@ fn mini_ntf_and_chaos_announcements_match_native_lines_and_parts() {
         "ACQUIRED 3 ADDITIONAL HOSTILEFORCES AT GATE A . DEFENSEMODULEUPDATED"
     );
     assert_eq!(parts, [(CHAOS_MINIWAVE_ENTRANCE, vec!["3".to_owned()])]);
+}
+
+#[test]
+fn announcement_commands_carry_their_subtitle_mode() {
+    let packet = tts_packet("HELLO ", true, true);
+    let (_, payload) = unpack(&packet).expect("valid message");
+    let mut reader = NetworkReader::new(payload);
+    assert_eq!(reader.read_string().unwrap().as_deref(), Some("HELLO "));
+    assert_eq!(reader.read_u8().unwrap(), 128);
+    assert_eq!(reader.remaining(), 0);
+
+    let packet = tts_packet("HELLO ", false, false);
+    let (_, payload) = unpack(&packet).expect("valid message");
+    let mut reader = NetworkReader::new(payload);
+    assert_eq!(reader.read_string().unwrap().as_deref(), Some("HELLO "));
+    assert_eq!(reader.read_u8().unwrap(), 0);
+    assert_eq!(reader.remaining(), 0);
+
+    let packet = custom_tts_packet("BYE ", "GOODBYE ", false);
+    let (_, payload) = unpack(&packet).expect("valid message");
+    let mut reader = NetworkReader::new(payload);
+    assert_eq!(reader.read_string().unwrap().as_deref(), Some("BYE "));
+    assert_eq!(reader.read_u8().unwrap(), 2);
+    assert_eq!(reader.read_string().unwrap().as_deref(), Some("GOODBYE "));
+    assert_eq!(reader.remaining(), 0);
+
+    let packet = clear_packet();
+    let (_, payload) = unpack(&packet).expect("valid message");
+    let mut reader = NetworkReader::new(payload);
+    assert_eq!(reader.read_string().unwrap().as_deref(), Some(""));
+    assert_eq!(reader.read_u8().unwrap(), 2);
+    assert_eq!(reader.read_string().unwrap().as_deref(), Some(""));
+    assert_eq!(reader.remaining(), 0);
 }

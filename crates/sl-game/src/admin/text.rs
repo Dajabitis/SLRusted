@@ -206,6 +206,11 @@ pub fn format_arguments(args: &[&str], index: usize) -> String {
     out
 }
 
+/// `float.TryParse` for a finite value.
+pub fn parse_float(text: &str) -> Option<f32> {
+    text.parse::<f32>().ok().filter(|v| v.is_finite())
+}
+
 /// .NET's `float.ToString()` for the values the Remote Admin prints: the shortest text that
 /// round-trips, without an exponent for ordinary magnitudes.
 pub fn format_float(v: f32) -> String {
@@ -217,6 +222,17 @@ pub fn format_float(v: f32) -> String {
     }
     let s = format!("{v}");
     if s == "-0" { "-0".to_owned() } else { s }
+}
+
+/// .NET's fixed-point format (`float.ToString("F2")`): `decimals` digits after the point.
+pub fn format_float_fixed(v: f32, decimals: usize) -> String {
+    if v.is_nan() {
+        return "NaN".to_owned();
+    }
+    if v.is_infinite() {
+        return if v > 0.0 { "Infinity" } else { "-Infinity" }.to_owned();
+    }
+    format!("{v:.decimals$}")
 }
 
 #[cfg(test)]
@@ -233,6 +249,15 @@ mod tests {
         assert_eq!(r[0], 0);
         assert_eq!(&r[1..5], &2i32.to_be_bytes());
         assert_eq!(&r[5..], "éX".as_bytes());
+    }
+
+    #[test]
+    fn fixed_float_keeps_two_decimals() {
+        assert_eq!(format_float_fixed(240.0, 2), "240.00");
+        assert_eq!(format_float_fixed(59.999, 2), "60.00");
+        assert_eq!(format_float_fixed(-0.001, 2), "-0.00");
+        assert_eq!(format_float_fixed(f32::INFINITY, 2), "Infinity");
+        assert_eq!(format_float_fixed(f32::NAN, 2), "NaN");
     }
 
     #[test]

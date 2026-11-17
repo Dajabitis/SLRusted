@@ -35,8 +35,12 @@ pub fn coords(position: Vec3) -> [i32; 3] {
 #[derive(Default)]
 pub struct Rooms {
     zones: HashMap<[i32; 3], i32>,
+    /// The room index registered at each grid cell.
+    index: HashMap<[i32; 3], usize>,
     /// (position, zone) of every room by index: what collider owners point to.
     rooms: Vec<(Vec3, i32)>,
+    /// `RoomIdentifier.Name` of every room by index.
+    names: Vec<i32>,
     /// `CurrentRoomPlayerCache.TryGetLastValid`: the zone of the last room each player was in.
     last_known: HashMap<ConnectionId, i32>,
 }
@@ -49,13 +53,75 @@ impl Rooms {
                 .iter()
                 .map(|r| (coords(r.position), r.zone))
                 .collect(),
+            index: facility
+                .rooms
+                .iter()
+                .enumerate()
+                .map(|(i, r)| (coords(r.position), i))
+                .collect(),
             rooms: facility
                 .rooms
                 .iter()
                 .map(|r| (r.position, r.zone))
                 .collect(),
+            names: facility.rooms.iter().map(|r| r.name).collect(),
             last_known: HashMap::new(),
         }
+    }
+
+    /// `RoomIdentifier.Name` of the room at `index`.
+    pub fn room_name(&self, index: usize) -> Option<i32> {
+        self.names.get(index).copied()
+    }
+
+    /// Every room whose `RoomIdentifier.Name` is `name`.
+    pub fn rooms_named(&self, name: i32) -> Vec<usize> {
+        self.names
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| **n == name)
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// `RoomIdentifier.transform.position` of the room at `index`.
+    pub fn room_position(&self, index: usize) -> Option<Vec3> {
+        self.rooms.get(index).map(|r| r.0)
+    }
+
+    /// `RoomUtils.TryGetRoom`: the room index at a position.
+    pub fn room_at(&self, position: Vec3, physics: Option<&PhysicsWorld>) -> Option<usize> {
+        if let Some(&index) = self.index.get(&coords(position)) {
+            return Some(index);
+        }
+        let physics = physics?;
+        let mask = physics.layers.mask(&DETECTION_LAYERS);
+        for dir in [[0.0, 1.0, 0.0], [0.0, -1.0, 0.0]] {
+            let Some(hit) = physics.raycast(position, dir, RAYCAST_DISTANCE, mask) else {
+                continue;
+            };
+            match hit.owner {
+                0 => {}
+                ELEVATOR_OWNER => {
+                    if let Some(index) = self.closest_index(hit.point) {
+                        return Some(index);
+                    }
+                }
+                owner => {
+                    return self
+                        .rooms
+                        .get(owner as usize - 1)
+                        .map(|_| owner as usize - 1);
+                }
+            }
+        }
+        None
+    }
+
+    /// The `FacilityZone` of the room at `index` (what collider owners and
+    /// `FacilityObjects::blackout_zone` point to).
+    pub fn room_zone(&self, index: usize) -> i32 {
+        self.rooms.get(index).map_or(zone::NONE, |r| r.1)
     }
 
     /// `Vector3.GetZone` (`TryGetRoom`): the zone of the room registered at the position's
@@ -83,6 +149,17 @@ impl Rooms {
             }
         }
         zone::NONE
+    }
+
+    fn closest_index(&self, position: Vec3) -> Option<usize> {
+        self.rooms
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                let d = |p: &Vec3| (0..3).map(|i| (p[i] - position[i]).powi(2)).sum::<f32>();
+                d(&a.0).total_cmp(&d(&b.0))
+            })
+            .map(|(i, _)| i)
     }
 
     fn closest(&self, position: Vec3) -> Option<i32> {
@@ -131,6 +208,22 @@ mod tests {
         assert_eq!(coords([7.4, 0.0, -7.4]), [0, 0, 0]);
         assert_eq!(coords([7.5, 49.0, 22.5]), [0, 0, 2]);
         assert_eq!(coords([30.0, -1000.0, -15.0]), [2, -10, -1]);
+    }
+
+    #[test]
+    fn room_indices_and_names() {
+        let mut rooms = Rooms::default();
+        rooms.rooms.push(([0.0; 3], zone::LIGHT_CONTAINMENT));
+        rooms.rooms.push(([15.0; 3], zone::HEAVY_CONTAINMENT));
+        rooms.names = vec![0, 7];
+        rooms.index.insert(coords([0.0; 3]), 0);
+        assert_eq!(rooms.room_at([0.0; 3], None), Some(0));
+        assert_eq!(rooms.room_at([15.0; 3], None), None);
+        assert_eq!(rooms.rooms_named(7), vec![1]);
+        assert_eq!(rooms.room_name(1), Some(7));
+        assert_eq!(rooms.room_position(1), Some([15.0; 3]));
+        assert_eq!(rooms.room_zone(1), zone::HEAVY_CONTAINMENT);
+        assert_eq!(rooms.room_zone(2), zone::NONE);
     }
 
     #[test]

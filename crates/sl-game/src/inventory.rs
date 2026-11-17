@@ -1567,6 +1567,47 @@ impl Inventories {
         self.send(conn, players, world, server, now);
     }
 
+    /// `RemoveItemCommand.RemoveItem`: one item of `item_type`, or an ammo drop's amount.
+    pub fn remove_item(
+        &mut self,
+        conn: ConnectionId,
+        item_type: i32,
+        players: &Players,
+        world: &mut World,
+    ) -> bool {
+        if self.is_ammo(item_type) {
+            let amount = self.ammo_drop_amount(item_type);
+            if let Some(p) = self.players.get_mut(&conn)
+                && let Some((_, count)) = p.ammo.iter_mut().find(|(t, _)| *t == item_type)
+            {
+                *count = count.saturating_sub(amount);
+            }
+            self.dirty_capacity.insert(conn);
+            return true;
+        }
+        let Some((serial, current)) = self.players.get(&conn).and_then(|p| {
+            p.items
+                .iter()
+                .find(|(_, t)| *t == item_type)
+                .map(|s| (s.0, p.current))
+        }) else {
+            return false;
+        };
+        let effects = self.firearms.on_holstered(serial);
+        self.push_effects(conn, serial, item_type, effects);
+        self.firearms.on_removed(serial);
+        self.radios.remove(&serial);
+        self.use_locks.remove(&serial);
+        if current == serial {
+            self.set_current(conn, 0, -1, players, world);
+        }
+        if let Some(p) = self.players.get_mut(&conn) {
+            p.items.retain(|(s, _)| *s != serial);
+        }
+        self.dirty_capacity.insert(conn);
+        true
+    }
+
     /// `ServerRemoveItem` for every item, then `ReserveAmmo.Clear()` (the `strip` command).
     pub fn clear(
         &mut self,

@@ -6,6 +6,7 @@ pub mod auth;
 pub mod collision;
 pub mod damage;
 pub mod deadman;
+pub mod decals;
 pub mod decontamination;
 pub mod disarming;
 pub mod distribution;

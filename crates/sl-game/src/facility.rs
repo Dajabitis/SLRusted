@@ -7,6 +7,8 @@ use sl_mapgen::data::AnimationCurveData;
 use sl_net::{ConnectionId, world::World};
 use sl_proto::{ObjectTemplate, Schema};
 
+use crate::zones::Rooms;
+
 use crate::{
     geometry::{Vec3, add, rotate, sqr_distance},
     objects::set_sync_var,
@@ -72,6 +74,13 @@ impl FacilityObjects {
             .map(|(id, _)| *id)
     }
 
+    /// `RoomIdentifier.GetClosestLightController`: whether the room has a light controller.
+    pub fn has_light(&self, room: usize) -> bool {
+        self.objects.values().any(|o| {
+            o.room == Some(room) && o.template.behaviour_index("RoomLightController").is_some()
+        })
+    }
+
     pub fn coffee_handles(&self, id: u32) -> bool {
         self.objects
             .get(&id)
@@ -133,11 +142,49 @@ impl FacilityObjects {
         if !seconds.is_finite() {
             return 0;
         }
+        let ids: Vec<u32> = self
+            .objects
+            .iter()
+            .filter(|(_, o)| room.is_none_or(|r| o.room == Some(r)))
+            .map(|(&id, _)| id)
+            .collect();
+        self.flicker_lights(schema, world, &ids, seconds)
+    }
+
+    /// `OverchargeCommand.Overcharge`: every `RoomLightController` in `zone`, or in every room
+    /// when it is `None`.
+    pub fn blackout_zone(
+        &mut self,
+        schema: &Schema,
+        world: &mut World,
+        rooms: &Rooms,
+        zone: Option<i32>,
+        seconds: f32,
+    ) -> usize {
+        if !seconds.is_finite() {
+            return 0;
+        }
+        let ids: Vec<u32> = self
+            .objects
+            .iter()
+            .filter(|(_, o)| zone.is_none_or(|z| o.room.is_some_and(|r| rooms.room_zone(r) == z)))
+            .map(|(&id, _)| id)
+            .collect();
+        self.flicker_lights(schema, world, &ids, seconds)
+    }
+
+    fn flicker_lights(
+        &mut self,
+        schema: &Schema,
+        world: &mut World,
+        ids: &[u32],
+        seconds: f32,
+    ) -> usize {
         let mut count = 0;
-        for (&id, o) in &self.objects {
-            if room.is_some() && o.room != room {
+        for &id in ids {
+            let Some(o) = self.objects.get(&id) else {
                 continue;
-            }
+            };
             if o.template.behaviour_index("RoomLightController").is_none() {
                 continue;
             }

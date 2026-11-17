@@ -216,6 +216,8 @@ pub struct Session {
     /// `FpcNoclip.PermittedPlayers`.
     noclip_permitted: std::collections::HashSet<ConnectionId>,
     ragdolls: Ragdolls,
+    /// `BasicRagdoll` objects still spawned, with their `Info.CreationTime`.
+    ragdolls_alive: Vec<(u32, f64)>,
     /// The facility's collisions, when colliders.json is available.
     physics: Option<PhysicsWorld>,
     /// Door states last applied to the collision world.
@@ -239,6 +241,8 @@ pub struct Session {
     rooms: crate::zones::Rooms,
     /// Whether `Timed173PryableDoor` has opened this round.
     timed_173_done: bool,
+    /// `LockdownCommand`'s pending timed unlock: the zone filter and the time.
+    lockdown_unlock: Option<(Option<i32>, f64)>,
     /// Players who still need the firearm state of everyone (`ServerOnPlayerConnected`).
     pending_firearm_sync: Vec<ConnectionId>,
     damage_indicator_id: u16,
@@ -337,6 +341,7 @@ impl Session {
             mute_flags: HashMap::new(),
             noclip_permitted: Default::default(),
             ragdolls: Ragdolls::default(),
+            ragdolls_alive: Vec::new(),
             physics: None,
             door_states: HashMap::new(),
             death_screens: HashMap::new(),
@@ -351,6 +356,7 @@ impl Session {
             rooms: crate::zones::Rooms::default(),
             lockers: Lockers::default(),
             timed_173_done: false,
+            lockdown_unlock: None,
             pending_firearm_sync: Vec::new(),
             damage_indicator_id: message_id(DAMAGE_INDICATOR),
             autosync_id: message_id(AUTOSYNC_MESSAGE),
@@ -406,6 +412,41 @@ impl Session {
             collisions: self.physics.as_ref().map(Collisions::new),
             now,
         }
+    }
+
+    /// `Cleanup.CorpsesCommand`: destroys the `limit` newest ragdolls still spawned.
+    pub fn cleanup_ragdolls(
+        &mut self,
+        limit: usize,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> usize {
+        self.ragdolls_alive
+            .retain(|(net_id, _)| world.get(*net_id).is_some());
+        let mut alive = self.ragdolls_alive.clone();
+        alive.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let targets: Vec<u32> = alive
+            .into_iter()
+            .take(limit)
+            .map(|(net_id, _)| net_id)
+            .collect();
+        for &net_id in &targets {
+            self.ragdolls_alive.retain(|(id, _)| *id != net_id);
+            world.destroy(server, net_id, now);
+        }
+        targets.len()
+    }
+
+    /// `Cleanup.ItemsCommand`: destroys the spawned item pickups.
+    pub fn cleanup_items(
+        &mut self,
+        limit: usize,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> usize {
+        self.searches.cleanup_items(limit, world, server, now)
     }
 
     /// Enables ragdolls.
@@ -510,6 +551,7 @@ impl Session {
         self.pose_chambers();
         self.update_decontamination_map(world, doors, now, dt);
         self.update_warhead_map(world, doors, now);
+        self.update_lockdown(world, doors, now);
         let started = self.started_at?;
         if self.timed_173_done || now - started < 25.0 {
             return None;
@@ -2467,8 +2509,12 @@ impl Session {
                 .map_or(state.yaw, |f| f.rot_h as f32 / 65535.0 * 360.0),
             velocity: self.velocity(victim),
         };
-        self.ragdolls
-            .spawn(world, server, &self.waypoints, &dead, kill, now);
+        if let Some(net_id) = self
+            .ragdolls
+            .spawn(world, server, &self.waypoints, &dead, kill, now)
+        {
+            self.ragdolls_alive.push((net_id, now));
+        }
         self.reset_medicine(victim, players, world, server, now);
         if let Some(inv) = &mut self.inventories
             && state.position.iter().all(|v| v.is_finite())
@@ -2642,6 +2688,24 @@ impl Session {
         })
     }
 
+    /// `IHealthbarRole.MaxHealth` of the player's current role (`SetMaxHealthCommand`).
+    pub fn role_max_health(&self, conn: ConnectionId) -> Option<f32> {
+        self.roles
+            .get(&conn)
+            .and_then(|state| self.spawn_health(state))
+            .map(|h| h.max_health)
+    }
+
+    /// `CharacterClassManager.RoundStarted`.
+    pub fn round_started(&self) -> bool {
+        self.started_at.is_some()
+    }
+
+    /// `RoundSummary.SummaryActive`.
+    pub fn round_summary_active(&self) -> bool {
+        self.summary.as_ref().is_some_and(|s| s.end.showing())
+    }
+
     /// `PlayerRolesUtils.GetTeam`: the dead for players without a living role.
     pub fn team_of(&self, conn: ConnectionId) -> i32 {
         match self.roles.get(&conn) {
@@ -2759,6 +2823,31 @@ impl Session {
         }
     }
 
+    /// `HealthStat.MaxValue` (`MaxValueDirty`) for `set_max_health`.
+    fn send_max_stat(
+        &self,
+        conn: ConnectionId,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let Some(target) = players.get(conn) else {
+            return;
+        };
+        let Some(h) = self.health.get(&conn) else {
+            return;
+        };
+        let stat = StatValues {
+            sync_id: 0,
+            mode: SyncMode::PrivateAndSpectators,
+            current: Vec::new(),
+            max: (h.max_health.ceil().clamp(0.0, 65535.0) as u16)
+                .to_le_bytes()
+                .to_vec(),
+        };
+        self.send_stat(conn, target.net_id, &stat, true, server, now);
+    }
+
     fn send_current_stat(
         &self,
         owner: ConnectionId,
@@ -2767,8 +2856,20 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) {
+        self.send_stat(owner, net_id, stat, false, server, now);
+    }
+
+    fn send_stat(
+        &self,
+        owner: ConnectionId,
+        net_id: u32,
+        stat: &StatValues,
+        max: bool,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
         let mut w = NetworkWriter::new();
-        write_stat(&mut w, net_id, stat, false);
+        write_stat(&mut w, net_id, stat, max);
         let packed = pack(self.stat_id, w.as_bytes());
         for &receiver in &self.order {
             let Some(_receiver_role) = self.roles.get(&receiver) else {

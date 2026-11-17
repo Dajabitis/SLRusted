@@ -127,6 +127,10 @@ pub struct DoorInfo {
     pub card_required: bool,
     pub position: [f32; 3],
     pub forward: [f32; 3],
+    /// `BreakableDoor.Rooms`: the room (prefab instance index) of the door.
+    pub room: Option<usize>,
+    /// `IDamageableDoor`: the door can be destroyed and repaired.
+    pub damageable: bool,
 }
 
 /// `CheckpointDoor.SequenceState`.
@@ -204,6 +208,8 @@ pub struct Doors {
     /// The two leaf identities of an airlock; parent copies share the same scene components.
     airlocks: Vec<Airlock>,
     names: HashMap<u32, String>,
+    /// The room (prefab instance index) of a door's object.
+    rooms: HashMap<u32, usize>,
     remaining_health: HashMap<(u32, usize), f32>,
 }
 
@@ -261,6 +267,7 @@ impl Doors {
             changed: Vec::new(),
             airlocks: Vec::new(),
             names: HashMap::new(),
+            rooms: HashMap::new(),
             remaining_health: HashMap::new(),
         }
     }
@@ -453,6 +460,11 @@ impl Doors {
             .collect();
         self.colliders.insert(net_id, colliders);
         self.templates.insert(net_id, t.clone());
+    }
+
+    /// The room (prefab instance index) of a door object, for `RoomTPCommand`.
+    pub fn set_room(&mut self, net_id: u32, room: usize) {
+        self.rooms.insert(net_id, room);
     }
 
     /// Apply `BreakableDoor.ServerDamage`; `damage_type` is a `DoorDamageType` flag from schema.
@@ -708,6 +720,8 @@ impl Doors {
                     card_required: d.permissions > 0,
                     position: d.position,
                     forward: d.forward,
+                    room: self.rooms.get(&key.0).copied(),
+                    damageable: d.damageable && d.max_health.is_some(),
                 }
             })
             .collect()
