@@ -188,6 +188,31 @@ impl Lockers {
         }
     }
 
+    /// Removes `pickup` from its chamber and, if it was a `MicroHIDPedestal`, marks chamber 0
+    /// opened (`OpenedChambers = 1`) on `world`.
+    pub fn forget_pickup_in_world(&mut self, world: &mut World, pickup: u32) {
+        for (&net_id, l) in &mut self.lockers {
+            let mut removed = false;
+            for c in &mut l.chambers {
+                let before = c.content.len();
+                c.content.retain(|p| *p != pickup);
+                removed |= c.content.len() != before;
+            }
+            if removed && !l.toggleable {
+                if let Some(c) = l.chambers.first_mut() {
+                    c.open = true;
+                    c.ever_opened = true;
+                }
+                if let Some(o) = world.get_mut(net_id) {
+                    o.components[l.component]
+                        .state_mut()
+                        .sync_vars
+                        .set(l.opened_index, 1u16.to_le_bytes().to_vec());
+                }
+            }
+        }
+    }
+
     fn chamber_mut(&mut self, reference: LockerRef, chamber: usize) -> Option<&mut Chamber> {
         let net_id = self.by_ref.get(&reference)?;
         self.lockers.get_mut(net_id)?.chambers.get_mut(chamber)

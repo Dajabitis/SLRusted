@@ -94,6 +94,12 @@ pub struct DoorData {
     /// The door carries a `DoorEventOpenerExtension` (warhead and decontamination events).
     #[serde(default)]
     pub event_opener: bool,
+    /// `DoorVariant.Bypass2176`: skipped by SCP-2176 room lockdown/unlock.
+    #[serde(default)]
+    pub bypass_2176: bool,
+    /// `BreakableDoor._ignoreLockdowns`: ignores `Lockdown079` and `Lockdown2176`.
+    #[serde(default)]
+    pub ignore_lockdowns: bool,
 }
 
 /// The interactable an `InteractableCollider` belongs to.

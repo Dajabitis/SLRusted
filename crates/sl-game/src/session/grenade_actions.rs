@@ -3,7 +3,9 @@ use sl_net::{ConnectionId, MirrorServer, server::RELIABLE, world::World};
 use sl_proto::Templates;
 
 use super::Session;
-use crate::damage::{Attacker, DamageHandler, Kind, Outcome, armored, write_hitmarker};
+use crate::damage::{
+    Attacker, DamageHandler, Kind, Outcome, armored, explosion_type, write_hitmarker,
+};
 use crate::effects::Effect;
 use crate::geometry::{Vec3, add, dot, euler, length, normalized, scale, sqr_distance, sub};
 use crate::grenades::{Blast, Held, Projectile, Request};
@@ -49,37 +51,44 @@ impl Session {
         let Some(config) = self.grenades.configs.get(&item) else {
             return true;
         };
+        let speed_mult = crate::scp1853::usable_speed_multiplier(
+            self.effects.intensity(conn, Effect::Scp1853),
+            item,
+        );
         let held = self.grenades.held.get(&conn).copied();
         let next = match (held, &request) {
             (None, Request::Begin) => Held::Priming {
                 serial,
                 item,
                 since: now,
+                speed_mult,
             },
             (
                 Some(Held::Priming {
                     serial: primed,
                     since,
+                    speed_mult: primed_speed,
                     ..
                 }),
                 Request::Cancel,
             ) if primed == serial
-                && now >= config.ready_at(since)
-                && config.cancel_at(now) > now =>
+                && now >= config.ready_at(since, primed_speed)
+                && config.cancel_at(now, primed_speed) > now =>
             {
                 Held::Cancelling {
                     serial,
-                    until: config.cancel_at(now),
+                    until: config.cancel_at(now, primed_speed),
                 }
             }
             (
                 Some(Held::Priming {
                     serial: primed,
                     since,
+                    speed_mult: primed_speed,
                     ..
                 }),
                 Request::Full(pose) | Request::Weak(pose),
-            ) if primed == serial && now >= config.ready_at(since) => {
+            ) if primed == serial && now >= config.ready_at(since, primed_speed) => {
                 let Some(attacker) = self.attacker(conn, players) else {
                     return true;
                 };
@@ -145,6 +154,7 @@ impl Session {
             serial,
             item,
             since,
+            speed_mult,
         }) = self.grenades.held.get(&conn).copied()
         else {
             return false;
@@ -152,7 +162,7 @@ impl Session {
         let Some(config) = self.grenades.configs.get(&item) else {
             return false;
         };
-        if now < config.pin_at(since)
+        if now < config.pin_at(since, speed_mult)
             || self.inventories.as_ref().and_then(|inv| inv.current(conn)) != Some((serial, item))
         {
             return false;
@@ -233,21 +243,33 @@ impl Session {
         for conn in finished {
             self.reset_throw(conn, players, world, server, now);
         }
+        self.update_scp_throwables(players, world, server, now, simulation_scale);
         for projectile in self.grenades.update(
             self.physics.as_ref(),
+            &self.schema,
             &self.waypoints,
             world,
             server,
             now,
             simulation_scale,
         ) {
+            let is_scp_throwable = self
+                .grenades
+                .configs
+                .get(&projectile.item)
+                .is_some_and(|c| matches!(c.blast, Blast::Scp018(_) | Blast::Scp2176(_)));
+            if is_scp_throwable {
+                let config = self.grenades.configs[&projectile.item].clone();
+                self.detonate_scp_throwable(projectile, &config, players, world, server, now);
+                continue;
+            }
             self.broadcast_grenade(&projectile.explosion_message(&self.waypoints), server, now);
             projectile.destroy(world, server, now);
             self.explode_grenade(projectile, players, world, server, now);
         }
     }
 
-    fn broadcast_grenade(&self, message: &[u8], server: &mut MirrorServer, now: f64) {
+    pub(crate) fn broadcast_grenade(&self, message: &[u8], server: &mut MirrorServer, now: f64) {
         for &conn in &self.order {
             if server.is_ready(conn) {
                 server.send_packed(conn, message, RELIABLE, now);
@@ -272,6 +294,7 @@ impl Session {
             self.explode_blast(
                 he,
                 projectile.position,
+                explosion_type::GRENADE,
                 attacker,
                 &projectile.attacker,
                 players,
@@ -335,13 +358,14 @@ impl Session {
         }
     }
 
-    /// `ExplosionGrenade.Explode` with HE settings: the damage, the throw force and the timed
-    /// effects for everyone near `center` with line of sight.
+    /// `ExplosionGrenade.Explode` with HE settings: the damage, the throw force, destructible
+    /// door/window damage and the timed effects for everyone near `center` with line of sight.
     #[allow(clippy::too_many_arguments)]
-    fn explode_blast(
+    pub(crate) fn explode_blast(
         &mut self,
         he: &crate::grenades::He,
         center: Vec3,
+        explosion_kind: u8,
         attacker: Option<ConnectionId>,
         attacker_role: &Attacker,
         players: &Players,
@@ -349,6 +373,7 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) {
+        self.explode_destructibles(he, center, world, server, now);
         let vest = attacker
             .and_then(|c| self.inventories.as_ref()?.body_armor(c))
             .map_or(0, |(_, vest)| vest);
@@ -393,7 +418,10 @@ impl Session {
             let handler = DamageHandler {
                 attacker: Some(attacker_role.clone()),
                 damage: armored(vest, damage, 50),
-                kind: Kind::Explosion { force },
+                kind: Kind::Explosion {
+                    force,
+                    explosion_type: explosion_kind,
+                },
             };
             let (outcome, _) =
                 self.deal_damage(conn, handler, attacker, players, world, server, now);
@@ -444,6 +472,7 @@ impl Session {
         self.explode_blast(
             he,
             position,
+            explosion_type::COLA,
             Some(owner),
             attacker,
             players,

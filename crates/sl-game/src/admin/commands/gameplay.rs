@@ -131,6 +131,25 @@ pub fn commands() -> Vec<Entry> {
             .usage(&["%player%"]),
         ),
         Entry::new(
+            "DangerCommand",
+            CommandDef::new(
+                "danger",
+                "Outputs the currently active dangers of the specified player.",
+                danger,
+            )
+            .usage(&["%player%"]),
+        ),
+        Entry::new(
+            "ForceAttachmentsCommand",
+            CommandDef::new(
+                "forceattachments",
+                "Forces certain attachments code on the currently equipped weapon.",
+                force_attachments,
+            )
+            .aliases(&["forceatt"])
+            .usage(&["Attachments Code (Optional)"]),
+        ),
+        Entry::new(
             "SetMaxHealthCommand",
             CommandDef::new(
                 "maxhp",
@@ -927,6 +946,73 @@ Usage: cleareffects %player%"
         cleared += 1;
     }
     (true, affected(cleared))
+}
+
+/// `DangerCommand`: prints active `Scp1853` danger stacks and stat multiplier.
+fn danger(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::EFFECTS) {
+        return (false, e);
+    }
+    if args.is_empty() {
+        return not_enough("danger", 1);
+    }
+    let t = targets::process(ctx, args, 0, false);
+    if t.players.len() != 1 {
+        return (
+            false,
+            "This commands requires you to specify exactly one specific player!".to_owned(),
+        );
+    }
+    let target = t.players[0];
+    let display_name = ctx.player_nickname(target);
+    let Some(info) = ctx.session.danger_info(target, &display_name, ctx.now) else {
+        return (
+            false,
+            "The specified player does not have SCP-1853 active.".to_owned(),
+        );
+    };
+    let text = format!(
+        "{} requested the SCP-1853 danger information of {}.",
+        ctx.log_name(sender),
+        ctx.logged_name(target)
+    );
+    ctx.server_log(
+        Module::Administrative,
+        &text,
+        LogType::RemoteAdminActivityMisc,
+    );
+    (true, info)
+}
+
+/// `ForceAttachmentsCommand`: inspects or forces an attachment code on the held firearm.
+fn force_attachments(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::PLAYERS_MANAGEMENT) {
+        return (false, e);
+    }
+    let Sender::Player(conn) = sender else {
+        return (false, "Only players can run this command.".to_owned());
+    };
+    let (ok, response, changed) = ctx.session.force_attachments(*conn, args);
+    if let Some((parsed, validated, item_type)) = changed {
+        let _ = ctx
+            .session
+            .process_firearms(ctx.players, ctx.world, ctx.server, ctx.now);
+        let item_name = ctx
+            .schema
+            .enum_name("ItemType", i64::from(item_type))
+            .unwrap_or("?");
+        let validated_note = if validated == parsed {
+            String::new()
+        } else {
+            format!("(validated: {validated})")
+        };
+        let text = format!(
+            "{} forced attachments code {parsed} {validated_note} for weapon {item_name}.",
+            ctx.log_name(sender)
+        );
+        game_changing(ctx, &text);
+    }
+    (ok, response)
 }
 
 /// `SetMaxHealthCommand`: a negative amount restores the role's own maximum.

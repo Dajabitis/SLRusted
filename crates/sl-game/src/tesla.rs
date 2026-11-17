@@ -152,6 +152,38 @@ impl TeslaGates {
     pub fn gate_ids(&self) -> impl Iterator<Item = u32> + '_ {
         self.gates.iter().map(|(id, _)| *id)
     }
+
+    pub fn gate_positions(&self) -> impl Iterator<Item = (u32, [f32; 3])> + '_ {
+        self.gates.iter().map(|(id, g)| (*id, g.position))
+    }
+
+    /// `Scp2176Projectile.ServerOverloadTesla`: sets `InactiveTime = (InactiveTime > 0 ? 0.1 :
+    /// lockdown_duration - 1.0)`, emits `RpcInstantBurst`, and clears `ServerSideIdle(false)`.
+    pub fn overload_2176(
+        &mut self,
+        id: u32,
+        lockdown_duration: f32,
+        schema: &Schema,
+        world: &mut World,
+    ) -> Vec<Event> {
+        let Some(&i) = self.index.get(&id) else {
+            return Vec::new();
+        };
+        let mut events = Vec::new();
+        let gate = &mut self.gates[i].1;
+        gate.inactive = if gate.inactive > 0.0 {
+            0.1
+        } else {
+            (lockdown_duration - 1.0).max(0.0)
+        };
+        events.push(Event::InstantBurst { gate: id });
+        if gate.idle {
+            gate.idle = false;
+            events.push(Event::IdleStopped { gate: id });
+        }
+        self.sync_inactive_time(id, schema, world);
+        events
+    }
     pub fn special_role_state(
         &mut self,
         conn: ConnectionId,

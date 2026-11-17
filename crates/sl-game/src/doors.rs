@@ -103,6 +103,10 @@ struct Door {
     open_for: Option<f32>,
     /// Has a `DoorEventOpenerExtension`.
     event_opener: bool,
+    /// `RequiredPermissions.Bypass2176`.
+    bypass_2176: bool,
+    /// `INonInteractableDoor.IgnoreLockdowns`.
+    ignore_lockdowns: bool,
     /// World position of the door's object.
     position: [f32; 3],
     /// The object's `transform.forward`.
@@ -211,6 +215,11 @@ pub struct Doors {
     /// The room (prefab instance index) of a door's object.
     rooms: HashMap<u32, usize>,
     remaining_health: HashMap<(u32, usize), f32>,
+    /// Bidirectional `(parent_net_id, child_comp) <-> (child_net_id, root_comp)` links for nested
+    /// child `NetworkIdentity` doors (`Checkpoint` sub-doors, `Airlock` leaves).
+    mirrors: HashMap<(u32, usize), (u32, usize)>,
+    /// `DoorScheduledUnlocker.Entries`: `(remaining_seconds, flags_to_unset)` per door component.
+    scheduled_unlocks: HashMap<(u32, usize), (f32, u16)>,
 }
 
 /// Result of applying the game's `BreakableDoor.ServerDamage` rules.
@@ -219,6 +228,24 @@ pub enum DoorDamageResult {
     Ignored,
     Damaged { remaining: f32 },
     Destroyed,
+}
+
+/// Deferred door operation queued during `Session` gameplay updates (when `Doors` is owned by the
+/// caller of `Session` and flushed immediately afterwards).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DoorOp {
+    DamageByNetId {
+        net_id: u32,
+        damage: f32,
+        damage_type: u8,
+    },
+    ForceOpenBreakable {
+        net_id: u32,
+    },
+    LockdownRoom2176 {
+        room: usize,
+        lockdown_duration: f32,
+    },
 }
 
 fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
@@ -269,6 +296,8 @@ impl Doors {
             names: HashMap::new(),
             rooms: HashMap::new(),
             remaining_health: HashMap::new(),
+            mirrors: HashMap::new(),
+            scheduled_unlocks: HashMap::new(),
         }
     }
 
@@ -406,6 +435,8 @@ impl Doors {
                     denied_cooldown: 0.0,
                     open_for: None,
                     event_opener: d.event_opener,
+                    bypass_2176: d.bypass_2176,
+                    ignore_lockdowns: d.ignore_lockdowns,
                     position: world_position,
                     forward: rotate(world_rotation, [0.0, 0.0, 1.0]),
                     max_health: d.max_health,
@@ -467,7 +498,8 @@ impl Doors {
         self.rooms.insert(net_id, room);
     }
 
-    /// Apply `BreakableDoor.ServerDamage`; `damage_type` is a `DoorDamageType` flag from schema.
+    /// Apply `BreakableDoor.ServerDamage` (or `CheckpointDoor.ServerDamage` forwarding to its
+    /// `SubDoors`); `damage_type` is a `DoorDamageType` flag from schema.
     pub fn apply_damage(
         &mut self,
         world: &mut World,
@@ -477,6 +509,52 @@ impl Doors {
         damage_type: u8,
     ) -> DoorDamageResult {
         let key = (net_id, component);
+        if let Some(sub_doors) = self.checkpoints.get(&key).map(|c| c.sub_doors.clone()) {
+            let mut any_damaged = false;
+            let mut min_remaining = f32::MAX;
+            for sub in sub_doors {
+                match self.apply_damage_leaf(world, (net_id, sub), damage, damage_type) {
+                    DoorDamageResult::Ignored => {}
+                    DoorDamageResult::Damaged { remaining } => {
+                        any_damaged = true;
+                        min_remaining = min_remaining.min(remaining);
+                    }
+                    DoorDamageResult::Destroyed => {
+                        any_damaged = true;
+                        min_remaining = 0.0;
+                    }
+                }
+            }
+            if !any_damaged {
+                return DoorDamageResult::Ignored;
+            }
+            let all_destroyed = self.checkpoints[&key]
+                .sub_doors
+                .iter()
+                .all(|&sub| self.destroyed(world, (net_id, sub)));
+            return if all_destroyed {
+                DoorDamageResult::Destroyed
+            } else {
+                DoorDamageResult::Damaged {
+                    remaining: if min_remaining == f32::MAX {
+                        0.0
+                    } else {
+                        min_remaining
+                    },
+                }
+            };
+        }
+        self.apply_damage_leaf(world, key, damage, damage_type)
+    }
+
+    fn apply_damage_leaf(
+        &mut self,
+        world: &mut World,
+        key: (u32, usize),
+        damage: f32,
+        damage_type: u8,
+    ) -> DoorDamageResult {
+        let (net_id, component) = key;
         let Some(door) = self.doors.get(&key) else {
             return DoorDamageResult::Ignored;
         };
@@ -493,30 +571,57 @@ impl Doors {
         {
             return DoorDamageResult::Ignored;
         }
-        let hp = self
-            .remaining_health
-            .entry(key)
-            .or_insert_with(|| max_health);
-        *hp = (*hp - damage).max(0.0);
-        if *hp <= 0.0 {
-            self.set_var(world, net_id, component, "_destroyed", vec![1]);
-            if !self.changed.contains(&net_id) {
-                self.changed.push(net_id);
-            }
-            for airlock in &mut self.airlocks {
-                if airlock.doors.iter().flatten().any(|&door| door == key) {
-                    airlock.disabled = true;
-                }
+        let next_hp = {
+            let hp = self
+                .remaining_health
+                .entry(key)
+                .or_insert_with(|| max_health);
+            *hp = (*hp - damage).max(0.0);
+            *hp
+        };
+        let peer = self.mirrors.get(&key).copied();
+        if let Some(peer) = peer {
+            self.remaining_health.insert(peer, next_hp);
+        }
+        if next_hp <= 0.0 {
+            self.mark_destroyed(world, key);
+            if let Some(peer) = peer {
+                self.mark_destroyed(world, peer);
             }
             DoorDamageResult::Destroyed
         } else {
-            DoorDamageResult::Damaged { remaining: *hp }
+            DoorDamageResult::Damaged { remaining: next_hp }
         }
     }
 
-    /// Apply `BreakableDoor.ServerRepair`; destroyed doors return to their extracted maximum health.
+    fn mark_destroyed(&mut self, world: &mut World, key: (u32, usize)) {
+        self.set_var(world, key.0, key.1, "_destroyed", vec![1]);
+        if !self.changed.contains(&key.0) {
+            self.changed.push(key.0);
+        }
+        for airlock in &mut self.airlocks {
+            if airlock.doors.iter().flatten().any(|&door| door == key) {
+                airlock.disabled = true;
+            }
+        }
+    }
+
+    /// Apply `BreakableDoor.ServerRepair` (or `CheckpointDoor.ServerRepair`); destroyed doors
+    /// return to their extracted maximum health.
     pub fn repair(&mut self, world: &mut World, net_id: u32, component: usize) -> bool {
         let key = (net_id, component);
+        if let Some(sub_doors) = self.checkpoints.get(&key).map(|c| c.sub_doors.clone()) {
+            let mut any = false;
+            for sub in sub_doors {
+                any |= self.repair_leaf(world, (net_id, sub));
+            }
+            return any;
+        }
+        self.repair_leaf(world, key)
+    }
+
+    fn repair_leaf(&mut self, world: &mut World, key: (u32, usize)) -> bool {
+        let (net_id, component) = key;
         let Some(door) = self.doors.get(&key) else {
             return false;
         };
@@ -529,11 +634,10 @@ impl Doors {
         {
             return false;
         }
-        self.set_var(world, net_id, component, "_destroyed", vec![0]);
-        if !self.changed.contains(&net_id) {
-            self.changed.push(net_id);
+        self.mark_repaired(world, key, max_health);
+        if let Some(&peer) = self.mirrors.get(&key) {
+            self.mark_repaired(world, peer, max_health);
         }
-        self.remaining_health.insert(key, max_health);
         let enabled: Vec<bool> = self
             .airlocks
             .iter()
@@ -544,12 +648,175 @@ impl Doors {
                 })
             })
             .collect();
+        let peer = self.mirrors.get(&key).copied();
         for (airlock, enabled) in self.airlocks.iter_mut().zip(enabled) {
-            if airlock.doors.iter().flatten().any(|&door| door == key) {
+            if airlock
+                .doors
+                .iter()
+                .flatten()
+                .any(|&door| door == key || Some(door) == peer)
+            {
                 airlock.disabled = !enabled;
             }
         }
         true
+    }
+
+    fn mark_repaired(&mut self, world: &mut World, key: (u32, usize), max_health: f32) {
+        self.set_var(world, key.0, key.1, "_destroyed", vec![0]);
+        if !self.changed.contains(&key.0) {
+            self.changed.push(key.0);
+        }
+        self.remaining_health.insert(key, max_health);
+    }
+
+    /// Damage the root `IDamageableDoor` component on `net_id` (used by physics collider `owner`
+    /// hits from firearms, `ParticleDisruptor`, `Jailbird` and explosions).
+    pub fn damage_by_net_id(
+        &mut self,
+        world: &mut World,
+        net_id: u32,
+        damage: f32,
+        damage_type: u8,
+    ) -> DoorDamageResult {
+        let Some(component) = self.root_door_component(net_id) else {
+            return DoorDamageResult::Ignored;
+        };
+        self.apply_damage(world, net_id, component, damage, damage_type)
+    }
+
+    /// `ChargeFireModeModule`: hitting a `BreakableDoor` forces `NetworkTargetState = true`.
+    pub fn force_open_breakable(&mut self, world: &mut World, net_id: u32) -> bool {
+        let Some(component) = self.root_door_component(net_id) else {
+            return false;
+        };
+        let is_breakable = self
+            .templates
+            .get(&net_id)
+            .and_then(|t| t.behaviours.get(component))
+            .is_some_and(|b| {
+                self.schema
+                    .hierarchy(&b.script)
+                    .iter()
+                    .any(|c| c.name == "Interactables.Interobjects.BreakableDoor")
+            });
+        if !is_breakable || self.destroyed(world, (net_id, component)) {
+            return false;
+        }
+        self.set_target_state(world, (net_id, component), true);
+        true
+    }
+
+    fn root_door_component(&self, net_id: u32) -> Option<usize> {
+        self.templates
+            .get(&net_id)?
+            .behaviours
+            .iter()
+            .position(|b| b.door.is_some() && !b.path.contains('/'))
+    }
+
+    /// `DoorScheduledUnlocker.UnlockLater(time, flagsToUnlock)`.
+    pub fn unlock_later(&mut self, key: (u32, usize), time: f32, flags_to_unset: u16) {
+        if self.doors.contains_key(&key) {
+            let entry = (time.max(0.0), flags_to_unset);
+            self.scheduled_unlocks.insert(key, entry);
+            if let Some(&peer) = self.mirrors.get(&key) {
+                self.scheduled_unlocks.insert(peer, entry);
+            }
+        }
+    }
+
+    /// `Scp2176Projectile.ServerLockdown` for all doors belonging to `room` (`DoorVariant.DoorsByRoom`
+    /// probes the 4 `[±1, 1, 0]` / `[0, 1, ±1]` offsets around each root door's position).
+    pub fn lockdown_room_2176(
+        &mut self,
+        world: &mut World,
+        room: usize,
+        lockdown_duration: f32,
+        warhead_in_progress: bool,
+        room_at: impl Fn([f32; 3]) -> Option<usize>,
+    ) {
+        const REGISTER_OFFSETS: [[f32; 3]; 4] = [
+            [1.0, 1.0, 0.0],
+            [-1.0, 1.0, 0.0],
+            [0.0, 1.0, 1.0],
+            [0.0, 1.0, -1.0],
+        ];
+        let mut keys: Vec<(u32, usize)> = self
+            .doors
+            .iter()
+            .filter_map(|(&key, door)| {
+                let main = self
+                    .templates
+                    .get(&key.0)
+                    .and_then(|t| t.behaviours.get(key.1))
+                    .is_some_and(|b| !b.path.contains('/'));
+                if !main || door.ignore_lockdowns {
+                    return None;
+                }
+                let in_room = self.rooms.get(&key.0) == Some(&room)
+                    || REGISTER_OFFSETS.iter().any(|off| {
+                        room_at(std::array::from_fn(|k| door.position[k] + off[k])) == Some(room)
+                    });
+                in_room.then_some(key)
+            })
+            .collect();
+        keys.sort_unstable();
+        for key in keys {
+            let active = self.locks_of(world, key);
+            let open = self.target_state(world, key);
+            let bypass_2176 = self.doors[&key].bypass_2176;
+            if !open && active & (lock::LOCKDOWN_079 | lock::LOCKDOWN_2176 | lock::REGULAR_079) != 0
+            {
+                self.unlock_later(key, 0.0, lock::LOCKDOWN_2176);
+                if !bypass_2176 {
+                    self.set_target_state(world, key, true);
+                }
+                continue;
+            }
+            // DoorLockUtils.GetMode: CanClose or ScpOverride (i.e. None, Isolation, Regular079, Lockdown079).
+            let can_lock_2176 = active == 0
+                || (active & FULL_LOCK == 0
+                    && (active & SCP_OVERRIDE != 0
+                        || (active & CAN_OPEN_ONLY == 0 && active & CAN_CLOSE_ONLY != 0)));
+            if can_lock_2176 {
+                self.change_lock_of(world, key, lock::LOCKDOWN_2176, true);
+                self.unlock_later(key, lockdown_duration, lock::LOCKDOWN_2176);
+                if !warhead_in_progress {
+                    self.set_target_state(world, key, false);
+                }
+            }
+        }
+    }
+
+    /// Links nested child door behaviours on parent `NetworkIdentity` objects to their spawned
+    /// child `NetworkIdentity` counterparts so `TargetState`, `ActiveLocks`, `_destroyed` and
+    /// `remaining_health` stay synchronized regardless of which `net_id` is targeted.
+    pub fn initialize_links(&mut self, owners: &HashMap<(usize, String), u32>) {
+        for ((instance, path), net_id) in owners {
+            let Some(t) = self.templates.get(net_id) else {
+                continue;
+            };
+            let prefix = format!("{}/", t.object);
+            for (i, b) in t.behaviours.iter().enumerate() {
+                if b.door.is_none() {
+                    continue;
+                }
+                let Some(suffix) = b.path.strip_prefix(&prefix) else {
+                    continue;
+                };
+                if let Some(&leaf) = owners.get(&(*instance, format!("{path}/{suffix}")))
+                    && let Some(lt) = self.templates.get(&leaf)
+                    && let Some(leaf_i) = lt
+                        .behaviours
+                        .iter()
+                        .position(|lb| lb.door.is_some() && !lb.path.contains('/'))
+                {
+                    self.mirrors.insert((*net_id, i), (leaf, leaf_i));
+                    self.mirrors.insert((leaf, leaf_i), (*net_id, i));
+                }
+            }
+        }
     }
 
     /// Connect each controller to its leaf identities and initialize complementary states.
@@ -558,6 +825,7 @@ impl Doors {
         world: &mut World,
         owners: &HashMap<(usize, String), u32>,
     ) {
+        self.initialize_links(owners);
         for ((instance, path), net_id) in owners {
             let Some(t) = self.templates.get(net_id) else {
                 continue;
@@ -802,6 +1070,19 @@ impl Doors {
     }
 
     fn change_lock_of(&mut self, world: &mut World, key: (u32, usize), reason: u16, state: bool) {
+        self.change_lock_single(world, key, reason, state);
+        if let Some(&peer) = self.mirrors.get(&key) {
+            self.change_lock_single(world, peer, reason, state);
+        }
+    }
+
+    fn change_lock_single(
+        &mut self,
+        world: &mut World,
+        key: (u32, usize),
+        reason: u16,
+        state: bool,
+    ) {
         let locks = self.locks_of(world, key);
         let new = if state {
             locks | reason
@@ -916,8 +1197,24 @@ impl Doors {
         self.doors.is_empty()
     }
 
-    /// Timers (`Update`): animation and denial cooldowns.
+    /// Timers (`Update`): scheduled unlocks, animation and denial cooldowns.
     pub fn update(&mut self, world: &mut World, dt: f32) {
+        if !self.scheduled_unlocks.is_empty() {
+            let mut due = Vec::new();
+            self.scheduled_unlocks.retain(|&key, (remaining, flags)| {
+                *remaining -= dt;
+                if *remaining <= 0.0 {
+                    due.push((key, *flags));
+                    false
+                } else {
+                    true
+                }
+            });
+            due.sort_by_key(|(key, _)| *key);
+            for (key, flags) in due {
+                self.change_lock_of(world, key, flags, false);
+            }
+        }
         for d in self.doors.values_mut() {
             d.anim_cooldown = (d.anim_cooldown - dt).max(0.0);
             d.denied_cooldown = (d.denied_cooldown - dt).max(0.0);
@@ -971,7 +1268,14 @@ impl Doors {
 
     /// `NetworkTargetState = value`; the animation then blocks interaction for its cooldown
     /// (`TryApplyNewStateAnimation`).
-    fn set_target_state(
+    fn set_target_state(&mut self, world: &mut World, key: (u32, usize), value: bool) {
+        self.set_target_state_single(world, key, value);
+        if let Some(&peer) = self.mirrors.get(&key) {
+            self.set_target_state_single(world, peer, value);
+        }
+    }
+
+    fn set_target_state_single(
         &mut self,
         world: &mut World,
         (net_id, component): (u32, usize),

@@ -681,11 +681,7 @@ fn build_round(
             .and_then(|p| p.asset_id)
             .and_then(|a| templates.prefabs.get(&a))
         {
-            let weight = match item.weight {
-                sl_world::ItemWeight::Known(w) => Some(w),
-                sl_world::ItemWeight::Firearm => None,
-            };
-            session.add_pickup_template(item_type, t.clone(), weight);
+            session.add_pickup_template(item_type, t.clone(), Some(item.weight.kg()));
         }
     }
     session.set_inventories(inventories);
@@ -1692,54 +1688,57 @@ fn run() -> Result<(), Box<dyn Error>> {
             session.sync_doors(doors.open_states(&world));
         }
         if gameplay_due {
-            let changed = doors.take_changed(&world);
-            for &(door, open) in &changed {
-                if open {
-                    session.on_door_opened(door, &mut world);
-                    let spawned = distribution.on_door_opened(
-                        door,
-                        &mapgen,
-                        &schema,
-                        &templates,
-                        &mut session,
-                        &mut world,
-                        &mut driver.mirror,
-                        now,
-                    );
-                    if spawned != Default::default() {
-                        log(format!(
-                            "door {door} opened: spawned {} structures, {} pickups",
-                            spawned.structures, spawned.pickups
-                        ));
-                    }
-                    for w in std::mem::take(&mut distribution.warnings) {
-                        log(format!("WARNING: {w}"));
+            for pass in 0..2 {
+                let changed = doors.take_changed(&world);
+                for &(door, open) in &changed {
+                    if open {
+                        session.on_door_opened(door, &mut world);
+                        let spawned = distribution.on_door_opened(
+                            door,
+                            &mapgen,
+                            &schema,
+                            &templates,
+                            &mut session,
+                            &mut world,
+                            &mut driver.mirror,
+                            now,
+                        );
+                        if spawned != Default::default() {
+                            log(format!(
+                                "door {door} opened: spawned {} structures, {} pickups",
+                                spawned.structures, spawned.pickups
+                            ));
+                        }
+                        for w in std::mem::take(&mut distribution.warnings) {
+                            log(format!("WARNING: {w}"));
+                        }
                     }
                 }
-            }
-            if !changed.is_empty() {
-                session.sync_doors(changed);
-            }
-        }
-        if gameplay_due {
-            let ready_clients: Vec<(ConnectionId, String)> = join_order
-                .iter()
-                .filter_map(|c| match auth.user_id(*c) {
-                    Some(u) => Some((*c, u.to_owned())),
-                    None if !config.network.online => Some((*c, format!("ID_Offline_{c}"))),
-                    None => None,
-                })
-                .collect();
-            for l in session.update_with_simulation(
-                &players,
-                &mut world,
-                &mut driver.mirror,
-                &ready_clients,
-                now,
-                simulation_now,
-                simulation_dt,
-            ) {
-                log(l);
+                if !changed.is_empty() {
+                    session.sync_doors(changed);
+                }
+                if pass == 0 {
+                    let ready_clients: Vec<(ConnectionId, String)> = join_order
+                        .iter()
+                        .filter_map(|c| match auth.user_id(*c) {
+                            Some(u) => Some((*c, u.to_owned())),
+                            None if !config.network.online => Some((*c, format!("ID_Offline_{c}"))),
+                            None => None,
+                        })
+                        .collect();
+                    for l in session.update_with_simulation(
+                        &players,
+                        &mut world,
+                        &mut driver.mirror,
+                        &ready_clients,
+                        now,
+                        simulation_now,
+                        simulation_dt,
+                    ) {
+                        log(l);
+                    }
+                    session.flush_door_ops(&mut world, &mut doors);
+                }
             }
         }
         // What the commands asked for.

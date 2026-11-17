@@ -26,6 +26,7 @@ struct Use {
     serial: u16,
     item: i32,
     start: f64,
+    speed_multiplier: f64,
     activated: bool,
 }
 
@@ -88,6 +89,18 @@ impl Medicines {
         held: Option<(u16, i32)>,
         now: f64,
     ) -> Result<Option<(u16, bool)>, mirror_proto::ReadError> {
+        self.request_with_speed(conn, payload, held, 1.0, now)
+    }
+
+    /// `UsableItem` request with `IUsableItemModifierEffect` speed multiplier (`Scp1853`).
+    pub fn request_with_speed(
+        &mut self,
+        conn: ConnectionId,
+        payload: &[u8],
+        held: Option<(u16, i32)>,
+        speed_multiplier: f32,
+        now: f64,
+    ) -> Result<Option<(u16, bool)>, mirror_proto::ReadError> {
         let mut r = NetworkReader::new(payload);
         let status = r.read_u8()?;
         let serial = r.read_u16()?;
@@ -100,6 +113,7 @@ impl Medicines {
         let Some(config) = self.configs.get(&item) else {
             return Ok(Some((s, false)));
         };
+        let speed = f64::from(speed_multiplier.max(1e-4));
         match status {
             0 if !self.active.contains_key(&conn) => {
                 self.active.insert(
@@ -108,13 +122,16 @@ impl Medicines {
                         serial,
                         item,
                         start: now,
+                        speed_multiplier: speed,
                         activated: false,
                     },
                 );
                 Ok(Some((s, true)))
             }
             1 if self.active.get(&conn).is_some_and(|u| {
-                u.serial == s && !u.activated && now < u.start + config.cancel_time
+                u.serial == s
+                    && !u.activated
+                    && now < u.start + config.cancel_time / u.speed_multiplier
             }) =>
             {
                 self.active.remove(&conn);
@@ -148,7 +165,7 @@ impl Medicines {
                 continue;
             }
             let config = &self.configs[&u.item];
-            if !u.activated && now >= u.start + config.activation {
+            if !u.activated && now >= u.start + config.activation / u.speed_multiplier {
                 u.activated = true;
                 out.push(Event::Activated(conn, u.serial, u.item));
                 if let Some(curve) = &config.curve {
@@ -164,7 +181,7 @@ impl Medicines {
                     });
                 }
             }
-            if now >= u.start + config.use_time {
+            if now >= u.start + config.use_time / u.speed_multiplier {
                 out.push(Event::Consume(conn, u.serial));
             }
         }

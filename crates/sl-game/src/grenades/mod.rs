@@ -1,4 +1,7 @@
-//! Throwable item requests and networked HE/flashbang projectiles.
+//! Throwable item requests and networked HE, flashbang, SCP-018 and SCP-2176 projectiles.
+
+pub mod scp018;
+pub mod scp2176;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -29,7 +32,7 @@ pub const PHYSICS_RPC: &str = "System.Void InventorySystem.Items.Pickups.ItemPic
 
 const TIMING_TOLERANCE: f64 = 0.8;
 const SYNC_INTERVAL: f64 = 0.25;
-const PHYSICS_STEP: f64 = 0.02;
+pub(crate) const PHYSICS_STEP: f64 = 0.02;
 const GRAVITY: Vec3 = [0.0, -9.81, 0.0];
 const CONTACT_MARGIN: f32 = 0.003;
 
@@ -98,7 +101,6 @@ fn limit_velocity(velocity: Vec3) -> Vec3 {
     if max_axis <= f32::EPSILON {
         return [0.0; 3];
     }
-    // Scale first so even a finite f32::MAX claim cannot overflow the norm.
     let direction = velocity.map(|axis| axis / max_axis);
     let norm = length(direction);
     if max_axis > 10.0 / norm {
@@ -110,25 +112,25 @@ fn limit_velocity(velocity: Vec3) -> Vec3 {
 
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct RawConfig {
-    projectile: RawProjectile,
-    weak: ThrowSettings,
-    full: ThrowSettings,
-    throw_time: f64,
-    cancel_time: f64,
-    pin_time: f64,
-    remove_time: f64,
+    pub(crate) projectile: RawProjectile,
+    pub(crate) weak: ThrowSettings,
+    pub(crate) full: ThrowSettings,
+    pub(crate) throw_time: f64,
+    pub(crate) cancel_time: f64,
+    pub(crate) pin_time: f64,
+    pub(crate) remove_time: f64,
 }
 
 #[derive(Clone, Debug, Deserialize)]
-struct RawProjectile {
-    asset_id: u32,
-    fields: serde_json::Value,
-    curves: HashMap<String, AnimationCurveData>,
-    radius: f32,
-    bounciness: f32,
-    dynamic_friction: f32,
-    linear_damping: f32,
-    angular_damping: f32,
+pub(crate) struct RawProjectile {
+    pub(crate) asset_id: u32,
+    pub(crate) fields: serde_json::Value,
+    pub(crate) curves: HashMap<String, AnimationCurveData>,
+    pub(crate) radius: f32,
+    pub(crate) bounciness: f32,
+    pub(crate) dynamic_friction: f32,
+    pub(crate) linear_damping: f32,
+    pub(crate) angular_damping: f32,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -163,16 +165,18 @@ impl ThrowSettings {
 }
 
 pub(crate) struct Config {
-    template: ObjectTemplate,
-    component: u8,
-    raw: RawConfig,
-    fuse: f64,
+    pub(crate) template: ObjectTemplate,
+    pub(crate) component: u8,
+    pub(crate) raw: RawConfig,
+    pub(crate) fuse: f64,
     pub(crate) blast: Blast,
 }
 
 pub(crate) enum Blast {
     He(He),
     Flash(Flash),
+    Scp018(scp018::Config),
+    Scp2176(scp2176::Config),
 }
 
 pub(crate) struct He {
@@ -182,6 +186,8 @@ pub(crate) struct He {
     pub(crate) force: f32,
     pub(crate) lift: f32,
     damage: AnimationCurveData,
+    #[allow(dead_code)]
+    pub(crate) door_damage: Option<AnimationCurveData>,
     duration: AnimationCurveData,
     effects: [(Effect, f32); 3],
     min_duration: f32,
@@ -203,6 +209,13 @@ pub(crate) struct Flash {
 impl He {
     pub(crate) fn damage_at(&self, distance: f32) -> f32 {
         evaluate(&self.damage, distance)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn door_damage_at(&self, distance: f32) -> f32 {
+        self.door_damage
+            .as_ref()
+            .map_or(0.0, |c| evaluate(c, distance))
     }
 
     pub(crate) fn effects_at(&self, distance: f32) -> impl Iterator<Item = (Effect, f32)> + '_ {
@@ -262,8 +275,7 @@ impl Flash {
     }
 }
 
-fn evaluate(data: &AnimationCurveData, distance: f32) -> f32 {
-    // Validated when resolving the asset.
+pub(crate) fn evaluate(data: &AnimationCurveData, distance: f32) -> f32 {
     AnimationCurve::new(data)
         .expect("projectile curve")
         .evaluate(distance)
@@ -293,6 +305,7 @@ impl Config {
                 force: field("_rigidbodyBaseForce")?,
                 lift: field("_rigidbodyLiftForce")?,
                 damage: curve("_playerDamageOverDistance")?,
+                door_damage: curve("_doorDamageOverDistance"),
                 duration: curve("_effectDurationOverDistance")?,
                 effects: [
                     (Effect::Burned, field("_burnedDuration")?),
@@ -316,9 +329,11 @@ impl Config {
                     turned_deafen: curve("_turnedAwayDeafenDurationOverDistance")?,
                 })
             }
+            item::SCP018 => Blast::Scp018(scp018::Config::resolve(p)?),
+            item::SCP2176 => Blast::Scp2176(scp2176::Config::resolve(p)?),
             _ => return None,
         };
-        let fuse = f64::from(field("_fuseTime")?);
+        let fuse = f64::from(field("_fuseTime").unwrap_or(0.0));
         Some(Self {
             template,
             component,
@@ -328,16 +343,19 @@ impl Config {
         })
     }
 
-    pub(crate) fn ready_at(&self, begin: f64) -> f64 {
-        begin + self.raw.throw_time * TIMING_TOLERANCE
+    pub(crate) fn ready_at(&self, begin: f64, speed_mult: f32) -> f64 {
+        let mult = f64::from(speed_mult.max(1e-4));
+        begin + (self.raw.throw_time / mult) * TIMING_TOLERANCE
     }
 
-    pub(crate) fn cancel_at(&self, now: f64) -> f64 {
-        now + self.raw.cancel_time * TIMING_TOLERANCE
+    pub(crate) fn cancel_at(&self, now: f64, speed_mult: f32) -> f64 {
+        let mult = f64::from(speed_mult.max(1e-4));
+        now + (self.raw.cancel_time / mult) * TIMING_TOLERANCE
     }
 
-    pub(crate) fn pin_at(&self, begin: f64) -> f64 {
-        begin + self.raw.pin_time
+    pub(crate) fn pin_at(&self, begin: f64, speed_mult: f32) -> f64 {
+        let mult = f64::from(speed_mult.max(1e-4));
+        begin + self.raw.pin_time / mult
     }
 
     pub(crate) fn remove_at(&self, now: f64) -> f64 {
@@ -351,9 +369,20 @@ impl Config {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Held {
-    Priming { serial: u16, item: i32, since: f64 },
-    Cancelling { serial: u16, until: f64 },
-    Thrown { serial: u16, remove: f64 },
+    Priming {
+        serial: u16,
+        item: i32,
+        since: f64,
+        speed_mult: f32,
+    },
+    Cancelling {
+        serial: u16,
+        until: f64,
+    },
+    Thrown {
+        serial: u16,
+        remove: f64,
+    },
 }
 
 impl Held {
@@ -370,7 +399,7 @@ impl Held {
 pub(crate) struct Grenades {
     pub(crate) configs: HashMap<i32, Arc<Config>>,
     pub(crate) held: HashMap<ConnectionId, Held>,
-    active: Vec<Projectile>,
+    pub(crate) active: Vec<Projectile>,
 }
 
 #[derive(Clone)]
@@ -378,16 +407,20 @@ pub(crate) struct Projectile {
     pub(crate) owner: ConnectionId,
     pub(crate) attacker: Attacker,
     pub(crate) item: i32,
+    #[allow(dead_code)]
+    pub(crate) serial: u16,
     pub(crate) position: Vec3,
-    net_id: u32,
-    rotation: [f32; 4],
-    velocity: Vec3,
-    angular: Vec3,
-    end: f64,
-    simulated: f64,
-    next_sync: f64,
-    sequence: u8,
-    resting: bool,
+    pub(crate) net_id: u32,
+    pub(crate) rotation: [f32; 4],
+    pub(crate) velocity: Vec3,
+    pub(crate) angular: Vec3,
+    pub(crate) end: f64,
+    pub(crate) simulated: f64,
+    pub(crate) next_sync: f64,
+    pub(crate) sequence: u8,
+    pub(crate) resting: bool,
+    pub(crate) scp018: Option<scp018::ProjectileState>,
+    pub(crate) scp2176: Option<scp2176::ProjectileState>,
 }
 
 impl Grenades {
@@ -422,20 +455,34 @@ impl Grenades {
         let Some(config) = self.configs.get(&item) else {
             return false;
         };
+        let locked = !matches!(config.blast, Blast::Scp2176(_));
         let pickup = SpawnedPickup {
             item_type: item,
             position,
             rotation,
             weight,
-            locked: true,
+            locked,
             source: PickupSource::Spawnpoint(String::new()),
             deferred: None,
         };
-        let end = now + config.fuse;
+        let (end, scp018_state, scp2176_state) = match &config.blast {
+            Blast::Scp018(cfg) => (
+                cfg.initial_end(now, config.fuse),
+                Some(scp018::ProjectileState::default()),
+                None,
+            ),
+            Blast::Scp2176(cfg) => (
+                cfg.initial_end(now, config.fuse),
+                None,
+                Some(scp2176::ProjectileState::default()),
+            ),
+            _ => (now + config.fuse, None, None),
+        };
         let mut projectile = Projectile {
             owner,
             attacker,
             item,
+            serial,
             position,
             net_id: 0,
             rotation,
@@ -446,6 +493,8 @@ impl Grenades {
             next_sync: now + SYNC_INTERVAL,
             sequence: 0,
             resting: false,
+            scp018: scp018_state,
+            scp2176: scp2176_state,
         };
         let Ok(mut object) =
             instantiate_pickup(schema, &config.template, &pickup, serial, waypoints)
@@ -453,13 +502,14 @@ impl Grenades {
             return false;
         };
         let component = config.component as usize;
+        let sync_end = if end.is_finite() { end } else { 0.0 };
         if set_sync_var(
             schema,
             &config.template,
             &mut object,
             &config.template.behaviours[component].script,
             "_syncTargetTime",
-            json!(end),
+            json!(sync_end),
         )
         .is_err()
         {
@@ -474,13 +524,26 @@ impl Grenades {
         };
         list.reset(bytes.into_iter().map(|b| vec![b]).collect());
         projectile.net_id = world.spawn(server, object, None, now);
+        if let Blast::Scp018(cfg) = &config.blast {
+            scp018::on_spawned(
+                cfg,
+                projectile.net_id,
+                config.component,
+                schema,
+                world,
+                server,
+                now,
+            );
+        }
         self.active.push(projectile);
         true
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn update(
         &mut self,
         physics: Option<&PhysicsWorld>,
+        schema: &Schema,
         waypoints: &Waypoints,
         world: &mut World,
         server: &mut MirrorServer,
@@ -497,19 +560,31 @@ impl Grenades {
         let mut explosions = Vec::new();
         self.active.retain_mut(|p| {
             let config = &self.configs[&p.item];
-            let due = now >= p.end;
-            p.simulate(
+            let force_explode = p.simulate(
                 config,
                 physics,
                 flight_mask,
                 now.min(p.end),
                 simulation_scale,
             );
+            if let (Blast::Scp2176(cfg), Some(st)) = (&config.blast, &mut p.scp2176) {
+                scp2176::sync_after_step(
+                    cfg,
+                    st,
+                    p.net_id,
+                    config.component,
+                    &config.template,
+                    schema,
+                    world,
+                    server,
+                    now,
+                );
+            }
             if waypoints.relative(p.position).out_of_range {
                 world.destroy(server, p.net_id, now);
                 return false;
             }
-            if due {
+            if force_explode || now >= p.end {
                 explosions.push(p.clone());
                 return false;
             }
@@ -558,7 +633,7 @@ impl Projectile {
         world.destroy(server, self.net_id, now);
     }
 
-    fn snapshot(&mut self, waypoints: &Waypoints) -> Option<Vec<u8>> {
+    pub(crate) fn snapshot(&mut self, waypoints: &Waypoints) -> Option<Vec<u8>> {
         let relative = waypoints.relative(self.position);
         if relative.out_of_range {
             return None;
@@ -578,8 +653,6 @@ impl Projectile {
         Some(w.into_bytes())
     }
 
-    /// Swept sphere against the extracted map. PhysX contact manifolds and rigidbody-to-rigidbody
-    /// collisions are outside this approximation.
     fn simulate(
         &mut self,
         config: &Config,
@@ -587,11 +660,10 @@ impl Projectile {
         mask: u32,
         end: f64,
         simulation_scale: f32,
-    ) {
+    ) -> bool {
         let p = &config.raw.projectile;
         while !self.resting && self.simulated + PHYSICS_STEP <= end + f64::EPSILON {
             self.simulated += PHYSICS_STEP;
-            // `IdleMode.SetIdleMode` scales fixedDeltaTime along with timeScale.
             let dt = PHYSICS_STEP as f32 * simulation_scale;
             self.velocity = scale(
                 add(self.velocity, scale(GRAVITY, dt)),
@@ -616,6 +688,38 @@ impl Projectile {
                     self.angular = [0.0; 3];
                     self.resting = true;
                 }
+                match (&config.blast, &mut self.scp018, &mut self.scp2176) {
+                    (Blast::Scp018(cfg), Some(st), _) => {
+                        if scp018::on_bounce(
+                            cfg,
+                            st,
+                            &mut self.position,
+                            &mut self.velocity,
+                            &mut self.end,
+                            &mut self.resting,
+                            &hit,
+                            self.simulated,
+                        ) {
+                            return true;
+                        }
+                    }
+                    (Blast::Scp2176(cfg), _, Some(st)) => {
+                        if scp2176::on_bounce(
+                            cfg,
+                            st,
+                            config.fuse,
+                            &mut self.position,
+                            &mut self.velocity,
+                            &mut self.end,
+                            &mut self.resting,
+                            &hit,
+                            self.simulated,
+                        ) {
+                            return true;
+                        }
+                    }
+                    _ => {}
+                }
             } else {
                 self.position = add(self.position, travel);
             }
@@ -627,5 +731,6 @@ impl Projectile {
                 self.rotation = normalize_quaternion(multiply([x, y, z, cosine], self.rotation));
             }
         }
+        false
     }
 }

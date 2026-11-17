@@ -103,7 +103,16 @@ fn item_templates_match_official_server() {
                     problems.push(format!("{}: weight {w} vs server {}", o.name, o.weight));
                 }
             }
-            ItemWeight::Firearm => firearms += 1,
+            ItemWeight::Firearm { default_kg } => {
+                firearms += 1;
+                weights_checked += 1;
+                if default_kg != o.weight {
+                    problems.push(format!(
+                        "{}: firearm default weight {default_kg} vs server {}",
+                        o.name, o.weight
+                    ));
+                }
+            }
         }
     }
 
@@ -114,7 +123,7 @@ fn item_templates_match_official_server() {
         problems.join("\n")
     );
     eprintln!(
-        "{} items match the official server ({weights_checked} weights bit-exact, {firearms} firearm weights not modelled yet)",
+        "{} items match the official server ({weights_checked} weights bit-exact, including {firearms} firearms)",
         oracle.items.len()
     );
 }

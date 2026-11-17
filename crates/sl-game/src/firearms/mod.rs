@@ -1,0 +1,1546 @@
+//! Modular firearm subsystem (`ModularAutosyncItem` / `Firearm`): dispatches across
+//! `automatic`, `revolver`, `shotgun` (`buckshot`), `disruptor` and `scp127` archetypes,
+//! plus shared `attachments`, `inaccuracy` and `audio_penalty` modules.
+
+pub(crate) mod animator;
+pub mod attachments;
+pub mod audio_penalty;
+pub mod automatic;
+pub mod buckshot;
+pub mod disruptor;
+pub mod inaccuracy;
+pub mod revolver;
+pub mod scp127;
+pub mod shotgun;
+pub mod types;
+
+use std::collections::HashMap;
+
+use mirror_proto::{NetworkReader, NetworkWriter, ReadError};
+
+use crate::hume_shield::HumeProvider;
+use crate::motor::MobilityModifiers;
+
+pub use attachments::param;
+pub use types::{
+    AddReason, AmmoBank, AudioRequest, Backtrack, DisruptorExplosion, DropAction, Effect,
+    ImpactSettings, OwnerContext, Shot, ShotKind, To,
+};
+
+use attachments::AttachmentTable;
+use types::{RawFirearm, RawItems};
+
+pub const AUTOSYNC_MESSAGE: &str = "InventorySystem.Items.Autosync.AutosyncMessage";
+pub const ATTACHMENT_CODE: &str =
+    "InventorySystem.Items.Firearms.Attachments.AttachmentCodeSync+AttachmentCodeMessage";
+pub const ATTACHMENT_CODE_PACK: &str =
+    "InventorySystem.Items.Firearms.Attachments.AttachmentCodeSync+AttachmentCodePackMessage";
+pub const ATTACHMENTS_PREFERENCE: &str =
+    "InventorySystem.Items.Firearms.Attachments.AttachmentsSetupPreference";
+
+#[allow(clippy::large_enum_variant)]
+#[derive(Clone, Debug)]
+pub enum ArchetypeTemplate {
+    Automatic(automatic::Template),
+    Revolver(revolver::Template),
+    Shotgun(shotgun::Template),
+    Disruptor(disruptor::Template),
+    Scp127(scp127::Template),
+}
+
+#[derive(Clone, Debug)]
+pub enum ArchetypeState {
+    Automatic(automatic::State),
+    Revolver(revolver::State),
+    Shotgun(shotgun::State),
+    Disruptor(disruptor::State),
+    Scp127(scp127::State),
+}
+
+/// A firearm prefab.
+#[derive(Clone, Debug)]
+pub struct FirearmTemplate {
+    pub item_type: i32,
+    pub ammo_type: i32,
+    pub damage: f32,
+    pub penetration: f32,
+    pub full_damage_distance: f32,
+    pub falloff_distance: f32,
+    pub inaccuracy: f32,
+    pub attachment_table: AttachmentTable,
+    pub inaccuracy_tmpl: inaccuracy::Template,
+    pub audio_penalty_tmpl: audio_penalty::Template,
+    pub archetype: ArchetypeTemplate,
+}
+
+impl FirearmTemplate {
+    fn parse(item_type: i32, raw: &RawFirearm, item_fields: &serde_json::Value) -> Option<Self> {
+        let archetype = if let Some(t) = scp127::Template::parse(item_type, raw, item_fields) {
+            ArchetypeTemplate::Scp127(t)
+        } else if let Some(t) = disruptor::Template::parse(item_type, raw, item_fields) {
+            ArchetypeTemplate::Disruptor(t)
+        } else if let Some(t) = revolver::Template::parse(item_type, raw, item_fields) {
+            ArchetypeTemplate::Revolver(t)
+        } else if let Some(t) = shotgun::Template::parse(item_type, raw, item_fields) {
+            ArchetypeTemplate::Shotgun(t)
+        } else {
+            ArchetypeTemplate::Automatic(automatic::Template::parse(item_type, raw, item_fields)?)
+        };
+
+        let (ammo_type, damage, penetration, full_damage_distance, falloff_distance, inaccuracy) =
+            match &archetype {
+                ArchetypeTemplate::Automatic(t) => (
+                    t.ammo_type,
+                    t.damage,
+                    t.penetration,
+                    t.full_damage_distance,
+                    t.falloff_distance,
+                    t.inaccuracy,
+                ),
+                ArchetypeTemplate::Revolver(t) => (
+                    t.ammo_type,
+                    t.damage,
+                    t.penetration,
+                    t.full_damage_distance,
+                    t.falloff_distance,
+                    t.inaccuracy,
+                ),
+                ArchetypeTemplate::Shotgun(t) => (
+                    t.ammo_type,
+                    t.damage,
+                    t.penetration,
+                    t.full_damage_distance,
+                    t.falloff_distance,
+                    t.inaccuracy,
+                ),
+                ArchetypeTemplate::Disruptor(t) => (
+                    t.ammo_type,
+                    t.damage,
+                    t.penetration,
+                    t.full_damage_distance,
+                    t.falloff_distance,
+                    t.inaccuracy,
+                ),
+                ArchetypeTemplate::Scp127(t) => (
+                    t.ammo_type,
+                    t.damage,
+                    t.penetration,
+                    t.full_damage_distance,
+                    t.falloff_distance,
+                    t.inaccuracy,
+                ),
+            };
+
+        Some(Self {
+            item_type,
+            ammo_type,
+            damage,
+            penetration,
+            full_damage_distance,
+            falloff_distance,
+            inaccuracy,
+            attachment_table: AttachmentTable::parse(raw, item_fields),
+            inaccuracy_tmpl: inaccuracy::Template::parse(raw),
+            audio_penalty_tmpl: audio_penalty::Template::parse(raw, item_fields),
+            archetype,
+        })
+    }
+
+    /// The sync ids of the action and reloader subcomponents.
+    pub fn action_sync_id(&self) -> u8 {
+        match &self.archetype {
+            ArchetypeTemplate::Automatic(t) => t.action,
+            ArchetypeTemplate::Revolver(t) => t.action,
+            ArchetypeTemplate::Shotgun(t) => t.action,
+            ArchetypeTemplate::Disruptor(t) => t.action,
+            ArchetypeTemplate::Scp127(t) => t.action,
+        }
+    }
+
+    pub fn reloader_sync_id(&self) -> u8 {
+        match &self.archetype {
+            ArchetypeTemplate::Automatic(t) => t.reloader,
+            ArchetypeTemplate::Revolver(t) => t.reloader,
+            ArchetypeTemplate::Shotgun(t) => t.reloader,
+            ArchetypeTemplate::Disruptor(t) => t.reloader,
+            ArchetypeTemplate::Scp127(t) => t.reloader,
+        }
+    }
+
+    /// `ValidateAttachmentsCode`: one attachment per slot, the first of a slot by default.
+    pub fn validate_code(&self, code: u32) -> u32 {
+        self.attachment_table.validate_code(code)
+    }
+
+    /// `ImpactEffectsModule`: its sync id and the settings for an attachment code.
+    pub fn impact_effects(&self, code: u32) -> Option<(u8, Option<u8>, ImpactSettings)> {
+        self.attachment_table.impact_effects(code)
+    }
+
+    /// `AttachmentsValue`: the parameter mixed over the enabled attachments.
+    pub fn attachments_value(&self, code: u32, p: usize) -> f32 {
+        self.attachment_table.value(code, p, 0)
+    }
+
+    pub fn total_weight_kg(&self, code: u32) -> f32 {
+        self.attachment_table.total_weight_kg(code)
+    }
+
+    pub fn total_length_in(&self, code: u32) -> f32 {
+        self.attachment_table.total_length_in(code)
+    }
+
+    pub fn ammo_max(&self, code: u32) -> i32 {
+        match &self.archetype {
+            ArchetypeTemplate::Automatic(t) => t.ammo_max(&self.attachment_table, code),
+            ArchetypeTemplate::Revolver(t) => t.ammo_max(&self.attachment_table, code),
+            ArchetypeTemplate::Shotgun(t) => t.ammo_max(&self.attachment_table, code),
+            ArchetypeTemplate::Disruptor(t) => t.ammo_max(&self.attachment_table, code),
+            ArchetypeTemplate::Scp127(t) => t.ammo_max(&self.attachment_table, code),
+        }
+    }
+}
+
+/// Firearm prefabs by item type.
+#[derive(Clone, Debug, Default)]
+pub struct FirearmTemplates {
+    templates: HashMap<i32, FirearmTemplate>,
+}
+
+impl FirearmTemplates {
+    pub fn parse(items_json: &str) -> serde_json::Result<Self> {
+        let raw: RawItems = serde_json::from_str(items_json)?;
+        let templates = raw
+            .items
+            .iter()
+            .filter_map(|i| FirearmTemplate::parse(i.item_type, i.firearm.as_ref()?, &i.fields))
+            .map(|t| (t.item_type, t))
+            .collect();
+        Ok(Self { templates })
+    }
+
+    pub fn get(&self, item_type: i32) -> Option<&FirearmTemplate> {
+        self.templates.get(&item_type)
+    }
+
+    pub fn len(&self) -> usize {
+        self.templates.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.templates.is_empty()
+    }
+}
+
+/// One firearm instance (by serial).
+#[derive(Clone, Debug)]
+pub struct Firearm {
+    pub item_type: i32,
+    pub code: u32,
+    pub equipped: bool,
+    pub attachments: attachments::State,
+    pub inaccuracy: inaccuracy::State,
+    pub audio_penalty: audio_penalty::State,
+    pub state: ArchetypeState,
+}
+
+impl Firearm {
+    pub fn magazine_ammo(&self) -> i32 {
+        match &self.state {
+            ArchetypeState::Automatic(s) => s.magazine_ammo(),
+            ArchetypeState::Revolver(s) => s.magazine_ammo(),
+            ArchetypeState::Shotgun(s) => s.magazine_ammo(),
+            ArchetypeState::Disruptor(s) => s.magazine_ammo(),
+            ArchetypeState::Scp127(s) => s.magazine_ammo(),
+        }
+    }
+
+    pub fn chambered(&self) -> i32 {
+        match &self.state {
+            ArchetypeState::Automatic(s) => s.chambered(),
+            ArchetypeState::Revolver(s) => s.chambered(),
+            ArchetypeState::Shotgun(s) => s.chambered(),
+            ArchetypeState::Disruptor(s) => s.chambered(),
+            ArchetypeState::Scp127(s) => s.chambered(),
+        }
+    }
+
+    pub fn cocked(&self) -> bool {
+        match &self.state {
+            ArchetypeState::Automatic(s) => s.cocked(),
+            ArchetypeState::Revolver(s) => s.cocked(),
+            ArchetypeState::Shotgun(s) => s.cocked(),
+            ArchetypeState::Disruptor(s) => s.cocked(),
+            ArchetypeState::Scp127(s) => s.cocked(),
+        }
+    }
+
+    pub fn busy(&self) -> bool {
+        match &self.state {
+            ArchetypeState::Automatic(s) => s.busy(),
+            ArchetypeState::Revolver(s) => s.busy(),
+            ArchetypeState::Shotgun(s) => s.busy(),
+            ArchetypeState::Disruptor(s) => s.busy(),
+            ArchetypeState::Scp127(s) => s.busy(),
+        }
+    }
+}
+
+/// Every firearm on the server.
+#[derive(Clone, Debug, Default)]
+pub struct Firearms {
+    pub templates: FirearmTemplates,
+    instances: HashMap<u16, Firearm>,
+}
+
+impl Firearms {
+    pub fn new(templates: FirearmTemplates) -> Self {
+        Self {
+            templates,
+            instances: HashMap::new(),
+        }
+    }
+
+    pub fn get(&self, serial: u16) -> Option<&Firearm> {
+        self.instances.get(&serial)
+    }
+
+    pub fn get_mut(&mut self, serial: u16) -> Option<&mut Firearm> {
+        self.instances.get_mut(&serial)
+    }
+
+    pub fn serials(&self) -> Vec<u16> {
+        let mut s: Vec<u16> = self.instances.keys().copied().collect();
+        s.sort_unstable();
+        s
+    }
+
+    pub fn is_firearm(&self, item_type: i32) -> bool {
+        self.templates.get(item_type).is_some()
+    }
+
+    /// Dynamic instance weight in kilograms (`BaseWeight` + enabled attachment weights).
+    pub fn weight_kg(&self, serial: u16) -> Option<f32> {
+        let f = self.instances.get(&serial)?;
+        let tmpl = self.templates.get(f.item_type)?;
+        Some(tmpl.total_weight_kg(f.code))
+    }
+
+    pub fn allow_holster(&self, serial: u16) -> bool {
+        let Some(f) = self.instances.get(&serial) else {
+            return true;
+        };
+        let Some(tmpl) = self.templates.get(f.item_type) else {
+            return true;
+        };
+        match (&tmpl.archetype, &f.state) {
+            (ArchetypeTemplate::Automatic(t), ArchetypeState::Automatic(s)) => s.allow_holster(t),
+            (ArchetypeTemplate::Revolver(t), ArchetypeState::Revolver(s)) => s.allow_holster(t),
+            (ArchetypeTemplate::Shotgun(t), ArchetypeState::Shotgun(s)) => s.allow_holster(t),
+            (ArchetypeTemplate::Disruptor(t), ArchetypeState::Disruptor(s)) => s.allow_holster(t),
+            (ArchetypeTemplate::Scp127(t), ArchetypeState::Scp127(s)) => s.allow_holster(t),
+            _ => true,
+        }
+    }
+
+    pub fn on_before_drop(&self, serial: u16) -> DropAction {
+        let Some(f) = self.instances.get(&serial) else {
+            return DropAction::SpawnPickup;
+        };
+        let Some(tmpl) = self.templates.get(f.item_type) else {
+            return DropAction::SpawnPickup;
+        };
+        match (&tmpl.archetype, &f.state) {
+            (ArchetypeTemplate::Automatic(t), ArchetypeState::Automatic(s)) => s.on_before_drop(t),
+            (ArchetypeTemplate::Revolver(t), ArchetypeState::Revolver(s)) => s.on_before_drop(t),
+            (ArchetypeTemplate::Shotgun(t), ArchetypeState::Shotgun(s)) => s.on_before_drop(t),
+            (ArchetypeTemplate::Disruptor(t), ArchetypeState::Disruptor(s)) => s.on_before_drop(t),
+            (ArchetypeTemplate::Scp127(t), ArchetypeState::Scp127(s)) => s.on_before_drop(t),
+            _ => DropAction::SpawnPickup,
+        }
+    }
+
+    pub fn mobility_modifiers(&self, serial: u16, scp1853_heavy_immune: bool) -> MobilityModifiers {
+        let Some(f) = self.instances.get(&serial) else {
+            return MobilityModifiers::default();
+        };
+        let Some(tmpl) = self.templates.get(f.item_type) else {
+            return MobilityModifiers::default();
+        };
+        let extra = match (&tmpl.archetype, &f.state) {
+            (ArchetypeTemplate::Automatic(t), ArchetypeState::Automatic(s)) => s.extra_mobility(t),
+            (ArchetypeTemplate::Revolver(t), ArchetypeState::Revolver(s)) => s.extra_mobility(t),
+            (ArchetypeTemplate::Shotgun(t), ArchetypeState::Shotgun(s)) => s.extra_mobility(t),
+            (ArchetypeTemplate::Disruptor(t), ArchetypeState::Disruptor(s)) => s.extra_mobility(t),
+            (ArchetypeTemplate::Scp127(t), ArchetypeState::Scp127(s)) => s.extra_mobility(t),
+            _ => MobilityModifiers::default(),
+        };
+        f.audio_penalty.mobility_modifiers(
+            &tmpl.audio_penalty_tmpl,
+            &tmpl.attachment_table,
+            f.code,
+            f.inaccuracy.ads_amount(),
+            scp1853_heavy_immune,
+            extra,
+        )
+    }
+
+    pub fn hume_provider(&self, serial: u16) -> Option<HumeProvider> {
+        let f = self.instances.get(&serial)?;
+        if !f.equipped {
+            return None;
+        }
+        let tmpl = self.templates.get(f.item_type)?;
+        match (&tmpl.archetype, &f.state) {
+            (ArchetypeTemplate::Scp127(t), ArchetypeState::Scp127(s)) => s.hume_provider(t),
+            _ => None,
+        }
+    }
+
+    /// Attachment codes of every firearm, for `AttachmentCodePackMessage`.
+    pub fn codes(&self) -> Vec<(u16, u32)> {
+        self.instances.iter().map(|(s, f)| (*s, f.code)).collect()
+    }
+
+    /// The new-player sync of every firearm (`ServerOnPlayerConnected`).
+    pub fn new_player_sync(&self) -> Vec<(u16, i32, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut by_type: HashMap<i32, Vec<(u16, &Firearm)>> = HashMap::new();
+        for (s, f) in &self.instances {
+            by_type.entry(f.item_type).or_default().push((*s, f));
+        }
+        for (item_type, list) in by_type {
+            let Some(tmpl) = self.templates.get(item_type) else {
+                continue;
+            };
+            match &tmpl.archetype {
+                ArchetypeTemplate::Automatic(t) => {
+                    let states: Vec<_> = list
+                        .iter()
+                        .filter_map(|(s, f)| match &f.state {
+                            ArchetypeState::Automatic(st) => Some((*s, st)),
+                            _ => None,
+                        })
+                        .collect();
+                    automatic::State::new_player_sync_batch(t, item_type, &states, &mut out);
+                }
+                ArchetypeTemplate::Revolver(t) => {
+                    let states: Vec<_> = list
+                        .iter()
+                        .filter_map(|(s, f)| match &f.state {
+                            ArchetypeState::Revolver(st) => Some((*s, st)),
+                            _ => None,
+                        })
+                        .collect();
+                    revolver::State::new_player_sync_batch(t, item_type, &states, &mut out);
+                }
+                ArchetypeTemplate::Shotgun(t) => {
+                    let states: Vec<_> = list
+                        .iter()
+                        .filter_map(|(s, f)| match &f.state {
+                            ArchetypeState::Shotgun(st) => Some((*s, st)),
+                            _ => None,
+                        })
+                        .collect();
+                    shotgun::State::new_player_sync_batch(t, item_type, &states, &mut out);
+                }
+                ArchetypeTemplate::Disruptor(t) => {
+                    let states: Vec<_> = list
+                        .iter()
+                        .filter_map(|(s, f)| match &f.state {
+                            ArchetypeState::Disruptor(st) => Some((*s, st)),
+                            _ => None,
+                        })
+                        .collect();
+                    disruptor::State::new_player_sync_batch(t, item_type, &states, &mut out);
+                }
+                ArchetypeTemplate::Scp127(t) => {
+                    let states: Vec<_> = list
+                        .iter()
+                        .filter_map(|(s, f)| match &f.state {
+                            ArchetypeState::Scp127(st) => Some((*s, st)),
+                            _ => None,
+                        })
+                        .collect();
+                    scp127::State::new_player_sync_batch(t, item_type, &states, &mut out);
+                }
+            }
+            for (serial, f) in &list {
+                f.attachments
+                    .new_player_sync(&tmpl.attachment_table, *serial, item_type, &mut out);
+                f.inaccuracy
+                    .new_player_sync(&tmpl.inaccuracy_tmpl, *serial, item_type, &mut out);
+            }
+        }
+        out
+    }
+
+    /// `ServerAddItem` / world spawn of a firearm.
+    pub fn on_added(
+        &mut self,
+        serial: u16,
+        item_type: i32,
+        reason: AddReason,
+        preference: u32,
+        bank: &mut dyn AmmoBank,
+    ) -> Vec<Effect> {
+        let Some(tmpl) = self.templates.get(item_type) else {
+            return Vec::new();
+        };
+        let code = match reason {
+            AddReason::MapPickup => tmpl.attachment_table.map_pickup_code(preference),
+            AddReason::AdminCommand | AddReason::StartingItem => tmpl.validate_code(preference),
+        };
+        let mut out = vec![Effect::AttachmentCode(code)];
+        let mut attachments = attachments::State::default();
+        attachments.on_added(&tmpl.attachment_table, serial, code, &mut out);
+        let state = match &tmpl.archetype {
+            ArchetypeTemplate::Automatic(t) => {
+                ArchetypeState::Automatic(automatic::State::new_added(
+                    t,
+                    &tmpl.attachment_table,
+                    serial,
+                    item_type,
+                    code,
+                    reason,
+                    bank,
+                    &mut out,
+                ))
+            }
+            ArchetypeTemplate::Revolver(t) => ArchetypeState::Revolver(revolver::State::new_added(
+                t,
+                &tmpl.attachment_table,
+                serial,
+                item_type,
+                code,
+                reason,
+                bank,
+                &mut out,
+            )),
+            ArchetypeTemplate::Shotgun(t) => ArchetypeState::Shotgun(shotgun::State::new_added(
+                t,
+                &tmpl.attachment_table,
+                serial,
+                item_type,
+                code,
+                reason,
+                bank,
+                &mut out,
+            )),
+            ArchetypeTemplate::Disruptor(t) => {
+                ArchetypeState::Disruptor(disruptor::State::new_added(
+                    t,
+                    &tmpl.attachment_table,
+                    serial,
+                    item_type,
+                    code,
+                    reason,
+                    bank,
+                    &mut out,
+                ))
+            }
+            ArchetypeTemplate::Scp127(t) => ArchetypeState::Scp127(scp127::State::new_added(
+                t,
+                &tmpl.attachment_table,
+                serial,
+                item_type,
+                code,
+                reason,
+                bank,
+                &mut out,
+            )),
+        };
+        self.instances.insert(
+            serial,
+            Firearm {
+                item_type,
+                code,
+                equipped: false,
+                attachments,
+                inaccuracy: inaccuracy::State::default(),
+                audio_penalty: audio_penalty::State,
+                state,
+            },
+        );
+        out
+    }
+
+    pub fn on_removed(&mut self, serial: u16) {
+        self.instances.remove(&serial);
+    }
+
+    /// `Firearm.ApplyAttachmentsCode(code, reValidate: true)`.
+    pub fn apply_attachment_code(&mut self, serial: u16, code: u32) -> Option<(i32, u32)> {
+        struct EmptyBank;
+        impl AmmoBank for EmptyBank {
+            fn ammo(&self, _: i32) -> u16 {
+                0
+            }
+            fn add_ammo(&mut self, _: i32, _: i32) {}
+        }
+        let mut out = Vec::new();
+        self.apply_attachment_code_with_bank(serial, code, &mut EmptyBank, &mut out)
+    }
+
+    /// `Firearm.ApplyAttachmentsCode(code, reValidate: true)` with reserve-ammo overflow refund
+    /// and subcomponent notifications (`Revolver` cylinder / `Magazine` capacity changes).
+    pub fn apply_attachment_code_with_bank(
+        &mut self,
+        serial: u16,
+        code: u32,
+        bank: &mut dyn AmmoBank,
+        out: &mut Vec<Effect>,
+    ) -> Option<(i32, u32)> {
+        let firearm = self.instances.get_mut(&serial)?;
+        let template = self.templates.get(firearm.item_type)?;
+        let old_code = firearm.code;
+        firearm.code = template.validate_code(code);
+        firearm.attachments.on_code_changed(
+            &template.attachment_table,
+            serial,
+            old_code,
+            firearm.code,
+            out,
+        );
+        match (&template.archetype, &mut firearm.state) {
+            (ArchetypeTemplate::Automatic(t), ArchetypeState::Automatic(s)) => s.on_code_changed(
+                t,
+                &template.attachment_table,
+                serial,
+                old_code,
+                firearm.code,
+                bank,
+                out,
+            ),
+            (ArchetypeTemplate::Revolver(t), ArchetypeState::Revolver(s)) => s.on_code_changed(
+                t,
+                &template.attachment_table,
+                serial,
+                old_code,
+                firearm.code,
+                bank,
+                out,
+            ),
+            (ArchetypeTemplate::Shotgun(t), ArchetypeState::Shotgun(s)) => s.on_code_changed(
+                t,
+                &template.attachment_table,
+                serial,
+                old_code,
+                firearm.code,
+                bank,
+                out,
+            ),
+            (ArchetypeTemplate::Disruptor(t), ArchetypeState::Disruptor(s)) => s.on_code_changed(
+                t,
+                &template.attachment_table,
+                serial,
+                old_code,
+                firearm.code,
+                bank,
+                out,
+            ),
+            (ArchetypeTemplate::Scp127(t), ArchetypeState::Scp127(s)) => s.on_code_changed(
+                t,
+                &template.attachment_table,
+                serial,
+                old_code,
+                firearm.code,
+                bank,
+                out,
+            ),
+            _ => {}
+        }
+        Some((firearm.item_type, firearm.code))
+    }
+
+    /// Resends the current snapshot when a world pickup is collected into an inventory.
+    pub fn resync(&self, serial: u16) -> Vec<Effect> {
+        let Some(f) = self.instances.get(&serial) else {
+            return Vec::new();
+        };
+        let Some(t) = self.templates.get(f.item_type) else {
+            return Vec::new();
+        };
+        let mut out = vec![Effect::AttachmentCode(f.code)];
+        match (&t.archetype, &f.state) {
+            (ArchetypeTemplate::Automatic(tmpl), ArchetypeState::Automatic(s)) => {
+                s.resync(tmpl, serial, &mut out);
+            }
+            (ArchetypeTemplate::Revolver(tmpl), ArchetypeState::Revolver(s)) => {
+                s.resync(tmpl, serial, &mut out);
+            }
+            (ArchetypeTemplate::Shotgun(tmpl), ArchetypeState::Shotgun(s)) => {
+                s.resync(tmpl, serial, &mut out);
+            }
+            (ArchetypeTemplate::Disruptor(tmpl), ArchetypeState::Disruptor(s)) => {
+                s.resync(tmpl, serial, &mut out);
+            }
+            (ArchetypeTemplate::Scp127(tmpl), ArchetypeState::Scp127(s)) => {
+                s.resync(tmpl, serial, &mut out);
+            }
+            _ => {}
+        }
+        out
+    }
+
+    /// The item became the held one (`OnEquipped`).
+    pub fn on_equipped(&mut self, serial: u16, now: f64) -> Vec<Effect> {
+        self.on_equipped_with_context(serial, &OwnerContext::default(), now)
+    }
+
+    pub fn on_equipped_with_context(
+        &mut self,
+        serial: u16,
+        ctx: &OwnerContext,
+        now: f64,
+    ) -> Vec<Effect> {
+        let Some(f) = self.instances.get_mut(&serial) else {
+            return Vec::new();
+        };
+        let Some(tmpl) = self.templates.get(f.item_type) else {
+            return Vec::new();
+        };
+        f.equipped = true;
+        let mut out = vec![Effect::AttachmentCode(f.code)];
+        f.attachments
+            .on_equipped(&tmpl.attachment_table, serial, f.code, &mut out);
+        f.inaccuracy.on_equipped(&tmpl.inaccuracy_tmpl, &mut out);
+        match (&tmpl.archetype, &mut f.state) {
+            (ArchetypeTemplate::Automatic(t), ArchetypeState::Automatic(s)) => s.on_equipped(
+                t,
+                &tmpl.attachment_table,
+                serial,
+                f.code,
+                ctx.scp1853_intensity,
+                now,
+                &mut out,
+            ),
+            (ArchetypeTemplate::Revolver(t), ArchetypeState::Revolver(s)) => s.on_equipped(
+                t,
+                &tmpl.attachment_table,
+                serial,
+                f.code,
+                ctx.scp1853_intensity,
+                now,
+                &mut out,
+            ),
+            (ArchetypeTemplate::Shotgun(t), ArchetypeState::Shotgun(s)) => s.on_equipped(
+                t,
+                &tmpl.attachment_table,
+                serial,
+                f.code,
+                ctx.scp1853_intensity,
+                now,
+                &mut out,
+            ),
+            (ArchetypeTemplate::Disruptor(t), ArchetypeState::Disruptor(s)) => s.on_equipped(
+                t,
+                &tmpl.attachment_table,
+                serial,
+                f.code,
+                ctx.scp1853_intensity,
+                now,
+                &mut out,
+            ),
+            (ArchetypeTemplate::Scp127(t), ArchetypeState::Scp127(s)) => s.on_equipped(
+                t,
+                &tmpl.attachment_table,
+                serial,
+                f.code,
+                ctx.scp1853_intensity,
+                now,
+                &mut out,
+            ),
+            _ => {}
+        }
+        out
+    }
+
+    /// `OnHolstered`.
+    pub fn on_holstered(&mut self, serial: u16) -> Vec<Effect> {
+        let Some(f) = self.instances.get_mut(&serial) else {
+            return Vec::new();
+        };
+        let Some(tmpl) = self.templates.get(f.item_type) else {
+            return Vec::new();
+        };
+        f.equipped = false;
+        let mut out = Vec::new();
+        f.attachments
+            .on_holstered(&tmpl.attachment_table, serial, &mut out);
+        f.inaccuracy
+            .on_holstered(&tmpl.inaccuracy_tmpl, serial, &mut out);
+        match (&tmpl.archetype, &mut f.state) {
+            (ArchetypeTemplate::Automatic(t), ArchetypeState::Automatic(s)) => {
+                s.on_holstered(t, serial, &mut out);
+            }
+            (ArchetypeTemplate::Revolver(t), ArchetypeState::Revolver(s)) => {
+                s.on_holstered(t, serial, &mut out);
+            }
+            (ArchetypeTemplate::Shotgun(t), ArchetypeState::Shotgun(s)) => {
+                s.on_holstered(t, serial, &mut out);
+            }
+            (ArchetypeTemplate::Disruptor(t), ArchetypeState::Disruptor(s)) => {
+                s.on_holstered(t, serial, &mut out);
+            }
+            (ArchetypeTemplate::Scp127(t), ArchetypeState::Scp127(s)) => {
+                s.on_holstered(t, serial, &mut out);
+            }
+            _ => {}
+        }
+        out
+    }
+
+    /// `ModularAutosyncItem.ServerProcessCmd` (only while held).
+    pub fn on_command(
+        &mut self,
+        serial: u16,
+        payload: &[u8],
+        bank: &mut dyn AmmoBank,
+        now: f64,
+    ) -> Result<Vec<Effect>, ReadError> {
+        self.on_command_with_context(serial, payload, bank, &OwnerContext::default(), now)
+    }
+
+    pub fn on_command_with_context(
+        &mut self,
+        serial: u16,
+        payload: &[u8],
+        bank: &mut dyn AmmoBank,
+        ctx: &OwnerContext,
+        now: f64,
+    ) -> Result<Vec<Effect>, ReadError> {
+        let mut r = NetworkReader::new(payload);
+        let sync_id = r.read_u8()?;
+        let Some(f) = self.instances.get_mut(&serial) else {
+            return Ok(Vec::new());
+        };
+        let Some(tmpl) = self.templates.get(f.item_type) else {
+            return Ok(Vec::new());
+        };
+        if !f.equipped {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::new();
+        if f.attachments.on_command(
+            &tmpl.attachment_table,
+            serial,
+            f.code,
+            sync_id,
+            &mut r,
+            &mut out,
+        )? {
+            return Ok(out);
+        }
+        if f.inaccuracy.on_command(
+            &tmpl.inaccuracy_tmpl,
+            &tmpl.attachment_table,
+            f.code,
+            ctx.scp1853_intensity,
+            sync_id,
+            &mut r,
+            &mut out,
+        )? {
+            return Ok(out);
+        }
+        match (&tmpl.archetype, &mut f.state) {
+            (ArchetypeTemplate::Automatic(t), ArchetypeState::Automatic(s)) => {
+                s.on_command(
+                    t,
+                    &tmpl.attachment_table,
+                    &tmpl.inaccuracy_tmpl,
+                    &mut f.inaccuracy,
+                    &tmpl.audio_penalty_tmpl,
+                    &mut f.audio_penalty,
+                    serial,
+                    f.item_type,
+                    f.code,
+                    sync_id,
+                    &mut r,
+                    bank,
+                    ctx,
+                    now,
+                    &mut out,
+                )?;
+            }
+            (ArchetypeTemplate::Revolver(t), ArchetypeState::Revolver(s)) => {
+                s.on_command(
+                    t,
+                    &tmpl.attachment_table,
+                    &tmpl.inaccuracy_tmpl,
+                    &mut f.inaccuracy,
+                    &tmpl.audio_penalty_tmpl,
+                    &mut f.audio_penalty,
+                    serial,
+                    f.item_type,
+                    f.code,
+                    sync_id,
+                    &mut r,
+                    bank,
+                    ctx,
+                    now,
+                    &mut out,
+                )?;
+            }
+            (ArchetypeTemplate::Shotgun(t), ArchetypeState::Shotgun(s)) => {
+                s.on_command(
+                    t,
+                    &tmpl.attachment_table,
+                    &tmpl.inaccuracy_tmpl,
+                    &mut f.inaccuracy,
+                    &tmpl.audio_penalty_tmpl,
+                    &mut f.audio_penalty,
+                    serial,
+                    f.item_type,
+                    f.code,
+                    sync_id,
+                    &mut r,
+                    bank,
+                    ctx,
+                    now,
+                    &mut out,
+                )?;
+            }
+            (ArchetypeTemplate::Disruptor(t), ArchetypeState::Disruptor(s)) => {
+                s.on_command(
+                    t,
+                    &tmpl.attachment_table,
+                    &tmpl.inaccuracy_tmpl,
+                    &mut f.inaccuracy,
+                    &tmpl.audio_penalty_tmpl,
+                    &mut f.audio_penalty,
+                    serial,
+                    f.item_type,
+                    f.code,
+                    sync_id,
+                    &mut r,
+                    bank,
+                    ctx,
+                    now,
+                    &mut out,
+                )?;
+            }
+            (ArchetypeTemplate::Scp127(t), ArchetypeState::Scp127(s)) => {
+                s.on_command(
+                    t,
+                    &tmpl.attachment_table,
+                    &tmpl.inaccuracy_tmpl,
+                    &mut f.inaccuracy,
+                    &tmpl.audio_penalty_tmpl,
+                    &mut f.audio_penalty,
+                    serial,
+                    f.item_type,
+                    f.code,
+                    sync_id,
+                    &mut r,
+                    bank,
+                    ctx,
+                    now,
+                    &mut out,
+                )?;
+            }
+            _ => {}
+        }
+        Ok(out)
+    }
+
+    /// The frame update of a held firearm (`EquipUpdate`).
+    pub fn update(&mut self, serial: u16, bank: &mut dyn AmmoBank, now: f64) -> Vec<Effect> {
+        self.update_with_context(serial, bank, &OwnerContext::default(), now)
+    }
+
+    pub fn update_with_context(
+        &mut self,
+        serial: u16,
+        bank: &mut dyn AmmoBank,
+        ctx: &OwnerContext,
+        now: f64,
+    ) -> Vec<Effect> {
+        let mut out = Vec::new();
+        let Some(f) = self.instances.get_mut(&serial) else {
+            return out;
+        };
+        let Some(tmpl) = self.templates.get(f.item_type) else {
+            return out;
+        };
+        if !f.equipped {
+            return out;
+        }
+        match (&tmpl.archetype, &mut f.state) {
+            (ArchetypeTemplate::Automatic(t), ArchetypeState::Automatic(s)) => s.equip_update(
+                t,
+                &tmpl.attachment_table,
+                &tmpl.inaccuracy_tmpl,
+                &mut f.inaccuracy,
+                &tmpl.audio_penalty_tmpl,
+                &mut f.audio_penalty,
+                serial,
+                f.item_type,
+                f.code,
+                bank,
+                ctx,
+                now,
+                &mut out,
+            ),
+            (ArchetypeTemplate::Revolver(t), ArchetypeState::Revolver(s)) => s.equip_update(
+                t,
+                &tmpl.attachment_table,
+                &tmpl.inaccuracy_tmpl,
+                &mut f.inaccuracy,
+                &tmpl.audio_penalty_tmpl,
+                &mut f.audio_penalty,
+                serial,
+                f.item_type,
+                f.code,
+                bank,
+                ctx,
+                now,
+                &mut out,
+            ),
+            (ArchetypeTemplate::Shotgun(t), ArchetypeState::Shotgun(s)) => s.equip_update(
+                t,
+                &tmpl.attachment_table,
+                &tmpl.inaccuracy_tmpl,
+                &mut f.inaccuracy,
+                &tmpl.audio_penalty_tmpl,
+                &mut f.audio_penalty,
+                serial,
+                f.item_type,
+                f.code,
+                bank,
+                ctx,
+                now,
+                &mut out,
+            ),
+            (ArchetypeTemplate::Disruptor(t), ArchetypeState::Disruptor(s)) => s.equip_update(
+                t,
+                &tmpl.attachment_table,
+                &tmpl.inaccuracy_tmpl,
+                &mut f.inaccuracy,
+                &tmpl.audio_penalty_tmpl,
+                &mut f.audio_penalty,
+                serial,
+                f.item_type,
+                f.code,
+                bank,
+                ctx,
+                now,
+                &mut out,
+            ),
+            (ArchetypeTemplate::Scp127(t), ArchetypeState::Scp127(s)) => s.equip_update(
+                t,
+                &tmpl.attachment_table,
+                &tmpl.inaccuracy_tmpl,
+                &mut f.inaccuracy,
+                &tmpl.audio_penalty_tmpl,
+                &mut f.audio_penalty,
+                serial,
+                f.item_type,
+                f.code,
+                bank,
+                ctx,
+                now,
+                &mut out,
+            ),
+            _ => {}
+        }
+        out
+    }
+
+    /// `AlwaysUpdate` across all firearm instances (including holstered and world pickups, e.g.
+    /// `GunSCP127` passive regeneration & voice lines).
+    pub fn always_update_instance(
+        &mut self,
+        serial: u16,
+        ctx: &OwnerContext,
+        dt: f32,
+        now: f64,
+    ) -> Vec<Effect> {
+        let mut out = Vec::new();
+        let Some(f) = self.instances.get_mut(&serial) else {
+            return out;
+        };
+        let Some(tmpl) = self.templates.get(f.item_type) else {
+            return out;
+        };
+        match (&tmpl.archetype, &mut f.state) {
+            (ArchetypeTemplate::Automatic(t), ArchetypeState::Automatic(s)) => s.always_update(
+                t,
+                &tmpl.attachment_table,
+                serial,
+                f.item_type,
+                f.code,
+                f.equipped,
+                ctx,
+                dt,
+                now,
+                &mut out,
+            ),
+            (ArchetypeTemplate::Revolver(t), ArchetypeState::Revolver(s)) => s.always_update(
+                t,
+                &tmpl.attachment_table,
+                serial,
+                f.item_type,
+                f.code,
+                f.equipped,
+                ctx,
+                dt,
+                now,
+                &mut out,
+            ),
+            (ArchetypeTemplate::Shotgun(t), ArchetypeState::Shotgun(s)) => s.always_update(
+                t,
+                &tmpl.attachment_table,
+                serial,
+                f.item_type,
+                f.code,
+                f.equipped,
+                ctx,
+                dt,
+                now,
+                &mut out,
+            ),
+            (ArchetypeTemplate::Disruptor(t), ArchetypeState::Disruptor(s)) => s.always_update(
+                t,
+                &tmpl.attachment_table,
+                serial,
+                f.item_type,
+                f.code,
+                f.equipped,
+                ctx,
+                dt,
+                now,
+                &mut out,
+            ),
+            (ArchetypeTemplate::Scp127(t), ArchetypeState::Scp127(s)) => s.always_update(
+                t,
+                &tmpl.attachment_table,
+                serial,
+                f.item_type,
+                f.code,
+                f.equipped,
+                ctx,
+                dt,
+                now,
+                &mut out,
+            ),
+            _ => {}
+        }
+        out
+    }
+
+    pub fn on_owner_dying(&mut self, serial: u16, ctx: &OwnerContext, now: f64) -> Vec<Effect> {
+        let mut out = Vec::new();
+        let Some(f) = self.instances.get_mut(&serial) else {
+            return out;
+        };
+        let Some(tmpl) = self.templates.get(f.item_type) else {
+            return out;
+        };
+        if let (ArchetypeTemplate::Scp127(t), ArchetypeState::Scp127(s)) =
+            (&tmpl.archetype, &mut f.state)
+        {
+            s.on_owner_dying(t, serial, ctx, now, &mut out);
+        }
+        out
+    }
+
+    pub fn on_target_damaged(
+        &mut self,
+        serial: u16,
+        attacker: &OwnerContext,
+        victim_role: i8,
+        health_dealt: f32,
+        hume_dealt: f32,
+        now: f64,
+    ) -> Vec<Effect> {
+        let mut out = Vec::new();
+        let Some(f) = self.instances.get_mut(&serial) else {
+            return out;
+        };
+        let Some(tmpl) = self.templates.get(f.item_type) else {
+            return out;
+        };
+        if let (ArchetypeTemplate::Scp127(t), ArchetypeState::Scp127(s)) =
+            (&tmpl.archetype, &mut f.state)
+        {
+            s.on_target_damaged(
+                t,
+                serial,
+                attacker,
+                victim_role,
+                health_dealt,
+                hume_dealt,
+                now,
+                &mut out,
+            );
+        }
+        out
+    }
+
+    pub fn on_target_killed(
+        &mut self,
+        serial: u16,
+        killer: &OwnerContext,
+        victim_role: i8,
+        now: f64,
+    ) -> Vec<Effect> {
+        let mut out = Vec::new();
+        let Some(f) = self.instances.get_mut(&serial) else {
+            return out;
+        };
+        let Some(tmpl) = self.templates.get(f.item_type) else {
+            return out;
+        };
+        if let (ArchetypeTemplate::Scp127(t), ArchetypeState::Scp127(s)) =
+            (&tmpl.archetype, &mut f.state)
+        {
+            s.on_target_killed(t, serial, killer, victim_role, now, &mut out);
+        }
+        out
+    }
+
+    pub fn on_scp914_recharge(&mut self, serial: u16) -> Vec<Effect> {
+        let mut out = Vec::new();
+        let Some(f) = self.instances.get_mut(&serial) else {
+            return out;
+        };
+        let Some(tmpl) = self.templates.get(f.item_type) else {
+            return out;
+        };
+        if let (ArchetypeTemplate::Disruptor(t), ArchetypeState::Disruptor(s)) =
+            (&tmpl.archetype, &mut f.state)
+        {
+            s.on_scp914_recharge(t, &tmpl.attachment_table, serial, f.code, &mut out);
+        }
+        out
+    }
+}
+
+/// `AutosyncMessage`: serial, item type, length (a byte, 255 + ushort beyond) and the bytes.
+pub fn write_autosync(w: &mut NetworkWriter, serial: u16, item_type: i32, payload: &[u8]) {
+    w.write_u16(serial).write_u8(item_type as u8);
+    let n = payload.len();
+    if n < 255 {
+        w.write_u8(n as u8);
+    } else {
+        w.write_u8(255).write_u16((n - 255) as u16);
+    }
+    w.write_bytes(payload);
+}
+
+/// Reads an `AutosyncMessage`: (serial, item type, payload).
+pub fn read_autosync(payload: &[u8]) -> Result<(u16, i32, Vec<u8>), ReadError> {
+    let mut r = NetworkReader::new(payload);
+    let serial = r.read_u16()?;
+    let item_type = r.read_u8()? as i32;
+    let mut n = r.read_u8()? as usize;
+    if n == 255 {
+        n += r.read_u16()? as usize;
+    }
+    Ok((serial, item_type, r.read_bytes(n)?.to_vec()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::waypoints::RelativePosition;
+    use animator::{Op, Sequence};
+    use attachments::{Attachment, ImpactEffects};
+
+    struct Bank(HashMap<i32, u16>);
+
+    impl AmmoBank for Bank {
+        fn ammo(&self, t: i32) -> u16 {
+            self.0.get(&t).copied().unwrap_or(0)
+        }
+        fn add_ammo(&mut self, t: i32, delta: i32) {
+            let v = self.0.entry(t).or_default();
+            *v = (*v as i32 + delta).clamp(0, u16::MAX as i32) as u16;
+        }
+    }
+
+    fn template() -> FirearmTemplate {
+        let ev = |t: f32, op| (t, op);
+        FirearmTemplate {
+            item_type: 23,
+            ammo_type: 29,
+            damage: 22.3,
+            penetration: 0.45,
+            full_damage_distance: 20.0,
+            falloff_distance: 110.0,
+            inaccuracy: 0.1,
+            attachment_table: AttachmentTable {
+                base_weight: 2.0,
+                base_length: 15.0,
+                attachments: vec![
+                    Attachment {
+                        id: -1,
+                        name_id: 1,
+                        slot: 0,
+                        weight: 0.2,
+                        length: 1.0,
+                        params: vec![(param::MAGAZINE_CAPACITY_MODIFIER, 10.0)],
+                    },
+                    Attachment {
+                        id: -2,
+                        name_id: 2,
+                        slot: 0,
+                        weight: 0.5,
+                        length: 2.0,
+                        params: vec![(param::DAMAGE_MULTIPLIER, 1.1)],
+                    },
+                    Attachment {
+                        id: -3,
+                        name_id: 3,
+                        slot: 1,
+                        weight: 0.1,
+                        length: 0.5,
+                        params: vec![],
+                    },
+                ],
+                blacklisted_names: Vec::new(),
+                impacts: Some(ImpactEffects {
+                    sync_id: 8,
+                    base: ImpactSettings {
+                        bullethole: 1,
+                        glass_crack: 4,
+                        disable_bleeding: false,
+                        tracer: true,
+                    },
+                    overrides: vec![(
+                        -2,
+                        ImpactSettings {
+                            bullethole: 3,
+                            glass_crack: 4,
+                            disable_bleeding: false,
+                            tracer: true,
+                        },
+                    )],
+                }),
+                flashlight_sync_id: None,
+                reflex_sight_sync_id: None,
+            },
+            inaccuracy_tmpl: inaccuracy::Template::default(),
+            audio_penalty_tmpl: audio_penalty::Template::default(),
+            archetype: ArchetypeTemplate::Automatic(automatic::Template {
+                action: 0,
+                fire_rate: 10.0,
+                chamber_size: 1,
+                open_bolt: false,
+                mag_locks_bolt: false,
+                magazine: 1,
+                capacity: 30,
+                ammo_type: 29,
+                fixed_magazine: false,
+                reloader: 2,
+                randomize: false,
+                damage: 22.3,
+                penetration: 0.45,
+                full_damage_distance: 20.0,
+                falloff_distance: 110.0,
+                inaccuracy: 0.1,
+                reload_tactical: Some(Sequence {
+                    events: vec![
+                        ev(0.5, Op::RemoveMagazine),
+                        ev(1.0, Op::InsertMagazine),
+                        ev(2.0, Op::Stop),
+                    ],
+                    length: 3.0,
+                }),
+                reload_empty: Some(Sequence {
+                    events: vec![
+                        ev(0.5, Op::RemoveMagazine),
+                        ev(1.0, Op::InsertMagazine),
+                        ev(1.5, Op::CycleAction),
+                    ],
+                    length: 3.0,
+                }),
+                unload: Some(Sequence {
+                    events: vec![ev(0.5, Op::RemoveMagazine), ev(1.0, Op::UnloadChambered)],
+                    length: 2.0,
+                }),
+                load: Some(Sequence {
+                    events: vec![ev(1.0, Op::InsertMagazine), ev(1.5, Op::Stop)],
+                    length: 2.0,
+                }),
+                load_chamber: None,
+                chamber: Some(Sequence {
+                    events: vec![ev(0.5, Op::CycleAction), ev(1.0, Op::Stop)],
+                    length: 1.5,
+                }),
+                pickup: Some(Sequence {
+                    events: vec![ev(0.6, Op::CycleAction), ev(1.1, Op::Equip)],
+                    length: 1.6,
+                }),
+            }),
+        }
+    }
+
+    fn shoot_cmd() -> Vec<u8> {
+        let mut w = NetworkWriter::new();
+        w.write_u8(0).write_u8(0).write_u8(29).write_u8(0);
+        RelativePosition::NONE.write(&mut w);
+        for c in [0.0f32, 0.0, 0.0, 1.0] {
+            w.write_f32(c);
+        }
+        w.write_u8(0);
+        RelativePosition::NONE.write(&mut w);
+        w.into_bytes()
+    }
+
+    #[test]
+    fn attachments_codes_and_values() {
+        let t = template();
+        assert_eq!(t.validate_code(0), 0b101);
+        assert_eq!(t.validate_code(0b011), 0b101);
+        assert_eq!(t.validate_code(0b010), 0b110);
+        assert_eq!(t.ammo_max(0b101), 40);
+        assert!((t.attachments_value(0b110, param::DAMAGE_MULTIPLIER) - 1.1).abs() < 1e-6);
+        assert!((t.total_weight_kg(0b101) - 2.3).abs() < 1e-6);
+        assert!((t.total_weight_kg(0b110) - 2.6).abs() < 1e-6);
+        assert_eq!(t.impact_effects(0b101).unwrap().1, None);
+        let (sync_id, over, settings) = t.impact_effects(0b110).unwrap();
+        assert_eq!((sync_id, over, settings.bullethole), (8, Some(0), 3));
+    }
+
+    #[test]
+    fn workstation_attachment_code_is_revalidated_before_becoming_state() {
+        let mut fa = Firearms::new(FirearmTemplates {
+            templates: [(23, template())].into(),
+        });
+        let mut bank = Bank([(29, 70u16)].into());
+        fa.on_added(5, 23, AddReason::StartingItem, 0b101, &mut bank);
+        assert_eq!(fa.apply_attachment_code(5, 0b011), Some((23, 0b101)));
+        assert_eq!(fa.get(5).unwrap().code, 0b101);
+        assert_eq!(fa.apply_attachment_code(99, 0b110), None);
+    }
+
+    #[test]
+    fn load_cock_shoot_reload() {
+        let mut fa = Firearms::new(FirearmTemplates {
+            templates: [(23, template())].into(),
+        });
+        let mut bank = Bank([(29, 70u16)].into());
+        let out = fa.on_added(5, 23, AddReason::StartingItem, 0b110, &mut bank);
+        assert!(out.contains(&Effect::AttachmentCode(0b110)));
+        assert_eq!(fa.get(5).unwrap().magazine_ammo(), 30);
+        assert_eq!(bank.ammo(29), 40);
+        fa.on_equipped(5, 0.0);
+        fa.update(5, &mut bank, 0.3);
+        assert!(!fa.get(5).unwrap().cocked());
+        fa.update(5, &mut bank, 0.7);
+        let f = fa.get(5).unwrap();
+        assert!(f.cocked() && f.chambered() == 1 && f.magazine_ammo() == 29);
+        fa.on_command(5, &shoot_cmd(), &mut bank, 1.0).unwrap();
+        fa.on_command(5, &shoot_cmd(), &mut bank, 1.0).unwrap();
+        let out = fa.update(5, &mut bank, 1.0);
+        let shots = out.iter().filter(|e| matches!(e, Effect::Shot(_))).count();
+        assert_eq!(shots, 1);
+        assert!(
+            fa.update(5, &mut bank, 1.05)
+                .iter()
+                .all(|e| !matches!(e, Effect::Shot(_)))
+        );
+        let out = fa.update(5, &mut bank, 1.11);
+        assert_eq!(
+            out.iter().filter(|e| matches!(e, Effect::Shot(_))).count(),
+            1
+        );
+        assert_eq!(fa.get(5).unwrap().magazine_ammo(), 27);
+        let mut reload = NetworkWriter::new();
+        reload.write_u8(2).write_u8(0);
+        fa.on_command(5, reload.as_bytes(), &mut bank, 2.0).unwrap();
+        assert!(fa.get(5).unwrap().busy());
+        fa.update(5, &mut bank, 2.6);
+        assert_eq!(bank.ammo(29), 67);
+        fa.update(5, &mut bank, 3.1);
+        assert_eq!(fa.get(5).unwrap().magazine_ammo(), 30);
+        assert_eq!(bank.ammo(29), 37);
+        let out = fa.update(5, &mut bank, 4.1);
+        assert!(!fa.get(5).unwrap().busy());
+        assert!(
+            out.iter()
+                .any(|e| matches!(e, Effect::Rpc { payload, .. } if payload == &[2, 2]))
+        );
+    }
+
+    #[test]
+    fn unload_then_reload_chambers() {
+        let mut fa = Firearms::new(FirearmTemplates {
+            templates: [(23, template())].into(),
+        });
+        let mut bank = Bank([(29, 70u16)].into());
+        fa.on_added(5, 23, AddReason::StartingItem, 0b110, &mut bank);
+        fa.on_equipped(5, 0.0);
+        fa.update(5, &mut bank, 1.0);
+        assert!(fa.get(5).unwrap().cocked());
+        let cmd = |header: u8| vec![2u8, header];
+        fa.on_command(5, &cmd(1), &mut bank, 2.0).unwrap();
+        fa.update(5, &mut bank, 4.5);
+        let f = fa.get(5).unwrap();
+        assert!(!f.busy() && f.chambered() == 0 && f.cocked());
+        assert_eq!(bank.ammo(29), 70);
+        let mut rpcs = fa.on_command(5, &cmd(0), &mut bank, 5.0).unwrap();
+        let mut t = 5.0;
+        while t < 9.0 {
+            t += 0.1;
+            rpcs.extend(fa.update(5, &mut bank, t));
+        }
+        let reloader: Vec<_> = rpcs
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Rpc { payload, .. } if payload[0] == 2 => Some(payload[1]),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reloader, vec![0, 2], "one reload, one stop");
+        let f = fa.get(5).unwrap();
+        assert!(f.chambered() == 1 && f.magazine_ammo() == 29 && !f.busy());
+        fa.on_command(5, &shoot_cmd(), &mut bank, 9.0).unwrap();
+        let out = fa.update(5, &mut bank, 9.0);
+        assert!(out.iter().any(|e| matches!(e, Effect::Shot(_))));
+    }
+
+    #[test]
+    fn autosync_round_trip() {
+        let mut w = NetworkWriter::new();
+        write_autosync(&mut w, 7, 23, &[1, 2, 3]);
+        assert_eq!(w.as_bytes(), &[7, 0, 23, 3, 1, 2, 3]);
+        assert_eq!(read_autosync(w.as_bytes()).unwrap(), (7, 23, vec![1, 2, 3]));
+    }
+
+    #[test]
+    fn snapshots_keep_depleted_magazine_chamber_and_attachments() {
+        let mut firearms = Firearms::new(FirearmTemplates {
+            templates: HashMap::new(),
+        });
+        firearms.templates.templates.insert(23, template());
+        firearms.on_added(
+            55,
+            23,
+            AddReason::MapPickup,
+            0b110,
+            &mut Bank(HashMap::new()),
+        );
+        let f = firearms.instances.get_mut(&55).unwrap();
+        if let ArchetypeState::Automatic(st) = &mut f.state {
+            st.magazine = 8;
+            st.chambered = 1;
+            st.cocked = true;
+        }
+        let before = firearms.new_player_sync();
+        let code = firearms.get(55).unwrap().code;
+        firearms.on_holstered(55);
+        let effects = firearms.resync(55);
+        assert_eq!(firearms.get(55).unwrap().magazine_ammo(), 7);
+        assert_eq!(firearms.get(55).unwrap().chambered(), 1);
+        assert_eq!(firearms.get(55).unwrap().code, code);
+        assert!(matches!(effects[0], Effect::AttachmentCode(c) if c == code));
+        assert_eq!(
+            firearms.new_player_sync(),
+            before,
+            "late join and owner transfer see identical state"
+        );
+    }
+}

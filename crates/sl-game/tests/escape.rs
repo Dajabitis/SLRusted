@@ -59,11 +59,7 @@ fn escape_changes_teams_and_death_drops_the_same_items() {
             .and_then(|p| p.asset_id)
             .and_then(|id| templates.prefabs.get(&id))
         {
-            let weight = match item.weight {
-                sl_world::ItemWeight::Known(w) => Some(w),
-                sl_world::ItemWeight::Firearm => None,
-            };
-            session.add_pickup_template(id, template.clone(), weight);
+            session.add_pickup_template(id, template.clone(), Some(item.weight.kg()));
             pickup_templates.insert(id, template);
         }
     }

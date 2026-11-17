@@ -28,6 +28,7 @@ struct Pickup {
     component: usize,
     info_index: usize,
     flags: u8,
+    from_locker: bool,
     radio_fields: Option<(usize, usize)>,
     ammo_index: Option<usize>,
 }
@@ -59,6 +60,7 @@ pub struct Searches {
     last_request: HashMap<ConnectionId, f64>,
     objective_blacklisted_serials: std::collections::HashSet<u16>,
     objective_pickups: Vec<(ConnectionId, i32)>,
+    collected_pickups: Vec<u32>,
 }
 
 impl Searches {
@@ -72,6 +74,12 @@ impl Searches {
     /// Completed ordinary pickups eligible for `ScpItemPickupObjective`.
     pub fn take_objective_pickups(&mut self) -> Vec<(ConnectionId, i32)> {
         std::mem::take(&mut self.objective_pickups)
+    }
+
+    /// Pickup `net_id`s removed from the world by collection since the last call (used to notify
+    /// `Lockers` / `MicroHIDPedestal`).
+    pub fn take_collected_pickups(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.collected_pickups)
     }
 
     pub fn reset_objectives(&mut self) {
@@ -97,7 +105,15 @@ impl Searches {
             .items(conn)
             .into_iter()
             .find(|(s, _)| *s == serial)?;
-        let (template, weight) = self.catalog.get(&item_type)?.clone();
+        if inventories.on_before_drop(serial, item_type) == crate::firearms::DropAction::Destroy {
+            if !inventories.allow_holster(serial) {
+                return None;
+            }
+            inventories.consume(conn, serial, players, world, server, now);
+            return None;
+        }
+        let (template, default_weight) = self.catalog.get(&item_type)?.clone();
+        let weight = inventories.pickup_weight(serial, default_weight);
         let pickup = SpawnedPickup {
             item_type,
             position,
@@ -274,12 +290,19 @@ impl Searches {
                 component,
                 info_index,
                 flags,
+                from_locker: false,
                 radio_fields: template.behaviours[component]
                     .sync_var_index("SavedEnabled")
                     .zip(template.behaviours[component].sync_var_index("SavedRange")),
                 ammo_index: template.behaviours[component].sync_var_index("SavedAmmo"),
             },
         );
+    }
+
+    pub fn mark_from_locker(&mut self, net_id: u32) {
+        if let Some(p) = self.pickups.get_mut(&net_id) {
+            p.from_locker = true;
+        }
     }
 
     /// Destroy spawned pickups whose item type is affected by a world event.
@@ -476,6 +499,34 @@ impl Searches {
         server: &mut MirrorServer,
         now: f64,
     ) -> bool {
+        self.on_message_with_modifiers(
+            conn,
+            id,
+            payload,
+            disarmed,
+            1.0,
+            roles,
+            inventories,
+            world,
+            server,
+            now,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_message_with_modifiers(
+        &mut self,
+        conn: ConnectionId,
+        id: u16,
+        payload: &[u8],
+        disarmed: bool,
+        search_multiplier: f32,
+        roles: &HashMap<ConnectionId, PlayerRole>,
+        inventories: &Inventories,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
         let mut r = NetworkReader::new(payload);
         let Ok(request_id) = r.read_u8() else {
             return false;
@@ -518,7 +569,9 @@ impl Searches {
             return true;
         }
         // Use the server's clock and duration; client timestamps cannot complete a search early.
-        let finish = now + (0.245_f32 + 0.175_f32 * self.pickups[&target].weight) as f64;
+        let duration =
+            (0.245_f32 + 0.175_f32 * self.pickups[&target].weight) * search_multiplier.max(0.0);
+        let finish = now + f64::from(duration);
         self.active.insert(
             conn,
             Search {
@@ -624,7 +677,7 @@ impl Searches {
                 }
             }
             let p = &self.pickups[&s.target];
-            let (serial, item) = (p.serial, p.item);
+            let (serial, item, from_locker) = (p.serial, p.item, p.from_locker);
             if inventories.collect(conn, serial, item, players, world, server, now) {
                 if inventories.is_scp_objective_item(item)
                     && self.objective_blacklisted_serials.insert(serial)
@@ -633,7 +686,18 @@ impl Searches {
                 }
                 self.active.remove(&conn);
                 self.pickups.remove(&s.target);
+                self.collected_pickups.push(s.target);
                 world.destroy(server, s.target, now);
+                if from_locker
+                    && matches!(
+                        item,
+                        crate::inventory::item::PARTICLE_DISRUPTOR
+                            | crate::inventory::item::GUN_SCP127
+                            | crate::inventory::item::JAILBIRD
+                    )
+                {
+                    inventories.select_serial(conn, serial, players, world);
+                }
             } else {
                 self.cancel(conn, world, server, now);
             }
@@ -760,6 +824,7 @@ mod pocket_tests {
                     component: 0,
                     info_index: 0,
                     flags: 0,
+                    from_locker: false,
                     radio_fields: None,
                     ammo_index: None,
                 },
@@ -819,6 +884,7 @@ mod pocket_tests {
                     component: 0,
                     info_index: 0,
                     flags: 0,
+                    from_locker: false,
                     radio_fields: None,
                     ammo_index: None,
                 },

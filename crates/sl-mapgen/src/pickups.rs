@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use sl_world::{ItemTemplate, ItemWeight};
+use sl_world::ItemTemplate;
 
 use crate::data::{
     ItemScenarioData, ItemSpawnpointData, ItemSpawnpointKind, LocalTransform, LockerData,
@@ -409,14 +409,10 @@ fn spawn_in_chamber(
 
 /// Weight a pickup of this item gets (`PickupSyncInfo(id, template.Weight)`), or `None` when
 /// the item cannot be spawned (not available, or without a pickup model).
-/// The inner `None` stands for a firearm whose weight is not modelled yet.
 fn pickup_weight(items: &AvailableItems, item: i32) -> Option<Option<f32>> {
     let template = items.get(&item)?;
     template.pickup.as_ref()?;
-    Some(match template.weight {
-        ItemWeight::Known(w) => Some(w),
-        ItemWeight::Firearm => None,
-    })
+    Some(Some(template.weight.kg()))
 }
 
 /// `GetRandomItemPreset`: `num = Random.Range(0, total)`, first entry whose running sum reaches it.

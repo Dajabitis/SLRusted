@@ -27,7 +27,7 @@ const STAMINA_SYNC_ID: u8 = 2;
 
 /// What the server keeps of a player's movement module besides its synced `FpcState`.
 #[derive(Clone, Debug)]
-pub(super) struct Motor {
+pub(crate) struct Motor {
     /// `CurrentMovementState`: what the client asked for.
     requested: u8,
     /// `FpcMotor.ReceivedPosition`.
@@ -118,18 +118,67 @@ impl Session {
             return;
         };
         let active_time = now - self.role_started_at.get(&conn).copied().unwrap_or(now);
-        // Inventory.StaminaUsageMultiplier and MovementSpeedMultiplier: body armor (firearm
-        // penalties are not ported), Invigorated and Scp207 (StaminaUsageMultiplier 0).
+        // Inventory.UpdateMovementModifiers: body armor, equipped item modifiers (firearms,
+        // Micro-HID, Jailbird), Invigorated, Scp207 and Scp1853.
         let (armor_use, armor_speed) = self
             .inventories
             .as_ref()
             .and_then(|i| i.armor_mobility(conn))
             .map_or((1.0, 1.0), |a| a.multipliers(self.team_of(conn) as u8));
+        let cam_forward = self
+            .roles
+            .get(&conn)
+            .map_or([0.0, 0.0, 1.0], |r| self.camera(conn, r).forward());
+        let scp1853_immune =
+            crate::scp1853::heavy_item_immune(self.effects.intensity(conn, Status::Scp1853));
+        let item_mobility = self
+            .inventories
+            .as_ref()
+            .map_or_else(Default::default, |i| {
+                i.equipped_mobility(conn, cam_forward, scp1853_immune)
+            });
+        let inv_stamina_mod = armor_use * item_mobility.stamina_usage_multiplier;
+        let inv_speed_mult = armor_speed * item_mobility.movement_speed_multiplier;
+        let inv_speed_limit = item_mobility.movement_speed_limit;
+        let inv_sprint_mult = if item_mobility.sprinting_disabled {
+            0.0
+        } else {
+            1.0
+        };
+        if is_human(role)
+            && let Some(handle) = players.get(conn)
+            && let Some(object) = world.get_mut(handle.net_id)
+        {
+            let _ = players.factory.set(
+                object,
+                "InventorySystem.Inventory",
+                "_syncStaminaModifier",
+                serde_json::json!(inv_stamina_mod),
+            );
+            let _ = players.factory.set(
+                object,
+                "InventorySystem.Inventory",
+                "_syncMovementMultiplier",
+                serde_json::json!(inv_speed_mult),
+            );
+            let _ = players.factory.set(
+                object,
+                "InventorySystem.Inventory",
+                "_syncMovementLimiter",
+                serde_json::json!(inv_speed_limit),
+            );
+            let _ = players.factory.set(
+                object,
+                "InventorySystem.Inventory",
+                "_syncSprintMultiplier",
+                serde_json::json!(inv_sprint_mult),
+            );
+        }
         let uses_stamina = !self
             .effects
             .active(conn, Status::Invigorated, self.simulation_now)
             && self.effects.intensity(conn, Status::Scp207) == 0;
-        let usage = if uses_stamina { armor_use } else { 0.0 };
+        let usage = if uses_stamina { inv_stamina_mod } else { 0.0 };
         let cola_speed = self.cola_speed_multiplier(conn, players);
         let scp173 = self
             .scp173
@@ -144,9 +193,15 @@ impl Session {
             return;
         };
         let requested = stats.speeds.validate(motor.requested);
-        fpc.movement_state = motor
-            .stamina
-            .update(requested, dt, active_time, usage, false, now);
+        fpc.movement_state = motor.stamina.update_with_regen(
+            requested,
+            dt,
+            active_time,
+            usage,
+            item_mobility.stamina_regen_multiplier,
+            item_mobility.sprinting_disabled,
+            now,
+        );
         let stamina = motor.stamina.synced();
         let stamina_changed = stamina != motor.sent_stamina;
         motor.sent_stamina = stamina;
@@ -179,20 +234,16 @@ impl Session {
                     rise = target[1] - position[1];
                     let limit = jump_speed.max(motor.vertical.speed());
                     let step = capsule.step_offset(rise, jump_speed);
-                    let result = follow(
-                        position,
-                        target,
-                        role_speed * armor_speed * cola_speed,
-                        limit,
-                        dt,
-                        |from, to| {
+                    let max_horiz_speed =
+                        (role_speed * inv_speed_mult * cola_speed).min(inv_speed_limit);
+                    let result =
+                        follow(position, target, max_horiz_speed, limit, dt, |from, to| {
                             sweep(from, to, &capsule, step, |o, dir, max| {
                                 physics
                                     .sphere_cast(o, capsule.radius, dir, max, solid)
                                     .map(|h| (h.distance, h.normal))
                             })
-                        },
-                    );
+                        });
                     match result {
                         Follow::Moved(p) => position = p,
                         Follow::Rejected => {

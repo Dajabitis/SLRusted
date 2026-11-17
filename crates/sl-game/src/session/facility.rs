@@ -19,6 +19,8 @@ impl Session {
     ) {
         self.facility
             .add(id, template, position, rotation, room, &self.schema, world);
+        self.windows
+            .add_from_template(id, template, position, rotation);
         self.add_intercom(id, template, position);
         self.add_workstation(id, template, position, rotation);
         if template.behaviour_index("TeslaGate").is_some()
@@ -150,5 +152,42 @@ impl Session {
         now: f64,
     ) -> usize {
         self.searches.destroy_scp244_pickups(world, server, now)
+    }
+
+    /// Flushes any `DoorOp`s queued during firearm/throwable/Micro-HID/Jailbird updates against
+    /// `doors` and updates collision group states for any doors that opened or broke.
+    pub fn flush_door_ops(&mut self, world: &mut World, doors: &mut Doors) {
+        if self.pending_door_ops.is_empty() {
+            return;
+        }
+        let warhead_in_progress = self.warhead.as_ref().is_some_and(|w| w.in_progress());
+        for op in std::mem::take(&mut self.pending_door_ops) {
+            match op {
+                crate::doors::DoorOp::DamageByNetId {
+                    net_id,
+                    damage,
+                    damage_type,
+                } => {
+                    doors.damage_by_net_id(world, net_id, damage, damage_type);
+                }
+                crate::doors::DoorOp::ForceOpenBreakable { net_id } => {
+                    doors.force_open_breakable(world, net_id);
+                }
+                crate::doors::DoorOp::LockdownRoom2176 {
+                    room,
+                    lockdown_duration,
+                } => {
+                    let rooms = &self.rooms;
+                    let physics = self.physics.as_ref();
+                    doors.lockdown_room_2176(
+                        world,
+                        room,
+                        lockdown_duration,
+                        warhead_in_progress,
+                        |pos| rooms.room_at(pos, physics),
+                    );
+                }
+            }
+        }
     }
 }

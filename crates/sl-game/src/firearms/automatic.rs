@@ -1,0 +1,776 @@
+//! Standard automatic firearms (`AutomaticActionModule`, `MagazineModule`,
+//! `AnimationTriggerReloaderModule`, `SingleBulletHitscan` / `MultiBarrelHitscan`):
+//! COM-15, COM-18, COM-45, FSP-9, Crossvec, E-11-SR, AK, Logicer, FR-MG-0, and A7.
+//!
+//! Wave 2 owner: Slice 4a (`author-auto-parity`).
+
+use std::collections::VecDeque;
+
+use mirror_proto::{NetworkReader, NetworkWriter, ReadError};
+
+use crate::hume_shield::HumeProvider;
+use crate::motor::MobilityModifiers;
+
+use super::animator::{Job, JobKind, Op, Sequence};
+use super::attachments::{AttachmentTable, param};
+use super::audio_penalty;
+use super::inaccuracy;
+use super::types::{
+    AddReason, AmmoBank, Backtrack, DropAction, Effect, OwnerContext, RawFirearm, Shot, ShotKind,
+    To, field, float, sub,
+};
+
+/// `FullAutoShotsQueue.NetworkShootRequestTimeout`.
+const SHOT_TIMEOUT: f64 = 0.22;
+
+#[derive(Clone, Copy, Debug)]
+struct ShotRequest {
+    predicted_reserve: u8,
+    correction_version: u8,
+    backtrack: Backtrack,
+}
+
+#[derive(Clone, Debug)]
+pub struct Template {
+    pub action: u8,
+    pub fire_rate: f32,
+    pub chamber_size: i32,
+    pub open_bolt: bool,
+    pub mag_locks_bolt: bool,
+    pub magazine: u8,
+    pub capacity: i32,
+    pub ammo_type: i32,
+    pub fixed_magazine: bool,
+    pub reloader: u8,
+    pub randomize: bool,
+    pub damage: f32,
+    pub penetration: f32,
+    pub full_damage_distance: f32,
+    pub falloff_distance: f32,
+    pub inaccuracy: f32,
+    pub(crate) reload_tactical: Option<Sequence>,
+    pub(crate) reload_empty: Option<Sequence>,
+    pub(crate) unload: Option<Sequence>,
+    pub(crate) load: Option<Sequence>,
+    pub(crate) load_chamber: Option<Sequence>,
+    pub(crate) chamber: Option<Sequence>,
+    pub(crate) pickup: Option<Sequence>,
+}
+
+impl Template {
+    pub(crate) fn parse(
+        _item_type: i32,
+        raw: &RawFirearm,
+        _item_fields: &serde_json::Value,
+    ) -> Option<Self> {
+        let action = raw.subcomponent_index(".AutomaticActionModule")?;
+        let magazine = raw.subcomponent_index(".MagazineModule")?;
+        let reloader = raw.subcomponent_index(".AnimationTriggerReloaderModule")?;
+        let hitreg = raw
+            .subcomponent_index(".SingleBulletHitscan")
+            .or_else(|| raw.subcomponent_index(".MultiBarrelHitscan"))?;
+        let a = &raw.subcomponents[action].fields;
+        let m = &raw.subcomponents[magazine].fields;
+        let r = &raw.subcomponents[reloader].fields;
+        let h = &raw.subcomponents[hitreg].fields;
+
+        let sorted = Sequence::sorted_from_events(&raw.events);
+        let find = |pred: &dyn Fn(&Sequence) -> bool| sorted.iter().find(|s| pred(s)).cloned();
+        let remove = |o: &Op| *o == Op::RemoveMagazine;
+        let insert = |o: &Op| matches!(o, Op::InsertMagazine | Op::LoadAmmo(_));
+        let cycle = |o: &Op| *o == Op::CycleAction;
+        let unload_chambered = |o: &Op| *o == Op::UnloadChambered;
+        let equip = |o: &Op| *o == Op::Equip;
+
+        Some(Self {
+            action: action as u8,
+            fire_rate: float(field(a, "BaseFireRate")).unwrap_or(10.0),
+            chamber_size: field(a, "ChamberSize").as_i64().unwrap_or(1) as i32,
+            open_bolt: field(a, "OpenBolt").as_i64().unwrap_or(0) != 0,
+            mag_locks_bolt: field(a, "MagLocksBolt").as_i64().unwrap_or(0) != 0,
+            magazine: magazine as u8,
+            capacity: m["_defaultCapacity"].as_i64().unwrap_or(0) as i32,
+            ammo_type: m["_ammoType"].as_i64().unwrap_or(-1) as i32,
+            fixed_magazine: m["IsFixedMagazine"].as_i64().unwrap_or(0) != 0,
+            reloader: reloader as u8,
+            randomize: r["_randomize"].as_i64().unwrap_or(0) != 0,
+            damage: float(field(h, "BaseDamage")).unwrap_or(0.0),
+            penetration: float(field(h, "BasePenetration")).unwrap_or(0.0),
+            full_damage_distance: float(field(h, "FullDamageDistance")).unwrap_or(0.0),
+            falloff_distance: float(field(h, "DamageFalloffDistance")).unwrap_or(1.0),
+            inaccuracy: float(field(h, "BaseBulletInaccuracy")).unwrap_or(0.0),
+            reload_empty: find(&|s| s.has(remove) && s.has(insert) && s.has(cycle)),
+            reload_tactical: find(&|s| s.has(remove) && s.has(insert) && !s.has(cycle)),
+            unload: find(&|s| s.has(remove) && s.has(unload_chambered) && !s.has(insert)),
+            load: find(&|s| s.has(insert) && !s.has(remove) && !s.has(cycle)),
+            load_chamber: find(&|s| s.has(insert) && !s.has(remove) && s.has(cycle)),
+            chamber: find(&|s| s.has(cycle) && !s.has(insert) && !s.has(remove) && !s.has(equip)),
+            pickup: find(&|s| s.has(equip) && s.has(cycle)),
+        })
+    }
+
+    pub fn ammo_max(&self, table: &AttachmentTable, code: u32) -> i32 {
+        self.capacity + table.value(code, param::MAGAZINE_CAPACITY_MODIFIER, 0) as i32
+    }
+
+    fn magazine_sync(&self, serial: u16, s: &State) -> Effect {
+        let mut w = NetworkWriter::new();
+        w.write_u8(self.magazine)
+            .write_u16(serial)
+            .write_i32(s.magazine);
+        Effect::Rpc {
+            to: To::All,
+            payload: w.into_bytes(),
+        }
+    }
+
+    fn action_flags(&self, s: &State) -> u8 {
+        (s.chambered.clamp(0, 15) as u8)
+            | if s.cocked { 0x10 } else { 0 }
+            | if s.bolt_locked { 0x20 } else { 0 }
+    }
+
+    fn action_sync(&self, s: &State) -> Effect {
+        let mut w = NetworkWriter::new();
+        sub(&mut w, self.action, 1);
+        w.write_u8(self.action_flags(s));
+        Effect::Rpc {
+            to: To::All,
+            payload: w.into_bytes(),
+        }
+    }
+
+    fn reloader_rpc(&self, header: u8, to: To) -> Effect {
+        let mut w = NetworkWriter::new();
+        sub(&mut w, self.reloader, header);
+        if self.randomize && header <= 1 {
+            w.write_u8(rand::random());
+        }
+        Effect::Rpc {
+            to,
+            payload: w.into_bytes(),
+        }
+    }
+
+    fn cycle(&self, serial: u16, s: &mut State, out: &mut Vec<Effect>) {
+        s.cocked = true;
+        if !self.open_bolt {
+            let n = s
+                .magazine_ammo()
+                .min(self.chamber_size - s.chambered)
+                .max(0);
+            s.chambered += n;
+            s.set_magazine_ammo(s.magazine_ammo() - n);
+            s.bolt_locked = s.chambered == 0 && self.mag_locks_bolt && s.magazine_inserted();
+            out.push(self.magazine_sync(serial, s));
+        }
+        out.push(self.action_sync(s));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run(
+        &self,
+        table: &AttachmentTable,
+        code: u32,
+        serial: u16,
+        s: &mut State,
+        op: Op,
+        bank: &mut dyn AmmoBank,
+        out: &mut Vec<Effect>,
+    ) {
+        match op {
+            Op::RemoveMagazine => {
+                bank.add_ammo(self.ammo_type, s.magazine_ammo());
+                s.magazine = 0;
+                out.push(Effect::AmmoChanged);
+                out.push(self.magazine_sync(serial, s));
+            }
+            Op::InsertEmptyMagazine => {
+                s.magazine = s.magazine.max(1);
+                out.push(self.magazine_sync(serial, s));
+            }
+            Op::InsertMagazine => {
+                s.magazine = s.magazine.max(1);
+                self.load(table, code, serial, s, i32::MAX, bank, out);
+            }
+            Op::LoadAmmo(limit) => self.load(table, code, serial, s, limit, bank, out),
+            Op::CycleAction => self.cycle(serial, s, out),
+            Op::UnloadChambered => {
+                bank.add_ammo(self.ammo_type, s.chambered);
+                s.chambered = 0;
+                out.push(Effect::AmmoChanged);
+                out.push(self.action_sync(s));
+            }
+            Op::LockBolt => {
+                s.bolt_locked = true;
+                out.push(self.action_sync(s));
+            }
+            Op::Stop | Op::Equip => {}
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn load(
+        &self,
+        table: &AttachmentTable,
+        code: u32,
+        serial: u16,
+        s: &mut State,
+        limit: i32,
+        bank: &mut dyn AmmoBank,
+        out: &mut Vec<Effect>,
+    ) {
+        let room = self.ammo_max(table, code) - s.magazine_ammo();
+        let n = (bank.ammo(self.ammo_type) as i32)
+            .min(room)
+            .min(limit)
+            .max(0);
+        bank.add_ammo(self.ammo_type, -n);
+        s.set_magazine_ammo(s.magazine_ammo() + n);
+        out.push(Effect::AmmoChanged);
+        out.push(self.magazine_sync(serial, s));
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct State {
+    /// `MagazineModule.SyncData`: 0 without a magazine, else ammo + 1.
+    pub(crate) magazine: i32,
+    pub(crate) chambered: i32,
+    pub(crate) cocked: bool,
+    pub(crate) bolt_locked: bool,
+    pub(crate) job: Option<Job>,
+    queue: VecDeque<ShotRequest>,
+    cooldown: f32,
+    last_was_ready: bool,
+    last_update: Option<f64>,
+}
+
+impl State {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_added(
+        tmpl: &Template,
+        table: &AttachmentTable,
+        serial: u16,
+        _item_type: i32,
+        code: u32,
+        reason: AddReason,
+        bank: &mut dyn AmmoBank,
+        out: &mut Vec<Effect>,
+    ) -> Self {
+        let mut s = Self {
+            magazine: 0,
+            chambered: 0,
+            cocked: false,
+            bolt_locked: false,
+            job: None,
+            queue: VecDeque::new(),
+            cooldown: 0.0,
+            last_was_ready: true,
+            last_update: None,
+        };
+        if tmpl.fixed_magazine {
+            s.magazine = s.magazine.max(1);
+        }
+        match reason {
+            AddReason::AdminCommand | AddReason::MapPickup => {
+                s.magazine = tmpl.ammo_max(table, code) + 1;
+                out.push(tmpl.magazine_sync(serial, &s));
+            }
+            AddReason::StartingItem => {
+                tmpl.run(table, code, serial, &mut s, Op::InsertMagazine, bank, out);
+            }
+        }
+        out.push(tmpl.action_sync(&s));
+        s
+    }
+
+    pub fn magazine_ammo(&self) -> i32 {
+        (self.magazine - 1).max(0)
+    }
+
+    pub fn chambered(&self) -> i32 {
+        self.chambered
+    }
+
+    pub fn cocked(&self) -> bool {
+        self.cocked
+    }
+
+    pub fn busy(&self) -> bool {
+        matches!(
+            &self.job,
+            Some(j) if matches!(j.kind, JobKind::Reload | JobKind::Unload | JobKind::Chamber)
+        )
+    }
+
+    pub fn allow_holster(&self, _tmpl: &Template) -> bool {
+        true
+    }
+
+    pub fn on_before_drop(&self, _tmpl: &Template) -> DropAction {
+        DropAction::SpawnPickup
+    }
+
+    pub fn extra_mobility(&self, _tmpl: &Template) -> MobilityModifiers {
+        MobilityModifiers::default()
+    }
+
+    pub fn hume_provider(&self, _tmpl: &Template) -> Option<HumeProvider> {
+        None
+    }
+
+    fn magazine_inserted(&self) -> bool {
+        self.magazine > 0
+    }
+
+    fn set_magazine_ammo(&mut self, ammo: i32) {
+        if self.magazine_inserted() {
+            self.magazine = ammo.max(0) + 1;
+        }
+    }
+
+    pub fn resync(&self, tmpl: &Template, serial: u16, out: &mut Vec<Effect>) {
+        out.push(tmpl.magazine_sync(serial, self));
+        out.push(tmpl.action_sync(self));
+    }
+
+    pub fn new_player_sync_batch(
+        tmpl: &Template,
+        item_type: i32,
+        list: &[(u16, &Self)],
+        out: &mut Vec<(u16, i32, Vec<u8>)>,
+    ) {
+        let mut mag = NetworkWriter::new();
+        mag.write_u8(tmpl.magazine);
+        let mut act = NetworkWriter::new();
+        sub(&mut act, tmpl.action, 5);
+        for (serial, s) in list {
+            mag.write_u16(*serial).write_i32(s.magazine);
+            act.write_u16(*serial).write_u8(tmpl.action_flags(s));
+        }
+        out.push((0, item_type, mag.into_bytes()));
+        out.push((0, item_type, act.into_bytes()));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_equipped(
+        &mut self,
+        tmpl: &Template,
+        table: &AttachmentTable,
+        serial: u16,
+        code: u32,
+        scp1853: u8,
+        now: f64,
+        out: &mut Vec<Effect>,
+    ) {
+        self.queue.clear();
+        self.last_update = Some(now);
+        out.push(tmpl.magazine_sync(serial, self));
+        if !self.cocked && self.magazine_ammo() + self.chambered > 0 {
+            let speed = table
+                .value(code, param::DRAW_SPEED_MULTIPLIER, scp1853)
+                .max(0.05);
+            let sequence = tmpl.pickup.clone().unwrap_or(Sequence {
+                events: vec![(0.0, Op::CycleAction)],
+                length: 0.0,
+            });
+            self.job = Some(Job {
+                kind: JobKind::Pickup,
+                started: now,
+                speed,
+                sequence,
+                next: 0,
+                chamber_after: false,
+            });
+        }
+        out.push(tmpl.action_sync(self));
+    }
+
+    pub fn on_holstered(&mut self, tmpl: &Template, _serial: u16, out: &mut Vec<Effect>) {
+        self.queue.clear();
+        if let Some(job) = self.job.take()
+            && matches!(
+                job.kind,
+                JobKind::Reload | JobKind::Unload | JobKind::Chamber
+            )
+        {
+            out.push(tmpl.reloader_rpc(2, To::All));
+        }
+        if !self.magazine_inserted() {
+            self.bolt_locked = false;
+            out.push(tmpl.action_sync(self));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_code_changed(
+        &mut self,
+        tmpl: &Template,
+        table: &AttachmentTable,
+        serial: u16,
+        _old_code: u32,
+        new_code: u32,
+        bank: &mut dyn AmmoBank,
+        out: &mut Vec<Effect>,
+    ) {
+        if self.magazine_inserted() {
+            let max = tmpl.ammo_max(table, new_code).max(0);
+            let cur = self.magazine_ammo();
+            if cur > max {
+                bank.add_ammo(tmpl.ammo_type, cur - max);
+                self.set_magazine_ammo(max);
+                out.push(Effect::AmmoChanged);
+                out.push(tmpl.magazine_sync(serial, self));
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_command(
+        &mut self,
+        tmpl: &Template,
+        table: &AttachmentTable,
+        _inacc_tmpl: &inaccuracy::Template,
+        _inacc_state: &mut inaccuracy::State,
+        _audio_tmpl: &audio_penalty::Template,
+        _audio_state: &mut audio_penalty::State,
+        serial: u16,
+        _item_type: i32,
+        code: u32,
+        sync_id: u8,
+        r: &mut NetworkReader,
+        bank: &mut dyn AmmoBank,
+        ctx: &OwnerContext,
+        now: f64,
+        out: &mut Vec<Effect>,
+    ) -> Result<bool, ReadError> {
+        if sync_id == tmpl.action {
+            if r.read_u8()? != 0 {
+                return Ok(true);
+            }
+            let predicted_reserve = r.read_u8()?;
+            let correction_version = r.read_u8()?;
+            let backtrack = Backtrack::read(r, now)?;
+            self.queue.push_back(ShotRequest {
+                predicted_reserve,
+                correction_version,
+                backtrack,
+            });
+            return Ok(true);
+        }
+        if sync_id == tmpl.reloader {
+            let header = r.read_u8()?;
+            let reload = match header {
+                0 => true,
+                1 => false,
+                _ => return Ok(true),
+            };
+            let ammo_max = tmpl.ammo_max(table, code);
+            let prevent = table.value(code, param::PREVENT_RELOAD, ctx.scp1853_intensity) > 0.0;
+            let allowed = !self.busy()
+                && !prevent
+                && if reload {
+                    self.magazine_ammo() < ammo_max && bank.ammo(tmpl.ammo_type) > 0
+                } else {
+                    self.magazine_ammo() > 0
+                };
+            if !allowed {
+                let why = if self.busy() {
+                    "busy"
+                } else if prevent {
+                    "prevented by attachment"
+                } else if !reload {
+                    "the magazine is empty"
+                } else if self.magazine_ammo() >= ammo_max {
+                    "the magazine is full"
+                } else {
+                    "no reserve ammo"
+                };
+                out.push(Effect::Log(format!(
+                    "{} refused: {why} ({}/{ammo_max}, reserve {})",
+                    if reload { "reload" } else { "unload" },
+                    self.magazine_ammo(),
+                    bank.ammo(tmpl.ammo_type)
+                )));
+                out.push(tmpl.reloader_rpc(3, To::Owner));
+                out.push(tmpl.reloader_rpc(2, To::All));
+                return Ok(true);
+            }
+            out.push(tmpl.reloader_rpc(header, To::All));
+            out.push(Effect::Log(format!(
+                "{} started ({}/{ammo_max}, reserve {})",
+                if reload { "reload" } else { "unload" },
+                self.magazine_ammo(),
+                bank.ammo(tmpl.ammo_type)
+            )));
+            let speed = table
+                .value(code, param::RELOAD_SPEED_MULTIPLIER, ctx.scp1853_intensity)
+                .max(0.05);
+            let (sequence, chamber_after) = if !reload {
+                (tmpl.unload.clone(), false)
+            } else if !self.magazine_inserted() {
+                match &tmpl.load_chamber {
+                    Some(seq) if self.chambered == 0 => (Some(seq.clone()), false),
+                    _ => (tmpl.load.clone(), true),
+                }
+            } else if self.chambered > 0 || tmpl.reload_empty.is_none() {
+                (tmpl.reload_tactical.clone(), false)
+            } else {
+                (tmpl.reload_empty.clone(), false)
+            };
+            let sequence = sequence.unwrap_or_else(|| Sequence {
+                events: if reload {
+                    vec![(0.0, Op::RemoveMagazine), (0.0, Op::InsertMagazine)]
+                } else {
+                    vec![(0.0, Op::RemoveMagazine), (0.0, Op::UnloadChambered)]
+                },
+                length: 0.0,
+            });
+            self.job = Some(Job {
+                kind: if reload {
+                    JobKind::Reload
+                } else {
+                    JobKind::Unload
+                },
+                started: now,
+                speed,
+                sequence,
+                next: 0,
+                chamber_after,
+            });
+            self.advance(tmpl, table, code, serial, bank, now, out);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn advance(
+        &mut self,
+        tmpl: &Template,
+        table: &AttachmentTable,
+        code: u32,
+        serial: u16,
+        bank: &mut dyn AmmoBank,
+        now: f64,
+        out: &mut Vec<Effect>,
+    ) {
+        loop {
+            let Some(job) = &mut self.job else {
+                return;
+            };
+            let elapsed = ((now - job.started) as f32) * job.speed;
+            if let Some(&(t, op)) = job.sequence.events.get(job.next) {
+                if t > elapsed {
+                    return;
+                }
+                job.next += 1;
+                let kind = job.kind;
+                if op == Op::Stop {
+                    self.finish(tmpl, table, code, serial, bank, now, out);
+                    if kind != JobKind::Pickup {
+                        continue;
+                    }
+                    return;
+                }
+                tmpl.run(table, code, serial, self, op, bank, out);
+                continue;
+            }
+            if elapsed >= job.sequence.length {
+                self.finish(tmpl, table, code, serial, bank, now, out);
+            }
+            return;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish(
+        &mut self,
+        tmpl: &Template,
+        table: &AttachmentTable,
+        code: u32,
+        serial: u16,
+        bank: &mut dyn AmmoBank,
+        now: f64,
+        out: &mut Vec<Effect>,
+    ) {
+        let Some(job) = self.job.take() else {
+            return;
+        };
+        if job.chamber_after && self.chambered == 0 && self.magazine_ammo() > 0 && !tmpl.open_bolt {
+            if let Some(seq) = &tmpl.chamber {
+                self.job = Some(Job {
+                    kind: JobKind::Chamber,
+                    started: now,
+                    speed: job.speed,
+                    sequence: seq.clone(),
+                    next: 0,
+                    chamber_after: false,
+                });
+                self.advance(tmpl, table, code, serial, bank, now, out);
+                return;
+            }
+            tmpl.cycle(serial, self, out);
+        }
+        if matches!(
+            job.kind,
+            JobKind::Reload | JobKind::Unload | JobKind::Chamber
+        ) {
+            out.push(tmpl.reloader_rpc(2, To::All));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn equip_update(
+        &mut self,
+        tmpl: &Template,
+        table: &AttachmentTable,
+        inacc_tmpl: &inaccuracy::Template,
+        inacc_state: &mut inaccuracy::State,
+        audio_tmpl: &audio_penalty::Template,
+        audio_state: &mut audio_penalty::State,
+        serial: u16,
+        item_type: i32,
+        code: u32,
+        bank: &mut dyn AmmoBank,
+        ctx: &OwnerContext,
+        now: f64,
+        out: &mut Vec<Effect>,
+    ) {
+        self.advance(tmpl, table, code, serial, bank, now, out);
+        let dt = self.last_update.map_or(0.0, |t| (now - t) as f32);
+        self.last_update = Some(now);
+        inacc_state.equip_update(inacc_tmpl, table, code, ctx.scp1853_intensity, dt);
+        if self.cooldown <= 0.0 {
+            self.last_was_ready = true;
+        } else {
+            self.last_was_ready = false;
+            self.cooldown -= dt;
+        }
+        let request = loop {
+            if self.cooldown > 0.0 {
+                return;
+            }
+            let Some(req) = self.queue.pop_front() else {
+                return;
+            };
+            if now - req.backtrack.created < SHOT_TIMEOUT {
+                break req;
+            }
+            out.push(Self::response(tmpl, self, &req));
+            out.push(Self::rejection(tmpl, 1, 0));
+        };
+        if !self.cocked {
+            out.push(Self::rejection(tmpl, 3, 0));
+            return;
+        }
+        if self.bolt_locked {
+            out.push(Self::rejection(tmpl, 4, 0));
+            return;
+        }
+        if self.busy() {
+            out.push(Self::rejection(tmpl, 2, tmpl.reloader));
+            return;
+        }
+        if self.chambered > 0 || (tmpl.open_bolt && self.magazine_ammo() > 0) {
+            let fired = if tmpl.open_bolt {
+                let n = self.magazine_ammo().min(tmpl.chamber_size);
+                self.set_magazine_ammo(self.magazine_ammo() - n);
+                n
+            } else {
+                std::mem::take(&mut self.chambered)
+            };
+            let rate = tmpl.fire_rate
+                * table.value(code, param::FIRE_RATE_MULTIPLIER, ctx.scp1853_intensity);
+            let between = 1.0 / rate.max(0.01);
+            if self.last_was_ready {
+                self.cooldown = between;
+            } else {
+                self.cooldown += between;
+            }
+            let mut w = NetworkWriter::new();
+            sub(&mut w, tmpl.action, 3);
+            w.write_u8(fired as u8);
+            out.push(Effect::Rpc {
+                to: To::AllButOwner,
+                payload: w.into_bytes(),
+            });
+            tmpl.cycle(serial, self, out);
+            audio_state.emit_gunshot(audio_tmpl, table, code, ctx.scp1853_intensity, out);
+            let inaccuracy_deg = inacc_state.effective_inaccuracy(
+                inacc_tmpl,
+                tmpl.inaccuracy,
+                table,
+                code,
+                ctx.scp1853_intensity,
+                ctx,
+            );
+            inacc_state.on_shot_fired(inacc_tmpl);
+            out.push(Effect::Shot(Shot {
+                serial,
+                item_type,
+                ammo_type: tmpl.ammo_type,
+                bullets: fired,
+                backtrack: request.backtrack,
+                damage: tmpl.damage
+                    * table.value(code, param::DAMAGE_MULTIPLIER, ctx.scp1853_intensity),
+                penetration: tmpl.penetration
+                    * table.value(code, param::PENETRATION_MULTIPLIER, ctx.scp1853_intensity),
+                full_damage_distance: tmpl.full_damage_distance,
+                falloff_distance: tmpl.falloff_distance,
+                inaccuracy: inaccuracy_deg,
+                kind: ShotKind::default(),
+            }));
+        } else {
+            self.cocked = false;
+            out.push(tmpl.action_sync(self));
+            let mut w = NetworkWriter::new();
+            sub(&mut w, tmpl.action, 4);
+            out.push(Effect::Rpc {
+                to: To::All,
+                payload: w.into_bytes(),
+            });
+        }
+        out.push(Self::response(tmpl, self, &request));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn always_update(
+        &mut self,
+        _tmpl: &Template,
+        _table: &AttachmentTable,
+        _serial: u16,
+        _item_type: i32,
+        _code: u32,
+        _equipped: bool,
+        _ctx: &OwnerContext,
+        _dt: f32,
+        _now: f64,
+        _out: &mut Vec<Effect>,
+    ) {
+    }
+
+    fn response(tmpl: &Template, s: &Self, req: &ShotRequest) -> Effect {
+        let mut w = NetworkWriter::new();
+        sub(&mut w, tmpl.action, 2);
+        let diff = req.predicted_reserve as i32 - s.magazine_ammo();
+        w.write_u8(req.correction_version)
+            .write_bool(s.cocked)
+            .write_i16(diff as i16);
+        Effect::Rpc {
+            to: To::Owner,
+            payload: w.into_bytes(),
+        }
+    }
+
+    fn rejection(tmpl: &Template, reason: u8, code: u8) -> Effect {
+        let mut w = NetworkWriter::new();
+        sub(&mut w, tmpl.action, 6);
+        w.write_u8(reason).write_u8(code);
+        Effect::Rpc {
+            to: To::Owner,
+            payload: w.into_bytes(),
+        }
+    }
+}

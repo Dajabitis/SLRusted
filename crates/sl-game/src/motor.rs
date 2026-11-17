@@ -62,6 +62,52 @@ impl FallDamage {
     }
 }
 
+/// Combined `IMovementSpeedModifier`, `IStaminaModifier` and `IMovementInputModifier` values
+/// contributed by an equipped item or active status effect.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MobilityModifiers {
+    /// `IMovementSpeedModifier.MovementSpeedMultiplier` (multiplicative across sources).
+    pub movement_speed_multiplier: f32,
+    /// `IMovementSpeedModifier.MovementSpeedLimit` (`min` across sources).
+    pub movement_speed_limit: f32,
+    /// `IStaminaModifier.StaminaUsageMultiplier` (multiplicative across sources).
+    pub stamina_usage_multiplier: f32,
+    /// `IStaminaModifier.StaminaRegenMultiplier` (multiplicative across sources).
+    pub stamina_regen_multiplier: f32,
+    /// `IStaminaModifier.SprintingDisabled` (`or` across sources).
+    pub sprinting_disabled: bool,
+    /// `IMovementInputModifier` (`JailbirdItem`: forced horizontal forward direction during charge).
+    pub override_direction: Option<Vec3>,
+}
+
+impl Default for MobilityModifiers {
+    fn default() -> Self {
+        Self {
+            movement_speed_multiplier: 1.0,
+            movement_speed_limit: f32::MAX,
+            stamina_usage_multiplier: 1.0,
+            stamina_regen_multiplier: 1.0,
+            sprinting_disabled: false,
+            override_direction: None,
+        }
+    }
+}
+
+impl MobilityModifiers {
+    /// Combines another active modifier source using `Inventory.UpdateMovementModifiers` /
+    /// `FirstPersonMovementModule` aggregation rules.
+    pub fn combine(&mut self, other: Self) {
+        self.movement_speed_multiplier *= other.movement_speed_multiplier;
+        self.movement_speed_limit = self.movement_speed_limit.min(other.movement_speed_limit);
+        self.stamina_usage_multiplier *= other.stamina_usage_multiplier;
+        self.stamina_regen_multiplier *= other.stamina_regen_multiplier;
+        self.sprinting_disabled |= other.sprinting_disabled;
+        if other.override_direction.is_some() {
+            self.override_direction = other.override_direction;
+        }
+    }
+}
+
 /// The speeds of a `FirstPersonMovementModule`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Speeds {
@@ -241,10 +287,33 @@ impl Stamina {
     /// the role's; `usage_multiplier` combines the active `IStaminaModifier`s.
     pub fn update(
         &mut self,
+        s: u8,
+        dt: f32,
+        active_time: f64,
+        usage_multiplier: f32,
+        sprinting_disabled: bool,
+        now: f64,
+    ) -> u8 {
+        self.update_with_regen(
+            s,
+            dt,
+            active_time,
+            usage_multiplier,
+            1.0,
+            sprinting_disabled,
+            now,
+        )
+    }
+
+    /// `UpdateMovementState` with `IStaminaModifier.StaminaRegenMultiplier`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_with_regen(
+        &mut self,
         mut s: u8,
         dt: f32,
         active_time: f64,
         usage_multiplier: f32,
+        regen_multiplier: f32,
         sprinting_disabled: bool,
         now: f64,
     ) -> u8 {
@@ -267,7 +336,8 @@ impl Stamina {
         }
         if self.value < 1.0 {
             let regen = AnimationCurve::new(&self.curve)
-                .map_or(0.0, |c| c.evaluate((now - self.regen_since) as f32));
+                .map_or(0.0, |c| c.evaluate((now - self.regen_since) as f32))
+                * regen_multiplier;
             self.value = (self.value + regen * dt).clamp(0.0, 1.0);
         }
         s

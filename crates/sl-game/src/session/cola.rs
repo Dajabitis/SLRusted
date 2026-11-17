@@ -116,10 +116,13 @@ impl Session {
         };
         // Scp207.OnEffectsActivated refills the stamina before it raises the intensity, so
         // this happens even at the maximum and when the colas conflict.
-        if effect == Status::Scp207
-            && let Some(m) = self.motors.get_mut(&conn)
-        {
-            m.set_stamina(1.0);
+        if effect == Status::Scp207 {
+            if let Some(m) = self.motors.get_mut(&conn) {
+                m.set_stamina(1.0);
+            }
+            if self.effects.intensity(conn, Status::Scp1853) > 0 {
+                self.on_scp1853_cola_conflict(conn, self.simulation_now, players, world);
+            }
         }
         let current = self.effects.intensity(conn, effect);
         if current >= MAX_COLAS {

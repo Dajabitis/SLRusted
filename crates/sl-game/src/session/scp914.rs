@@ -251,8 +251,25 @@ impl Session {
             else {
                 continue;
             };
-            let crate::scp914::SpecialAction::Items(outputs) = action else {
-                continue;
+            let outputs = match action {
+                crate::scp914::SpecialAction::Items(outputs) => outputs,
+                crate::scp914::SpecialAction::PreserveAndCharge => {
+                    if let Some(inv) = self.inventories.as_mut() {
+                        let effects = inv.firearms.on_scp914_recharge(serial);
+                        for e in effects {
+                            let _ = e;
+                        }
+                        inv.refresh(conn, players, world, server, now);
+                    }
+                    continue;
+                }
+                crate::scp914::SpecialAction::SetMicroHid { broken, energy } => {
+                    if let Some(inv) = self.inventories.as_mut() {
+                        let _ = inv.microhids.set_scp914_state(serial, broken, energy);
+                    }
+                    continue;
+                }
+                _ => continue,
             };
             if outputs.as_slice() == [item_type] {
                 continue;

@@ -191,6 +191,8 @@ pub enum ReadError {
     InvalidUtf8,
     #[error("length {0} exceeds the allocation limit")]
     TooLong(usize),
+    #[error("invalid data: {0}")]
+    InvalidData(&'static str),
 }
 
 pub type ReadResult<T> = Result<T, ReadError>;

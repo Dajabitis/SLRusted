@@ -3,10 +3,17 @@
 
 use std::collections::HashMap;
 
-use sl_net::{ConnectionId, world::World};
+use mirror_proto::{NetworkWriter, RemoteCall, function_hash};
+use sl_net::server::RELIABLE;
+use sl_net::{ConnectionId, MirrorServer, world::World};
 
 use crate::inventory::item;
 use crate::players::Players;
+
+#[allow(dead_code)]
+const PLAYER_EFFECTS_CONTROLLER: &str = "PlayerEffectsController";
+#[allow(dead_code)]
+const TARGET_RPC_RECEIVE_PULSE: &str = "System.Void PlayerEffectsController::TargetRpcReceivePulse(Mirror.NetworkConnection,System.Byte)";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Effect {
@@ -23,10 +30,13 @@ pub(crate) enum Effect {
     Scp207,
     AntiScp207,
     Scp1576,
+    Scp1853,
+    Poisoned,
+    Scp1509Resurrected,
 }
 
 /// `PlayerEffectsController.AllEffects`, the order `TryGetEffect` searches.
-pub(crate) const ALL: [Effect; 13] = [
+pub(crate) const ALL: [Effect; 16] = [
     Effect::Invigorated,
     Effect::Burned,
     Effect::Concussed,
@@ -40,6 +50,9 @@ pub(crate) const ALL: [Effect; 13] = [
     Effect::Scp207,
     Effect::AntiScp207,
     Effect::Scp1576,
+    Effect::Scp1853,
+    Effect::Poisoned,
+    Effect::Scp1509Resurrected,
 ];
 
 impl Effect {
@@ -59,6 +72,9 @@ impl Effect {
             Self::Scp207 => "Scp207",
             Self::AntiScp207 => "AntiScp207",
             Self::Scp1576 => "Scp1576",
+            Self::Scp1853 => "Scp1853",
+            Self::Poisoned => "Poisoned",
+            Self::Scp1509Resurrected => "Scp1509Resurrected",
         }
     }
 
@@ -77,6 +93,9 @@ impl Effect {
             Self::Scp207 => "CustomPlayerEffects.Scp207",
             Self::AntiScp207 => "CustomPlayerEffects.AntiScp207",
             Self::Scp1576 => "CustomPlayerEffects.Scp1576",
+            Self::Scp1853 => "CustomPlayerEffects.Scp1853",
+            Self::Poisoned => "CustomPlayerEffects.Poisoned",
+            Self::Scp1509Resurrected => "CustomPlayerEffects.Scp1509Resurrected",
         }
     }
 
@@ -94,7 +113,7 @@ impl Effect {
         match self {
             Self::Burned => matches!(item, item::MEDKIT | item::SCP500),
             Self::Concussed => matches!(item, item::SCP500 | item::ADRENALINE | item::PAINKILLERS),
-            Self::Deafened => item == item::SCP500,
+            Self::Deafened | Self::Scp1853 | Self::Poisoned => item == item::SCP500,
             // CokeBase.IsHealable: SCP-500's UseMedicalItem disables both colas.
             Self::Scp207 | Self::AntiScp207 => item == item::SCP500,
             _ => false,
@@ -377,6 +396,46 @@ impl Effects {
         self.expires.retain(|&(owner, _), _| owner != conn);
         self.intensities.retain(|&(owner, _), _| owner != conn);
         self.ticks.retain(|&(owner, _), _| owner != conn);
+    }
+
+    /// `PlayerEffectsController.ServerSendPulse<T>()`: sends `TargetRpcReceivePulse` to `target`
+    /// and any spectators currently spectating `target` (`spectators`).
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) fn send_pulse(
+        target: ConnectionId,
+        spectators: &[ConnectionId],
+        effect: Effect,
+        players: &Players,
+        world: &World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let Some(player) = players.get(target) else {
+            return;
+        };
+        let (Some(component_index), Some(effect_index)) = (
+            players.factory.component_index(PLAYER_EFFECTS_CONTROLLER),
+            players.factory.effect_index(effect.script()),
+        ) else {
+            return;
+        };
+        let Ok(effect_index) = u8::try_from(effect_index) else {
+            return;
+        };
+        let mut w = NetworkWriter::new();
+        w.write_u8(effect_index);
+        let call = RemoteCall {
+            net_id: player.net_id,
+            component_index,
+            function_hash: function_hash(TARGET_RPC_RECEIVE_PULSE),
+            payload: w.into_bytes(),
+        };
+        world.send_target_rpc(server, call.clone(), Some(target), RELIABLE, now);
+        for &spec in spectators {
+            if spec != target {
+                world.send_target_rpc(server, call.clone(), Some(spec), RELIABLE, now);
+            }
+        }
     }
 
     fn sync(

@@ -21,8 +21,21 @@ pub const HOLIDAY_NONE: HolidayType = 0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ItemWeight {
     Known(f32),
-    /// Firearms: base weight plus attachments (`FirearmUtils.TotalWeightKg`), not modelled yet.
-    Firearm,
+    /// Firearms: template weight (`BaseWeight` plus default `ValidateAttachmentsCode(0)` slot
+    /// attachments); equipped/dropped instances add their active attachment weights dynamically.
+    Firearm {
+        default_kg: f32,
+    },
+}
+
+impl ItemWeight {
+    /// Template weight in kilograms (`PickupSyncInfo(id, template.Weight)`).
+    pub const fn kg(self) -> f32 {
+        match self {
+            Self::Known(w) => w,
+            Self::Firearm { default_kg } => default_kg,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -165,7 +178,11 @@ fn weight(raw: &RawItem, schema: &SchemaSubset) -> Result<ItemWeight, ItemDataEr
                 as f32
         }
         "computed" => match rule.declared_in.as_str() {
-            "InventorySystem.Items.Firearms.Firearm" => return Ok(ItemWeight::Firearm),
+            "InventorySystem.Items.Firearms.Firearm" => {
+                return Ok(ItemWeight::Firearm {
+                    default_kg: firearm_default_weight(raw)?,
+                });
+            }
             // 0.25f + (float)(int)SavedAmmo * 0.01f, evaluated the way Mono does (see `mono_float`).
             "InventorySystem.Items.Firearms.Ammo.AmmoItem" => {
                 let saved = raw
@@ -236,6 +253,34 @@ fn mono_float(value: f64) -> f32 {
     value as f32
 }
 
+/// `Firearm.Weight` on the prefab template (`BaseWeight` + first attachment of each distinct
+/// `AttachmentSlot`, matching `FirearmUtils.TotalWeightKg` after `ValidateAttachmentsCode(0)`).
+fn firearm_default_weight(raw: &RawItem) -> Result<f32, ItemDataError> {
+    let base = raw
+        .fields
+        .get("<BaseWeight>k__BackingField")
+        .and_then(Value::as_f64)
+        .ok_or_else(|| invalid(raw, "missing firearm BaseWeight"))? as f32;
+    let mut total = base;
+    if let Some(firearm) = &raw.firearm {
+        let mut seen_slots = std::collections::HashSet::new();
+        for sub in &firearm.subcomponents {
+            let Some(slot) = sub.fields.get("_slot").and_then(Value::as_i64) else {
+                continue;
+            };
+            if seen_slots.insert(slot) {
+                let w = sub
+                    .fields
+                    .get("_weight")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0) as f32;
+                total += w;
+            }
+        }
+    }
+    Ok(total)
+}
+
 fn invalid(raw: &RawItem, message: &str) -> ItemDataError {
     ItemDataError::Invalid(format!(
         "item {} ({}): {message}",
@@ -264,6 +309,20 @@ struct RawItem {
     fields: BTreeMap<String, Value>,
     pickup: Option<RawPickup>,
     keycard_extra_weight: Option<f32>,
+    #[serde(default)]
+    firearm: Option<RawFirearm>,
+}
+
+#[derive(Deserialize)]
+struct RawFirearm {
+    #[serde(default)]
+    subcomponents: Vec<RawSubcomponent>,
+}
+
+#[derive(Deserialize)]
+struct RawSubcomponent {
+    #[serde(default)]
+    fields: BTreeMap<String, Value>,
 }
 
 #[derive(Deserialize)]

@@ -109,11 +109,7 @@ fn lockers_pedestals_and_door_spawns() {
             .and_then(|p| p.asset_id)
             .and_then(|a| templates.prefabs.get(&a))
         {
-            let weight = match i.weight {
-                sl_world::ItemWeight::Known(w) => Some(w),
-                sl_world::ItemWeight::Firearm => None,
-            };
-            session.add_pickup_template(item_type, t.clone(), weight);
+            session.add_pickup_template(item_type, t.clone(), Some(i.weight.kg()));
         }
     }
 

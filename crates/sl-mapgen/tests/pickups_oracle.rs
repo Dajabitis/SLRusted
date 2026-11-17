@@ -15,7 +15,7 @@ use sl_mapgen::structures::named_doors;
 use sl_mapgen::{
     DotNetRandom, Facility, MapGenerator, distribute_items, distribute_structures, fill_lockers,
 };
-use sl_world::{ItemDatabase, ItemWeight};
+use sl_world::ItemDatabase;
 
 const POSITION_TOLERANCE: f32 = 1e-2;
 const RUNS_PER_MAP: i32 = 20;
@@ -407,15 +407,7 @@ fn items_follow_distribution_rules() {
         data: &data,
         weights: items
             .iter()
-            .map(|(&t, tpl)| {
-                (
-                    t,
-                    match tpl.weight {
-                        ItemWeight::Known(w) => Some(w),
-                        ItemWeight::Firearm => None,
-                    },
-                )
-            })
+            .map(|(&t, tpl)| (t, Some(tpl.weight.kg())))
             .collect(),
     };
     let generator = MapGenerator::new(&data).expect("atlases");

@@ -256,4 +256,91 @@ impl super::Session {
         self.workstations
             .attachment_change(conn, payload, role.position, inventories)
     }
+
+    /// `ForceAttachmentsCommand`: inspects or forces an attachment code on `conn`'s held firearm.
+    /// Returns `(success, response, Option<(input_code, validated_code, item_type)>)`.
+    pub fn force_attachments(
+        &mut self,
+        conn: ConnectionId,
+        args: &[&str],
+    ) -> (bool, String, Option<(u32, u32, i32)>) {
+        let Some(inv) = &mut self.inventories else {
+            return (false, "You are not holding any firearm.".to_owned(), None);
+        };
+        let Some((serial, item_type)) = inv.current(conn) else {
+            return (false, "You are not holding any firearm.".to_owned(), None);
+        };
+        let Some(tmpl) = inv.firearms.templates.get(item_type).cloned() else {
+            return (false, "You are not holding any firearm.".to_owned(), None);
+        };
+        let Some(f) = inv.firearms.get(serial) else {
+            return (false, "You are not holding any firearm.".to_owned(), None);
+        };
+        let cur_code = f.code;
+        if args.is_empty() {
+            let mut out = format!(
+                "\nThe attachments combination ID of the currently held firearm is {cur_code}\n\nAttachment codes, based on their order in different slots:\n"
+            );
+            let mut bit = 1u32;
+            let len = tmpl.attachment_table.attachments.len();
+            for (i, a) in tmpl.attachment_table.attachments.iter().enumerate() {
+                let name = self
+                    .schema
+                    .enum_name("AttachmentName", i64::from(a.name_id))
+                    .unwrap_or("None");
+                out.push_str(&format!("{name} ("));
+                if cur_code & bit != 0 {
+                    out.push_str(&format!("<color=red>{bit}</color>"));
+                } else {
+                    out.push_str(&bit.to_string());
+                }
+                out.push(')');
+                if i + 1 < len {
+                    out.push_str(", ");
+                    bit = bit.wrapping_mul(2);
+                }
+            }
+            out.push_str("\n\nRed color indicates currently installed attachments.");
+            out.push_str(
+                "\n\nTo change the attachments, use <b><i>forceattachments x</i></b>, where <b><i>x</i></b> is a sum",
+            );
+            out.push_str(
+                " of selected attachment codes. The number is later validated, so feel free to experiment - you can't break anything. ",
+            );
+            out.push_str(
+                "Tip: You can use the plus sign if you don't want to do the math (for example: <i>forceattachments 2+64+1024</i>).",
+            );
+            return (true, out, None);
+        }
+        let text = args.join(" ");
+        let mut parsed = 0u32;
+        if text.contains('+') {
+            for part in text.split('+') {
+                if let Ok(n) = part.parse::<u32>() {
+                    parsed = parsed.wrapping_add(n);
+                }
+            }
+        }
+        let ok = if parsed != 0 {
+            true
+        } else if let Ok(n) = text.parse::<u32>() {
+            parsed = n;
+            true
+        } else {
+            false
+        };
+        if !ok {
+            return (false, format!("Could not parse the code: '{text}'"), None);
+        }
+        if !inv.on_workstation_attachment_change(conn, serial, parsed) {
+            return (false, "You are not holding any firearm.".to_owned(), None);
+        }
+        let validated = inv.firearms.get(serial).map_or(parsed, |f| f.code);
+        let response = if validated == parsed {
+            format!("Successfully assigned code: {parsed}")
+        } else {
+            format!("Successfully assigned code: {parsed} (validated: {validated})")
+        };
+        (true, response, Some((parsed, validated, item_type)))
+    }
 }

@@ -1,0 +1,255 @@
+//! `Session` firearm synchronization, `AlwaysUpdate` / `EquipUpdate` driving, outbox routing,
+//! `AudioModule` clip dispatch and `A7BurnEffectModule` cone burn.
+
+use mirror_proto::{NetworkWriter, pack};
+use sl_net::server::RELIABLE;
+use sl_net::world::{HOST_CONNECTION, World};
+use sl_net::{ConnectionId, MirrorServer};
+
+use super::{Log, Session};
+use crate::effects::Effect as StatusEffect;
+use crate::firearms::{Effect, OwnerContext, To, write_autosync};
+use crate::geometry::{dot, normalized, sqr_distance, sub};
+use crate::players::Players;
+use crate::roles::is_enemy;
+
+impl Session {
+    pub(crate) fn firearm_owner_context(&self, conn: ConnectionId) -> OwnerContext {
+        let (role, grounded) = match (self.roles.get(&conn), self.fpc.get(&conn)) {
+            (Some(r), Some(f)) => (r.role, f.grounded),
+            (Some(r), None) => (r.role, true),
+            _ => (-1, true),
+        };
+        let movement_state = self.fpc.get(&conn).map_or(0, |f| f.movement_state);
+        OwnerContext {
+            conn: Some(conn),
+            role,
+            movement_state,
+            grounded,
+            velocity: self.velocity(conn),
+            scp1853_intensity: self.effects.intensity(conn, StatusEffect::Scp1853),
+        }
+    }
+
+    /// A new player gets every firearm's, Micro-HID's, Jailbird's and SCP-1509's state.
+    pub(crate) fn send_firearm_sync(
+        &self,
+        conn: ConnectionId,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let Some(inv) = &self.inventories else {
+            return;
+        };
+        for message in inv.item_snapshots() {
+            server.send_packed(conn, &message, RELIABLE, now);
+        }
+        let codes = inv.firearms.codes();
+        let mut w = NetworkWriter::new();
+        w.write_i32(codes.len() as i32);
+        for (serial, code) in codes {
+            w.write_u16(serial).write_u32(code);
+        }
+        server.send_packed(
+            conn,
+            &pack(self.attachment_pack_id, w.as_bytes()),
+            RELIABLE,
+            now,
+        );
+        for (serial, item_type, payload) in inv
+            .firearms
+            .new_player_sync()
+            .into_iter()
+            .chain(inv.microhids.new_player_sync())
+            .chain(inv.jailbirds.new_player_sync())
+            .chain(inv.scp1509s.new_player_sync())
+        {
+            let mut w = NetworkWriter::new();
+            write_autosync(&mut w, serial, item_type, &payload);
+            server.send_packed(conn, &pack(self.autosync_id, w.as_bytes()), RELIABLE, now);
+        }
+    }
+
+    /// Sends what firearms & autosync items asked for and fires their shots.
+    pub(crate) fn process_firearms(
+        &mut self,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Vec<Log> {
+        let Some(inv) = &mut self.inventories else {
+            return Vec::new();
+        };
+        let outbox = inv.take_outbox();
+        let mut item_messages = inv.take_item_messages();
+        item_messages.extend(inv.take_radio_updates(players));
+        item_messages.extend(inv.take_armor_updates(players));
+        for message in item_messages {
+            for &receiver in self.order.iter().filter(|c| **c != HOST_CONNECTION) {
+                server.send_packed(receiver, &message, RELIABLE, now);
+            }
+        }
+        let mut logs = Vec::new();
+        let mut ammo_changed: Vec<ConnectionId> = Vec::new();
+        let mut to_destroy: Vec<(ConnectionId, u16)> = Vec::new();
+        for o in outbox {
+            match o.effect {
+                Effect::Rpc { to, payload } => {
+                    self.send_autosync_to(
+                        o.owner,
+                        o.serial,
+                        o.item_type,
+                        to,
+                        &payload,
+                        server,
+                        now,
+                    );
+                }
+                Effect::SerialRpc {
+                    serial,
+                    item_type,
+                    to,
+                    payload,
+                } => {
+                    self.send_autosync_to(o.owner, serial, item_type, to, &payload, server, now);
+                }
+                Effect::AttachmentCode(code) => {
+                    let mut w = NetworkWriter::new();
+                    w.write_u16(o.serial).write_u32(code);
+                    let packed = pack(self.attachment_code_id, w.as_bytes());
+                    for &receiver in self.order.iter().filter(|c| **c != HOST_CONNECTION) {
+                        server.send_packed(receiver, &packed, RELIABLE, now);
+                    }
+                }
+                Effect::AmmoChanged => {
+                    if o.owner != HOST_CONNECTION && !ammo_changed.contains(&o.owner) {
+                        ammo_changed.push(o.owner);
+                    }
+                }
+                Effect::Log(text) => {
+                    logs.push(format!(
+                        "connection {} ({} {}): {text}",
+                        o.owner, o.item_type, o.serial
+                    ));
+                }
+                Effect::Shot(shot) => {
+                    logs.extend(self.fire(o.owner, &shot, players, world, server, now));
+                }
+                Effect::Audio(req) => {
+                    let mut w = NetworkWriter::new();
+                    w.write_u8(req.sync_id)
+                        .write_u8(req.clip_index)
+                        .write_f32(req.max_distance)
+                        .write_f32(req.pitch);
+                    self.send_autosync_to(
+                        o.owner,
+                        o.serial,
+                        o.item_type,
+                        To::AllButOwner,
+                        w.as_bytes(),
+                        server,
+                        now,
+                    );
+                }
+                Effect::BurnNearby {
+                    radius,
+                    angle_deg,
+                    duration,
+                } => {
+                    self.apply_cone_burn(o.owner, radius, angle_deg, duration, players, world, now);
+                }
+                Effect::DestroyItem => {
+                    if o.owner != HOST_CONNECTION {
+                        to_destroy.push((o.owner, o.serial));
+                    }
+                }
+            }
+        }
+        if let Some(inv) = &mut self.inventories {
+            for (conn, serial) in to_destroy {
+                inv.consume(conn, serial, players, world, server, now);
+            }
+        }
+        if let Some(inv) = &self.inventories {
+            for conn in ammo_changed {
+                inv.refresh(conn, players, world, server, now);
+            }
+        }
+        logs
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn send_autosync_to(
+        &self,
+        owner: ConnectionId,
+        serial: u16,
+        item_type: i32,
+        to: To,
+        payload: &[u8],
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let mut w = NetworkWriter::new();
+        write_autosync(&mut w, serial, item_type, payload);
+        let packed = pack(self.autosync_id, w.as_bytes());
+        for &receiver in &self.order {
+            let send = receiver != HOST_CONNECTION
+                && match to {
+                    To::All => true,
+                    To::Owner => receiver == owner,
+                    To::AllButOwner => receiver != owner,
+                    To::Specific(target) => receiver == target,
+                };
+            if send {
+                server.send_packed(receiver, &packed, RELIABLE, now);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_cone_burn(
+        &mut self,
+        owner: ConnectionId,
+        radius: f32,
+        angle_deg: f32,
+        duration: f32,
+        players: &Players,
+        world: &mut World,
+        _now: f64,
+    ) {
+        let Some(state) = self.roles.get(&owner).copied().filter(|r| r.is_alive()) else {
+            return;
+        };
+        let cam = self.camera(owner, &state);
+        let forward = cam.forward();
+        let min_dot = (angle_deg * 0.5).to_radians().cos();
+        let owner_team = self.team_of(owner);
+        let targets: Vec<ConnectionId> = self
+            .order
+            .iter()
+            .copied()
+            .filter(|&c| {
+                c != HOST_CONNECTION
+                    && c != owner
+                    && self.roles.get(&c).is_some_and(|r| {
+                        r.is_alive()
+                            && sqr_distance(r.position, cam.position) <= radius * radius
+                            && (self.config.friendly_fire_multiplier > 0.0
+                                || is_enemy(owner_team, self.team_of(c)))
+                            && dot(forward, normalized(sub(r.position, cam.position))) >= min_dot
+                    })
+            })
+            .collect();
+        for victim in targets {
+            self.effects.enable(
+                victim,
+                StatusEffect::Burned,
+                duration,
+                self.simulation_now,
+                players,
+                world,
+            );
+        }
+    }
+}

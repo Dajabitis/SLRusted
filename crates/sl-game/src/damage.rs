@@ -13,6 +13,7 @@ use sl_proto::{ObjectTemplate, Templates};
 use crate::fpc::write_player_id;
 use crate::geometry::{add, multiply, scale, yaw_rotation};
 use crate::objects::instantiate;
+use crate::roles::{is_human, role};
 use crate::spawnpoints::{HumanRoleData, RagdollPrefabData, base_role};
 use crate::waypoints::Waypoints;
 
@@ -25,7 +26,13 @@ const FIREARM_DAMAGE_HANDLER: u8 = 1;
 const WARHEAD_DAMAGE_HANDLER: u8 = 2;
 const UNIVERSAL_DAMAGE_HANDLER: u8 = 3;
 const SCP_DAMAGE_HANDLER: u8 = 4;
+const MICRO_HID_DAMAGE_HANDLER: u8 = 7;
 const EXPLOSION_DAMAGE_HANDLER: u8 = 9;
+const SCP018_DAMAGE_HANDLER: u8 = 10;
+const DISRUPTOR_DAMAGE_HANDLER: u8 = 11;
+const JAILBIRD_DAMAGE_HANDLER: u8 = 12;
+const CUSTOM_REASON_FIREARM_DAMAGE_HANDLER: u8 = 18;
+const SCP1509_DAMAGE_HANDLER: u8 = 20;
 /// `SpectatorSpawnReason.KilledByPlayer`.
 const KILLED_BY_PLAYER: u8 = 1;
 /// `SpectatorSpawnReason.Other`.
@@ -35,14 +42,45 @@ const HITMARKER_REGULAR: i32 = 1;
 /// `StandardDamageHandler.KillValue`.
 pub const KILL: f32 = -1.0;
 
+/// `ExplosionType`.
+pub mod explosion_type {
+    pub const GRENADE: u8 = 0;
+    pub const SCP018: u8 = 1;
+    pub const PINK_CANDY: u8 = 2;
+    pub const COLA: u8 = 3;
+    pub const DISRUPTOR: u8 = 4;
+    pub const JAILBIRD: u8 = 5;
+    pub const CUSTOM: u8 = 6;
+}
+
+/// `DisruptorActionModule.FiringState`.
+pub mod disruptor_firing_state {
+    pub const NONE: u8 = 0;
+    pub const FIRING_RAPID: u8 = 1;
+    pub const FIRING_SINGLE: u8 = 2;
+}
+
+/// `MicroHidFiringMode`.
+pub mod micro_hid_firing_mode {
+    pub const PRIMARY_FIRE: u8 = 0;
+    pub const CHARGE_FIRE: u8 = 1;
+    pub const BROKEN_FIRE: u8 = 2;
+}
+
 /// `DeathTranslations` ids.
 pub mod translation {
     pub const UNKNOWN: u8 = 3;
     pub const FALLDOWN: u8 = 6;
-    pub const DECONTAMINATION: u8 = 8;
-    pub const SCP207: u8 = 10;
-    pub const SCP173: u8 = 16;
     pub const POCKET_DECAY: u8 = 7;
+    pub const DECONTAMINATION: u8 = 8;
+    pub const POISONED: u8 = 9;
+    pub const SCP207: u8 = 10;
+    pub const MICRO_HID: u8 = 12;
+    pub const EXPLOSION: u8 = 14;
+    pub const SCP173: u8 = 16;
+    pub const BULLET_WOUNDS: u8 = 19;
+    pub const SCP127_BULLETS: u8 = 30;
+    pub const SCP1509: u8 = 31;
 }
 
 /// `HitboxType`.
@@ -82,22 +120,17 @@ pub struct Attacker {
     pub role: i8,
 }
 
-/// The kind of `AttackerDamageHandler`.
+/// The kind of `AttackerDamageHandler` / `StandardDamageHandler`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
     /// `WarheadDamageHandler`, without attacker or additional handler data.
     Warhead,
     /// `UniversalDamageHandler` with its `DeathTranslation.Id`; it has no attacker.
-    Universal {
-        translation: u8,
-    },
+    Universal { translation: u8 },
     /// `ScpDamageHandler` with its `DeathTranslation.Id`.
-    Scp {
-        translation: u8,
-    },
-    Explosion {
-        force: [f32; 3],
-    },
+    Scp { translation: u8 },
+    /// `ExplosionDamageHandler`.
+    Explosion { force: [f32; 3], explosion_type: u8 },
     /// `FirearmDamageHandler`.
     Firearm {
         weapon: i32,
@@ -107,7 +140,46 @@ pub enum Kind {
         direction: [i8; 2],
         /// `EffectivePenetration`.
         penetration: f32,
+        /// `_useHumanHitboxes` (`false` for buckshot pellets).
+        use_hitbox_multipliers: bool,
     },
+    /// `CustomReasonFirearmDamageHandler` (`GunSCP127` with `DeathTranslations.Scp127Bullets`).
+    CustomReasonFirearm {
+        translation: u8,
+        weapon: i32,
+        ammo: i32,
+        hitbox: Hitbox,
+        direction: [i8; 2],
+        penetration: f32,
+        use_hitbox_multipliers: bool,
+    },
+    /// `MicroHidDamageHandler`.
+    MicroHid { firing_mode: u8, disintegrate: bool },
+    /// `Scp018DamageHandler`.
+    Scp018 {
+        impact_velocity: [f32; 3],
+        /// `Scp018Projectile.IgnoreFriendlyFire` (`true` after `_friendlyFireTime` elapses).
+        ignore_ff: bool,
+    },
+    /// `DisruptorDamageHandler`.
+    Disruptor {
+        firing_state: u8,
+        fly_direction: [f32; 3],
+    },
+    /// `JailbirdDamageHandler`.
+    Jailbird { move_direction: [f32; 3] },
+    /// `Scp1509DamageHandler`.
+    Scp1509 { move_direction: [f32; 3] },
+}
+
+/// `Vector3Extensions.NormalizeIgnoreY`.
+fn normalize_ignore_y(v: [f32; 3]) -> [f32; 3] {
+    let len = (v[0] * v[0] + v[2] * v[2]).sqrt();
+    if len > 1e-5 {
+        [v[0] / len, 0.0, v[2] / len]
+    } else {
+        [0.0; 3]
+    }
 }
 
 /// A damage handler on its way to `DealDamage`.
@@ -162,19 +234,58 @@ impl DamageHandler {
 
     /// `WriteDamageHandler`: the id, then `StandardDamageHandler` (the victim's velocity in
     /// cm/s), `AttackerDamageHandler` (the attacker) and the handler's own data.
+    /// Note `CustomReasonFirearmDamageHandler.WriteAdditionalData` writes its `translation` byte
+    /// BEFORE calling `base.WriteAdditionalData`!
     pub fn write_handler(&self, w: &mut NetworkWriter, velocity: [f32; 3]) {
         w.write_u8(match self.kind {
             Kind::Warhead => WARHEAD_DAMAGE_HANDLER,
             Kind::Universal { .. } => UNIVERSAL_DAMAGE_HANDLER,
             Kind::Scp { .. } => SCP_DAMAGE_HANDLER,
             Kind::Firearm { .. } => FIREARM_DAMAGE_HANDLER,
+            Kind::CustomReasonFirearm { .. } => CUSTOM_REASON_FIREARM_DAMAGE_HANDLER,
+            Kind::MicroHid { .. } => MICRO_HID_DAMAGE_HANDLER,
             Kind::Explosion { .. } => EXPLOSION_DAMAGE_HANDLER,
+            Kind::Scp018 { .. } => SCP018_DAMAGE_HANDLER,
+            Kind::Disruptor { .. } => DISRUPTOR_DAMAGE_HANDLER,
+            Kind::Jailbird { .. } => JAILBIRD_DAMAGE_HANDLER,
+            Kind::Scp1509 { .. } => SCP1509_DAMAGE_HANDLER,
         });
-        // StartVelocity.y = Max(y, 0).
-        let mut v = [velocity[0], velocity[1].max(0.0), velocity[2]];
-        if let Kind::Explosion { force } = self.kind {
-            v = add(v, scale(force, 1.3));
+        if let Kind::CustomReasonFirearm { translation, .. } = self.kind {
+            w.write_u8(translation);
         }
+        let v = match self.kind {
+            Kind::Explosion { force, .. } => {
+                let base = [velocity[0], velocity[1].max(0.0), velocity[2]];
+                add(base, scale(force, 1.3))
+            }
+            Kind::Scp018 {
+                impact_velocity, ..
+            } => scale(impact_velocity, 0.5),
+            Kind::Disruptor {
+                firing_state: disruptor_firing_state::FIRING_RAPID,
+                fly_direction,
+            } => {
+                let mut v = scale(normalize_ignore_y(fly_direction), 15.0);
+                v[1] = 2.0;
+                v
+            }
+            Kind::Jailbird { move_direction } => {
+                let dir = add(
+                    scale(normalize_ignore_y(move_direction), 0.1),
+                    [0.0, 0.02, 0.0],
+                );
+                scale(dir, self.damage.max(0.0))
+            }
+            Kind::Scp1509 { move_direction } => {
+                let base = [velocity[0], velocity[1].max(0.0), velocity[2]];
+                let dir = add(
+                    scale(normalize_ignore_y(move_direction), 0.05),
+                    [0.0, 0.02, 0.0],
+                );
+                add(base, scale(dir, self.damage.max(0.0) * 0.5))
+            }
+            _ => [velocity[0], velocity[1].max(0.0), velocity[2]],
+        };
         for c in v {
             w.write_i16((c * 100.0).round_ties_even().clamp(-32768.0, 32767.0) as i16);
         }
@@ -182,11 +293,31 @@ impl DamageHandler {
             write_player_id(w, attacker.player_id);
         }
         match &self.kind {
-            Kind::Warhead | Kind::Explosion { .. } => {}
+            Kind::Warhead
+            | Kind::Explosion { .. }
+            | Kind::Scp018 { .. }
+            | Kind::Jailbird { .. }
+            | Kind::Scp1509 { .. } => {}
             Kind::Scp { translation } | Kind::Universal { translation } => {
                 w.write_u8(*translation);
             }
+            Kind::MicroHid {
+                firing_mode,
+                disintegrate,
+            } => {
+                w.write_u8(*firing_mode).write_bool(*disintegrate);
+            }
+            Kind::Disruptor { firing_state, .. } => {
+                w.write_u8(*firing_state);
+            }
             Kind::Firearm {
+                weapon,
+                ammo,
+                hitbox,
+                direction,
+                ..
+            }
+            | Kind::CustomReasonFirearm {
                 weapon,
                 ammo,
                 hitbox,
@@ -217,6 +348,8 @@ pub struct Health {
 pub struct Ahp {
     /// Ordered by efficacy, highest first.
     processes: Vec<AhpProcess>,
+    /// Optional `AhpStat.MaxValue` override (e.g. `25.0` for `Scp1509Resurrected`).
+    pub(crate) max_override: Option<f32>,
     /// The value last sent to clients.
     pub sent: u16,
 }
@@ -237,10 +370,14 @@ impl Ahp {
     /// `AhpStat.DefaultMax`: the max value after a role change.
     pub const DEFAULT_MAX: f32 = 75.0;
 
-    fn max(&self) -> f32 {
+    fn base_max(&self) -> f32 {
+        self.max_override.unwrap_or(Self::DEFAULT_MAX)
+    }
+
+    pub(crate) fn max(&self) -> f32 {
         self.processes
             .iter()
-            .fold(Self::DEFAULT_MAX, |m, p| m.max(p.limit))
+            .fold(self.base_max(), |m, p| m.max(p.limit))
     }
 
     /// `CurValue`.
@@ -284,7 +421,7 @@ impl Ahp {
         }
     }
 
-    fn add_process(
+    pub(crate) fn add_process(
         &mut self,
         mut amount: f32,
         limit: f32,
@@ -358,6 +495,8 @@ impl Ahp {
 /// What `DealDamage` needs to know about the victim.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Victim {
+    /// Victim's `RoleTypeId`.
+    pub role: i8,
     /// The attacker hit themselves.
     pub is_attacker: bool,
     /// `HitboxIdentity.IsEnemy(attacker role, victim role)`.
@@ -401,6 +540,38 @@ pub(crate) fn armored(efficacy: i32, damage: f32, penetration_percent: i32) -> f
     damage * (1.0 - e * (1.0 - p))
 }
 
+fn attacker_process_damage(
+    damage: &mut f32,
+    has_attacker: bool,
+    allow_self: bool,
+    force_full_ff: bool,
+    victim: &Victim,
+    ff_multiplier: f32,
+) {
+    if !has_attacker {
+        return;
+    }
+    if victim.is_attacker || force_full_ff {
+        if !allow_self && !force_full_ff {
+            *damage = 0.0;
+        }
+    } else if !victim.enemy {
+        *damage *= ff_multiplier;
+    }
+}
+
+fn absorb_standard(damage: f32, stats: &mut Health) -> (f32, f32) {
+    let before = stats.health;
+    let remaining = stats.ahp.absorb(damage);
+    let absorbed_hume = stats.hume_shield.min(remaining);
+    let left = stats.hume_shield - remaining;
+    if left < 0.0 {
+        stats.health += left;
+    }
+    stats.hume_shield = left.max(0.0);
+    (before - stats.health, absorbed_hume)
+}
+
 /// `StandardDamageHandler.ApplyDamage` with the handler's `ProcessDamage`. `ff_multiplier` is
 /// `friendly_fire_multiplier` when friendly fire is on, else 0. The handler's damage is updated
 /// to what was applied.
@@ -411,56 +582,203 @@ pub fn apply_damage(
     ff_multiplier: f32,
 ) -> Outcome {
     if handler.damage == KILL {
-        stats.ahp = Ahp::default();
+        stats.ahp = Ahp {
+            max_override: stats.ahp.max_override,
+            ..Ahp::default()
+        };
         stats.health = 0.0;
         return Outcome::Death;
     }
-    // FirearmDamageHandler.ProcessDamage: the hitbox multiplier first.
-    if let Kind::Firearm { hitbox, .. } = &handler.kind {
-        handler.damage *= hitbox.multiplier();
-    }
-    // AttackerDamageHandler.ProcessDamage (attacker handlers only): explosions allow self
-    // damage.
-    if handler.attacker.is_some() {
-        if victim.is_attacker {
-            if !matches!(handler.kind, Kind::Explosion { .. }) {
-                handler.damage = 0.0;
+
+    // JailbirdDamageHandler.ApplyDamage: ProcessDamage first, then Scp0492 4x, then direct HP.
+    if let Kind::Jailbird { .. } = handler.kind {
+        attacker_process_damage(
+            &mut handler.damage,
+            handler.attacker.is_some(),
+            false,
+            false,
+            victim,
+            ff_multiplier,
+        );
+        if handler.damage <= 0.0 {
+            return Outcome::Nothing;
+        }
+        if victim.role == role::SCP_049_2 {
+            handler.damage *= 4.0;
+        }
+        let dealt = stats.health.min(handler.damage).max(0.0);
+        stats.health -= handler.damage;
+        return if stats.health <= 0.0 {
+            Outcome::Death
+        } else {
+            Outcome::Damaged {
+                health: dealt,
+                hume_shield: 0.0,
             }
-        } else if !victim.enemy {
-            handler.damage *= ff_multiplier;
+        };
+    }
+
+    // DisruptorDamageHandler.ApplyDamage: Scp0492 2x, then FiringRapid vs FiringSingle (50% direct HP).
+    if let Kind::Disruptor { firing_state, .. } = handler.kind {
+        if victim.role == role::SCP_049_2 {
+            handler.damage *= 2.0;
+        }
+        match firing_state {
+            disruptor_firing_state::FIRING_RAPID => {
+                attacker_process_damage(
+                    &mut handler.damage,
+                    handler.attacker.is_some(),
+                    true,
+                    false,
+                    victim,
+                    ff_multiplier,
+                );
+                if handler.damage <= 0.0 {
+                    return Outcome::Nothing;
+                }
+                let (health, hume_shield) = absorb_standard(handler.damage, stats);
+                return if stats.health <= 0.0 {
+                    Outcome::Death
+                } else {
+                    Outcome::Damaged {
+                        health,
+                        hume_shield,
+                    }
+                };
+            }
+            disruptor_firing_state::FIRING_SINGLE => {
+                let full = handler.damage;
+                let mut first = full * 0.5;
+                attacker_process_damage(
+                    &mut first,
+                    handler.attacker.is_some(),
+                    true,
+                    false,
+                    victim,
+                    ff_multiplier,
+                );
+                handler.damage = first;
+                let mut total_health = 0.0;
+                let mut total_hume = 0.0;
+                let mut first_outcome = Outcome::Nothing;
+                if first > 0.0 {
+                    let (health, hume_shield) = absorb_standard(first, stats);
+                    if stats.health <= 0.0 {
+                        return Outcome::Death;
+                    }
+                    total_health += health;
+                    total_hume += hume_shield;
+                    first_outcome = Outcome::Damaged {
+                        health: total_health,
+                        hume_shield: total_hume,
+                    };
+                }
+                let mut second = full * 0.5;
+                attacker_process_damage(
+                    &mut second,
+                    handler.attacker.is_some(),
+                    true,
+                    false,
+                    victim,
+                    ff_multiplier,
+                );
+                handler.damage = second;
+                if second <= 0.0 {
+                    return first_outcome;
+                }
+                total_health += stats.health.min(second).max(0.0);
+                stats.health -= second;
+                return if stats.health <= 0.0 {
+                    Outcome::Death
+                } else {
+                    Outcome::Damaged {
+                        health: total_health,
+                        hume_shield: total_hume,
+                    }
+                };
+            }
+            _ => return Outcome::Nothing,
         }
     }
-    // Armor, with the hume shield's share taken out first.
-    if let Kind::Firearm {
-        hitbox,
-        penetration,
-        ..
-    } = &handler.kind
-        && handler.damage != 0.0
-        && let Some(efficacy) = victim.armor_efficacy(*hitbox)
+
+    // Scp1509DamageHandler.ApplyDamage: zombie/flamingo 2x before base.ApplyDamage.
+    if matches!(handler.kind, Kind::Scp1509 { .. })
+        && matches!(
+            victim.role,
+            role::SCP_049_2 | role::ALPHA_FLAMINGO | role::FLAMINGO | role::ZOMBIE_FLAMINGO
+        )
     {
-        let shielded = stats.hume_shield.clamp(0.0, handler.damage);
-        let base = (handler.damage - shielded).max(0.0);
-        let percent = (penetration * 100.0).round_ties_even() as i32;
-        handler.damage = armored(efficacy, base, percent) + shielded;
+        handler.damage *= 2.0;
+    }
+
+    // FirearmDamageHandler.ProcessDamage: human body-override when !use_hitbox_multipliers, else multiplier.
+    match &mut handler.kind {
+        Kind::Firearm {
+            hitbox,
+            use_hitbox_multipliers,
+            ..
+        }
+        | Kind::CustomReasonFirearm {
+            hitbox,
+            use_hitbox_multipliers,
+            ..
+        } => {
+            if !*use_hitbox_multipliers && is_human(victim.role) {
+                *hitbox = Hitbox::Body;
+            }
+            if *use_hitbox_multipliers {
+                handler.damage *= hitbox.multiplier();
+            }
+        }
+        _ => {}
+    }
+
+    let (allow_self, force_full_ff) = match handler.kind {
+        Kind::Explosion { .. } => (true, false),
+        Kind::MicroHid { disintegrate, .. } => (disintegrate, false),
+        Kind::Scp018 { ignore_ff, .. } => (true, ignore_ff),
+        _ => (false, false),
+    };
+    attacker_process_damage(
+        &mut handler.damage,
+        handler.attacker.is_some(),
+        allow_self,
+        force_full_ff,
+        victim,
+        ff_multiplier,
+    );
+
+    // Armor, with the hume shield's share taken out first.
+    match &handler.kind {
+        Kind::Firearm {
+            hitbox,
+            penetration,
+            ..
+        }
+        | Kind::CustomReasonFirearm {
+            hitbox,
+            penetration,
+            ..
+        } if handler.damage != 0.0 => {
+            if let Some(efficacy) = victim.armor_efficacy(*hitbox) {
+                let shielded = stats.hume_shield.clamp(0.0, handler.damage);
+                let base = (handler.damage - shielded).max(0.0);
+                let percent = (penetration * 100.0).round_ties_even() as i32;
+                handler.damage = armored(efficacy, base, percent) + shielded;
+            }
+        }
+        _ => {}
     }
     if handler.damage <= 0.0 {
         return Outcome::Nothing;
     }
-    let before = stats.health;
-    let damage = stats.ahp.absorb(handler.damage);
-    let absorbed = stats.hume_shield.min(damage);
-    let left = stats.hume_shield - damage;
-    if left < 0.0 {
-        stats.health += left;
-    }
-    stats.hume_shield = left.max(0.0);
+    let (health, hume_shield) = absorb_standard(handler.damage, stats);
     if stats.health <= 0.0 {
         Outcome::Death
     } else {
         Outcome::Damaged {
-            health: before - stats.health,
-            hume_shield: absorbed,
+            health,
+            hume_shield,
         }
     }
 }
@@ -636,6 +954,7 @@ mod tests {
         };
         let mut melt = melt;
         let anyone = Victim {
+            role: role::CLASS_D,
             is_attacker: false,
             enemy: false,
             role_armor: None,
@@ -665,6 +984,7 @@ mod tests {
                 hitbox,
                 direction: [0, 127],
                 penetration: 0.45,
+                use_hitbox_multipliers: true,
             },
         }
     }
@@ -672,6 +992,7 @@ mod tests {
     #[test]
     fn firearm_damage() {
         let enemy = Victim {
+            role: role::CLASS_D,
             is_attacker: false,
             enemy: true,
             role_armor: None,
@@ -717,6 +1038,7 @@ mod tests {
             ..Default::default()
         };
         let armored_scp = Victim {
+            role: role::SCP_173,
             role_armor: Some(100),
             ..enemy
         };
@@ -758,5 +1080,103 @@ mod tests {
         let mut w = NetworkWriter::new();
         shot(Hitbox::Headshot, 1.0).write_handler(&mut w, [0.0; 3]);
         assert_eq!(w.as_bytes(), &[1, 0, 0, 0, 0, 0, 0, 2, 23, 29, 2, 0, 127]);
+    }
+
+    #[test]
+    fn custom_reason_firearm_and_special_weapon_handlers() {
+        let attacker = Attacker {
+            net_id: 9,
+            player_id: 2,
+            nickname: "a".into(),
+            role: role::FACILITY_GUARD,
+        };
+        let scp127 = DamageHandler {
+            attacker: Some(attacker.clone()),
+            damage: 25.0,
+            kind: Kind::CustomReasonFirearm {
+                translation: translation::SCP127_BULLETS,
+                weapon: 62,
+                ammo: -1,
+                hitbox: Hitbox::Headshot,
+                direction: [0, 127],
+                penetration: 0.65,
+                use_hitbox_multipliers: true,
+            },
+        };
+        let mut w = NetworkWriter::new();
+        scp127.write_handler(&mut w, [0.0; 3]);
+        // CustomReasonFirearmDamageHandler writes _translationId BEFORE StartVelocity!
+        assert_eq!(
+            w.as_bytes(),
+            &[
+                18,
+                translation::SCP127_BULLETS,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                2,
+                62,
+                255,
+                2,
+                0,
+                127
+            ]
+        );
+        let zombie = Victim {
+            role: role::SCP_049_2,
+            is_attacker: false,
+            enemy: true,
+            role_armor: None,
+            body_armor: None,
+        };
+        let mut stats = Health {
+            health: 400.0,
+            max_health: 400.0,
+            hume_shield: 100.0,
+            ..Default::default()
+        };
+        stats.ahp.add(75.0);
+        // Jailbird: 4x against zombie (50 -> 200) and bypasses AHP + HumeShield completely!
+        let mut jb = DamageHandler {
+            attacker: Some(attacker.clone()),
+            damage: 50.0,
+            kind: Kind::Jailbird {
+                move_direction: [0.0, 0.0, 1.0],
+            },
+        };
+        assert_eq!(
+            apply_damage(&mut jb, &mut stats, &zombie, 0.0),
+            Outcome::Damaged {
+                health: 200.0,
+                hume_shield: 0.0
+            }
+        );
+        assert_eq!(stats.health, 200.0);
+        assert_eq!(stats.hume_shield, 100.0);
+        assert!((stats.ahp.value() - 75.0).abs() < 1e-4);
+
+        // Disruptor single-fire: 2x against zombie (100 -> 200), half (100) via AHP/Hume, half (100) direct HP.
+        let mut dis = DamageHandler {
+            attacker: Some(attacker),
+            damage: 100.0,
+            kind: Kind::Disruptor {
+                firing_state: disruptor_firing_state::FIRING_SINGLE,
+                fly_direction: [0.0, 0.0, 1.0],
+            },
+        };
+        stats.ahp = Ahp::default();
+        let out = apply_damage(&mut dis, &mut stats, &zombie, 0.0);
+        assert_eq!(
+            out,
+            Outcome::Damaged {
+                health: 100.0,
+                hume_shield: 100.0
+            }
+        );
+        assert_eq!(stats.hume_shield, 0.0);
+        assert_eq!(stats.health, 100.0);
     }
 }
