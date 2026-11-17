@@ -82,6 +82,8 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                         "_keycardColliderId", "_activatorColliderId", "_deniedCooldownDuration"),
                     "TeslaGate": ("sizeOfTrigger", "distanceToIdle", "windupTime", "cooldownTime", "InactiveTime", "sizeOfKiller"),
                     "Scp914.Scp914Controller": ("KnobChangeCooldown", "TotalSequenceTime", "DoorCloseTime", "ItemUpgradeTime", "DoorOpenTime", "ChamberSize"),
+                    "BreakableWindow": ("Health", "_preventScpDamage"),
+                    "PlayerRoles.PlayableScps.Scp079.Scp079LostSignalHandler": ("_ghostlightLockoutDuration",),
                 }.get(script, ())
                 entry["settings"] = {key: _jsonable(tree[key]) for key in keys if key in tree}
                 if script == "PlayerRoles.Voice.Intercom":
@@ -120,6 +122,13 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                                       and bool((tree.get("_objectToReplace") or {}).get("m_PathID")),
                         "permissions": policy["RequiredPermissions"],
                         "require_all": bool(policy.get("RequireAll")),
+                        "bypass_2176": bool(policy.get("Bypass2176")),
+                        "ignore_lockdowns": bool(
+                            tree.get("_nonInteractable")
+                            or tree.get("_ignoreLockdowns")
+                            or tree.get("<IgnoreLockdowns>k__BackingField")
+                            or script == "Interactables.Interobjects.ElevatorDoor"
+                        ),
                         "cooldown": tree.get("_cooldownDuration", 0.0),
                     }
                     sequence = tree.get("<SequenceCtrl>k__BackingField")
