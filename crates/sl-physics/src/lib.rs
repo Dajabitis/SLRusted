@@ -1,13 +1,16 @@
 //! The facility's collision world and the `UnityEngine.Physics` queries the server makes:
-//! `Raycast`, `Linecast`, `SphereCast` and `CheckSphere`, filtered by layer masks.
+//! `Raycast`, `RaycastAll`, `Linecast`, `SphereCast`, `SphereCastAll`, `CheckSphere` and
+//! `OverlapSphere`, filtered by layer masks.
 //!
 //! Mesh colliders (and the terrain) are triangle meshes shared between their instances; boxes,
 //! spheres and capsules are tested analytically. Every instance carries its layer and an
-//! optional group; groups (door panels) can be switched off. Bodies (elevator chambers) are sets
-//! of colliders that move together; they stay out of the hierarchy and are tested one by one.
-//! Every collider can name its owner (the room it belongs to). As in Unity with
-//! `queriesHitBackfaces` off, rays and casts only hit the front of surfaces, so a query starting
-//! inside a collider does not see it; sphere casts ignore what the sphere overlaps at its start.
+//! optional group; groups (door panels, breakable windows) can be switched off. Bodies
+//! (elevator chambers) are sets of colliders that move together; they stay out of the hierarchy
+//! and are tested one by one. Every collider can name its owner (the room it belongs to). As in
+//! Unity with `queriesHitBackfaces` off, rays and casts only hit the front of surfaces, so a
+//! query starting inside a collider does not see it; `sphere_cast` ignores what the sphere
+//! overlaps at its start, while `sphere_cast_all` reports initial overlaps at distance 0 as
+//! `Physics.SphereCastAll` does.
 
 pub mod bvh;
 pub mod data;
@@ -126,6 +129,16 @@ pub struct Hit {
     pub group: u32,
     pub owner: u32,
     /// Index of the instance that was hit (see `PhysicsWorld::instance`).
+    pub instance: usize,
+}
+
+/// A collider overlapping a query volume.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Overlap {
+    pub layer: u8,
+    pub group: u32,
+    pub owner: u32,
+    /// Index of the instance (see `PhysicsWorld::instance`).
     pub instance: usize,
 }
 
@@ -248,6 +261,85 @@ fn ray_capsule(origin: Vec3, dir: Vec3, a: Vec3, b: Vec3, radius: f32) -> Option
     for c in [a, b] {
         if let Some(t) = ray_sphere(origin, dir, c, radius) {
             take(t);
+        }
+    }
+    best
+}
+
+/// The 12 outward triangles of the unit cube [-0.5, 0.5]³ (corners ordered by bit: x, y, z).
+const BOX_TRIANGLES: [[usize; 3]; 12] = [
+    [0, 2, 3],
+    [0, 3, 1],
+    [4, 5, 7],
+    [4, 7, 6],
+    [0, 1, 5],
+    [0, 5, 4],
+    [2, 6, 7],
+    [2, 7, 3],
+    [0, 4, 6],
+    [0, 6, 2],
+    [1, 3, 7],
+    [1, 7, 5],
+];
+
+/// Entry of a swept sphere (unit `dir`) into one triangle within `limit`: distance, contact point
+/// and world normal.
+#[allow(clippy::too_many_arguments)]
+fn sphere_triangle(
+    origin: Vec3,
+    radius: f32,
+    dir: Vec3,
+    limit: f32,
+    a: Vec3,
+    b: Vec3,
+    c: Vec3,
+    mirrored: bool,
+    initial_overlap: bool,
+) -> Option<(f32, Vec3, Vec3)> {
+    let (b, c) = if mirrored { (c, b) } else { (b, c) };
+    let n = normalized(cross(sub(b, a), sub(c, a)));
+    if n == [0.0; 3] {
+        return None;
+    }
+    let r2 = radius * radius;
+    let p0 = closest_on_triangle(origin, a, b, c);
+    let d0 = sub(origin, p0);
+    if dot(d0, d0) <= r2 {
+        if initial_overlap
+            && (dot(sub(origin, a), n) >= 0.0
+                || (dot(n, dir) < 0.0 && dot(sub(p0, origin), dir) > 0.0))
+        {
+            return Some((0.0, p0, scale(dir, -1.0)));
+        }
+        return None;
+    }
+    if dot(n, dir) >= 0.0 {
+        return None;
+    }
+    // Interior hit on the shifted front face (always precedes any edge capsule).
+    let shifted = sub(origin, scale(n, radius));
+    if let Some((t, true)) = ray_triangle(shifted, dir, a, b, c) {
+        return (t <= limit).then(|| (t, add(shifted, scale(dir, t)), n));
+    }
+    // Boundary hit on the three edge capsules (including the three corner spheres).
+    let mut best: Option<(f32, Vec3, Vec3)> = None;
+    for (u, v) in [(a, b), (b, c), (c, a)] {
+        let cur = best.map_or(limit, |(bt, _, _)| bt);
+        if let Some(t) = ray_capsule(origin, dir, u, v, radius)
+            && t <= cur
+        {
+            let center = add(origin, scale(dir, t));
+            let p = closest_on_segment(center, u, v);
+            let normal = normalized(sub(center, p));
+            best = Some((t, p, if normal == [0.0; 3] { n } else { normal }));
+        } else if initial_overlap {
+            let p = closest_on_segment(origin, u, v);
+            let sd = sub(origin, p);
+            if dot(sd, sd) <= r2
+                && (dot(sub(origin, a), n) >= 0.0 || dot(sub(p, origin), dir) > 0.0)
+            {
+                return Some((0.0, p, scale(dir, -1.0)));
+            }
         }
     }
     best
@@ -496,6 +588,70 @@ impl PhysicsWorld {
         }
     }
 
+    /// `ray_instance` as a `Hit` when `inst` is active and its box is entered within `limit`.
+    #[allow(clippy::too_many_arguments)]
+    fn hit_ray(
+        &self,
+        index: usize,
+        inst: &Instance,
+        origin: Vec3,
+        dir: Vec3,
+        inv_dir: Vec3,
+        limit: f32,
+        mask: Filter,
+    ) -> Option<Hit> {
+        if !self.active(inst, mask) || inst.bounds.ray(origin, inv_dir, limit).is_none() {
+            return None;
+        }
+        let (dist, normal) = self.ray_instance(inst, origin, dir, limit)?;
+        Some(Hit {
+            distance: dist,
+            point: add(origin, scale(dir, dist)),
+            normal,
+            layer: inst.layer,
+            group: inst.group,
+            owner: inst.owner,
+            instance: index,
+        })
+    }
+
+    /// Visits ray hits; `visit` returns the new maximum distance.
+    fn walk_ray(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        mut max: f32,
+        mask: Filter,
+        mut visit: impl FnMut(Hit) -> f32,
+    ) {
+        if max < 0.0 || dir == [0.0; 3] {
+            return;
+        }
+        let inv_dir = dir.map(|d| 1.0 / d);
+        self.tlas.ray(origin, dir, max, |index, limit| {
+            let inst = &self.instances[index as usize];
+            if let Some(hit) = self.hit_ray(index as usize, inst, origin, dir, inv_dir, limit, mask)
+            {
+                max = max.min(visit(hit));
+                return Some(max);
+            }
+            Some(limit)
+        });
+        for (k, inst) in self.dynamic.iter().enumerate() {
+            if let Some(hit) = self.hit_ray(
+                self.instances.len() + k,
+                inst,
+                origin,
+                dir,
+                inv_dir,
+                max,
+                mask,
+            ) {
+                max = max.min(visit(hit));
+            }
+        }
+    }
+
     /// `Physics.Raycast`: the closest front face along `dir` within `max`.
     pub fn raycast(
         &self,
@@ -504,59 +660,37 @@ impl PhysicsWorld {
         max: f32,
         filter: impl Into<Filter>,
     ) -> Option<Hit> {
-        let mask = filter.into();
-        let dir = normalized(dir);
-        if dir == [0.0; 3] {
-            return None;
-        }
         let mut best: Option<Hit> = None;
-        self.tlas.ray(origin, dir, max, |index, limit| {
-            let inst = &self.instances[index as usize];
-            if !self.active(inst, mask)
-                || inst
-                    .bounds
-                    .ray(origin, dir.map(|d| 1.0 / d), limit)
-                    .is_none()
-            {
-                return Some(limit);
+        self.walk_ray(origin, normalized(dir), max, filter.into(), |hit| {
+            let d = hit.distance;
+            if best.is_none_or(|b| d < b.distance) {
+                best = Some(hit);
             }
-            if let Some((dist, normal)) = self.ray_instance(inst, origin, dir, limit) {
-                best = Some(Hit {
-                    distance: dist,
-                    point: add(origin, scale(dir, dist)),
-                    normal,
-                    layer: inst.layer,
-                    group: inst.group,
-                    owner: inst.owner,
-                    instance: index as usize,
-                });
-                return Some(dist);
-            }
-            Some(limit)
+            best.map_or(max, |b| b.distance)
         });
-        for (k, inst) in self.dynamic.iter().enumerate() {
-            let limit = best.map_or(max, |h| h.distance);
-            if !self.active(inst, mask)
-                || inst
-                    .bounds
-                    .ray(origin, dir.map(|d| 1.0 / d), limit)
-                    .is_none()
-            {
-                continue;
-            }
-            if let Some((dist, normal)) = self.ray_instance(inst, origin, dir, limit) {
-                best = Some(Hit {
-                    distance: dist,
-                    point: add(origin, scale(dir, dist)),
-                    normal,
-                    layer: inst.layer,
-                    group: inst.group,
-                    owner: inst.owner,
-                    instance: self.instances.len() + k,
-                });
-            }
-        }
         best
+    }
+
+    /// `Physics.RaycastAll`: every collider whose front face is hit along `dir` within `max`
+    /// (the closest hit per collider), sorted by `distance`.
+    pub fn raycast_all(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        max: f32,
+        filter: impl Into<Filter>,
+    ) -> Vec<Hit> {
+        let mut hits = Vec::new();
+        self.walk_ray(origin, normalized(dir), max, filter.into(), |hit| {
+            hits.push(hit);
+            max
+        });
+        hits.sort_by(|a, b| {
+            a.distance
+                .total_cmp(&b.distance)
+                .then(a.instance.cmp(&b.instance))
+        });
+        hits
     }
 
     /// `Physics.Linecast`: whether anything is between `from` and `to`.
@@ -575,6 +709,9 @@ impl PhysicsWorld {
         mask: Filter,
         mut visit: impl FnMut(usize, u32, Vec3, Vec3) -> bool,
     ) {
+        if radius < 0.0 {
+            return;
+        }
         let query = Aabb {
             min: center.map(|c| c - radius),
             max: center.map(|c| c + radius),
@@ -716,75 +853,324 @@ impl PhysicsWorld {
         any
     }
 
+    /// `Physics.OverlapSphere`: every collider overlapping the sphere.
+    pub fn overlap_sphere(
+        &self,
+        center: Vec3,
+        radius: f32,
+        filter: impl Into<Filter>,
+    ) -> Vec<Overlap> {
+        if radius < 0.0 {
+            return Vec::new();
+        }
+        let mask = filter.into();
+        let query = Aabb {
+            min: center.map(|c| c - radius),
+            max: center.map(|c| c + radius),
+        };
+        let mut out = Vec::new();
+        let mut push = |index: usize, inst: &Instance| {
+            if !self.instance_contacts(
+                index,
+                inst,
+                center,
+                radius,
+                mask,
+                &query,
+                &mut |_, _, _, _| false,
+            ) {
+                out.push(Overlap {
+                    layer: inst.layer,
+                    group: inst.group,
+                    owner: inst.owner,
+                    instance: index,
+                });
+            }
+        };
+        self.tlas.overlap(&query, |index| {
+            let i = index as usize;
+            push(i, &self.instances[i]);
+            true
+        });
+        for (k, inst) in self.dynamic.iter().enumerate() {
+            push(self.instances.len() + k, inst);
+        }
+        out.sort_by_key(|o| o.instance);
+        out
+    }
+
+    /// The closest swept-sphere hit of one instance within `limit`: distance, contact point and
+    /// world normal.
+    fn sphere_instance(
+        &self,
+        inst: &Instance,
+        origin: Vec3,
+        radius: f32,
+        dir: Vec3,
+        limit: f32,
+        initial_overlap: bool,
+    ) -> Option<(f32, Vec3, Vec3)> {
+        match inst.shape {
+            Shape::Mesh(m) => {
+                let mesh = &self.meshes[m as usize];
+                let o = inst.inverse.point(origin);
+                let d = inst.inverse.vector(dir);
+                let inv_m = &inst.inverse.0;
+                let pad: Vec3 = std::array::from_fn(|i| {
+                    radius * length([inv_m[i][0], inv_m[i][1], inv_m[i][2]])
+                });
+                let mut best: Option<(f32, Vec3, Vec3)> = None;
+                let mut best_overlap_d2 = f32::INFINITY;
+                mesh.bvh.ray_padded(o, d, pad, limit, |t, lim| {
+                    let [a, b, c] = mesh.corners(t).map(|v| inst.transform.point(v));
+                    if let Some((dist, point, normal)) = sphere_triangle(
+                        origin,
+                        radius,
+                        dir,
+                        lim,
+                        a,
+                        b,
+                        c,
+                        inst.mirrored,
+                        initial_overlap,
+                    ) {
+                        if dist == 0.0 {
+                            let d0 = sub(origin, point);
+                            let d2 = dot(d0, d0);
+                            if best.is_none_or(|(bd, _, _)| bd > 0.0) || d2 < best_overlap_d2 {
+                                best_overlap_d2 = d2;
+                                best = Some((0.0, point, normal));
+                            }
+                            return Some(0.0);
+                        }
+                        if best.is_none_or(|(bd, _, _)| dist < bd) {
+                            best = Some((dist, point, normal));
+                        }
+                        return Some(dist);
+                    }
+                    Some(lim)
+                });
+                best
+            }
+            Shape::Box => {
+                let local = inst.inverse.point(origin);
+                let clamped = local.map(|c| c.clamp(-0.5, 0.5));
+                let p0 = inst.transform.point(clamped);
+                let d0 = sub(origin, p0);
+                if dot(d0, d0) <= radius * radius {
+                    return initial_overlap.then_some((0.0, p0, scale(dir, -1.0)));
+                }
+                let corners: [Vec3; 8] = std::array::from_fn(|k| {
+                    inst.transform.point([
+                        if k & 1 == 0 { -0.5 } else { 0.5 },
+                        if k & 2 == 0 { -0.5 } else { 0.5 },
+                        if k & 4 == 0 { -0.5 } else { 0.5 },
+                    ])
+                });
+                let mut best: Option<(f32, Vec3, Vec3)> = None;
+                for [i0, i1, i2] in BOX_TRIANGLES {
+                    let lim = best.map_or(limit, |(bt, _, _)| bt);
+                    if let Some(hit) = sphere_triangle(
+                        origin,
+                        radius,
+                        dir,
+                        lim,
+                        corners[i0],
+                        corners[i1],
+                        corners[i2],
+                        inst.mirrored,
+                        initial_overlap,
+                    ) && best.is_none_or(|(bt, _, _)| hit.0 < bt)
+                    {
+                        best = Some(hit);
+                    }
+                }
+                best
+            }
+            Shape::Sphere { center, radius: r } => {
+                let oc = sub(origin, center);
+                let sum_r = r + radius;
+                if dot(oc, oc) <= sum_r * sum_r {
+                    return initial_overlap.then(|| {
+                        let d = normalized(oc);
+                        let p = if d == [0.0; 3] {
+                            add(center, scale(dir, -r))
+                        } else {
+                            add(center, scale(d, r))
+                        };
+                        (0.0, p, scale(dir, -1.0))
+                    });
+                }
+                let t = ray_sphere(origin, dir, center, sum_r).filter(|&t| t <= limit)?;
+                let p_s = add(origin, scale(dir, t));
+                let n = normalized(sub(p_s, center));
+                Some((t, add(center, scale(n, r)), n))
+            }
+            Shape::Capsule { a, b, radius: r } => {
+                let axis0 = closest_on_segment(origin, a, b);
+                let start = sub(origin, axis0);
+                let sum_r = r + radius;
+                if dot(start, start) <= sum_r * sum_r {
+                    return initial_overlap.then(|| {
+                        let d = normalized(start);
+                        let p = if d == [0.0; 3] {
+                            add(axis0, scale(dir, -r))
+                        } else {
+                            add(axis0, scale(d, r))
+                        };
+                        (0.0, p, scale(dir, -1.0))
+                    });
+                }
+                let t = ray_capsule(origin, dir, a, b, sum_r).filter(|&t| t <= limit)?;
+                let p_s = add(origin, scale(dir, t));
+                let axis = closest_on_segment(p_s, a, b);
+                let n = normalized(sub(p_s, axis));
+                Some((t, add(axis, scale(n, r)), n))
+            }
+        }
+    }
+
+    /// `sphere_instance` as a `Hit` when `inst` is active and its padded box is entered within
+    /// `limit`.
+    #[allow(clippy::too_many_arguments)]
+    fn hit_sphere(
+        &self,
+        index: usize,
+        inst: &Instance,
+        origin: Vec3,
+        radius: f32,
+        dir: Vec3,
+        inv_dir: Vec3,
+        limit: f32,
+        mask: Filter,
+        initial_overlap: bool,
+    ) -> Option<Hit> {
+        if !self.active(inst, mask)
+            || inst
+                .bounds
+                .padded([radius; 3])
+                .ray(origin, inv_dir, limit)
+                .is_none()
+        {
+            return None;
+        }
+        let (distance, point, normal) =
+            self.sphere_instance(inst, origin, radius, dir, limit, initial_overlap)?;
+        Some(Hit {
+            distance,
+            point,
+            normal,
+            layer: inst.layer,
+            group: inst.group,
+            owner: inst.owner,
+            instance: index,
+        })
+    }
+
+    /// Visits swept-sphere hits; `visit` returns the new maximum distance.
+    #[allow(clippy::too_many_arguments)]
+    fn walk_sphere(
+        &self,
+        origin: Vec3,
+        radius: f32,
+        dir: Vec3,
+        mut max: f32,
+        mask: Filter,
+        initial_overlap: bool,
+        mut visit: impl FnMut(Hit) -> f32,
+    ) {
+        if max < 0.0 || dir == [0.0; 3] {
+            return;
+        }
+        let inv_dir = dir.map(|d| 1.0 / d);
+        let pad = [radius; 3];
+        self.tlas.ray_padded(origin, dir, pad, max, |index, limit| {
+            let inst = &self.instances[index as usize];
+            if let Some(hit) = self.hit_sphere(
+                index as usize,
+                inst,
+                origin,
+                radius,
+                dir,
+                inv_dir,
+                limit,
+                mask,
+                initial_overlap,
+            ) {
+                max = max.min(visit(hit));
+                return Some(max);
+            }
+            Some(limit)
+        });
+        for (k, inst) in self.dynamic.iter().enumerate() {
+            if let Some(hit) = self.hit_sphere(
+                self.instances.len() + k,
+                inst,
+                origin,
+                radius,
+                dir,
+                inv_dir,
+                max,
+                mask,
+                initial_overlap,
+            ) {
+                max = max.min(visit(hit));
+            }
+        }
+    }
+
     /// `Physics.SphereCast`: the first front face the sphere touches moving along `dir` within
-    /// `max`. Very thin spheres are cast as rays.
+    /// `max`. Colliders overlapping the sphere at `origin` are ignored; very thin spheres are cast
+    /// as rays.
     pub fn sphere_cast(
         &self,
         origin: Vec3,
         radius: f32,
         dir: Vec3,
         max: f32,
-        mask: impl Into<Filter>,
+        filter: impl Into<Filter>,
     ) -> Option<Hit> {
-        let mask = mask.into();
-        let dir = normalized(dir);
-        if dir == [0.0; 3] {
-            return None;
-        }
+        let mask = filter.into();
         if radius < 0.05 {
             return self.raycast(origin, dir, max, mask);
         }
-        // What the sphere already overlaps is ignored.
-        let mut ignored: HashSet<(usize, u32)> = HashSet::new();
-        self.sphere_contacts(origin, radius, mask, |i, t, _, _| {
-            ignored.insert((i, t));
-            true
-        });
-        let touching = |t: f32| -> Option<(usize, Vec3, Vec3)> {
-            let center = add(origin, scale(dir, t));
-            let mut found = None;
-            self.sphere_contacts(center, radius, mask, |i, tri, p, n| {
-                if ignored.contains(&(i, tri)) || dot(n, dir) >= 0.0 {
-                    return true;
-                }
-                found = Some((i, p, n));
-                false
-            });
-            found
-        };
-        let step = (radius * 0.5).max(0.02);
-        let mut prev = 0.0f32;
-        let mut t = 0.0f32;
-        while t < max {
-            t = (t + step).min(max);
-            if touching(t).is_some() {
-                // Refine between the last free and the first touching position.
-                let (mut lo, mut hi) = (prev, t);
-                for _ in 0..10 {
-                    let mid = (lo + hi) * 0.5;
-                    if touching(mid).is_some() {
-                        hi = mid;
-                    } else {
-                        lo = mid;
-                    }
-                }
-                let (i, p, n) = touching(hi)?;
-                let center = add(origin, scale(dir, hi));
-                let normal = normalized(sub(center, p));
-                let inst = self.instance(i)?;
-                return Some(Hit {
-                    distance: hi,
-                    point: p,
-                    normal: if normal == [0.0; 3] { n } else { normal },
-                    layer: inst.layer,
-                    group: inst.group,
-                    owner: inst.owner,
-                    instance: i,
-                });
+        let mut best: Option<Hit> = None;
+        self.walk_sphere(origin, radius, normalized(dir), max, mask, false, |hit| {
+            let d = hit.distance;
+            if best.is_none_or(|b| d < b.distance) {
+                best = Some(hit);
             }
-            prev = t;
+            best.map_or(max, |b| b.distance)
+        });
+        best
+    }
+
+    /// `Physics.SphereCastAll`: every collider the sphere hits moving along `dir` within `max`
+    /// (the closest hit per collider), sorted by `distance`. Colliders already overlapping the
+    /// sphere at `origin` are included at `distance = 0.0` with `normal = -dir`.
+    pub fn sphere_cast_all(
+        &self,
+        origin: Vec3,
+        radius: f32,
+        dir: Vec3,
+        max: f32,
+        filter: impl Into<Filter>,
+    ) -> Vec<Hit> {
+        let mask = filter.into();
+        if radius <= 0.0 {
+            return self.raycast_all(origin, dir, max, mask);
         }
-        None
+        let mut hits = Vec::new();
+        self.walk_sphere(origin, radius, normalized(dir), max, mask, true, |hit| {
+            hits.push(hit);
+            max
+        });
+        hits.sort_by(|a, b| {
+            a.distance
+                .total_cmp(&b.distance)
+                .then(a.instance.cmp(&b.instance))
+        });
+        hits
     }
 }
 
@@ -977,5 +1363,348 @@ mod tests {
             w.sphere_cast([0.0, 0.3, 0.0], 0.36, [0.0, -1.0, 0.0], 3.0, all)
                 .is_none()
         );
+    }
+
+    fn box_at(center: Vec3, size: Vec3) -> Affine {
+        Affine::translation(center).then(&Affine::from_rows(&[
+            size[0], 0.0, 0.0, 0.0, 0.0, size[1], 0.0, 0.0, 0.0, 0.0, size[2], 0.0,
+        ]))
+    }
+
+    fn corridor_world() -> PhysicsWorld {
+        const LAYER_DEFAULT: u8 = 0;
+        const LAYER_DOOR: u8 = 1;
+        const LAYER_GLASS: u8 = 2;
+
+        let layers = Layers {
+            names: vec!["Default".into(), "Door".into(), "Glass".into()],
+            collision_matrix: vec![u32::MAX; 3],
+        };
+        // A 4x4 wall quad at z = 0 facing -z, split into two triangles to verify per-instance
+        // deduplication on multi-triangle meshes.
+        let quad = TriangleMesh::new(
+            vec![
+                [-2.0, -2.0, 0.0],
+                [-2.0, 2.0, 0.0],
+                [2.0, 2.0, 0.0],
+                [2.0, -2.0, 0.0],
+            ],
+            vec![[0, 1, 2], [0, 2, 3]],
+        );
+        let mut w = PhysicsWorld::new(
+            layers,
+            vec![quad],
+            vec![
+                // Window at z = 3.0 (thickness 0.1 -> front at z = 2.95), group 10, owner 1.
+                (
+                    Shape::Box,
+                    box_at([0.0, 1.0, 3.0], [2.0, 2.0, 0.1]),
+                    LAYER_GLASS,
+                    false,
+                    10,
+                    1,
+                ),
+                // Trigger sphere at z = 4.5 (radius 0.4 -> front at z = 4.1), owner 2.
+                (
+                    Shape::Sphere {
+                        center: [0.0, 1.0, 4.5],
+                        radius: 0.4,
+                    },
+                    Affine::IDENTITY,
+                    LAYER_GLASS,
+                    true,
+                    0,
+                    2,
+                ),
+                // Door panel at z = 6.0 (thickness 0.2 -> front at z = 5.9), group 20, owner 3.
+                (
+                    Shape::Box,
+                    box_at([0.0, 1.0, 6.0], [2.0, 2.0, 0.2]),
+                    LAYER_DOOR,
+                    false,
+                    20,
+                    3,
+                ),
+                // Off-axis pillar at x = 0.45, z = 8.0 (radius 0.2): missed by a center ray, hit
+                // by a sphere of radius 0.3 (0.45 < 0.2 + 0.3).
+                (
+                    Shape::Capsule {
+                        a: [0.45, 0.0, 8.0],
+                        b: [0.45, 2.0, 8.0],
+                        radius: 0.2,
+                    },
+                    Affine::IDENTITY,
+                    LAYER_DEFAULT,
+                    false,
+                    0,
+                    4,
+                ),
+                // Two-triangle mesh wall at z = 10.0 facing -z, owner 5.
+                (
+                    Shape::Mesh(0),
+                    Affine::translation([0.0, 1.0, 10.0]),
+                    LAYER_DEFAULT,
+                    false,
+                    0,
+                    5,
+                ),
+            ],
+        );
+        // Moving body (e.g. elevator door/chamber) in group 30, owner 6, initially at z = 7.0.
+        w.add_body(
+            1,
+            vec![(
+                Shape::Box,
+                box_at([0.0, 0.0, 0.0], [2.0, 2.0, 0.2]),
+                LAYER_DOOR,
+                false,
+                30,
+                6,
+            )],
+        );
+        assert!(w.set_body_pose(1, [0.0, 1.0, 7.0], [0.0, 0.0, 0.0, 1.0]));
+        w
+    }
+
+    #[test]
+    fn raycast_all_and_sphere_cast_all_order_and_filter() {
+        let mut w = corridor_world();
+        let all = w.layers.mask(&["Default", "Door", "Glass"]);
+        let solid = Filter::solid(all);
+        let door_glass = w.layers.mask(&["Door", "Glass"]);
+
+        // Center ray hits window (2.95), trigger (4.1), door (5.9), body (6.9), mesh wall (10.0),
+        // skipping the off-axis capsule at x = 0.45.
+        let rays = w.raycast_all([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], 20.0, all);
+        let owners: Vec<u32> = rays.iter().map(|h| h.owner).collect();
+        assert_eq!(owners, vec![1, 2, 3, 6, 5]);
+        assert!((rays[0].distance - 2.95).abs() < 1e-4);
+        assert!((rays[1].distance - 4.1).abs() < 1e-4);
+        assert!((rays[2].distance - 5.9).abs() < 1e-4);
+        assert!((rays[3].distance - 6.9).abs() < 1e-4);
+        assert!((rays[4].distance - 10.0).abs() < 1e-4);
+
+        // Sphere of radius 0.3 hits all of the above plus the off-axis capsule at x = 0.45, z = 8.0
+        // (entry at 8.0 - sqrt(0.5^2 - 0.45^2)), and still reports the 2-triangle mesh once.
+        let hits = w.sphere_cast_all([0.0, 1.0, 0.0], 0.3, [0.0, 0.0, 1.0], 20.0, all);
+        let hit_owners: Vec<u32> = hits.iter().map(|h| h.owner).collect();
+        assert_eq!(hit_owners, vec![1, 2, 3, 6, 4, 5]);
+        assert!(
+            hits.windows(2)
+                .all(|pair| pair[0].distance <= pair[1].distance)
+        );
+        assert!((hits[0].distance - 2.65).abs() < 1e-4);
+        assert!((hits[1].distance - 3.8).abs() < 1e-4);
+        assert!((hits[2].distance - 5.6).abs() < 1e-4);
+        assert!((hits[3].distance - 6.6).abs() < 1e-4);
+        let expected_pillar = 8.0 - (0.5f32 * 0.5 - 0.45 * 0.45).sqrt();
+        assert!((hits[4].distance - expected_pillar).abs() < 1e-4);
+        assert!((hits[5].distance - 9.7).abs() < 1e-4);
+
+        // `Filter::solid` skips triggers; layer masks and `max` distance filter as expected.
+        let solid_owners: Vec<u32> = w
+            .sphere_cast_all([0.0, 1.0, 0.0], 0.3, [0.0, 0.0, 1.0], 20.0, solid)
+            .into_iter()
+            .map(|h| h.owner)
+            .collect();
+        assert_eq!(solid_owners, vec![1, 3, 6, 4, 5]);
+
+        let dg_owners: Vec<u32> = w
+            .sphere_cast_all(
+                [0.0, 1.0, 0.0],
+                0.3,
+                [0.0, 0.0, 1.0],
+                6.0,
+                Filter::solid(door_glass),
+            )
+            .into_iter()
+            .map(|h| h.owner)
+            .collect();
+        assert_eq!(dg_owners, vec![1, 3]);
+
+        // Disabling window (10) and door (20) groups skips them; moving the body re-orders it.
+        w.set_group_enabled(10, false);
+        w.set_group_enabled(20, false);
+        assert!(w.set_body_pose(1, [0.0, 1.0, 9.0], [0.0, 0.0, 0.0, 1.0]));
+        let after: Vec<(u32, u32)> = w
+            .sphere_cast_all([0.0, 1.0, 0.0], 0.3, [0.0, 0.0, 1.0], 20.0, solid)
+            .into_iter()
+            .map(|h| (h.owner, h.group))
+            .collect();
+        assert_eq!(after, vec![(4, 0), (6, 30), (5, 0)]);
+
+        // Disabling the dynamic body's group skips it too; re-enabling restores the window.
+        w.set_group_enabled(30, false);
+        w.set_group_enabled(10, true);
+        let restored: Vec<u32> = w
+            .raycast_all([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], 20.0, solid)
+            .into_iter()
+            .map(|h| h.owner)
+            .collect();
+        assert_eq!(restored, vec![1, 5]);
+
+        // Degenerate inputs.
+        assert!(
+            w.sphere_cast_all([0.0, 1.0, 0.0], 0.3, [0.0; 3], 20.0, all)
+                .is_empty()
+        );
+        assert!(
+            w.sphere_cast_all([0.0, 1.0, 0.0], 0.3, [0.0, 0.0, 1.0], -1.0, all)
+                .is_empty()
+        );
+        assert_eq!(
+            w.sphere_cast_all([0.0, 1.0, 0.0], 0.0, [0.0, 0.0, 1.0], 20.0, solid),
+            w.raycast_all([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], 20.0, solid)
+        );
+    }
+
+    #[test]
+    fn sphere_cast_all_reports_initial_overlap_at_zero() {
+        let w = corridor_world();
+        let solid = Filter::solid(w.layers.mask(&["Default", "Door", "Glass"]));
+
+        // Origin at z = 2.6 with radius = 0.5 overlaps the window at z = [2.95, 3.05] (dist 0.35).
+        // `sphere_cast` ignores the initial overlap and hits the door at z = 5.9 (5.9 - 0.5 = 5.4 -> d = 2.8).
+        let single = w
+            .sphere_cast([0.0, 1.0, 2.6], 0.5, [0.0, 0.0, 1.0], 10.0, solid)
+            .unwrap();
+        assert_eq!(single.owner, 3);
+        assert!((single.distance - 2.8).abs() < 1e-4);
+
+        // `sphere_cast_all` includes the initially overlapped window at distance 0 with normal -dir,
+        // followed by the downstream hits in ascending distance order.
+        let all = w.sphere_cast_all([0.0, 1.0, 2.6], 0.5, [0.0, 0.0, 1.0], 10.0, solid);
+        assert_eq!(all[0].owner, 1);
+        assert_eq!(all[0].group, 10);
+        assert_eq!(all[0].distance, 0.0);
+        assert_eq!(all[0].normal, [0.0, 0.0, -1.0]);
+        assert_eq!(all[1].owner, 3);
+        assert!((all[1].distance - 2.8).abs() < 1e-4);
+
+        // Starting behind the single-sided mesh wall at z = 10.0 (z = 10.2, facing -z) and casting
+        // away in +z does not falsely report the mesh's back face.
+        let behind = w.sphere_cast_all([0.0, 1.0, 10.2], 0.3, [0.0, 0.0, 1.0], 5.0, solid);
+        assert!(behind.is_empty(), "{behind:?}");
+    }
+
+    #[test]
+    fn overlap_sphere_deduplicates_and_filters() {
+        let mut w = corridor_world();
+        let all = w.layers.mask(&["Default", "Door", "Glass"]);
+        let solid = Filter::solid(all);
+        let door_only = w.layers.mask(&["Door"]);
+
+        // Sphere centered at z = 6.5 with radius = 4.0 reaches:
+        // window (z = 3.05, d = 3.45), trigger (z = 4.5, d = 2.0), door (z = 6.0, d = 0.4),
+        // dynamic body (z = 7.0, d = 0.4), pillar (x = 0.45, z = 8.0), and 2-triangle mesh (z = 10.0, d = 3.5).
+        let hits = w.overlap_sphere([0.0, 1.0, 6.5], 4.0, all);
+        let owners: Vec<u32> = hits.iter().map(|o| o.owner).collect();
+        assert_eq!(owners, vec![1, 2, 3, 4, 5, 6]);
+        for o in &hits {
+            let inst = w.instance(o.instance).unwrap();
+            assert_eq!(
+                (o.layer, o.group, o.owner),
+                (inst.layer, inst.group, inst.owner)
+            );
+        }
+
+        // Solid filter excludes the trigger (owner 2).
+        let solid_owners: Vec<u32> = w
+            .overlap_sphere([0.0, 1.0, 6.5], 4.0, solid)
+            .into_iter()
+            .map(|o| o.owner)
+            .collect();
+        assert_eq!(solid_owners, vec![1, 3, 4, 5, 6]);
+
+        // Layer mask `Door` keeps only the static door (group 20) and dynamic body (group 30);
+        // disabling group 20 and moving the body out of range leaves none.
+        let doors: Vec<u32> = w
+            .overlap_sphere([0.0, 1.0, 6.5], 4.0, door_only)
+            .into_iter()
+            .map(|o| o.group)
+            .collect();
+        assert_eq!(doors, vec![20, 30]);
+
+        w.set_group_enabled(20, false);
+        assert!(w.set_body_pose(1, [0.0, 1.0, 20.0], [0.0, 0.0, 0.0, 1.0]));
+        assert!(w.overlap_sphere([0.0, 1.0, 6.5], 4.0, door_only).is_empty());
+        assert!(w.overlap_sphere([0.0, 1.0, 6.5], -0.1, all).is_empty());
+    }
+
+    #[test]
+    fn multi_node_bvh_and_grazing_geometry() {
+        const LAYER_DEFAULT: u8 = 0;
+        let layers = Layers {
+            names: vec!["Default".into()],
+            collision_matrix: vec![1],
+        };
+        let quad = TriangleMesh::new(
+            vec![
+                [-1.0, -1.0, 0.0],
+                [-1.0, 1.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [1.0, -1.0, 0.0],
+            ],
+            vec![[0, 1, 2], [0, 2, 3]],
+        );
+        // 24 panes along +z (exceeding `LEAF_SIZE = 8` so the TLAS splits across multiple levels),
+        // ending with a mirrored mesh (`scale_x = -1`, `determinant < 0`) at z = 25.0.
+        let mut placed: Vec<Placement> = (1..=24)
+            .map(|i| {
+                (
+                    Shape::Box,
+                    box_at([0.0, 0.0, i as f32], [2.0, 2.0, 0.1]),
+                    LAYER_DEFAULT,
+                    false,
+                    i,
+                    i,
+                )
+            })
+            .collect();
+        let mirrored = Affine::translation([0.0, 0.0, 25.0]).then(&Affine::from_rows(&[
+            -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+        ]));
+        placed.push((Shape::Mesh(0), mirrored, LAYER_DEFAULT, false, 25, 25));
+        // Off-axis box at x in [0.2, 2.2], z in [26.0, 28.0]: grazed on its vertical x = 0.2 edge
+        // by a radius 0.5 sphere along x = 0, y = 0.
+        placed.push((
+            Shape::Box,
+            box_at([1.2, 0.0, 27.0], [2.0, 2.0, 2.0]),
+            LAYER_DEFAULT,
+            false,
+            26,
+            26,
+        ));
+        let mut w = PhysicsWorld::new(layers, vec![quad], placed);
+        w.set_group_enabled(12, false);
+
+        let hits = w.sphere_cast_all([0.0; 3], 0.5, [0.0, 0.0, 1.0], 30.0, 1);
+        let expected_groups: Vec<u32> = (1..=26).filter(|&g| g != 12).collect();
+        let got_groups: Vec<u32> = hits.iter().map(|h| h.group).collect();
+        assert_eq!(got_groups, expected_groups);
+        assert!(
+            hits.windows(2)
+                .all(|pair| pair[0].distance < pair[1].distance)
+        );
+
+        // Mirrored mesh at z = 25.0 hit at 24.5 with front normal -z.
+        let mesh_hit = hits.iter().find(|h| h.group == 25).unwrap();
+        assert!((mesh_hit.distance - 24.5).abs() < 1e-4);
+        assert!((mesh_hit.normal[2] + 1.0).abs() < 1e-4);
+
+        // Grazing box edge at x = 0.2, z = 26.0 hit at 26.0 - sqrt(0.5^2 - 0.2^2).
+        let edge_hit = hits.last().unwrap();
+        let expected_edge = 26.0 - (0.5f32 * 0.5 - 0.2 * 0.2).sqrt();
+        assert!((edge_hit.distance - expected_edge).abs() < 1e-4);
+        assert!((edge_hit.point[0] - 0.2).abs() < 1e-4 && (edge_hit.point[2] - 26.0).abs() < 1e-4);
+
+        // `overlap_sphere` across internal BVH splits.
+        let mut overlapped: Vec<u32> = w
+            .overlap_sphere([0.0, 0.0, 12.0], 2.1, 1)
+            .into_iter()
+            .map(|o| o.group)
+            .collect();
+        overlapped.sort_unstable();
+        assert_eq!(overlapped, vec![10, 11, 13, 14]);
     }
 }

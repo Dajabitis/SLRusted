@@ -197,6 +197,14 @@ impl Aabb {
         (0..3).all(|i| self.min[i] <= o.max[i] && o.min[i] <= self.max[i])
     }
 
+    /// Grown by `pad` on each side.
+    pub fn padded(&self, pad: Vec3) -> Aabb {
+        Aabb {
+            min: sub(self.min, pad),
+            max: add(self.max, pad),
+        }
+    }
+
     /// The box around this one under a transform.
     pub fn transformed(&self, m: &Affine) -> Aabb {
         let mut out = Aabb::EMPTY;
@@ -216,10 +224,16 @@ impl Aabb {
         let mut t0 = 0.0f32;
         let mut t1 = max;
         for i in 0..3 {
+            if self.min[i] > self.max[i] {
+                return None;
+            }
             let a = (self.min[i] - origin[i]) * inv_dir[i];
             let b = (self.max[i] - origin[i]) * inv_dir[i];
-            let (near, far) = if a <= b { (a, b) } else { (b, a) };
             // NaN (0 * inf on a slab edge) keeps the current range.
+            if a.is_nan() || b.is_nan() {
+                continue;
+            }
+            let (near, far) = if a <= b { (a, b) } else { (b, a) };
             if near > t0 {
                 t0 = near;
             }
@@ -230,7 +244,7 @@ impl Aabb {
                 return None;
             }
         }
-        Some(t0)
+        (t0 <= t1).then_some(t0)
     }
 }
 
@@ -346,6 +360,14 @@ mod tests {
         };
         assert_eq!(
             bx.ray([-1.0, 0.5, 0.5], [1.0, f32::INFINITY, f32::INFINITY], 5.0),
+            Some(1.0)
+        );
+        assert_eq!(
+            bx.ray(
+                [-1.0, 0.0, 1.0],
+                [1.0, f32::INFINITY, f32::NEG_INFINITY],
+                5.0
+            ),
             Some(1.0)
         );
         assert_eq!(

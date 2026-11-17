@@ -114,6 +114,18 @@ impl Bvh {
         &self,
         origin: Vec3,
         dir: Vec3,
+        max: f32,
+        visit: impl FnMut(u32, f32) -> Option<f32>,
+    ) {
+        self.ray_padded(origin, dir, [0.0; 3], max, visit);
+    }
+
+    /// Like `ray`, with each node's box grown by `pad` on each side (for swept shapes).
+    pub fn ray_padded(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        pad: Vec3,
         mut max: f32,
         mut visit: impl FnMut(u32, f32) -> Option<f32>,
     ) {
@@ -124,7 +136,7 @@ impl Bvh {
         let mut stack = Stack::new();
         while let Some(n) = stack.pop() {
             let node = &self.nodes[n];
-            if node.bounds.ray(origin, inv, max).is_none() {
+            if node.bounds.padded(pad).ray(origin, inv, max).is_none() {
                 continue;
             }
             if node.count > 0 {
@@ -205,5 +217,25 @@ mod tests {
         });
         seen.sort();
         assert_eq!(seen, vec![0, 1, 2, 3, 4]);
+        let mut padded = Vec::new();
+        bvh.ray_padded(
+            [-1.0, 1.25, 0.5],
+            [1.0, 0.0, 0.0],
+            [0.3; 3],
+            3.0,
+            |i, max| {
+                let inv = [1.0, f32::INFINITY, f32::INFINITY];
+                if stored[i as usize]
+                    .padded([0.3; 3])
+                    .ray([-1.0, 1.25, 0.5], inv, max)
+                    .is_some()
+                {
+                    padded.push(order[i as usize]);
+                }
+                Some(max)
+            },
+        );
+        padded.sort();
+        assert_eq!(padded, vec![0, 1, 2]);
     }
 }
