@@ -25,13 +25,16 @@ tools/asset-extract/.venv/Scripts/python tools/asset-extract/extract.py <SCPSL_D
 | SCP-207 | Pickup/drop, server-timed consumption, 30 HP and full stamina on activation, four intensities with the extracted stack damage and movement multipliers, no sprint stamina cost, SCP-500 cure. Mixing it with Anti-SCP-207 disables the fresh drink and explodes the drinker after 1.05 s. |
 | Anti-SCP-207 | Pickup/drop, server-timed consumption, the extracted stack healing at full or missing health and the growing persistent AHP process once full, speed penalty, SCP-500 cure. The damage modifier (death save, tesla immunity) and the `Vitality` override are not ported. |
 | SCP-1576 | Pickup/drop, four-second use, 30 s transmission, receivers within 110 units of an active headset, effect intensity following the remaining time and a 120 s per-serial cooldown. |
-| HE and flashbang | Pin, weak/full throw, cancel, drop after pin pull, synchronized fuse and motion, blast cover, damage and timed effects. |
+| HE and flashbang | Pin, weak/full throw, cancel, drop after pin pull, synchronized fuse and motion, blast cover, damage and timed effects. The blast also damages breakable windows (`_playerDamageOverDistance` with line-of-sight blockers) and damageable doors (`_doorDamageOverDistance`, no line-of-sight check). |
 
 Search reservations, distance/role checks and cancellation apply to supported pickups.
 Supported equipment keeps its serial when dropped on death or recovered after escape.
 
 ## Still unfinished
 
+- Explosion pickups, projectiles (IExplosionTrigger) and rigidbody pushes; windows only take
+  bullet and blast damage (no SCP-018/Disruptor-specific paths yet), and doors have no
+  administrative repair.
 - Full rigidbody contacts and chain reactions for grenades, and specialized projectile
   mechanics for SCP-018, SCP-2176, snowballs and coal. SCP-018/SCP-2176 have templates, states
   and message hashes but no flight, collision, detonation or shatter logic.

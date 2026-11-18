@@ -232,6 +232,9 @@ pub struct Session {
     door_states: HashMap<u32, bool>,
     /// Queued door operations from firearm/throwable/special-weapon ticks.
     pub(crate) pending_door_ops: Vec<crate::doors::DoorOp>,
+    /// Damageable doors by net id, with the world position of their object (`ExplodeDoor`
+    /// measures the distance to `DoorVariant.transform.position`).
+    pub(crate) door_targets: HashMap<u32, [f32; 3]>,
     /// Death screens for the spectator spawn data a player gets next.
     death_screens: HashMap<ConnectionId, Vec<u8>>,
     /// Health of living players.
@@ -359,6 +362,7 @@ impl Session {
             physics: None,
             door_states: HashMap::new(),
             pending_door_ops: Vec::new(),
+            door_targets: HashMap::new(),
             death_screens: HashMap::new(),
             health: HashMap::new(),
             elevators: Elevators::default(),

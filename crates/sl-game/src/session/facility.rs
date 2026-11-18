@@ -30,6 +30,15 @@ impl Session {
         }
     }
 
+    /// Registers the damageable doors (`Doors::damageable_components`) so explosions can find
+    /// their net id and object position. Doors do not move, so this runs once per round.
+    pub fn set_door_targets(&mut self, components: Vec<(u32, usize, [f32; 3])>) {
+        self.door_targets.clear();
+        for (net_id, _, position) in components {
+            self.door_targets.entry(net_id).or_insert(position);
+        }
+    }
+
     pub fn coffee_handles(&self, id: u32) -> bool {
         self.facility.coffee_handles(id)
     }

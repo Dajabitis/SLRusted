@@ -739,6 +739,8 @@ fn build_round(
         None => log("roles.json has no SCP-173 subroutines: re-run tools/asset-extract"),
     }
     session.set_ragdolls(Ragdolls::new(&roles, templates));
+    // Explosion door damage measures the distance to the door object; doors never move.
+    session.set_door_targets(doors.damageable_components());
     let collisions = load_collisions(
         config.world.data.join("world/colliders.json"),
         facility,

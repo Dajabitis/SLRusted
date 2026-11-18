@@ -186,8 +186,9 @@ pub(crate) struct He {
     pub(crate) force: f32,
     pub(crate) lift: f32,
     damage: AnimationCurveData,
-    #[allow(dead_code)]
     pub(crate) door_damage: Option<AnimationCurveData>,
+    /// `DetectionMask`: the layers `Physics.OverlapSphere` looks at for doors and destructibles.
+    pub(crate) detection_mask: u32,
     duration: AnimationCurveData,
     effects: [(Effect, f32); 3],
     min_duration: f32,
@@ -211,7 +212,6 @@ impl He {
         evaluate(&self.damage, distance)
     }
 
-    #[allow(dead_code)]
     pub(crate) fn door_damage_at(&self, distance: f32) -> f32 {
         self.door_damage
             .as_ref()
@@ -306,6 +306,7 @@ impl Config {
                 lift: field("_rigidbodyLiftForce")?,
                 damage: curve("_playerDamageOverDistance")?,
                 door_damage: curve("_doorDamageOverDistance"),
+                detection_mask: p.fields["DetectionMask"].as_i64()? as u32,
                 duration: curve("_effectDurationOverDistance")?,
                 effects: [
                     (Effect::Burned, field("_burnedDuration")?),

@@ -17,21 +17,85 @@ use crate::geometry::{
 };
 use crate::grenades::He;
 use crate::players::Players;
-use crate::roles::is_enemy;
+use crate::roles::{is_enemy, is_scp};
 use crate::scp173::TARGET_BACKTRACKING;
 
 impl Session {
-    /// Applies explosion obstacle damage (`_doorDamageOverDistance`, `BreakableWindow`, nearby
-    /// pickups/projectiles) around `center`.
+    /// `ExplosionGrenade.Explode`'s destructible half: `_doorDamageOverDistance` on the doors
+    /// the blast overlaps and `BreakableWindow` damage on the windows in range. Pickups,
+    /// projectiles (`IExplosionTrigger`) and rigidbodies are not implemented yet.
     pub(crate) fn explode_destructibles(
         &mut self,
-        _he: &He,
-        _center: Vec3,
-        _world: &mut World,
+        he: &He,
+        attacker_is_scp: bool,
+        center: Vec3,
+        world: &mut World,
         _server: &mut MirrorServer,
         _now: f64,
     ) {
-        // Full OverlapSphere door/window/pickup explosion routing implemented in Wave 2 Slice 8 (`author-destructibles`).
+        // `ExplosionGrenade.Explode` reads doors from the `InteractableCollider`s its
+        // `OverlapSphere` finds and windows from the destructibles; their colliders are grouped
+        // by object net id, so a group is the door or window it belongs to.
+        let (blocker, door_groups) = match self.physics.as_ref() {
+            Some(physics) => {
+                let blocker = physics.layers.mask(&["Default", "Glass", "CCTV", "Door"]);
+                let mut groups: Vec<u32> = physics
+                    .overlap_sphere(center, he.radius, he.detection_mask)
+                    .into_iter()
+                    .map(|o| o.group)
+                    .filter(|group| *group != 0 && !self.windows.handles(*group))
+                    .collect();
+                groups.sort_unstable();
+                groups.dedup();
+                (blocker, groups)
+            }
+            None => return,
+        };
+        // `ExplodeDestructible`: window damage uses `_playerDamageOverDistance` and needs line
+        // of sight to the window's centre.
+        let windows: Vec<(u32, Vec3)> = self
+            .windows
+            .windows
+            .values()
+            .map(|w| (w.net_id, w.position))
+            .filter(|(_, position)| crate::geometry::length(sub(*position, center)) <= he.radius)
+            .collect();
+        for (net_id, position) in windows {
+            let damage = he.damage_at(crate::geometry::length(sub(position, center)));
+            if damage <= 0.0 {
+                continue;
+            }
+            if self
+                .physics
+                .as_ref()
+                .is_some_and(|p| p.linecast(position, center, blocker))
+            {
+                continue;
+            }
+            self.windows.apply_damage(
+                net_id,
+                damage,
+                attacker_is_scp,
+                &self.schema,
+                world,
+                self.physics.as_mut(),
+            );
+        }
+        // `ExplodeDoor`: the distance is to the door object and no line of sight is checked.
+        for net_id in door_groups {
+            let Some(&position) = self.door_targets.get(&net_id) else {
+                continue;
+            };
+            let damage = he.door_damage_at(crate::geometry::length(sub(position, center)));
+            if damage > 0.0 {
+                self.pending_door_ops
+                    .push(crate::doors::DoorOp::DamageByNetId {
+                        net_id,
+                        damage,
+                        damage_type: crate::doors::damage_type::GRENADE,
+                    });
+            }
+        }
     }
 
     /// `HitscanHitregModuleBase.Fire` for each bullet/pellet/beam of `shot`.
@@ -124,6 +188,7 @@ impl Session {
             (forward[2] * 127.0).round_ties_even() as i8,
         ];
         let glass = self.physics.as_ref().and_then(|p| p.layers.index("Glass"));
+        let attacker_is_scp = self.roles.get(&owner).is_some_and(|r| is_scp(r.role));
         let mut rng = rand::thread_rng();
         let mut dealt: Vec<(ConnectionId, f32)> = Vec::new();
         let mut hitmarker = 0.0f32;
@@ -188,6 +253,35 @@ impl Session {
                         point: h.point,
                         glass: Some(h.layer) == glass,
                     });
+                    if Some(h.layer) == glass && self.windows.handles(h.group) {
+                        // `ServerApplyDestructibleDamage` on a `BreakableWindow`.
+                        let beyond = h.distance - shot.full_damage_distance;
+                        let damage = if beyond <= 0.0 {
+                            shot.damage
+                        } else {
+                            shot.damage
+                                * (1.0 - beyond / shot.falloff_distance.max(1e-4)).clamp(0.0, 1.0)
+                        };
+                        if self.windows.apply_damage(
+                            h.group,
+                            damage,
+                            attacker_is_scp,
+                            &self.schema,
+                            world,
+                            self.physics.as_mut(),
+                        ) {
+                            hitmarker += damage;
+                        }
+                    } else if matches!(shot.kind, ShotKind::Disruptor { .. }) && h.group != 0 {
+                        // `DisruptorHitregModule.ServerApplyObstacleDamage`: a door hit takes
+                        // the base damage with `DoorDamageType.ParticleDisruptor` (no falloff).
+                        self.pending_door_ops
+                            .push(crate::doors::DoorOp::DamageByNetId {
+                                net_id: h.group,
+                                damage: shot.damage,
+                                damage_type: crate::doors::damage_type::PARTICLE_DISRUPTOR,
+                            });
+                    }
                 }
                 continue;
             };

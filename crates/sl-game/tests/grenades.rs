@@ -6,6 +6,7 @@ use mirror_proto::{
     Message, NetworkReader, NetworkWriter, function_hash, message_id, unbatch, unpack,
 };
 use sl_game::{
+    doors::Doors,
     grenades,
     inventory::{Inventories, ItemData, item},
     player::{PlayerConfig, PlayerFactory},
@@ -93,6 +94,7 @@ fn priming_bouncing_cover_and_fuses() {
             (Shape::Box, wall, 0, false, 0, 0),
         ],
     ));
+    let door_schema = schema.clone();
     let mut server = MirrorServer::new(ServerConfig::default());
     let mut world = World::new();
     let mut players = Players::new(
@@ -266,7 +268,94 @@ fn priming_bouncing_cover_and_fuses() {
     assert!(session.teleport(2, [0.0, 1.0, he_pos[2] - 1.0], &mut server, 19.49));
     assert!(session.teleport(3, [3.0, 1.0, he_pos[2] - 1.0], &mut server, 19.49));
     assert!(session.teleport(4, [0.5, 1.0, he_pos[2] - 1.0], &mut server, 19.49));
+    // The blast also damages the window and the damageable door next to it.
+    let window_template = templates
+        .nested
+        .values()
+        .find(|t| t.behaviour_index("BreakableWindow").is_some())
+        .unwrap()
+        .clone();
+    let window_id = world.spawn(
+        &mut server,
+        sl_game::objects::instantiate(&window_template),
+        None,
+        19.49,
+    );
+    session.register_facility_object(
+        window_id,
+        &window_template,
+        he_pos,
+        [0.0, 0.0, 0.0, 1.0],
+        None,
+        &mut world,
+    );
+    let door_template = templates
+        .nested
+        .values()
+        .find(|t| {
+            t.behaviours.iter().any(|b| {
+                b.door.as_ref().is_some_and(|d| {
+                    d.damageable
+                        && d.max_health.is_some_and(|health| health <= 200.0)
+                        && d.ignored_damage_sources
+                            & u32::from(sl_game::doors::damage_type::GRENADE)
+                            == 0
+                })
+            })
+        })
+        .unwrap()
+        .clone();
+    let door_id = world.spawn(
+        &mut server,
+        sl_game::objects::instantiate(&door_template),
+        None,
+        19.49,
+    );
+    let mut doors = Doors::new(door_schema);
+    doors.add(door_id, &door_template, he_pos, [0.0, 0.0, 0.0, 1.0]);
+    session.set_door_targets(doors.damageable_components());
+    // A door-shaped collider beside the blast (clear of the projectile and of the cover the
+    // players behind it rely on), so the explosion's overlap finds the door.
+    let door_box = Affine([
+        [1.0, 0.0, 0.0, he_pos[0] - 2.0],
+        [0.0, 2.0, 0.0, he_pos[1]],
+        [0.0, 0.0, 0.1, he_pos[2]],
+    ]);
+    session.set_physics(PhysicsWorld::new(
+        Layers {
+            names: vec!["Default".into(), "Grenade".into()],
+            collision_matrix: vec![3, 3],
+        },
+        vec![],
+        vec![
+            (Shape::Box, floor, 0, false, 0, 0),
+            (Shape::Box, wall, 0, false, 0, 0),
+            (Shape::Box, door_box, 0, false, door_id, 0),
+        ],
+    ));
     session.update(&players, &mut world, &mut server, &[], 19.51);
+    let component = window_template.behaviour_index("BreakableWindow").unwrap();
+    let is_broken = window_template.behaviours[component]
+        .sync_var_index("IsBroken")
+        .unwrap();
+    assert_eq!(
+        world.get(window_id).unwrap().components[component]
+            .state()
+            .sync_vars
+            .get(is_broken),
+        &[1],
+        "the blast broke the window"
+    );
+    session.flush_door_ops(&mut world, &mut doors);
+    assert_eq!(
+        doors
+            .open_states(&world)
+            .into_iter()
+            .find(|(net_id, _)| *net_id == door_id)
+            .map(|(_, open)| open),
+        Some(true),
+        "the blast destroyed the door"
+    );
     assert!(world.get(he_id).is_none());
     assert_eq!(session.role(2).unwrap().role, role::SPECTATOR);
     assert_eq!(session.health(3).unwrap().health, 100.0);

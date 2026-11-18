@@ -11,6 +11,9 @@ use sl_proto::{ObjectTemplate, Schema};
 
 use crate::geometry::Vec3;
 
+/// `BreakableWindow.Health`'s initialiser: the field is not serialized, so every window has it.
+const HEALTH: f32 = 30.0;
+
 #[derive(Clone, Debug)]
 pub struct WindowInstance {
     pub net_id: u32,
@@ -21,7 +24,7 @@ pub struct WindowInstance {
     pub max_health: f32,
     pub health: f32,
     pub broken: bool,
-    /// PreventSCPs (`_preventScps` / damage filter).
+    /// `BreakableWindow._preventScpDamage`: SCP attackers cannot damage it.
     pub prevent_scps: bool,
 }
 
@@ -42,14 +45,12 @@ impl BreakableWindows {
             return false;
         };
         let b = &template.behaviours[component];
-        let health = b
-            .settings
-            .get("health")
-            .and_then(serde_json::Value::as_f64)
-            .unwrap_or(30.0) as f32;
+        // `BreakableWindow.Health` is a plain public field (`= 30f`), so it is not serialized and
+        // stays at the class default.
+        let health = HEALTH;
         let prevent_scps = b
             .settings
-            .get("_preventScps")
+            .get("_preventScpDamage")
             .and_then(serde_json::Value::as_i64)
             .unwrap_or(0)
             != 0;
@@ -84,18 +85,156 @@ impl BreakableWindows {
         }
     }
 
+    /// `BreakableWindow.Damage`: subtracts health and, at zero, sets the `IsBroken` SyncVar and
+    /// disables the window's colliders (the client's `BreakWindow`). Returns `false` when
+    /// `_preventScps` refuses an SCP attacker, like `CheckDamagePerms`.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_damage(
         &mut self,
-        _net_id: u32,
-        _damage: f32,
-        _attacker_is_scp: bool,
-        _schema: &Schema,
-        _world: &mut World,
-        _physics: Option<&mut PhysicsWorld>,
+        net_id: u32,
+        damage: f32,
+        attacker_is_scp: bool,
+        schema: &Schema,
+        world: &mut World,
+        physics: Option<&mut PhysicsWorld>,
     ) -> bool {
-        // Full BreakableWindow.Damage + SyncStatus + collider group disabling implemented in
-        // Wave 2 Slice 8 (`author-destructibles`).
-        false
+        let Some(window) = self.windows.get_mut(&net_id) else {
+            return false;
+        };
+        if window.prevent_scps && attacker_is_scp {
+            return false;
+        }
+        if !damage.is_finite() {
+            return false;
+        }
+        window.health -= damage;
+        if window.health > 0.0 || window.broken {
+            return true;
+        }
+        window.broken = true;
+        if let Some(object) = world.get_mut(net_id) {
+            let _ = crate::objects::set_sync_var(
+                schema,
+                &window.template,
+                object,
+                "BreakableWindow",
+                "IsBroken",
+                serde_json::Value::Bool(true),
+            );
+        }
+        if let Some(physics) = physics {
+            physics.set_group_enabled(net_id, false);
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn template() -> Option<(Schema, ObjectTemplate)> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        if !root.join("world/identities.json").exists() {
+            eprintln!("skipped: extracted data missing");
+            return None;
+        }
+        let schema = Schema::load(&root.join("schema/schema.json")).ok()?;
+        let templates =
+            sl_proto::Templates::load(&schema, &root.join("world/identities.json")).ok()?;
+        let found = templates
+            .nested
+            .values()
+            .find(|t| t.behaviour_index("BreakableWindow").is_some())?
+            .clone();
+        Some((schema, found))
+    }
+
+    fn glass_world(group: u32) -> PhysicsWorld {
+        let mut names = vec![String::new(); 32];
+        names[0] = "Default".into();
+        names[14] = "Glass".into();
+        let layers = sl_physics::Layers {
+            names,
+            collision_matrix: vec![u32::MAX; 32],
+        };
+        let cube = sl_physics::math::Affine([
+            [4.0, 0.0, 0.0, 0.0],
+            [0.0, 6.0, 0.0, 0.0],
+            [0.0, 0.0, 0.2, 3.0],
+        ]);
+        PhysicsWorld::new(
+            layers,
+            Vec::new(),
+            vec![(sl_physics::Shape::Box, cube, 14, false, group, 0)],
+        )
+    }
+
+    #[test]
+    fn damage_sets_is_broken_and_disables_the_collider_group() {
+        let Some((schema, template)) = template() else {
+            return;
+        };
+        let mut server = sl_net::MirrorServer::new(sl_net::ServerConfig::default());
+        let mut world = sl_net::world::World::new();
+        let net_id = world.spawn(
+            &mut server,
+            crate::objects::instantiate(&template),
+            None,
+            0.0,
+        );
+        let mut windows = BreakableWindows::default();
+        assert!(windows.add_from_template(
+            net_id,
+            &template,
+            [0.0, 0.0, 3.0],
+            [0.0, 0.0, 0.0, 1.0]
+        ));
+        let mut physics = glass_world(net_id);
+        assert!(
+            physics
+                .raycast([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 10.0, 1 << 14)
+                .is_some()
+        );
+        assert!(!windows.is_broken(net_id));
+        assert!(windows.apply_damage(net_id, 10.0, false, &schema, &mut world, Some(&mut physics)));
+        assert!(!windows.is_broken(net_id));
+        assert!(windows.apply_damage(net_id, 25.0, false, &schema, &mut world, Some(&mut physics)));
+        assert!(windows.is_broken(net_id));
+        let object = world.get_mut(net_id).unwrap();
+        let component = template.behaviour_index("BreakableWindow").unwrap();
+        let index = template.behaviours[component]
+            .sync_var_index("IsBroken")
+            .unwrap();
+        assert_eq!(
+            object.components[component].state().sync_vars.get(index),
+            &[1]
+        );
+        // The broken window no longer stops a ray.
+        assert!(
+            physics
+                .raycast([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 10.0, 1 << 14)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn prevent_scps_refuses_scp_attackers() {
+        let Some((schema, template)) = template() else {
+            return;
+        };
+        let mut server = sl_net::MirrorServer::new(sl_net::ServerConfig::default());
+        let mut world = sl_net::world::World::new();
+        let net_id = world.spawn(
+            &mut server,
+            crate::objects::instantiate(&template),
+            None,
+            0.0,
+        );
+        let mut windows = BreakableWindows::default();
+        assert!(windows.add_from_template(net_id, &template, [0.0; 3], [0.0, 0.0, 0.0, 1.0]));
+        windows.windows.get_mut(&net_id).unwrap().prevent_scps = true;
+        assert!(!windows.apply_damage(net_id, 30.0, true, &schema, &mut world, None));
+        assert!(!windows.is_broken(net_id));
     }
 }

@@ -373,7 +373,7 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) {
-        self.explode_destructibles(he, center, world, server, now);
+        self.explode_destructibles(he, is_scp(attacker_role.role), center, world, server, now);
         let vest = attacker
             .and_then(|c| self.inventories.as_ref()?.body_armor(c))
             .map_or(0, |(_, vest)| vest);

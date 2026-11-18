@@ -130,9 +130,12 @@ stops at walls, doors and windows; impact effects cover tracers, bullet holes, g
 blood. Only the automatic action is implemented: the revolver, shotgun, Disruptor and SCP-127
 have their templates, per-serial state and command routing, but their fire, reload and effect
 handlers are still empty, so they can be given and picked up yet do not act. Micro HID, Jailbird,
-SCP-1509, SCP-018, SCP-2176 and SCP-1853's danger stacks are scaffolded the same way, and
-breakable windows expose their status SyncVar and collider groups without anything damaging
-them yet.
+SCP-1509, SCP-018, SCP-2176 and SCP-1853's danger stacks are scaffolded the same way.
+Breakable windows now take damage: bullets (scaled by distance like any destructible) and HE
+blasts set their `IsBroken` SyncVar and disable their collider group, and an SCP's damage is
+refused when `_preventScpDamage` is set. HE blasts also damage doors by `_doorDamageOverDistance`
+without a line-of-sight check; bullets leave doors alone, as door panels are not `IDestructible`
+in SCP:SL. Colliders of door panels and windows are grouped by their object's net id.
 Elevators: a chamber per group, called from the floors and inside, closing and opening their
 floor doors while travelling, with positions inside the chamber relative to it. SCP-173's gate
 unlocks (and opens) 25 s into the round.
@@ -160,7 +163,8 @@ health once the health is full. Mixing the two colas disables the fresh drink an
 drinker after 1.05 s. Medicines clear the grenade effects they cure in SCP:SL.
 HE and flashbangs use the server-timed pin, weak/full throw and cancel protocol. The server
 replicates the projectile pose and fuse, checks walls and closed doors, and applies HE damage or
-flash effects. Flight uses a swept sphere against map colliders.
+flash effects; the blast also breaks windows and damages doors. Flight uses a swept sphere
+against map colliders.
 Supported firearms keep one state by serial on the ground and in inventories: attachment code,
 magazine, chambered rounds and action flags. Pickup does not refill or recreate the weapon;
 late joiners receive the same state for ground and owned firearms. Map firearms start with a

@@ -58,24 +58,27 @@ pub fn build_collisions(
     owners: &HashMap<(usize, String), u32>,
     extras: Extras,
 ) -> Result<(PhysicsWorld, Vec<String>), DataError> {
-    let door_layer = data
-        .layers
-        .iter()
-        .position(|l| l == "Door")
-        .map(|i| i as u8);
+    let layer = |name: &str| data.layers.iter().position(|l| l == name).map(|i| i as u8);
+    let door_layer = layer("Door");
+    let glass_layer = layer("Glass");
     let room_owner = |p: Vec3| room_of(facility, p).map_or(0, |i| i as u32 + 1);
     let mut builder = WorldBuilder::new(data);
     let mut missing = Vec::new();
     let mut place =
         |key: String, instance: usize, owner: u32, position, rotation| -> Result<(), DataError> {
+            // Door panels and breakable windows are grouped by the net id of the object they
+            // belong to, so opening a door or breaking a window disables exactly its colliders.
             let found = builder.add_prefab(&key, position, rotation, owner, |c| {
-                match (&c.identity, door_layer) {
-                    (Some(identity), Some(door)) if c.layer == door => owners
-                        .get(&(instance, identity.clone()))
-                        .copied()
-                        .unwrap_or(0),
-                    _ => 0,
+                if c.layer != door_layer.unwrap_or(u8::MAX)
+                    && c.layer != glass_layer.unwrap_or(u8::MAX)
+                {
+                    return 0;
                 }
+                c.identity
+                    .as_ref()
+                    .and_then(|identity| owners.get(&(instance, identity.clone())))
+                    .copied()
+                    .unwrap_or(0)
             })?;
             if !found {
                 missing.push(key);

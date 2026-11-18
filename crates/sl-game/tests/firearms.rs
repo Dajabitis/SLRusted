@@ -58,7 +58,7 @@ fn impacts(
 }
 
 /// A world of one box collider on a layer, 3 m in front of the origin.
-fn wall(layer: u8) -> sl_physics::PhysicsWorld {
+fn wall(layer: u8, group: u32) -> sl_physics::PhysicsWorld {
     let mut names = vec![String::new(); 32];
     names[0] = "Default".into();
     names[14] = "Glass".into();
@@ -74,7 +74,37 @@ fn wall(layer: u8) -> sl_physics::PhysicsWorld {
     sl_physics::PhysicsWorld::new(
         layers,
         Vec::new(),
-        vec![(sl_physics::Shape::Box, cube, layer, false, 0, 0)],
+        vec![(sl_physics::Shape::Box, cube, layer, false, group, 0)],
+    )
+}
+
+/// A world of a breakable window (its colliders on the Glass layer, in `group`) 3 m ahead and
+/// a wall 6 m ahead, so a shot that breaks the window reaches the wall behind it.
+fn window_and_wall(group: u32) -> sl_physics::PhysicsWorld {
+    let mut names = vec![String::new(); 32];
+    names[0] = "Default".into();
+    names[14] = "Glass".into();
+    let layers = sl_physics::Layers {
+        names,
+        collision_matrix: vec![u32::MAX; 32],
+    };
+    let pane = sl_physics::math::Affine([
+        [4.0, 0.0, 0.0, 0.0],
+        [0.0, 6.0, 0.0, 0.0],
+        [0.0, 0.0, 0.2, 3.0],
+    ]);
+    let wall = sl_physics::math::Affine([
+        [4.0, 0.0, 0.0, 0.0],
+        [0.0, 6.0, 0.0, 0.0],
+        [0.0, 0.0, 0.2, 6.0],
+    ]);
+    sl_physics::PhysicsWorld::new(
+        layers,
+        Vec::new(),
+        vec![
+            (sl_physics::Shape::Box, pane, 14, false, group, 0),
+            (sl_physics::Shape::Box, wall, 0, false, 0, 0),
+        ],
     )
 }
 
@@ -308,8 +338,42 @@ fn guard_shoots_class_d() {
     assert!(!fa.busy());
 
     // A wall: a bullet hole (ServerSendImpactDecal); glass: a crack on each side.
+    // A breakable window three metres ahead, with its colliders in the physics group of its
+    // net id (as `build_collisions` groups the Glass layer of the map).
+    let window_template = templates
+        .nested
+        .values()
+        .find(|t| t.behaviour_index("BreakableWindow").is_some())
+        .expect("extracted windows")
+        .clone();
+    let window_id = world.spawn(
+        &mut server,
+        sl_game::objects::instantiate(&window_template),
+        None,
+        t,
+    );
+    session.register_facility_object(
+        window_id,
+        &window_template,
+        [0.0, 0.0, 3.0],
+        [0.0, 0.0, 0.0, 1.0],
+        None,
+        &mut world,
+    );
+    let window_component = window_template.behaviour_index("BreakableWindow").unwrap();
+    let is_broken = window_template.behaviours[window_component]
+        .sync_var_index("IsBroken")
+        .unwrap();
+    let broken = |world: &World| {
+        world.get(window_id).unwrap().components[window_component]
+            .state()
+            .sync_vars
+            .get(is_broken)
+            == [1]
+    };
     for (layer, decal, count) in [(0u8, settings.bullethole, 1), (14, settings.glass_crack, 2)] {
-        session.set_physics(wall(layer));
+        let group = if layer == 14 { window_id } else { 0 };
+        session.set_physics(wall(layer, group));
         received(&mut server, t);
         assert!(session.on_autosync(1, &shoot(t), t));
         session.update(&players, &mut world, &mut server, &ready, t);
@@ -321,4 +385,39 @@ fn guard_shoots_class_d() {
         assert!(decals.iter().all(|(_, d)| d[0] == decal));
         assert_eq!(seen.iter().filter(|(t, _)| *t == 1).count(), 1, "a tracer");
     }
+    // The glass shots damage the window; once it breaks, its colliders stop blocking rays and
+    // further shots leave no glass cracks.
+    for _ in 0..4 {
+        if broken(&world) {
+            break;
+        }
+        assert!(session.on_autosync(1, &shoot(t), t));
+        session.update(&players, &mut world, &mut server, &ready, t);
+        t += 0.5;
+        session.update(&players, &mut world, &mut server, &ready, t);
+    }
+    assert!(broken(&world), "the window took the glass shots");
+    let world_ray = |session: &Session| {
+        session
+            .physics()
+            .unwrap()
+            .raycast([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 10.0, 1 << 14)
+    };
+    assert!(
+        world_ray(&session).is_none(),
+        "a broken window stops blocking rays"
+    );
+    // Drop the decals of the shots that broke it, then shoot through the hole at the wall
+    // behind: a bullet hole and a tracer, no crack.
+    received(&mut server, t);
+    session.set_physics(window_and_wall(window_id));
+    assert!(session.on_autosync(1, &shoot(t), t));
+    session.update(&players, &mut world, &mut server, &ready, t);
+    t += 0.5;
+    session.update(&players, &mut world, &mut server, &ready, t);
+    let seen = impacts(&received(&mut server, t), 2, fx);
+    let decals: Vec<_> = seen.iter().filter(|(rpc, _)| *rpc == 0).collect();
+    assert_eq!(decals.len(), 1, "the wall behind the hole: {seen:?}");
+    assert_eq!(decals[0].1[0], settings.bullethole, "no glass crack");
+    assert_eq!(seen.iter().filter(|(t, _)| *t == 1).count(), 1, "a tracer");
 }
