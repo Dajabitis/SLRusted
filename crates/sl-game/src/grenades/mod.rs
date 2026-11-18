@@ -6,14 +6,15 @@ pub mod scp2176;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use mirror_proto::{NetworkReader, NetworkWriter, RemoteCall, function_hash, message_id, pack};
+use mirror_proto::{NetworkReader, NetworkWriter, message_id, pack};
 use serde::Deserialize;
 use serde_json::json;
 use sl_mapgen::curve::AnimationCurve;
 use sl_mapgen::data::AnimationCurveData;
 use sl_mapgen::pickups::{PickupSource, SpawnedPickup};
-use sl_net::{ConnectionId, MirrorServer, server::RELIABLE, world::World};
+use sl_net::{ConnectionId, MirrorServer, world::World};
 use sl_physics::PhysicsWorld;
+use sl_physics::dynamics::Motion;
 use sl_proto::{ObjectTemplate, Schema, Templates};
 
 use crate::damage::Attacker;
@@ -21,17 +22,19 @@ use crate::effects::Effect;
 use crate::geometry::{Vec3, add, dot, length, multiply, normalize_quaternion, rotate, scale, sub};
 use crate::inventory::item;
 use crate::objects::set_sync_var;
-use crate::pickups::instantiate_pickup;
+use crate::pickups::{
+    MIN_PHYSICS_WEIGHT, MotionSync, PHYSICS_SYNC_INTERVAL, instantiate_pickup, publish_motion,
+    write_motion, write_relative_motion,
+};
 use crate::waypoints::{RelativePosition, Waypoints};
 
 pub const REQUEST: &str = "InventorySystem.Items.ThrowableProjectiles.ThrowableNetworkHandler+ThrowableItemRequestMessage";
 pub const AUDIO: &str =
     "InventorySystem.Items.ThrowableProjectiles.ThrowableNetworkHandler+ThrowableItemAudioMessage";
 pub const EXPLOSION: &str = "Utils.ExplosionUtils+GrenadeExplosionMessage";
-pub const PHYSICS_RPC: &str = "System.Void InventorySystem.Items.Pickups.ItemPickupBase::SendPhysicsModuleRpc(System.ArraySegment`1<System.Byte>)";
+pub use crate::pickups::PHYSICS_RPC;
 
 const TIMING_TOLERANCE: f64 = 0.8;
-const SYNC_INTERVAL: f64 = 0.25;
 pub(crate) const PHYSICS_STEP: f64 = 0.02;
 const GRAVITY: Vec3 = [0.0, -9.81, 0.0];
 const CONTACT_MARGIN: f32 = 0.003;
@@ -142,10 +145,16 @@ pub(crate) struct ThrowSettings {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
-struct Axes {
+pub(crate) struct Axes {
     x: f32,
     y: f32,
     z: f32,
+}
+
+impl From<Axes> for Vec3 {
+    fn from(axes: Axes) -> Self {
+        [axes.x, axes.y, axes.z]
+    }
 }
 
 impl ThrowSettings {
@@ -420,6 +429,7 @@ pub(crate) struct Projectile {
     pub(crate) next_sync: f64,
     pub(crate) sequence: u8,
     pub(crate) resting: bool,
+    motion_sync: Option<MotionSync>,
     pub(crate) scp018: Option<scp018::ProjectileState>,
     pub(crate) scp2176: Option<scp2176::ProjectileState>,
 }
@@ -452,6 +462,7 @@ impl Grenades {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        physics: Option<&mut PhysicsWorld>,
     ) -> bool {
         let Some(config) = self.configs.get(&item) else {
             return false;
@@ -491,9 +502,10 @@ impl Grenades {
             angular,
             end,
             simulated: now,
-            next_sync: now + SYNC_INTERVAL,
+            next_sync: now + PHYSICS_SYNC_INTERVAL,
             sequence: 0,
             resting: false,
+            motion_sync: None,
             scp018: scp018_state,
             scp2176: scp2176_state,
         };
@@ -523,8 +535,27 @@ impl Grenades {
         let Some(bytes) = projectile.snapshot(waypoints) else {
             return false;
         };
-        list.reset(bytes.into_iter().map(|b| vec![b]).collect());
+        list.reset_bytes(&bytes);
         projectile.net_id = world.spawn(server, object, None, now);
+        let motion = waypoints.spawn_motion(projectile.motion());
+        if matches!(config.blast, Blast::He(_) | Blast::Flash(_))
+            && let Some(dynamics) = physics.and_then(PhysicsWorld::dynamics_mut)
+            && dynamics.spawn_thrown_projectile(
+                projectile.net_id,
+                config.template.asset_id,
+                motion,
+                weight.unwrap_or_default().max(MIN_PHYSICS_WEIGHT),
+            )
+        {
+            projectile.motion_sync = Some(MotionSync::after_spawn(now));
+        }
+        if sl_physics::dynamics::traced_item() == Some(projectile.net_id) {
+            eprintln!(
+                "grenade trace spawn id={} time={now:.6} fuse={end:.6} rapier={} motion={motion:?}",
+                projectile.net_id,
+                projectile.motion_sync.is_some()
+            );
+        }
         if let Blast::Scp018(cfg) = &config.blast {
             scp018::on_spawned(
                 cfg,
@@ -543,15 +574,16 @@ impl Grenades {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn update(
         &mut self,
-        physics: Option<&PhysicsWorld>,
+        mut physics: Option<&mut PhysicsWorld>,
         schema: &Schema,
         waypoints: &Waypoints,
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
         simulation_scale: f32,
-    ) -> Vec<Projectile> {
+    ) -> Vec<(Projectile, RelativePosition)> {
         let flight_mask = physics
+            .as_deref()
             .and_then(|p| {
                 p.layers
                     .index("Grenade")
@@ -561,13 +593,31 @@ impl Grenades {
         let mut explosions = Vec::new();
         self.active.retain_mut(|p| {
             let config = &self.configs[&p.item];
-            let force_explode = p.simulate(
-                config,
-                physics,
-                flight_mask,
-                now.min(p.end),
-                simulation_scale,
-            );
+            let trace = sl_physics::dynamics::traced_item() == Some(p.net_id);
+            let dynamics = physics.as_deref_mut().and_then(PhysicsWorld::dynamics_mut);
+            let force_explode = if p.motion_sync.is_some() {
+                let Some(motion) = dynamics.as_deref().and_then(|d| d.motion(p.net_id)) else {
+                    if trace {
+                        eprintln!("grenade trace remove id={} time={now:.6} cause=missing_body", p.net_id);
+                    }
+                    world.destroy(server, p.net_id, now);
+                    return false;
+                };
+                p.position = motion.position;
+                p.rotation = motion.rotation;
+                p.velocity = motion.velocity;
+                p.angular = motion.angular_velocity;
+                p.resting = motion.sleeping;
+                false
+            } else {
+                p.simulate(
+                    config,
+                    physics.as_deref(),
+                    flight_mask,
+                    now.min(p.end),
+                    simulation_scale,
+                )
+            };
             if let (Blast::Scp2176(cfg), Some(st)) = (&config.blast, &mut p.scp2176) {
                 scp2176::sync_after_step(
                     cfg,
@@ -581,37 +631,72 @@ impl Grenades {
                     now,
                 );
             }
-            if waypoints.relative(p.position).out_of_range {
-                world.destroy(server, p.net_id, now);
+            let (motion, relative) = if p.motion_sync.is_some() {
+                waypoints.project_physics(p.motion())
+            } else {
+                (p.motion(), waypoints.relative(p.position))
+            };
+            let out_of_range = relative.out_of_range;
+            let despawned = world.get(p.net_id).is_none();
+            let detonated = force_explode || now >= p.end;
+            if out_of_range || despawned || detonated {
+                if trace {
+                    eprintln!("grenade trace exit id={} time={now:.6} fuse={:.6} out_of_range={out_of_range} despawned={despawned} detonated={detonated} relative={relative:?} position={:?}", p.net_id, p.end, motion.position);
+                }
+                if p.motion_sync.is_some()
+                    && let Some(dynamics) =
+                        physics.as_deref_mut().and_then(PhysicsWorld::dynamics_mut)
+                {
+                    dynamics.remove(p.net_id);
+                }
+                if out_of_range {
+                    world.destroy(server, p.net_id, now);
+                } else if !despawned {
+                    let mut explosion = p.clone();
+                    explosion.position = motion.position;
+                    explosions.push((explosion, relative));
+                }
                 return false;
             }
-            if force_explode || now >= p.end {
-                explosions.push(p.clone());
-                return false;
-            }
-            if now >= p.next_sync {
-                p.next_sync = now + SYNC_INTERVAL;
+            if let Some(sync) = p.motion_sync.as_mut() {
+                if let Some(object) = world.get_mut(p.net_id) {
+                    object.position = motion.position;
+                    object.rotation = motion.rotation;
+                }
+                if let Some(delivery) = sync.observe(motion, now) {
+                    let mut snapshot = NetworkWriter::new();
+                    write_relative_motion(
+                        &mut snapshot,
+                        sync.next_sequence(),
+                        motion,
+                        delivery.frozen,
+                        waypoints,
+                        relative,
+                    );
+                    publish_motion(
+                        world,
+                        server,
+                        p.net_id,
+                        config.component,
+                        snapshot.as_bytes(),
+                        delivery.snapshot_only,
+                        now,
+                    );
+                }
+            } else if now >= p.next_sync {
+                p.next_sync = now + PHYSICS_SYNC_INTERVAL;
                 if let Some(bytes) = p.snapshot(waypoints) {
                     if let Some(object) = world.get_mut(p.net_id) {
                         object.position = p.position;
                         object.rotation = p.rotation;
-                        object.components[config.component as usize]
-                            .state_mut()
-                            .lists[0]
-                            .reset(bytes.iter().map(|&b| vec![b]).collect());
                     }
-                    let mut w = NetworkWriter::new();
-                    w.write_bytes_and_size(Some(&bytes));
-                    world.send_rpc(
+                    publish_motion(
+                        world,
                         server,
-                        RemoteCall {
-                            net_id: p.net_id,
-                            component_index: config.component,
-                            function_hash: function_hash(PHYSICS_RPC),
-                            payload: w.into_bytes(),
-                        },
-                        true,
-                        RELIABLE,
+                        p.net_id,
+                        config.component,
+                        &bytes,
+                        false,
                         now,
                     );
                 }
@@ -623,10 +708,10 @@ impl Grenades {
 }
 
 impl Projectile {
-    pub(crate) fn explosion_message(&self, waypoints: &Waypoints) -> Vec<u8> {
+    pub(crate) fn explosion_message(&self, relative: RelativePosition) -> Vec<u8> {
         let mut w = NetworkWriter::new();
         w.write_u8(self.item as u8);
-        waypoints.relative(self.position).write(&mut w);
+        relative.write(&mut w);
         pack(message_id(EXPLOSION), w.as_bytes())
     }
 
@@ -635,23 +720,28 @@ impl Projectile {
     }
 
     pub(crate) fn snapshot(&mut self, waypoints: &Waypoints) -> Option<Vec<u8>> {
-        let relative = waypoints.relative(self.position);
-        if relative.out_of_range {
+        let mut w = NetworkWriter::new();
+        if !write_motion(
+            &mut w,
+            self.sequence,
+            self.motion(),
+            self.resting,
+            waypoints,
+        ) {
             return None;
         }
-        let mut w = NetworkWriter::new();
-        w.write_u8(self.sequence);
         self.sequence = self.sequence.wrapping_add(1);
-        relative.write(&mut w);
-        for axis in waypoints.relative_rotation(relative.waypoint, self.rotation) {
-            w.write_i8((axis * 127.0).clamp(-127.0, 127.0) as i8);
-        }
-        if !self.resting {
-            for axis in self.velocity.into_iter().chain(self.angular) {
-                w.write_f32(axis);
-            }
-        }
         Some(w.into_bytes())
+    }
+
+    fn motion(&self) -> Motion {
+        Motion {
+            position: self.position,
+            rotation: self.rotation,
+            velocity: self.velocity,
+            angular_velocity: self.angular,
+            sleeping: self.resting,
+        }
     }
 
     fn simulate(

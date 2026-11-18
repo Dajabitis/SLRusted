@@ -14,11 +14,13 @@
 
 pub mod bvh;
 pub mod data;
+pub mod dynamics;
 pub mod math;
 
 use std::collections::HashSet;
 
 use bvh::Bvh;
+use dynamics::{Dynamics, Material};
 use math::{
     Aabb, Affine, Vec3, add, closest_on_triangle, cross, dot, length, normalized, ray_triangle,
     scale, sub,
@@ -102,6 +104,8 @@ pub struct Instance {
     /// What the collider belongs to, 0 for nothing (see `Placement`).
     pub owner: u32,
     pub bounds: Aabb,
+    material: Material,
+    convex: bool,
 }
 
 /// A collider to place: shape, transform (identity for spheres and capsules, which are in world
@@ -109,11 +113,31 @@ pub struct Instance {
 /// none).
 pub type Placement = (Shape, Affine, u8, bool, u32, u32);
 
+#[derive(Clone, Debug)]
+struct ColliderPlacement {
+    geometry: Placement,
+    material: Material,
+    convex: bool,
+    attachments: Vec<u32>,
+}
+
+impl From<Placement> for ColliderPlacement {
+    fn from(geometry: Placement) -> Self {
+        Self {
+            geometry,
+            material: Material::default(),
+            convex: false,
+            attachments: Vec::new(),
+        }
+    }
+}
+
 /// Colliders that move together, in the body's space.
 #[derive(Clone, Debug)]
 struct Body {
     id: u32,
-    local: Vec<Placement>,
+    local: Vec<ColliderPlacement>,
+    pose: (Vec3, [f32; 4]),
     /// Their first index in `PhysicsWorld::dynamic`.
     first: usize,
 }
@@ -356,12 +380,13 @@ pub struct PhysicsWorld {
     bodies: Vec<Body>,
     /// The colliders of every body where it is now; hit indices continue after `instances`.
     dynamic: Vec<Instance>,
+    dynamics: Option<Box<Dynamics>>,
 }
 
 /// A placed collider with its bounds, or `None` when its transform cannot be inverted or its
 /// mesh is missing.
-fn make_instance(meshes: &[TriangleMesh], placement: Placement) -> Option<Instance> {
-    let (shape, transform, layer, trigger, group, owner) = placement;
+fn make_instance(meshes: &[TriangleMesh], placement: &ColliderPlacement) -> Option<Instance> {
+    let (shape, transform, layer, trigger, group, owner) = placement.geometry;
     let unit = Aabb {
         min: [-0.5; 3],
         max: [0.5; 3],
@@ -389,12 +414,14 @@ fn make_instance(meshes: &[TriangleMesh], placement: Placement) -> Option<Instan
         group,
         owner,
         bounds,
+        material: placement.material,
+        convex: placement.convex,
     })
 }
 
 /// A placement moved by `pose` (spheres and capsules carry their coordinates in the shape).
-fn posed(pose: &Affine, p: &Placement) -> Placement {
-    let (shape, transform, layer, trigger, group, owner) = *p;
+fn posed(pose: &Affine, p: &ColliderPlacement) -> ColliderPlacement {
+    let (shape, transform, layer, trigger, group, owner) = p.geometry;
     let (shape, transform) = match shape {
         Shape::Sphere { center, radius } => (
             Shape::Sphere {
@@ -413,14 +440,25 @@ fn posed(pose: &Affine, p: &Placement) -> Placement {
         ),
         other => (other, pose.then(&transform)),
     };
-    (shape, transform, layer, trigger, group, owner)
+    ColliderPlacement {
+        geometry: (shape, transform, layer, trigger, group, owner),
+        ..p.clone()
+    }
 }
 
 impl PhysicsWorld {
     pub fn new(layers: Layers, meshes: Vec<TriangleMesh>, placed: Vec<Placement>) -> Self {
+        Self::from_placements(layers, meshes, placed.into_iter().map(Into::into))
+    }
+
+    fn from_placements(
+        layers: Layers,
+        meshes: Vec<TriangleMesh>,
+        placed: impl IntoIterator<Item = ColliderPlacement>,
+    ) -> Self {
         let mut instances: Vec<Instance> = placed
             .into_iter()
-            .filter_map(|p| make_instance(&meshes, p))
+            .filter_map(|p| make_instance(&meshes, &p))
             .collect();
         let boxes: Vec<Aabb> = instances.iter().map(|i| i.bounds).collect();
         let (tlas, order) = Bvh::build_ordered(&boxes);
@@ -436,6 +474,7 @@ impl PhysicsWorld {
             disabled: HashSet::new(),
             bodies: Vec::new(),
             dynamic: Vec::new(),
+            dynamics: None,
         }
     }
 
@@ -455,37 +494,58 @@ impl PhysicsWorld {
     /// Adds a body (replacing one with the same id): colliders in its own space, at the origin
     /// until `set_body_pose`. Mesh shapes index this world's meshes (`WorldBuilder::add_body`).
     pub fn add_body(&mut self, id: u32, local: Vec<Placement>) {
+        self.add_body_with_metadata(id, local.into_iter().map(Into::into));
+    }
+
+    fn add_body_with_metadata(
+        &mut self,
+        id: u32,
+        local: impl IntoIterator<Item = ColliderPlacement>,
+    ) {
         self.bodies.retain(|b| b.id != id);
         // Only colliders that can be placed keep a slot.
         let local = local
             .into_iter()
-            .filter(|p| make_instance(&self.meshes, *p).is_some())
+            .filter(|p| make_instance(&self.meshes, p).is_some())
             .collect();
         self.bodies.push(Body {
             id,
             local,
+            pose: ([0.0; 3], [0.0, 0.0, 0.0, 1.0]),
             first: 0,
         });
         self.dynamic.clear();
         for body in &mut self.bodies {
             body.first = self.dynamic.len();
+            let pose = Affine::from_pose(body.pose.0, body.pose.1);
             for p in &body.local {
-                if let Some(i) = make_instance(&self.meshes, *p) {
+                if let Some(i) = make_instance(&self.meshes, &posed(&pose, p)) {
                     self.dynamic.push(i);
                 }
             }
+        }
+        if let Some(dynamics) = self.dynamics.as_deref_mut() {
+            let body = &self.bodies[self.bodies.len() - 1];
+            dynamics.insert_chamber(body, &self.layers, &self.meshes);
         }
     }
 
     /// Moves a body. Returns false for an unknown id.
     pub fn set_body_pose(&mut self, id: u32, position: Vec3, rotation: [f32; 4]) -> bool {
-        let Some(body) = self.bodies.iter().find(|b| b.id == id) else {
+        let Some(body) = self.bodies.iter_mut().find(|b| b.id == id) else {
             return false;
         };
+        if body.pose == (position, rotation) {
+            return true;
+        }
+        body.pose = (position, rotation);
+        if let Some(dynamics) = self.dynamics.as_deref_mut() {
+            dynamics.pose_chamber(id, position, rotation);
+        }
         let pose = Affine::from_pose(position, rotation);
         for (k, p) in body.local.iter().enumerate() {
             if let (Some(i), Some(slot)) = (
-                make_instance(&self.meshes, posed(&pose, p)),
+                make_instance(&self.meshes, &posed(&pose, p)),
                 self.dynamic.get_mut(body.first + k),
             ) {
                 *slot = i;
@@ -501,11 +561,22 @@ impl PhysicsWorld {
 
     /// Switches a group's colliders on or off.
     pub fn set_group_enabled(&mut self, group: u32, enabled: bool) {
-        if enabled {
-            self.disabled.remove(&group);
+        let changed = if enabled {
+            self.disabled.remove(&group)
         } else {
-            self.disabled.insert(group);
+            self.disabled.insert(group)
+        };
+        if changed && let Some(dynamics) = self.dynamics.as_deref_mut() {
+            dynamics.set_group_enabled(group, enabled);
         }
+    }
+
+    pub fn dynamics(&self) -> Option<&Dynamics> {
+        self.dynamics.as_deref()
+    }
+
+    pub fn dynamics_mut(&mut self) -> Option<&mut Dynamics> {
+        self.dynamics.as_deref_mut()
     }
 
     fn active(&self, i: &Instance, filter: Filter) -> bool {

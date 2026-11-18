@@ -52,12 +52,20 @@ impl Session {
             match *action {
                 crate::pocket_dimension::ItemAction::Warn { .. } => {}
                 crate::pocket_dimension::ItemAction::Destroy { net_id } => {
+                    self.searches.forget_pickup(net_id);
                     world.destroy(server, net_id, now);
                     self.pocket_dimension.remove_item(net_id);
                 }
                 crate::pocket_dimension::ItemAction::Return { net_id, position } => {
                     if let Some(object) = world.get_mut(net_id) {
                         object.position = position;
+                        if let Some(dynamics) = self
+                            .physics
+                            .as_mut()
+                            .and_then(sl_physics::PhysicsWorld::dynamics_mut)
+                        {
+                            dynamics.teleport(net_id, position, object.rotation);
+                        }
                     }
                     self.pocket_dimension.remove_item(net_id);
                 }

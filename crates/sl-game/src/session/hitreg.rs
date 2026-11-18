@@ -171,10 +171,7 @@ impl Session {
             }
             let stats = self.spawnpoints.stats(r.role as i32);
             let (radius, height) = stats.map_or((0.36, 1.8), |s| (s.radius, s.height));
-            let yaw = self
-                .fpc
-                .get(&conn)
-                .map_or(r.yaw, |f| f.rot_h as f32 / 65535.0 * 360.0);
+            let yaw = self.view_yaw(conn, r.yaw);
             targets.push((conn, center, radius, height, r.role, yaw));
         }
 

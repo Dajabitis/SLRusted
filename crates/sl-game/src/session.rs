@@ -15,6 +15,7 @@ use sl_net::server::RELIABLE;
 use sl_net::world::{HOST_CONNECTION, World};
 use sl_net::{ConnectionId, MirrorServer};
 use sl_physics::PhysicsWorld;
+use sl_physics::dynamics::Motion;
 use sl_proto::{ObjectTemplate, Schema};
 
 use crate::damage::{
@@ -193,6 +194,7 @@ pub struct Session {
     /// Inventories, when item data is available.
     pub(crate) inventories: Option<Inventories>,
     pub(crate) searches: crate::pickups::Searches,
+    physics_updates: Vec<(u32, Motion)>,
     generators: crate::generators::Generators,
     pub(crate) medicines: crate::medicines::Medicines,
     /// `Scp1576Item`: the headset use, its transmission and the validated receivers.
@@ -341,6 +343,7 @@ impl Session {
             simulation_now: 0.0,
             inventories: None,
             searches: crate::pickups::Searches::with_schema(schema),
+            physics_updates: Vec::new(),
             generators: crate::generators::Generators::default(),
             medicines: Default::default(),
             scp1576: Default::default(),
@@ -402,6 +405,11 @@ impl Session {
     /// Enables collision checks.
     pub fn set_physics(&mut self, mut physics: PhysicsWorld) {
         self.windows.sync_physics(&mut physics);
+        if let Some(sim) = physics.dynamics_mut() {
+            for (id, _, center, size) in self.elevators.chamber_waypoints() {
+                sim.set_chamber_waypoint(id, center, size);
+            }
+        }
         self.physics = Some(physics);
         self.pose_chambers();
     }
@@ -409,15 +417,56 @@ impl Session {
     /// The chambers' collision bodies follow the chambers.
     fn pose_chambers(&mut self) {
         let Some(physics) = &mut self.physics else {
+            self.elevators.take_relocations().for_each(drop);
             return;
         };
+        for change in self.elevators.take_relocations() {
+            if let Some(dynamics) = physics.dynamics_mut() {
+                dynamics.relocate_chamber(change.net_id, change.offset);
+            }
+        }
         for (net_id, position, rotation) in self.elevators.chamber_poses() {
             physics.set_body_pose(net_id, position, rotation);
+        }
+        if let Some(dynamics) = physics.dynamics() {
+            Self::sample_chambers(&self.elevators, dynamics, &mut self.waypoints);
+        }
+    }
+
+    fn sample_chambers(
+        elevators: &Elevators,
+        dynamics: &sl_physics::dynamics::Dynamics,
+        waypoints: &mut Waypoints,
+    ) {
+        for (id, waypoint, _, _) in elevators.chamber_waypoints() {
+            if let Some(motion) = dynamics.chamber_motion(id) {
+                waypoints.set_physics_sample(waypoint, motion);
+            }
         }
     }
 
     pub fn physics(&self) -> Option<&PhysicsWorld> {
         self.physics.as_ref()
+    }
+
+    fn update_pickup_dynamics(
+        &mut self,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+        simulation_dt: f64,
+    ) {
+        let Some(dynamics) = self.physics.as_mut().and_then(PhysicsWorld::dynamics_mut) else {
+            return;
+        };
+        self.searches.sync_bodies(dynamics, world, &self.waypoints);
+        dynamics.advance(simulation_dt, &mut self.physics_updates);
+        Self::sample_chambers(&self.elevators, dynamics, &mut self.waypoints);
+        for (id, motion) in self.physics_updates.drain(..) {
+            self.searches
+                .sync_motion(id, motion, &self.waypoints, world, server, now);
+        }
+        self.searches.remove_bodies(dynamics);
     }
 
     /// Door panels block while their door is closed: (door net id, open).
@@ -472,7 +521,11 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> usize {
-        self.searches.cleanup_items(limit, world, server, now)
+        let count = self.searches.cleanup_items(limit, world, server, now);
+        if let Some(dynamics) = self.physics.as_mut().and_then(PhysicsWorld::dynamics_mut) {
+            self.searches.remove_bodies(dynamics);
+        }
+        count
     }
 
     /// Enables ragdolls.
@@ -574,6 +627,11 @@ impl Session {
         now: f64,
         dt: Option<f32>,
     ) -> Option<Log> {
+        // Drops received before the map update belong to the current waypoint. Bind them before
+        // the chamber can switch shafts so they are carried across with the other rigid bodies.
+        if let Some(dynamics) = self.physics.as_mut().and_then(PhysicsWorld::dynamics_mut) {
+            self.searches.sync_bodies(dynamics, world, &self.waypoints);
+        }
         self.elevators.apply_queued(&self.schema, world);
         self.elevators
             .update(world, doors, &mut self.waypoints, now);
@@ -760,6 +818,9 @@ impl Session {
             .map_err(|e| e.to_string())?;
         let net_id = world.spawn(server, object, None, now);
         self.searches.register(world, net_id, &template);
+        if let Some(code) = inv.firearms.attachment_code(serial) {
+            self.searches.set_attachment_code(net_id, code);
+        }
         if matches!(
             pickup.source,
             sl_mapgen::pickups::PickupSource::Locker { .. }
@@ -849,7 +910,7 @@ impl Session {
         now: f64,
     ) -> bool {
         let mut r = NetworkReader::new(payload);
-        let (Ok(serial), Ok(_try_throw)) = (r.read_u16(), r.read_bool()) else {
+        let (Ok(serial), Ok(try_throw)) = (r.read_u16(), r.read_bool()) else {
             return false;
         };
         if r.remaining() != 0 {
@@ -872,21 +933,100 @@ impl Session {
             }
             self.reset_throw(conn, players, world, server, now);
         }
-        let Some(inv) = &mut self.inventories else {
-            return true;
+        let motion = self.drop_motion(conn, serial, &role, try_throw);
+        let id = {
+            let Some(inv) = &mut self.inventories else {
+                return true;
+            };
+            self.searches.drop_item_with_motion(
+                conn,
+                serial,
+                add(role.position, [0.0, 0.25, 0.0]),
+                motion,
+                inv,
+                players,
+                world,
+                server,
+                now,
+                &self.waypoints,
+            )
         };
-        self.searches.drop_item(
-            conn,
-            serial,
-            add(role.position, [0.0, 0.25, 0.0]),
-            inv,
-            players,
-            world,
-            server,
-            now,
-            &self.waypoints,
-        );
+        if let (Some(id), Some(motion)) = (id, motion) {
+            self.trace_spawn(conn, id, "drop", motion, now, &role);
+        }
         true
+    }
+
+    /// `SLRUSTED_PHYSICS_TRACE`: the spawn inputs of one physical item, in gameplay and in the
+    /// fixed-step frame the solver receives (`Waypoints::spawn_motion`).
+    fn trace_spawn(
+        &self,
+        conn: ConnectionId,
+        id: u32,
+        kind: &str,
+        motion: Motion,
+        now: f64,
+        state: &PlayerRole,
+    ) {
+        if sl_physics::dynamics::traced_item() != Some(id) {
+            return;
+        }
+        let camera = self.camera(conn, state);
+        let view = camera.forward();
+        let chamber = self.waypoints.movable_sample(motion.position);
+        let local = chamber.map(|(_, _, rotation, _)| {
+            crate::geometry::rotate(crate::geometry::conjugate(rotation), view)
+        });
+        eprintln!(
+            "physics trace spawn id={id} time={now:.6} kind={kind} yaw={:.3} pitch={:.3}              view_world={view:?} view_local={local:?} gameplay_motion={motion:?}              rapier_motion={:?} chamber={chamber:?}",
+            camera.yaw,
+            camera.pitch,
+            self.waypoints.spawn_motion(motion),
+        );
+    }
+
+    /// `Inventory.CmdDropItem`: regular drops use the pickup's prefab rotation composed with
+    /// the camera pose, and throws start from the camera with weight-dependent velocity.
+    fn drop_motion(
+        &self,
+        conn: ConnectionId,
+        serial: u16,
+        state: &PlayerRole,
+        throw: bool,
+    ) -> Option<Motion> {
+        let inv = self.inventories.as_ref()?;
+        let item = inv.item_by_serial(conn, serial)?;
+        let (template, weight) = self.searches.template(item)?;
+        let prefab_rotation = self
+            .physics
+            .as_ref()?
+            .dynamics()?
+            .default_rotation(template.asset_id, item)?;
+        let camera = self.camera(conn, state);
+        let rotation = crate::geometry::multiply(
+            crate::geometry::euler(-camera.pitch, camera.yaw, 0.0),
+            prefab_rotation,
+        );
+        let mut motion = Motion::at(state.position, rotation);
+        if throw {
+            let player_velocity = self.velocity(conn);
+            let mass = inv
+                .pickup_weight(serial, *weight)
+                .unwrap_or_default()
+                .max(crate::pickups::MIN_PHYSICS_WEIGHT);
+            let mass_factor = ((7.0 - mass) / (7.0 - 0.1)).clamp(0.0, 1.0);
+            let velocity = add(
+                scale(player_velocity, 1.0 / 3.0),
+                scale(camera.forward(), 6.0 * (mass_factor + 0.3)),
+            );
+            motion.position = camera.position;
+            motion.velocity = std::array::from_fn(|i| {
+                player_velocity[i].abs().max(velocity[i].abs())
+                    * if velocity[i] < 0.0 { -1.0 } else { 1.0 }
+            });
+            motion.angular_velocity = inv.drop_torque(item, rand::thread_rng().r#gen());
+        }
+        Some(motion)
     }
 
     pub fn on_search(
@@ -2141,6 +2281,7 @@ impl Session {
         } else {
             1.0
         };
+        self.update_pickup_dynamics(world, server, now, simulation_dt);
         self.update_grenades(players, world, server, now, simulation_scale);
         logs.extend(self.process_firearms(players, world, server, now));
         for conn in std::mem::take(&mut self.pending_stats) {
@@ -2419,9 +2560,12 @@ impl Session {
         // old one is forgotten (ResetPlayer).
         self.sent.retain(|(_, t), _| *t != conn);
         if state.is_alive() {
+            let relative = self.waypoints.relative(state.position);
             let fpc = FpcState {
-                position: self.waypoints.relative(state.position),
-                rot_h: crate::roles::sync_horizontal(state.yaw),
+                position: relative,
+                rot_h: crate::roles::sync_horizontal(
+                    self.waypoints.relative_yaw(relative.waypoint, state.yaw),
+                ),
                 // CurrentVertical 0: InverseLerp(-88, 88, 0) * 65535, rounded.
                 rot_v: 32768,
                 ..Default::default()
@@ -2652,6 +2796,17 @@ impl Session {
         out
     }
 
+    /// The player's look yaw in world space. `FpcMouseLook.GetSyncValues` encodes the
+    /// horizontal angle relative to the waypoint the player stands in, and
+    /// `FpcMouseLook.UpdateRotation` turns it back with `WaypointBase.GetWorldRotation`. Inside
+    /// a rotated elevator chamber the synced value is therefore not a world yaw on its own.
+    pub fn view_yaw(&self, conn: ConnectionId, fallback: f32) -> f32 {
+        self.fpc.get(&conn).map_or(fallback, |f| {
+            self.waypoints
+                .world_yaw(f.position.waypoint, f.rot_h as f32 / 65535.0 * 360.0)
+        })
+    }
+
     pub(crate) fn camera(&self, conn: ConnectionId, state: &PlayerRole) -> Camera {
         let height = self
             .spawnpoints
@@ -2659,7 +2814,7 @@ impl Session {
             .map_or(0.628, |s| s.camera_height());
         let (yaw, pitch) = self.fpc.get(&conn).map_or((state.yaw, 0.0), |f| {
             (
-                f.rot_h as f32 / 65535.0 * 360.0,
+                self.view_yaw(conn, state.yaw),
                 -88.0 + 176.0 * (f.rot_v as f32 / 65535.0),
             )
         });
@@ -2860,10 +3015,10 @@ impl Session {
             role: state.role,
             nickname: self.nicknames.get(&victim).cloned().unwrap_or_default(),
             position: state.position,
-            yaw: self
-                .fpc
-                .get(&victim)
-                .map_or(state.yaw, |f| f.rot_h as f32 / 65535.0 * 360.0),
+            yaw: self.fpc.get(&victim).map_or(state.yaw, |f| {
+                self.waypoints
+                    .world_yaw(f.position.waypoint, f.rot_h as f32 / 65535.0 * 360.0)
+            }),
             velocity: self.velocity(victim),
         };
         if let Some(net_id) = self

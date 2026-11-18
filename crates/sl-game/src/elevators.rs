@@ -112,6 +112,7 @@ struct Chamber {
     sequence: Sequence,
     started: f64,
     going_up: bool,
+    pending_relocation: bool,
     position: Vec3,
     rotation: [f32; 4],
 }
@@ -159,6 +160,13 @@ pub struct Elevators {
     /// Floor doors by group (`ElevatorDoor.GetDoorsForGroup`, ascending by stop height).
     doors: BTreeMap<i32, Vec<FloorDoor>>,
     chambers: Vec<Chamber>,
+    relocations: Vec<ChamberRelocation>,
+}
+
+/// The two halves of a ride are in different shafts. The change of origin is discontinuous.
+pub(crate) struct ChamberRelocation {
+    pub net_id: u32,
+    pub offset: Vec3,
 }
 
 impl Elevators {
@@ -261,6 +269,7 @@ impl Elevators {
                 sequence: Sequence::Ready,
                 started: now,
                 going_up: false,
+                pending_relocation: false,
                 position: first.target,
                 rotation: first.rotation,
             });
@@ -472,6 +481,12 @@ impl Elevators {
                     );
                     if arriving {
                         let from = if c.going_up { dest.bottom } else { dest.top };
+                        if std::mem::take(&mut c.pending_relocation) {
+                            self.relocations.push(ChamberRelocation {
+                                net_id: c.net_id,
+                                offset: std::array::from_fn(|i| from[i] - c.position[i]),
+                            });
+                        }
                         c.position =
                             lerp(from, dest.target, evaluate(&c.data.translation_curve, f));
                         if f >= 1.0 {
@@ -487,6 +502,7 @@ impl Elevators {
                         if f >= 1.0 {
                             c.sequence = Sequence::Arriving;
                             c.started = now;
+                            c.pending_relocation = true;
                         }
                     }
                 }
@@ -520,6 +536,21 @@ impl Elevators {
         self.chambers
             .iter()
             .map(|c| (c.net_id, c.position, c.rotation))
+    }
+
+    pub(crate) fn take_relocations(&mut self) -> impl Iterator<Item = ChamberRelocation> + '_ {
+        self.relocations.drain(..)
+    }
+
+    pub(crate) fn chamber_waypoints(&self) -> impl Iterator<Item = (u32, u8, Vec3, Vec3)> + '_ {
+        self.chambers.iter().map(|c| {
+            (
+                c.net_id,
+                c.waypoint,
+                c.data.bounds_center,
+                [c.data.bounds_size, c.data.bounds_height, c.data.bounds_size],
+            )
+        })
     }
 
     /// The floor door a chamber is headed to (or stands at), and the chamber's position.

@@ -1,0 +1,1628 @@
+//! Rapier contacts for pickups and projectiles. The Unity-style queries use the query world in
+//! the parent module. Rapier's broad phase serves queries that specifically need rigid bodies.
+
+mod contacts;
+mod geometry;
+
+use std::collections::{HashMap, HashSet};
+use std::{fmt, sync::OnceLock, time::Duration};
+
+use rapier3d::prelude as r;
+use serde::Deserialize;
+
+use crate::data::{DataError, DynamicsData, TerrainData};
+use crate::math::Vec3;
+use crate::{Body, ColliderPlacement, Layers, PhysicsWorld, TriangleMesh, make_instance};
+use geometry::{Shapes, pose};
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct Material {
+    pub friction: f32,
+    #[serde(default)]
+    pub static_friction: Option<f32>,
+    pub restitution: f32,
+    friction_combine: u8,
+    restitution_combine: u8,
+}
+
+impl Default for Material {
+    fn default() -> Self {
+        // Unity's default collider material (no PhysicMaterial assigned).
+        Self {
+            friction: 0.6,
+            static_friction: None,
+            restitution: 0.0,
+            friction_combine: 0,
+            restitution_combine: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct RigidBodyData {
+    pub mass: f32,
+    #[serde(default = "identity_rotation")]
+    pub rotation: [f32; 4],
+    pub linear_damping: f32,
+    pub angular_damping: f32,
+    pub gravity: bool,
+    pub kinematic: bool,
+    pub constraints: u8,
+    #[serde(default)]
+    pub center_of_mass: Option<Vec3>,
+    #[serde(default)]
+    pub inertia: Option<Inertia>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct Inertia {
+    principal: Vec3,
+    rotation: [f32; 4],
+}
+
+fn identity_rotation() -> [f32; 4] {
+    [0.0, 0.0, 0.0, 1.0]
+}
+
+/// Match PhysX's per-step velocity multiplier in Rapier's reciprocal damping formula.
+fn physx_damping(coefficient: f32, dt: f32) -> f32 {
+    coefficient / (1.0 - coefficient * dt).max(f32::EPSILON)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Motion {
+    pub position: Vec3,
+    pub rotation: [f32; 4],
+    pub velocity: Vec3,
+    pub angular_velocity: Vec3,
+    pub sleeping: bool,
+}
+
+impl Motion {
+    pub fn at(position: Vec3, rotation: [f32; 4]) -> Self {
+        Self {
+            position,
+            rotation,
+            velocity: [0.0; 3],
+            angular_velocity: [0.0; 3],
+            sleeping: false,
+        }
+    }
+
+    fn read(body: &r::RigidBody) -> Self {
+        Self {
+            position: body.translation().to_array(),
+            rotation: body.rotation().to_array(),
+            velocity: body.linvel().to_array(),
+            angular_velocity: body.angvel().to_array(),
+            sleeping: body.is_sleeping(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Part {
+    builder: r::ColliderBuilder,
+    volume: f32,
+    attachments: Vec<u32>,
+}
+
+impl Part {
+    fn active(&self, code: u32) -> bool {
+        self.attachments.iter().all(|&mask| code & mask != 0)
+    }
+}
+
+#[derive(Clone)]
+struct Prototype {
+    body: RigidBodyData,
+    parts: Vec<Part>,
+}
+
+type PrototypeKey = (u32, Option<i32>);
+type PickupGeometry = (PrototypeKey, RigidBodyData, Vec<ColliderPlacement>);
+
+#[derive(Clone, Copy)]
+struct Chamber {
+    body: r::RigidBodyHandle,
+    previous: r::Pose,
+    target: r::Pose,
+    waypoint: Option<WaypointBounds>,
+}
+
+#[derive(Clone, Copy)]
+struct WaypointBounds {
+    center: r::Vector,
+    half: r::Vector,
+    radius_squared: f32,
+}
+
+impl WaypointBounds {
+    fn contains(self, local: r::Vector) -> bool {
+        (local - self.center).abs().cmple(self.half).all()
+    }
+}
+
+/// Trace a single net id in the solver and in the game publisher without enabling global logs.
+pub fn traced_item() -> Option<u32> {
+    static TRACE: OnceLock<Option<u32>> = OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var("SLRUSTED_PHYSICS_TRACE").ok()?.parse().ok())
+}
+
+fn trace_elevator() -> bool {
+    static TRACE: OnceLock<bool> = OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var("SLRUSTED_ELEVATOR_TRACE").as_deref() == Ok("1"))
+}
+
+/// Damage/despawn, item ownership, and replication are managed by the game using net IDs.
+pub struct Dynamics {
+    world: r::PhysicsWorld,
+    prototypes: HashMap<PrototypeKey, Prototype>,
+    items: HashMap<u32, r::RigidBodyHandle>,
+    groups: HashMap<u32, Vec<r::ColliderHandle>>,
+    chambers: HashMap<u32, Chamber>,
+    contacts: contacts::Contacts,
+    trace_step: u64,
+    map_layers: u32,
+    fixed_step: f64,
+    accumulated: f64,
+    dirty: bool,
+    shapes: Shapes,
+    previously_active: Vec<r::RigidBodyHandle>,
+    transported: HashSet<r::RigidBodyHandle>,
+    pub(crate) skipped_shapes: usize,
+}
+
+impl fmt::Debug for Dynamics {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Dynamics")
+            .field("pickup_prefabs", &self.prototypes.len())
+            .field("items", &self.items.len())
+            .field("colliders", &self.world.colliders.len())
+            .field("skipped_shapes", &self.skipped_shapes)
+            .finish()
+    }
+}
+
+impl Clone for Dynamics {
+    fn clone(&self) -> Self {
+        // Rapier's pipelines and CCD solver are workspaces. Clone the snapshot state, including
+        // its generational handles and contact graph, and allocate fresh scratch space on use.
+        let world = r::PhysicsWorld {
+            gravity: self.world.gravity,
+            integration_parameters: self.world.integration_parameters,
+            islands: self.world.islands.clone(),
+            broad_phase: self.world.broad_phase.clone(),
+            narrow_phase: self.world.narrow_phase.clone(),
+            bodies: self.world.bodies.clone(),
+            colliders: self.world.colliders.clone(),
+            ..Default::default()
+        };
+        Self {
+            world,
+            prototypes: self.prototypes.clone(),
+            items: self.items.clone(),
+            groups: self.groups.clone(),
+            chambers: self.chambers.clone(),
+            contacts: self.contacts,
+            trace_step: self.trace_step,
+            map_layers: self.map_layers,
+            fixed_step: self.fixed_step,
+            accumulated: self.accumulated,
+            dirty: self.dirty,
+            shapes: self.shapes.clone(),
+            previously_active: Vec::new(),
+            transported: self.transported.clone(),
+            skipped_shapes: self.skipped_shapes,
+        }
+    }
+}
+
+/// Bound catch-up work after a delayed server frame. Game timers still use their own clocks.
+const MAX_STEPS_PER_UPDATE: u32 = 4;
+
+impl Dynamics {
+    pub(crate) fn from_map(
+        map: &PhysicsWorld,
+        data: &DynamicsData,
+        pickups: Vec<PickupGeometry>,
+        terrains: Vec<(u32, &TerrainData)>,
+    ) -> Result<Self, DataError> {
+        if !data.fixed_step.is_finite()
+            || !(0.0..=1.0).contains(&data.fixed_step)
+            || data.fixed_step < f64::from(f32::EPSILON)
+            || !data.gravity.into_iter().all(f32::is_finite)
+        {
+            return Err(DataError::Invalid(
+                "invalid dynamics gravity or fixed timestep".into(),
+            ));
+        }
+        let mut world = r::PhysicsWorld {
+            gravity: data.gravity.into(),
+            ..Default::default()
+        };
+        world.integration_parameters.dt = data.fixed_step as f32;
+        let mut sim = Self {
+            world,
+            prototypes: HashMap::new(),
+            items: HashMap::new(),
+            groups: HashMap::new(),
+            chambers: HashMap::new(),
+            contacts: contacts::Contacts {
+                gravity: data.gravity.into(),
+                dt: data.fixed_step as f32,
+                bounce_threshold: data
+                    .contact_settings
+                    .map(|settings| settings.bounce_threshold),
+                legacy_patch_friction: data.contact_settings.is_some_and(|settings| {
+                    // PhysicsManager.m_FrictionType: the serialized patch friction mode.
+                    const PATCH_FRICTION: u8 = 0;
+                    settings.friction_type == Some(PATCH_FRICTION)
+                        && !settings.improved_patch_friction
+                }),
+            },
+            trace_step: 0,
+            map_layers: 0,
+            fixed_step: data.fixed_step,
+            accumulated: 0.0,
+            dirty: false,
+            shapes: Shapes::default(),
+            previously_active: Vec::new(),
+            transported: HashSet::new(),
+            skipped_shapes: 0,
+        };
+        for (id, body, placements) in pickups {
+            let mut parts = Vec::new();
+            let mut layers = 0;
+            for placement in placements {
+                let Some(part) = make_instance(&map.meshes, &placement) else {
+                    continue;
+                };
+                if part.trigger {
+                    continue;
+                }
+                let Some(builder) = sim.shapes.collider(
+                    &part,
+                    &map.layers,
+                    &map.meshes,
+                    true,
+                    sim.contacts.legacy_patch_friction,
+                ) else {
+                    sim.skipped_shapes += 1;
+                    continue;
+                };
+                let volume = builder.shape.mass_properties(1.0).mass();
+                if volume.is_finite() && volume > 0.0 {
+                    parts.push(Part {
+                        builder,
+                        volume,
+                        attachments: placement.attachments,
+                    });
+                    layers |= map.layers.colliding_with(part.layer);
+                }
+            }
+            if !parts.is_empty() {
+                sim.map_layers |= layers;
+                sim.prototypes.insert(id, Prototype { body, parts });
+            }
+        }
+        for (index, terrain) in terrains {
+            sim.shapes.insert_terrain(index, terrain)?;
+        }
+        for inst in &map.instances {
+            if !sim.needs_map_collider(inst) {
+                continue;
+            }
+            let Some(builder) = sim
+                .shapes
+                .collider(inst, &map.layers, &map.meshes, false, false)
+            else {
+                sim.skipped_shapes += 1;
+                continue;
+            };
+            let handle = sim
+                .world
+                .insert_collider(builder.enabled(!map.disabled.contains(&inst.group)), None);
+            if inst.group != 0 {
+                sim.groups.entry(inst.group).or_default().push(handle);
+            }
+        }
+        for body in &map.bodies {
+            sim.insert_chamber(body, &map.layers, &map.meshes);
+        }
+        // Populate the BVH off the gameplay thread, so the first pickup does not trigger a map rebuild.
+        sim.world.detect_collisions(&(), &());
+        Ok(sim)
+    }
+
+    fn needs_map_collider(&self, inst: &crate::Instance) -> bool {
+        !inst.trigger && self.map_layers & (1 << inst.layer) != 0
+    }
+
+    pub(super) fn insert_chamber(&mut self, body: &Body, layers: &Layers, meshes: &[TriangleMesh]) {
+        if let Some(old) = self.chambers.remove(&body.id) {
+            self.world.remove_body(old.body);
+        }
+        let at = pose(body.pose.0, body.pose.1);
+        let handle = self
+            .world
+            .insert_body(r::RigidBodyBuilder::kinematic_position_based().pose(at));
+        self.chambers.insert(
+            body.id,
+            Chamber {
+                body: handle,
+                previous: at,
+                target: at,
+                waypoint: None,
+            },
+        );
+        for inst in body.local.iter().filter_map(|p| make_instance(meshes, p)) {
+            if !self.needs_map_collider(&inst) {
+                continue;
+            }
+            if let Some(collider) = self.shapes.collider(&inst, layers, meshes, false, false) {
+                self.world.insert_collider(collider, Some(handle));
+            } else {
+                self.skipped_shapes += 1;
+            }
+        }
+        self.dirty = true;
+    }
+
+    pub(super) fn pose_chamber(&mut self, id: u32, position: Vec3, rotation: [f32; 4]) {
+        if let Some(chamber) = self.chambers.get_mut(&id) {
+            chamber.target = pose(position, rotation);
+            if self.items.is_empty() {
+                self.world.bodies[chamber.body].set_position(chamber.target, false);
+                chamber.previous = chamber.target;
+            }
+            self.dirty = true;
+        }
+    }
+
+    pub fn chamber_motion(&self, id: u32) -> Option<Motion> {
+        self.world
+            .bodies
+            .get(self.chambers.get(&id)?.body)
+            .map(Motion::read)
+    }
+
+    pub fn set_chamber_waypoint(&mut self, id: u32, center: Vec3, size: Vec3) {
+        if let Some(chamber) = self.chambers.get_mut(&id) {
+            let center = r::Vector::from_array(center);
+            let half = r::Vector::from_array(size) * 0.5;
+            chamber.waypoint = Some(WaypointBounds {
+                center,
+                half,
+                radius_squared: (center.abs() + half).length_squared(),
+            });
+        }
+    }
+
+    /// Relocates the chamber and its contents between disconnected shafts. Move both Rapier
+    /// poses together so the solver never sees the shaft offset as a contact velocity.
+    pub fn relocate_chamber(&mut self, id: u32, offset: Vec3) {
+        let Some(chamber) = self.chambers.get_mut(&id) else {
+            return;
+        };
+        let offset = r::Vector::from_array(offset);
+        if offset == r::Vector::ZERO {
+            return;
+        }
+        let mut destination = *self.world.bodies[chamber.body].position();
+        destination.translation += offset;
+        chamber.previous.translation += offset;
+        chamber.target.translation += offset;
+        Self::move_waypoint(
+            &mut self.world.bodies,
+            &self.items,
+            &mut self.transported,
+            *chamber,
+            destination,
+            true,
+        );
+        if traced_item().is_some() && trace_elevator() {
+            eprintln!("elevator trace relocate chamber={id} offset={offset:?}");
+        }
+        self.dirty = true;
+    }
+
+    fn trace_chamber(&self, net_id: u32) -> Option<(u32, r::Pose)> {
+        let item = self.world.bodies.get(*self.items.get(&net_id)?)?;
+        self.chambers
+            .iter()
+            .filter(|(_, c)| c.waypoint.is_some())
+            .map(|(&id, c)| (id, *self.world.bodies[c.body].position()))
+            .min_by(|(_, a), (_, b)| {
+                a.translation
+                    .distance_squared(item.translation())
+                    .total_cmp(&b.translation.distance_squared(item.translation()))
+            })
+    }
+
+    fn trace_elevator_step(
+        &self,
+        net_id: u32,
+        (id, before): (u32, r::Pose),
+        sleeping_before: bool,
+    ) {
+        let Some(item) = self
+            .items
+            .get(&net_id)
+            .and_then(|&h| self.world.bodies.get(h))
+        else {
+            return;
+        };
+        let after = self.world.bodies[self.chambers[&id].body].position();
+        let dt = self.world.integration_parameters.dt;
+        let mut pairs = 0;
+        let mut points = 0;
+        let mut cabin_pairs = 0;
+        let mut max_depth = 0.0f32;
+        for &handle in item.colliders() {
+            for pair in self.world.narrow_phase.contact_pairs_with(handle) {
+                if pair.has_any_active_contact() {
+                    pairs += 1;
+                    let other = if pair.collider1 == handle {
+                        pair.collider2
+                    } else {
+                        pair.collider1
+                    };
+                    cabin_pairs += usize::from(
+                        self.world.colliders[other].parent() == Some(self.chambers[&id].body),
+                    );
+                    for point in pair.manifolds().iter().flat_map(|m| &m.points) {
+                        points += 1;
+                        max_depth = max_depth.max(-point.dist);
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "elevator trace step id={net_id} tick={} dt={dt:.8} chamber={id} before={before:?} after={after:?} chamber_velocity={:?} world={:?} local={:?} linear={:?} angular={:?} contact_pairs={pairs} cabin_pairs={cabin_pairs} contact_points={points} max_depth={max_depth:.6} sleeping={sleeping_before}->{}",
+            self.trace_step,
+            (after.translation - before.translation) / dt,
+            item.translation(),
+            after.inverse_transform_point(item.translation()),
+            item.linvel(),
+            item.angvel(),
+            item.is_sleeping(),
+        );
+    }
+
+    /// Unity parents a pickup to its movable waypoint. Express the chamber and passengers in
+    /// the new basis before solving. Gravity, impacts and sleeping are then evaluated inside
+    /// that frame, with the same world colliders available at both ends of the trip.
+    fn move_waypoint(
+        bodies: &mut r::RigidBodySet,
+        items: &HashMap<u32, r::RigidBodyHandle>,
+        transported: &mut HashSet<r::RigidBodyHandle>,
+        chamber: Chamber,
+        next: r::Pose,
+        report_relocation: bool,
+    ) {
+        let start = *bodies[chamber.body].position();
+        let delta_rotation = next.rotation * start.rotation.inverse();
+        bodies[chamber.body].set_position(next, false);
+        let Some(bounds) = chamber.waypoint else {
+            return;
+        };
+        for &handle in items.values() {
+            let body = &mut bodies[handle];
+            if start.translation.distance_squared(body.translation()) > bounds.radius_squared {
+                continue;
+            }
+            let local = start.inverse_transform_point(body.translation());
+            if bounds.contains(local) {
+                let position = r::Pose::from_parts(
+                    next.transform_point(local),
+                    delta_rotation * body.rotation(),
+                );
+                body.set_position(position, false);
+                // PickupStandardPhysics.OnWaypointMoved rotates its relative linear velocity.
+                if start.rotation != next.rotation {
+                    body.set_linvel(delta_rotation * body.linvel(), false);
+                }
+                if report_relocation || body.is_sleeping() {
+                    transported.insert(handle);
+                }
+            }
+        }
+    }
+
+    pub(super) fn set_group_enabled(&mut self, group: u32, enabled: bool) {
+        if let Some(handles) = self.groups.get(&group) {
+            for &handle in handles {
+                self.world.colliders[handle].set_enabled(enabled);
+                // A sleeper supported by a disappearing collider must resume falling.
+                for pair in self.world.narrow_phase.contact_pairs_with(handle) {
+                    let other = if pair.collider1 == handle {
+                        pair.collider2
+                    } else {
+                        pair.collider1
+                    };
+                    if let Some(parent) = self
+                        .world
+                        .colliders
+                        .get(other)
+                        .and_then(r::Collider::parent)
+                    {
+                        self.world.bodies[parent].wake_up(true);
+                    }
+                }
+            }
+            self.dirty = true;
+        }
+    }
+
+    fn prototype(
+        prototypes: &HashMap<PrototypeKey, Prototype>,
+        asset_id: u32,
+        item: Option<i32>,
+    ) -> Option<&Prototype> {
+        prototypes
+            .get(&(asset_id, item))
+            .or_else(|| prototypes.get(&(asset_id, None)))
+    }
+
+    pub fn default_rotation(&self, asset_id: u32, item: i32) -> Option<[f32; 4]> {
+        Self::prototype(&self.prototypes, asset_id, Some(item))
+            .map(|prototype| prototype.body.rotation)
+    }
+
+    pub fn spawn(
+        &mut self,
+        net_id: u32,
+        asset_id: u32,
+        motion: Motion,
+        mass: Option<f32>,
+        ccd: bool,
+    ) -> bool {
+        self.spawn_item(net_id, asset_id, motion, mass, ccd, None)
+    }
+
+    pub fn spawn_item(
+        &mut self,
+        net_id: u32,
+        asset_id: u32,
+        motion: Motion,
+        mass: Option<f32>,
+        ccd: bool,
+        item_and_attachments: Option<(i32, u32)>,
+    ) -> bool {
+        self.spawn_with_mass_properties(
+            net_id,
+            asset_id,
+            motion,
+            mass,
+            ccd,
+            item_and_attachments,
+            None,
+        )
+    }
+
+    /// `ThrowableItem.PropelBody` sets the Unity rigid body's centre of mass to its local origin.
+    pub fn spawn_thrown_projectile(
+        &mut self,
+        net_id: u32,
+        asset_id: u32,
+        motion: Motion,
+        mass: f32,
+    ) -> bool {
+        self.spawn_with_mass_properties(
+            net_id,
+            asset_id,
+            motion,
+            Some(mass),
+            true,
+            None,
+            Some([0.0; 3]),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_with_mass_properties(
+        &mut self,
+        net_id: u32,
+        asset_id: u32,
+        motion: Motion,
+        mass: Option<f32>,
+        ccd: bool,
+        item_and_attachments: Option<(i32, u32)>,
+        center: Option<Vec3>,
+    ) -> bool {
+        if self.items.contains_key(&net_id) {
+            return false;
+        }
+        let item = item_and_attachments.map(|(item, _)| item);
+        let Some(proto) = Self::prototype(&self.prototypes, asset_id, item) else {
+            return false;
+        };
+        let code = item_and_attachments.map_or(0, |(_, code)| code);
+        let active_parts = || proto.parts.iter().filter(|part| part.active(code));
+        let volume: f32 = active_parts().map(|part| part.volume).sum();
+        if volume == 0.0 {
+            return false;
+        }
+        let settings = proto.body;
+        let kind = if settings.kinematic {
+            r::RigidBodyBuilder::kinematic_position_based()
+        } else {
+            r::RigidBodyBuilder::dynamic()
+        };
+        let total_mass = mass
+            .filter(|m| m.is_finite() && *m > 0.0)
+            .unwrap_or(settings.mass);
+        // Old collider exports keep their existing behavior until regenerated.
+        let damping = |coefficient| {
+            if self.contacts.bounce_threshold.is_some() {
+                physx_damping(coefficient, self.fixed_step as f32)
+            } else {
+                coefficient
+            }
+        };
+        let body = self.world.insert_body(
+            kind.pose(pose(motion.position, motion.rotation))
+                .linvel(motion.velocity.into())
+                .angvel(motion.angular_velocity.into())
+                .gravity_scale(if settings.gravity { 1.0 } else { 0.0 })
+                .linear_damping(damping(settings.linear_damping))
+                .angular_damping(damping(settings.angular_damping))
+                .locked_axes(geometry::constraints(settings.constraints))
+                .sleeping(motion.sleeping)
+                .ccd_enabled(ccd)
+                .user_data(u128::from(net_id)),
+        );
+        for part in active_parts() {
+            let collider = part
+                .builder
+                .clone()
+                .mass(total_mass * (part.volume / volume));
+            self.world.insert_collider(collider, Some(body));
+        }
+        self.world.bodies[body].recompute_mass_properties_from_colliders(&self.world.colliders);
+        let center = center.or(settings.center_of_mass);
+        if center.is_some() || settings.inertia.is_some() {
+            let rb = &mut self.world.bodies[body];
+            let mut properties = rb.mass_properties().local_mprops;
+            if let Some(center) = center {
+                properties.local_com = center.into();
+            }
+            if let Some(inertia) = settings.inertia {
+                properties = r::MassProperties::with_principal_inertia_frame(
+                    properties.local_com,
+                    total_mass,
+                    inertia.principal.into(),
+                    r::Rotation::from_array(inertia.rotation).normalize(),
+                );
+            }
+            for &part in rb.colliders() {
+                self.world.colliders[part].set_density(0.0);
+            }
+            rb.set_additional_mass_properties(properties, false);
+            rb.recompute_mass_properties_from_colliders(&self.world.colliders);
+        }
+        if traced_item() == Some(net_id) {
+            let properties = self.world.bodies[body].mass_properties().local_mprops;
+            eprintln!(
+                "physics trace spawn id={net_id} mass={} local_com={:?} inertia={:?}",
+                properties.mass(),
+                properties.local_com,
+                properties.principal_inertia()
+            );
+        }
+        self.items.insert(net_id, body);
+        self.dirty = true;
+        true
+    }
+
+    pub fn remove(&mut self, net_id: u32) -> bool {
+        let Some(handle) = self.items.remove(&net_id) else {
+            return false;
+        };
+        self.world.remove_body(handle);
+        self.dirty = true;
+        true
+    }
+
+    pub fn motion(&self, net_id: u32) -> Option<Motion> {
+        Some(Motion::read(
+            self.world.bodies.get(*self.items.get(&net_id)?)?,
+        ))
+    }
+
+    pub fn teleport(&mut self, net_id: u32, position: Vec3, rotation: [f32; 4]) -> bool {
+        let Some(body) = self
+            .items
+            .get(&net_id)
+            .and_then(|&handle| self.world.bodies.get_mut(handle))
+        else {
+            return false;
+        };
+        body.set_position(pose(position, rotation), true);
+        self.dirty = true;
+        true
+    }
+
+    pub fn apply_impulse(&mut self, net_id: u32, impulse: Vec3) -> bool {
+        if let Some(body) = self.dynamic_body_mut(net_id) {
+            body.apply_impulse(impulse.into(), true);
+            self.dirty = true;
+            return true;
+        }
+        false
+    }
+
+    pub fn apply_velocity_change(&mut self, net_id: u32, change: Vec3) -> bool {
+        if let Some(body) = self.dynamic_body_mut(net_id) {
+            body.apply_impulse(r::Vector::from_array(change) * body.mass(), true);
+            self.dirty = true;
+            return true;
+        }
+        false
+    }
+
+    pub fn apply_velocity_change_at_point(
+        &mut self,
+        net_id: u32,
+        change: Vec3,
+        point: Vec3,
+    ) -> bool {
+        if let Some(body) = self.dynamic_body_mut(net_id) {
+            let impulse = r::Vector::from_array(change) * body.mass();
+            body.apply_impulse_at_point(impulse, point.into(), true);
+            self.dirty = true;
+            return true;
+        }
+        false
+    }
+
+    fn dynamic_body_mut(&mut self, net_id: u32) -> Option<&mut r::RigidBody> {
+        self.world
+            .bodies
+            .get_mut(*self.items.get(&net_id)?)
+            .filter(|body| body.is_dynamic())
+    }
+
+    /// The narrow-phase hits of the sphere against item colliders, including sleepers. A compound
+    /// pickup can appear once per overlapping collider. The result follows the last fixed step.
+    pub fn overlap_sphere(
+        &self,
+        center: Vec3,
+        radius: f32,
+        mask: u32,
+        mut hit: impl FnMut(u32, Vec3, Vec3, f32),
+    ) {
+        let filter = |_: r::ColliderHandle, collider: &r::Collider| {
+            collider.collision_groups().memberships.bits() & mask != 0
+        };
+        let ball = r::Ball::new(radius);
+        let center = r::Vector::from_array(center);
+        for (_, collider) in self.world.intersect_shape(
+            r::Pose::from_translation(center),
+            &ball,
+            r::QueryFilter::only_dynamic().predicate(&filter),
+        ) {
+            if let Some(body) = collider
+                .parent()
+                .and_then(|handle| self.world.bodies.get(handle))
+            {
+                let mut point = body.center_of_mass();
+                let mut best = f32::INFINITY;
+                for &part in body.colliders() {
+                    let part = &self.world.colliders[part];
+                    let closest = part.shape().project_point(part.position(), center, true);
+                    if closest.is_inside {
+                        point = body.center_of_mass();
+                        break;
+                    }
+                    let distance = center.distance_squared(closest.point);
+                    if distance < best {
+                        point = closest.point;
+                        best = distance;
+                    }
+                }
+                hit(
+                    body.user_data as u32,
+                    body.translation().to_array(),
+                    point.to_array(),
+                    body.mass(),
+                );
+            }
+        }
+    }
+
+    /// Advances fixed steps from the simulation clock. The caller owns and reuses the output
+    /// buffer. It receives awake bodies and their final transition to sleep, without a walk over
+    /// the sleeping population.
+    pub fn advance(&mut self, game_dt: f64, updated: &mut Vec<(u32, Motion)>) {
+        updated.clear();
+        if self.items.is_empty()
+            || (!self.dirty && self.world.active_bodies().all(|(_, b)| !b.is_dynamic()))
+        {
+            self.accumulated = 0.0;
+            self.transported.clear();
+            return;
+        }
+        let carried_time = self.accumulated;
+        let frame_dt = game_dt
+            .max(0.0)
+            .min(self.fixed_step * f64::from(MAX_STEPS_PER_UPDATE));
+        self.accumulated += frame_dt;
+        let steps = (((self.accumulated + self.fixed_step * 1e-6) / self.fixed_step) as u32)
+            .min(MAX_STEPS_PER_UPDATE);
+        if steps == 0 {
+            for chamber in self.chambers.values_mut() {
+                chamber.previous = chamber.target;
+            }
+            // A shaft change may occur on a game frame without a fixed physics step.
+            for handle in self.transported.drain() {
+                if let Some(body) = self.world.bodies.get(handle) {
+                    updated.push((body.user_data as u32, Motion::read(body)));
+                }
+            }
+            return;
+        }
+        self.accumulated = (self.accumulated - f64::from(steps) * self.fixed_step).max(0.0);
+        self.previously_active.clear();
+        self.previously_active.extend(
+            self.world
+                .active_bodies()
+                .filter_map(|(handle, b)| b.is_dynamic().then_some(handle)),
+        );
+        let trace = traced_item();
+        for step in 1..=steps {
+            let cabin_trace = trace
+                .filter(|_| trace_elevator())
+                .and_then(|id| Some((id, self.trace_chamber(id)?, self.motion(id)?.sleeping)));
+            // Sample the gameplay trajectory at this fixed tick, including carried fractional time.
+            let t = ((f64::from(step) * self.fixed_step - carried_time) / frame_dt).clamp(0.0, 1.0)
+                as f32;
+            for chamber in self.chambers.values() {
+                let body = &mut self.world.bodies[chamber.body];
+                if chamber.previous != chamber.target || *body.position() != chamber.target {
+                    let next = chamber.previous.lerp(&chamber.target, t);
+                    if chamber.waypoint.is_none() {
+                        body.set_next_kinematic_position(next);
+                    } else if *body.position() != next {
+                        Self::move_waypoint(
+                            &mut self.world.bodies,
+                            &self.items,
+                            &mut self.transported,
+                            *chamber,
+                            next,
+                            false,
+                        );
+                    }
+                }
+            }
+            self.world.step_with_events(&self.contacts, &());
+            if let Some(net_id) = trace {
+                self.trace_step += 1;
+                if let Some(motion) = self.motion(net_id) {
+                    eprintln!(
+                        "physics trace step id={net_id} tick={} frame_dt={game_dt:.6} substep={step}/{steps} {motion:?}",
+                        self.trace_step
+                    );
+                }
+            }
+            if let Some((id, chamber, sleeping)) = cabin_trace {
+                self.trace_elevator_step(id, chamber, sleeping);
+            }
+        }
+        self.dirty = false;
+        for chamber in self.chambers.values_mut() {
+            chamber.previous = chamber.target;
+            self.dirty |= *self.world.bodies[chamber.body].position() != chamber.target;
+        }
+        for (_, body) in self.world.active_bodies() {
+            if body.is_dynamic() && !body.is_sleeping() {
+                updated.push((body.user_data as u32, Motion::read(body)));
+            }
+        }
+        for &handle in &self.previously_active {
+            if let Some(body) = self.world.bodies.get(handle).filter(|b| b.is_sleeping()) {
+                updated.push((body.user_data as u32, Motion::read(body)));
+                self.transported.remove(&handle);
+            }
+        }
+        for handle in self.transported.drain() {
+            if let Some(body) = self.world.bodies.get(handle).filter(|b| b.is_sleeping()) {
+                updated.push((body.user_data as u32, Motion::read(body)));
+            }
+        }
+    }
+
+    pub fn body_count(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn collider_count(&self) -> usize {
+        self.world.colliders.len()
+    }
+
+    pub fn active_body_count(&self) -> usize {
+        self.world
+            .active_bodies()
+            .filter(|(_, b)| b.is_dynamic() && !b.is_sleeping())
+            .count()
+    }
+
+    pub fn pickup_prefab_count(&self) -> usize {
+        self.prototypes.len()
+    }
+
+    pub fn shared_mesh_count(&self) -> usize {
+        self.shapes.mesh_count()
+    }
+
+    pub fn skipped_shape_count(&self) -> usize {
+        self.skipped_shapes
+    }
+
+    pub fn enable_profiling(&mut self) {
+        self.world.physics_pipeline.counters.enable();
+    }
+
+    pub fn last_step_costs(&self) -> (Duration, Duration) {
+        let stats = &self.world.physics_pipeline.counters.stages;
+        (
+            stats.collision_detection_time.time(),
+            stats.solver_time.time(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::Affine;
+    use crate::{Placement, Shape};
+
+    const ASSET: u32 = 123;
+    const ID: u32 = 456;
+    const GROUP: u32 = 7;
+    const CHAMBER: u32 = 8;
+    const STEP: f64 = 0.02;
+    const ROTATION: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+    const DEFAULT: u8 = 0;
+    const PICKUP: u8 = 1;
+    const MASK: u32 = 1 << PICKUP;
+
+    fn cuboid(at: Vec3, size: Vec3, group: u32, trigger: bool) -> Placement {
+        (
+            Shape::Box,
+            crate::data::box_transform(&Affine::IDENTITY, at, size),
+            DEFAULT,
+            trigger,
+            group,
+            0,
+        )
+    }
+
+    fn world() -> PhysicsWorld {
+        let layers = Layers {
+            names: vec!["Default".into(), "Item".into()],
+            collision_matrix: vec![MASK, 1 << DEFAULT],
+        };
+        let mut map = PhysicsWorld::new(
+            layers,
+            vec![],
+            vec![
+                cuboid([0.0, -0.5, 0.0], [8.0, 1.0, 8.0], GROUP, false),
+                cuboid([2.0, 1.0, 0.0], [0.25, 2.0, 8.0], 0, false),
+                cuboid([0.0, 0.75, 0.0], [8.0, 0.1, 8.0], 0, true),
+            ],
+        );
+        map.add_body(
+            CHAMBER,
+            vec![cuboid([0.0, -0.5, 0.0], [4.0, 1.0, 4.0], 0, false)],
+        );
+        assert!(map.set_body_pose(CHAMBER, [12.0, 0.0, 0.0], ROTATION));
+        let ball = (
+            Shape::Sphere {
+                center: [0.0; 3],
+                radius: 0.2,
+            },
+            Affine::IDENTITY,
+            PICKUP,
+            false,
+            0,
+            0,
+        );
+        let spec = RigidBodyData {
+            mass: 2.0,
+            rotation: ROTATION,
+            linear_damping: 0.0,
+            angular_damping: 0.05,
+            gravity: true,
+            kinematic: false,
+            constraints: 0,
+            center_of_mass: None,
+            inertia: None,
+        };
+        let data = DynamicsData {
+            gravity: [0.0, -9.81, 0.0],
+            fixed_step: STEP,
+            pickups: HashMap::new(),
+            variants: HashMap::new(),
+            contact_settings: None,
+        };
+        attach(&mut map, data, spec, ball);
+        map
+    }
+
+    fn attach(map: &mut PhysicsWorld, data: DynamicsData, spec: RigidBodyData, ball: Placement) {
+        map.dynamics = Some(Box::new(
+            Dynamics::from_map(
+                map,
+                &data,
+                vec![((ASSET, None), spec, vec![ball.into()])],
+                Vec::new(),
+            )
+            .unwrap(),
+        ));
+    }
+
+    fn advance(map: &mut PhysicsWorld, ticks: usize) -> bool {
+        let mut updated = Vec::new();
+        let mut sent_sleep = false;
+        for _ in 0..ticks {
+            map.dynamics_mut().unwrap().advance(STEP, &mut updated);
+            sent_sleep |= updated
+                .iter()
+                .any(|&(id, motion)| id == ID && motion.sleeping);
+        }
+        sent_sleep
+    }
+
+    #[test]
+    fn sleeps_remains_queryable_wakes_and_removes_all_handles() {
+        let mut map = world();
+        let sim = map.dynamics_mut().unwrap();
+        let fixed_count = sim.collider_count();
+        assert!(sim.spawn(
+            ID,
+            ASSET,
+            Motion::at([0.0, 1.5, 0.0], ROTATION),
+            None,
+            false
+        ));
+        assert!(advance(&mut map, 240));
+        let sim = map.dynamics_mut().unwrap();
+        let resting = sim.motion(ID).unwrap();
+        assert!(resting.sleeping);
+        assert!((resting.position[1] - 0.2).abs() < 0.02, "{resting:?}");
+        let mut found = Vec::new();
+        sim.overlap_sphere(resting.position, 0.3, MASK, |id, _, _, _| found.push(id));
+        assert_eq!(found, [ID]);
+        assert!(sim.apply_impulse(ID, [0.0, 4.0, 0.0]));
+        advance(&mut map, 10);
+        let sim = map.dynamics_mut().unwrap();
+        assert!(sim.motion(ID).unwrap().position[1] > resting.position[1] + 0.1);
+        assert!(sim.remove(ID));
+        assert_eq!(sim.body_count(), 0);
+        assert_eq!(sim.collider_count(), fixed_count);
+        assert_eq!(sim.motion(ID), None);
+        sim.overlap_sphere(resting.position, 2.0, MASK, |_, _, _, _| {
+            panic!("removed collider")
+        });
+    }
+
+    #[test]
+    fn wall_contact_and_disabling_support() {
+        let mut map = world();
+        let mut body = Motion::at([0.0, 1.0, 0.0], ROTATION);
+        body.velocity = [30.0, 0.0, 0.0];
+        assert!(
+            map.dynamics_mut()
+                .unwrap()
+                .spawn(ID, ASSET, body, None, true)
+        );
+        advance(&mut map, 240);
+        let before = map.dynamics().unwrap().motion(ID).unwrap();
+        assert!(before.position[0] < 1.9, "{before:?}");
+        map.set_group_enabled(GROUP, false);
+        advance(&mut map, 25);
+        let after = map.dynamics().unwrap().motion(ID).unwrap();
+        assert!(after.position[1] < -0.5, "{after:?}");
+    }
+
+    #[test]
+    fn moving_chamber_carries_a_sleeping_pickup() {
+        let mut map = world();
+        assert!(map.dynamics_mut().unwrap().spawn(
+            ID,
+            ASSET,
+            Motion::at([12.0, 0.8, 0.0], ROTATION),
+            None,
+            false,
+        ));
+        assert!(advance(&mut map, 240));
+        for tick in 1..=50 {
+            map.set_body_pose(CHAMBER, [12.0, tick as f32 * 0.025, 0.0], ROTATION);
+            advance(&mut map, 1);
+        }
+        let after = map.dynamics().unwrap().motion(ID).unwrap();
+        assert!((after.position[1] - 1.45).abs() < 0.1, "{after:?}");
+    }
+
+    #[test]
+    fn chamber_samples_constant_velocity_between_game_frames() {
+        let mut map = world();
+        assert!(map.dynamics_mut().unwrap().spawn(
+            ID,
+            ASSET,
+            Motion::at([0.0, 1.5, 0.0], ROTATION),
+            None,
+            false,
+        ));
+        let mut updates = Vec::new();
+        let mut elapsed = 0.0;
+        let mut ticks = 0;
+        for frame_dt in [1.0 / 60.0, 1.0 / 75.0, 1.0 / 45.0]
+            .into_iter()
+            .cycle()
+            .take(40)
+        {
+            elapsed += frame_dt;
+            map.set_body_pose(CHAMBER, [12.0, elapsed as f32, 0.0], ROTATION);
+            let sim = map.dynamics_mut().unwrap();
+            sim.advance(frame_dt, &mut updates);
+            ticks = (ticks..)
+                .take_while(|&n| (n + 1) as f64 * STEP <= elapsed + 1e-8)
+                .last()
+                .map_or(ticks, |tick| tick + 1);
+            let y = sim.world.bodies[sim.chambers[&CHAMBER].body]
+                .translation()
+                .y;
+            assert!(
+                (y - ticks as f32 * STEP as f32).abs() < 1e-5,
+                "frame {elapsed}: {y}"
+            );
+        }
+    }
+
+    #[test]
+    fn maps_fixed_step_velocity_decay_for_both_damping_axes() {
+        let mut map = world();
+        let sim = map.dynamics_mut().unwrap();
+        sim.contacts.bounce_threshold = Some(2.0);
+        let spec = &mut sim.prototypes.get_mut(&(ASSET, None)).unwrap().body;
+        spec.gravity = false;
+        spec.linear_damping = 1.0;
+        spec.angular_damping = 3.0;
+        let mut start = Motion::at([0.0, 10.0, 0.0], ROTATION);
+        start.velocity = [2.0, 0.0, 0.0];
+        start.angular_velocity = [0.0, 3.0, 0.0];
+        assert!(sim.spawn(ID, ASSET, start, None, false));
+        sim.advance(STEP, &mut Vec::new());
+        let motion = sim.motion(ID).unwrap();
+        assert!((motion.velocity[0] - 2.0 * (1.0 - STEP as f32)).abs() < 1e-6);
+        assert!((motion.angular_velocity[1] - 3.0 * (1.0 - 3.0 * STEP as f32)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn preserves_mass_and_throw_center_across_recreation_and_impulses() {
+        let mut map = world();
+        let sim = map.dynamics_mut().unwrap();
+        let proto = sim.prototypes.get_mut(&(ASSET, None)).unwrap();
+        proto.body.center_of_mass = Some([0.0, 0.15, 0.0]);
+        proto.body.inertia = Some(Inertia {
+            principal: [0.4, 0.5, 0.6],
+            rotation: ROTATION,
+        });
+        let start = Motion::at([0.0, 1.0, 0.0], ROTATION);
+        assert!(sim.spawn(ID, ASSET, start, Some(2.0), false));
+        let body = &sim.world.bodies[sim.items[&ID]];
+        assert_eq!(body.mass_properties().local_mprops.local_com.y, 0.15);
+        assert!((body.mass_properties().local_mprops.principal_inertia().y - 0.5).abs() < 1e-6);
+        assert!(sim.apply_impulse(ID, [4.0, 0.0, 0.0]));
+        assert!((sim.motion(ID).unwrap().velocity[0] - 2.0).abs() < 1e-5);
+        assert!(sim.remove(ID));
+        assert!(sim.spawn_thrown_projectile(ID, ASSET, start, 8.0));
+        assert_eq!(
+            sim.world.bodies[sim.items[&ID]].center_of_mass().to_array(),
+            start.position
+        );
+        for _ in 0..2 {
+            let body = sim.dynamic_body_mut(ID).unwrap();
+            body.sleep();
+            assert!(sim.apply_impulse(ID, [4.0, 0.0, 0.0]));
+            let motion = sim.motion(ID).unwrap();
+            assert!(!motion.sleeping);
+            assert!((motion.velocity[0] - 0.5).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn a_pickup_can_settle_and_wake_after_two_blast_style_impulses() {
+        let mut map = world();
+        assert!(map.dynamics_mut().unwrap().spawn(
+            ID,
+            ASSET,
+            Motion::at([0.0, 1.5, 0.0], ROTATION),
+            None,
+            false,
+        ));
+        for _ in 0..2 {
+            advance(&mut map, 200);
+            let sim = map.dynamics_mut().unwrap();
+            let rest = sim.motion(ID).unwrap();
+            assert!(rest.sleeping);
+            assert!(sim.apply_velocity_change_at_point(ID, [0.0, 2.0, 0.0], rest.position));
+            let moving = sim.motion(ID).unwrap();
+            assert!(!moving.sleeping && moving.velocity[1] > 1.9);
+        }
+    }
+
+    #[test]
+    fn suppresses_small_bounces_and_preserves_large_rebounds() {
+        let mut map = world();
+        let sim = map.dynamics_mut().unwrap();
+        sim.contacts.bounce_threshold = Some(2.0);
+        let part = &mut sim.prototypes.get_mut(&(ASSET, None)).unwrap().parts[0];
+        part.builder = part
+            .builder
+            .clone()
+            .restitution(1.0)
+            .restitution_combine_rule(r::CoefficientCombineRule::Max)
+            .active_hooks(r::ActiveHooks::MODIFY_SOLVER_CONTACTS);
+        let mut samples = Vec::new();
+        for (id, start_y) in [(ID, 0.25), (ID + 1, 1.25)] {
+            assert!(sim.spawn(
+                id,
+                ASSET,
+                Motion::at([f32::from((id != ID) as u8), start_y, 0.0], ROTATION),
+                None,
+                false
+            ));
+        }
+        let mut rebound = [0.0_f32; 2];
+        for _ in 0..65 {
+            sim.advance(STEP, &mut samples);
+            for (i, speed) in rebound.iter_mut().enumerate() {
+                *speed = speed.max(sim.motion(ID + i as u32).unwrap().velocity[1]);
+            }
+        }
+        assert!(rebound[0] < 0.2 && rebound[1] > 2.0, "{rebound:?}");
+    }
+
+    fn slide_samples(static_friction: f32, improved_patch_friction: bool) -> Vec<[f32; 2]> {
+        // Matches the controlled fixture in SLOracle.PhysicsProbe.
+        let mut map = world();
+        let old = map.dynamics.take().unwrap();
+        let mut spec = old.prototypes[&(ASSET, None)].body;
+        const FREEZE_ROTATION: u8 = 0b0111_0000; // UnityEngine.RigidbodyConstraints.FreezeRotation.
+        spec.constraints = FREEZE_ROTATION;
+        let material = Material {
+            friction: 0.2,
+            static_friction: Some(static_friction),
+            ..Default::default()
+        };
+        let mut slider = ColliderPlacement::from(cuboid([0.0; 3], [0.4; 3], 0, false));
+        slider.geometry.2 = PICKUP;
+        slider.material = material;
+        let mut floors = Vec::new();
+        let mut starts = Vec::new();
+        for (z, degrees) in [(12.0, 0.0_f32), (-12.0, 25.0)] {
+            let rotation = r::Rotation::from_rotation_z(degrees.to_radians());
+            let origin = r::Vector::new(0.0, 0.0, z);
+            let normal = rotation * r::Vector::Y;
+            let center = origin - normal * 0.5;
+            let floor = cuboid([0.0; 3], [20.0, 1.0, 4.0], 0, false);
+            let mut placement = ColliderPlacement::from(floor);
+            placement.geometry.1 =
+                Affine::from_pose(center.to_array(), rotation.to_array()).then(&floor.1);
+            placement.material = material;
+            floors.push(placement);
+            starts.push(Motion::at(
+                (origin + normal * 0.2).to_array(),
+                rotation.to_array(),
+            ));
+        }
+        let map = PhysicsWorld::from_placements(map.layers, vec![], floors);
+        let data = DynamicsData {
+            gravity: old.world.gravity.to_array(),
+            fixed_step: STEP,
+            pickups: HashMap::new(),
+            variants: HashMap::new(),
+            contact_settings: Some(crate::data::ContactSettings {
+                bounce_threshold: 2.0,
+                contact_offset: 0.01,
+                max_depenetration_velocity: 10.0,
+                max_angular_speed: 7.0,
+                sleep_energy_threshold: 0.005,
+                solver_iterations: 6,
+                solver_velocity_iterations: 1,
+                friction_type: Some(0),
+                improved_patch_friction,
+            }),
+        };
+        let mut sim = Dynamics::from_map(
+            &map,
+            &data,
+            vec![((ASSET, None), spec, vec![slider])],
+            vec![],
+        )
+        .unwrap();
+        for (i, start) in starts.iter().enumerate() {
+            assert!(sim.spawn(ID + i as u32, ASSET, *start, Some(1.0), false));
+        }
+        let mut updates = Vec::new();
+        (0..=240)
+            .map(|tick| {
+                let positions = std::array::from_fn(|i| {
+                    sim.motion(ID + i as u32).unwrap().position[0] - starts[i].position[0]
+                });
+                if tick == 20 {
+                    assert!(sim.apply_velocity_change(ID, [2.0, 0.0, 0.0]));
+                }
+                sim.advance(STEP, &mut updates);
+                positions
+            })
+            .collect()
+    }
+
+    #[test]
+    fn static_grip_holds_on_slope_while_kinetic_friction_slows_sliding() {
+        let grip = slide_samples(0.8, false);
+        let kinetic_only = slide_samples(0.2, false);
+        assert!(grip[65][1].abs() < 0.02, "{:?}", grip[65]);
+        assert!(kinetic_only[65][1] < -0.3, "{:?}", kinetic_only[65]);
+        assert!(grip[50][0] > 0.4 && (grip[200][0] - grip[210][0]).abs() < 0.01);
+    }
+
+    #[test]
+    fn compares_sliding_and_grip_with_official_server() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/research/physics/sliding.json");
+        if !path.exists() {
+            return;
+        }
+        let reference: Vec<[f32; 2]> =
+            serde_json::from_reader(std::fs::File::open(path).unwrap()).unwrap();
+        let measured = slide_samples(0.8, false);
+        let native = slide_samples(0.8, true);
+        assert_eq!(reference.len(), measured.len());
+        for tick in [20, 35, 50, 65, 150, 240] {
+            let slope = reference[tick][1] - reference[0][1];
+            assert!(
+                (measured[tick][1] - slope).abs() < 0.05,
+                "slope tick {tick}: {:?}, {:?}",
+                measured[tick],
+                reference[tick]
+            );
+            assert!(
+                (measured[tick][0] - reference[tick][0]).abs() < 0.12,
+                "slide tick {tick}: {:?}, {:?}",
+                measured[tick],
+                reference[tick]
+            );
+        }
+        eprintln!(
+            "horizontal travel at tick 240: PhysX {:.4} m, Rapier native {:.4} m, adapted {:.4} m",
+            reference[240][0], native[240][0], measured[240][0],
+        );
+        assert!(
+            (measured[240][0] - reference[240][0]).abs()
+                < (native[240][0] - reference[240][0]).abs()
+        );
+    }
+
+    #[test]
+    fn pickup_collisions_transfer_momentum_and_rotation_settles() {
+        let mut map = world();
+        let old = map.dynamics.take().unwrap();
+        map.layers.collision_matrix[PICKUP as usize] |= MASK;
+        let mut spec = old.prototypes[&(ASSET, None)].body;
+        spec.gravity = false;
+        let ball = (
+            Shape::Sphere {
+                center: [0.0; 3],
+                radius: 0.2,
+            },
+            Affine::IDENTITY,
+            PICKUP,
+            false,
+            0,
+            0,
+        );
+        let data = DynamicsData {
+            gravity: old.world.gravity.to_array(),
+            fixed_step: STEP,
+            pickups: HashMap::new(),
+            variants: HashMap::new(),
+            contact_settings: None,
+        };
+        attach(&mut map, data.clone(), spec, ball);
+        let sim = map.dynamics_mut().unwrap();
+        let mut first = Motion::at([-0.5, 1.5, 0.0], ROTATION);
+        first.velocity = [2.0, 0.0, 0.0];
+        assert!(sim.spawn(ID, ASSET, first, None, false));
+        assert!(sim.spawn(
+            ID + 1,
+            ASSET,
+            Motion::at([0.5, 1.5, 0.0], ROTATION),
+            None,
+            false
+        ));
+        advance(&mut map, 24);
+        let sim = map.dynamics().unwrap();
+        assert!(sim.motion(ID + 1).unwrap().velocity[0] > 0.5);
+        assert!(sim.motion(ID).unwrap().velocity[0] < 1.5);
+
+        spec.gravity = true;
+        let mut part = cuboid([0.0; 3], [0.3, 0.25, 0.15], 0, false);
+        part.2 = PICKUP;
+        attach(&mut map, data, spec, part);
+        let mut start = Motion::at([0.0, 0.6, 0.0], ROTATION);
+        start.angular_velocity = [0.0, 0.0, 4.0];
+        assert!(
+            map.dynamics_mut()
+                .unwrap()
+                .spawn(ID, ASSET, start, None, false)
+        );
+        advance(&mut map, 10);
+        assert_ne!(
+            map.dynamics().unwrap().motion(ID).unwrap().rotation,
+            ROTATION
+        );
+        assert!(advance(&mut map, 400));
+        let rest = map.dynamics().unwrap().motion(ID).unwrap();
+        assert!(
+            rest.sleeping && rest.angular_velocity == [0.0; 3],
+            "{rest:?}"
+        );
+    }
+
+    #[test]
+    fn fixed_step_accumulates_idle_time_and_bounds_catchup() {
+        let mut map = world();
+        let sim = map.dynamics_mut().unwrap();
+        let initial = Motion::at([0.0, 1.5, 0.0], ROTATION);
+        assert!(sim.spawn(ID, ASSET, initial, None, false));
+        let mut updated = Vec::new();
+        sim.advance(STEP * 0.5, &mut updated);
+        assert!(updated.is_empty());
+        assert_eq!(sim.motion(ID), Some(initial));
+        sim.advance(STEP * 0.5, &mut updated);
+        assert_eq!(updated.len(), 1);
+        sim.advance(5.0, &mut updated);
+        let motion = sim.motion(ID).unwrap();
+        let expected = -9.81 * (MAX_STEPS_PER_UPDATE + 1) as f32 * STEP as f32;
+        assert!((motion.velocity[1] - expected).abs() < 1e-5, "{motion:?}");
+    }
+
+    #[test]
+    fn reflected_mesh_uses_the_same_front_face_as_bvh_queries() {
+        let layers = Layers {
+            names: vec!["Default".into(), "Item".into()],
+            collision_matrix: vec![MASK, 1 << DEFAULT],
+        };
+        let ground = TriangleMesh::new(
+            vec![
+                [-2.0, 0.0, -2.0],
+                [-2.0, 0.0, 2.0],
+                [2.0, 0.0, -2.0],
+                [2.0, 0.0, 2.0],
+            ],
+            vec![[0, 1, 2], [1, 3, 2]],
+        );
+        let transform = Affine([
+            [-1.5, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 0.75, 0.0],
+        ]);
+        let mut map = PhysicsWorld::new(
+            layers,
+            vec![ground],
+            vec![(Shape::Mesh(0), transform, DEFAULT, false, 0, 0)],
+        );
+        assert!(
+            map.raycast([0.0, 1.0, 0.0], [0.0, -1.0, 0.0], 2.0, 1 << DEFAULT)
+                .is_some()
+        );
+        assert!(
+            map.raycast([0.0, -1.0, 0.0], [0.0, 1.0, 0.0], 2.0, 1 << DEFAULT)
+                .is_none()
+        );
+        let data = DynamicsData {
+            gravity: [0.0, -9.81, 0.0],
+            fixed_step: STEP,
+            pickups: HashMap::new(),
+            variants: HashMap::new(),
+            contact_settings: None,
+        };
+        let spec = RigidBodyData {
+            mass: 2.0,
+            rotation: ROTATION,
+            linear_damping: 0.0,
+            angular_damping: 0.05,
+            gravity: true,
+            kinematic: false,
+            constraints: 0,
+            center_of_mass: None,
+            inertia: None,
+        };
+        let ball = (
+            Shape::Sphere {
+                center: [0.0; 3],
+                radius: 0.2,
+            },
+            Affine::IDENTITY,
+            PICKUP,
+            false,
+            0,
+            0,
+        );
+        attach(&mut map, data, spec, ball);
+        let mut from_below = Motion::at([0.0, -0.7, 0.0], ROTATION);
+        from_below.velocity = [0.0, 6.0, 0.0];
+        assert!(
+            map.dynamics_mut()
+                .unwrap()
+                .spawn(ID, ASSET, from_below, None, false)
+        );
+        advance(&mut map, 15);
+        let above = map.dynamics().unwrap().motion(ID).unwrap();
+        assert!(above.position[1] > 0.25, "{above:?}");
+        advance(&mut map, 240);
+        let supported = map.dynamics().unwrap().motion(ID).unwrap();
+        assert!((supported.position[1] - 0.2).abs() < 0.02, "{supported:?}");
+    }
+
+    #[test]
+    fn compares_drop_rest_and_wake_with_the_official_server() {
+        #[derive(Deserialize)]
+        struct Probe {
+            fixed_step: f64,
+            samples: Vec<Sample>,
+        }
+        #[derive(Deserialize)]
+        struct Sample {
+            height: f32,
+            sleeping: bool,
+        }
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/research/physics/physics.json");
+        if !path.exists() {
+            return;
+        }
+        let oracle: Probe = serde_json::from_reader(std::fs::File::open(path).unwrap()).unwrap();
+        assert!(
+            (oracle.fixed_step - STEP).abs() < 1e-6,
+            "record with idle mode disabled"
+        );
+        assert_eq!(oracle.samples.len(), 241);
+        let mut map = world();
+        let sim = map.dynamics_mut().unwrap();
+        assert!(sim.spawn(
+            ID,
+            ASSET,
+            Motion::at([0.0, 1.5, 0.0], ROTATION),
+            None,
+            false
+        ));
+        let mut updated = Vec::new();
+        for (tick, sample) in oracle.samples.iter().enumerate() {
+            let motion = sim.motion(ID).unwrap();
+            if matches!(tick, 8 | 16 | 80 | 200 | 210 | 220 | 240) {
+                assert!(
+                    (motion.position[1] - sample.height).abs() < 0.055,
+                    "tick {tick}: Rapier {}, PhysX {}",
+                    motion.position[1],
+                    sample.height
+                );
+            }
+            if matches!(tick, 200 | 210) {
+                assert_eq!(motion.sleeping, sample.sleeping, "tick {tick}");
+            }
+            if tick == 200 {
+                assert!(sim.apply_impulse(ID, [0.0, 4.0, 0.0]));
+            }
+            sim.advance(STEP, &mut updated);
+        }
+    }
+}

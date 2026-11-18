@@ -402,6 +402,10 @@ impl Firearms {
         self.instances.iter().map(|(s, f)| (*s, f.code)).collect()
     }
 
+    pub(crate) fn attachment_code(&self, serial: u16) -> Option<u32> {
+        self.instances.get(&serial).map(|firearm| firearm.code)
+    }
+
     /// The new-player sync of every firearm (`ServerOnPlayerConnected`).
     pub fn new_player_sync(&self) -> Vec<(u16, i32, Vec<u8>)> {
         let mut out = Vec::new();

@@ -23,7 +23,7 @@ emulates it.
 |---|---|
 | `crates/` | Rust workspace (see PLAN.md §3.2). Implemented so far: `litenet` (LiteNetLib transport, interoperable with the game's), `sl-auth` (preauthentication, Central Server token key, player authentication, encrypted channel), `sl-crypto` (ECDSA, ECDH and AES-GCM as the game's BouncyCastle code), `mirror-proto` (Mirror serialization, batching, message ids), `sl-net` (Mirror server over the LiteNetLib host), `sl-world` (item templates), `sl-mapgen` (facility layout: rooms, their networked objects and room connectors, matching the official server), `sl-physics` (the collision world of rooms and connectors with `Physics`-style raycasts, linecasts, sphere casts and overlaps by layer mask; door panels follow door states) |
 | `tools/schema-extract` | C#/Mono.Cecil: game DLLs → `data/schema/schema.json` (messages, ids, SyncVars, RPC hashes, enums) |
-| `tools/asset-extract` | Python/UnityPy: game assets → `data/world/` (scene identities, network prefabs, rooms, `mapgen.json` with atlases and generator settings, `items.json` with item templates, `colliders.json` with the colliders of rooms and room connectors (meshes, primitives, the surface terrain, layers and the collision matrix; `extract.py ... colliders` redoes it with mapgen.json), `identities.json` with the NetworkBehaviours and serialized SyncVar values of every networked object; `extract.py ... identities` runs only that step) |
+| `tools/asset-extract` | Python/UnityPy: game assets → `data/world/`. This includes network templates in `identities.json`, item templates in `items.json`, and Facility geometry, pickup shapes, rigid-body settings and the layer collision matrix in `colliders.json`. The `colliders` target refreshes the matching `mapgen.json` as well. |
 | `tools/oracle-plugin` | LabApi plugin for the **official** server: dumps generated maps and the item templates for differential tests |
 | `tools/litenet-harness` | Runs pieces of the game's own code (LiteNetLib, cryptography, NetDataWriter, Mirror serialization) as references for `litenet`, `sl-crypto`, `sl-auth` and `mirror-proto` |
 | `tools/random-vectors` | Generates `System.Random` reference vectors from the real .NET runtime |
@@ -48,7 +48,7 @@ tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/
 ## Running the server
 
 Idle mode uses a separate simulation clock for door cooldowns, AHP, regeneration, effects,
-generator progress and grenade integration. Transport, authentication and network-clock deadlines
+generator progress and rigid-body physics. Transport, authentication and network-clock deadlines
 (including grenade fuses) continue in real time.
 
 On Windows, after building and generating the local data, double-click `start.cmd`.
@@ -141,9 +141,19 @@ floor doors while travelling, with positions inside the chamber relative to it. 
 unlocks (and opens) 25 s into the round.
 LCZ airlocks initialize with one leaf open and switch both leaves when either door is used.
 Floor pickups are network-spawned from the item distributor with their type, serial and pose.
-Their initial physics SyncList includes the waypoint-relative pose and velocities, so the
-client can deserialize the pickup before reading its item information. This fixes the empty
-physics payload errors seen in client logs; dynamic pickup contacts remain unfinished.
+One Rapier world simulates distributed, dropped and thrown pickups using their extracted
+colliders, including firearm world models and installed attachments. Its contact geometry
+includes Facility solids, closed door panels, breakable windows and moving elevator chambers.
+Sleeping pickups stay in the world and wake on contact or impulse. The initial physics
+SyncList, active physics RPC and sleeping SyncList use the game's waypoint-relative pose and
+velocity encoding. Search, inventory and despawn continue to use the pickup's existing net id.
+Elevator pickups follow the cabin waypoint's frame at each fixed step, including the transfer
+between shafts. Set `SLRUSTED_PHYSICS_TRACE=<net-id>` and `SLRUSTED_ELEVATOR_TRACE=1` for
+per-step elevator contacts and the matching network trace.
+Regenerate `data/world/colliders.json` with `extract.py ... colliders` to enable this backend.
+The command also refreshes its matching `mapgen.json`. The [physics benchmark](docs/physics-benchmark.md)
+covers the cost of map loading, contact solving and replication. The [physics tuning report](docs/physics-tuning.md)
+describes the PhysX sliding comparison and the optional per-item server and Mirror trace.
 Humans can search and collect ordinary floor items (keycards, medical items, radios, grenades,
 items without a category) and every firearm with an extracted template (only the automatic ones
 act, as described above): the server validates distance and inventory capacity, reserves
@@ -161,10 +171,13 @@ movement speed and stacks up to four intensities, ticking damage over the extrac
 values and the movement state; Anti-SCP-207 heals over its own stacks and grows the artificial
 health once the health is full. Mixing the two colas disables the fresh drink and explodes the
 drinker after 1.05 s. Medicines clear the grenade effects they cure in SCP:SL.
-HE and flashbangs use the server-timed pin, weak/full throw and cancel protocol. The server
-replicates the projectile pose and fuse, checks walls and closed doors, and applies HE damage or
-flash effects; the blast also breaks windows and damages doors. Flight uses a swept sphere
-against map colliders.
+HE and flashbangs use the server-timed pin, weak/full throw and cancel protocol. The same
+Rapier world handles their contacts, bounce and rotation, with CCD enabled for fast throws.
+The server replicates the projectile pose and fuse. HE damage checks cover, breaks windows,
+damages doors and applies impulses to exposed rigid bodies in the extracted detection mask.
+Older collider exports keep the legacy grenade flight path. SCP-018's module switch and
+SCP-2176's collision-driven gameplay remain incomplete. Per-item PhysX trajectories and
+pickup/throw behavior in the graphical client still need acceptance testing.
 Supported firearms keep one state by serial on the ground and in inventories: attachment code,
 magazine, chambered rounds and action flags. Pickup does not refill or recreate the weapon;
 late joiners receive the same state for ground and owned firearms. Map firearms start with a
@@ -280,7 +293,8 @@ keyframe tools are client-side, and the role re-sends inside the position messag
 The `[idle]` settings reduce gameplay updates on an empty server, with native inactivity and
 preauth grace periods; transport and authentication keep polling. Normal updates follow
 `network.tickrate`. Unity's idle `timeScale = 0.01` is applied through the simulation clock
-described under "Running the server"; full Unity physics is not emulated.
+described under "Running the server". Rapier uses the extracted fixed timestep and caps
+catch-up at four steps per gameplay update.
 
 When the round ends, the server sends the summary and reloads the Facility over the same UDP
 connection. `gameplay.auto_round_restart_time` controls the summary countdown.
@@ -406,7 +420,9 @@ Tests that need locally generated data are skipped when it is absent:
 - `sl-game` spawns the structures and locker contents of a generated facility, opens an SCP
   pedestal only with a keycard holding its permissions (unlocking its item), opens a wall medkit
   empty-handed and spawns what waits for named doors when they open.
-- `sl-game` sends an elevator of a generated facility to the next floor and back to ready.
+- `sl-game` repeats a generated surface elevator ride in both directions at 24, 60 and 120 Hz.
+  It checks two weapons, medkits dropped in transit, and the HE fuse and effect packet after a
+  wall impact and shaft transfer.
 - `sl-game` builds the collision world of a generated facility: floors under the spawnpoints,
   walls around them, door panels, and SCP-173 finding teleport destinations.
 - `sl-game` puts the distributor's structures and an elevator chamber body in the collision

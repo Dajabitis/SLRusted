@@ -1,0 +1,879 @@
+//! Items and grenades inside an elevator chamber of a generated facility: mixed masses through
+//! acceleration, travel, the shaft transfer and the stop, and grenade throws before, during and
+//! after that transfer. Needs the extracted data (skipped otherwise).
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use mirror_proto::{
+    Message, NetworkReader, NetworkWriter, function_hash, message_id, unbatch, unpack,
+};
+use rand::{SeedableRng, rngs::StdRng};
+use sl_game::collision::{ELEVATOR_OWNER, Extras, build_collisions};
+use sl_game::doors::Doors;
+use sl_game::elevators::{ElevatorData, Elevators, Sequence};
+use sl_game::geometry::{add, length, rotate, sub, yaw_rotation};
+use sl_game::grenades;
+use sl_game::inventory::{Inventories, ItemData, item};
+use sl_game::map::{apply_spawn_state, map_objects};
+use sl_game::player::{PlayerConfig, PlayerFactory};
+use sl_game::players::Players;
+use sl_game::roles::role;
+use sl_game::session::{Session, SessionConfig};
+use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
+use sl_game::waypoints::{RelativePosition, Waypoints};
+use sl_mapgen::pickups::{PickupSource, SpawnedPickup};
+use sl_mapgen::{MapGenData, MapGenerator};
+use sl_net::world::World;
+use sl_net::{ConnectionId, MirrorServer, ServerConfig};
+use sl_physics::Filter;
+use sl_physics::data::ColliderFile;
+use sl_physics::dynamics::Motion;
+use sl_proto::ObjectTemplate;
+
+const THROWER: ConnectionId = 1;
+/// `EffectGrenade._fuseTime` of `HegProjectile` in the extracted 14.2.9 prefabs.
+const HE_FUSE: f64 = 3.5;
+
+/// A generated facility with cabin 0, a ready server, one player and the fixture templates.
+struct Fixture {
+    world: World,
+    server: MirrorServer,
+    doors: Doors,
+    players: Players,
+    session: Session,
+    /// Height of the cabin floor above the chamber origin.
+    floor_height: f32,
+    /// The `ElevatorWaypoint` id of cabin 0.
+    chamber_waypoint: u8,
+    /// `HegProjectile`, as the server instantiates it.
+    heg_template: ObjectTemplate,
+    heg_asset: u32,
+    weights: HashMap<i32, f32>,
+    /// Effect messages decoded off the wire: `(GrenadeType, position)`.
+    blasts: Vec<(u8, RelativePosition)>,
+    /// Pickup physics RPCs decoded off the wire: `(net id, position)`.
+    physics_rpcs: Vec<(u32, RelativePosition)>,
+    /// Height of the player above the chamber origin: 1 m in the cabin, 25 m while a fuse runs.
+    stand: f32,
+    t: f64,
+}
+
+impl Fixture {
+    fn new(kinds: &[i32]) -> Option<Self> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let paths = [
+            root.join("schema/schema.json"),
+            root.join("world/identities.json"),
+            root.join("world/mapgen.json"),
+            root.join("world/elevators.json"),
+            root.join("world/colliders.json"),
+            root.join("world/items.json"),
+            root.join("world/roles.json"),
+        ];
+        if paths.iter().any(|p| !p.exists()) {
+            eprintln!("skipped: extracted data missing");
+            return None;
+        }
+        let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
+        let templates = sl_proto::Templates::load(&schema, &paths[1]).unwrap();
+        let facility = MapGenerator::new(&MapGenData::load(&paths[2]).unwrap())
+            .unwrap()
+            .generate(12345);
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let mut world = World::new();
+        let (mut map, _) = map_objects(&facility, &templates);
+        let mut clock = 0;
+        apply_spawn_state(&schema, &mut map, &mut clock).unwrap();
+        let mut doors = Doors::new(schema.clone());
+        let mut elevators = Elevators::new(ElevatorData::load(&paths[3]).unwrap());
+        let mut anchors = Vec::new();
+        let mut owners = std::collections::HashMap::new();
+        for o in map {
+            let (t, p, r) = (o.template.clone(), o.world_position, o.world_rotation);
+            let net_id = world.spawn(&mut server, o.object, None, 0.0);
+            owners.insert((o.instance, o.path), net_id);
+            doors.add(net_id, &t, p, r);
+            elevators.add_door(net_id, &t, p, r);
+            if t.net_id_waypoint {
+                anchors.push((net_id, p));
+            }
+        }
+        let mut waypoints = Waypoints::from_net_ids(anchors);
+        let mut rng = StdRng::seed_from_u64(7);
+        let warnings =
+            elevators.spawn_chambers(&schema, &templates, &mut world, &mut server, &mut rng, 0.0);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        elevators.update(&mut world, &mut doors, &mut waypoints, 0.0);
+        doors.take_changed(&world);
+
+        let collider_data = ColliderFile::load(&paths[4]).unwrap();
+        let (physics, missing) = build_collisions(
+            &collider_data,
+            &facility,
+            &owners,
+            Extras {
+                chambers: &elevators.chamber_prefabs(),
+                ..Extras::default()
+            },
+        )
+        .unwrap();
+        assert!(missing.is_empty(), "{missing:?}");
+
+        let roles: Vec<HumanRoleData> =
+            serde_json::from_reader(std::fs::File::open(&paths[6]).unwrap()).unwrap();
+        let items_json = std::fs::read_to_string(&paths[5]).unwrap();
+        let item_db = sl_world::ItemDatabase::load(&paths[5], &paths[0]).unwrap();
+        let available = item_db.available(0);
+        let mut session = Session::new(
+            SessionConfig::default(),
+            schema.clone(),
+            RoleSpawnpoints::new(&roles, &facility, &mut rng),
+            waypoints,
+            None,
+            20,
+        );
+        session.set_inventories(Inventories::new(ItemData::parse(&items_json).unwrap()));
+        assert!(session.set_grenade_templates(&templates) >= 2);
+        let mut weights = HashMap::new();
+        for &kind in kinds {
+            let entry = &available[&kind];
+            let asset = entry.pickup.as_ref().and_then(|p| p.asset_id).unwrap();
+            let weight = entry.weight.kg();
+            weights.insert(kind, weight);
+            session.add_pickup_template(kind, templates.prefabs[&asset].clone(), Some(weight));
+        }
+        session.set_elevators(elevators);
+        session.set_physics(physics);
+        session.sync_doors(doors.open_states(&world));
+        let mut players = Players::new(
+            PlayerFactory::new(schema, &templates, PlayerConfig::default(), 0).unwrap(),
+            "salt".into(),
+        );
+        players.spawn_host(&mut world, &mut server, 0.0).unwrap();
+        server.on_connected(THROWER, 0.0);
+        world.on_ready(&mut server, THROWER, 0.0);
+        players
+            .on_add_player(&mut world, &mut server, THROWER, 0.0)
+            .unwrap()
+            .unwrap();
+        session.on_player_added(THROWER);
+        session.set_role(
+            THROWER,
+            role::CLASS_D,
+            &players,
+            &mut world,
+            &mut server,
+            0.0,
+            &mut rng,
+        );
+
+        let heg_asset = templates
+            .prefabs
+            .values()
+            .find(|p| p.object == "HegProjectile")
+            .unwrap()
+            .asset_id;
+        let heg_template = templates.prefabs[&heg_asset].clone();
+        let (_, at) = session.elevators().chamber(0).unwrap();
+        let inside = add(at, [0.0, 1.0, 0.0]);
+        let chamber_waypoint = session.waypoints.relative(inside).waypoint;
+        assert_ne!(chamber_waypoint, 0);
+        assert!(session.waypoints.is_movable(chamber_waypoint));
+        let physics = session.physics().unwrap();
+        let solid = Filter::solid(physics.layers.mask(&["Default"]));
+        let floor = *physics
+            .raycast_all(inside, [0.0, -1.0, 0.0], 1.5, solid)
+            .first()
+            .unwrap();
+        assert_eq!(floor.owner, ELEVATOR_OWNER);
+        let floor_height = floor.point[1] - at[1];
+        assert!(session.teleport(THROWER, inside, &mut server, 0.0));
+        Some(Self {
+            world,
+            server,
+            doors,
+            players,
+            session,
+            floor_height,
+            chamber_waypoint,
+            heg_template,
+            heg_asset,
+            weights,
+            blasts: Vec::new(),
+            physics_rpcs: Vec::new(),
+            stand: 1.0,
+            t: 0.0,
+        })
+    }
+
+    fn chamber(&self) -> [f32; 3] {
+        self.session.elevators().chamber(0).unwrap().1
+    }
+
+    fn sequence(&self) -> Sequence {
+        self.session.elevators().states()[0].1
+    }
+
+    fn level(&self) -> usize {
+        self.session.elevators().states()[0].2
+    }
+
+    /// One game update: the map and the doors, the player, then the physics and the replication.
+    fn step(&mut self, dt: f64) {
+        self.t += dt;
+        let now = self.t;
+        self.session
+            .update_map_with_simulation(&mut self.world, &mut self.doors, now, dt as f32);
+        self.session
+            .sync_doors(self.doors.take_changed(&self.world));
+        // A real client rides with the cabin. Re-teleporting also resets the motor, so a parked
+        // player neither falls nor drifts into the blast.
+        let at = self.chamber();
+        let _ = self.session.teleport(
+            THROWER,
+            add(at, [0.0, self.stand, 0.0]),
+            &mut self.server,
+            now,
+        );
+        self.session.update_with_simulation(
+            &self.players,
+            &mut self.world,
+            &mut self.server,
+            &[],
+            now,
+            now,
+            dt,
+        );
+        self.drain_wire();
+    }
+
+    /// Decodes the effect and pickup physics messages this observer received.
+    fn drain_wire(&mut self) {
+        self.server.flush(self.t);
+        while let Some(tx) = self.server.poll_transmit() {
+            if tx.conn != THROWER {
+                continue;
+            }
+            for packet in unbatch(&tx.data).unwrap().1 {
+                if let Ok(Some(Message::Rpc(call))) = Message::decode(packet)
+                    && call.function_hash == function_hash(grenades::PHYSICS_RPC)
+                    && let Ok(Some(bytes)) = NetworkReader::new(&call.payload).read_bytes_and_size()
+                {
+                    let mut reader = NetworkReader::new(bytes);
+                    let _ = reader.read_u8().unwrap();
+                    let relative = RelativePosition::read(&mut reader).unwrap();
+                    self.physics_rpcs.push((call.net_id, relative));
+                }
+                let Ok((kind, bytes)) = unpack(packet) else {
+                    continue;
+                };
+                if kind == message_id(grenades::EXPLOSION) {
+                    let mut reader = NetworkReader::new(bytes);
+                    let grenade_type = reader.read_u8().unwrap();
+                    let relative = RelativePosition::read(&mut reader).unwrap();
+                    assert_eq!(reader.remaining(), 0);
+                    self.blasts.push((grenade_type, relative));
+                }
+            }
+        }
+    }
+
+    fn state(&self, id: u32) -> Option<(Motion, RelativePosition)> {
+        let motion = self.session.physics()?.dynamics()?.motion(id)?;
+        Some(self.session.waypoints.project_physics(motion))
+    }
+
+    /// World-space motion of a body in the fixed-step frame.
+    fn raw_motion(&self, id: u32) -> Option<Motion> {
+        self.session.physics()?.dynamics()?.motion(id)
+    }
+
+    /// The cabin-local pose of a body.
+    fn local(&self, id: u32) -> [f32; 3] {
+        let (_, relative) = self
+            .state(id)
+            .unwrap_or_else(|| panic!("pickup {id} lost its rigid body"));
+        local_of(relative)
+    }
+
+    /// `TimeGrenade._syncTargetTime` as it goes out in the spawn payload.
+    fn target_time(&self, id: u32) -> Option<f64> {
+        let object = self.world.get(id)?;
+        let index = self
+            .heg_template
+            .behaviours
+            .iter()
+            .position(|b| b.sync_var_index("_syncTargetTime").is_some())?;
+        let behaviour = &self.heg_template.behaviours[index];
+        let variable = behaviour.sync_var_index("_syncTargetTime")?;
+        NetworkReader::new(object.components[index].state().sync_vars.get(variable))
+            .read_f64()
+            .ok()
+    }
+
+    /// `Info` of the projectile as it goes out in the spawn payload.
+    fn info(&self, id: u32) -> Option<(i8, u16, f32, u8)> {
+        let object = self.world.get(id)?;
+        let index = self
+            .heg_template
+            .behaviours
+            .iter()
+            .position(|b| b.sync_var_index("Info").is_some())?;
+        let behaviour = &self.heg_template.behaviours[index];
+        let variable = behaviour.sync_var_index("Info")?;
+        let mut reader =
+            NetworkReader::new(object.components[index].state().sync_vars.get(variable));
+        Some((
+            reader.read_i8().ok()?,
+            reader.read_u16().ok()?,
+            reader.read_f32().ok()?,
+            reader.read_u8().ok()?,
+        ))
+    }
+
+    /// Moves the player out of the blast while the cabin keeps working.
+    fn park(&mut self) {
+        self.stand = 25.0;
+        let at = self.chamber();
+        assert!(self.session.teleport(
+            THROWER,
+            add(at, [0.0, self.stand, 0.0]),
+            &mut self.server,
+            self.t
+        ));
+    }
+
+    fn resume(&mut self) {
+        self.stand = 1.0;
+        let at = self.chamber();
+        assert!(self.session.teleport(
+            THROWER,
+            add(at, [0.0, self.stand, 0.0]),
+            &mut self.server,
+            self.t
+        ));
+    }
+
+    /// Gives the player a fresh HE and returns its serial.
+    fn give_he(&mut self) -> u16 {
+        let now = self.t;
+        let inv = self.session.inventories_mut().unwrap();
+        inv.give(
+            THROWER,
+            item::GRENADE_HE,
+            1,
+            &self.players,
+            &mut self.world,
+            &mut self.server,
+            now,
+        );
+        let serial = inv
+            .items(THROWER)
+            .into_iter()
+            .find(|entry| entry.1 == item::GRENADE_HE)
+            .expect("the player is not holding the HE")
+            .0;
+        assert!(
+            inv.select(
+                THROWER,
+                &serial.to_le_bytes(),
+                &self.players,
+                &mut self.world
+            )
+            .is_some()
+        );
+        serial
+    }
+
+    /// `ThrowableItem.ServerProcessInitiation` then a full-force `ServerProcessThrowConfirmation`
+    /// looking along `yaw`, with the client's `PlayerVelocity`.
+    fn throw_grenade(&mut self, yaw: f32, velocity: [f32; 3], dt: f64) -> u32 {
+        let serial = self.give_he();
+        assert!(self.session.on_throwable(
+            THROWER,
+            &throw_begin(serial),
+            &self.players,
+            &mut self.world,
+            &mut self.server,
+            self.t
+        ));
+        // `ThrowableItem.ReadyToThrow` waits out the throwing animation.
+        let until = self.t + 0.9;
+        while self.t < until {
+            self.step(dt);
+        }
+        let role = self
+            .session
+            .role(THROWER)
+            .expect("the thrower died priming");
+        let pose = self
+            .session
+            .waypoints
+            .relative(add(role.position, [0.0, 1.5, 0.0]));
+        assert!(self.session.on_throwable(
+            THROWER,
+            &throw_full(serial, yaw_rotation(yaw), pose, velocity),
+            &self.players,
+            &mut self.world,
+            &mut self.server,
+            self.t
+        ));
+        let id = self
+            .world
+            .objects()
+            .filter(|(_, object)| object.asset_id == self.heg_asset)
+            .map(|(id, _)| id)
+            .max()
+            .expect("the throw did not spawn a projectile");
+        // `TimeGrenade.ServerActivate`: `TargetTime = NetworkTime.time + _fuseTime` in the spawn.
+        let target = self
+            .target_time(id)
+            .expect("no `_syncTargetTime` in the spawn payload");
+        assert!(
+            (target - (self.t + HE_FUSE)).abs() < 1e-3,
+            "the client is told to fuse at {target}, thrown at {} with a {HE_FUSE} s fuse",
+            self.t
+        );
+        let (item_id, serial_seen, weight, flags) = self.info(id).expect("no `Info`");
+        assert_eq!(item_id, item::GRENADE_HE as i8);
+        assert_eq!(serial_seen, serial);
+        assert!((weight - 0.5).abs() < 1e-6, "HE weight {weight}");
+        assert_eq!(flags & 1, 1, "the thrown projectile is pickupable");
+        id
+    }
+
+    /// Steps until the projectile detonates; returns the effect message and the sequence it
+    /// happened in.
+    fn detonate(&mut self, id: u32, dt: f64) -> ((u8, RelativePosition), Sequence) {
+        let before = self.blasts.len();
+        let mut last = self.raw_motion(id).expect("the projectile has no body");
+        for _ in 0..1200 {
+            self.step(dt);
+            match self.raw_motion(id) {
+                Some(motion) => last = motion,
+                None => break,
+            }
+        }
+        assert!(
+            self.world.get(id).is_none(),
+            "the projectile object outlived its rigid body"
+        );
+        assert_eq!(
+            self.blasts.len(),
+            before + 1,
+            "the fuse ended without a single effect message"
+        );
+        let blast = self.blasts[before];
+        self.assert_effect_at(blast.1, last.position);
+        (blast, self.sequence())
+    }
+
+    /// `ExplosionUtils.GrenadeExplosionMessage.Pos` carries the projectile's own last pose,
+    /// encoded through the same waypoint a pickup at that spot would use.
+    fn assert_effect_at(&self, relative: RelativePosition, last: [f32; 3]) {
+        assert!(!relative.out_of_range, "{relative:?}");
+        let effect = self.session.waypoints.world(&relative);
+        assert!(
+            length(sub(effect, last)) < 0.5,
+            "the effect was sent at {effect:?}, but the grenade was last at {last:?}"
+        );
+    }
+}
+
+/// The newest HE projectile object in the world.
+fn id_of_last(f: &Fixture) -> u32 {
+    f.world
+        .objects()
+        .filter(|(_, object)| object.asset_id == f.heg_asset)
+        .map(|(id, _)| id)
+        .max()
+        .expect("no projectile")
+}
+
+fn local_of(relative: RelativePosition) -> [f32; 3] {
+    [
+        f32::from(relative.x) / 256.0,
+        f32::from(relative.y) / 256.0,
+        f32::from(relative.z) / 256.0,
+    ]
+}
+
+/// Nine items of nine different masses share a cabin for two rides (up and back down).
+#[test]
+fn nine_items_of_mixed_mass_ride_the_cabin_twice() {
+    let kinds = [
+        item::PAINKILLERS,  // 0.25 kg
+        item::ADRENALINE,   // 0.50 kg
+        item::MEDKIT,       // 0.70 kg
+        item::ANTI_SCP207,  // 1.00 kg
+        item::ARMOR_LIGHT,  // 1.40 kg
+        item::ARMOR_COMBAT, // 2.20 kg
+        item::SCP244A,      // 3.90 kg
+        item::SCP1576,      // 6.00 kg
+        item::ARMOR_HEAVY,  // 15.0 kg
+    ];
+    let Some(mut f) = Fixture::new(&kinds) else {
+        return;
+    };
+    // Three rows across the cabin, away from the walls and the door. The largest prefabs are
+    // over a metre long, so the cells have to be wider than that to start without overlaps.
+    let cells = [
+        [-1.5, -1.8],
+        [0.0, -1.8],
+        [1.5, -1.8],
+        [-1.5, -0.5],
+        [0.0, -0.5],
+        [1.5, -0.5],
+        [-1.5, 0.8],
+        [0.0, 0.8],
+        [1.5, 0.8],
+    ];
+    let at = f.chamber();
+    // The waypoint bounds are in the chamber's own frame, so the cells are too.
+    let (_, _, rotation) = f.session.elevators().chamber_poses().next().unwrap();
+    let mut ids = Vec::new();
+    for (i, (&kind, cell)) in kinds.iter().zip(cells).enumerate() {
+        let cell = rotate(rotation, [cell[0], 0.0, cell[1]]);
+        let pickup = SpawnedPickup {
+            item_type: kind,
+            position: add(at, [cell[0], f.floor_height + 0.25, cell[2]]),
+            rotation: yaw_rotation((i as f32 * 47.0) % 360.0),
+            weight: Some(f.weights[&kind]),
+            locked: false,
+            source: PickupSource::Spawnpoint(String::new()),
+            deferred: None,
+        };
+        ids.push(
+            f.session
+                .place_pickup(&pickup, &mut f.world, &mut f.server, f.t)
+                .unwrap(),
+        );
+    }
+
+    let dt = 1.0 / 60.0;
+    for _ in 0..90 {
+        f.step(dt);
+    }
+    for (i, &id) in ids.iter().enumerate() {
+        let local = f.local(id);
+        let speed = length(f.raw_motion(id).unwrap().velocity);
+        // The centre of mass of a vest sits above the floor; the pose has to be at rest and low.
+        assert!(
+            local[1] < f.floor_height + 0.5 && speed < 0.05,
+            "item {i} ({}) settled at {local:?} moving {speed} m/s, floor is {}",
+            kinds[i],
+            f.floor_height
+        );
+    }
+
+    let mut peak_speed = 0.0f32;
+    let mut peak_local_step = 0.0f32;
+    for ride in 0..2 {
+        let start_local: Vec<[f32; 3]> = ids.iter().map(|&id| f.local(id)).collect();
+        let before_ride = f.chamber();
+        let (door, _) = f.session.elevators().chamber(0).unwrap();
+        assert!(
+            f.session
+                .elevator_interact(THROWER, door, &mut f.world, &f.doors)
+        );
+        let mut previous: HashMap<u32, [f32; 3]> =
+            ids.iter().map(|&id| (id, f.local(id))).collect();
+        let mut departed = false;
+        let mut max_shaft_jump = 0.0f32;
+        let mut frames = 0;
+        loop {
+            frames += 1;
+            assert!(frames < 4000, "ride {ride} never finished");
+            let before = f.chamber();
+            f.step(dt);
+            let after = f.chamber();
+            max_shaft_jump = max_shaft_jump.max(length(sub(after, before)));
+            let sequence = f.sequence();
+            departed |= sequence == Sequence::MovingAway;
+            for &id in &ids {
+                let (motion, relative) = f
+                    .state(id)
+                    .unwrap_or_else(|| panic!("ride {ride}: item {id} lost its body"));
+                assert_eq!(
+                    relative.waypoint, f.chamber_waypoint,
+                    "ride {ride}: item {id} left the cabin: {motion:?}"
+                );
+                assert!(
+                    !relative.out_of_range,
+                    "ride {ride}: item {id} is out of range"
+                );
+                let local = local_of(relative);
+                assert!(
+                    local[1] >= f.floor_height - 0.06 && local[1] <= f.floor_height + 1.0,
+                    "ride {ride}: item {id} at {local:?} inside a {} m floor",
+                    f.floor_height
+                );
+                assert!(
+                    local[0].abs() <= 2.45 && (-2.95..=1.95).contains(&local[2]),
+                    "ride {ride}: item {id} left the cabin interior: {local:?}"
+                );
+                let step = length(sub(local, previous[&id]));
+                peak_local_step = peak_local_step.max(step);
+                assert!(step < 0.27, "ride {ride}: item {id} jumped {step} m");
+                let speed = length(motion.velocity);
+                peak_speed = peak_speed.max(speed);
+                assert!(
+                    speed < 6.0,
+                    "ride {ride}: item {id} got an unjustified {speed} m/s: {motion:?}"
+                );
+                previous.insert(id, local);
+            }
+            if departed && sequence == Sequence::Ready {
+                break;
+            }
+        }
+        assert!(
+            max_shaft_jump > 400.0,
+            "ride {ride} relocated only {max_shaft_jump} m"
+        );
+        for _ in 0..45 {
+            f.step(dt);
+        }
+        let mut drift = 0.0f32;
+        for (i, &id) in ids.iter().enumerate() {
+            let local = f.local(id);
+            let speed = length(f.raw_motion(id).unwrap().velocity);
+            // The cabin floor sweeps up under the pile, so the items bounce and shuffle. They
+            // must still come to rest on the floor, inside the chamber and apart from each other.
+            assert!(
+                speed < 0.1,
+                "ride {ride}: item {i} ({}) still moves at {speed} m/s after the stop",
+                kinds[i]
+            );
+            assert!(
+                local[1] >= f.floor_height - 0.1 && local[1] <= f.floor_height + 0.6,
+                "ride {ride}: item {i} ({}) rested at {local:?}, floor is {}",
+                kinds[i],
+                f.floor_height
+            );
+            assert!(
+                local[0].abs() <= 2.45 && (-2.95..=1.95).contains(&local[2]),
+                "ride {ride}: item {i} ({}) ended outside the cabin: {local:?}",
+                kinds[i]
+            );
+            for (j, &other_id) in ids[..i].iter().enumerate() {
+                let other = f.local(other_id);
+                assert!(
+                    length(sub(local, other)) > 0.05,
+                    "ride {ride}: items {j} and {i} ended up in the same place: {other:?} {local:?}"
+                );
+            }
+            drift = drift.max(length([
+                local[0] - start_local[i][0],
+                0.0,
+                local[2] - start_local[i][2],
+            ]));
+        }
+        eprintln!("ride {ride}: largest horizontal drift {drift:.3} m");
+        let went_up = f.chamber()[1] > before_ride[1];
+        assert_eq!(went_up, ride % 2 == 0, "ride {ride} went the wrong way");
+    }
+
+    // Replication: the pickup poses travel inside the cabin waypoint, in the chamber's frame.
+    assert!(f.physics_rpcs.len() > 100, "{} RPCs", f.physics_rpcs.len());
+    for (id, relative) in &f.physics_rpcs {
+        assert_eq!(
+            relative.waypoint, f.chamber_waypoint,
+            "pickup {id} replicated outside the cabin: {relative:?}"
+        );
+        assert!(!relative.out_of_range);
+        let local = local_of(*relative);
+        assert!(
+            local[1] >= f.floor_height - 0.1 && local[1] <= f.floor_height + 1.2,
+            "pickup {id} replicated at {local:?}"
+        );
+    }
+    eprintln!(
+        "nine items: peak speed {peak_speed:.3} m/s, largest local step {peak_local_step:.4} m, \
+         {} pickup RPCs",
+        f.physics_rpcs.len()
+    );
+}
+
+/// `ThrowableItemRequestMessage.CameraRotation` is an absolute world rotation. Every throw from
+/// the cabin has to leave along that rotation, and inherit the client's velocity.
+#[test]
+fn grenade_throws_from_a_cabin_follow_the_camera() {
+    let Some(mut f) = Fixture::new(&[item::GRENADE_HE, item::GRENADE_FLASH]) else {
+        return;
+    };
+    let dt = 1.0 / 60.0;
+    for yaw in [0.0f32, 90.0, 180.0, 270.0] {
+        f.resume();
+        let id = f.throw_grenade(yaw, [0.0; 3], dt);
+        let motion = f.raw_motion(id).expect("the HE has no body");
+        let speed = motion.velocity[0].hypot(motion.velocity[2]);
+        let expected = [yaw.to_radians().sin(), yaw.to_radians().cos()];
+        let dot = (motion.velocity[0] * expected[0] + motion.velocity[2] * expected[1]) / speed;
+        assert!(
+            speed > 8.0,
+            "the throw at {yaw} is too slow ({speed} m/s): {motion:?}"
+        );
+        assert!(
+            dot > 0.98,
+            "a throw looking at {yaw} left along {:?} (dot {dot})",
+            [motion.velocity[0], motion.velocity[2]]
+        );
+        f.park();
+        let (blast, _) = f.detonate(id, dt);
+        assert_eq!(blast.0, item::GRENADE_HE as u8);
+        assert!(f.state(id).is_none(), "the body outlived the fuse");
+        assert!(f.world.get(id).is_none(), "the object outlived the fuse");
+    }
+
+    // `ThrowableItem.ServerThrow`: `vector = GetCameraVector(...) * forceAmount + startVel`.
+    f.resume();
+    let still = f.throw_grenade(37.0, [0.0; 3], dt);
+    let still = f.raw_motion(still).unwrap().velocity;
+    f.park();
+    let id = id_of_last(&f);
+    let _ = f.detonate(id, dt);
+    f.resume();
+    let moving = f.throw_grenade(37.0, [2.5, 1.0, -0.5], dt);
+    let moving = f.raw_motion(moving).unwrap().velocity;
+    f.park();
+    let id = id_of_last(&f);
+    let _ = f.detonate(id, dt);
+    let difference = sub(moving, add(still, [2.5, 1.0, -0.5]));
+    assert!(
+        length(difference) < 1e-3,
+        "the client's velocity is not inherited: {still:?} -> {moving:?} (off by {difference:?})"
+    );
+}
+
+/// The fuse ends in a standing cabin, then while the cabin travels and changes shaft, then in
+/// the destination cabin. The projectile must stay in the chamber through the transfer and the
+/// effect must arrive at the chamber waypoint with the grenade's own coordinates.
+#[test]
+fn grenade_detonates_before_during_and_after_the_shaft_change() {
+    let Some(mut f) = Fixture::new(&[item::GRENADE_HE, item::GRENADE_FLASH]) else {
+        return;
+    };
+    let dt = 1.0 / 60.0;
+
+    // 1. Standing at the starting floor.
+    f.resume();
+    let start = f.chamber();
+    let id = f.throw_grenade(0.0, [0.0; 3], dt);
+    f.park();
+    let (blast, sequence) = f.detonate(id, dt);
+    assert_eq!(sequence, Sequence::Ready, "the first fuse ended in motion");
+    assert_eq!(blast.0, item::GRENADE_HE as u8);
+    assert!(
+        length(sub(f.chamber(), start)) < 0.5,
+        "the cabin moved before the first fuse ended"
+    );
+
+    // 2. Thrown during travel, so the 3.5 s fuse outlives the two second trip and the shaft jump.
+    let from = f.level();
+    f.resume();
+    let (door, _) = f.session.elevators().chamber(0).unwrap();
+    assert!(
+        f.session
+            .elevator_interact(THROWER, door, &mut f.world, &f.doors)
+    );
+    let mut frames = 0;
+    while f.sequence() != Sequence::MovingAway {
+        f.step(dt);
+        frames += 1;
+        assert!(frames < 600, "the cabin never started moving");
+    }
+    let until = f.t + 1.0;
+    while f.t < until {
+        f.step(dt);
+    }
+    assert_eq!(f.sequence(), Sequence::MovingAway);
+    let id = f.throw_grenade(0.0, [0.0; 3], dt);
+    f.park();
+    let before = f.blasts.len();
+    let mut max_shaft_jump = 0.0f32;
+    let mut carried = None;
+    let mut detonated_in = None;
+    let mut last = f.raw_motion(id).expect("the projectile has no body");
+    for _ in 0..1200 {
+        let old = f.chamber();
+        let had_body = f.state(id).is_some();
+        f.step(dt);
+        let jump = length(sub(f.chamber(), old));
+        max_shaft_jump = max_shaft_jump.max(jump);
+        if had_body && f.state(id).is_some() && jump > 100.0 {
+            carried = Some(jump);
+        }
+        match f.raw_motion(id) {
+            Some(motion) => last = motion,
+            None => {
+                detonated_in = Some(f.sequence());
+                break;
+            }
+        }
+    }
+    assert!(
+        max_shaft_jump > 400.0,
+        "the shaft jump was {max_shaft_jump} m"
+    );
+    assert!(
+        carried.is_some(),
+        "the projectile was not carried across the shaft change"
+    );
+    assert_eq!(f.blasts.len(), before + 1, "no effect message");
+    assert_eq!(f.blasts[before].0, item::GRENADE_HE as u8);
+    f.assert_effect_at(f.blasts[before].1, last.position);
+    let detonated_in = detonated_in.expect("the fuse never ended");
+    assert!(
+        matches!(
+            detonated_in,
+            Sequence::Arriving | Sequence::DoorOpening | Sequence::Ready
+        ),
+        "the fuse ended in {detonated_in:?}, before the shaft change"
+    );
+    assert_ne!(f.level(), from, "the cabin did not change floor");
+    assert!(
+        f.world.get(id).is_none(),
+        "the projectile object outlived its fuse"
+    );
+
+    // 3. After the transfer, from the destination cabin.
+    while f.sequence() != Sequence::Ready {
+        f.step(dt);
+    }
+    let at = f.chamber();
+    f.resume();
+    let id = f.throw_grenade(180.0, [0.0; 3], dt);
+    f.park();
+    let (blast, sequence) = f.detonate(id, dt);
+    assert_eq!(sequence, Sequence::Ready, "the last fuse ended in motion");
+    assert_eq!(blast.0, item::GRENADE_HE as u8);
+    assert!(
+        length(sub(f.chamber(), at)) < 0.5,
+        "the cabin moved after it arrived"
+    );
+}
+
+fn throw_begin(serial: u16) -> Vec<u8> {
+    let mut w = NetworkWriter::new();
+    w.write_u16(serial).write_u8(0);
+    w.into_bytes()
+}
+
+fn throw_full(
+    serial: u16,
+    rotation: [f32; 4],
+    position: RelativePosition,
+    velocity: [f32; 3],
+) -> Vec<u8> {
+    let mut w = NetworkWriter::new();
+    w.write_u16(serial).write_u8(2);
+    for value in rotation {
+        w.write_i8((value * 127.0) as i8);
+    }
+    position.write(&mut w);
+    w.write_vector3(velocity);
+    w.into_bytes()
+}

@@ -285,6 +285,8 @@ struct RawItem {
     heal_curve: Option<sl_mapgen::data::AnimationCurveData>,
     #[serde(default)]
     throwable: Option<crate::grenades::RawConfig>,
+    #[serde(default)]
+    throw_torque: Option<DropTorque>,
     /// The `PickupDropModel`.
     #[serde(default)]
     pickup: Option<RawDetail>,
@@ -295,6 +297,13 @@ struct RawDetail {
     script: String,
     #[serde(default)]
     fields: HashMap<String, serde_json::Value>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct DropTorque {
+    random_torque_a: crate::grenades::Axes,
+    random_torque_b: crate::grenades::Axes,
 }
 
 /// `KeycardLevels.AdminLevels`.
@@ -330,6 +339,7 @@ pub struct ItemData {
     pub medicines: HashMap<i32, crate::medicines::Config>,
     grenades: HashMap<i32, crate::grenades::RawConfig>,
     throwable_items: HashSet<i32>,
+    drop_torques: HashMap<i32, DropTorque>,
     /// `PredefinedPermsDetail` of each keycard.
     pub keycard_permissions: HashMap<i32, u16>,
     /// `ItemCategory.Ammo` items (they do not take inventory slots).
@@ -398,6 +408,9 @@ impl ItemData {
         let mut data = ItemData::default();
         for i in raw.items {
             data.tiers.insert(i.item_type, i.tier_flags);
+            if let Some(torque) = i.throw_torque {
+                data.drop_torques.insert(i.item_type, torque);
+            }
             if let Some(full) = raw_by_type.get(&i.item_type) {
                 match i.item_type {
                     item::MICRO_HID => data.microhid = MicroHidTemplate::parse(full),
@@ -746,6 +759,17 @@ impl Inventories {
 
     pub fn pickup_weight(&self, serial: u16, default_weight: Option<f32>) -> Option<f32> {
         self.firearms.weight_kg(serial).or(default_weight)
+    }
+
+    pub(crate) fn drop_torque(&self, item: i32, t: f32) -> [f32; 3] {
+        self.data
+            .drop_torques
+            .get(&item)
+            .map_or([0.0; 3], |torque| {
+                let a: [f32; 3] = torque.random_torque_a.into();
+                let b: [f32; 3] = torque.random_torque_b.into();
+                std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+            })
     }
 
     pub fn equipped_mobility(
@@ -1745,6 +1769,14 @@ impl Inventories {
             .get(&conn)
             .map(|p| p.items.clone())
             .unwrap_or_default()
+    }
+
+    pub(crate) fn item_by_serial(&self, conn: ConnectionId, serial: u16) -> Option<i32> {
+        self.players
+            .get(&conn)?
+            .items
+            .iter()
+            .find_map(|&(id, item)| (id == serial).then_some(item))
     }
 
     pub(crate) fn ammo_entries(&self, conn: ConnectionId) -> Vec<(i32, u16)> {

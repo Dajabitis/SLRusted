@@ -75,6 +75,8 @@ impl ModelHitboxes {
                 .entry(c.hitbox.to_string())
                 .or_default()
                 .push(ColliderData {
+                    material: Default::default(),
+                    attachments: Vec::new(),
                     layer: 0,
                     trigger: false,
                     matrix: c.matrix,
@@ -84,6 +86,7 @@ impl ModelHitboxes {
                 });
         }
         let file = ColliderFile {
+            dynamics: None,
             layers: vec!["Hitbox".into()],
             collision_matrix: vec![1],
             meshes: Vec::new(),

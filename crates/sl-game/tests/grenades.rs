@@ -35,6 +35,15 @@ fn request(serial: u16, action: u8, pose: RelativePosition) -> Vec<u8> {
 
 #[test]
 fn priming_bouncing_cover_and_fuses() {
+    run_grenades(false);
+}
+
+#[test]
+fn rapier_projectiles_use_one_solver_and_he_pushes_only_uncovered_pickups() {
+    run_grenades(true);
+}
+
+fn run_grenades(rapier: bool) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let paths = [
         "schema/schema.json",
@@ -86,14 +95,44 @@ fn priming_bouncing_cover_and_fuses() {
         [0.0, 5.0, 0.0, 2.5],
         [0.0, 0.0, 30.0, 0.0],
     ]);
-    session.set_physics(PhysicsWorld::new(
-        layers,
-        vec![],
-        vec![
-            (Shape::Box, floor, 0, false, 0, 0),
-            (Shape::Box, wall, 0, false, 0, 0),
-        ],
-    ));
+    let colliders = root.join("world/colliders.json");
+    if rapier {
+        use sl_physics::data::{ColliderFile, WorldBuilder};
+        if !colliders.exists() {
+            return;
+        }
+        let mut data = ColliderFile::load(&colliders).unwrap();
+        assert!(data.dynamics.is_some(), "regenerate colliders.json");
+        let layer = data
+            .layers
+            .iter()
+            .position(|name| name == "Default")
+            .unwrap();
+        let colliders = [floor, wall].map(|transform| {
+            let matrix = transform.0.as_flattened();
+            serde_json::from_value(serde_json::json!({
+                "layer": layer, "matrix": matrix, "shape": "box", "center": [0,0,0],
+                "size": [1,1,1], "identity": null, "path": "fixture"
+            }))
+            .unwrap()
+        });
+        data.prefabs
+            .insert("test:grenades".into(), colliders.into());
+        let mut builder = WorldBuilder::new(&data);
+        builder
+            .add_prefab("test:grenades", [0.0; 3], [0.0, 0.0, 0.0, 1.0], 0, |_| 0)
+            .unwrap();
+        session.set_physics(builder.build_with_dynamics().unwrap());
+    } else {
+        session.set_physics(PhysicsWorld::new(
+            layers,
+            vec![],
+            vec![
+                (Shape::Box, floor, 0, false, 0, 0),
+                (Shape::Box, wall, 0, false, 0, 0),
+            ],
+        ));
+    }
     let door_schema = schema.clone();
     let mut server = MirrorServer::new(ServerConfig::default());
     let mut world = World::new();
@@ -177,6 +216,18 @@ fn priming_bouncing_cover_and_fuses() {
             );
             serial
         };
+    let mut last_update = 0.0;
+    let mut advance =
+        |session: &mut Session, world: &mut World, server: &mut MirrorServer, now: f64| {
+            if rapier && last_update > 0.0 {
+                while last_update + 0.02 < now {
+                    last_update += 0.02;
+                    session.update(&players, world, server, &[], last_update);
+                }
+            }
+            session.update(&players, world, server, &[], now);
+            last_update = now;
+        };
 
     let flash = give_and_select(
         &mut session,
@@ -199,7 +250,7 @@ fn priming_bouncing_cover_and_fuses() {
             .select(1, &[0, 0], &players, &mut world)
             .is_none()
     );
-    session.update(&players, &mut world, &mut server, &[], 3.7);
+    advance(&mut session, &mut world, &mut server, 3.7);
     assert!(
         session
             .inventories()
@@ -229,11 +280,16 @@ fn priming_bouncing_cover_and_fuses() {
     assert_eq!(grenade_id(&world, "FlashbangProjectile"), Some(flash_id));
     let origin = world.get(flash_id).unwrap().position;
     assert!(origin[1] > 1.0 && origin[1] < 2.0);
-    session.update(&players, &mut world, &mut server, &[], 5.5);
+    if rapier {
+        let sim = session.physics().unwrap().dynamics().unwrap();
+        assert_eq!(sim.body_count(), 1);
+        assert!(sim.motion(flash_id).is_some());
+    }
+    advance(&mut session, &mut world, &mut server, 5.5);
     assert!(world.get(flash_id).unwrap().position[2] > 1.0);
-    session.update(&players, &mut world, &mut server, &[], 6.0);
+    advance(&mut session, &mut world, &mut server, 6.0);
     assert!(session.inventories().unwrap().items(1).is_empty());
-    session.update(&players, &mut world, &mut server, &[], 7.79);
+    advance(&mut session, &mut world, &mut server, 7.79);
     let flash_pos = world.get(flash_id).unwrap().position;
     assert!(
         flash_pos[1] >= 0.0,
@@ -242,14 +298,20 @@ fn priming_bouncing_cover_and_fuses() {
     assert!(session.teleport(2, [0.0, 1.0, flash_pos[2] - 1.0], &mut server, 7.79));
     assert!(session.teleport(3, [3.0, 1.0, flash_pos[2] - 1.0], &mut server, 7.79));
     assert!(session.teleport(4, [0.5, 1.0, flash_pos[2] - 1.0], &mut server, 7.79));
-    session.update(&players, &mut world, &mut server, &[], 7.81);
+    advance(&mut session, &mut world, &mut server, 7.81);
     assert!(world.get(flash_id).is_none());
+    if rapier {
+        assert_eq!(
+            session.physics().unwrap().dynamics().unwrap().body_count(),
+            0
+        );
+    }
     assert_eq!(intensity(&world, 2, "CustomPlayerEffects.Flashed"), 1);
     assert_eq!(intensity(&world, 2, "CustomPlayerEffects.Deafened"), 1);
     assert_eq!(intensity(&world, 3, "CustomPlayerEffects.Flashed"), 0);
     assert_eq!(intensity(&world, 4, "CustomPlayerEffects.Flashed"), 0);
     assert_eq!(session.health(2).unwrap().health, 100.0);
-    session.update(&players, &mut world, &mut server, &[], 14.0);
+    advance(&mut session, &mut world, &mut server, 14.0);
     assert_eq!(intensity(&world, 2, "CustomPlayerEffects.Flashed"), 0);
 
     let he = give_and_select(
@@ -262,12 +324,54 @@ fn priming_bouncing_cover_and_fuses() {
     send(&mut session, &mut world, &mut server, 1, he, 0, 15.0);
     send(&mut session, &mut world, &mut server, 1, he, 1, 16.0);
     let he_id = grenade_id(&world, "HegProjectile").unwrap();
-    session.update(&players, &mut world, &mut server, &[], 19.49);
+    advance(&mut session, &mut world, &mut server, 19.49);
     let he_pos = world.get(he_id).unwrap().position;
     assert!(he_pos[1] >= 0.0, "HE bounced on the floor: {he_pos:?}");
     assert!(session.teleport(2, [0.0, 1.0, he_pos[2] - 1.0], &mut server, 19.49));
     assert!(session.teleport(3, [3.0, 1.0, he_pos[2] - 1.0], &mut server, 19.49));
     assert!(session.teleport(4, [0.5, 1.0, he_pos[2] - 1.0], &mut server, 19.49));
+    if rapier {
+        use sl_mapgen::pickups::{PickupSource, SpawnedPickup};
+        let items: serde_json::Value = serde_json::from_str(&items_json).unwrap();
+        let asset = items["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["item_type"].as_i64() == Some(i64::from(item::MEDKIT)))
+            .unwrap()["pickup"]["asset_id"]
+            .as_u64()
+            .unwrap() as u32;
+        session.add_pickup_template(item::MEDKIT, templates.prefabs[&asset].clone(), Some(1.0));
+        let mut place = |x| {
+            session
+                .place_pickup(
+                    &SpawnedPickup {
+                        item_type: item::MEDKIT,
+                        position: [x, 0.4, he_pos[2]],
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                        weight: Some(1.0),
+                        locked: false,
+                        source: PickupSource::Spawnpoint("test".into()),
+                        deferred: None,
+                    },
+                    &mut world,
+                    &mut server,
+                    19.49,
+                )
+                .unwrap()
+        };
+        let unblocked = place(-0.5);
+        let behind_wall = place(2.5);
+        advance(&mut session, &mut world, &mut server, 19.51);
+        assert!(world.get(he_id).is_none());
+        let sim = session.physics().unwrap().dynamics().unwrap();
+        assert!(sim.motion(he_id).is_none());
+        let exposed = sim.motion(unblocked).unwrap();
+        let covered = sim.motion(behind_wall).unwrap();
+        assert!(exposed.velocity[0] < -0.1, "{exposed:?}");
+        assert!(covered.velocity[0].abs() < 0.01, "{covered:?}");
+        return;
+    }
     // The blast also damages the window and the damageable door next to it.
     let window_template = templates
         .nested
@@ -292,18 +396,22 @@ fn priming_bouncing_cover_and_fuses() {
     let door_template = templates
         .nested
         .values()
-        .find(|t| {
-            t.behaviours.iter().any(|b| {
-                b.door.as_ref().is_some_and(|d| {
-                    d.damageable
-                        && d.max_health.is_some_and(|health| health <= 200.0)
-                        && d.ignored_damage_sources
-                            & u32::from(sl_game::doors::damage_type::GRENADE)
-                            == 0
-                })
-            })
+        .filter_map(|template| {
+            let health = template.behaviours.iter().find_map(|b| {
+                let door = b.door.as_ref()?;
+                (door.damageable
+                    && b.sync_var_index("_destroyed").is_some()
+                    && door.ignored_damage_sources
+                        & u32::from(sl_game::doors::damage_type::GRENADE)
+                        == 0)
+                    .then_some(door.max_health)
+                    .flatten()
+            })?;
+            Some((template, health))
         })
+        .min_by(|(a, hp_a), (b, hp_b)| hp_a.total_cmp(hp_b).then_with(|| a.object.cmp(&b.object)))
         .unwrap()
+        .0
         .clone();
     let door_id = world.spawn(
         &mut server,

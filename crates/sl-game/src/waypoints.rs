@@ -7,6 +7,9 @@
 //! take every position inside the chamber's bounds.
 
 use mirror_proto::{NetworkReader, NetworkWriter, ReadError};
+use sl_physics::dynamics::Motion;
+
+use crate::geometry::{add, multiply, sub};
 
 /// `NetIdWaypoint.Offset`.
 const FIRST_ID: u8 = 32;
@@ -28,6 +31,9 @@ struct Movable {
     rotation: [f32; 4],
     center: [f32; 3],
     size: [f32; 3],
+    radius_squared: f32,
+    /// The chamber's pose and velocity at the fixed physics step it was sampled at.
+    physics_motion: Option<Motion>,
 }
 
 fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
@@ -39,13 +45,61 @@ fn conjugate(q: [f32; 4]) -> [f32; 4] {
 }
 
 impl Movable {
+    fn local(&self, pos: [f32; 3]) -> [f32; 3] {
+        rotate(conjugate(self.rotation), sub(pos, self.position))
+    }
+
     /// `ElevatorChamber.WorldspaceBounds.Contains`.
     fn contains(&self, pos: [f32; 3]) -> bool {
-        let origin = crate::geometry::add(self.position, rotate(self.rotation, self.center));
-        let local = rotate(conjugate(self.rotation), crate::geometry::sub(pos, origin));
+        if crate::geometry::sqr_distance(self.position, pos) > self.radius_squared {
+            return false;
+        }
+        let local = sub(self.local(pos), self.center);
         (0..3).all(|i| local[i].abs() <= self.size[i] / 2.0)
     }
+
+    fn at_physics_sample(mut self) -> Self {
+        if let Some(motion) = self.physics_motion {
+            self.position = motion.position;
+            self.rotation = motion.rotation;
+        }
+        self
+    }
+
+    fn relative(&self, local: [f32; 3]) -> RelativePosition {
+        let (x, ok_x) = compress(local[0]);
+        let (y, ok_y) = compress(local[1]);
+        let (z, ok_z) = compress(local[2]);
+        RelativePosition {
+            waypoint: self.id,
+            x,
+            y,
+            z,
+            out_of_range: !(ok_x && ok_y && ok_z),
+        }
+    }
+
+    fn map_motion(self, from: Self, motion: Motion) -> Motion {
+        if self.position == from.position && self.rotation == from.rotation {
+            return motion;
+        }
+        let delta = multiply(self.rotation, conjugate(from.rotation));
+        Motion {
+            position: add(
+                self.position,
+                rotate(self.rotation, from.local(motion.position)),
+            ),
+            rotation: multiply(delta, motion.rotation),
+            velocity: rotate(delta, motion.velocity),
+            angular_velocity: rotate(delta, motion.angular_velocity),
+            sleeping: motion.sleeping,
+        }
+    }
 }
+
+/// `movable_sample`: the waypoint id, its gameplay pose, its rotation and the fixed-step pose
+/// with the chamber's velocity.
+pub(crate) type MovableSample = (u8, [f32; 3], [f32; 4], Option<Motion>);
 
 /// A `RelativePosition`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,29 +172,81 @@ impl Waypoints {
             rotation,
             center,
             size,
+            radius_squared: (0..3)
+                .map(|i| (center[i].abs() + size[i] / 2.0).powi(2))
+                .sum(),
+            physics_motion: None,
         };
         match self.movable.iter_mut().find(|x| x.id == id) {
-            Some(x) => *x = m,
+            Some(x) => {
+                *x = Movable {
+                    physics_motion: x.physics_motion,
+                    ..m
+                }
+            }
             None => self.movable.push(m),
         }
+    }
+
+    pub fn set_physics_sample(&mut self, id: u8, motion: Motion) {
+        if let Some(m) = self.movable.iter_mut().find(|m| m.id == id) {
+            m.physics_motion = Some(motion);
+        }
+    }
+
+    /// An incoming world pose is expressed in the gameplay waypoint. Place the new rigid
+    /// body at the same local pose using the chamber's current fixed-step sample.
+    pub fn spawn_motion(&self, motion: Motion) -> Motion {
+        self.movable
+            .iter()
+            .rev()
+            .find(|m| m.physics_motion.is_some() && m.contains(motion.position))
+            .map_or(motion, |m| m.at_physics_sample().map_motion(*m, motion))
+    }
+
+    /// The movable waypoint whose gameplay bounds contain `position`: `(id, gameplay pose,
+    /// fixed-step sample with the chamber velocity)`. Only used by the physics traces.
+    pub(crate) fn movable_sample(&self, position: [f32; 3]) -> Option<MovableSample> {
+        self.movable
+            .iter()
+            .rev()
+            .find(|m| m.contains(position))
+            .map(|m| (m.id, m.position, m.rotation, m.physics_motion))
+    }
+
+    /// Select and encode the waypoint in the same space and at the same time as the body.
+    /// The gameplay pose is needed for proximity checks and world collision queries.
+    pub fn project_physics(&self, motion: Motion) -> (Motion, RelativePosition) {
+        let (motion, relative) = self.project_pickup(motion);
+        (
+            motion,
+            relative.unwrap_or_else(|| self.relative_static(motion.position)),
+        )
+    }
+
+    pub(crate) fn project_pickup(&self, motion: Motion) -> (Motion, Option<RelativePosition>) {
+        for &m in self.movable.iter().rev() {
+            let sampled = m.at_physics_sample();
+            if sampled.contains(motion.position) {
+                return (
+                    m.map_motion(sampled, motion),
+                    Some(m.relative(sampled.local(motion.position))),
+                );
+            }
+        }
+        (motion, None)
     }
 
     /// `new RelativePosition(worldPos)`: the closest waypoint (the last of equals), or id 0; an
     /// elevator chamber the position is in comes first.
     pub fn relative(&self, pos: [f32; 3]) -> RelativePosition {
         if let Some(m) = self.movable.iter().rev().find(|m| m.contains(pos)) {
-            let local = rotate(conjugate(m.rotation), crate::geometry::sub(pos, m.position));
-            let (x, ok_x) = compress(local[0]);
-            let (y, ok_y) = compress(local[1]);
-            let (z, ok_z) = compress(local[2]);
-            return RelativePosition {
-                waypoint: m.id,
-                x,
-                y,
-                z,
-                out_of_range: !(ok_x && ok_y && ok_z),
-            };
+            return m.relative(m.local(pos));
         }
+        self.relative_static(pos)
+    }
+
+    pub(crate) fn relative_static(&self, pos: [f32; 3]) -> RelativePosition {
         let mut best = (f32::MAX, None);
         for (id, p) in &self.list {
             let d: f32 = (0..3).map(|i| (pos[i] - p[i]).powi(2)).sum();
@@ -200,6 +306,38 @@ impl Waypoints {
                 crate::geometry::multiply(conjugate(m.rotation), rotation)
             })
     }
+
+    /// `WaypointBase.GetWorldRotation`: only movable waypoints change orientation.
+    pub(crate) fn world_rotation(&self, id: u8, rotation: [f32; 4]) -> [f32; 4] {
+        self.movable
+            .iter()
+            .find(|m| m.id == id)
+            .map_or(rotation, |m| {
+                crate::geometry::multiply(m.rotation, rotation)
+            })
+    }
+
+    /// `WaypointBase.GetWorldRotation(id, Quaternion.Euler(0, yaw, 0)).eulerAngles.y`.
+    /// `FpcMouseLook` syncs the look yaw relative to the waypoint the player is in, so a look
+    /// inside a rotated elevator chamber has to have the chamber's yaw added back.
+    pub fn world_yaw(&self, id: u8, yaw: f32) -> f32 {
+        if self.movable.iter().any(|m| m.id == id) {
+            crate::geometry::yaw_of(self.world_rotation(id, crate::geometry::yaw_rotation(yaw)))
+        } else {
+            yaw
+        }
+    }
+
+    /// `WaypointBase.GetRelativeRotation(id, Quaternion.Euler(0, yaw, 0)).eulerAngles.y`.
+    pub fn relative_yaw(&self, id: u8, yaw: f32) -> f32 {
+        let Some(m) = self.movable.iter().find(|m| m.id == id) else {
+            return yaw;
+        };
+        crate::geometry::yaw_of(crate::geometry::multiply(
+            conjugate(m.rotation),
+            crate::geometry::yaw_rotation(yaw),
+        ))
+    }
 }
 
 impl RelativePosition {
@@ -250,5 +388,54 @@ mod tests {
         assert_eq!(w.world(&r), [1.0, 2.0, -0.5]);
         assert_eq!(w.relative([99.0, 0.0, 0.0]).waypoint, 33);
         assert!(w.relative([500.0, 0.0, 0.0]).out_of_range);
+    }
+
+    #[test]
+    fn synced_look_yaw_is_relative_to_the_movable_waypoint() {
+        let mut w = Waypoints::from_net_ids(vec![(5, [0.0; 3])]);
+        // A cabin whose doors face +X: `Quaternion.Euler(0, 90, 0)`.
+        let rotation = crate::geometry::yaw_rotation(90.0);
+        w.set_movable(1, [10.0, 0.0, 0.0], rotation, [0.0; 3], [5.0; 3]);
+        // Looking along world +Z is a world yaw of 0 and a cabin-relative yaw of 270.
+        let relative = w.relative_yaw(1, 0.0);
+        assert!((relative - 270.0).abs() < 1e-3, "{relative}");
+        let world = w.world_yaw(1, relative);
+        assert!(world.min(360.0 - world) < 1e-3, "{world}");
+        // Outside a movable waypoint the synced value is a world yaw already.
+        assert_eq!(w.world_yaw(32, 47.0), 47.0);
+        assert_eq!(w.relative_yaw(32, 47.0), 47.0);
+        // A cabin turned by 180 degrees maps a view the same way round.
+        let half = crate::geometry::yaw_rotation(180.0);
+        w.set_movable(2, [0.0; 3], half, [0.0; 3], [5.0; 3]);
+        assert!(w.world_yaw(2, w.relative_yaw(2, 30.0)) - 30.0 < 1e-3);
+    }
+
+    #[test]
+    fn moving_cabin_uses_one_local_pose_for_spawn_and_replication() {
+        let mut w = Waypoints::from_net_ids(vec![(5, [0.0; 3])]);
+        let rotation = crate::geometry::yaw_rotation(90.0);
+        let initial = Motion {
+            velocity: [2.0, -1.0, 0.0],
+            angular_velocity: [0.5, 2.0, -3.0],
+            ..Motion::at([10.5, 310.0, -3.0], rotation)
+        };
+        w.set_movable(1, [10.0, 309.0, -3.0], rotation, [0.0, 1.0, 0.0], [5.0; 3]);
+        w.set_physics_sample(1, Motion::at([30.0, -104.0, 60.0], [0.0, 0.0, 0.0, 1.0]));
+        let solver = w.spawn_motion(initial);
+        assert!(crate::geometry::length(sub(solver.position, [30.0, -103.0, 60.5])) < 1e-4);
+        let (projected, relative) = w.project_physics(solver);
+        assert_eq!(relative.waypoint, 1);
+        assert_eq!(relative.y, 256);
+        assert!(crate::geometry::length(sub(projected.position, initial.position)) < 1e-4);
+        assert!(crate::geometry::length(sub(projected.velocity, initial.velocity)) < 1e-4);
+        assert!(
+            crate::geometry::length(sub(projected.angular_velocity, initial.angular_velocity))
+                < 1e-4
+        );
+        assert!(crate::geometry::length(sub(w.world(&relative), initial.position)) < 0.005);
+        assert!(
+            w.project_physics(initial).1.out_of_range,
+            "the game pose is not the physics pose"
+        );
     }
 }

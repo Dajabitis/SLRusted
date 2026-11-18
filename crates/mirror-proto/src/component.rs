@@ -147,6 +147,18 @@ impl SyncList {
         self.changes.clear();
     }
 
+    /// Replaces a `SyncList<byte>` snapshot, reusing the already encoded item buffers.
+    pub fn reset_bytes(&mut self, bytes: &[u8]) {
+        self.items.truncate(bytes.len());
+        for (item, &byte) in self.items.iter_mut().zip(bytes) {
+            item.resize(1, byte);
+            item[0] = byte;
+        }
+        self.items
+            .extend(bytes[self.items.len()..].iter().map(|&byte| vec![byte]));
+        self.changes.clear();
+    }
+
     pub fn has_changes(&self) -> bool {
         !self.changes.is_empty()
     }

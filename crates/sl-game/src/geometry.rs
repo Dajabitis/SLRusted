@@ -53,6 +53,11 @@ pub fn rotate(q: [f32; 4], v: Vec3) -> Vec3 {
     ]
 }
 
+/// `Quaternion.Inverse` for a unit quaternion.
+pub fn conjugate(q: [f32; 4]) -> [f32; 4] {
+    [-q[0], -q[1], -q[2], q[3]]
+}
+
 /// `Quaternion.normalized` (identity for a zero quaternion).
 pub fn normalize_quaternion(q: [f32; 4]) -> [f32; 4] {
     let m = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
@@ -67,6 +72,15 @@ pub fn normalize_quaternion(q: [f32; 4]) -> [f32; 4] {
 pub fn yaw_rotation(yaw: f32) -> [f32; 4] {
     let h = yaw.to_radians() / 2.0;
     [0.0, h.sin(), 0.0, h.cos()]
+}
+
+/// `Quaternion.eulerAngles.y`: the heading of the rotated forward axis, in degrees `0..360`.
+/// `FpcMouseLook` and `RelativePositioning` recover a yaw with it after composing a waypoint
+/// rotation, so it has to agree with `Quaternion.Euler`.
+pub fn yaw_of(rotation: [f32; 4]) -> f32 {
+    let forward = rotate(rotation, [0.0, 0.0, 1.0]);
+    let yaw = forward[0].atan2(forward[2]).to_degrees();
+    if yaw < 0.0 { yaw + 360.0 } else { yaw }
 }
 
 /// `a * b`.

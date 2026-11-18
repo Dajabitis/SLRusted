@@ -20,6 +20,7 @@
     <Reference Include="LabApi" HintPath="$(SlManaged)\LabApi.dll" Private="false" />
     <Reference Include="Mirror" HintPath="$(SlManaged)\Mirror.dll" Private="false" />
     <Reference Include="UnityEngine.CoreModule" HintPath="$(SlManaged)\UnityEngine.CoreModule.dll" Private="false" />
+    <Reference Include="UnityEngine.PhysicsModule" HintPath="$(SlManaged)\UnityEngine.PhysicsModule.dll" Private="false" />
     <Reference Include="netstandard" HintPath="$(SlManaged)\netstandard.dll" Private="false" />
   </ItemGroup>
 </Project>

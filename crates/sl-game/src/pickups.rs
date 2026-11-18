@@ -11,15 +11,69 @@ use crate::inventory::Inventories;
 use crate::players::Players;
 use crate::roles::PlayerRole;
 use crate::waypoints::Waypoints;
-use mirror_proto::{NetworkReader, NetworkWriter, message_id, pack};
+use mirror_proto::component::ListChange;
+use mirror_proto::{NetworkReader, NetworkWriter, RemoteCall, function_hash, message_id, pack};
 use sl_net::server::RELIABLE;
 use sl_net::world::World;
 use sl_net::{ConnectionId, MirrorServer};
-use std::collections::HashMap;
+use sl_physics::dynamics::{Dynamics, Motion};
+use std::collections::{BTreeSet, HashMap};
 
 pub const SEARCH_REQUEST: &str = "InventorySystem.Searching.SearchRequest";
 pub const SEARCH_SESSION: &str = "InventorySystem.Searching.SearchSession";
 pub const SEARCH_INVALIDATION: &str = "InventorySystem.Searching.SearchInvalidation";
+pub const PHYSICS_RPC: &str = "System.Void InventorySystem.Items.Pickups.ItemPickupBase::SendPhysicsModuleRpc(System.ArraySegment`1<System.Byte>)";
+/// `PickupStandardPhysics.UpdateCooldown`.
+pub(crate) const PHYSICS_SYNC_INTERVAL: f64 = 0.25;
+/// `PickupStandardPhysics.MinWeight`.
+pub(crate) const MIN_PHYSICS_WEIGHT: f32 = 0.001;
+
+#[derive(Clone, Default)]
+pub(crate) struct MotionSync {
+    next_update: f64,
+    sequence: u8,
+    previous_speed_squared: f32,
+    ever_decelerated: bool,
+    sleeping: bool,
+}
+
+pub(crate) struct MotionDelivery {
+    pub(crate) snapshot_only: bool,
+    pub(crate) frozen: bool,
+}
+
+impl MotionSync {
+    pub(crate) fn after_spawn(now: f64) -> Self {
+        Self {
+            sequence: 1,
+            next_update: now + PHYSICS_SYNC_INTERVAL,
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn observe(&mut self, motion: Motion, now: f64) -> Option<MotionDelivery> {
+        let speed_squared = crate::geometry::dot(motion.velocity, motion.velocity);
+        self.ever_decelerated |= motion.sleeping || speed_squared < self.previous_speed_squared;
+        self.previous_speed_squared = speed_squared;
+        let running_update = !motion.sleeping && (self.sleeping || now >= self.next_update);
+        let stopped = motion.sleeping && !self.sleeping;
+        self.sleeping = motion.sleeping;
+        if running_update {
+            self.next_update = now + PHYSICS_SYNC_INTERVAL;
+        }
+        (running_update || stopped).then_some(MotionDelivery {
+            snapshot_only: stopped,
+            // `PickupStandardPhysics.UnfreezeVelocitySqr`.
+            frozen: motion.sleeping || (self.ever_decelerated && speed_squared < 6.25),
+        })
+    }
+
+    pub(crate) fn next_sequence(&mut self) -> u8 {
+        let sequence = self.sequence;
+        self.sequence = sequence.wrapping_add(1);
+        sequence
+    }
+}
 
 struct Pickup {
     item: i32,
@@ -31,6 +85,9 @@ struct Pickup {
     from_locker: bool,
     radio_fields: Option<(usize, usize)>,
     ammo_index: Option<usize>,
+    initial_motion: Option<Motion>,
+    motion_sync: Option<MotionSync>,
+    attachment_code: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -61,6 +118,8 @@ pub struct Searches {
     objective_blacklisted_serials: std::collections::HashSet<u16>,
     objective_pickups: Vec<(ConnectionId, i32)>,
     collected_pickups: Vec<u32>,
+    pending_bodies: BTreeSet<u32>,
+    removed_bodies: Vec<u32>,
 }
 
 impl Searches {
@@ -100,11 +159,36 @@ impl Searches {
         now: f64,
         waypoints: &Waypoints,
     ) -> Option<u32> {
+        self.drop_item_with_motion(
+            conn,
+            serial,
+            position,
+            None,
+            inventories,
+            players,
+            world,
+            server,
+            now,
+            waypoints,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn drop_item_with_motion(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        position: [f32; 3],
+        motion: Option<Motion>,
+        inventories: &mut Inventories,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+        waypoints: &Waypoints,
+    ) -> Option<u32> {
         let schema = self.schema.as_ref()?;
-        let (_, item_type) = inventories
-            .items(conn)
-            .into_iter()
-            .find(|(s, _)| *s == serial)?;
+        let item_type = inventories.item_by_serial(conn, serial)?;
         if inventories.on_before_drop(serial, item_type) == crate::firearms::DropAction::Destroy {
             if !inventories.allow_holster(serial) {
                 return None;
@@ -116,20 +200,28 @@ impl Searches {
         let weight = inventories.pickup_weight(serial, default_weight);
         let pickup = SpawnedPickup {
             item_type,
-            position,
-            rotation: [0.0, 0.0, 0.0, 1.0],
+            position: motion.map_or(position, |motion| motion.position),
+            rotation: motion.map_or([0.0, 0.0, 0.0, 1.0], |motion| motion.rotation),
             weight,
             locked: false,
             source: sl_mapgen::pickups::PickupSource::Spawnpoint("dropped".into()),
             deferred: None,
         };
-        let mut object = instantiate_pickup(schema, &template, &pickup, serial, waypoints).ok()?;
+        let mut object =
+            instantiate_with_motion(schema, &template, &pickup, serial, waypoints, motion).ok()?;
         inventories
             .apply_pickup_state(schema, &template, &mut object, serial)
             .ok()?;
         inventories.release_item(conn, serial, players, world, server, now)?;
         let id = world.spawn(server, object, None, now);
         self.register(world, id, &template);
+        if let Some(pickup) = self.pickups.get_mut(&id) {
+            pickup.initial_motion = motion;
+            pickup.attachment_code = inventories
+                .firearms
+                .attachment_code(serial)
+                .unwrap_or_default();
+        }
         Some(id)
     }
 
@@ -222,7 +314,7 @@ impl Searches {
                 now,
             )
         {
-            self.pickups.remove(&net_id);
+            self.remove_tracked(net_id);
             world.destroy(server, net_id, now);
         }
     }
@@ -255,10 +347,23 @@ impl Searches {
     }
 
     pub fn forget_pickup(&mut self, id: u32) {
-        self.pickups.remove(&id);
+        self.remove_tracked(id);
         self.active.retain(|_, s| s.target != id);
     }
+
+    fn remove_tracked(&mut self, id: u32) {
+        self.pending_bodies.remove(&id);
+        if let Some(pickup) = self.pickups.remove(&id)
+            && pickup.motion_sync.is_some()
+        {
+            self.removed_bodies.push(id);
+        }
+    }
+
     pub fn register(&mut self, world: &World, net_id: u32, template: &ObjectTemplate) {
+        if self.pickups.contains_key(&net_id) {
+            return;
+        }
         let Some(object) = world.get(net_id) else {
             return;
         };
@@ -295,14 +400,116 @@ impl Searches {
                     .sync_var_index("SavedEnabled")
                     .zip(template.behaviours[component].sync_var_index("SavedRange")),
                 ammo_index: template.behaviours[component].sync_var_index("SavedAmmo"),
+                initial_motion: None,
+                motion_sync: None,
+                attachment_code: 0,
             },
         );
+        self.pending_bodies.insert(net_id);
     }
 
     pub fn mark_from_locker(&mut self, net_id: u32) {
         if let Some(p) = self.pickups.get_mut(&net_id) {
             p.from_locker = true;
         }
+    }
+
+    pub(crate) fn set_attachment_code(&mut self, net_id: u32, attachment_code: u32) {
+        if let Some(pickup) = self.pickups.get_mut(&net_id) {
+            pickup.attachment_code = attachment_code;
+        }
+    }
+
+    pub fn sync_bodies(&mut self, sim: &mut Dynamics, world: &World, waypoints: &Waypoints) {
+        self.remove_bodies(sim);
+        while let Some(id) = self.pending_bodies.pop_first() {
+            let (Some(pickup), Some(object)) = (self.pickups.get_mut(&id), world.get(id)) else {
+                continue;
+            };
+            let motion = pickup
+                .initial_motion
+                .take()
+                .unwrap_or_else(|| Motion::at(object.position, object.rotation));
+            let continuous = motion.velocity != [0.0; 3];
+            if sim.spawn_item(
+                id,
+                object.asset_id,
+                waypoints.spawn_motion(motion),
+                Some(pickup.weight.max(MIN_PHYSICS_WEIGHT)),
+                continuous,
+                Some((pickup.item, pickup.attachment_code)),
+            ) {
+                pickup.motion_sync = Some(MotionSync {
+                    sequence: 1,
+                    ..Default::default()
+                });
+            }
+        }
+    }
+
+    pub(crate) fn remove_bodies(&mut self, sim: &mut Dynamics) {
+        for id in self.removed_bodies.drain(..) {
+            sim.remove(id);
+        }
+    }
+
+    /// `PickupStandardPhysics.UpdateServer`: periodic RPC while active, a SyncList snapshot
+    /// on sleep, and an immediate update when the same rigid body wakes again.
+    pub fn sync_motion(
+        &mut self,
+        id: u32,
+        motion: Motion,
+        waypoints: &Waypoints,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let Some(pickup) = self.pickups.get_mut(&id) else {
+            return;
+        };
+        let Some(sync) = pickup.motion_sync.as_mut() else {
+            return;
+        };
+        let Some(object) = world.get_mut(id) else {
+            self.forget_pickup(id);
+            return;
+        };
+        let (motion, relative) = waypoints.project_pickup(motion);
+        object.position = motion.position;
+        object.rotation = motion.rotation;
+        let Some(delivery) = sync.observe(motion, now) else {
+            return;
+        };
+        let relative = relative.unwrap_or_else(|| waypoints.relative_static(motion.position));
+        let mut snapshot = NetworkWriter::new();
+        let in_range = write_relative_motion(
+            &mut snapshot,
+            sync.next_sequence(),
+            motion,
+            delivery.frozen,
+            waypoints,
+            relative,
+        );
+        if !in_range && !delivery.frozen {
+            if sl_physics::dynamics::traced_item() == Some(id) {
+                eprintln!(
+                    "physics trace pickup_remove id={id} time={now:.6} cause=out_of_range relative={relative:?} position={:?}",
+                    motion.position
+                );
+            }
+            self.forget_pickup(id);
+            world.destroy(server, id, now);
+            return;
+        }
+        publish_motion(
+            world,
+            server,
+            id,
+            pickup.component as u8,
+            snapshot.as_bytes(),
+            delivery.snapshot_only,
+            now,
+        );
     }
 
     /// Destroy spawned pickups whose item type is affected by a world event.
@@ -330,7 +537,7 @@ impl Searches {
             self.cancel(conn, world, server, now);
         }
         for &net_id in &targets {
-            self.pickups.remove(&net_id);
+            self.remove_tracked(net_id);
             world.destroy(server, net_id, now);
         }
         targets.len()
@@ -355,7 +562,7 @@ impl Searches {
             self.cancel(conn, world, server, now);
         }
         for &net_id in &targets {
-            self.pickups.remove(&net_id);
+            self.remove_tracked(net_id);
             world.destroy(server, net_id, now);
         }
         targets.len()
@@ -643,7 +850,7 @@ impl Searches {
                 }
                 self.active.remove(&conn);
                 if take == amount {
-                    self.pickups.remove(&s.target);
+                    self.remove_tracked(s.target);
                     world.destroy(server, s.target, now);
                 } else {
                     world.get_mut(s.target).unwrap().components[component]
@@ -685,7 +892,7 @@ impl Searches {
                     self.objective_pickups.push((conn, item));
                 }
                 self.active.remove(&conn);
-                self.pickups.remove(&s.target);
+                self.remove_tracked(s.target);
                 self.collected_pickups.push(s.target);
                 world.destroy(server, s.target, now);
                 if from_locker
@@ -745,6 +952,17 @@ pub fn instantiate_pickup(
     serial: u16,
     waypoints: &Waypoints,
 ) -> Result<NetObject, ObjectError> {
+    instantiate_with_motion(schema, template, pickup, serial, waypoints, None)
+}
+
+fn instantiate_with_motion(
+    schema: &Schema,
+    template: &ObjectTemplate,
+    pickup: &SpawnedPickup,
+    serial: u16,
+    waypoints: &Waypoints,
+    motion: Option<Motion>,
+) -> Result<NetObject, ObjectError> {
     let mut object = instantiate(template);
     object.position = pickup.position;
     object.rotation = pickup.rotation;
@@ -770,23 +988,111 @@ pub fn instantiate_pickup(
     )?;
     // `PickupStandardPhysics` initializes this list in its server-side constructor. The client
     // applies every item from the initial SyncList during deserialization.
-    let relative = waypoints.relative(pickup.position);
-    let relative_rotation = waypoints.relative_rotation(relative.waypoint, pickup.rotation);
     let mut w = NetworkWriter::new();
-    w.write_u8(0);
-    relative.write(&mut w);
-    for component in relative_rotation {
-        w.write_i8((component * 127.0) as i8);
-    }
-    w.write_vector3([0.0; 3]).write_vector3([0.0; 3]);
+    let motion = motion.unwrap_or_else(|| Motion::at(pickup.position, pickup.rotation));
+    write_motion(&mut w, 0, motion, false, waypoints);
     let Some(physics_list) = object.components[physics].state_mut().lists.first_mut() else {
         return Err(ObjectError::MissingComponent(
             template.object.clone(),
             "ItemPickupBase.PhysicsModuleSyncData".into(),
         ));
     };
-    physics_list.reset(w.into_bytes().into_iter().map(|byte| vec![byte]).collect());
+    physics_list.reset_bytes(w.as_bytes());
     Ok(object)
+}
+
+pub(crate) fn write_motion(
+    writer: &mut NetworkWriter,
+    sequence: u8,
+    motion: Motion,
+    frozen: bool,
+    waypoints: &Waypoints,
+) -> bool {
+    write_relative_motion(
+        writer,
+        sequence,
+        motion,
+        frozen,
+        waypoints,
+        waypoints.relative(motion.position),
+    )
+}
+
+pub(crate) fn write_relative_motion(
+    writer: &mut NetworkWriter,
+    sequence: u8,
+    motion: Motion,
+    frozen: bool,
+    waypoints: &Waypoints,
+    relative: crate::waypoints::RelativePosition,
+) -> bool {
+    writer.write_u8(sequence);
+    relative.write(writer);
+    for component in waypoints.relative_rotation(relative.waypoint, motion.rotation) {
+        writer.write_i8((component * 127.0).clamp(-127.0, 127.0) as i8);
+    }
+    if !frozen {
+        writer
+            .write_vector3(motion.velocity)
+            .write_vector3(motion.angular_velocity);
+    }
+    !relative.out_of_range
+}
+
+/// `PickupPhysicsModule.ServerSetSyncData` / `ServerSendRpc`. Active RPC snapshots are also
+/// cached for new observers. A terminal snapshot sends the ordinary SyncList delta.
+pub(crate) fn publish_motion(
+    world: &mut World,
+    server: &mut MirrorServer,
+    net_id: u32,
+    component_index: u8,
+    snapshot: &[u8],
+    snapshot_only: bool,
+    now: f64,
+) {
+    let Some(object) = world.get_mut(net_id) else {
+        return;
+    };
+    if sl_physics::dynamics::traced_item() == Some(net_id) {
+        let mut reader = NetworkReader::new(snapshot);
+        if let (Ok(sequence), Ok(relative)) = (
+            reader.read_u8(),
+            crate::waypoints::RelativePosition::read(&mut reader),
+        ) {
+            let quaternion =
+                std::array::from_fn::<_, 4, _>(|_| reader.read_i8().unwrap_or_default());
+            let velocities = reader.read_vector3().ok().zip(reader.read_vector3().ok());
+            eprintln!(
+                "physics trace wire id={net_id} time={now:.6} seq={sequence} delta={snapshot_only} relative={relative:?} quaternion={quaternion:?} velocities={velocities:?} server_position={:?}",
+                object.position
+            );
+        }
+    }
+    let list = &mut object.components[usize::from(component_index)]
+        .state_mut()
+        .lists[0];
+    if snapshot_only {
+        list.apply(ListChange::Clear);
+        for &byte in snapshot {
+            list.apply(ListChange::Add(vec![byte]));
+        }
+    } else {
+        list.reset_bytes(snapshot);
+        let mut writer = NetworkWriter::new();
+        writer.write_bytes_and_size(Some(snapshot));
+        world.send_rpc(
+            server,
+            RemoteCall {
+                net_id,
+                component_index,
+                function_hash: function_hash(PHYSICS_RPC),
+                payload: writer.into_bytes(),
+            },
+            true,
+            RELIABLE,
+            now,
+        );
+    }
 }
 
 #[cfg(test)]
@@ -827,6 +1133,9 @@ mod pocket_tests {
                     from_locker: false,
                     radio_fields: None,
                     ammo_index: None,
+                    initial_motion: None,
+                    motion_sync: None,
+                    attachment_code: 0,
                 },
             );
         }
@@ -887,6 +1196,9 @@ mod pocket_tests {
                     from_locker: false,
                     radio_fields: None,
                     ammo_index: None,
+                    initial_motion: None,
+                    motion_sync: None,
+                    attachment_code: 0,
                 },
             );
         }

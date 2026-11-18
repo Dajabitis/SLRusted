@@ -8,13 +8,14 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
 
+use crate::dynamics::{Dynamics, Material, RigidBodyData};
 use crate::math::{Affine, Vec3, add, cross, dot, normalized, scale, sub};
-use crate::{Layers, PhysicsWorld, Placement, Shape, TriangleMesh};
+use crate::{ColliderPlacement, Layers, PhysicsWorld, Shape, TriangleMesh};
 
 /// Heightmap samples per terrain triangle edge (the surface terrain is 1025² at 14 cm).
 const TERRAIN_STEP: usize = 8;
 /// `TerrainData.kMaxHeight`.
-const TERRAIN_MAX_HEIGHT: f32 = 32766.0;
+pub(crate) const TERRAIN_MAX_HEIGHT: f32 = 32766.0;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DataError {
@@ -76,6 +77,11 @@ pub struct ColliderData {
     /// The closest `NetworkIdentity` above the collider (hierarchy path).
     pub identity: Option<String>,
     pub path: String,
+    #[serde(default)]
+    pub material: Material,
+    /// A collider on an attachment exists when at least one bit of each ancestor mask is set.
+    #[serde(default)]
+    pub attachments: Vec<u32>,
     #[serde(flatten)]
     pub shape: ShapeData,
 }
@@ -88,6 +94,34 @@ pub struct ColliderFile {
     pub terrains: Vec<TerrainData>,
     /// By "room:<mapgen room key>" and "connector:<prefab name>".
     pub prefabs: HashMap<String, Vec<ColliderData>>,
+    #[serde(default)]
+    pub dynamics: Option<DynamicsData>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct DynamicsData {
+    pub gravity: Vec3,
+    pub fixed_step: f64,
+    pub pickups: HashMap<u32, RigidBodyData>,
+    #[serde(default)]
+    pub variants: HashMap<i32, u32>,
+    #[serde(default)]
+    pub contact_settings: Option<ContactSettings>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct ContactSettings {
+    pub bounce_threshold: f32,
+    pub contact_offset: f32,
+    pub max_depenetration_velocity: f32,
+    pub max_angular_speed: f32,
+    pub sleep_energy_threshold: f32,
+    pub solver_iterations: u32,
+    pub solver_velocity_iterations: u32,
+    #[serde(default)]
+    pub friction_type: Option<u8>,
+    #[serde(default)]
+    pub improved_patch_friction: bool,
 }
 
 impl ColliderFile {
@@ -99,7 +133,7 @@ impl ColliderFile {
     }
 }
 
-fn decode(b64: &str) -> Result<Vec<u8>, DataError> {
+pub(crate) fn decode(b64: &str) -> Result<Vec<u8>, DataError> {
     STANDARD
         .decode(b64)
         .map_err(|e| DataError::Invalid(format!("base64: {e}")))
@@ -225,8 +259,8 @@ pub struct WorldBuilder<'a> {
     /// Shared meshes of `data.meshes`, by index, once built.
     shared: HashMap<usize, u32>,
     terrains: HashMap<usize, u32>,
-    placed: Vec<Placement>,
-    bodies: Vec<(u32, Vec<Placement>)>,
+    placed: Vec<ColliderPlacement>,
+    bodies: Vec<(u32, Vec<ColliderPlacement>)>,
 }
 
 impl<'a> WorldBuilder<'a> {
@@ -283,7 +317,7 @@ impl<'a> WorldBuilder<'a> {
         owner: u32,
         mut group: impl FnMut(&ColliderData) -> u32,
         mut keep: impl FnMut(&ColliderData) -> bool,
-    ) -> Result<Option<Vec<Placement>>, DataError> {
+    ) -> Result<Option<Vec<ColliderPlacement>>, DataError> {
         let Some(colliders) = self.data.prefabs.get(key) else {
             return Ok(None);
         };
@@ -364,7 +398,12 @@ impl<'a> WorldBuilder<'a> {
                     )
                 }
             };
-            out.push((shape, placed, c.layer, c.trigger, group(c), owner));
+            out.push(ColliderPlacement {
+                geometry: (shape, placed, c.layer, c.trigger, group(c), owner),
+                material: c.material,
+                convex: matches!(c.shape, ShapeData::Mesh { convex: true, .. }),
+                attachments: c.attachments.clone(),
+            });
         }
         Ok(Some(out))
     }
@@ -375,13 +414,49 @@ impl<'a> WorldBuilder<'a> {
     }
 
     pub fn build(self) -> PhysicsWorld {
+        self.finish()
+    }
+
+    /// Builds the query world and, when available, its extracted rigid-body world.
+    pub fn build_with_dynamics(mut self) -> Result<PhysicsWorld, DataError> {
+        let Some(data) = self.data.dynamics.as_ref() else {
+            return Ok(self.build());
+        };
+        let mut pickups = Vec::with_capacity(data.pickups.len());
+        for (&asset, &body) in &data.pickups {
+            let key = format!("pickup:{asset}");
+            if let Some(parts) = self.place(&key, &Affine::IDENTITY, 0, |_| 0, |_| true)? {
+                pickups.push(((asset, None), body, parts));
+            }
+        }
+        for (&item, &asset) in &data.variants {
+            let key = format!("pickup-item:{item}");
+            if let Some(&body) = data.pickups.get(&asset)
+                && let Some(parts) = self.place(&key, &Affine::IDENTITY, 0, |_| 0, |_| true)?
+            {
+                pickups.push(((asset, Some(item)), body, parts));
+            }
+        }
+        let terrains: Vec<_> = self
+            .terrains
+            .iter()
+            .map(|(&source, &mesh)| (mesh, &self.data.terrains[source]))
+            .collect();
+        let mut world = self.finish();
+        world.dynamics = Some(Box::new(Dynamics::from_map(
+            &world, data, pickups, terrains,
+        )?));
+        Ok(world)
+    }
+
+    fn finish(self) -> PhysicsWorld {
         let layers = Layers {
             names: self.data.layers.clone(),
             collision_matrix: self.data.collision_matrix.clone(),
         };
-        let mut world = PhysicsWorld::new(layers, self.meshes, self.placed);
+        let mut world = PhysicsWorld::from_placements(layers, self.meshes, self.placed);
         for (id, placed) in self.bodies {
-            world.add_body(id, placed);
+            world.add_body_with_metadata(id, placed);
         }
         world
     }

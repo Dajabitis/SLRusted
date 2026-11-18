@@ -27,3 +27,6 @@ unicode-general-category = { workspace = true }
 [dev-dependencies]
 base64 = { workspace = true }
 sl-world = { path = "../sl-world" }
+
+[features]
+physics-profiler = ["sl-physics/physics-profiler"]

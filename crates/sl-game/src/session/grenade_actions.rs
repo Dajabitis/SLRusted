@@ -34,7 +34,7 @@ impl Session {
         let Some((serial, request)) = Request::read(payload) else {
             return false;
         };
-        let Some(state) = self.roles.get(&conn).filter(|r| is_human(r.role)) else {
+        let Some(state) = self.roles.get(&conn).filter(|r| is_human(r.role)).copied() else {
             return true;
         };
         if !server.is_ready(conn) {
@@ -92,7 +92,7 @@ impl Session {
                 let Some(attacker) = self.attacker(conn, players) else {
                     return true;
                 };
-                let camera = self.camera(conn, state);
+                let camera = self.camera(conn, &state);
                 let camera_offset = sub(camera.position, state.position);
                 let mut bounds = self.recent_bounds(conn, state.position, 0.1, now);
                 bounds.min = add(bounds.min, camera_offset);
@@ -126,8 +126,31 @@ impl Session {
                     world,
                     server,
                     now,
+                    self.physics.as_mut(),
                 ) {
                     return true;
+                }
+                if let Some(id) = self
+                    .grenades
+                    .active
+                    .last()
+                    .filter(|projectile| projectile.serial == serial)
+                    .map(|projectile| projectile.net_id)
+                {
+                    self.trace_spawn(
+                        conn,
+                        id,
+                        "throwable",
+                        sl_physics::dynamics::Motion {
+                            position,
+                            rotation: pose.rotation,
+                            velocity,
+                            angular_velocity: angular,
+                            sleeping: false,
+                        },
+                        now,
+                        &state,
+                    );
                 }
                 Held::Thrown { serial, remove }
             }
@@ -167,11 +190,13 @@ impl Session {
         {
             return false;
         }
-        let Some((attacker, state)) = self.attacker(conn, players).zip(self.roles.get(&conn))
+        let Some((attacker, state)) = self
+            .attacker(conn, players)
+            .zip(self.roles.get(&conn).copied())
         else {
             return false;
         };
-        let camera = self.camera(conn, state);
+        let camera = self.camera(conn, &state);
         let rotation = euler(-camera.pitch, camera.yaw, 0.0);
         let weight = self.searches.template(item).and_then(|(_, w)| *w);
         if !self.grenades.spawn(
@@ -189,10 +214,33 @@ impl Session {
             world,
             server,
             now,
+            self.physics.as_mut(),
         ) {
             return false;
         }
         self.grenades.held.remove(&conn);
+        if let Some(id) = self
+            .grenades
+            .active
+            .last()
+            .filter(|projectile| projectile.serial == serial)
+            .map(|projectile| projectile.net_id)
+        {
+            self.trace_spawn(
+                conn,
+                id,
+                "primed-drop",
+                sl_physics::dynamics::Motion {
+                    position: camera.position,
+                    rotation,
+                    velocity: self.velocity(conn),
+                    angular_velocity: [0.0; 3],
+                    sleeping: false,
+                },
+                now,
+                &state,
+            );
+        }
         if let Some(inv) = &mut self.inventories {
             inv.consume(conn, serial, players, world, server, now);
         }
@@ -244,8 +292,8 @@ impl Session {
             self.reset_throw(conn, players, world, server, now);
         }
         self.update_scp_throwables(players, world, server, now, simulation_scale);
-        for projectile in self.grenades.update(
-            self.physics.as_ref(),
+        for (projectile, relative) in self.grenades.update(
+            self.physics.as_mut(),
             &self.schema,
             &self.waypoints,
             world,
@@ -263,7 +311,18 @@ impl Session {
                 self.detonate_scp_throwable(projectile, &config, players, world, server, now);
                 continue;
             }
-            self.broadcast_grenade(&projectile.explosion_message(&self.waypoints), server, now);
+            self.broadcast_grenade(&projectile.explosion_message(relative), server, now);
+            if sl_physics::dynamics::traced_item() == Some(projectile.net_id) {
+                let recipients = self
+                    .order
+                    .iter()
+                    .filter(|&&conn| server.is_ready(conn))
+                    .count();
+                eprintln!(
+                    "grenade trace explosion_message id={} time={now:.6} recipients={recipients} relative={relative:?}",
+                    projectile.net_id
+                );
+            }
             projectile.destroy(world, server, now);
             self.explode_grenade(projectile, players, world, server, now);
         }
@@ -373,6 +432,7 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) {
+        self.explode_rigidbodies(he, center);
         self.explode_destructibles(he, is_scp(attacker_role.role), center, world, server, now);
         let vest = attacker
             .and_then(|c| self.inventories.as_ref()?.body_armor(c))
@@ -439,6 +499,57 @@ impl Session {
         }
     }
 
+    /// `ExplosionGrenade.ExplodeRigidbody`: one force application per overlapping collider,
+    /// gated by the same linecast and mass curve as the official server.
+    fn explode_rigidbodies(&mut self, he: &crate::grenades::He, center: Vec3) {
+        let Some(physics) = self.physics.as_mut() else {
+            return;
+        };
+        let Some(dynamics) = physics.dynamics() else {
+            return;
+        };
+        let mask = hit_blocker_mask(physics);
+        let mut impulses = Vec::new();
+        let solver_center = self
+            .waypoints
+            .spawn_motion(sl_physics::dynamics::Motion::at(
+                center,
+                [0.0, 0.0, 0.0, 1.0],
+            ))
+            .position;
+        dynamics.overlap_sphere(
+            solver_center,
+            he.radius,
+            he.detection_mask,
+            |id, position, closest, mass| {
+                let (motion, _) = self
+                    .waypoints
+                    .project_physics(sl_physics::dynamics::Motion::at(
+                        position,
+                        [0.0, 0.0, 0.0, 1.0],
+                    ));
+                if !physics.linecast(motion.position, center, mask) {
+                    let change = explosion_velocity_change(
+                        solver_center,
+                        closest,
+                        mass,
+                        he.radius,
+                        he.force,
+                        he.lift,
+                    );
+                    if change != [0.0; 3] {
+                        impulses.push((id, change, closest));
+                    }
+                }
+            },
+        );
+        if let Some(dynamics) = physics.dynamics_mut() {
+            for (id, change, at) in impulses {
+                dynamics.apply_velocity_change_at_point(id, change, at);
+            }
+        }
+    }
+
     /// `ExplosionUtils.ServerExplode(position, footprint, ExplosionType.Cola)`: the HE
     /// grenade's settings explode at `position` with the drinker as the attacker.
     #[allow(clippy::too_many_arguments)]
@@ -497,4 +608,24 @@ impl Session {
 
 fn hit_blocker_mask(world: &sl_physics::PhysicsWorld) -> u32 {
     world.layers.mask(&["Default", "Glass", "CCTV", "Door"])
+}
+
+fn explosion_velocity_change(
+    center: Vec3,
+    closest: Vec3,
+    mass: f32,
+    radius: f32,
+    force: f32,
+    lift: f32,
+) -> Vec3 {
+    // `ExplosionGrenade.MinimalMass`, `MaxMass`, and `MassFactor`.
+    const MIN_MASS: f32 = 0.5;
+    const MAX_MASS: f32 = 10.0;
+    const MASS_FACTOR: f32 = 3.0;
+    let mass_factor =
+        1.0 + MASS_FACTOR * ((mass - MIN_MASS) / (MAX_MASS - MIN_MASS)).clamp(0.0, 1.0);
+    let delta = sub(closest, center);
+    let falloff = (1.0 - length(delta) / radius).clamp(0.0, 1.0);
+    let direction = normalized(add(delta, [0.0, lift / mass_factor, 0.0]));
+    scale(direction, force / mass_factor * falloff)
 }

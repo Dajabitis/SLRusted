@@ -125,5 +125,5 @@ pub fn build_collisions(
             missing.push(key);
         }
     }
-    Ok((builder.build(), missing))
+    Ok((builder.build_with_dynamics()?, missing))
 }

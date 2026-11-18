@@ -33,7 +33,7 @@ def _i32(value: int) -> int:
     return ctypes.c_int32(value).value
 
 
-def extract_items(ex) -> dict:
+def item_prefabs(ex):
     env = ex.load("resources.assets")
     found = [(obj, ex.typetree(obj, script)) for _, obj, script in ex.monobehaviours(env, {SCRIPT_FAST_RESOURCES})]
     if len(found) != 1:
@@ -43,11 +43,15 @@ def extract_items(ex) -> dict:
     if pair is None:
         raise RuntimeError("FastResourcesDatabase has no ItemBase entry")
 
-    items = []
     for ref in pair["Resources"]:
         reader = ex.pptr(db_obj, ref).deref()
         script = ex.script_name(reader)
-        tree = ex.typetree(reader, script)
+        yield reader, script, ex.typetree(reader, script)
+
+
+def extract_items(ex) -> dict:
+    items = []
+    for reader, script, tree in item_prefabs(ex):
         go = reader.read().m_GameObject.read()
         is_firearm = script in FIREARM_SCRIPTS
         has_subcomponents = bool(tree.get("<AllSubcomponents>k__BackingField"))

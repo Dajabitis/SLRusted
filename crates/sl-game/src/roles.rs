@@ -296,9 +296,13 @@ pub fn write_role_sync(
             if uses_unit_names(r.role) {
                 w.write_u8(r.unit_name_id);
             }
-            // FpcStandardRoleBase.WritePublicSpawnData.
-            waypoints.relative(r.position).write(w);
-            w.write_u16(sync_horizontal(r.yaw));
+            // FpcStandardRoleBase.WritePublicSpawnData. The horizontal angle is relative to
+            // the written waypoint (`FpcMouseLook.GetSyncValues`).
+            let position = waypoints.relative(r.position);
+            position.write(w);
+            w.write_u16(sync_horizontal(
+                waypoints.relative_yaw(position.waypoint, r.yaw),
+            ));
         }
         role::SPECTATOR | role::OVERWATCH if receiver_is_target => {
             // SpectatorRole.WritePrivateSpawnData: no death screen.

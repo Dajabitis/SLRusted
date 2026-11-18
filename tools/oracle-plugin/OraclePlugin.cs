@@ -25,6 +25,7 @@ namespace SLOracle;
 ///   SLORACLE_OUT      output directory (default: %AppData%/SCP Secret Laboratory/SLOracle)
 ///   SLORACLE_COLLECT  if set to N > 0, restarts the round after each dump until N layouts are collected
 ///   SLORACLE_QUIT     if set to 1, shuts the server (and LocalAdmin) down once dumping is finished
+///   SLORACLE_PHYSICS  if set to 1, records the fixed-step Rigidbody probe instead of map dumps
 ///
 /// The item templates (InventoryItemLoader.AvailableItems) are dumped to items.json on the first
 /// map generation, and the initial serialization of every spawned object (plus a fresh instance of
@@ -45,6 +46,7 @@ public sealed class OraclePlugin : Plugin
     private string _outDir = "";
     private int _collectTarget;
     private bool _quitWhenDone;
+    private bool _physicsProbe;
     private bool _itemsDumped;
     // Pickups as created by the ItemDistributor (ItemSpawned fires before physics moves them).
     private readonly List<string> _distributed = new();
@@ -55,6 +57,7 @@ public sealed class OraclePlugin : Plugin
                   ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SCP Secret Laboratory", "SLOracle");
         int.TryParse(Environment.GetEnvironmentVariable("SLORACLE_COLLECT"), out _collectTarget);
         _quitWhenDone = Environment.GetEnvironmentVariable("SLORACLE_QUIT") == "1";
+        _physicsProbe = Environment.GetEnvironmentVariable("SLORACLE_PHYSICS") == "1";
         Directory.CreateDirectory(_outDir);
         ServerEvents.MapGenerated += OnMapGenerated;
         ServerEvents.ItemSpawned += OnItemSpawned;
@@ -82,6 +85,11 @@ public sealed class OraclePlugin : Plugin
 
     private void OnMapGenerated(MapGeneratedEventArgs ev)
     {
+        if (_physicsProbe)
+        {
+            Timing.RunCoroutine(PhysicsProbe.Record(_outDir, _quitWhenDone), Segment.FixedUpdate);
+            return;
+        }
         int seed = ev.Seed;
         _distributed.Clear();
         Timing.CallDelayed(DumpDelaySeconds, () =>

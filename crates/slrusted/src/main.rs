@@ -131,6 +131,17 @@ fn load_collisions(
                     physics.triangle_count(),
                     started.elapsed().as_millis()
                 ));
+                if let Some(dynamics) = physics.dynamics() {
+                    log(format!(
+                        "Rapier: {} map colliders, {} shared mesh variants, {} pickup/projectile prototypes, {} skipped shapes",
+                        dynamics.collider_count(),
+                        dynamics.shared_mesh_count(),
+                        dynamics.pickup_prefab_count(),
+                        dynamics.skipped_shape_count(),
+                    ));
+                } else {
+                    log("no rigid-body data: regenerate world/colliders.json to enable Rapier");
+                }
                 let _ = tx.send(physics);
             }
             Err(e) => log(format!("collision world not loaded: {e}")),
