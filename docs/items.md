@@ -24,6 +24,7 @@ tools/asset-extract/.venv/Scripts/python tools/asset-extract/extract.py <SCPSL_D
 | Adrenaline | 40 AHP, full stamina, eight seconds of Invigorated and cures Concussed. |
 | SCP-207 | Pickup/drop, server-timed consumption, 30 HP and full stamina on activation, four intensities with the extracted stack damage and movement multipliers, no sprint stamina cost, SCP-500 cure. Mixing it with Anti-SCP-207 disables the fresh drink and explodes the drinker after 1.05 s. |
 | Anti-SCP-207 | Pickup/drop, server-timed consumption, the extracted stack healing at full or missing health and the growing persistent AHP process once full, speed penalty, SCP-500 cure. The damage modifier (death save, tesla immunity) and the `Vitality` override are not ported. |
+| SCP-1576 | Pickup/drop, four-second use, 30 s transmission, receivers within 110 units of an active headset, effect intensity following the remaining time and a 120 s per-serial cooldown. |
 | HE and flashbang | Pin, weak/full throw, cancel, drop after pin pull, synchronized fuse and motion, blast cover, damage and timed effects. |
 
 Search reservations, distance/role checks and cancellation apply to supported pickups.
@@ -32,10 +33,17 @@ Supported equipment keeps its serial when dropped on death or recovered after es
 ## Still unfinished
 
 - Full rigidbody contacts and chain reactions for grenades, and specialized projectile
-  mechanics for SCP-018, SCP-2176, snowballs and coal.
-- Revolver, shotgun, Particle Disruptor and SCP-127 action/ammo/hitreg/state machines.
-- Micro HID, Jailbird, Marshmallow and SCP-1509 charge, attacks, effects and network state.
-- SCP-268, SCP-1853, SCP-1576, SCP-244, SCP-1344 and SCP-021-J use, cooldowns and effects.
+  mechanics for SCP-018, SCP-2176, snowballs and coal. SCP-018/SCP-2176 have templates, states
+  and message hashes but no flight, collision, detonation or shatter logic.
+- Revolver, shotgun, Particle Disruptor and SCP-127: the shared archetype plumbing, templates,
+  per-serial state and command routing exist, but their fire/reload/effect handlers are empty.
+  Those items can be given and collected, yet do not act.
+- Micro HID, Jailbird, Marshmallow and SCP-1509: templates, state containers, melee helpers and
+  message parsing exist; charge, attacks, effects and the Session integration are stubs.
+- SCP-268, SCP-244, SCP-1344 and SCP-021-J use, cooldowns and effects.
+- SCP-1853 danger stacks, `Poisoned`, the SCP-207 conflict and its weapon/search/use modifiers;
+  only the effect itself and the heavy-item penalty immunity are in place.
+- Breakable windows: status SyncVar and collider groups are implemented, nothing damages them yet.
 - Anti-SCP-207's damage modifier (the death save and tesla immunity) and the `Vitality`
   movement override.
 - SCP-330 candy state, selection and candy effects; seasonal/special/debug item behaviors.

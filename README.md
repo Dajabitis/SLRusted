@@ -121,6 +121,18 @@ walls and damage falloff, hitmarkers and damage indicators, and the impact effec
 (`ImpactEffectsModule`): tracers, bullet holes on walls and doors, glass cracks on both sides of
 windows, and blood with the hit reaction on players (on the first hitbox of the hit type, as
 player hitboxes are capsules).
+Firearms are now split into archetypes (Automatic, Revolver, Shotgun, Particle Disruptor and
+SCP-127) over the shared attachment, inaccuracy and audio-penalty modules, with templates and
+state read from the extracted item data; a weapon's weight is its template `BaseWeight` plus the
+active attachments, and human Hume Shield providers (SCP-127, SCP-1509) sync `HumeShieldStat`
+(id 4). The hitscan executor covers single rays, buckshot pellets and the Disruptor beam, and
+stops at walls, doors and windows; impact effects cover tracers, bullet holes, glass cracks and
+blood. Only the automatic action is implemented: the revolver, shotgun, Disruptor and SCP-127
+have their templates, per-serial state and command routing, but their fire, reload and effect
+handlers are still empty, so they can be given and picked up yet do not act. Micro HID, Jailbird,
+SCP-1509, SCP-018, SCP-2176 and SCP-1853's danger stacks are scaffolded the same way, and
+breakable windows expose their status SyncVar and collider groups without anything damaging
+them yet.
 Elevators: a chamber per group, called from the floors and inside, closing and opening their
 floor doors while travelling, with positions inside the chamber relative to it. SCP-173's gate
 unlocks (and opens) 25 s into the round.
@@ -130,7 +142,8 @@ Their initial physics SyncList includes the waypoint-relative pose and velocitie
 client can deserialize the pickup before reading its item information. This fixes the empty
 physics payload errors seen in client logs; dynamic pickup contacts remain unfinished.
 Humans can search and collect ordinary floor items (keycards, medical items, radios, grenades,
-items without a category) and supported automatic firearms: the server validates distance and inventory capacity, reserves
+items without a category) and every firearm with an extracted template (only the automatic ones
+act, as described above): the server validates distance and inventory capacity, reserves
 the pickup for one player, waits for the search timer, preserves its serial, and removes it
 for all observers. Abort, walking away, role changes and disconnects release the reservation.
 Searches use armor-adjusted category limits and server-time durations without latency
@@ -207,11 +220,11 @@ Generators now unlock, open, start, stop, decay progress and engage using the pr
 Engagement grants its original activating faction an objective reward while SCP-079 exists.
 SCP-079 recontainment, its announcements and the three-generator overcharge sequence remain unported.
 
-Not yet: SCP-079 control of airlock lockdown and door destruction, collection of other firearms,
-specialized SCP items, pickup physics, the Halloween lantern in
-lockers, spawns for SCP-079 cameras and pocket dimension escapes, workstation
-behaviour, the other SCPs' abilities, SCP-079 control and SCP voice abilities, the revolver,
-shotgun, SCP-127 and other special weapons, and other interactables.
+Not yet: SCP-079 control of airlock lockdown and door destruction, specialized SCP items, pickup
+physics, the Halloween lantern in lockers, spawns for SCP-079 cameras and pocket dimension
+escapes, workstation behaviour, the other SCPs' abilities, SCP-079 control and SCP voice
+abilities, the actions of the revolver, shotgun, Particle Disruptor and SCP-127, Micro HID,
+Jailbird, SCP-1509 and SCP-018/SCP-2176, and other interactables.
 See [item implementation status](docs/items.md) for the working and unfinished item mechanics.
 
 `forceclass` also supports all NTF and Chaos human roles (names or numeric IDs):
@@ -290,7 +303,8 @@ Remote Admin commands: `ban`, `offlineban` (`oban`), `unban`, `mute`, `unmute`, 
 `bring`, `goto`, `roundlock`, `lobbylock`, `roundtime`, `forcestart`, `roundrestart`,
 `warhead` (`detonate`, `cancel`, `instant`, `settime`, `lock`, `enable`, `disable`, `status`),
 `SERVER_EVENT`, `decontamination` (`force`, `enable`, `disable`, `status`), `overcharge`
-(`flicker`, `blackout`), `intercom-reset`, `intercom-timeout`, `icom` (`speak`),
+(`flicker`, `blackout`), `danger`, `forceattachments` (`forceatt`), `intercom-reset`,
+`intercom-timeout`, `icom` (`speak`),
 `intercomtext` (`icomtxt`), `changecolor`, `cassie`,
 `cassie_silent`, `cassieadvanced`, `clearcassie`, `maxhp` (`setmaxhealth`), `roomtp`, `ping`,
 `wiki`, `deadmanswitch` (`dms`: `force`, `get`, `set`, `toggle`), `pddebug`, `cleanup`
@@ -428,8 +442,10 @@ Coffee has no active prefab in the current extracted map; its interaction is cov
 original test fixture. FacilitySoundtrack and AnnouncementSource mix/play audio on clients;
 their server inputs still require the remaining event integrations.
 
-Door health, ignored damage sources, destruction/repair SyncVars and collision changes are
-implemented as server APIs. Firearm/explosion damage routing to these APIs remains pending.
+Door health, ignored damage sources, destruction/repair SyncVars, the `LOCKDOWN_2176` lock and
+collision changes are implemented as server APIs; breakable windows have the same kind of API
+(status SyncVar and collider groups). Firearm/explosion damage routing to these APIs, including
+windows, remains pending.
 Warhead detonation now removes SCP-244a/b pickups and cancels their active searches.
 
 SCP-914 currently has controls, cycle timing, door/sound events, player transport and basic
