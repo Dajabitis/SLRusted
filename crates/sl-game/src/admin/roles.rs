@@ -528,6 +528,8 @@ pub fn set_gameplay_data(ctx: &mut Ctx, conn: ConnectionId, value: bool) {
     if let Some(p) = ctx.roles.get_mut(conn) {
         p.gameplay_data = value;
     }
+    // Mirrored for the role sync, which sees the `Overwatch` role as `Spectator` without it.
+    ctx.session.set_gameplay_data(conn, value);
     let mut w = NetworkWriter::new();
     w.write_bool(value);
     send_target_rpc(

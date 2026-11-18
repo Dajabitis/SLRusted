@@ -209,6 +209,16 @@ pub fn commands() -> Vec<Entry> {
                 .subcommands(dot_overwatch_subcommands),
         ),
         Entry::new(
+            "SetHiddenSpectatableCommand",
+            CommandDef::new(
+                "setspectatable",
+                "Forcefully hides a player from a spectator list",
+                set_spectatable,
+            )
+            .aliases(&["setspectvis", "hidespectator", "hidespec"])
+            .usage(&["%player%", "Hidden (True/False)"]),
+        ),
+        Entry::new(
             "BringCommand",
             CommandDef::new(
                 "bring",
@@ -274,6 +284,36 @@ fn log_players(ctx: &mut Ctx, sender: &Sender, verb: &str, names: &[String]) {
         names.join(", ")
     );
     game_changing(ctx, &text);
+}
+
+/// `SetHiddenSpectatableCommand`: hides or shows players in every spectator list
+/// (`SpectatableVisibilityManager.SetHidden`).
+fn set_spectatable(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::VANISH) {
+        return (false, e);
+    }
+    if args.len() != 2 {
+        return (false, "Please enter all required arguments!".to_owned());
+    }
+    let Some(hidden) = crate::admin::text::parse_bool(args[1]) else {
+        return (
+            false,
+            "Please provide visibility option as true/false".to_owned(),
+        );
+    };
+    let t = targets::process(ctx, args, 0, false);
+    let count = t.players.len();
+    for target in t.players {
+        ctx.session
+            .set_spectatable_hidden(target, hidden, ctx.players, ctx.server, ctx.now);
+    }
+    (
+        true,
+        format!(
+            "Set new hidden state of {count} players to {}",
+            if hidden { "True" } else { "False" }
+        ),
+    )
 }
 
 /// `ForceRoleCommand.HasPerms`.
@@ -1606,5 +1646,14 @@ mod tests {
             force_role_permissions(role::SPECTATOR, false).contains(&perm::FORCECLASS_TO_SPECTATOR)
         );
         assert!(force_role_permissions(role::SPECTATOR, true).contains(&perm::OVERWATCH));
+        // The Filmmaker takes the default branch: no `ForceclassToSpectator` for others.
+        assert_eq!(
+            force_role_permissions(role::FILMMAKER, false),
+            &[perm::FORCECLASS_WITHOUT_RESTRICTIONS]
+        );
+        assert!(
+            force_role_permissions(role::FILMMAKER, true).contains(&perm::FORCECLASS_SELF),
+            "the Filmmaker is a non-playable role but not a spectator"
+        );
     }
 }

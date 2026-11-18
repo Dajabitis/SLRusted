@@ -236,6 +236,8 @@ See [item implementation status](docs/items.md) for the working and unfinished i
 `NtfSpecialist` (4), `NtfSergeant` (11), `NtfCaptain` (12), `NtfPrivate` (13),
 `ChaosConscript` (8), `ChaosRifleman` (18), `ChaosMarauder` (19), `ChaosRepressor` (20).
 For example, use `players`, then `forceclass 1 NtfPrivate` for connection 1.
+The non-playable roles work too: `Spectator`, `Overwatch` (needs the `Overwatch` permission)
+and `Filmmaker`.
 The primary NTF and Chaos waves and their miniwaves use spectator eligibility, faction influence, tokens and
 countdowns. NTF gets a shared callsign. `/wave spawn <ntf|chaos|NtfMini|ChaosMini>` exercises the same animation and spawn path, requiring an available token.
 Primary waves and miniwaves send their CASSIE lines and translated subtitles. The seasonal
@@ -267,7 +269,14 @@ The new round paths also need [graphical-client acceptance testing](docs/round-v
 Spectators select a target through the native network message; private-and-spectator stats
 reach the owner and observers of that target. Selecting a target sends its current health,
 AHP and Hume Shield, and role changes/disconnects clear stale selections. Overwatch does not
-join reinforcement waves. Administrative visibility settings and Filmmaker controls remain pending.
+join reinforcement waves. `setspectatable` (`setspectvis`, `hidespectator`, `hidespec`) hides
+players from every spectator list: the new state goes to all ready clients, is replayed to
+late joiners and is forgotten when the player leaves. A player in Overwatch is shown as
+`Spectator` to everyone but itself and the holders of the `GameplayData` permission
+(`OverwatchRole.GetRoleForUser`). `forceclass 1 Filmmaker` gives the non-playable Filmmaker
+role: `Team.Dead` with no body, health bar, spawnpoint or voice. The Film Maker camera and
+keyframe tools are client-side, and the role re-sends inside the position messages
+(`FpcServerPositionDistributor.SendRole`, including the spectator-count spoof) are not ported.
 The `[idle]` settings reduce gameplay updates on an empty server, with native inactivity and
 preauth grace periods; transport and authentication keep polling. Normal updates follow
 `network.tickrate`. Unity's idle `timeScale = 0.01` is applied through the simulation clock
@@ -305,6 +314,7 @@ Remote Admin commands: `ban`, `offlineban` (`oban`), `unban`, `mute`, `unmute`, 
 `iunmute`, `setgroup`, `permissionsmanagement` (`pm`: `groups`, `users`, `setgroup`, `reload`,
 `group info/grant/revoke/setcolor/settag/enablecover/disablecover`), `forcerole` (`fc`,
 `forceclass`), `give`, `strip`, `heal`, `hp`, `kill`, `god`, `noclip`, `bypass`, `overwatch`,
+`setspectatable` (`setspectvis`, `hidespectator`, `hidespec`),
 `bring`, `goto`, `roundlock`, `lobbylock`, `roundtime`, `forcestart`, `roundrestart`,
 `warhead` (`detonate`, `cancel`, `instant`, `settime`, `lock`, `enable`, `disable`, `status`),
 `SERVER_EVENT`, `decontamination` (`force`, `enable`, `disable`, `status`), `overcharge`

@@ -206,6 +206,19 @@ pub fn format_arguments(args: &[&str], index: usize) -> String {
     out
 }
 
+/// `bool.TryParse`: "true" or "false", ignoring case and surrounding whitespace; "1" and "0"
+/// are not accepted.
+pub fn parse_bool(text: &str) -> Option<bool> {
+    let text = text.trim();
+    if text.eq_ignore_ascii_case("true") {
+        Some(true)
+    } else if text.eq_ignore_ascii_case("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 /// `float.TryParse` for a finite value.
 pub fn parse_float(text: &str) -> Option<f32> {
     text.parse::<f32>().ok().filter(|v| v.is_finite())

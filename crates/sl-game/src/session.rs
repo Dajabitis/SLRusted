@@ -223,6 +223,9 @@ pub struct Session {
     mute_flags: HashMap<ConnectionId, u8>,
     /// `FpcNoclip.PermittedPlayers`.
     noclip_permitted: std::collections::HashSet<ConnectionId>,
+    /// `QueryProcessor.GameplayData`, mirrored so the role sync can obfuscate `Overwatch`
+    /// without the admin state.
+    gameplay_data: std::collections::HashSet<ConnectionId>,
     pub(crate) ragdolls: Ragdolls,
     /// `BasicRagdoll` objects still spawned, with their `Info.CreationTime`.
     pub(crate) ragdolls_alive: Vec<(u32, f64)>,
@@ -266,6 +269,7 @@ pub struct Session {
     subroutine_id: u16,
     pub(crate) hitmarker_id: u16,
     position_override_id: u16,
+    spectatable_visibility_id: u16,
 }
 
 struct RoundSummary {
@@ -357,6 +361,7 @@ impl Session {
             admin_flags: HashMap::new(),
             mute_flags: HashMap::new(),
             noclip_permitted: Default::default(),
+            gameplay_data: Default::default(),
             ragdolls: Ragdolls::default(),
             ragdolls_alive: Vec::new(),
             physics: None,
@@ -385,6 +390,7 @@ impl Session {
             subroutine_id: message_id(SUBROUTINE_MESSAGE),
             hitmarker_id: message_id(HITMARKER),
             position_override_id: message_id(POSITION_OVERRIDE),
+            spectatable_visibility_id: message_id(spectating::SPECTATABLE_VISIBILITY_MESSAGE),
         }
     }
 
@@ -669,8 +675,10 @@ impl Session {
                 .get(target)
                 .is_some_and(|handle| handle.net_id == net_id)
         });
-        // The Rust role model has no SpectatableVisibilityManager yet. Living role modules
-        // implement ISpectatableRole; unknown net ids remain accepted, as in the game handler.
+        // `ISpectatableRole.SpectatorModule.IsSpectatingAllowed`: living role modules allow it.
+        // `setspectatable` only hides players from the spectator list, it does not restrict the
+        // targets (`SpectatorNetworking` accepts them). Unknown net ids remain accepted, as in
+        // the game handler.
         let target_allowed = if net_id == 0 {
             None
         } else {
@@ -1502,6 +1510,9 @@ impl Session {
 
     pub fn on_disconnected(&mut self, conn: ConnectionId, net_id: Option<u32>) {
         self.facility.forget(conn);
+        // `ReferenceHub.OnPlayerRemoved` of the hidden set and the obfuscation permission.
+        self.spectating.forget_hidden(conn);
+        self.gameplay_data.remove(&conn);
         if let Some(net_id) = net_id {
             self.spectating.on_disconnected(conn, net_id);
         }
@@ -1589,6 +1600,8 @@ impl Session {
         now: f64,
     ) -> Option<Log> {
         self.send_wave_state(conn, server, None, now);
+        // `SpectatableVisibilityManager.OnPlayerAdded`: the hidden players this client missed.
+        self.send_hidden_spectatables(conn, players, server, now);
         let started = self.started_at?;
         if self.roles.get(&conn).is_some_and(PlayerRole::is_alive) {
             return None;
@@ -2440,6 +2453,7 @@ impl Session {
                     target.net_id,
                     &state,
                     receiver == conn,
+                    self.gameplay_data(receiver),
                     &self.waypoints,
                 ),
             }
@@ -3434,7 +3448,13 @@ impl Session {
             })
             .collect();
         let mut w = NetworkWriter::new();
-        write_role_pack(&mut w, &list, receiver.net_id, &self.waypoints);
+        write_role_pack(
+            &mut w,
+            &list,
+            receiver.net_id,
+            self.gameplay_data(conn),
+            &self.waypoints,
+        );
         server.send_packed(conn, &pack(self.role_pack_id, w.as_bytes()), RELIABLE, now);
     }
 }

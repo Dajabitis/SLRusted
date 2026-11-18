@@ -3,8 +3,10 @@ use mirror_proto::{NetworkReader, message_id, unbatch, unpack};
 use sl_game::damage::{DamageHandler, translation};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
-use sl_game::roles::{PlayerRole, role};
-use sl_game::session::spectating::{Spectating, TargetError, handle_target_message};
+use sl_game::roles::{PlayerRole, ROLE_SYNC_INFO, role};
+use sl_game::session::spectating::{
+    SPECTATABLE_VISIBILITY_MESSAGE, Spectating, TargetError, handle_target_message,
+};
 use sl_game::session::{Session, SessionConfig};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
 use sl_game::waypoints::Waypoints;
@@ -25,6 +27,43 @@ fn target_payload(net_id: u32) -> Vec<u8> {
     let mut writer = NetworkWriter::new();
     writer.write_u32(net_id);
     writer.into_bytes()
+}
+
+/// The `(connection, target player id, hidden)` of every `SpectatableVisibilityMessage`.
+fn read_visibility_messages(server: &mut MirrorServer) -> Vec<(i32, i32, bool)> {
+    let mut out = Vec::new();
+    while let Some(transmit) = server.poll_transmit() {
+        for message in unbatch(&transmit.data).unwrap().1 {
+            let (id, payload) = unpack(message).unwrap();
+            if id != message_id(SPECTATABLE_VISIBILITY_MESSAGE) {
+                continue;
+            }
+            let mut reader = NetworkReader::new(payload);
+            let player_id = sl_game::fpc::read_player_id(&mut reader).unwrap();
+            let hidden = reader.read_bool().unwrap();
+            assert_eq!(reader.remaining(), 0, "exactly a player id and a bool");
+            out.push((transmit.conn, player_id, hidden));
+        }
+    }
+    out
+}
+
+/// The `(connection, target net id, role, spawn data)` of every `RoleSyncInfo`.
+fn read_role_syncs(server: &mut MirrorServer) -> Vec<(i32, u32, i8, Vec<u8>)> {
+    let mut out = Vec::new();
+    while let Some(transmit) = server.poll_transmit() {
+        for message in unbatch(&transmit.data).unwrap().1 {
+            let (id, payload) = unpack(message).unwrap();
+            if id != message_id(ROLE_SYNC_INFO) {
+                continue;
+            }
+            let mut reader = NetworkReader::new(payload);
+            let net_id = reader.read_u32().unwrap();
+            let role = reader.read_i8().unwrap();
+            out.push((transmit.conn, net_id, role, reader.rest().to_vec()));
+        }
+    }
+    out
 }
 
 fn read_stat_messages(server: &mut MirrorServer) -> Vec<(i32, u32, u8, u8, Vec<u8>)> {
@@ -393,4 +432,234 @@ fn role_changes_and_disconnects_clear_observer_and_target_links() {
     assert_eq!(state.target_of(4), Some(0));
     state.on_role_changed(4, false);
     assert_eq!(state.target_of(4), None);
+}
+
+/// A running session with the host and the given offline players.
+struct Fixture {
+    server: MirrorServer,
+    world: World,
+    players: Players,
+    session: Session,
+    ready: Vec<(i32, String)>,
+}
+
+fn fixture() -> Option<Fixture> {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let files = [
+        "schema/schema.json",
+        "world/identities.json",
+        "world/mapgen.json",
+        "world/roles.json",
+    ];
+    let paths: Vec<_> = files.iter().map(|file| data.join(file)).collect();
+    if paths.iter().any(|path| !path.exists()) {
+        return None;
+    }
+    let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
+    let templates = sl_proto::Templates::load(&schema, &paths[1]).unwrap();
+    let facility = MapGenerator::new(&MapGenData::load(&paths[2]).unwrap())
+        .unwrap()
+        .generate(1_337);
+    let role_data: Vec<HumanRoleData> =
+        serde_json::from_str(&std::fs::read_to_string(&paths[3]).unwrap()).unwrap();
+    let mut server = MirrorServer::new(ServerConfig::default());
+    let mut world = World::new();
+    let factory =
+        PlayerFactory::new(schema.clone(), &templates, PlayerConfig::default(), 0).unwrap();
+    let mut players = Players::new(factory, "spectating-test".into());
+    players.spawn_host(&mut world, &mut server, 0.0).unwrap();
+    let spawnpoints = RoleSpawnpoints::new(&role_data, &facility, &mut rand::thread_rng());
+    let session = Session::new(
+        SessionConfig::default(),
+        schema,
+        spawnpoints,
+        Waypoints::default(),
+        None,
+        20,
+    );
+    Some(Fixture {
+        server,
+        world,
+        players,
+        session,
+        ready: Vec::new(),
+    })
+}
+
+impl Fixture {
+    fn join(&mut self, conn: i32, now: f64) {
+        self.server.on_connected(conn, now);
+        self.players
+            .on_add_player(&mut self.world, &mut self.server, conn, now)
+            .unwrap()
+            .unwrap();
+        self.session.on_player_added(conn);
+        self.ready.push((conn, format!("ID_Offline_{conn}")));
+    }
+
+    fn set_role(&mut self, conn: i32, role_id: i8, now: f64) {
+        self.session.set_role(
+            conn,
+            role_id,
+            &self.players,
+            &mut self.world,
+            &mut self.server,
+            now,
+            &mut rand::thread_rng(),
+        );
+    }
+
+    fn flush(&mut self, now: f64) {
+        self.server.broadcast(now, |_| vec![]);
+    }
+}
+
+#[test]
+fn hidden_spectatables_are_broadcast_and_replayed() {
+    let Some(mut f) = fixture() else {
+        eprintln!("skipped: extracted data missing");
+        return;
+    };
+    for conn in [1, 2, 3] {
+        f.join(conn, 0.0);
+    }
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &f.ready, 0.0);
+    f.set_role(3, role::SPECTATOR, 1.0);
+    f.flush(1.0);
+    let _ = read_visibility_messages(&mut f.server);
+
+    let target = f.players.get(2).unwrap().player_id;
+    f.session
+        .set_spectatable_hidden(2, true, &f.players, &mut f.server, 2.0);
+    f.flush(2.0);
+    assert_eq!(
+        read_visibility_messages(&mut f.server),
+        vec![(1, target, true), (2, target, true), (3, target, true)],
+        "every ready client, the target included, is told the new state"
+    );
+
+    // `SpectatableVisibilityManager.OnPlayerAdded`: a late client gets the hidden players.
+    f.join(4, 3.0);
+    assert!(
+        f.session
+            .on_ready_client(4, &f.players, &mut f.world, &mut f.server, 3.0)
+            .is_none()
+    );
+    f.flush(3.0);
+    assert!(
+        read_visibility_messages(&mut f.server).contains(&(4, target, true)),
+        "the hidden player is replayed to the new client"
+    );
+
+    f.session
+        .set_spectatable_hidden(2, false, &f.players, &mut f.server, 4.0);
+    f.flush(4.0);
+    assert!(
+        read_visibility_messages(&mut f.server).contains(&(3, target, false)),
+        "showing the player again reaches the clients"
+    );
+
+    // `ReferenceHub.OnPlayerRemoved`: the state goes with the player.
+    f.session
+        .set_spectatable_hidden(2, true, &f.players, &mut f.server, 5.0);
+    let net_id = f.players.get(2).unwrap().net_id;
+    f.session.on_disconnected(2, Some(net_id));
+    f.flush(5.0);
+    let _ = read_visibility_messages(&mut f.server);
+    f.join(5, 6.0);
+    assert!(
+        f.session
+            .on_ready_client(5, &f.players, &mut f.world, &mut f.server, 6.0)
+            .is_none()
+    );
+    f.flush(6.0);
+    assert!(
+        !read_visibility_messages(&mut f.server)
+            .iter()
+            .any(|(conn, player_id, _)| *conn == 5 && *player_id == target),
+        "a removed player is not replayed as hidden"
+    );
+}
+
+#[test]
+fn overwatch_role_is_obfuscated_without_gameplay_data() {
+    let Some(mut f) = fixture() else {
+        eprintln!("skipped: extracted data missing");
+        return;
+    };
+    for conn in [1, 2, 3] {
+        f.join(conn, 0.0);
+    }
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &f.ready, 0.0);
+    f.set_role(2, role::CLASS_D, 1.0);
+    f.set_role(3, role::SPECTATOR, 1.0);
+    f.flush(1.0);
+    let _ = read_role_syncs(&mut f.server);
+
+    let net_id = f.players.get(1).unwrap().net_id;
+    f.set_role(1, role::OVERWATCH, 2.0);
+    f.flush(2.0);
+    let syncs = read_role_syncs(&mut f.server);
+    let roles: Vec<(i32, i8)> = syncs
+        .iter()
+        .filter(|(_, target, _, _)| *target == net_id)
+        .map(|(conn, _, role_id, _)| (*conn, *role_id))
+        .collect();
+    assert_eq!(
+        roles,
+        vec![
+            (1, role::OVERWATCH),
+            (2, role::SPECTATOR),
+            (3, role::SPECTATOR)
+        ],
+        "only the owner sees the Overwatch role"
+    );
+    let own = syncs
+        .iter()
+        .find(|(conn, target, _, _)| *conn == 1 && *target == net_id)
+        .unwrap();
+    assert_eq!(own.3, vec![0], "the private spawn data has no death screen");
+
+    f.session.set_gameplay_data(3, true);
+    f.set_role(1, role::OVERWATCH, 3.0);
+    f.flush(3.0);
+    let roles: Vec<(i32, i8)> = read_role_syncs(&mut f.server)
+        .iter()
+        .filter(|(_, target, _, _)| *target == net_id)
+        .map(|(conn, _, role_id, _)| (*conn, *role_id))
+        .collect();
+    assert_eq!(
+        roles,
+        vec![
+            (1, role::OVERWATCH),
+            (2, role::SPECTATOR),
+            (3, role::OVERWATCH)
+        ],
+        "GameplayData holders see the real role"
+    );
+}
+
+#[test]
+fn filmmaker_has_no_body_health_or_spectatable_module() {
+    let Some(mut f) = fixture() else {
+        eprintln!("skipped: extracted data missing");
+        return;
+    };
+    for conn in [1, 2, 3] {
+        f.join(conn, 0.0);
+    }
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &f.ready, 0.0);
+    f.set_role(3, role::SPECTATOR, 1.0);
+    f.set_role(2, role::FILMMAKER, 1.0);
+    f.flush(1.0);
+
+    assert_eq!(f.session.team_of(2), sl_game::roles::team::DEAD as i32);
+    assert!(f.session.health(2).is_none(), "no health bar");
+    assert!(!f.session.role(2).unwrap().is_alive());
+    // No first person body, no target for the spectators and no voice module either:
+    // `FilmmakerRole` implements neither `IFpcRole`, `ISpectatableRole` nor `IVoiceRole`
+    // (`is_spectatable` and `VoiceRole::for_role` cover the last two in their own tests).
 }

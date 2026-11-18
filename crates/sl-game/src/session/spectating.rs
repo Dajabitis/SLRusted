@@ -1,6 +1,7 @@
-//! Server-side state for `SpectatorNetworking.SpectatedNetIdSyncMessage`.
+//! Server-side state for `SpectatorNetworking.SpectatedNetIdSyncMessage` and
+//! `SpectatableVisibilityManager`'s hidden players.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use mirror_proto::NetworkReader;
 
@@ -8,6 +9,11 @@ use crate::roles::PlayerRole;
 
 pub const SPECTATED_NET_ID_SYNC_MESSAGE: &str =
     "PlayerRoles.Spectating.SpectatorNetworking+SpectatedNetIdSyncMessage";
+
+/// `SpectatableVisibilityMessages.SpectatableVisibilityMessage`: a hidden player's player id
+/// (`WriteReferenceHub`) and the new state.
+pub const SPECTATABLE_VISIBILITY_MESSAGE: &str =
+    "PlayerRoles.Spectating.SpectatableVisibilityMessages+SpectatableVisibilityMessage";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetError {
@@ -18,6 +24,9 @@ pub enum TargetError {
 #[derive(Debug, Default)]
 pub struct Spectating {
     targets: HashMap<i32, u32>,
+    /// `SpectatableVisibilityManager._forcedHiddenPlayers`: players the Remote Admin hid from
+    /// every spectator list, by connection.
+    hidden: HashSet<i32>,
 }
 
 impl Spectating {
@@ -86,6 +95,33 @@ impl Spectating {
             self.targets.insert(*observer, 0);
         }
         observers
+    }
+
+    /// `SpectatableVisibilityManager.SetHidden`: remember the state; the caller broadcasts the
+    /// message.
+    pub fn set_hidden(&mut self, conn: i32, hidden: bool) {
+        if hidden {
+            self.hidden.insert(conn);
+        } else {
+            self.hidden.remove(&conn);
+        }
+    }
+
+    /// `SpectatableVisibilityManager.IsHidden`.
+    pub fn is_hidden(&self, conn: i32) -> bool {
+        self.hidden.contains(&conn)
+    }
+
+    /// The hidden players, sorted for a stable replay order.
+    pub fn hidden_players(&self) -> Vec<i32> {
+        let mut out: Vec<i32> = self.hidden.iter().copied().collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// `ReferenceHub.OnPlayerRemoved` for the hidden set (its own target tracking too).
+    pub fn forget_hidden(&mut self, conn: i32) {
+        self.hidden.remove(&conn);
     }
 
     /// Forget a connection both as an observer and as a target.

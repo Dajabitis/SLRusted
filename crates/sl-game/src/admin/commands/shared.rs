@@ -13,7 +13,7 @@ use sl_admin::permissions::{PERMISSION_CODES, perm, permission_type, permission_
 use super::Entry;
 use crate::admin::command::{CommandDef, Outcome, Registry};
 use crate::admin::{Ctx, NextRoundAction, Sender, roles};
-use crate::roles::{role, role_name};
+use crate::roles::{role, role_display_name, role_name};
 
 pub fn commands() -> Vec<Entry> {
     vec![
@@ -834,15 +834,19 @@ fn item_list(_: &[&str], _: &Sender, ctx: &mut Ctx) -> Outcome {
     (true, out)
 }
 
-/// `RoleListCommand`: every role prefab but the hidden `Destroyed`. The names are the
-/// `RoleTypeId` names: the translated ones (`RoleTranslations`) are not extracted.
+/// `RoleListCommand`: every role prefab but the hidden `Destroyed`, as the `RoleTypeId` name
+/// and `PlayerRoleBase.RoleName`. The translated names (`RoleTranslations`) are not extracted,
+/// so the second is the enum name again unless the role has a custom one (the Filmmaker).
 fn role_list(_: &[&str], _: &Sender, _: &mut Ctx) -> Outcome {
     let mut out = "<size=25>List of role:</size>\n".to_owned();
     let roles =
         (0..=role::CHAOS_FLAMINGO).filter(|r| !matches!(*r, role::CUSTOM_ROLE | role::DESTROYED));
     for r in roles {
         let name = role_name(r);
-        out.push_str(&format!("Role #{r:03} : {name} - \"{name}\"\n"));
+        out.push_str(&format!(
+            "Role #{r:03} : {name} - \"{}\"\n",
+            role_display_name(r)
+        ));
     }
     (true, out)
 }

@@ -7,6 +7,7 @@ use sl_net::{ConnectionId, MirrorServer, server::RELIABLE};
 
 use super::Session;
 use crate::damage::{DamageHandler, Outcome, translation};
+use crate::fpc::write_player_id;
 use crate::players::Players;
 use crate::stats::{StatValues, SyncMode, write_stat};
 use sl_net::world::World;
@@ -138,6 +139,70 @@ impl Session {
             self.noclip_permitted.insert(conn);
         } else {
             self.noclip_permitted.remove(&conn);
+        }
+    }
+
+    /// `QueryProcessor.GameplayData`: the holder sees the real roles behind the obfuscated
+    /// `Overwatch` (`OverwatchRole.GetRoleForUser`).
+    pub fn set_gameplay_data(&mut self, conn: ConnectionId, value: bool) {
+        if value {
+            self.gameplay_data.insert(conn);
+        } else {
+            self.gameplay_data.remove(&conn);
+        }
+    }
+
+    /// Whether the role sync tells this player the real `Overwatch` role.
+    pub fn gameplay_data(&self, conn: ConnectionId) -> bool {
+        self.gameplay_data.contains(&conn)
+    }
+
+    /// `SpectatableVisibilityManager.SetHidden`: the state is kept for later joins, the message
+    /// goes to every ready client.
+    pub fn set_spectatable_hidden(
+        &mut self,
+        target: ConnectionId,
+        hidden: bool,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        self.spectating.set_hidden(target, hidden);
+        let Some(handle) = players.get(target) else {
+            return;
+        };
+        let mut w = NetworkWriter::new();
+        write_player_id(&mut w, handle.player_id);
+        w.write_bool(hidden);
+        let packed = pack(self.spectatable_visibility_id, w.as_bytes());
+        for &conn in &self.order {
+            if conn != HOST_CONNECTION && server.is_ready(conn) {
+                server.send_packed(conn, &packed, RELIABLE, now);
+            }
+        }
+    }
+
+    /// `SpectatableVisibilityManager.OnPlayerAdded`: the hidden players a new client missed.
+    pub fn send_hidden_spectatables(
+        &self,
+        conn: ConnectionId,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        for target in self.spectating.hidden_players() {
+            let Some(handle) = players.get(target) else {
+                continue;
+            };
+            let mut w = NetworkWriter::new();
+            write_player_id(&mut w, handle.player_id);
+            w.write_bool(true);
+            server.send_packed(
+                conn,
+                &pack(self.spectatable_visibility_id, w.as_bytes()),
+                RELIABLE,
+                now,
+            );
         }
     }
 

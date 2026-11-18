@@ -103,6 +103,29 @@ pub fn role_name(r: i8) -> &'static str {
         .unwrap_or("?")
 }
 
+/// `PlayerRoleBase.RoleName`: the translated name of the role, or its custom one when it
+/// implements `ICustomNameRole` (the Filmmaker). The translations are not extracted, so this is
+/// the `RoleTypeId` name ("Filmmaker") for every other role.
+pub fn role_display_name(r: i8) -> &'static str {
+    match r {
+        role::FILMMAKER => "Film Maker",
+        _ => role_name(r),
+    }
+}
+
+/// `IObfuscatedRole.GetRoleForUser`: the role a receiver is told `target` has.
+///
+/// `OverwatchRole` is the only obfuscated role: the player itself and the holders of
+/// `PlayerPermissions.GameplayData` see `Overwatch`; everyone else is told its base role,
+/// `Spectator` (`OverwatchRole.GetRoleForUser`).
+pub fn visible_role(target: i8, receiver_is_target: bool, receiver_has_gameplay_data: bool) -> i8 {
+    if target == role::OVERWATCH && !receiver_is_target && !receiver_has_gameplay_data {
+        role::SPECTATOR
+    } else {
+        target
+    }
+}
+
 /// A role by name (case-insensitive) or number, like the `forceclass` command takes it.
 pub fn parse_role(s: &str) -> Option<i8> {
     if let Ok(n) = s.parse::<i8>() {
@@ -198,8 +221,16 @@ pub fn uses_unit_names(r: i8) -> bool {
 }
 
 /// Roles whose spawn data is ported, including reinforcement humans changed by the console.
+///
+/// The Filmmaker has no spawn data either: its class is `Team.Dead` with no first person body,
+/// no health and no spawnpoint, like a spectator.
 pub fn is_supported(role: i8) -> bool {
-    is_scp(role) || is_human(role) || matches!(role, role::NONE | role::SPECTATOR | role::OVERWATCH)
+    is_scp(role)
+        || is_human(role)
+        || matches!(
+            role,
+            role::NONE | role::SPECTATOR | role::OVERWATCH | role::FILMMAKER
+        )
 }
 
 /// A player's current role and where it stands.
@@ -225,11 +256,11 @@ impl Default for PlayerRole {
 }
 
 impl PlayerRole {
-    /// `IsAlive`: anything but the non-playing roles.
+    /// `PlayerRolesUtils.IsAlive`: everything but `Team.Dead`.
     pub fn is_alive(&self) -> bool {
         !matches!(
             self.role,
-            role::NONE | role::SPECTATOR | role::OVERWATCH | role::DESTROYED
+            role::NONE | role::SPECTATOR | role::OVERWATCH | role::FILMMAKER | role::DESTROYED
         )
     }
 }
@@ -243,15 +274,22 @@ pub(crate) fn sync_horizontal(yaw: f32) -> u16 {
     ((y / 360.0).clamp(0.0, 1.0) * 65535.0).round_ties_even() as u16
 }
 
-/// `RoleSyncInfo.Write` for `target` as `receiver` sees it.
+/// `RoleSyncInfo.Write` for `target` as `receiver` sees it: the role the receiver is told
+/// (`visible_role`), then the spawn data of the target's own role (`RoleSyncInfo` keeps the
+/// role object of the target even when the role it writes is obfuscated).
 pub fn write_role_sync(
     w: &mut NetworkWriter,
     target_net_id: u32,
     r: &PlayerRole,
     receiver_is_target: bool,
+    receiver_has_gameplay_data: bool,
     waypoints: &Waypoints,
 ) {
-    w.write_u32(target_net_id).write_i8(r.role);
+    w.write_u32(target_net_id).write_i8(visible_role(
+        r.role,
+        receiver_is_target,
+        receiver_has_gameplay_data,
+    ));
     match r.role {
         x if is_human(x) || is_scp(x) => {
             // HumanRole: Foundation Forces carry a unit name id.
@@ -270,16 +308,25 @@ pub fn write_role_sync(
     }
 }
 
-/// `RoleSyncInfoPack.WritePlayers`: every player's role, `AllHubs` order.
+/// `RoleSyncInfoPack.WritePlayers`: every player's role as the receiver sees it, `AllHubs`
+/// order.
 pub fn write_role_pack(
     w: &mut NetworkWriter,
     players: &[(u32, PlayerRole)],
     receiver_net_id: u32,
+    receiver_has_gameplay_data: bool,
     waypoints: &Waypoints,
 ) {
     w.write_u16(players.len() as u16);
     for (net_id, r) in players {
-        write_role_sync(w, *net_id, r, *net_id == receiver_net_id, waypoints);
+        write_role_sync(
+            w,
+            *net_id,
+            r,
+            *net_id == receiver_net_id,
+            receiver_has_gameplay_data,
+            waypoints,
+        );
     }
 }
 
@@ -502,6 +549,7 @@ mod tests {
                 unit_name_id: 0,
             },
             false,
+            false,
             &w,
         );
         assert_eq!(
@@ -517,8 +565,74 @@ mod tests {
                 ..Default::default()
             },
             true,
+            false,
             &w,
         );
         assert_eq!(spectator.as_bytes(), &[7, 0, 0, 0, 2, 0]);
+    }
+
+    #[test]
+    fn filmmaker_is_a_dead_role() {
+        assert!(is_supported(role::FILMMAKER));
+        assert!(!is_fpc(role::FILMMAKER));
+        assert!(!is_spectatable(role::FILMMAKER));
+        assert!(
+            !PlayerRole {
+                role: role::FILMMAKER,
+                ..Default::default()
+            }
+            .is_alive()
+        );
+        // `FilmmakerRole.CustomRoleName`; every other role keeps the `RoleTypeId` name.
+        assert_eq!(role_display_name(role::FILMMAKER), "Film Maker");
+        assert_eq!(role_name(role::FILMMAKER), "Filmmaker");
+        assert_eq!(role_display_name(role::CLASS_D), "ClassD");
+    }
+
+    #[test]
+    fn overwatch_role_is_obfuscated() {
+        assert_eq!(visible_role(role::OVERWATCH, true, false), role::OVERWATCH);
+        assert_eq!(visible_role(role::OVERWATCH, false, true), role::OVERWATCH);
+        assert_eq!(visible_role(role::OVERWATCH, false, false), role::SPECTATOR);
+        assert_eq!(visible_role(role::CLASS_D, false, false), role::CLASS_D);
+
+        let w = Waypoints::default();
+        let overwatch = PlayerRole {
+            role: role::OVERWATCH,
+            ..Default::default()
+        };
+        // `OverwatchRole` writes no public spawn data: only the obfuscated role follows.
+        let mut to_others = NetworkWriter::new();
+        write_role_sync(&mut to_others, 9, &overwatch, false, false, &w);
+        assert_eq!(to_others.as_bytes(), &[9, 0, 0, 0, 2]);
+        let mut to_privileged = NetworkWriter::new();
+        write_role_sync(&mut to_privileged, 9, &overwatch, false, true, &w);
+        assert_eq!(to_privileged.as_bytes(), &[9, 0, 0, 0, 21]);
+        // The owner is told its role and gets the private spawn data (no death screen).
+        let mut to_owner = NetworkWriter::new();
+        write_role_sync(&mut to_owner, 9, &overwatch, true, false, &w);
+        assert_eq!(to_owner.as_bytes(), &[9, 0, 0, 0, 21, 0]);
+
+        let mut pack = NetworkWriter::new();
+        write_role_pack(
+            &mut pack,
+            &[
+                (9, overwatch),
+                (
+                    10,
+                    PlayerRole {
+                        role: role::CLASS_D,
+                        ..Default::default()
+                    },
+                ),
+            ],
+            10,
+            false,
+            &w,
+        );
+        assert_eq!(pack.as_bytes()[..7], [2, 0, 9, 0, 0, 0, 2]);
+        let mut privileged_pack = NetworkWriter::new();
+        write_role_pack(&mut privileged_pack, &[(9, overwatch)], 10, true, &w);
+        assert_eq!(privileged_pack.as_bytes(), &[1, 0, 9, 0, 0, 0, 21]);
     }
 }
