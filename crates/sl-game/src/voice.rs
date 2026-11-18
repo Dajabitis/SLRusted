@@ -27,25 +27,70 @@ pub const VISIBILITY_SURFACE_RANGE_SQR: f32 = 4900.0;
 pub const OVERWATCH_SETTINGS: &str =
     "PlayerRoles.Spectating.OverwatchSettingsController+OverwatchSettingsInfoMessage";
 
-/// `FpcVisibilityController.ValidateVisibility` from the listener's controller: the out-of-range
-/// flag is the only one in reach (the SCP-268 and SCP-1344 effects are not modelled, so they
-/// raise nothing and the listener ignores nothing).
-pub fn proximity_visible(
-    speaker_fpc: bool,
-    listener_fpc: bool,
-    speaker: [f32; 3],
-    listener: [f32; 3],
-    listener_on_surface: bool,
-) -> bool {
-    if !speaker_fpc || !listener_fpc {
+/// `PlayerRoles.Visibility.InvisibilityFlags`.
+pub mod invisibility {
+    pub const NONE: u32 = 0;
+    pub const OUT_OF_RANGE: u32 = 1;
+    /// The speaker's `Invisible` effect (`CustomPlayerEffects.Invisible`, SCP-268).
+    pub const SCP268: u32 = 2;
+    pub const SCP106_SINKHOLE: u32 = 4;
+    /// `Scp1344.BypassFlags`: an active SCP-1344 visor ignores both.
+    pub const SCP1344_BYPASS: u32 = OUT_OF_RANGE | SCP268;
+}
+
+/// What `FpcVisibilityController` reads from the two players.
+#[derive(Clone, Copy, Debug)]
+pub struct VisibilityContext {
+    /// The speaker's `Invisible` effect is on.
+    pub speaker_invisible: bool,
+    /// The listener's `Scp1344` effect is on (the visor is active).
+    pub listener_scp1344: bool,
+    pub speaker_fpc: bool,
+    pub listener_fpc: bool,
+    pub speaker: [f32; 3],
+    pub listener: [f32; 3],
+    /// `observer.GetCurrentZone() == FacilityZone.Surface` of the listener.
+    pub listener_on_surface: bool,
+}
+
+/// `FpcVisibilityController.GetActiveFlags(observer)` of the speaker's controller: the
+/// speaker's invisibility, and its distance from the listener (`observer`) against the range
+/// of the listener's zone. The distance flag needs both roles to have a first-person body.
+pub fn active_flags(ctx: &VisibilityContext) -> u32 {
+    let mut flags = invisibility::NONE;
+    if ctx.speaker_invisible {
+        flags |= invisibility::SCP268;
+    }
+    if ctx.speaker_fpc && ctx.listener_fpc {
+        let max = if ctx.listener_on_surface {
+            VISIBILITY_SURFACE_RANGE_SQR
+        } else {
+            VISIBILITY_RANGE_SQR
+        };
+        if crate::geometry::sqr_distance(ctx.speaker, ctx.listener) > max {
+            flags |= invisibility::OUT_OF_RANGE;
+        }
+    }
+    flags
+}
+
+/// `FpcVisibilityController.IgnoredFlags` of the listener's controller.
+pub fn ignored_flags(ctx: &VisibilityContext) -> u32 {
+    if ctx.listener_scp1344 {
+        invisibility::SCP1344_BYPASS
+    } else {
+        invisibility::NONE
+    }
+}
+
+/// `VisibilityController.ValidateVisibility(speaker)` run by the listener's voice module
+/// (`HumanVoiceModule.CheckProximity` / `StandardScpVoiceModule.CheckProximity`). A speaker
+/// whose role has no visibility controller is always visible.
+pub fn proximity_visible(ctx: &VisibilityContext) -> bool {
+    if !ctx.speaker_fpc || !ctx.listener_fpc {
         return true;
     }
-    let max = if listener_on_surface {
-        VISIBILITY_SURFACE_RANGE_SQR
-    } else {
-        VISIBILITY_RANGE_SQR
-    };
-    crate::geometry::sqr_distance(speaker, listener) <= max
+    active_flags(ctx) & !ignored_flags(ctx) == 0
 }
 
 /// `VoiceChat.VoiceChatChannel`, as the server's voice modules use it.
@@ -724,45 +769,87 @@ mod tests {
         );
     }
 
+    fn visibility(listener_on_surface: bool) -> VisibilityContext {
+        VisibilityContext {
+            speaker_invisible: false,
+            listener_scp1344: false,
+            speaker_fpc: true,
+            listener_fpc: true,
+            speaker: [0.0; 3],
+            listener: [0.0; 3],
+            listener_on_surface,
+        }
+    }
+
     #[test]
     fn proximity_visibility_ranges_match_the_visibility_controller() {
         // 1300 square units indoors (36 m), 4900 on the surface (70 m).
-        assert!(proximity_visible(
-            true,
-            true,
-            [0.0; 3],
-            [30.0, 0.0, 0.0],
-            false
-        ));
-        assert!(!proximity_visible(
-            true,
-            true,
-            [0.0; 3],
-            [37.0, 0.0, 0.0],
-            false
-        ));
-        assert!(proximity_visible(
-            true,
-            true,
-            [0.0; 3],
-            [60.0, 0.0, 0.0],
-            true
-        ));
+        let indoors = visibility(false);
+        assert!(proximity_visible(&VisibilityContext {
+            listener: [30.0, 0.0, 0.0],
+            ..indoors
+        }));
+        let out_of_range = VisibilityContext {
+            listener: [37.0, 0.0, 0.0],
+            ..indoors
+        };
+        assert!(!proximity_visible(&out_of_range));
+        assert_eq!(active_flags(&out_of_range), invisibility::OUT_OF_RANGE);
+        assert!(proximity_visible(&VisibilityContext {
+            listener: [60.0, 0.0, 0.0],
+            ..visibility(true)
+        }));
         // A role without a first person body is always visible.
-        assert!(proximity_visible(
-            false,
-            true,
-            [0.0; 3],
-            [500.0, 0.0, 0.0],
-            false
-        ));
-        assert!(proximity_visible(
-            true,
-            false,
-            [0.0; 3],
-            [500.0, 0.0, 0.0],
-            false
-        ));
+        assert!(proximity_visible(&VisibilityContext {
+            speaker_fpc: false,
+            listener: [500.0, 0.0, 0.0],
+            ..indoors
+        }));
+        assert!(proximity_visible(&VisibilityContext {
+            listener_fpc: false,
+            listener: [500.0, 0.0, 0.0],
+            ..indoors
+        }));
+        // The range is the listener's: the same pair is heard from 60 m on the surface.
+        assert!(!proximity_visible(&VisibilityContext {
+            listener: [60.0, 0.0, 0.0],
+            ..indoors
+        }));
+    }
+
+    #[test]
+    fn scp268_invisibility_and_the_scp1344_visor_flags() {
+        let indoors = visibility(false);
+        let invisible = VisibilityContext {
+            speaker_invisible: true,
+            ..indoors
+        };
+        assert_eq!(active_flags(&invisible), invisibility::SCP268);
+        assert!(!proximity_visible(&invisible));
+        // SCP-1344's wearer ignores both the invisibility and the out-of-range flag.
+        let visor = VisibilityContext {
+            listener_scp1344: true,
+            ..invisible
+        };
+        assert_eq!(ignored_flags(&visor), invisibility::SCP1344_BYPASS);
+        assert!(proximity_visible(&visor));
+        assert!(proximity_visible(&VisibilityContext {
+            listener_scp1344: true,
+            listener: [37.0, 0.0, 0.0],
+            ..indoors
+        }));
+        // The visor is an SCP-1344 effect on the listener, not the speaker.
+        assert!(!proximity_visible(&VisibilityContext {
+            speaker_invisible: true,
+            ..indoors
+        }));
+        assert_eq!(ignored_flags(&indoors), invisibility::NONE);
+        // Without a first-person speaker the flags never arise.
+        assert!(proximity_visible(&VisibilityContext {
+            speaker_invisible: true,
+            speaker_fpc: false,
+            ..indoors
+        }));
     }
 
     #[test]

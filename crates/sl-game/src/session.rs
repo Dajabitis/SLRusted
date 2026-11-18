@@ -1058,9 +1058,10 @@ impl Session {
             Some(VoiceRole::Spectator | VoiceRole::Overwatch)
         );
         let speaker_fpc = crate::roles::is_fpc(speaker.role);
-        // `observer.GetCurrentZone() == FacilityZone.Surface` picks the visibility range.
-        let speaker_on_surface = self.rooms.zone_at(speaker.position, self.physics.as_ref())
-            == crate::zones::zone::SURFACE;
+        // `GetActiveFlags` raises `Scp268` while the speaker's `Invisible` effect is on.
+        let speaker_invisible =
+            self.effects
+                .active(conn, crate::effects::Effect::Invisible, self.simulation_now);
         let mut packets: HashMap<voice::Channel, Vec<u8>> = HashMap::new();
         for &target in &self.order {
             if target == conn
@@ -1078,14 +1079,27 @@ impl Session {
             };
             // `StandardScpVoiceModule.CheckProximity` of SCP-079 falls back to its camera,
             // which this server does not simulate: the drone hears no proximity.
+            let listener_fpc = crate::roles::is_fpc(listener.role);
+            // `observer.GetCurrentZone() == FacilityZone.Surface` picks the visibility range.
+            let listener_on_surface = speaker_fpc
+                && listener_fpc
+                && self.rooms.zone_at(listener.position, self.physics.as_ref())
+                    == crate::zones::zone::SURFACE;
             let proximity_visible = listener.role != role::SCP_079
-                && voice::proximity_visible(
+                && voice::proximity_visible(&voice::VisibilityContext {
+                    speaker_invisible,
+                    // `FpcVisibilityController.IgnoredFlags` of the listener's controller.
+                    listener_scp1344: self.effects.active(
+                        target,
+                        crate::effects::Effect::Scp1344,
+                        self.simulation_now,
+                    ),
                     speaker_fpc,
-                    crate::roles::is_fpc(listener.role),
-                    speaker.position,
-                    listener.position,
-                    speaker_on_surface,
-                );
+                    listener_fpc,
+                    speaker: speaker.position,
+                    listener: listener.position,
+                    listener_on_surface,
+                });
             let ctx = voice::ReceiveContext {
                 flags: self.voice.flags(target),
                 round_started,

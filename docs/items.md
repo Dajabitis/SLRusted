@@ -43,7 +43,8 @@ Supported equipment keeps its serial when dropped on death or recovered after es
   Those items can be given and collected, yet do not act.
 - Micro HID, Jailbird, Marshmallow and SCP-1509: templates, state containers, melee helpers and
   message parsing exist; charge, attacks, effects and the Session integration are stubs.
-- SCP-268, SCP-244, SCP-1344 and SCP-021-J use, cooldowns and effects.
+- SCP-268, SCP-244, SCP-1344 and SCP-021-J use and cooldowns. Their `Invisible` and `Scp1344`
+  effects exist and the voice visibility check honours them, but the items do not apply them.
 - SCP-1853 danger stacks, `Poisoned`, the SCP-207 conflict and its weapon/search/use modifiers;
   only the effect itself and the heavy-item penalty immunity are in place.
 - Breakable windows: status SyncVar and collider groups are implemented, nothing damages them yet.

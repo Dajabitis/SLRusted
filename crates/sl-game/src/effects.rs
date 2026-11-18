@@ -33,10 +33,14 @@ pub(crate) enum Effect {
     Scp1853,
     Poisoned,
     Scp1509Resurrected,
+    /// SCP-268's invisibility (read by the visibility controller's `GetActiveFlags`).
+    Invisible,
+    /// SCP-1344's active visor (its wearer ignores out-of-range and SCP-268 invisibility).
+    Scp1344,
 }
 
 /// `PlayerEffectsController.AllEffects`, the order `TryGetEffect` searches.
-pub(crate) const ALL: [Effect; 16] = [
+pub(crate) const ALL: [Effect; 18] = [
     Effect::Invigorated,
     Effect::Burned,
     Effect::Concussed,
@@ -53,6 +57,8 @@ pub(crate) const ALL: [Effect; 16] = [
     Effect::Scp1853,
     Effect::Poisoned,
     Effect::Scp1509Resurrected,
+    Effect::Invisible,
+    Effect::Scp1344,
 ];
 
 impl Effect {
@@ -75,6 +81,8 @@ impl Effect {
             Self::Scp1853 => "Scp1853",
             Self::Poisoned => "Poisoned",
             Self::Scp1509Resurrected => "Scp1509Resurrected",
+            Self::Invisible => "Invisible",
+            Self::Scp1344 => "Scp1344",
         }
     }
 
@@ -96,6 +104,8 @@ impl Effect {
             Self::Scp1853 => "CustomPlayerEffects.Scp1853",
             Self::Poisoned => "CustomPlayerEffects.Poisoned",
             Self::Scp1509Resurrected => "CustomPlayerEffects.Scp1509Resurrected",
+            Self::Invisible => "CustomPlayerEffects.Invisible",
+            Self::Scp1344 => "CustomPlayerEffects.Scp1344",
         }
     }
 
@@ -465,6 +475,8 @@ mod tests {
         assert_eq!(by_name("SCP207"), Some(Effect::Scp207));
         assert_eq!(by_name("Anti"), Some(Effect::AntiScp207));
         assert_eq!(by_name("deaf"), Some(Effect::Deafened));
+        assert_eq!(by_name("invis"), Some(Effect::Invisible));
+        assert_eq!(by_name("scp1344"), Some(Effect::Scp1344));
         assert_eq!(by_name("nope"), None);
         assert_eq!(Effect::Scp207.name(), "Scp207");
     }

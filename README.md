@@ -178,11 +178,12 @@ only details present on that card model are used.
 Radio enable/range commands and battery drain are synchronized and survive ownership
 changes; ground radio visuals follow its enable/range state. Voice relays the player, SCP,
 spectator, overwatch, lobby, intercom, SCP-939 mimicry and SCP-1576 channels through the game's
-own module chain. Proximity is heard within 36 m indoors and 70 m on the surface (the speaker's
-zone picks the range) and only between roles with a first-person body. Intercom routing uses its
-own distance and state rules, honours the admin override (`icom`, `intercomtext`) and follows the
-`Intercom.State` lifecycle. Overwatch's per-channel mutes and spatial audio setting are kept per
-connection. Transmitting drains the radio and provides the talker's position. The SCP-1576
+own module chain. Proximity is heard within 36 m indoors and 70 m on the surface (the listener's
+zone picks the range) and only between roles with a first-person body. SCP-268's `Invisible`
+effect hides a speaker from proximity, and an active SCP-1344 visor on the listener ignores both
+that invisibility and the range. Intercom routing uses its own distance and state rules,
+honours the admin override (`icom`, `intercomtext`) and follows the `Intercom.State` lifecycle.
+Overwatch's per-channel mutes and spatial audio setting are kept per connection. Transmitting drains the radio and provides the talker's position. The SCP-1576
 headset transmits for 30 s after its four-second use and then rests for two minutes per serial.
 Flashlight/lantern toggles are authorized against the held serial, broadcast and included in
 late-join snapshots. Coin flips use a server-selected result and a 0.6 s cooldown.
