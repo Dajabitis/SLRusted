@@ -71,6 +71,17 @@ impl Spectating {
         self.target_of(observer) == Some(target_net_id)
     }
 
+    /// `SpectatorRole` observers of a target (`ServerSendPulse` sends the pulse to them too).
+    pub fn observers_of(&self, net_id: u32) -> Vec<i32> {
+        let mut observers: Vec<i32> = self
+            .targets
+            .iter()
+            .filter_map(|(&observer, &target)| (target == net_id).then_some(observer))
+            .collect();
+        observers.sort_unstable();
+        observers
+    }
+
     /// Apply `SpectatorRole.SpawnObject`/role transition target reset semantics.
     pub fn on_role_changed(&mut self, conn: i32, is_spectator: bool) {
         if is_spectator {

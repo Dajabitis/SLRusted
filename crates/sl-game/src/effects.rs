@@ -284,6 +284,17 @@ impl Effects {
         }
     }
 
+    /// Every connection with the effect on, in a stable order.
+    pub(crate) fn owners(&self, effect: Effect) -> Vec<ConnectionId> {
+        let mut out: Vec<ConnectionId> = self
+            .expires
+            .keys()
+            .filter_map(|&(conn, e)| (e == effect).then_some(conn))
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
     /// `StatusEffectBase.Intensity` of an enabled effect, 0 when it is off.
     pub(crate) fn intensity(&self, conn: ConnectionId, effect: Effect) -> u8 {
         self.intensities.get(&(conn, effect)).copied().unwrap_or(0)

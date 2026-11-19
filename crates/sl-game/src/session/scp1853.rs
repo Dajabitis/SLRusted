@@ -1,17 +1,89 @@
-//! `Session` integration for `Scp1853` and `Poisoned` (activation from `ItemType::SCP1853`,
-//! `Scp207` <-> `Scp1853` `Poisoned` conflict, danger stack evaluation, `Poisoned` tick curve +
-//! `TargetRpcReceivePulse`, and RemoteAdmin `danger` query).
-//!
-//! Wave 2 owner: Slice 9d (`author-scp1853`).
+//! `Session` integration for `Scp1853` and `Poisoned`: activation from `ItemType::SCP1853`, the
+//! `Scp207` <-> `Scp1853` `Poisoned` conflict, the danger stacks and their `IsInView` checks,
+//! the `Poisoned` tick curve with `TargetRpcReceivePulse`, and the RemoteAdmin `danger` report.
 
+use sl_net::world::HOST_CONNECTION;
 use sl_net::{ConnectionId, MirrorServer, world::World};
 
 use super::Session;
-use crate::damage::DamageHandler;
+use crate::damage::{DamageHandler, Kind, translation};
 use crate::effects::Effect;
+use crate::geometry::{Camera, Vec3, angle_2d, dot, length, move_towards, normalized, sub};
+use crate::inventory::item;
 use crate::players::Players;
+use crate::roles::{is_enemy, is_fpc, is_human, role};
+use crate::scp1853::{self, PlayerDanger};
+use crate::zones::zone;
+
+/// `VisionInformation.TargetOnTheSameFloor`'s threshold.
+const SAME_FLOOR: f32 = 50.0;
+/// `VisionInformation.IsInView`'s vision trigger distance, in and outside the Surface.
+const INTERIOR_VISION: f32 = 30.0;
+const SURFACE_VISION: f32 = 60.0;
+
+/// One player as `VisionInformation.IsInView` sees them.
+struct VisionTarget {
+    conn: ConnectionId,
+    role: i8,
+    team: i32,
+    position: Vec3,
+    radius: f32,
+    on_surface: bool,
+}
+
+/// `VisionInformation.IsInView(originHub, fpcRole)`: the target's capsule, the origin's camera,
+/// `GetVisionInformation` without fog and the line of sight on the vision mask. Darkness is not
+/// simulated.
+#[allow(clippy::too_many_arguments)]
+fn is_in_view(
+    camera: &Camera,
+    x_screen_edge: f32,
+    target: Vec3,
+    radius: f32,
+    on_surface: bool,
+    physics: Option<&sl_physics::PhysicsWorld>,
+    vision_mask: u32,
+) -> bool {
+    if (camera.position[1] - target[1]).abs() >= SAME_FLOOR {
+        return false;
+    }
+    let direction = sub(target, camera.position);
+    let distance = length(direction);
+    let trigger = if on_surface {
+        SURFACE_VISION
+    } else {
+        INTERIOR_VISION
+    };
+    if distance > trigger {
+        return false;
+    }
+    let in_view = if distance < radius {
+        // Inside the capsule's own radius only the hub's forward direction matters.
+        dot(
+            camera.body_forward(),
+            normalized(sub(target, camera.position)),
+        ) > 0.0
+    } else {
+        // `TargetInCustomViewDirection`.
+        let mut local = camera.inverse_transform_point(target);
+        local[0] = move_towards(local[0], 0.0, radius);
+        local[1] = move_towards(local[1], 0.0, radius);
+        angle_2d([0.0, 1.0], [local[0], local[2]]) < x_screen_edge
+            && angle_2d([0.0, 1.0], [local[1], local[2]]) < crate::scp173::Y_SCREEN_EDGE
+    };
+    if !in_view {
+        return false;
+    }
+    match physics {
+        // `TargetVisibilityUnobstructed`.
+        Some(physics) => !physics.linecast(camera.position, target, vision_mask),
+        None => true,
+    }
+}
 
 impl Session {
+    /// `Scp1853Item.OnEffectsActivated`: `EnableEffect<Scp1853>()` is `ServerSetState(1, 0)`;
+    /// `Scp1853.Enabled` starts the danger trackers over.
     pub(crate) fn on_scp1853_used(
         &mut self,
         conn: ConnectionId,
@@ -19,58 +91,234 @@ impl Session {
         players: &Players,
         world: &mut World,
     ) {
-        // Enable Scp1853 at intensity >= 1; full danger-stack & Scp207 conflict logic in Slice 9d.
-        let next = self
-            .effects
-            .intensity(conn, Effect::Scp1853)
-            .saturating_add(1)
-            .max(1);
+        let was_off = self.effects.intensity(conn, Effect::Scp1853) == 0;
         self.effects
-            .set_state(conn, Effect::Scp1853, next, 0.0, now, players, world);
+            .set_state(conn, Effect::Scp1853, 1, 0.0, now, players, world);
+        if !was_off {
+            return;
+        }
+        self.scp1853.enable(conn);
+        // `IConflictableEffect.Init`: an enabled cola poisons instead of staying clean.
+        if self.effects.intensity(conn, Effect::Scp207) > 0
+            || self.effects.intensity(conn, Effect::AntiScp207) > 0
+        {
+            self.on_scp1853_cola_conflict(conn, now, players, world);
+        }
     }
 
+    /// `Scp1853.CheckConflicts` / `CokeBase.CheckConflicts`: a cola and the performance
+    /// enhancer together force `Poisoned` to intensity 1 unless it is already on.
     pub(crate) fn on_scp1853_cola_conflict(
         &mut self,
-        _conn: ConnectionId,
-        _now: f64,
-        _players: &Players,
-        _world: &mut World,
+        conn: ConnectionId,
+        now: f64,
+        players: &Players,
+        world: &mut World,
     ) {
-        // Implemented in Wave 2 Slice 9d (`author-scp1853`).
+        if self.effects.intensity(conn, Effect::Poisoned) > 0 {
+            return;
+        }
+        self.effects
+            .change_state(conn, Effect::Poisoned, 1, now, players, world);
     }
 
+    /// `PlayerDamagedDanger.UpdateState`: health damage in steps of 10 adds expiring stacks,
+    /// except the damage SCP-049 deals and the pocket dimension's decay.
     pub(crate) fn on_scp1853_damaged(
         &mut self,
-        _victim: ConnectionId,
+        victim: ConnectionId,
         _attacker: Option<ConnectionId>,
-        _handler: &DamageHandler,
-        _health_dealt: f32,
-        _now: f64,
+        handler: &DamageHandler,
+        health_dealt: f32,
+        now: f64,
     ) {
-        // Implemented in Wave 2 Slice 9d (`author-scp1853`).
+        if self.effects.intensity(victim, Effect::Scp1853) == 0 {
+            return;
+        }
+        // `damageHandler is Scp049DamageHandler`: this server reports SCP-049's attacks (and its
+        // zombies') as `Kind::Scp` from those roles.
+        if matches!(handler.kind, Kind::Scp { .. })
+            && matches!(
+                handler.attacker_role(),
+                Some(role::SCP_049) | Some(role::SCP_049_2)
+            )
+        {
+            return;
+        }
+        if let Kind::Universal { translation } = &handler.kind
+            && *translation == translation::POCKET_DECAY
+        {
+            return;
+        }
+        if handler.attacker.is_some() && handler.attacker_role() == Some(role::SCP_106) {
+            return;
+        }
+        self.scp1853
+            .get_mut(victim)
+            .damaged
+            .on_damaged(health_dealt, now);
     }
 
+    /// `Poisoned.OnTick`: 2 health that doubles every tick until it is clamped to `[2, 20]`,
+    /// then `ServerSendPulse<Poisoned>` to the owner and its spectators.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn on_poisoned_tick(
         &mut self,
-        _conn: ConnectionId,
-        _tick_count: u32,
-        _players: &Players,
-        _world: &mut World,
-        _server: &mut MirrorServer,
-        _now: f64,
+        conn: ConnectionId,
+        tick_count: u32,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
     ) {
-        // Implemented in Wave 2 Slice 9d (`author-scp1853`).
+        // `damagePerTick *= 2` happens after the hit and is clamped, so the first hits are
+        // 2, 4, 8, 16 and 20 from there on.
+        let damage = (2.0 * 2f32.powi(tick_count.min(5) as i32)).clamp(2.0, 20.0);
+        let handler = DamageHandler::universal(damage, translation::POISONED);
+        self.deal_damage(conn, handler, None, players, world, server, now);
+        let spectators = players.get(conn).map_or_else(Vec::new, |player| {
+            self.spectating.observers_of(player.net_id)
+        });
+        crate::effects::Effects::send_pulse(
+            conn,
+            &spectators,
+            Effect::Poisoned,
+            players,
+            world,
+            server,
+            now,
+        );
     }
 
+    /// Every player with a first person role, as `VisionInformation.IsInView` needs them.
+    fn vision_targets(&self) -> Vec<VisionTarget> {
+        let mut out = Vec::new();
+        for &conn in &self.order {
+            if conn == HOST_CONNECTION {
+                continue;
+            }
+            let Some(state) = self.roles.get(&conn).filter(|r| r.is_alive()) else {
+                continue;
+            };
+            if !is_fpc(state.role) {
+                continue;
+            }
+            let Some(stats) = self.spawnpoints.stats(state.role as i32) else {
+                continue;
+            };
+            out.push(VisionTarget {
+                conn,
+                role: state.role,
+                team: self.spawnpoints.team(state.role as i32).unwrap_or(6),
+                position: state.position,
+                radius: stats.radius,
+                on_surface: self.rooms.zone_at(state.position, self.physics.as_ref())
+                    == zone::SURFACE,
+            });
+        }
+        out
+    }
+
+    /// `ArmedEnemyDanger.IsArmed`: whether the inventory holds a firearm or the jailbird.
+    fn is_armed(&self, conn: ConnectionId) -> bool {
+        let Some(inv) = &self.inventories else {
+            return false;
+        };
+        inv.items(conn).iter().any(|&(_, item_type)| {
+            item_type == item::JAILBIRD || inv.firearms.is_firearm(item_type)
+        })
+    }
+
+    /// `Scp1853.Update` on the server for every player with the effect on, once per tick.
     pub(crate) fn update_scp1853(
         &mut self,
-        _players: &Players,
-        _world: &mut World,
-        _now: f64,
+        players: &Players,
+        world: &mut World,
+        now: f64,
         _dt: f32,
     ) {
-        // Implemented in Wave 2 Slice 9d (`author-scp1853`).
+        let enabled = self.effects.owners(Effect::Scp1853);
+        self.scp1853.retain_enabled(&enabled);
+        if enabled.is_empty() {
+            return;
+        }
+        // `WarheadDanger`: in progress and not detonated yet.
+        let warhead = self
+            .warhead
+            .as_ref()
+            .is_some_and(|warhead| warhead.in_progress() && !warhead.detonated());
+        let vision_mask = self
+            .physics
+            .as_ref()
+            .map_or(0, |physics| physics.layers.mask(&["Door", "Default"]));
+        let targets = self.vision_targets();
+        let mut updates = Vec::with_capacity(enabled.len());
+        for &conn in &enabled {
+            let Some(state) = self.roles.get(&conn).filter(|r| r.is_alive()) else {
+                continue;
+            };
+            let camera = self.camera(conn, state);
+            let x_screen_edge = self
+                .x_screen_edges
+                .get(&conn)
+                .copied()
+                .unwrap_or(crate::scp173::DEFAULT_X_SCREEN_EDGE);
+            let team = self.spawnpoints.team(state.role as i32).unwrap_or(6);
+            let mut scp_encounters = Vec::new();
+            let mut zombies = Vec::new();
+            let mut armed = Vec::new();
+            for target in &targets {
+                if target.conn == conn
+                    || !is_in_view(
+                        &camera,
+                        x_screen_edge,
+                        target.position,
+                        target.radius,
+                        target.on_surface,
+                        self.physics.as_ref(),
+                        vision_mask,
+                    )
+                {
+                    continue;
+                }
+                if target.role == role::SCP_049_2 {
+                    zombies.push(target.conn);
+                } else if target.team == 0 {
+                    // `Team.SCPs` without the zombies.
+                    scp_encounters.push(target.conn);
+                } else if is_human(target.role)
+                    && is_enemy(team, target.team)
+                    && self.is_armed(target.conn)
+                {
+                    armed.push(target.conn);
+                }
+            }
+            // `CorrodingDanger` watches `Corroding` and `PocketCorroding`; only the pocket
+            // dimension's effect is ported.
+            let corroding = self.effects.active(conn, Effect::PocketCorroding, now);
+            updates.push((conn, warhead, corroding, scp_encounters, zombies, armed));
+        }
+        let mut intensities = Vec::with_capacity(updates.len());
+        for (conn, warhead, corroding, scp_encounters, zombies, armed) in updates {
+            let state: &mut PlayerDanger = self.scp1853.get_mut(conn);
+            state.warhead.update(warhead, now);
+            // `CardiacArrestDanger` and `RageTargetDanger` wait for their unported source
+            // (`CardiacArrest`, SCP-096's `Scp096TargetsTracker`).
+            state.cardiac_arrest.update(false, now);
+            state.rage_target.update(false, now);
+            state.corroding.update(corroding, now);
+            state.damaged.prune(now);
+            state.scp_encounter.update(&scp_encounters, now);
+            state.zombie_encounter.update(&zombies, now);
+            state.armed_enemy.update(&armed, now);
+            intensities.push((conn, state.intensity(now)));
+        }
+        for (conn, intensity) in intensities {
+            if intensity > 0 && self.effects.intensity(conn, Effect::Scp1853) != intensity {
+                self.effects
+                    .set_state(conn, Effect::Scp1853, intensity, 0.0, now, players, world);
+            }
+        }
     }
 
     /// RemoteAdmin `danger` command report (`None` when `Scp1853` is not active on `target`).
@@ -78,14 +326,27 @@ impl Session {
         &self,
         target: ConnectionId,
         display_name: &str,
-        _now: f64,
+        now: f64,
     ) -> Option<String> {
         let intensity = self.effects.intensity(target, Effect::Scp1853);
         if intensity == 0 {
             return None;
         }
-        Some(format!(
-            "{display_name} has <color=#65dbeb>0</color> danger stacks. <color=#80eb65>x1</color> stat boost."
-        ))
+        let mut text = format!(
+            "{display_name} has <color=#65dbeb>{}</color> danger stacks. \
+             <color=#80eb65>x{}</color> stat boost.",
+            scp1853::current_danger(intensity),
+            scp1853::stat_multiplier(intensity),
+        );
+        if let Some(state) = self.scp1853.get(target) {
+            for (kind, value, remaining) in state.active(now) {
+                text.push_str(&format!(
+                    "\n- <color=#f59e42>{}:</color> {value} danger stacks \
+                     <color=#65aeeb>({remaining}s left)</color>",
+                    kind.name()
+                ));
+            }
+        }
+        Some(text)
     }
 }
