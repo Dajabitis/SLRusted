@@ -1,0 +1,102 @@
+//! `Session` integration for `Scp268`: the usable request, the completed use that turns the
+//! owner invisible, the fifteen second stopwatch, the personal cooldown and holstering.
+
+use std::collections::HashMap;
+
+use sl_net::{ConnectionId, MirrorServer, world::World};
+
+use super::Session;
+use crate::effects::Effect;
+use crate::players::Players;
+
+impl Session {
+    /// `Scp268.ServerOnUsingCompleted`: `SetState(true)` enables `Invisible` and
+    /// `ServerSetPersonalCooldown(120)`.
+    fn on_scp268_worn(
+        &mut self,
+        conn: ConnectionId,
+        now: f64,
+        players: &Players,
+        world: &mut World,
+    ) {
+        self.effects.set_state(
+            conn,
+            Effect::Invisible,
+            1,
+            0.0,
+            self.simulation_now,
+            players,
+            world,
+        );
+        self.scp268.start_cooldown(conn, now);
+    }
+
+    /// `Scp268.SetState(false)`: the effect goes and a still held hat is holstered
+    /// (`ServerSelectItem(0)`).
+    fn on_scp268_removed(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        players: &Players,
+        world: &mut World,
+    ) {
+        self.effects
+            .disable(conn, Effect::Invisible, players, world);
+        if let Some(inv) = &mut self.inventories
+            && inv.current(conn).is_some_and(|(held, _)| held == serial)
+        {
+            inv.select_serial(conn, 0, players, world);
+        }
+    }
+
+    /// `Scp268.EquipUpdate` and `OnHolstered` for every owner of the hat, every frame.
+    pub(crate) fn update_scp268(
+        &mut self,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let held: HashMap<ConnectionId, (u16, i32)> = self
+            .order
+            .iter()
+            .filter_map(|&c| Some((c, self.inventories.as_ref()?.current(c)?)))
+            .collect();
+        let invisible = self.effects.owners(Effect::Invisible);
+        for event in self.scp268.advance(&held, &invisible, now) {
+            match event {
+                crate::scp268::Event::Worn(conn, _) => {
+                    self.on_scp268_worn(conn, now, players, world);
+                }
+                crate::scp268::Event::Cancelled(_, serial) => {
+                    self.broadcast_use(serial, false, server, now);
+                }
+                crate::scp268::Event::Removed(conn, serial) => {
+                    self.on_scp268_removed(conn, serial, players, world);
+                }
+            }
+        }
+    }
+
+    /// `Scp268.OnHolstered` on a role change or a disconnect.
+    pub(crate) fn reset_scp268(
+        &mut self,
+        conn: ConnectionId,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        for event in self.scp268.reset(conn) {
+            match event {
+                crate::scp268::Event::Cancelled(_, serial) => {
+                    self.broadcast_use(serial, false, server, now);
+                }
+                crate::scp268::Event::Removed(conn, serial) => {
+                    self.on_scp268_removed(conn, serial, players, world);
+                }
+                crate::scp268::Event::Worn(..) => {}
+            }
+        }
+    }
+}

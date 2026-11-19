@@ -88,8 +88,10 @@ mod microhid;
 mod movement;
 mod objectives;
 mod pocket_dimension;
+mod scp021_j;
 mod scp1509;
 mod scp1853;
+mod scp268;
 mod scp914;
 mod scp_throwables;
 pub mod spectating;
@@ -222,6 +224,7 @@ pub struct Session {
     pub(crate) medicines: crate::medicines::Medicines,
     /// `Scp1576Item`: the headset use, its transmission and the validated receivers.
     scp1576: crate::scp1576::Scp1576,
+    pub(crate) scp268: crate::scp268::Scp268,
     pub(crate) effects: Effects,
     pub(crate) hume_shield: crate::hume_shield::HumanHumeShield,
     pub(crate) scp1853: crate::scp1853::Scp1853s,
@@ -376,6 +379,7 @@ impl Session {
             generators: crate::generators::Generators::default(),
             medicines: Default::default(),
             scp1576: Default::default(),
+            scp268: Default::default(),
             effects: Effects::default(),
             hume_shield: Default::default(),
             scp1853: Default::default(),
@@ -883,6 +887,8 @@ impl Session {
     pub fn set_inventories(&mut self, inventories: Inventories) {
         self.medicines.configs = inventories.medicine_configs();
         self.scp1576.configure(inventories.scp1576_use_time());
+        let (use_time, cancel_time) = inventories.scp268_times();
+        self.scp268.configure(use_time, cancel_time);
         self.inventories = Some(inventories);
     }
 
@@ -1443,6 +1449,31 @@ impl Session {
                 Err(_) => false,
             };
         }
+        if held.is_some_and(|(_, item)| item == crate::inventory::item::SCP268) {
+            return match self.scp268.request(conn, payload, held, now) {
+                Ok(None) => true,
+                Ok(Some(crate::scp268::Request::Start(serial))) => {
+                    self.broadcast_use(serial, true, server, now);
+                    true
+                }
+                Ok(Some(crate::scp268::Request::Cancel(serial))) => {
+                    self.broadcast_use(serial, false, server, now);
+                    true
+                }
+                Ok(Some(crate::scp268::Request::Cooldown(serial, remaining))) => {
+                    if conn != HOST_CONNECTION && server.is_ready(conn) {
+                        server.send_packed(
+                            conn,
+                            &crate::scp268::cooldown_message(serial, remaining),
+                            RELIABLE,
+                            now,
+                        );
+                    }
+                    true
+                }
+                Err(_) => false,
+            };
+        }
         let speed_mult = held.map_or(1.0, |(_, item)| {
             crate::scp1853::usable_speed_multiplier(
                 self.effects.intensity(conn, Status::Scp1853),
@@ -1532,6 +1563,8 @@ impl Session {
                         }
                     } else if item == crate::inventory::item::SCP1853 {
                         self.on_scp1853_used(c, simulation_now, players, world);
+                    } else if item == crate::inventory::item::SCP021J {
+                        self.on_scp021_j(c, players, world, server, now);
                     }
                     let (instant, ahp) = self
                         .medicines
@@ -1774,6 +1807,7 @@ impl Session {
         self.searches.forget(conn);
         self.medicines.reset(conn);
         self.scp1576.reset(conn);
+        self.scp268.reset(conn);
         self.effects.forget(conn);
         self.hume_shield.forget(conn);
         self.scp1853.reset(conn);
@@ -2385,6 +2419,7 @@ impl Session {
             simulation_dt as f32,
         );
         self.update_scp1576(players, world, server, now, simulation_now);
+        self.update_scp268(players, world, server, now);
         self.update_cola(players, world, server, now, simulation_now);
         self.update_scp1853(players, world, simulation_now, simulation_dt as f32);
         logs.extend(self.update_microhid(players, world, server, now, simulation_dt as f32));
@@ -2625,6 +2660,7 @@ impl Session {
         self.searches.cancel(conn, world, server, now);
         self.reset_medicine(conn, players, world, server, now);
         self.reset_scp1576(conn, players, world, server, now);
+        self.reset_scp268(conn, players, world, server, now);
         self.reset_throw(conn, players, world, server, now);
         self.effects.reset(conn, players, world);
         self.hume_shield.reset(conn);

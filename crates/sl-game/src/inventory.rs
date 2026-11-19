@@ -136,6 +136,8 @@ fn medicine_effects(item_type: i32) -> Option<MedicineEffects> {
         item::ANTI_SCP207 => (0.0, 0.0, None),
         // Scp1853: no instant heal; the session enables CustomPlayerEffects.Scp1853.
         item::SCP1853 => (0.0, 0.0, None),
+        // Scp021J: the session replaces the artificial health with the evil process.
+        item::SCP021J => (0.0, 0.0, None),
         // Painkillers: 50 over 15 s.
         item::PAINKILLERS => (0.0, 0.0, Some((15.0, 50.0))),
         // Adrenaline: 40 AHP. Session handles stamina and Invigorated.
@@ -358,6 +360,9 @@ pub struct ItemData {
     pub ammo_drop_amounts: HashMap<i32, u16>,
     /// `Scp1576Item.UseTime` from the item template.
     pub scp1576_use_time: f64,
+    /// `Scp268.UseTime` and `Scp268.MaxCancellableTime` from the item template.
+    pub scp268_use_time: f64,
+    pub scp268_cancel_time: f64,
 }
 
 /// What a worn `BodyArmor` does to its wearer's movement.
@@ -438,6 +443,16 @@ impl ItemData {
                 && let Some(use_time) = i.fields.get("UseTime").and_then(|v| v.as_f64())
             {
                 data.scp1576_use_time = use_time;
+            }
+            if i.script == "InventorySystem.Items.Usables.Scp268" {
+                if let Some(use_time) = i.fields.get("UseTime").and_then(|v| v.as_f64()) {
+                    data.scp268_use_time = use_time;
+                }
+                if let Some(cancel_time) =
+                    i.fields.get("MaxCancellableTime").and_then(|v| v.as_f64())
+                {
+                    data.scp268_cancel_time = cancel_time;
+                }
             }
             if let (
                 Some((instant_heal, ahp, regen)),
@@ -845,6 +860,11 @@ impl Inventories {
     /// `Scp1576Item.UseTime` of the headset.
     pub fn scp1576_use_time(&self) -> f64 {
         self.data.scp1576_use_time
+    }
+
+    /// `Scp268.UseTime` and `Scp268.MaxCancellableTime` of the hat.
+    pub fn scp268_times(&self) -> (f64, f64) {
+        (self.data.scp268_use_time, self.data.scp268_cancel_time)
     }
 
     pub(crate) fn take_grenade_configs(&mut self) -> HashMap<i32, crate::grenades::RawConfig> {

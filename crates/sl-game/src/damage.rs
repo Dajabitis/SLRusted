@@ -451,6 +451,11 @@ impl Ahp {
         self.processes.insert(at, process);
     }
 
+    /// `AhpStat.ServerKillAllProcesses`.
+    pub(crate) fn kill_all_processes(&mut self) {
+        self.processes.clear();
+    }
+
     /// `ServerProcessDamage`: the damage left for the hume shield and health.
     pub fn absorb(&mut self, mut damage: f32) -> f32 {
         if damage <= 0.0 {
