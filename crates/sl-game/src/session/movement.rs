@@ -251,6 +251,21 @@ impl Session {
             .active(conn, Status::Invigorated, self.simulation_now)
             && self.effects.intensity(conn, Status::Scp207) == 0;
         let usage = if uses_stamina { inv_stamina_mod } else { 0.0 };
+        // `FirstPersonMovementModule.MaxMovementSpeed` multiplies every enabled
+        // `IMovementSpeedModifier` (MovementBoost, Slowness) and `FpcJumpController` every
+        // `IJumpModifierEffect` (Lightweight).
+        let mut effect_speed = 1.0;
+        let mut effect_jump = 1.0;
+        let mut effect_sprint_disabled = false;
+        for effect in crate::effects::ALL {
+            if !self.effects.active(conn, effect, self.simulation_now) {
+                continue;
+            }
+            let intensity = self.effects.intensity(conn, effect);
+            effect_speed *= effect.movement_multiplier(intensity);
+            effect_jump *= effect.jump_multiplier(intensity);
+            effect_sprint_disabled |= effect.sprinting_disabled(intensity);
+        }
         let cola_speed = self.cola_speed_multiplier(conn, players);
         let scp173 = self
             .scp173
@@ -299,7 +314,7 @@ impl Session {
             active_time,
             usage,
             item_mobility.stamina_regen_multiplier,
-            item_mobility.sprinting_disabled,
+            item_mobility.sprinting_disabled || effect_sprint_disabled,
             now,
         );
         let stamina = motor.stamina.synced();
@@ -327,6 +342,8 @@ impl Session {
             scp173.map(|(observed, breakneck)| (observed, breakneck, now - motor.free_at)),
             motor.crouch.percent,
         );
+        let role_speed = role_speed * effect_speed;
+        let jump_speed = jump_speed * effect_jump;
         let start = self.waypoints.world(&fpc.position);
         let mut position = start;
         let mut rejected = false;

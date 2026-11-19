@@ -37,10 +37,26 @@ pub(crate) enum Effect {
     Invisible,
     /// SCP-1344's active visor (its wearer ignores out-of-range and SCP-268 invisibility).
     Scp1344,
+    /// `MovementBoost.MovementSpeedMultiplier`: `(100 + intensity) / 100`.
+    MovementBoost,
+    /// `Slowness.MovementSpeedMultiplier`: `1 - intensity / 100`.
+    Slowness,
+    /// `Lightweight.JumpStrengthMultplier`: `1 + intensity / 100`.
+    Lightweight,
+    /// `Vitality`, a marker read by Hypothermia and cleared by SCP-021-J.
+    Vitality,
+    /// `RainbowTaste`, scaling Hypothermia exposure and Bleeding damage.
+    RainbowTaste,
+    /// `BodyshotReduction`: less damage to the body only.
+    BodyshotReduction,
+    /// `DamageReduction`: less damage to every hitbox.
+    DamageReduction,
+    /// `Bleeding`: ticking damage that halves with every tick.
+    Bleeding,
 }
 
 /// `PlayerEffectsController.AllEffects`, the order `TryGetEffect` searches.
-pub(crate) const ALL: [Effect; 18] = [
+pub(crate) const ALL: [Effect; 26] = [
     Effect::Invigorated,
     Effect::Burned,
     Effect::Concussed,
@@ -59,7 +75,20 @@ pub(crate) const ALL: [Effect; 18] = [
     Effect::Scp1509Resurrected,
     Effect::Invisible,
     Effect::Scp1344,
+    Effect::MovementBoost,
+    Effect::Slowness,
+    Effect::Lightweight,
+    Effect::Vitality,
+    Effect::RainbowTaste,
+    Effect::BodyshotReduction,
+    Effect::DamageReduction,
+    Effect::Bleeding,
 ];
+
+/// `Bleeding.maxDamage`, the `damagePerTick` a freshly enabled effect starts from.
+const BLEED_MAX_DAMAGE: f32 = 20.0;
+/// `Bleeding.minDamage`.
+pub(crate) const BLEED_MIN_DAMAGE: f32 = 2.0;
 
 impl Effect {
     /// The effect's GameObject name, which `TryGetEffect` matches as a prefix.
@@ -83,6 +112,14 @@ impl Effect {
             Self::Scp1509Resurrected => "Scp1509Resurrected",
             Self::Invisible => "Invisible",
             Self::Scp1344 => "Scp1344",
+            Self::MovementBoost => "MovementBoost",
+            Self::Slowness => "Slowness",
+            Self::Lightweight => "Lightweight",
+            Self::Vitality => "Vitality",
+            Self::RainbowTaste => "RainbowTaste",
+            Self::BodyshotReduction => "BodyshotReduction",
+            Self::DamageReduction => "DamageReduction",
+            Self::Bleeding => "Bleeding",
         }
     }
 
@@ -106,6 +143,14 @@ impl Effect {
             Self::Scp1509Resurrected => "CustomPlayerEffects.Scp1509Resurrected",
             Self::Invisible => "CustomPlayerEffects.Invisible",
             Self::Scp1344 => "CustomPlayerEffects.Scp1344",
+            Self::MovementBoost => "CustomPlayerEffects.MovementBoost",
+            Self::Slowness => "CustomPlayerEffects.Slowness",
+            Self::Lightweight => "CustomPlayerEffects.Lightweight",
+            Self::Vitality => "CustomPlayerEffects.Vitality",
+            Self::RainbowTaste => "CustomPlayerEffects.RainbowTaste",
+            Self::BodyshotReduction => "CustomPlayerEffects.BodyshotReduction",
+            Self::DamageReduction => "CustomPlayerEffects.DamageReduction",
+            Self::Bleeding => "CustomPlayerEffects.Bleeding",
         }
     }
 
@@ -119,6 +164,48 @@ impl Effect {
         }
     }
 
+    /// `IMovementSpeedModifier.MovementSpeedMultiplier` at `intensity`; 1 for effects that do
+    /// not touch the movement speed.
+    pub(crate) fn movement_multiplier(self, intensity: u8) -> f32 {
+        match self {
+            Self::MovementBoost => (100.0 + f32::from(intensity)) / 100.0,
+            Self::Slowness => (1.0 - f32::from(intensity) * 0.01).max(0.0),
+            _ => 1.0,
+        }
+    }
+
+    /// `IJumpModifierEffect.JumpStrengthMultplier` at `intensity`.
+    pub(crate) fn jump_multiplier(self, intensity: u8) -> f32 {
+        match self {
+            Self::Lightweight => 1.0 + f32::from(intensity) * 0.01,
+            _ => 1.0,
+        }
+    }
+
+    /// `IDamageModifierEffect.GetDamageModifier` at `intensity`. `body` is whether the
+    /// handler's hitbox is `HitboxType.Body`.
+    pub(crate) fn damage_multiplier(self, intensity: u8, body: bool) -> f32 {
+        match self {
+            Self::BodyshotReduction if body => {
+                const MULTIPLIERS: [f32; 5] = [1.0, 0.95, 0.9, 0.875, 0.85];
+                MULTIPLIERS[(intensity as usize).min(MULTIPLIERS.len() - 1)]
+            }
+            Self::DamageReduction => 1.0 - f32::from(intensity) * 0.005,
+            _ => 1.0,
+        }
+    }
+
+    /// `RainbowTaste.CurrentMultiplier`.
+    pub(crate) fn rainbow_multiplier(intensity: u8) -> f32 {
+        const MULTIPLIERS: [f32; 4] = [1.0, 0.6, 0.4, 0.35];
+        MULTIPLIERS[(intensity as usize).min(MULTIPLIERS.len() - 1)]
+    }
+
+    /// `Slowness.SprintingDisabled` (only at full intensity).
+    pub(crate) fn sprinting_disabled(self, intensity: u8) -> bool {
+        self == Self::Slowness && intensity == 100
+    }
+
     fn heals_with(self, item: i32) -> bool {
         match self {
             Self::Burned => matches!(item, item::MEDKIT | item::SCP500),
@@ -126,6 +213,7 @@ impl Effect {
             Self::Deafened | Self::Scp1853 | Self::Poisoned => item == item::SCP500,
             // CokeBase.IsHealable: SCP-500's UseMedicalItem disables both colas.
             Self::Scp207 | Self::AntiScp207 => item == item::SCP500,
+            Self::Bleeding => item == item::MEDKIT,
             _ => false,
         }
     }
@@ -152,6 +240,8 @@ pub(crate) struct Effects {
     /// The current intensity of every enabled effect (`StatusEffectBase._intensity`).
     intensities: HashMap<(ConnectionId, Effect), u8>,
     ticks: HashMap<(ConnectionId, Effect), Ticks>,
+    /// `Bleeding.damagePerTick`, reset to `maxDamage` whenever the effect is enabled.
+    bleed_damage: HashMap<ConnectionId, f32>,
 }
 
 impl Effects {
@@ -169,6 +259,9 @@ impl Effects {
         }
         let expires = self.expires.entry((conn, effect)).or_insert(now);
         *expires = expires.max(now) + f64::from(duration);
+        if effect == Effect::Bleeding {
+            self.bleed_damage.insert(conn, BLEED_MAX_DAMAGE);
+        }
         self.intensities.insert((conn, effect), 1);
         Self::sync(conn, effect, 1, players, world);
     }
@@ -198,6 +291,9 @@ impl Effects {
                     count: 0,
                 },
             );
+        }
+        if effect == Effect::Bleeding {
+            self.bleed_damage.insert(conn, BLEED_MAX_DAMAGE);
         }
         self.intensities.insert((conn, effect), 1);
         Self::sync(conn, effect, 1, players, world);
@@ -232,6 +328,9 @@ impl Effects {
         // effect was off; raising the intensity keeps the ticks.
         if self.expires.insert((conn, effect), f64::INFINITY).is_none() {
             self.restart_ticks(conn, effect, now, players);
+            if effect == Effect::Bleeding {
+                self.bleed_damage.insert(conn, BLEED_MAX_DAMAGE);
+            }
         }
         self.intensities.insert((conn, effect), intensity);
         Self::sync(conn, effect, intensity, players, world);
@@ -262,6 +361,9 @@ impl Effects {
         };
         if self.expires.insert((conn, effect), expires).is_none() {
             self.restart_ticks(conn, effect, now, players);
+            if effect == Effect::Bleeding {
+                self.bleed_damage.insert(conn, BLEED_MAX_DAMAGE);
+            }
         }
         self.intensities.insert((conn, effect), intensity);
         Self::sync(conn, effect, intensity, players, world);
@@ -300,6 +402,22 @@ impl Effects {
         self.intensities.get(&(conn, effect)).copied().unwrap_or(0)
     }
 
+    /// `Bleeding.damagePerTick` of the next tick (20 until the first tick halves it).
+    pub(crate) fn bleed_damage(&self, conn: ConnectionId) -> f32 {
+        self.bleed_damage
+            .get(&conn)
+            .copied()
+            .unwrap_or(BLEED_MAX_DAMAGE)
+    }
+
+    /// The `damagePerTick` after `Bleeding.OnTick` applied it: half, clamped to
+    /// `minDamage..maxDamage`.
+    pub(crate) fn halve_bleed_damage(&mut self, conn: ConnectionId) {
+        let damage = self.bleed_damage(conn) * 0.5;
+        self.bleed_damage
+            .insert(conn, damage.clamp(BLEED_MIN_DAMAGE, BLEED_MAX_DAMAGE));
+    }
+
     /// `DisableEffect`.
     pub(crate) fn disable(
         &mut self,
@@ -310,6 +428,9 @@ impl Effects {
     ) {
         self.ticks.remove(&(conn, effect));
         self.intensities.remove(&(conn, effect));
+        if effect == Effect::Bleeding {
+            self.bleed_damage.remove(&conn);
+        }
         if self.expires.remove(&(conn, effect)).is_some() {
             Self::sync(conn, effect, 0, players, world);
         }
@@ -378,6 +499,9 @@ impl Effects {
             }
             self.ticks.remove(&(conn, effect));
             self.intensities.remove(&(conn, effect));
+            if effect == Effect::Bleeding {
+                self.bleed_damage.remove(&conn);
+            }
             Self::sync(conn, effect, 0, players, world);
             false
         });
@@ -390,6 +514,11 @@ impl Effects {
         players: &Players,
         world: &mut World,
     ) {
+        // `Bleeding.IsHealable`: SCP-500 resets the damage per tick but does not disable the
+        // effect (it returns false), the medkit heals it away.
+        if item == item::SCP500 && self.expires.contains_key(&(conn, Effect::Bleeding)) {
+            self.bleed_damage.insert(conn, BLEED_MIN_DAMAGE);
+        }
         self.expires.retain(|&(owner, effect), _| {
             if owner != conn || !effect.heals_with(item) {
                 return true;
@@ -403,6 +532,7 @@ impl Effects {
 
     pub(crate) fn reset(&mut self, conn: ConnectionId, players: &Players, world: &mut World) {
         self.ticks.retain(|&(owner, _), _| owner != conn);
+        self.bleed_damage.remove(&conn);
         self.expires.retain(|&(owner, effect), _| {
             if owner != conn {
                 return true;
@@ -417,6 +547,7 @@ impl Effects {
         self.expires.retain(|&(owner, _), _| owner != conn);
         self.intensities.retain(|&(owner, _), _| owner != conn);
         self.ticks.retain(|&(owner, _), _| owner != conn);
+        self.bleed_damage.retain(|&owner, _| owner != conn);
     }
 
     /// `PlayerEffectsController.ServerSendPulse<T>()`: sends `TargetRpcReceivePulse` to `target`
@@ -490,6 +621,50 @@ mod tests {
         assert_eq!(by_name("scp1344"), Some(Effect::Scp1344));
         assert_eq!(by_name("nope"), None);
         assert_eq!(Effect::Scp207.name(), "Scp207");
+    }
+
+    #[test]
+    fn candy_effects_scale_movement_jumps_and_damage() {
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-6;
+        assert!(close(Effect::MovementBoost.movement_multiplier(25), 1.25));
+        assert!(close(Effect::Slowness.movement_multiplier(25), 0.75));
+        assert_eq!(Effect::Slowness.movement_multiplier(255), 0.0);
+        assert_eq!(Effect::Invigorated.movement_multiplier(10), 1.0);
+        assert!(close(Effect::Lightweight.jump_multiplier(60), 1.6));
+        assert_eq!(Effect::MovementBoost.jump_multiplier(25), 1.0);
+        // `BodyShotReduction` only covers the body, `DamageReduction` every hitbox.
+        assert_eq!(Effect::BodyshotReduction.damage_multiplier(3, true), 0.875);
+        assert_eq!(Effect::BodyshotReduction.damage_multiplier(3, false), 1.0);
+        assert!(close(
+            Effect::BodyshotReduction.damage_multiplier(9, true),
+            0.85
+        ));
+        assert!(close(
+            Effect::DamageReduction.damage_multiplier(40, false),
+            0.8
+        ));
+        assert!(close(
+            Effect::DamageReduction.damage_multiplier(40, true),
+            0.8
+        ));
+        assert_eq!(Effect::rainbow_multiplier(0), 1.0);
+        assert!(close(Effect::rainbow_multiplier(3), 0.35));
+        assert!(close(Effect::rainbow_multiplier(200), 0.35));
+        assert!(Effect::Slowness.sprinting_disabled(100));
+        assert!(!Effect::Slowness.sprinting_disabled(99));
+    }
+
+    #[test]
+    fn bleeding_damage_halves_and_stays_within_the_asset_limits() {
+        let mut effects = Effects::default();
+        effects.bleed_damage.insert(1, BLEED_MAX_DAMAGE);
+        assert_eq!(effects.bleed_damage(1), 20.0);
+        effects.halve_bleed_damage(1);
+        assert_eq!(effects.bleed_damage(1), 10.0);
+        for _ in 0..8 {
+            effects.halve_bleed_damage(1);
+        }
+        assert_eq!(effects.bleed_damage(1), BLEED_MIN_DAMAGE);
     }
 
     #[test]

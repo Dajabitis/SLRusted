@@ -72,6 +72,7 @@ pub mod translation {
     pub const UNKNOWN: u8 = 3;
     pub const FALLDOWN: u8 = 6;
     pub const POCKET_DECAY: u8 = 7;
+    pub const BLEEDING: u8 = 5;
     pub const DECONTAMINATION: u8 = 8;
     pub const POISONED: u8 = 9;
     pub const SCP207: u8 = 10;
@@ -208,6 +209,31 @@ impl DamageHandler {
             attacker: None,
             damage,
             kind: Kind::Universal { translation },
+        }
+    }
+
+    /// `StandardDamageHandler.Hitbox` as left by `FirearmDamageHandler.ProcessDamage`: a
+    /// firearm that does not use hitboxes strikes a human body, every other handler has the
+    /// default (`HitboxType.Body`).
+    pub fn hitbox(&self, human_victim: bool) -> Hitbox {
+        match &self.kind {
+            Kind::Firearm {
+                hitbox,
+                use_hitbox_multipliers,
+                ..
+            }
+            | Kind::CustomReasonFirearm {
+                hitbox,
+                use_hitbox_multipliers,
+                ..
+            } => {
+                if !*use_hitbox_multipliers && human_victim {
+                    Hitbox::Body
+                } else {
+                    *hitbox
+                }
+            }
+            _ => Hitbox::Body,
         }
     }
 
@@ -510,6 +536,9 @@ pub struct Victim {
     /// helmet and vest.
     pub role_armor: Option<i32>,
     pub body_armor: Option<(i32, i32)>,
+    /// The product of the victim's `IDamageModifierEffect`s (`DamageReduction`,
+    /// `BodyshotReduction`), applied after armor like `StandardDamageHandler.ProcessDamage`.
+    pub damage_multiplier: f32,
 }
 
 impl Victim {
@@ -774,6 +803,9 @@ pub fn apply_damage(
         }
         _ => {}
     }
+    if handler.damage > 0.0 && victim.damage_multiplier != 1.0 {
+        handler.damage *= victim.damage_multiplier;
+    }
     if handler.damage <= 0.0 {
         return Outcome::Nothing;
     }
@@ -941,6 +973,45 @@ mod tests {
     }
 
     #[test]
+    fn damage_modifier_effects_scale_the_handler_after_armor() {
+        let enemy = Victim {
+            role: role::CLASS_D,
+            is_attacker: false,
+            enemy: true,
+            role_armor: None,
+            body_armor: None,
+            damage_multiplier: 1.0,
+        };
+        let mut hp = Health {
+            health: 100.0,
+            max_health: 100.0,
+            ..Default::default()
+        };
+        let reduced = Victim {
+            damage_multiplier: 0.9,
+            ..enemy
+        };
+        let mut h = shot(Hitbox::Body, 20.0);
+        apply_damage(&mut h, &mut hp, &reduced, 0.0);
+        assert!((h.damage - 18.0).abs() < 1e-4);
+        // The vest first, then the modifier (the caller passes 1.0 for a headshot because
+        // `BodyshotReduction` does not cover it).
+        let armoured = Victim {
+            body_armor: Some((50, 50)),
+            damage_multiplier: 0.9,
+            ..enemy
+        };
+        let mut hp = Health {
+            health: 100.0,
+            max_health: 100.0,
+            ..Default::default()
+        };
+        let mut h = shot(Hitbox::Body, 20.0);
+        apply_damage(&mut h, &mut hp, &armoured, 0.0);
+        assert!((h.damage - armored(50, 20.0, 45) * 0.9).abs() < 1e-4);
+    }
+
+    #[test]
     fn universal_handler_has_no_attacker() {
         let melt = DamageHandler::universal(10.0, translation::DECONTAMINATION);
         let mut w = NetworkWriter::new();
@@ -964,6 +1035,7 @@ mod tests {
             enemy: false,
             role_armor: None,
             body_armor: Some((50, 50)),
+            damage_multiplier: 1.0,
         };
         assert_eq!(
             apply_damage(&mut melt, &mut hp, &anyone, 0.0),
@@ -1002,6 +1074,7 @@ mod tests {
             enemy: true,
             role_armor: None,
             body_armor: None,
+            damage_multiplier: 1.0,
         };
         let mut hp = Health {
             health: 100.0,
@@ -1136,6 +1209,7 @@ mod tests {
             enemy: true,
             role_armor: None,
             body_armor: None,
+            damage_multiplier: 1.0,
         };
         let mut stats = Health {
             health: 400.0,

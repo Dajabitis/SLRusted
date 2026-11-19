@@ -19,8 +19,8 @@ use sl_physics::dynamics::Motion;
 use sl_proto::{ObjectTemplate, Schema};
 
 use crate::damage::{
-    Attacker, DAMAGE_INDICATOR, DamageHandler, DeadPlayer, HITMARKER, Health, Kind, Outcome,
-    Ragdolls, Victim, apply_damage, translation, write_hitmarker,
+    Attacker, DAMAGE_INDICATOR, DamageHandler, DeadPlayer, HITMARKER, Health, Hitbox, Kind,
+    Outcome, Ragdolls, Victim, apply_damage, translation, write_hitmarker,
 };
 use crate::doors::Doors;
 use crate::effects::{Effect as Status, Effects};
@@ -2322,6 +2322,25 @@ impl Session {
                 Status::Poisoned => {
                     self.on_poisoned_tick(conn, ticks, players, world, server, now);
                 }
+                Status::Bleeding => {
+                    // `Bleeding.OnTick`: `damagePerTick` scaled by RainbowTaste, halved and
+                    // clamped for the next tick.
+                    let rainbow = self.effects.intensity(conn, Status::RainbowTaste);
+                    let damage =
+                        self.effects.bleed_damage(conn) * Status::rainbow_multiplier(rainbow);
+                    let handler = DamageHandler::universal(damage, translation::BLEEDING);
+                    self.deal_damage(conn, handler, None, players, world, server, now);
+                    crate::effects::Effects::send_pulse(
+                        conn,
+                        &[],
+                        Status::Bleeding,
+                        players,
+                        world,
+                        server,
+                        now,
+                    );
+                    self.effects.halve_bleed_damage(conn);
+                }
                 _ => {}
             }
         }
@@ -3409,6 +3428,19 @@ impl Session {
         };
         let role = self.roles.get(&victim).map_or(-1, |r| r.role);
         let grenade = matches!(handler.kind, Kind::Explosion { .. });
+        // `StandardDamageHandler.ProcessDamage` runs after the firearm's hitbox choice and
+        // armor, multiplying by every enabled `IDamageModifierEffect`.
+        let hitbox = handler.hitbox(crate::roles::is_human(role));
+        let mut damage_multiplier = 1.0;
+        for effect in crate::effects::ALL {
+            if !self.effects.active(victim, effect, self.simulation_now) {
+                continue;
+            }
+            damage_multiplier *= effect.damage_multiplier(
+                self.effects.intensity(victim, effect),
+                hitbox == Hitbox::Body,
+            );
+        }
         let info = Victim {
             role,
             is_attacker: if grenade {
@@ -3435,6 +3467,7 @@ impl Session {
             } else {
                 self.inventories.as_ref().and_then(|i| i.body_armor(victim))
             },
+            damage_multiplier,
         };
         if handler.damage > 0.0
             && self
