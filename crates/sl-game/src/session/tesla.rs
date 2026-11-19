@@ -121,6 +121,31 @@ impl Session {
         true
     }
 
+    /// `Scp2176Projectile.ServerOverloadTesla`: the gate state plus the RPCs it implies.
+    pub(crate) fn overload_tesla_2176(
+        &mut self,
+        gate: u32,
+        lockdown_duration: f32,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let events = self
+            .teslas
+            .overload_2176(gate, lockdown_duration, &self.schema, world);
+        for event in events {
+            match event {
+                crate::tesla::Event::InstantBurst { gate } => {
+                    self.tesla_rpc(gate, RPC_INSTANT_BURST, world, server, now)
+                }
+                crate::tesla::Event::IdleStopped { gate } => {
+                    self.tesla_rpc(gate, RPC_DONE_IDLING, world, server, now)
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// SCP-079's public interaction hook for forcing its gate burst.
     pub fn scp079_burst_tesla(
         &mut self,

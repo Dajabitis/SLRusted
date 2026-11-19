@@ -432,6 +432,17 @@ pub(crate) struct Projectile {
     motion_sync: Option<MotionSync>,
     pub(crate) scp018: Option<scp018::ProjectileState>,
     pub(crate) scp2176: Option<scp2176::ProjectileState>,
+    /// The `_syncTargetTime` last written to the pickup (`TimeGrenade.TargetTime`).
+    synced_end: f64,
+}
+
+/// An event of an activated SCP-018, drained by `Grenades::update` for the session.
+pub(crate) struct Scp018Event {
+    pub(crate) net_id: u32,
+    pub(crate) item: i32,
+    pub(crate) owner: ConnectionId,
+    pub(crate) attacker: Attacker,
+    pub(crate) event: scp018::Event,
 }
 
 impl Grenades {
@@ -508,6 +519,7 @@ impl Grenades {
             motion_sync: None,
             scp018: scp018_state,
             scp2176: scp2176_state,
+            synced_end: 0.0,
         };
         let Ok(mut object) =
             instantiate_pickup(schema, &config.template, &pickup, serial, waypoints)
@@ -516,6 +528,7 @@ impl Grenades {
         };
         let component = config.component as usize;
         let sync_end = if end.is_finite() { end } else { 0.0 };
+        projectile.synced_end = sync_end;
         if set_sync_var(
             schema,
             &config.template,
@@ -556,17 +569,6 @@ impl Grenades {
                 projectile.motion_sync.is_some()
             );
         }
-        if let Blast::Scp018(cfg) = &config.blast {
-            scp018::on_spawned(
-                cfg,
-                projectile.net_id,
-                config.component,
-                schema,
-                world,
-                server,
-                now,
-            );
-        }
         self.active.push(projectile);
         true
     }
@@ -581,7 +583,7 @@ impl Grenades {
         server: &mut MirrorServer,
         now: f64,
         simulation_scale: f32,
-    ) -> Vec<(Projectile, RelativePosition)> {
+    ) -> (Vec<(Projectile, RelativePosition)>, Vec<Scp018Event>) {
         let flight_mask = physics
             .as_deref()
             .and_then(|p| {
@@ -591,6 +593,7 @@ impl Grenades {
             })
             .unwrap_or(u32::MAX);
         let mut explosions = Vec::new();
+        let mut scp_events = Vec::new();
         self.active.retain_mut(|p| {
             let config = &self.configs[&p.item];
             let trace = sl_physics::dynamics::traced_item() == Some(p.net_id);
@@ -630,6 +633,35 @@ impl Grenades {
                     server,
                     now,
                 );
+            }
+            if p.end.is_finite() && p.end != p.synced_end {
+                // `TimeGrenade.Network_syncTargetTime`: SCP-018 / SCP-2176 set it when they
+                // activate, unlike the HE and flash grenades whose fuse never changes.
+                if let Some(object) = world.get_mut(p.net_id) {
+                    let script = &config.template.behaviours[config.component as usize].script;
+                    let _ = set_sync_var(
+                        schema,
+                        &config.template,
+                        object,
+                        script,
+                        "_syncTargetTime",
+                        json!(p.end),
+                    );
+                }
+                p.synced_end = p.end;
+            }
+            if p.scp018.as_ref().is_some_and(|s| !s.events.is_empty()) {
+                let attacker = p.attacker.clone();
+                let events = std::mem::take(&mut p.scp018.as_mut().unwrap().events);
+                for event in events {
+                    scp_events.push(Scp018Event {
+                        net_id: p.net_id,
+                        item: p.item,
+                        owner: p.owner,
+                        attacker: attacker.clone(),
+                        event,
+                    });
+                }
             }
             let (motion, relative) = if p.motion_sync.is_some() {
                 waypoints.project_physics(p.motion())
@@ -703,7 +735,7 @@ impl Grenades {
             }
             true
         });
-        explosions
+        (explosions, scp_events)
     }
 }
 
@@ -756,18 +788,22 @@ impl Projectile {
         while !self.resting && self.simulated + PHYSICS_STEP <= end + f64::EPSILON {
             self.simulated += PHYSICS_STEP;
             let dt = PHYSICS_STEP as f32 * simulation_scale;
+            let from = self.position;
             self.velocity = scale(
                 add(self.velocity, scale(GRAVITY, dt)),
                 (1.0 - p.linear_damping * dt).max(0.0),
             );
             let travel = scale(self.velocity, dt);
             let distance = length(travel);
+            // `Collision.relativeVelocity` before the integrator's own response.
+            let incoming = self.velocity;
             let hit = physics.and_then(|world| {
                 world.sphere_cast(self.position, p.radius.max(0.05), travel, distance, mask)
             });
             if let Some(hit) = hit {
-                self.position = add(self.position, scale(travel, hit.distance / distance));
-                self.position = add(self.position, scale(hit.normal, CONTACT_MARGIN));
+                let contact = add(from, scale(travel, hit.distance / distance));
+                self.emit_scp018_flyby(config, from, contact, dt);
+                self.position = add(contact, scale(hit.normal, CONTACT_MARGIN));
                 let normal_velocity = scale(hit.normal, dot(self.velocity, hit.normal).min(0.0));
                 let tangent = sub(self.velocity, normal_velocity);
                 self.velocity = sub(
@@ -784,11 +820,13 @@ impl Projectile {
                         if scp018::on_bounce(
                             cfg,
                             st,
+                            incoming,
                             &mut self.position,
                             &mut self.velocity,
                             &mut self.end,
                             &mut self.resting,
                             &hit,
+                            config.fuse,
                             self.simulated,
                         ) {
                             return true;
@@ -798,6 +836,7 @@ impl Projectile {
                         if scp2176::on_bounce(
                             cfg,
                             st,
+                            incoming,
                             config.fuse,
                             &mut self.position,
                             &mut self.velocity,
@@ -813,6 +852,7 @@ impl Projectile {
                 }
             } else {
                 self.position = add(self.position, travel);
+                self.emit_scp018_flyby(config, from, self.position, dt);
             }
             self.angular = scale(self.angular, (1.0 - p.angular_damping * dt).max(0.0));
             let speed = length(self.angular);
@@ -823,5 +863,29 @@ impl Projectile {
             }
         }
         false
+    }
+
+    /// `Scp018Projectile.Update`'s flyby capsule, once per physics step.
+    fn emit_scp018_flyby(&mut self, config: &Config, from: Vec3, to: Vec3, dt: f32) {
+        if dt <= 0.0 {
+            return;
+        }
+        let (Blast::Scp018(cfg), Some(state)) = (&config.blast, &mut self.scp018) else {
+            return;
+        };
+        let Some(activated_at) = state.activated_at else {
+            return;
+        };
+        let delta = sub(to, from);
+        if length(delta) <= f32::EPSILON {
+            return;
+        }
+        state.events.push(scp018::Event::Flyby {
+            from,
+            to,
+            velocity: scale(delta, 1.0 / dt),
+            damage: cfg.damage_at(state.last_velocity),
+            ignore_ff: self.simulated > activated_at + cfg.friendly_fire_time,
+        });
     }
 }

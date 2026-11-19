@@ -291,8 +291,7 @@ impl Session {
         for conn in finished {
             self.reset_throw(conn, players, world, server, now);
         }
-        self.update_scp_throwables(players, world, server, now, simulation_scale);
-        for (projectile, relative) in self.grenades.update(
+        let (explosions, scp_events) = self.grenades.update(
             self.physics.as_mut(),
             &self.schema,
             &self.waypoints,
@@ -300,7 +299,20 @@ impl Session {
             server,
             now,
             simulation_scale,
-        ) {
+        );
+        for event in scp_events {
+            self.apply_scp018_event(event, players, world, server, now);
+        }
+        let active_scp018: std::collections::HashSet<u32> = self
+            .grenades
+            .active
+            .iter()
+            .filter(|p| p.scp018.is_some())
+            .map(|p| p.net_id)
+            .collect();
+        self.scp018_damaged
+            .retain(|net_id, _| active_scp018.contains(net_id));
+        for (projectile, relative) in explosions {
             let is_scp_throwable = self
                 .grenades
                 .configs

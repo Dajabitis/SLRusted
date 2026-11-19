@@ -229,6 +229,8 @@ pub struct Session {
     pub(crate) hume_shield: crate::hume_shield::HumanHumeShield,
     pub(crate) scp1853: crate::scp1853::Scp1853s,
     pub(crate) grenades: Grenades,
+    /// `Scp018Projectile._damagedPlayersSinceLastBounce`, keyed by projectile net id.
+    pub(crate) scp018_damaged: HashMap<u32, std::collections::HashSet<ConnectionId>>,
     /// The cola state: conflict explosions on their timers and the previous tick positions.
     cola: cola::Colas,
     pub(crate) spectating: spectating::Spectating,
@@ -384,6 +386,7 @@ impl Session {
             hume_shield: Default::default(),
             scp1853: Default::default(),
             grenades: Grenades::default(),
+            scp018_damaged: HashMap::new(),
             cola: cola::Colas::default(),
             spectating: Default::default(),
             disarming: Default::default(),

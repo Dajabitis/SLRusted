@@ -151,6 +151,60 @@ impl FacilityObjects {
         self.flicker_lights(schema, world, &ids, seconds)
     }
 
+    /// `RoomLightController.ServerFlickerLights` for every light of `room`, with the duration
+    /// picked from each controller's current `LightsEnabled` (`Scp2176Projectile.ServerShatter`).
+    pub fn flicker_room_lights(
+        &mut self,
+        schema: &Schema,
+        world: &mut World,
+        room: usize,
+        enabled_seconds: f32,
+        disabled_seconds: f32,
+    ) -> usize {
+        if !enabled_seconds.is_finite() || !disabled_seconds.is_finite() {
+            return 0;
+        }
+        let ids: Vec<u32> = self
+            .objects
+            .iter()
+            .filter(|(_, o)| {
+                o.room == Some(room) && o.template.behaviour_index("RoomLightController").is_some()
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        let mut count = 0;
+        for id in ids {
+            let seconds = if self.lights_enabled(world, id) {
+                enabled_seconds
+            } else {
+                disabled_seconds
+            };
+            count += self.flicker_lights(schema, world, &[id], seconds);
+        }
+        count
+    }
+
+    /// `RoomLightController.LightsEnabled` of the controller `id` (treated as on when unknown).
+    fn lights_enabled(&self, world: &World, id: u32) -> bool {
+        let Some(o) = self.objects.get(&id) else {
+            return true;
+        };
+        let Some(behaviour) = o.template.behaviour_index("RoomLightController") else {
+            return true;
+        };
+        let Some(var) = o.template.behaviours[behaviour].sync_var_index("LightsEnabled") else {
+            return true;
+        };
+        world.get(id).is_none_or(|object| {
+            object.components[behaviour]
+                .state()
+                .sync_vars
+                .get(var)
+                .first()
+                .is_none_or(|enabled| *enabled != 0)
+        })
+    }
+
     /// `OverchargeCommand.Overcharge`: every `RoomLightController` in `zone`, or in every room
     /// when it is `None`.
     pub fn blackout_zone(
