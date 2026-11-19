@@ -34,6 +34,7 @@ use crate::geometry::{Bounds, Camera, Vec3, add, scale, sqr_distance, sub};
 use crate::grenades::Grenades;
 use crate::inventory::Inventories;
 use crate::lockers::{LockerInteraction, Lockers};
+use crate::nickname::{Nickname, clean_nick_command};
 use crate::objects::set_sync_var;
 use crate::players::Players;
 use crate::respawn::{self, UnitNames, Wave, Waves};
@@ -58,6 +59,10 @@ use crate::voice::{self, Voice, VoiceRole};
 use crate::waypoints::Waypoints;
 
 const SPAWN_PREFERENCES: &str = "PlayerRoles.RoleAssign.ScpSpawnPreferences+SpawnPreferences";
+const NICKNAME: &str = "NicknameSync";
+/// `Scp1344Status.Idle` and `Scp1344Status.Inspecting`.
+const SCP1344_IDLE: u8 = 0;
+const SCP1344_INSPECTING: u8 = 8;
 const RPC_ROUND_STARTED: &str = "System.Void CharacterClassManager::RpcRoundStarted()";
 const ROUND_START: &str = "GameCore.RoundStart";
 const CLASS_MANAGER: &str = "CharacterClassManager";
@@ -92,6 +97,8 @@ pub mod workstations;
 
 #[derive(Clone, Debug)]
 pub struct SessionConfig {
+    /// `PlayerAuthenticationManager.OnlineMode`: `CmdSetNick` is ignored while it is set.
+    pub online_mode: bool,
     pub dms_enabled: bool,
     pub dms_activation_time: f64,
     /// `team_respawn_queue`.
@@ -120,6 +127,7 @@ pub struct SessionConfig {
 impl Default for SessionConfig {
     fn default() -> Self {
         Self {
+            online_mode: true,
             dms_enabled: true,
             dms_activation_time: crate::deadman::DEFAULT_ACTIVATION_TIME,
             team_queue: crate::roles::DEFAULT_TEAM_QUEUE.into(),
@@ -135,6 +143,17 @@ impl Default for SessionConfig {
             stamina: Default::default(),
         }
     }
+}
+
+/// What `NicknameSync.UserCode_CmdSetNick__String` did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NickCommand {
+    /// `NickSet` or online mode: the name is left as it is.
+    Ignored,
+    /// `SetNick` ran: `nicknames` and `_myNickSync` hold the cleaned value.
+    Applied,
+    /// Nothing printable: `ServerConsole.Disconnect(conn, "You may not have an empty name.")`.
+    Empty,
 }
 
 pub struct Session {
@@ -219,6 +238,10 @@ pub struct Session {
     x_screen_edges: HashMap<ConnectionId, f32>,
     /// `NicknameSync.MyNick`.
     pub(crate) nicknames: HashMap<ConnectionId, String>,
+    /// `VoiceChatPrivacySettings.FlagsOfPlayers`: the last `VcPrivacyMessage` of each client.
+    vc_privacy: HashMap<ConnectionId, u8>,
+    /// `Scp1344NetworkHandler.AlreadySyncedJoinNetIds`.
+    scp1344_synced: std::collections::HashSet<u32>,
     /// `AdminFlagsStat.Flags`.
     admin_flags: HashMap<ConnectionId, u8>,
     /// `VoiceChatMutes.Flags`.
@@ -361,6 +384,8 @@ impl Session {
             history: HashMap::new(),
             x_screen_edges: HashMap::new(),
             nicknames: HashMap::new(),
+            vc_privacy: HashMap::new(),
+            scp1344_synced: std::collections::HashSet::new(),
             admin_flags: HashMap::new(),
             mute_flags: HashMap::new(),
             noclip_permitted: Default::default(),
@@ -685,6 +710,88 @@ impl Session {
     /// The message id of `SubroutineMessage`.
     pub fn subroutine_id(&self) -> u16 {
         self.subroutine_id
+    }
+
+    /// `VoiceChatPrivacySettings.VcPrivacyMessage`: the client's consent flags. Their only
+    /// reader is `MimicryRecorder.IsPrivacyAccepted` (SCP-939 mimicry), which this server does
+    /// not implement; the flags are kept so that path can use them later.
+    pub fn on_vc_privacy(&mut self, conn: ConnectionId, payload: &[u8], players: &Players) -> bool {
+        let Ok(flags) = NetworkReader::new(payload).read_u8() else {
+            return false;
+        };
+        // `ReferenceHub.TryGetHub(conn, out hub)`: a connection without a player is ignored.
+        if players.get(conn).is_some() {
+            self.vc_privacy.insert(conn, flags);
+        }
+        true
+    }
+
+    /// `VoiceChatPrivacySettings.FlagsOfPlayers[hub]`: `None` until the client sent a message.
+    pub fn vc_privacy_flags(&self, conn: ConnectionId) -> Option<u8> {
+        self.vc_privacy.get(&conn).copied()
+    }
+
+    /// `Scp1344NetworkHandler.ServerProcessStatusMessage`. SCP-1344 items have no
+    /// `Scp1344Item.Status` in this server, so both branches have nothing to send; the payload
+    /// is still parsed and the join-time sync is remembered, like the original.
+    pub fn on_scp1344_status(
+        &mut self,
+        conn: ConnectionId,
+        payload: &[u8],
+        players: &Players,
+    ) -> bool {
+        let mut reader = NetworkReader::new(payload);
+        let (Ok(serial), Ok(state)) = (reader.read_u16(), reader.read_u8()) else {
+            return false;
+        };
+        // `ReferenceHub.TryGetHubNetID`: an unknown connection is ignored.
+        let Some(handle) = players.get(conn) else {
+            return true;
+        };
+        if state == SCP1344_IDLE {
+            // `SyncAllInstances`: only worn, non-idle SCP-1344 items are sent, and the game
+            // has one chance per hub net id.
+            if serial == 0 {
+                self.scp1344_synced.insert(handle.net_id);
+            }
+        } else if state == SCP1344_INSPECTING {
+            // `TryInspect`: only a worn SCP-1344 with `AllowInspect` answers with its serial.
+        }
+        true
+    }
+
+    /// `NicknameSync.UserCode_CmdSetNick__String`. Returns `None` when the payload does not
+    /// deserialize, which disconnects the caller in Mirror.
+    pub fn on_set_nick(
+        &mut self,
+        conn: ConnectionId,
+        payload: &[u8],
+        players: &Players,
+        world: &mut World,
+    ) -> Option<NickCommand> {
+        let Ok(name) = NetworkReader::new(payload).read_string() else {
+            return None;
+        };
+        // `NickSet || PlayerAuthenticationManager.OnlineMode`.
+        if self.config.online_mode || self.nicknames.contains_key(&conn) {
+            return Some(NickCommand::Ignored);
+        }
+        let Some(handle) = players.get(conn) else {
+            return Some(NickCommand::Ignored);
+        };
+        let nickname = clean_nick_command(name.as_deref());
+        let synced = nickname.synced();
+        if let Some(object) = world.get_mut(handle.net_id) {
+            let _ = players
+                .factory
+                .set(object, NICKNAME, "_myNickSync", json!(synced.clone()));
+        }
+        self.nicknames.insert(conn, synced);
+        Some(if nickname == Nickname::Empty {
+            NickCommand::Empty
+        } else {
+            NickCommand::Applied
+        })
     }
 
     /// `AspectRatioSync.CmdSetAspectRatio`.
@@ -1682,6 +1789,7 @@ impl Session {
         self.history.remove(&conn);
         self.x_screen_edges.remove(&conn);
         self.nicknames.remove(&conn);
+        self.vc_privacy.remove(&conn);
         self.admin_flags.remove(&conn);
         self.mute_flags.remove(&conn);
         self.remove_intercom_override(conn);

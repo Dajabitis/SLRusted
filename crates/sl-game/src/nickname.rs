@@ -3,6 +3,9 @@
 
 use unicode_general_category::{GeneralCategory as C, get_general_category};
 
+/// `NicknameSync.CmdSetNick(System.String)`: a client's first nickname in offline mode.
+pub const CMD_SET_NICK: &str = "System.Void NicknameSync::CmdSetNick(System.String)";
+
 /// `NicknameSync` keeps at most this many UTF-16 units.
 const MAX_LENGTH: usize = 48;
 
@@ -81,6 +84,36 @@ pub fn update_nickname(n: Option<&str>) -> Nickname {
     Nickname::Set(String::from_utf16_lossy(text))
 }
 
+/// `NicknameSync.CmdSetNick` on the server: the nickname a client asks for, cleaned the way
+/// `UserCode_CmdSetNick__String` cleans it. The caller has already checked `NickSet` and online
+/// mode, which make the command a no-op. Nothing is banned here: the game bans null and
+/// overlong names, this server only records the fallback `_myNickSync`.
+pub fn clean_nick_command(n: Option<&str>) -> Nickname {
+    let Some(n) = n else { return Nickname::Null };
+    let units: Vec<u16> = n.encode_utf16().collect();
+    if units.len() > 1024 {
+        return Nickname::TooLong;
+    }
+    let (text, printable) = clean(&units);
+    if !printable {
+        return Nickname::Empty;
+    }
+    let text = sanitize(&String::from_utf16_lossy(&text));
+    let text = text.replace('[', "(").replace(']', ")");
+    // `Substring(0, 48)` counts UTF-16 units, like `Length`.
+    let units: Vec<u16> = text.encode_utf16().take(MAX_LENGTH).collect();
+    Nickname::Set(String::from_utf16_lossy(&units))
+}
+
+/// `Misc.SanitizeRichText(value, "＜", "＞")`.
+fn sanitize(value: &str) -> String {
+    value
+        .replace('<', "＜")
+        .replace("\\u003c", "＜")
+        .replace('>', "＞")
+        .replace("\\u003e", "＞")
+}
+
 /// `CleanNickName`: keeps letters, digits, punctuation, symbols, whitespace other than
 /// \n \r \t, and surrogate pairs; `printable` once anything but whitespace was kept.
 fn clean(units: &[u16]) -> (Vec<u16>, bool) {
@@ -111,11 +144,7 @@ fn clean(units: &[u16]) -> (Vec<u16>, bool) {
 /// The `MyNick` setter: rich text brackets become full-width, and the result is cut to 48
 /// units when the original is longer than that.
 fn my_nick(value: &str) -> String {
-    let text = value
-        .replace('<', "＜")
-        .replace("\\u003c", "＜")
-        .replace('>', "＞")
-        .replace("\\u003e", "＞");
+    let text = sanitize(value);
     if value.encode_utf16().count() > MAX_LENGTH {
         let units: Vec<u16> = text.encode_utf16().take(MAX_LENGTH).collect();
         String::from_utf16_lossy(&units)
@@ -141,5 +170,30 @@ mod tests {
         let long = "x".repeat(60);
         assert_eq!(update_nickname(Some(&long)).synced().len(), 48);
         assert_eq!(update_nickname(Some(&"y".repeat(1025))), Nickname::TooLong);
+    }
+
+    #[test]
+    fn command_cleaning() {
+        assert_eq!(clean_nick_command(Some("Pawmii")).synced(), "Pawmii");
+        // `CleanNickName`, then `SanitizeRichText`, then the square bracket replacement.
+        assert_eq!(
+            clean_nick_command(Some("[Admin] <b>Nick</b>")).synced(),
+            "(Admin) ＜b＞Nick＜/b＞"
+        );
+        assert_eq!(
+            clean_nick_command(Some("a\tb\nc \\u003cb\\u003e")).synced(),
+            "abc ＜b＞"
+        );
+        assert_eq!(clean_nick_command(Some("😀")).synced(), "😀");
+        assert_eq!(clean_nick_command(Some(" \u{200B} ")), Nickname::Empty);
+        assert_eq!(clean_nick_command(None).synced(), "(null)");
+        let long = format!("[{}]", "x".repeat(60));
+        let synced = clean_nick_command(Some(&long)).synced();
+        assert_eq!(synced.encode_utf16().count(), 48);
+        assert!(synced.starts_with("(xxxx"));
+        assert_eq!(
+            clean_nick_command(Some(&"y".repeat(1025))),
+            Nickname::TooLong
+        );
     }
 }

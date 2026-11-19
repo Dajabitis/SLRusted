@@ -44,7 +44,7 @@ use sl_game::objects::{SceneConfig, spawn_scene_objects};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
 use sl_game::scp173::Scp173Params;
-use sl_game::session::{Session, SessionConfig};
+use sl_game::session::{NickCommand, Session, SessionConfig};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
 use sl_game::waypoints::Waypoints;
 use sl_mapgen::{MapGenData, MapGenerator};
@@ -539,6 +539,7 @@ fn build_round(
     ));
     let mut session = Session::new(
         SessionConfig {
+            online_mode: config.network.online,
             dms_enabled: config.warhead.dms_enabled,
             dms_activation_time: config.warhead.dms_activation_time,
             team_queue: config.roles.team_queue.clone(),
@@ -969,6 +970,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         function_hash("System.Void AspectRatioSync::CmdSetAspectRatio(System.Single)");
     let tag_preferences_hash = function_hash(admin::roles::CMD_SET_LOCAL_TAG_PREFERENCES);
     let password_hash = function_hash(sl_game::auth::CMD_HANDLE_PASSWORD_AUTHENTICATION);
+    let set_nick_hash = function_hash(sl_game::nickname::CMD_SET_NICK);
     let mut preauthenticated: HashMap<SocketAddr, Preauthenticated> = HashMap::new();
     let mut addresses: HashMap<ConnectionId, SocketAddr> = HashMap::new();
     let mut connection_info = HashMap::<ConnectionId, ConnectionInfo>::new();
@@ -1266,6 +1268,23 @@ fn run() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 ServerEvent::Message { conn, id, payload }
+                    if id == message_id("VoiceChat.VoiceChatPrivacySettings+VcPrivacyMessage") =>
+                {
+                    if !session.on_vc_privacy(conn, &payload, &players) {
+                        driver.mirror.disconnect(conn);
+                    }
+                }
+                ServerEvent::Message { conn, id, payload }
+                    if id
+                        == message_id(
+                            "InventorySystem.Items.Usables.Scp1344.Scp1344StatusMessage",
+                        ) =>
+                {
+                    if !session.on_scp1344_status(conn, &payload, &players) {
+                        driver.mirror.disconnect(conn);
+                    }
+                }
+                ServerEvent::Message { conn, id, payload }
                     if id == session.fpc_from_client_id() =>
                 {
                     if !session.on_fpc_from_client(conn, &payload) {
@@ -1518,6 +1537,24 @@ fn run() -> Result<(), Box<dyn Error>> {
                         )
                     {
                         driver.mirror.disconnect(conn);
+                    }
+                }
+                ServerEvent::Command { conn, call } if call.function_hash == set_nick_hash => {
+                    let own = players.get(conn).is_some_and(|h| h.net_id == call.net_id);
+                    if own {
+                        match session.on_set_nick(conn, &call.payload, &players, &mut world) {
+                            Some(NickCommand::Empty) => auth.kick(
+                                &players,
+                                &world,
+                                &mut driver.mirror,
+                                conn,
+                                "You may not have an empty name.",
+                                now,
+                            ),
+                            Some(_) => {}
+                            // A payload that does not deserialize disconnects the caller.
+                            None => driver.mirror.disconnect(conn),
+                        }
                     }
                 }
                 ServerEvent::Command { conn, call } if call.function_hash == password_hash => {

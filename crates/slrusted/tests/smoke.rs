@@ -8,7 +8,10 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use litenet::{Config, DataReader, DataWriter, DeliveryMethod, Event, UdpHost};
-use mirror_proto::{Batcher, Message, NetworkReader, message_id, unbatch, unpack};
+use mirror_proto::{
+    Batcher, Message, NetworkReader, NetworkWriter, RemoteCall, function_hash, message_id, pack,
+    unbatch, unpack,
+};
 
 struct Server(Child);
 
@@ -35,6 +38,16 @@ fn request(challenge: Option<(i32, &[u8])>) -> Vec<u8> {
 }
 
 fn connect(data: &Path, settings: &str) -> (Server, UdpHost, litenet::PeerId, Instant) {
+    connect_logging(data, settings, None)
+}
+
+/// Like [`connect`], but the server's stdout (where its console log goes) is written to
+/// `log` instead of being inherited.
+fn connect_logging(
+    data: &Path,
+    settings: &str,
+    log: Option<&Path>,
+) -> (Server, UdpHost, litenet::PeerId, Instant) {
     // A port that is free right now: bind to port 0 and let the system pick one.
     let port = std::net::UdpSocket::bind("127.0.0.1:0")
         .unwrap()
@@ -61,7 +74,10 @@ fn connect(data: &Path, settings: &str) -> (Server, UdpHost, litenet::PeerId, In
         // Remote Admin files and server logs go to a temporary app folder.
         .arg("-appdatapath")
         .arg(std::env::temp_dir().join(format!("slrusted-smoke-{port}")))
-        .stdout(Stdio::inherit())
+        .stdout(match log {
+            Some(path) => Stdio::from(std::fs::File::create(path).unwrap()),
+            None => Stdio::inherit(),
+        })
         .stdin(Stdio::piped())
         .spawn()
         .unwrap();
@@ -730,4 +746,141 @@ fn client_joins_the_server_binary() {
         promise && collected && destroyed,
         "pickup flow: promise={promise}, inventory={collected}, destroyed={destroyed}"
     );
+}
+
+/// `VoiceChatPrivacySettings.VcPrivacyMessage`, `Scp1344NetworkHandler.Scp1344StatusMessage` and
+/// `NicknameSync.CmdSetNick` reach their handlers instead of the "not handled yet" log line.
+#[test]
+fn client_messages_are_handled_without_log_lines() {
+    use std::io::Write;
+
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    if !data.join("schema/schema.json").exists() || !data.join("world/identities.json").exists() {
+        eprintln!("skipped: extracted data missing");
+        return;
+    }
+    let log = std::env::temp_dir().join(format!(
+        "slrusted-client-messages-{}.log",
+        std::process::id()
+    ));
+    let (mut server, mut client, peer, deadline) = connect_logging(&data, "", Some(&log));
+
+    // Join up to the local player, the way `client_joins_the_server_binary` does.
+    let seed_id = message_id("MapGeneration.SeedSynchronizer+SeedMessage");
+    let (mut scene, mut seed, mut sent_ready, mut own_net_id) = (false, None, false, 0);
+    while Instant::now() < deadline && own_net_id == 0 {
+        client.poll().unwrap();
+        while let Some(event) = client.host.poll_event() {
+            let Event::Receive { data, .. } = event else {
+                continue;
+            };
+            for m in unbatch(&data).unwrap().1 {
+                if unpack(m).unwrap().0 == seed_id {
+                    seed = Some(NetworkReader::new(unpack(m).unwrap().1).read_i32().unwrap());
+                    continue;
+                }
+                match Message::decode(m).unwrap() {
+                    Some(Message::Scene { scene_name, .. }) => {
+                        scene = scene_name.as_deref() == Some("Facility")
+                    }
+                    Some(Message::Spawn(s)) if s.is_local_player => own_net_id = s.net_id,
+                    _ => {}
+                }
+            }
+        }
+        if scene && seed.is_some() && !sent_ready {
+            let mut b = Batcher::new(usize::MAX);
+            b.add_message(&Message::Ready.encode(), 0.0);
+            b.add_message(&Message::AddPlayer.encode(), 0.0);
+            client
+                .host
+                .send(
+                    peer,
+                    0,
+                    DeliveryMethod::ReliableOrdered,
+                    &b.take_batch().unwrap(),
+                )
+                .unwrap();
+            sent_ready = true;
+        }
+        client.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_ne!(own_net_id, 0, "the local player did not spawn");
+
+    let schema = sl_proto::Schema::load(&data.join("schema/schema.json")).unwrap();
+    let templates =
+        sl_proto::Templates::load(&schema, &data.join("world/identities.json")).unwrap();
+    let nickname_component = templates
+        .prefabs
+        .values()
+        .find(|prefab| prefab.object == "Player")
+        .and_then(|prefab| prefab.behaviour_index("NicknameSync"))
+        .expect("the player prefab has NicknameSync") as u8;
+    let mut nick = NetworkWriter::new();
+    nick.write_string(Some("ClientNick"));
+    let mut b = Batcher::new(usize::MAX);
+    b.add_message(
+        &pack(
+            message_id("VoiceChat.VoiceChatPrivacySettings+VcPrivacyMessage"),
+            &[1 | 2 | 4],
+        ),
+        0.0,
+    );
+    b.add_message(
+        &pack(
+            message_id("InventorySystem.Items.Usables.Scp1344.Scp1344StatusMessage"),
+            &[0, 0, 0],
+        ),
+        0.0,
+    );
+    b.add_message(
+        &Message::Command(RemoteCall {
+            net_id: own_net_id,
+            component_index: nickname_component,
+            function_hash: function_hash("System.Void NicknameSync::CmdSetNick(System.String)"),
+            payload: nick.into_bytes(),
+        })
+        .encode(),
+        0.0,
+    );
+    client
+        .host
+        .send(
+            peer,
+            0,
+            DeliveryMethod::ReliableOrdered,
+            &b.take_batch().unwrap(),
+        )
+        .unwrap();
+    // All three payloads deserialize: none of them disconnects the caller.
+    let until = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < until {
+        client.poll().unwrap();
+        while let Some(event) = client.host.poll_event() {
+            assert!(
+                !matches!(event, Event::Disconnected { .. }),
+                "the server disconnected over a valid client message"
+            );
+        }
+        client.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let stdin = server.0.stdin.as_mut().unwrap();
+    writeln!(stdin, "quit").unwrap();
+    stdin.flush().unwrap();
+    assert!(server.0.wait().unwrap().success());
+
+    let text = std::fs::read_to_string(&log).unwrap();
+    for name in [
+        "VoiceChatPrivacySettings+VcPrivacyMessage",
+        "Scp1344StatusMessage",
+        "NicknameSync::CmdSetNick(System.String)",
+    ] {
+        assert!(
+            !text.contains(&format!("{name} (not handled yet")),
+            "{name} still reaches the unhandled log:\n{text}"
+        );
+    }
 }
