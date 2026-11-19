@@ -210,6 +210,32 @@ impl AttachmentTable {
         crate::scp1853::apply_weapon_param(scp1853_intensity, p, v)
     }
 
+    /// `FirearmParameterLimitDefinition.GetFirearmRamapValues`: the lightest and heaviest
+    /// total weight, one attachment per slot (the base weight when a slot has none).
+    pub fn weight_range(&self) -> (f32, f32) {
+        let mut lightest = self.base_weight;
+        let mut heaviest = self.base_weight;
+        let mut slots: Vec<i64> = Vec::new();
+        for a in &self.attachments {
+            if !slots.contains(&a.slot) {
+                slots.push(a.slot);
+            }
+        }
+        for slot in slots {
+            let mut min = f32::MAX;
+            let mut max = f32::MIN;
+            for a in self.attachments.iter().filter(|a| a.slot == slot) {
+                min = min.min(a.weight);
+                max = max.max(a.weight);
+            }
+            if min != f32::MAX {
+                lightest += min;
+                heaviest += max;
+            }
+        }
+        (lightest, heaviest)
+    }
+
     /// `FirearmUtils.TotalWeightKg`: `BaseWeight` + enabled attachment weights.
     pub fn total_weight_kg(&self, code: u32) -> f32 {
         let mut total = self.base_weight;

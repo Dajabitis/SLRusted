@@ -12,8 +12,8 @@ use super::Session;
 use crate::damage::{DamageHandler, Outcome, translation};
 use crate::effects::Effect as Status;
 use crate::motor::{
-    Capsule, Follow, OVERRIDE_COOLDOWN, Stamina, StaminaSettings, Vertical, follow, role_speed,
-    state as movement, sweep,
+    Capsule, Crouch, Follow, OVERRIDE_COOLDOWN, Stamina, StaminaSettings, Vertical, follow,
+    role_speed, state as movement, sweep,
 };
 use crate::players::Players;
 use crate::roles::is_human;
@@ -33,6 +33,8 @@ pub(crate) struct Motor {
     /// `FpcMotor.ReceivedPosition`.
     received: Option<RelativePosition>,
     stamina: Stamina,
+    /// `FpcStateProcessor.CrouchPercent`.
+    crouch: Crouch,
     /// The stamina last sent (`SyncedStatBase._lastSent`).
     sent_stamina: u8,
     vertical: Vertical,
@@ -52,6 +54,7 @@ impl Motor {
             received: None,
             sent_stamina: stamina.synced(),
             stamina,
+            crouch: Crouch::default(),
             vertical: Vertical::default(),
             immunity_since: now,
             last_override: f64::NEG_INFINITY,
@@ -118,19 +121,23 @@ impl Session {
             return;
         };
         let active_time = now - self.role_started_at.get(&conn).copied().unwrap_or(now);
+        let scp1853_immune =
+            crate::scp1853::heavy_item_immune(self.effects.intensity(conn, Status::Scp1853));
         // Inventory.UpdateMovementModifiers: body armor, equipped item modifiers (firearms,
-        // Micro-HID, Jailbird), Invigorated, Scp207 and Scp1853.
-        let (armor_use, armor_speed) = self
-            .inventories
-            .as_ref()
-            .and_then(|i| i.armor_mobility(conn))
-            .map_or((1.0, 1.0), |a| a.multipliers(self.team_of(conn) as u8));
+        // Micro-HID, Jailbird), Invigorated, Scp207 and Scp1853. `BodyArmor`'s modifiers are
+        // inactive while `IHeavyItemPenaltyImmunity.IsImmune` holds (SCP-1853).
+        let (armor_use, armor_speed) = if scp1853_immune {
+            (1.0, 1.0)
+        } else {
+            self.inventories
+                .as_ref()
+                .and_then(|i| i.armor_mobility(conn))
+                .map_or((1.0, 1.0), |a| a.multipliers(self.team_of(conn) as u8))
+        };
         let cam_forward = self
             .roles
             .get(&conn)
             .map_or([0.0, 0.0, 1.0], |r| self.camera(conn, r).forward());
-        let scp1853_immune =
-            crate::scp1853::heavy_item_immune(self.effects.intensity(conn, Status::Scp1853));
         let item_mobility = self
             .inventories
             .as_ref()
@@ -140,11 +147,7 @@ impl Session {
         let inv_stamina_mod = armor_use * item_mobility.stamina_usage_multiplier;
         let inv_speed_mult = armor_speed * item_mobility.movement_speed_multiplier;
         let inv_speed_limit = item_mobility.movement_speed_limit;
-        let inv_sprint_mult = if item_mobility.sprinting_disabled {
-            0.0
-        } else {
-            1.0
-        };
+        let inv_sprint_mult = item_mobility.sprint_speed_multiplier;
         if is_human(role)
             && let Some(handle) = players.get(conn)
             && let Some(object) = world.get_mut(handle.net_id)
@@ -189,6 +192,33 @@ impl Session {
                 .index("Player")
                 .map(|layer| p.layers.colliding_with(layer))
         });
+        let noclip = self.has_admin_flag(conn, super::admin::admin_flag::NOCLIP);
+        // `FpcStateProcessor.GetMaxHeight`: how tall the capsule can be before it hits a
+        // ceiling. Only needed while crouching or standing up.
+        let crouch_probe = self.motors.get(&conn).and_then(|motor| {
+            let requested = stats.speeds.validate(motor.requested);
+            let needed = motor.crouch.percent > 0.0 || requested == movement::CROUCHING;
+            let physics = self.physics.as_ref()?;
+            let mask = player_mask?;
+            if !needed {
+                return None;
+            }
+            let position = self
+                .fpc
+                .get(&conn)
+                .map(|f| self.waypoints.world(&f.position))?;
+            let origin = [
+                position[0],
+                position[1] - (stats.height / 2.0 - stats.radius),
+                position[2],
+            ];
+            let solid = Filter::solid(mask);
+            Some(
+                physics
+                    .sphere_cast(origin, stats.radius, [0.0, 1.0, 0.0], stats.height, solid)
+                    .map_or(stats.height, |h| h.distance + stats.radius),
+            )
+        });
         let (Some(motor), Some(fpc)) = (self.motors.get_mut(&conn), self.fpc.get_mut(&conn)) else {
             return;
         };
@@ -205,6 +235,17 @@ impl Session {
         let stamina = motor.stamina.synced();
         let stamina_changed = stamina != motor.sent_stamina;
         motor.sent_stamina = stamina;
+        // FpcStateProcessor.UpdateMovementState: lower or raise the capsule before moving.
+        let crouch_height = stats.height * stats.crouch_height_ratio;
+        motor.crouch.update(
+            requested == movement::CROUCHING,
+            stats.speeds.crouch,
+            stats.height,
+            crouch_height,
+            dt,
+            || crouch_probe.unwrap_or(stats.height),
+        );
+        let (capsule_height, capsule_center) = motor.crouch.capsule(stats.height, crouch_height);
 
         if scp173.is_some_and(|(observed, _)| !observed) {
             motor.free_at = now;
@@ -214,71 +255,105 @@ impl Session {
             &stats.speeds,
             fpc.movement_state,
             scp173.map(|(observed, breakneck)| (observed, breakneck, now - motor.free_at)),
+            motor.crouch.percent,
         );
         let start = self.waypoints.world(&fpc.position);
         let mut position = start;
         let mut rejected = false;
         let mut landing = None;
-        match (&self.physics, player_mask) {
-            (Some(physics), Some(mask)) => {
-                let solid = Filter::solid(mask);
-                let capsule = Capsule {
-                    radius: stats.radius,
-                    height: stats.height,
-                    step_offset: stats.step_offset,
-                    skin_width: stats.skin_width,
+        if noclip {
+            // `FpcNoclip.UpdateNoclip`: the server's copy lerps straight to the received
+            // position, with no collision and no gravity.
+            if let Some(received) = motor.received {
+                let target = self.waypoints.world(&received);
+                let delta = [
+                    target[0] - position[0],
+                    target[1] - position[1],
+                    target[2] - position[2],
+                ];
+                let t = if delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2] > 25.0 {
+                    1.0
+                } else {
+                    (16.0 * dt).min(1.0)
                 };
-                let mut rise = 0.0;
-                if let Some(received) = motor.received {
-                    let target = self.waypoints.world(&received);
-                    rise = target[1] - position[1];
-                    let limit = jump_speed.max(motor.vertical.speed());
-                    let step = capsule.step_offset(rise, jump_speed);
-                    let max_horiz_speed =
-                        (role_speed * inv_speed_mult * cola_speed).min(inv_speed_limit);
-                    let result =
-                        follow(position, target, max_horiz_speed, limit, dt, |from, to| {
-                            sweep(from, to, &capsule, step, |o, dir, max| {
-                                physics
-                                    .sphere_cast(o, capsule.radius, dir, max, solid)
-                                    .map(|h| (h.distance, h.normal))
-                            })
-                        });
-                    match result {
-                        Follow::Moved(p) => position = p,
-                        Follow::Rejected => {
-                            if now - motor.last_override >= OVERRIDE_COOLDOWN {
-                                motor.last_override = now;
-                                rejected = true;
-                            }
+                position = [
+                    position[0] + delta[0] * t,
+                    position[1] + delta[1] * t,
+                    position[2] + delta[2] * t,
+                ];
+            }
+            fpc.grounded = false;
+            // Motor.ResetFallDamageCooldown runs every frame while noclip is on.
+            motor.immunity_since = now;
+        } else if let (Some(physics), Some(mask)) = (&self.physics, player_mask) {
+            let solid = Filter::solid(mask);
+            let capsule = Capsule {
+                radius: stats.radius,
+                height: capsule_height,
+                step_offset: stats.step_offset,
+                skin_width: stats.skin_width,
+            };
+            let mut rise = 0.0;
+            if let Some(received) = motor.received {
+                let target = self.waypoints.world(&received);
+                rise = target[1] - position[1];
+                let limit = jump_speed.max(motor.vertical.speed());
+                let step = capsule.step_offset(rise, jump_speed);
+                let mut speed = role_speed * inv_speed_mult * cola_speed;
+                if fpc.movement_state == movement::SPRINTING {
+                    speed *= inv_sprint_mult;
+                }
+                let max_horiz_speed = speed.min(inv_speed_limit);
+                let result = follow(position, target, max_horiz_speed, limit, dt, |from, to| {
+                    sweep(
+                        from,
+                        to,
+                        &capsule,
+                        step,
+                        stats.slope_limit,
+                        |o, dir, max| {
+                            physics
+                                .sphere_cast(o, capsule.radius, dir, max, solid)
+                                .map(|h| (h.distance, h.normal))
+                        },
+                    )
+                });
+                match result {
+                    Follow::Moved(p) => position = p,
+                    Follow::Rejected => {
+                        if now - motor.last_override >= OVERRIDE_COOLDOWN {
+                            motor.last_override = now;
+                            rejected = true;
                         }
                     }
                 }
-                // FpcMotor.UpdatePosition: gravity, jumps and the ground.
-                let step = motor.vertical.step(
-                    position,
-                    &capsule,
-                    capsule.step_offset(rise, jump_speed),
-                    jump_speed,
-                    dt,
-                    |origin, dir, max| {
-                        physics
-                            .sphere_cast(origin, capsule.radius, [0.0, dir, 0.0], max, solid)
-                            .map(|h| h.distance)
-                    },
-                );
-                position[1] = step.y;
-                fpc.grounded = motor.vertical.grounded;
-                landing = step
-                    .landed
-                    .zip(stats.fall_damage)
-                    .and_then(|(speed, fall)| fall.on_landing(speed, now - motor.immunity_since));
             }
+            // FpcMotor.UpdatePosition: gravity, jumps and the ground. The capsule's center
+            // drops below the transform as the character crouches.
+            let mut body = position;
+            body[1] -= capsule_center;
+            let step = motor.vertical.step(
+                body,
+                &capsule,
+                capsule.step_offset(rise, jump_speed),
+                jump_speed,
+                dt,
+                |origin, dir, max| {
+                    physics
+                        .sphere_cast(origin, capsule.radius, [0.0, dir, 0.0], max, solid)
+                        .map(|h| h.distance)
+                },
+            );
+            position[1] = step.y + capsule_center;
+            fpc.grounded = motor.vertical.grounded;
+            landing = step
+                .landed
+                .zip(stats.fall_damage)
+                .and_then(|(speed, fall)| fall.on_landing(speed, now - motor.immunity_since));
+        } else {
             // Without a collision world the client's position is taken as is.
-            _ => {
-                if let Some(received) = motor.received {
-                    position = self.waypoints.world(&received);
-                }
+            if let Some(received) = motor.received {
+                position = self.waypoints.world(&received);
             }
         }
         let moved = position != start;

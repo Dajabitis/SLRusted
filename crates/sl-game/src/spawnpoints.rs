@@ -84,6 +84,12 @@ pub struct MovementData {
     pub radius: f32,
     #[serde(default = "default_height")]
     pub height: f32,
+    /// `FirstPersonMovementModule.CrouchHeightRatio`.
+    #[serde(default = "default_crouch_height_ratio")]
+    pub crouch_height_ratio: f32,
+    /// `CharacterControllerSettingsPreset.SlopeLimit`.
+    #[serde(default = "default_slope_limit")]
+    pub slope_limit: f32,
     /// `CharacterControllerSettingsPreset.StepOffset` and `SkinWidth`.
     #[serde(default = "default_step_offset")]
     pub step_offset: f32,
@@ -103,6 +109,14 @@ fn default_radius() -> f32 {
 
 fn default_height() -> f32 {
     2.5
+}
+
+fn default_crouch_height_ratio() -> f32 {
+    1.0
+}
+
+fn default_slope_limit() -> f32 {
+    45.0
 }
 
 /// `CharacterControllerSettingsPreset` defaults.
@@ -170,6 +184,10 @@ pub struct RoleStats {
     /// The character controller.
     pub radius: f32,
     pub height: f32,
+    /// `FirstPersonMovementModule.CrouchHeightRatio`.
+    pub crouch_height_ratio: f32,
+    /// `CharacterControllerSettingsPreset.SlopeLimit`.
+    pub slope_limit: f32,
     pub step_offset: f32,
     pub skin_width: f32,
     /// SCP armor efficacy (every hitbox).
@@ -471,6 +489,8 @@ impl RoleSpawnpoints {
                     hume_shield,
                     radius: r.movement.as_ref().map_or(0.36, |m| m.radius),
                     height: r.movement.as_ref().map_or(1.8, |m| m.height),
+                    crouch_height_ratio: r.movement.as_ref().map_or(1.0, |m| m.crouch_height_ratio),
+                    slope_limit: r.movement.as_ref().map_or(45.0, |m| m.slope_limit),
                     step_offset: r.movement.as_ref().map_or(0.3, |m| m.step_offset),
                     skin_width: r.movement.as_ref().map_or(0.08, |m| m.skin_width),
                     armor: r.armor_efficacy,

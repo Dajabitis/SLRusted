@@ -70,6 +70,8 @@ pub struct MobilityModifiers {
     pub movement_speed_multiplier: f32,
     /// `IMovementSpeedModifier.MovementSpeedLimit` (`min` across sources).
     pub movement_speed_limit: f32,
+    /// `ISprintSpeedModifier.SprintSpeedMultiplier` (multiplicative across sources).
+    pub sprint_speed_multiplier: f32,
     /// `IStaminaModifier.StaminaUsageMultiplier` (multiplicative across sources).
     pub stamina_usage_multiplier: f32,
     /// `IStaminaModifier.StaminaRegenMultiplier` (multiplicative across sources).
@@ -85,6 +87,7 @@ impl Default for MobilityModifiers {
         Self {
             movement_speed_multiplier: 1.0,
             movement_speed_limit: f32::MAX,
+            sprint_speed_multiplier: 1.0,
             stamina_usage_multiplier: 1.0,
             stamina_regen_multiplier: 1.0,
             sprinting_disabled: false,
@@ -99,6 +102,7 @@ impl MobilityModifiers {
     pub fn combine(&mut self, other: Self) {
         self.movement_speed_multiplier *= other.movement_speed_multiplier;
         self.movement_speed_limit = self.movement_speed_limit.min(other.movement_speed_limit);
+        self.sprint_speed_multiplier *= other.sprint_speed_multiplier;
         self.stamina_usage_multiplier *= other.stamina_usage_multiplier;
         self.stamina_regen_multiplier *= other.stamina_regen_multiplier;
         self.sprinting_disabled |= other.sprinting_disabled;
@@ -157,9 +161,10 @@ pub fn role_speed(
     speeds: &Speeds,
     s: u8,
     scp173: Option<(bool, bool, f64)>,
+    crouch_percent: f32,
 ) -> (f32, f32) {
     use crate::roles::role;
-    match role {
+    let (speed, jump) = match role {
         // Scp049MovementModule, ZombieMovementModule and Scp106MovementModule set one speed for
         // every state: the walk speed without a sense target, bloodlust, stalking or a speed
         // boost (none of those abilities are ported).
@@ -194,7 +199,10 @@ pub fn role_speed(
             )
         }
         _ => (speeds.for_state(s), speeds.jump),
-    }
+    };
+    // `VelocityForState`: the speed blends into the crouch speed as the character lowers.
+    let crouch = crouch_percent.clamp(0.0, 1.0);
+    (speed + (speeds.crouch - speed) * crouch, jump)
 }
 
 /// `FpcStateProcessor.DefaultRegenSpeed`: 0.126 * `stamina_balance_regen_speed`.
@@ -401,6 +409,7 @@ pub fn sweep(
     to: Vec3,
     capsule: &Capsule,
     step_offset: f32,
+    slope_limit: f32,
     cast: impl Fn(Vec3, Vec3, f32) -> Option<(f32, Vec3)>,
 ) -> Vec3 {
     let half = capsule.half();
@@ -414,9 +423,13 @@ pub fn sweep(
         let dir = [d[0] / dist, 0.0, d[2] / dist];
         let low = (step_offset).min(2.0 * half);
         let origins = [[p[0], p[1] - half + low, p[2]], [p[0], p[1] + half, p[2]]];
+        let walkable = slope_limit.to_radians().cos();
         let hit = origins
             .iter()
             .filter_map(|&o| cast(o, dir, dist + capsule.skin_width))
+            // Floors and slopes within the limit are climbed by the vertical step, not walled
+            // off here.
+            .filter(|(_, normal)| normal[1] < walkable)
             .min_by(|a, b| a.0.total_cmp(&b.0));
         let Some((t, normal)) = hit else {
             p = [p[0] + d[0], p[1], p[2] + d[2]];
@@ -424,6 +437,11 @@ pub fn sweep(
         };
         let travel = (t - capsule.skin_width).clamp(0.0, dist);
         p = [p[0] + dir[0] * travel, p[1], p[2] + dir[2] * travel];
+        // `CharacterController.slopeLimit`: a surface too steep to be walked on stops the move
+        // instead of letting it slide up the slope.
+        if normal[1] > 0.0 {
+            break;
+        }
         // Slide: what is left, without its part into the surface (horizontally).
         let n_len = (normal[0] * normal[0] + normal[2] * normal[2]).sqrt();
         let left = dist - travel;
@@ -464,6 +482,73 @@ impl Capsule {
             (target_rise * STEP_DIFF_MULTIPLIER).clamp(0.0, JUMP_TO_STEP_OFFSET * jump_speed);
         (self.step_offset + extra).min(self.height)
     }
+}
+
+/// `FpcStateProcessor.CrouchPercent`: how far the character has lowered, smoothed the same way
+/// the original does (`UpdateCrouching`, `IncreasedCrouch`, `DecreasedCrouch`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Crouch {
+    pub percent: f32,
+}
+
+impl Crouch {
+    /// One `FpcStateProcessor.UpdateMovementState` crouch step. `crouch_speed` is the role's
+    /// `CrouchSpeed` (0 means the role cannot crouch at all), `height` its standing height,
+    /// `crouch_height` the height at full crouch and `max_height` the result of `GetMaxHeight`
+    /// at the current position. Returns whether the capsule changed.
+    pub fn update(
+        &mut self,
+        crouching: bool,
+        crouch_speed: f32,
+        height: f32,
+        crouch_height: f32,
+        dt: f32,
+        max_height: impl FnOnce() -> f32,
+    ) -> bool {
+        if self.percent <= 0.0 && !crouching {
+            return false;
+        }
+        if crouching && crouch_height < height && crouch_speed != 0.0 {
+            self.percent = self.increased(dt);
+        } else {
+            let max_height = max_height();
+            let fit = inverse_lerp(height, crouch_height, max_height);
+            self.percent = self.decreased(dt).max(fit);
+        }
+        true
+    }
+
+    fn decreased(&self, dt: f32) -> f32 {
+        let t = (self.percent - 0.5).abs() * 2.0;
+        let speed = 5.0 + (0.4 - 5.0) * t;
+        (self.percent - dt * speed).max(0.0)
+    }
+
+    fn increased(&self, dt: f32) -> f32 {
+        let speed = smooth_step(4.5, 0.8, self.percent);
+        (self.percent + dt * speed).min(1.0)
+    }
+
+    /// The capsule height and how far its center moves down at the current percentage.
+    pub fn capsule(&self, height: f32, crouch_height: f32) -> (f32, f32) {
+        let p = self.percent.clamp(0.0, 1.0);
+        let center = (height - crouch_height) / 2.0 * p;
+        (height + (crouch_height - height) * p, center)
+    }
+}
+
+fn inverse_lerp(a: f32, b: f32, value: f32) -> f32 {
+    if a == b {
+        return 0.0;
+    }
+    ((value - a) / (b - a)).clamp(0.0, 1.0)
+}
+
+/// `Mathf.SmoothStep(a, b, t)`.
+fn smooth_step(a: f32, b: f32, t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    let t = t * t * (3.0 - 2.0 * t);
+    a + (b - a) * t
 }
 
 /// The vertical motion of the server's character controller: `MoveDirection.y`, grounding and
@@ -609,18 +694,18 @@ mod tests {
             jump: 5.0,
         };
         let free = Some((false, false, 0.0));
-        assert_eq!(role_speed(role::SCP_173, &scp173, 2, free), (7.3, 5.0));
+        assert_eq!(role_speed(role::SCP_173, &scp173, 2, free, 0.0), (7.3, 5.0));
         assert_eq!(
-            role_speed(role::SCP_173, &scp173, 2, Some((false, true, 0.0))),
+            role_speed(role::SCP_173, &scp173, 2, Some((false, true, 0.0)), 0.0),
             (12.4, 5.0)
         );
         // Observed: the normal speed for 0.4 s, then nothing and no jumping.
         assert_eq!(
-            role_speed(role::SCP_173, &scp173, 2, Some((true, false, 0.2))),
+            role_speed(role::SCP_173, &scp173, 2, Some((true, false, 0.2)), 0.0),
             (7.3, 5.0)
         );
         assert_eq!(
-            role_speed(role::SCP_173, &scp173, 2, Some((true, true, 0.5))),
+            role_speed(role::SCP_173, &scp173, 2, Some((true, true, 0.5)), 0.0),
             (0.0, 0.0)
         );
         let scp049 = Speeds {
@@ -630,10 +715,10 @@ mod tests {
             sprint: 5.8,
             jump: 4.9,
         };
-        assert_eq!(role_speed(role::SCP_049, &scp049, 3, None), (4.6, 4.9));
-        assert_eq!(role_speed(role::SCP_096, &scp049, 3, None).0, 4.2);
-        assert_eq!(role_speed(role::SCP_939, &scp049, 3, None).0, 5.8);
-        assert_eq!(role_speed(role::CLASS_D, &HUMAN, 3, None), (5.4, 4.9));
+        assert_eq!(role_speed(role::SCP_049, &scp049, 3, None, 0.0), (4.6, 4.9));
+        assert_eq!(role_speed(role::SCP_096, &scp049, 3, None, 0.0).0, 4.2);
+        assert_eq!(role_speed(role::SCP_939, &scp049, 3, None, 0.0).0, 5.8);
+        assert_eq!(role_speed(role::CLASS_D, &HUMAN, 3, None, 0.0), (5.4, 4.9));
     }
 
     #[test]
@@ -764,11 +849,18 @@ mod tests {
     fn the_capsule_stops_at_walls_and_slides_along_them() {
         let free = |_: Vec3, _: Vec3, _: f32| None;
         assert_eq!(
-            sweep([0.0; 3], [1.0, 0.0, 1.0], &CAPSULE, 0.22, free),
+            sweep([0.0; 3], [1.0, 0.0, 1.0], &CAPSULE, 0.22, 45.0, free),
             [1.0, 0.0, 1.0]
         );
         // Straight into a wall 1 m away: stops a skin width before the capsule touches it.
-        let p = sweep([0.0; 3], [2.0, 0.0, 0.0], &CAPSULE, 0.22, wall_at(1.0));
+        let p = sweep(
+            [0.0; 3],
+            [2.0, 0.0, 0.0],
+            &CAPSULE,
+            0.22,
+            45.0,
+            wall_at(1.0),
+        );
         assert!((p[0] - (1.0 - 0.36 - 0.06)).abs() < 1e-4, "{p:?}");
         // Diagonally along it: the x part stops, the z part goes on.
         let p = sweep(
@@ -776,6 +868,7 @@ mod tests {
             [0.9, 0.0, 0.4],
             &CAPSULE,
             0.22,
+            45.0,
             wall_at(1.0),
         );
         assert!(
@@ -933,5 +1026,56 @@ mod tests {
         assert!((CAPSULE.step_offset(0.5, 4.9) - (0.22 + 0.8)).abs() < 1e-5);
         // 0.22 + 0.35 * 4.9 is above the height.
         assert_eq!(CAPSULE.step_offset(5.0, 4.9), CAPSULE.height);
+    }
+
+    #[test]
+    fn crouch_lowers_the_capsule_and_blends_the_speed() {
+        use crate::roles::role;
+        let mut crouch = Crouch::default();
+        assert!(!crouch.update(false, 1.5, 1.8, 1.0, 0.1, || 1.8));
+        for _ in 0..200 {
+            crouch.update(true, 1.5, 1.8, 1.0, 0.1, || 1.8);
+        }
+        assert_eq!(crouch.percent, 1.0);
+        let (height, center) = crouch.capsule(1.8, 1.0);
+        assert!((height - 1.0).abs() < 1e-6);
+        assert!((center - 0.4).abs() < 1e-6);
+        // A ceiling at 1.4 m only lets it stand up to `InverseLerp(1.8, 1.0, 1.4) = 0.5`.
+        let mut under = Crouch { percent: 0.2 };
+        under.update(false, 1.5, 1.8, 1.0, 0.1, || 1.4);
+        assert!((under.percent - 0.5).abs() < 1e-6);
+
+        let speeds = Speeds {
+            crouch: 1.5,
+            ..HUMAN
+        };
+        assert!(
+            (role_speed(role::CLASS_D, &speeds, state::WALKING, None, 0.5).0 - 2.7).abs() < 1e-6
+        );
+        assert_eq!(
+            role_speed(role::CLASS_D, &speeds, state::WALKING, None, 0.0).0,
+            3.9
+        );
+    }
+
+    #[test]
+    fn slopes_within_the_limit_are_climbed_and_steeper_ones_stop_the_move() {
+        // A 30 degree slope: walkable with a 45 degree limit, the vertical step climbs it.
+        let gentle =
+            |_: Vec3, dir: Vec3, _: f32| (dir[0] > 0.0).then_some((1.0, [-0.5, 0.866, 0.0]));
+        assert_eq!(
+            sweep([0.0; 3], [2.0, 0.0, 0.0], &CAPSULE, 0.22, 45.0, gentle),
+            [2.0, 0.0, 0.0]
+        );
+        // A 60 degree slope is too steep: the move stops one skin width before the surface.
+        let steep =
+            |_: Vec3, dir: Vec3, _: f32| (dir[0] > 0.0).then_some((1.0, [-0.866, 0.5, 0.0]));
+        let p = sweep([0.0; 3], [2.0, 0.0, 0.0], &CAPSULE, 0.22, 45.0, steep);
+        assert!((p[0] - 0.94).abs() < 1e-5, "{p:?}");
+        // With a 70 degree limit the same surface is walkable.
+        assert_eq!(
+            sweep([0.0; 3], [2.0, 0.0, 0.0], &CAPSULE, 0.22, 70.0, steep),
+            [2.0, 0.0, 0.0]
+        );
     }
 }
