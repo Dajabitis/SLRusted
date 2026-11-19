@@ -22,6 +22,8 @@ pub mod state {
     pub const SPRINTING: u8 = 3;
 }
 
+/// `FpcGravityController.DefaultGravity`.
+pub const DEFAULT_GRAVITY: Vec3 = [0.0, -GRAVITY, 0.0];
 /// `FpcGravityController.DefaultGravity` (the y component).
 pub const GRAVITY: f32 = 19.6;
 /// `FpcMotor.MinMoveDiff`.
@@ -586,12 +588,14 @@ impl Vertical {
     /// One frame of a capsule centered at `position` (already moved horizontally). `cast`
     /// sweeps a sphere of the capsule's radius from an origin (the center of an end sphere) up
     /// (`1.0`) or down (`-1.0`) and returns the distance to the first surface.
+    #[allow(clippy::too_many_arguments)]
     pub fn step(
         &mut self,
         position: Vec3,
         capsule: &Capsule,
         step_offset: f32,
         jump_speed: f32,
+        gravity: Vec3,
         dt: f32,
         cast: impl Fn(Vec3, f32, f32) -> Option<f32>,
     ) -> VerticalStep {
@@ -624,16 +628,18 @@ impl Vertical {
                 self.velocity = 0.0;
             }
         }
-        // UpdateFloating: half the gravity before the move, half after.
-        let half_g = 0.5 * dt * GRAVITY;
-        self.velocity -= half_g;
+        // UpdateFloating: `MoveDirection += 0.5 * dt * Gravity` before the move and again
+        // after it. Only the y component moves the server's copy; the horizontal part belongs
+        // to the client's `DesiredMove`.
+        let half_g = 0.5 * dt * gravity[1];
+        self.velocity += half_g;
         let dy = self.velocity * dt;
         if dy < 0.0 {
             let bottom = [position[0], position[1] - half, position[2]];
             match cast(bottom, -1.0, capsule.skin_width - dy) {
                 Some(t) => {
                     out.y = position[1] - t;
-                    self.velocity -= half_g;
+                    self.velocity += half_g;
                     let speed = self.max_fall.max(-self.velocity);
                     self.max_fall = 0.0;
                     self.velocity = 0.0;
@@ -654,7 +660,7 @@ impl Vertical {
                 None => out.y = position[1] + dy,
             }
         }
-        self.velocity -= half_g;
+        self.velocity += half_g;
         self.max_fall = self.max_fall.max(-self.velocity);
         out
     }
@@ -906,6 +912,7 @@ mod tests {
                 &CAPSULE,
                 CAPSULE.step_offset,
                 jump,
+                DEFAULT_GRAVITY,
                 1.0 / 60.0,
                 &cast,
             );
@@ -943,6 +950,7 @@ mod tests {
             &CAPSULE,
             CAPSULE.step_offset,
             4.9,
+            DEFAULT_GRAVITY,
             1.0 / 60.0,
             &floor,
         );
@@ -953,10 +961,56 @@ mod tests {
             &CAPSULE,
             CAPSULE.step_offset,
             4.9,
+            DEFAULT_GRAVITY,
             1.0 / 60.0,
             &step,
         );
         assert!((s.y - (half + 0.2)).abs() < 1e-4 && v.grounded);
+    }
+
+    #[test]
+    fn custom_gravity_changes_the_fall_and_zero_gravity_floats() {
+        // `FpcGravityController.GetGravity` defaults to (0, -19.6, 0); a weaker one falls
+        // slower and a zero one keeps the capsule in the air.
+        let half = CAPSULE.height / 2.0;
+        let weak = [0.0, -GRAVITY / 4.0, 0.0];
+        let cast = room(0.0, 100.0);
+        let mut v = Vertical::default();
+        let mut y = half + 5.0;
+        let mut frames = 0;
+        for frame in 1..2000 {
+            let s = v.step(
+                [0.0, y, 0.0],
+                &CAPSULE,
+                CAPSULE.step_offset,
+                4.9,
+                weak,
+                1.0 / 60.0,
+                &cast,
+            );
+            y = s.y;
+            if s.landed.is_some() {
+                frames = frame;
+                break;
+            }
+        }
+        // 5 m at a quarter of the gravity takes twice as long (t ~ 1 / sqrt(g)): 86 frames
+        // instead of 61.
+        assert!((80..=95).contains(&frames), "{frames}");
+        let mut v = Vertical::default();
+        for _ in 0..60 {
+            v.step(
+                [0.0, half + 5.0, 0.0],
+                &CAPSULE,
+                CAPSULE.step_offset,
+                4.9,
+                [0.0, 0.0, 0.0],
+                1.0 / 60.0,
+                &cast,
+            );
+        }
+        assert_eq!(v.velocity, 0.0);
+        assert!(!v.grounded);
     }
 
     #[test]
@@ -974,6 +1028,7 @@ mod tests {
             &CAPSULE,
             CAPSULE.step_offset,
             4.9,
+            DEFAULT_GRAVITY,
             1.0 / 60.0,
             &cast,
         );
@@ -993,6 +1048,7 @@ mod tests {
             &CAPSULE,
             CAPSULE.step_offset,
             4.9,
+            DEFAULT_GRAVITY,
             1.0 / 60.0,
             &cast,
         );
@@ -1012,6 +1068,7 @@ mod tests {
                     &CAPSULE,
                     CAPSULE.step_offset,
                     4.9,
+                    DEFAULT_GRAVITY,
                     1.0 / 60.0,
                     &low,
                 )

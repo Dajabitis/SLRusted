@@ -68,6 +68,8 @@ const ROUND_START: &str = "GameCore.RoundStart";
 const CLASS_MANAGER: &str = "CharacterClassManager";
 const POSITION_OVERRIDE: &str =
     "PlayerRoles.FirstPersonControl.NetworkMessages.FpcPositionOverrideMessage";
+/// `SyncedGravityMessages.GravityMessage`.
+const GRAVITY_MESSAGE: &str = "PlayerRoles.FirstPersonControl.SyncedGravityMessages+GravityMessage";
 /// How long positions are kept for backtracking (`FpcBacktracker`).
 const HISTORY_SECONDS: f64 = 1.0;
 
@@ -203,6 +205,8 @@ pub struct Session {
     pub(crate) fpc: HashMap<ConnectionId, FpcState>,
     /// The server side of each first person player's movement module.
     pub(crate) motors: HashMap<ConnectionId, movement::Motor>,
+    /// `FpcGravityController.SyncedValues`: the gravity of each player it was changed for.
+    pub(crate) gravities: HashMap<ConnectionId, Vec3>,
     /// `FpcServerPositionDistributor.PreviouslySent`: (receiver, target) → what it last got.
     sent: HashMap<(ConnectionId, ConnectionId), FpcState>,
     /// Seconds per position message (`1 / clamp(server_tickrate, 10, 60)`).
@@ -295,6 +299,7 @@ pub struct Session {
     pub(crate) hitmarker_id: u16,
     position_override_id: u16,
     spectatable_visibility_id: u16,
+    gravity_id: u16,
 }
 
 struct RoundSummary {
@@ -359,6 +364,7 @@ impl Session {
             fpc_from_client_id: message_id(FPC_FROM_CLIENT),
             fpc: HashMap::new(),
             motors: HashMap::new(),
+            gravities: HashMap::new(),
             sent: HashMap::new(),
             send_rate: 1.0 / 60.0,
             send_cooldown: 0.0,
@@ -419,6 +425,7 @@ impl Session {
             hitmarker_id: message_id(HITMARKER),
             position_override_id: message_id(POSITION_OVERRIDE),
             spectatable_visibility_id: message_id(spectating::SPECTATABLE_VISIBILITY_MESSAGE),
+            gravity_id: message_id(GRAVITY_MESSAGE),
         }
     }
 
@@ -1799,6 +1806,7 @@ impl Session {
         self.pending_firearm_sync.retain(|c| *c != conn);
         self.fpc.remove(&conn);
         self.motors.remove(&conn);
+        self.gravities.remove(&conn);
         self.sent.retain(|(r, t), _| *r != conn && *t != conn);
         self.roles.remove(&conn);
         self.role_started_at.remove(&conn);
@@ -1850,6 +1858,8 @@ impl Session {
         self.send_wave_state(conn, server, None, now);
         // `SpectatableVisibilityManager.OnPlayerAdded`: the hidden players this client missed.
         self.send_hidden_spectatables(conn, players, server, now);
+        // `FpcGravityController.OnPlayerAdded`: every gravity changed so far.
+        self.send_gravities(conn, players, server, now);
         let started = self.started_at?;
         if self.roles.get(&conn).is_some_and(PlayerRole::is_alive) {
             return None;

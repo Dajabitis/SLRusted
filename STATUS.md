@@ -89,7 +89,11 @@
 - [ ] Модификаторы движения/стамины остальных эффектов и предметов (ADS-штрафы,
   `AdsMovementPenaltyModule`, `TwoStagesMovementPenaltyModule`).
 - [x] Grounded по sphere cast, урон от падения по `FallDamageSettings` роли, `FpcFallDamageMessage`.
-- [ ] `GravityMessage` и смена гравитации (используется стандартная).
+- [x] `SyncedGravityMessages.GravityMessage` и смена гравитации: `setgravity` и
+  `FpcGravityController.ServerSetGravity` хранят вектор на игрока, рассылают его всем
+  готовым клиентам, повторяют при позднем входе и используют в вертикальном шаге серверной
+  копии (`DefaultGravity` — 19.6 вниз). Эффект `Metal` (SCP-409), тоже меняющий гравитацию,
+  не перенесён.
 - [x] Hitbox-коллайдеры моделей (`HitboxIdentity`) в позе по умолчанию с поворотом игрока.
 - [ ] Позы анимаций для hitbox (сервер оригинала анимирует скелет).
 - [x] Rapier для обычных пикапов, HE и Flashbang. Контакты с полом, стенами, закрытыми дверями, окнами и движущимися кабинами используют извлечённые коллайдеры и матрицу слоёв.

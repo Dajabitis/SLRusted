@@ -11,9 +11,10 @@ use sl_physics::Filter;
 use super::Session;
 use crate::damage::{DamageHandler, Outcome, translation};
 use crate::effects::Effect as Status;
+use crate::geometry::Vec3;
 use crate::motor::{
-    Capsule, Crouch, Follow, OVERRIDE_COOLDOWN, Stamina, StaminaSettings, Vertical, follow,
-    role_speed, state as movement, sweep,
+    Capsule, Crouch, DEFAULT_GRAVITY, Follow, OVERRIDE_COOLDOWN, Stamina, StaminaSettings,
+    Vertical, follow, role_speed, state as movement, sweep,
 };
 use crate::players::Players;
 use crate::roles::is_human;
@@ -87,6 +88,74 @@ impl Motor {
 }
 
 impl Session {
+    /// `FpcGravityController.GetGravity`: the player's gravity, `DefaultGravity` unless changed.
+    pub fn gravity(&self, conn: ConnectionId) -> Vec3 {
+        self.gravities
+            .get(&conn)
+            .copied()
+            .unwrap_or(DEFAULT_GRAVITY)
+    }
+
+    /// `FpcGravityController.ServerSetGravity`: remember the value and send
+    /// `SyncedGravityMessages.GravityMessage` to every ready client (the client needs the
+    /// gravity of every player to predict them).
+    pub fn set_gravity(
+        &mut self,
+        conn: ConnectionId,
+        gravity: Vec3,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        self.gravities.insert(conn, gravity);
+        for receiver in players.connections() {
+            self.send_gravity(receiver, conn, gravity, players, server, now);
+        }
+    }
+
+    /// `FpcGravityController.OnPlayerAdded`: the values changed before this client joined.
+    pub(crate) fn send_gravities(
+        &self,
+        conn: ConnectionId,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let mut entries: Vec<(ConnectionId, Vec3)> =
+            self.gravities.iter().map(|(&c, &g)| (c, g)).collect();
+        entries.sort_by_key(|(c, _)| *c);
+        for (target, gravity) in entries {
+            self.send_gravity(conn, target, gravity, players, server, now);
+        }
+    }
+
+    /// `SyncedGravityMessages.GravityMessage`: the target's recyclable player id, then the
+    /// gravity vector.
+    fn send_gravity(
+        &self,
+        receiver: ConnectionId,
+        target: ConnectionId,
+        gravity: Vec3,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let Some(handle) = players.get(target) else {
+            return;
+        };
+        let mut w = NetworkWriter::new();
+        crate::fpc::write_player_id(&mut w, handle.player_id);
+        w.write_f32(gravity[0]);
+        w.write_f32(gravity[1]);
+        w.write_f32(gravity[2]);
+        server.send_packed(
+            receiver,
+            &pack(self.gravity_id, w.as_bytes()),
+            RELIABLE,
+            now,
+        );
+    }
+
     /// `FirstPersonMovementModule.UpdateMovement` on the server for every player, once per
     /// update before positions are distributed.
     pub(super) fn update_movement(
@@ -219,6 +288,7 @@ impl Session {
                     .map_or(stats.height, |h| h.distance + stats.radius),
             )
         });
+        let gravity = self.gravity(conn);
         let (Some(motor), Some(fpc)) = (self.motors.get_mut(&conn), self.fpc.get_mut(&conn)) else {
             return;
         };
@@ -337,6 +407,7 @@ impl Session {
                 &capsule,
                 capsule.step_offset(rise, jump_speed),
                 jump_speed,
+                gravity,
                 dt,
                 |origin, dir, max| {
                     physics

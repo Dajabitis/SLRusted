@@ -209,6 +209,15 @@ pub fn commands() -> Vec<Entry> {
                 .subcommands(dot_overwatch_subcommands),
         ),
         Entry::new(
+            "SetGravityCommand",
+            CommandDef::new(
+                "setgravity",
+                "Sets player(s) gravity to specified value",
+                set_gravity,
+            )
+            .usage(&["%player%", "X", "Y", "Z"]),
+        ),
+        Entry::new(
             "SetHiddenSpectatableCommand",
             CommandDef::new(
                 "setspectatable",
@@ -314,6 +323,53 @@ fn set_spectatable(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
             if hidden { "True" } else { "False" }
         ),
     )
+}
+
+/// `SetGravityCommand`: the gravity vector of a player, as three numbers. Its arguments are
+/// read like the original's (`arguments.ElementAt(1..3)`), so exactly one target argument works.
+fn set_gravity(args: &[&str], _sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    const USAGE: &str = "To execute this command provide 4 arguments!
+Usage: setgravity %player% X Y Z";
+    if args.len() < 4 {
+        return (false, USAGE.to_owned());
+    }
+    let t = targets::process(ctx, args, 0, false);
+    if t.players.is_empty() {
+        return (false, USAGE.to_owned());
+    }
+    let mut gravity = [0.0f32; 3];
+    for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
+        match args[i + 1].parse::<f32>() {
+            Ok(v) => gravity[i] = v,
+            Err(_) => {
+                return (
+                    false,
+                    format!(
+                        "Unable to parse {} to a decimal number for {axis} value",
+                        args[i + 1]
+                    ),
+                );
+            }
+        }
+    }
+    let count = t.players.len();
+    for target in t.players {
+        ctx.session
+            .set_gravity(target, gravity, ctx.players, ctx.server, ctx.now);
+    }
+    (
+        true,
+        format!(
+            "Set gravity of {count} player{} to {}",
+            if count == 1 { "" } else { "s" },
+            unity_vector(gravity)
+        ),
+    )
+}
+
+/// `Vector3.ToString()`: the components with one decimal, in `(x, y, z)` form.
+fn unity_vector(v: [f32; 3]) -> String {
+    format!("({:.1}, {:.1}, {:.1})", v[0], v[1], v[2])
 }
 
 /// `ForceRoleCommand.HasPerms`.

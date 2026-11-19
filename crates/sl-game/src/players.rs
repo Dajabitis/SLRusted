@@ -48,6 +48,13 @@ impl Players {
         self.by_connection.get(&conn).copied()
     }
 
+    /// Every connected player's connection, in a stable order (`ReferenceHub.AllHubs`).
+    pub fn connections(&self) -> Vec<ConnectionId> {
+        let mut out: Vec<ConnectionId> = self.by_connection.keys().copied().collect();
+        out.sort_unstable();
+        out
+    }
+
     /// `EncryptedChannelManager.ServerRandom` of the host.
     pub fn server_random(&self) -> &str {
         &self.server_random
