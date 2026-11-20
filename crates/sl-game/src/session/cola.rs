@@ -174,7 +174,16 @@ impl Session {
             let Some(attacker) = self.attacker(conn, players) else {
                 continue;
             };
-            self.explode_cola(position, conn, &attacker, players, world, server, now);
+            self.explode_consumable(
+                position,
+                crate::damage::explosion_type::COLA,
+                conn,
+                &attacker,
+                players,
+                world,
+                server,
+                now,
+            );
         }
         // AntiScp207.Disabled: its growing AHP process decays at 1 per second again. The
         // effect must simply be gone; `stop_cola` finds the process by its marker.

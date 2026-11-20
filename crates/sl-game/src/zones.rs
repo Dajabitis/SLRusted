@@ -118,6 +118,15 @@ impl Rooms {
         None
     }
 
+    /// `RoomIdentifier.MainCoords` of the room at `position`, or of the nearest room
+    /// (`Scp079CameraToy.SetRoom`'s fallback). `[0, 0, 0]` when there are no rooms.
+    pub fn main_coords(&self, position: Vec3, physics: Option<&PhysicsWorld>) -> [i8; 3] {
+        self.room_at(position, physics)
+            .or_else(|| self.closest_index(position))
+            .and_then(|i| self.rooms.get(i))
+            .map_or([0; 3], |r| coords(r.0).map(|v| v as i8))
+    }
+
     /// The `FacilityZone` of the room at `index` (what collider owners and
     /// `FacilityObjects::blackout_zone` point to).
     pub fn room_zone(&self, index: usize) -> i32 {

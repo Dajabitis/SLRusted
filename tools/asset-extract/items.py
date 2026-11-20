@@ -644,11 +644,14 @@ def _pickup(ex, owner, ref: dict | None) -> dict | None:
         if r.type.name == "MonoBehaviour" and ex.script_name(r) == "Mirror.NetworkIdentity":
             asset_id = ex.typetree(r, "Mirror.NetworkIdentity")["_assetId"]
     tree = ex.typetree(reader, ex.script_name(reader))
+    fields = {k: v for k, v in tree.items() if _is_scalar_field(k, v)}
+    if ex.script_name(reader) == "InventorySystem.Items.Usables.Scp244.Scp244DeployablePickup":
+        fields["_growSpeedOverLifetime"] = _curve(tree["_growSpeedOverLifetime"])
     return {
         "script": ex.script_name(reader),
         "prefab": go.m_Name,
         "asset_id": asset_id,
-        "fields": {k: v for k, v in tree.items() if _is_scalar_field(k, v)},
+        "fields": fields,
         "physics": _rigidbody(ex, go),
     }
 

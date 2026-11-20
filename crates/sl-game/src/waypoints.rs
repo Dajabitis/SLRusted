@@ -21,6 +21,45 @@ pub struct Waypoints {
     /// (waypoint id, world position).
     list: Vec<(u8, [f32; 3])>,
     movable: Vec<Movable>,
+    /// `AdminToyWaypoint`s of spawned `WaypointToy`s.
+    toy: Vec<AdminToyWaypoint>,
+}
+
+/// An `AdminToyWaypoint`: the waypoint of a `WaypointToy`, with the toy's bounds, priority and
+/// pose. Its ids share the `WaypointBase` table with the net-id and elevator waypoints.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AdminToyWaypoint {
+    pub id: u8,
+    pub position: [f32; 3],
+    pub rotation: [f32; 4],
+    /// `WaypointToy.BoundsSize`.
+    pub size: [f32; 3],
+    /// `AdminToyWaypoint.Priority`.
+    pub priority: f32,
+    pub is_static: bool,
+}
+
+impl AdminToyWaypoint {
+    /// `AdminToyWaypoint.SqrDistanceTo`.
+    fn sqr_distance_to(&self, pos: [f32; 3]) -> f32 {
+        // `Priority * Priority * Mathf.Sign(Priority)`; `Mathf.Sign(0)` is 1.
+        let num = self.priority * self.priority * if self.priority < 0.0 { -1.0 } else { 1.0 };
+        let v = sub(self.position, pos);
+        if self.is_static {
+            return crate::geometry::dot(v, v) - num;
+        }
+        let local = rotate(conjugate(self.rotation), v);
+        let offset = [
+            self.size[0] / 2.0 - local[0].abs(),
+            self.size[1] / 2.0 - local[1].abs(),
+            self.size[2] / 2.0 - local[2].abs(),
+        ];
+        if offset.iter().all(|o| *o >= 0.0) {
+            crate::geometry::dot(local, local) - num
+        } else {
+            f32::MAX
+        }
+    }
 }
 
 /// An `ElevatorWaypoint`: the chamber's pose and its bounds (center local to the chamber, size).
@@ -136,6 +175,60 @@ impl Waypoints {
         Self {
             list,
             movable: Vec::new(),
+            toy: Vec::new(),
+        }
+    }
+
+    /// `WaypointBase.FindFreeId`: the first id in 1..=254 no waypoint holds. `AssignSelfToList`
+    /// limits the table to 254 waypoints, so one is always free.
+    pub fn claim_id(&self) -> Option<u8> {
+        (1..=254u8).find(|id| {
+            !self.list.iter().any(|(i, _)| i == id)
+                && !self.movable.iter().any(|m| m.id == *id)
+                && !self.toy.iter().any(|t| t.id == *id)
+        })
+    }
+
+    /// `AdminToyWaypoint.ServerAssignId`: claims an id and adds the toy's waypoint.
+    pub fn add_toy_waypoint(
+        &mut self,
+        position: [f32; 3],
+        rotation: [f32; 4],
+        size: [f32; 3],
+        priority: f32,
+        is_static: bool,
+    ) -> Option<u8> {
+        let id = self.claim_id()?;
+        self.toy.push(AdminToyWaypoint {
+            id,
+            position,
+            rotation,
+            size,
+            priority,
+            is_static,
+        });
+        Some(id)
+    }
+
+    /// `WaypointBase.OnDestroy`: frees a toy waypoint's id.
+    pub fn remove_toy_waypoint(&mut self, id: u8) -> bool {
+        let before = self.toy.len();
+        self.toy.retain(|t| t.id != id);
+        self.toy.len() != before
+    }
+
+    /// `AdminToyWaypoint.IsStatic`/`Priority` changes (the toy's `LateUpdate`).
+    pub fn set_toy_waypoint_params(&mut self, id: u8, priority: f32, is_static: bool) {
+        if let Some(t) = self.toy.iter_mut().find(|t| t.id == id) {
+            t.priority = priority;
+            t.is_static = is_static;
+        }
+    }
+
+    /// `WaypointToy.BoundsSize`.
+    pub fn set_toy_waypoint_size(&mut self, id: u8, size: [f32; 3]) {
+        if let Some(t) = self.toy.iter_mut().find(|t| t.id == id) {
+            t.size = size;
         }
     }
 
@@ -254,6 +347,12 @@ impl Waypoints {
                 best = (d, Some((*id, *p)));
             }
         }
+        for t in &self.toy {
+            let d = t.sqr_distance_to(pos);
+            if d < f32::MAX && d <= best.0 {
+                best = (d, Some((t.id, t.position)));
+            }
+        }
         let Some((waypoint, origin)) = best.1 else {
             return RelativePosition {
                 waypoint: 0,
@@ -263,9 +362,15 @@ impl Waypoints {
                 out_of_range: false,
             };
         };
-        let (x, ok_x) = compress(pos[0] - origin[0]);
-        let (y, ok_y) = compress(pos[1] - origin[1]);
-        let (z, ok_z) = compress(pos[2] - origin[2]);
+        // A toy waypoint expresses the offset in its own rotated frame
+        // (`AdminToyWaypoint.GetRelativePosition`).
+        let offset = match self.toy.iter().find(|t| t.id == waypoint) {
+            Some(t) => rotate(conjugate(t.rotation), sub(pos, t.position)),
+            None => sub(pos, origin),
+        };
+        let (x, ok_x) = compress(offset[0]);
+        let (y, ok_y) = compress(offset[1]);
+        let (z, ok_z) = compress(offset[2]);
         RelativePosition {
             waypoint,
             x,
@@ -291,37 +396,41 @@ impl Waypoints {
         if let Some(m) = self.movable.iter().find(|m| m.id == rel.waypoint) {
             return crate::geometry::add(m.position, rotate(m.rotation, offset));
         }
+        if let Some(t) = self.toy.iter().find(|t| t.id == rel.waypoint) {
+            return crate::geometry::add(t.position, rotate(t.rotation, offset));
+        }
         match self.list.iter().find(|(id, _)| *id == rel.waypoint) {
             Some((_, p)) => std::array::from_fn(|i| p[i] + offset[i]),
             None => offset,
         }
     }
 
-    /// `WaypointBase.GetRelativeRotation`: only movable waypoints change orientation.
+    /// `WaypointBase.GetRelativeRotation`: movable waypoints and admin toys change orientation.
     pub(crate) fn relative_rotation(&self, id: u8, rotation: [f32; 4]) -> [f32; 4] {
-        self.movable
-            .iter()
-            .find(|m| m.id == id)
-            .map_or(rotation, |m| {
-                crate::geometry::multiply(conjugate(m.rotation), rotation)
-            })
+        self.frame_rotation(id).map_or(rotation, |frame| {
+            crate::geometry::multiply(conjugate(frame), rotation)
+        })
     }
 
-    /// `WaypointBase.GetWorldRotation`: only movable waypoints change orientation.
+    /// `WaypointBase.GetWorldRotation`: movable waypoints and admin toys change orientation.
     pub(crate) fn world_rotation(&self, id: u8, rotation: [f32; 4]) -> [f32; 4] {
+        self.frame_rotation(id)
+            .map_or(rotation, |frame| crate::geometry::multiply(frame, rotation))
+    }
+
+    fn frame_rotation(&self, id: u8) -> Option<[f32; 4]> {
         self.movable
             .iter()
             .find(|m| m.id == id)
-            .map_or(rotation, |m| {
-                crate::geometry::multiply(m.rotation, rotation)
-            })
+            .map(|m| m.rotation)
+            .or_else(|| self.toy.iter().find(|t| t.id == id).map(|t| t.rotation))
     }
 
     /// `WaypointBase.GetWorldRotation(id, Quaternion.Euler(0, yaw, 0)).eulerAngles.y`.
     /// `FpcMouseLook` syncs the look yaw relative to the waypoint the player is in, so a look
-    /// inside a rotated elevator chamber has to have the chamber's yaw added back.
+    /// inside a rotated chamber or toy is expressed in that waypoint's frame.
     pub fn world_yaw(&self, id: u8, yaw: f32) -> f32 {
-        if self.movable.iter().any(|m| m.id == id) {
+        if self.frame_rotation(id).is_some() {
             crate::geometry::yaw_of(self.world_rotation(id, crate::geometry::yaw_rotation(yaw)))
         } else {
             yaw
@@ -330,13 +439,11 @@ impl Waypoints {
 
     /// `WaypointBase.GetRelativeRotation(id, Quaternion.Euler(0, yaw, 0)).eulerAngles.y`.
     pub fn relative_yaw(&self, id: u8, yaw: f32) -> f32 {
-        let Some(m) = self.movable.iter().find(|m| m.id == id) else {
-            return yaw;
-        };
-        crate::geometry::yaw_of(crate::geometry::multiply(
-            conjugate(m.rotation),
-            crate::geometry::yaw_rotation(yaw),
-        ))
+        if self.frame_rotation(id).is_some() {
+            crate::geometry::yaw_of(self.relative_rotation(id, crate::geometry::yaw_rotation(yaw)))
+        } else {
+            yaw
+        }
     }
 }
 
@@ -408,6 +515,23 @@ mod tests {
         let half = crate::geometry::yaw_rotation(180.0);
         w.set_movable(2, [0.0; 3], half, [0.0; 3], [5.0; 3]);
         assert!(w.world_yaw(2, w.relative_yaw(2, 30.0)) - 30.0 < 1e-3);
+    }
+
+    #[test]
+    fn toy_waypoint_uses_its_bounds_and_rotation() {
+        let mut waypoints = Waypoints::default();
+        let rotation = crate::geometry::yaw_rotation(90.0);
+        let id = waypoints
+            .add_toy_waypoint([10.0, 0.0, 0.0], rotation, [2.0, 4.0, 6.0], 0.0, false)
+            .unwrap();
+        let pos = [12.0, 1.0, 0.0];
+        let rel = waypoints.relative(pos);
+        assert_eq!(rel.waypoint, id);
+        assert!(crate::geometry::length(sub(waypoints.world(&rel), pos)) < 2.0 / 256.0);
+        assert_eq!(waypoints.relative([10.0, 0.0, 2.0]), RelativePosition::NONE);
+        let relative_yaw = waypoints.relative_yaw(id, 30.0);
+        assert!((relative_yaw - 300.0).abs() < 1e-3);
+        assert!((waypoints.world_yaw(id, relative_yaw) - 30.0).abs() < 1e-3);
     }
 
     #[test]

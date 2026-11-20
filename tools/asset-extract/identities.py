@@ -96,6 +96,42 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                 if script == "Coffee":
                     from items import _curve
                     entry["settings"]["heal_curve"] = _curve(tree["_healProgress"])
+                if script == "AdminToys.Scp079CameraToy":
+                    # The toy forwards its Scp079Camera's serialized settings: the label, whether
+                    # it is the map's main camera, and the per-axis constraints.
+                    settings = {key: _jsonable(tree[key])
+                                for key in ("ZoneIcon", "_commandName") if key in tree}
+                    ref = tree.get("Camera") or {}
+                    camera = ex.pptr(reader, ref).deref() if ref.get("m_PathID") else None
+                    camera_tree = ex.typetree(camera, ex.script_name(camera)) if camera else None
+                    if camera_tree is not None:
+                        for key in ("IsMain", "Label"):
+                            if key in camera_tree:
+                                settings[key] = _jsonable(camera_tree[key])
+                        for axis, name in (("VerticalAxis", "VerticalConstraint"),
+                                           ("HorizontalAxis", "HorizontalConstraint"),
+                                           ("ZoomAxis", "ZoomConstraint")):
+                            constraints = (camera_tree.get(axis) or {}).get("_constraints")
+                            if constraints is not None:
+                                settings[name] = _jsonable(constraints)
+                    entry["settings"] = settings
+                if script == "AdminToys.ShootingTarget":
+                    # `Damage` reports the distance to `_bullsEye.position`; bullets hit the root
+                    # `BoxCollider` (`_colliderCenter`/`_colliderSize` below).
+                    from facility import relative_transform
+                    entry["settings"] = {key: _jsonable(tree[key]) for key in (
+                        "_targetName", "_stepSize", "_bullsEyeRadius") if key in tree}
+                    entry["settings"]["_bullsEyePosition"] = relative_transform(
+                        ex, reader, tree.get("_bullsEye"), root_go)
+                    for comp in root_go.m_Component:
+                        collider = comp.component.deref()
+                        if collider.type.name != "BoxCollider":
+                            continue
+                        box = ex.typetree(collider, "BoxCollider")
+                        if box is not None:
+                            entry["settings"]["_colliderCenter"] = _jsonable(box["m_Center"])
+                            entry["settings"]["_colliderSize"] = _jsonable(box["m_Size"])
+                        break
                 if script == "Scp914.Scp914Controller":
                     from facility import relative_transform
                     for name in ("IntakeChamber", "OutputChamber"):
@@ -194,10 +230,26 @@ def _effects(ex, root_go) -> list[dict]:
             if reader.type.name == "MonoBehaviour":
                 script = ex.script_name(reader)
                 entry = {"script": script, "object": go.m_Name, "active": active}
-                tree = ex.typetree(reader, script) if script.startswith("CustomPlayerEffects.") else None
+                hypo_prefix = "InventorySystem.Items.Usables.Scp244.Hypothermia."
+                tree = ex.typetree(reader, script) if script.startswith(("CustomPlayerEffects.", hypo_prefix)) else None
                 if tree is not None and "TimeBetweenTicks" in tree:
                     # TickingEffectBase.TimeBetweenTicks.
                     entry["time_between_ticks"] = tree["TimeBetweenTicks"]
+                if script == "CustomPlayerEffects.SeveredHands" and tree is not None:
+                    entry["tick_damage"] = tree["_tickDamage"]
+                if script == "CustomPlayerEffects.SeveredEyes" and tree is not None:
+                    entry["tick_damage"] = tree["_damagePerTick"]
+                if tree is not None and script.startswith(hypo_prefix):
+                    from items import _curve
+                    keys = {
+                        "TemperatureSubEffect": ("_maxExitTemp", "_temperatureDrop"),
+                        "InstantStatusSubEffect": ("_decaySpeed", "_maxExposure", "_movementSpeedMultiplier",
+                                                   "_searchTimeAdditionIncrease", "_searchTimeMultiplierIncrease"),
+                    }.get(script.removeprefix(hypo_prefix), ())
+                    if keys:
+                        entry["parameters"] = {key: tree[key] for key in keys}
+                    if script == hypo_prefix + "DamageSubEffect":
+                        entry["parameters"] = {"_damageOverTemperature": _curve(tree["_damageOverTemperature"])}
                 if tree is not None and "<StackMultipliers>k__BackingField" in tree:
                     # CokeBase.StackMultipliers: the per-intensity cola stacks. The game's
                     # field names (Scp207Stack.DamageAmount, AntiScp207Stack.HealAmount,

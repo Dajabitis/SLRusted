@@ -91,6 +91,8 @@ pub struct PlayerFactory {
     effects: Vec<String>,
     /// `TickingEffectBase.TimeBetweenTicks` by effect script.
     tick_intervals: HashMap<String, f32>,
+    tick_damage: HashMap<String, f32>,
+    pub(crate) hypothermia: Option<crate::scp244::Hypothermia>,
     /// `CokeBase.StackMultipliers` by effect script.
     cola_stacks: HashMap<String, Vec<CokeStack>>,
     pub config: PlayerConfig,
@@ -134,6 +136,12 @@ impl PlayerFactory {
             .iter()
             .filter_map(|e| Some((e.script.clone(), e.time_between_ticks?)))
             .collect();
+        let tick_damage = template.behaviours[index]
+            .effects
+            .iter()
+            .filter_map(|e| Some((e.script.clone(), e.tick_damage?)))
+            .collect();
+        let hypothermia = crate::scp244::Hypothermia::load(&template.behaviours[index].effects);
         let cola_stacks = template.behaviours[index]
             .effects
             .iter()
@@ -144,6 +152,8 @@ impl PlayerFactory {
             template,
             effects,
             tick_intervals,
+            tick_damage,
+            hypothermia,
             cola_stacks,
             config,
         };
@@ -173,6 +183,10 @@ impl PlayerFactory {
     /// `TickingEffectBase.TimeBetweenTicks` of a ticking effect.
     pub fn tick_interval(&self, script: &str) -> Option<f32> {
         self.tick_intervals.get(script).copied()
+    }
+
+    pub(crate) fn tick_damage(&self, script: &str) -> Option<f32> {
+        self.tick_damage.get(script).copied()
     }
 
     /// `CokeBase.StackMultipliers` of a cola effect, indexed by intensity (clamped by the

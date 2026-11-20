@@ -197,6 +197,10 @@ pub struct EffectSlot {
     /// `TickingEffectBase.TimeBetweenTicks`, for ticking effects.
     #[serde(default)]
     pub time_between_ticks: Option<f32>,
+    #[serde(default)]
+    pub tick_damage: Option<f32>,
+    #[serde(default)]
+    pub parameters: Value,
     /// `CokeBase.StackMultipliers`, for the cola effects (`Scp207`, `AntiScp207`).
     #[serde(default)]
     pub cola_stacks: Option<Vec<CokeStack>>,

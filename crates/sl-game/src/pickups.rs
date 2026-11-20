@@ -7,9 +7,10 @@ use sl_proto::{ObjectTemplate, Schema};
 
 use crate::objects::{ObjectError, instantiate, set_sync_var};
 
-use crate::inventory::Inventories;
+use crate::inventory::{Inventories, item};
 use crate::players::Players;
 use crate::roles::PlayerRole;
+use crate::scp330::Candy;
 use crate::waypoints::Waypoints;
 use mirror_proto::component::ListChange;
 use mirror_proto::{NetworkReader, NetworkWriter, RemoteCall, function_hash, message_id, pack};
@@ -19,8 +20,62 @@ use sl_net::{ConnectionId, MirrorServer};
 use sl_physics::dynamics::{Dynamics, Motion};
 use std::collections::{BTreeSet, HashMap};
 
+mod scp244;
+
 pub const SEARCH_REQUEST: &str = "InventorySystem.Searching.SearchRequest";
 pub const SEARCH_SESSION: &str = "InventorySystem.Searching.SearchSession";
+
+pub(crate) enum SearchMessage {
+    Abort(u8),
+    Request { id: u8, target: u32 },
+}
+
+impl SearchMessage {
+    pub(crate) fn read(kind: u16, payload: &[u8]) -> Option<Self> {
+        let mut reader = NetworkReader::new(payload);
+        let id = reader.read_u8().ok()?;
+        let message = if kind == message_id(SEARCH_INVALIDATION) {
+            Self::Abort(id)
+        } else if kind == message_id(SEARCH_REQUEST) {
+            let target = reader.read_u32().ok()?;
+            let initial = reader.read_f64().ok()?;
+            let finish = reader.read_f64().ok()?;
+            if !initial.is_finite() || !finish.is_finite() {
+                return None;
+            }
+            Self::Request { id, target }
+        } else {
+            return None;
+        };
+        (reader.remaining() == 0).then_some(message)
+    }
+
+    pub(crate) fn invalidate(server: &mut MirrorServer, conn: ConnectionId, id: u8, now: f64) {
+        server.send_packed(
+            conn,
+            &pack(message_id(SEARCH_INVALIDATION), &[id]),
+            RELIABLE,
+            now,
+        );
+    }
+
+    pub(crate) fn promise(
+        server: &mut MirrorServer,
+        conn: ConnectionId,
+        target: u32,
+        now: f64,
+        finish: f64,
+    ) {
+        let mut writer = NetworkWriter::new();
+        writer.write_u32(target).write_f64(now).write_f64(finish);
+        server.send_packed(
+            conn,
+            &pack(message_id(SEARCH_SESSION), writer.as_bytes()),
+            RELIABLE,
+            now,
+        );
+    }
+}
 pub const SEARCH_INVALIDATION: &str = "InventorySystem.Searching.SearchInvalidation";
 pub const PHYSICS_RPC: &str = "System.Void InventorySystem.Items.Pickups.ItemPickupBase::SendPhysicsModuleRpc(System.ArraySegment`1<System.Byte>)";
 /// `PickupStandardPhysics.UpdateCooldown`.
@@ -118,6 +173,9 @@ pub struct Searches {
     objective_blacklisted_serials: std::collections::HashSet<u16>,
     objective_pickups: Vec<(ConnectionId, i32)>,
     collected_pickups: Vec<u32>,
+    candy_pickups: HashMap<u32, Vec<Candy>>,
+    jar_settings: HashMap<i32, std::sync::Arc<crate::scp244::Settings>>,
+    jars: HashMap<u32, scp244::Jar>,
     pending_bodies: BTreeSet<u32>,
     removed_bodies: Vec<u32>,
 }
@@ -128,6 +186,11 @@ impl Searches {
             schema: Some(schema),
             ..Default::default()
         }
+    }
+
+    /// The id of the player's active search, if any (`SearchSessionPipe.Session`).
+    pub fn active_id(&self, conn: ConnectionId) -> Option<u8> {
+        self.active.get(&conn).map(|s| s.id)
     }
 
     /// Completed ordinary pickups eligible for `ScpItemPickupObjective`.
@@ -187,6 +250,36 @@ impl Searches {
         now: f64,
         waypoints: &Waypoints,
     ) -> Option<u32> {
+        self.drop_item_with_state(
+            conn,
+            serial,
+            position,
+            motion,
+            false,
+            inventories,
+            players,
+            world,
+            server,
+            now,
+            waypoints,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn drop_item_with_state(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        position: [f32; 3],
+        motion: Option<Motion>,
+        deploy_jar: bool,
+        inventories: &mut Inventories,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+        waypoints: &Waypoints,
+    ) -> Option<u32> {
         let schema = self.schema.as_ref()?;
         let item_type = inventories.item_by_serial(conn, serial)?;
         if inventories.on_before_drop(serial, item_type) == crate::firearms::DropAction::Destroy {
@@ -212,9 +305,23 @@ impl Searches {
         inventories
             .apply_pickup_state(schema, &template, &mut object, serial)
             .ok()?;
+        if deploy_jar {
+            set_sync_var(
+                schema,
+                &template,
+                &mut object,
+                crate::scp244::PICKUP,
+                "_syncState",
+                json!(crate::scp244::State::Active as u8),
+            )
+            .ok()?;
+        }
         inventories.release_item(conn, serial, players, world, server, now)?;
         let id = world.spawn(server, object, None, now);
         self.register(world, id, &template);
+        if item_type == item::SCP330 {
+            self.set_pickup_candies(id, inventories.take_candies(serial));
+        }
         if let Some(pickup) = self.pickups.get_mut(&id) {
             pickup.initial_motion = motion;
             pickup.attachment_code = inventories
@@ -303,7 +410,9 @@ impl Searches {
         let Some(pickup) = self.pickups.get(&net_id) else {
             return;
         };
-        if !inventories.is_armor(pickup.item)
+        if pickup.item == item::SCP330 {
+            self.collect_candy_pickup(conn, net_id, inventories, players, world, server, now);
+        } else if !inventories.is_armor(pickup.item)
             && inventories.collect(
                 conn,
                 pickup.serial,
@@ -321,6 +430,42 @@ impl Searches {
 
     pub fn template(&self, item_type: i32) -> Option<&(ObjectTemplate, Option<f32>)> {
         self.catalog.get(&item_type)
+    }
+
+    pub(crate) fn set_pickup_candies(&mut self, id: u32, candies: Vec<Candy>) {
+        self.candy_pickups.insert(id, candies);
+    }
+
+    /// `Scp330SearchCompletor.Complete`: a partial pickup remains on the floor.
+    #[allow(clippy::too_many_arguments)]
+    fn collect_candy_pickup(
+        &mut self,
+        conn: ConnectionId,
+        net_id: u32,
+        inventories: &mut Inventories,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let Some((pickup, candies)) = self
+            .pickups
+            .get(&net_id)
+            .zip(self.candy_pickups.get_mut(&net_id))
+        else {
+            return false;
+        };
+        if !inventories.collect_candies(conn, pickup.serial, candies, players, world, server, now) {
+            return false;
+        }
+        if candies.is_empty() {
+            self.remove_tracked(net_id);
+            self.collected_pickups.push(net_id);
+            world.destroy(server, net_id, now);
+        } else {
+            self.busy(world, net_id, false);
+        }
+        true
     }
 
     pub fn pickup_views(&self, world: &World) -> Vec<PickupView> {
@@ -352,6 +497,12 @@ impl Searches {
     }
 
     fn remove_tracked(&mut self, id: u32) {
+        self.jars.remove(&id);
+        self.untrack_pickup(id);
+    }
+
+    fn untrack_pickup(&mut self, id: u32) {
+        self.candy_pickups.remove(&id);
         self.pending_bodies.remove(&id);
         if let Some(pickup) = self.pickups.remove(&id)
             && pickup.motion_sync.is_some()
@@ -406,6 +557,7 @@ impl Searches {
             },
         );
         self.pending_bodies.insert(net_id);
+        self.register_jar(net_id, item as i32, template, object);
     }
 
     pub fn mark_from_locker(&mut self, net_id: u32) {
@@ -613,15 +765,6 @@ impl Searches {
         }
     }
 
-    fn invalidate(server: &mut MirrorServer, conn: ConnectionId, id: u8, now: f64) {
-        server.send_packed(
-            conn,
-            &pack(message_id(SEARCH_INVALIDATION), &[id]),
-            RELIABLE,
-            now,
-        );
-    }
-
     pub fn cancel(
         &mut self,
         conn: ConnectionId,
@@ -631,7 +774,7 @@ impl Searches {
     ) {
         if let Some(s) = self.active.remove(&conn) {
             self.busy(world, s.target, false);
-            Self::invalidate(server, conn, s.id, now);
+            SearchMessage::invalidate(server, conn, s.id, now);
         }
     }
 
@@ -660,6 +803,11 @@ impl Searches {
         };
         p.flags & 1 == 0
             && !inventories.contains_serial(p.serial)
+            && (p.item != item::SCP330
+                || self
+                    .candy_pickups
+                    .get(&target)
+                    .is_some_and(|c| !c.is_empty()))
             && p.weight.is_finite()
             && p.weight >= 0.0
             && inventories.can_collect(conn, p.item)
@@ -734,50 +882,73 @@ impl Searches {
         server: &mut MirrorServer,
         now: f64,
     ) -> bool {
-        let mut r = NetworkReader::new(payload);
-        let Ok(request_id) = r.read_u8() else {
+        let Some(message) = SearchMessage::read(id, payload) else {
             return false;
         };
-        if id == message_id(SEARCH_INVALIDATION) {
-            if r.remaining() != 0 {
-                return false;
-            }
-            if self.active.get(&conn).is_some_and(|s| s.id == request_id) {
+        match message {
+            SearchMessage::Abort(id) if self.active_id(conn) == Some(id) => {
                 self.cancel(conn, world, server, now);
             }
-            return true;
+            SearchMessage::Abort(_) => {}
+            SearchMessage::Request { id, target } => {
+                self.start_search(
+                    conn,
+                    id,
+                    target,
+                    disarmed,
+                    search_multiplier,
+                    0.0,
+                    roles,
+                    inventories,
+                    world,
+                    server,
+                    now,
+                );
+            }
         }
-        let (Ok(target), Ok(initial), Ok(finish)) = (r.read_u32(), r.read_f64(), r.read_f64())
-        else {
-            return false;
-        };
-        if r.remaining() != 0 || !initial.is_finite() || !finish.is_finite() {
-            return false;
-        }
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start_search(
+        &mut self,
+        conn: ConnectionId,
+        request_id: u8,
+        target: u32,
+        disarmed: bool,
+        search_multiplier: f32,
+        search_addition: f32,
+        roles: &HashMap<ConnectionId, PlayerRole>,
+        inventories: &Inventories,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
         if disarmed {
             self.cancel(conn, world, server, now);
-            Self::invalidate(server, conn, request_id, now);
-            return true;
+            SearchMessage::invalidate(server, conn, request_id, now);
+            return false;
         }
         if self
             .last_request
             .get(&conn)
             .is_some_and(|last| now - last < 0.1)
         {
-            Self::invalidate(server, conn, request_id, now);
-            return true;
+            SearchMessage::invalidate(server, conn, request_id, now);
+            return false;
         }
         self.last_request.insert(conn, now);
         self.cancel(conn, world, server, now);
         if !self.valid(conn, target, roles, inventories, world)
             || self.active.values().any(|s| s.target == target)
         {
-            Self::invalidate(server, conn, request_id, now);
-            return true;
+            SearchMessage::invalidate(server, conn, request_id, now);
+            return false;
         }
         // Use the server's clock and duration; client timestamps cannot complete a search early.
+        let base = 0.245_f32 + 0.175_f32 * self.pickups[&target].weight;
         let duration =
-            (0.245_f32 + 0.175_f32 * self.pickups[&target].weight) * search_multiplier.max(0.0);
+            base * search_multiplier.max(0.0) + search_addition + self.jar_search_time(target);
         let finish = now + f64::from(duration);
         self.active.insert(
             conn,
@@ -788,14 +959,7 @@ impl Searches {
             },
         );
         self.busy(world, target, true);
-        let mut w = NetworkWriter::new();
-        w.write_u32(target).write_f64(now).write_f64(finish);
-        server.send_packed(
-            conn,
-            &pack(message_id(SEARCH_SESSION), w.as_bytes()),
-            RELIABLE,
-            now,
-        );
+        SearchMessage::promise(server, conn, target, now, finish);
         true
     }
 
@@ -831,6 +995,22 @@ impl Searches {
                 continue;
             }
             let p = &self.pickups[&s.target];
+            if p.item == item::SCP330 {
+                if self.collect_candy_pickup(
+                    conn,
+                    s.target,
+                    inventories,
+                    players,
+                    world,
+                    server,
+                    now,
+                ) {
+                    self.active.remove(&conn);
+                } else {
+                    self.cancel(conn, world, server, now);
+                }
+                continue;
+            }
             if let Some(index) = p.ammo_index {
                 let component = p.component;
                 let item = p.item;
@@ -892,9 +1072,11 @@ impl Searches {
                     self.objective_pickups.push((conn, item));
                 }
                 self.active.remove(&conn);
-                self.remove_tracked(s.target);
                 self.collected_pickups.push(s.target);
-                world.destroy(server, s.target, now);
+                if !self.hide_jar(s.target, crate::scp244::State::PickedUp, world) {
+                    self.remove_tracked(s.target);
+                    world.destroy(server, s.target, now);
+                }
                 if from_locker
                     && matches!(
                         item,

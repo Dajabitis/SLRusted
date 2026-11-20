@@ -244,7 +244,48 @@ impl Session {
                     best = Some((d, conn, hitbox, index));
                 }
             }
+            let target_hit = self.admin_toys.raycast_target(camera, dir, wall);
+            let best = match target_hit {
+                Some((_, distance, _)) => best.filter(|b| b.0 <= distance),
+                None => best,
+            };
             let Some((distance, victim, hitbox, hitbox_index)) = best else {
+                // `ShootingTarget` is an `IDestructible`: no decal, only a tracer.
+                if let Some((net_id, distance, point)) = target_hit {
+                    let beyond = distance - shot.full_damage_distance;
+                    let damage = if beyond <= 0.0 {
+                        shot.damage
+                    } else {
+                        shot.damage
+                            * (1.0 - beyond / shot.falloff_distance.max(1e-4)).clamp(0.0, 1.0)
+                    };
+                    let handler = crate::admin_toys::firearm_handler(
+                        attacker.clone(),
+                        damage,
+                        shot.item_type,
+                        shot.ammo_type,
+                        direction,
+                        shot.penetration,
+                        use_hitbox_multipliers,
+                        custom_death_translation,
+                    );
+                    if self.admin_toys.damage_target(
+                        net_id,
+                        damage,
+                        point,
+                        state.position,
+                        owner,
+                        &handler,
+                        players,
+                        world,
+                        server,
+                        now,
+                    ) {
+                        hitmarker += damage;
+                    }
+                    impacts.push(Impact::Target { point });
+                    continue;
+                }
                 if let Some(h) = wall_hit {
                     impacts.push(Impact::Surface {
                         point: h.point,
@@ -405,7 +446,9 @@ impl Session {
         };
         for impact in impacts {
             let point = match *impact {
-                Impact::Surface { point, .. } | Impact::Player { point, .. } => point,
+                Impact::Surface { point, .. }
+                | Impact::Player { point, .. }
+                | Impact::Target { point } => point,
             };
             if settings.tracer {
                 let mut w = NetworkWriter::new();
@@ -430,6 +473,7 @@ impl Session {
                 Impact::Surface { glass: false, .. } => {
                     payloads.push(decal(settings.bullethole, point, origin));
                 }
+                Impact::Target { .. } => {}
                 Impact::Player {
                     victim,
                     hitbox_index,
@@ -479,6 +523,8 @@ pub(crate) enum Impact {
         hitbox_index: u8,
         bleeds: bool,
     },
+    /// A `ShootingTarget` (`IDestructible`, not a `HitboxIdentity`): a tracer, no decal.
+    Target { point: Vec3 },
 }
 
 /// `ImpactEffectsModule.RpcType`.

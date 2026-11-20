@@ -47,6 +47,10 @@ CHAMBER_SCRIPTS = {
 HAZARD_SPAWNPOINT_SCRIPTS = {"MapGeneration.Distributors.SinkholeSpawnpoint"}
 RAW_COMPONENT_SCRIPTS = set(ITEM_SPAWNPOINT_SCRIPTS) | LOCKER_SCRIPTS | CHAMBER_SCRIPTS | HAZARD_SPAWNPOINT_SCRIPTS
 SCRIPT_CONNECTOR_SETTINGS = "MapGeneration.RoomConnectors.RoomConnectorDistributorSettings"
+SCP079_INTERACTABLE_SCRIPTS = {
+    "PlayerRoles.PlayableScps.Scp079.Cameras.Scp079Camera",
+    "PlayerRoles.PlayableScps.Scp079.Scp079Speaker",
+}
 GENERATOR_KINDS = {
     "MapGeneration.AtlasZoneGenerator": "atlas",
     "MapGeneration.LightContainmentZoneGenerator": "lcz",
@@ -269,6 +273,7 @@ def _room(ex, owner, ref: dict, rooms: dict[str, dict], scenarios: dict[str, dic
         "first_chance_multiplier": tree["FirstChanceMultiplier"],
         "special_room": bool(tree["SpecialRoom"]),
         "holiday_variants": variants,
+        "scp079_interactables": h["scp079_interactables"],
         "identities": h["identities"],
         "connector_spawnpoints": h["connector_spawnpoints"],
         "structure_spawnpoints": h["structure_spawnpoints"],
@@ -301,8 +306,10 @@ def _hierarchy(ex, root_go) -> dict:
     """
     identities, spawnpoints, structure_spawnpoints, nametags = [], [], [], []
     transforms, components = {}, []
+    scp079_interactables = 0
 
     def walk(go, path: str, matrix, rotation, active: bool, blocked_above: bool = False, canvas: bool = False):
+        nonlocal scp079_interactables
         active = active and bool(go.m_IsActive)
         # StaticBaker: the outermost object with an Animator, AutoMoveAndRotate or an
         # IBlockStaticBatching component (outside canvases) is moved out of the room, keeping
@@ -335,7 +342,9 @@ def _hierarchy(ex, root_go) -> dict:
                 continue
             script = ex.script_name(reader)
             local_position = [matrix[0][3], matrix[1][3], matrix[2][3]]
-            if script == "Mirror.NetworkIdentity":
+            if script in SCP079_INTERACTABLE_SCRIPTS and active:
+                scp079_interactables += 1
+            elif script == "Mirror.NetworkIdentity":
                 identities.append({"path": path, "object": go.m_Name, "local_position": local_position,
                                    "local_rotation": rotation, "active_self": bool(go.m_IsActive),
                                    "active": active, "extracted": extracted})
@@ -400,6 +409,7 @@ def _hierarchy(ex, root_go) -> dict:
         "door_nametags": nametags,
         "transforms": transforms,
         "components": components,
+        "scp079_interactables": scp079_interactables,
     }
 
 

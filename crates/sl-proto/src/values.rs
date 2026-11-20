@@ -124,8 +124,17 @@ fn custom(w: &mut NetworkWriter, method: &str, v: Option<&Value>) -> Result<bool
             w.write_i8(int(v) as i8);
         }
         "AdminToys.RoomReaderWriters::WriteRoomIdentifier" => {
-            // MainCoords of the room; a reference has no room in a template.
-            w.write_bytes(&[0, 0, 0]);
+            // `MainCoords` as three sbytes; a template without a room writes 0.
+            match v {
+                Some(Value::Array(coords)) if coords.len() == 3 => {
+                    for coord in coords {
+                        w.write_i8(int(Some(coord)) as i8);
+                    }
+                }
+                _ => {
+                    w.write_bytes(&[0, 0, 0]);
+                }
+            }
         }
         "PlayerRoles.Ragdolls.RagdollDataReaderWriter::WriteRagdollData" => {
             return Err(EncodeError::UnsupportedWriter(method.into()));

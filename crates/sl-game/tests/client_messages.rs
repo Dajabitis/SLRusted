@@ -5,10 +5,12 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use mirror_proto::{NetworkWriter, function_hash, message_id};
+use mirror_proto::{NetworkWriter, function_hash, message_id, unbatch, unpack};
+use sl_game::inventory::{Inventories, ItemData, item};
 use sl_game::nickname::CMD_SET_NICK;
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
+use sl_game::roles::role;
 use sl_game::session::{NickCommand, Session, SessionConfig};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
 use sl_game::waypoints::Waypoints;
@@ -20,6 +22,7 @@ struct Fixture {
     session: Session,
     players: Players,
     world: World,
+    server: MirrorServer,
 }
 
 impl Fixture {
@@ -70,6 +73,7 @@ impl Fixture {
             session,
             players,
             world,
+            server,
         })
     }
 
@@ -150,14 +154,160 @@ fn scp1344_status_messages_are_accepted_and_short_ones_are_not() {
         return;
     };
     // `Inventory.OnLocalClientStarted`: the join-time Idle with serial 0.
-    assert!(f.session.on_scp1344_status(1, &scp1344(0, 0), &f.players));
+    assert!(
+        f.session
+            .on_scp1344_status(1, &scp1344(0, 0), &f.players, &mut f.server, 0.0)
+    );
     // A worn item reporting its state, and an inspect request.
-    assert!(f.session.on_scp1344_status(1, &scp1344(5, 4), &f.players));
-    assert!(f.session.on_scp1344_status(1, &scp1344(0, 8), &f.players));
+    assert!(
+        f.session
+            .on_scp1344_status(1, &scp1344(5, 4), &f.players, &mut f.server, 0.0)
+    );
+    assert!(
+        f.session
+            .on_scp1344_status(1, &scp1344(0, 8), &f.players, &mut f.server, 0.0)
+    );
     // A truncated message would throw in Mirror.
     let short = scp1344(0, 0);
-    assert!(!f.session.on_scp1344_status(1, &short[..2], &f.players));
-    assert!(!f.session.on_scp1344_status(1, &[], &f.players));
+    assert!(
+        !f.session
+            .on_scp1344_status(1, &short[..2], &f.players, &mut f.server, 0.0)
+    );
+    assert!(
+        !f.session
+            .on_scp1344_status(1, &[], &f.players, &mut f.server, 0.0)
+    );
+}
+
+#[test]
+fn scp1344_applies_wearable_status_and_allows_canceling_removal() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let item_path = data.join("world/items.json");
+    if !item_path.exists() {
+        return;
+    }
+    let Some(mut f) = Fixture::new(false) else {
+        return;
+    };
+    let schema = sl_proto::Schema::load(&data.join("schema/schema.json")).unwrap();
+    let templates =
+        sl_proto::Templates::load(&schema, &data.join("world/identities.json")).unwrap();
+    let pickup = templates
+        .prefabs
+        .values()
+        .find(|prefab| prefab.object == "SCP1344Pickup")
+        .unwrap();
+    f.session.set_inventories(Inventories::new(
+        ItemData::parse(&std::fs::read_to_string(item_path).unwrap()).unwrap(),
+    ));
+    f.session
+        .add_pickup_template(item::SCP1344, pickup.clone(), Some(0.4));
+    f.session.on_player_added(1);
+    f.session.force_start(&mut f.world);
+    f.session.set_role(
+        1,
+        role::CLASS_D,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.0,
+        &mut rand::thread_rng(),
+    );
+    let inv = f.session.inventories_mut().unwrap();
+    let serial = inv
+        .give(
+            1,
+            item::SCP1344,
+            1,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            1.0,
+        )
+        .unwrap();
+    assert_eq!(
+        inv.select_serial(1, serial, &f.players, &mut f.world),
+        Some((serial, item::SCP1344))
+    );
+    let step = |f: &mut Fixture, now| {
+        f.session.update(
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            &[(1, "client".to_owned())],
+            now,
+        );
+    };
+    let effect = |f: &Fixture, script: &str| {
+        let handle = f.players.get(1).unwrap();
+        let component = f
+            .players
+            .factory
+            .component_index("PlayerEffectsController")
+            .unwrap();
+        let effects = &f.world.get(handle.net_id).unwrap().components[usize::from(component)]
+            .state()
+            .lists[0];
+        effects.items()[f.players.factory.effect_index(script).unwrap()][0]
+    };
+    let started = [0, serial.to_le_bytes()[0], serial.to_le_bytes()[1]];
+    assert!(f.session.on_usable(1, &started, &mut f.server, 1.1));
+    for at in [1.1, 2.5, 7.6, 7.7] {
+        step(&mut f, at);
+    }
+    assert_eq!(effect(&f, "CustomPlayerEffects.Scp1344"), 1);
+    assert_eq!(effect(&f, "CustomPlayerEffects.Blindness"), 100);
+    f.server.flush(7.7);
+    let mut states = Vec::new();
+    while let Some(transmit) = f.server.poll_transmit() {
+        for packed in unbatch(&transmit.data).unwrap().1 {
+            let (id, bytes) = unpack(packed).unwrap();
+            if id == message_id(sl_game::session::scp1344::STATUS_MESSAGE) {
+                states.push(bytes[2]);
+            }
+        }
+    }
+    assert_eq!(states, [1, 2, 3, 4]);
+    step(&mut f, 8.5);
+    assert_eq!(f.session.inventories().unwrap().current(1), None);
+    assert!(
+        f.session
+            .inventories_mut()
+            .unwrap()
+            .select_serial(1, serial, &f.players, &mut f.world)
+            .is_none()
+    );
+    let [lo, hi] = serial.to_le_bytes();
+    assert!(f.session.on_drop(
+        1,
+        &[lo, hi, 0],
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        8.6
+    ));
+    assert_eq!(effect(&f, "CustomPlayerEffects.Blindness"), 101);
+    assert!(f.session.on_usable(1, &started, &mut f.server, 8.7));
+    step(&mut f, 9.3);
+    assert_eq!(effect(&f, "CustomPlayerEffects.Scp1344"), 1);
+    assert_eq!(f.session.inventories().unwrap().current(1), None);
+    assert!(f.session.on_drop(
+        1,
+        &[lo, hi, 0],
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        9.4
+    ));
+    step(&mut f, 14.6);
+    assert_eq!(effect(&f, "CustomPlayerEffects.Scp1344"), 0);
+    assert_eq!(effect(&f, "CustomPlayerEffects.SeveredEyes"), 1);
+    assert_eq!(effect(&f, "CustomPlayerEffects.Blindness"), 101);
+    assert!(
+        f.world
+            .objects()
+            .any(|(_, object)| object.asset_id == pickup.asset_id)
+    );
 }
 
 #[test]

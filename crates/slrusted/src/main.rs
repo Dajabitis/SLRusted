@@ -566,6 +566,22 @@ fn build_round(
         config.network.slots as usize,
     );
     session.set_tickrate(config.network.tickrate);
+    // At ParentRoomRegistration, the facility's original SCP-079 interactables already own IDs.
+    let scp079_map_count = facility.rooms.iter().try_fold(0u16, |total, room| {
+        total.checked_add(mapgen.room(&room.room).scp079_interactables?)
+    });
+    if scp079_map_count.is_none() {
+        log("WARNING: missing SCP-079 interactable counts (re-run tools/asset-extract colliders)");
+    }
+    let (toys, missing_toys) = session.set_admin_toy_templates(templates, scp079_map_count);
+    if missing_toys.is_empty() {
+        log(format!("{toys} admin toy prefabs"));
+    } else {
+        log(format!(
+            "WARNING: no usable admin toy prefab for {} (re-run tools/asset-extract identities)",
+            missing_toys.join(", ")
+        ));
+    }
     session.configure_waves(
         config.respawning.enabled(),
         config.respawning.primary_sizes(),
@@ -697,6 +713,11 @@ fn build_round(
         }
     }
     session.set_inventories(inventories);
+    if let Err(error) =
+        session.spawn_scp244b(&facility, &mut rand::thread_rng(), world, server, now)
+    {
+        log(format!("SCP-244b spawn: {error}"));
+    }
     log(format!(
         "{} throwable grenades",
         session.set_grenade_templates(templates)
@@ -1212,6 +1233,20 @@ fn run() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 ServerEvent::Message { conn, id, payload }
+                    if id == message_id(sl_game::scp330::SELECT) =>
+                {
+                    if !session.on_candy_selection(
+                        conn,
+                        &payload,
+                        &players,
+                        &mut world,
+                        &mut driver.mirror,
+                        now,
+                    ) {
+                        driver.mirror.disconnect(conn);
+                    }
+                }
+                ServerEvent::Message { conn, id, payload }
                     if id == message_id(sl_game::medicines::STATUS) =>
                 {
                     if !session.on_usable(conn, &payload, &mut driver.mirror, now) {
@@ -1275,12 +1310,10 @@ fn run() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 ServerEvent::Message { conn, id, payload }
-                    if id
-                        == message_id(
-                            "InventorySystem.Items.Usables.Scp1344.Scp1344StatusMessage",
-                        ) =>
+                    if id == message_id(sl_game::session::scp1344::STATUS_MESSAGE) =>
                 {
-                    if !session.on_scp1344_status(conn, &payload, &players) {
+                    if !session.on_scp1344_status(conn, &payload, &players, &mut driver.mirror, now)
+                    {
                         driver.mirror.disconnect(conn);
                     }
                 }
@@ -1428,6 +1461,38 @@ fn run() -> Result<(), Box<dyn Error>> {
                             call.payload[2],
                             call.payload[3],
                         ]);
+                        if session.admin_toy_handles(target) {
+                            let permitted = roles.get(conn).is_some_and(|r| {
+                                sl_admin::PermissionsHandler::is_permitted(
+                                    r.permissions,
+                                    sl_admin::permissions::perm::FACILITY_MANAGEMENT,
+                                )
+                            });
+                            let result = session.interact_admin_toy(
+                                conn,
+                                target,
+                                call.payload[4],
+                                permitted,
+                                &players,
+                                &mut world,
+                                &mut driver.mirror,
+                                now,
+                            );
+                            log(format!("connection {conn}: toy interaction {result:?}"));
+                            continue;
+                        }
+                        if session.candy_bowl_handles(target) {
+                            session.interact_candy_bowl(
+                                conn,
+                                target,
+                                call.payload[4],
+                                &players,
+                                &mut world,
+                                &mut driver.mirror,
+                                now,
+                            );
+                            continue;
+                        }
                         if session.generator_handles(target) {
                             let result = session.interact_generator(
                                 conn,
@@ -1498,6 +1563,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 {
                     let own = players.get(conn).is_some_and(|h| h.net_id == call.net_id);
                     if own
+                        && !session.has_severed_hands(conn)
                         && let Some(inventories) = session.inventories_mut()
                         && let Some((serial, item)) =
                             inventories.select(conn, &call.payload, &players, &mut world)
@@ -1790,6 +1856,9 @@ fn run() -> Result<(), Box<dyn Error>> {
                     session.flush_door_ops(&mut world, &mut doors);
                 }
             }
+        }
+        for (admin, text) in session.take_admin_toy_console(&players) {
+            auth.console(&mut driver.mirror, admin, &text, "green", now);
         }
         // What the commands asked for.
         for (text, color) in std::mem::take(&mut requests.logs) {

@@ -210,6 +210,9 @@ pub struct ComponentState {
     pub last_sync_time: f64,
     pub sync_vars: SyncVars,
     pub lists: Vec<SyncList>,
+    /// Bytes a class's own `OnSerialize` appends after `base.OnSerialize` in the initial state
+    /// only (e.g. `AdminToyBase`'s parent id, `WaypointToy`'s waypoint id).
+    pub initial_tail: Vec<u8>,
 }
 
 impl ComponentState {
@@ -256,6 +259,9 @@ impl ComponentState {
             }
         }
         self.sync_vars.serialize(w, initial);
+        if initial {
+            w.write_bytes(&self.initial_tail);
+        }
     }
 }
 

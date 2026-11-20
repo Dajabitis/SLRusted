@@ -101,6 +101,8 @@ impl Session {
             }
             self.reset_medicine(target, players, world, server, now);
             self.searches.cancel(target, world, server, now);
+            self.admin_toys.cancel(target, world, server, now);
+            self.cancel_candy_use(target);
             self.drop_items_at(
                 target,
                 self.position_of(target),

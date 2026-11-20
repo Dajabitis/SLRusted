@@ -30,7 +30,7 @@ use crate::firearms::{
     ATTACHMENT_CODE, ATTACHMENT_CODE_PACK, ATTACHMENTS_PREFERENCE, AUTOSYNC_MESSAGE,
 };
 use crate::fpc::{FPC_FROM_CLIENT, FPC_POSITION, FpcState, SyncData, write_positions};
-use crate::geometry::{Bounds, Camera, Vec3, add, scale, sqr_distance, sub};
+use crate::geometry::{Bounds, Camera, Vec3, add, euler, scale, sqr_distance, sub};
 use crate::grenades::Grenades;
 use crate::inventory::Inventories;
 use crate::lockers::{LockerInteraction, Lockers};
@@ -60,9 +60,6 @@ use crate::waypoints::Waypoints;
 
 const SPAWN_PREFERENCES: &str = "PlayerRoles.RoleAssign.ScpSpawnPreferences+SpawnPreferences";
 const NICKNAME: &str = "NicknameSync";
-/// `Scp1344Status.Idle` and `Scp1344Status.Inspecting`.
-const SCP1344_IDLE: u8 = 0;
-const SCP1344_INSPECTING: u8 = 8;
 const RPC_ROUND_STARTED: &str = "System.Void CharacterClassManager::RpcRoundStarted()";
 const ROUND_START: &str = "GameCore.RoundStart";
 const CLASS_MANAGER: &str = "CharacterClassManager";
@@ -72,6 +69,13 @@ const POSITION_OVERRIDE: &str =
 const GRAVITY_MESSAGE: &str = "PlayerRoles.FirstPersonControl.SyncedGravityMessages+GravityMessage";
 /// How long positions are kept for backtracking (`FpcBacktracker`).
 const HISTORY_SECONDS: f64 = 1.0;
+
+#[derive(Clone, Copy)]
+enum PickupSpawnState {
+    Default,
+    Candy(crate::scp330::Candy),
+    DeployedJar,
+}
 
 pub mod admin;
 pub mod cola;
@@ -89,9 +93,12 @@ mod movement;
 mod objectives;
 mod pocket_dimension;
 mod scp021_j;
+pub mod scp1344;
 mod scp1509;
 mod scp1853;
+mod scp244;
 mod scp268;
+mod scp330;
 mod scp914;
 mod scp_throwables;
 pub mod spectating;
@@ -219,6 +226,10 @@ pub struct Session {
     /// Inventories, when item data is available.
     pub(crate) inventories: Option<Inventories>,
     pub(crate) searches: crate::pickups::Searches,
+    /// The admin toys (`spawntoy`): their prefabs, searches and target damage reports.
+    pub(crate) admin_toys: crate::admin_toys::AdminToys,
+    candy: scp330::State,
+    cold: HashMap<ConnectionId, scp244::Cold>,
     physics_updates: Vec<(u32, Motion)>,
     generators: crate::generators::Generators,
     pub(crate) medicines: crate::medicines::Medicines,
@@ -251,6 +262,7 @@ pub struct Session {
     vc_privacy: HashMap<ConnectionId, u8>,
     /// `Scp1344NetworkHandler.AlreadySyncedJoinNetIds`.
     scp1344_synced: std::collections::HashSet<u32>,
+    scp1344: scp1344::State,
     /// `AdminFlagsStat.Flags`.
     admin_flags: HashMap<ConnectionId, u8>,
     /// `VoiceChatMutes.Flags`.
@@ -376,7 +388,10 @@ impl Session {
             last_update: None,
             simulation_now: 0.0,
             inventories: None,
-            searches: crate::pickups::Searches::with_schema(schema),
+            searches: crate::pickups::Searches::with_schema(schema.clone()),
+            admin_toys: crate::admin_toys::AdminToys::with_schema(schema),
+            candy: Default::default(),
+            cold: HashMap::new(),
             physics_updates: Vec::new(),
             generators: crate::generators::Generators::default(),
             medicines: Default::default(),
@@ -399,6 +414,7 @@ impl Session {
             nicknames: HashMap::new(),
             vc_privacy: HashMap::new(),
             scp1344_synced: std::collections::HashSet::new(),
+            scp1344: Default::default(),
             admin_flags: HashMap::new(),
             mute_flags: HashMap::new(),
             noclip_permitted: Default::default(),
@@ -588,6 +604,9 @@ impl Session {
 
     /// An `AutosyncMessage` from a client (its items' subcomponents).
     pub fn on_autosync(&mut self, conn: ConnectionId, payload: &[u8], now: f64) -> bool {
+        if self.has_severed_hands(conn) {
+            return crate::firearms::read_autosync(payload).is_ok();
+        }
         let ctx = self.firearm_owner_context(conn);
         match &mut self.inventories {
             Some(inv) => inv
@@ -624,6 +643,7 @@ impl Session {
     pub fn can_interact(&self, conn: ConnectionId) -> bool {
         self.roles.get(&conn).is_some_and(|r| r.is_alive())
             && (self.config.allow_disarmed_interaction || !self.is_disarmed(conn))
+            && !self.has_severed_hands(conn)
     }
 
     pub fn elevator_interact(
@@ -745,35 +765,6 @@ impl Session {
         self.vc_privacy.get(&conn).copied()
     }
 
-    /// `Scp1344NetworkHandler.ServerProcessStatusMessage`. SCP-1344 items have no
-    /// `Scp1344Item.Status` in this server, so both branches have nothing to send; the payload
-    /// is still parsed and the join-time sync is remembered, like the original.
-    pub fn on_scp1344_status(
-        &mut self,
-        conn: ConnectionId,
-        payload: &[u8],
-        players: &Players,
-    ) -> bool {
-        let mut reader = NetworkReader::new(payload);
-        let (Ok(serial), Ok(state)) = (reader.read_u16(), reader.read_u8()) else {
-            return false;
-        };
-        // `ReferenceHub.TryGetHubNetID`: an unknown connection is ignored.
-        let Some(handle) = players.get(conn) else {
-            return true;
-        };
-        if state == SCP1344_IDLE {
-            // `SyncAllInstances`: only worn, non-idle SCP-1344 items are sent, and the game
-            // has one chance per hub net id.
-            if serial == 0 {
-                self.scp1344_synced.insert(handle.net_id);
-            }
-        } else if state == SCP1344_INSPECTING {
-            // `TryInspect`: only a worn SCP-1344 with `AllowInspect` answers with its serial.
-        }
-        true
-    }
-
     /// `NicknameSync.UserCode_CmdSetNick__String`. Returns `None` when the payload does not
     /// deserialize, which disconnects the caller in Mirror.
     pub fn on_set_nick(
@@ -889,6 +880,8 @@ impl Session {
     /// Enables inventories: role changes grant loadouts.
     pub fn set_inventories(&mut self, inventories: Inventories) {
         self.medicines.configs = inventories.medicine_configs();
+        self.searches
+            .set_jar_settings(inventories.jar_settings().clone());
         self.scp1576.configure(inventories.scp1576_use_time());
         let (use_time, cancel_time) = inventories.scp268_times();
         self.scp268.configure(use_time, cancel_time);
@@ -921,6 +914,17 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> Result<u32, String> {
+        self.place_pickup_with_state(pickup, PickupSpawnState::Default, world, server, now)
+    }
+
+    fn place_pickup_with_state(
+        &mut self,
+        pickup: &sl_mapgen::pickups::SpawnedPickup,
+        state: PickupSpawnState,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Result<u32, String> {
         let (template, _) = self
             .searches
             .template(pickup.item_type)
@@ -939,8 +943,33 @@ impl Session {
         .map_err(|e| e.to_string())?;
         inv.apply_pickup_state(&self.schema, &template, &mut object, serial)
             .map_err(|e| e.to_string())?;
+        let sync = match state {
+            PickupSpawnState::Default => None,
+            PickupSpawnState::Candy(candy) => {
+                Some((crate::scp330::PICKUP, "ExposedCandy", candy as u8))
+            }
+            PickupSpawnState::DeployedJar => Some((
+                crate::scp244::PICKUP,
+                "_syncState",
+                crate::scp244::State::Active as u8,
+            )),
+        };
+        if let Some((script, field, value)) = sync {
+            set_sync_var(
+                &self.schema,
+                &template,
+                &mut object,
+                script,
+                field,
+                json!(value),
+            )
+            .map_err(|e| e.to_string())?;
+        }
         let net_id = world.spawn(server, object, None, now);
         self.searches.register(world, net_id, &template);
+        if let PickupSpawnState::Candy(candy) = state {
+            self.searches.set_pickup_candies(net_id, vec![candy]);
+        }
         if let Some(code) = inv.firearms.attachment_code(serial) {
             self.searches.set_attachment_code(net_id, code);
         }
@@ -1043,6 +1072,18 @@ impl Session {
             return true;
         };
         if !crate::roles::is_human(role.role) || !role.position.iter().all(|v| v.is_finite()) {
+            return true;
+        }
+        if self.start_visor_drop(conn, serial, players, world, server, now) {
+            return true;
+        }
+        if self
+            .inventories
+            .as_ref()
+            .and_then(|inv| inv.item_by_serial(conn, serial))
+            .is_some_and(crate::scp244::is_jar)
+        {
+            self.drop_jar(conn, serial, false, players, world, server, now);
             return true;
         }
         if self
@@ -1161,23 +1202,198 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> bool {
+        use crate::pickups::SearchMessage;
+
+        let Some(message) = SearchMessage::read(id, payload) else {
+            return false;
+        };
+        let (request_id, target) = match message {
+            SearchMessage::Request { id, target } => (id, target),
+            SearchMessage::Abort(id) => {
+                // One `SearchSessionPipe` per player: the abort names the active search, whichever
+                // completor owns it.
+                if self.searches.active_id(conn) == Some(id) {
+                    self.searches.cancel(conn, world, server, now);
+                } else {
+                    self.admin_toys
+                        .on_invalidation(conn, id, world, server, now);
+                }
+                return true;
+            }
+        };
+        if self.is_disarmed(conn) || self.has_severed_hands(conn) {
+            self.searches.cancel(conn, world, server, now);
+            self.admin_toys.cancel(conn, world, server, now);
+            SearchMessage::invalidate(server, conn, request_id, now);
+            return true;
+        }
+        if self.admin_toys.is_searchable_toy(target) {
+            if self
+                .admin_toys
+                .start_search(conn, request_id, target, &self.roles, server, now)
+            {
+                self.searches.cancel(conn, world, server, now);
+            }
+            return true;
+        }
         let Some(inv) = &self.inventories else {
+            SearchMessage::invalidate(server, conn, request_id, now);
             return true;
         };
         let search_mult =
             crate::scp1853::search_time_multiplier(self.effects.intensity(conn, Status::Scp1853));
-        self.searches.on_message_with_modifiers(
+        let (cold_multiplier, cold_addition) = self.cold_search_modifiers(conn);
+        if self.searches.start_search(
             conn,
-            id,
-            payload,
-            self.is_disarmed(conn),
-            search_mult,
+            request_id,
+            target,
+            false,
+            search_mult * cold_multiplier,
+            cold_addition,
             &self.roles,
             inv,
             world,
             server,
             now,
+        ) {
+            self.admin_toys.cancel(conn, world, server, now);
+        }
+        true
+    }
+
+    /// `AdminToyBase` prefabs: `spawntoy` can place them once loaded.
+    pub fn set_admin_toy_templates(
+        &mut self,
+        templates: &sl_proto::Templates,
+        scp079_map_count: Option<u16>,
+    ) -> (usize, Vec<String>) {
+        self.admin_toys.set_camera_map_count(scp079_map_count);
+        self.admin_toys.load(templates)
+    }
+
+    /// Every available toy's `CommandName`, in `spawntoy`'s order.
+    pub fn admin_toy_commands(&self) -> Vec<&str> {
+        self.admin_toys.commands()
+    }
+
+    pub fn admin_toy_kind(&self, name: &str) -> Option<crate::admin_toys::ToyKind> {
+        self.admin_toys.kind_for_command(name)
+    }
+
+    /// `Instantiate` + `OnSpawned` of a toy, posed by the spawning admin.
+    pub fn spawn_admin_toy(
+        &mut self,
+        admin: ConnectionId,
+        kind: crate::admin_toys::ToyKind,
+        args: &[&str],
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Result<u32, crate::admin_toys::ToyError> {
+        let state = self.roles.get(&admin).copied().unwrap_or_default();
+        let camera = self.camera(admin, &state);
+        let pose = crate::admin_toys::Pose {
+            camera: camera.position,
+            camera_rotation: euler(-camera.pitch, camera.yaw, 0.0),
+            feet: state.position,
+            yaw: camera.yaw,
+            fpc: self.fpc.contains_key(&admin),
+            room: self
+                .rooms
+                .main_coords(camera.position, self.physics.as_ref()),
+        };
+        self.admin_toys.spawn(
+            kind,
+            admin,
+            args,
+            pose,
+            self.physics.as_ref(),
+            world,
+            &mut self.waypoints,
+            server,
+            now,
         )
+    }
+
+    /// The `CommandName` of a spawned toy.
+    pub fn admin_toy_name(&self, net_id: u32) -> Option<String> {
+        self.admin_toys.command_of(net_id).map(str::to_owned)
+    }
+
+    pub fn admin_toy_handles(&self, net_id: u32) -> bool {
+        self.admin_toys.contains(net_id)
+    }
+
+    /// `InteractionCoordinator.CmdServerInteract` routed to a toy.
+    #[allow(clippy::too_many_arguments)]
+    pub fn interact_admin_toy(
+        &mut self,
+        conn: ConnectionId,
+        net_id: u32,
+        collider_id: u8,
+        permitted: bool,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<crate::admin_toys::Interact> {
+        if !self.can_interact(conn) || !self.fpc.contains_key(&conn) {
+            return None;
+        }
+        let state = self.roles.get(&conn).copied()?;
+        if !self
+            .admin_toys
+            .in_interact_range(net_id, collider_id, state.position)
+        {
+            return None;
+        }
+        // `StandardDistanceVerification`'s `_cancel268`.
+        self.effects
+            .disable(conn, crate::effects::Effect::Invisible, players, world);
+        Some(self.admin_toys.interact(
+            conn,
+            net_id,
+            collider_id,
+            permitted,
+            world,
+            &mut self.waypoints,
+            server,
+            now,
+        ))
+    }
+
+    /// `NetworkServer.Destroy` of a toy; the toy's `CommandName`.
+    pub fn destroy_admin_toy(
+        &mut self,
+        net_id: u32,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<String> {
+        self.admin_toys
+            .destroy(net_id, world, &mut self.waypoints, server, now)
+    }
+
+    /// The lines the toys sent to their spawner's game console, as `(admin, text)`.
+    pub fn take_admin_toy_console(&mut self, players: &Players) -> Vec<(ConnectionId, String)> {
+        let events = self.admin_toys.take_events();
+        let mut lines = Vec::new();
+        for event in events {
+            if players.get(event.admin).is_none() {
+                continue;
+            }
+            let Some(actor) = players.get(event.actor) else {
+                continue;
+            };
+            lines.push((
+                event.admin,
+                format!(
+                    "ReferenceHub (Name='Player(Clone)', NetID='{}', PlayerID='{}') triggered {}",
+                    actor.net_id, actor.player_id, event.suffix
+                ),
+            ));
+        }
+        lines
     }
 
     pub fn on_drop_ammo(
@@ -1433,6 +1649,14 @@ impl Session {
             return true;
         }
         let held = self.inventories.as_ref().and_then(|i| i.current(conn));
+        if self.has_severed_hands(conn)
+            || held.is_some_and(|(_, item)| item == crate::inventory::item::SCP330)
+        {
+            return payload.len() == 3 && payload[0] <= 1;
+        }
+        if held.is_some_and(|(_, item)| item == crate::inventory::item::SCP1344) {
+            return self.on_visor_use(conn, payload, server, now);
+        }
         if held.is_some_and(|(_, item)| item == crate::inventory::item::SCP1576) {
             return match self.scp1576.request(conn, payload, held, now) {
                 Ok(None) => true,
@@ -1584,7 +1808,17 @@ impl Session {
                 }
                 Event::Heal(c, hp) => Some((c, hp)),
                 Event::Consume(c, s) => {
-                    if let Some(inv) = &mut self.inventories {
+                    if self
+                        .inventories
+                        .as_ref()
+                        .and_then(|inv| inv.item_by_serial(c, s))
+                        .is_some_and(crate::scp244::is_jar)
+                    {
+                        if let Some(inv) = self.inventories.as_mut() {
+                            inv.use_lock(s, None);
+                        }
+                        self.drop_jar(c, s, true, players, world, server, now);
+                    } else if let Some(inv) = &mut self.inventories {
                         inv.consume(c, s, players, world, server, now);
                     }
                     None
@@ -1808,6 +2042,13 @@ impl Session {
         }
         self.disarming.forget(conn);
         self.searches.forget(conn);
+        self.admin_toys.forget(conn);
+        self.reset_candy(conn);
+        self.cold.remove(&conn);
+        self.forget_visor(conn);
+        if let Some(net_id) = net_id {
+            self.scp1344_synced.remove(&net_id);
+        }
         self.medicines.reset(conn);
         self.scp1576.reset(conn);
         self.scp268.reset(conn);
@@ -2322,6 +2563,8 @@ impl Session {
                 Status::Poisoned => {
                     self.on_poisoned_tick(conn, ticks, players, world, server, now);
                 }
+                Status::SeveredHands => self.severed_hands_tick(conn, players, world, server, now),
+                Status::SeveredEyes => self.severed_eyes_tick(conn, players, world, server, now),
                 Status::Bleeding => {
                     // `Bleeding.OnTick`: `damagePerTick` scaled by RainbowTaste, halved and
                     // clamped for the next tick.
@@ -2422,6 +2665,7 @@ impl Session {
                 firearm_contexts.get(&c).copied().unwrap_or_default()
             });
         }
+        self.admin_toys.update(&self.roles, world, server, now);
         for net_id in self.searches.take_collected_pickups() {
             self.lockers.forget_pickup_in_world(world, net_id);
         }
@@ -2442,6 +2686,9 @@ impl Session {
         );
         self.update_scp1576(players, world, server, now, simulation_now);
         self.update_scp268(players, world, server, now);
+        self.update_candy(players, world, server, now);
+        self.update_visor(players, world, server, now);
+        self.update_cold(players, world, server, now, simulation_dt as f32);
         self.update_cola(players, world, server, now, simulation_now);
         self.update_scp1853(players, world, simulation_now, simulation_dt as f32);
         logs.extend(self.update_microhid(players, world, server, now, simulation_dt as f32));
@@ -2680,6 +2927,10 @@ impl Session {
         self.facility.forget(conn);
         self.disarming.release(conn);
         self.searches.cancel(conn, world, server, now);
+        self.admin_toys.cancel(conn, world, server, now);
+        self.reset_candy(conn);
+        self.reset_visor(conn, server, now);
+        self.cold.remove(&conn);
         self.reset_medicine(conn, players, world, server, now);
         self.reset_scp1576(conn, players, world, server, now);
         self.reset_scp268(conn, players, world, server, now);
@@ -3138,6 +3389,21 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> bool {
+        self.kill_with_drops(victim, kill, players, world, server, now, true)
+    }
+
+    /// `IDeathRagdollModifier` and `IDeathInventoryModifier` can suppress drops.
+    #[allow(clippy::too_many_arguments)]
+    fn kill_with_drops(
+        &mut self,
+        victim: ConnectionId,
+        kill: &DamageHandler,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+        leave_drops: bool,
+    ) -> bool {
         let (Some(state), Some(handle)) = (self.roles.get(&victim).copied(), players.get(victim))
         else {
             return false;
@@ -3197,15 +3463,19 @@ impl Session {
             }),
             velocity: self.velocity(victim),
         };
-        if let Some(net_id) = self
-            .ragdolls
-            .spawn(world, server, &self.waypoints, &dead, kill, now)
+        if leave_drops
+            && let Some(net_id) =
+                self.ragdolls
+                    .spawn(world, server, &self.waypoints, &dead, kill, now)
         {
             self.ragdolls_alive.push((net_id, now));
         }
         self.reset_medicine(victim, players, world, server, now);
         self.reset_scp1576(victim, players, world, server, now);
-        if let Some(inv) = &mut self.inventories
+        self.reset_candy(victim);
+        self.reset_visor(victim, server, now);
+        if leave_drops
+            && let Some(inv) = &mut self.inventories
             && state.position.iter().all(|v| v.is_finite())
         {
             let position = add(state.position, [0.0, 0.25, 0.0]);
@@ -3224,7 +3494,9 @@ impl Session {
                 );
             }
         }
-        self.drop_items_at(victim, state.position, players, world, server, now);
+        if leave_drops {
+            self.drop_items_at(victim, state.position, players, world, server, now);
+        }
         let mut screen = NetworkWriter::new();
         kill.write_death_screen(&mut screen, dead.velocity);
         self.death_screens.insert(victim, screen.into_bytes());

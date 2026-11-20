@@ -53,10 +53,14 @@ pub(crate) enum Effect {
     DamageReduction,
     /// `Bleeding`: ticking damage that halves with every tick.
     Bleeding,
+    SeveredHands,
+    Blindness,
+    SeveredEyes,
+    Hypothermia,
 }
 
 /// `PlayerEffectsController.AllEffects`, the order `TryGetEffect` searches.
-pub(crate) const ALL: [Effect; 26] = [
+pub(crate) const ALL: [Effect; 30] = [
     Effect::Invigorated,
     Effect::Burned,
     Effect::Concussed,
@@ -83,6 +87,10 @@ pub(crate) const ALL: [Effect; 26] = [
     Effect::BodyshotReduction,
     Effect::DamageReduction,
     Effect::Bleeding,
+    Effect::SeveredHands,
+    Effect::Blindness,
+    Effect::SeveredEyes,
+    Effect::Hypothermia,
 ];
 
 /// `Bleeding.maxDamage`, the `damagePerTick` a freshly enabled effect starts from.
@@ -120,6 +128,10 @@ impl Effect {
             Self::BodyshotReduction => "BodyshotReduction",
             Self::DamageReduction => "DamageReduction",
             Self::Bleeding => "Bleeding",
+            Self::SeveredHands => "SeveredHands",
+            Self::Blindness => "Blindness",
+            Self::SeveredEyes => "SeveredEyes",
+            Self::Hypothermia => "Hypothermia",
         }
     }
 
@@ -151,6 +163,10 @@ impl Effect {
             Self::BodyshotReduction => "CustomPlayerEffects.BodyshotReduction",
             Self::DamageReduction => "CustomPlayerEffects.DamageReduction",
             Self::Bleeding => "CustomPlayerEffects.Bleeding",
+            Self::SeveredHands => "CustomPlayerEffects.SeveredHands",
+            Self::Blindness => "CustomPlayerEffects.Blindness",
+            Self::SeveredEyes => "CustomPlayerEffects.SeveredEyes",
+            Self::Hypothermia => crate::scp244::HYPOTHERMIA,
         }
     }
 
@@ -245,6 +261,31 @@ pub(crate) struct Effects {
 }
 
 impl Effects {
+    pub(crate) fn is_indefinite(&self, conn: ConnectionId, effect: Effect) -> bool {
+        self.expires.get(&(conn, effect)) == Some(&f64::INFINITY)
+    }
+
+    /// `StatusEffectBase.ServerChangeDuration(addDuration: true)` with the requested intensity.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn extend_state(
+        &mut self,
+        conn: ConnectionId,
+        effect: Effect,
+        intensity: u8,
+        duration: f32,
+        now: f64,
+        players: &Players,
+        world: &mut World,
+    ) {
+        let expires = self.expires.get(&(conn, effect)).copied().unwrap_or(now);
+        let duration = if expires.is_infinite() {
+            0.0
+        } else {
+            (expires - now).max(0.0) as f32 + duration
+        };
+        self.set_state(conn, effect, intensity, duration, now, players, world);
+    }
+
     pub(crate) fn enable(
         &mut self,
         conn: ConnectionId,
@@ -254,7 +295,10 @@ impl Effects {
         players: &Players,
         world: &mut World,
     ) {
-        if !duration.is_finite() || duration <= 0.0 {
+        if !duration.is_finite()
+            || duration <= 0.0
+            || (effect == Effect::Flashed && self.active(conn, Effect::Blindness, now))
+        {
             return;
         }
         let expires = self.expires.entry((conn, effect)).or_insert(now);
@@ -352,6 +396,9 @@ impl Effects {
     ) {
         if intensity == 0 {
             self.disable(conn, effect, players, world);
+            return;
+        }
+        if effect == Effect::Flashed && self.active(conn, Effect::Blindness, now) {
             return;
         }
         let expires = if duration > 0.0 {
@@ -518,6 +565,11 @@ impl Effects {
         // effect (it returns false), the medkit heals it away.
         if item == item::SCP500 && self.expires.contains_key(&(conn, Effect::Bleeding)) {
             self.bleed_damage.insert(conn, BLEED_MIN_DAMAGE);
+        }
+        // `Blindness.OnHeal` reduces a healable intensity to its minimum.
+        if item == item::SCP500 && (16..=100).contains(&self.intensity(conn, Effect::Blindness)) {
+            self.intensities.insert((conn, Effect::Blindness), 15);
+            Self::sync(conn, Effect::Blindness, 15, players, world);
         }
         self.expires.retain(|&(owner, effect), _| {
             if owner != conn || !effect.heals_with(item) {

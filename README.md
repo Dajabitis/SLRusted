@@ -129,8 +129,17 @@ active attachments, and human Hume Shield providers (SCP-127, SCP-1509) sync `Hu
 stops at walls, doors and windows; impact effects cover tracers, bullet holes, glass cracks and
 blood. Only the automatic action is implemented: the revolver, shotgun, Disruptor and SCP-127
 have their templates, per-serial state and command routing, but their fire, reload and effect
-handlers are still empty, so they can be given and picked up yet do not act. Micro HID, Jailbird,
-SCP-1509, SCP-018, SCP-2176 and SCP-1853's danger stacks are scaffolded the same way.
+handlers are still empty, so they can be given and picked up yet do not act. Micro HID, Jailbird
+and SCP-1509 have the same scaffolding. SCP-018 and SCP-2176 have server-side collision and
+detonation, and SCP-1853 applies danger stacks, Poisoned and modifier effects.
+
+SCP-330 supports the bowl, individual candy selection, transfers, eating and common candy
+effects. `addcandy <player> <color>` grants a specific candy. SCP-1344 supports wearing,
+inspection and timed removal. SCP-244 supports deploying, retrieving and breaking jars, with
+fog growth and Hypothermia exposure, damage and movement/search penalties. Regenerate
+`data/world/items.json` and `data/world/identities.json` with the `items` and `identities`
+extractor modes. [Item details and remaining mechanics](docs/items.md).
+
 Breakable windows now take damage: bullets (scaled by distance like any destructible) and HE
 blasts set their `IsBroken` SyncVar and disable their collider group, and an SCP's damage is
 refused when `_preventScpDamage` is set. HE blasts also damage doors by `_doorDamageOverDistance`
@@ -175,9 +184,9 @@ HE and flashbangs use the server-timed pin, weak/full throw and cancel protocol.
 Rapier world handles their contacts, bounce and rotation, with CCD enabled for fast throws.
 The server replicates the projectile pose and fuse. HE damage checks cover, breaks windows,
 damages doors and applies impulses to exposed rigid bodies in the extracted detection mask.
-Older collider exports keep the legacy grenade flight path. SCP-018's module switch and
-SCP-2176's collision-driven gameplay remain incomplete. Per-item PhysX trajectories and
-pickup/throw behavior in the graphical client still need acceptance testing.
+Older collider exports keep the legacy grenade flight path. SCP-018's client physics-module
+switch remains open. Per-item PhysX trajectories and pickup/throw behavior in the graphical
+client still need acceptance testing.
 Supported firearms keep one state by serial on the ground and in inventories: attachment code,
 magazine, chambered rounds and action flags. Pickup does not refill or recreate the weapon;
 late joiners receive the same state for ground and owned firearms. Map firearms start with a
@@ -233,7 +242,8 @@ the scene, with cancellation cooldown, the final ten-second cutoff, subtitles, d
 blast doors, detonation damage and the shake RPC. Surface players survive except inside an
 elevator cabin; the round summary includes warhead kills. Detonation disables decontamination
 and resets all four reinforcement timers to 210 seconds. The `[warhead]` settings also support
-automatic start and locking. Deadman Switch now uses exhausted wave tokens, its extracted scenario, native SCP healing and late-join state sync. SCP-244 destruction remains unported.
+automatic start and locking. Deadman Switch uses exhausted wave tokens, its extracted scenario,
+native SCP healing and late-join state sync. Detonation removes spawned SCP-244 pickups.
 Generators now unlock, open, start, stop, decay progress and engage using the prefab timings.
 Engagement grants its original activating faction an objective reward while SCP-079 exists.
 SCP-079 recontainment, its announcements and the three-generator overcharge sequence remain unported.
@@ -242,7 +252,7 @@ Not yet: SCP-079 control of airlock lockdown and door destruction, specialized S
 physics, the Halloween lantern in lockers, spawns for SCP-079 cameras and pocket dimension
 escapes, workstation behaviour, the other SCPs' abilities, SCP-079 control and SCP voice
 abilities, the actions of the revolver, shotgun, Particle Disruptor and SCP-127, Micro HID,
-Jailbird, SCP-1509 and SCP-018/SCP-2176, and other interactables.
+Jailbird, SCP-1509 and other interactables.
 See [item implementation status](docs/items.md) for the working and unfinished item mechanics.
 
 `forceclass` also supports all NTF and Chaos human roles (names or numeric IDs):
@@ -339,7 +349,8 @@ Remote Admin commands: `ban`, `offlineban` (`oban`), `unban`, `mute`, `unmute`, 
 `wiki`, `deadmanswitch` (`dms`: `force`, `get`, `set`, `toggle`), `pddebug`, `cleanup`
 (`blood`, `bulletholes`, `corpses`, `items`), `playerinventory` (`pinv`), `forceequip`,
 `removeitem`, `pocketdimension` (`pd`), `broadcast`, `playerbroadcast`, `clearbroadcasts`,
-`open`, `close`, `lock`, `unlock`, `doorslist`, `doortp`,
+`open`, `close`, `lock`, `unlock`, `doorslist`, `doortp`, `spawntoy`, `destroytoy`,
+`addcandy` (`candy`, `trickortreat`),
 `wave spawn`, `help`, `players`, `perm`, `hidetag`, `showtag`, `globaltag`, `nextround`,
 `restartnextround`, `stopnextround` (with a redirect port), `softrestart`, `quit`, `uptime`,
 `tps`, `buildinfo`, `config reload`, `srvcfg`, `contact`, `echo`, `noop`, `hello`. Server
@@ -347,6 +358,13 @@ console only: `seed`, `itemlist`, `rolelist`, `idle`, `args`, `roundrestart`, `g
 SLRusted's `tp <player id> <x> <y> <z>` and `decontime <offset seconds>` (the LCZ countdown offset).
 Game console (`.` in the client): `help`, `groups`, `hidetag`, `showtag`, `globaltag`,
 `srvcfg`, `contact`, `overwatch`.
+
+`spawntoy list` lists the available toys. Use `spawntoy <type> [args]` in the Remote Admin
+panel to place one and `destroytoy <netId>` to remove it. Both commands require Facility
+Management. The server handles shooting-target buttons and hit reports, invisible interactions
+and timed searches, and waypoint-relative positions. Regenerate `data/world/identities.json`
+and `data/world/mapgen.json` with the asset extractor's `identities` and `colliders` modes for
+the toy prefab settings and SCP-079 camera IDs.
 
 Password login: set `override_password` in `config_remoteadmin.txt` (at least 8 characters,
 mixed case, with a digit or symbol, as the game requires; the console says why a password is
@@ -360,7 +378,8 @@ Under LocalAdmin the server talks the TcpConsole protocol (`-console<port>`, `-p
 `-heartbeat`, `-appdatapath`), so `LocalAdmin.exe` can start it in place of `SCPSL.exe`.
 
 Not yet: the CASSIE word list and custom announcements, effects, disarm/release, destroying and
-repairing doors, lockdown, elevators, `raconfig`, dummies and toys,
+repairing doors, lockdown, elevators, `raconfig`, dummies, server-side collision for decorative
+toys, SpeakerToy playback, and SCP-079 control of toy cameras,
 loadouts (`giveloadout`) and custom keycards, `enkey`, `rcon`, `wave list/set/pause/debug` and
 forced wave spawns, the Query server (protocol in `sl-console`, not wired to commands), global
 badges and bans, config sharing, and the game's `config_gameplay.txt` (settings are in
@@ -473,10 +492,8 @@ Coffee has no active prefab in the current extracted map; its interaction is cov
 original test fixture. FacilitySoundtrack and AnnouncementSource mix/play audio on clients;
 their server inputs still require the remaining event integrations.
 
-Door health, ignored damage sources, destruction/repair SyncVars, the `LOCKDOWN_2176` lock and
-collision changes are implemented as server APIs; breakable windows have the same kind of API
-(status SyncVar and collider groups). Firearm/explosion damage routing to these APIs, including
-windows, remains pending.
+Doors synchronize damage, repair and `LOCKDOWN_2176`. Windows synchronize breakage and disable
+their collider group. Blasts damage both, and bullets also damage windows.
 Warhead detonation now removes SCP-244a/b pickups and cancels their active searches.
 
 SCP-914 currently has controls, cycle timing, door/sound events, player transport and basic

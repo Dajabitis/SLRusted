@@ -10,6 +10,7 @@ pub mod facility;
 pub mod gameplay;
 pub mod players;
 pub mod shared;
+pub mod toys;
 
 use super::command::{CommandDef, Registry};
 
@@ -244,6 +245,7 @@ pub fn all() -> Vec<Entry> {
     out.extend(players::commands());
     out.extend(gameplay::commands());
     out.extend(facility::commands());
+    out.extend(toys::commands());
     out
 }
 

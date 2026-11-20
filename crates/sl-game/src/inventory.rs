@@ -23,6 +23,7 @@ use crate::microhid::{MicroHidTemplate, MicroHids};
 use crate::motor::MobilityModifiers;
 use crate::players::Players;
 use crate::roles::role;
+use crate::scp330::{Candy, MAX_CANDIES};
 use crate::scp1509::{Scp1509Template, Scp1509s};
 
 const INVENTORY: &str = "InventorySystem.Inventory";
@@ -363,6 +364,11 @@ pub struct ItemData {
     /// `Scp268.UseTime` and `Scp268.MaxCancellableTime` from the item template.
     pub scp268_use_time: f64,
     pub scp268_cancel_time: f64,
+    /// `Scp330Bag.UseTime` from the item template.
+    pub scp330_use_time: Option<f64>,
+    /// `Scp1344Item.UseTime` from the item template.
+    pub scp1344_use_time: Option<f64>,
+    pub(crate) jar_settings: HashMap<i32, std::sync::Arc<crate::scp244::Settings>>,
 }
 
 /// What a worn `BodyArmor` does to its wearer's movement.
@@ -453,6 +459,37 @@ impl ItemData {
                 {
                     data.scp268_cancel_time = cancel_time;
                 }
+            }
+            if i.item_type == item::SCP330 {
+                data.scp330_use_time = i.fields.get("UseTime").and_then(|v| v.as_f64());
+            }
+            if i.item_type == item::SCP1344 {
+                data.scp1344_use_time = i.fields.get("UseTime").and_then(|v| v.as_f64());
+            }
+            if crate::scp244::is_jar(i.item_type)
+                && let (Some(pickup), Some(use_time), Some(cancel_time)) = (
+                    &i.pickup,
+                    i.fields.get("UseTime").and_then(|v| v.as_f64()),
+                    i.fields.get("MaxCancellableTime").and_then(|v| v.as_f64()),
+                )
+                && let Ok(jar) =
+                    serde_json::from_value::<crate::scp244::Settings>(json!(pickup.fields))
+            {
+                data.jar_settings
+                    .insert(i.item_type, std::sync::Arc::new(jar));
+                data.medicines.insert(
+                    i.item_type,
+                    crate::medicines::Config {
+                        use_time,
+                        activation: use_time,
+                        cancel_time,
+                        instant_heal: 0.0,
+                        ahp: 0.0,
+                        curve: None,
+                        regen_duration: 0.0,
+                        regen_health: 0.0,
+                    },
+                );
             }
             if let (
                 Some((instant_heal, ahp, regen)),
@@ -640,6 +677,9 @@ pub struct Inventories {
     dirty_capacity: std::collections::HashSet<ConnectionId>,
     armor_sent: HashMap<ConnectionId, Vec<u8>>,
     use_locks: HashMap<u16, bool>,
+    candy_bags: HashMap<u16, Vec<Candy>>,
+    scp1344_wearers: HashSet<ConnectionId>,
+    blocked_equips: HashSet<u16>,
 }
 
 impl Inventories {
@@ -668,6 +708,9 @@ impl Inventories {
             dirty_capacity: Default::default(),
             armor_sent: Default::default(),
             use_locks: Default::default(),
+            candy_bags: HashMap::new(),
+            scp1344_wearers: HashSet::new(),
+            blocked_equips: HashSet::new(),
         }
     }
 
@@ -893,11 +936,7 @@ impl Inventories {
         server: &mut MirrorServer,
         now: f64,
     ) {
-        self.use_locks.remove(&serial);
-        self.firearms.on_removed(serial);
-        self.microhids.destroy_serial(serial);
-        self.jailbirds.destroy_serial(serial);
-        self.scp1509s.destroy_serial(serial);
+        self.destroy_item_state(serial);
         if self.current(conn).is_some_and(|(s, _)| s == serial) {
             self.set_current(conn, 0, -1, players, world);
         }
@@ -1081,7 +1120,12 @@ impl Inventories {
             || self.data.medicines.contains_key(&item_type)
             || matches!(
                 item_type,
-                item::MICRO_HID | item::JAILBIRD | item::SCP1509 | item::SCP1576
+                item::MICRO_HID
+                    | item::JAILBIRD
+                    | item::SCP1509
+                    | item::SCP1576
+                    | item::SCP330
+                    | item::SCP1344
             )
     }
 
@@ -1090,6 +1134,9 @@ impl Inventories {
         let Some(&category) = self.data.categories.get(&item_type) else {
             return false;
         };
+        if item_type == item::SCP330 {
+            return self.candy_room(conn) > 0;
+        }
         if category == category::AMMO {
             return self.players.contains_key(&conn)
                 && self.reserve_ammo(conn, item_type) < self.ammo_limit(conn, item_type);
@@ -1111,7 +1158,9 @@ impl Inventories {
             && inv
                 .items
                 .iter()
-                .filter(|(_, t)| self.data.categories.get(t) == Some(&category))
+                .filter(|(_, t)| {
+                    *t != item::SCP330 && self.data.categories.get(t) == Some(&category)
+                })
                 .count()
                 < limit
     }
@@ -1162,6 +1211,161 @@ impl Inventories {
         self.push_effects(conn, serial, item_type, effects);
         self.send(conn, players, world, server, now);
         true
+    }
+
+    pub fn scp330_use_time(&self) -> Option<f64> {
+        self.data.scp330_use_time
+    }
+
+    pub(crate) fn scp1344_use_time(&self) -> Option<f64> {
+        self.data.scp1344_use_time
+    }
+
+    pub(crate) fn jar_settings(&self) -> &HashMap<i32, std::sync::Arc<crate::scp244::Settings>> {
+        &self.data.jar_settings
+    }
+
+    pub(crate) fn set_scp1344_wearable(&mut self, conn: ConnectionId, worn: bool) {
+        if worn {
+            self.scp1344_wearers.insert(conn);
+        } else {
+            self.scp1344_wearers.remove(&conn);
+        }
+    }
+
+    pub(crate) fn block_equip(&mut self, serial: u16, blocked: bool) {
+        if blocked {
+            self.blocked_equips.insert(serial);
+        } else {
+            self.blocked_equips.remove(&serial);
+        }
+    }
+
+    fn candy_bag(&self, conn: ConnectionId) -> Option<u16> {
+        self.players
+            .get(&conn)?
+            .items
+            .iter()
+            .find_map(|&(serial, item_type)| (item_type == item::SCP330).then_some(serial))
+    }
+
+    pub fn candies(&self, conn: ConnectionId, serial: u16) -> Option<&[Candy]> {
+        if self.item_by_serial(conn, serial) != Some(item::SCP330) {
+            return None;
+        }
+        self.candy_bags.get(&serial).map(Vec::as_slice)
+    }
+
+    /// `Scp330Bag.CanAddCandy`: a new bag needs a slot, an existing one only needs room inside.
+    pub(crate) fn candy_room(&self, conn: ConnectionId) -> usize {
+        let Some(inventory) = self.players.get(&conn) else {
+            return 0;
+        };
+        match self.candy_bag(conn) {
+            Some(serial) => MAX_CANDIES - self.candy_bags.get(&serial).map_or(0, Vec::len),
+            None if inventory.items.len() < MAX_ITEMS => MAX_CANDIES,
+            None => 0,
+        }
+    }
+
+    /// `Scp330Bag.ServerProcessPickup`: take only what fits and keep the serial for a new bag.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn collect_candies(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        stored: &mut Vec<Candy>,
+        players: &Players,
+        world: &World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let count = self.candy_room(conn).min(stored.len());
+        if count == 0 {
+            return false;
+        }
+        let bag = match self.candy_bag(conn) {
+            Some(bag) => bag,
+            None if self.collect(conn, serial, item::SCP330, players, world, server, now) => serial,
+            None => return false,
+        };
+        self.candy_bags
+            .entry(bag)
+            .or_default()
+            .extend(stored.drain(..count));
+        self.send_candies(conn, bag, server, now);
+        true
+    }
+
+    /// `Scp330Bag.TryAddCandy` / `InventoryExtensions.GrantCandy`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn grant_candy(
+        &mut self,
+        conn: ConnectionId,
+        candy: Candy,
+        players: &Players,
+        world: &World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<u16> {
+        if players.get(conn).is_none() || self.candy_room(conn) == 0 {
+            return None;
+        }
+        let existing = self.candy_bag(conn);
+        let serial = match existing {
+            Some(serial) => serial,
+            None => self.add_item(conn, item::SCP330, AddReason::AdminCommand)?,
+        };
+        self.candy_bags.entry(serial).or_default().push(candy);
+        if existing.is_none() {
+            self.send(conn, players, world, server, now);
+        } else {
+            self.send_candies(conn, serial, server, now);
+        }
+        Some(serial)
+    }
+
+    pub(crate) fn duplicate_black_candy(&mut self, conn: ConnectionId, serial: u16) {
+        if self.candies(conn, serial).is_some()
+            && let Some(bag) = self.candy_bags.get_mut(&serial)
+        {
+            bag.extend(std::iter::repeat_n(
+                Candy::Black,
+                (MAX_CANDIES - bag.len()).min(2),
+            ));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn remove_candy(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        index: usize,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<Candy> {
+        let candy = *self.candies(conn, serial)?.get(index)?;
+        let list = self.candy_bags.get_mut(&serial)?;
+        list.remove(index);
+        if list.is_empty() {
+            self.consume(conn, serial, players, world, server, now);
+        } else {
+            self.send_candies(conn, serial, server, now);
+        }
+        Some(candy)
+    }
+
+    pub(crate) fn take_candies(&mut self, serial: u16) -> Vec<Candy> {
+        self.candy_bags.remove(&serial).unwrap_or_default()
+    }
+
+    fn send_candies(&self, conn: ConnectionId, serial: u16, server: &mut MirrorServer, now: f64) {
+        if let Some(list) = self.candy_bags.get(&serial).filter(|list| !list.is_empty()) {
+            server.send_packed(conn, &crate::scp330::sync(serial, list), RELIABLE, now);
+        }
     }
 
     /// Initialize a map item once, before its pickup is spawned. Its serial is retained when
@@ -1277,12 +1481,17 @@ impl Inventories {
 
     pub fn armor_snapshots(&self, players: &Players) -> Vec<(ConnectionId, Vec<u8>)> {
         self.players.keys().filter_map(|&conn| {
-            let net_id=players.get(conn)?.net_id;
-            let armor=self.worn_armor(conn).map(|(_, t)| t);
-            let mut w=NetworkWriter::new();
-            w.write_u32(net_id).write_u8(if armor.is_some(){4}else{0}).write_u8(if armor.is_some(){1}else{0});
-            if let Some(t)=armor {w.write_i8(t as i8);}
-            Some((conn,mirror_proto::pack(mirror_proto::message_id("PlayerRoles.FirstPersonControl.Thirdperson.Subcontrollers.Wearables.WearableSyncMessage"),w.as_bytes())))
+            const ARMOR: u8 = 4; // WearableElements.Armor
+            const SCP1344: u8 = 2; // WearableElements.Scp1344Goggles
+            const MESSAGE: &str = "PlayerRoles.FirstPersonControl.Thirdperson.Subcontrollers.Wearables.WearableSyncMessage";
+            let net_id = players.get(conn)?.net_id;
+            let armor = self.worn_armor(conn).map(|(_, t)| t);
+            let mut flags = if armor.is_some() { ARMOR } else { 0 };
+            if self.scp1344_wearers.contains(&conn) { flags |= SCP1344; }
+            let mut w = NetworkWriter::new();
+            w.write_u32(net_id).write_u8(flags).write_u8(u8::from(armor.is_some()));
+            if let Some(t) = armor { w.write_i8(t as i8); }
+            Some((conn, mirror_proto::pack(mirror_proto::message_id(MESSAGE), w.as_bytes())))
         }).collect()
     }
     pub fn take_armor_updates(&mut self, players: &Players) -> Vec<Vec<u8>> {
@@ -1533,6 +1742,8 @@ impl Inventories {
         self.jailbirds.destroy_serial(serial);
         self.scp1509s.destroy_serial(serial);
         self.radios.remove(&serial);
+        self.candy_bags.remove(&serial);
+        self.blocked_equips.remove(&serial);
         self.use_locks.remove(&serial);
     }
 
@@ -1603,6 +1814,16 @@ impl Inventories {
         now: f64,
     ) -> Option<u16> {
         self.players.entry(conn).or_default();
+        if item_type == item::SCP330 {
+            return self.grant_candy(
+                conn,
+                Candy::random(&mut rand::thread_rng()),
+                players,
+                world,
+                server,
+                now,
+            );
+        }
         let result = if self.is_ammo(item_type) {
             self.players
                 .get_mut(&conn)?
@@ -1814,6 +2035,7 @@ impl Inventories {
         self.preferences.remove(&conn);
         self.radio_sent.remove(&conn);
         self.armor_sent.remove(&conn);
+        self.scp1344_wearers.remove(&conn);
         self.dirty_capacity.remove(&conn);
         self.outbox.retain(|o| o.owner != conn);
     }
@@ -2014,6 +2236,9 @@ impl Inventories {
             };
             world.send_target_rpc(server, call, Some(conn), RELIABLE, now);
         }
+        if let Some(serial) = self.candy_bag(conn) {
+            self.send_candies(conn, serial, server, now);
+        }
     }
 
     /// `CmdSelectItem(serial)` → `ServerSelectItem`.
@@ -2041,7 +2266,7 @@ impl Inventories {
         world: &mut World,
     ) -> Option<(u16, i32)> {
         let p = self.players.get(&conn)?;
-        if serial == p.current {
+        if serial == p.current || self.blocked_equips.contains(&serial) {
             return None;
         }
         let previous = self.current(conn);

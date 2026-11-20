@@ -76,11 +76,14 @@ pub mod translation {
     pub const DECONTAMINATION: u8 = 8;
     pub const POISONED: u8 = 9;
     pub const SCP207: u8 = 10;
+    pub const SEVERED_HANDS: u8 = 11;
     pub const MICRO_HID: u8 = 12;
     pub const EXPLOSION: u8 = 14;
     pub const SCP173: u8 = 16;
     pub const BULLET_WOUNDS: u8 = 19;
+    pub const HYPOTHERMIA: u8 = 23;
     pub const SCP127_BULLETS: u8 = 30;
+    pub const SCP1344: u8 = 28;
     pub const SCP1509: u8 = 31;
 }
 
@@ -390,6 +393,7 @@ struct AhpProcess {
     /// `AhpProcess.Persistant`: kept even while its amount is 0 (the anti-cola's growing
     /// process starts at 0).
     persistant: bool,
+    rainbow: bool,
 }
 
 impl Ahp {
@@ -455,7 +459,7 @@ impl Ahp {
         efficacy: f32,
         sustain: f32,
         persistant: bool,
-    ) {
+    ) -> usize {
         let total: f32 = self.processes.iter().map(|p| p.amount).sum();
         let over = total + amount - self.processes.iter().fold(limit, |m, p| m.max(p.limit));
         if over > 0.0 {
@@ -468,6 +472,7 @@ impl Ahp {
             efficacy,
             sustain,
             persistant,
+            rainbow: false,
         };
         let at = self
             .processes
@@ -475,6 +480,20 @@ impl Ahp {
             .position(|p| efficacy >= p.efficacy)
             .unwrap_or(self.processes.len());
         self.processes.insert(at, process);
+        at
+    }
+
+    /// `CandyRainbow._previousProcess`, which is replaced by the next rainbow candy.
+    pub(crate) fn take_rainbow(&mut self) -> f32 {
+        self.processes
+            .iter()
+            .position(|p| p.rainbow)
+            .map_or(0.0, |index| self.processes.remove(index).amount)
+    }
+
+    pub(crate) fn add_rainbow(&mut self, amount: f32) {
+        let index = self.add_process(amount, Self::DEFAULT_MAX, 1.2, 0.7, 10.0, false);
+        self.processes[index].rainbow = true;
     }
 
     /// `AhpStat.ServerKillAllProcesses`.

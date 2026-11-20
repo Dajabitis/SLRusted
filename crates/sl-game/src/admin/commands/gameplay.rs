@@ -32,6 +32,12 @@ pub fn commands() -> Vec<Entry> {
                 .usage(&["%player%", "%item%"]),
         ),
         Entry::new(
+            "AddCandyCommand",
+            CommandDef::new("addcandy", "Adds specific candies to player(s) bags.", add_candy)
+                .aliases(&["candy", "trickortreat"])
+                .usage(&["%player%", "%item%"]),
+        ),
+        Entry::new(
             "StripCommand",
             CommandDef::new("strip", "Clears the specified player(s) inventory.", strip)
                 .aliases(&["clear"])
@@ -577,6 +583,47 @@ fn give(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
             format!("Failed to execute the command! Failures: {failures}\nLast error log:\n{last}"),
         )
     }
+}
+
+/// `AddCandyCommand`, with the release build's normal candy kinds.
+fn add_candy(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    use crate::scp330::{Candy, KIND};
+
+    if let Err(e) = ctx.check_permission(sender, perm::GIVING_ITEMS) {
+        return (false, e);
+    }
+    if args.len() < 2 {
+        return not_enough("addcandy", 2);
+    }
+    let targets = targets::process(ctx, args, 0, false);
+    let Some(kind) = targets.rest.as_ref().and_then(|rest| rest.first()) else {
+        return (false, "Could not process provided arguments.".to_owned());
+    };
+    let Some(candy) = ctx
+        .schema
+        .enum_value(KIND, kind)
+        .and_then(|id| u8::try_from(id).ok())
+        .and_then(Candy::from_id)
+    else {
+        return (false, format!("{kind} isn't a valid candy type!"));
+    };
+    let mut done = 0;
+    for conn in targets.players {
+        if let Some(inv) = ctx.session.inventories_mut()
+            && inv
+                .grant_candy(conn, candy, ctx.players, ctx.world, ctx.server, ctx.now)
+                .is_some()
+        {
+            let text = format!(
+                "{} gave {candy:?} candy to {}.",
+                ctx.log_name(sender),
+                ctx.logged_name(conn)
+            );
+            game_changing(ctx, &text);
+            done += 1;
+        }
+    }
+    (true, affected(done))
 }
 
 /// `StripCommand`.

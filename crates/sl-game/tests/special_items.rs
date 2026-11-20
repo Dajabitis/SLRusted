@@ -1,0 +1,422 @@
+//! SCP-330 and SCP-244 with the extracted item, pickup, player, and bowl templates.
+
+use std::{path::Path, sync::Arc};
+
+use mirror_proto::{NetworkWriter, function_hash, message_id};
+use sl_game::inventory::{Inventories, ItemData, item};
+use sl_game::objects::instantiate;
+use sl_game::player::{PlayerConfig, PlayerFactory};
+use sl_game::players::Players;
+use sl_game::roles::role;
+use sl_game::scp330::{self, Candy, MAX_CANDIES};
+use sl_game::session::{Session, SessionConfig};
+use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
+use sl_game::waypoints::Waypoints;
+use sl_net::world::World;
+use sl_net::{ConnectionId, MirrorServer, ServerConfig};
+
+struct Setup {
+    session: Session,
+    players: Players,
+    world: World,
+    server: MirrorServer,
+    bowl: u32,
+    pickup_asset_id: u32,
+    jar: sl_proto::ObjectTemplate,
+    jar_b_asset_id: u32,
+}
+
+fn setup() -> Option<Setup> {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let [schema, identities, items, roles] = [
+        "schema/schema.json",
+        "world/identities.json",
+        "world/items.json",
+        "world/roles.json",
+    ]
+    .map(|p| data.join(p));
+    if !schema.exists() || !identities.exists() || !items.exists() || !roles.exists() {
+        return None;
+    }
+    let schema = Arc::new(sl_proto::Schema::load(&schema).unwrap());
+    let templates = sl_proto::Templates::load(&schema, &identities).unwrap();
+    let items = ItemData::parse(&std::fs::read_to_string(items).unwrap()).unwrap();
+    let roles: Vec<HumanRoleData> =
+        serde_json::from_str(&std::fs::read_to_string(roles).unwrap()).unwrap();
+    let pickup = templates
+        .prefabs
+        .values()
+        .find(|t| t.behaviour_index(scp330::PICKUP).is_some())
+        .unwrap();
+    let bowl = templates
+        .prefabs
+        .values()
+        .find(|t| t.object == "SCP-330" && t.behaviour_index(scp330::BOWL).is_some())
+        .unwrap();
+    let factory =
+        PlayerFactory::new(schema.clone(), &templates, PlayerConfig::default(), 0).unwrap();
+    let mut rng = rand::thread_rng();
+    let mut session = Session::new(
+        SessionConfig::default(),
+        schema,
+        RoleSpawnpoints::new(&roles, &sl_mapgen::Facility::default(), &mut rng),
+        Waypoints::default(),
+        None,
+        20,
+    );
+    session.set_inventories(Inventories::new(items));
+    session.add_pickup_template(item::SCP330, pickup.clone(), Some(0.15));
+    let jar = templates
+        .prefabs
+        .values()
+        .find(|prefab| prefab.object == "SCP244APickup Variant")
+        .unwrap()
+        .clone();
+    session.add_pickup_template(item::SCP244A, jar.clone(), Some(3.9));
+    let jar_b = templates
+        .prefabs
+        .values()
+        .find(|prefab| prefab.object == "SCP244BPickup Variant")
+        .unwrap();
+    session.add_pickup_template(item::SCP244B, jar_b.clone(), Some(3.4));
+    let mut players = Players::new(factory, "salt".into());
+    let mut world = World::new();
+    let mut server = MirrorServer::new(ServerConfig::default());
+    players.spawn_host(&mut world, &mut server, 0.0).unwrap();
+    let bowl_id = world.spawn(&mut server, instantiate(bowl), None, 0.0);
+    session.force_start(&mut world);
+    session.register_facility_object(
+        bowl_id,
+        bowl,
+        [0.0; 3],
+        [0.0, 0.0, 0.0, 1.0],
+        None,
+        &mut world,
+    );
+    for conn in [1, 2] {
+        server.on_connected(conn, 0.0);
+        players
+            .on_add_player(&mut world, &mut server, conn, 0.0)
+            .unwrap();
+        session.on_player_added(conn);
+        session.set_role(
+            conn,
+            role::CLASS_D,
+            &players,
+            &mut world,
+            &mut server,
+            0.0,
+            &mut rng,
+        );
+    }
+    Some(Setup {
+        session,
+        players,
+        world,
+        server,
+        bowl: bowl_id,
+        pickup_asset_id: pickup.asset_id,
+        jar,
+        jar_b_asset_id: jar_b.asset_id,
+    })
+}
+
+impl Setup {
+    fn grant(&mut self, conn: ConnectionId, candy: Candy) -> u16 {
+        self.session
+            .inventories_mut()
+            .unwrap()
+            .grant_candy(
+                conn,
+                candy,
+                &self.players,
+                &self.world,
+                &mut self.server,
+                0.0,
+            )
+            .unwrap()
+    }
+
+    fn equip(&mut self, conn: ConnectionId, serial: u16) {
+        assert_eq!(
+            self.session.inventories_mut().unwrap().select_serial(
+                conn,
+                serial,
+                &self.players,
+                &mut self.world
+            ),
+            Some((serial, item::SCP330))
+        );
+    }
+
+    fn select(&mut self, conn: ConnectionId, serial: u16, index: i8, now: f64) -> bool {
+        let mut payload = NetworkWriter::new();
+        payload.write_u16(serial).write_i8(index);
+        self.session.on_candy_selection(
+            conn,
+            payload.as_bytes(),
+            &self.players,
+            &mut self.world,
+            &mut self.server,
+            now,
+        )
+    }
+
+    fn step(&mut self, now: f64) {
+        self.session.update(
+            &self.players,
+            &mut self.world,
+            &mut self.server,
+            &[(1, "first".into()), (2, "second".into())],
+            now,
+        );
+    }
+
+    fn candy(&self, conn: ConnectionId, serial: u16) -> Option<&[Candy]> {
+        self.session.inventories().unwrap().candies(conn, serial)
+    }
+
+    fn pickup(&self) -> u32 {
+        self.world
+            .objects()
+            .find(|(_, object)| object.asset_id == self.pickup_asset_id)
+            .unwrap()
+            .0
+    }
+
+    fn search(&mut self, conn: ConnectionId, net_id: u32, now: f64) {
+        let mut request = NetworkWriter::new();
+        request
+            .write_u8(7)
+            .write_u32(net_id)
+            .write_f64(now)
+            .write_f64(now);
+        assert!(self.session.on_search(
+            conn,
+            message_id(sl_game::pickups::SEARCH_REQUEST),
+            request.as_bytes(),
+            &mut self.world,
+            &mut self.server,
+            now
+        ));
+        self.step(now + 0.9);
+    }
+
+    fn jar_state(&self, net_id: u32, name: &str) -> u8 {
+        let component = self
+            .jar
+            .behaviour_index("InventorySystem.Items.Usables.Scp244.Scp244DeployablePickup")
+            .unwrap();
+        let index = self.jar.behaviours[component].sync_var_index(name).unwrap();
+        self.world.get(net_id).unwrap().components[component]
+            .state()
+            .sync_vars
+            .get(index)[0]
+    }
+}
+
+#[test]
+fn selection_is_timed_and_individual_candy_is_transferable() {
+    let Some(mut s) = setup() else { return };
+    let serial = s.grant(1, Candy::Blue);
+    assert_eq!(s.grant(1, Candy::Yellow), serial);
+    s.equip(1, serial);
+    assert!(!s.select(1, serial, 0, 0.0));
+    assert!(s.select(2, serial, 1, 0.0));
+    assert_eq!(
+        s.candy(1, serial),
+        Some([Candy::Blue, Candy::Yellow].as_slice())
+    );
+    assert!(s.select(1, serial, 1, 0.0));
+    s.step(1.0);
+    assert_eq!(s.session.health(1).unwrap().ahp.value(), 0.0);
+    s.step(1.6);
+    assert_eq!(s.session.health(1).unwrap().ahp.value(), 30.0);
+    assert_eq!(s.candy(1, serial), Some([Candy::Yellow].as_slice()));
+    assert_eq!(s.session.inventories().unwrap().current(1), None);
+    s.equip(1, serial);
+    assert!(s.select(1, serial, -1, 1.7));
+    assert_eq!(s.candy(1, serial), None);
+    let pickup = s.pickup();
+    s.search(2, pickup, 1.8);
+    assert!(s.world.get(pickup).is_none());
+    let new_serial = s
+        .session
+        .inventory_items(2)
+        .into_iter()
+        .find(|&(_, t)| t == item::SCP330)
+        .unwrap()
+        .0;
+    assert_ne!(new_serial, serial);
+    assert_eq!(s.candy(2, new_serial), Some([Candy::Yellow].as_slice()));
+}
+
+#[test]
+fn dropping_a_bag_and_collecting_only_what_fits_preserves_the_remaining_candy() {
+    let Some(mut s) = setup() else { return };
+    let bag = s.grant(1, Candy::Purple);
+    s.grant(1, Candy::Blue);
+    let mut receiving = 0;
+    for _ in 0..MAX_CANDIES - 1 {
+        receiving = s.grant(2, Candy::Red);
+    }
+    let [lo, hi] = bag.to_le_bytes();
+    assert!(s.session.on_drop(
+        1,
+        &[lo, hi, 0],
+        &s.players,
+        &mut s.world,
+        &mut s.server,
+        0.0
+    ));
+    let pickup = s.pickup();
+    s.search(2, pickup, 0.1);
+    assert!(s.world.get(pickup).is_some());
+    assert_eq!(s.candy(2, receiving).unwrap().last(), Some(&Candy::Purple));
+    assert_eq!(s.candy(2, receiving).unwrap().len(), MAX_CANDIES);
+    s.search(1, pickup, 1.1);
+    assert_eq!(s.candy(1, bag), Some([Candy::Blue].as_slice()));
+    assert!(s.world.get(pickup).is_none());
+}
+
+#[test]
+fn bowl_enforces_the_cooldown_and_punishes_the_third_take() {
+    let Some(mut s) = setup() else { return };
+    assert!(s.session.candy_bowl_handles(s.bowl));
+    let take = |s: &mut Setup, now| {
+        s.session
+            .interact_candy_bowl(1, s.bowl, 0, &s.players, &mut s.world, &mut s.server, now);
+    };
+    take(&mut s, 0.0);
+    let bag = s
+        .session
+        .inventory_items(1)
+        .into_iter()
+        .find(|&(_, t)| t == item::SCP330)
+        .unwrap()
+        .0;
+    take(&mut s, 0.05);
+    assert_eq!(s.candy(1, bag).unwrap().len(), 1);
+    take(&mut s, 0.11);
+    assert!(!s.session.has_severed_hands(1));
+    take(&mut s, 0.22);
+    assert_eq!(s.candy(1, bag).unwrap().len(), 3);
+    assert!(s.session.has_severed_hands(1));
+    assert!(!s.session.can_interact(1));
+    assert_eq!(
+        function_hash("System.Void Interactables.Interobjects.Scp330Interobject::RpcMakeSound()"),
+        1231574529u32 as u16
+    );
+}
+
+#[test]
+fn red_candy_regenerates_health_after_the_use() {
+    let Some(mut s) = setup() else { return };
+    assert!(
+        s.session
+            .set_health(1, 40.0, &s.players, &mut s.server, 0.0)
+    );
+    let serial = s.grant(1, Candy::Red);
+    s.equip(1, serial);
+    assert!(s.select(1, serial, 1, 0.0));
+    s.step(1.6);
+    s.step(6.6);
+    let recovered = s.session.health(1).unwrap().health;
+    assert!((84.0..=85.0).contains(&recovered), "{recovered}");
+}
+
+#[test]
+fn scp244_use_deploys_and_the_active_jar_takes_longer_to_collect() {
+    let Some(mut s) = setup() else { return };
+    let inventory = s.session.inventories_mut().unwrap();
+    let serial = inventory
+        .give(
+            1,
+            item::SCP244A,
+            1,
+            &s.players,
+            &mut s.world,
+            &mut s.server,
+            0.0,
+        )
+        .unwrap();
+    assert_eq!(
+        inventory.select_serial(1, serial, &s.players, &mut s.world),
+        Some((serial, item::SCP244A))
+    );
+    let [lo, hi] = serial.to_le_bytes();
+    assert!(s.session.on_usable(1, &[0, lo, hi], &mut s.server, 0.0));
+    s.step(1.0);
+    assert!(
+        s.world
+            .objects()
+            .all(|(_, object)| object.asset_id != s.jar.asset_id)
+    );
+    s.step(2.2);
+    let net_id = s
+        .world
+        .objects()
+        .find(|(_, object)| object.asset_id == s.jar.asset_id)
+        .expect("regenerate items.json to deploy SCP-244")
+        .0;
+    assert_eq!(s.jar_state(net_id, "_syncState"), 1);
+    for quarter in 9..72 {
+        s.step(f64::from(quarter) / 4.0);
+    }
+    assert!(s.jar_state(net_id, "_syncSizePercent") > 200);
+    assert!(
+        s.session.health(1).unwrap().health < 100.0,
+        "Hypothermia should deal damage in the fog"
+    );
+    s.search(2, net_id, 18.0);
+    assert!(
+        !s.session
+            .inventory_items(2)
+            .contains(&(serial, item::SCP244A))
+    );
+    s.step(27.0);
+    assert!(
+        s.session
+            .inventory_items(2)
+            .contains(&(serial, item::SCP244A))
+    );
+    assert_eq!(
+        s.jar_state(net_id, "_syncState"),
+        3,
+        "fog lingers after pickup"
+    );
+    s.step(38.0);
+    s.step(49.0);
+    assert!(s.world.get(net_id).is_none());
+}
+
+#[test]
+fn scp244b_can_spawn_deployed_in_an_eligible_hcz_room() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let map_path = root.join("world/mapgen.json");
+    if !map_path.exists() {
+        return;
+    }
+    let Some(mut s) = setup() else { return };
+    let map = sl_mapgen::MapGenData::load(map_path).unwrap();
+    let mut facility = sl_mapgen::MapGenerator::new(&map).unwrap().generate(12345);
+    let schema = sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap();
+    let unnamed = schema.enum_value("RoomName", "Unnamed").unwrap() as i32;
+    facility.rooms.retain(|room| {
+        room.name == unnamed && room.zone == sl_game::zones::zone::HEAVY_CONTAINMENT
+    });
+    facility.rooms.truncate(1);
+    let room = &facility.rooms[0];
+    let mut certain = rand::rngs::mock::StepRng::new(0, 0);
+    let id = s
+        .session
+        .spawn_scp244b(&facility, &mut certain, &mut s.world, &mut s.server, 0.0)
+        .unwrap()
+        .unwrap();
+    let jar = s.world.get(id).unwrap();
+    assert_eq!(jar.asset_id, s.jar_b_asset_id);
+    assert_eq!(
+        jar.position,
+        [room.position[0], room.position[1] + 1.0, room.position[2]]
+    );
+}

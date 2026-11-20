@@ -85,6 +85,10 @@ impl Motor {
     pub(super) fn set_stamina(&mut self, value: f32) {
         self.stamina.value = value.clamp(0.0, 1.0);
     }
+
+    pub(super) fn add_stamina(&mut self, amount: f32) {
+        self.set_stamina(self.stamina.value + amount);
+    }
 }
 
 impl Session {
@@ -254,7 +258,7 @@ impl Session {
         // `FirstPersonMovementModule.MaxMovementSpeed` multiplies every enabled
         // `IMovementSpeedModifier` (MovementBoost, Slowness) and `FpcJumpController` every
         // `IJumpModifierEffect` (Lightweight).
-        let mut effect_speed = 1.0;
+        let mut effect_speed = self.cold_movement_modifier(conn);
         let mut effect_jump = 1.0;
         let mut effect_sprint_disabled = false;
         for effect in crate::effects::ALL {

@@ -37,7 +37,7 @@ impl Session {
         let Some(state) = self.roles.get(&conn).filter(|r| is_human(r.role)).copied() else {
             return true;
         };
-        if !server.is_ready(conn) {
+        if !server.is_ready(conn) || self.has_severed_hands(conn) {
             return true;
         }
         let Some((_, item)) = self
@@ -445,6 +445,8 @@ impl Session {
         now: f64,
     ) {
         self.explode_rigidbodies(he, center);
+        self.searches
+            .explode_jars(he, center, world, server, self.physics.as_ref(), now);
         self.explode_destructibles(he, is_scp(attacker_role.role), center, world, server, now);
         let vest = attacker
             .and_then(|c| self.inventories.as_ref()?.body_armor(c))
@@ -565,9 +567,10 @@ impl Session {
     /// `ExplosionUtils.ServerExplode(position, footprint, ExplosionType.Cola)`: the HE
     /// grenade's settings explode at `position` with the drinker as the attacker.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn explode_cola(
+    pub(crate) fn explode_consumable(
         &mut self,
         position: Vec3,
+        explosion_type: u8,
         owner: ConnectionId,
         attacker: &Attacker,
         players: &Players,
@@ -595,7 +598,7 @@ impl Session {
         self.explode_blast(
             he,
             position,
-            explosion_type::COLA,
+            explosion_type,
             Some(owner),
             attacker,
             players,

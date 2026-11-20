@@ -122,6 +122,9 @@ pub struct RoomData {
     pub first_chance_multiplier: f32,
     pub special_room: bool,
     pub holiday_variants: Vec<HolidayVariant>,
+    /// Active cameras and speakers registered by `Scp079InteractableBase.RegisterIds`.
+    #[serde(default)]
+    pub scp079_interactables: Option<u16>,
     /// Networked children in `GetComponentsInChildren<NetworkIdentity>(true)` order.
     pub identities: Vec<IdentityData>,
     /// Room connector spawnpoints in hierarchy (wake-up) order.

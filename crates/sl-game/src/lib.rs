@@ -1,6 +1,7 @@
 //! Game logic: players, roles, rounds.
 
 pub mod admin;
+pub mod admin_toys;
 pub mod announcements;
 pub mod auth;
 pub mod collision;
@@ -50,7 +51,9 @@ pub mod scp1509;
 pub mod scp1576;
 pub mod scp173;
 pub mod scp1853;
+mod scp244;
 pub mod scp268;
+pub mod scp330;
 pub mod scp914;
 pub mod scp_spawner;
 pub mod session;
