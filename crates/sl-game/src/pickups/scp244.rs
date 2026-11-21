@@ -8,8 +8,10 @@ use sl_net::{
 use sl_proto::ObjectTemplate;
 
 use super::Searches;
+use crate::doors::Doors;
 use crate::geometry::{Vec3, rotate, sqr_distance};
 use crate::grenades::He;
+use crate::scp244::transfer::Layout;
 use crate::scp244::{Fog, PICKUP, Settings, State};
 use crate::zones::Rooms;
 
@@ -75,6 +77,10 @@ impl Searches {
         );
     }
 
+    pub(crate) fn scp244_state(&self, net_id: u32) -> Option<crate::scp244::State> {
+        self.jars.get(&net_id).map(|jar| jar.fog.state)
+    }
+
     pub(super) fn jar_search_time(&self, net_id: u32) -> f32 {
         self.jars
             .get(&net_id)
@@ -83,7 +89,7 @@ impl Searches {
     }
 
     /// The networked jar stays for the disappearing fog after its model is gone.
-    pub(super) fn hide_jar(&mut self, net_id: u32, state: State, world: &mut World) -> bool {
+    pub(crate) fn hide_jar(&mut self, net_id: u32, state: State, world: &mut World) -> bool {
         let Some(jar) = self.jars.get_mut(&net_id) else {
             return false;
         };
@@ -95,23 +101,47 @@ impl Searches {
         true
     }
 
+    pub(crate) fn resample_jar_rooms(&mut self) {
+        for jar in self.jars.values_mut() {
+            jar.fog.resample_bounds();
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn update_jars(
         &mut self,
         world: &mut World,
         server: &mut MirrorServer,
+        facility: Option<(&Layout, &Doors)>,
+        rooms: &Rooms,
+        physics: Option<&sl_physics::PhysicsWorld>,
         now: f64,
+        simulation_now: f64,
         dt: f32,
     ) {
         self.jars.retain(|&id, jar| {
-            let Some(object) = world.get_mut(id) else {
+            let Some(object) = world.get(id) else {
                 return false;
             };
             let up_dot = rotate(object.rotation, [0.0, 1.0, 0.0])[1];
+            if let Some((layout, doors)) = facility {
+                jar.fog.advance_bounds(
+                    object.position,
+                    layout,
+                    rooms,
+                    physics,
+                    |door| doors.fog_portal_open(world, door),
+                    simulation_now,
+                    dt,
+                );
+            }
             if !jar.fog.step(dt, up_dot) {
                 world.destroy(server, id, now);
                 return false;
             }
-            jar.sync(object);
+            if let Some(object) = world.get_mut(id) {
+                jar.sync(object);
+            }
             true
         });
     }
@@ -129,6 +159,7 @@ impl Searches {
                 let position = world.get(id)?.position;
                 let exposure = jar.fog.exposure(position, camera);
                 if exposure > 0.0
+                    && !jar.fog.has_bounds()
                     && rooms.room_at(position, physics) != rooms.room_at(camera, physics)
                     && physics.is_some_and(|physics| {
                         physics.linecast(position, camera, physics.layers.mask(&["Door"]))

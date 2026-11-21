@@ -14,20 +14,30 @@ use crate::players::Players;
 use crate::roles::is_enemy;
 
 impl Session {
-    pub(crate) fn firearm_owner_context(&self, conn: ConnectionId) -> OwnerContext {
+    pub(crate) fn firearm_owner_context(&self, conn: ConnectionId, now: f64) -> OwnerContext {
         let (role, grounded) = match (self.roles.get(&conn), self.fpc.get(&conn)) {
             (Some(r), Some(f)) => (r.role, f.grounded),
             (Some(r), None) => (r.role, true),
             _ => (-1, true),
         };
         let movement_state = self.fpc.get(&conn).map_or(0, |f| f.movement_state);
+        let speeds = self
+            .spawnpoints
+            .stats(i32::from(role))
+            .map(|stats| stats.speeds);
         OwnerContext {
             conn: Some(conn),
             role,
             movement_state,
             grounded,
-            velocity: self.velocity(conn),
+            velocity: self.sampled_velocity(conn, now),
+            sneak_speed: speeds.map_or(0.0, |speeds| speeds.sneak),
+            sprint_speed: speeds.map_or(0.0, |speeds| speeds.sprint),
             scp1853_intensity: self.effects.intensity(conn, StatusEffect::Scp1853),
+            cold_weapon: self
+                .cold
+                .get(&conn)
+                .map_or_else(Default::default, |cold| cold.weapon_modifiers),
         }
     }
 

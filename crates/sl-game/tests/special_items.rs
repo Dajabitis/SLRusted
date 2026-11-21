@@ -3,6 +3,7 @@
 use std::{path::Path, sync::Arc};
 
 use mirror_proto::{NetworkWriter, function_hash, message_id};
+use sl_game::doors::Doors;
 use sl_game::inventory::{Inventories, ItemData, item};
 use sl_game::objects::instantiate;
 use sl_game::player::{PlayerConfig, PlayerFactory};
@@ -27,6 +28,10 @@ struct Setup {
 }
 
 fn setup() -> Option<Setup> {
+    setup_with_waypoints(Waypoints::default())
+}
+
+fn setup_with_waypoints(waypoints: Waypoints) -> Option<Setup> {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let [schema, identities, items, roles] = [
         "schema/schema.json",
@@ -60,7 +65,7 @@ fn setup() -> Option<Setup> {
         SessionConfig::default(),
         schema,
         RoleSpawnpoints::new(&roles, &sl_mapgen::Facility::default(), &mut rng),
-        Waypoints::default(),
+        waypoints,
         None,
         20,
     );
@@ -212,6 +217,25 @@ impl Setup {
             .state()
             .sync_vars
             .get(index)[0]
+    }
+
+    fn deploy_jar(&mut self, position: [f32; 3]) -> u32 {
+        self.session
+            .place_pickup(
+                &sl_mapgen::pickups::SpawnedPickup {
+                    item_type: item::SCP244A,
+                    position,
+                    rotation: [1.0, 0.0, 0.0, 0.0],
+                    weight: Some(3.9),
+                    locked: false,
+                    source: sl_mapgen::pickups::PickupSource::Spawnpoint("fixture".into()),
+                    deferred: None,
+                },
+                &mut self.world,
+                &mut self.server,
+                0.0,
+            )
+            .unwrap()
     }
 }
 
@@ -419,4 +443,214 @@ fn scp244b_can_spawn_deployed_in_an_eligible_hcz_room() {
         jar.position,
         [room.position[0], room.position[1] + 1.0, room.position[2]]
     );
+}
+
+#[test]
+fn scp244_spreads_through_each_open_door_and_leaves_cold_to_decay() {
+    let waypoints = Waypoints::from_net_ids(vec![(1, [0.0, 100.0, 0.0])]);
+    let Some(mut s) = setup_with_waypoints(waypoints) else {
+        return;
+    };
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());
+    let templates =
+        sl_proto::Templates::load(&schema, &root.join("world/identities.json")).unwrap();
+    let template = templates
+        .prefabs
+        .values()
+        .find(|template| template.object == "HCZ BreakableDoor")
+        .unwrap();
+    let rotation = [0.0, 0.0, 0.0, 1.0];
+    let room_name = schema.enum_value("RoomName", "Unnamed").unwrap() as i32;
+    let room_shape = schema.enum_value("RoomShape", "Undefined").unwrap() as i32;
+    let mut doors = Doors::new(schema);
+    let [east, north] = [[7.5, 100.0, 0.0], [0.0, 100.0, 7.5]].map(|position| {
+        let mut object = instantiate(template);
+        object.position = position;
+        let id = s.world.spawn(&mut s.server, object, None, 0.0);
+        doors.add(id, template, position, rotation);
+        doors.set_open(&mut s.world, id, false);
+        id
+    });
+    let facility = sl_mapgen::Facility {
+        rooms: [[0.0, 100.0, 0.0], [15.0, 100.0, 0.0], [0.0, 100.0, 15.0]]
+            .into_iter()
+            .map(|position| sl_mapgen::SpawnedRoom {
+                room: String::new(),
+                prefab: String::new(),
+                name: room_name,
+                shape: room_shape,
+                zone: sl_game::zones::zone::HEAVY_CONTAINMENT,
+                position,
+                rotation,
+                world_bounds: Some([
+                    [position[0] - 7.5, 100.0, position[2] - 7.5],
+                    [position[0] + 7.5, 105.0, position[2] + 7.5],
+                ]),
+                duplicate_id: 0,
+                coords: None,
+                identities: Vec::new(),
+            })
+            .collect(),
+        ..Default::default()
+    };
+    s.session.set_rooms(sl_game::zones::Rooms::new(&facility));
+    s.session.register_fog_doors(&doors);
+    s.session.set_role(
+        2,
+        role::FACILITY_GUARD,
+        &s.players,
+        &mut s.world,
+        &mut s.server,
+        0.0,
+        &mut rand::thread_rng(),
+    );
+    let firearm = s
+        .session
+        .inventory_items(2)
+        .into_iter()
+        .find(|&(_, item)| item == item::GUN_FSP9)
+        .unwrap()
+        .0;
+    s.session
+        .select_inventory_item(2, firearm, &s.players, &mut s.world);
+    assert!(s.session.teleport(1, [4.8, 100.0, 0.0], &mut s.server, 0.0));
+    assert!(s.session.teleport(2, [8.8, 100.0, 0.0], &mut s.server, 0.0));
+    let jar = s.deploy_jar([4.8, 100.3, 0.0]);
+    let factory = &s.players.factory;
+    let component = factory.component_index("PlayerEffectsController").unwrap() as usize;
+    let hypothermia = factory
+        .effect_index("InventorySystem.Items.Usables.Scp244.Hypothermia.Hypothermia")
+        .unwrap();
+    let intensity = |s: &Setup, conn| {
+        s.world
+            .get(s.players.get(conn).unwrap().net_id)
+            .unwrap()
+            .components[component]
+            .state()
+            .lists[0]
+            .items()[hypothermia][0]
+    };
+    let ready = [(1, "first".into()), (2, "second".into())];
+    let step = |s: &mut Setup, doors: &Doors, frames: std::ops::Range<u32>| {
+        for frame in frames {
+            let now = f64::from(frame) * 0.05;
+            s.session.update_with_doors(
+                &s.players,
+                &mut s.world,
+                &mut s.server,
+                &ready,
+                Some(doors),
+                now,
+                now,
+                0.05,
+            );
+        }
+    };
+    step(&mut s, &doors, 0..100);
+    assert!(
+        intensity(&s, 1) > 1,
+        "role inside should be exposed, state {}, size {}, intensity {}",
+        s.jar_state(jar, "_syncState"),
+        s.jar_state(jar, "_syncSizePercent"),
+        intensity(&s, 1),
+    );
+    assert_eq!(intensity(&s, 2), 0, "the closed east door limits exposure");
+
+    doors.set_open(&mut s.world, north, true);
+    step(&mut s, &doors, 100..140);
+    assert_eq!(
+        intensity(&s, 2),
+        0,
+        "the north door cannot open the east bound"
+    );
+    doors.set_open(&mut s.world, east, true);
+    step(&mut s, &doors, 140..180);
+    assert!(intensity(&s, 2) > 1, "opening east admits fog");
+
+    let firearms = &s.session.inventories().unwrap().firearms;
+    let template = firearms.templates.get(item::GUN_FSP9).unwrap();
+    let aim = template.inaccuracy_tmpl.ads_sync_id.unwrap();
+    let normal_speed = template.attachments_value(
+        firearms.get(firearm).unwrap().code,
+        sl_game::firearms::param::ADS_SPEED_MULTIPLIER,
+    ) / 0.28;
+    let mut command = NetworkWriter::new();
+    sl_game::firearms::write_autosync(&mut command, firearm, item::GUN_FSP9, &[aim, 1]);
+    assert!(s.session.on_autosync(2, command.as_bytes(), 9.0));
+    step(&mut s, &doors, 180..182);
+    let aimed = &s
+        .session
+        .inventories()
+        .unwrap()
+        .firearms
+        .get(firearm)
+        .unwrap()
+        .inaccuracy;
+    assert!(aimed.ads_target());
+    assert!(
+        (0.0..normal_speed * 0.05 - 0.005).contains(&aimed.ads_amount()),
+        "Hypothermia should slow an automatic firearm's ADS transition"
+    );
+
+    doors.set_open(&mut s.world, east, false);
+    let mut lingering = false;
+    for frame in 182..240 {
+        step(&mut s, &doors, frame..frame + 1);
+        lingering |= intensity(&s, 2) == 1;
+    }
+    assert!(lingering, "temperature lingers after losing exposure");
+    assert_eq!(intensity(&s, 2), 0);
+    s.world.destroy(&mut s.server, jar, 12.0);
+    step(&mut s, &doors, 240..480);
+    assert_eq!(intensity(&s, 1), 0);
+    assert_eq!(intensity(&s, 2), 0);
+}
+
+#[test]
+fn scp244_drains_dynamic_shield_and_regeneration_resumes_outside_fog() {
+    let waypoints = Waypoints::from_net_ids(vec![(1, [0.0; 3])]);
+    let Some(mut s) = setup_with_waypoints(waypoints) else {
+        return;
+    };
+    s.session.set_role(
+        1,
+        role::SCP_173,
+        &s.players,
+        &mut s.world,
+        &mut s.server,
+        0.0,
+        &mut rand::thread_rng(),
+    );
+    assert!(s.session.teleport(1, [0.0; 3], &mut s.server, 0.0));
+    assert!(s.session.teleport(2, [30.0, 0.0, 0.0], &mut s.server, 0.0));
+    s.deploy_jar([0.0, 1.0, 0.0]);
+    let initial = s.session.health(1).unwrap().hume_shield;
+    assert!(initial > 0.0);
+    for frame in 0..60 {
+        s.step(f64::from(frame) * 0.05);
+    }
+    assert_eq!(s.session.health(1).unwrap().hume_shield, initial);
+    for frame in 60..180 {
+        s.step(f64::from(frame) * 0.05);
+    }
+    let depleted = s.session.health(1).unwrap().hume_shield;
+    assert!(
+        depleted < initial - 10.0,
+        "regenerate identities.json for Hypothermia shield drain"
+    );
+    assert!(s.session.teleport(1, [30.0, 0.0, 0.0], &mut s.server, 9.0));
+    s.step(9.2);
+    assert!(s.session.health(1).unwrap().hume_shield > depleted);
+    s.session.set_role(
+        1,
+        role::CLASS_D,
+        &s.players,
+        &mut s.world,
+        &mut s.server,
+        9.3,
+        &mut rand::thread_rng(),
+    );
+    s.step(9.4);
+    assert_eq!(s.session.health(1).unwrap().hume_shield, 0.0);
 }

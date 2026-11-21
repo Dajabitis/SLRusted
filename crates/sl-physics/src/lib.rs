@@ -616,46 +616,7 @@ impl PhysicsWorld {
                 let n = Affine::normal_from_inverse(&inst.inverse, cross(sub(b, a), sub(c, a)));
                 Some((dist, normalized(n)))
             }
-            Shape::Box => {
-                let o = inst.inverse.point(origin);
-                let d = inst.inverse.vector(dir);
-                // Outside the box only (back faces are not hit).
-                if o.iter().all(|c| c.abs() <= 0.5) {
-                    return None;
-                }
-                let inv = d.map(|c| 1.0 / c);
-                let (mut t0, mut t1, mut axis) = (0.0f32, limit, 0usize);
-                for i in 0..3 {
-                    let a = (-0.5 - o[i]) * inv[i];
-                    let b = (0.5 - o[i]) * inv[i];
-                    let (near, far) = if a <= b { (a, b) } else { (b, a) };
-                    if near > t0 {
-                        t0 = near;
-                        axis = i;
-                    }
-                    if far < t1 {
-                        t1 = far;
-                    }
-                    if t0 > t1 {
-                        return None;
-                    }
-                }
-                let mut n = [0.0; 3];
-                n[axis] = -d[axis].signum();
-                Some((
-                    t0,
-                    normalized(Affine::normal_from_inverse(&inst.inverse, n)),
-                ))
-            }
-            Shape::Sphere { center, radius } => {
-                let t = ray_sphere(origin, dir, center, radius).filter(|t| *t <= limit)?;
-                Some((t, normalized(sub(add(origin, scale(dir, t)), center))))
-            }
-            Shape::Capsule { a, b, radius } => {
-                let t = ray_capsule(origin, dir, a, b, radius).filter(|t| *t <= limit)?;
-                let p = add(origin, scale(dir, t));
-                Some((t, normalized(sub(p, closest_on_segment(p, a, b)))))
-            }
+            primitive => ray_primitive(primitive, &inst.inverse, origin, dir, limit),
         }
     }
 
@@ -1242,6 +1203,55 @@ impl PhysicsWorld {
                 .then(a.instance.cmp(&b.instance))
         });
         hits
+    }
+}
+
+fn ray_primitive(
+    shape: Shape,
+    inverse: &Affine,
+    origin: Vec3,
+    dir: Vec3,
+    limit: f32,
+) -> Option<(f32, Vec3)> {
+    match shape {
+        Shape::Box => {
+            let o = inverse.point(origin);
+            let d = inverse.vector(dir);
+            // Outside the box only (back faces are not hit).
+            if o.iter().all(|c| c.abs() <= 0.5) {
+                return None;
+            }
+            let inv = d.map(|c| 1.0 / c);
+            let (mut t0, mut t1, mut axis) = (0.0f32, limit, 0usize);
+            for i in 0..3 {
+                let a = (-0.5 - o[i]) * inv[i];
+                let b = (0.5 - o[i]) * inv[i];
+                let (near, far) = if a <= b { (a, b) } else { (b, a) };
+                if near > t0 {
+                    t0 = near;
+                    axis = i;
+                }
+                if far < t1 {
+                    t1 = far;
+                }
+                if t0 > t1 {
+                    return None;
+                }
+            }
+            let mut n = [0.0; 3];
+            n[axis] = -d[axis].signum();
+            Some((t0, normalized(Affine::normal_from_inverse(inverse, n))))
+        }
+        Shape::Sphere { center, radius } => {
+            let t = ray_sphere(origin, dir, center, radius).filter(|t| *t <= limit)?;
+            Some((t, normalized(sub(add(origin, scale(dir, t)), center))))
+        }
+        Shape::Capsule { a, b, radius } => {
+            let t = ray_capsule(origin, dir, a, b, radius).filter(|t| *t <= limit)?;
+            let p = add(origin, scale(dir, t));
+            Some((t, normalized(sub(p, closest_on_segment(p, a, b)))))
+        }
+        Shape::Mesh(_) => None,
     }
 }
 

@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from mapgen import _mul, _trs
+
 SCRIPT_IDENTITY = "Mirror.NetworkIdentity"
 SCRIPT_EFFECTS = "PlayerEffectsController"
 SCRIPT_COLLIDER = "Interactables.InteractableCollider"
@@ -57,7 +59,7 @@ def _transform(go):
 def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
     result = []
 
-    def walk(go, path: str):
+    def walk(go, path: str, matrix):
         for comp in go.m_Component:
             reader = comp.component.deref()
             if reader.type.name != "MonoBehaviour":
@@ -166,6 +168,7 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                             or script == "Interactables.Interobjects.ElevatorDoor"
                         ),
                         "cooldown": tree.get("_cooldownDuration", 0.0),
+                        "local_position": [row[3] for row in matrix[:3]],
                     }
                     sequence = tree.get("<SequenceCtrl>k__BackingField")
                     if isinstance(sequence, dict):
@@ -211,10 +214,14 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
         if transform is None:
             return
         for child_ptr in transform.m_Children:
-            child_go = child_ptr.read().m_GameObject.read()
-            walk(child_go, f"{path}/{child_go.m_Name}")
+            child = child_ptr.read()
+            child_go = child.m_GameObject.read()
+            walk(child_go, f"{path}/{child_go.m_Name}", _mul(matrix, _trs(child)))
 
-    walk(root_go, root_go.m_Name)
+    transform = _transform(root_go)
+    scale = transform.m_LocalScale if transform is not None else None
+    sx, sy, sz = (scale.x, scale.y, scale.z) if scale is not None else (1.0, 1.0, 1.0)
+    walk(root_go, root_go.m_Name, [[sx, 0, 0, 0], [0, sy, 0, 0], [0, 0, sz, 0], [0, 0, 0, 1]])
     return result
 
 
@@ -239,12 +246,17 @@ def _effects(ex, root_go) -> list[dict]:
                     entry["tick_damage"] = tree["_tickDamage"]
                 if script == "CustomPlayerEffects.SeveredEyes" and tree is not None:
                     entry["tick_damage"] = tree["_damagePerTick"]
+                if script == "CustomPlayerEffects.Disabled" and tree is not None:
+                    entry["parameters"] = {"SpeedMultiplier": tree["SpeedMultiplier"]}
                 if tree is not None and script.startswith(hypo_prefix):
                     from items import _curve
                     keys = {
                         "TemperatureSubEffect": ("_maxExitTemp", "_temperatureDrop"),
                         "InstantStatusSubEffect": ("_decaySpeed", "_maxExposure", "_movementSpeedMultiplier",
-                                                   "_searchTimeAdditionIncrease", "_searchTimeMultiplierIncrease"),
+                                                   "_searchTimeAdditionIncrease", "_searchTimeMultiplierIncrease",
+                                                   "_weaponStats"),
+                        "HumeShieldSubEffect": ("_hsSustainTime", "_hsDecreaseStartTime", "_hsDecreaseAbsolute",
+                                                "_hsDecreasePerExposure"),
                     }.get(script.removeprefix(hypo_prefix), ())
                     if keys:
                         entry["parameters"] = {key: tree[key] for key in keys}

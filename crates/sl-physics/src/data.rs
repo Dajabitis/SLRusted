@@ -252,6 +252,65 @@ pub fn box_transform(transform: &Affine, center: Vec3, size: Vec3) -> Affine {
     ]))
 }
 
+fn primitive_geometry(shape: &ShapeData, transform: &Affine) -> Option<(Shape, Affine)> {
+    Some(match *shape {
+        ShapeData::Box { center, size } => (Shape::Box, box_transform(transform, center, size)),
+        ShapeData::Sphere { center, radius } => {
+            // SphereCollider uses the largest scale of the three axes.
+            let s = (0..3).map(|i| axis_scale(transform, i)).fold(0.0, f32::max);
+            (
+                Shape::Sphere {
+                    center: transform.point(center),
+                    radius: radius * s,
+                },
+                Affine::IDENTITY,
+            )
+        }
+        ShapeData::Capsule {
+            center,
+            radius,
+            height,
+            direction,
+        } => {
+            // CapsuleCollider scales the radius on the two transverse axes and the height along its axis.
+            let axis = usize::from(direction).min(2);
+            let s = (0..3)
+                .filter(|&i| i != axis)
+                .map(|i| axis_scale(transform, i))
+                .fold(0.0, f32::max);
+            let radius = radius * s;
+            let half = (height * axis_scale(transform, axis) * 0.5 - radius).max(0.0);
+            let mut dir = [0.0; 3];
+            dir[axis] = 1.0;
+            let center = transform.point(center);
+            let offset = scale(normalized(transform.vector(dir)), half);
+            (
+                Shape::Capsule {
+                    a: sub(center, offset),
+                    b: add(center, offset),
+                    radius,
+                },
+                Affine::IDENTITY,
+            )
+        }
+        ShapeData::Mesh { .. } | ShapeData::Terrain { .. } => return None,
+    })
+}
+
+/// The front-face distance to a box, sphere or capsule placed by a current transform.
+/// Uses the same primitive geometry as `WorldBuilder` without building a collision world.
+pub fn raycast_primitive(
+    shape: &ShapeData,
+    transform: &Affine,
+    origin: Vec3,
+    dir: Vec3,
+    limit: f32,
+) -> Option<f32> {
+    let (shape, transform) = primitive_geometry(shape, transform)?;
+    crate::ray_primitive(shape, &transform.inverse()?, origin, dir, limit)
+        .map(|(distance, _)| distance)
+}
+
 /// Builds the collision world from prefabs placed in the world.
 pub struct WorldBuilder<'a> {
     data: &'a ColliderFile,
@@ -325,46 +384,6 @@ impl<'a> WorldBuilder<'a> {
         for c in colliders.iter().filter(|c| keep(c)) {
             let transform = root.then(&Affine::from_rows(&c.matrix));
             let (shape, placed) = match &c.shape {
-                ShapeData::Box { center, size } => {
-                    (Shape::Box, box_transform(&transform, *center, *size))
-                }
-                ShapeData::Sphere { center, radius } => {
-                    // SphereCollider: the largest scale of the three axes.
-                    let s = (0..3)
-                        .map(|i| axis_scale(&transform, i))
-                        .fold(0.0, f32::max);
-                    let shape = Shape::Sphere {
-                        center: transform.point(*center),
-                        radius: radius * s,
-                    };
-                    (shape, Affine::IDENTITY)
-                }
-                ShapeData::Capsule {
-                    center,
-                    radius,
-                    height,
-                    direction,
-                } => {
-                    // CapsuleCollider: the radius scales with the larger of the other two axes,
-                    // the height with its own.
-                    let axis = (*direction as usize).min(2);
-                    let s = (0..3)
-                        .filter(|&i| i != axis)
-                        .map(|i| axis_scale(&transform, i))
-                        .fold(0.0, f32::max);
-                    let r = radius * s;
-                    let half = (height * axis_scale(&transform, axis) * 0.5 - r).max(0.0);
-                    let mut dir = [0.0; 3];
-                    dir[axis] = 1.0;
-                    let c0 = transform.point(*center);
-                    let along = normalized(transform.vector(dir));
-                    let shape = Shape::Capsule {
-                        a: sub(c0, scale(along, half)),
-                        b: add(c0, scale(along, half)),
-                        radius: r,
-                    };
-                    (shape, Affine::IDENTITY)
-                }
                 ShapeData::Mesh { mesh, .. } => {
                     let m = match self.shared.get(mesh) {
                         Some(&m) => m,
@@ -397,6 +416,8 @@ impl<'a> WorldBuilder<'a> {
                         Affine::translation(transform.point([0.0; 3])),
                     )
                 }
+                primitive => primitive_geometry(primitive, &transform)
+                    .ok_or_else(|| DataError::Invalid("unsupported collider primitive".into()))?,
             };
             out.push(ColliderPlacement {
                 geometry: (shape, placed, c.layer, c.trigger, group(c), owner),

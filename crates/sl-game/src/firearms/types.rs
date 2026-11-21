@@ -14,6 +14,7 @@ pub enum AddReason {
     AdminCommand,
     StartingItem,
     MapPickup,
+    Scp914,
 }
 
 /// Drop behavior hook before a held/inventory item becomes a world pickup.
@@ -40,7 +41,21 @@ pub struct OwnerContext {
     pub movement_state: u8,
     pub grounded: bool,
     pub velocity: [f32; 3],
+    /// Raw `FirstPersonMovementModule` speeds used by `MovementInaccuracyModule`.
+    pub sneak_speed: f32,
+    pub sprint_speed: f32,
     pub scp1853_intensity: u8,
+    pub cold_weapon: ColdWeaponModifiers,
+}
+
+/// `InstantStatusSubEffect` percent deltas for weapon parameters used by the server.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ColdWeaponModifiers {
+    pub draw: f32,
+    pub reload: f32,
+    pub ads: f32,
+    pub hip_inaccuracy: f32,
+    pub ads_inaccuracy: f32,
 }
 
 /// `ShotBacktrackData` of a shot request.
@@ -260,6 +275,48 @@ impl RawFirearm {
             .iter()
             .position(|s| s.script.ends_with(suffix))
     }
+
+    pub(crate) fn aim_template_fields(
+        &self,
+        action: &str,
+        reloader: Option<&str>,
+        ammo: &str,
+        hitreg: &str,
+    ) -> Option<AimTemplateFields> {
+        let action = self.subcomponent_index(action)?;
+        let reloader = match reloader {
+            Some(script) => self.subcomponent_index(script)?,
+            None => action,
+        };
+        let ammo = &self.subcomponents[self.subcomponent_index(ammo)?].fields;
+        let hitreg = &self.subcomponents[self.subcomponent_index(hitreg)?].fields;
+        Some(AimTemplateFields {
+            action: u8::try_from(action).ok()?,
+            reloader: u8::try_from(reloader).ok()?,
+            ammo_type: i32::try_from(
+                ammo["_ammoType"]
+                    .as_i64()
+                    .or_else(|| field(ammo, "AmmoType").as_i64())?,
+            )
+            .ok()?,
+            damage: float(field(hitreg, "BaseDamage"))?,
+            penetration: float(field(hitreg, "BasePenetration"))?,
+            full_damage_distance: float(field(hitreg, "FullDamageDistance"))?,
+            falloff_distance: float(field(hitreg, "DamageFalloffDistance"))?,
+            inaccuracy: float(field(hitreg, "BaseBulletInaccuracy"))?,
+        })
+    }
+}
+
+pub(crate) struct AimTemplateFields {
+    pub action: u8,
+    pub reloader: u8,
+    pub ammo_type: i32,
+    pub damage: f32,
+    pub penetration: f32,
+    pub full_damage_distance: f32,
+    pub falloff_distance: f32,
+    pub inaccuracy: f32,
 }
 
 #[allow(dead_code)]

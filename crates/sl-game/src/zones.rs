@@ -7,7 +7,7 @@ use sl_net::ConnectionId;
 use sl_physics::PhysicsWorld;
 
 use crate::collision::ELEVATOR_OWNER;
-use crate::geometry::Vec3;
+use crate::geometry::{Bounds, Vec3};
 
 /// `MapGeneration.FacilityZone`.
 pub mod zone {
@@ -20,7 +20,7 @@ pub mod zone {
 }
 
 /// `RoomIdentifier.GridScale`.
-const GRID_SCALE: Vec3 = [15.0, 100.0, 15.0];
+pub(crate) const GRID_SCALE: Vec3 = [15.0, 100.0, 15.0];
 /// `RoomUtils.TryRaycastRoom`: how far up and down room colliders are looked for.
 const RAYCAST_DISTANCE: f32 = 15.0;
 /// `RoomUtils.RoomDetectionMask`.
@@ -41,6 +41,7 @@ pub struct Rooms {
     rooms: Vec<(Vec3, i32)>,
     /// `RoomIdentifier.Name` of every room by index.
     names: Vec<i32>,
+    bounds: Vec<Option<Bounds>>,
     /// `CurrentRoomPlayerCache.TryGetLastValid`: the zone of the last room each player was in.
     last_known: HashMap<ConnectionId, i32>,
 }
@@ -65,6 +66,11 @@ impl Rooms {
                 .map(|r| (r.position, r.zone))
                 .collect(),
             names: facility.rooms.iter().map(|r| r.name).collect(),
+            bounds: facility
+                .rooms
+                .iter()
+                .map(|r| r.world_bounds.map(|[min, max]| Bounds { min, max }))
+                .collect(),
             last_known: HashMap::new(),
         }
     }
@@ -89,9 +95,21 @@ impl Rooms {
         self.rooms.get(index).map(|r| r.0)
     }
 
+    pub(crate) fn has_renderer_bounds(&self) -> bool {
+        self.bounds.iter().any(Option::is_some)
+    }
+
+    pub(crate) fn renderer_bounds(&self, index: usize) -> Option<Bounds> {
+        self.bounds.get(index).copied().flatten()
+    }
+
+    pub(crate) fn grid_room(&self, coords: [i32; 3]) -> Option<usize> {
+        self.index.get(&coords).copied()
+    }
+
     /// `RoomUtils.TryGetRoom`: the room index at a position.
     pub fn room_at(&self, position: Vec3, physics: Option<&PhysicsWorld>) -> Option<usize> {
-        if let Some(&index) = self.index.get(&coords(position)) {
+        if let Some(index) = self.grid_room(coords(position)) {
             return Some(index);
         }
         let physics = physics?;

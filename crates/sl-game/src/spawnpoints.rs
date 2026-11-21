@@ -170,9 +170,37 @@ pub fn base_role(roles: &[HumanRoleData], role: i32) -> Option<&HumanRoleData> {
 /// A `DynamicHumeShieldController`.
 #[derive(Clone, Debug, Deserialize)]
 pub struct HumeShieldData {
+    #[serde(default)]
+    pub script: String,
     pub curve: Option<sl_mapgen::data::AnimationCurveData>,
     pub regeneration_rate: f32,
     pub regeneration_cooldown: f32,
+    #[serde(default)]
+    pub shield_break_sound: bool,
+}
+
+impl HumeShieldData {
+    pub(crate) fn dynamic(&self) -> bool {
+        matches!(
+            self.script.rsplit('.').next(),
+            Some(
+                "DynamicHumeShieldController"
+                    | "PercentageHumeShieldController"
+                    | "Scp106HumeShieldController"
+                    | "Scp3114HumeShieldController"
+                    | "ZombieShieldController"
+            )
+        )
+    }
+
+    pub(crate) fn percentage(&self) -> bool {
+        self.script.ends_with(".PercentageHumeShieldController")
+    }
+
+    pub(crate) fn shield_over_health(&self, fraction: f32) -> Option<f32> {
+        let curve = sl_mapgen::curve::AnimationCurve::new(self.curve.as_ref()?).ok()?;
+        Some(curve.evaluate(fraction))
+    }
 }
 
 /// What a role's stats start at.
@@ -451,6 +479,7 @@ pub struct RoleSpawnpoints {
     handlers: HashMap<i32, SpawnpointHandler>,
     teams: HashMap<i32, i32>,
     stats: HashMap<i32, RoleStats>,
+    shields: HashMap<i32, HumeShieldData>,
     models: HashMap<i32, std::sync::Arc<crate::hitboxes::ModelHitboxes>>,
 }
 
@@ -460,6 +489,7 @@ impl RoleSpawnpoints {
         let mut teams = HashMap::new();
         let mut stats = HashMap::new();
         let mut models = HashMap::new();
+        let mut shields = HashMap::new();
         for r in roles.iter().filter(|r| {
             r.active && !r.object.contains("Halloween") && !r.object.contains("Christmas")
         }) {
@@ -472,15 +502,10 @@ impl RoleSpawnpoints {
             {
                 models.insert(r.role, std::sync::Arc::new(m));
             }
-            let hume_shield = r
-                .hume_shield
-                .as_ref()
-                .and_then(|h| h.curve.as_ref())
-                .and_then(|c| {
-                    sl_mapgen::curve::AnimationCurve::new(c)
-                        .ok()
-                        .map(|curve| curve.evaluate(1.0))
-                });
+            let hume_shield = r.hume_shield.as_ref().and_then(|shield| {
+                shields.insert(r.role, shield.clone());
+                shield.shield_over_health(1.0)
+            });
             // HumanRole.MaxHealth is 100.
             stats.insert(
                 r.role,
@@ -527,6 +552,7 @@ impl RoleSpawnpoints {
             handlers,
             teams,
             stats,
+            shields,
             models,
         }
     }
@@ -540,6 +566,10 @@ impl RoleSpawnpoints {
     /// health bar (spectators...).
     pub fn stats(&self, role: i32) -> Option<RoleStats> {
         self.stats.get(&role).copied()
+    }
+
+    pub(crate) fn shield(&self, role: i8) -> Option<&HumeShieldData> {
+        self.shields.get(&i32::from(role))
     }
 
     pub fn team(&self, role: i32) -> Option<i32> {

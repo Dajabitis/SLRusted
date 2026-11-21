@@ -109,6 +109,8 @@ struct Door {
     ignore_lockdowns: bool,
     /// World position of the door's object.
     position: [f32; 3],
+    /// World position of the `DoorVariant` transform used by `RegisterRooms`.
+    portal_position: [f32; 3],
     /// The object's `transform.forward`.
     forward: [f32; 3],
     max_health: Option<f32>,
@@ -438,6 +440,10 @@ impl Doors {
                     bypass_2176: d.bypass_2176,
                     ignore_lockdowns: d.ignore_lockdowns,
                     position: world_position,
+                    portal_position: crate::geometry::add(
+                        world_position,
+                        rotate(world_rotation, d.local_position),
+                    ),
                     forward: rotate(world_rotation, [0.0, 0.0, 1.0]),
                     max_health: d.max_health,
                     ignored_damage_sources: d.ignored_damage_sources,
@@ -1173,6 +1179,29 @@ impl Doors {
             *states.entry(key.0).or_default() |= open;
         }
         states.into_iter().collect()
+    }
+
+    pub(crate) fn fog_portals(&self) -> impl Iterator<Item = ((u32, usize), [f32; 3])> + '_ {
+        self.doors.iter().filter_map(|(&key, door)| {
+            // A nested network identity and its parent can both carry the same leaf.
+            let duplicate = self
+                .mirrors
+                .get(&key)
+                .is_some_and(|_| self.templates[&key.0].behaviours[key.1].path.contains('/'));
+            (!duplicate).then_some((key, door.portal_position))
+        })
+    }
+
+    pub(crate) fn fog_portal_open(&self, world: &World, key: (u32, usize)) -> bool {
+        if let Some(checkpoint) = self.checkpoints.get(&key) {
+            return checkpoint
+                .sub_doors
+                .iter()
+                .any(|&index| self.fog_portal_open(world, (key.0, index)));
+        }
+        // BasicDoor reads the animated panel's displacement during transitions. The
+        // simulation currently has target and destroyed states, including settled doors.
+        self.destroyed(world, key) || self.target_state(world, key)
     }
 
     /// Damageable door components and positions for firearm/explosion collision routing.

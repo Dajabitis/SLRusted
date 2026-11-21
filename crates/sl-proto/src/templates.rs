@@ -84,6 +84,9 @@ pub struct DoorData {
     pub permissions: u16,
     pub require_all: bool,
     pub cooldown: f32,
+    /// Door component position relative to its network identity (including the root scale).
+    #[serde(default)]
+    pub local_position: [f32; 3],
     /// CheckpointDoor: `SequenceCtrl` timings and the sub doors' object names.
     #[serde(default)]
     pub open_loop_time: f32,

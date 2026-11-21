@@ -27,6 +27,7 @@ pub use types::{
     ImpactSettings, OwnerContext, Shot, ShotKind, To,
 };
 
+use animator::{AnimationRates, DrawAnimation, DrawInputs, DrawPlayback};
 use attachments::AttachmentTable;
 use types::{RawFirearm, RawItems};
 
@@ -71,6 +72,7 @@ pub struct FirearmTemplate {
     pub inaccuracy_tmpl: inaccuracy::Template,
     pub audio_penalty_tmpl: audio_penalty::Template,
     pub archetype: ArchetypeTemplate,
+    limited_draw: Option<DrawAnimation>,
 }
 
 impl FirearmTemplate {
@@ -131,6 +133,14 @@ impl FirearmTemplate {
                 ),
             };
 
+        let attachment_table = AttachmentTable::parse(raw, item_fields);
+        let audio_penalty_tmpl = audio_penalty::Template::parse(raw, &attachment_table);
+        let inaccuracy_tmpl = inaccuracy::Template::parse(raw, item_fields, &attachment_table);
+        let limited_draw = if matches!(&archetype, ArchetypeTemplate::Automatic(_)) {
+            None
+        } else {
+            DrawAnimation::parse(raw)
+        };
         Some(Self {
             item_type,
             ammo_type,
@@ -139,10 +149,11 @@ impl FirearmTemplate {
             full_damage_distance,
             falloff_distance,
             inaccuracy,
-            attachment_table: AttachmentTable::parse(raw, item_fields),
-            inaccuracy_tmpl: inaccuracy::Template::parse(raw),
-            audio_penalty_tmpl: audio_penalty::Template::parse(raw, item_fields),
+            attachment_table,
+            inaccuracy_tmpl,
+            audio_penalty_tmpl,
             archetype,
+            limited_draw,
         })
     }
 
@@ -242,6 +253,7 @@ pub struct Firearm {
     pub inaccuracy: inaccuracy::State,
     pub audio_penalty: audio_penalty::State,
     pub state: ArchetypeState,
+    limited_draw: Option<DrawPlayback>,
 }
 
 impl Firearm {
@@ -360,10 +372,14 @@ impl Firearms {
         }
     }
 
-    pub fn mobility_modifiers(&self, serial: u16, scp1853_heavy_immune: bool) -> MobilityModifiers {
+    /// `AutosyncModifiersCombiner`: firearm modifiers apply while the item is equipped.
+    pub fn mobility_modifiers(&self, serial: u16) -> MobilityModifiers {
         let Some(f) = self.instances.get(&serial) else {
             return MobilityModifiers::default();
         };
+        if !f.equipped {
+            return MobilityModifiers::default();
+        }
         let Some(tmpl) = self.templates.get(f.item_type) else {
             return MobilityModifiers::default();
         };
@@ -379,8 +395,6 @@ impl Firearms {
             &tmpl.audio_penalty_tmpl,
             &tmpl.attachment_table,
             f.code,
-            f.inaccuracy.ads_amount(),
-            scp1853_heavy_immune,
             extra,
         )
     }
@@ -493,7 +507,9 @@ impl Firearms {
         };
         let code = match reason {
             AddReason::MapPickup => tmpl.attachment_table.map_pickup_code(preference),
-            AddReason::AdminCommand | AddReason::StartingItem => tmpl.validate_code(preference),
+            AddReason::AdminCommand | AddReason::StartingItem | AddReason::Scp914 => {
+                tmpl.validate_code(preference)
+            }
         };
         let mut out = vec![Effect::AttachmentCode(code)];
         let mut attachments = attachments::State::default();
@@ -564,6 +580,7 @@ impl Firearms {
                 inaccuracy: inaccuracy::State::default(),
                 audio_penalty: audio_penalty::State,
                 state,
+                limited_draw: None,
             },
         );
         out
@@ -708,14 +725,25 @@ impl Firearms {
         let mut out = vec![Effect::AttachmentCode(f.code)];
         f.attachments
             .on_equipped(&tmpl.attachment_table, serial, f.code, &mut out);
-        f.inaccuracy.on_equipped(&tmpl.inaccuracy_tmpl, &mut out);
+        f.inaccuracy.on_equipped();
+        f.limited_draw = tmpl.limited_draw.as_ref().and_then(|animation| {
+            let inputs = DrawInputs {
+                table: &tmpl.attachment_table,
+                code: f.code,
+                chambered: f.chambered(),
+                magazine: f.magazine_ammo(),
+                cocked: f.cocked(),
+            };
+            let rates = AnimationRates::for_owner(&tmpl.attachment_table, f.code, ctx);
+            animation.prepare(serial, |name| inputs.parameter(name), now, rates)
+        });
         match (&tmpl.archetype, &mut f.state) {
             (ArchetypeTemplate::Automatic(t), ArchetypeState::Automatic(s)) => s.on_equipped(
                 t,
                 &tmpl.attachment_table,
                 serial,
                 f.code,
-                ctx.scp1853_intensity,
+                ctx,
                 now,
                 &mut out,
             ),
@@ -769,11 +797,11 @@ impl Firearms {
             return Vec::new();
         };
         f.equipped = false;
+        f.limited_draw = None;
         let mut out = Vec::new();
         f.attachments
             .on_holstered(&tmpl.attachment_table, serial, &mut out);
-        f.inaccuracy
-            .on_holstered(&tmpl.inaccuracy_tmpl, serial, &mut out);
+        f.inaccuracy.on_holstered(&tmpl.inaccuracy_tmpl, &mut out);
         match (&tmpl.archetype, &mut f.state) {
             (ArchetypeTemplate::Automatic(t), ArchetypeState::Automatic(s)) => {
                 s.on_holstered(t, serial, &mut out);
@@ -836,15 +864,9 @@ impl Firearms {
         )? {
             return Ok(out);
         }
-        if f.inaccuracy.on_command(
-            &tmpl.inaccuracy_tmpl,
-            &tmpl.attachment_table,
-            f.code,
-            ctx.scp1853_intensity,
-            sync_id,
-            &mut r,
-            &mut out,
-        )? {
+        if f.inaccuracy
+            .on_command(&tmpl.inaccuracy_tmpl, sync_id, &mut r)?
+        {
             return Ok(out);
         }
         match (&tmpl.archetype, &mut f.state) {
@@ -970,6 +992,19 @@ impl Firearms {
         if !f.equipped {
             return out;
         }
+        let action_busy = f.busy();
+        if let Some(animation) = &mut f.limited_draw {
+            let rates = AnimationRates::for_owner(&tmpl.attachment_table, f.code, ctx);
+            let ready = animation.advance(now, rates) && !action_busy;
+            f.inaccuracy.equip_update(
+                &tmpl.inaccuracy_tmpl,
+                tmpl.attachment_table
+                    .value_for_owner(f.code, param::ADS_SPEED_MULTIPLIER, ctx),
+                ready,
+                now,
+                &mut out,
+            );
+        }
         match (&tmpl.archetype, &mut f.state) {
             (ArchetypeTemplate::Automatic(t), ArchetypeState::Automatic(s)) => s.equip_update(
                 t,
@@ -1067,6 +1102,7 @@ impl Firearms {
         let Some(tmpl) = self.templates.get(f.item_type) else {
             return out;
         };
+        f.inaccuracy.update_burst(&tmpl.inaccuracy_tmpl, dt);
         match (&tmpl.archetype, &mut f.state) {
             (ArchetypeTemplate::Automatic(t), ArchetypeState::Automatic(s)) => s.always_update(
                 t,
@@ -1219,6 +1255,23 @@ impl Firearms {
         }
         out
     }
+
+    pub(crate) fn scp914_ammo(&self, serial: u16) -> Option<(i32, u16)> {
+        let firearm = self.get(serial)?;
+        let template = self.templates.get(firearm.item_type)?;
+        let amount = firearm.magazine_ammo() + firearm.chambered();
+        Some((template.ammo_type, u16::try_from(amount).ok()?))
+    }
+
+    pub(crate) fn scp914_reroll(&mut self, serial: u16) -> Option<(u32, Effect)> {
+        let firearm = self.instances.get_mut(&serial)?;
+        let template = self.templates.get(firearm.item_type)?;
+        // AttachmentCodeSync.ServerSetCode changes the serial's code without unloading it.
+        firearm.code = template
+            .attachment_table
+            .random_code(&mut rand::thread_rng());
+        Some((firearm.code, Effect::AttachmentCode(firearm.code)))
+    }
 }
 
 /// `AutosyncMessage`: serial, item type, length (a byte, 255 + ushort beyond) and the bytes.
@@ -1327,6 +1380,7 @@ mod tests {
             },
             inaccuracy_tmpl: inaccuracy::Template::default(),
             audio_penalty_tmpl: audio_penalty::Template::default(),
+            limited_draw: None,
             archetype: ArchetypeTemplate::Automatic(automatic::Template {
                 action: 0,
                 fire_rate: 10.0,
@@ -1377,6 +1431,7 @@ mod tests {
                     events: vec![ev(0.6, Op::CycleAction), ev(1.1, Op::Equip)],
                     length: 1.6,
                 }),
+                draw: None,
             }),
         }
     }
@@ -1406,6 +1461,45 @@ mod tests {
         assert_eq!(t.impact_effects(0b101).unwrap().1, None);
         let (sync_id, over, settings) = t.impact_effects(0b110).unwrap();
         assert_eq!((sync_id, over, settings.bullethole), (8, Some(0), 3));
+    }
+
+    #[test]
+    fn holstering_a_firearm_removes_its_mobility_penalty_each_time() {
+        let mut template = template();
+        let source = serde_json::from_value(serde_json::json!({"subcomponents": [{
+            "script": "InventorySystem.Items.Firearms.Modules.MovementPenaltyModule",
+            "fields": {
+                "MinSprintPenaltyPercent": 5.0,
+                "MaxSprintPenaltyPercent": 10.0,
+                "MinStaminaPenaltyPercent": 10.0,
+                "MaxStaminaPenaltyPercent": 25.0
+            }
+        }]}))
+        .unwrap();
+        template.audio_penalty_tmpl =
+            audio_penalty::Template::parse(&source, &template.attachment_table);
+        let item_type = template.item_type;
+        let mut firearms = Firearms::new(FirearmTemplates {
+            templates: [(item_type, template)].into(),
+        });
+        let serial = 5;
+        let mut bank = Bank(HashMap::new());
+        firearms.on_added(serial, item_type, AddReason::AdminCommand, 0b110, &mut bank);
+        assert_eq!(
+            firearms.mobility_modifiers(serial),
+            MobilityModifiers::default()
+        );
+        for now in [1.0, 2.0, 3.0] {
+            firearms.on_equipped(serial, now);
+            let modifiers = firearms.mobility_modifiers(serial);
+            assert!((modifiers.sprint_speed_multiplier - 0.9).abs() < 1e-6);
+            assert!((modifiers.stamina_usage_multiplier - 1.25).abs() < 1e-6);
+            firearms.on_holstered(serial);
+            assert_eq!(
+                firearms.mobility_modifiers(serial),
+                MobilityModifiers::default()
+            );
+        }
     }
 
     #[test]

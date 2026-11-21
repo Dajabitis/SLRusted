@@ -20,6 +20,63 @@ const GRID_SCALE_XZ: f32 = 15.0;
 /// `SpawnableRoom.MaxRegistrations`: cap on the instances a prefab reserves asset ids for.
 const MAX_REGISTRATIONS: i32 = 12;
 
+fn room_world_bounds(
+    renderers: &[[[f32; 3]; 4]],
+    position: [f32; 3],
+    rotation: [f32; 4],
+) -> Option<[[f32; 3]; 2]> {
+    if renderers.is_empty() {
+        return None;
+    }
+    let mut min = position;
+    let mut max = position;
+    for &[center, x, y, z] in renderers {
+        let center = add(position, rotate(rotation, center));
+        let axes = [x, y, z].map(|axis| rotate(rotation, axis));
+        for i in 0..3 {
+            let extent = axes.iter().map(|axis| axis[i].abs()).sum::<f32>();
+            min[i] = min[i].min(center[i] - extent);
+            max[i] = max[i].max(center[i] + extent);
+        }
+    }
+    Some([min, max])
+}
+
+#[cfg(test)]
+mod room_bounds_tests {
+    use super::room_world_bounds;
+
+    #[test]
+    fn room_bounds_union_includes_the_origin_and_rotates_each_mesh_box() {
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        let renderers = [
+            [
+                [4.0, 1.0, 0.0],
+                [2.0, 0.0, 0.0],
+                [0.0, 0.5, 0.0],
+                [0.0, 0.0, 1.0],
+            ],
+            [
+                [0.0, 0.0, 3.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ],
+        ];
+        let position = [10.0, 2.0, 20.0];
+        let rotation = [0.0, half, 0.0, half];
+        let [min, max] = room_world_bounds(&renderers, position, rotation).unwrap();
+        for (actual, expected) in min.into_iter().zip([9.0, 1.0, 14.0]) {
+            assert!((actual - expected).abs() < 1e-5);
+        }
+        for (actual, expected) in max.into_iter().zip([14.0, 3.5, 21.0]) {
+            assert!((actual - expected).abs() < 1e-5);
+        }
+        let [min, _] = room_world_bounds(&renderers[..1], position, rotation).unwrap();
+        assert_eq!(min[1], position[1], "the room origin is inside the union");
+    }
+}
+
 /// A room placed by the generator.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpawnedRoom {
@@ -32,6 +89,8 @@ pub struct SpawnedRoom {
     pub position: [f32; 3],
     /// World rotation as a quaternion (x, y, z, w).
     pub rotation: [f32; 4],
+    /// `RoomIdentifier.WorldspaceBounds` as world minimum and maximum.
+    pub world_bounds: Option<[[f32; 3]; 2]>,
     /// `SpawnableRoom.DuplicateId`: how many of this prefab were spawned before it in its zone.
     pub duplicate_id: i32,
     /// Grid coordinates within the zone atlas (`None` for single-room zones).
@@ -170,6 +229,7 @@ impl<'a> MapGenerator<'a> {
             zone: data.zone,
             position,
             rotation,
+            world_bounds: room_world_bounds(&data.renderer_bounds, position, rotation),
             duplicate_id,
             coords,
             identities,

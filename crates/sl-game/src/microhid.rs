@@ -8,17 +8,40 @@ use std::collections::HashMap;
 
 use mirror_proto::ReadError;
 
+use crate::firearms::audio_penalty::{MOVEMENT_PENALTY_MODULE, Penalty};
+use crate::firearms::types::float;
 use crate::firearms::{AddReason, Effect};
 use crate::motor::MobilityModifiers;
 
 #[derive(Clone, Debug, Default)]
 pub struct MicroHidTemplate {
     pub raw: serde_json::Value,
+    mobility: MobilityModifiers,
 }
 
 impl MicroHidTemplate {
     pub fn parse(item: &serde_json::Value) -> Option<Self> {
-        Some(Self { raw: item.clone() })
+        let mut mobility = MobilityModifiers::default();
+        if let Some(components) = item["subcomponents"].as_array() {
+            for component in components {
+                let fields = &component["fields"];
+                match component["script"].as_str() {
+                    Some("InventorySystem.Items.MicroHID.Modules.MovementSpeedModule") => {
+                        mobility.movement_speed_limit =
+                            float(&fields["_movementSpeedLimit"]).unwrap_or(f32::MAX);
+                    }
+                    Some(MOVEMENT_PENALTY_MODULE) => {
+                        // `WeightPercentage` is zero when the item isn't a `Firearm`.
+                        mobility.combine(Penalty::parse(fields, (0.0, 0.0)).modifiers(0.0));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Some(Self {
+            raw: item.clone(),
+            mobility,
+        })
     }
 }
 
@@ -61,7 +84,15 @@ impl MicroHids {
         true
     }
 
-    pub fn mobility_modifiers(&self, _serial: u16, _scp1853_immune: bool) -> MobilityModifiers {
+    pub fn mobility_modifiers(&self, serial: u16) -> MobilityModifiers {
+        if self
+            .instances
+            .get(&serial)
+            .is_some_and(|inst| inst.equipped)
+            && let Some(template) = &self.template
+        {
+            return template.mobility;
+        }
         MobilityModifiers::default()
     }
 

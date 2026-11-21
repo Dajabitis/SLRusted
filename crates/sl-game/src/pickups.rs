@@ -496,7 +496,56 @@ impl Searches {
         self.active.retain(|_, s| s.target != id);
     }
 
-    fn remove_tracked(&mut self, id: u32) {
+    pub(crate) fn pickup_item(&self, net_id: u32) -> Option<i32> {
+        self.pickups.get(&net_id).map(|p| p.item)
+    }
+    pub(crate) fn pickup_serial(&self, net_id: u32) -> Option<u16> {
+        self.pickups.get(&net_id).map(|p| p.serial)
+    }
+    pub(crate) fn pickup_component(&self, net_id: u32) -> Option<usize> {
+        self.pickups.get(&net_id).map(|p| p.component)
+    }
+    pub(crate) fn pickup_ammo_index(&self, net_id: u32) -> Option<usize> {
+        self.pickups.get(&net_id).and_then(|p| p.ammo_index)
+    }
+    pub(crate) fn pickup_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.pickups.keys().copied()
+    }
+
+    pub(crate) fn pickup_locked(&self, net_id: u32) -> bool {
+        self.pickups
+            .get(&net_id)
+            .is_none_or(|pickup| pickup.flags & 1 != 0)
+    }
+    pub(crate) fn saved_ammo(&self, world: &World, net_id: u32) -> Option<u16> {
+        let component = self.pickup_component(net_id)?;
+        let ammo_index = self.pickup_ammo_index(net_id)?;
+        let object = world.get(net_id)?;
+        let mut reader = mirror_proto::NetworkReader::new(
+            object.components[component]
+                .state()
+                .sync_vars
+                .get(ammo_index),
+        );
+        reader.read_u16().ok()
+    }
+    pub(crate) fn set_saved_ammo(&mut self, world: &mut World, net_id: u32, amount: u16) -> bool {
+        let Some(component) = self.pickup_component(net_id) else {
+            return false;
+        };
+        let Some(ammo_index) = self.pickup_ammo_index(net_id) else {
+            return false;
+        };
+        let Some(object) = world.get_mut(net_id) else {
+            return false;
+        };
+        object.components[component]
+            .state_mut()
+            .sync_vars
+            .set(ammo_index, amount.to_le_bytes().to_vec());
+        true
+    }
+    pub(crate) fn remove_tracked(&mut self, id: u32) {
         self.jars.remove(&id);
         self.untrack_pickup(id);
     }
@@ -572,6 +621,26 @@ impl Searches {
         }
     }
 
+    pub(crate) fn rebuild_attachment_body(
+        &mut self,
+        id: u32,
+        code: u32,
+        dynamics: Option<&Dynamics>,
+    ) {
+        let Some(pickup) = self.pickups.get_mut(&id) else {
+            return;
+        };
+        if pickup.attachment_code == code {
+            return;
+        }
+        pickup.attachment_code = code;
+        if let Some(motion) = dynamics.and_then(|dynamics| dynamics.motion(id)) {
+            pickup.initial_motion = Some(motion);
+            self.removed_bodies.push(id);
+            self.pending_bodies.insert(id);
+        }
+    }
+
     pub fn sync_bodies(&mut self, sim: &mut Dynamics, world: &World, waypoints: &Waypoints) {
         self.remove_bodies(sim);
         while let Some(id) = self.pending_bodies.pop_first() {
@@ -591,10 +660,12 @@ impl Searches {
                 continuous,
                 Some((pickup.item, pickup.attachment_code)),
             ) {
-                pickup.motion_sync = Some(MotionSync {
+                pickup.motion_sync.get_or_insert(MotionSync {
                     sequence: 1,
                     ..Default::default()
                 });
+            } else {
+                pickup.motion_sync = None;
             }
         }
     }

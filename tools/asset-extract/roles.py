@@ -86,6 +86,7 @@ def _hume_shield(ex, obj, ref) -> dict | None:
         },
         "regeneration_rate": tree.get("RegenerationRate", 0.0),
         "regeneration_cooldown": tree.get("RegenerationCooldown", 0.0),
+        "shield_break_sound": bool(tree.get("_shieldBreakSound", {}).get("m_PathID")),
     }
 
 
@@ -253,6 +254,7 @@ def _hitbox_colliders(ex, owner, ref) -> dict | None:
         break
     p, r = root_t.m_LocalPosition, root_t.m_LocalRotation
     return {
+        "prefab": root.m_Name,
         "local_position": [p.x, p.y, p.z],
         "local_rotation": [r.x, r.y, r.z, r.w],
         "colliders": colliders,

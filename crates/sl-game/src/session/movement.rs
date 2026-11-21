@@ -92,6 +92,20 @@ impl Motor {
 }
 
 impl Session {
+    /// `FpcStateProcessor.UpdateMovementState` lowers the camera by both the change in
+    /// the capsule's half-height and the shift of its center toward the ground.
+    pub(super) fn camera_height(&self, conn: ConnectionId, role: i8) -> f32 {
+        self.spawnpoints.stats(role as i32).map_or(0.628, |stats| {
+            let standing = stats.camera_height();
+            self.motors.get(&conn).map_or(standing, |motor| {
+                let (_, offset) = motor
+                    .crouch
+                    .capsule(stats.height, stats.height * stats.crouch_height_ratio);
+                standing - 2.0 * offset
+            })
+        })
+    }
+
     /// `FpcGravityController.GetGravity`: the player's gravity, `DefaultGravity` unless changed.
     pub fn gravity(&self, conn: ConnectionId) -> Vec3 {
         self.gravities
@@ -196,9 +210,8 @@ impl Session {
         let active_time = now - self.role_started_at.get(&conn).copied().unwrap_or(now);
         let scp1853_immune =
             crate::scp1853::heavy_item_immune(self.effects.intensity(conn, Status::Scp1853));
-        // Inventory.UpdateMovementModifiers: body armor, equipped item modifiers (firearms,
-        // Micro-HID, Jailbird), Invigorated, Scp207 and Scp1853. `BodyArmor`'s modifiers are
-        // inactive while `IHeavyItemPenaltyImmunity.IsImmune` holds (SCP-1853).
+        // `Inventory.RefreshModifiers`: body armor and the equipped item. `BodyArmor`'s
+        // modifiers are inactive while `IHeavyItemPenaltyImmunity.IsImmune` holds (SCP-1853).
         let (armor_use, armor_speed) = if scp1853_immune {
             (1.0, 1.0)
         } else {
@@ -214,9 +227,7 @@ impl Session {
         let item_mobility = self
             .inventories
             .as_ref()
-            .map_or_else(Default::default, |i| {
-                i.equipped_mobility(conn, cam_forward, scp1853_immune)
-            });
+            .map_or_else(Default::default, |i| i.equipped_mobility(conn, cam_forward));
         let inv_stamina_mod = armor_use * item_mobility.stamina_usage_multiplier;
         let inv_speed_mult = armor_speed * item_mobility.movement_speed_multiplier;
         let inv_speed_limit = item_mobility.movement_speed_limit;
@@ -250,26 +261,14 @@ impl Session {
                 serde_json::json!(inv_sprint_mult),
             );
         }
-        let uses_stamina = !self
-            .effects
-            .active(conn, Status::Invigorated, self.simulation_now)
-            && self.effects.intensity(conn, Status::Scp207) == 0;
-        let usage = if uses_stamina { inv_stamina_mod } else { 0.0 };
-        // `FirstPersonMovementModule.MaxMovementSpeed` multiplies every enabled
-        // `IMovementSpeedModifier` (MovementBoost, Slowness) and `FpcJumpController` every
-        // `IJumpModifierEffect` (Lightweight).
-        let mut effect_speed = self.cold_movement_modifier(conn);
-        let mut effect_jump = 1.0;
-        let mut effect_sprint_disabled = false;
-        for effect in crate::effects::ALL {
-            if !self.effects.active(conn, effect, self.simulation_now) {
-                continue;
-            }
-            let intensity = self.effects.intensity(conn, effect);
-            effect_speed *= effect.movement_multiplier(intensity);
-            effect_jump *= effect.jump_multiplier(intensity);
-            effect_sprint_disabled |= effect.sprinting_disabled(intensity);
-        }
+        let status_mobility = self.effects.mobility(
+            conn,
+            self.simulation_now,
+            players.factory.disabled_speed_multiplier,
+        );
+        let effect_jump =
+            Status::Lightweight.jump_multiplier(self.effects.intensity(conn, Status::Lightweight));
+        let cold_speed = self.cold_movement_modifier(conn);
         let cola_speed = self.cola_speed_multiplier(conn, players);
         let scp173 = self
             .scp173
@@ -316,9 +315,9 @@ impl Session {
             requested,
             dt,
             active_time,
-            usage,
-            item_mobility.stamina_regen_multiplier,
-            item_mobility.sprinting_disabled || effect_sprint_disabled,
+            inv_stamina_mod * status_mobility.stamina_usage_multiplier,
+            status_mobility.stamina_regen_multiplier,
+            item_mobility.sprinting_disabled || status_mobility.sprinting_disabled,
             now,
         );
         let stamina = motor.stamina.synced();
@@ -339,14 +338,23 @@ impl Session {
         if scp173.is_some_and(|(observed, _)| !observed) {
             motor.free_at = now;
         }
+        // `VelocityForState` applies the sprint modifier before blending into crouch speed.
+        let mut speeds = stats.speeds;
+        speeds.sprint *= inv_sprint_mult;
         let (role_speed, jump_speed) = role_speed(
             role,
-            &stats.speeds,
+            &speeds,
             fpc.movement_state,
             scp173.map(|(observed, breakneck)| (observed, breakneck, now - motor.free_at)),
             motor.crouch.percent,
         );
-        let role_speed = role_speed * effect_speed;
+        let role_speed = role_speed
+            * inv_speed_mult
+            * status_mobility.movement_speed_multiplier
+            * cold_speed
+            * cola_speed;
+        let max_horiz_speed =
+            role_speed.min(inv_speed_limit.min(status_mobility.movement_speed_limit));
         let jump_speed = jump_speed * effect_jump;
         let start = self.waypoints.world(&fpc.position);
         let mut position = start;
@@ -390,11 +398,6 @@ impl Session {
                 rise = target[1] - position[1];
                 let limit = jump_speed.max(motor.vertical.speed());
                 let step = capsule.step_offset(rise, jump_speed);
-                let mut speed = role_speed * inv_speed_mult * cola_speed;
-                if fpc.movement_state == movement::SPRINTING {
-                    speed *= inv_sprint_mult;
-                }
-                let max_horiz_speed = speed.min(inv_speed_limit);
                 let result = follow(position, target, max_horiz_speed, limit, dt, |from, to| {
                     sweep(
                         from,
@@ -592,5 +595,43 @@ mod tests {
         assert!(!m.vertical.wants_jump);
         m.set_stamina(2.0);
         assert_eq!(m.stamina.value, 1.0);
+    }
+
+    #[test]
+    fn camera_height_tracks_the_capsule_during_crouch() {
+        use crate::roles::{role, team};
+        use crate::spawnpoints::{HumanRoleData, RoleSpawnpoints};
+        use serde_json::json;
+        use std::sync::Arc;
+
+        let role = role::SCP_096;
+        let data: HumanRoleData = serde_json::from_value(json!({
+            "role": role, "team": team::SCPS, "object": "Test model", "active": true,
+            "movement": {"script": "Scp096MovementModule", "height": 1.8, "radius": 0.36,
+                         "crouch_height_ratio": 0.5, "walk_speed": 4.0, "sprint_speed": 6.0}
+        }))
+        .unwrap();
+        let spawnpoints =
+            RoleSpawnpoints::new(&[data], &Default::default(), &mut rand::thread_rng());
+        let schema = serde_json::from_value(json!({
+            "messages": [], "behaviours": [], "writers": {}, "generated_writers": {}
+        }))
+        .unwrap();
+        let mut session = Session::new(
+            Default::default(),
+            Arc::new(schema),
+            spawnpoints,
+            crate::waypoints::Waypoints::from_net_ids(Vec::new()),
+            None,
+            20,
+        );
+        let conn = 1;
+        let standing = session.camera_height(conn, role);
+        let mut motor = Motor::new(role, &StaminaSettings::default(), 0.0);
+        motor.crouch.percent = 0.5;
+        session.motors.insert(conn, motor);
+        assert!((standing - session.camera_height(conn, role) - 0.45).abs() < 1e-6);
+        session.motors.remove(&conn);
+        assert_eq!(session.camera_height(conn, role), standing);
     }
 }

@@ -364,6 +364,8 @@ pub struct Assignment {
     pub unserved_scps: Vec<i8>,
     /// `RoleAssigner.ScpsOverflowing`: more SCP slots than SCP roles.
     pub scps_overflowing: bool,
+    /// Fraction added to the shield maximum by `RoleAssigner.ScpOverflowMaxHsMultiplier`.
+    pub scp_shield_overflow_bonus: f32,
 }
 
 impl RoleAssigner {
@@ -391,6 +393,7 @@ impl RoleAssigner {
                 result.scp_slots += 1;
                 if result.scp_slots == MAX_SPAWNABLE_SCPS && !allow_scp_overflow {
                     result.scps_overflowing = true;
+                    result.scp_shield_overflow_bonus = (players.len() - j) as f32 * 0.05;
                     break;
                 }
             }

@@ -33,6 +33,17 @@ keys local. See [README](../README.md#running-the-server) for startup and config
 | Warhead detonation with players underground/on surface/in a cabin | Correct casualties, blast doors, shake, disabled decontamination and summary kill count | Pending |
 | End round, then repeat at least three times | Summary/dim/reload, fresh lobby, inventory/role/target state reset; same UDP connection survives | Pending |
 | Disconnect/reconnect during lobby, round and reload | No stale custody, spectator target, inventory or authentication state | Pending |
+| Sprint with light and heavy attachment sets, then switch items repeatedly | The firearm's sprint speed and stamina cost follow the held item's weight and return to baseline after deselection or drop | Pending |
+| Sprint with armor, SCP-1853 and then Micro-HID | SCP-1853 cancels armor penalties. The held Micro-HID still applies its speed cap and stamina cost, which clear on unequip or death | Pending |
+| Apply and clear `PocketCorroding`, `Disabled` and `RainbowTaste` through Remote Admin | PocketCorroding prevents sprinting. RainbowTaste mitigates Disabled. Clearing the effects restores speed and sprinting | Pending |
+| Spectate a player aiming the FSP-9 through draw, firing, reload, holster and role change | ADS starts after the selected draw animation, remains during shots, exits during reload and clears on holster or role change | Pending |
+| Shoot past the arms of an unarmed Class-D while they stand, walk forward, backward or sideways, sprint forward, or jump in place | With the local hitbox capture installed, the ray follows the captured pose and its hitbox index. Teleport or change the role and check that the previous pose clears | Pending |
+| Apply timed `Hypothermia` in a clear room, let it expire and repeat through a role change | The owner and observers receive the forced exposure start and removal. The role change clears the forced state immediately | Pending |
+| Deploy SCP-244 near a corridor door and aim an automatic weapon one room away | The player receives no exposure behind the closed door. Opening the door lets the fog expand and slows ADS. Closing it makes the exposure and temperature decay | Pending |
+| Place a loaded FSP-9 across the SCP-914 intake boundary and run Fine | The intersecting FSP-9 becomes a Crossvec and a stack containing its stored rounds. A fully outside or locked pickup stays in place | Pending |
+| Run Fine with a partially discharged Disruptor in the intake and repeat with one held | The Disruptor keeps its serial and both the current client and a late joiner see the full charge | Pending |
+| Carry SCP-1344 into 1:1 with no spare inventory slots | The flash grenade fills the slot freed by the goggles and the adrenaline appears at the output | Pending |
+| Run Fine in inventory mode while carrying light and combat armor | Both armor results occupy the available slots and no armor pickup appears at the output | Pending |
 
 Remaining dependencies tracked in [STATUS section 1](../STATUS.md#1-раунд-игроки-и-цели):
 remaining firearm modules, inventory roles and effect blockers. The role re-sends inside the

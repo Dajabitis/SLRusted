@@ -732,6 +732,32 @@ impl Dynamics {
         ))
     }
 
+    /// Match a pickup's actual colliders, including sleeping and kinematic bodies.
+    pub fn item_intersects_box(
+        &self,
+        net_id: u32,
+        center: Vec3,
+        half_extents: Vec3,
+    ) -> Option<bool> {
+        let body = self.world.bodies.get(*self.items.get(&net_id)?)?;
+        let chamber = r::Cuboid::new(r::Vector::from_array(half_extents));
+        let pose = r::Pose::from_translation(r::Vector::from_array(center));
+        Some(body.colliders().iter().any(|&handle| {
+            let collider = &self.world.colliders[handle];
+            let position = collider
+                .position_wrt_parent()
+                .map_or(*collider.position(), |local| body.position() * local);
+            collider.is_enabled()
+                && rapier3d::parry::query::intersection_test(
+                    &pose,
+                    &chamber,
+                    &position,
+                    collider.shape(),
+                )
+                .is_ok_and(|hit| hit.intersecting)
+        }))
+    }
+
     pub fn teleport(&mut self, net_id: u32, position: Vec3, rotation: [f32; 4]) -> bool {
         let Some(body) = self
             .items

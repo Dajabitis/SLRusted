@@ -183,14 +183,16 @@ impl Instance {
     }
 
     pub fn contains(&self, position: [f32; 3]) -> bool {
-        let local = quat_rotate(
-            quat_conjugate(self.intake_rotation),
-            sub(position, self.intake_position),
-        );
-        local
+        sub(position, self.intake_position)
             .iter()
-            .zip(self.chamber.half_extents)
+            .zip(self.intake_half_extents())
             .all(|(p, h)| p.abs() <= h)
+    }
+
+    /// `Scp914Controller.IntakeChamberSize` supplies world-axis extents to `Physics.OverlapBox`.
+    pub(crate) fn intake_half_extents(&self) -> [f32; 3] {
+        let [x, y, z] = quat_rotate(self.intake_rotation, self.chamber.half_extents);
+        [z.abs(), y.abs(), x.abs()]
     }
 
     pub fn move_to_output(&self, position: [f32; 3]) -> [f32; 3] {
@@ -222,9 +224,6 @@ fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 }
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-fn quat_conjugate(q: [f32; 4]) -> [f32; 4] {
-    [-q[0], -q[1], -q[2], q[3]]
 }
 fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     [
@@ -402,6 +401,7 @@ pub enum Processor {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SpecialAction {
     Items(Vec<i32>),
+    Preserve,
     PreserveAndCharge,
     SetMicroHid {
         broken: Option<bool>,
@@ -609,9 +609,7 @@ impl Recipes {
             Processor::Disruptor if setting == knob::FINE || setting == knob::VERY_FINE => {
                 SpecialAction::PreserveAndCharge
             }
-            Processor::Scp244(_) if state.scp244_model_destroyed => {
-                SpecialAction::Items(vec![item_type])
-            }
+            Processor::Scp244(_) if state.scp244_model_destroyed => SpecialAction::Preserve,
             Processor::Scp244(recipes)
                 if select_output(&recipes[usize::from(setting)], item_type, random).first()
                     == Some(&item_type::NONE)
@@ -628,7 +626,7 @@ impl Recipes {
             }
             Processor::Scp2176(_) if setting == knob::ROUGH => SpecialAction::ShatterProjectile,
             Processor::Scp2176(_) if setting == knob::VERY_FINE && random < 0.2 => {
-                SpecialAction::Items(vec![item_type])
+                SpecialAction::Preserve
             }
             Processor::Custom { source, .. } => SpecialAction::Unsupported(source.clone()),
             _ => SpecialAction::Items(self.upgrade(item_type, setting, random)?.item_types),
@@ -664,7 +662,7 @@ impl Recipes {
                             cumulative += choice.chance;
                             (cumulative >= random).then_some(choice.targets.clone())
                         })
-                        .unwrap_or_default()
+                        .unwrap_or_else(|| vec![item_type::NONE])
                 }
             }
             Processor::Ammo {
@@ -739,6 +737,72 @@ fn select_output(choices: &[i32], input: i32, random: f32) -> Vec<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn special_action_microhid_coarse_breaks_unbroken_instance() {
+        let mut recipes = Recipes::default();
+        recipes.insert(
+            crate::inventory::item::MICRO_HID,
+            Processor::MicroHid(std::array::from_fn(|_| Vec::new())),
+        );
+        let action = recipes.action_with_state(
+            crate::inventory::item::MICRO_HID,
+            knob::COARSE,
+            0.25,
+            ItemState::default(),
+        );
+        assert_eq!(
+            action,
+            Some(SpecialAction::SetMicroHid {
+                broken: Some(true),
+                energy: None
+            })
+        );
+    }
+
+    #[test]
+    fn special_action_microhid_coarse_recharges_broken_instance() {
+        let mut recipes = Recipes::default();
+        recipes.insert(
+            crate::inventory::item::MICRO_HID,
+            Processor::MicroHid(std::array::from_fn(|_| Vec::new())),
+        );
+        let action = recipes.action_with_state(
+            crate::inventory::item::MICRO_HID,
+            knob::COARSE,
+            0.25,
+            ItemState {
+                microhid_broken: true,
+                ..ItemState::default()
+            },
+        );
+        assert_eq!(
+            action,
+            Some(SpecialAction::SetMicroHid {
+                broken: None,
+                energy: Some(0.25)
+            })
+        );
+    }
+
+    #[test]
+    fn special_action_scp244_destroyed_model_is_preserved() {
+        let mut recipes = Recipes::default();
+        recipes.insert(
+            crate::inventory::item::SCP244A,
+            Processor::Scp244(std::array::from_fn(|_| Vec::new())),
+        );
+        let action = recipes.action_with_state(
+            crate::inventory::item::SCP244A,
+            knob::FINE,
+            0.5,
+            ItemState {
+                scp244_model_destroyed: true,
+                ..ItemState::default()
+            },
+        );
+        assert_eq!(action, Some(SpecialAction::Preserve));
+    }
+
     #[test]
     fn cycle_observes_close_process_open_order_once() {
         let cfg = Config {

@@ -4,8 +4,13 @@ use serde::Deserialize;
 use sl_mapgen::{curve::AnimationCurve, data::AnimationCurveData};
 use sl_proto::templates::EffectSlot;
 
+use crate::firearms::{param, types::ColdWeaponModifiers};
 use crate::geometry::{Vec3, length, sub};
 use crate::inventory::item;
+use crate::zones::Rooms;
+
+pub(crate) mod transfer;
+use transfer::{Layout, PortalId, Transfer};
 
 pub(crate) const PICKUP: &str = "InventorySystem.Items.Usables.Scp244.Scp244DeployablePickup";
 pub(crate) const HYPOTHERMIA: &str = "InventorySystem.Items.Usables.Scp244.Hypothermia.Hypothermia";
@@ -62,6 +67,7 @@ pub(crate) struct Fog {
     size: f32,
     radius_at_removal: f32,
     tail: f32,
+    transfer: Transfer,
 }
 
 impl Fog {
@@ -74,6 +80,7 @@ impl Fog {
             size: 0.0,
             radius_at_removal: 0.0,
             tail: 0.0,
+            transfer: Transfer::default(),
         }
     }
 
@@ -82,16 +89,42 @@ impl Fog {
         self.state = state;
     }
 
+    fn growth_speed(&self) -> f32 {
+        AnimationCurve::new(&self.settings.growth).map_or(0.0, |curve| curve.evaluate(self.age))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn advance_bounds(
+        &mut self,
+        position: Vec3,
+        layout: &Layout,
+        rooms: &Rooms,
+        physics: Option<&sl_physics::PhysicsWorld>,
+        open: impl FnMut(PortalId) -> bool,
+        now: f64,
+        dt: f32,
+    ) {
+        self.transfer.step(
+            layout,
+            rooms,
+            physics,
+            open,
+            position,
+            self.settings.max_diameter,
+            self.radius() * 2.0,
+            dt * self.growth_speed() * self.settings.max_diameter,
+            now,
+        );
+    }
+
     pub(crate) fn step(&mut self, dt: f32, up_dot: f32) -> bool {
+        self.age += dt;
         if self.state == State::Idle && up_dot < self.settings.activation_dot {
             self.state = State::Active;
             self.age = 0.0;
         }
         if self.state == State::Active {
-            self.age += dt;
-            let speed = AnimationCurve::new(&self.settings.growth)
-                .map_or(0.0, |curve| curve.evaluate(self.age));
-            self.size = (self.size + dt * speed).clamp(0.0, 1.0);
+            self.size = (self.size + dt * self.growth_speed()).clamp(0.0, 1.0);
         } else if self.state.model_destroyed() {
             self.size = (self.size - dt / self.settings.decay).max(0.0);
             if self.size == 0.0 {
@@ -105,6 +138,14 @@ impl Fog {
         (self.size * f32::from(u8::MAX)).round_ties_even() as u8
     }
 
+    pub(crate) fn resample_bounds(&mut self) {
+        self.transfer.resample();
+    }
+
+    pub(crate) fn has_bounds(&self) -> bool {
+        self.transfer.active()
+    }
+
     fn radius(&self) -> f32 {
         if self.state.model_destroyed() {
             self.radius_at_removal
@@ -113,7 +154,7 @@ impl Fog {
         }
     }
 
-    /// Radial and vertical falloff in `Scp244DeployablePickup.FogPercentForPoint`.
+    /// Room bounds, radial and vertical falloff in `Scp244DeployablePickup.FogPercentForPoint`.
     pub(crate) fn exposure(&self, center: Vec3, point: Vec3) -> f32 {
         if self.state == State::Idle {
             return 0.0;
@@ -130,9 +171,11 @@ impl Fog {
             offset[1].abs() / distance
         };
         let adjusted = radius * (1.0 + (self.settings.height_ratio - 1.0) * vertical);
-        let mut value = 1.0
-            - ((distance - adjusted + self.settings.submerged_distance) / self.settings.transition)
-                .clamp(0.0, 1.0);
+        let radial = distance - adjusted + self.settings.submerged_distance;
+        let to_bounds = self
+            .transfer
+            .distance(point, self.settings.submerged_distance);
+        let mut value = 1.0 - (radial.max(to_bounds) / self.settings.transition).clamp(0.0, 1.0);
         if self.state.model_destroyed() {
             value *= self.size;
         }
@@ -160,12 +203,35 @@ struct InstantSettings {
     search_addition: f32,
     #[serde(rename = "_searchTimeMultiplierIncrease")]
     search_multiplier: f32,
+    #[serde(default, rename = "_weaponStats")]
+    weapon_stats: Vec<WeaponStat>,
+}
+
+#[derive(Deserialize)]
+struct WeaponStat {
+    #[serde(rename = "Parameter")]
+    param: usize,
+    #[serde(rename = "Value")]
+    value: f32,
 }
 
 pub(crate) struct Hypothermia {
     temperature: TemperatureSettings,
     instant: InstantSettings,
     damage: AnimationCurveData,
+    shield: Option<ShieldSettings>,
+}
+
+#[derive(Deserialize)]
+struct ShieldSettings {
+    #[serde(rename = "_hsSustainTime")]
+    sustain: f32,
+    #[serde(rename = "_hsDecreaseStartTime")]
+    decrease_start: f32,
+    #[serde(rename = "_hsDecreaseAbsolute")]
+    absolute: f32,
+    #[serde(rename = "_hsDecreasePerExposure")]
+    per_exposure: f32,
 }
 
 impl Hypothermia {
@@ -189,6 +255,8 @@ impl Hypothermia {
                     .clone(),
             )
             .ok()?,
+            shield: effect("HumeShieldSubEffect")
+                .and_then(|slot| serde_json::from_value(slot.parameters.clone()).ok()),
         })
     }
 
@@ -230,6 +298,64 @@ impl Hypothermia {
             1.0 + (self.instant.search_multiplier - 1.0) * intensity,
             self.instant.search_addition * intensity,
         )
+    }
+
+    pub(crate) fn weapon_modifiers(&self, cold: &Exposure, rainbow: f32) -> ColdWeaponModifiers {
+        let mut speed = ColdWeaponModifiers::default();
+        let intensity = cold.instant * rainbow;
+        for stat in &self.instant.weapon_stats {
+            let delta = (stat.value - 1.0) * intensity;
+            match stat.param {
+                param::DRAW_SPEED_MULTIPLIER => speed.draw = delta,
+                param::RELOAD_SPEED_MULTIPLIER => speed.reload = delta,
+                param::ADS_SPEED_MULTIPLIER => speed.ads = delta,
+                param::HIP_INACCURACY_MULTIPLIER => speed.hip_inaccuracy = delta,
+                param::ADS_INACCURACY_MULTIPLIER => speed.ads_inaccuracy = delta,
+                _ => {}
+            }
+        }
+        speed
+    }
+
+    /// `HumeShieldSubEffect.UpdateHumeShield`: exposure blocks immediately, then drains once
+    /// the integrated exposure reaches the prefab threshold. Sustain only keeps the effect active.
+    pub(crate) fn update_shield(
+        &self,
+        state: &mut ShieldExposure,
+        exposure: f32,
+        now: f64,
+        dt: f32,
+    ) -> (f32, bool) {
+        let Some(settings) = &self.shield else {
+            return (0.0, false);
+        };
+        let started = !state.blocked && exposure > 0.0;
+        state.blocked = exposure > 0.0;
+        if !state.blocked {
+            state.decrease_time = 0.0;
+            return (0.0, false);
+        }
+        state.sustain_until = now + f64::from(settings.sustain);
+        state.decrease_time += exposure * dt;
+        let drain = if state.decrease_time >= settings.decrease_start {
+            (settings.absolute + exposure * settings.per_exposure) * dt
+        } else {
+            0.0
+        };
+        (drain, started)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ShieldExposure {
+    pub(crate) blocked: bool,
+    decrease_time: f32,
+    sustain_until: f64,
+}
+
+impl ShieldExposure {
+    pub(crate) fn active(&self, now: f64) -> bool {
+        self.blocked || now < self.sustain_until
     }
 }
 

@@ -16,6 +16,9 @@ use crate::stats::{StatValues, SyncMode};
 /// `HumeShieldStat` index in `PlayerStats.DefinedModules`.
 pub const SYNC_ID_HUME_SHIELD: u8 = 4;
 
+/// `ZombieShieldController.MaxShield`.
+pub(crate) const ZOMBIE_MAX_SHIELD: f32 = 100.0;
+
 /// Active equipped `IHumeShieldProvider` parameters for a human player.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HumeProvider {

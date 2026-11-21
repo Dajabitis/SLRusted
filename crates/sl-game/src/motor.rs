@@ -539,7 +539,7 @@ impl Crouch {
     }
 }
 
-fn inverse_lerp(a: f32, b: f32, value: f32) -> f32 {
+pub(crate) fn inverse_lerp(a: f32, b: f32, value: f32) -> f32 {
     if a == b {
         return 0.0;
     }

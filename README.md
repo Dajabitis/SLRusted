@@ -87,9 +87,13 @@ role's speed (humans), stops at walls and overrides the client's position when i
 ahead (`FpcPositionOverrideMessage`, 0.4 s cooldown); stamina drains while sprinting (0.05/s after
 the 3 s spawn immunity, none while Invigorated, more with body armor and more still for
 civilians), regenerates after a second and turns an exhausted sprint into walking for others; the
-`[gameplay] stamina_balance_*` settings change it. Shots hit the hitbox colliders of the role's
-model (`HitboxIdentity`, in the model's default pose turned with the player's look; the original
-animates them). Falls end in the role's `FallDamageSettings`
+`[gameplay] stamina_balance_*` settings change it. Shots hit the role's `HitboxIdentity` colliders.
+With a local `data/world/hitbox_poses.json`, human roles with empty hands use captured poses for
+standing, steady walking in four cardinal directions and forward sprinting. The capture also covers
+stationary takeoff, airborne poses and landings within the sampled flight times or from the settled
+airborne pose. Rust advances the captured tracks with the server simulation clock. Turns, blended
+movement, jumps with horizontal movement, item layers and SCP poses still need native coverage.
+Falls end in the role's `FallDamageSettings`
 damage and `FpcFallDamageMessage`. The height is the server's: it falls with gravity, jumps when
 the client sends the jump bit, stands on what a sphere cast finds below the capsule and steps up
 as far as the controller's step offset allows; a client more than the jump speed above or below
@@ -97,10 +101,20 @@ is overridden. Walls stop the capsule a skin width short (sphere casts of its en
 lower one above the step offset) and it slides along them. SCP movement modules give their own
 speed: SCP-173 its normal or breakneck speed and none once observed for 0.4 s, SCP-049, -049-2
 and -106 their walk speed, SCP-096 its docile 4.2 m/s (the abilities that raise these are not
-ported). Simplifications: no slope limit; firearm and other
-effect speed/stamina penalties and crouch height are not ported. Regenerate `roles.json`
-(`extract.py ... identities`) for the speeds and fall damage settings. The server console runs
-the game's console commands and, with a `/` in front, Remote Admin commands (see "Remote
+ported). The motor uses the role's slope limit and crouch height. Equipped firearms can
+modify sprint speed and stamina cost according to attachment weight. Micro-HID uses its
+prefab's movement cap and stamina penalty. `PocketCorroding` slows movement and disables
+sprinting, and `RainbowTaste` reduces the slowdown from `Disabled`. All 14 firearms sync ADS after
+the draw animation's `Equip` event. Automatic firearms suppress ADS during reload and unload and
+preserve animation progress when the draw or reload rate changes. Their server-side bullet spread
+uses the ADS transition, movement and subsequent shots. The owning client applies the ADS movement
+limit. The Revolver, Shotgun, Particle Disruptor and SCP-127 still need their action and ammo states.
+Hitreg uses the prefab's model rotation offset
+and adjusts the firing origin with the camera during supported crouch states.
+Regenerate `identities.json` and `roles.json`
+with `extract.py ... identities` for the effect, role speed and fall damage settings. Older
+extractions without `Disabled.SpeedMultiplier` keep this server-side modifier neutral. The
+server console runs the game's console commands and, with a `/` in front, Remote Admin commands (see "Remote
 Admin" below), for example `forcestart`, `/forceclass 2 Scientist`, `/give 2 23`,
 `/wave spawn ntf`, `/decontamination force`, `/warhead detonate`, `players`, `quit`. Players
 are addressed by player id (`players` lists them; the host is 1). Starting loadouts (scientists, guards), selecting items,
@@ -135,10 +149,17 @@ detonation, and SCP-1853 applies danger stacks, Poisoned and modifier effects.
 
 SCP-330 supports the bowl, individual candy selection, transfers, eating and common candy
 effects. `addcandy <player> <color>` grants a specific candy. SCP-1344 supports wearing,
-inspection and timed removal. SCP-244 supports deploying, retrieving and breaking jars, with
-fog growth and Hypothermia exposure, damage and movement/search penalties. Regenerate
-`data/world/items.json` and `data/world/identities.json` with the `items` and `identities`
-extractor modes. [Item details and remaining mechanics](docs/items.md).
+inspection and timed removal. SCP-244 supports deploying, retrieving and breaking jars. Fog
+grows within room renderer bounds and expands into connected rooms through open doors. During
+door animation the server uses the target state. Hypothermia affects damage, movement, searching,
+and automatic firearm draw, reload and ADS speed. Exposure blocks and eventually drains dynamic
+SCP Hume Shields. Percentage-based shields regenerate outside fog after their damage cooldown.
+A positive-duration
+`/effect Hypothermia <intensity> <seconds> <player>` synchronizes the start and end of forced
+exposure. Regenerate `data/world/mapgen.json`, `identities.json` and `roles.json` with the
+`colliders` and `identities` extractor modes for room bounds, door positions, and weapon and shield
+parameters.
+[Item details and remaining mechanics](docs/items.md).
 
 Breakable windows now take damage: bullets (scaled by distance like any destructible) and HE
 blasts set their `IsBroken` SyncVar and disable their collider group, and an SCP's damage is
@@ -395,6 +416,15 @@ dotnet build -c Release tools/oracle-plugin -p:SlManaged="$SL/SCPSL_Data/Managed
 #           SLORACLE_QUIT=1 (shut the server and LocalAdmin down when done)
 ```
 
+Set `SLORACLE_HITBOXES=1` to record native hitbox matrices and PhysX reference rays at 60 Hz.
+Run the oracle on an isolated offline copy of the 14.2.9 Dedicated Server. Save the generated
+`hitbox_poses.json` under `data/oracle-hitboxes/` for differential tests. Place a copy under
+`data/world/` to enable sampled locomotion and regenerate `roles.json` with `extract.py ...
+identities` so the server can match the capture to each role's model prefab. Keep both files local.
+On Windows, Unity switches to the executable's directory. For a separate LabAPI plugin tree,
+launch the copied executable from its own installation directory with `gamedir_for_configs: true`
+in `hoster_policy.txt` there.
+
 ## Tests
 
 ```sh
@@ -496,9 +526,12 @@ Doors synchronize damage, repair and `LOCKDOWN_2176`. Windows synchronize breaka
 their collider group. Blasts damage both, and bullets also damage windows.
 Warhead detonation now removes SCP-244a/b pickups and cancels their active searches.
 
-SCP-914 currently has controls, cycle timing, door/sound events, player transport and basic
-inventory recipes. Dropped-pickup processing, special processor state changes, charge/ammo/
-attachment preservation and the complete per-setting player effects are **not complete**.
+SCP-914 has controls, cycle timing, door and sound events, player transport, and inventory
+and dropped-pickup recipes. The intake checks the pickup's Rapier colliders when available.
+Changing a firearm's type returns its stored rounds separately, while a same-type result keeps
+the serial and ammo and rerolls attachments. Fine and Very Fine recharge the Disruptor. Item
+outputs that exceed inventory capacity spawn near the player at the exit. Armor results use
+an available slot even when the player already carries armor.
 Pocket Dimension has state/API groundwork and tests, but SCP-106 attack dispatch, exact exit
 trigger registration, item tracking/return synchronization and native exit selection are still
 pending. SCP termination CASSIE announcements are not implemented.

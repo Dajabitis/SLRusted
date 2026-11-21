@@ -9,7 +9,11 @@ use std::sync::Arc;
 
 use mirror_proto::{NetworkWriter, message_id, unbatch, unpack};
 use sl_game::damage::{DAMAGE_INDICATOR, HITMARKER, Ragdolls};
-use sl_game::firearms::{AUTOSYNC_MESSAGE, read_autosync, write_autosync};
+use sl_game::firearms::param::ADS_SPEED_MULTIPLIER;
+use sl_game::firearms::{
+    AUTOSYNC_MESSAGE, AddReason, AmmoBank, Effect, FirearmTemplates, Firearms, read_autosync,
+    write_autosync,
+};
 use sl_game::fpc::{SyncData, write_player_id};
 use sl_game::inventory::{Inventories, ItemData, item};
 use sl_game::player::{PlayerConfig, PlayerFactory};
@@ -131,6 +135,71 @@ fn place(session: &mut Session, conn: ConnectionId, z: f32, rot_h: u16) {
 }
 
 #[test]
+fn firearm_draws_gate_aim_with_extracted_animators() {
+    struct EmptyReserve;
+    impl AmmoBank for EmptyReserve {
+        fn ammo(&self, _: i32) -> u16 {
+            0
+        }
+        fn add_ammo(&mut self, _: i32, _: i32) {}
+    }
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
+    if !path.exists() {
+        eprintln!("skipped: extracted items.json missing");
+        return;
+    }
+    let templates = FirearmTemplates::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let guns = [
+        item::GUN_COM15,
+        item::GUN_COM18,
+        item::GUN_COM45,
+        item::GUN_FSP9,
+        item::GUN_CROSSVEC,
+        item::GUN_E11SR,
+        item::GUN_AK,
+        item::GUN_LOGICER,
+        item::GUN_FRMG0,
+        item::GUN_A7,
+        item::GUN_REVOLVER,
+        item::GUN_SHOTGUN,
+        item::PARTICLE_DISRUPTOR,
+        item::GUN_SCP127,
+    ];
+    let mut firearms = Firearms::new(templates.clone());
+    for (i, item_type) in guns.into_iter().enumerate() {
+        let serial = (i + 1) as u16;
+        let template = templates
+            .get(item_type)
+            .unwrap_or_else(|| panic!("firearm {item_type} is missing from extracted items.json"));
+        let ads = template
+            .inaccuracy_tmpl
+            .ads_sync_id
+            .expect("firearm ADS module");
+        let mut bank = EmptyReserve;
+        firearms.on_added(serial, item_type, AddReason::AdminCommand, 0, &mut bank);
+        for now in [0.0, 12.0] {
+            firearms.on_equipped(serial, now);
+            firearms
+                .on_command(serial, &[ads, 1], &mut bank, now)
+                .unwrap();
+            firearms.update(serial, &mut bank, now + 0.05);
+            assert!(
+                !firearms.get(serial).unwrap().inaccuracy.ads_target(),
+                "item {item_type} aims mid-draw"
+            );
+            let effects = firearms.update(serial, &mut bank, now + 10.0);
+            assert!(
+                firearms.get(serial).unwrap().inaccuracy.ads_target(),
+                "item {item_type} never becomes ready, check its animator in items.json"
+            );
+            assert!(effects.iter().any(|effect| matches!(effect, Effect::Rpc { payload, .. } if payload.first() == Some(&ads) && payload.len() == 5)));
+            firearms.on_holstered(serial);
+        }
+    }
+}
+
+#[test]
 fn guard_shoots_class_d() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let paths = [
@@ -235,6 +304,42 @@ fn guard_shoots_class_d() {
         "loaded from the 60 rounds of the loadout"
     );
     assert!(!fa.cocked());
+    let ads_sync = fsp9.inaccuracy_tmpl.ads_sync_id.expect("FSP-9 ADS module");
+    let speed = fsp9.attachments_value(fa.code, ADS_SPEED_MULTIPLIER) / 0.28;
+    let ads_cmd = |input: &[u8]| {
+        let mut writer = NetworkWriter::new();
+        let mut payload = vec![ads_sync];
+        payload.extend_from_slice(input);
+        write_autosync(&mut writer, serial, item::GUN_FSP9, &payload);
+        writer.into_bytes()
+    };
+    let ads_updates = |messages: &[(ConnectionId, Vec<u8>)]| {
+        messages
+            .iter()
+            .filter(|(conn, _)| *conn == 2)
+            .filter_map(|(_, message)| {
+                let (id, body) = unpack(message).ok()?;
+                if id != message_id(AUTOSYNC_MESSAGE) {
+                    return None;
+                }
+                let (s, item_type, data) = read_autosync(body).ok()?;
+                let (&header, payload) = data.split_first()?;
+                (s == serial && item_type == item::GUN_FSP9 && header == ads_sync).then(|| {
+                    if payload.is_empty() {
+                        None
+                    } else {
+                        Some(f32::from_le_bytes(payload.try_into().unwrap()))
+                    }
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(!session.on_autosync(1, &ads_cmd(&[]), 0.3));
+    assert!(!session.on_autosync(1, &ads_cmd(&[2]), 0.3));
+    assert!(!session.on_autosync(1, &ads_cmd(&[1, 0]), 0.3));
+    assert!(session.on_autosync(1, &ads_cmd(&[1]), 0.3));
+    session.update(&players, &mut world, &mut server, &ready, 0.3);
+    assert_eq!(ads_updates(&received(&mut server, 0.3)), vec![Some(-speed)]);
     let mut t = 0.3;
     while t < 2.0 {
         session.update(&players, &mut world, &mut server, &ready, t);
@@ -245,7 +350,7 @@ fn guard_shoots_class_d() {
         fa.cocked() && fa.chambered() == 1,
         "the first draw chambers a round"
     );
-    received(&mut server, t);
+    assert_eq!(ads_updates(&received(&mut server, t)), vec![Some(speed)]);
 
     let victim_id = players.get(2).unwrap().player_id;
     let shoot = |now: f64| {
@@ -286,6 +391,10 @@ fn guard_shoots_class_d() {
     // The aim sits on the head/body border: headshots (x2) kill in three.
     assert!(hits >= 3, "a Class-D takes several 9 mm rounds ({hits})");
     let messages = received(&mut server, t);
+    assert!(
+        ads_updates(&messages).is_empty(),
+        "firing does not toggle ADS"
+    );
     let ids = |conn: ConnectionId, name: &str| {
         messages
             .iter()
@@ -336,6 +445,10 @@ fn guard_shoots_class_d() {
     let fa = session.inventories().unwrap().firearms.get(serial).unwrap();
     assert_eq!(fa.magazine_ammo(), 30);
     assert!(!fa.busy());
+    assert_eq!(
+        ads_updates(&received(&mut server, t)),
+        vec![Some(-speed), Some(speed)]
+    );
 
     // A wall: a bullet hole (ServerSendImpactDecal); glass: a crack on each side.
     // A breakable window three metres ahead, with its colliders in the physics group of its
@@ -420,4 +533,42 @@ fn guard_shoots_class_d() {
     assert_eq!(decals.len(), 1, "the wall behind the hole: {seen:?}");
     assert_eq!(decals[0].1[0], settings.bullethole, "no glass crack");
     assert_eq!(seen.iter().filter(|(t, _)| *t == 1).count(), 1, "a tracer");
+
+    t += 0.1;
+    assert!(session.on_autosync(1, &ads_cmd(&[0]), t));
+    session.update(&players, &mut world, &mut server, &ready, t);
+    assert_eq!(ads_updates(&received(&mut server, t)), vec![Some(-speed)]);
+    t += 0.1;
+    assert!(session.on_autosync(1, &ads_cmd(&[1]), t));
+    session.update(&players, &mut world, &mut server, &ready, t);
+    assert_eq!(ads_updates(&received(&mut server, t)), vec![Some(speed)]);
+    session.select_inventory_item(1, 0, &players, &mut world);
+    t += 0.1;
+    session.update(&players, &mut world, &mut server, &ready, t);
+    assert_eq!(ads_updates(&received(&mut server, t)), vec![None]);
+    assert!(
+        session.on_autosync(1, &ads_cmd(&[1]), t),
+        "late input to a holstered item is ignored"
+    );
+    session.select_inventory_item(1, serial, &players, &mut world);
+    t += 2.0;
+    session.update(&players, &mut world, &mut server, &ready, t);
+    assert_eq!(ads_updates(&received(&mut server, t)), vec![Some(-speed)]);
+
+    t += 0.1;
+    assert!(session.on_autosync(1, &ads_cmd(&[1]), t));
+    session.update(&players, &mut world, &mut server, &ready, t);
+    assert_eq!(ads_updates(&received(&mut server, t)), vec![Some(speed)]);
+    t += 0.1;
+    session.set_role(
+        1,
+        role::SCIENTIST,
+        &players,
+        &mut world,
+        &mut server,
+        t,
+        &mut rng,
+    );
+    session.update(&players, &mut world, &mut server, &ready, t);
+    assert_eq!(ads_updates(&received(&mut server, t)), vec![None]);
 }

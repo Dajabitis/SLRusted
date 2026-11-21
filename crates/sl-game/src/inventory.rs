@@ -359,6 +359,7 @@ pub struct ItemData {
     /// `AmmoPickup.SavedAmmo` of each ammo type's `PickupDropModel`: what `AmmoItem.OnAdded`
     /// adds when the item is given without a pickup.
     pub ammo_drop_amounts: HashMap<i32, u16>,
+    pub ammo_unit_prices: HashMap<i32, i32>,
     /// `Scp1576Item.UseTime` from the item template.
     pub scp1576_use_time: f64,
     /// `Scp268.UseTime` and `Scp268.MaxCancellableTime` from the item template.
@@ -581,6 +582,9 @@ impl ItemData {
                     data.ammo_drop_amounts
                         .insert(i.item_type, u16::try_from(n).unwrap_or(u16::MAX));
                 }
+                if let Some(n) = i.fields.get("UnitPrice").and_then(|v| v.as_i64()) {
+                    data.ammo_unit_prices.insert(i.item_type, n as i32);
+                }
             }
             if let (Some(h), Some(v)) = (
                 i.fields.get("HelmetEfficacy").and_then(|v| v.as_i64()),
@@ -722,6 +726,14 @@ impl Inventories {
             .copied()
             .unwrap_or(0)
     }
+    pub fn ammo_unit_price(&self, item_type: i32) -> i32 {
+        self.data
+            .ammo_unit_prices
+            .get(&item_type)
+            .copied()
+            .unwrap_or(1)
+            .max(1)
+    }
 
     /// `InventoryItemLoader.AvailableItems`: every item type with a template, ascending.
     pub fn item_types(&self) -> Vec<i32> {
@@ -834,20 +846,15 @@ impl Inventories {
         &self,
         conn: ConnectionId,
         camera_forward: [f32; 3],
-        scp1853_heavy_immune: bool,
     ) -> MobilityModifiers {
         let Some((serial, item_type)) = self.current(conn) else {
             return MobilityModifiers::default();
         };
         if self.firearms.is_firearm(item_type) {
-            return self
-                .firearms
-                .mobility_modifiers(serial, scp1853_heavy_immune);
+            return self.firearms.mobility_modifiers(serial);
         }
         match item_type {
-            item::MICRO_HID => self
-                .microhids
-                .mobility_modifiers(serial, scp1853_heavy_immune),
+            item::MICRO_HID => self.microhids.mobility_modifiers(serial),
             item::JAILBIRD => self.jailbirds.mobility_modifiers(serial, camera_forward),
             _ => MobilityModifiers::default(),
         }
@@ -1177,6 +1184,37 @@ impl Inventories {
         server: &mut MirrorServer,
         now: f64,
     ) -> bool {
+        self.collect_pickup(conn, serial, item_type, false, players, world, server, now)
+    }
+
+    /// `Scp914ItemProcessor.UpgradeInventoryItem` validates the pickup, then adds the item
+    /// directly. This bypasses `ArmorSearchCompletor.Complete`, which drops existing armor.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn collect_scp914_result(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        item_type: i32,
+        players: &Players,
+        world: &World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        self.collect_pickup(conn, serial, item_type, true, players, world, server, now)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn collect_pickup(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        item_type: i32,
+        allow_additional_armor: bool,
+        players: &Players,
+        world: &World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
         if serial == 0
             || players.get(conn).is_none()
             || !self.can_collect(conn, item_type)
@@ -1187,7 +1225,14 @@ impl Inventories {
         {
             return false;
         }
-        if self.is_ammo(item_type) || (self.is_armor(item_type) && self.worn_armor(conn).is_some())
+        let Some(inventory) = self.players.get(&conn) else {
+            return false;
+        };
+        if self.is_ammo(item_type)
+            || inventory.items.len() >= MAX_ITEMS
+            || (!allow_additional_armor
+                && self.is_armor(item_type)
+                && self.worn_armor(conn).is_some())
         {
             return false;
         }
@@ -1371,19 +1416,23 @@ impl Inventories {
     /// Initialize a map item once, before its pickup is spawned. Its serial is retained when
     /// collected, including magazine, chamber, attachment code, energy, wear and cooldowns.
     pub fn distribute_pickup(&mut self, serial: u16, item_type: i32) {
+        self.initialize_pickup(serial, item_type, AddReason::MapPickup);
+    }
+
+    pub(crate) fn initialize_pickup(&mut self, serial: u16, item_type: i32, reason: AddReason) {
         self.ensure_card(serial, item_type);
         self.ensure_simple(serial, item_type);
         if self.firearms.is_firearm(item_type) {
             let mut bank = PlayerInventory::default();
-            let effects =
-                self.firearms
-                    .on_added(serial, item_type, AddReason::MapPickup, 0, &mut bank);
+            let effects = self
+                .firearms
+                .on_added(serial, item_type, reason, 0, &mut bank);
             self.push_effects(sl_net::world::HOST_CONNECTION, serial, item_type, effects);
         } else {
             let effects = match item_type {
-                item::MICRO_HID => self.microhids.on_added(serial, AddReason::MapPickup),
-                item::JAILBIRD => self.jailbirds.on_added(serial, AddReason::MapPickup),
-                item::SCP1509 => self.scp1509s.on_added(serial, AddReason::MapPickup),
+                item::MICRO_HID => self.microhids.on_added(serial, reason),
+                item::JAILBIRD => self.jailbirds.on_added(serial, reason),
+                item::SCP1509 => self.scp1509s.on_added(serial, reason),
                 _ => Vec::new(),
             };
             self.push_effects(sl_net::world::HOST_CONNECTION, serial, item_type, effects);
@@ -1736,7 +1785,7 @@ impl Inventories {
         }
     }
 
-    fn destroy_item_state(&mut self, serial: u16) {
+    pub(crate) fn destroy_item_state(&mut self, serial: u16) {
         self.firearms.on_removed(serial);
         self.microhids.destroy_serial(serial);
         self.jailbirds.destroy_serial(serial);
@@ -2027,8 +2076,13 @@ impl Inventories {
     }
 
     pub fn on_disconnected(&mut self, conn: ConnectionId) {
+        self.outbox.retain(|o| o.owner != conn);
         if let Some(p) = self.players.remove(&conn) {
-            for (s, _) in p.items {
+            for (s, t) in p.items {
+                if s == p.current {
+                    let effects = self.holster_effects(s, t);
+                    self.push_effects(conn, s, t, effects);
+                }
                 self.destroy_item_state(s);
             }
         }
@@ -2037,7 +2091,6 @@ impl Inventories {
         self.armor_sent.remove(&conn);
         self.scp1344_wearers.remove(&conn);
         self.dirty_capacity.remove(&conn);
-        self.outbox.retain(|o| o.owner != conn);
     }
 
     /// The door permissions the player holds: those of the keycard in hand
@@ -2086,7 +2139,11 @@ impl Inventories {
     ) {
         let (items, ammo) = loadout(r);
         let old = self.players.remove(&conn).unwrap_or_default();
-        for (s, _) in old.items {
+        for (s, t) in old.items {
+            if s == old.current {
+                let effects = self.holster_effects(s, t);
+                self.push_effects(conn, s, t, effects);
+            }
             self.destroy_item_state(s);
         }
         // Ammo first: starting firearms load their magazine from it.

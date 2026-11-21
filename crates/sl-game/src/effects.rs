@@ -8,6 +8,7 @@ use sl_net::server::RELIABLE;
 use sl_net::{ConnectionId, MirrorServer, world::World};
 
 use crate::inventory::item;
+use crate::motor::MobilityModifiers;
 use crate::players::Players;
 
 #[allow(dead_code)]
@@ -180,14 +181,29 @@ impl Effect {
         }
     }
 
-    /// `IMovementSpeedModifier.MovementSpeedMultiplier` at `intensity`; 1 for effects that do
-    /// not touch the movement speed.
-    pub(crate) fn movement_multiplier(self, intensity: u8) -> f32 {
+    /// `IMovementSpeedModifier` and `IStaminaModifier` for an enabled status effect.
+    fn mobility(self, intensity: u8, disabled_speed: f32, rainbow: f32) -> MobilityModifiers {
+        let mut modifiers = MobilityModifiers::default();
         match self {
-            Self::MovementBoost => (100.0 + f32::from(intensity)) / 100.0,
-            Self::Slowness => (1.0 - f32::from(intensity) * 0.01).max(0.0),
-            _ => 1.0,
+            Self::MovementBoost => {
+                modifiers.movement_speed_multiplier = (100.0 + f32::from(intensity)) / 100.0;
+            }
+            Self::Slowness => {
+                modifiers.movement_speed_multiplier = (1.0 - f32::from(intensity) * 0.01).max(0.0);
+                modifiers.sprinting_disabled = intensity == 100;
+            }
+            Self::Disabled => {
+                modifiers.movement_speed_multiplier = (disabled_speed - 1.0) * rainbow + 1.0;
+            }
+            Self::PocketCorroding => {
+                // `PocketCorroding.MovementSpeedMultiplier` and `SprintingDisabled`.
+                modifiers.movement_speed_multiplier = 0.75;
+                modifiers.sprinting_disabled = true;
+            }
+            Self::Invigorated | Self::Scp207 => modifiers.stamina_usage_multiplier = 0.0,
+            _ => {}
         }
+        modifiers
     }
 
     /// `IJumpModifierEffect.JumpStrengthMultplier` at `intensity`.
@@ -215,11 +231,6 @@ impl Effect {
     pub(crate) fn rainbow_multiplier(intensity: u8) -> f32 {
         const MULTIPLIERS: [f32; 4] = [1.0, 0.6, 0.4, 0.35];
         MULTIPLIERS[(intensity as usize).min(MULTIPLIERS.len() - 1)]
-    }
-
-    /// `Slowness.SprintingDisabled` (only at full intensity).
-    pub(crate) fn sprinting_disabled(self, intensity: u8) -> bool {
-        self == Self::Slowness && intensity == 100
     }
 
     fn heals_with(self, item: i32) -> bool {
@@ -447,6 +458,39 @@ impl Effects {
     /// `StatusEffectBase.Intensity` of an enabled effect, 0 when it is off.
     pub(crate) fn intensity(&self, conn: ConnectionId, effect: Effect) -> u8 {
         self.intensities.get(&(conn, effect)).copied().unwrap_or(0)
+    }
+
+    /// `FirstPersonMovementModule.VelocityForState` and `FpcStateProcessor` combine active effects.
+    pub(crate) fn mobility(
+        &self,
+        conn: ConnectionId,
+        now: f64,
+        disabled_speed: f32,
+    ) -> MobilityModifiers {
+        let mut modifiers = MobilityModifiers::default();
+        for effect in [
+            Effect::MovementBoost,
+            Effect::Slowness,
+            Effect::Disabled,
+            Effect::PocketCorroding,
+            Effect::Invigorated,
+            Effect::Scp207,
+        ] {
+            if self.active(conn, effect, now) {
+                let rainbow =
+                    if effect == Effect::Disabled && self.active(conn, Effect::RainbowTaste, now) {
+                        Effect::rainbow_multiplier(self.intensity(conn, Effect::RainbowTaste))
+                    } else {
+                        1.0
+                    };
+                modifiers.combine(effect.mobility(
+                    self.intensity(conn, effect),
+                    disabled_speed,
+                    rainbow,
+                ));
+            }
+        }
+        modifiers
     }
 
     /// `Bleeding.damagePerTick` of the next tick (20 until the first tick halves it).
@@ -678,10 +722,23 @@ mod tests {
     #[test]
     fn candy_effects_scale_movement_jumps_and_damage() {
         let close = |a: f32, b: f32| (a - b).abs() < 1e-6;
-        assert!(close(Effect::MovementBoost.movement_multiplier(25), 1.25));
-        assert!(close(Effect::Slowness.movement_multiplier(25), 0.75));
-        assert_eq!(Effect::Slowness.movement_multiplier(255), 0.0);
-        assert_eq!(Effect::Invigorated.movement_multiplier(10), 1.0);
+        let mobility = |effect: Effect, intensity| effect.mobility(intensity, 1.0, 1.0);
+        assert!(close(
+            mobility(Effect::MovementBoost, 25).movement_speed_multiplier,
+            1.25
+        ));
+        assert!(close(
+            mobility(Effect::Slowness, 25).movement_speed_multiplier,
+            0.75
+        ));
+        assert_eq!(
+            mobility(Effect::Slowness, 255).movement_speed_multiplier,
+            0.0
+        );
+        assert_eq!(
+            mobility(Effect::Invigorated, 10).stamina_usage_multiplier,
+            0.0
+        );
         assert!(close(Effect::Lightweight.jump_multiplier(60), 1.6));
         assert_eq!(Effect::MovementBoost.jump_multiplier(25), 1.0);
         // `BodyShotReduction` only covers the body, `DamageReduction` every hitbox.
@@ -702,8 +759,36 @@ mod tests {
         assert_eq!(Effect::rainbow_multiplier(0), 1.0);
         assert!(close(Effect::rainbow_multiplier(3), 0.35));
         assert!(close(Effect::rainbow_multiplier(200), 0.35));
-        assert!(Effect::Slowness.sprinting_disabled(100));
-        assert!(!Effect::Slowness.sprinting_disabled(99));
+        assert!(mobility(Effect::Slowness, 100).sprinting_disabled);
+        assert!(!mobility(Effect::Slowness, 99).sprinting_disabled);
+    }
+
+    #[test]
+    fn movement_effects_stack_and_expire_independently() {
+        let mut effects = Effects::default();
+        let conn = 1;
+        for (effect, intensity, expires) in [
+            (Effect::Disabled, 1, 8.0),
+            (Effect::RainbowTaste, 1, 2.0),
+            (Effect::PocketCorroding, 1, 4.0),
+            (Effect::MovementBoost, 25, 3.0),
+            (Effect::Invigorated, 1, 5.0),
+            (Effect::Scp207, 1, 6.0),
+        ] {
+            effects.intensities.insert((conn, effect), intensity);
+            effects.expires.insert((conn, effect), expires);
+        }
+        let mobility = |now| effects.mobility(conn, now, 0.8);
+        let first = mobility(1.0);
+        assert!((first.movement_speed_multiplier - 0.88 * 0.75 * 1.25).abs() < 1e-6);
+        assert!(first.sprinting_disabled);
+        assert_eq!(first.stamina_usage_multiplier, 0.0);
+        assert!((mobility(2.0).movement_speed_multiplier - 0.8 * 0.75 * 1.25).abs() < 1e-6);
+        assert!((mobility(4.0).movement_speed_multiplier - 0.8).abs() < 1e-6);
+        assert!(!mobility(4.0).sprinting_disabled);
+        assert_eq!(mobility(5.0).stamina_usage_multiplier, 0.0);
+        assert_eq!(mobility(6.0).stamina_usage_multiplier, 1.0);
+        assert_eq!(mobility(8.0), MobilityModifiers::default());
     }
 
     #[test]

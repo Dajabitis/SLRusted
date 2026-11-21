@@ -92,6 +92,7 @@ pub struct PlayerFactory {
     /// `TickingEffectBase.TimeBetweenTicks` by effect script.
     tick_intervals: HashMap<String, f32>,
     tick_damage: HashMap<String, f32>,
+    pub(crate) disabled_speed_multiplier: f32,
     pub(crate) hypothermia: Option<crate::scp244::Hypothermia>,
     /// `CokeBase.StackMultipliers` by effect script.
     cola_stacks: HashMap<String, Vec<CokeStack>>,
@@ -141,6 +142,13 @@ impl PlayerFactory {
             .iter()
             .filter_map(|e| Some((e.script.clone(), e.tick_damage?)))
             .collect();
+        let disabled_speed_multiplier = template.behaviours[index]
+            .effects
+            .iter()
+            .find(|e| e.active && e.script == crate::effects::Effect::Disabled.script())
+            .and_then(|e| e.parameters["SpeedMultiplier"].as_f64())
+            // Older extractions leave the server-side modifier neutral.
+            .map_or(1.0, |v| v as f32);
         let hypothermia = crate::scp244::Hypothermia::load(&template.behaviours[index].effects);
         let cola_stacks = template.behaviours[index]
             .effects
@@ -153,6 +161,7 @@ impl PlayerFactory {
             effects,
             tick_intervals,
             tick_damage,
+            disabled_speed_multiplier,
             hypothermia,
             cola_stacks,
             config,

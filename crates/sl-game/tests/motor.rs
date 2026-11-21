@@ -7,8 +7,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use mirror_proto::{NetworkWriter, message_id, unbatch, unpack};
+use rand::{SeedableRng, rngs::StdRng};
 use sl_game::collision::build_collisions;
 use sl_game::fpc::SyncData;
+use sl_game::inventory::{Inventories, ItemData, item};
 use sl_game::map::map_objects;
 use sl_game::motor::state;
 use sl_game::player::{PlayerConfig, PlayerFactory};
@@ -58,6 +60,7 @@ fn server_motor_on_the_facility() {
         "world/mapgen.json",
         "world/roles.json",
         "world/colliders.json",
+        "world/items.json",
     ]
     .map(|p| root.join(p));
     if paths.iter().any(|p| !p.exists()) {
@@ -71,6 +74,7 @@ fn server_motor_on_the_facility() {
         .generate(12345);
     let roles: Vec<HumanRoleData> =
         serde_json::from_str(&std::fs::read_to_string(&paths[3]).unwrap()).unwrap();
+    let items = ItemData::parse(&std::fs::read_to_string(&paths[5]).unwrap()).unwrap();
     assert!(
         roles
             .iter()
@@ -101,7 +105,7 @@ fn server_motor_on_the_facility() {
             .collect(),
     );
 
-    let mut rng = rand::thread_rng();
+    let mut rng = StdRng::seed_from_u64(12345);
     let mut server = MirrorServer::new(ServerConfig::default());
     let mut world = World::new();
     let factory =
@@ -117,6 +121,7 @@ fn server_motor_on_the_facility() {
         60,
     );
     session.set_physics(physics.clone());
+    session.set_inventories(Inventories::new(items));
     server.on_connected(1, 0.0);
     players
         .on_add_player(&mut world, &mut server, 1, 0.0)
@@ -159,20 +164,73 @@ fn server_motor_on_the_facility() {
     };
 
     // Stamina: sprinting in place drains 0.05/s once the 3 s spawn immunity is over.
+    let net_id = players.get(1).unwrap().net_id;
+    let stamina_updates = |messages: &[(ConnectionId, Vec<u8>)]| {
+        ids(messages, STAT_MESSAGE)
+            .into_iter()
+            .filter_map(|p| (p[..4] == net_id.to_le_bytes() && p[4..6] == [2, 0]).then_some(p[6]))
+    };
     send(&mut session, state::SPRINTING, None);
     let mut stamina = Vec::new();
     while now < 14.0 {
         let out = step(&mut session, &mut server, &mut world, &mut now, 0.1);
-        let net_id = players.get(1).unwrap().net_id;
-        stamina.extend(
-            ids(&out, STAT_MESSAGE).into_iter().filter_map(|p| {
-                (p[..4] == net_id.to_le_bytes() && p[4..6] == [2, 0]).then_some(p[6])
-            }),
-        );
+        stamina.extend(stamina_updates(&out));
     }
     // About 10 s of drain: 0.5 left (Mathf.RoundToInt(0.5 * 255) = 128).
     let last = *stamina.last().expect("stamina updates");
     assert!((124..=133).contains(&last), "stamina byte {last}");
+
+    let micro = session
+        .inventories_mut()
+        .unwrap()
+        .give(
+            1,
+            item::MICRO_HID,
+            1,
+            &players,
+            &mut world,
+            &mut server,
+            now,
+        )
+        .unwrap();
+    session.select_inventory_item(1, micro, &players, &mut world);
+    let mobility = |session: &Session| {
+        session
+            .inventories()
+            .unwrap()
+            .equipped_mobility(1, [0.0, 0.0, 1.0])
+    };
+    assert_eq!(mobility(&session).movement_speed_limit, 5.4);
+    let out = step(&mut session, &mut server, &mut world, &mut now, 1.0);
+    let equipped = stamina_updates(&out)
+        .next_back()
+        .expect("Micro-HID stamina update");
+    assert!((16..=17).contains(&(last - equipped)));
+
+    // The normal capture path applies PocketCorroding. Its sprint restriction takes effect
+    // even with the Micro-HID still equipped. Clearing the effect and holstering restore the
+    // usual sprint drain.
+    let position = session.role(1).unwrap().position;
+    assert!(session.capture_in_pocket_dimension(
+        1,
+        position,
+        &players,
+        &mut world,
+        &mut server,
+        now
+    ));
+    send(&mut session, state::SPRINTING, None);
+    let out = step(&mut session, &mut server, &mut world, &mut now, 0.2);
+    assert!(stamina_updates(&out).all(|value| value >= equipped));
+    session.clear_effects(1, &players, &mut world);
+    session.select_inventory_item(1, 0, &players, &mut world);
+    assert_eq!(mobility(&session), Default::default());
+    let out = step(&mut session, &mut server, &mut world, &mut now, 1.0);
+    let holstered = stamina_updates(&out)
+        .next_back()
+        .expect("unmodified stamina update");
+    assert!((12..=13).contains(&(equipped - holstered)));
+
     send(&mut session, state::WALKING, None);
     step(&mut session, &mut server, &mut world, &mut now, 0.1);
 

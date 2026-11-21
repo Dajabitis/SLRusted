@@ -6,7 +6,9 @@
 
 use mirror_proto::{NetworkReader, ReadError};
 
-use super::types::{Effect, ImpactSettings, RawFirearm, field, float, impact_settings};
+use super::types::{
+    Effect, ImpactSettings, OwnerContext, RawFirearm, field, float, impact_settings,
+};
 
 /// `InventorySystem.Items.Firearms.Attachments.AttachmentParam` (verified from `schema.json`).
 pub mod param {
@@ -184,6 +186,18 @@ impl AttachmentTable {
         self.validate_code(preference)
     }
 
+    /// `AttachmentsUtils.GetRandomAttachmentsCode`: choose one attachment per slot.
+    pub(crate) fn random_code(&self, rng: &mut impl rand::Rng) -> u32 {
+        let mut code = 0;
+        let attachments = &self.attachments[..self.attachments.len().min(32)];
+        let mut start = 0;
+        for slot in attachments.chunk_by(|a, b| a.slot == b.slot) {
+            code |= 1 << (start + rng.gen_range(0..slot.len()));
+            start += slot.len();
+        }
+        self.validate_code(code)
+    }
+
     /// `AttachmentsValue` mixed over enabled attachments plus `Scp1853` weapon stat modifiers.
     pub fn value(&self, code: u32, p: usize, scp1853_intensity: u8) -> f32 {
         let mut v = if param::additive(p) || param::overrides(p) {
@@ -210,11 +224,38 @@ impl AttachmentTable {
         crate::scp1853::apply_weapon_param(scp1853_intensity, p, v)
     }
 
+    pub(crate) fn value_for_owner(&self, code: u32, param: usize, ctx: &OwnerContext) -> f32 {
+        let delta = match param {
+            param::DRAW_SPEED_MULTIPLIER => ctx.cold_weapon.draw,
+            param::RELOAD_SPEED_MULTIPLIER => ctx.cold_weapon.reload,
+            param::ADS_SPEED_MULTIPLIER => ctx.cold_weapon.ads,
+            param::HIP_INACCURACY_MULTIPLIER => ctx.cold_weapon.hip_inaccuracy,
+            param::ADS_INACCURACY_MULTIPLIER => ctx.cold_weapon.ads_inaccuracy,
+            _ => 0.0,
+        };
+        // `AttachmentsUtils.MixValue`: Percent adds the delta from one.
+        let value = self.value(code, param, ctx.scp1853_intensity) + delta;
+        // `AttachmentParameterDefinition.Definitions` clamps after mixing all effects.
+        match param {
+            param::HIP_INACCURACY_MULTIPLIER => value.max(0.2),
+            param::ADS_INACCURACY_MULTIPLIER => value.max(0.1),
+            _ => value,
+        }
+    }
+
     /// `FirearmParameterLimitDefinition.GetFirearmRamapValues`: the lightest and heaviest
     /// total weight, one attachment per slot (the base weight when a slot has none).
     pub fn weight_range(&self) -> (f32, f32) {
-        let mut lightest = self.base_weight;
-        let mut heaviest = self.base_weight;
+        self.attachment_range(self.base_weight, |attachment| attachment.weight)
+    }
+
+    pub(crate) fn length_range(&self) -> (f32, f32) {
+        self.attachment_range(self.base_length, |attachment| attachment.length)
+    }
+
+    fn attachment_range(&self, base: f32, value: impl Fn(&Attachment) -> f32) -> (f32, f32) {
+        let mut lightest = base;
+        let mut heaviest = base;
         let mut slots: Vec<i64> = Vec::new();
         for a in &self.attachments {
             if !slots.contains(&a.slot) {
@@ -225,8 +266,8 @@ impl AttachmentTable {
             let mut min = f32::MAX;
             let mut max = f32::MIN;
             for a in self.attachments.iter().filter(|a| a.slot == slot) {
-                min = min.min(a.weight);
-                max = max.max(a.weight);
+                min = min.min(value(a));
+                max = max.max(value(a));
             }
             if min != f32::MAX {
                 lightest += min;

@@ -16,11 +16,129 @@ use crate::geometry::{
     Vec3, add, normalize_quaternion, normalized, ray_capsule, rotate, scale, spread, sub,
 };
 use crate::grenades::He;
+use crate::hitboxes::locomotion::{LocomotionPoses, Mode};
 use crate::players::Players;
 use crate::roles::{is_enemy, is_scp};
 use crate::scp173::TARGET_BACKTRACKING;
 
+pub(super) struct HitboxMotion {
+    mode: Mode,
+    since: f64,
+    yaw: f32,
+}
+
+impl HitboxMotion {
+    fn keeps_standing_orientation(&self, yaw: f32) -> bool {
+        // The isolated standing capture has no turn-in-place subcontroller updates.
+        let turn = ((yaw - self.yaw + 180.0).rem_euclid(360.0) - 180.0).abs();
+        turn <= 5.0
+    }
+
+    fn restarts(&self, mode: Mode, yaw: f32) -> bool {
+        self.mode != mode || (mode == Mode::Standing && !self.keeps_standing_orientation(yaw))
+    }
+}
+
 impl Session {
+    pub fn set_locomotion_poses(&mut self, mut poses: LocomotionPoses) -> usize {
+        poses.match_models(&self.spawnpoints);
+        self.locomotion_poses = poses;
+        self.hitbox_motion.clear();
+        self.locomotion_poses.role_count()
+    }
+
+    fn hitbox_motion_input(&self, conn: ConnectionId, now: f64) -> Option<(Mode, f32)> {
+        let player = self.roles.get(&conn)?;
+        let fpc = self.fpc.get(&conn)?;
+        if !player.is_alive()
+            || !self.locomotion_poses.contains(player.role)
+            || self.is_disarmed(conn)
+            || self.has_severed_hands(conn)
+            || self.has_admin_flag(conn, super::admin::admin_flag::NOCLIP)
+            || self
+                .inventories
+                .as_ref()
+                .and_then(|inventory| inventory.current(conn))
+                .is_some()
+        {
+            return None;
+        }
+        let speeds = self.spawnpoints.stats(i32::from(player.role))?.speeds;
+        let yaw = self.view_yaw(conn, player.yaw);
+        let forward = rotate(crate::geometry::yaw_rotation(yaw), [0.0, 0.0, 1.0]);
+        let mode = Mode::classify(
+            fpc.movement_state,
+            self.sampled_velocity(conn, now),
+            forward,
+            speeds.walk,
+            speeds.sprint,
+        )?;
+        if mode != Mode::Standing {
+            return fpc.grounded.then_some((mode, yaw));
+        }
+        let motion = self
+            .hitbox_motion
+            .get(&conn)
+            .filter(|motion| motion.keeps_standing_orientation(yaw));
+        let pose = match (fpc.grounded, motion) {
+            (false, Some(motion)) if motion.mode == Mode::StandingAirborne => motion.mode,
+            (false, Some(motion))
+                if self.locomotion_poses.can_start_airborne(
+                    player.role,
+                    motion.mode,
+                    self.simulation_now - motion.since,
+                ) =>
+            {
+                Mode::StandingAirborne
+            }
+            (false, _) => return None,
+            (true, Some(motion)) if motion.mode == Mode::StandingAirborne => self
+                .locomotion_poses
+                .landing_mode(player.role, self.simulation_now - motion.since)
+                .unwrap_or(Mode::Standing),
+            (true, Some(motion)) if matches!(motion.mode, Mode::StandingLanding(_)) => motion.mode,
+            (true, _) => Mode::Standing,
+        };
+        Some((pose, yaw))
+    }
+
+    pub(super) fn update_hitbox_motion(&mut self, now: f64) {
+        if self.locomotion_poses.role_count() == 0 {
+            return;
+        }
+        for index in 0..self.order.len() {
+            let conn = self.order[index];
+            let Some((mode, yaw)) = self.hitbox_motion_input(conn, now) else {
+                self.hitbox_motion.remove(&conn);
+                continue;
+            };
+            if self
+                .hitbox_motion
+                .get(&conn)
+                .is_none_or(|motion| motion.restarts(mode, yaw))
+            {
+                self.hitbox_motion.insert(
+                    conn,
+                    HitboxMotion {
+                        mode,
+                        since: self.simulation_now,
+                        yaw,
+                    },
+                );
+            }
+        }
+    }
+
+    fn current_pose(&self, conn: ConnectionId, role: i8, now: f64) -> Option<&[[f32; 12]]> {
+        let motion = self.hitbox_motion.get(&conn)?;
+        let (mode, yaw) = self.hitbox_motion_input(conn, now)?;
+        if motion.restarts(mode, yaw) {
+            return None;
+        }
+        self.locomotion_poses
+            .sample(role, mode, self.simulation_now - motion.since)
+    }
+
     /// `ExplosionGrenade.Explode`'s destructible half: `_doorDamageOverDistance` on the doors
     /// the blast overlaps and `BreakableWindow` damage on the windows in range. Pickups,
     /// projectiles (`IExplosionTrigger`) and rigidbodies are not implemented yet.
@@ -118,10 +236,7 @@ impl Session {
         let position = self
             .recent_bounds(owner, state.position, TARGET_BACKTRACKING, now)
             .closest_point(claimed);
-        let camera_height = self
-            .spawnpoints
-            .stats(state.role as i32)
-            .map_or(0.628, |s| s.camera_height());
+        let camera_height = self.camera_height(owner, state.role);
         let rotation = normalize_quaternion(shot.backtrack.owner_rotation);
         let forward = normalized(rotate(rotation, [0.0, 0.0, 1.0]));
         let right = normalized(rotate(rotation, [1.0, 0.0, 0.0]));
@@ -216,7 +331,12 @@ impl Session {
                 let hit = match self.spawnpoints.model(role as i32) {
                     Some(model) => {
                         ray_capsule(camera, dir, wall, center, height / 2.0, radius + 1.0)
-                            .and_then(|_| model.raycast(center, yaw, camera, dir, wall))
+                            .and_then(|_| match self.current_pose(conn, role, now) {
+                                Some(pose) => {
+                                    model.raycast_in_pose(center, yaw, pose, camera, dir, wall)
+                                }
+                                None => model.raycast(center, yaw, camera, dir, wall),
+                            })
                             .map(|h| (h.distance, Hitbox::from_type(h.kind), h.index))
                     }
                     None => ray_capsule(camera, dir, wall, center, height / 2.0, radius + 0.1).map(
@@ -534,3 +654,8 @@ pub(crate) mod impact_rpc {
     pub const TRACER_OVERRIDE: u8 = 2;
     pub const PLAYER_HIT: u8 = 3;
 }
+
+#[cfg(test)]
+// The fixture exercises this private hitscan entry point with extracted data.
+#[path = "../../tests/hitboxes/session.rs"]
+mod tests;

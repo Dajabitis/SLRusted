@@ -273,6 +273,7 @@ def _room(ex, owner, ref: dict, rooms: dict[str, dict], scenarios: dict[str, dic
         "first_chance_multiplier": tree["FirstChanceMultiplier"],
         "special_room": bool(tree["SpecialRoom"]),
         "holiday_variants": variants,
+        "renderer_bounds": h["renderer_bounds"],
         "scp079_interactables": h["scp079_interactables"],
         "identities": h["identities"],
         "connector_spawnpoints": h["connector_spawnpoints"],
@@ -306,6 +307,7 @@ def _hierarchy(ex, root_go) -> dict:
     """
     identities, spawnpoints, structure_spawnpoints, nametags = [], [], [], []
     transforms, components = {}, []
+    renderer_bounds, mesh_bounds = [], {}
     scp079_interactables = 0
 
     def walk(go, path: str, matrix, rotation, active: bool, blocked_above: bool = False, canvas: bool = False):
@@ -315,6 +317,8 @@ def _hierarchy(ex, root_go) -> dict:
         # IBlockStaticBatching component (outside canvases) is moved out of the room, keeping
         # its world pose.
         blocking = False
+        has_renderer = False
+        mesh_filter = None
         for comp in go.m_Component:
             reader = comp.component.deref()
             kind = reader.type.name
@@ -322,9 +326,30 @@ def _hierarchy(ex, root_go) -> dict:
                 canvas = True
             elif kind == "Animator":
                 blocking = True
+            elif kind == "MeshRenderer":
+                has_renderer = True
+            elif kind == "MeshFilter":
+                mesh_filter = reader
             elif kind == "MonoBehaviour" and ex.script_name(reader) in ex.static_blockers:
                 blocking = True
         extracted = blocking and not blocked_above and not canvas
+        # RoomIdentifier resets the world bounds of each active child MeshRenderer.
+        # Preserve the transformed half-axes so the room's world rotation can be applied
+        # before taking the renderer's axis-aligned bounds.
+        if active and has_renderer and mesh_filter is not None:
+            mesh_ptr = mesh_filter.read().m_Mesh
+            if mesh_ptr:
+                mesh = mesh_ptr.deref()
+                key = _key(mesh)
+                if key not in mesh_bounds:
+                    mesh_bounds[key] = mesh.read().m_LocalAABB
+                box = mesh_bounds[key]
+                center = [box.m_Center.x, box.m_Center.y, box.m_Center.z]
+                extent = [box.m_Extent.x, box.m_Extent.y, box.m_Extent.z]
+                renderer_bounds.append([
+                    [sum(row[i] * center[i] for i in range(3)) + row[3] for row in matrix[:3]],
+                    *[[matrix[i][axis] * extent[axis] for i in range(3)] for axis in range(3)],
+                ])
         transform = None
         for comp in go.m_Component:
             reader = comp.component.deref()
@@ -403,6 +428,7 @@ def _hierarchy(ex, root_go) -> dict:
     walk(root_go, root_go.m_Name, [[s.x, 0, 0, 0], [0, s.y, 0, 0], [0, 0, s.z, 0], [0, 0, 0, 1]],
          [0.0, 0.0, 0.0, 1.0], True)
     return {
+        "renderer_bounds": renderer_bounds,
         "identities": identities,
         "connector_spawnpoints": spawnpoints,
         "structure_spawnpoints": structure_spawnpoints,

@@ -19,7 +19,9 @@
     <Reference Include="Assembly-CSharp-firstpass" HintPath="$(SlManaged)\Assembly-CSharp-firstpass.dll" Private="false" />
     <Reference Include="LabApi" HintPath="$(SlManaged)\LabApi.dll" Private="false" />
     <Reference Include="Mirror" HintPath="$(SlManaged)\Mirror.dll" Private="false" />
+    <Reference Include="Pooling" HintPath="$(SlManaged)\Pooling.dll" Private="false" />
     <Reference Include="UnityEngine.CoreModule" HintPath="$(SlManaged)\UnityEngine.CoreModule.dll" Private="false" />
+    <Reference Include="UnityEngine.AnimationModule" HintPath="$(SlManaged)\UnityEngine.AnimationModule.dll" Private="false" />
     <Reference Include="UnityEngine.PhysicsModule" HintPath="$(SlManaged)\UnityEngine.PhysicsModule.dll" Private="false" />
     <Reference Include="netstandard" HintPath="$(SlManaged)\netstandard.dll" Private="false" />
   </ItemGroup>

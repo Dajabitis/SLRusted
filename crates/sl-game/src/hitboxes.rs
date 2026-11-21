@@ -1,18 +1,22 @@
-//! `CharacterModel` hitboxes (`HitboxIdentity`): the colliders a role's model carries for shots,
-//! in the model's default pose. The original server moves them with the animated skeleton; here
-//! they stand as in the prefab, turned with the player's horizontal look.
+//! `CharacterModel` hitboxes (`HitboxIdentity`), posed in the model's coordinate system and
+//! turned with the player's model root.
 
 use std::collections::HashMap;
 
 use serde::Deserialize;
 use sl_physics::PhysicsWorld;
-use sl_physics::data::{ColliderData, ColliderFile, ShapeData, WorldBuilder};
+use sl_physics::data::{ColliderData, ColliderFile, ShapeData, WorldBuilder, raycast_primitive};
+use sl_physics::math::Affine;
 
 use crate::geometry::{Vec3, add, multiply, rotate, sub};
+
+pub mod locomotion;
 
 /// A role's model as `roles.json` has it (`movement.model`).
 #[derive(Clone, Debug, Deserialize)]
 pub struct ModelData {
+    #[serde(default)]
+    pub prefab: String,
     /// The model root under the player (`CharacterModel.Setup` keeps the template's pose).
     pub local_position: Vec3,
     pub local_rotation: [f32; 4],
@@ -49,6 +53,8 @@ pub struct ModelHitboxes {
     local_position: Vec3,
     local_rotation: [f32; 4],
     kinds: HashMap<usize, u8>,
+    colliders: Vec<HitboxColliderData>,
+    prefab: String,
 }
 
 /// The rotation of a player turned `yaw` degrees (`Quaternion.Euler(0, yaw, 0)`).
@@ -111,7 +117,13 @@ impl ModelHitboxes {
             local_position: data.local_position,
             local_rotation: data.local_rotation,
             kinds,
+            colliders: data.colliders.clone(),
+            prefab: data.prefab.clone(),
         })
+    }
+
+    pub(crate) fn matches_capture(&self, prefab: &str, hitboxes: usize) -> bool {
+        self.prefab == prefab && self.kinds.keys().max().is_some_and(|&last| last < hitboxes)
     }
 
     /// The first hitbox along a ray within `max`, for a player whose capsule is centered at
@@ -124,12 +136,7 @@ impl ModelHitboxes {
         dir: Vec3,
         max: f32,
     ) -> Option<ModelHit> {
-        let body = yaw_rotation(yaw);
-        let root_position = add(center, rotate(body, self.local_position));
-        let root_rotation = multiply(body, self.local_rotation);
-        let inverse = conjugate(root_rotation);
-        let local_origin = rotate(inverse, sub(origin, root_position));
-        let local_dir = rotate(inverse, dir);
+        let (local_origin, local_dir) = self.model_ray(center, yaw, origin, dir);
         let hit = self.world.raycast(local_origin, local_dir, max, 1)?;
         let index = hit.owner.checked_sub(1)? as usize;
         Some(ModelHit {
@@ -137,6 +144,43 @@ impl ModelHitboxes {
             index: index as u8,
             kind: self.kinds.get(&index).copied().unwrap_or(0),
         })
+    }
+
+    /// Raycast the primitive colliders at the supplied native poses, indexed by `HitboxIdentity`.
+    /// Each matrix places that hitbox in model space with its animated hierarchy and scale.
+    pub fn raycast_in_pose(
+        &self,
+        center: Vec3,
+        yaw: f32,
+        matrices: &[[f32; 12]],
+        origin: Vec3,
+        dir: Vec3,
+        max: f32,
+    ) -> Option<ModelHit> {
+        let (origin, dir) = self.model_ray(center, yaw, origin, dir);
+        self.colliders
+            .iter()
+            .filter_map(|collider| {
+                let matrix = Affine::from_rows(matrices.get(collider.hitbox)?);
+                let distance = raycast_primitive(&collider.shape, &matrix, origin, dir, max)?;
+                Some(ModelHit {
+                    distance,
+                    index: u8::try_from(collider.hitbox).ok()?,
+                    kind: collider.kind,
+                })
+            })
+            .min_by(|a, b| a.distance.total_cmp(&b.distance))
+    }
+
+    fn model_ray(&self, center: Vec3, yaw: f32, origin: Vec3, dir: Vec3) -> (Vec3, Vec3) {
+        let body = yaw_rotation(yaw);
+        let root_position = add(center, rotate(body, self.local_position));
+        // `CharacterModel.OnPlayerMove`: the prefab's offset multiplies the owner's yaw.
+        let inverse = conjugate(multiply(self.local_rotation, body));
+        (
+            rotate(inverse, sub(origin, root_position)),
+            rotate(inverse, dir),
+        )
     }
 }
 
@@ -149,6 +193,7 @@ mod tests {
     fn model() -> ModelHitboxes {
         let identity = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
         ModelHitboxes::new(&ModelData {
+            prefab: String::new(),
             local_position: [0.0, -1.0, 0.0],
             local_rotation: [0.0, 0.0, 0.0, 1.0],
             colliders: vec![
@@ -205,5 +250,21 @@ mod tests {
             m.raycast(center, 0.0, [10.0, 5.0, -5.0], [0.0, 0.0, 1.0], 4.0)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn model_rotation_offset_precedes_owner_rotation() {
+        let mut model = model();
+        let half_turn = std::f32::consts::FRAC_1_SQRT_2;
+        model.local_position = [0.0; 3];
+        model.local_rotation = [half_turn, 0.0, 0.0, half_turn];
+
+        // The local +Y head turns into world +Z with the prefab's X rotation.
+        // Applying the owner's Y rotation last would put it on +X instead.
+        let head = model
+            .raycast([0.0; 3], 90.0, [0.0, 1.0, 1.7], [0.0, -1.0, 0.0], 2.0)
+            .unwrap();
+        assert_eq!(head.index, 1);
+        assert!((head.distance - 0.88).abs() < 1e-4);
     }
 }

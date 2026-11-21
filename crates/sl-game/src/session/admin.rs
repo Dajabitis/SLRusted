@@ -341,12 +341,17 @@ impl Session {
         players: &Players,
         world: &mut World,
     ) {
+        if effect == crate::effects::Effect::Hypothermia {
+            self.force_cold(conn, intensity, duration);
+            return;
+        }
         self.effects
             .set_state(conn, effect, intensity, duration, now, players, world);
     }
 
     /// `ClearEffectsCommand`: every effect's intensity set to 0.
     pub fn clear_effects(&mut self, conn: ConnectionId, players: &Players, world: &mut World) {
+        self.clear_forced_cold(conn);
         self.effects.reset(conn, players, world);
     }
 

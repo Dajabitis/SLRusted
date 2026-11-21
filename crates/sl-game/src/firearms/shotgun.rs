@@ -28,11 +28,25 @@ pub struct Template {
 impl Template {
     pub(crate) fn parse(
         _item_type: i32,
-        _raw: &RawFirearm,
+        raw: &RawFirearm,
         _item_fields: &serde_json::Value,
     ) -> Option<Self> {
-        // Implemented in Wave 2 Slice 5 (`author-shotgun`).
-        None
+        let fields = raw.aim_template_fields(
+            ".PumpActionModule",
+            Some(".AnimationToggleableReloaderModule"),
+            ".MagazineModule",
+            ".BuckshotHitreg",
+        )?;
+        Some(Self {
+            action: fields.action,
+            reloader: fields.reloader,
+            ammo_type: fields.ammo_type,
+            damage: fields.damage,
+            penetration: fields.penetration,
+            full_damage_distance: fields.full_damage_distance,
+            falloff_distance: fields.falloff_distance,
+            inaccuracy: fields.inaccuracy,
+        })
     }
 
     pub fn ammo_max(&self, _table: &AttachmentTable, _code: u32) -> i32 {

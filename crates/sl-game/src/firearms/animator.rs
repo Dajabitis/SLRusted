@@ -1,11 +1,12 @@
 //! Shared firearm animation event sequences (`AnimationTriggerReloaderModule`) and extracted
 //! `AnimatorController` state/transition graphs (`data/world/items.json` `firearm.animator`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use serde::Deserialize;
 
-use super::types::RawEvent;
+use super::attachments::{AttachmentTable, param};
+use super::types::{OwnerContext, RawEvent, RawFirearm, field};
 
 /// What an animation event does on the server.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -96,9 +97,133 @@ pub(crate) struct Job {
     pub(crate) kind: JobKind,
     pub(crate) started: f64,
     pub(crate) speed: f32,
+    pub(crate) rate_parameter: RateParameter,
     pub(crate) sequence: Sequence,
     pub(crate) next: usize,
     pub(crate) chamber_after: bool,
+}
+
+impl Job {
+    pub(crate) fn elapsed(&self, now: f64) -> f32 {
+        (now - self.started).max(0.0) as f32 * self.speed
+    }
+
+    pub(crate) fn change_speed(&mut self, now: f64, speed: f32) {
+        if self.speed != speed {
+            let elapsed = self.elapsed(now);
+            self.started = now - f64::from(elapsed) / f64::from(speed);
+            self.speed = speed;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AnimationRates {
+    pub draw: f32,
+    pub reload: f32,
+}
+
+impl AnimationRates {
+    pub(crate) fn for_owner(table: &AttachmentTable, code: u32, owner: &OwnerContext) -> Self {
+        Self {
+            draw: table.value_for_owner(code, param::DRAW_SPEED_MULTIPLIER, owner),
+            reload: table.value_for_owner(code, param::RELOAD_SPEED_MULTIPLIER, owner),
+        }
+    }
+
+    pub(crate) fn rate(self, parameter: RateParameter) -> f32 {
+        match parameter {
+            RateParameter::Constant => 1.0,
+            RateParameter::Draw => self.draw,
+            RateParameter::Reload => self.reload,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum RateParameter {
+    Constant,
+    Draw,
+    Reload,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DrawSpan {
+    seconds: f64,
+    parameter: RateParameter,
+}
+
+/// Values exposed by the equipped item's `AnimatorStateSetterModule` during draw.
+pub(crate) struct DrawInputs<'a> {
+    pub table: &'a AttachmentTable,
+    pub code: u32,
+    pub chambered: i32,
+    pub magazine: i32,
+    pub cocked: bool,
+}
+
+impl DrawInputs<'_> {
+    pub(crate) fn parameter(&self, name: &str) -> Option<f32> {
+        // `AttachmentSlot` values from the schema.
+        const STOCK: i64 = 5;
+        const STABILITY: i64 = 6;
+        let slot = match name {
+            "ChamberedAmmo" => return Some(self.chambered as f32),
+            "MagazineAmmo" => return Some(self.magazine as f32),
+            "IsCocked" => return Some(f32::from(u8::from(self.cocked))),
+            "StockId" => STOCK,
+            "StabilityId" => STABILITY,
+            _ => return None,
+        };
+        // `AnimatorStateSetterModule.ExposeAttachments`: the index among all attachments in the slot.
+        let mut selected = None;
+        for (index, (bit, _)) in self
+            .table
+            .attachments
+            .iter()
+            .enumerate()
+            .take(32)
+            .filter(|(_, attachment)| attachment.slot == slot)
+            .enumerate()
+        {
+            selected = Some(index as f32);
+            if self.code & (1 << bit) != 0 {
+                break;
+            }
+        }
+        selected
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct DrawPlayback {
+    spans: VecDeque<DrawSpan>,
+    last_update: f64,
+    rates: AnimationRates,
+}
+
+impl DrawPlayback {
+    pub(crate) fn equip_rate_parameter(&self) -> Option<RateParameter> {
+        self.spans.back().map(|span| span.parameter)
+    }
+
+    pub(crate) fn advance(&mut self, now: f64, rates: AnimationRates) -> bool {
+        let mut available = (now - self.last_update).max(0.0);
+        while let Some(span) = self.spans.front_mut() {
+            let rate = f64::from(self.rates.rate(span.parameter));
+            let consumed = available * rate.max(0.0);
+            if consumed < span.seconds {
+                span.seconds -= consumed;
+                break;
+            }
+            let spent = if rate > 0.0 { span.seconds / rate } else { 0.0 };
+            available -= spent;
+            self.spans.pop_front();
+        }
+        self.last_update = now;
+        self.rates = rates;
+        self.spans.is_empty()
+    }
 }
 
 /// Extracted `AnimatorController` graph from `items.json` (`firearm.animator`).
@@ -208,4 +333,331 @@ pub(crate) struct RawAnimatorCondition {
     pub(crate) param_hash: i64,
     #[serde(default)]
     pub(crate) threshold: f32,
+}
+
+impl RawAnimatorCondition {
+    // UnityEditor.Animations.AnimatorConditionMode, as stored in the controller.
+    const IF: i64 = 1;
+    const IF_NOT: i64 = 2;
+    const GREATER: i64 = 3;
+    const LESS: i64 = 4;
+    const EQUALS: i64 = 6;
+    const NOT_EQUAL: i64 = 7;
+
+    fn matches(&self, value: f32) -> bool {
+        match self.mode {
+            Self::IF => value != 0.0,
+            Self::IF_NOT => value == 0.0,
+            Self::GREATER => value > self.threshold,
+            Self::LESS => value < self.threshold,
+            Self::EQUALS => value == self.threshold,
+            Self::NOT_EQUAL => value != self.threshold,
+            _ => false,
+        }
+    }
+}
+
+/// The startup path to `EventBasedEquipperModule.Equip` in the server animation layers.
+/// `EventManagerModule` checks events in both the current and blending-in state.
+#[derive(Clone, Debug)]
+pub(crate) struct DrawAnimation {
+    controller: RawAnimator,
+    equip_times: HashMap<i64, f32>,
+    randomized: bool,
+}
+
+impl DrawAnimation {
+    pub(crate) fn parse(raw: &RawFirearm) -> Option<Self> {
+        let mut controller = raw.animator.clone()?;
+        let mut equip_times = HashMap::new();
+        for event in &raw.events {
+            if event.length_frames > 0.0
+                && event.frame > 0.0
+                && event.calls.iter().any(|call| call.method == "Equip")
+            {
+                let time = event.frame / event.length_frames;
+                equip_times
+                    .entry(event.state)
+                    .and_modify(|earliest: &mut f32| *earliest = earliest.min(time))
+                    .or_insert(time);
+            }
+        }
+        controller.layers.retain(|layer| {
+            u32::try_from(layer.index)
+                .ok()
+                .and_then(|index| 1i64.checked_shl(index))
+                .is_some_and(|mask| raw.affected_layers & mask != 0)
+                && layer
+                    .states
+                    .iter()
+                    .any(|state| equip_times.contains_key(&state.hash))
+        });
+        let randomized = raw
+            .subcomponent_index(".EventBasedEquipperModule")
+            .is_some_and(|index| {
+                field(&raw.subcomponents[index].fields, "RandomizeOnEquip").as_i64() == Some(1)
+            });
+        (!controller.layers.is_empty()).then_some(Self {
+            controller,
+            equip_times,
+            randomized,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ready_after(
+        &self,
+        serial: u16,
+        parameter: impl Fn(&str) -> Option<f32>,
+    ) -> Option<f32> {
+        let rates = AnimationRates {
+            draw: parameter("DrawSpeedMultiplier").unwrap_or(1.0),
+            reload: parameter("ReloadSpeedMultiplier").unwrap_or(1.0),
+        };
+        let plan = self.prepare(serial, parameter, 0.0, rates)?;
+        Some(
+            plan.spans
+                .iter()
+                .map(|span| span.seconds as f32 / rates.rate(span.parameter))
+                .sum(),
+        )
+    }
+
+    /// Select the startup branch from the draw inputs. Keep each clip's time unscaled so
+    /// changes to the exposed draw and reload speed parameters preserve animation progress.
+    pub(crate) fn prepare(
+        &self,
+        serial: u16,
+        parameter: impl Fn(&str) -> Option<f32>,
+        now: f64,
+        rates: AnimationRates,
+    ) -> Option<DrawPlayback> {
+        // `EventBasedEquipperModule.Randomize` falls back to the serial on the dedicated server.
+        let random = self
+            .randomized
+            .then(|| sl_mapgen::DotNetRandom::new(i32::from(serial)).next_double() as f32);
+        let value = |name: &str| {
+            let exposed = match name {
+                "DrawSpeedMultiplier" => Some(rates.draw),
+                "ReloadSpeedMultiplier" => Some(rates.reload),
+                "Random" => random,
+                _ => parameter(name),
+            };
+            exposed.or_else(|| {
+                let param = self
+                    .controller
+                    .parameters
+                    .iter()
+                    .find(|param| param.name == name)?;
+                param.default_value.as_f64().map(|v| v as f32).or_else(|| {
+                    param
+                        .default_value
+                        .as_bool()
+                        .map(|v| f32::from(u8::from(v)))
+                })
+            })
+        };
+        self.controller
+            .layers
+            .iter()
+            .filter_map(|layer| self.layer_ready_after(layer, &value))
+            .min_by(|left, right| left.0.total_cmp(&right.0))
+            .map(|(_, spans)| DrawPlayback {
+                spans: spans.into(),
+                last_update: now,
+                rates,
+            })
+    }
+
+    fn layer_ready_after(
+        &self,
+        layer: &RawAnimatorLayer,
+        parameter: &impl Fn(&str) -> Option<f32>,
+    ) -> Option<(f32, Vec<DrawSpan>)> {
+        let passes = |transition: &RawAnimatorTransition| {
+            transition.conditions.iter().all(|condition| {
+                parameter(&condition.param).is_some_and(|value| condition.matches(value))
+            })
+        };
+        let mut index = layer
+            .entry_transitions
+            .iter()
+            .find(|transition| passes(transition))
+            .and_then(|transition| transition.destination_state)
+            .or(layer.default_state)?;
+        let mut elapsed = 0.0;
+        let mut offset = 0.0;
+        let mut path = Vec::new();
+        let mut earliest: Option<(f32, Vec<DrawSpan>)> = None;
+        for _ in &layer.states {
+            let state = layer.states.iter().find(|state| state.index == index)?;
+            let speed = state.speed
+                * state
+                    .speed_param
+                    .as_deref()
+                    .and_then(parameter)
+                    .unwrap_or(1.0);
+            let state_length = state.clip.as_ref().map_or(0.0, |clip| clip.length);
+            if !speed.is_finite() || speed <= 0.0 {
+                return earliest;
+            }
+            let length = state_length / speed;
+            let distance = |normalized: f32| (normalized - offset).max(0.0) * length;
+            let rate_parameter = match state.speed_param.as_deref() {
+                Some("DrawSpeedMultiplier") => RateParameter::Draw,
+                Some("ReloadSpeedMultiplier") => RateParameter::Reload,
+                _ => RateParameter::Constant,
+            };
+            let span = |normalized: f32| {
+                let length = match rate_parameter {
+                    RateParameter::Constant => length,
+                    _ => state_length / state.speed,
+                };
+                DrawSpan {
+                    seconds: f64::from((normalized - offset).max(0.0) * length),
+                    parameter: rate_parameter,
+                }
+            };
+            let exit = |transition: &RawAnimatorTransition| {
+                if transition.has_exit_time {
+                    distance(transition.exit_time)
+                } else {
+                    0.0
+                }
+            };
+            let next = state
+                .transitions
+                .iter()
+                .filter(|transition| passes(transition))
+                .min_by(|left, right| exit(left).total_cmp(&exit(right)));
+            let event = self.equip_times.get(&state.hash).copied();
+            let candidate = |event| {
+                let mut spans = path.clone();
+                spans.push(span(event));
+                (elapsed + distance(event), spans)
+            };
+            let Some(transition) = next else {
+                return earliest
+                    .into_iter()
+                    .chain(event.map(candidate))
+                    .min_by(|left, right| left.0.total_cmp(&right.0));
+            };
+            let blend = if transition.has_fixed_duration {
+                transition.duration
+            } else {
+                transition.duration * length
+            };
+            let leave = exit(transition);
+            if let Some(event) = event.filter(|&event| distance(event) <= leave + blend) {
+                let value = candidate(event);
+                if earliest.as_ref().is_none_or(|old| value.0 < old.0) {
+                    earliest = Some(value);
+                }
+            }
+            if transition.has_exit_time {
+                path.push(span(transition.exit_time));
+            }
+            elapsed += leave;
+            if earliest.as_ref().is_some_and(|(time, _)| *time <= elapsed) {
+                return earliest;
+            }
+            let Some(destination) = transition.destination_state.filter(|_| !transition.is_exit)
+            else {
+                return earliest;
+            };
+            index = destination;
+            offset = transition.offset;
+        }
+        earliest
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn changing_draw_speed_keeps_the_elapsed_clip_and_fixed_prefix() {
+        let original = AnimationRates {
+            draw: 1.0,
+            reload: 1.0,
+        };
+        let slower = AnimationRates {
+            draw: 0.5,
+            ..original
+        };
+        let mut playback = DrawPlayback {
+            spans: [
+                DrawSpan {
+                    seconds: 0.25,
+                    parameter: RateParameter::Constant,
+                },
+                DrawSpan {
+                    seconds: 1.0,
+                    parameter: RateParameter::Draw,
+                },
+            ]
+            .into(),
+            last_update: 0.0,
+            rates: original,
+        };
+        assert!(!playback.advance(0.5, slower));
+        assert!(!playback.advance(1.99, slower));
+        assert!(playback.advance(2.0, slower));
+    }
+
+    #[test]
+    fn changing_reload_speed_resumes_from_the_same_animation_time() {
+        let mut job = Job {
+            kind: JobKind::Reload,
+            started: 0.0,
+            speed: 1.0,
+            rate_parameter: RateParameter::Reload,
+            sequence: Sequence::default(),
+            next: 0,
+            chamber_after: false,
+        };
+        job.change_speed(0.5, 0.5);
+        assert_eq!(job.elapsed(0.5), 0.5);
+        assert_eq!(job.elapsed(1.5), 1.0);
+    }
+
+    #[test]
+    fn draw_readiness_uses_the_selected_clip_speed_and_transition_offset() {
+        let clip = json!({"length": 2.0, "sample_rate": 30.0});
+        let raw = serde_json::from_value(json!({
+            "affected_layers": 1,
+            "events": [
+                {"state": 100, "frame": 45.0, "length_frames": 60.0, "clip": clip,
+                 "calls": [{"method": "Equip"}]},
+                {"state": 200, "frame": 30.0, "length_frames": 60.0, "clip": clip,
+                 "calls": [{"method": "Equip"}]}
+            ],
+            "animator": {"layers": [{
+                "default_state": 0,
+                "states": [
+                    {"index": 0, "hash": 100, "clip": clip, "speed_param": "DrawSpeedMultiplier",
+                     "transitions": [{"destination_state": 1, "has_exit_time": true,
+                        "exit_time": 0.25, "offset": 0.25,
+                        "conditions": [{"mode": RawAnimatorCondition::EQUALS,
+                            "param": "ChamberedAmmo", "threshold": 0.0}]}]},
+                    {"index": 1, "hash": 200, "clip": clip, "speed": 0.5,
+                     "speed_param": "ReloadSpeedMultiplier"}
+                ]
+            }]}
+        }))
+        .unwrap();
+        let draw = DrawAnimation::parse(&raw).unwrap();
+        let delay = |chambered| {
+            draw.ready_after(1, |parameter| match parameter {
+                "ChamberedAmmo" => Some(chambered),
+                "DrawSpeedMultiplier" => Some(2.0),
+                "ReloadSpeedMultiplier" => Some(1.0),
+                _ => None,
+            })
+        };
+        assert_eq!(delay(1.0), Some(0.75));
+        assert_eq!(delay(0.0), Some(1.25));
+    }
 }

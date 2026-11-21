@@ -11,7 +11,10 @@ use mirror_proto::{NetworkReader, NetworkWriter, ReadError};
 use crate::hume_shield::HumeProvider;
 use crate::motor::MobilityModifiers;
 
-use super::animator::{Job, JobKind, Op, Sequence};
+use super::animator::{
+    AnimationRates, DrawAnimation, DrawInputs, DrawPlayback, Job, JobKind, Op, RateParameter,
+    Sequence,
+};
 use super::attachments::{AttachmentTable, param};
 use super::audio_penalty;
 use super::inaccuracy;
@@ -55,6 +58,7 @@ pub struct Template {
     pub(crate) load_chamber: Option<Sequence>,
     pub(crate) chamber: Option<Sequence>,
     pub(crate) pickup: Option<Sequence>,
+    pub(crate) draw: Option<DrawAnimation>,
 }
 
 impl Template {
@@ -106,6 +110,7 @@ impl Template {
             load_chamber: find(&|s| s.has(insert) && !s.has(remove) && s.has(cycle)),
             chamber: find(&|s| s.has(cycle) && !s.has(insert) && !s.has(remove) && !s.has(equip)),
             pickup: find(&|s| s.has(equip) && s.has(cycle)),
+            draw: DrawAnimation::parse(raw),
         })
     }
 
@@ -244,6 +249,7 @@ pub struct State {
     cooldown: f32,
     last_was_ready: bool,
     last_update: Option<f64>,
+    draw: Option<DrawPlayback>,
 }
 
 impl State {
@@ -268,6 +274,7 @@ impl State {
             cooldown: 0.0,
             last_was_ready: true,
             last_update: None,
+            draw: None,
         };
         if tmpl.fixed_magazine {
             s.magazine = s.magazine.max(1);
@@ -280,6 +287,7 @@ impl State {
             AddReason::StartingItem => {
                 tmpl.run(table, code, serial, &mut s, Op::InsertMagazine, bank, out);
             }
+            AddReason::Scp914 => out.push(tmpl.magazine_sync(serial, &s)),
         }
         out.push(tmpl.action_sync(&s));
         s
@@ -360,17 +368,32 @@ impl State {
         table: &AttachmentTable,
         serial: u16,
         code: u32,
-        scp1853: u8,
+        ctx: &OwnerContext,
         now: f64,
         out: &mut Vec<Effect>,
     ) {
         self.queue.clear();
         self.last_update = Some(now);
+        let rates = AnimationRates::for_owner(table, code, ctx);
+        let inputs = DrawInputs {
+            table,
+            code,
+            chambered: self.chambered,
+            magazine: self.magazine_ammo(),
+            cocked: self.cocked,
+        };
+        self.draw = tmpl
+            .draw
+            .as_ref()
+            .and_then(|draw| draw.prepare(serial, |name| inputs.parameter(name), now, rates));
         out.push(tmpl.magazine_sync(serial, self));
         if !self.cocked && self.magazine_ammo() + self.chambered > 0 {
-            let speed = table
-                .value(code, param::DRAW_SPEED_MULTIPLIER, scp1853)
-                .max(0.05);
+            let rate_parameter = self
+                .draw
+                .as_ref()
+                .and_then(DrawPlayback::equip_rate_parameter)
+                .unwrap_or(RateParameter::Draw);
+            let speed = rates.rate(rate_parameter).max(0.05);
             let sequence = tmpl.pickup.clone().unwrap_or(Sequence {
                 events: vec![(0.0, Op::CycleAction)],
                 length: 0.0,
@@ -379,6 +402,7 @@ impl State {
                 kind: JobKind::Pickup,
                 started: now,
                 speed,
+                rate_parameter,
                 sequence,
                 next: 0,
                 chamber_after: false,
@@ -389,6 +413,7 @@ impl State {
 
     pub fn on_holstered(&mut self, tmpl: &Template, _serial: u16, out: &mut Vec<Effect>) {
         self.queue.clear();
+        self.draw = None;
         if let Some(job) = self.job.take()
             && matches!(
                 job.kind,
@@ -505,7 +530,7 @@ impl State {
                 bank.ammo(tmpl.ammo_type)
             )));
             let speed = table
-                .value(code, param::RELOAD_SPEED_MULTIPLIER, ctx.scp1853_intensity)
+                .value_for_owner(code, param::RELOAD_SPEED_MULTIPLIER, ctx)
                 .max(0.05);
             let (sequence, chamber_after) = if !reload {
                 (tmpl.unload.clone(), false)
@@ -535,6 +560,7 @@ impl State {
                 },
                 started: now,
                 speed,
+                rate_parameter: RateParameter::Reload,
                 sequence,
                 next: 0,
                 chamber_after,
@@ -560,7 +586,7 @@ impl State {
             let Some(job) = &mut self.job else {
                 return;
             };
-            let elapsed = ((now - job.started) as f32) * job.speed;
+            let elapsed = job.elapsed(now);
             if let Some(&(t, op)) = job.sequence.events.get(job.next) {
                 if t > elapsed {
                     return;
@@ -604,6 +630,7 @@ impl State {
                     kind: JobKind::Chamber,
                     started: now,
                     speed: job.speed,
+                    rate_parameter: job.rate_parameter,
                     sequence: seq.clone(),
                     next: 0,
                     chamber_after: false,
@@ -638,10 +665,22 @@ impl State {
         now: f64,
         out: &mut Vec<Effect>,
     ) {
+        let rates = AnimationRates::for_owner(table, code, ctx);
+        if let Some(job) = &mut self.job {
+            job.change_speed(now, rates.rate(job.rate_parameter).max(0.05));
+        }
+        let drawn = self
+            .draw
+            .as_mut()
+            .is_some_and(|draw| draw.advance(now, rates));
         self.advance(tmpl, table, code, serial, bank, now, out);
         let dt = self.last_update.map_or(0.0, |t| (now - t) as f32);
         self.last_update = Some(now);
-        inacc_state.equip_update(inacc_tmpl, table, code, ctx.scp1853_intensity, dt);
+        if inacc_tmpl.ads_sync_id.is_some() {
+            let ads_speed = table.value_for_owner(code, param::ADS_SPEED_MULTIPLIER, ctx);
+            let ready = drawn && !self.busy();
+            inacc_state.equip_update(inacc_tmpl, ads_speed, ready, now, out);
+        }
         if self.cooldown <= 0.0 {
             self.last_was_ready = true;
         } else {
@@ -698,15 +737,9 @@ impl State {
             });
             tmpl.cycle(serial, self, out);
             audio_state.emit_gunshot(audio_tmpl, table, code, ctx.scp1853_intensity, out);
-            let inaccuracy_deg = inacc_state.effective_inaccuracy(
-                inacc_tmpl,
-                tmpl.inaccuracy,
-                table,
-                code,
-                ctx.scp1853_intensity,
-                ctx,
-            );
-            inacc_state.on_shot_fired(inacc_tmpl);
+            let inaccuracy_deg =
+                inacc_state.effective_inaccuracy(inacc_tmpl, tmpl.inaccuracy, table, code, ctx);
+            inacc_state.on_shot_fired(inacc_tmpl, between);
             out.push(Effect::Shot(Shot {
                 serial,
                 item_type,

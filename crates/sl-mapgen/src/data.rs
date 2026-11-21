@@ -115,6 +115,9 @@ pub struct RoomData {
     pub name: i32,
     pub shape: i32,
     pub zone: i32,
+    /// Each active `MeshRenderer`'s box in the room frame: center, then three half-axes.
+    #[serde(default)]
+    pub renderer_bounds: Vec<[[f32; 3]; 4]>,
     pub min_amount: i32,
     pub max_amount: i32,
     pub chance_multiplier: f32,

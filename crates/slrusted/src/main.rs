@@ -596,6 +596,20 @@ fn build_round(
     }
     session.set_elevators(elevators);
     session.set_rooms(sl_game::zones::Rooms::new(&facility));
+    let poses = config.world.data.join("world/hitbox_poses.json");
+    match std::fs::read(&poses) {
+        Ok(bytes) => match sl_game::hitboxes::locomotion::LocomotionPoses::parse(&bytes) {
+            Ok(poses) => {
+                let roles = session.set_locomotion_poses(poses);
+                log(format!(
+                    "hitbox locomotion captures for {roles} human roles"
+                ));
+            }
+            Err(error) => log(format!("WARNING: {}: {error}", poses.display())),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => log(format!("WARNING: {}: {error}", poses.display())),
+    }
     for (template, &id) in templates.scene.iter().zip(&scene) {
         session.register_facility_object(
             id,
@@ -774,6 +788,7 @@ fn build_round(
     session.set_ragdolls(Ragdolls::new(&roles, templates));
     // Explosion door damage measures the distance to the door object; doors never move.
     session.set_door_targets(doors.damageable_components());
+    session.register_fog_doors(&doors);
     let collisions = load_collisions(
         config.world.data.join("world/colliders.json"),
         facility,
@@ -1802,6 +1817,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         if let Some(physics) = collisions.as_ref().and_then(|c| c.try_recv().ok()) {
             session.set_physics(physics);
             session.sync_doors(doors.open_states(&world));
+            session.register_fog_doors(&doors);
         }
         if gameplay_due {
             for pass in 0..2 {
@@ -1842,11 +1858,12 @@ fn run() -> Result<(), Box<dyn Error>> {
                             None => None,
                         })
                         .collect();
-                    for l in session.update_with_simulation(
+                    for l in session.update_with_doors(
                         &players,
                         &mut world,
                         &mut driver.mirror,
                         &ready_clients,
+                        Some(&doors),
                         now,
                         simulation_now,
                         simulation_dt,

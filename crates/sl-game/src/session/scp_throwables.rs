@@ -242,7 +242,7 @@ impl Session {
 
     /// `Scp2176Projectile.ServerShatter`: the room's lights, the `HczTesla` gate and the
     /// `Lockdown2176` door pass.
-    fn shatter_scp2176(
+    pub(crate) fn shatter_scp2176(
         &mut self,
         cfg: &scp2176::Config,
         position: Vec3,

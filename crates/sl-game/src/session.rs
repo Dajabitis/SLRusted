@@ -75,6 +75,7 @@ enum PickupSpawnState {
     Default,
     Candy(crate::scp330::Candy),
     DeployedJar,
+    Scp914(Option<u16>),
 }
 
 pub mod admin;
@@ -206,6 +207,7 @@ pub struct Session {
     preferences_id: u16,
     /// `RoleAssigner.ScpsOverflowing` for this round.
     scps_overflowing: bool,
+    scp_shield_overflow_bonus: f32,
     /// Players whose stats changed role this frame (sent on the next update).
     pending_stats: Vec<ConnectionId>,
     fpc_position_id: u16,
@@ -230,6 +232,7 @@ pub struct Session {
     pub(crate) admin_toys: crate::admin_toys::AdminToys,
     candy: scp330::State,
     cold: HashMap<ConnectionId, scp244::Cold>,
+    fog_layout: crate::scp244::transfer::Layout,
     physics_updates: Vec<(u32, Motion)>,
     generators: crate::generators::Generators,
     pub(crate) medicines: crate::medicines::Medicines,
@@ -238,6 +241,8 @@ pub struct Session {
     pub(crate) scp268: crate::scp268::Scp268,
     pub(crate) effects: Effects,
     pub(crate) hume_shield: crate::hume_shield::HumanHumeShield,
+    scp_shield_regen_at: HashMap<ConnectionId, f64>,
+    scp_shield_sent_max: HashMap<ConnectionId, f32>,
     pub(crate) scp1853: crate::scp1853::Scp1853s,
     pub(crate) grenades: Grenades,
     /// `Scp018Projectile._damagedPlayersSinceLastBounce`, keyed by projectile net id.
@@ -254,6 +259,8 @@ pub struct Session {
     pending_actions: Vec<(ConnectionId, Action)>,
     /// Recent world positions of first person players: (time, position).
     pub(crate) history: HashMap<ConnectionId, VecDeque<(f64, Vec3)>>,
+    locomotion_poses: crate::hitboxes::locomotion::LocomotionPoses,
+    hitbox_motion: HashMap<ConnectionId, hitreg::HitboxMotion>,
     /// `AspectRatioSync.XScreenEdge`.
     x_screen_edges: HashMap<ConnectionId, f32>,
     /// `NicknameSync.MyNick`.
@@ -376,6 +383,7 @@ impl Session {
             preferences: HashMap::new(),
             preferences_id: message_id(SPAWN_PREFERENCES),
             scps_overflowing: false,
+            scp_shield_overflow_bonus: 0.0,
             pending_stats: Vec::new(),
             fpc_position_id: message_id(FPC_POSITION),
             fpc_from_client_id: message_id(FPC_FROM_CLIENT),
@@ -392,6 +400,7 @@ impl Session {
             admin_toys: crate::admin_toys::AdminToys::with_schema(schema),
             candy: Default::default(),
             cold: HashMap::new(),
+            fog_layout: Default::default(),
             physics_updates: Vec::new(),
             generators: crate::generators::Generators::default(),
             medicines: Default::default(),
@@ -399,6 +408,8 @@ impl Session {
             scp268: Default::default(),
             effects: Effects::default(),
             hume_shield: Default::default(),
+            scp_shield_regen_at: HashMap::new(),
+            scp_shield_sent_max: HashMap::new(),
             scp1853: Default::default(),
             grenades: Grenades::default(),
             scp018_damaged: HashMap::new(),
@@ -410,6 +421,8 @@ impl Session {
             scp173: HashMap::new(),
             pending_actions: Vec::new(),
             history: HashMap::new(),
+            locomotion_poses: Default::default(),
+            hitbox_motion: HashMap::new(),
             x_screen_edges: HashMap::new(),
             nicknames: HashMap::new(),
             vc_privacy: HashMap::new(),
@@ -607,7 +620,7 @@ impl Session {
         if self.has_severed_hands(conn) {
             return crate::firearms::read_autosync(payload).is_ok();
         }
-        let ctx = self.firearm_owner_context(conn);
+        let ctx = self.firearm_owner_context(conn, now);
         match &mut self.inventories {
             Some(inv) => inv
                 .on_autosync_with_context(conn, payload, &ctx, now)
@@ -728,6 +741,7 @@ impl Session {
         if let Some(m) = self.motors.get_mut(&conn) {
             m.on_server_moved();
         }
+        self.hitbox_motion.remove(&conn);
         if let Some(r) = self.roles.get_mut(&conn) {
             r.position = world_position;
         }
@@ -932,7 +946,6 @@ impl Session {
             .ok_or_else(|| format!("no pickup template for item {}", pickup.item_type))?;
         let inv = self.inventories.as_mut().ok_or("no item data")?;
         let serial = inv.next_serial();
-        inv.distribute_pickup(serial, pickup.item_type);
         let mut object = crate::pickups::instantiate_pickup(
             &self.schema,
             &template,
@@ -941,17 +954,20 @@ impl Session {
             &self.waypoints,
         )
         .map_err(|e| e.to_string())?;
-        inv.apply_pickup_state(&self.schema, &template, &mut object, serial)
-            .map_err(|e| e.to_string())?;
         let sync = match state {
-            PickupSpawnState::Default => None,
+            PickupSpawnState::Default | PickupSpawnState::Scp914(None) => None,
+            PickupSpawnState::Scp914(Some(ammo)) => Some((
+                "InventorySystem.Items.Firearms.Ammo.AmmoPickup",
+                "SavedAmmo",
+                u32::from(ammo),
+            )),
             PickupSpawnState::Candy(candy) => {
-                Some((crate::scp330::PICKUP, "ExposedCandy", candy as u8))
+                Some((crate::scp330::PICKUP, "ExposedCandy", candy as u32))
             }
             PickupSpawnState::DeployedJar => Some((
                 crate::scp244::PICKUP,
                 "_syncState",
-                crate::scp244::State::Active as u8,
+                crate::scp244::State::Active as u32,
             )),
         };
         if let Some((script, field, value)) = sync {
@@ -964,6 +980,15 @@ impl Session {
                 json!(value),
             )
             .map_err(|e| e.to_string())?;
+        }
+        if matches!(state, PickupSpawnState::Scp914(_)) {
+            inv.initialize_pickup(serial, pickup.item_type, crate::firearms::AddReason::Scp914);
+        } else {
+            inv.distribute_pickup(serial, pickup.item_type);
+        }
+        if let Err(error) = inv.apply_pickup_state(&self.schema, &template, &mut object, serial) {
+            inv.destroy_item_state(serial);
+            return Err(error.to_string());
         }
         let net_id = world.spawn(server, object, None, now);
         self.searches.register(world, net_id, &template);
@@ -2032,6 +2057,34 @@ impl Session {
         scale(sub(p1, p0), 1.0 / dt)
     }
 
+    fn sampled_velocity(&self, conn: ConnectionId, now: f64) -> Vec3 {
+        // Average several FPC position deltas. A stopped player stops sending position changes.
+        const SAMPLE_WINDOW: f64 = 0.1;
+        let Some(history) = self.history.get(&conn) else {
+            return [0.0; 3];
+        };
+        let Some(&(last_time, last_pos)) = history.back() else {
+            return [0.0; 3];
+        };
+        if now - last_time > SAMPLE_WINDOW {
+            return [0.0; 3];
+        }
+        let Some(&(first_time, first_pos)) = history
+            .iter()
+            .rev()
+            .take_while(|(time, _)| last_time - time <= SAMPLE_WINDOW)
+            .last()
+        else {
+            return [0.0; 3];
+        };
+        let dt = (last_time - first_time) as f32;
+        if dt > 0.0 {
+            scale(sub(last_pos, first_pos), 1.0 / dt)
+        } else {
+            [0.0; 3]
+        }
+    }
+
     pub fn on_disconnected(&mut self, conn: ConnectionId, net_id: Option<u32>) {
         self.facility.forget(conn);
         // `ReferenceHub.OnPlayerRemoved` of the hidden set and the obfuscation permission.
@@ -2054,6 +2107,8 @@ impl Session {
         self.scp268.reset(conn);
         self.effects.forget(conn);
         self.hume_shield.forget(conn);
+        self.scp_shield_regen_at.remove(&conn);
+        self.scp_shield_sent_max.remove(&conn);
         self.scp1853.reset(conn);
         self.rooms.forget(conn);
         self.grenades.held.remove(&conn);
@@ -2072,6 +2127,7 @@ impl Session {
         self.scp173.remove(&conn);
         self.pending_actions.retain(|(c, _)| *c != conn);
         self.history.remove(&conn);
+        self.hitbox_motion.remove(&conn);
         self.x_screen_edges.remove(&conn);
         self.nicknames.remove(&conn);
         self.vc_privacy.remove(&conn);
@@ -2616,6 +2672,30 @@ impl Session {
         simulation_now: f64,
         simulation_dt: f64,
     ) -> Vec<Log> {
+        self.update_with_doors(
+            players,
+            world,
+            server,
+            ready_clients,
+            None,
+            now,
+            simulation_now,
+            simulation_dt,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_with_doors(
+        &mut self,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        ready_clients: &[(ConnectionId, String)],
+        doors: Option<&Doors>,
+        now: f64,
+        simulation_now: f64,
+        simulation_dt: f64,
+    ) -> Vec<Log> {
         self.simulation_now = simulation_now;
         let wall_dt = self
             .last_update
@@ -2644,13 +2724,6 @@ impl Session {
         self.update_tesla(players, world, server, now, simulation_dt as f32);
         self.update_disarming(players, world, server, now);
         self.update_generators(world, server, now, simulation_dt as f32);
-        let firearm_contexts: HashMap<ConnectionId, crate::firearms::OwnerContext> = self
-            .order
-            .iter()
-            .copied()
-            .filter(|&c| c != HOST_CONNECTION)
-            .map(|c| (c, self.firearm_owner_context(c)))
-            .collect();
         if let Some(inv) = &mut self.inventories {
             self.searches.update(
                 &self.roles,
@@ -2661,9 +2734,6 @@ impl Session {
                 now,
                 &self.waypoints,
             );
-            inv.update_with_contexts(now, self.voice.radio_speakers(now), |c| {
-                firearm_contexts.get(&c).copied().unwrap_or_default()
-            });
         }
         self.admin_toys.update(&self.roles, world, server, now);
         for net_id in self.searches.take_collected_pickups() {
@@ -2688,13 +2758,26 @@ impl Session {
         self.update_scp268(players, world, server, now);
         self.update_candy(players, world, server, now);
         self.update_visor(players, world, server, now);
-        self.update_cold(players, world, server, now, simulation_dt as f32);
+        self.update_cold(players, world, server, doors, now, simulation_dt as f32);
+        let firearm_contexts: HashMap<ConnectionId, crate::firearms::OwnerContext> = self
+            .order
+            .iter()
+            .copied()
+            .filter(|&c| c != HOST_CONNECTION)
+            .map(|c| (c, self.firearm_owner_context(c, now)))
+            .collect();
+        if let Some(inv) = &mut self.inventories {
+            inv.update_with_contexts(now, self.voice.radio_speakers(now), |c| {
+                firearm_contexts.get(&c).copied().unwrap_or_default()
+            });
+        }
         self.update_cola(players, world, server, now, simulation_now);
         self.update_scp1853(players, world, simulation_now, simulation_dt as f32);
         logs.extend(self.update_microhid(players, world, server, now, simulation_dt as f32));
         logs.extend(self.update_jailbird(players, world, server, now, simulation_dt as f32));
         logs.extend(self.update_scp1509(players, world, server, now, simulation_dt as f32));
         self.update_human_hume_shields(players, server, simulation_now, now, simulation_dt as f32);
+        self.update_scp_hume_shields(players, server, now, simulation_dt as f32);
         let wall_dt = self
             .last_update
             .map_or(0.0, |previous| (now - previous).max(0.0));
@@ -2711,6 +2794,7 @@ impl Session {
         }
         let dt = self.last_update.map_or(0.0, |t| (now - t).max(0.0)) as f32;
         self.update_movement(players, world, server, dt, now);
+        self.update_hitbox_motion(now);
         let tick = self.distribute_positions(players, server, ready_clients, now);
         for (owner, a) in std::mem::take(&mut self.pending_actions) {
             logs.extend(self.run_action(owner, a, players, world, server, now));
@@ -2831,6 +2915,7 @@ impl Session {
             ));
         }
         self.scps_overflowing = assignment.scps_overflowing;
+        self.scp_shield_overflow_bonus = assignment.scp_shield_overflow_bonus;
         for (index, r) in assignment.roles {
             let conn = eligible[index].0;
             self.set_role(conn, r, players, world, server, now, &mut rng);
@@ -2930,13 +3015,15 @@ impl Session {
         self.admin_toys.cancel(conn, world, server, now);
         self.reset_candy(conn);
         self.reset_visor(conn, server, now);
-        self.cold.remove(&conn);
+        self.reset_cold(conn, players, server, now);
         self.reset_medicine(conn, players, world, server, now);
         self.reset_scp1576(conn, players, world, server, now);
         self.reset_scp268(conn, players, world, server, now);
         self.reset_throw(conn, players, world, server, now);
         self.effects.reset(conn, players, world);
         self.hume_shield.reset(conn);
+        self.scp_shield_regen_at.remove(&conn);
+        self.scp_shield_sent_max.remove(&conn);
         self.scp1853.reset(conn);
         if r == role::SPECTATOR
             && let Some(wave) = Wave::for_team(self.team_of(conn) as u8)
@@ -2971,6 +3058,7 @@ impl Session {
             self.scp173.insert(conn, Scp173::spawn(now));
         }
         self.history.remove(&conn);
+        self.hitbox_motion.remove(&conn);
         if state.is_alive() {
             self.record_position(conn, state.position, now);
         }
@@ -3235,10 +3323,7 @@ impl Session {
     }
 
     pub(crate) fn camera(&self, conn: ConnectionId, state: &PlayerRole) -> Camera {
-        let height = self
-            .spawnpoints
-            .stats(state.role as i32)
-            .map_or(0.628, |s| s.camera_height());
+        let height = self.camera_height(conn, state.role);
         let (yaw, pitch) = self.fpc.get(&conn).map_or((state.yaw, 0.0), |f| {
             (
                 self.view_yaw(conn, state.yaw),
@@ -3417,7 +3502,7 @@ impl Session {
                 .copied()
                 .find(|&c| players.get(c).is_some_and(|p| p.net_id == att.net_id))
         });
-        let victim_ctx = self.firearm_owner_context(victim);
+        let victim_ctx = self.firearm_owner_context(victim, now);
         if let Some(inv) = &mut self.inventories {
             for (serial, item_type) in inv.items(victim) {
                 if inv.firearms.is_firearm(item_type) {
@@ -3427,7 +3512,7 @@ impl Session {
             }
         }
         if let Some(att_conn) = attacker_conn.filter(|&c| c != victim) {
-            let att_ctx = self.firearm_owner_context(att_conn);
+            let att_ctx = self.firearm_owner_context(att_conn, now);
             if let Some(inv) = &mut self.inventories
                 && let Some((serial, item_type)) = inv.current(att_conn)
                 && inv.firearms.is_firearm(item_type)
@@ -3754,6 +3839,18 @@ impl Session {
             &info,
             self.config.friendly_fire_multiplier,
         );
+        let previous_shield = self
+            .health
+            .get(&victim)
+            .map_or(0.0, |health| health.hume_shield);
+        self.send_scp_shield_break(
+            victim,
+            previous_shield,
+            stats.hume_shield,
+            players,
+            server,
+            now,
+        );
         match outcome {
             Outcome::Nothing => {}
             Outcome::Damaged {
@@ -3764,6 +3861,10 @@ impl Session {
                     self.record_damage_objective(victim, &handler, &stats, server, now);
                 }
                 self.hume_shield.on_damaged(victim, self.simulation_now);
+                if let Some(shield) = self.spawnpoints.shield(role).filter(|s| s.dynamic()) {
+                    self.scp_shield_regen_at
+                        .insert(victim, now + f64::from(shield.regeneration_cooldown));
+                }
                 self.on_scp1853_damaged(
                     victim,
                     attacker,
@@ -3772,7 +3873,7 @@ impl Session {
                     self.simulation_now,
                 );
                 if let Some(att_conn) = attacker.filter(|&c| c != victim) {
-                    let att_ctx = self.firearm_owner_context(att_conn);
+                    let att_ctx = self.firearm_owner_context(att_conn, now);
                     if let Some(inv) = &mut self.inventories
                         && let Some((serial, item_type)) = inv.current(att_conn)
                         && inv.firearms.is_firearm(item_type)
@@ -3903,6 +4004,136 @@ impl Session {
         }
     }
 
+    fn scp_shield_max(&self, role: i8, health: &Health) -> Option<f32> {
+        let shield = self.spawnpoints.shield(role).filter(|s| s.dynamic())?;
+        if role == crate::roles::role::SCP_049_2 {
+            // `ZombieShieldController.HsMax` is always `MaxShield`.
+            return Some(crate::hume_shield::ZOMBIE_MAX_SHIELD);
+        }
+        let fraction = if health.max_health == 0.0 {
+            0.0
+        } else {
+            health.health / health.max_health
+        };
+        shield
+            .shield_over_health(fraction)
+            .map(|max| max * (1.0 + self.scp_shield_overflow_bonus))
+    }
+
+    /// PercentageHumeShieldController uses a percentage of the current cap, after the damage
+    /// cooldown and while unblocked. SCP-106 and zombies have separate ability gates.
+    fn update_scp_hume_shields(
+        &mut self,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+        dt: f32,
+    ) {
+        for (&conn, role) in &self.roles {
+            let Some(shield) = self.spawnpoints.shield(role.role).filter(|s| s.dynamic()) else {
+                continue;
+            };
+            let Some(max) = self
+                .health
+                .get(&conn)
+                .and_then(|health| self.scp_shield_max(role.role, health))
+            else {
+                continue;
+            };
+            let Some(target) = players.get(conn) else {
+                continue;
+            };
+            if self.scp_shield_sent_max.insert(conn, max) != Some(max)
+                && !self.pending_stats.contains(&conn)
+            {
+                let stat = StatValues {
+                    sync_id: crate::hume_shield::SYNC_ID_HUME_SHIELD,
+                    mode: SyncMode::PrivateAndSpectators,
+                    current: Vec::new(),
+                    max: max.to_le_bytes().to_vec(),
+                };
+                self.send_stat(conn, target.net_id, &stat, true, server, now);
+            }
+            if !shield.percentage()
+                || now <= self.scp_shield_regen_at.get(&conn).copied().unwrap_or(0.0)
+                || self.cold.get(&conn).is_some_and(|cold| cold.shield.blocked)
+            {
+                continue;
+            }
+            let Some(health) = self.health.get_mut(&conn) else {
+                continue;
+            };
+            let previous = health.hume_shield;
+            if previous < max {
+                health.hume_shield =
+                    (previous + max * shield.regeneration_rate * 0.01 * dt).min(max);
+                self.send_hume_current(conn, previous, players, server, now);
+            }
+        }
+    }
+
+    fn send_hume_current(
+        &self,
+        conn: ConnectionId,
+        previous: f32,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let (Some(target), Some(health)) = (players.get(conn), self.health.get(&conn)) else {
+            return;
+        };
+        let value = health.hume_shield.ceil();
+        if value != previous.ceil() {
+            let stat = StatValues {
+                sync_id: crate::hume_shield::SYNC_ID_HUME_SHIELD,
+                mode: SyncMode::PrivateAndSpectators,
+                current: (value.clamp(0.0, 65535.0) as u16).to_le_bytes().to_vec(),
+                max: Vec::new(),
+            };
+            self.send_current_stat(conn, target.net_id, &stat, server, now);
+        }
+    }
+
+    /// `DynamicHumeShieldController.OnHsValueChanged` sends the role's break sound to ready peers.
+    #[allow(clippy::too_many_arguments)]
+    fn send_scp_shield_break(
+        &self,
+        conn: ConnectionId,
+        previous: f32,
+        current: f32,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        if previous <= 0.0 || current > 0.0 {
+            return;
+        }
+        let (Some(role), Some(target)) = (self.roles.get(&conn), players.get(conn)) else {
+            return;
+        };
+        if !is_scp(role.role)
+            || !self
+                .spawnpoints
+                .shield(role.role)
+                .is_some_and(|shield| shield.dynamic() && shield.shield_break_sound)
+            || (role.role == crate::roles::role::SCP_049_2
+                && previous == crate::hume_shield::ZOMBIE_MAX_SHIELD)
+        {
+            return;
+        }
+        const MESSAGE: &str =
+            "PlayerRoles.PlayableScps.HumeShield.DynamicHumeShieldController+ShieldBreakMessage";
+        let mut writer = NetworkWriter::new();
+        crate::fpc::write_player_id(&mut writer, target.player_id);
+        let packet = pack(message_id(MESSAGE), writer.as_bytes());
+        for &receiver in &self.order {
+            if receiver != HOST_CONNECTION && server.is_ready(receiver) {
+                server.send_packed(receiver, &packet, RELIABLE, now);
+            }
+        }
+    }
+
     /// `HealthStat.MaxValue` (`MaxValueDirty`) for `set_max_health`.
     fn send_max_stat(
         &self,
@@ -3982,11 +4213,14 @@ impl Session {
         };
         let health = self.spawn_health(&state);
         let current_health = self.health.get(&conn);
-        let hume_shield = self
-            .spawnpoints
-            .stats(state.role as i32)
-            .filter(|_| state.is_alive())
-            .and_then(|s| s.hume_shield)
+        let hume_shield = current_health
+            .and_then(|health| self.scp_shield_max(state.role, health))
+            .or_else(|| {
+                self.spawnpoints
+                    .stats(state.role as i32)
+                    .filter(|_| state.is_alive())
+                    .and_then(|s| s.hume_shield)
+            })
             .or_else(|| {
                 state
                     .is_alive()

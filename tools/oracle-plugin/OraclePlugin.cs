@@ -26,6 +26,7 @@ namespace SLOracle;
 ///   SLORACLE_COLLECT  if set to N > 0, restarts the round after each dump until N layouts are collected
 ///   SLORACLE_QUIT     if set to 1, shuts the server (and LocalAdmin) down once dumping is finished
 ///   SLORACLE_PHYSICS  if set to 1, records the fixed-step Rigidbody probe instead of map dumps
+///   SLORACLE_HITBOXES if set to 1, samples the native character Animator instead of map dumps
 ///
 /// The item templates (InventoryItemLoader.AvailableItems) are dumped to items.json on the first
 /// map generation, and the initial serialization of every spawned object (plus a fresh instance of
@@ -47,6 +48,7 @@ public sealed class OraclePlugin : Plugin
     private int _collectTarget;
     private bool _quitWhenDone;
     private bool _physicsProbe;
+    private bool _hitboxProbe;
     private bool _itemsDumped;
     // Pickups as created by the ItemDistributor (ItemSpawned fires before physics moves them).
     private readonly List<string> _distributed = new();
@@ -58,6 +60,7 @@ public sealed class OraclePlugin : Plugin
         int.TryParse(Environment.GetEnvironmentVariable("SLORACLE_COLLECT"), out _collectTarget);
         _quitWhenDone = Environment.GetEnvironmentVariable("SLORACLE_QUIT") == "1";
         _physicsProbe = Environment.GetEnvironmentVariable("SLORACLE_PHYSICS") == "1";
+        _hitboxProbe = Environment.GetEnvironmentVariable("SLORACLE_HITBOXES") == "1";
         Directory.CreateDirectory(_outDir);
         ServerEvents.MapGenerated += OnMapGenerated;
         ServerEvents.ItemSpawned += OnItemSpawned;
@@ -85,6 +88,26 @@ public sealed class OraclePlugin : Plugin
 
     private void OnMapGenerated(MapGeneratedEventArgs ev)
     {
+        if (_hitboxProbe)
+        {
+            Timing.CallDelayed(DumpDelaySeconds, () =>
+            {
+                try
+                {
+                    HitboxProbe.Record(_outDir);
+                }
+                catch (Exception e)
+                {
+                    Logger.Error($"SLOracle: hitbox probe failed: {e}");
+                }
+                finally
+                {
+                    if (_quitWhenDone)
+                        ScheduleShutdown();
+                }
+            });
+            return;
+        }
         if (_physicsProbe)
         {
             Timing.RunCoroutine(PhysicsProbe.Record(_outDir, _quitWhenDone), Segment.FixedUpdate);
@@ -123,13 +146,16 @@ public sealed class OraclePlugin : Plugin
             else if (_quitWhenDone)
             {
                 Logger.Info("SLOracle: done, shutting down");
-                // Same as the `quit` command: tell LocalAdmin not to restart us, then quit. The
-                // entry goes through an output queue, so give it time to reach LocalAdmin first;
-                // quitting immediately once made LocalAdmin restart the game.
-                ServerConsole.AddOutputEntry(default(ServerOutput.ExitActionShutdownEntry));
-                Timing.CallDelayed(QuitDelaySeconds, () => Shutdown.Quit());
+                ScheduleShutdown();
             }
         });
+    }
+
+    private static void ScheduleShutdown()
+    {
+        // Let LocalAdmin receive the shutdown entry before exiting Unity.
+        ServerConsole.AddOutputEntry(default(ServerOutput.ExitActionShutdownEntry));
+        Timing.CallDelayed(QuitDelaySeconds, () => Shutdown.Quit());
     }
 
     private string DumpMap(int seed)
@@ -307,7 +333,7 @@ public sealed class OraclePlugin : Plugin
     }
 
     /// <summary>Minimal JSON writer, to avoid depending on the game's serializers.</summary>
-    private sealed class JsonWriter
+    internal sealed class JsonWriter
     {
         private readonly StringBuilder _sb = new();
         // One entry per open container: whether the next element needs a leading comma.

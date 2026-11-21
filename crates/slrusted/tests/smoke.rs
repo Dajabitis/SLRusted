@@ -577,6 +577,38 @@ fn client_joins_the_server_binary() {
         "position relative to a NetIdWaypoint (got waypoint {waypoint})"
     );
 
+    // The timed RA effect sends native force and clear packets even without a deployed jar.
+    let stdin = server.0.stdin.as_mut().unwrap();
+    writeln!(stdin, "/effect Hypothermia 100 0.5 2").unwrap();
+    stdin.flush().unwrap();
+    let forced_id = message_id(
+        "InventorySystem.Items.Usables.Scp244.Hypothermia.Hypothermia+ForcedHypothermiaMessage",
+    );
+    let mut forced = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while forced.len() < 2 && Instant::now() < deadline {
+        client.poll().unwrap();
+        while let Some(event) = client.host.poll_event() {
+            let Event::Receive { data, .. } = event else {
+                continue;
+            };
+            for message in unbatch(&data).unwrap().1 {
+                let (id, payload) = unpack(message).unwrap();
+                if id == forced_id {
+                    let mut reader = NetworkReader::new(payload);
+                    let active = reader.read_bool().unwrap();
+                    let exposure = reader.read_f32().unwrap();
+                    assert_eq!(sl_game::fpc::read_player_id(&mut reader).unwrap(), 2);
+                    assert_eq!(reader.remaining(), 0);
+                    forced.push((active, exposure));
+                }
+            }
+        }
+        client.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(forced, [(true, 1.0), (false, 0.0)]);
+
     // forceclass (a Remote Admin command) from the console: our player becomes a scientist.
     let stdin = server.0.stdin.as_mut().unwrap();
     stdin
