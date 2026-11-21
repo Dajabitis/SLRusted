@@ -107,3 +107,19 @@ their colliders (31). Only **seasonal-only** holders are excluded.
 
 **Fix.** Detect `ClutterSpawner`/`Clutter` in the extractor, mark seasonal-only holder
 subtrees, and skip their colliders for the normal (no-holiday) map.
+
+## Summary table
+
+| Prefab / object | Original | SLRusted before | Cause | Fix | Test |
+|---|---|---|---|---|---|
+| `HCZ_939/Architecture/Wall*` (and 74 more ProBuilder walls/floors in 19 rooms) | solid wall mesh | collider missing (null `m_Mesh` skipped) | ProBuilder keeps the mesh on `ProBuilderMesh`, not `MeshCollider.m_Mesh` | reconstruct from `m_Positions`/`m_Faces` | `collision` (60/60 floors, 60/60 enclosed) |
+| `LCZ_372/.../Window/B272sa (2)` glass | scale 2.131, 2.073, 0.176 | scale 1, 1, 1 | extracted object sent own scale, not lossy | lossy scale per identity | `map_oracle` scale check |
+| `LCZ_330/All/Props/B272sa (2)` glass | scale 3.299, 2.305, 0.045 | scale 4.535, 3.168, 0.062 | same | same | `map_oracle` |
+| `LCZ_Plants/.../VTGLASS` | scale 4.846, 4.778, 0.077 | scale 6.662, 6.568, 0.106 | same | same | `map_oracle` |
+| `HCZ_EZ_Checkpoint Part/.../Checkpoint Gate` | scale 0.99³ | scale 1³ | same | same | `map_oracle` |
+| `HCZ BreakableDoor` wall panels | `_syncBitmask` 1/2/3 per door, panels solid | bitmask 0, no panel colliders | `ServerDetectWalls` never run; inactive panels skipped | raycast detection + SyncVar + grouped colliders | `connector_walls` (30/30 bitmasks) |
+| `EZ_Cafeteria/All/Clutter/SeasonalStaticLit` (+618 seasonal colliders) | holder destroyed, no collider | invisible 0.75 m box | `ClutterSpawner` holder kept by extractor | exclude seasonal-only holder subtrees | `seasonal_colliders` |
+
+Door **selection** was verified correct: 6 oracle seeds, 651 connectors matched exactly, no LCZ
+connector door in HCZ. The "wrong doors in HCZ" symptom was the missing wall panels beside the
+HCZ door frame (bitmask 0 hid them), not a wrong door prefab.
