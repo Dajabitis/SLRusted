@@ -19,6 +19,7 @@ Only colliders that are enabled and active in the hierarchy are kept.
 from __future__ import annotations
 
 import base64
+import json
 import struct
 
 from UnityPy.helpers.MeshHelper import MeshHandler
@@ -27,6 +28,111 @@ from items import item_prefabs, _has_pptr
 from mapgen import _mul, _trs
 
 SHAPES = {"BoxCollider", "SphereCollider", "CapsuleCollider", "MeshCollider", "TerrainCollider"}
+
+SCRIPT_CLUTTER_SPAWNER = "ClutterSpawner"
+SCRIPT_CLUTTER = "Clutter"
+
+
+def _holiday_values(ex) -> set:
+    """Non-None `MapGeneration.Holidays.HolidayType` values, from the schema."""
+    # data_dir is <install>/SCPSL_Data; the extracted schema lives in <repo>/data/schema.
+    schema_path = ex.data_dir.parent.parent / "data" / "schema" / "schema.json"
+    try:
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        for enum in schema.get("enums", []):
+            if enum["name"] == "MapGeneration.Holidays.HolidayType":
+                return {v["value"] for v in enum["values"] if v["name"] != "None"}
+    except Exception:  # noqa: BLE001 - fall back to the shipped 14.2.9 values
+        pass
+    return {1, 2, 3}
+
+
+def _go_key(go) -> tuple:
+    return go.assets_file.name, go.object_reader.path_id
+
+
+def _transform_of(go):
+    for comp in go.m_Component:
+        reader = comp.component.deref()
+        if reader.type.name in ("Transform", "RectTransform"):
+            return reader.read()
+    return None
+
+
+def seasonal_clutter_holders(ex, root_go, holiday_values: set) -> set:
+    """Keys of the GameObjects whose subtree `ClutterSpawner` destroys on a normal (no-holiday) map.
+
+    `ClutterSpawner.GenerateClutter` destroys `Clutter.holderObject` whenever the entry's holiday
+    condition fails. With `HolidayType.None` every seasonal entry (`targetHolidays` non-empty) fails
+    and no replacement spawns, so the holder subtree's colliders must not exist. An entry with empty
+    `targetHolidays` always spawns a replacement (`IsAnyHolidayActive(empty)` is true), so a holder
+    referenced by any such entry keeps its colliders.
+    """
+    clutter_components: dict[int, dict] = {}
+    spawners: list[dict] = []
+
+    def collect(go):
+        for comp in go.m_Component:
+            reader = comp.component.deref()
+            if reader.type.name != "MonoBehaviour":
+                continue
+            script = ex.script_name(reader)
+            if script == SCRIPT_CLUTTER:
+                clutter_components[reader.path_id] = reader
+            elif script == SCRIPT_CLUTTER_SPAWNER:
+                tree = ex.typetree(reader, script)
+                if tree is not None:
+                    spawners.append(tree)
+        transform = _transform_of(go)
+        if transform is None:
+            return
+        for child_ptr in transform.m_Children:
+            collect(child_ptr.read().m_GameObject.read())
+
+    collect(root_go)
+    if not spawners:
+        return set()
+
+    # Holder GameObject key per Clutter component (holderObject, defaulting to the component's own GO).
+    holder_key: dict[int, tuple] = {}
+    for path_id, reader in clutter_components.items():
+        tree = ex.typetree(reader, SCRIPT_CLUTTER)
+        if tree is None:
+            continue
+        ref = tree.get("holderObject")
+        holder_go = None
+        if ref and ref.get("m_PathID"):
+            try:
+                holder_go = ex.pptr(reader, ref).deref().read()
+            except Exception:  # noqa: BLE001
+                holder_go = None
+        if holder_go is None:
+            holder_go = reader.read().m_GameObject.read()
+        holder_key[path_id] = _go_key(holder_go)
+
+    # A holder keeps its colliders when some entry spawns a replacement on a normal map.
+    # GenerateClutter: flag3 = targetHolidays.IsAnyHolidayActive() (true for an empty list);
+    # spawn = invertTimespan ? !flag3 : flag3. With no holiday active, flag3 is true only for an
+    # empty list, so a non-inverted empty-holidays entry always spawns, and an inverted entry
+    # listing every holiday never matches and also always spawns.
+    keeps: set[tuple] = set()
+    seasonal: set[tuple] = set()
+    for tree in spawners:
+        for entry in tree.get("clutters", []):
+            ref = entry.get("clutterComponent")
+            if not ref or not ref.get("m_PathID"):
+                continue
+            key = holder_key.get(ref["m_PathID"])
+            if key is None:
+                continue
+            holidays = set(entry.get("targetHolidays") or [])
+            invert = bool(entry.get("invertTimespan"))
+            spawns_without_holiday = (not holidays) if not invert else holidays >= holiday_values
+            if spawns_without_holiday:
+                keeps.add(key)
+            else:
+                seasonal.add(key)
+    return seasonal - keeps
 
 
 def _b64(fmt: str, values) -> str:
@@ -59,9 +165,13 @@ class _Collector:
             }
         return self.materials[key]
 
-    def mesh(self, collider) -> int | None:
+    def mesh(self, collider, probuilder=None) -> int | None:
         ref = collider.m_Mesh
         if ref is None or not ref.m_PathID:
+            # ProBuilder keeps the collision mesh on the ProBuilderMesh component (m_Mesh is null
+            # in the build); reconstruct it from its positions and face indexes.
+            if probuilder is not None:
+                return self.probuilder_mesh(probuilder)
             return None
         try:
             reader = ref.deref()
@@ -82,6 +192,27 @@ class _Collector:
             self.meshes.append({"vertices": _b64("f", vertices), "indices": _b64("I", indices)})
         return self.mesh_index[key]
 
+    def probuilder_mesh(self, reader) -> int | None:
+        """`ProBuilderMesh.ToMesh`: the faces' indexes into the shared position list."""
+        key = (reader.assets_file.name, reader.path_id)
+        if key in self.mesh_index:
+            return self.mesh_index[key]
+        tree = self.ex.typetree(reader, self.ex.script_name(reader))
+        if tree is None:
+            self.failures += 1
+            return None
+        try:
+            vertices = [c for p in tree["m_Positions"] for c in (p["x"], p["y"], p["z"])]
+            indices = [i for face in tree["m_Faces"] for i in face["m_Indexes"]]
+        except Exception:  # noqa: BLE001
+            self.failures += 1
+            return None
+        if not vertices or not indices:
+            return None
+        self.mesh_index[key] = len(self.meshes)
+        self.meshes.append({"vertices": _b64("f", vertices), "indices": _b64("I", indices)})
+        return self.mesh_index[key]
+
     def terrain(self, collider) -> int | None:
         try:
             data = collider.m_TerrainData.read()
@@ -97,23 +228,34 @@ class _Collector:
         })
         return len(self.terrains) - 1
 
-    def prefab(self, root_go, enabled_colliders=(), attachments=None) -> list[dict]:
+    def prefab(self, root_go, enabled_colliders=(), attachments=None, excluded=(), forced=None) -> list[dict]:
         out = []
         attachments = attachments or {}
+        excluded = set(excluded)
+        forced = forced or {}
 
-        def walk(go, key, path: str, matrix, active: bool, identity: str | None, conditions=()):
+        def walk(go, key, path: str, matrix, active: bool, identity: str | None, conditions=(), force_tag=None):
+            if key in excluded:
+                return
             mask = attachments.get(key)
             if mask is not None:
                 conditions = (*conditions, mask)
-            active = active and (mask is not None or bool(go.m_IsActive))
+            if key in forced:
+                force_tag = forced[key]
+            active = active and (mask is not None or force_tag is not None or bool(go.m_IsActive))
             transform = None
+            probuilder = None
             for comp in go.m_Component:
                 reader = comp.component.deref()
                 kind = reader.type.name
                 if kind in ("Transform", "RectTransform"):
                     transform = transform or reader.read()
-                elif kind == "MonoBehaviour" and self.ex.script_name(reader) == "Mirror.NetworkIdentity":
-                    identity = path
+                elif kind == "MonoBehaviour":
+                    script = self.ex.script_name(reader)
+                    if script == "Mirror.NetworkIdentity":
+                        identity = path
+                    elif script == "UnityEngine.ProBuilder.ProBuilderMesh":
+                        probuilder = reader
             for comp in go.m_Component:
                 reader = comp.component.deref()
                 kind = reader.type.name
@@ -134,6 +276,8 @@ class _Collector:
                     entry["material"] = material
                 if conditions:
                     entry["attachments"] = conditions
+                if force_tag is not None:
+                    entry["wall_panel"] = force_tag
                 if kind == "BoxCollider":
                     entry.update(shape="box", center=_v(c.m_Center), size=_v(c.m_Size))
                 elif kind == "SphereCollider":
@@ -142,7 +286,7 @@ class _Collector:
                     entry.update(shape="capsule", center=_v(c.m_Center), radius=c.m_Radius,
                                  height=c.m_Height, direction=c.m_Direction)
                 elif kind == "MeshCollider":
-                    mesh = self.mesh(c)
+                    mesh = self.mesh(c, probuilder)
                     if mesh is None:
                         continue
                     entry.update(shape="mesh", mesh=mesh, convex=bool(c.m_Convex))
@@ -159,7 +303,7 @@ class _Collector:
                 child_go = child.m_GameObject.read()
                 key = child.m_GameObject.deref()
                 walk(child_go, (key.assets_file.name, key.path_id), f"{path}/{child_go.m_Name}",
-                     _mul(matrix, _trs(child)), active, identity, conditions)
+                     _mul(matrix, _trs(child)), active, identity, conditions, force_tag)
 
         root_transform = next(
             c.component.read() for c in root_go.m_Component
@@ -268,15 +412,62 @@ def _pickup_bodies(ex, collector, prefabs):
     return bodies, variants
 
 
+def wallable_connector_panels(ex, root_go):
+    """`WallableSmallNodeRoomConnector` wall panels and raycast origins, or None.
+
+    The two panels are inactive in the prefab; `ServerDetectWalls` activates the ones whose
+    0.4 m Default-layer raycast finds no wall. Returns the forced subtree tags (panel GO key ->
+    "forward"/"back") and the local raycast origins, so the server can reproduce the detection.
+    """
+    for comp in root_go.m_Component:
+        reader = comp.component.deref()
+        if reader.type.name != "MonoBehaviour":
+            continue
+        if ex.script_name(reader) != "MapGeneration.RoomConnectors.WallableSmallNodeRoomConnector":
+            continue
+        tree = ex.typetree(reader, ex.script_name(reader))
+        if tree is None:
+            return None
+        forced = {}
+        for field, tag in (("_forwardWall", "forward"), ("_backWall", "back")):
+            ref = tree.get(field)
+            if not ref or not ref.get("m_PathID"):
+                continue
+            try:
+                panel_go = ex.pptr(reader, ref).deref().read()
+            except Exception:  # noqa: BLE001
+                continue
+            forced[_go_key(panel_go)] = tag
+        if not forced:
+            return None
+        return {
+            "forced": forced,
+            "forward_origin": [tree["_forwardWallRaycastOrigin"][a] for a in "xyz"],
+            "back_origin": [tree["_backWallRaycastOrigin"][a] for a in "xyz"],
+        }
+    return None
+
+
 def extract_colliders(ex) -> dict:
     """Run after extract_mapgen and extract_elevators, which record the prefab roots."""
     layers, matrix, gravity, fixed_step, contact_settings = _physics_settings(ex)
     collector = _Collector(ex)
+    holiday_values = _holiday_values(ex)
     prefabs: dict[str, list[dict]] = {}
+    connector_walls: dict[str, dict] = {}
     for key, go in ex.room_game_objects.items():
-        prefabs[f"room:{key}"] = collector.prefab(go)
+        excluded = seasonal_clutter_holders(ex, go, holiday_values)
+        prefabs[f"room:{key}"] = collector.prefab(go, excluded=excluded)
     for name, go in ex.connector_game_objects.items():
-        prefabs[f"connector:{name}"] = collector.prefab(go)
+        panels = wallable_connector_panels(ex, go)
+        if panels is not None:
+            prefabs[f"connector:{name}"] = collector.prefab(go, forced=panels["forced"])
+            connector_walls[name] = {
+                "forward_origin": panels["forward_origin"],
+                "back_origin": panels["back_origin"],
+            }
+        else:
+            prefabs[f"connector:{name}"] = collector.prefab(go)
     for name, go in ex.structure_game_objects.items():
         prefabs[f"structure:{name}"] = collector.prefab(go)
     for name, go in ex.chamber_game_objects.items():
@@ -290,5 +481,6 @@ def extract_colliders(ex) -> dict:
         "meshes": collector.meshes,
         "terrains": collector.terrains,
         "prefabs": prefabs,
+        "connector_walls": connector_walls,
         "failures": collector.failures,
     }

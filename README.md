@@ -166,6 +166,16 @@ blasts set their `IsBroken` SyncVar and disable their collider group, and an SCP
 refused when `_preventScpDamage` is set. HE blasts also damage doors by `_doorDamageOverDistance`
 without a line-of-sight check; bullets leave doors alone, as door panels are not `IDestructible`
 in SCP:SL. Colliders of door panels and windows are grouped by their object's net id.
+Facility geometry fixes: ProBuilder wall/floor colliders (whose `MeshCollider.m_Mesh` is null in
+the build) are reconstructed from the `ProBuilderMesh` component, so room walls block again;
+objects `StaticBaker` extracts from a room (every breakable window, doors, lockers...) spawn with
+their accumulated lossy scale, matching the client's visual size; and seasonal `ClutterSpawner`
+holders are destroyed on a normal (no-holiday) map, so their colliders no longer act as invisible
+barriers. HCZ `BreakableDoor` wall panels (`WallableSmallNodeRoomConnector`) are detected with the
+game's 0.4 m Default-layer raycasts: the `_syncBitmask` SyncVar shows the panels that fill the gap
+beside the door frame, and their colliders block players and pickups. See
+[map geometry findings](docs/map-geometry-findings.md). Regenerate `data/world/colliders.json` and
+`mapgen.json` with `extract.py ... colliders` for these fixes.
 Elevators: a chamber per group, called from the floors and inside, closing and opening their
 floor doors while travelling, with positions inside the chamber relative to it. SCP-173's gate
 unlocks (and opens) 25 s into the round.
@@ -459,7 +469,11 @@ Tests that need locally generated data are skipped when it is absent:
   Server and verifies it with the master key extracted from the game.
 
 - `sl-game` generates the facility for the oracle's seed and compares every networked object of
-  the rooms and connectors (asset id, position, initial component state) with the official server.
+  the rooms and connectors (asset id, position, rotation, scale, initial component state) with the
+  official server.
+- `sl-game` detects the HCZ `BreakableDoor` wall panels (`WallableSmallNodeRoomConnector`) against
+  the collision world and compares every `_syncBitmask` with the official server's.
+- `sl-game` checks that seasonal `ClutterSpawner` holder colliders are absent from a normal map.
 - `sl-game` runs two players through a round start (roles, stats) and relays one's movement to
   the other; room objects' spawn transforms (StaticBaker extraction) match the oracle.
 - `sl-game` opens, closes and gets denied by doors of a generated facility (distance to the

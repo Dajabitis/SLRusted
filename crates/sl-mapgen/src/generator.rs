@@ -109,6 +109,9 @@ pub struct SpawnedIdentity {
     pub position: [f32; 3],
     /// World rotation (x, y, z, w).
     pub rotation: [f32; 4],
+    /// Accumulated (lossy) scale relative to the room root. For `extracted` objects this is the
+    /// spawn `localScale` (`StaticBaker` keeps their world pose under a scale-1 root).
+    pub scale: [f32; 3],
     pub active_self: bool,
     /// Active in the room's hierarchy (Awake and Start have run).
     pub active: bool,
@@ -216,6 +219,7 @@ impl<'a> MapGenerator<'a> {
                 object: identity.object.clone(),
                 position: add(position, rotate(rotation, identity.local_position)),
                 rotation: qmul(rotation, identity.local_rotation),
+                scale: identity.local_scale,
                 active_self: identity.active_self,
                 active: identity.active,
                 extracted: identity.extracted,
