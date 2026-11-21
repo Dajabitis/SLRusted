@@ -214,6 +214,532 @@ impl Fixture {
     }
 }
 
+// --- Network cycle tests: the signals the unmodified client animates from -----------------
+
+use mirror_proto::{Message, NetworkReader, unbatch};
+
+/// `Scp914Sound.KnobChange` / `Scp914Sound.Upgrading`.
+const SOUND_KNOB_CHANGE: u8 = 0;
+const SOUND_UPGRADING: u8 = 1;
+
+impl Fixture {
+    /// The template the fixture instantiated the station from.
+    fn template(&self) -> ObjectTemplate {
+        self.station().template.clone()
+    }
+
+    /// `Scp914Controller._knobSetting` as the world holds it (one byte on the wire).
+    fn knob_sync_var(&self) -> u8 {
+        let template = self.template();
+        let component = template.behaviour_index(SCRIPT).unwrap();
+        let behaviour = &template.behaviours[component];
+        let index = behaviour.sync_var_index("_knobSetting").unwrap();
+        let id = self.station().net_id;
+        self.world.get(id).unwrap().components[component]
+            .state()
+            .sync_vars
+            .get(index)[0]
+    }
+
+    /// Moves the player onto the station's interaction collider (`StandardDistanceVerification`
+    /// measures to its point).
+    fn stand_at(&mut self, collider: u8) {
+        let c = self
+            .template()
+            .colliders
+            .iter()
+            .find(|c| {
+                c.collider_id == collider && c.target.as_ref().is_some_and(|t| t.script == SCRIPT)
+            })
+            .expect("regenerate identities.json: SCP-914 interaction colliders missing")
+            .clone();
+        let point = add(
+            self.session
+                .facility
+                .objects
+                .get(&self.station().net_id)
+                .map_or([0.0; 3], |o| o.position),
+            rotate(
+                self.session
+                    .facility
+                    .objects
+                    .get(&self.station().net_id)
+                    .map_or(ROTATION, |o| o.rotation),
+                c.point,
+            ),
+        );
+        assert!(self.session.teleport(OWNER, point, &mut self.server, 0.0));
+    }
+
+    fn interact(&mut self, collider: u8) -> bool {
+        let id = self.station().net_id;
+        self.session.interact_scp914(
+            OWNER,
+            id,
+            collider,
+            &self.players,
+            &mut self.world,
+            &mut self.server,
+            0.0,
+        )
+    }
+
+    /// `RpcPlaySound` payloads sent to the observer since the last drain.
+    fn drain_sounds(&mut self) -> Vec<u8> {
+        let id = self.station().net_id;
+        let hash = function_hash(RPC_PLAY_SOUND);
+        let mut sounds = Vec::new();
+        while let Some(t) = self.server.poll_transmit() {
+            for m in unbatch(&t.data).unwrap().1 {
+                if let Ok(Some(Message::Rpc(call))) = Message::decode(m)
+                    && call.net_id == id
+                    && call.function_hash == hash
+                {
+                    assert_eq!(call.payload.len(), 1, "RpcPlaySound carries one byte");
+                    sounds.push(call.payload[0]);
+                }
+            }
+        }
+        sounds
+    }
+
+    /// Advances the cycle in 0.1s steps from its current elapsed time up to `until` seconds
+    /// after activation, running the doors like the main loop does. Stops early once the
+    /// controller finished the cycle.
+    fn run_cycle(&mut self, until: f64) {
+        let config = self.config;
+        let controller = &self.station().controller;
+        if !controller.upgrading() {
+            return;
+        }
+        let mut elapsed = config.total_sequence_time - controller.remaining_cooldown();
+        let mut now = 1.0;
+        while elapsed < until && self.station().controller.upgrading() {
+            let dt = (until - elapsed).min(0.1);
+            elapsed += dt;
+            now += dt;
+            self.doors.update(&mut self.world, dt as f32);
+            self.session.update_scp914(
+                &self.players,
+                &mut self.world,
+                &mut self.server,
+                &mut self.doors,
+                now,
+                dt,
+            );
+        }
+    }
+
+    /// Registers the station's chamber doors from the extracted room identities, like
+    /// `build_round` does for the generated facility.
+    fn register_doors(&mut self) {
+        let station = self.station().clone();
+        let names: Vec<String> = station.template.behaviours
+            [station.template.behaviour_index(SCRIPT).unwrap()]
+        .settings["Doors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let templates =
+            sl_proto::Templates::load(&self.session.schema, &root.join("world/identities.json"))
+                .unwrap();
+        let mut ids = Vec::new();
+        for name in names {
+            let template = templates
+                .nested
+                .iter()
+                .find(|((root, _), t)| {
+                    root == "LCZ_914"
+                        && t.object == name
+                        && t.behaviour_index("Interactables.Interobjects.BasicNonInteractableDoor")
+                            .is_some()
+                })
+                .map(|(_, t)| t.clone())
+                .expect("914 chamber door template");
+            let id = self.world.spawn(
+                &mut self.server,
+                crate::objects::instantiate(&template),
+                None,
+                0.0,
+            );
+            self.doors.add(id, &template, [0.0; 3], ROTATION);
+            ids.push(id);
+        }
+        self.session.scp914.as_mut().unwrap().doors = ids;
+        while self.server.poll_transmit().is_some() {}
+    }
+}
+
+/// The activation reaches the client: `RpcPlaySound(Upgrading)` goes out exactly once and the
+/// cycle runs. Before the collider extraction fix, `interact_scp914` found no collider on the
+/// controller identity and silently dropped the interaction, so no sound and no cycle ever
+/// started.
+#[test]
+fn scp914_activation_sends_the_upgrading_sound_once_and_starts_the_cycle() {
+    let Some(mut f) = Fixture::new(false) else {
+        return;
+    };
+    while f.server.poll_transmit().is_some() {}
+    f.stand_at(interact::ACTIVATE);
+    assert!(f.interact(interact::ACTIVATE));
+    assert!(f.station().controller.upgrading());
+    assert_eq!(
+        f.station().controller.remaining_cooldown(),
+        f.config.total_sequence_time
+    );
+    f.server
+        .broadcast(0.5, |_| f.world.entity_states(OWNER, 0.5));
+    assert_eq!(f.drain_sounds(), vec![SOUND_UPGRADING]);
+    // The knob SyncVar is untouched by activation (the server re-sends the same setting).
+    assert_eq!(f.knob_sync_var(), knob::ROUGH);
+    f.run_cycle(f.config.total_sequence_time + 0.2);
+    assert!(!f.station().controller.upgrading());
+    assert!(f.drain_sounds().is_empty(), "no repeated sound events");
+}
+
+/// Knob changes sync `_knobSetting` (the client turns the knob towards it in
+/// `UpdateClientsideEffects`) and play `RpcPlaySound(KnobChange)`, cycling all five settings.
+#[test]
+fn scp914_knob_syncs_every_setting_with_its_sound() {
+    let Some(mut f) = Fixture::new(false) else {
+        return;
+    };
+    while f.server.poll_transmit().is_some() {}
+    f.stand_at(interact::CHANGE_MODE);
+    let mut now = 1.0;
+    for expected in [
+        knob::COARSE,
+        knob::ONE_TO_ONE,
+        knob::FINE,
+        knob::VERY_FINE,
+        knob::ROUGH,
+    ] {
+        assert!(f.interact(interact::CHANGE_MODE));
+        assert_eq!(f.station().controller.setting(), expected);
+        assert_eq!(f.knob_sync_var(), expected);
+        f.server
+            .broadcast(now, |_| f.world.entity_states(OWNER, now));
+        assert_eq!(f.drain_sounds(), vec![SOUND_KNOB_CHANGE]);
+        // KnobChangeCooldown = 0.15: the next turn is refused until it passes.
+        assert!(f.interact(interact::CHANGE_MODE));
+        assert_eq!(f.station().controller.setting(), expected, "cooldown");
+        assert!(f.drain_sounds().is_empty());
+        now += f.config.knob_change_cooldown + 0.05;
+        f.session.update_scp914(
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            &mut f.doors,
+            now,
+            f.config.knob_change_cooldown + 0.05,
+        );
+    }
+}
+
+/// A second activation during the cycle changes nothing on the wire.
+#[test]
+fn scp914_reactivation_during_the_cycle_is_silent() {
+    let Some(mut f) = Fixture::new(false) else {
+        return;
+    };
+    while f.server.poll_transmit().is_some() {}
+    f.stand_at(interact::ACTIVATE);
+    assert!(f.interact(interact::ACTIVATE));
+    f.server
+        .broadcast(0.5, |_| f.world.entity_states(OWNER, 0.5));
+    assert_eq!(f.drain_sounds(), vec![SOUND_UPGRADING]);
+    f.run_cycle(f.config.door_close_time + 0.1);
+    assert!(f.station().controller.upgrading());
+    assert!(f.interact(interact::ACTIVATE));
+    assert!(f.interact(interact::CHANGE_MODE));
+    f.server
+        .broadcast(2.0, |_| f.world.entity_states(OWNER, 2.0));
+    assert!(f.drain_sounds().is_empty());
+    assert_eq!(f.knob_sync_var(), knob::ROUGH);
+    f.run_cycle(f.config.total_sequence_time + 0.2);
+    // After the cycle the machine starts again.
+    assert!(f.interact(interact::ACTIVATE));
+    assert!(f.station().controller.upgrading());
+    f.server
+        .broadcast(20.0, |_| f.world.entity_states(OWNER, 20.0));
+    assert_eq!(f.drain_sounds(), vec![SOUND_UPGRADING]);
+}
+
+/// The chamber doors close at DoorCloseTime and open at DoorOpenTime through
+/// `NetworkTargetState` — the SyncVar whose client hook (`BasicDoor.TargetStateChanged`) runs
+/// the chamber door animators. Items are processed at ItemUpgradeTime, once, while closed.
+#[test]
+fn scp914_cycle_moves_door_sync_vars_and_processes_at_the_upgrade_time() {
+    let Some(mut f) = Fixture::new(false) else {
+        return;
+    };
+    f.register_doors();
+    let doors = f.station().doors.clone();
+    assert_eq!(doors.len(), 2);
+    let target = |f: &Fixture| -> Vec<bool> {
+        doors
+            .iter()
+            .flat_map(|&id| f.doors.target_states(&f.world, id))
+            .collect()
+    };
+    assert!(target(&f).iter().all(|&open| open));
+    let intake = f.station().intake_position;
+    // OneToOne keeps the flashlight itself, so the moved pickup is easy to track.
+    let config = Config {
+        mode: mode::DROPPED,
+        ..f.config
+    };
+    let controller = &mut f.session.scp914.as_mut().unwrap().controller;
+    *controller = crate::scp914::Controller::new(config, knob::ONE_TO_ONE, true).unwrap();
+    let pickup = f.pickup(item::FLASHLIGHT, intake, false);
+    while f.server.poll_transmit().is_some() {}
+    f.stand_at(interact::ACTIVATE);
+    assert!(f.interact(interact::ACTIVATE));
+
+    // Just before DoorCloseTime the doors are still open and nothing is processed.
+    f.run_cycle(f.config.door_close_time - 0.05);
+    assert!(target(&f).iter().all(|&open| open));
+    assert!(f.world.get(pickup).is_some());
+    assert_eq!(
+        f.world.get(pickup).unwrap().position,
+        intake,
+        "no early processing"
+    );
+    // DoorCloseTime: both doors' TargetState goes false (their animators close them).
+    f.run_cycle(f.config.door_close_time + 0.05);
+    assert!(target(&f).iter().all(|&open| !open));
+    assert!(f.station().controller.upgrading());
+    // The state reaches observers as entity state on the doors' own identities.
+    let states = f.world.entity_states(OWNER, 5.0);
+    for &id in &doors {
+        assert!(
+            states
+                .iter()
+                .any(|m| matches!(m, Message::EntityState { net_id, .. } if *net_id == id)),
+            "door {id} state sent"
+        );
+    }
+    // ItemUpgradeTime: the pickup is processed and moved to the output chamber, once.
+    f.run_cycle(f.config.item_upgrade_time + 0.05);
+    let views = f.session.searches.pickup_views(&f.world);
+    assert_eq!(views.len(), 1, "one processing result");
+    assert_output_position(views[0].position, f.station().output_position);
+    // DoorOpenTime: the doors open again while the cycle is still running.
+    f.run_cycle(f.config.door_open_time + 0.05);
+    assert!(target(&f).iter().all(|&open| open));
+    assert!(f.station().controller.upgrading());
+    // TotalSequenceTime: the cycle resets, no further door or sound events.
+    f.run_cycle(f.config.total_sequence_time + 0.2);
+    assert!(!f.station().controller.upgrading());
+    assert!(target(&f).iter().all(|&open| open));
+    // The activation sound went out once at the start; nothing new since.
+    f.server
+        .broadcast(30.0, |_| f.world.entity_states(OWNER, 30.0));
+    assert_eq!(f.drain_sounds(), vec![SOUND_UPGRADING]);
+    f.server
+        .broadcast(31.0, |_| f.world.entity_states(OWNER, 31.0));
+    assert!(f.drain_sounds().is_empty());
+    let views = f.session.searches.pickup_views(&f.world);
+    assert_eq!(views.len(), 1, "no second processing");
+}
+
+/// All five knob settings run a full network cycle from a real interaction.
+#[test]
+fn scp914_every_knob_setting_runs_a_network_cycle() {
+    let Some(mut f) = Fixture::new(false) else {
+        return;
+    };
+    while f.server.poll_transmit().is_some() {}
+    f.stand_at(interact::CHANGE_MODE);
+    let mut now = 1.0;
+    for setting in [
+        knob::ROUGH,
+        knob::COARSE,
+        knob::ONE_TO_ONE,
+        knob::FINE,
+        knob::VERY_FINE,
+    ] {
+        assert_eq!(f.station().controller.setting(), setting);
+        assert_eq!(f.knob_sync_var(), setting);
+        let config = Config {
+            mode: mode::DROPPED,
+            ..f.config
+        };
+        let controller = &mut f.session.scp914.as_mut().unwrap().controller;
+        *controller = crate::scp914::Controller::new(config, setting, true).unwrap();
+        f.stand_at(interact::ACTIVATE);
+        assert!(f.interact(interact::ACTIVATE));
+        f.server
+            .broadcast(now, |_| f.world.entity_states(OWNER, now));
+        assert_eq!(f.drain_sounds(), vec![SOUND_UPGRADING]);
+        let intake = f.station().intake_position;
+        f.pickup(item::FLASHLIGHT, intake, false);
+        f.run_cycle(f.config.total_sequence_time + 0.2);
+        assert!(!f.station().controller.upgrading());
+        assert_eq!(f.station().controller.setting(), setting, "setting kept");
+        // Rough always destroys the flashlight; Coarse may keep or destroy it (a random
+        // choice); the other settings always produce something at the output chamber.
+        let views = f.session.searches.pickup_views(&f.world);
+        match setting {
+            knob::ROUGH => assert!(views.is_empty(), "rough destroys the flashlight"),
+            knob::COARSE => assert!(
+                views
+                    .iter()
+                    .all(|p| sqr_distance(p.position, f.station().output_position) < 0.01),
+                "coarse output stays at the output chamber, got {views:?}"
+            ),
+            _ => assert!(
+                !views.is_empty()
+                    && views
+                        .iter()
+                        .all(|p| sqr_distance(p.position, f.station().output_position) < 0.01),
+                "setting {setting}: contents moved to the output, got {views:?}"
+            ),
+        }
+        for view in views {
+            f.session.searches.remove_tracked(view.net_id);
+            f.world.destroy(&mut f.server, view.net_id, now);
+        }
+        while f.server.poll_transmit().is_some() {}
+        // Advance past the interaction cooldown and turn the knob to the next setting.
+        now += 0.2;
+        f.session.update_scp914(
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            &mut f.doors,
+            now,
+            0.2,
+        );
+        if setting != knob::VERY_FINE {
+            f.stand_at(interact::CHANGE_MODE);
+            assert!(f.interact(interact::CHANGE_MODE));
+            f.server
+                .broadcast(now, |_| f.world.entity_states(OWNER, now));
+            assert_eq!(f.drain_sounds(), vec![SOUND_KNOB_CHANGE]);
+            now += f.config.knob_change_cooldown + 0.05;
+            f.session.update_scp914(
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                &mut f.doors,
+                now,
+                f.config.knob_change_cooldown + 0.05,
+            );
+        }
+    }
+}
+
+/// A late joiner gets the current knob setting in the spawn payload (the only state the
+/// original syncs; `IsUpgrading` is server-only, so a mid-cycle joiner sees an idle machine
+/// until the doors move).
+#[test]
+fn scp914_late_join_receives_the_knob_setting_in_the_spawn_state() {
+    let Some(mut f) = Fixture::new(false) else {
+        return;
+    };
+    while f.server.poll_transmit().is_some() {}
+    f.stand_at(interact::CHANGE_MODE);
+    assert!(f.interact(interact::CHANGE_MODE));
+    assert_eq!(f.station().controller.setting(), knob::COARSE);
+    const LATE: ConnectionId = 2;
+    f.server.on_connected(LATE, 1.0);
+    f.world.add_player(
+        &mut f.server,
+        LATE,
+        sl_net::world::NetObject::new(0, 1, vec![]),
+        1.0,
+    );
+    f.server.flush(1.1);
+    let id = f.station().net_id;
+    let component = f.template().behaviour_index(SCRIPT).unwrap();
+    let mut spawn_payload = None;
+    while let Some(t) = f.server.poll_transmit() {
+        if t.conn != LATE {
+            continue;
+        }
+        for m in unbatch(&t.data).unwrap().1 {
+            if let Ok(Some(Message::Spawn(spawn))) = Message::decode(m)
+                && spawn.net_id == id
+            {
+                spawn_payload = spawn.payload.clone();
+            }
+        }
+    }
+    let payload = spawn_payload.expect("station spawn sent to the late joiner");
+    // NetworkIdentity.SerializeServer: the component mask, then each component's
+    // length-prefixed body; the controller's initial SyncVars are the knob setting byte.
+    let mut reader = NetworkReader::new(&payload);
+    let mask = reader.read_var_u64().unwrap();
+    assert_ne!(mask & (1 << component), 0, "controller component present");
+    for i in 0..=component {
+        if mask & (1 << i) == 0 {
+            continue;
+        }
+        let len = reader.read_u8().unwrap() as usize;
+        let body = reader.read_bytes(len).unwrap();
+        if i == component {
+            assert_eq!(body.last(), Some(&knob::COARSE), "initial _knobSetting");
+        }
+    }
+}
+
+/// A round restart mid-cycle rebuilds the station from its template (`build_round` →
+/// `add_scp914`): the new machine is idle at Rough, and a fresh activation works. The old
+/// cycle's timers die with the old Session, like the original's scene reload.
+#[test]
+fn scp914_round_restart_mid_cycle_resets_the_machine() {
+    let Some(mut f) = Fixture::new(false) else {
+        return;
+    };
+    while f.server.poll_transmit().is_some() {}
+    f.stand_at(interact::CHANGE_MODE);
+    assert!(f.interact(interact::CHANGE_MODE));
+    // The knob cooldown (0.15s) blocks activation until it passes.
+    f.session.update_scp914(
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        &mut f.doors,
+        1.0,
+        f.config.knob_change_cooldown + 0.05,
+    );
+    f.stand_at(interact::ACTIVATE);
+    assert!(f.interact(interact::ACTIVATE));
+    f.run_cycle(f.config.item_upgrade_time - 1.0);
+    assert!(f.station().controller.upgrading());
+    // The restart: the world's scene objects are cleared and the station is rebuilt from the
+    // same template, exactly like `build_round` does for the new round.
+    let template = f.template();
+    f.world.clear_scene();
+    let new_id = f.world.spawn(
+        &mut f.server,
+        crate::objects::instantiate(&template),
+        None,
+        20.0,
+    );
+    f.session.scp914 = Some(
+        Instance::from_template(new_id, &template, [0.0; 3], ROTATION, Vec::new(), true).unwrap(),
+    );
+    assert!(!f.station().controller.upgrading());
+    assert_eq!(f.station().controller.setting(), knob::ROUGH);
+    assert_eq!(f.station().controller.remaining_cooldown(), 0.0);
+    assert_eq!(f.knob_sync_var(), knob::ROUGH);
+    while f.server.poll_transmit().is_some() {}
+    // The rebuilt machine activates again and sends its sound on the new net id.
+    f.stand_at(interact::ACTIVATE);
+    assert!(f.interact(interact::ACTIVATE));
+    assert!(f.station().controller.upgrading());
+    f.server
+        .broadcast(21.0, |_| f.world.entity_states(OWNER, 21.0));
+    assert_eq!(f.drain_sounds(), vec![SOUND_UPGRADING]);
+    f.run_cycle(f.config.total_sequence_time + 0.2);
+    assert!(!f.station().controller.upgrading());
+}
+
 #[test]
 fn scp914_converts_loaded_weapon_at_chamber_boundary_without_leaking_the_old_body() {
     let Some(mut f) = Fixture::new(true) else {

@@ -377,20 +377,24 @@ def _identity(ex, info: Behaviours, obj) -> dict | None:
     s = t.m_LocalScale if t is not None else None
     behaviours = _behaviours(ex, info, go)
     colliders = _colliders(ex, go)
-    if t is not None and t.m_Father.m_PathID and any(
-        b["script"] == "AlphaWarheadActivationPanel" for b in behaviours
-    ):
-        # The scanner and start button are siblings of the panel's NetworkIdentity.
+    if t is not None and t.m_Father.m_PathID:
+        # Interactables whose colliders sit outside the identity's own subtree: the warhead
+        # panel's scanner and start button are siblings of its NetworkIdentity, and SCP-914's
+        # knob and start button live under the room's model root while the Scp914Controller
+        # identity is a separate child of the room root (their parent in the prefab).
         parent = t.m_Father.read().m_GameObject.read()
         pos, rot = t.m_LocalPosition, t.m_LocalRotation
-        for collider in _colliders(ex, parent):
-            target = collider["target"]
-            if target and target["script"] == "AlphaWarheadActivationPanel" and target["object"] == go.m_Name:
-                if any(c["collider_id"] == collider["collider_id"] and c["target"] == target for c in colliders):
-                    continue
-                x, y, z = collider["point"]
-                collider["point"] = _rotate([-rot.x, -rot.y, -rot.z, rot.w], [x-pos.x, y-pos.y, z-pos.z])
-                colliders.append(collider)
+        for script in ("AlphaWarheadActivationPanel", "Scp914.Scp914Controller"):
+            if not any(b["script"] == script for b in behaviours):
+                continue
+            for collider in _colliders(ex, parent):
+                target = collider["target"]
+                if target and target["script"] == script and target["object"] == go.m_Name:
+                    if any(c["collider_id"] == collider["collider_id"] and c["target"] == target for c in colliders):
+                        continue
+                    x, y, z = collider["point"]
+                    collider["point"] = _rotate([-rot.x, -rot.y, -rot.z, rot.w], [x-pos.x, y-pos.y, z-pos.z])
+                    colliders.append(collider)
     return {
         "scene_id": f"{tree['sceneId']:016X}",
         "asset_id": tree["_assetId"],

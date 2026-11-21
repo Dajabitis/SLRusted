@@ -532,6 +532,9 @@ Changing a firearm's type returns its stored rounds separately, while a same-typ
 the serial and ammo and rerolls attachments. Fine and Very Fine recharge the Disruptor. Item
 outputs that exceed inventory capacity spawn near the player at the exit. Armor results use
 an available slot even when the player already carries armor.
+The knob and start button colliders live outside the controller's own NetworkIdentity subtree
+in the room prefab; the identities extractor now collects them from the parent, so activation
+reaches the server and the client plays its Refining sound and chamber door animations.
 Pocket Dimension has state/API groundwork and tests, but SCP-106 attack dispatch, exact exit
 trigger registration, item tracking/return synchronization and native exit selection are still
 pending. SCP termination CASSIE announcements are not implemented.
