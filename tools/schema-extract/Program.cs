@@ -31,6 +31,33 @@ var modules = scannedAssemblies
     .ToList();
 var allTypes = modules.SelectMany(m => m.GetTypes().Select(t => (Module: m, Type: t))).ToList();
 
+// Unity engine enums the toys' SyncVars and the server-specific settings reference by value
+// (PrimitiveType, LightType, LightShadows, LightShape, KeyCode, TextAlignmentOptions). They live
+// in the engine modules, not the scanned game assemblies, so resolve them separately; the enum
+// section below appends them to the same list.
+string[] unityEnumTypes =
+[
+    "UnityEngine.CoreModule|UnityEngine.PrimitiveType",
+    "UnityEngine.CoreModule|UnityEngine.LightType",
+    "UnityEngine.CoreModule|UnityEngine.LightShadows",
+    "UnityEngine.CoreModule|UnityEngine.LightShape",
+    "UnityEngine.CoreModule|UnityEngine.KeyCode",
+    "Unity.TextMeshPro|TMPro.TextAlignmentOptions",
+];
+var unityEnums = new List<(ModuleDefinition Module, TypeDefinition Type)>();
+foreach (var entry in unityEnumTypes)
+{
+    var parts = entry.Split('|');
+    var module = ModuleDefinition.ReadModule(Path.Combine(managedDir, parts[0] + ".dll"), readerParams);
+    var type = module.GetType(parts[1]);
+    if (type == null || !type.IsEnum)
+    {
+        Console.Error.WriteLine($"WARNING: {parts[1]} not found in {parts[0]}");
+        continue;
+    }
+    unityEnums.Add((module, type));
+}
+
 var schema = new Schema
 {
     GameVersion = ExtractGameVersion(allTypes.Select(t => t.Type)),
@@ -154,7 +181,7 @@ foreach (var g in schema.Behaviours.SelectMany(b => b.RemoteCalls).GroupBy(r => 
 
 // ---- Enums --------------------------------------------------------------------------------------
 
-foreach (var (_, type) in allTypes.Where(t => t.Type.IsEnum && t.Module.Assembly.Name.Name != "Mirror.Components"))
+foreach (var (_, type) in allTypes.Where(t => t.Type.IsEnum && t.Module.Assembly.Name.Name != "Mirror.Components").Concat(unityEnums))
 {
     var valueField = type.Fields.Single(f => f.Name == "value__");
     schema.Enums.Add(new EnumInfo
