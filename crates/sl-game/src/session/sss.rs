@@ -4,6 +4,7 @@
 //! spawn (`SSPrimitiveSpawnerExample`, `SSLightSpawnerExample`).
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use mirror_proto::{NetworkReader, NetworkWriter, message_id, pack};
 use sl_admin::PermissionsHandler;
@@ -24,6 +25,34 @@ use crate::roles::{is_enemy, is_human, role, role_display_name};
 use crate::sss::{
     self, ENTRIES_PACK, Kind, ResponseMode, Setting, UPDATE_MESSAGE, UserValue, VERSION,
 };
+
+/// `SLRUSTED_SSS_TRACE=1`: log every SSS message (activation, packs, responses, disconnect
+/// reasons) with ids, type codes, sizes and field counts. Off by default; the SSS path is
+/// event-driven, so this never logs per game tick.
+fn sss_trace() -> bool {
+    static TRACE: OnceLock<bool> = OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var("SLRUSTED_SSS_TRACE").as_deref() == Ok("1"))
+}
+
+/// A one-line summary of a settings list for the trace: counts per type.
+fn settings_summary(settings: &[Setting]) -> String {
+    let mut counts = [0usize; 8];
+    for s in settings {
+        counts[s.kind.type_code() as usize] += 1;
+    }
+    format!(
+        "{} settings (group {} keybind {} dropdown {} twobuttons {} slider {} plaintext {} button {} textarea {})",
+        settings.len(),
+        counts[0],
+        counts[1],
+        counts[2],
+        counts[3],
+        counts[4],
+        counts[5],
+        counts[6],
+        counts[7]
+    )
+}
 
 /// `SSExampleImplementationBase.AllExamples`, in order.
 pub const EXAMPLE_NAMES: [&str; 6] = [
@@ -233,6 +262,12 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) {
+        if sss_trace() {
+            eprintln!(
+                "SSS join conn {conn}: active {:?}, send_on_join {}",
+                self.sss.active, self.sss.send_on_join
+            );
+        }
         if self.sss.send_on_join {
             let defined = self.sss.defined.clone();
             self.sss_send_pack(conn, &defined, server, now);
@@ -278,6 +313,12 @@ impl Session {
         self.sss.active = Some(index);
         self.sss.state = ExampleState::default();
         self.sss_activate_example(index, players, server, now);
+        if sss_trace() {
+            eprintln!(
+                "SSS activate example {index} ({name}): {}",
+                settings_summary(&self.sss.defined)
+            );
+        }
         (true, format!("{name} activated."))
     }
 
@@ -931,12 +972,15 @@ impl Session {
     ) {
         let mut w = NetworkWriter::new();
         sss::write_entries_pack(&mut w, settings, VERSION);
-        server.send_packed(
-            conn,
-            &pack(message_id(ENTRIES_PACK), w.as_bytes()),
-            RELIABLE,
-            now,
-        );
+        let id = message_id(ENTRIES_PACK);
+        if sss_trace() {
+            eprintln!(
+                "SSS send EntriesPack to conn {conn}: id {id} (0x{id:04X}), {} bytes, {}",
+                w.len(),
+                settings_summary(settings)
+            );
+        }
+        server.send_packed(conn, &pack(id, w.as_bytes()), RELIABLE, now);
     }
 
     /// `SendToAll`: the defined settings to every authenticated client.
@@ -958,12 +1002,16 @@ impl Session {
     ) {
         let mut w = NetworkWriter::new();
         sss::write_update_message(&mut w, setting.id, setting.kind.type_code(), payload);
-        server.send_packed(
-            conn,
-            &pack(message_id(UPDATE_MESSAGE), w.as_bytes()),
-            RELIABLE,
-            now,
-        );
+        let id = message_id(UPDATE_MESSAGE);
+        if sss_trace() {
+            eprintln!(
+                "SSS send UpdateMessage to conn {conn}: id {id} (0x{id:04X}), setting {} type {}, {} bytes",
+                setting.id,
+                setting.kind.type_code(),
+                w.len()
+            );
+        }
+        server.send_packed(conn, &pack(id, w.as_bytes()), RELIABLE, now);
     }
 
     /// `SSTextArea.SendTextUpdate` to one user.
@@ -1003,10 +1051,22 @@ impl Session {
         now: f64,
     ) -> bool {
         let Some(response) = sss::ClientResponse::read(payload) else {
+            if sss_trace() {
+                eprintln!(
+                    "SSS response from conn {conn}: MALFORMED envelope ({} bytes) -> disconnect",
+                    payload.len()
+                );
+            }
             return false;
         };
         // `GetTypeFromCode` throws outside the type table.
         if response.type_code > 7 {
+            if sss_trace() {
+                eprintln!(
+                    "SSS response from conn {conn}: type code {} out of range -> disconnect",
+                    response.type_code
+                );
+            }
             return false;
         }
         // `ServerPrevalidateClientResponse`: a defined setting of the same id and type.
@@ -1017,6 +1077,12 @@ impl Session {
             .find(|s| s.id == response.id && s.kind.type_code() == response.type_code)
             .cloned()
         else {
+            if sss_trace() {
+                eprintln!(
+                    "SSS response from conn {conn}: setting {} type {} not defined -> ignored",
+                    response.id, response.type_code
+                );
+            }
             return true;
         };
         if setting.response_mode() == ResponseMode::None {
@@ -1024,8 +1090,24 @@ impl Session {
         }
         let mut reader = NetworkReader::new(&response.payload);
         let Some(value) = setting.read_value(&mut reader) else {
+            if sss_trace() {
+                eprintln!(
+                    "SSS response from conn {conn}: setting {} type {} value does not deserialize ({} bytes) -> disconnect",
+                    response.id,
+                    response.type_code,
+                    response.payload.len()
+                );
+            }
             return false;
         };
+        if sss_trace() {
+            eprintln!(
+                "SSS response from conn {conn}: setting {} type {} value {value:?} ({} bytes)",
+                response.id,
+                response.type_code,
+                response.payload.len()
+            );
+        }
         self.sss
             .values
             .entry(conn)
@@ -1048,8 +1130,20 @@ impl Session {
     /// `ServerProcessClientStatusMsg`.
     pub fn sss_on_status(&mut self, conn: ConnectionId, payload: &[u8]) -> bool {
         let Some(report) = sss::StatusReport::read(payload) else {
+            if sss_trace() {
+                eprintln!(
+                    "SSS status from conn {conn}: MALFORMED ({} bytes) -> disconnect",
+                    payload.len()
+                );
+            }
             return false;
         };
+        if sss_trace() {
+            eprintln!(
+                "SSS status from conn {conn}: version {} tab_open {}",
+                report.version, report.tab_open
+            );
+        }
         self.sss
             .statuses
             .insert(conn, (report.version, report.tab_open));

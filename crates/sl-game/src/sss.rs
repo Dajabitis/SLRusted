@@ -276,7 +276,10 @@ impl Setting {
                 UserValue::Float(value)
             }
             Kind::Plaintext { char_limit, .. } => {
-                let text = r.read_string().ok()??;
+                // `ValidateInputText(reader.ReadString())`: a null string is legal and becomes
+                // "" (the server-only custom colour field initializes to null). Mirror's
+                // WriteString(null) is a zero length, not a malformed payload.
+                let text = r.read_string().ok()?.unwrap_or_default();
                 // `ValidateInputText` truncates to the original character limit.
                 let text: String = text.chars().take(*char_limit as usize).collect();
                 UserValue::Text(text)
