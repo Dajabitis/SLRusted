@@ -344,8 +344,24 @@ impl<'a> WorldBuilder<'a> {
         owner: u32,
         group: impl FnMut(&ColliderData) -> u32,
     ) -> Result<bool, DataError> {
+        self.add_prefab_with_panels(key, position, rotation, owner, group, |_| {
+            ([0.0; 3], [0.0; 3])
+        })
+    }
+
+    /// Like `add_prefab`, with `panel` giving each collider's `(closed -> open world translation,
+    /// authored-pose offset from closed)` for animated door panels (zero for static colliders).
+    pub fn add_prefab_with_panels(
+        &mut self,
+        key: &str,
+        position: Vec3,
+        rotation: [f32; 4],
+        owner: u32,
+        group: impl FnMut(&ColliderData) -> u32,
+        panel: impl FnMut(&ColliderData) -> (Vec3, Vec3),
+    ) -> Result<bool, DataError> {
         let root = Affine::from_pose(position, rotation);
-        let Some(placed) = self.place(key, &root, owner, group, |_| true)? else {
+        let Some(placed) = self.place(key, &root, owner, group, |_| true, panel)? else {
             return Ok(false);
         };
         self.placed.extend(placed);
@@ -361,7 +377,15 @@ impl<'a> WorldBuilder<'a> {
         owner: u32,
         keep: impl FnMut(&ColliderData) -> bool,
     ) -> Result<bool, DataError> {
-        let Some(placed) = self.place(key, &Affine::IDENTITY, owner, |_| 0, keep)? else {
+        let Some(placed) = self.place(
+            key,
+            &Affine::IDENTITY,
+            owner,
+            |_| 0,
+            keep,
+            |_| ([0.0; 3], [0.0; 3]),
+        )?
+        else {
             return Ok(false);
         };
         self.bodies.push((id, placed));
@@ -376,6 +400,7 @@ impl<'a> WorldBuilder<'a> {
         owner: u32,
         mut group: impl FnMut(&ColliderData) -> u32,
         mut keep: impl FnMut(&ColliderData) -> bool,
+        mut panel: impl FnMut(&ColliderData) -> (Vec3, Vec3),
     ) -> Result<Option<Vec<ColliderPlacement>>, DataError> {
         let Some(colliders) = self.data.prefabs.get(key) else {
             return Ok(None);
@@ -419,11 +444,15 @@ impl<'a> WorldBuilder<'a> {
                 primitive => primitive_geometry(primitive, &transform)
                     .ok_or_else(|| DataError::Invalid("unsupported collider primitive".into()))?,
             };
+            let (panel_delta, panel_base) = panel(c);
             out.push(ColliderPlacement {
                 geometry: (shape, placed, c.layer, c.trigger, group(c), owner),
                 material: c.material,
                 convex: matches!(c.shape, ShapeData::Mesh { convex: true, .. }),
                 attachments: c.attachments.clone(),
+                panel_delta,
+                panel_base,
+                path: c.path.clone(),
             });
         }
         Ok(Some(out))
@@ -446,14 +475,28 @@ impl<'a> WorldBuilder<'a> {
         let mut pickups = Vec::with_capacity(data.pickups.len());
         for (&asset, &body) in &data.pickups {
             let key = format!("pickup:{asset}");
-            if let Some(parts) = self.place(&key, &Affine::IDENTITY, 0, |_| 0, |_| true)? {
+            if let Some(parts) = self.place(
+                &key,
+                &Affine::IDENTITY,
+                0,
+                |_| 0,
+                |_| true,
+                |_| ([0.0; 3], [0.0; 3]),
+            )? {
                 pickups.push(((asset, None), body, parts));
             }
         }
         for (&item, &asset) in &data.variants {
             let key = format!("pickup-item:{item}");
             if let Some(&body) = data.pickups.get(&asset)
-                && let Some(parts) = self.place(&key, &Affine::IDENTITY, 0, |_| 0, |_| true)?
+                && let Some(parts) = self.place(
+                    &key,
+                    &Affine::IDENTITY,
+                    0,
+                    |_| 0,
+                    |_| true,
+                    |_| ([0.0; 3], [0.0; 3]),
+                )?
             {
                 pickups.push(((asset, Some(item)), body, parts));
             }

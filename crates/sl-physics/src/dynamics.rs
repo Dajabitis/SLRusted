@@ -556,6 +556,17 @@ impl Dynamics {
         }
     }
 
+    /// `DoorVariant.SetColliders` while closing: the group's colliders stop generating contacts
+    /// (Unity triggers), so pickups fall through a closing door until it solidifies again.
+    pub(super) fn set_group_trigger(&mut self, group: u32, trigger: bool) {
+        if let Some(handles) = self.groups.get(&group) {
+            for &handle in handles {
+                self.world.colliders[handle].set_sensor(trigger);
+            }
+            self.dirty = true;
+        }
+    }
+
     fn prototype(
         prototypes: &HashMap<PrototypeKey, Prototype>,
         asset_id: u32,

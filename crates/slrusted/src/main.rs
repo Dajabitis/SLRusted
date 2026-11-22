@@ -106,6 +106,7 @@ fn load_collisions(
     owners: HashMap<(usize, String), u32>,
     structures: Vec<sl_mapgen::SpawnedStructure>,
     chambers: Vec<(u32, String)>,
+    door_panels: sl_game::collision::DoorPanelMap,
 ) -> Option<mpsc::Receiver<sl_physics::PhysicsWorld>> {
     if !path.exists() {
         log("no world/colliders.json: walls do not block sight (re-run tools/asset-extract)");
@@ -117,6 +118,7 @@ fn load_collisions(
         let extras = sl_game::collision::Extras {
             structures: &structures,
             chambers: &chambers,
+            door_panels: Some(&door_panels),
         };
         let built = ColliderFile::load(&path)
             .and_then(|data| build_collisions(&data, &facility, &owners, extras));
@@ -474,6 +476,7 @@ fn build_round(
         owners.insert(owner_key, net_id);
         doors.add(net_id, &o.template, o.world_position, o.world_rotation);
         doors.set_room(net_id, o.instance);
+        doors.set_object_path(net_id, o.path.clone());
         elevators.add_door(net_id, &o.template, o.world_position, o.world_rotation);
         if [
             sl_game::warhead::INTERNAL_PANEL,
@@ -795,6 +798,7 @@ fn build_round(
         owners,
         structure_colliders,
         session.elevators().chamber_prefabs(),
+        doors.panel_motions(),
     );
     Ok(RoundScene {
         players,
@@ -1818,6 +1822,21 @@ fn run() -> Result<(), Box<dyn Error>> {
             session.set_physics(physics);
             session.sync_doors(doors.open_states(&world));
             session.register_fog_doors(&doors);
+            // Report how many door groups got animated panels registered (a door with none keeps
+            // static colliders and would block when open).
+            if let Some(physics) = session.physics() {
+                let mut ids: Vec<u32> = doors.object_ids().collect();
+                ids.sort_unstable();
+                ids.dedup();
+                let with_panels = ids
+                    .iter()
+                    .filter(|&&id| physics.has_group_panels(id))
+                    .count();
+                log(format!(
+                    "door panels: {with_panels}/{} door groups animated",
+                    ids.len()
+                ));
+            }
         }
         if gameplay_due {
             for pass in 0..2 {

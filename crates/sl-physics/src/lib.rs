@@ -17,7 +17,7 @@ pub mod data;
 pub mod dynamics;
 pub mod math;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use bvh::Bvh;
 use dynamics::{Dynamics, Material};
@@ -106,6 +106,16 @@ pub struct Instance {
     pub bounds: Aabb,
     material: Material,
     convex: bool,
+    /// Closed -> open world translation of an animated door panel's collider (zero = static).
+    /// `bounds` covers the whole sweep, so moving the panel never rebuilds the hierarchy;
+    /// `PhysicsWorld::set_group_progress` shifts `transform`/`inverse` along it.
+    pub(crate) panel_delta: Vec3,
+    /// The authored pose's offset from the closed pose (nonzero for doors that spawn open, e.g.
+    /// SCP-914): the closed pose sits at `transform + panel_base`, the open pose at
+    /// `transform + panel_base + panel_delta`.
+    pub(crate) panel_base: Vec3,
+    /// Hierarchy path of the collider's GameObject in its prefab (diagnostics).
+    pub path: String,
 }
 
 /// A collider to place: shape, transform (identity for spheres and capsules, which are in world
@@ -114,11 +124,17 @@ pub struct Instance {
 pub type Placement = (Shape, Affine, u8, bool, u32, u32);
 
 #[derive(Clone, Debug)]
-struct ColliderPlacement {
-    geometry: Placement,
-    material: Material,
-    convex: bool,
-    attachments: Vec<u32>,
+pub struct ColliderPlacement {
+    pub(crate) geometry: Placement,
+    pub(crate) material: Material,
+    pub(crate) convex: bool,
+    pub(crate) attachments: Vec<u32>,
+    /// Closed -> open world translation of an animated door panel (zero = static).
+    pub(crate) panel_delta: Vec3,
+    /// The authored pose's offset from the closed pose (doors that spawn open).
+    pub(crate) panel_base: Vec3,
+    /// Hierarchy path of the collider's GameObject in its prefab (diagnostics).
+    pub(crate) path: String,
 }
 
 impl From<Placement> for ColliderPlacement {
@@ -128,6 +144,9 @@ impl From<Placement> for ColliderPlacement {
             material: Material::default(),
             convex: false,
             attachments: Vec::new(),
+            panel_delta: [0.0; 3],
+            panel_base: [0.0; 3],
+            path: String::new(),
         }
     }
 }
@@ -377,14 +396,33 @@ pub struct PhysicsWorld {
     instances: Vec<Instance>,
     tlas: Bvh,
     disabled: HashSet<u32>,
+    /// Groups whose colliders are triggers right now (`DoorVariant.SetColliders` while closing).
+    triggers: HashSet<u32>,
+    /// Animated door panel groups: their colliders' closed poses and current progress.
+    panels: HashMap<u32, PanelGroup>,
     bodies: Vec<Body>,
     /// The colliders of every body where it is now; hit indices continue after `instances`.
     dynamic: Vec<Instance>,
     dynamics: Option<Box<Dynamics>>,
 }
 
+/// One collider of an animated door panel: its index and closed-pose geometry.
+#[derive(Clone, Debug)]
+struct PanelEntry {
+    index: usize,
+    transform: Affine,
+    shape: Shape,
+}
+
+/// The animated panels of one door group, sliding between the closed and open poses.
+#[derive(Clone, Debug)]
+struct PanelGroup {
+    entries: Vec<PanelEntry>,
+    progress: f32,
+}
+
 /// A placed collider with its bounds, or `None` when its transform cannot be inverted or its
-/// mesh is missing.
+/// mesh is missing. Animated door panels get bounds covering their whole closed-to-open sweep.
 fn make_instance(meshes: &[TriangleMesh], placement: &ColliderPlacement) -> Option<Instance> {
     let (shape, transform, layer, trigger, group, owner) = placement.geometry;
     let unit = Aabb {
@@ -404,6 +442,22 @@ fn make_instance(meshes: &[TriangleMesh], placement: &ColliderPlacement) -> Opti
             max: std::array::from_fn(|i| a[i].max(b[i]) + radius),
         },
     };
+    let d = placement.panel_delta;
+    let base = placement.panel_base;
+    let bounds = if d != [0.0; 3] || base != [0.0; 3] {
+        // Union the closed and open poses: the sweep of the panel's translation.
+        let closed = Aabb {
+            min: add(bounds.min, base),
+            max: add(bounds.max, base),
+        };
+        let open = Aabb {
+            min: add(closed.min, d),
+            max: add(closed.max, d),
+        };
+        bounds.union(&closed).union(&open)
+    } else {
+        bounds
+    };
     Some(Instance {
         shape,
         transform,
@@ -416,6 +470,9 @@ fn make_instance(meshes: &[TriangleMesh], placement: &ColliderPlacement) -> Opti
         bounds,
         material: placement.material,
         convex: placement.convex,
+        panel_delta: d,
+        panel_base: base,
+        path: placement.path.clone(),
     })
 }
 
@@ -442,6 +499,8 @@ fn posed(pose: &Affine, p: &ColliderPlacement) -> ColliderPlacement {
     };
     ColliderPlacement {
         geometry: (shape, transform, layer, trigger, group, owner),
+        panel_delta: p.panel_delta,
+        panel_base: p.panel_base,
         ..p.clone()
     }
 }
@@ -472,6 +531,8 @@ impl PhysicsWorld {
             tlas,
             instances,
             disabled: HashSet::new(),
+            triggers: HashSet::new(),
+            panels: HashMap::new(),
             bodies: Vec::new(),
             dynamic: Vec::new(),
             dynamics: None,
@@ -571,6 +632,122 @@ impl PhysicsWorld {
         }
     }
 
+    /// Registers the animated door panels of a group: every static collider of the group whose
+    /// placement carries a closed -> open `panel_delta`. Their bounds already cover the sweep,
+    /// so `set_group_progress` slides them without touching the hierarchy.
+    pub fn register_group_panels(&mut self, group: u32) {
+        let entries: Vec<PanelEntry> = self
+            .instances
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.group == group && i.panel_delta != [0.0; 3])
+            .map(|(index, i)| PanelEntry {
+                index,
+                transform: i.transform,
+                shape: i.shape,
+            })
+            .collect();
+        if entries.is_empty() {
+            self.panels.remove(&group);
+        } else {
+            self.panels.insert(
+                group,
+                PanelGroup {
+                    entries,
+                    progress: 0.0,
+                },
+            );
+        }
+    }
+
+    /// Slides a door group's panels to `progress` (0 = closed pose, 1 = open pose). Only the
+    /// moving group's few colliders are re-posed; settled groups are skipped entirely.
+    pub fn set_group_progress(&mut self, group: u32, progress: f32) {
+        let Some(panel) = self.panels.get_mut(&group) else {
+            return;
+        };
+        let progress = progress.clamp(0.0, 1.0);
+        if panel.progress == progress {
+            return;
+        }
+        panel.progress = progress;
+        for entry in &panel.entries {
+            let inst = &mut self.instances[entry.index];
+            let offset = add(inst.panel_base, scale(inst.panel_delta, progress));
+            let transform = Affine::translation(offset).then(&entry.transform);
+            let Some(inverse) = transform.inverse() else {
+                continue;
+            };
+            inst.transform = transform;
+            inst.inverse = inverse;
+            inst.mirrored = transform.determinant() < 0.0;
+            inst.shape = match entry.shape {
+                Shape::Sphere { center, radius } => Shape::Sphere {
+                    center: add(center, offset),
+                    radius,
+                },
+                Shape::Capsule { a, b, radius } => Shape::Capsule {
+                    a: add(a, offset),
+                    b: add(b, offset),
+                    radius,
+                },
+                other => other,
+            };
+            // `bounds` keeps the full sweep: the hierarchy stays valid at every progress.
+        }
+    }
+
+    /// The current animation progress of a door group's panels (0 when it has none).
+    pub fn group_progress(&self, group: u32) -> f32 {
+        self.panels.get(&group).map_or(0.0, |p| p.progress)
+    }
+
+    /// Whether a group has animated panels registered.
+    pub fn has_group_panels(&self, group: u32) -> bool {
+        self.panels.contains_key(&group)
+    }
+
+    /// The number of animated panel colliders registered for a group.
+    pub fn group_panel_count(&self, group: u32) -> usize {
+        self.panels.get(&group).map_or(0, |p| p.entries.len())
+    }
+
+    /// The current world-space translation column of each of a group's panel colliders, with
+    /// their instance indices and prefab paths, for diagnostics (`SLRUSTED_DOOR_TRACE=<net-id>`).
+    pub fn group_panel_positions(&self, group: u32) -> Vec<(usize, Vec3, &str)> {
+        self.panels
+            .get(&group)
+            .map(|p| {
+                p.entries
+                    .iter()
+                    .map(|e| {
+                        let inst = &self.instances[e.index];
+                        let t = &inst.transform.0;
+                        (e.index, [t[0][3], t[1][3], t[2][3]], inst.path.as_str())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// `DoorVariant.SetColliders`: a closing door's colliders become triggers until passage is
+    /// no longer approved. Solid queries (`Filter::solid`) skip them; trigger queries still hit.
+    pub fn set_group_trigger(&mut self, group: u32, trigger: bool) {
+        let changed = if trigger {
+            self.triggers.insert(group)
+        } else {
+            self.triggers.remove(&group)
+        };
+        if changed && let Some(dynamics) = self.dynamics.as_deref_mut() {
+            dynamics.set_group_trigger(group, trigger);
+        }
+    }
+
+    /// Whether a group's colliders are triggers right now.
+    pub fn group_trigger(&self, group: u32) -> bool {
+        self.triggers.contains(&group)
+    }
+
     pub fn dynamics(&self) -> Option<&Dynamics> {
         self.dynamics.as_deref()
     }
@@ -581,7 +758,7 @@ impl PhysicsWorld {
 
     fn active(&self, i: &Instance, filter: Filter) -> bool {
         filter.layers & (1 << i.layer) != 0
-            && (filter.triggers || !i.trigger)
+            && (filter.triggers || (!i.trigger && !self.triggers.contains(&i.group)))
             && (i.group == 0 || !self.disabled.contains(&i.group))
     }
 

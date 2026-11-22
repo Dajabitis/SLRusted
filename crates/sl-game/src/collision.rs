@@ -18,6 +18,13 @@ use crate::zones::coords;
 /// The owner of the colliders of elevator chambers.
 pub const ELEVATOR_OWNER: u32 = u32::MAX;
 
+/// One animated door panel: its hierarchy path from the identity root, the closed -> open world
+/// translation, and the authored-pose offset from closed (nonzero for doors that spawn open).
+pub type DoorPanelMotion = (String, Vec3, Vec3);
+
+/// Animated door panels by door net id. Colliders below a panel path ride its motion.
+pub type DoorPanelMap = HashMap<u32, Vec<DoorPanelMotion>>;
+
 /// What the collision world holds besides the rooms and connectors.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Extras<'a> {
@@ -25,6 +32,9 @@ pub struct Extras<'a> {
     pub structures: &'a [SpawnedStructure],
     /// Elevator chambers: (net id, prefab name); their body id is the net id.
     pub chambers: &'a [(u32, String)],
+    /// Animated door panels by door net id (see `DoorPanelMotion`). `None` keeps every door
+    /// collider static.
+    pub door_panels: Option<&'a DoorPanelMap>,
 }
 
 /// The index of the room a position is in: the room registered at its grid cell, else the
@@ -64,11 +74,12 @@ pub fn build_collisions(
     let room_owner = |p: Vec3| room_of(facility, p).map_or(0, |i| i as u32 + 1);
     let mut builder = WorldBuilder::new(data);
     let mut missing = Vec::new();
+    let mut panel_groups: Vec<u32> = Vec::new();
     let mut place =
         |key: String, instance: usize, owner: u32, position, rotation| -> Result<(), DataError> {
             // Door panels and breakable windows are grouped by the net id of the object they
             // belong to, so opening a door or breaking a window disables exactly its colliders.
-            let found = builder.add_prefab(&key, position, rotation, owner, |c| {
+            let group_of = |c: &sl_physics::data::ColliderData| -> u32 {
                 if c.layer != door_layer.unwrap_or(u8::MAX)
                     && c.layer != glass_layer.unwrap_or(u8::MAX)
                 {
@@ -79,7 +90,37 @@ pub fn build_collisions(
                     .and_then(|identity| owners.get(&(instance, identity.clone())))
                     .copied()
                     .unwrap_or(0)
-            })?;
+            };
+            // Animated door panels: a collider below a panel's hierarchy path rides that
+            // panel's closed -> open translation (the longest matching path wins).
+            let panel_of = |c: &sl_physics::data::ColliderData| -> (Vec3, Vec3) {
+                let group = group_of(c);
+                if group == 0 {
+                    return ([0.0; 3], [0.0; 3]);
+                }
+                let Some(panels) = extras.door_panels.and_then(|m| m.get(&group)) else {
+                    return ([0.0; 3], [0.0; 3]);
+                };
+                let mut best: Option<(&str, Vec3, Vec3)> = None;
+                for (path, delta, base) in panels {
+                    if (c.path == *path || c.path.starts_with(&format!("{path}/")))
+                        && best.is_none_or(|(p, _, _)| path.len() > p.len())
+                    {
+                        best = Some((path, *delta, *base));
+                    }
+                }
+                match best {
+                    Some((_, delta, base)) => {
+                        if !panel_groups.contains(&group) {
+                            panel_groups.push(group);
+                        }
+                        (delta, base)
+                    }
+                    None => ([0.0; 3], [0.0; 3]),
+                }
+            };
+            let found = builder
+                .add_prefab_with_panels(&key, position, rotation, owner, group_of, panel_of)?;
             if !found {
                 missing.push(key);
             }
@@ -125,5 +166,9 @@ pub fn build_collisions(
             missing.push(key);
         }
     }
-    Ok((builder.build_with_dynamics()?, missing))
+    let mut physics = builder.build_with_dynamics()?;
+    for group in panel_groups {
+        physics.register_group_panels(group);
+    }
+    Ok((physics, missing))
 }

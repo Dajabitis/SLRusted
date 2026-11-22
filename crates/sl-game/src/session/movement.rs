@@ -26,6 +26,13 @@ pub(super) const FALL_DAMAGE_MESSAGE: &str =
 /// `StaminaStat`'s index among the synced stats.
 const STAMINA_SYNC_ID: u8 = 2;
 
+/// `SLRUSTED_MOTOR_TRACE=1`: log the movement module's decisions (off by default). Only state
+/// changes, rejections and sweep contacts are logged, never every quiet frame.
+fn motor_trace() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var("SLRUSTED_MOTOR_TRACE").as_deref() == Ok("1"))
+}
+
 /// What the server keeps of a player's movement module besides its synced `FpcState`.
 #[derive(Clone, Debug)]
 pub(crate) struct Motor {
@@ -307,6 +314,16 @@ impl Session {
             )
         });
         let gravity = self.gravity(conn);
+        // `SLRUSTED_MOTOR_TRACE`: the sweep contact that stopped the move, when there was one.
+        let trace = motor_trace();
+        let trace_yaw = if trace {
+            self.roles
+                .get(&conn)
+                .map(|r| self.camera(conn, r).yaw)
+                .unwrap_or(0.0)
+        } else {
+            0.0
+        };
         let (Some(motor), Some(fpc)) = (self.motors.get_mut(&conn), self.fpc.get_mut(&conn)) else {
             return;
         };
@@ -356,6 +373,7 @@ impl Session {
         let max_horiz_speed =
             role_speed.min(inv_speed_limit.min(status_mobility.movement_speed_limit));
         let jump_speed = jump_speed * effect_jump;
+        let mut contact: Option<(Vec3, u32, usize, String)> = None;
         let start = self.waypoints.world(&fpc.position);
         let mut position = start;
         let mut rejected = false;
@@ -406,15 +424,32 @@ impl Session {
                         step,
                         stats.slope_limit,
                         |o, dir, max| {
-                            physics
-                                .sphere_cast(o, capsule.radius, dir, max, solid)
-                                .map(|h| (h.distance, h.normal))
+                            let hit = physics.sphere_cast(o, capsule.radius, dir, max, solid);
+                            if trace && let Some(h) = &hit {
+                                let path = physics
+                                    .instance(h.instance)
+                                    .map(|i| i.path.clone())
+                                    .unwrap_or_default();
+                                contact = Some((h.normal, h.group, h.instance, path));
+                            }
+                            hit.map(|h| (h.distance, h.normal))
                         },
                     )
                 });
                 match result {
                     Follow::Moved(p) => position = p,
                     Follow::Rejected => {
+                        if trace {
+                            let dx = target[0] - position[0];
+                            let dz = target[2] - position[2];
+                            eprintln!(
+                                "motor trace conn={conn} reject client={target:?} server={position:?} \
+                                 horiz={:.3} rise={rise:.3} speed_limit={max_horiz_speed:.3} \
+                                 vertical_limit={limit:.3} waypoint={}",
+                                (dx * dx + dz * dz).sqrt(),
+                                received.waypoint
+                            );
+                        }
                         if now - motor.last_override >= OVERRIDE_COOLDOWN {
                             motor.last_override = now;
                             rejected = true;
@@ -451,6 +486,9 @@ impl Session {
                 position = self.waypoints.world(&received);
             }
         }
+        // Capture what the trace needs before the mutable borrows end.
+        let client_world = motor.received.map(|r| self.waypoints.world(&r));
+        let grounded = fpc.grounded;
         let moved = position != start;
         if moved {
             fpc.position = match motor.received {
@@ -467,7 +505,34 @@ impl Session {
             self.record_position(conn, position, now);
         }
         if rejected {
+            if trace {
+                eprintln!("motor trace conn={conn} override at {relative:?} yaw={trace_yaw:.2}");
+            }
             self.send_position_override(conn, relative, server, now);
+        }
+        // Log only when something changed: a new sweep contact, or the divergence crossing a
+        // 0.25 m bucket. Near-identical frames stay silent (no per-tick spam).
+        if trace && (contact.is_some() || moved) {
+            let divergence = client_world.map(|target| {
+                let d = [
+                    position[0] - target[0],
+                    position[1] - target[1],
+                    position[2] - target[2],
+                ];
+                (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+            });
+            let contact_instance = contact.as_ref().map(|(_, _, instance, _)| *instance);
+            let bucket = divergence.map_or(0, |d| (d / 0.25) as u32);
+            let signature = (contact_instance, bucket);
+            let last = self.motor_trace_last.get(&conn).copied();
+            let significant = contact.is_some() || divergence.is_some_and(|d| d > 0.05);
+            if significant && last != Some(signature) {
+                self.motor_trace_last.insert(conn, signature);
+                eprintln!(
+                    "motor trace conn={conn} server={position:?} client={client_world:?} \
+                     divergence={divergence:?} grounded={grounded} contact={contact:?}"
+                );
+            }
         }
         if stamina_changed && let Some(target) = players.get(conn) {
             let stat = StatValues {

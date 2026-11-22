@@ -53,6 +53,7 @@ fn structures_chambers_and_room_lookup() {
         Extras {
             structures: &structures,
             chambers: &chambers,
+            ..Extras::default()
         },
     )
     .unwrap();

@@ -150,8 +150,8 @@ detonation, and SCP-1853 applies danger stacks, Poisoned and modifier effects.
 SCP-330 supports the bowl, individual candy selection, transfers, eating and common candy
 effects. `addcandy <player> <color>` grants a specific candy. SCP-1344 supports wearing,
 inspection and timed removal. SCP-244 supports deploying, retrieving and breaking jars. Fog
-grows within room renderer bounds and expands into connected rooms through open doors. During
-door animation the server uses the target state. Hypothermia affects damage, movement, searching,
+grows within room renderer bounds and expands into connected rooms through open doors. Fog
+follows the animated panel displacement (`GetExactState`), not the target state. Hypothermia affects damage, movement, searching,
 and automatic firearm draw, reload and ADS speed. Exposure blocks and eventually drains dynamic
 SCP Hume Shields. Percentage-based shields regenerate outside fog after their damage cooldown.
 A positive-duration
@@ -166,6 +166,23 @@ blasts set their `IsBroken` SyncVar and disable their collider group, and an SCP
 refused when `_preventScpDamage` is set. HE blasts also damage doors by `_doorDamageOverDistance`
 without a line-of-sight check; bullets leave doors alone, as door panels are not `IDestructible`
 in SCP:SL. Colliders of door panels and windows are grouped by their object's net id.
+Door panels follow their Animator instead of snapping to `TargetState`: opening keeps the
+colliders solid and slides them with the leaves, closing turns them into triggers until
+`AnticheatPassageApproved` stops approving passage (`BasicDoor.GetExactState`, interrupt
+thresholds per door class), and a destroyed door disables its group while a repair restores it.
+The static BVH is never rebuilt: panel colliders carry swept bounds (closed ∪ open) used only for
+broad-phase culling — the narrow phase always tests the collider's current pose, so the swept box
+is never a solid wall — and only the moving group's few colliders are re-posed each frame. Panel
+paths are rebased onto the room/connector root so they match the colliders of doors embedded in
+rooms as well as connector doors. Timings and panel travel come from the
+extracted AnimatorController; the intermediate curve is a documented linear approximation (the
+compressed clip is not decoded), and `exact_state` normalizes the travel to `_stateMaxDis`.
+Set `SLRUSTED_DOOR_TRACE=1` for door collision-state changes (or `SLRUSTED_DOOR_TRACE=<net-id>` to
+also dump that door's panel collider positions at each progress change) and `SLRUSTED_MOTOR_TRACE=1`
+for the movement module's sweep contacts, divergence and position overrides (both off by default;
+the motor trace only logs when the contact or divergence changes, not every tick). The server logs
+`door panels: N/M door groups animated` at startup.
+Regenerate `data/world/identities.json` (`extract.py ... identities`) for the door animation data.
 Elevators: a chamber per group, called from the floors and inside, closing and opening their
 floor doors while travelling, with positions inside the chamber relative to it. SCP-173's gate
 unlocks (and opens) 25 s into the round.
@@ -173,7 +190,7 @@ LCZ airlocks initialize with one leaf open and switch both leaves when either do
 Floor pickups are network-spawned from the item distributor with their type, serial and pose.
 One Rapier world simulates distributed, dropped and thrown pickups using their extracted
 colliders, including firearm world models and installed attachments. Its contact geometry
-includes Facility solids, closed door panels, breakable windows and moving elevator chambers.
+includes Facility solids, door panels (sliding with their door's animation), breakable windows and moving elevator chambers.
 Sleeping pickups stay in the world and wake on contact or impulse. The initial physics
 SyncList, active physics RPC and sleeping SyncList use the game's waypoint-relative pose and
 velocity encoding. Search, inventory and despawn continue to use the pickup's existing net id.

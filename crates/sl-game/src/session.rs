@@ -70,6 +70,26 @@ const GRAVITY_MESSAGE: &str = "PlayerRoles.FirstPersonControl.SyncedGravityMessa
 /// How long positions are kept for backtracking (`FpcBacktracker`).
 const HISTORY_SECONDS: f64 = 1.0;
 
+/// `SLRUSTED_DOOR_TRACE=1`: log door collision state changes (off by default).
+/// `SLRUSTED_DOOR_TRACE=<net-id>`: also dump that door's panel registration and per-progress
+/// collider poses once, for diagnosing a specific door.
+fn door_trace() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| {
+        std::env::var("SLRUSTED_DOOR_TRACE").is_ok_and(|v| !v.is_empty() && v != "0")
+    })
+}
+
+/// The specific door net id to dump panel detail for (`SLRUSTED_DOOR_TRACE=<net-id>`), if any.
+fn door_trace_id() -> Option<u32> {
+    static ID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| {
+        std::env::var("SLRUSTED_DOOR_TRACE")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+    })
+}
+
 #[derive(Clone, Copy)]
 enum PickupSpawnState {
     Default,
@@ -216,6 +236,9 @@ pub struct Session {
     pub(crate) fpc: HashMap<ConnectionId, FpcState>,
     /// The server side of each first person player's movement module.
     pub(crate) motors: HashMap<ConnectionId, movement::Motor>,
+    /// `SLRUSTED_MOTOR_TRACE`: the last logged (contact instance, divergence bucket) per player,
+    /// so near-identical frames are not logged every tick.
+    pub(crate) motor_trace_last: HashMap<ConnectionId, (Option<usize>, u32)>,
     /// `FpcGravityController.SyncedValues`: the gravity of each player it was changed for.
     pub(crate) gravities: HashMap<ConnectionId, Vec3>,
     /// `FpcServerPositionDistributor.PreviouslySent`: (receiver, target) → what it last got.
@@ -284,8 +307,8 @@ pub struct Session {
     pub(crate) ragdolls_alive: Vec<(u32, f64)>,
     /// The facility's collisions, when colliders.json is available.
     pub(crate) physics: Option<PhysicsWorld>,
-    /// Door states last applied to the collision world.
-    door_states: HashMap<u32, bool>,
+    /// Door collision states last applied to the physics world.
+    door_states: HashMap<u32, crate::doors::DoorPhysics>,
     /// Queued door operations from firearm/throwable/special-weapon ticks.
     pub(crate) pending_door_ops: Vec<crate::doors::DoorOp>,
     /// Damageable doors by net id, with the world position of their object (`ExplodeDoor`
@@ -389,6 +412,7 @@ impl Session {
             fpc_from_client_id: message_id(FPC_FROM_CLIENT),
             fpc: HashMap::new(),
             motors: HashMap::new(),
+            motor_trace_last: HashMap::new(),
             gravities: HashMap::new(),
             sent: HashMap::new(),
             send_rate: 1.0 / 60.0,
@@ -543,8 +567,55 @@ impl Session {
             return;
         };
         for (net_id, open) in states {
-            if self.door_states.insert(net_id, open) != Some(open) {
+            let state = crate::doors::DoorPhysics {
+                enabled: true,
+                trigger: false,
+                progress: if open { 1.0 } else { 0.0 },
+            };
+            if self.door_states.insert(net_id, state) != Some(state) {
                 physics.set_group_enabled(net_id, !open);
+                physics.set_group_progress(net_id, state.progress);
+            }
+        }
+    }
+
+    /// Applies the doors' animation state to the collision world: panel progress, the closing
+    /// trigger phase and destroyed-door disabling. Called every gameplay frame; only groups
+    /// whose state changed touch the physics world.
+    pub fn sync_door_physics(&mut self, world: &World, doors: &Doors) {
+        let Some(physics) = &mut self.physics else {
+            return;
+        };
+        let mut ids: Vec<u32> = doors.object_ids().collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let trace_id = door_trace_id();
+        for net_id in ids {
+            let state = doors.physics_state(world, net_id);
+            if self.door_states.insert(net_id, state) == Some(state) {
+                continue;
+            }
+            physics.set_group_enabled(net_id, state.enabled);
+            physics.set_group_trigger(net_id, state.trigger);
+            physics.set_group_progress(net_id, state.progress);
+            if door_trace() {
+                eprintln!(
+                    "door trace id={net_id} enabled={} trigger={} progress={:.3} panels={}",
+                    state.enabled,
+                    state.trigger,
+                    state.progress,
+                    physics.group_panel_count(net_id)
+                );
+            }
+            // `SLRUSTED_DOOR_TRACE=<net-id>`: dump the panel colliders' world positions at each
+            // progress change, to confirm they actually slide (and match the client animation).
+            if trace_id == Some(net_id) {
+                for (index, pos, path) in physics.group_panel_positions(net_id) {
+                    eprintln!(
+                        "door trace id={net_id} progress={:.3} collider={index} pos={pos:?} path={path}",
+                        state.progress
+                    );
+                }
             }
         }
     }
@@ -2791,6 +2862,10 @@ impl Session {
         logs.extend(self.process_firearms(players, world, server, now));
         for conn in std::mem::take(&mut self.pending_stats) {
             self.send_stats(conn, players, server, now);
+        }
+        // Door panels follow their animation before the movement sweeps run.
+        if let Some(doors) = doors {
+            self.sync_door_physics(world, doors);
         }
         let dt = self.last_update.map_or(0.0, |t| (now - t).max(0.0)) as f32;
         self.update_movement(players, world, server, dt, now);

@@ -72,6 +72,51 @@ pub struct ElevatorDoorData {
     pub bottom_position: [f32; 3],
 }
 
+/// A door's animated panel: its hierarchy path from the identity root and the local translation
+/// delta (closed -> open) in the identity root's space, from the clip's `m_ValueArrayDelta`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct DoorPanel {
+    pub path: String,
+    pub delta: [f32; 3],
+}
+
+/// `BasicDoor.GetExactState`'s transforms: the moveable panel and the stator, as identity-root
+/// paths, with their rest positions (identity-root space), the distance range the exact state
+/// interpolates over, and the moveable's displacement per unit progress (its driving panel's
+/// root-space delta).
+#[derive(Clone, Debug, Deserialize)]
+pub struct DoorStateTransforms {
+    pub moveable: String,
+    pub stator: String,
+    pub moveable_rest: [f32; 3],
+    pub stator_rest: [f32; 3],
+    pub min_dis: f32,
+    pub max_dis: f32,
+    #[serde(default)]
+    pub drive_delta: [f32; 3],
+}
+
+/// A door's animation settings, extracted from its AnimatorController and clips. The exact curve
+/// shape lives in the compressed `m_StreamedClip` and is not decoded: the server interpolates
+/// linearly between the confirmed closed and open poses (an approximation; endpoints and timings
+/// are exact).
+#[derive(Clone, Debug, Deserialize)]
+pub struct DoorAnimation {
+    /// Seconds from closed to fully open (clip length / |speed| + transition duration).
+    pub open_time: f32,
+    /// Seconds from open to fully closed.
+    pub close_time: f32,
+    /// The open state plays its clip backwards (negative Animator speed).
+    #[serde(default)]
+    pub open_reverse: bool,
+    /// The closed state plays its clip backwards.
+    #[serde(default)]
+    pub close_reverse: bool,
+    pub panels: Vec<DoorPanel>,
+    #[serde(default)]
+    pub state: Option<DoorStateTransforms>,
+}
+
 /// A door's serialized settings (`DoorVariant.RequiredPermissions`, `BasicDoor._cooldownDuration`).
 #[derive(Clone, Debug, Deserialize)]
 pub struct DoorData {
@@ -103,6 +148,9 @@ pub struct DoorData {
     /// `BreakableDoor._ignoreLockdowns`: ignores `Lockdown079` and `Lockdown2176`.
     #[serde(default)]
     pub ignore_lockdowns: bool,
+    /// The door's animation timing and panel travel (BasicDoor and its kin).
+    #[serde(default)]
+    pub animation: Option<DoorAnimation>,
 }
 
 /// The interactable an `InteractableCollider` belongs to.

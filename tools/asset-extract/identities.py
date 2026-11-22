@@ -153,6 +153,8 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                     }
                 policy = tree.get("RequiredPermissions")
                 if isinstance(policy, dict) and "RequiredPermissions" in policy:
+                    from door_anim import door_animation
+                    anim = door_animation(ex, reader, tree, root_go)
                     entry["door"] = {
                         "max_health": tree.get("_maxHealth"),
                         "ignored_damage_sources": tree.get("_ignoredDamageSources", 0),
@@ -170,6 +172,8 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                         "cooldown": tree.get("_cooldownDuration", 0.0),
                         "local_position": [row[3] for row in matrix[:3]],
                     }
+                    if anim is not None:
+                        entry["door"]["animation"] = anim
                     sequence = tree.get("<SequenceCtrl>k__BackingField")
                     if isinstance(sequence, dict):
                         # CheckpointDoor: its sequence timings and sub doors (by object name).

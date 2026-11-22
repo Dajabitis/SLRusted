@@ -532,9 +532,10 @@ fn scp244_spreads_through_each_open_door_and_leaves_cold_to_decay() {
             .items()[hypothermia][0]
     };
     let ready = [(1, "first".into()), (2, "second".into())];
-    let step = |s: &mut Setup, doors: &Doors, frames: std::ops::Range<u32>| {
+    let step = |s: &mut Setup, doors: &mut Doors, frames: std::ops::Range<u32>| {
         for frame in frames {
             let now = f64::from(frame) * 0.05;
+            doors.update(&mut s.world, 0.05);
             s.session.update_with_doors(
                 &s.players,
                 &mut s.world,
@@ -547,7 +548,7 @@ fn scp244_spreads_through_each_open_door_and_leaves_cold_to_decay() {
             );
         }
     };
-    step(&mut s, &doors, 0..100);
+    step(&mut s, &mut doors, 0..100);
     assert!(
         intensity(&s, 1) > 1,
         "role inside should be exposed, state {}, size {}, intensity {}",
@@ -558,14 +559,14 @@ fn scp244_spreads_through_each_open_door_and_leaves_cold_to_decay() {
     assert_eq!(intensity(&s, 2), 0, "the closed east door limits exposure");
 
     doors.set_open(&mut s.world, north, true);
-    step(&mut s, &doors, 100..140);
+    step(&mut s, &mut doors, 100..140);
     assert_eq!(
         intensity(&s, 2),
         0,
         "the north door cannot open the east bound"
     );
     doors.set_open(&mut s.world, east, true);
-    step(&mut s, &doors, 140..180);
+    step(&mut s, &mut doors, 140..180);
     assert!(intensity(&s, 2) > 1, "opening east admits fog");
 
     let firearms = &s.session.inventories().unwrap().firearms;
@@ -578,7 +579,7 @@ fn scp244_spreads_through_each_open_door_and_leaves_cold_to_decay() {
     let mut command = NetworkWriter::new();
     sl_game::firearms::write_autosync(&mut command, firearm, item::GUN_FSP9, &[aim, 1]);
     assert!(s.session.on_autosync(2, command.as_bytes(), 9.0));
-    step(&mut s, &doors, 180..182);
+    step(&mut s, &mut doors, 180..182);
     let aimed = &s
         .session
         .inventories()
@@ -595,14 +596,16 @@ fn scp244_spreads_through_each_open_door_and_leaves_cold_to_decay() {
 
     doors.set_open(&mut s.world, east, false);
     let mut lingering = false;
-    for frame in 182..240 {
-        step(&mut s, &doors, frame..frame + 1);
+    // The door closes over its animation; fog keeps passing until the panel reaches the frame,
+    // then the temperature decays through intensity 1. Observe past the close.
+    for frame in 182..360 {
+        step(&mut s, &mut doors, frame..frame + 1);
         lingering |= intensity(&s, 2) == 1;
     }
     assert!(lingering, "temperature lingers after losing exposure");
     assert_eq!(intensity(&s, 2), 0);
-    s.world.destroy(&mut s.server, jar, 12.0);
-    step(&mut s, &doors, 240..480);
+    s.world.destroy(&mut s.server, jar, 18.0);
+    step(&mut s, &mut doors, 360..600);
     assert_eq!(intensity(&s, 1), 0);
     assert_eq!(intensity(&s, 2), 0);
 }

@@ -5,8 +5,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use sl_game::collision::{Extras, build_collisions};
+use sl_game::doors::Doors;
 use sl_game::inventory::item;
-use sl_game::map::map_objects;
+use sl_game::map::{apply_spawn_state, map_objects};
 use sl_game::pickups::{Searches, instantiate_pickup};
 use sl_game::waypoints::Waypoints;
 use sl_mapgen::pickups::{PickupSource, SpawnedPickup};
@@ -58,8 +59,11 @@ fn timings(name: &str, samples: &mut [Duration]) {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mode = std::env::args().nth(1).unwrap_or_else(|| "hybrid".into());
     if !matches!(mode.as_str(), "legacy" | "native" | "hybrid") {
-        return Err("usage: physics_bench [legacy|native|hybrid]".into());
+        return Err("usage: physics_bench [legacy|native|hybrid] [--doors]".into());
     }
+    // `--doors`: animate the door panels (the door-physics fix) instead of keeping them static,
+    // so the same query workload can be compared before/after.
+    let animate_doors = std::env::args().any(|a| a == "--doors");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let mut data = ColliderFile::load(&root.join("world/colliders.json"))?;
     let fixed_step = data.dynamics.as_ref().map_or(0.02, |data| data.fixed_step);
@@ -75,12 +79,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let templates = sl_proto::Templates::load(&schema, &root.join("world/identities.json"))?;
     let facility = MapGenerator::new(&mapgen)?.generate(12345);
     let structures = distribute_structures(&mapgen, &facility, &mut DotNetRandom::new(7))?;
-    let (network, _) = map_objects(&facility, &templates);
-    let owners = network
+    let (mut network, _) = map_objects(&facility, &templates);
+    let owners: std::collections::HashMap<_, _> = network
         .iter()
         .enumerate()
         .map(|(i, o)| ((o.instance, o.path.clone()), 1 + i as u32))
         .collect();
+    // The door animation model and panel motions, when animating doors. The doors read their
+    // state from a private World, so the bench does not need to spawn the objects into it.
+    let mut door_world = World::new();
+    let mut doors = Doors::new(std::sync::Arc::new(schema.clone()));
+    let panels = if animate_doors {
+        let mut clock = 0;
+        apply_spawn_state(&schema, &mut network, &mut clock)?;
+        for o in &network {
+            let net_id = owners[&(o.instance, o.path.clone())];
+            doors.add(net_id, &o.template, o.world_position, o.world_rotation);
+            doors.set_object_path(net_id, o.path.clone());
+        }
+        doors.initialize_airlocks(&mut door_world, &owners);
+        Some(doors.panel_motions())
+    } else {
+        None
+    };
     let before_build = process_metrics();
     let started = Instant::now();
     let (mut world, missing) = build_collisions(
@@ -90,6 +111,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Extras {
             structures: &structures,
             chambers: &[(9000, "ElevatorChamber".into())],
+            door_panels: panels.as_ref(),
         },
     )?;
     assert!(missing.is_empty(), "missing colliders: {missing:?}");
@@ -130,6 +152,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .take(1)
         .map(|i| i.group)
         .collect();
+    // Door panel groups to animate each tick (only present with `--doors`).
+    let panel_groups: Vec<u32> = panels
+        .as_ref()
+        .map(|m| {
+            let mut v: Vec<u32> = m.keys().copied().collect();
+            v.sort_unstable();
+            v
+        })
+        .unwrap_or_default();
+    println!(
+        "door animation: {} ({} panel groups)",
+        if animate_doors { "on" } else { "off" },
+        panel_groups.len()
+    );
     for sweeps in [0, 100] {
         let before = process_metrics();
         let mut samples = Vec::with_capacity(2000);
@@ -137,6 +173,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let started = Instant::now();
             for &group in &groups {
                 world.set_group_enabled(group, tick % 100 < 50);
+            }
+            // Advance every door panel along a 100-tick open/close cycle, the way the gameplay
+            // loop re-poses the moving groups each frame.
+            if animate_doors {
+                let phase = (tick % 100) as f32 / 100.0;
+                let progress = if phase < 0.5 {
+                    phase * 2.0
+                } else {
+                    (1.0 - phase) * 2.0
+                };
+                for &group in &panel_groups {
+                    world.set_group_progress(group, progress);
+                    world.set_group_trigger(group, phase >= 0.5);
+                }
             }
             world.set_body_pose(
                 9000,

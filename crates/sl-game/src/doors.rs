@@ -12,6 +12,19 @@ use sl_net::server::RELIABLE;
 use sl_net::world::World;
 use sl_proto::{ObjectTemplate, Schema};
 
+use crate::geometry::Vec3;
+
+/// `BasicDoor._consideredOpenThreshold` (serialized default).
+const CONSIDERED_OPEN: f32 = 0.7;
+/// `BasicDoor._anticheatPassableThreshold` (serialized default).
+const ANTICHEAT_PASSABLE: f32 = 0.2;
+/// `BasicDoor.AnimationInterruptThreshold` (virtual default).
+const INTERRUPT_BASIC: f32 = 0.85;
+/// `PryableDoor.AnimationInterruptThreshold`.
+const INTERRUPT_PRYABLE: f32 = 0.98;
+/// `ElevatorDoor.AnimationInterruptThreshold`.
+const INTERRUPT_ELEVATOR: f32 = 0.0;
+
 pub const CMD_SERVER_INTERACT: &str = "System.Void Interactables.InteractionCoordinator::CmdServerInteract(Mirror.NetworkIdentity,System.Byte)";
 const BEEP: &str = "System.Void Interactables.Interobjects.BasicDoor::RpcPlayBeepSound()";
 const DENIED_ANIMS: &str = "System.Void Interactables.Interobjects.BasicDoor::PlayDeniedButtonAnims(Interactables.Interobjects.DoorUtils.DoorPermissionFlags)";
@@ -92,6 +105,73 @@ enum Kind {
     NoInteraction,
 }
 
+/// One animated panel of a door: its colliders' group offset at full open, in world space.
+/// The collision world rides these offsets by the door's animation progress.
+#[derive(Clone, Debug)]
+pub struct PanelMotion {
+    /// Hierarchy path from the door's identity root (matches collider paths below it).
+    pub path: String,
+    /// World-space translation of the panel at full open (identity-root delta rotated to world).
+    pub delta: Vec3,
+}
+
+/// A door's animation model, built from the extracted `DoorAnimation`. The exact Unity curve
+/// shape lives in the compressed `m_StreamedClip` and is not decoded: progress interpolates
+/// linearly between the confirmed closed and open poses. Endpoints and timings are exact; the
+/// in-between trajectory is an approximation of the original curve.
+#[derive(Clone, Debug)]
+pub struct DoorAnim {
+    pub open_time: f32,
+    pub close_time: f32,
+    /// Panels in the order the collision world registered them (index + 1 = `Instance::panel`).
+    pub panels: Vec<PanelMotion>,
+    /// `GetExactState` inputs, identity-root space rotated to world.
+    pub moveable_rest: Vec3,
+    pub stator_rest: Vec3,
+    pub drive_delta: Vec3,
+    pub min_dis: f32,
+    pub max_dis: f32,
+    /// `AnimationInterruptThreshold` for this door's class.
+    pub interrupt: f32,
+    /// The prefab's authored pose is the open pose (the door's serialized `TargetState` is 1,
+    /// e.g. the SCP-914 doors), so the extracted moveable rest must be shifted back by one
+    /// closed -> open delta to reach the closed pose.
+    pub rest_is_open: bool,
+}
+
+impl DoorAnim {
+    /// The animation progress of the closed/open pose (0 = closed, 1 = open).
+    pub fn pose(&self, open: bool) -> f32 {
+        if open { 1.0 } else { 0.0 }
+    }
+
+    /// The exact state at animation progress `p`, `BasicDoor.GetExactState` with the moveable
+    /// displaced from its closed pose by `p * drive_delta` (closed -> open). The extracted panel
+    /// travel is normalized to the serialized `_stateMaxDis` so the open pose reads fully open
+    /// (the compressed clip's exact scale is not decoded); the L1 geometry still shapes the
+    /// intermediate phases. This is an approximation of the original curve, not a copy.
+    pub fn exact_state(&self, p: f32) -> f32 {
+        // The authored rest is the open pose for doors that spawn open: shift it to closed.
+        let rest_shift = if self.rest_is_open { -1.0 } else { 0.0 };
+        let l1 = |t: f32| {
+            let mv = [
+                self.moveable_rest[0] + self.drive_delta[0] * (t + rest_shift),
+                self.moveable_rest[1] + self.drive_delta[1] * (t + rest_shift),
+                self.moveable_rest[2] + self.drive_delta[2] * (t + rest_shift),
+            ];
+            (0..3)
+                .map(|i| (mv[i] - self.stator_rest[i]).abs())
+                .sum::<f32>()
+        };
+        let open_l1 = l1(1.0);
+        if self.max_dis <= self.min_dis || open_l1 <= 0.0 {
+            return if p > 0.0 { 1.0 } else { 0.0 };
+        }
+        let value = l1(p) * (self.max_dis / open_l1);
+        ((value - self.min_dis) / (self.max_dis - self.min_dis)).clamp(0.0, 1.0)
+    }
+}
+
 struct Door {
     kind: Kind,
     permissions: u16,
@@ -116,6 +196,124 @@ struct Door {
     max_health: Option<f32>,
     ignored_damage_sources: u32,
     damageable: bool,
+    /// The animation model, when the prefab has extracted panel motion.
+    anim: Option<DoorAnim>,
+    /// The serialized initial `TargetState` (the authored pose): doors like SCP-914 spawn open.
+    spawn_open: bool,
+    /// Current animation progress toward `anim_target` (in the model's `pose` convention).
+    progress: f32,
+    /// The pose the animation is heading to (`TargetState`), or `None` before the first change.
+    anim_target: Option<bool>,
+    /// `DoorVariant._collidersActivationPending`: closing keeps the colliders triggers until
+    /// `AnticheatPassageApproved` stops approving passage.
+    closing_trigger: bool,
+    /// `BasicDoor._animationNeedsRefreshing`: the target changed but the interrupt threshold
+    /// has not been reached yet; `Update` retries applying the animation.
+    anim_pending: bool,
+}
+
+impl Door {
+    /// `BasicDoor.TryApplyNewStateAnimation`: apply a new target to the animation when the
+    /// interrupt threshold allows it. Returns whether the animation was applied.
+    fn try_apply_animation(&mut self, target: bool, destroyed: bool) -> bool {
+        if self.anim_target == Some(target) {
+            return true;
+        }
+        // BreakableDoor.TargetStateChanged ignores changes while destroyed.
+        if destroyed {
+            return false;
+        }
+        if let Some(a) = &self.anim
+            && self.anim_target.is_some()
+        {
+            let exact = a.exact_state(self.progress);
+            if target {
+                if exact > 1.0 - a.interrupt {
+                    return false;
+                }
+            } else if exact < a.interrupt {
+                return false;
+            }
+        }
+        self.anim_target = Some(target);
+        self.anim_cooldown = self.cooldown;
+        // DoorVariant.Update: closing turns the colliders into triggers until passage is no
+        // longer approved; opening clears the closing reason and keeps them solid.
+        self.closing_trigger = !target;
+        true
+    }
+    /// `BasicDoor.GetExactState` at the current animation progress (destroyed doors read 1).
+    fn exact_state(&self, destroyed: bool) -> f32 {
+        if destroyed {
+            return 1.0;
+        }
+        match &self.anim {
+            Some(a) => a.exact_state(self.progress),
+            // No extracted motion: the target state stands in for the settled pose.
+            None => {
+                if self.anim_target.unwrap_or(false) {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+        }
+    }
+
+    /// `BasicDoor.IsConsideredOpen`.
+    fn considered_open(&self, destroyed: bool) -> bool {
+        self.exact_state(destroyed) > CONSIDERED_OPEN
+    }
+
+    /// `BasicDoor.AnticheatPassageApproved`: open enough, or still closing with the panel far
+    /// enough from the frame that a player can pass.
+    fn passage_approved(&self, destroyed: bool) -> bool {
+        let exact = self.exact_state(destroyed);
+        if exact > CONSIDERED_OPEN {
+            return true;
+        }
+        if !self.anim_target.unwrap_or(false) {
+            return exact > ANTICHEAT_PASSABLE;
+        }
+        false
+    }
+
+    /// One `BasicDoor.Update` animation step: retry a pending target change, advance the
+    /// progress toward the target pose and maintain the closing trigger phase
+    /// (`DoorVariant.Update`'s `_collidersActivationPending`).
+    fn step_animation(&mut self, dt: f32, pending_target: Option<bool>, destroyed: bool) {
+        if self.anim_pending
+            && let Some(target) = pending_target
+            && self.try_apply_animation(target, destroyed)
+        {
+            self.anim_pending = false;
+        }
+        let Some(target) = self.anim_target else {
+            return;
+        };
+        if let Some(a) = &self.anim {
+            let goal = a.pose(target);
+            let duration = if target { a.open_time } else { a.close_time };
+            let step = dt / duration;
+            if self.progress < goal {
+                self.progress = (self.progress + step).min(goal);
+            } else if self.progress > goal {
+                self.progress = (self.progress - step).max(goal);
+            }
+        } else {
+            self.progress = if target { 1.0 } else { 0.0 };
+        }
+        // The closing trigger phase ends once passage is no longer approved (panel near frame).
+        if self.closing_trigger && !self.passage_approved(false) {
+            self.closing_trigger = false;
+        }
+    }
+
+    /// Whether the door's colliders are triggers right now (`DoorVariant.SetColliders`).
+    fn colliders_trigger(&self, destroyed: bool) -> bool {
+        // A destroyed door's panels are gone; the group is disabled separately.
+        !destroyed && self.closing_trigger
+    }
 }
 
 /// A door as the Remote Admin door commands see it (`DoorVariant.AllDoors`).
@@ -216,6 +414,10 @@ pub struct Doors {
     names: HashMap<u32, String>,
     /// The room (prefab instance index) of a door's object.
     rooms: HashMap<u32, usize>,
+    /// The object's hierarchy path from its prefab instance root (`MapObject::path`). Door
+    /// panel paths are emitted relative to this so they match the collision world's collider
+    /// paths (which are relative to the room/connector root, not the door's identity root).
+    object_paths: HashMap<u32, String>,
     remaining_health: HashMap<(u32, usize), f32>,
     /// Bidirectional `(parent_net_id, child_comp) <-> (child_net_id, root_comp)` links for nested
     /// child `NetworkIdentity` doors (`Checkpoint` sub-doors, `Airlock` leaves).
@@ -230,6 +432,18 @@ pub enum DoorDamageResult {
     Ignored,
     Damaged { remaining: f32 },
     Destroyed,
+}
+
+/// A door object's collision state, applied to its physics group.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DoorPhysics {
+    /// The group's colliders exist (false when every door component is destroyed).
+    pub enabled: bool,
+    /// `DoorVariant.SetColliders`: closing keeps the colliders triggers until passage is no
+    /// longer approved.
+    pub trigger: bool,
+    /// Animation progress of the most-open leaf (0 = closed pose, 1 = open pose).
+    pub progress: f32,
 }
 
 /// Deferred door operation queued during `Session` gameplay updates (when `Doors` is owned by the
@@ -284,6 +498,57 @@ fn kind_of(schema: &Schema, script: &str) -> Kind {
     }
 }
 
+/// `AnimationInterruptThreshold` of the door's class (BasicDoor 0.85, PryableDoor 0.98,
+/// ElevatorDoor 0).
+fn interrupt_of(schema: &Schema, script: &str) -> f32 {
+    let chain: Vec<&str> = schema
+        .hierarchy(script)
+        .iter()
+        .map(|b| b.name.as_str())
+        .collect();
+    if chain.contains(&"Interactables.Interobjects.ElevatorDoor") {
+        INTERRUPT_ELEVATOR
+    } else if chain.contains(&"Interactables.Interobjects.PryableDoor") {
+        INTERRUPT_PRYABLE
+    } else {
+        INTERRUPT_BASIC
+    }
+}
+
+/// Builds the world-space animation model from the extracted identity-root-space data.
+/// `spawn_open` is the serialized initial `TargetState`: the authored pose is the open pose for
+/// doors that spawn open (SCP-914), so the moveable rest is shifted back to the closed pose.
+fn build_anim(
+    schema: &Schema,
+    script: &str,
+    d: &sl_proto::templates::DoorData,
+    world_rotation: [f32; 4],
+    spawn_open: bool,
+) -> Option<DoorAnim> {
+    let a = d.animation.as_ref()?;
+    let rot = |v: [f32; 3]| rotate(world_rotation, v);
+    let state = a.state.as_ref()?;
+    Some(DoorAnim {
+        open_time: a.open_time.max(0.001),
+        close_time: a.close_time.max(0.001),
+        panels: a
+            .panels
+            .iter()
+            .map(|p| PanelMotion {
+                path: p.path.clone(),
+                delta: rot(p.delta),
+            })
+            .collect(),
+        moveable_rest: rot(state.moveable_rest),
+        stator_rest: rot(state.stator_rest),
+        drive_delta: rot(state.drive_delta),
+        min_dis: state.min_dis,
+        max_dis: state.max_dis,
+        interrupt: interrupt_of(schema, script),
+        rest_is_open: spawn_open,
+    })
+}
+
 impl Doors {
     pub fn new(schema: std::sync::Arc<Schema>) -> Self {
         Self {
@@ -297,6 +562,7 @@ impl Doors {
             airlocks: Vec::new(),
             names: HashMap::new(),
             rooms: HashMap::new(),
+            object_paths: HashMap::new(),
             remaining_health: HashMap::new(),
             mirrors: HashMap::new(),
             scheduled_unlocks: HashMap::new(),
@@ -426,6 +692,13 @@ impl Doors {
         for (i, b) in t.behaviours.iter().enumerate() {
             let Some(d) = &b.door else { continue };
             any = true;
+            // `BasicDoor.Start` applies the serialized TargetState to the Animator immediately,
+            // so a door spawns settled at its initial pose (no opening animation on spawn).
+            let initial_open = b
+                .sync_var_index("TargetState")
+                .and_then(|idx| b.state.sync_vars.get(idx).first().copied())
+                .is_some_and(|v| v != 0);
+            let anim = build_anim(&self.schema, &b.script, d, world_rotation, initial_open);
             self.doors.insert(
                 (net_id, i),
                 Door {
@@ -435,7 +708,7 @@ impl Doors {
                     cooldown: d.cooldown,
                     anim_cooldown: 0.0,
                     denied_cooldown: 0.0,
-                    open_for: None,
+                    open_for: initial_open.then_some(f32::INFINITY),
                     event_opener: d.event_opener,
                     bypass_2176: d.bypass_2176,
                     ignore_lockdowns: d.ignore_lockdowns,
@@ -448,6 +721,12 @@ impl Doors {
                     max_health: d.max_health,
                     ignored_damage_sources: d.ignored_damage_sources,
                     damageable: d.damageable,
+                    anim,
+                    spawn_open: initial_open,
+                    progress: if initial_open { 1.0 } else { 0.0 },
+                    anim_target: Some(initial_open),
+                    closing_trigger: false,
+                    anim_pending: false,
                 },
             );
             if !d.sub_doors.is_empty() {
@@ -502,6 +781,12 @@ impl Doors {
     /// The room (prefab instance index) of a door object, for `RoomTPCommand`.
     pub fn set_room(&mut self, net_id: u32, room: usize) {
         self.rooms.insert(net_id, room);
+    }
+
+    /// The object's hierarchy path from its prefab instance root (`MapObject::path`), so door
+    /// panel paths can be emitted relative to the same root the collision world uses.
+    pub fn set_object_path(&mut self, net_id: u32, path: String) {
+        self.object_paths.insert(net_id, path);
     }
 
     /// Apply `BreakableDoor.ServerDamage` (or `CheckpointDoor.ServerDamage` forwarding to its
@@ -605,6 +890,12 @@ impl Doors {
         if !self.changed.contains(&key.0) {
             self.changed.push(key.0);
         }
+        // The broken door's panels are gone: the pose reads fully open and nothing triggers.
+        if let Some(d) = self.doors.get_mut(&key) {
+            d.progress = d.anim.as_ref().map_or(1.0, |a| a.pose(true));
+            d.closing_trigger = false;
+            d.anim_pending = false;
+        }
         for airlock in &mut self.airlocks {
             if airlock.doors.iter().flatten().any(|&door| door == key) {
                 airlock.disabled = true;
@@ -674,6 +965,16 @@ impl Doors {
             self.changed.push(key.0);
         }
         self.remaining_health.insert(key, max_health);
+        // The repaired door returns to its target pose; a closing target re-arms the trigger
+        // phase through the next animation application.
+        if let Some(d) = self.doors.get_mut(&key) {
+            let target = d.anim_target.unwrap_or(false);
+            d.progress = d
+                .anim
+                .as_ref()
+                .map_or(if target { 1.0 } else { 0.0 }, |a| a.pose(target));
+            d.closing_trigger = false;
+        }
     }
 
     /// Damage the root `IDamageableDoor` component on `net_id` (used by physics collider `owner`
@@ -1181,6 +1482,100 @@ impl Doors {
         states.into_iter().collect()
     }
 
+    /// The animated panels of every door object: `(panel hierarchy path from the identity root,
+    /// closed -> open world translation, authored-pose offset from closed)`. The collision world
+    /// matches these against its colliders' paths to ride the panels with the animation progress.
+    /// Doors that spawn open (SCP-914) carry a `-delta` base so progress 0 is the closed pose.
+    pub fn panel_motions(&self) -> HashMap<u32, Vec<(String, Vec3, Vec3)>> {
+        let mut out: HashMap<u32, Vec<(String, Vec3, Vec3)>> = HashMap::new();
+        for (&(net_id, component), door) in &self.doors {
+            let Some(anim) = &door.anim else { continue };
+            // A nested identity and its parent can both carry the same leaf; only the copy on
+            // the object itself contributes panels (the mirror shares the same colliders).
+            let duplicate = self.mirrors.get(&(net_id, component)).is_some_and(|_| {
+                self.templates[&net_id].behaviours[component]
+                    .path
+                    .contains('/')
+            });
+            if duplicate {
+                continue;
+            }
+            let Some(t) = self.templates.get(&net_id) else {
+                continue;
+            };
+            let behaviour_path = &t.behaviours[component].path;
+            // Collider paths are relative to the prefab instance (room/connector) root, while
+            // the behaviour path is relative to the door's identity root. Rebase it onto the
+            // object's full identity path (its parent in the room) so the panel paths match the
+            // colliders. For a connector door the identity path is just the object name, so the
+            // behaviour path is already correct.
+            let prefix = match self
+                .object_paths
+                .get(&net_id)
+                .and_then(|p| p.rsplit_once('/'))
+            {
+                Some((parent, _)) => format!("{parent}/{behaviour_path}"),
+                None => behaviour_path.clone(),
+            };
+            let entry = out.entry(net_id).or_default();
+            for panel in &anim.panels {
+                let full = format!("{prefix}/{}", panel.path);
+                // Doors that spawn open author their colliders at the open pose: shift the
+                // closed pose back by one delta so progress 0 places them closed.
+                let panel_base = if door.spawn_open {
+                    [-panel.delta[0], -panel.delta[1], -panel.delta[2]]
+                } else {
+                    [0.0; 3]
+                };
+                if !entry.iter().any(|(p, _, _)| *p == full) {
+                    entry.push((full, panel.delta, panel_base));
+                }
+            }
+        }
+        out
+    }
+
+    /// One door object's collision state for the physics world: whether its panels are triggers
+    /// (closing), its animation progress, and whether the whole group is disabled (destroyed).
+    /// A checkpoint combines its sub doors: the most-open leaf drives the shared panels.
+    pub fn physics_state(&self, world: &World, net_id: u32) -> DoorPhysics {
+        let mut progress: f32 = 0.0;
+        let mut trigger = false;
+        let mut any = false;
+        let mut all_destroyed = true;
+        let mut keys: Vec<(u32, usize)> = self
+            .doors
+            .keys()
+            .copied()
+            .filter(|(n, _)| *n == net_id)
+            .collect();
+        keys.sort();
+        for key in keys {
+            let Some(door) = self.doors.get(&key) else {
+                continue;
+            };
+            // The parent copy of a nested leaf shares the child's colliders; skip it so the
+            // child's own animation drives the panels.
+            if self
+                .mirrors
+                .get(&key)
+                .is_some_and(|_| self.templates[&key.0].behaviours[key.1].path.contains('/'))
+            {
+                continue;
+            }
+            let destroyed = self.destroyed(world, key);
+            any = true;
+            all_destroyed &= destroyed;
+            progress = progress.max(door.progress);
+            trigger |= door.colliders_trigger(destroyed);
+        }
+        DoorPhysics {
+            enabled: !any || !all_destroyed,
+            trigger,
+            progress,
+        }
+    }
+
     pub(crate) fn fog_portals(&self) -> impl Iterator<Item = ((u32, usize), [f32; 3])> + '_ {
         self.doors.iter().filter_map(|(&key, door)| {
             // A nested network identity and its parent can both carry the same leaf.
@@ -1199,9 +1594,12 @@ impl Doors {
                 .iter()
                 .any(|&index| self.fog_portal_open(world, (key.0, index)));
         }
-        // BasicDoor reads the animated panel's displacement during transitions. The
-        // simulation currently has target and destroyed states, including settled doors.
-        self.destroyed(world, key) || self.target_state(world, key)
+        // `DoorVariant.IsVisibleThrough` reads the animated panel's displacement
+        // (`GetExactState() > 0`), not the target: fog follows the moving leaves.
+        let Some(door) = self.doors.get(&key) else {
+            return false;
+        };
+        door.exact_state(self.destroyed(world, key)) > 0.0
     }
 
     /// Damageable door components and positions for firearm/explosion collision routing.
@@ -1220,6 +1618,28 @@ impl Doors {
 
     pub fn len(&self) -> usize {
         self.doors.len()
+    }
+
+    /// Every door object's net id (with duplicates removed by the caller).
+    pub fn object_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.doors.keys().map(|(n, _)| *n)
+    }
+
+    /// One door component's animation state: `(progress, exact state, colliders are triggers)`.
+    /// For tests and diagnostics.
+    pub fn animation_state(&self, world: &World, key: (u32, usize)) -> Option<(f32, f32, bool)> {
+        let door = self.doors.get(&key)?;
+        let destroyed = self.destroyed(world, key);
+        Some((
+            door.progress,
+            door.exact_state(destroyed),
+            door.colliders_trigger(destroyed),
+        ))
+    }
+
+    /// The animation model of a door component (timings and panel travel), for tests.
+    pub fn animation(&self, key: (u32, usize)) -> Option<&DoorAnim> {
+        self.doors.get(&key)?.anim.as_ref()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1244,12 +1664,17 @@ impl Doors {
                 self.change_lock_of(world, key, flags, false);
             }
         }
-        for d in self.doors.values_mut() {
+        let anim_keys: Vec<(u32, usize)> = self.doors.keys().copied().collect();
+        for key in anim_keys {
+            let target = self.target_state(world, key);
+            let destroyed = self.destroyed(world, key);
+            let d = self.doors.get_mut(&key).unwrap();
             d.anim_cooldown = (d.anim_cooldown - dt).max(0.0);
             d.denied_cooldown = (d.denied_cooldown - dt).max(0.0);
             if let Some(t) = &mut d.open_for {
                 *t += dt;
             }
+            d.step_animation(dt, Some(target), destroyed);
         }
         let keys: Vec<(u32, usize)> = self.checkpoints.keys().copied().collect();
         for key in keys {
@@ -1317,9 +1742,14 @@ impl Doors {
         if !self.changed.contains(&net_id) {
             self.changed.push(net_id);
         }
+        let destroyed = self.destroyed(world, (net_id, component));
         if let Some(d) = self.doors.get_mut(&(net_id, component)) {
-            d.anim_cooldown = d.cooldown;
             d.open_for = value.then_some(0.0);
+            // `BasicDoor.TargetStateChanged` defers to Update's TryApplyNewStateAnimation;
+            // applying it here matches the same-frame Update order.
+            if !d.try_apply_animation(value, destroyed) {
+                d.anim_pending = true;
+            }
         }
     }
 
@@ -1337,11 +1767,12 @@ impl Doors {
         let any_closed = doors.iter().any(|d| !self.target_state(world, *d));
         let locks = doors.iter().fold(0, |l, d| l | self.locks_of(world, *d));
         let can_close = lock_allows(locks, true);
-        // IsConsideredOpen: the animation has had its cooldown's worth of time to open.
+        // `CheckpointSequenceController.UpdateGranted`: every sub door IsConsideredOpen
+        // (its animated panel past the considered-open threshold).
         let subs_open = c.sub_doors.iter().all(|&s| {
             self.doors
                 .get(&(net_id, s))
-                .is_some_and(|d| d.open_for.is_some_and(|t| t >= d.cooldown))
+                .is_some_and(|d| d.considered_open(self.destroyed(world, (net_id, s))))
         });
         let (sequence, mut remaining) = (c.sequence, c.remaining);
         let mut set_all = None;

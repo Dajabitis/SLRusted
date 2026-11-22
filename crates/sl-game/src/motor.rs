@@ -375,7 +375,7 @@ pub fn follow(
     max_speed: f32,
     vertical_limit: f32,
     dt: f32,
-    sweep: impl Fn(Vec3, Vec3) -> Vec3,
+    mut sweep: impl FnMut(Vec3, Vec3) -> Vec3,
 ) -> Follow {
     if !target.iter().all(|v| v.is_finite()) {
         return Follow::Rejected;
@@ -412,7 +412,7 @@ pub fn sweep(
     capsule: &Capsule,
     step_offset: f32,
     slope_limit: f32,
-    cast: impl Fn(Vec3, Vec3, f32) -> Option<(f32, Vec3)>,
+    mut cast: impl FnMut(Vec3, Vec3, f32) -> Option<(f32, Vec3)>,
 ) -> Vec3 {
     let half = capsule.half();
     let mut p = from;
