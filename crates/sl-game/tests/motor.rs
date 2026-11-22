@@ -120,7 +120,7 @@ fn server_motor_on_the_facility() {
         None,
         60,
     );
-    session.set_physics(physics.clone());
+    session.set_physics(physics.clone(), &world);
     session.set_inventories(Inventories::new(items));
     server.on_connected(1, 0.0);
     players

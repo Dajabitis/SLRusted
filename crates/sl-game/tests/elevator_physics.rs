@@ -145,7 +145,7 @@ impl Fixture {
             session.add_pickup_template(kind, templates.prefabs[&asset].clone(), Some(weight));
         }
         session.set_elevators(elevators);
-        session.set_physics(physics);
+        session.set_physics(physics, &world);
         session.sync_doors(doors.open_states(&world));
         let mut players = Players::new(
             PlayerFactory::new(schema, &templates, PlayerConfig::default(), 0).unwrap(),

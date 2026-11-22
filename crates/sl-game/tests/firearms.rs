@@ -486,7 +486,7 @@ fn guard_shoots_class_d() {
     };
     for (layer, decal, count) in [(0u8, settings.bullethole, 1), (14, settings.glass_crack, 2)] {
         let group = if layer == 14 { window_id } else { 0 };
-        session.set_physics(wall(layer, group));
+        session.set_physics(wall(layer, group), &world);
         received(&mut server, t);
         assert!(session.on_autosync(1, &shoot(t), t));
         session.update(&players, &mut world, &mut server, &ready, t);
@@ -523,7 +523,7 @@ fn guard_shoots_class_d() {
     // Drop the decals of the shots that broke it, then shoot through the hole at the wall
     // behind: a bullet hole and a tracer, no crack.
     received(&mut server, t);
-    session.set_physics(window_and_wall(window_id));
+    session.set_physics(window_and_wall(window_id), &world);
     assert!(session.on_autosync(1, &shoot(t), t));
     session.update(&players, &mut world, &mut server, &ready, t);
     t += 0.5;

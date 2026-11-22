@@ -511,7 +511,7 @@ fn walk_door_scenario(object_name: &str, room_embedded: bool) {
         None,
         60,
     );
-    session.set_physics(physics);
+    session.set_physics(physics, &world);
     session.set_inventories(Inventories::new(items));
     server.on_connected(1, 0.0);
     players

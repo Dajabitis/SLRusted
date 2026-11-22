@@ -830,26 +830,26 @@ impl AdminToys {
         };
         // The server-side collision body (`SetPrimitive`/`SetCollider`/the prefab's colliders).
         if let Some(physics) = physics {
-            toy.body = self.add_body(physics, net_id, &toy);
+            toy.body = self.add_body(physics, net_id, &toy, world);
         }
         self.toys.insert(net_id, toy);
         Ok(net_id)
     }
 
     /// Places the toy's collision body in the physics world. Returns whether one was added.
-    fn add_body(&self, physics: &mut PhysicsWorld, net_id: u32, toy: &Toy) -> bool {
+    fn add_body(&self, physics: &mut PhysicsWorld, net_id: u32, toy: &Toy, world: &World) -> bool {
         let placements = self.body_placements(physics, net_id, toy);
         if placements.is_empty() {
             return false;
         }
-        let (position, rotation, scale) = self.resolve_pose(toy);
+        let (position, rotation, scale) = self.resolve_pose(toy, world);
         physics.add_body(net_id, placements);
         physics.set_body_transform(net_id, position, rotation, Some(scale));
         true
     }
 
     /// Adds collision bodies for toys spawned before the physics world arrived.
-    pub fn attach_physics(&mut self, physics: &mut PhysicsWorld) {
+    pub fn attach_physics(&mut self, physics: &mut PhysicsWorld, world: &World) {
         let pending: Vec<u32> = self
             .toys
             .iter()
@@ -860,7 +860,7 @@ impl AdminToys {
             let added = self
                 .toys
                 .get(&net_id)
-                .is_some_and(|toy| self.add_body(physics, net_id, toy));
+                .is_some_and(|toy| self.add_body(physics, net_id, toy, world));
             if added && let Some(toy) = self.toys.get_mut(&net_id) {
                 toy.body = true;
             }
@@ -1040,13 +1040,15 @@ impl AdminToys {
         Some(command)
     }
 
-    /// The toy's world pose: its local pose under its parent's world pose, or its own.
-    pub fn world_pose(&self, net_id: u32) -> Option<(Vec3, [f32; 4], Vec3)> {
+    /// The toy's world pose: its local pose under its parent's world pose, or its own. A parent
+    /// that is not a toy (a door, an elevator chamber, a player) contributes the pose its
+    /// networked object carries in `world`.
+    pub fn world_pose(&self, net_id: u32, world: &World) -> Option<(Vec3, [f32; 4], Vec3)> {
         let toy = self.toys.get(&net_id)?;
-        Some(self.resolve_pose(toy))
+        Some(self.resolve_pose(toy, world))
     }
 
-    fn resolve_pose(&self, toy: &Toy) -> (Vec3, [f32; 4], Vec3) {
+    fn resolve_pose(&self, toy: &Toy, world: &World) -> (Vec3, [f32; 4], Vec3) {
         if toy.parent == 0 {
             return (toy.position, toy.rotation, toy.scale);
         }
@@ -1055,24 +1057,30 @@ impl AdminToys {
         let mut depth = 0;
         let (mut position, mut rotation, mut scale) = (toy.position, toy.rotation, toy.scale);
         while parent != 0 && depth < 32 {
-            let Some(p) = self.toys.get(&parent) else {
-                break;
+            let (p_position, p_rotation, p_scale, next) = match self.toys.get(&parent) {
+                Some(p) => (p.position, p.rotation, p.scale, p.parent),
+                // `ServerParentId` names any NetworkIdentity; a non-toy parent's pose is the
+                // object's own (the map's objects do not move, chambers are posed by elevators).
+                None => match world.get(parent) {
+                    Some(object) => (object.position, object.rotation, object.scale, 0),
+                    None => break,
+                },
             };
-            position = add(p.position, rotate(p.rotation, position));
-            rotation = multiply(p.rotation, rotation);
+            position = add(p_position, rotate(p_rotation, position));
+            rotation = multiply(p_rotation, rotation);
             scale = [
-                scale[0] * p.scale[0],
-                scale[1] * p.scale[1],
-                scale[2] * p.scale[2],
+                scale[0] * p_scale[0],
+                scale[1] * p_scale[1],
+                scale[2] * p_scale[2],
             ];
-            parent = p.parent;
+            parent = next;
             depth += 1;
         }
         (position, rotation, scale)
     }
 
     /// The world point distance checks measure to for one of the toy's colliders.
-    pub fn collider_point(&self, net_id: u32, collider_id: u8) -> Option<Vec3> {
+    pub fn collider_point(&self, net_id: u32, collider_id: u8, world: &World) -> Option<Vec3> {
         let toy = self.toys.get(&net_id)?;
         let template = self.templates.get(&toy.kind)?;
         let collider = template
@@ -1080,13 +1088,19 @@ impl AdminToys {
             .colliders
             .iter()
             .find(|c| c.collider_id == collider_id)?;
-        let (position, rotation, _) = self.resolve_pose(toy);
+        let (position, rotation, _) = self.resolve_pose(toy, world);
         Some(add(position, rotate(rotation, collider.point)))
     }
 
     /// `StandardDistanceVerification.ServerCanInteract`'s distance check.
-    pub fn in_interact_range(&self, net_id: u32, collider_id: u8, feet: Vec3) -> bool {
-        self.collider_point(net_id, collider_id)
+    pub fn in_interact_range(
+        &self,
+        net_id: u32,
+        collider_id: u8,
+        feet: Vec3,
+        world: &World,
+    ) -> bool {
+        self.collider_point(net_id, collider_id, world)
             .is_some_and(|p| sqr_distance(feet, p) <= INTERACT_DISTANCE * INTERACT_DISTANCE)
     }
 
@@ -1267,7 +1281,7 @@ impl AdminToys {
         let (world_pos, world_rot, world_scale) = self
             .toys
             .get(&net_id)
-            .map(|t| self.resolve_pose(t))
+            .map(|t| self.resolve_pose(t, world))
             .unwrap_or((position, rotation, scale));
         if let Some(object) = world.get_mut(net_id) {
             object.position = world_pos;
@@ -1332,7 +1346,9 @@ impl AdminToys {
         now: f64,
     ) -> bool {
         let mut physics = physics;
-        if parent != 0 && (!self.toys.contains_key(&parent) || parent == net_id) {
+        // `ServerParentId` names any NetworkIdentity (a toy, a door, a chamber, a player);
+        // an unknown id or self-parenting is refused.
+        if parent != 0 && (world.get(parent).is_none() || parent == net_id) {
             return false;
         }
         // Reject cycles: the new parent must not descend from this toy.
@@ -1380,7 +1396,7 @@ impl AdminToys {
         let (position, rotation, scale) = self
             .toys
             .get(&net_id)
-            .map(|t| self.resolve_pose(t))
+            .map(|t| self.resolve_pose(t, world))
             .unwrap_or(([0.0; 3], [0.0, 0.0, 0.0, 1.0], [1.0; 3]));
         if let Some(object) = world.get_mut(net_id) {
             object.position = position;
@@ -1422,7 +1438,7 @@ impl AdminToys {
             let Some(toy) = self.toys.get(&net_id) else {
                 continue;
             };
-            let (position, rotation, scale) = self.resolve_pose(toy);
+            let (position, rotation, scale) = self.resolve_pose(toy, world);
             let waypoint = toy.waypoint;
             let body = toy.body;
             if let Some(object) = world.get_mut(net_id) {
@@ -1478,7 +1494,13 @@ impl AdminToys {
     }
 
     /// The nearest shooting target along the ray (its root `BoxCollider`).
-    pub fn raycast_target(&self, origin: Vec3, dir: Vec3, max: f32) -> Option<(u32, f32, Vec3)> {
+    pub fn raycast_target(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        max: f32,
+        world: &World,
+    ) -> Option<(u32, f32, Vec3)> {
         let mut best: Option<(u32, f32)> = None;
         for (&net_id, toy) in &self.toys {
             if toy.target.is_none() {
@@ -1499,7 +1521,7 @@ impl AdminToys {
             if size.iter().all(|v| *v <= 0.0) {
                 continue;
             }
-            let (position, rotation, toy_scale) = self.resolve_pose(toy);
+            let (position, rotation, toy_scale) = self.resolve_pose(toy, world);
             let center = add(position, rotate(rotation, center));
             let half = scale(
                 [
@@ -1539,7 +1561,7 @@ impl AdminToys {
         let Some(target) = toy.target else {
             return false;
         };
-        let (position, rotation, _) = self.resolve_pose(toy);
+        let (position, rotation, _) = self.resolve_pose(toy, world);
         let bulls_eye = add(position, rotate(rotation, target.bulls_eye));
         let distance = sqr_distance(attacker_feet, bulls_eye).sqrt();
         let mut w = NetworkWriter::new();
@@ -1600,6 +1622,7 @@ impl AdminToys {
         request_id: u8,
         target: u32,
         roles: &HashMap<ConnectionId, PlayerRole>,
+        world: &World,
         server: &mut MirrorServer,
         now: f64,
     ) -> bool {
@@ -1625,7 +1648,7 @@ impl AdminToys {
             SearchMessage::invalidate(server, conn, request_id, now);
             return false;
         };
-        let (admin, position) = (toy.admin, self.resolve_pose(toy).0);
+        let (admin, position) = (toy.admin, self.resolve_pose(toy, world).0);
         self.events.push(ToyEvent {
             admin,
             actor: conn,
@@ -1712,7 +1735,7 @@ impl AdminToys {
                 self.searches.remove(&conn);
                 continue;
             };
-            let position = self.resolve_pose(toy).0;
+            let position = self.resolve_pose(toy, world).0;
             let in_range = roles
                 .get(&conn)
                 .is_some_and(|r| sqr_distance(r.position, position) <= SEARCH_DISTANCE_SQR);
@@ -1781,7 +1804,7 @@ impl AdminToys {
         };
         p.kind = primitive_type;
         self.set_var(net_id, "PrimitiveType", json!(primitive_type), world);
-        self.rebuild_body(net_id, physics);
+        self.rebuild_body(net_id, world, physics);
         true
     }
 
@@ -1812,17 +1835,17 @@ impl AdminToys {
         };
         p.flags = flags;
         self.set_var(net_id, "PrimitiveFlags", json!(flags), world);
-        self.rebuild_body(net_id, physics);
+        self.rebuild_body(net_id, world, physics);
         true
     }
 
     /// Re-creates the toy's collision body after its shape or flags changed.
-    fn rebuild_body(&mut self, net_id: u32, physics: Option<&mut PhysicsWorld>) {
+    fn rebuild_body(&mut self, net_id: u32, world: &World, physics: Option<&mut PhysicsWorld>) {
         let Some(toy) = self.toys.get(&net_id) else {
             return;
         };
         let had_body = toy.body;
-        let (position, rotation, scale) = self.resolve_pose(toy);
+        let (position, rotation, scale) = self.resolve_pose(toy, world);
         let Some(physics) = physics else {
             return;
         };
@@ -1968,7 +1991,7 @@ impl AdminToys {
         }
         toy.capybara_collisions = enabled;
         self.set_var(net_id, "CollisionsEnabled", json!(enabled), world);
-        self.rebuild_body(net_id, physics);
+        self.rebuild_body(net_id, world, physics);
         true
     }
 

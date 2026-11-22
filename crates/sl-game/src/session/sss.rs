@@ -1552,7 +1552,7 @@ impl Session {
         let (_, _, field, preset, opacity, _) = Self::spawner_ids(kind);
         let color = self.sss_color(conn, field, preset, opacity);
         let position = self
-            .admin_toy_world_pose(net_id)
+            .admin_toy_world_pose(net_id, world)
             .map(|(p, _, _)| p)
             .unwrap_or([0.0; 3]);
         let (type_name, hint) = match kind {
