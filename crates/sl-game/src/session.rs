@@ -989,6 +989,11 @@ impl Session {
         self.searches.register(world, net_id, template);
     }
 
+    /// The tracked floor pickups (`Searches.pickup_views`), for inspection and tests.
+    pub fn pickup_views(&self, world: &World) -> Vec<crate::pickups::PickupView> {
+        self.searches.pickup_views(world)
+    }
+
     /// `ItemDistributor.SpawnPickup` of a distributed item: a new serial (with the item's
     /// initial state, e.g. a firearm's full magazine), its pickup model at the pose. Needs the
     /// inventories and the pickup templates.
@@ -1193,6 +1198,9 @@ impl Session {
             }
             self.reset_throw(conn, players, world, server, now);
         }
+        // `Inventory.ServerDropItem` → `ServerRemoveItem` → `DestroyItemInstance` runs the held
+        // item's `OnHolstered` on the server before the refresh; stop a transmitting headset first.
+        self.holster_scp1576(conn, serial, players, world, server, now);
         let motion = self.drop_motion(conn, serial, &role, try_throw);
         let id = {
             let Some(inv) = &mut self.inventories else {
@@ -1529,6 +1537,33 @@ impl Session {
             );
         }
         true
+    }
+
+    /// `Inventory.CmdSelectItem` → `ServerSelectItem`: the held item's `OnHolstered` runs on the
+    /// server when the selection changes, so a transmitting headset stops before it is deselected.
+    /// Returns the newly held `(serial, item)`, or `None` when the selection did not change.
+    pub fn on_select_item(
+        &mut self,
+        conn: ConnectionId,
+        payload: &[u8],
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<(u16, i32)> {
+        let mut r = NetworkReader::new(payload);
+        let serial = r.read_u16().ok()?;
+        if r.remaining() != 0 {
+            return None;
+        }
+        if let Some((held, _)) = self.inventories.as_ref().and_then(|inv| inv.current(conn))
+            && held != serial
+        {
+            self.holster_scp1576(conn, held, players, world, server, now);
+        }
+        self.inventories
+            .as_mut()?
+            .select_serial(conn, serial, players, world)
     }
 
     pub fn on_item_state_message(&mut self, conn: ConnectionId, id: u16, payload: &[u8]) -> bool {
@@ -1975,6 +2010,31 @@ impl Session {
                     );
                 }
             }
+        }
+    }
+
+    /// `Scp1576Item.OnHolstered` when a held headset leaves the hands (drop, holster, removal):
+    /// the server runs `ServerStopTransmitting` before the item is destroyed or deselected, so
+    /// the cancel reaches the owner ahead of the inventory refresh that removes the instance.
+    /// The official client's `OnHolstered` calls the server-only `ServerStopTransmitting` with no
+    /// `NetworkServer.active` guard, so a `TargetRefreshItems` that destroys a still transmitting
+    /// instance would throw on the client. Nothing happens unless this serial is held and in use.
+    pub(crate) fn holster_scp1576(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let held = self
+            .inventories
+            .as_ref()
+            .and_then(|inv| inv.current(conn))
+            .is_some_and(|(s, t)| s == serial && t == crate::inventory::item::SCP1576);
+        if held {
+            self.reset_scp1576(conn, players, world, server, now);
         }
     }
 
@@ -3271,6 +3331,11 @@ impl Session {
     ) -> Vec<u32> {
         self.release_primed_grenade(conn, players, world, server, now);
         self.reset_throw(conn, players, world, server, now);
+        // `ServerDropEverything` destroys each held instance (`OnHolstered`); stop a transmitting
+        // headset before its refresh goes out, as on a single drop.
+        if let Some((serial, _)) = self.inventories.as_ref().and_then(|inv| inv.current(conn)) {
+            self.holster_scp1576(conn, serial, players, world, server, now);
+        }
         let Some(inv) = &mut self.inventories else {
             return Vec::new();
         };

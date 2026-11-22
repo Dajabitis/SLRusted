@@ -394,6 +394,17 @@ impl MirrorServer {
         self.broadcast(now, |_| Vec::new());
     }
 
+    /// Like [`Self::flush`], but also sends each ready connection's entity states first. Used by
+    /// tests that drive the clock by hand and need the SyncVar deltas in the same tick.
+    pub fn flush_with_states(
+        &mut self,
+        now: f64,
+        entity_states: impl FnMut(ConnectionId) -> Vec<Message>,
+    ) {
+        self.last_send_time = f64::NEG_INFINITY;
+        self.broadcast(now, entity_states);
+    }
+
     pub fn broadcast(
         &mut self,
         now: f64,

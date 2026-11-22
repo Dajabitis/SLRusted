@@ -542,7 +542,7 @@ fn guard_shoots_class_d() {
     assert!(session.on_autosync(1, &ads_cmd(&[1]), t));
     session.update(&players, &mut world, &mut server, &ready, t);
     assert_eq!(ads_updates(&received(&mut server, t)), vec![Some(speed)]);
-    session.select_inventory_item(1, 0, &players, &mut world);
+    session.select_inventory_item(1, 0, &players, &mut world, &mut server, t);
     t += 0.1;
     session.update(&players, &mut world, &mut server, &ready, t);
     assert_eq!(ads_updates(&received(&mut server, t)), vec![None]);
@@ -550,7 +550,7 @@ fn guard_shoots_class_d() {
         session.on_autosync(1, &ads_cmd(&[1]), t),
         "late input to a holstered item is ignored"
     );
-    session.select_inventory_item(1, serial, &players, &mut world);
+    session.select_inventory_item(1, serial, &players, &mut world, &mut server, t);
     t += 2.0;
     session.update(&players, &mut world, &mut server, &ready, t);
     assert_eq!(ads_updates(&received(&mut server, t)), vec![Some(-speed)]);

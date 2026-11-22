@@ -1591,9 +1591,14 @@ fn run() -> Result<(), Box<dyn Error>> {
                     let own = players.get(conn).is_some_and(|h| h.net_id == call.net_id);
                     if own
                         && !session.has_severed_hands(conn)
-                        && let Some(inventories) = session.inventories_mut()
-                        && let Some((serial, item)) =
-                            inventories.select(conn, &call.payload, &players, &mut world)
+                        && let Some((serial, item)) = session.on_select_item(
+                            conn,
+                            &call.payload,
+                            &players,
+                            &mut world,
+                            &mut driver.mirror,
+                            now,
+                        )
                     {
                         log(format!(
                             "connection {conn} holds item {item} (serial {serial})"

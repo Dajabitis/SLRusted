@@ -289,6 +289,9 @@ impl Session {
                 continue;
             }
             let outputs = self.scp914_outputs(item_type, serial, &outputs);
+            // `UpgradeInventoryItem` removes the held item (`OnHolstered`); stop a transmitting
+            // headset before its refresh, as on a drop.
+            self.holster_scp1576(conn, serial, players, world, server, now);
             let Some(inv) = self.inventories.as_mut() else {
                 return;
             };

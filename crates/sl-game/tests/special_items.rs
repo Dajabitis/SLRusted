@@ -513,7 +513,7 @@ fn scp244_spreads_through_each_open_door_and_leaves_cold_to_decay() {
         .unwrap()
         .0;
     s.session
-        .select_inventory_item(2, firearm, &s.players, &mut s.world);
+        .select_inventory_item(2, firearm, &s.players, &mut s.world, &mut s.server, 0.0);
     assert!(s.session.teleport(1, [4.8, 100.0, 0.0], &mut s.server, 0.0));
     assert!(s.session.teleport(2, [8.8, 100.0, 0.0], &mut s.server, 0.0));
     let jar = s.deploy_jar([4.8, 100.3, 0.0]);

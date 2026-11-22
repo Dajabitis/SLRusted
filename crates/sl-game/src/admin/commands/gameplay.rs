@@ -816,8 +816,14 @@ fn force_equip(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
                 if ctx.session.inventory_current(target) == 0 {
                     false
                 } else {
-                    ctx.session
-                        .select_inventory_item(target, 0, ctx.players, ctx.world);
+                    ctx.session.select_inventory_item(
+                        target,
+                        0,
+                        ctx.players,
+                        ctx.world,
+                        ctx.server,
+                        ctx.now,
+                    );
                     false
                 }
             }
@@ -829,8 +835,14 @@ fn force_equip(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
                     .find(|(_, item_type)| *item_type == item)
                     .map(|(serial, _)| serial);
                 if let Some(serial) = found {
-                    ctx.session
-                        .select_inventory_item(target, serial, ctx.players, ctx.world);
+                    ctx.session.select_inventory_item(
+                        target,
+                        serial,
+                        ctx.players,
+                        ctx.world,
+                        ctx.server,
+                        ctx.now,
+                    );
                     true
                 } else {
                     false
@@ -870,10 +882,14 @@ fn remove_item(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     let mut affected_players = 0;
     for target in t.players {
         for &item in &items {
-            if ctx
-                .session
-                .remove_inventory_item(target, item, ctx.players, ctx.world)
-            {
+            if ctx.session.remove_inventory_item(
+                target,
+                item,
+                ctx.players,
+                ctx.world,
+                ctx.server,
+                ctx.now,
+            ) {
                 let name = ctx
                     .schema
                     .enum_name("ItemType", i64::from(item))

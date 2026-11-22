@@ -255,6 +255,12 @@ that invisibility and the range. Intercom routing uses its own distance and stat
 honours the admin override (`icom`, `intercomtext`) and follows the `Intercom.State` lifecycle.
 Overwatch's per-channel mutes and spatial audio setting are kept per connection. Transmitting drains the radio and provides the talker's position. The SCP-1576
 headset transmits for 30 s after its four-second use and then rests for two minutes per serial.
+Dropping, holstering, removing, dying or changing role with a transmitting headset runs the
+server-side `OnHolstered`/`ServerStopTransmitting` first (broadcast cancel plus the owner cooldown
+and a cleared `CurItem`), so the inventory refresh that removes the instance never reaches the
+client while its stopwatch is still running — the official client would otherwise throw from
+`Scp1576Item.ServerStopTransmitting` and disconnect. The dropped headset spawns a pickup with its
+serial preserved and can be picked up again.
 Flashlight/lantern toggles are authorized against the held serial, broadcast and included in
 late-join snapshots. Coin flips use a server-selected result and a 0.6 s cooldown.
 `CmdConfirmAcquisition` is handled: after the client creates its item instances from

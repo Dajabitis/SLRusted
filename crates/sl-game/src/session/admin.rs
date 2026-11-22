@@ -304,26 +304,38 @@ impl Session {
     }
 
     /// `Inventory.ServerSelectItem` for `forceequip`.
+    #[allow(clippy::too_many_arguments)]
     pub fn select_inventory_item(
         &mut self,
         conn: ConnectionId,
         serial: u16,
         players: &Players,
         world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
     ) {
-        if let Some(inv) = self.inventories.as_mut() {
-            inv.select(conn, &serial.to_le_bytes(), players, world);
-        }
+        let mut payload = NetworkWriter::new();
+        payload.write_u16(serial);
+        self.on_select_item(conn, payload.as_bytes(), players, world, server, now);
     }
 
     /// `RemoveItemCommand.RemoveItem`.
+    #[allow(clippy::too_many_arguments)]
     pub fn remove_inventory_item(
         &mut self,
         conn: ConnectionId,
         item_type: i32,
         players: &Players,
         world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
     ) -> bool {
+        // `ServerRemoveItem` runs the held item's `OnHolstered`; stop a transmitting headset first.
+        if let Some((serial, held)) = self.inventories.as_ref().and_then(|inv| inv.current(conn))
+            && held == item_type
+        {
+            self.holster_scp1576(conn, serial, players, world, server, now);
+        }
         self.inventories
             .as_mut()
             .is_some_and(|inv| inv.remove_item(conn, item_type, players, world))
@@ -401,6 +413,7 @@ impl Session {
             return false;
         }
         self.reset_medicine(conn, players, world, server, now);
+        self.reset_scp1576(conn, players, world, server, now);
         self.reset_throw(conn, players, world, server, now);
         if let Some(inv) = &mut self.inventories {
             inv.clear(conn, players, world, server, now);
