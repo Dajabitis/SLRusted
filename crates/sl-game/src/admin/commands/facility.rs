@@ -801,7 +801,7 @@ fn lobby_lock(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
 }
 
 /// `TimeSpan.ToString("hh\:mm\:ss\.fff")`.
-fn format_round_time(seconds: f64) -> String {
+pub(crate) fn format_round_time(seconds: f64) -> String {
     let ms = (seconds * 1000.0).floor() as u64;
     format!(
         "{:02}:{:02}:{:02}.{:03}",

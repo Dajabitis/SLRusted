@@ -141,6 +141,22 @@ impl Schema {
             .map(|v| v.name.as_str())
     }
 
+    /// Every value of an enum, in declaration order (`Enum.GetValues`); empty when unknown.
+    /// Unity's `LightType` declares both the obsolete `Area` and its replacement `Rectangle` at
+    /// the same value, and `Enum.GetValues` returns both.
+    pub fn enum_values(&self, enum_name: &str) -> Vec<(i64, &str)> {
+        self.enums
+            .iter()
+            .find(|e| e.name == enum_name || e.name.ends_with(&format!(".{enum_name}")))
+            .map(|e| {
+                e.values
+                    .iter()
+                    .map(|v| (v.value, v.name.as_str()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub fn behaviour(&self, name: &str) -> Option<&Behaviour> {
         self.behaviours.iter().find(|b| b.name == name)
     }

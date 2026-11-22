@@ -123,6 +123,7 @@ mod scp330;
 mod scp914;
 mod scp_throwables;
 pub mod spectating;
+pub mod sss;
 mod tesla;
 mod warhead;
 pub mod workstations;
@@ -253,6 +254,10 @@ pub struct Session {
     pub(crate) searches: crate::pickups::Searches,
     /// The admin toys (`spawntoy`): their prefabs, searches and target damage reports.
     pub(crate) admin_toys: crate::admin_toys::AdminToys,
+    /// `ServerSpecificSettingsSync`: the server settings tab and its implementation examples.
+    pub(crate) sss: sss::Sss,
+    /// The RA permissions of every connection, refreshed by the main loop for the SSS examples.
+    pub(crate) sss_permission_cache: HashMap<ConnectionId, u64>,
     candy: scp330::State,
     cold: HashMap<ConnectionId, scp244::Cold>,
     fog_layout: crate::scp244::transfer::Layout,
@@ -422,6 +427,8 @@ impl Session {
             inventories: None,
             searches: crate::pickups::Searches::with_schema(schema.clone()),
             admin_toys: crate::admin_toys::AdminToys::with_schema(schema),
+            sss: sss::Sss::default(),
+            sss_permission_cache: HashMap::new(),
             candy: Default::default(),
             cold: HashMap::new(),
             fog_layout: Default::default(),
@@ -2512,6 +2519,7 @@ impl Session {
         self.disarming.forget(conn);
         self.searches.forget(conn);
         self.admin_toys.forget(conn);
+        self.sss_forget(conn);
         self.reset_candy(conn);
         self.cold.remove(&conn);
         self.forget_visor(conn);
@@ -3152,6 +3160,7 @@ impl Session {
             );
         }
         self.admin_toys.update(&self.roles, world, server, now);
+        self.sss_update(players, world, server, now, simulation_dt as f32);
         for net_id in self.searches.take_collected_pickups() {
             self.lockers.forget_pickup_in_world(world, net_id);
         }
@@ -3433,6 +3442,7 @@ impl Session {
         self.disarming.release(conn);
         self.searches.cancel(conn, world, server, now);
         self.admin_toys.cancel(conn, world, server, now);
+        self.sss_on_role_changed(conn);
         self.reset_candy(conn);
         self.reset_visor(conn, server, now);
         self.reset_cold(conn, players, server, now);

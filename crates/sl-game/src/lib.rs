@@ -58,6 +58,7 @@ pub mod scp914;
 pub mod scp_spawner;
 pub mod session;
 pub mod spawnpoints;
+pub mod sss;
 pub mod stats;
 pub mod subroutines;
 pub mod tesla;
