@@ -127,6 +127,10 @@ fn destroy_toy(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
 /// `SSSExampleCommand`: list, activate by index, or `stop`.
 fn sss_example(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     if let Err(e) = ctx.check_permission(sender, perm::PERMISSIONS_MANAGEMENT) {
+        ctx.log(format!(
+            "sssexample by {}: denied (PermissionsManagement)",
+            ctx.log_name(sender)
+        ));
         return (false, e);
     }
     let Some(first) = args.first().copied() else {
@@ -138,17 +142,23 @@ fn sss_example(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
             .push_str("\n\nUse 'stop' as argument to deactivate current implementation example.");
         return (true, response);
     };
-    if first.eq_ignore_ascii_case("stop") {
-        return ctx
-            .session
-            .sss_deactivate(ctx.players, ctx.world, ctx.server, ctx.now);
-    }
-    let Ok(index) = first.parse::<usize>() else {
-        return (
-            false,
-            "Invalid argument. Provide a number or 'stop' to deactivate current implementation example. Provide no arguments to list available examples.".to_owned(),
-        );
+    let outcome = if first.eq_ignore_ascii_case("stop") {
+        ctx.session
+            .sss_deactivate(ctx.players, ctx.world, ctx.server, ctx.now)
+    } else {
+        let Ok(index) = first.parse::<usize>() else {
+            return (
+                false,
+                "Invalid argument. Provide a number or 'stop' to deactivate current implementation example. Provide no arguments to list available examples.".to_owned(),
+            );
+        };
+        ctx.session
+            .sss_activate(index, ctx.players, ctx.server, ctx.now)
     };
-    ctx.session
-        .sss_activate(index, ctx.players, ctx.server, ctx.now)
+    ctx.log(format!(
+        "sssexample {first} by {}: {}",
+        ctx.log_name(sender),
+        if outcome.0 { "ok" } else { "refused" }
+    ));
+    outcome
 }

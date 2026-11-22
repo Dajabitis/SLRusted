@@ -1375,6 +1375,10 @@ fn run() -> Result<(), Box<dyn Error>> {
                         &mut driver.mirror,
                         now,
                     ) {
+                        log(format!(
+                            "connection {conn}: malformed SSSClientResponse ({} bytes), disconnecting",
+                            payload.len()
+                        ));
                         driver.mirror.disconnect(conn);
                     }
                 }
@@ -1382,6 +1386,10 @@ fn run() -> Result<(), Box<dyn Error>> {
                     if id == message_id(sl_game::sss::STATUS_REPORT) =>
                 {
                     if !session.sss_on_status(conn, &payload) {
+                        log(format!(
+                            "connection {conn}: malformed SSSUserStatusReport ({} bytes), disconnecting",
+                            payload.len()
+                        ));
                         driver.mirror.disconnect(conn);
                     }
                 }

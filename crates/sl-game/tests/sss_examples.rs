@@ -250,6 +250,257 @@ fn pack_ids(payload: &[u8]) -> Vec<(u8, i32)> {
 }
 
 #[test]
+fn acquisition_responses_keep_the_client_connected() {
+    // Regression: `sssexample 4` disconnected the official client with "General Error".
+    // `ClientProcessPackMsg` answers every AcquisitionAndChange setting right after the pack;
+    // the server-only plaintext's value is NULL (`ApplyDefaultValues`: IsServerOnly ?
+    // DefaultText : "", and DefaultText is null) — `WriteString(null)` is a legal value the
+    // original `ValidateInputText` maps to "". The server must not disconnect on it.
+    let Some(mut f) = fixture() else { return };
+    assert!(f.activate(4, 1.0).0);
+    let packs = f.raw(1, ENTRIES_PACK, 1.0);
+    assert_eq!(packs.len(), 1);
+
+    // Replay the client's acquisition responses for every setting that reports a value,
+    // exactly as the entries initialize (server-only plaintext = null, sliders = default,
+    // dropdowns = default index, two-buttons = default side, keybinds = released).
+    let mut r = NetworkReader::new(&packs[0]);
+    let _version = r.read_i32().unwrap();
+    let count = r.read_u8().unwrap();
+    let mut now = 2.0;
+    for _ in 0..count {
+        let type_code = r.read_u8().unwrap();
+        let id = r.read_i32().unwrap();
+        let _label = r.read_string().unwrap();
+        let _hint = r.read_string().unwrap();
+        let _collection = r.read_u8().unwrap();
+        let server_only = r.read_bool().unwrap();
+        let value: Option<Vec<u8>> = match type_code {
+            0 => {
+                r.read_bool().unwrap();
+                None // GroupHeader: ResponseMode.None
+            }
+            1 => {
+                r.read_bool().unwrap();
+                r.read_bool().unwrap();
+                r.read_i32().unwrap();
+                Some(vec![0]) // keybind released
+            }
+            2 => {
+                let default_index = r.read_u8().unwrap();
+                r.read_u8().unwrap();
+                let options = r.read_u8().unwrap();
+                for _ in 0..options {
+                    r.read_string().unwrap();
+                }
+                Some(vec![default_index])
+            }
+            3 => {
+                r.read_string().unwrap();
+                r.read_string().unwrap();
+                let default_is_b = r.read_bool().unwrap();
+                Some(vec![u8::from(default_is_b)])
+            }
+            4 => {
+                let default = r.read_f32().unwrap();
+                r.read_f32().unwrap();
+                r.read_f32().unwrap();
+                r.read_bool().unwrap();
+                r.read_string().unwrap();
+                r.read_string().unwrap();
+                let mut w = NetworkWriter::new();
+                w.write_f32(default).write_bool(false);
+                Some(w.into_bytes())
+            }
+            5 => {
+                let default_text = r.read_string().unwrap();
+                r.read_string().unwrap();
+                r.read_u16().unwrap();
+                r.read_u8().unwrap();
+                // `SyncInputText = IsServerOnly ? DefaultText : string.Empty`; the spawner's
+                // custom colour field is server-only with a null DefaultText.
+                let text = if server_only {
+                    default_text
+                } else {
+                    Some(String::new())
+                };
+                let mut w = NetworkWriter::new();
+                w.write_string(text.as_deref());
+                Some(w.into_bytes())
+            }
+            6 => {
+                r.read_f32().unwrap();
+                r.read_string().unwrap();
+                None // Button: ChangeOnly, no acquisition response
+            }
+            7 => {
+                r.read_u8().unwrap();
+                r.read_i32().unwrap();
+                None // TextArea: ResponseMode.None
+            }
+            other => panic!("unknown type code {other}"),
+        };
+        if let Some(value) = value {
+            now += 0.01;
+            assert!(
+                f.respond(1, type_code, id, &value, now),
+                "acquisition response for setting {id} (type {type_code}) disconnected the client"
+            );
+        }
+    }
+    assert_eq!(r.remaining(), 0);
+    // The light spawner has the same null server-only plaintext.
+    assert!(
+        f.session
+            .sss_deactivate(&f.players, &mut f.world, &mut f.server, now)
+            .0
+    );
+    assert!(f.activate(5, now + 1.0).0);
+    let mut null_text = NetworkWriter::new();
+    null_text.write_string(None);
+    assert!(
+        f.respond(1, 5, 3, null_text.as_bytes(), now + 2.0),
+        "the light spawner's null custom colour disconnected the client"
+    );
+}
+
+#[test]
+fn all_six_examples_survive_the_client_acquisition_round() {
+    // Every example's pack is answered by the client's automatic acquisition responses
+    // (`ClientProcessPackMsg`). None of them may disconnect the client, and the packs must
+    // deserialize fully (no trailing bytes, no unknown type codes).
+    let Some(mut f) = fixture() else { return };
+    let mut now = 1.0;
+    for index in 0..6 {
+        assert!(f.activate(index, now).0, "example {index}");
+        // Examples 0-3 broadcast to everyone; 4-5 only to the FacilityManagement holder.
+        let recipients: &[ConnectionId] = if index >= 4 { &[1] } else { &[1, 2] };
+        let mut first_pack = None;
+        for &conn in recipients {
+            let packs = f.raw(conn, ENTRIES_PACK, now);
+            assert!(!packs.is_empty(), "example {index} sent no pack to {conn}");
+            for pack in &packs {
+                let ids = pack_ids(pack); // asserts full consumption
+                assert!(!ids.is_empty(), "example {index} pack is empty");
+                // Unique setting ids (the client keys its entries by id).
+                let mut seen = std::collections::HashSet::new();
+                for (_, id) in &ids {
+                    assert!(
+                        seen.insert(*id),
+                        "example {index} duplicates setting id {id}"
+                    );
+                }
+            }
+            if conn == 1 {
+                first_pack = packs.first().cloned();
+            }
+        }
+        // Answer every acquisition setting of the first pack as the client would.
+        if let Some(pack) = first_pack {
+            now = acquisition_round(&mut f, &pack, now);
+        }
+        assert!(
+            f.session
+                .sss_deactivate(&f.players, &mut f.world, &mut f.server, now)
+                .0
+        );
+        now += 1.0;
+        // Drain every queued pack (the deactivation's empty one, and any page pack the
+        // acquisition round triggered) so none is mistaken for the next activation's.
+        for &conn in recipients {
+            let _ = f.raw(conn, ENTRIES_PACK, now);
+        }
+    }
+}
+
+/// Replay the client's acquisition responses for one pack; returns the advanced clock.
+fn acquisition_round(f: &mut Fixture, pack: &[u8], mut now: f64) -> f64 {
+    let mut r = NetworkReader::new(pack);
+    let _version = r.read_i32().unwrap();
+    let count = r.read_u8().unwrap();
+    for _ in 0..count {
+        let type_code = r.read_u8().unwrap();
+        let id = r.read_i32().unwrap();
+        let _label = r.read_string().unwrap();
+        let _hint = r.read_string().unwrap();
+        let _collection = r.read_u8().unwrap();
+        let server_only = r.read_bool().unwrap();
+        let value: Option<Vec<u8>> = match type_code {
+            0 => {
+                r.read_bool().unwrap();
+                None
+            }
+            1 => {
+                r.read_bool().unwrap();
+                r.read_bool().unwrap();
+                r.read_i32().unwrap();
+                Some(vec![0])
+            }
+            2 => {
+                let default_index = r.read_u8().unwrap();
+                r.read_u8().unwrap();
+                let options = r.read_u8().unwrap();
+                for _ in 0..options {
+                    r.read_string().unwrap();
+                }
+                Some(vec![default_index])
+            }
+            3 => {
+                r.read_string().unwrap();
+                r.read_string().unwrap();
+                let default_is_b = r.read_bool().unwrap();
+                Some(vec![u8::from(default_is_b)])
+            }
+            4 => {
+                let default = r.read_f32().unwrap();
+                r.read_f32().unwrap();
+                r.read_f32().unwrap();
+                r.read_bool().unwrap();
+                r.read_string().unwrap();
+                r.read_string().unwrap();
+                let mut w = NetworkWriter::new();
+                w.write_f32(default).write_bool(false);
+                Some(w.into_bytes())
+            }
+            5 => {
+                let default_text = r.read_string().unwrap();
+                r.read_string().unwrap();
+                r.read_u16().unwrap();
+                r.read_u8().unwrap();
+                let text = if server_only {
+                    default_text
+                } else {
+                    Some(String::new())
+                };
+                let mut w = NetworkWriter::new();
+                w.write_string(text.as_deref());
+                Some(w.into_bytes())
+            }
+            6 => {
+                r.read_f32().unwrap();
+                r.read_string().unwrap();
+                None
+            }
+            7 => {
+                r.read_u8().unwrap();
+                r.read_i32().unwrap();
+                None
+            }
+            other => panic!("unknown type code {other}"),
+        };
+        if let Some(value) = value {
+            now += 0.01;
+            assert!(
+                f.respond(1, type_code, id, &value, now),
+                "acquisition response for setting {id} (type {type_code}) disconnected the client"
+            );
+        }
+    }
+    assert_eq!(r.remaining(), 0);
+    now
+}
+
+#[test]
 fn primitive_spawner_spawns_edits_and_destroys_toys() {
     let Some(mut f) = fixture() else { return };
     let (ok, response) = f.activate(4, 1.0);
@@ -586,4 +837,112 @@ fn text_area_scanner_lists_humans_with_distances() {
         p.read_string().unwrap().unwrap(),
         "Your current role is not supported."
     );
+}
+
+#[test]
+fn reconnect_while_an_example_is_active_follows_the_join_filter() {
+    // `SendOnJoinFilter` is null by default (send) and false while a spawner example is active.
+    // A reconnecting player gets the pack only when the filter allows it; the values of the
+    // previous connection are gone (`ReferenceHub.OnPlayerRemoved`).
+    let Some(mut f) = fixture() else { return };
+    // No example: the join pack is the (empty) defined settings.
+    f.session.sss_on_authenticated(1, &mut f.server, 1.0);
+    let packs = f.raw(1, ENTRIES_PACK, 1.0);
+    assert_eq!(packs.len(), 1);
+    assert!(pack_ids(&packs[0]).is_empty());
+
+    // A non-spawner example: joiners get its settings.
+    assert!(f.activate(2, 2.0).0);
+    let _ = f.raw(1, ENTRIES_PACK, 2.5);
+    f.session.sss_on_authenticated(1, &mut f.server, 3.0);
+    let packs = f.raw(1, ENTRIES_PACK, 3.0);
+    assert_eq!(packs.len(), 1);
+    assert!(!pack_ids(&packs[0]).is_empty());
+
+    // A spawner example: joiners get nothing until they are sent the pack by an action.
+    assert!(
+        f.session
+            .sss_deactivate(&f.players, &mut f.world, &mut f.server, 4.0)
+            .0
+    );
+    let _ = f.raw(1, ENTRIES_PACK, 4.5);
+    assert!(f.activate(4, 5.0).0);
+    let _ = f.raw(1, ENTRIES_PACK, 5.5);
+    f.session.sss_on_authenticated(1, &mut f.server, 6.0);
+    assert!(f.raw(1, ENTRIES_PACK, 6.0).is_empty());
+
+    // The reconnecting player's old values are dropped: a fresh acquisition round works.
+    f.session
+        .on_disconnected(1, f.players.get(1).map(|h| h.net_id));
+    f.session.on_player_added(1);
+    let pack = {
+        // Re-activate to resend the pack to the permitted player (as a reconnect would not,
+        // the pack is obtained here by toggling the example off and on).
+        assert!(
+            f.session
+                .sss_deactivate(&f.players, &mut f.world, &mut f.server, 7.0)
+                .0
+        );
+        let _ = f.raw(1, ENTRIES_PACK, 7.5);
+        assert!(f.activate(4, 8.0).0);
+        f.raw(1, ENTRIES_PACK, 8.0).remove(0)
+    };
+    let _ = acquisition_round(&mut f, &pack, 9.0);
+}
+
+#[test]
+fn sss_packs_do_not_corrupt_the_object_stream() {
+    // SSS messages share the reliable channel with Spawn/EntityState. A Cyrillic text toy and
+    // an SSS pack with Cyrillic labels must both arrive intact and in order.
+    let Some(mut f) = fixture() else { return };
+    // Spawn a text toy with Cyrillic content (a normal Spawn message).
+    let toy = f
+        .session
+        .spawn_admin_toy(
+            1,
+            sl_game::admin_toys::ToyKind::Text,
+            &["Text", "Привет", "мир"],
+            &mut f.world,
+            &mut f.server,
+            1.0,
+        )
+        .unwrap();
+    // Activate the fields demo (its labels are ASCII) and the scanner (Cyrillic role names in
+    // the update). The pack and the spawn must both be decodable.
+    assert!(f.activate(2, 2.0).0);
+    f.drain(2.0);
+    let queue = f.inbox.get(&1).cloned().unwrap_or_default();
+    let spawn = queue
+        .iter()
+        .rev()
+        .find(|(id, _)| *id == message_id(mirror_proto::messages::names::SPAWN))
+        .expect("the text toy spawn");
+    let decoded = mirror_proto::Message::decode(&mirror_proto::pack(spawn.0, &spawn.1))
+        .unwrap()
+        .unwrap();
+    let mirror_proto::Message::Spawn(s) = decoded else {
+        panic!("expected a spawn");
+    };
+    // The player objects spawned first; the toy is the last spawn in the queue.
+    assert_eq!(s.asset_id, 162530276, "the text toy prefab");
+    let _ = toy;
+    let pack = queue
+        .iter()
+        .find(|(id, _)| *id == message_id(ENTRIES_PACK))
+        .expect("the SSS pack");
+    assert!(!pack_ids(&pack.1).is_empty());
+    // The scanner's Cyrillic output is a valid UTF-8 update message.
+    let scan_button = stable_hash("Scan for players");
+    assert!(f.press(1, scan_button, 3.0));
+    let updates = f.raw(1, UPDATE_MESSAGE, 3.0);
+    assert_eq!(updates.len(), 1);
+    let mut r = NetworkReader::new(&updates[0]);
+    let _id = r.read_i32().unwrap();
+    let _type = r.read_u8().unwrap();
+    let len = r.read_i32().unwrap() as usize;
+    let payload = r.read_bytes(len).unwrap();
+    let mut p = NetworkReader::new(payload);
+    p.read_bool().unwrap();
+    let label = p.read_string().unwrap().unwrap();
+    assert!(label.contains("ClassD"), "{label}");
 }
