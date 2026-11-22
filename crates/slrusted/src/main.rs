@@ -1793,6 +1793,12 @@ fn run() -> Result<(), Box<dyn Error>> {
             if now >= at {
                 seed = round_seed(&config);
                 log(format!("reloading Facility, map seed {seed}"));
+                // RoundRestart.ChangeLevel destroys every admin toy with the scene; remove
+                // their collision bodies before the old world goes away.
+                let toys = session.clear_admin_toys(&mut world, &mut driver.mirror, now);
+                if toys > 0 {
+                    log(format!("round restart removed {toys} admin toys"));
+                }
                 world.clear_scene();
                 auth.clear_scene();
                 roles.clear();
