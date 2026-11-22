@@ -403,6 +403,7 @@ Remote Admin commands: `ban`, `offlineban` (`oban`), `unban`, `mute`, `unmute`, 
 (`blood`, `bulletholes`, `corpses`, `items`), `playerinventory` (`pinv`), `forceequip`,
 `removeitem`, `pocketdimension` (`pd`), `broadcast`, `playerbroadcast`, `clearbroadcasts`,
 `open`, `close`, `lock`, `unlock`, `doorslist`, `doortp`, `spawntoy`, `destroytoy`,
+`sssimplementationexample` (`sssexample`),
 `addcandy` (`candy`, `trickortreat`),
 `wave spawn`, `help`, `players`, `perm`, `hidetag`, `showtag`, `globaltag`, `nextround`,
 `restartnextround`, `stopnextround` (with a redirect port), `softrestart`, `quit`, `uptime`,
@@ -414,10 +415,19 @@ Game console (`.` in the client): `help`, `groups`, `hidetag`, `showtag`, `globa
 
 `spawntoy list` lists the available toys. Use `spawntoy <type> [args]` in the Remote Admin
 panel to place one and `destroytoy <netId>` to remove it. Both commands require Facility
-Management. The server handles shooting-target buttons and hit reports, invisible interactions
-and timed searches, and waypoint-relative positions. Regenerate `data/world/identities.json`
-and `data/world/mapgen.json` with the asset extractor's `identities` and `colliders` modes for
-the toy prefab settings and SCP-079 camera IDs.
+Management. All 15 `AdminToyBase` prefabs spawn with their original asset ids, initial state and
+poses; the server keeps their collision bodies (primitives block players even while invisible,
+capybaras and targets use the extracted prefab colliders, the invisible interactable sits on a
+layer players pass through), handles shooting-target buttons and hit reports, invisible
+interactions and timed searches, waypoint-relative positions, parenting to any networked object
+(`RpcChangeParent`), and speaker playback as Opus `AudioMessage` frames. Toy parameters are
+editable through the server-specific settings examples: `sssimplementationexample`
+(`sssexample`, permission Permissions Management) activates one of the six vanilla examples,
+including the Primitive Spawner and Light Spawner tabs that spawn, edit and destroy toys per
+user. Round restart removes every toy and its body. Regenerate `data/world/identities.json`,
+`data/world/colliders.json` and `data/world/mapgen.json` with the asset extractor, and
+`data/schema/schema.json` with schema-extract (it now also reads the Unity engine enums), for
+the toy prefab settings, colliders, primitive meshes and SCP-079 camera IDs.
 
 Password login: set `override_password` in `config_remoteadmin.txt` (at least 8 characters,
 mixed case, with a digit or symbol, as the game requires; the console says why a password is
@@ -431,8 +441,7 @@ Under LocalAdmin the server talks the TcpConsole protocol (`-console<port>`, `-p
 `-heartbeat`, `-appdatapath`), so `LocalAdmin.exe` can start it in place of `SCPSL.exe`.
 
 Not yet: the CASSIE word list and custom announcements, effects, disarm/release, destroying and
-repairing doors, lockdown, elevators, `raconfig`, dummies, server-side collision for decorative
-toys, SpeakerToy playback, and SCP-079 control of toy cameras,
+repairing doors, lockdown, elevators, `raconfig`, dummies, and SCP-079 control of toy cameras,
 loadouts (`giveloadout`) and custom keycards, `enkey`, `rcon`, `wave list/set/pause/debug` and
 forced wave spawns, the Query server (protocol in `sl-console`, not wired to commands), global
 badges and bans, config sharing, and the game's `config_gameplay.txt` (settings are in
