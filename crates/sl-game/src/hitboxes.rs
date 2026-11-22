@@ -100,6 +100,7 @@ impl ModelHitboxes {
             terrains: Vec::new(),
             prefabs,
             connector_walls: HashMap::new(),
+            primitive_meshes: HashMap::new(),
         };
         let mut builder = WorldBuilder::new(&file);
         for &index in kinds.keys() {

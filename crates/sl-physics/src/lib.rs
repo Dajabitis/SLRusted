@@ -675,7 +675,7 @@ impl PhysicsWorld {
         if let Some(&m) = self.shared_data_meshes.get(&index) {
             return Some(m);
         }
-        let mesh = data::mesh_from_data(data.meshes.get(index)?) .ok()?;
+        let mesh = data::mesh_from_data(data.meshes.get(index)?).ok()?;
         let m = self.add_mesh(mesh);
         self.shared_data_meshes.insert(index, m);
         Some(m)

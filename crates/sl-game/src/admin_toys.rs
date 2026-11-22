@@ -9,16 +9,18 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use mirror_proto::{NetworkWriter, RemoteCall, function_hash};
+use mirror_proto::component::ListChange;
+use mirror_proto::{NetworkWriter, RemoteCall, function_hash, message_id, pack};
 use serde_json::{Value, json};
 use sl_net::server::RELIABLE;
 use sl_net::world::{HOST_CONNECTION, NetObject, World};
 use sl_net::{ConnectionId, MirrorServer};
-use sl_physics::{Filter, PhysicsWorld};
+use sl_physics::data::ColliderFile;
+use sl_physics::{Filter, PhysicsWorld, Placement, Shape};
 use sl_proto::{ObjectTemplate, Schema, Templates};
 
 use crate::damage::{Attacker, DamageHandler, Hitbox, Kind};
-use crate::geometry::{Vec3, add, conjugate, euler, rotate, scale, sqr_distance};
+use crate::geometry::{Vec3, add, conjugate, euler, multiply, rotate, scale, sqr_distance};
 use crate::objects::{ObjectError, instantiate, set_sync_var};
 use crate::pickups::SearchMessage;
 use crate::players::Players;
@@ -36,6 +38,15 @@ const RPC_SEND_INFO: &str =
     "System.Void AdminToys.ShootingTarget::RpcSendInfo(System.Int32,System.Int32)";
 /// `AdminToys.ShootingTarget::TargetRpcReceiveData(...)`.
 const TARGET_RPC_RECEIVE_DATA: &str = "System.Void AdminToys.ShootingTarget::TargetRpcReceiveData(Mirror.NetworkConnection,System.Single,System.Single,UnityEngine.Vector3,PlayerStatsSystem.DamageHandlerBase)";
+/// `AdminToys.AdminToyBase::RpcChangeParent(System.UInt32)`.
+const RPC_CHANGE_PARENT: &str =
+    "System.Void AdminToys.AdminToyBase::RpcChangeParent(System.UInt32)";
+/// `VoiceChat.Networking.AudioMessage`: the speaker playback's Opus frames.
+pub const AUDIO_MESSAGE: &str = "VoiceChat.Networking.AudioMessage";
+/// `AudioMessageReadersWriters.ReceiveArray`.
+const MAX_AUDIO_FRAME: usize = 512;
+/// `AdminToyBase.SmoothingMultiplier`.
+const SMOOTHING_MULTIPLIER: f32 = 0.3;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ToyError {
@@ -221,13 +232,44 @@ struct Toy {
     /// The connection that spawned it (its `SpawnerFootprint` and the console it writes to).
     admin: ConnectionId,
     component: usize,
+    /// The local pose (`AdminToyBase.Position/Rotation/Scale`); world pose when unparented.
     position: Vec3,
     rotation: [f32; 4],
+    scale: Vec3,
+    /// `AdminToyBase.MovementSmoothing`.
+    smoothing: u8,
+    /// `AdminToyBase.IsStatic`.
+    is_static: bool,
+    /// The parent's net id (`AdminToyBase._clientParentId`'s server side), 0 for none.
+    parent: u32,
     /// `WaypointToy._waypointId`.
     waypoint: Option<u8>,
+    /// `WaypointToy.Priority`.
+    waypoint_priority: f32,
+    /// `WaypointToy.BoundsSize`.
+    waypoint_size: Vec3,
     /// `InvisibleInteractableToy.InteractionDuration`/`IsLocked`.
     searchable: Option<Searchable>,
+    /// `InvisibleInteractableToy.Shape`.
+    searchable_shape: i32,
     target: Option<Target>,
+    /// `PrimitiveObjectToy` state: the type and flags, for the collision body.
+    primitive: Option<Primitive>,
+    /// `CapybaraToy.CollisionsEnabled`.
+    capybara_collisions: bool,
+    /// `SpeakerToy.ControllerId`.
+    controller_id: u8,
+    /// Whether a collision body exists in the physics world for this toy.
+    body: bool,
+}
+
+/// `PrimitiveObjectToy`'s replicated shape state.
+#[derive(Clone, Copy)]
+struct Primitive {
+    /// `PrimitiveType` (Unity's enum value).
+    kind: i32,
+    /// `PrimitiveFlags`.
+    flags: u8,
 }
 
 #[derive(Clone, Copy)]
@@ -311,6 +353,10 @@ pub struct AdminToys {
     events: Vec<ToyEvent>,
     /// `Scp079InteractableBase.InstancesCount`, including the map's cameras and speakers.
     camera_ids: Option<u16>,
+    /// The extracted collision geometry (`world/colliders.json`), for the toys' bodies.
+    colliders: Option<Arc<ColliderFile>>,
+    /// Toys whose local pose changed and need their world pose recomputed (parent moved).
+    dirty_pose: Vec<u32>,
 }
 
 impl AdminToys {
@@ -323,6 +369,11 @@ impl AdminToys {
 
     pub fn set_camera_map_count(&mut self, count: Option<u16>) {
         self.camera_ids = count;
+    }
+
+    /// The extracted collision geometry, for the toys' server-side bodies.
+    pub fn set_colliders(&mut self, colliders: Option<Arc<ColliderFile>>) {
+        self.colliders = colliders;
     }
 
     /// Resolve the toy prefabs against the extracted identities; returns how many were found and
@@ -429,7 +480,7 @@ impl AdminToys {
         admin: ConnectionId,
         args: &[&str],
         pose: Pose,
-        physics: Option<&PhysicsWorld>,
+        physics: Option<&mut PhysicsWorld>,
         world: &mut World,
         waypoints: &mut Waypoints,
         server: &mut MirrorServer,
@@ -443,7 +494,12 @@ impl AdminToys {
 
         let mut toy_scale = [1.0f32; 3];
         let mut searchable = None;
+        let mut searchable_shape = 0;
         let mut target = None;
+        let mut primitive = None;
+        let mut capybara_collisions = true;
+        let mut waypoint_priority = 0.0;
+        let mut waypoint_size = [MAX_BOUNDS; 3];
         let (position, rotation) = match kind {
             ToyKind::PrimitiveObject => {
                 let factor = parse_number(args.get(3).copied()).unwrap_or(1.0);
@@ -471,7 +527,7 @@ impl AdminToys {
             ToyKind::LightSource | ToyKind::Speaker => (pose.camera, [0.0, 0.0, 0.0, 1.0]),
             ToyKind::Capybara => {
                 let position = if pose.fpc {
-                    down_raycast(pose.feet, physics).unwrap_or(pose.feet)
+                    down_raycast(pose.feet, physics.as_deref()).unwrap_or(pose.feet)
                 } else {
                     pose.feet
                 };
@@ -482,7 +538,7 @@ impl AdminToys {
             ToyKind::SportTarget | ToyKind::DboyTarget | ToyKind::BinaryTarget => {
                 let forward = rotate(euler(0.0, pose.yaw, 0.0), [0.0, 0.0, 1.0]);
                 let origin = add(pose.feet, scale(forward, -1.0));
-                match down_raycast(origin, physics) {
+                match down_raycast(origin, physics.as_deref()) {
                     Some(position) => {
                         let snapped = ((pose.yaw + 90.0) / 10.0).round_ties_even() * 10.0;
                         (position, euler(0.0, snapped, 0.0))
@@ -527,19 +583,24 @@ impl AdminToys {
         let mut waypoint = None;
         match kind {
             ToyKind::PrimitiveObject => {
-                let primitive = parse_enum(args.get(1).copied(), &PRIMITIVE_TYPES).unwrap_or(0);
+                let primitive_type =
+                    parse_enum(args.get(1).copied(), &PRIMITIVE_TYPES).unwrap_or(0);
                 let color = args
                     .get(2)
                     .and_then(|t| parse_html_color(t))
                     .unwrap_or([0.5, 0.5, 0.5, 1.0]);
                 let flags = args.get(4).copied().and_then(parse_flags).unwrap_or(255);
+                primitive = Some(Primitive {
+                    kind: primitive_type,
+                    flags,
+                });
                 set_var(
                     &schema,
                     &template.template,
                     &mut object,
                     kind.script(),
                     "PrimitiveType",
-                    json!(primitive),
+                    json!(primitive_type),
                 )?;
                 set_var(
                     &schema,
@@ -560,6 +621,7 @@ impl AdminToys {
             }
             ToyKind::InvisibleInteractable => {
                 let shape = parse_enum(args.get(1).copied(), &COLLIDER_SHAPES).unwrap_or(0);
+                searchable_shape = shape;
                 set_var(
                     &schema,
                     &template.template,
@@ -579,6 +641,7 @@ impl AdminToys {
             }
             ToyKind::Capybara => {
                 let collisions = args.get(1).copied().and_then(parse_bool).unwrap_or(true);
+                capybara_collisions = collisions;
                 set_var(
                     &schema,
                     &template.template,
@@ -616,6 +679,8 @@ impl AdminToys {
                 });
                 let priority = parse_number(args.get(4).copied()).unwrap_or(0.0);
                 let visualize = args.get(5).copied().and_then(parse_bool).unwrap_or(false);
+                waypoint_priority = priority;
+                waypoint_size = size;
                 set_var(
                     &schema,
                     &template.template,
@@ -742,20 +807,178 @@ impl AdminToys {
         object.scale = toy_scale;
 
         let net_id = world.spawn(server, object, None, now);
-        self.toys.insert(
-            net_id,
-            Toy {
-                kind,
-                admin,
-                component: template.component,
-                position,
-                rotation,
-                waypoint,
-                searchable,
-                target,
-            },
-        );
+        let mut toy = Toy {
+            kind,
+            admin,
+            component: template.component,
+            position,
+            rotation,
+            scale: toy_scale,
+            smoothing: 0,
+            is_static: false,
+            parent: 0,
+            waypoint,
+            waypoint_priority,
+            waypoint_size,
+            searchable,
+            searchable_shape,
+            target,
+            primitive,
+            capybara_collisions,
+            controller_id: 0,
+            body: false,
+        };
+        // The server-side collision body (`SetPrimitive`/`SetCollider`/the prefab's colliders).
+        if let Some(physics) = physics {
+            toy.body = self.add_body(physics, net_id, &toy);
+        }
+        self.toys.insert(net_id, toy);
         Ok(net_id)
+    }
+
+    /// Places the toy's collision body in the physics world. Returns whether one was added.
+    fn add_body(&self, physics: &mut PhysicsWorld, net_id: u32, toy: &Toy) -> bool {
+        let placements = self.body_placements(physics, net_id, toy);
+        if placements.is_empty() {
+            return false;
+        }
+        let (position, rotation, scale) = self.resolve_pose(toy);
+        physics.add_body(net_id, placements);
+        physics.set_body_transform(net_id, position, rotation, Some(scale));
+        true
+    }
+
+    /// Adds collision bodies for toys spawned before the physics world arrived.
+    pub fn attach_physics(&mut self, physics: &mut PhysicsWorld) {
+        let pending: Vec<u32> = self
+            .toys
+            .iter()
+            .filter(|(_, t)| !t.body)
+            .map(|(id, _)| *id)
+            .collect();
+        for net_id in pending {
+            let added = self
+                .toys
+                .get(&net_id)
+                .is_some_and(|toy| self.add_body(physics, net_id, toy));
+            if added && let Some(toy) = self.toys.get_mut(&net_id) {
+                toy.body = true;
+            }
+        }
+    }
+
+    /// The toy's colliders in its own space, or none when it has no server-side collision.
+    fn body_placements(
+        &self,
+        physics: &mut PhysicsWorld,
+        net_id: u32,
+        toy: &Toy,
+    ) -> Vec<Placement> {
+        let layer = |name: &str| {
+            self.colliders
+                .as_ref()
+                .and_then(|c| c.layers.iter().position(|l| l == name))
+                .map(|i| i as u8)
+                .unwrap_or(0)
+        };
+        match toy.kind {
+            ToyKind::PrimitiveObject => {
+                let Some(p) = toy.primitive else {
+                    return Vec::new();
+                };
+                // `SetFlags`: the collider exists only while `Collidable` is set.
+                if p.flags & PRIMITIVE_COLLIDABLE == 0 {
+                    return Vec::new();
+                }
+                let Some(name) = PRIMITIVE_TYPES.get(p.kind as usize) else {
+                    return Vec::new();
+                };
+                let default = layer("Default");
+                // Cube uses a BoxCollider; the rest a MeshCollider of Unity's primitive mesh.
+                if *name == "Cube" {
+                    return vec![(
+                        Shape::Box,
+                        sl_physics::math::Affine::IDENTITY,
+                        default,
+                        false,
+                        net_id,
+                        net_id,
+                    )];
+                }
+                let Some(file) = &self.colliders else {
+                    return Vec::new();
+                };
+                let Some(&index) = file.primitive_meshes.get(*name) else {
+                    return Vec::new();
+                };
+                let Some(mesh) = physics.shared_mesh(file, index) else {
+                    return Vec::new();
+                };
+                vec![(
+                    Shape::Mesh(mesh),
+                    sl_physics::math::Affine::IDENTITY,
+                    default,
+                    false,
+                    net_id,
+                    net_id,
+                )]
+            }
+            ToyKind::Capybara => {
+                if !toy.capybara_collisions {
+                    return Vec::new();
+                }
+                let Some(file) = &self.colliders else {
+                    return Vec::new();
+                };
+                physics
+                    .body_placements(file, "toy:CapybaraToy", net_id, net_id)
+                    .unwrap_or_default()
+            }
+            ToyKind::SportTarget | ToyKind::DboyTarget | ToyKind::BinaryTarget => {
+                let Some(file) = &self.colliders else {
+                    return Vec::new();
+                };
+                physics
+                    .body_placements(file, &format!("toy:{}", toy.kind.prefab()), net_id, net_id)
+                    .unwrap_or_default()
+            }
+            ToyKind::InvisibleInteractable => {
+                // `SetCollider` builds the shape at runtime on layer
+                // `InteractableNoPlayerCollision` (9): players pass through, but the
+                // interaction raycast and searches still find it.
+                if toy.searchable.is_none() {
+                    return Vec::new();
+                }
+                let layer = layer("InteractableNoPlayerCollision");
+                let shape = self.interactable_shape(toy);
+                vec![(
+                    shape,
+                    sl_physics::math::Affine::IDENTITY,
+                    layer,
+                    false,
+                    net_id,
+                    net_id,
+                )]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// `InvisibleInteractableToy.SetCollider`'s runtime shape, from the `Shape` SyncVar.
+    fn interactable_shape(&self, toy: &Toy) -> Shape {
+        // The Shape SyncVar is read back from the object; the spawn argument set it.
+        match toy.searchable_shape {
+            1 => Shape::Sphere {
+                center: [0.0; 3],
+                radius: 0.5,
+            },
+            2 => Shape::Capsule {
+                a: [0.0, -0.5, 0.0],
+                b: [0.0, 0.5, 0.0],
+                radius: 0.5,
+            },
+            _ => Shape::Box,
+        }
     }
 
     /// `NetworkServer.Destroy` of a toy. Returns its `CommandName`.
@@ -767,9 +990,37 @@ impl AdminToys {
         server: &mut MirrorServer,
         now: f64,
     ) -> Option<String> {
+        self.destroy_with_physics(net_id, world, waypoints, None, server, now)
+    }
+
+    /// `NetworkServer.Destroy`, also removing the toy's collision body.
+    pub fn destroy_with_physics(
+        &mut self,
+        net_id: u32,
+        world: &mut World,
+        waypoints: &mut Waypoints,
+        physics: Option<&mut PhysicsWorld>,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<String> {
         let toy = self.toys.remove(&net_id)?;
         if let Some(id) = toy.waypoint {
             waypoints.remove_toy_waypoint(id);
+        }
+        if toy.body
+            && let Some(physics) = physics
+        {
+            physics.remove_body(net_id);
+        }
+        // Children unparent when their parent is destroyed (`UpdateParent` on the client).
+        let children: Vec<u32> = self
+            .toys
+            .iter()
+            .filter(|(_, t)| t.parent == net_id)
+            .map(|(id, _)| *id)
+            .collect();
+        for child in children {
+            self.set_parent(child, 0, world, waypoints, None, server, now);
         }
         let abandoned: Vec<ConnectionId> = self
             .searches
@@ -789,6 +1040,37 @@ impl AdminToys {
         Some(command)
     }
 
+    /// The toy's world pose: its local pose under its parent's world pose, or its own.
+    pub fn world_pose(&self, net_id: u32) -> Option<(Vec3, [f32; 4], Vec3)> {
+        let toy = self.toys.get(&net_id)?;
+        Some(self.resolve_pose(toy))
+    }
+
+    fn resolve_pose(&self, toy: &Toy) -> (Vec3, [f32; 4], Vec3) {
+        if toy.parent == 0 {
+            return (toy.position, toy.rotation, toy.scale);
+        }
+        // A parent chain; guard against cycles (the game forbids them, but be safe).
+        let mut parent = toy.parent;
+        let mut depth = 0;
+        let (mut position, mut rotation, mut scale) = (toy.position, toy.rotation, toy.scale);
+        while parent != 0 && depth < 32 {
+            let Some(p) = self.toys.get(&parent) else {
+                break;
+            };
+            position = add(p.position, rotate(p.rotation, position));
+            rotation = multiply(p.rotation, rotation);
+            scale = [
+                scale[0] * p.scale[0],
+                scale[1] * p.scale[1],
+                scale[2] * p.scale[2],
+            ];
+            parent = p.parent;
+            depth += 1;
+        }
+        (position, rotation, scale)
+    }
+
     /// The world point distance checks measure to for one of the toy's colliders.
     pub fn collider_point(&self, net_id: u32, collider_id: u8) -> Option<Vec3> {
         let toy = self.toys.get(&net_id)?;
@@ -798,7 +1080,8 @@ impl AdminToys {
             .colliders
             .iter()
             .find(|c| c.collider_id == collider_id)?;
-        Some(add(toy.position, rotate(toy.rotation, collider.point)))
+        let (position, rotation, _) = self.resolve_pose(toy);
+        Some(add(position, rotate(rotation, collider.point)))
     }
 
     /// `StandardDistanceVerification.ServerCanInteract`'s distance check.
@@ -817,6 +1100,7 @@ impl AdminToys {
         permitted: bool,
         world: &mut World,
         waypoints: &mut Waypoints,
+        physics: Option<&mut PhysicsWorld>,
         server: &mut MirrorServer,
         now: f64,
     ) -> Interact {
@@ -862,7 +1146,7 @@ impl AdminToys {
         }
         match button {
             TargetButton::Remove => {
-                self.destroy(net_id, world, waypoints, server, now);
+                self.destroy_with_physics(net_id, world, waypoints, physics, server, now);
                 return Interact::Destroyed;
             }
             TargetButton::GlobalResults => {
@@ -909,23 +1193,261 @@ impl AdminToys {
     }
 
     fn set_target_var(&self, net_id: u32, name: &str, value: Value, world: &mut World) {
+        self.set_var(net_id, name, value, world);
+    }
+
+    /// Sets a SyncVar on the toy's `AdminToyBase` component by name.
+    fn set_var(&self, net_id: u32, name: &str, value: Value, world: &mut World) -> bool {
         let Some(toy) = self.toys.get(&net_id) else {
-            return;
+            return false;
         };
         let Some(template) = self.templates.get(&toy.kind) else {
-            return;
+            return false;
         };
         let Some(object) = world.get_mut(net_id) else {
-            return;
+            return false;
         };
-        let _ = set_sync_var(
+        set_sync_var(
             self.schema(),
             &template.template,
             object,
             toy.kind.script(),
             name,
             value,
+        )
+        .unwrap_or(false)
+    }
+
+    /// `AdminToyBase.NetworkPosition/NetworkRotation/NetworkScale`: the local pose, synced and
+    /// applied to the collision body. The world pose follows the parent chain.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_transform(
+        &mut self,
+        net_id: u32,
+        position: Option<Vec3>,
+        rotation: Option<[f32; 4]>,
+        scale: Option<Vec3>,
+        world: &mut World,
+        waypoints: &mut Waypoints,
+        physics: Option<&mut PhysicsWorld>,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let mut physics = physics;
+        let Some(toy) = self.toys.get_mut(&net_id) else {
+            return false;
+        };
+        if let Some(p) = position {
+            if !p.iter().all(|v| v.is_finite()) {
+                return false;
+            }
+            toy.position = p;
+        }
+        if let Some(r) = rotation {
+            if !r.iter().all(|v| v.is_finite()) {
+                return false;
+            }
+            toy.rotation = crate::geometry::normalize_quaternion(r);
+        }
+        if let Some(s) = scale {
+            if !s.iter().all(|v| v.is_finite()) {
+                return false;
+            }
+            toy.scale = s;
+        }
+        let (position, rotation, scale) = (toy.position, toy.rotation, toy.scale);
+        let waypoint = toy.waypoint;
+        let is_static = toy.is_static;
+        let priority = self.waypoint_priority(net_id);
+        let size = self.waypoint_size(net_id);
+        self.set_var(net_id, "Position", vec3_json(position), world);
+        self.set_var(net_id, "Rotation", quat_json(rotation), world);
+        self.set_var(net_id, "Scale", vec3_json(scale), world);
+        // The world pose for the collision body and the waypoint.
+        let (world_pos, world_rot, world_scale) = self
+            .toys
+            .get(&net_id)
+            .map(|t| self.resolve_pose(t))
+            .unwrap_or((position, rotation, scale));
+        if let Some(object) = world.get_mut(net_id) {
+            object.position = world_pos;
+            object.rotation = world_rot;
+            object.scale = world_scale;
+        }
+        if let Some(physics) = physics.as_deref_mut()
+            && self.toys.get(&net_id).is_some_and(|t| t.body)
+        {
+            physics.set_body_transform(net_id, world_pos, world_rot, Some(world_scale));
+        }
+        if let Some(id) = waypoint {
+            waypoints.set_toy_waypoint_params(id, priority, is_static);
+            waypoints.set_toy_waypoint_size(id, size);
+            waypoints.move_toy_waypoint(id, world_pos, world_rot);
+        }
+        // Children follow the parent's new world pose.
+        self.mark_children_dirty(net_id);
+        self.refresh_dirty_poses(world, waypoints, physics, server, now);
+        true
+    }
+
+    /// `AdminToyBase.NetworkMovementSmoothing`.
+    pub fn set_smoothing(&mut self, net_id: u32, smoothing: u8, world: &mut World) -> bool {
+        let Some(toy) = self.toys.get_mut(&net_id) else {
+            return false;
+        };
+        toy.smoothing = smoothing;
+        self.set_var(net_id, "MovementSmoothing", json!(smoothing), world)
+    }
+
+    /// `AdminToyBase.NetworkIsStatic`.
+    pub fn set_static(
+        &mut self,
+        net_id: u32,
+        is_static: bool,
+        world: &mut World,
+        waypoints: &mut Waypoints,
+    ) -> bool {
+        let Some(toy) = self.toys.get_mut(&net_id) else {
+            return false;
+        };
+        toy.is_static = is_static;
+        if let Some(id) = toy.waypoint {
+            let priority = self.waypoint_priority(net_id);
+            waypoints.set_toy_waypoint_params(id, priority, is_static);
+        }
+        self.set_var(net_id, "IsStatic", json!(is_static), world)
+    }
+
+    /// `AdminToyBase.OnTransformParentChanged` → `RpcChangeParent`. The toy keeps its local pose
+    /// (`worldPositionStays: false`); its world pose follows the new parent.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_parent(
+        &mut self,
+        net_id: u32,
+        parent: u32,
+        world: &mut World,
+        waypoints: &mut Waypoints,
+        physics: Option<&mut PhysicsWorld>,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let mut physics = physics;
+        if parent != 0 && (!self.toys.contains_key(&parent) || parent == net_id) {
+            return false;
+        }
+        // Reject cycles: the new parent must not descend from this toy.
+        let mut ancestor = parent;
+        let mut depth = 0;
+        while ancestor != 0 && depth < 32 {
+            if ancestor == net_id {
+                return false;
+            }
+            ancestor = self.toys.get(&ancestor).map_or(0, |t| t.parent);
+            depth += 1;
+        }
+        let Some(toy) = self.toys.get_mut(&net_id) else {
+            return false;
+        };
+        if toy.parent == parent {
+            return true;
+        }
+        toy.parent = parent;
+        let component = toy.component;
+        // The initial-state tail carries the parent id for late joiners.
+        if let Some(object) = world.get_mut(net_id)
+            && let Some(state) = object.components.get_mut(component)
+        {
+            let tail = &mut state.state_mut().initial_tail;
+            if tail.len() >= 4 {
+                tail[..4].copy_from_slice(&parent.to_le_bytes());
+            }
+        }
+        let mut payload = NetworkWriter::new();
+        payload.write_u32(parent);
+        world.send_rpc(
+            server,
+            RemoteCall {
+                net_id,
+                component_index: component as u8,
+                function_hash: function_hash(RPC_CHANGE_PARENT),
+                payload: payload.into_bytes(),
+            },
+            true,
+            RELIABLE,
+            now,
         );
+        // Re-apply the world pose under the new parent.
+        let (position, rotation, scale) = self
+            .toys
+            .get(&net_id)
+            .map(|t| self.resolve_pose(t))
+            .unwrap_or(([0.0; 3], [0.0, 0.0, 0.0, 1.0], [1.0; 3]));
+        if let Some(object) = world.get_mut(net_id) {
+            object.position = position;
+            object.rotation = rotation;
+            object.scale = scale;
+        }
+        if let Some(physics) = physics.as_deref_mut()
+            && self.toys.get(&net_id).is_some_and(|t| t.body)
+        {
+            physics.set_body_transform(net_id, position, rotation, Some(scale));
+        }
+        if let Some(id) = self.toys.get(&net_id).and_then(|t| t.waypoint) {
+            waypoints.move_toy_waypoint(id, position, rotation);
+        }
+        self.mark_children_dirty(net_id);
+        self.refresh_dirty_poses(world, waypoints, physics, server, now);
+        true
+    }
+
+    fn mark_children_dirty(&mut self, parent: u32) {
+        for (&id, toy) in &self.toys {
+            if toy.parent == parent && !self.dirty_pose.contains(&id) {
+                self.dirty_pose.push(id);
+            }
+        }
+    }
+
+    /// Recomputes the world poses of toys whose parent moved, updating their bodies and waypoints.
+    fn refresh_dirty_poses(
+        &mut self,
+        world: &mut World,
+        waypoints: &mut Waypoints,
+        mut physics: Option<&mut PhysicsWorld>,
+        _server: &mut MirrorServer,
+        _now: f64,
+    ) {
+        let dirty = std::mem::take(&mut self.dirty_pose);
+        for net_id in dirty {
+            let Some(toy) = self.toys.get(&net_id) else {
+                continue;
+            };
+            let (position, rotation, scale) = self.resolve_pose(toy);
+            let waypoint = toy.waypoint;
+            let body = toy.body;
+            if let Some(object) = world.get_mut(net_id) {
+                object.position = position;
+                object.rotation = rotation;
+                object.scale = scale;
+            }
+            if body && let Some(physics) = physics.as_deref_mut() {
+                physics.set_body_transform(net_id, position, rotation, Some(scale));
+            }
+            if let Some(id) = waypoint {
+                waypoints.move_toy_waypoint(id, position, rotation);
+            }
+            self.mark_children_dirty(net_id);
+        }
+    }
+
+    fn waypoint_priority(&self, net_id: u32) -> f32 {
+        self.toys.get(&net_id).map_or(0.0, |t| t.waypoint_priority)
+    }
+
+    fn waypoint_size(&self, net_id: u32) -> Vec3 {
+        self.toys
+            .get(&net_id)
+            .map_or([MAX_BOUNDS; 3], |t| t.waypoint_size)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -977,9 +1499,17 @@ impl AdminToys {
             if size.iter().all(|v| *v <= 0.0) {
                 continue;
             }
-            let center = add(toy.position, rotate(toy.rotation, center));
-            let half = scale(size, 0.5);
-            if let Some(distance) = ray_obb(origin, dir, center, half, toy.rotation, max)
+            let (position, rotation, toy_scale) = self.resolve_pose(toy);
+            let center = add(position, rotate(rotation, center));
+            let half = scale(
+                [
+                    size[0] * toy_scale[0],
+                    size[1] * toy_scale[1],
+                    size[2] * toy_scale[2],
+                ],
+                0.5,
+            );
+            if let Some(distance) = ray_obb(origin, dir, center, half, rotation, max)
                 && best.is_none_or(|b| distance < b.1)
             {
                 best = Some((net_id, distance));
@@ -1009,7 +1539,8 @@ impl AdminToys {
         let Some(target) = toy.target else {
             return false;
         };
-        let bulls_eye = add(toy.position, rotate(toy.rotation, target.bulls_eye));
+        let (position, rotation, _) = self.resolve_pose(toy);
+        let bulls_eye = add(position, rotate(rotation, target.bulls_eye));
         let distance = sqr_distance(attacker_feet, bulls_eye).sqrt();
         let mut w = NetworkWriter::new();
         w.write_f32(damage).write_f32(distance);
@@ -1094,7 +1625,7 @@ impl AdminToys {
             SearchMessage::invalidate(server, conn, request_id, now);
             return false;
         };
-        let (admin, position) = (toy.admin, toy.position);
+        let (admin, position) = (toy.admin, self.resolve_pose(toy).0);
         self.events.push(ToyEvent {
             admin,
             actor: conn,
@@ -1181,7 +1712,7 @@ impl AdminToys {
                 self.searches.remove(&conn);
                 continue;
             };
-            let position = toy.position;
+            let position = self.resolve_pose(toy).0;
             let in_range = roles
                 .get(&conn)
                 .is_some_and(|r| sqr_distance(r.position, position) <= SEARCH_DISTANCE_SQR);
@@ -1210,6 +1741,419 @@ impl AdminToys {
 
     pub fn take_events(&mut self) -> Vec<ToyEvent> {
         std::mem::take(&mut self.events)
+    }
+
+    /// Every spawned toy's net id, for round-restart cleanup.
+    pub fn ids(&self) -> Vec<u32> {
+        self.toys.keys().copied().collect()
+    }
+
+    /// Whether the toy is a `PrimitiveObjectToy`.
+    pub fn is_primitive(&self, net_id: u32) -> bool {
+        self.toys
+            .get(&net_id)
+            .is_some_and(|t| t.kind == ToyKind::PrimitiveObject)
+    }
+
+    /// Whether the toy is a `LightSourceToy`.
+    pub fn is_light(&self, net_id: u32) -> bool {
+        self.toys
+            .get(&net_id)
+            .is_some_and(|t| t.kind == ToyKind::LightSource)
+    }
+
+    /// `PrimitiveObjectToy.NetworkPrimitiveType`: the shape, rebuilt as a collision body.
+    pub fn set_primitive_type(
+        &mut self,
+        net_id: u32,
+        primitive_type: i32,
+        world: &mut World,
+        physics: Option<&mut PhysicsWorld>,
+    ) -> bool {
+        if !(0..PRIMITIVE_TYPES.len() as i32).contains(&primitive_type) {
+            return false;
+        }
+        let Some(toy) = self.toys.get_mut(&net_id) else {
+            return false;
+        };
+        let Some(p) = toy.primitive.as_mut() else {
+            return false;
+        };
+        p.kind = primitive_type;
+        self.set_var(net_id, "PrimitiveType", json!(primitive_type), world);
+        self.rebuild_body(net_id, physics);
+        true
+    }
+
+    /// `PrimitiveObjectToy.NetworkMaterialColor`.
+    pub fn set_primitive_color(&mut self, net_id: u32, color: [f32; 4], world: &mut World) -> bool {
+        if !color.iter().all(|v| v.is_finite()) {
+            return false;
+        }
+        if !self.is_primitive(net_id) {
+            return false;
+        }
+        self.set_var(net_id, "MaterialColor", color_json(color), world)
+    }
+
+    /// `PrimitiveObjectToy.NetworkPrimitiveFlags`: visibility and collision are independent.
+    pub fn set_primitive_flags(
+        &mut self,
+        net_id: u32,
+        flags: u8,
+        world: &mut World,
+        physics: Option<&mut PhysicsWorld>,
+    ) -> bool {
+        let Some(toy) = self.toys.get_mut(&net_id) else {
+            return false;
+        };
+        let Some(p) = toy.primitive.as_mut() else {
+            return false;
+        };
+        p.flags = flags;
+        self.set_var(net_id, "PrimitiveFlags", json!(flags), world);
+        self.rebuild_body(net_id, physics);
+        true
+    }
+
+    /// Re-creates the toy's collision body after its shape or flags changed.
+    fn rebuild_body(&mut self, net_id: u32, physics: Option<&mut PhysicsWorld>) {
+        let Some(toy) = self.toys.get(&net_id) else {
+            return;
+        };
+        let had_body = toy.body;
+        let (position, rotation, scale) = self.resolve_pose(toy);
+        let Some(physics) = physics else {
+            return;
+        };
+        if had_body {
+            physics.remove_body(net_id);
+        }
+        let placements = self.body_placements(physics, net_id, toy);
+        let has_body = !placements.is_empty();
+        if has_body {
+            physics.add_body(net_id, placements);
+            physics.set_body_transform(net_id, position, rotation, Some(scale));
+        }
+        if let Some(toy) = self.toys.get_mut(&net_id) {
+            toy.body = has_body;
+        }
+    }
+
+    /// `LightSourceToy`'s nine SyncVars. `field` is the SyncVar name; the value is validated by
+    /// the caller's type. Returns false for an unknown toy or field.
+    pub fn set_light_var(
+        &mut self,
+        net_id: u32,
+        field: &str,
+        value: Value,
+        world: &mut World,
+    ) -> bool {
+        if !self.is_light(net_id) {
+            return false;
+        }
+        const FIELDS: [&str; 9] = [
+            "LightIntensity",
+            "LightRange",
+            "LightColor",
+            "ShadowType",
+            "ShadowStrength",
+            "LightType",
+            "LightShape",
+            "SpotAngle",
+            "InnerSpotAngle",
+        ];
+        if !FIELDS.contains(&field) {
+            return false;
+        }
+        self.set_var(net_id, field, value, world)
+    }
+
+    /// `TextToy.Network_textFormat`.
+    pub fn set_text(&mut self, net_id: u32, text: Option<&str>, world: &mut World) -> bool {
+        if !self
+            .toys
+            .get(&net_id)
+            .is_some_and(|t| t.kind == ToyKind::Text)
+        {
+            return false;
+        }
+        // Mirror's WriteString bound; the game has no shorter limit on the format string.
+        if text.is_some_and(|t| t.len() > mirror_proto::buffer::MAX_STRING_LENGTH) {
+            return false;
+        }
+        self.set_var(
+            net_id,
+            "_textFormat",
+            text.map_or(Value::Null, |t| Value::String(t.to_owned())),
+            world,
+        )
+    }
+
+    /// `TextToy.Network_displaySize`.
+    pub fn set_text_size(&mut self, net_id: u32, size: [f32; 2], world: &mut World) -> bool {
+        if !self
+            .toys
+            .get(&net_id)
+            .is_some_and(|t| t.kind == ToyKind::Text)
+        {
+            return false;
+        }
+        if !size.iter().all(|v| v.is_finite()) {
+            return false;
+        }
+        self.set_var(
+            net_id,
+            "_displaySize",
+            json!({"x": size[0], "y": size[1]}),
+            world,
+        )
+    }
+
+    /// `TextToy.Arguments` (the SyncList<string> the format string substitutes).
+    pub fn set_text_arguments(
+        &mut self,
+        net_id: u32,
+        arguments: &[String],
+        world: &mut World,
+    ) -> bool {
+        let Some(toy) = self.toys.get(&net_id) else {
+            return false;
+        };
+        if toy.kind != ToyKind::Text {
+            return false;
+        }
+        if arguments
+            .iter()
+            .any(|a| a.len() > mirror_proto::buffer::MAX_STRING_LENGTH)
+        {
+            return false;
+        }
+        let component = toy.component;
+        let Some(object) = world.get_mut(net_id) else {
+            return false;
+        };
+        let Some(state) = object.components.get_mut(component) else {
+            return false;
+        };
+        let state = state.state_mut();
+        let Some(list) = state.lists.first_mut() else {
+            return false;
+        };
+        // Replace the list: clear, then add each argument (the delta the observers receive).
+        if !list.items().is_empty() {
+            list.apply(ListChange::Clear);
+        }
+        for arg in arguments {
+            let mut w = NetworkWriter::new();
+            w.write_string(Some(arg));
+            list.apply(ListChange::Add(w.into_bytes()));
+        }
+        true
+    }
+
+    /// `CapybaraToy.NetworkCollisionsEnabled`.
+    pub fn set_capybara_collisions(
+        &mut self,
+        net_id: u32,
+        enabled: bool,
+        world: &mut World,
+        physics: Option<&mut PhysicsWorld>,
+    ) -> bool {
+        let Some(toy) = self.toys.get_mut(&net_id) else {
+            return false;
+        };
+        if toy.kind != ToyKind::Capybara {
+            return false;
+        }
+        toy.capybara_collisions = enabled;
+        self.set_var(net_id, "CollisionsEnabled", json!(enabled), world);
+        self.rebuild_body(net_id, physics);
+        true
+    }
+
+    /// `InvisibleInteractableToy.NetworkIsLocked`.
+    pub fn set_interactable_locked(
+        &mut self,
+        net_id: u32,
+        locked: bool,
+        world: &mut World,
+    ) -> bool {
+        let Some(toy) = self.toys.get_mut(&net_id) else {
+            return false;
+        };
+        let Some(searchable) = toy.searchable.as_mut() else {
+            return false;
+        };
+        searchable.locked = locked;
+        self.set_var(net_id, "IsLocked", json!(locked), world)
+    }
+
+    /// `InvisibleInteractableToy.NetworkInteractionDuration`.
+    pub fn set_interactable_duration(
+        &mut self,
+        net_id: u32,
+        duration: f32,
+        world: &mut World,
+    ) -> bool {
+        if !duration.is_finite() {
+            return false;
+        }
+        let Some(toy) = self.toys.get_mut(&net_id) else {
+            return false;
+        };
+        let Some(searchable) = toy.searchable.as_mut() else {
+            return false;
+        };
+        searchable.duration = duration;
+        self.set_var(net_id, "InteractionDuration", json!(duration), world)
+    }
+
+    /// `SpeakerToy.NetworkControllerId`: the audio channel the playback listens to.
+    pub fn set_speaker_controller(
+        &mut self,
+        net_id: u32,
+        controller_id: u8,
+        world: &mut World,
+    ) -> bool {
+        let Some(toy) = self.toys.get_mut(&net_id) else {
+            return false;
+        };
+        if toy.kind != ToyKind::Speaker {
+            return false;
+        }
+        toy.controller_id = controller_id;
+        self.set_var(net_id, "ControllerId", json!(controller_id), world)
+    }
+
+    /// `SpeakerToy`'s other SyncVars (`IsSpatial`, `Volume`, `MinDistance`, `MaxDistance`).
+    pub fn set_speaker_var(
+        &mut self,
+        net_id: u32,
+        field: &str,
+        value: Value,
+        world: &mut World,
+    ) -> bool {
+        if !self
+            .toys
+            .get(&net_id)
+            .is_some_and(|t| t.kind == ToyKind::Speaker)
+        {
+            return false;
+        }
+        const FIELDS: [&str; 4] = ["IsSpatial", "Volume", "MinDistance", "MaxDistance"];
+        if !FIELDS.contains(&field) {
+            return false;
+        }
+        self.set_var(net_id, field, value, world)
+    }
+
+    /// `WaypointToy.NetworkBoundsSize` (clamped to `MaxBounds`, absolute).
+    pub fn set_waypoint_bounds(
+        &mut self,
+        net_id: u32,
+        size: Vec3,
+        world: &mut World,
+        waypoints: &mut Waypoints,
+    ) -> bool {
+        if !size.iter().all(|v| v.is_finite()) {
+            return false;
+        }
+        let Some(toy) = self.toys.get_mut(&net_id) else {
+            return false;
+        };
+        let Some(id) = toy.waypoint else {
+            return false;
+        };
+        let size = size.map(|v| v.min(MAX_BOUNDS).abs());
+        toy.waypoint_size = size;
+        waypoints.set_toy_waypoint_size(id, size);
+        self.set_var(net_id, "BoundsSize", vec3_json(size), world)
+    }
+
+    /// `WaypointToy.NetworkPriority`.
+    pub fn set_waypoint_priority(
+        &mut self,
+        net_id: u32,
+        priority: f32,
+        world: &mut World,
+        waypoints: &mut Waypoints,
+    ) -> bool {
+        if !priority.is_finite() {
+            return false;
+        }
+        let Some(toy) = self.toys.get_mut(&net_id) else {
+            return false;
+        };
+        let Some(id) = toy.waypoint else {
+            return false;
+        };
+        toy.waypoint_priority = priority;
+        let is_static = toy.is_static;
+        waypoints.set_toy_waypoint_params(id, priority, is_static);
+        self.set_var(net_id, "Priority", json!(priority), world)
+    }
+
+    /// `WaypointToy.NetworkVisualizeBounds`.
+    pub fn set_waypoint_visualize(
+        &mut self,
+        net_id: u32,
+        visualize: bool,
+        world: &mut World,
+    ) -> bool {
+        if !self.toys.get(&net_id).is_some_and(|t| t.waypoint.is_some()) {
+            return false;
+        }
+        self.set_var(net_id, "VisualizeBounds", json!(visualize), world)
+    }
+
+    /// `AudioTransmitter`: an Opus frame to every authenticated client whose speaker playback
+    /// listens to `controller_id` (`AudioTransceiver.ClientReceiveMessage` culls by distance).
+    pub fn send_audio(
+        &self,
+        controller_id: u8,
+        opus: &[u8],
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        if opus.len() > MAX_AUDIO_FRAME || opus.len() <= 2 {
+            return false;
+        }
+        // Only send when a speaker with this controller exists.
+        if !self
+            .toys
+            .values()
+            .any(|t| t.kind == ToyKind::Speaker && t.controller_id == controller_id)
+        {
+            return false;
+        }
+        let mut w = NetworkWriter::new();
+        w.write_u8(controller_id)
+            .write_u16(opus.len() as u16)
+            .write_bytes(opus);
+        let packet = pack(message_id(AUDIO_MESSAGE), w.as_bytes());
+        for conn in players.connections() {
+            if conn != HOST_CONNECTION && server.is_ready(conn) {
+                server.send_packed(conn, &packet, RELIABLE, now);
+            }
+        }
+        true
+    }
+
+    /// The `AdminToyBase.MovementSmoothing` value, for the client's interpolation.
+    pub fn smoothing(&self, net_id: u32) -> u8 {
+        self.toys.get(&net_id).map_or(0, |t| t.smoothing)
+    }
+
+    /// The `AdminToyBase.IsStatic` value.
+    pub fn is_static(&self, net_id: u32) -> bool {
+        self.toys.get(&net_id).is_some_and(|t| t.is_static)
+    }
+
+    /// The smoothing lerp factor the client applies (`Time.deltaTime * smoothing * 0.3`).
+    pub fn smoothing_factor(smoothing: u8, delta_time: f32) -> f32 {
+        delta_time * f32::from(smoothing) * SMOOTHING_MULTIPLIER
     }
 }
 
@@ -1274,6 +2218,8 @@ const PRIMITIVE_TYPES: [&str; 6] = ["Sphere", "Capsule", "Cylinder", "Cube", "Pl
 const COLLIDER_SHAPES: [&str; 3] = ["Box", "Sphere", "Capsule"];
 /// `PrimitiveFlags`, with their values.
 const PRIMITIVE_FLAGS: [(&str, u8); 3] = [("None", 0), ("Collidable", 1), ("Visible", 2)];
+/// `PrimitiveFlags.Collidable`.
+const PRIMITIVE_COLLIDABLE: u8 = 1;
 
 /// `Enum.TryParse` with an enum's names: a number is taken as the value, names are
 /// case-insensitive.
