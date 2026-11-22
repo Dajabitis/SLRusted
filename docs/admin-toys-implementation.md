@@ -20,6 +20,60 @@ manual client checklist below.** The agent never launches the game client.
 | `1d44005` | Tests: toy editing, collision bodies, SSS examples; fix the abilities example's hold mode |
 | `e57ac64` | Parenting to any networked object (`ServerParentId`); the toys benchmark |
 | `fe58f25` | Round restart removes every toy and its body before the scene reload |
+| `deddfd8` | **SSS regression fix**: a null plaintext acquisition value is legal (was disconnecting the client on `sssexample 4`/`5`); SSS trace diagnostics; acquisition-round/reconnect/stream tests |
+
+## SSS regression (fixed in `deddfd8`)
+
+**Symptom (owner's manual acceptance):** `sssexample 4` disconnected the official 14.2.9
+client with "General Error" right after the command; the Server-Specific Settings tab never
+appeared, also after reconnecting.
+
+**Root cause (verified against the decompiled client, not guessed):**
+1. The server sends `SSSEntriesPack`; the client's `ClientProcessPackMsg` immediately answers
+   every `AcquisitionAndChange` setting with `ClientSendValue()` (acquisition round).
+2. The spawner's "Custom Color (R G B)" plaintext is `IsServerOnly=true` with a null
+   `DefaultText`. The client's `ApplyDefaultValues` sets `SyncInputText = IsServerOnly ?
+   DefaultText : ""` = **null**, and `SerializeValue` writes `WriteString(null)` (u16 length 0).
+3. The server's `read_value` rejected the null string as a malformed payload
+   (`read_string().ok()??`), `sss_on_response` returned `false`, and the main loop disconnects
+   the sender of a malformed message — the "General Error".
+4. The original `SSPlaintextSetting.DeserializeValue` runs `ValidateInputText(reader.ReadString())`,
+   which maps **null → ""**. Null is a legal value; the server was wrong to disconnect.
+   Example 5 (Light Spawner) has the same field and the same bug.
+
+**Fix:** `crates/sl-game/src/sss.rs` — plaintext `read_value` accepts a null string as ""
+(`read_string().ok()?.unwrap_or_default()`), matching `ValidateInputText`. No message format
+changed; the wire bytes were already correct on both sides. Message ids were re-verified
+against the schema (cross-checked with Mirror.dll): EntriesPack 48838, ClientResponse 26639,
+UpdateMessage 48059, StatusReport 34132 — all correct. Every type's `SerializeEntry` field
+order was re-checked against the decompiled serializers; no other nullable path rejects a
+legal value (buttons send only on press, two-buttons/keybinds send bools, sliders float+bool).
+
+**Diagnostics added:** `SLRUSTED_SSS_TRACE=1` logs activation, each outgoing pack/update
+(message id + hash, byte size, per-type setting counts), each incoming response/status
+(setting id, type code, value, size) and every disconnect reason. The `sssexample` command
+result and malformed-SSS disconnects are always logged to the server console. Event-driven
+only — nothing logs per game tick.
+
+**Tests added (`crates/sl-game/tests/sss_examples.rs`):**
+- `acquisition_responses_keep_the_client_connected` — replays the exact client acquisition
+  round for examples 4 and 5 (null server-only plaintext included). **Fails before the fix.**
+- `all_six_examples_survive_the_client_acquisition_round` — all six examples: packs fully
+  deserialize, unique setting ids, acquisition rounds never disconnect.
+- `reconnect_while_an_example_is_active_follows_the_join_filter` — join/reconnect semantics
+  (`SendOnJoinFilter`), values dropped on disconnect.
+- `sss_packs_do_not_corrupt_the_object_stream` — SSS packs and a Cyrillic text toy Spawn share
+  the reliable channel; both arrive intact.
+
+**Verification:** `cargo fmt --check`, `clippy --workspace -D warnings`, all workspace tests
+(98 suites), Release build — all green. A real Unity client cannot be run automatically; the
+manual check below is required.
+
+**Minimal manual re-check (owner):** connect with OWNER, `sssexample 4` — the Primitive
+Spawner tab appears and the client stays connected; spawn a primitive from the tab, destroy
+it; `sssexample 5` — Light Spawner works; `sssexample 0/1/2/3` — each tab appears;
+`sssexample stop` — the tab disappears; reconnect while an example is active — no disconnect.
+Run the server with `SLRUSTED_SSS_TRACE=1` to capture the message sequence if anything fails.
 
 ## Per-type table
 
@@ -115,7 +169,7 @@ All suites skip (not fail) when `data/` is missing. New suites:
 
 - `cargo fmt --all --check` — clean.
 - `cargo clippy --workspace --all-targets -- -D warnings` — no warnings.
-- `cargo test --workspace --no-fail-fast` — **97 suites, all pass** (data present).
+- `cargo test --workspace --no-fail-fast` — **98 suites, all pass** (data present).
 - `cargo build --release -p slrusted` — OK (with `SL_MANAGED` set).
 
 ## Benchmark
