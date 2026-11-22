@@ -296,7 +296,7 @@ fn toys_spawn_search_and_report_damage() {
         },
     );
     assert!(packets(&mut server, 4.0).is_empty());
-    assert!(toys.start_search(1, 7, interactive, &roles, &mut server, 10.0));
+    assert!(toys.start_search(1, 7, interactive, &roles, &world, &mut server, 10.0));
     assert_eq!(toys.active_id(1), Some(7));
     let sent = packets(&mut server, 10.0);
     assert_eq!(sent.len(), 1);
@@ -326,7 +326,7 @@ fn toys_spawn_search_and_report_damage() {
         },
     );
     assert!(packets(&mut server, 11.5).is_empty());
-    assert!(!toys.start_search(1, 8, interactive, &roles, &mut server, 12.0));
+    assert!(!toys.start_search(1, 8, interactive, &roles, &world, &mut server, 12.0));
     assert_eq!(toys.active_id(1), None);
     let sent = packets(&mut server, 12.0);
     assert_eq!(sent[0].1, message_id(sl_game::pickups::SEARCH_INVALIDATION));
@@ -448,7 +448,7 @@ fn toys_spawn_search_and_report_damage() {
         )
         .unwrap();
     let (hit, distance, point) = toys
-        .raycast_target([-5.0, 1.6, 0.0], [1.0, 0.0, 0.0], 20.0)
+        .raycast_target([-5.0, 1.6, 0.0], [1.0, 0.0, 0.0], 20.0, &world)
         .expect("the target is along the ray");
     assert_eq!(hit, target);
     assert!((distance - (5.0 - 0.0593)).abs() < 0.001, "{distance}");

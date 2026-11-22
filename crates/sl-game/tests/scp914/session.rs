@@ -80,7 +80,10 @@ impl Fixture {
         }
         if physics {
             let colliders = ColliderFile::load(&colliders).unwrap();
-            session.set_physics(WorldBuilder::new(&colliders).build_with_dynamics().unwrap());
+            session.set_physics(
+                WorldBuilder::new(&colliders).build_with_dynamics().unwrap(),
+                &World::new(),
+            );
             assert!(
                 session
                     .physics()

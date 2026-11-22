@@ -122,16 +122,19 @@ fn run_grenades(rapier: bool) {
         builder
             .add_prefab("test:grenades", [0.0; 3], [0.0, 0.0, 0.0, 1.0], 0, |_| 0)
             .unwrap();
-        session.set_physics(builder.build_with_dynamics().unwrap());
+        session.set_physics(builder.build_with_dynamics().unwrap(), &World::new());
     } else {
-        session.set_physics(PhysicsWorld::new(
-            layers,
-            vec![],
-            vec![
-                (Shape::Box, floor, 0, false, 0, 0),
-                (Shape::Box, wall, 0, false, 0, 0),
-            ],
-        ));
+        session.set_physics(
+            PhysicsWorld::new(
+                layers,
+                vec![],
+                vec![
+                    (Shape::Box, floor, 0, false, 0, 0),
+                    (Shape::Box, wall, 0, false, 0, 0),
+                ],
+            ),
+            &World::new(),
+        );
     }
     let door_schema = schema.clone();
     let mut server = MirrorServer::new(ServerConfig::default());
@@ -429,18 +432,21 @@ fn run_grenades(rapier: bool) {
         [0.0, 2.0, 0.0, he_pos[1]],
         [0.0, 0.0, 0.1, he_pos[2]],
     ]);
-    session.set_physics(PhysicsWorld::new(
-        Layers {
-            names: vec!["Default".into(), "Grenade".into()],
-            collision_matrix: vec![3, 3],
-        },
-        vec![],
-        vec![
-            (Shape::Box, floor, 0, false, 0, 0),
-            (Shape::Box, wall, 0, false, 0, 0),
-            (Shape::Box, door_box, 0, false, door_id, 0),
-        ],
-    ));
+    session.set_physics(
+        PhysicsWorld::new(
+            Layers {
+                names: vec!["Default".into(), "Grenade".into()],
+                collision_matrix: vec![3, 3],
+            },
+            vec![],
+            vec![
+                (Shape::Box, floor, 0, false, 0, 0),
+                (Shape::Box, wall, 0, false, 0, 0),
+                (Shape::Box, door_box, 0, false, door_id, 0),
+            ],
+        ),
+        &world,
+    );
     session.update(&players, &mut world, &mut server, &[], 19.51);
     let component = window_template.behaviour_index("BreakableWindow").unwrap();
     let is_broken = window_template.behaviours[component]

@@ -1896,7 +1896,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             collisions.as_ref().and_then(|c| c.try_recv().ok())
         {
             session.set_admin_toy_colliders(Some(colliders));
-            session.set_physics(physics);
+            session.set_physics(physics, &world);
             session.sync_doors(doors.open_states(&world));
             for (net_id, bitmask) in walls {
                 doors.set_wall_bitmask(&mut world, net_id, bitmask);

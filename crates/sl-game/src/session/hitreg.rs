@@ -364,7 +364,7 @@ impl Session {
                     best = Some((d, conn, hitbox, index));
                 }
             }
-            let target_hit = self.admin_toys.raycast_target(camera, dir, wall);
+            let target_hit = self.admin_toys.raycast_target(camera, dir, wall, world);
             let best = match target_hit {
                 Some((_, distance, _)) => best.filter(|b| b.0 <= distance),
                 None => best,

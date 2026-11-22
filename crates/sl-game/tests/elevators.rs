@@ -141,7 +141,7 @@ fn real_elevator_round_trips_keep_pickups_and_grenade_in_their_waypoint() {
         );
     }
     session.set_elevators(elevators);
-    session.set_physics(physics);
+    session.set_physics(physics, &world);
     session.sync_doors(doors.open_states(&world));
     let mut players = Players::new(
         PlayerFactory::new(schema, &templates, PlayerConfig::default(), 0).unwrap(),
@@ -581,7 +581,7 @@ fn t_drop_inside_a_rotated_cabin_follows_the_world_view() {
         Some(entry.weight.kg()),
     );
     session.set_elevators(elevators);
-    session.set_physics(physics);
+    session.set_physics(physics, &world);
     session.sync_doors(doors.open_states(&world));
     let mut players = Players::new(
         PlayerFactory::new(schema, &templates, PlayerConfig::default(), 0).unwrap(),

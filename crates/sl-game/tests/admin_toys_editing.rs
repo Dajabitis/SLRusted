@@ -554,7 +554,7 @@ fn parenting_syncs_rpc_tail_and_world_pose() {
     // The initial tail carries the parent id for late joiners.
     assert_eq!(f.tail(child, ToyKind::Text)[..4], parent.to_le_bytes());
     // World pose: the local pose under the parent's rotation and scale.
-    let (position, _, scale) = f.toys.world_pose(child).unwrap();
+    let (position, _, scale) = f.toys.world_pose(child, &f.world).unwrap();
     let expected = sl_game::geometry::add(
         [10.0, 0.0, 0.0],
         rotate(euler(0.0, 90.0, 0.0), [1.0, 0.0, 0.0]),
@@ -589,7 +589,7 @@ fn parenting_syncs_rpc_tail_and_world_pose() {
         &mut f.server,
         3.0,
     ));
-    let (position, _, _) = f.toys.world_pose(child).unwrap();
+    let (position, _, _) = f.toys.world_pose(child, &f.world).unwrap();
     assert!((position[0] - 20.0).abs() < 1e-5);
 
     // Cycles and self-parenting are refused; unknown parents too.
@@ -632,9 +632,58 @@ fn parenting_syncs_rpc_tail_and_world_pose() {
     let mut r = NetworkReader::new(&unparent.payload);
     assert_eq!(r.read_u32().unwrap(), 0);
     assert_eq!(f.tail(child, ToyKind::Text)[..4], [0, 0, 0, 0]);
-    let (position, _, scale) = f.toys.world_pose(child).unwrap();
+    let (position, _, scale) = f.toys.world_pose(child, &f.world).unwrap();
     assert_eq!(position, [1.0, 0.0, 0.0]);
     assert_eq!(scale, [2.0; 3]);
+}
+
+#[test]
+fn parenting_to_a_non_toy_object_resolves_its_pose() {
+    let Some(mut f) = fixture() else { return };
+    // `ServerParentId` names any NetworkIdentity: a map object (a door, a chamber) works too.
+    let mut anchor = NetObject::new(0, 777, vec![]);
+    anchor.position = [30.0, 5.0, -10.0];
+    anchor.rotation = euler(0.0, 180.0, 0.0);
+    anchor.scale = [2.0; 3];
+    let anchor_id = f.world.spawn(&mut f.server, anchor, None, 0.0);
+    let child = f.spawn(ToyKind::Text, &["Text", "on a door"], 0.1);
+    assert!(f.toys.set_transform(
+        child,
+        Some([1.0, 0.0, 0.0]),
+        None,
+        None,
+        &mut f.world,
+        &mut f.waypoints,
+        None,
+        &mut f.server,
+        0.2,
+    ));
+    assert!(f.toys.set_parent(
+        child,
+        anchor_id,
+        &mut f.world,
+        &mut f.waypoints,
+        None,
+        &mut f.server,
+        1.0
+    ));
+    assert_eq!(f.tail(child, ToyKind::Text)[..4], anchor_id.to_le_bytes());
+    // 180 degrees around Y flips the local +x offset: 30 - 1 = 29.
+    let (position, _, scale) = f.toys.world_pose(child, &f.world).unwrap();
+    assert!((position[0] - 29.0).abs() < 1e-4, "{position:?}");
+    assert!((position[1] - 5.0).abs() < 1e-4);
+    assert!((position[2] + 10.0).abs() < 1e-4);
+    assert_eq!(scale, [2.0; 3]);
+    // An id that is neither a toy nor a spawned object is refused.
+    assert!(!f.toys.set_parent(
+        child,
+        99999,
+        &mut f.world,
+        &mut f.waypoints,
+        None,
+        &mut f.server,
+        2.0
+    ));
 }
 
 #[test]

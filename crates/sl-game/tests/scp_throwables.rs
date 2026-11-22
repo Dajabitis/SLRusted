@@ -113,7 +113,7 @@ impl Rig {
         ];
         let mut colliders = vec![(Shape::Box, floor, 0, false, 0, 0)];
         colliders.extend(walls.map(|wall| (Shape::Box, wall, 0, false, 0, 0)));
-        session.set_physics(PhysicsWorld::new(layers, vec![], colliders));
+        session.set_physics(PhysicsWorld::new(layers, vec![], colliders), &World::new());
         let mut server = MirrorServer::new(ServerConfig::default());
         let mut world = World::new();
         let mut players = Players::new(

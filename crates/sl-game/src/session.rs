@@ -501,16 +501,16 @@ impl Session {
         self.scp173_params = Some(params);
     }
 
-    /// Enables collision checks.
-    pub fn set_physics(&mut self, mut physics: PhysicsWorld) {
+    /// Enables collision checks. Toys spawned before the collision world arrived get their
+    /// bodies now (their poses resolve against `world`).
+    pub fn set_physics(&mut self, mut physics: PhysicsWorld, world: &World) {
         self.windows.sync_physics(&mut physics);
         if let Some(sim) = physics.dynamics_mut() {
             for (id, _, center, size) in self.elevators.chamber_waypoints() {
                 sim.set_chamber_waypoint(id, center, size);
             }
         }
-        // Toys spawned before the collision world arrived get their bodies now.
-        self.admin_toys.attach_physics(&mut physics);
+        self.admin_toys.attach_physics(&mut physics, world);
         self.physics = Some(physics);
         self.pose_chambers();
     }
@@ -1341,10 +1341,15 @@ impl Session {
             return true;
         }
         if self.admin_toys.is_searchable_toy(target) {
-            if self
-                .admin_toys
-                .start_search(conn, request_id, target, &self.roles, server, now)
-            {
+            if self.admin_toys.start_search(
+                conn,
+                request_id,
+                target,
+                &self.roles,
+                world,
+                server,
+                now,
+            ) {
                 self.searches.cancel(conn, world, server, now);
             }
             return true;
@@ -1464,7 +1469,7 @@ impl Session {
         let state = self.roles.get(&conn).copied()?;
         if !self
             .admin_toys
-            .in_interact_range(net_id, collider_id, state.position)
+            .in_interact_range(net_id, collider_id, state.position, world)
         {
             return None;
         }
@@ -1744,8 +1749,12 @@ impl Session {
     }
 
     /// The toy's world pose (its local pose under its parent chain).
-    pub fn admin_toy_world_pose(&self, net_id: u32) -> Option<(Vec3, [f32; 4], Vec3)> {
-        self.admin_toys.world_pose(net_id)
+    pub fn admin_toy_world_pose(
+        &self,
+        net_id: u32,
+        world: &World,
+    ) -> Option<(Vec3, [f32; 4], Vec3)> {
+        self.admin_toys.world_pose(net_id, world)
     }
 
     /// Every spawned toy's net id.

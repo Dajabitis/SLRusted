@@ -401,13 +401,13 @@ fn toys_spawned_before_physics_get_bodies_when_it_arrives() {
         )
         .unwrap();
     assert!(f.hit(toy).is_none());
-    f.toys.attach_physics(&mut f.physics);
+    f.toys.attach_physics(&mut f.physics, &f.world);
     assert!(
         f.hit(toy).is_some(),
         "the body arrives with the physics world"
     );
     // Attaching again is a no-op for toys that already have bodies.
-    f.toys.attach_physics(&mut f.physics);
+    f.toys.attach_physics(&mut f.physics, &f.world);
     assert!(f.hit(toy).is_some());
 }
 
