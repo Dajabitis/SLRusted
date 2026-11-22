@@ -101,6 +101,10 @@ pub struct ColliderFile {
     /// `WallableSmallNodeRoomConnector` raycast origins per connector prefab (local space).
     #[serde(default)]
     pub connector_walls: HashMap<String, ConnectorWallData>,
+    /// Unity's built-in primitive meshes by `PrimitiveType` name, as indices into `meshes`
+    /// (`PrimitiveObjectToy.SetPrimitive` assigns them at runtime).
+    #[serde(default)]
+    pub primitive_meshes: HashMap<String, usize>,
     #[serde(default)]
     pub dynamics: Option<DynamicsData>,
 }
@@ -153,7 +157,7 @@ pub(crate) fn decode(b64: &str) -> Result<Vec<u8>, DataError> {
         .map_err(|e| DataError::Invalid(format!("base64: {e}")))
 }
 
-fn mesh_from_data(m: &MeshData) -> Result<TriangleMesh, DataError> {
+pub(crate) fn mesh_from_data(m: &MeshData) -> Result<TriangleMesh, DataError> {
     let v = decode(&m.vertices)?;
     let i = decode(&m.indices)?;
     let floats: Vec<f32> = v
@@ -266,7 +270,7 @@ pub fn box_transform(transform: &Affine, center: Vec3, size: Vec3) -> Affine {
     ]))
 }
 
-fn primitive_geometry(shape: &ShapeData, transform: &Affine) -> Option<(Shape, Affine)> {
+pub(crate) fn primitive_geometry(shape: &ShapeData, transform: &Affine) -> Option<(Shape, Affine)> {
     Some(match *shape {
         ShapeData::Box { center, size } => (Shape::Box, box_transform(transform, center, size)),
         ShapeData::Sphere { center, radius } => {

@@ -22,6 +22,7 @@ import base64
 import json
 import struct
 
+import UnityPy
 from UnityPy.helpers.MeshHelper import MeshHandler
 
 from items import item_prefabs, _has_pptr
@@ -473,6 +474,26 @@ def extract_colliders(ex) -> dict:
     for name, go in ex.chamber_game_objects.items():
         prefabs[f"elevator:{name}"] = collector.prefab(go)
     bodies, variants = _pickup_bodies(ex, collector, prefabs)
+    # AdminToy prefabs with authored colliders (CapybaraToy, the shooting targets): their
+    # static geometry, in prefab root space. PrimitiveObjectToy and InvisibleInteractableToy
+    # build their colliders at runtime (SetPrimitive / SetCollider); those are not serialized.
+    toy_names = {
+        "CapybaraToy",
+        "sportTargetPrefab",
+        "dboyTargetPrefab",
+        "binaryTargetPrefab",
+    }
+    for sf, obj, _ in ex.monobehaviours(ex.load("sharedassets1.assets"), {"Mirror.NetworkIdentity"}):
+        go = ex.game_object(obj)
+        if go is None or go.m_Name not in toy_names:
+            continue
+        transform = _transform_of(go)
+        if transform is None or transform.m_Father.m_PathID:
+            continue
+        key = f"toy:{go.m_Name}"
+        if key not in prefabs:
+            prefabs[key] = collector.prefab(go)
+    primitive_meshes = _builtin_primitive_meshes(ex, collector)
     return {
         "layers": layers,
         "collision_matrix": matrix,
@@ -482,5 +503,38 @@ def extract_colliders(ex) -> dict:
         "terrains": collector.terrains,
         "prefabs": prefabs,
         "connector_walls": connector_walls,
+        "primitive_meshes": primitive_meshes,
         "failures": collector.failures,
     }
+
+
+def _builtin_primitive_meshes(ex, collector) -> dict:
+    """Unity's built-in primitive meshes (`GameObject.CreatePrimitive`), which
+    `PrimitiveObjectToy.SetPrimitive` assigns at runtime. They live in
+    `Resources/unity default resources`; the dedicated server build keeps them readable.
+    Exported as indices into the shared mesh list, by `UnityEngine.PrimitiveType` name."""
+    names = ("Sphere", "Capsule", "Cylinder", "Cube", "Plane", "Quad")
+    out = {}
+    path = ex.data_dir / "Resources" / "unity default resources"
+    if not path.exists():
+        return out
+    env = UnityPy.load(str(path))
+    for obj in env.objects:
+        if obj.type.name != "Mesh":
+            continue
+        m = obj.read()
+        if m.m_Name not in names or m.m_Name in out:
+            continue
+        try:
+            h = MeshHandler(m)
+            h.process()
+            vertices = [c for v in h.m_Vertices for c in v[:3]]
+            indices = [i for group in h.get_triangles() for tri in group for i in tri]
+        except Exception:  # noqa: BLE001 - unreadable meshes are reported, not fatal
+            collector.failures += 1
+            continue
+        if not vertices or not indices:
+            continue
+        collector.meshes.append({"vertices": _b64("f", vertices), "indices": _b64("I", indices)})
+        out[m.m_Name] = len(collector.meshes) - 1
+    return out

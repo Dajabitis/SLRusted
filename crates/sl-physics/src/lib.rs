@@ -406,6 +406,8 @@ pub struct PhysicsWorld {
     bodies: Vec<Body>,
     /// The colliders of every body where it is now; hit indices continue after `instances`.
     dynamic: Vec<Instance>,
+    /// Shared meshes built from `ColliderFile.meshes` on demand (admin toy bodies).
+    shared_data_meshes: HashMap<usize, u32>,
     dynamics: Option<Box<Dynamics>>,
 }
 
@@ -577,6 +579,7 @@ impl PhysicsWorld {
             panels: HashMap::new(),
             bodies: Vec::new(),
             dynamic: Vec::new(),
+            shared_data_meshes: HashMap::new(),
             dynamics: None,
         }
     }
@@ -623,6 +626,59 @@ impl PhysicsWorld {
             let body = &self.bodies[self.bodies.len() - 1];
             dynamics.insert_chamber(body, &self.layers, &self.meshes);
         }
+    }
+
+    /// Adds a shared triangle mesh (Unity's built-in primitive meshes for admin toys), returning
+    /// its index for `Shape::Mesh`.
+    pub fn add_mesh(&mut self, mesh: TriangleMesh) -> u32 {
+        self.meshes.push(mesh);
+        self.meshes.len() as u32 - 1
+    }
+
+    /// The collider placements of a prefab key in the body's own space (for `add_body`), or
+    /// `None` for an unknown key. Mesh shapes index this world's meshes.
+    pub fn body_placements(
+        &mut self,
+        data: &data::ColliderFile,
+        key: &str,
+        group: u32,
+        owner: u32,
+    ) -> Option<Vec<Placement>> {
+        let colliders = data.prefabs.get(key)?;
+        let mut out = Vec::new();
+        for c in colliders {
+            let transform = Affine::from_rows(&c.matrix);
+            let (shape, placed) = match &c.shape {
+                data::ShapeData::Mesh { mesh, convex } => {
+                    let index = self.shared_mesh(data, *mesh)?;
+                    let mut placement = ColliderPlacement::from((
+                        Shape::Mesh(index),
+                        transform,
+                        c.layer,
+                        c.trigger,
+                        group,
+                        owner,
+                    ));
+                    placement.convex = *convex;
+                    out.push(placement.geometry);
+                    continue;
+                }
+                primitive => data::primitive_geometry(primitive, &transform)?,
+            };
+            out.push((shape, placed, c.layer, c.trigger, group, owner));
+        }
+        Some(out)
+    }
+
+    /// A shared mesh of `data.meshes`, built once per world.
+    pub fn shared_mesh(&mut self, data: &data::ColliderFile, index: usize) -> Option<u32> {
+        if let Some(&m) = self.shared_data_meshes.get(&index) {
+            return Some(m);
+        }
+        let mesh = data::mesh_from_data(data.meshes.get(index)?) .ok()?;
+        let m = self.add_mesh(mesh);
+        self.shared_data_meshes.insert(index, m);
+        Some(m)
     }
 
     /// Removes a body and its colliders (a destroyed admin toy). The other bodies' colliders
