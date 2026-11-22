@@ -33,6 +33,8 @@ pub const CMD_DROP_ITEM: &str =
     "System.Void InventorySystem.Inventory::CmdDropItem(System.UInt16,System.Boolean)";
 pub const CMD_DROP_AMMO: &str =
     "System.Void InventorySystem.Inventory::CmdDropAmmo(System.Byte,System.UInt16)";
+pub const CMD_CONFIRM_ACQUISITION: &str =
+    "System.Void InventorySystem.Inventory::CmdConfirmAcquisition(System.UInt16[])";
 const TARGET_REFRESH_ITEMS: &str = "System.Void InventorySystem.Inventory::TargetRefreshItems(InventorySystem.Items.ItemIdentifier[])";
 const TARGET_REFRESH_AMMO: &str =
     "System.Void InventorySystem.Inventory::TargetRefreshAmmo(System.Byte[],System.UInt16[])";
@@ -684,6 +686,9 @@ pub struct Inventories {
     candy_bags: HashMap<u16, Vec<Candy>>,
     scp1344_wearers: HashSet<ConnectionId>,
     blocked_equips: HashSet<u16>,
+    /// `IAcquisitionConfirmationTrigger.AcquisitionAlreadyReceived`: serials whose acquisition
+    /// the owner already confirmed (`CmdConfirmAcquisition` acts at most once per item).
+    acquisition_confirmed: HashSet<u16>,
 }
 
 impl Inventories {
@@ -715,6 +720,7 @@ impl Inventories {
             candy_bags: HashMap::new(),
             scp1344_wearers: HashSet::new(),
             blocked_equips: HashSet::new(),
+            acquisition_confirmed: HashSet::new(),
         }
     }
 
@@ -1794,6 +1800,7 @@ impl Inventories {
         self.candy_bags.remove(&serial);
         self.blocked_equips.remove(&serial);
         self.use_locks.remove(&serial);
+        self.acquisition_confirmed.remove(&serial);
     }
 
     /// `AttachmentsSetupPreference`: the attachment code a player wants on a weapon.
@@ -2312,6 +2319,84 @@ impl Inventories {
             return None;
         }
         self.select_serial(conn, serial, players, world)
+    }
+
+    /// `CmdConfirmAcquisition(ushort[] itemSerials)`: the client created the item instances from
+    /// `TargetRefreshItems` and asks the server to run each item's
+    /// `IAcquisitionConfirmationTrigger.ServerConfirmAcqusition` once
+    /// (`AcquisitionAlreadyReceived` guards repeats). Of the ported items only three do anything:
+    /// `RadioItem` sends its `RadioStatusMessage`, `Scp330Bag` refreshes the bag contents, and
+    /// `Firearm` resends its attachment code (`AttachmentCodeSync.ServerResendAttachmentCode`);
+    /// the other autosync items' confirmation is a no-op. A serial the sender does not own is
+    /// skipped, like `UserInventory.Items.TryGetValue` failing. A malformed payload disconnects.
+    pub fn confirm_acquisition(
+        &mut self,
+        conn: ConnectionId,
+        payload: &[u8],
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let mut r = NetworkReader::new(payload);
+        let Ok(Some(count)) = r.read_array_len() else {
+            return false;
+        };
+        // More serials than an inventory can hold cannot all be owned; reject the message.
+        if count > MAX_ITEMS {
+            return false;
+        }
+        let mut serials = Vec::with_capacity(count);
+        for _ in 0..count {
+            let Ok(serial) = r.read_u16() else {
+                return false;
+            };
+            serials.push(serial);
+        }
+        if r.remaining() != 0 {
+            return false;
+        }
+        for serial in serials {
+            let Some(item_type) = self.item_by_serial(conn, serial) else {
+                continue;
+            };
+            if !self.acquisition_confirmed.insert(serial) {
+                continue; // AcquisitionAlreadyReceived
+            }
+            match item_type {
+                item::RADIO => {
+                    // RadioItem.ServerConfirmAcqusition → SendStatusMessage (SendToReady).
+                    if let (Some(state), Some(handle)) =
+                        (self.radios.get(&serial), players.get(conn))
+                    {
+                        self.item_messages.push(state.message(handle.net_id));
+                    }
+                }
+                item::SCP330 => {
+                    // Scp330Bag.ServerConfirmAcqusition → ServerRefreshBag: the contents to the
+                    // owner, or ServerRemoveSelf when the bag is empty.
+                    match self.candy_bags.get(&serial) {
+                        Some(list) if !list.is_empty() => {
+                            self.send_candies(conn, serial, server, now);
+                        }
+                        _ => self.consume(conn, serial, players, world, server, now),
+                    }
+                }
+                _ if self.firearms.is_firearm(item_type) => {
+                    // Firearm.ServerConfirmAcqusition → ServerResendAttachmentCode.
+                    if let Some(code) = self.firearms.attachment_code(serial) {
+                        self.push_effects(
+                            conn,
+                            serial,
+                            item_type,
+                            vec![Effect::AttachmentCode(code)],
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        true
     }
 
     /// `ServerSelectItem(serial)`.

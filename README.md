@@ -257,6 +257,11 @@ Overwatch's per-channel mutes and spatial audio setting are kept per connection.
 headset transmits for 30 s after its four-second use and then rests for two minutes per serial.
 Flashlight/lantern toggles are authorized against the held serial, broadcast and included in
 late-join snapshots. Coin flips use a server-selected result and a 0.6 s cooldown.
+`CmdConfirmAcquisition` is handled: after the client creates its item instances from
+`TargetRefreshItems`, it confirms the acquisition and the server runs each item's
+`ServerConfirmAcqusition` once — the radio sends its status message, the SCP-330 bag refreshes
+its contents (an empty bag removes itself), and a firearm resends its attachment code. Repeated
+confirmations and serials the sender does not own do nothing; a malformed payload disconnects.
 Regenerate item metadata with `extract.py <SCPSL_Data> data/world items` for radio drain rates,
 custom-card variant counts, armor limits, medical regeneration and thrown grenades.
 Regenerate `identities.json` with `extract.py ... identities` after updating to get airlock links,

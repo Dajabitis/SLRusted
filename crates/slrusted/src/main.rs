@@ -1632,6 +1632,24 @@ fn run() -> Result<(), Box<dyn Error>> {
                         driver.mirror.disconnect(conn);
                     }
                 }
+                ServerEvent::Command { conn, call }
+                    if call.function_hash
+                        == function_hash(sl_game::inventory::CMD_CONFIRM_ACQUISITION) =>
+                {
+                    if players.get(conn).is_some_and(|p| p.net_id == call.net_id)
+                        && let Some(inventories) = session.inventories_mut()
+                        && !inventories.confirm_acquisition(
+                            conn,
+                            &call.payload,
+                            &players,
+                            &mut world,
+                            &mut driver.mirror,
+                            now,
+                        )
+                    {
+                        driver.mirror.disconnect(conn);
+                    }
+                }
                 ServerEvent::Command { conn, call } if call.function_hash == set_nick_hash => {
                     let own = players.get(conn).is_some_and(|h| h.net_id == call.net_id);
                     if own {
