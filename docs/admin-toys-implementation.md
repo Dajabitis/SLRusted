@@ -306,3 +306,44 @@ Run the integrated build (`D:\SLRusted-toys-integration\target\release\slrusted.
    TPS (`tps` command).
 
 Stop after this checklist; push/merge to main only on the owner's explicit go-ahead.
+
+## Pickup-through-door fix (`469617f`)
+
+**Symptom (owner's joint acceptance, 11/12):** players walked through open doors normally, but
+thrown items hit an invisible obstacle where the closed leaf used to be.
+
+**Root cause (verified, not assumed):** the collision world keeps two representations of every
+map collider — the query world (BVH + narrow phase, used by FPC sweeps/raycasts) and the Rapier
+rigid-body world (used by pickups and thrown grenades). `PhysicsWorld::set_group_progress`
+slid only the query world's animated panels; the Rapier map colliders were inserted once at the
+closed pose (`Dynamics::from_map`) and never moved. A pickup therefore collided with the closed
+leaf in an open doorway. The frame/walls were correct in both worlds, so only the leaf area
+blocked items. **FPC worked because it queries the moved query-world geometry; pickups failed
+because Rapier kept the stale closed pose.**
+
+**Version comparison:** the bug reproduces identically on main `6ed2fd3` (probe throw stops at
+`along = -0.152` on both branches) — it is **not** an AdminToys regression. AdminToys' own bodies
+use the separate chamber path, which was already posed correctly.
+
+**Fix:** `Dynamics` records each map collider's instance index and each panel collider's authored
+closed pose. `set_group_progress` passes the moved panels' world offsets to
+`Dynamics::set_group_panel_offsets`, which re-poses exactly those Rapier colliders (translation
+only) and wakes any pickup resting against them. The static map, broad-phase hierarchy and query
+BVH are untouched; only the moving group's few colliders change.
+
+**Tests (`crates/sl-game/tests/pickup_door_physics.rs`, 13, real rigid-body throws):** closed LCZ
+door blocks / open passes (**the regression test fails on the old code**, `along = -0.152`);
+HCZ/EZ, room-embedded keycard/armory, checkpoint and elevator doors pass open; intermediate
+progress places the rigid panel at the query panel's pose; closing is trigger-then-solid;
+destroyed passes / repair restores; a thrown HE grenade passes; FPC ray and pickup agree; static
+colliders never move; an admin primitive's body survives door animation.
+
+**Checks:** fmt, clippy `-D warnings`, 99 workspace suites, Release build. `physics_bench
+--doors`: 188 animated panel groups with up to 500 moving pickups, ~3.1 ms/step, no static BVH
+rebuild.
+
+**Manual re-check (owner):** throw a dropped item (G) through a fully open LCZ/HCZ/EZ door, a
+checkpoint and an elevator door — it flies through; through a closed door — it bounces off;
+while a door is closing — it passes until the leaves meet, then blocks; break a door and throw
+through the hole, repair and throw again — blocked. Players still walk through open doors
+unchanged.
