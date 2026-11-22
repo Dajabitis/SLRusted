@@ -232,6 +232,14 @@ impl Waypoints {
         }
     }
 
+    /// `WaypointToy.UpdateWaypointChildren`: the waypoint's pose follows the toy's transform.
+    pub fn move_toy_waypoint(&mut self, id: u8, position: [f32; 3], rotation: [f32; 4]) {
+        if let Some(t) = self.toy.iter_mut().find(|t| t.id == id) {
+            t.position = position;
+            t.rotation = rotation;
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.list.len()
     }

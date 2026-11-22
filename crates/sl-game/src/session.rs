@@ -502,6 +502,8 @@ impl Session {
                 sim.set_chamber_waypoint(id, center, size);
             }
         }
+        // Toys spawned before the collision world arrived get their bodies now.
+        self.admin_toys.attach_physics(&mut physics);
         self.physics = Some(physics);
         self.pose_chambers();
     }
@@ -1367,6 +1369,14 @@ impl Session {
         self.admin_toys.load(templates)
     }
 
+    /// The extracted collision geometry for the toys' server-side bodies.
+    pub fn set_admin_toy_colliders(
+        &mut self,
+        colliders: Option<Arc<sl_physics::data::ColliderFile>>,
+    ) {
+        self.admin_toys.set_colliders(colliders);
+    }
+
     /// Every available toy's `CommandName`, in `spawntoy`'s order.
     pub fn admin_toy_commands(&self) -> Vec<&str> {
         self.admin_toys.commands()
@@ -1403,7 +1413,7 @@ impl Session {
             admin,
             args,
             pose,
-            self.physics.as_ref(),
+            self.physics.as_mut(),
             world,
             &mut self.waypoints,
             server,
@@ -1453,6 +1463,7 @@ impl Session {
             permitted,
             world,
             &mut self.waypoints,
+            self.physics.as_mut(),
             server,
             now,
         ))
@@ -1466,8 +1477,282 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> Option<String> {
+        self.admin_toys.destroy_with_physics(
+            net_id,
+            world,
+            &mut self.waypoints,
+            self.physics.as_mut(),
+            server,
+            now,
+        )
+    }
+
+    /// `AdminToyBase.NetworkPosition/Rotation/Scale` of a toy (server-side API, as LabAPI's
+    /// `AdminToy.Position/Rotation/Scale` setters).
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_admin_toy_transform(
+        &mut self,
+        net_id: u32,
+        position: Option<Vec3>,
+        rotation: Option<[f32; 4]>,
+        scale: Option<Vec3>,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        self.admin_toys.set_transform(
+            net_id,
+            position,
+            rotation,
+            scale,
+            world,
+            &mut self.waypoints,
+            self.physics.as_mut(),
+            server,
+            now,
+        )
+    }
+
+    /// `AdminToyBase.NetworkMovementSmoothing`.
+    pub fn set_admin_toy_smoothing(
+        &mut self,
+        net_id: u32,
+        smoothing: u8,
+        world: &mut World,
+    ) -> bool {
+        self.admin_toys.set_smoothing(net_id, smoothing, world)
+    }
+
+    /// `AdminToyBase.NetworkIsStatic`.
+    pub fn set_admin_toy_static(
+        &mut self,
+        net_id: u32,
+        is_static: bool,
+        world: &mut World,
+    ) -> bool {
         self.admin_toys
-            .destroy(net_id, world, &mut self.waypoints, server, now)
+            .set_static(net_id, is_static, world, &mut self.waypoints)
+    }
+
+    /// `AdminToy.Parent` (`RpcChangeParent`).
+    pub fn set_admin_toy_parent(
+        &mut self,
+        net_id: u32,
+        parent: u32,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        self.admin_toys.set_parent(
+            net_id,
+            parent,
+            world,
+            &mut self.waypoints,
+            self.physics.as_mut(),
+            server,
+            now,
+        )
+    }
+
+    /// `PrimitiveObjectToy.NetworkPrimitiveType`.
+    pub fn set_admin_toy_primitive_type(
+        &mut self,
+        net_id: u32,
+        primitive_type: i32,
+        world: &mut World,
+    ) -> bool {
+        self.admin_toys
+            .set_primitive_type(net_id, primitive_type, world, self.physics.as_mut())
+    }
+
+    /// `PrimitiveObjectToy.NetworkMaterialColor`.
+    pub fn set_admin_toy_primitive_color(
+        &mut self,
+        net_id: u32,
+        color: [f32; 4],
+        world: &mut World,
+    ) -> bool {
+        self.admin_toys.set_primitive_color(net_id, color, world)
+    }
+
+    /// `PrimitiveObjectToy.NetworkPrimitiveFlags`.
+    pub fn set_admin_toy_primitive_flags(
+        &mut self,
+        net_id: u32,
+        flags: u8,
+        world: &mut World,
+    ) -> bool {
+        self.admin_toys
+            .set_primitive_flags(net_id, flags, world, self.physics.as_mut())
+    }
+
+    /// A `LightSourceToy` SyncVar by name.
+    pub fn set_admin_toy_light(
+        &mut self,
+        net_id: u32,
+        field: &str,
+        value: serde_json::Value,
+        world: &mut World,
+    ) -> bool {
+        self.admin_toys.set_light_var(net_id, field, value, world)
+    }
+
+    /// `TextToy.Network_textFormat`.
+    pub fn set_admin_toy_text(
+        &mut self,
+        net_id: u32,
+        text: Option<&str>,
+        world: &mut World,
+    ) -> bool {
+        self.admin_toys.set_text(net_id, text, world)
+    }
+
+    /// `TextToy.Network_displaySize`.
+    pub fn set_admin_toy_text_size(
+        &mut self,
+        net_id: u32,
+        size: [f32; 2],
+        world: &mut World,
+    ) -> bool {
+        self.admin_toys.set_text_size(net_id, size, world)
+    }
+
+    /// `TextToy.Arguments`.
+    pub fn set_admin_toy_text_arguments(
+        &mut self,
+        net_id: u32,
+        arguments: &[String],
+        world: &mut World,
+    ) -> bool {
+        self.admin_toys.set_text_arguments(net_id, arguments, world)
+    }
+
+    /// `CapybaraToy.NetworkCollisionsEnabled`.
+    pub fn set_admin_toy_capybara_collisions(
+        &mut self,
+        net_id: u32,
+        enabled: bool,
+        world: &mut World,
+    ) -> bool {
+        self.admin_toys
+            .set_capybara_collisions(net_id, enabled, world, self.physics.as_mut())
+    }
+
+    /// `InvisibleInteractableToy.NetworkIsLocked`.
+    pub fn set_admin_toy_interactable_locked(
+        &mut self,
+        net_id: u32,
+        locked: bool,
+        world: &mut World,
+    ) -> bool {
+        self.admin_toys
+            .set_interactable_locked(net_id, locked, world)
+    }
+
+    /// `InvisibleInteractableToy.NetworkInteractionDuration`.
+    pub fn set_admin_toy_interactable_duration(
+        &mut self,
+        net_id: u32,
+        duration: f32,
+        world: &mut World,
+    ) -> bool {
+        self.admin_toys
+            .set_interactable_duration(net_id, duration, world)
+    }
+
+    /// `SpeakerToy.NetworkControllerId`.
+    pub fn set_admin_toy_speaker_controller(
+        &mut self,
+        net_id: u32,
+        controller_id: u8,
+        world: &mut World,
+    ) -> bool {
+        self.admin_toys
+            .set_speaker_controller(net_id, controller_id, world)
+    }
+
+    /// A `SpeakerToy` SyncVar by name.
+    pub fn set_admin_toy_speaker(
+        &mut self,
+        net_id: u32,
+        field: &str,
+        value: serde_json::Value,
+        world: &mut World,
+    ) -> bool {
+        self.admin_toys.set_speaker_var(net_id, field, value, world)
+    }
+
+    /// `WaypointToy.NetworkBoundsSize`.
+    pub fn set_admin_toy_waypoint_bounds(
+        &mut self,
+        net_id: u32,
+        size: Vec3,
+        world: &mut World,
+    ) -> bool {
+        self.admin_toys
+            .set_waypoint_bounds(net_id, size, world, &mut self.waypoints)
+    }
+
+    /// `WaypointToy.NetworkPriority`.
+    pub fn set_admin_toy_waypoint_priority(
+        &mut self,
+        net_id: u32,
+        priority: f32,
+        world: &mut World,
+    ) -> bool {
+        self.admin_toys
+            .set_waypoint_priority(net_id, priority, world, &mut self.waypoints)
+    }
+
+    /// `WaypointToy.NetworkVisualizeBounds`.
+    pub fn set_admin_toy_waypoint_visualize(
+        &mut self,
+        net_id: u32,
+        visualize: bool,
+        world: &mut World,
+    ) -> bool {
+        self.admin_toys
+            .set_waypoint_visualize(net_id, visualize, world)
+    }
+
+    /// `AudioTransmitter`: an Opus frame to the speakers listening to `controller_id`.
+    pub fn send_admin_toy_audio(
+        &self,
+        controller_id: u8,
+        opus: &[u8],
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        self.admin_toys
+            .send_audio(controller_id, opus, players, server, now)
+    }
+
+    /// The toy's world pose (its local pose under its parent chain).
+    pub fn admin_toy_world_pose(&self, net_id: u32) -> Option<(Vec3, [f32; 4], Vec3)> {
+        self.admin_toys.world_pose(net_id)
+    }
+
+    /// Every spawned toy's net id.
+    pub fn admin_toy_ids(&self) -> Vec<u32> {
+        self.admin_toys.ids()
+    }
+
+    /// Destroys every admin toy (round restart). Returns how many were removed.
+    pub fn clear_admin_toys(
+        &mut self,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> usize {
+        let ids = self.admin_toys.ids();
+        let mut removed = 0;
+        for id in ids {
+            if self.destroy_admin_toy(id, world, server, now).is_some() {
+                removed += 1;
+            }
+        }
+        removed
     }
 
     /// The lines the toys sent to their spawner's game console, as `(admin, text)`.

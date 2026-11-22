@@ -366,6 +366,7 @@ fn toys_spawn_search_and_report_damage() {
             false,
             &mut world,
             &mut waypoints,
+            None,
             &mut server,
             21.0
         ),
@@ -384,6 +385,7 @@ fn toys_spawn_search_and_report_damage() {
         true,
         &mut world,
         &mut waypoints,
+        None,
         &mut server,
         21.0,
     );
@@ -401,6 +403,7 @@ fn toys_spawn_search_and_report_damage() {
             true,
             &mut world,
             &mut waypoints,
+            None,
             &mut server,
             22.0
         ),
@@ -422,6 +425,7 @@ fn toys_spawn_search_and_report_damage() {
             true,
             &mut world,
             &mut waypoints,
+            None,
             &mut server,
             23.0
         ),
