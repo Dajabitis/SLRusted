@@ -257,3 +257,52 @@ cargo build --release -p slrusted
 - The abilities example's heal-ally uses the capsule raycast (no per-hitbox model raycast);
   the original code checks only the medkit, the ray and `IsEnemy` (the "stationary" wording is
   hint text, not a server check), and this port matches that.
+
+## Integration with main (branch `integration/admin-toys`)
+
+Acceptance: the owner passed **19/19** manual checks in the official 14.2.9 client
+(AdminToys + SSS, including the `deddfd8` null-plaintext fix). The branch was then integrated
+with main `6ed2fd3` (the SCP-1576 OnHolstered fix) in the worktree `D:\SLRusted-toys-integration`:
+
+- All 12 AdminToys commits cherry-picked onto `6ed2fd3` (new hashes `8e29bd7`…`2aaa195`;
+  the SSS fix is `a2605cf`, its documentation `2aaa195`). No conflicts needed manual resolution;
+  the SCP-1576 fix (`holster_scp1576`, `flush_with_states`, `scp1576_drop.rs`) is intact.
+- `data/schema/schema.json` and all of `data/world` regenerated with the merged extractors
+  (357 enums incl. the Unity ones; 15561 colliders, 333 meshes, `toy:*` keys and
+  `primitive_meshes`; 37 roles with `role_color`). Game data stays uncommitted (`data/` ignored).
+- Verification on the integrated branch: `cargo fmt --check` clean,
+  `clippy --workspace --all-targets -D warnings` clean, **99 test suites all pass**
+  (including `scp1576_drop` 12/12 and `sss_examples` 12/12), Release build OK.
+- **No push to main.** The owner tests the combined build first.
+
+### Joint gameplay checklist (owner; AdminToys + SSS + SCP-1576 + doors + SCP-914 + Facility)
+
+Run the integrated build (`D:\SLRusted-toys-integration\target\release\slrusted.exe`,
+`--offline --port <free port> --data data`), two clients where noted:
+
+1. **SCP-1576 regression (main's fix):** equip the headset, start transmitting, drop it with G
+   while transmitting — no client exception/disconnect; the listener hears the cancel; pick it
+   up again and re-transmit; repeat several cycles; a second client listens throughout.
+2. **SCP-1576 × admin paths:** while transmitting, `removeitem`/`strip`/`forceequip` another
+   item, die, change role (`forceclass`), and put the headset through SCP-914 on Fine — each
+   stops the transmission cleanly before the item changes (no InvalidOperationException).
+3. **SSS regression:** `sssexample 4` — the Primitive Spawner tab appears, no disconnect; spawn
+   and destroy a primitive from the tab; `sssexample 5` (lights), `0/1/2/3`, `stop`; reconnect
+   while an example is active. With `SLRUSTED_SSS_TRACE=1` the server log shows the pack and
+   the acquisition responses.
+4. **AdminToys smoke:** spawn one of each of the 15 types; invisible-collidable cube blocks
+   movement; target buttons and hits; interactable search; waypoint-relative movement;
+   late join sees the toys; round restart removes them.
+5. **Toys × doors:** spawn a collidable primitive in a doorway — the door still opens/closes
+   and its panels animate; the primitive does not block the door's own motion; break a
+   breakable door/window near a toy — no physics desync.
+6. **Toys × SCP-914:** run a toy-adjacent item through 914 (the chamber's colliders and the
+   toy's body coexist); a primitive inside the chamber area does not jam the door sequence.
+7. **Toys × Facility geometry:** walk the LCZ/HCZ/EZ checkpoints and elevators with toys
+   spawned nearby — collision, sight lines and room transitions unchanged; the static
+   collider count never grows from toy edits (benchmark asserts this).
+8. **Combined stress:** `sssexample 4` active, several toys spawned, SCP-1576 transmitting,
+   doors cycling and a 914 run in the same round — no disconnects, no stuck movement, stable
+   TPS (`tps` command).
+
+Stop after this checklist; push/merge to main only on the owner's explicit go-ahead.
