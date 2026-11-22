@@ -68,6 +68,15 @@ impl Affine {
         a
     }
 
+    /// A per-axis scale (a diagonal linear part, no translation).
+    pub fn scaling(s: Vec3) -> Self {
+        let mut a = Self::IDENTITY;
+        for (i, row) in a.0.iter_mut().enumerate() {
+            row[i] = s[i];
+        }
+        a
+    }
+
     /// Translation and rotation (a quaternion x, y, z, w).
     pub fn from_pose(position: Vec3, q: [f32; 4]) -> Self {
         let [x, y, z, w] = q;
