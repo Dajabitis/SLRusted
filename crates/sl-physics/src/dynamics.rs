@@ -12,7 +12,9 @@ use serde::Deserialize;
 
 use crate::data::{DataError, DynamicsData, TerrainData};
 use crate::math::Vec3;
-use crate::{Body, ColliderPlacement, Layers, PhysicsWorld, TriangleMesh, make_instance};
+use crate::{
+    Body, ColliderPlacement, Layers, PhysicsWorld, TriangleMesh, make_instance, scaled_placement,
+};
 use geometry::{Shapes, pose};
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -341,9 +343,10 @@ impl Dynamics {
     }
 
     pub(super) fn insert_chamber(&mut self, body: &Body, layers: &Layers, meshes: &[TriangleMesh]) {
-        if let Some(old) = self.chambers.remove(&body.id) {
+        let waypoint = self.chambers.remove(&body.id).map(|old| {
             self.world.remove_body(old.body);
-        }
+            old.waypoint
+        });
         let at = pose(body.pose.0, body.pose.1);
         let handle = self
             .world
@@ -354,19 +357,66 @@ impl Dynamics {
                 body: handle,
                 previous: at,
                 target: at,
-                waypoint: None,
+                waypoint: waypoint.flatten(),
             },
         );
-        for inst in body.local.iter().filter_map(|p| make_instance(meshes, p)) {
+        for inst in body
+            .local
+            .iter()
+            .filter_map(|p| make_instance(meshes, &scaled_placement(body.scale, p)))
+        {
             if !self.needs_map_collider(&inst) {
                 continue;
             }
             if let Some(collider) = self.shapes.collider(&inst, layers, meshes, false, false) {
-                self.world.insert_collider(collider, Some(handle));
+                let collider = self.world.insert_collider(collider, Some(handle));
+                if inst.group != 0 {
+                    self.groups.entry(inst.group).or_default().push(collider);
+                }
             } else {
                 self.skipped_shapes += 1;
             }
         }
+        self.dirty = true;
+    }
+
+    /// Removes a chamber body (a destroyed admin toy): its colliders leave the solver and any
+    /// sleeping pickup they supported wakes up, as `set_group_enabled(false)` does.
+    pub(super) fn remove_chamber(&mut self, id: u32) {
+        let Some(old) = self.chambers.remove(&id) else {
+            return;
+        };
+        let mut wake = Vec::new();
+        for &handle in self.world.bodies[old.body].colliders() {
+            for pair in self.world.narrow_phase.contact_pairs_with(handle) {
+                let other = if pair.collider1 == handle {
+                    pair.collider2
+                } else {
+                    pair.collider1
+                };
+                if let Some(parent) = self
+                    .world
+                    .colliders
+                    .get(other)
+                    .and_then(r::Collider::parent)
+                    && parent != old.body
+                {
+                    wake.push(parent);
+                }
+            }
+        }
+        for parent in wake {
+            self.world.bodies[parent].wake_up(true);
+        }
+        for handles in self.groups.values_mut() {
+            handles.retain(|h| {
+                self.world
+                    .colliders
+                    .get(*h)
+                    .is_some_and(|c| c.parent() != Some(old.body))
+            });
+        }
+        self.world.remove_body(old.body);
         self.dirty = true;
     }
 

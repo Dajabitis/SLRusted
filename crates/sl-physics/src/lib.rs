@@ -157,6 +157,9 @@ struct Body {
     id: u32,
     local: Vec<ColliderPlacement>,
     pose: (Vec3, [f32; 4]),
+    /// The body's own scale (`Transform.localScale`; 1 for elevator chambers). Applied to the
+    /// colliders' local geometry, so a scaled admin toy blocks at its networked size.
+    scale: Vec3,
     /// Their first index in `PhysicsWorld::dynamic`.
     first: usize,
 }
@@ -476,6 +479,45 @@ fn make_instance(meshes: &[TriangleMesh], placement: &ColliderPlacement) -> Opti
     })
 }
 
+/// The body's world transform (`Transform.localPosition/localRotation`).
+pub(crate) fn body_pose(body: &Body) -> Affine {
+    Affine::from_pose(body.pose.0, body.pose.1)
+}
+
+/// A body-local placement under the body's `localScale`. Boxes and meshes scale their
+/// transform; Unity scales a sphere/capsule collider's radius by the largest lossy-axis scale
+/// and its center per axis.
+pub(crate) fn scaled_placement(scale: Vec3, p: &ColliderPlacement) -> ColliderPlacement {
+    if scale == [1.0; 3] {
+        return p.clone();
+    }
+    let (shape, transform, layer, trigger, group, owner) = p.geometry;
+    let max = scale[0].abs().max(scale[1].abs()).max(scale[2].abs());
+    let mul = |v: Vec3| std::array::from_fn(|i| v[i] * scale[i]);
+    let (shape, transform) = match shape {
+        Shape::Sphere { center, radius } => (
+            Shape::Sphere {
+                center: mul(center),
+                radius: radius * max,
+            },
+            transform,
+        ),
+        Shape::Capsule { a, b, radius } => (
+            Shape::Capsule {
+                a: mul(a),
+                b: mul(b),
+                radius: radius * max,
+            },
+            transform,
+        ),
+        other => (other, Affine::scaling(scale).then(&transform)),
+    };
+    ColliderPlacement {
+        geometry: (shape, transform, layer, trigger, group, owner),
+        ..p.clone()
+    }
+}
+
 /// A placement moved by `pose` (spheres and capsules carry their coordinates in the shape).
 fn posed(pose: &Affine, p: &ColliderPlacement) -> ColliderPlacement {
     let (shape, transform, layer, trigger, group, owner) = p.geometry;
@@ -563,7 +605,7 @@ impl PhysicsWorld {
         id: u32,
         local: impl IntoIterator<Item = ColliderPlacement>,
     ) {
-        self.bodies.retain(|b| b.id != id);
+        self.remove_body(id);
         // Only colliders that can be placed keep a slot.
         let local = local
             .into_iter()
@@ -573,40 +615,85 @@ impl PhysicsWorld {
             id,
             local,
             pose: ([0.0; 3], [0.0, 0.0, 0.0, 1.0]),
+            scale: [1.0; 3],
             first: 0,
         });
-        self.dynamic.clear();
-        for body in &mut self.bodies {
-            body.first = self.dynamic.len();
-            let pose = Affine::from_pose(body.pose.0, body.pose.1);
-            for p in &body.local {
-                if let Some(i) = make_instance(&self.meshes, &posed(&pose, p)) {
-                    self.dynamic.push(i);
-                }
-            }
-        }
+        self.rebuild_dynamic();
         if let Some(dynamics) = self.dynamics.as_deref_mut() {
             let body = &self.bodies[self.bodies.len() - 1];
             dynamics.insert_chamber(body, &self.layers, &self.meshes);
         }
     }
 
+    /// Removes a body and its colliders (a destroyed admin toy). The other bodies' colliders
+    /// keep their poses; the static hierarchy is untouched. Returns false for an unknown id.
+    pub fn remove_body(&mut self, id: u32) -> bool {
+        let Some(index) = self.bodies.iter().position(|b| b.id == id) else {
+            return false;
+        };
+        self.bodies.remove(index);
+        if let Some(dynamics) = self.dynamics.as_deref_mut() {
+            dynamics.remove_chamber(id);
+        }
+        self.rebuild_dynamic();
+        true
+    }
+
+    /// The dynamic collider list, rebuilt from the bodies' current poses and scales.
+    fn rebuild_dynamic(&mut self) {
+        self.dynamic.clear();
+        for body in &mut self.bodies {
+            body.first = self.dynamic.len();
+            let pose = body_pose(body);
+            for p in &body.local {
+                let p = scaled_placement(body.scale, p);
+                if let Some(i) = make_instance(&self.meshes, &posed(&pose, &p)) {
+                    self.dynamic.push(i);
+                }
+            }
+        }
+    }
+
     /// Moves a body. Returns false for an unknown id.
     pub fn set_body_pose(&mut self, id: u32, position: Vec3, rotation: [f32; 4]) -> bool {
+        self.set_body_transform(id, position, rotation, None)
+    }
+
+    /// Moves and (optionally) rescales a body: `Transform.localPosition/localRotation` and
+    /// `localScale` of a networked object. Only the body's few colliders are re-posed.
+    pub fn set_body_transform(
+        &mut self,
+        id: u32,
+        position: Vec3,
+        rotation: [f32; 4],
+        scale: Option<Vec3>,
+    ) -> bool {
         let Some(body) = self.bodies.iter_mut().find(|b| b.id == id) else {
             return false;
         };
-        if body.pose == (position, rotation) {
+        let scale = scale.unwrap_or(body.scale);
+        if body.pose == (position, rotation) && body.scale == scale {
             return true;
         }
         body.pose = (position, rotation);
+        let rescaled = body.scale != scale;
+        body.scale = scale;
         if let Some(dynamics) = self.dynamics.as_deref_mut() {
             dynamics.pose_chamber(id, position, rotation);
+            if rescaled {
+                // Rapier colliders cannot rescale in place: reinsert the body's shapes.
+                let body = self.bodies.iter().find(|b| b.id == id).unwrap();
+                dynamics.insert_chamber(body, &self.layers, &self.meshes);
+            }
         }
-        let pose = Affine::from_pose(position, rotation);
+        let Some(body) = self.bodies.iter().find(|b| b.id == id) else {
+            return true;
+        };
+        let pose = body_pose(body);
         for (k, p) in body.local.iter().enumerate() {
+            let p = scaled_placement(body.scale, p);
             if let (Some(i), Some(slot)) = (
-                make_instance(&self.meshes, &posed(&pose, p)),
+                make_instance(&self.meshes, &posed(&pose, &p)),
                 self.dynamic.get_mut(body.first + k),
             ) {
                 *slot = i;
@@ -1602,6 +1689,75 @@ mod tests {
             .unwrap();
         assert!((lower.distance - 6.9).abs() < 1e-4);
         assert!(!w.set_body_pose(10, [0.0; 3], [0.0, 0.0, 0.0, 1.0]));
+    }
+
+    #[test]
+    fn bodies_scale_and_remove_without_touching_the_static_world() {
+        let mut w = world();
+        let all = u32::MAX;
+        let static_hits = w.raycast_all([0.0, 1.0, -5.0], [0.0, 0.0, 1.0], 20.0, all);
+        // A unit cube (a PrimitiveObjectToy's BoxCollider) at (20, 5, 0), scaled 2x4x2.
+        w.add_body(9, vec![(Shape::Box, Affine::IDENTITY, 0, false, 9, 5)]);
+        w.set_body_transform(
+            9,
+            [20.0, 5.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+            Some([2.0, 4.0, 2.0]),
+        );
+        // The scaled top is at y = 7, the side at x = 19.
+        let top = w
+            .raycast([20.0, 10.0, 0.0], [0.0, -1.0, 0.0], 20.0, all)
+            .unwrap();
+        assert!((top.distance - 3.0).abs() < 1e-4, "{top:?}");
+        let side = w
+            .raycast([15.0, 5.0, 0.0], [1.0, 0.0, 0.0], 20.0, all)
+            .unwrap();
+        assert!((side.distance - 4.0).abs() < 1e-4, "{side:?}");
+        // A sphere collider scales its center per axis and radius by the largest axis.
+        w.add_body(
+            10,
+            vec![(
+                Shape::Sphere {
+                    center: [1.0, 0.0, 0.0],
+                    radius: 0.5,
+                },
+                Affine::IDENTITY,
+                0,
+                false,
+                10,
+                0,
+            )],
+        );
+        w.set_body_transform(
+            10,
+            [30.0, 5.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+            Some([2.0, 1.0, 1.0]),
+        );
+        let ball = w
+            .raycast([25.0, 5.0, 0.0], [1.0, 0.0, 0.0], 20.0, all)
+            .unwrap();
+        // Center 32, radius 1 (0.5 * max scale 2): front at 31.
+        assert!((ball.distance - 6.0).abs() < 1e-4, "{ball:?}");
+        // Removing a body frees its colliders; the other body and the static world stay.
+        assert!(w.remove_body(9));
+        assert!(!w.remove_body(9));
+        assert!(
+            w.raycast([15.0, 5.0, 0.0], [1.0, 0.0, 0.0], 4.5, all)
+                .is_none(),
+            "the removed cube's face is gone"
+        );
+        let ball = w
+            .raycast([25.0, 5.0, 0.0], [1.0, 0.0, 0.0], 20.0, all)
+            .unwrap();
+        assert!((ball.distance - 6.0).abs() < 1e-4);
+        assert_eq!(
+            w.raycast_all([0.0, 1.0, -5.0], [0.0, 0.0, 1.0], 20.0, all),
+            static_hits
+        );
+        // Disabling the removed toy's group is harmless.
+        w.set_group_enabled(9, false);
+        w.set_group_enabled(9, true);
     }
 
     #[test]
