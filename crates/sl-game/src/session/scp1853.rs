@@ -135,14 +135,8 @@ impl Session {
         if self.effects.intensity(victim, Effect::Scp1853) == 0 {
             return;
         }
-        // `damageHandler is Scp049DamageHandler`: this server reports SCP-049's attacks (and its
-        // zombies') as `Kind::Scp` from those roles.
-        if matches!(handler.kind, Kind::Scp { .. })
-            && matches!(
-                handler.attacker_role(),
-                Some(role::SCP_049) | Some(role::SCP_049_2)
-            )
-        {
+        // `damageHandler is Scp049DamageHandler`.
+        if matches!(handler.kind, Kind::Scp049 { .. }) {
             return;
         }
         if let Kind::Universal { translation } = &handler.kind

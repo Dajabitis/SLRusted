@@ -114,6 +114,7 @@ mod movement;
 mod objectives;
 mod pocket_dimension;
 mod scp021_j;
+mod scp049;
 pub mod scp1344;
 mod scp1509;
 mod scp1853;
@@ -283,6 +284,18 @@ pub struct Session {
     /// SCP-173's prefab data, when roles.json has it; without it SCP-173 has no abilities.
     scp173_params: Option<Scp173Params>,
     scp173: HashMap<ConnectionId, Scp173>,
+    /// SCP-049's prefab data, when roles.json has it; without it SCP-049 has no abilities.
+    scp049_params: Option<crate::scp049::Scp049Params>,
+    scp049: HashMap<ConnectionId, crate::scp049::Scp049>,
+    /// SCP-049 indicator resyncs queued by a role change (sent on the next ability update).
+    pending_scp049_actions: Vec<(ConnectionId, crate::scp049::Action)>,
+    /// `Scp049ResurrectAbility.ResurrectedPlayers`, by connection (static in the game, cleared
+    /// when the player becomes a human or Overwatch).
+    resurrections: HashMap<ConnectionId, u32>,
+    /// `CardiacArrest._attacker` by victim.
+    cardiac_attacker: HashMap<ConnectionId, Attacker>,
+    /// `ZombieRole._syncMaxHealth` / `_showConfirmationBox`, computed at the role spawn.
+    zombie_health: HashMap<ConnectionId, (u16, bool)>,
     /// Actions of SCP-173s waiting for the next update (a player left while observing).
     pending_actions: Vec<(ConnectionId, Action)>,
     /// Recent world positions of first person players: (time, position).
@@ -310,6 +323,8 @@ pub struct Session {
     pub(crate) ragdolls: Ragdolls,
     /// `BasicRagdoll` objects still spawned, with their `Info.CreationTime`.
     pub(crate) ragdolls_alive: Vec<(u32, f64)>,
+    /// `RagdollManager.AllRagdolls` with the data the corpse abilities read.
+    pub(crate) ragdoll_records: HashMap<u32, crate::damage::RagdollRecord>,
     /// The facility's collisions, when colliders.json is available.
     pub(crate) physics: Option<PhysicsWorld>,
     /// Door collision states last applied to the physics world.
@@ -450,6 +465,12 @@ impl Session {
             voice: Voice::default(),
             scp173_params: None,
             scp173: HashMap::new(),
+            scp049_params: None,
+            scp049: HashMap::new(),
+            pending_scp049_actions: Vec::new(),
+            resurrections: HashMap::new(),
+            cardiac_attacker: HashMap::new(),
+            zombie_health: HashMap::new(),
             pending_actions: Vec::new(),
             history: HashMap::new(),
             locomotion_poses: Default::default(),
@@ -465,6 +486,7 @@ impl Session {
             gameplay_data: Default::default(),
             ragdolls: Ragdolls::default(),
             ragdolls_alive: Vec::new(),
+            ragdoll_records: HashMap::new(),
             physics: None,
             door_states: HashMap::new(),
             pending_door_ops: Vec::new(),
@@ -499,6 +521,11 @@ impl Session {
     /// Enables SCP-173's abilities.
     pub fn set_scp173(&mut self, params: Scp173Params) {
         self.scp173_params = Some(params);
+    }
+
+    /// Enables SCP-049's abilities.
+    pub fn set_scp049(&mut self, params: crate::scp049::Scp049Params) {
+        self.scp049_params = Some(params);
     }
 
     /// Enables collision checks. Toys spawned before the collision world arrived get their
@@ -656,6 +683,7 @@ impl Session {
             .collect();
         for &net_id in &targets {
             self.ragdolls_alive.retain(|(id, _)| *id != net_id);
+            self.ragdoll_records.remove(&net_id);
             world.destroy(server, net_id, now);
         }
         targets.len()
@@ -907,6 +935,13 @@ impl Session {
 
     pub fn role(&self, conn: ConnectionId) -> Option<PlayerRole> {
         self.roles.get(&conn).copied()
+    }
+
+    /// The net ids of the ragdolls still spawned (`RagdollManager.AllRagdolls`).
+    pub fn ragdoll_ids(&self) -> Vec<u32> {
+        let mut ids: Vec<u32> = self.ragdoll_records.keys().copied().collect();
+        ids.sort_unstable();
+        ids
     }
 
     pub fn on_player_added(&mut self, conn: ConnectionId) {
@@ -2558,6 +2593,20 @@ impl Session {
             }
         }
         self.scp173.remove(&conn);
+        // `ReferenceHub.OnPlayerRemoved`: the sense sets, the resurrection counter and the
+        // corpse ownership of the leaving player.
+        for s in self.scp049.values_mut() {
+            s.on_player_removed(conn);
+        }
+        self.scp049.remove(&conn);
+        self.resurrections.remove(&conn);
+        self.cardiac_attacker.remove(&conn);
+        self.zombie_health.remove(&conn);
+        for record in self.ragdoll_records.values_mut() {
+            if record.owner == Some(conn) {
+                record.owner = None;
+            }
+        }
         self.pending_actions.retain(|(c, _)| *c != conn);
         self.history.remove(&conn);
         self.hitbox_motion.remove(&conn);
@@ -3054,6 +3103,23 @@ impl Session {
                 }
                 Status::SeveredHands => self.severed_hands_tick(conn, players, world, server, now),
                 Status::SeveredEyes => self.severed_eyes_tick(conn, players, world, server, now),
+                Status::CardiacArrest => {
+                    // `CardiacArrest.ServerUpdate`: 8 damage from the attacker that forced it.
+                    let Some(attacker) = self.cardiac_attacker.get(&conn).cloned() else {
+                        continue;
+                    };
+                    let attacker_conn = self
+                        .order
+                        .iter()
+                        .copied()
+                        .find(|&c| players.get(c).is_some_and(|p| p.net_id == attacker.net_id));
+                    let handler = DamageHandler::scp049(
+                        attacker,
+                        8.0,
+                        crate::damage::scp049_attack::CARDIAC_ARREST,
+                    );
+                    self.deal_damage(conn, handler, attacker_conn, players, world, server, now);
+                }
                 Status::Bleeding => {
                     // `Bleeding.OnTick`: `damagePerTick` scaled by RainbowTaste, halved and
                     // clamped for the next tick.
@@ -3472,6 +3538,9 @@ impl Session {
             self.previous_wave.remove(&conn);
         }
         self.scp_damage_steps.remove(&conn);
+        let prev_role = self.roles.get(&conn).map_or(role::NONE, |s| s.role);
+        // `Scp049ResurrectAbility.Init` / `Scp049SenseAbility.OnRoleChanged` on every role change.
+        self.on_scp049_role_changed(conn, prev_role, r);
         let mut state = PlayerRole {
             role: r,
             unit_name_id: self.unit_names.current_id(),
@@ -3496,6 +3565,27 @@ impl Session {
         if r == scp173::ROLE && self.scp173_params.is_some() {
             self.scp173.insert(conn, Scp173::spawn(now));
         }
+        self.scp049.remove(&conn);
+        if r == role::SCP_049 && self.scp049_params.is_some() {
+            self.scp049.insert(conn, crate::scp049::Scp049::spawn());
+        }
+        // `ZombieRole.SpawnObject`: the synced max health and the confirmation box.
+        self.zombie_health.remove(&conn);
+        if r == role::SCP_049_2 {
+            let special = self
+                .scp049
+                .values()
+                .any(|s| s.special_zombies.contains(&conn));
+            let count = self.resurrections.get(&conn).copied().unwrap_or(0);
+            let base = self
+                .spawnpoints
+                .stats(i32::from(role::SCP_049_2))
+                .map_or(400.0, |s| s.max_health);
+            let max = crate::scp049::zombie_max_health(base, special, count);
+            self.zombie_health.insert(conn, (max, count < 1));
+            // RegisterPlayerResurrection.
+            *self.resurrections.entry(conn).or_default() += 1;
+        }
         self.history.remove(&conn);
         self.hitbox_motion.remove(&conn);
         if state.is_alive() {
@@ -3503,7 +3593,16 @@ impl Session {
         }
         let death_screen = self.death_screens.remove(&conn);
         match self.spawn_health(&state) {
-            Some(h) => {
+            Some(mut h) => {
+                // `ZombieRole.SpawnObject` sets HsCurrent = 0; the shield regenerates only near
+                // an active Doctor's Call (`ZombieShieldController`).
+                if state.role == role::SCP_049_2 {
+                    h.hume_shield = 0.0;
+                    if let Some(&(max, _)) = self.zombie_health.get(&conn) {
+                        h.max_health = f32::from(max);
+                        h.health = f32::from(max);
+                    }
+                }
                 self.health.insert(conn, h);
             }
             None => {
@@ -3546,14 +3645,17 @@ impl Session {
                         .write_i8(state.role)
                         .write_bytes(screen);
                 }
-                _ => write_role_sync(
-                    &mut w,
-                    target.net_id,
-                    &state,
-                    receiver == conn,
-                    self.gameplay_data(receiver),
-                    &self.waypoints,
-                ),
+                _ => {
+                    write_role_sync(
+                        &mut w,
+                        target.net_id,
+                        &state,
+                        receiver == conn,
+                        self.gameplay_data(receiver),
+                        &self.waypoints,
+                        self.zombie_health.get(&conn).copied(),
+                    );
+                }
             }
             server.send_packed(
                 receiver,
@@ -3682,6 +3784,9 @@ impl Session {
         if msg.index == 0 || state.role != msg.role {
             return Ok(Vec::new());
         }
+        if state.role == role::SCP_049 {
+            return self.on_scp049_subroutine(conn, &msg, players, world, server, now);
+        }
         let (Some(p), Some(mut s)) = (self.scp173_params.clone(), self.scp173.remove(&conn)) else {
             return Ok(Vec::new());
         };
@@ -3781,7 +3886,7 @@ impl Session {
         }
     }
 
-    /// Every SCP-173's frame update.
+    /// Every SCP-173's and SCP-049's frame update.
     fn update_abilities(
         &mut self,
         players: &Players,
@@ -3789,10 +3894,11 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> Vec<Log> {
-        let Some(p) = self.scp173_params.clone() else {
-            return Vec::new();
-        };
         let mut logs = Vec::new();
+        logs.extend(self.update_scp049(players, world, server, now));
+        let Some(p) = self.scp173_params.clone() else {
+            return logs;
+        };
         let owners: Vec<ConnectionId> = self.scp173.keys().copied().collect();
         for conn in owners {
             let me = self.me(conn, players, now);
@@ -3998,6 +4104,27 @@ impl Session {
                     .spawn(world, server, &self.waypoints, &dead, kill, now)
         {
             self.ragdolls_alive.push((net_id, now));
+            // `RagdollManager.AllRagdolls` with the data the corpse abilities read.
+            self.ragdoll_records.insert(
+                net_id,
+                crate::damage::RagdollRecord {
+                    net_id,
+                    owner: Some(victim),
+                    owner_player_id: handle.player_id,
+                    role: state.role,
+                    position: state.position,
+                    creation_time: now,
+                    attacker_handler: kill.attacker.is_some(),
+                    // `Scp049ResurrectAbility.Init`: a zombie becoming a spectator is a dead
+                    // zombie its doctor may revive again.
+                    dead_zombie: state.role == role::SCP_049_2,
+                    consumed: false,
+                },
+            );
+        }
+        // `Scp049DamageHandler.ApplyDamage`: every SCP-049's sense processes the kill.
+        if matches!(kill.kind, Kind::Scp049 { .. }) {
+            self.on_scp049_kill(victim, players, world, server, now);
         }
         self.reset_medicine(victim, players, world, server, now);
         self.reset_scp1576(victim, players, world, server, now);
@@ -4180,10 +4307,15 @@ impl Session {
 
     /// `IHealthbarRole.MaxHealth` of the player's current role (`SetMaxHealthCommand`).
     pub fn role_max_health(&self, conn: ConnectionId) -> Option<f32> {
-        self.roles
-            .get(&conn)
-            .and_then(|state| self.spawn_health(state))
-            .map(|h| h.max_health)
+        let state = self.roles.get(&conn)?;
+        // `ZombieRole.MaxHealth` is the synced value.
+        if state.role == role::SCP_049_2 {
+            return self
+                .zombie_health
+                .get(&conn)
+                .map(|&(max, _)| f32::from(max));
+        }
+        self.spawn_health(state).map(|h| h.max_health)
     }
 
     /// `CharacterClassManager.RoundStarted`.
@@ -4498,6 +4630,31 @@ impl Session {
                 };
                 self.send_stat(conn, target.net_id, &stat, true, server, now);
             }
+            // `ZombieShieldController.HsRegeneration`: only near an SCP-049 whose Doctor's Call
+            // marker is shown (`MaxActivateDistanceSqr = 100`), at the flat RegenerationRate.
+            if role.role == role::SCP_049_2 {
+                let zombie_pos = role.position;
+                let near_call = self.scp049.iter().any(|(&doctor, s)| {
+                    s.call_marker_shown(now)
+                        && self
+                            .roles
+                            .get(&doctor)
+                            .is_some_and(|d| sqr_distance(d.position, zombie_pos) <= 100.0)
+                });
+                if !near_call || now <= self.scp_shield_regen_at.get(&conn).copied().unwrap_or(0.0)
+                {
+                    continue;
+                }
+                let Some(health) = self.health.get_mut(&conn) else {
+                    continue;
+                };
+                let previous = health.hume_shield;
+                if previous < max {
+                    health.hume_shield = (previous + shield.regeneration_rate * dt).min(max);
+                    self.send_hume_current(conn, previous, players, server, now);
+                }
+                continue;
+            }
             if !shield.percentage()
                 || now <= self.scp_shield_regen_at.get(&conn).copied().unwrap_or(0.0)
                 || self.cold.get(&conn).is_some_and(|cold| cold.shield.blocked)
@@ -4655,7 +4812,16 @@ impl Session {
         else {
             return;
         };
-        let health = self.spawn_health(&state);
+        // `ZombieRole.MaxHealth` is the synced value, not the prefab's (no overflow bonus).
+        let health = if state.role == role::SCP_049_2 {
+            self.zombie_health.get(&conn).map(|&(max, _)| Health {
+                health: f32::from(max),
+                max_health: f32::from(max),
+                ..Default::default()
+            })
+        } else {
+            self.spawn_health(&state)
+        };
         let current_health = self.health.get(&conn);
         let hume_shield = current_health
             .and_then(|health| self.scp_shield_max(state.role, health))
@@ -4743,12 +4909,18 @@ impl Session {
             })
             .collect();
         let mut w = NetworkWriter::new();
+        let zombie_health: HashMap<u32, (u16, bool)> = self
+            .order
+            .iter()
+            .filter_map(|c| Some((players.get(*c)?.net_id, *self.zombie_health.get(c)?)))
+            .collect();
         write_role_pack(
             &mut w,
             &list,
             receiver.net_id,
             self.gameplay_data(conn),
             &self.waypoints,
+            &zombie_health,
         );
         server.send_packed(conn, &pack(self.role_pack_id, w.as_bytes()), RELIABLE, now);
     }

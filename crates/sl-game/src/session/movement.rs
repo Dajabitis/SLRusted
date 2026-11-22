@@ -52,6 +52,8 @@ pub(crate) struct Motor {
     last_override: f64,
     /// SCP-173: when it was last not observed (`Scp173MovementModule._lookStopwatch`).
     free_at: f64,
+    /// `FpcMotor._lastOverrideGracePeriod` for the movement lock (resurrection).
+    lock_grace_at: f64,
 }
 
 impl Motor {
@@ -67,6 +69,7 @@ impl Motor {
             immunity_since: now,
             last_override: f64::NEG_INFINITY,
             free_at: now,
+            lock_grace_at: f64::NEG_INFINITY,
         }
     }
 
@@ -281,6 +284,32 @@ impl Session {
             .scp173
             .get(&conn)
             .map(|s| (s.is_observed(), s.breakneck_active()));
+        // `Scp049MovementModule`: the sprint speed while a sense target is held.
+        let scp049_sense = self.scp049.get(&conn).is_some_and(|s| s.sense_active());
+        // `RagdollAbilityBase.LockMovement`: resurrecting locks SCP-049 in place
+        // (`FpcMotor.DesiredMove`'s movementLocked branch).
+        let movement_locked = self
+            .scp049
+            .get(&conn)
+            .is_some_and(|s| s.resurrect_in_progress());
+        let lock_grace = if movement_locked {
+            match self.motors.get_mut(&conn) {
+                Some(motor) => {
+                    // The grace period only starts once (FpcMotor sets _lastOverrideGracePeriod
+                    // when it is more than a second behind, which holds for its initial zero).
+                    if motor.lock_grace_at == f64::NEG_INFINITY {
+                        motor.lock_grace_at = now;
+                    }
+                    now > motor.lock_grace_at + 0.1
+                }
+                None => false,
+            }
+        } else {
+            if let Some(motor) = self.motors.get_mut(&conn) {
+                motor.lock_grace_at = f64::NEG_INFINITY;
+            }
+            false
+        };
         let player_mask = self.physics.as_ref().and_then(|p| {
             p.layers
                 .index("Player")
@@ -365,13 +394,21 @@ impl Session {
             scp173.map(|(observed, breakneck)| (observed, breakneck, now - motor.free_at)),
             motor.crouch.percent,
         );
+        let role_speed = if role == crate::roles::role::SCP_049 && scp049_sense {
+            speeds.sprint
+        } else {
+            role_speed
+        };
         let role_speed = role_speed
             * inv_speed_mult
             * status_mobility.movement_speed_multiplier
             * cold_speed
             * cola_speed;
-        let max_horiz_speed =
-            role_speed.min(inv_speed_limit.min(status_mobility.movement_speed_limit));
+        let max_horiz_speed = if lock_grace {
+            0.0
+        } else {
+            role_speed.min(inv_speed_limit.min(status_mobility.movement_speed_limit))
+        };
         let jump_speed = jump_speed * effect_jump;
         let mut contact: Option<(Vec3, u32, usize, String)> = None;
         let start = self.waypoints.world(&fpc.position);
@@ -411,7 +448,16 @@ impl Session {
                 skin_width: stats.skin_width,
             };
             let mut rise = 0.0;
-            if let Some(received) = motor.received {
+            if lock_grace {
+                // `FpcMotor.DesiredMove` while movement-locked: no horizontal movement, and a
+                // client that drifted 0.1 m away is overridden back (no override cooldown).
+                if let Some(received) = motor.received {
+                    let target = self.waypoints.world(&received);
+                    if crate::geometry::length(crate::geometry::sub(target, position)) >= 0.1 {
+                        rejected = true;
+                    }
+                }
+            } else if let Some(received) = motor.received {
                 let target = self.waypoints.world(&received);
                 rise = target[1] - position[1];
                 let limit = jump_speed.max(motor.vertical.speed());
@@ -480,6 +526,15 @@ impl Session {
                 .landed
                 .zip(stats.fall_damage)
                 .and_then(|(speed, fall)| fall.on_landing(speed, now - motor.immunity_since));
+        } else if lock_grace {
+            // `FpcMotor.DesiredMove` while movement-locked: the server's position holds and a
+            // client that drifted 0.1 m away is overridden back to it.
+            if let Some(received) = motor.received {
+                let target = self.waypoints.world(&received);
+                if crate::geometry::length(crate::geometry::sub(target, position)) >= 0.1 {
+                    rejected = true;
+                }
+            }
         } else {
             // Without a collision world the client's position is taken as is.
             if let Some(received) = motor.received {

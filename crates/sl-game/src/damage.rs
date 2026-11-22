@@ -26,6 +26,7 @@ const FIREARM_DAMAGE_HANDLER: u8 = 1;
 const WARHEAD_DAMAGE_HANDLER: u8 = 2;
 const UNIVERSAL_DAMAGE_HANDLER: u8 = 3;
 const SCP_DAMAGE_HANDLER: u8 = 4;
+const SCP049_DAMAGE_HANDLER: u8 = 6;
 const MICRO_HID_DAMAGE_HANDLER: u8 = 7;
 const EXPLOSION_DAMAGE_HANDLER: u8 = 9;
 const SCP018_DAMAGE_HANDLER: u8 = 10;
@@ -58,6 +59,13 @@ pub mod disruptor_firing_state {
     pub const NONE: u8 = 0;
     pub const FIRING_RAPID: u8 = 1;
     pub const FIRING_SINGLE: u8 = 2;
+}
+
+/// `Scp049DamageHandler.AttackType`.
+pub mod scp049_attack {
+    pub const INSTAKILL: u8 = 0;
+    pub const CARDIAC_ARREST: u8 = 1;
+    pub const SCP049_2: u8 = 2;
 }
 
 /// `MicroHidFiringMode`.
@@ -133,6 +141,8 @@ pub enum Kind {
     Universal { translation: u8 },
     /// `ScpDamageHandler` with its `DeathTranslation.Id`.
     Scp { translation: u8 },
+    /// `Scp049DamageHandler` with its `AttackType`.
+    Scp049 { attack_type: u8 },
     /// `ExplosionDamageHandler`.
     Explosion { force: [f32; 3], explosion_type: u8 },
     /// `FirearmDamageHandler`.
@@ -206,6 +216,15 @@ impl DamageHandler {
         }
     }
 
+    /// `new Scp049DamageHandler(hub, damage, attackType)`.
+    pub fn scp049(attacker: Attacker, damage: f32, attack_type: u8) -> Self {
+        Self {
+            attacker: Some(attacker),
+            damage,
+            kind: Kind::Scp049 { attack_type },
+        }
+    }
+
     /// `new UniversalDamageHandler(damage, translation)`.
     pub fn universal(damage: f32, translation: u8) -> Self {
         Self {
@@ -251,8 +270,14 @@ impl DamageHandler {
             Some(attacker) => {
                 w.write_u8(KILLED_BY_PLAYER)
                     .write_u32(attacker.net_id)
-                    .write_string(Some(&attacker.nickname))
-                    .write_i8(attacker.role);
+                    .write_string(Some(&attacker.nickname));
+                // `Scp049DamageHandler.WriteDeathScreen` names SCP-049 for a zombie's kill too.
+                let role = if matches!(self.kind, Kind::Scp049 { .. }) {
+                    role::SCP_049
+                } else {
+                    attacker.role
+                };
+                w.write_i8(role);
             }
             None => {
                 w.write_u8(SPAWN_REASON_OTHER).write_u32(0);
@@ -270,6 +295,7 @@ impl DamageHandler {
             Kind::Warhead => WARHEAD_DAMAGE_HANDLER,
             Kind::Universal { .. } => UNIVERSAL_DAMAGE_HANDLER,
             Kind::Scp { .. } => SCP_DAMAGE_HANDLER,
+            Kind::Scp049 { .. } => SCP049_DAMAGE_HANDLER,
             Kind::Firearm { .. } => FIREARM_DAMAGE_HANDLER,
             Kind::CustomReasonFirearm { .. } => CUSTOM_REASON_FIREARM_DAMAGE_HANDLER,
             Kind::MicroHid { .. } => MICRO_HID_DAMAGE_HANDLER,
@@ -329,6 +355,10 @@ impl DamageHandler {
             | Kind::Scp1509 { .. } => {}
             Kind::Scp { translation } | Kind::Universal { translation } => {
                 w.write_u8(*translation);
+            }
+            // Scp049DamageHandler.WriteAdditionalData: no translation, just the attack type.
+            Kind::Scp049 { attack_type } => {
+                w.write_u8(*attack_type);
             }
             Kind::MicroHid {
                 firing_mode,
@@ -858,6 +888,25 @@ pub struct DeadPlayer {
     pub position: [f32; 3],
     pub yaw: f32,
     pub velocity: [f32; 3],
+}
+
+/// A spawned ragdoll's `RagdollData`, as the server keeps it for the abilities that read corpses
+/// (`Scp049ResurrectAbility`, `ZombieConsumeAbility`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RagdollRecord {
+    pub net_id: u32,
+    /// `Info.OwnerHub`'s connection; `None` once the player left.
+    pub owner: Option<ConnectionId>,
+    pub owner_player_id: i32,
+    pub role: i8,
+    pub position: [f32; 3],
+    pub creation_time: f64,
+    /// `Info.Handler is AttackerDamageHandler`.
+    pub attacker_handler: bool,
+    /// The owner died as a zombie (`Scp049ResurrectAbility.DeadZombies`).
+    pub dead_zombie: bool,
+    /// A zombie consumed this corpse (`ZombieConsumeAbility.ConsumedRagdolls`).
+    pub consumed: bool,
 }
 
 /// Ragdoll prefabs by role.

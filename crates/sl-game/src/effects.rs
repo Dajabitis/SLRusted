@@ -58,10 +58,12 @@ pub(crate) enum Effect {
     Blindness,
     SeveredEyes,
     Hypothermia,
+    /// `CardiacArrest`: SCP-049's attack, 8 damage per tick until cured or expired.
+    CardiacArrest,
 }
 
 /// `PlayerEffectsController.AllEffects`, the order `TryGetEffect` searches.
-pub(crate) const ALL: [Effect; 30] = [
+pub(crate) const ALL: [Effect; 31] = [
     Effect::Invigorated,
     Effect::Burned,
     Effect::Concussed,
@@ -92,6 +94,7 @@ pub(crate) const ALL: [Effect; 30] = [
     Effect::Blindness,
     Effect::SeveredEyes,
     Effect::Hypothermia,
+    Effect::CardiacArrest,
 ];
 
 /// `Bleeding.maxDamage`, the `damagePerTick` a freshly enabled effect starts from.
@@ -133,6 +136,7 @@ impl Effect {
             Self::Blindness => "Blindness",
             Self::SeveredEyes => "SeveredEyes",
             Self::Hypothermia => "Hypothermia",
+            Self::CardiacArrest => "CardiacArrest",
         }
     }
 
@@ -168,6 +172,7 @@ impl Effect {
             Self::Blindness => "CustomPlayerEffects.Blindness",
             Self::SeveredEyes => "CustomPlayerEffects.SeveredEyes",
             Self::Hypothermia => crate::scp244::HYPOTHERMIA,
+            Self::CardiacArrest => "CustomPlayerEffects.CardiacArrest",
         }
     }
 
@@ -201,6 +206,8 @@ impl Effect {
                 modifiers.sprinting_disabled = true;
             }
             Self::Invigorated | Self::Scp207 => modifiers.stamina_usage_multiplier = 0.0,
+            // CardiacArrest.StaminaUsageMultiplier; sprinting stays allowed.
+            Self::CardiacArrest => modifiers.stamina_usage_multiplier = 3.0,
             _ => {}
         }
         modifiers
@@ -238,6 +245,8 @@ impl Effect {
             Self::Burned => matches!(item, item::MEDKIT | item::SCP500),
             Self::Concussed => matches!(item, item::SCP500 | item::ADRENALINE | item::PAINKILLERS),
             Self::Deafened | Self::Scp1853 | Self::Poisoned => item == item::SCP500,
+            // CardiacArrest.IsHealable: SCP-500 and Adrenaline.
+            Self::CardiacArrest => matches!(item, item::SCP500 | item::ADRENALINE),
             // CokeBase.IsHealable: SCP-500's UseMedicalItem disables both colas.
             Self::Scp207 | Self::AntiScp207 => item == item::SCP500,
             Self::Bleeding => item == item::MEDKIT,
@@ -475,6 +484,7 @@ impl Effects {
             Effect::PocketCorroding,
             Effect::Invigorated,
             Effect::Scp207,
+            Effect::CardiacArrest,
         ] {
             if self.active(conn, effect, now) {
                 let rainbow =
