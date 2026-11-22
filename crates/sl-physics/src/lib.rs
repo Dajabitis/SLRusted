@@ -804,7 +804,9 @@ impl PhysicsWorld {
     }
 
     /// Slides a door group's panels to `progress` (0 = closed pose, 1 = open pose). Only the
-    /// moving group's few colliders are re-posed; settled groups are skipped entirely.
+    /// moving group's few colliders are re-posed; settled groups are skipped entirely. The
+    /// rigid-body world's matching colliders slide with them, so pickups collide with the
+    /// panel where it is now, not where it was closed.
     pub fn set_group_progress(&mut self, group: u32, progress: f32) {
         let Some(panel) = self.panels.get_mut(&group) else {
             return;
@@ -814,6 +816,7 @@ impl PhysicsWorld {
             return;
         }
         panel.progress = progress;
+        let mut moved: Vec<(usize, Vec3)> = Vec::new();
         for entry in &panel.entries {
             let inst = &mut self.instances[entry.index];
             let offset = add(inst.panel_base, scale(inst.panel_delta, progress));
@@ -837,6 +840,10 @@ impl PhysicsWorld {
                 other => other,
             };
             // `bounds` keeps the full sweep: the hierarchy stays valid at every progress.
+            moved.push((entry.index, offset));
+        }
+        if let Some(dynamics) = self.dynamics.as_deref_mut() {
+            dynamics.set_group_panel_offsets(group, &moved);
         }
     }
 

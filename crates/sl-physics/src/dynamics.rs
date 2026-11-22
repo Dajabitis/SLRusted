@@ -162,6 +162,11 @@ pub struct Dynamics {
     prototypes: HashMap<PrototypeKey, Prototype>,
     items: HashMap<u32, r::RigidBodyHandle>,
     groups: HashMap<u32, Vec<r::ColliderHandle>>,
+    /// Map collider handle → its index in `PhysicsWorld::instances`, so animated door panels
+    /// slide the rigid-body collider with the query-world one.
+    collider_instance: HashMap<r::ColliderHandle, usize>,
+    /// Each panel collider's authored (closed) pose, to re-pose it at any progress.
+    panel_closed: HashMap<r::ColliderHandle, r::Pose>,
     chambers: HashMap<u32, Chamber>,
     contacts: contacts::Contacts,
     trace_step: u64,
@@ -206,6 +211,8 @@ impl Clone for Dynamics {
             prototypes: self.prototypes.clone(),
             items: self.items.clone(),
             groups: self.groups.clone(),
+            collider_instance: self.collider_instance.clone(),
+            panel_closed: self.panel_closed.clone(),
             chambers: self.chambers.clone(),
             contacts: self.contacts,
             trace_step: self.trace_step,
@@ -250,6 +257,8 @@ impl Dynamics {
             prototypes: HashMap::new(),
             items: HashMap::new(),
             groups: HashMap::new(),
+            collider_instance: HashMap::new(),
+            panel_closed: HashMap::new(),
             chambers: HashMap::new(),
             contacts: contacts::Contacts {
                 gravity: data.gravity.into(),
@@ -312,7 +321,7 @@ impl Dynamics {
         for (index, terrain) in terrains {
             sim.shapes.insert_terrain(index, terrain)?;
         }
-        for inst in &map.instances {
+        for (index, inst) in map.instances.iter().enumerate() {
             if !sim.needs_map_collider(inst) {
                 continue;
             }
@@ -328,7 +337,12 @@ impl Dynamics {
                 .insert_collider(builder.enabled(!map.disabled.contains(&inst.group)), None);
             if inst.group != 0 {
                 sim.groups.entry(inst.group).or_default().push(handle);
+                if inst.panel_delta != [0.0; 3] {
+                    sim.panel_closed
+                        .insert(handle, *sim.world.colliders[handle].position());
+                }
             }
+            sim.collider_instance.insert(handle, index);
         }
         for body in &map.bodies {
             sim.insert_chamber(body, &map.layers, &map.meshes);
@@ -617,6 +631,60 @@ impl Dynamics {
         }
     }
 
+    /// Slides the group's animated panel colliders to the same world offsets the query world
+    /// applied (`PhysicsWorld::set_group_progress`), so a pickup collides with the leaf where
+    /// it is now. Only the moving group's few colliders are re-posed; the static map and the
+    /// broad-phase hierarchy are untouched.
+    pub(super) fn set_group_panel_offsets(&mut self, group: u32, moved: &[(usize, Vec3)]) {
+        let Some(handles) = self.groups.get(&group) else {
+            return;
+        };
+        let mut any = false;
+        for &handle in handles {
+            let Some(&index) = self.collider_instance.get(&handle) else {
+                continue;
+            };
+            let Some(&(_, offset)) = moved.iter().find(|(i, _)| *i == index) else {
+                continue;
+            };
+            let Some(&closed) = self.panel_closed.get(&handle) else {
+                continue;
+            };
+            let position = r::Pose::from_parts(
+                closed.translation + r::Vector::from_array(offset),
+                closed.rotation,
+            );
+            let collider = &mut self.world.colliders[handle];
+            if *collider.position() != position {
+                collider.set_position(position);
+                any = true;
+            }
+        }
+        if any {
+            // A sleeper resting against a moving leaf must re-evaluate its contacts.
+            if let Some(handles) = self.groups.get(&group) {
+                for &handle in handles {
+                    for pair in self.world.narrow_phase.contact_pairs_with(handle) {
+                        let other = if pair.collider1 == handle {
+                            pair.collider2
+                        } else {
+                            pair.collider1
+                        };
+                        if let Some(parent) = self
+                            .world
+                            .colliders
+                            .get(other)
+                            .and_then(r::Collider::parent)
+                        {
+                            self.world.bodies[parent].wake_up(true);
+                        }
+                    }
+                }
+            }
+            self.dirty = true;
+        }
+    }
+
     fn prototype(
         prototypes: &HashMap<PrototypeKey, Prototype>,
         asset_id: u32,
@@ -791,6 +859,55 @@ impl Dynamics {
         Some(Motion::read(
             self.world.bodies.get(*self.items.get(&net_id)?)?,
         ))
+    }
+
+    /// The world positions of a door group's rigid-body panel colliders (the ones pickups
+    /// collide with), for diagnostics and tests that compare them with the query world.
+    pub fn group_panel_positions(&self, group: u32) -> Vec<[f32; 3]> {
+        self.groups
+            .get(&group)
+            .map(|handles| {
+                handles
+                    .iter()
+                    .filter(|h| self.panel_closed.contains_key(h))
+                    .filter_map(|&h| self.world.colliders.get(h))
+                    .map(|c| c.position().translation.to_array())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The world poses of the map colliders an item currently touches, with their user data
+    /// (static friction bits), sensor flag and the query world's matching instance (group,
+    /// layer, path), for diagnostics.
+    pub fn item_contacts(&self, net_id: u32) -> Vec<([f32; 3], bool, u128)> {
+        let Some(&handle) = self.items.get(&net_id) else {
+            return Vec::new();
+        };
+        let Some(body) = self.world.bodies.get(handle) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for &c in body.colliders() {
+            for pair in self.world.narrow_phase.contact_pairs_with(c) {
+                if !pair.has_any_active_contact() {
+                    continue;
+                }
+                let other = if pair.collider1 == c {
+                    pair.collider2
+                } else {
+                    pair.collider1
+                };
+                if let Some(collider) = self.world.colliders.get(other) {
+                    out.push((
+                        collider.position().translation.to_array(),
+                        collider.is_sensor(),
+                        collider.user_data,
+                    ));
+                }
+            }
+        }
+        out
     }
 
     /// Match a pickup's actual colliders, including sleeping and kinematic bodies.
