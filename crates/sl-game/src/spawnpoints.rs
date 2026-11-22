@@ -63,6 +63,9 @@ pub struct HumanRoleData {
     /// `SubroutineManagerModule.AllSubroutines` (`SyncIndex` - 1 order).
     #[serde(default)]
     pub subroutines: Vec<SubroutineData>,
+    /// `HumanRole._roleColor` (`PlayerRoleBase.RoleColor`), RGBA floats.
+    #[serde(default)]
+    pub role_color: Option<[f32; 4]>,
 }
 
 /// A `FirstPersonMovementModule` and its `CharacterControllerSettingsPreset`.
@@ -226,6 +229,8 @@ pub struct RoleStats {
     /// The movement module's speeds.
     pub speeds: Speeds,
     pub fall_damage: Option<FallDamage>,
+    /// `PlayerRoleBase.RoleColor` (RGBA); `None` when not extracted.
+    pub role_color: Option<[f32; 4]>,
 }
 
 impl RoleStats {
@@ -542,6 +547,7 @@ impl RoleSpawnpoints {
                         },
                     ),
                     fall_damage: r.movement.as_ref().and_then(|m| m.fall_damage),
+                    role_color: r.role_color,
                 },
             );
             if let Some(h) = &r.spawnpoint_handler {

@@ -1,4 +1,6 @@
-//! Admin toy commands: `SpawnToyCommand` (`spawntoy`) and `DestroyToyCommand` (`destroytoy`).
+//! Admin toy commands: `SpawnToyCommand` (`spawntoy`), `DestroyToyCommand` (`destroytoy`) and
+//! `SSSExampleCommand` (`sssimplementationexample`), whose spawner examples are the vanilla
+//! in-game toy editors.
 //!
 //! The toys themselves live in [`crate::admin_toys`]: this module only checks the permission,
 //! picks the prefab by its `CommandName` and reports what happened.
@@ -25,6 +27,16 @@ pub fn commands() -> Vec<Entry> {
                 destroy_toy,
             )
             .usage(&["NetID of toy to remove."]),
+        ),
+        Entry::new(
+            "SSSExampleCommand",
+            CommandDef::new(
+                "sssimplementationexample",
+                "Allows to active server specific settings implementation example.",
+                sss_example,
+            )
+            .aliases(&["sssexample"])
+            .usage(&["Example index (Optional, will list all available examples if not provided)"]),
         ),
     ]
 }
@@ -110,4 +122,33 @@ fn destroy_toy(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     ctx.session
         .destroy_admin_toy(net_id, ctx.world, ctx.server, ctx.now);
     (true, format!("Toy {net_id} successfully removed."))
+}
+
+/// `SSSExampleCommand`: list, activate by index, or `stop`.
+fn sss_example(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::PERMISSIONS_MANAGEMENT) {
+        return (false, e);
+    }
+    let Some(first) = args.first().copied() else {
+        let mut response = String::from("Example implementations of server-specific setting:");
+        for (i, name) in crate::session::sss::EXAMPLE_NAMES.iter().enumerate() {
+            response.push_str(&format!("\n - ('{i}') - {name}"));
+        }
+        response
+            .push_str("\n\nUse 'stop' as argument to deactivate current implementation example.");
+        return (true, response);
+    };
+    if first.eq_ignore_ascii_case("stop") {
+        return ctx
+            .session
+            .sss_deactivate(ctx.players, ctx.world, ctx.server, ctx.now);
+    }
+    let Ok(index) = first.parse::<usize>() else {
+        return (
+            false,
+            "Invalid argument. Provide a number or 'stop' to deactivate current implementation example. Provide no arguments to list available examples.".to_owned(),
+        );
+    };
+    ctx.session
+        .sss_activate(index, ctx.players, ctx.server, ctx.now)
 }

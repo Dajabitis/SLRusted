@@ -1346,6 +1346,46 @@ fn run() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 ServerEvent::Message { conn, id, payload }
+                    if id == message_id(sl_game::sss::CLIENT_RESPONSE) =>
+                {
+                    let permissions: HashMap<ConnectionId, u64> = join_order
+                        .iter()
+                        .map(|c| (*c, roles.get(*c).map_or(0, |p| p.permissions)))
+                        .collect();
+                    let logged_names: HashMap<ConnectionId, String> = join_order
+                        .iter()
+                        .map(|c| {
+                            (
+                                *c,
+                                format!(
+                                    "{} ({})",
+                                    session.nickname(*c).unwrap_or_default(),
+                                    auth.user_id(*c).unwrap_or_default()
+                                ),
+                            )
+                        })
+                        .collect();
+                    if !session.sss_on_response(
+                        conn,
+                        &payload,
+                        &permissions,
+                        &logged_names,
+                        &players,
+                        &mut world,
+                        &mut driver.mirror,
+                        now,
+                    ) {
+                        driver.mirror.disconnect(conn);
+                    }
+                }
+                ServerEvent::Message { conn, id, payload }
+                    if id == message_id(sl_game::sss::STATUS_REPORT) =>
+                {
+                    if !session.sss_on_status(conn, &payload) {
+                        driver.mirror.disconnect(conn);
+                    }
+                }
+                ServerEvent::Message { conn, id, payload }
                     if id == session.fpc_from_client_id() =>
                 {
                     if !session.on_fpc_from_client(conn, &payload) {
@@ -1403,6 +1443,8 @@ fn run() -> Result<(), Box<dyn Error>> {
                             admin::roles::refresh_permissions(&mut ctx, j.conn, false);
                             admin::roles::refresh_real_id(&mut ctx, j.conn);
                         }
+                        // ServerSpecificSettingsSync: the settings pack once authenticated.
+                        session.sss_on_authenticated(j.conn, &mut driver.mirror, now);
                         if let Some(l) = session.on_ready_client(
                             j.conn,
                             &players,
@@ -1910,6 +1952,13 @@ fn run() -> Result<(), Box<dyn Error>> {
                             None => None,
                         })
                         .collect();
+                    // The SSS examples validate FacilityManagement per action.
+                    session.set_sss_permissions(
+                        join_order
+                            .iter()
+                            .map(|c| (*c, roles.get(*c).map_or(0, |p| p.permissions)))
+                            .collect(),
+                    );
                     for l in session.update_with_doors(
                         &players,
                         &mut world,
