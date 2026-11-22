@@ -430,6 +430,11 @@ pub struct IdentityData {
     /// Rotation relative to the room root.
     #[serde(default = "identity_rotation")]
     pub local_rotation: [f32; 4],
+    /// Accumulated (lossy) scale relative to the room root: the product of the object's own scale
+    /// and its ancestors'. `StaticBaker` reparents extracted objects to a scale-1 root keeping their
+    /// world pose, so their spawn `localScale` is this, not their own prefab scale.
+    #[serde(default = "identity_scale")]
+    pub local_scale: [f32; 3],
     /// `GameObject.activeSelf` in the prefab.
     #[serde(default = "yes")]
     pub active_self: bool,
@@ -448,6 +453,10 @@ fn yes() -> bool {
 
 fn identity_rotation() -> [f32; 4] {
     [0.0, 0.0, 0.0, 1.0]
+}
+
+fn identity_scale() -> [f32; 3] {
+    [1.0, 1.0, 1.0]
 }
 
 #[derive(Debug, Deserialize)]

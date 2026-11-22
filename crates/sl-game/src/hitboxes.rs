@@ -83,6 +83,7 @@ impl ModelHitboxes {
                 .push(ColliderData {
                     material: Default::default(),
                     attachments: Vec::new(),
+                    wall_panel: None,
                     layer: 0,
                     trigger: false,
                     matrix: c.matrix,
@@ -98,6 +99,7 @@ impl ModelHitboxes {
             meshes: Vec::new(),
             terrains: Vec::new(),
             prefabs,
+            connector_walls: HashMap::new(),
         };
         let mut builder = WorldBuilder::new(&file);
         for &index in kinds.keys() {

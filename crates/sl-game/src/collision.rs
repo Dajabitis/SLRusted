@@ -9,10 +9,10 @@
 use std::collections::HashMap;
 
 use sl_mapgen::{Facility, SpawnedStructure};
-use sl_physics::PhysicsWorld;
 use sl_physics::data::{ColliderFile, DataError, WorldBuilder};
+use sl_physics::{Filter, PhysicsWorld};
 
-use crate::geometry::Vec3;
+use crate::geometry::{Vec3, add, rotate, scale};
 use crate::zones::coords;
 
 /// The owner of the colliders of elevator chambers.
@@ -24,6 +24,14 @@ pub type DoorPanelMotion = (String, Vec3, Vec3);
 
 /// Animated door panels by door net id. Colliders below a panel path ride its motion.
 pub type DoorPanelMap = HashMap<u32, Vec<DoorPanelMotion>>;
+
+/// `WallableSmallNodeRoomConnector` wall panels get their own collision groups, distinct from the
+/// door's net id (which groups the moving door panels): the forward/back wall panels stay solid
+/// while the door opens. The groups are derived from the door's net id so they never collide with
+/// a net-id group (`net_id * 4` is a multiple of 4, net ids are not) nor with each other.
+pub fn wall_panel_group(net_id: u32, forward: bool) -> u32 {
+    net_id * 4 + if forward { 1 } else { 2 }
+}
 
 /// What the collision world holds besides the rooms and connectors.
 #[derive(Clone, Copy, Debug, Default)]
@@ -80,6 +88,15 @@ pub fn build_collisions(
             // Door panels and breakable windows are grouped by the net id of the object they
             // belong to, so opening a door or breaking a window disables exactly its colliders.
             let group_of = |c: &sl_physics::data::ColliderData| -> u32 {
+                // Wallable connector wall panels: their own group, enabled by wall detection.
+                if let Some(panel) = &c.wall_panel {
+                    return c
+                        .identity
+                        .as_ref()
+                        .and_then(|identity| owners.get(&(instance, identity.clone())))
+                        .map(|&net_id| wall_panel_group(net_id, panel == "forward"))
+                        .unwrap_or(0);
+                }
                 if c.layer != door_layer.unwrap_or(u8::MAX)
                     && c.layer != glass_layer.unwrap_or(u8::MAX)
                 {
@@ -170,5 +187,72 @@ pub fn build_collisions(
     for group in panel_groups {
         physics.register_group_panels(group);
     }
+    // Wallable connector wall panels are inactive in the prefab; start their groups disabled.
+    // `detect_connector_walls` enables the ones `ServerDetectWalls` activates.
+    for (index, connector) in facility.connectors.iter().enumerate() {
+        if !data.connector_walls.contains_key(&connector.prefab) {
+            continue;
+        }
+        let instance = facility.rooms.len() + index;
+        if let Some(&net_id) = owners.get(&(instance, connector.prefab.clone())) {
+            physics.set_group_enabled(wall_panel_group(net_id, true), false);
+            physics.set_group_enabled(wall_panel_group(net_id, false), false);
+        }
+    }
     Ok((physics, missing))
+}
+
+/// `WallableSmallNodeRoomConnector.ServerDetectWalls`: for each wallable connector door, raycast
+/// 0.4 m forward/backward on the Default layer; a panel is needed (bit set) when no wall was hit.
+/// Returns `(door net id, bitmask)` for every wallable connector. The wall panel colliders start
+/// disabled (their groups are off) and are enabled here for the panels the detection activates.
+pub fn detect_connector_walls(
+    data: &ColliderFile,
+    facility: &Facility,
+    owners: &HashMap<(usize, String), u32>,
+    physics: &mut PhysicsWorld,
+) -> Vec<(u32, u8)> {
+    let Some(default_layer) = data.layers.iter().position(|l| l == "Default") else {
+        return Vec::new();
+    };
+    let mask = Filter::solid(1 << default_layer);
+    // WallableSmallNodeRoomConnector.RayLength.
+    const RAY_LENGTH: f32 = 0.4;
+    let mut result = Vec::new();
+    for (index, connector) in facility.connectors.iter().enumerate() {
+        let Some(walls) = data.connector_walls.get(&connector.prefab) else {
+            continue;
+        };
+        let instance = facility.rooms.len() + index;
+        // The connector root carries the DoorVariant and the WallableSmallNodeRoomConnector.
+        let Some(net_id) = owners.get(&(instance, connector.prefab.clone())).copied() else {
+            continue;
+        };
+        let forward = rotate(connector.rotation, [0.0, 0.0, 1.0]);
+        let forward_origin = add(
+            connector.position,
+            rotate(connector.rotation, walls.forward_origin),
+        );
+        let back_origin = add(
+            connector.position,
+            rotate(connector.rotation, walls.back_origin),
+        );
+        let mut bitmask = 0u8;
+        if physics
+            .raycast(forward_origin, forward, RAY_LENGTH, mask)
+            .is_none()
+        {
+            bitmask |= 1;
+        }
+        if physics
+            .raycast(back_origin, scale(forward, -1.0), RAY_LENGTH, mask)
+            .is_none()
+        {
+            bitmask |= 2;
+        }
+        physics.set_group_enabled(wall_panel_group(net_id, true), bitmask & 1 != 0);
+        physics.set_group_enabled(wall_panel_group(net_id, false), bitmask & 2 != 0);
+        result.push((net_id, bitmask));
+    }
+    result
 }

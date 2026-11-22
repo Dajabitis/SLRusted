@@ -82,6 +82,10 @@ pub struct ColliderData {
     /// A collider on an attachment exists when at least one bit of each ancestor mask is set.
     #[serde(default)]
     pub attachments: Vec<u32>,
+    /// `WallableSmallNodeRoomConnector` wall panel ("forward"/"back"): inactive in the prefab,
+    /// enabled by `ServerDetectWalls` when its raycast finds no wall. Grouped by the door's net id.
+    #[serde(default)]
+    pub wall_panel: Option<String>,
     #[serde(flatten)]
     pub shape: ShapeData,
 }
@@ -94,8 +98,18 @@ pub struct ColliderFile {
     pub terrains: Vec<TerrainData>,
     /// By "room:<mapgen room key>" and "connector:<prefab name>".
     pub prefabs: HashMap<String, Vec<ColliderData>>,
+    /// `WallableSmallNodeRoomConnector` raycast origins per connector prefab (local space).
+    #[serde(default)]
+    pub connector_walls: HashMap<String, ConnectorWallData>,
     #[serde(default)]
     pub dynamics: Option<DynamicsData>,
+}
+
+/// `WallableSmallNodeRoomConnector._forwardWallRaycastOrigin` / `_backWallRaycastOrigin`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ConnectorWallData {
+    pub forward_origin: Vec3,
+    pub back_origin: Vec3,
 }
 
 #[derive(Clone, Debug, Deserialize)]

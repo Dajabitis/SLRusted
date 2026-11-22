@@ -23,6 +23,9 @@ fn dist(a: [f32; 3], b: [f64; 3]) -> f64 {
         .sqrt()
 }
 
+/// The spawn message's local position, rotation and scale.
+type SpawnTransform = (Vec<f64>, Vec<f64>, Vec<f64>);
+
 #[test]
 fn map_objects_match_the_official_server() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
@@ -78,7 +81,7 @@ fn map_objects_match_the_official_server() {
             )
         })
         .collect();
-    let locals: BTreeMap<u64, (Vec<f64>, Vec<f64>)> = oracle_spawns["spawned"]
+    let locals: BTreeMap<u64, SpawnTransform> = oracle_spawns["spawned"]
         .as_array()
         .unwrap()
         .iter()
@@ -92,11 +95,12 @@ fn map_objects_match_the_official_server() {
             };
             (
                 o["net_id"].as_u64().unwrap(),
-                (v("local_position"), v("local_rotation")),
+                (v("local_position"), v("local_rotation"), v("local_scale")),
             )
         })
         .collect();
     let mut wrong_transforms = Vec::new();
+    let mut wrong_scales = Vec::new();
     let components: BTreeMap<u64, &Vec<serde_json::Value>> = oracle_spawns["spawned"]
         .as_array()
         .unwrap()
@@ -129,13 +133,22 @@ fn map_objects_match_the_official_server() {
         };
         used.insert(net_id);
         // The spawn message's local transform.
-        let (lp, lr) = &locals[&net_id];
+        let (lp, lr, ls) = &locals[&net_id];
         let pos_ok = (0..3).all(|i| (o.object.position[i] as f64 - lp[i]).abs() < 2e-3);
         let dot: f64 = (0..4).map(|i| o.object.rotation[i] as f64 * lr[i]).sum();
         if !pos_ok || dot.abs() < 0.9999 {
             wrong_transforms.push(format!(
                 "{} ours {:?} {:?} theirs {lp:?} {lr:?}",
                 o.source, o.object.position, o.object.rotation
+            ));
+        }
+        // StaticBaker reparents extracted objects to a scale-1 root: their spawn localScale is the
+        // accumulated (lossy) scale, not their own prefab scale.
+        let scale_ok = (0..3).all(|i| (o.object.scale[i] as f64 - ls[i]).abs() < 2e-3);
+        if !scale_ok {
+            wrong_scales.push(format!(
+                "{} ours {:?} theirs {ls:?}",
+                o.source, o.object.scale
             ));
         }
         let theirs = components[&net_id];
@@ -196,9 +209,16 @@ fn map_objects_match_the_official_server() {
         wrong_transforms.len(),
         &wrong_transforms[..wrong_transforms.len().min(8)]
     );
-    // Not ported yet: wall raycasts of small node connectors (physics), the doors opened by
-    // elevator chambers and airlocks, and the SCP-079 containment gates. Structure positions may
-    // differ in the last bit of a float (Unity composes the transform with its own matrix math).
+    assert!(
+        wrong_scales.is_empty(),
+        "{} spawn scales differ: {:#?}",
+        wrong_scales.len(),
+        &wrong_scales[..wrong_scales.len().min(8)]
+    );
+    // Not ported yet: the doors opened by elevator chambers and airlocks, and the SCP-079
+    // containment gates. Structure positions may differ in the last bit of a float (Unity composes
+    // the transform with its own matrix math). WallableSmallNodeRoomConnector bitmasks are detected
+    // at runtime against the collision world (see the connector_walls test), not at spawn.
     let known: Vec<&str> = differing.keys().map(String::as_str).collect();
     for script in &known {
         assert!(

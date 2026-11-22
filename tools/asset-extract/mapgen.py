@@ -370,8 +370,11 @@ def _hierarchy(ex, root_go) -> dict:
             if script in SCP079_INTERACTABLE_SCRIPTS and active:
                 scp079_interactables += 1
             elif script == "Mirror.NetworkIdentity":
+                # StaticBaker reparents extracted objects to a scale-1 root keeping their world
+                # pose, so their spawn localScale is the accumulated (lossy) scale, not their own.
                 identities.append({"path": path, "object": go.m_Name, "local_position": local_position,
-                                   "local_rotation": rotation, "active_self": bool(go.m_IsActive),
+                                   "local_rotation": rotation, "local_scale": _matrix_scale(matrix),
+                                   "active_self": bool(go.m_IsActive),
                                    "active": active, "extracted": extracted})
             elif script in SPAWNPOINT_SCRIPTS:
                 tree = ex.typetree(reader, script)
@@ -628,3 +631,8 @@ def _trs(t) -> list[list[float]]:
 
 def _mul(a, b):
     return [[sum(a[i][k] * b[k][j] for k in range(4)) for j in range(4)] for i in range(4)]
+
+
+def _matrix_scale(matrix) -> list[float]:
+    """Length of each column of the linear part: the accumulated scale along the local axes."""
+    return [math.sqrt(sum(matrix[r][c] ** 2 for r in range(3))) for c in range(3)]

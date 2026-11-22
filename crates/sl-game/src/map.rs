@@ -56,6 +56,9 @@ pub fn map_objects(facility: &Facility, templates: &Templates) -> (Vec<MapObject
             if identity.extracted {
                 object.position = identity.position;
                 object.rotation = identity.rotation;
+                // Reparented to a scale-1 root, the spawn localScale is the accumulated (lossy)
+                // scale, not the object's own prefab scale (`NetworkServer.SendSpawnMessage`).
+                object.scale = identity.scale;
             } else {
                 object.position = template.local_position;
                 object.rotation = template.local_rotation;

@@ -32,6 +32,7 @@ const CHECKPOINT_BEEP: &str =
     "System.Void Interactables.Interobjects.CheckpointDoor::RpcPlayDeniedBeep()";
 const CHECKPOINT_DENIED_ANIMS: &str = "System.Void Interactables.Interobjects.CheckpointDoor::PlayDeniedButtonAnims(Interactables.Interobjects.DoorUtils.DoorPermissionFlags)";
 const AIRLOCK_ALARM: &str = "System.Void Interactables.Interobjects.AirlockController::RpcAlarm()";
+const WALLABLE_CONNECTOR: &str = "MapGeneration.RoomConnectors.WallableSmallNodeRoomConnector";
 
 /// `DoorPermissionFlags`.
 pub mod permission {
@@ -576,6 +577,18 @@ impl Doors {
 
     pub fn set_names(&mut self, names: HashMap<u32, String>) {
         self.names = names;
+    }
+
+    /// `WallableSmallNodeRoomConnector.Network_syncBitmask`: the wall panels `ServerDetectWalls`
+    /// activated. The SyncVar hook `UpdateMask` shows/hides the panels on the client.
+    pub fn set_wall_bitmask(&mut self, world: &mut World, net_id: u32, bitmask: u8) {
+        let Some(t) = self.templates.get(&net_id) else {
+            return;
+        };
+        let Some(component) = t.behaviour_index(WALLABLE_CONNECTOR) else {
+            return;
+        };
+        self.set_var(world, net_id, component, "_syncBitmask", vec![bitmask]);
     }
 
     /// `DoorEventOpenerExtension.Trigger`: warhead events apply throughout the facility.

@@ -99,7 +99,11 @@ fn send_seed(server: &mut MirrorServer, conn: ConnectionId, seed: i32, now: f64)
     );
 }
 
-/// Builds the collision world in the background (it takes a moment); it arrives on the channel.
+/// The collision world with the `WallableSmallNodeRoomConnector` wall bitmasks detected against it.
+type CollisionWorld = (sl_physics::PhysicsWorld, Vec<(u32, u8)>);
+
+/// Builds the collision world in the background (it takes a moment); it arrives on the channel
+/// together with the `WallableSmallNodeRoomConnector` wall bitmasks detected against it.
 fn load_collisions(
     path: PathBuf,
     facility: sl_mapgen::Facility,
@@ -107,7 +111,7 @@ fn load_collisions(
     structures: Vec<sl_mapgen::SpawnedStructure>,
     chambers: Vec<(u32, String)>,
     door_panels: sl_game::collision::DoorPanelMap,
-) -> Option<mpsc::Receiver<sl_physics::PhysicsWorld>> {
+) -> Option<mpsc::Receiver<CollisionWorld>> {
     if !path.exists() {
         log("no world/colliders.json: walls do not block sight (re-run tools/asset-extract)");
         return None;
@@ -120,10 +124,14 @@ fn load_collisions(
             chambers: &chambers,
             door_panels: Some(&door_panels),
         };
-        let built = ColliderFile::load(&path)
-            .and_then(|data| build_collisions(&data, &facility, &owners, extras));
+        let built = ColliderFile::load(&path).and_then(|data| {
+            let (mut physics, missing) = build_collisions(&data, &facility, &owners, extras)?;
+            let walls =
+                sl_game::collision::detect_connector_walls(&data, &facility, &owners, &mut physics);
+            Ok::<_, sl_physics::data::DataError>((physics, missing, walls))
+        });
         match built {
-            Ok((physics, missing)) => {
+            Ok((physics, missing, walls)) => {
                 for m in &missing {
                     log(format!("WARNING: no colliders for {m}"));
                 }
@@ -144,7 +152,7 @@ fn load_collisions(
                 } else {
                     log("no rigid-body data: regenerate world/colliders.json to enable Rapier");
                 }
-                let _ = tx.send(physics);
+                let _ = tx.send((physics, walls));
             }
             Err(e) => log(format!("collision world not loaded: {e}")),
         }
@@ -415,7 +423,7 @@ struct RoundScene {
     session: Session,
     doors: Doors,
     distribution: Distribution,
-    collisions: Option<mpsc::Receiver<sl_physics::PhysicsWorld>>,
+    collisions: Option<mpsc::Receiver<CollisionWorld>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1818,9 +1826,12 @@ fn run() -> Result<(), Box<dyn Error>> {
                 log(l);
             }
         }
-        if let Some(physics) = collisions.as_ref().and_then(|c| c.try_recv().ok()) {
+        if let Some((physics, walls)) = collisions.as_ref().and_then(|c| c.try_recv().ok()) {
             session.set_physics(physics);
             session.sync_doors(doors.open_states(&world));
+            for (net_id, bitmask) in walls {
+                doors.set_wall_bitmask(&mut world, net_id, bitmask);
+            }
             session.register_fog_doors(&doors);
             // Report how many door groups got animated panels registered (a door with none keeps
             // static colliders and would block when open).
