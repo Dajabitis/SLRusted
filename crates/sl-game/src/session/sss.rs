@@ -1152,7 +1152,15 @@ impl Session {
                         }
                     }
                 } else {
+                    // Hold mode: the drain runs while the key is held.
                     self.sss_set_boost(conn, *pressed, players, world, now);
+                    if *pressed {
+                        if !self.sss.state.speed_boosts.contains(&conn) {
+                            self.sss.state.speed_boosts.push(conn);
+                        }
+                    } else {
+                        self.sss.state.speed_boosts.retain(|c| *c != conn);
+                    }
                 }
             }
             _ => {}
