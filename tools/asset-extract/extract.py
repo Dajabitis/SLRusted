@@ -29,7 +29,7 @@ keyed like mapgen.json's rooms; `extract.py ... colliders` runs only these two s
 Also writes server_roles.json: `ServerRoles` of the player prefab, with its badge colours
 (server_roles.py); `extract.py ... server_roles` runs only this step.
 
-Usage: python extract.py <SCPSL_Data dir> <output dir> [identities|colliders|items|server_roles]
+Usage: python extract.py <SCPSL_Data dir> <output dir> [identities|colliders|items|server_roles|roles]
 """
 
 from __future__ import annotations
@@ -276,7 +276,7 @@ def write_server_roles(ex, out_dir: Path, prefab_files: list[str]) -> None:
 
 
 def main() -> int:
-    targets = ([], ["identities"], ["colliders"], ["items"], ["server_roles"])
+    targets = ([], ["identities"], ["colliders"], ["items"], ["server_roles"], ["roles"])
     if len(sys.argv) not in (3, 4) or sys.argv[3:] not in targets:
         print(__doc__.strip().splitlines()[-1], file=sys.stderr)
         return 2
@@ -291,6 +291,11 @@ def main() -> int:
     identity_files = sorted(p.name for p in data_dir.glob("sharedassets*.assets")) + ["resources.assets"]
     if sys.argv[3:] == ["server_roles"]:
         write_server_roles(ex, out_dir, identity_files)
+        return 0
+    if sys.argv[3:] == ["roles"]:
+        roles = extract_roles(ex, identity_files)
+        (out_dir / "roles.json").write_text(json.dumps(roles, indent=1), encoding="utf-8")
+        print(f"roles.json         {len(roles)} human roles")
         return 0
     scenes = ex.build_scenes()
     facility_level = f"level{scenes.index(FACILITY_SCENE)}"

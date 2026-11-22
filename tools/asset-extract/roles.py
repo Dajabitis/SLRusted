@@ -317,6 +317,10 @@ def extract_roles(ex, files: list[str]) -> list[dict]:
             "movement": _movement(ex, obj, tree.get("<FpcModule>k__BackingField")),
             "ragdoll": _ragdoll(ex, obj, tree.get("<Ragdoll>k__BackingField")),
         }
+        # HumanRole._roleColor (PlayerRoleBase.RoleColor for the nickname and GetColoredName).
+        if human and tree.get("_roleColor") is not None:
+            c = tree["_roleColor"]
+            entry["role_color"] = [c["r"], c["g"], c["b"], c["a"]]
         if not human:
             entry["max_health"] = tree.get("_maxHealth", 0)
             entry["armor_efficacy"] = tree.get("_armorEfficacy")
