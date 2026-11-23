@@ -351,7 +351,14 @@ The non-playable roles work too: `Spectator`, `Overwatch` (needs the `Overwatch`
 and `Filmmaker`.
 The primary NTF and Chaos waves and their miniwaves use spectator eligibility, faction influence, tokens and
 countdowns. NTF gets a shared callsign. `/wave spawn <ntf|chaos|NtfMini|ChaosMini>` exercises the same animation and spawn path, requiring an available token.
-Primary waves and miniwaves send their CASSIE lines and translated subtitles. The seasonal
+Primary waves and miniwaves queue their CASSIE lines and translated subtitles through the
+announcement queue (`CassieAnnouncementDispatcher`): one announcement plays at a time, timed
+from the extracted clip durations (`data/world/cassie.json`, regenerate with
+`tools/asset-extract ... cassie`), with the 2.5 s background lead-in and the 1 s / 3.1 s
+post-announcement cooldown. The `cassie`, `cassie_silent` and `cassieadvanced` commands queue
+too (Announcer permission); `clearcassie` drops the queue and silences the clients, and
+`cassiewords [regex]` lists the clip database. Wave announcements glitch like the original
+(`CassieGlitchifier`, doubled after warhead detonation); the RA commands do not. The seasonal
 Christmas NTF announcement is not implemented. The holiday objects are opt-in through
 `gameplay.active_holiday`: SCP-956 hunts candy carriers and scatters candy when it kills,
 SCP-559 is a cake that regenerates until SCP-500 or a role change, and SCP-2536 teleports
@@ -431,13 +438,13 @@ Remote Admin commands: `ban`, `offlineban` (`oban`), `unban`, `mute`, `unmute`, 
 `group info/grant/revoke/setcolor/settag/enablecover/disablecover`), `forcerole` (`fc`,
 `forceclass`), `give`, `strip`, `heal`, `hp`, `kill`, `god`, `noclip`, `bypass`, `overwatch`,
 `setspectatable` (`setspectvis`, `hidespectator`, `hidespec`),
-`bring`, `goto`, `roundlock`, `lobbylock`, `roundtime`, `forcestart`, `roundrestart`,
+`bring`, `goto`, `disarm` (`da`), `release` (`free`), `giveloadout` (`sendloadout`, `giveinventory`, `grantloadout`), `customkeycard` (`ckeycard`), `setname` (`setnickname`, `setnick`), `name` (`nickname`, `nick`), `custominfo` (`customi`, `cinfo`), `scalechange` (`changescale`), `roundlock`, `lobbylock`, `roundtime`, `forcestart`, `roundrestart`,
 `warhead` (`detonate`, `cancel`, `instant`, `settime`, `lock`, `enable`, `disable`, `status`),
 `SERVER_EVENT`, `decontamination` (`force`, `enable`, `disable`, `status`), `overcharge`
 (`flicker`, `blackout`), `danger`, `forceattachments` (`forceatt`), `intercom-reset`,
 `intercom-timeout`, `icom` (`speak`),
 `intercomtext` (`icomtxt`), `changecolor`, `cassie`,
-`cassie_silent`, `cassieadvanced`, `clearcassie`, `maxhp` (`setmaxhealth`), `roomtp`, `ping`,
+`cassie_silent`, `cassieadvanced`, `clearcassie`, `cassiewords`, `maxhp` (`setmaxhealth`), `roomtp`, `ping`,
 `wiki`, `deadmanswitch` (`dms`: `force`, `get`, `set`, `toggle`), `pddebug`, `cleanup`
 (`blood`, `bulletholes`, `corpses`, `items`), `playerinventory` (`pinv`), `forceequip`,
 `removeitem`, `pocketdimension` (`pd`), `broadcast`, `playerbroadcast`, `clearbroadcasts`,
@@ -480,9 +487,10 @@ is the only way into the panel, and it also sets up the player's encrypted chann
 Under LocalAdmin the server talks the TcpConsole protocol (`-console<port>`, `-port<port>`,
 `-heartbeat`, `-appdatapath`), so `LocalAdmin.exe` can start it in place of `SCPSL.exe`.
 
-Not yet: the CASSIE word list and custom announcements, effects, disarm/release, destroying and
-repairing doors, lockdown, elevators, `raconfig`, dummies,
-loadouts (`giveloadout`) and custom keycards, `enkey`, `rcon`, `wave list/set/pause/debug` and
+Not yet: effects, destroying and repairing doors, lockdown, elevators, `raconfig`
+(`setconfig`), `reloadconfig`, dummies, `redirect`, `rids`, `visualizecolliders`,
+`audiopooldebug`, `line`, `friendlyfiredetector`, `externallookup`, `rcon`, live log
+subscriptions, `wave list/set/pause/debug` and
 forced wave spawns, global badges and bans (the badge token parser and the Central Server
 audit are in `sl-auth` and [docs/central-server-gaps.md](docs/central-server-gaps.md)), and
 public server-list registration (blocked on Northwood's agreement).

@@ -1,12 +1,12 @@
 //! Player gameplay commands: roles (`ForceRoleCommand`, overwatch), items (`GiveCommand`,
 //! `StripCommand`), health (`HealCommand`, `SetHealthCommand`, `KillCommand`), admin flags
-//! (`GodCommand`, `NoclipCommand`, `BypassCommand`) and teleports (`BringCommand`,
+//! (`GodCommand`, `NoclipCommand`, `BypassCommand`), custody (`DisarmCommand`,
+//! `ReleaseCommand`), names (`ChangeNameCommand`, `DisplayNameCommand`,
+//! `ChangeCustomPlayerInfoCommand`), scale (`ScaleCommand`) and teleports (`BringCommand`,
 //! `GotoCommand`).
 //!
-//! Not ported yet: `DisarmCommand`/`ReleaseCommand` (admin custody without a disarmer),
-//! `EffectCommand`, `ClearEffectsCommand`, `ForceEquipCommand`, `RemoveItemCommand`,
-//! `PlayerInventoryCommand`, `CustomKeycardCommand`, `GiveLoadoutCommand`,
-//! name and size commands.
+//! Not ported yet: `EffectCommand`, `ClearEffectsCommand`, `ForceEquipCommand`,
+//! `RemoveItemCommand`, `PlayerInventoryCommand`.
 
 use sl_admin::logs::{LogType, Module};
 use sl_admin::permissions::perm;
@@ -15,7 +15,7 @@ use sl_net::ConnectionId;
 use super::{Entry, affected};
 use crate::admin::command::{CommandDef, Outcome, Registry};
 use crate::admin::{Ctx, Sender, targets};
-use crate::roles::{is_supported, role, role_name};
+use crate::roles::{is_supported, role, role_display_name, role_name};
 use crate::session::admin::admin_flag;
 
 pub fn commands() -> Vec<Entry> {
@@ -30,6 +30,72 @@ pub fn commands() -> Vec<Entry> {
             "GiveCommand",
             CommandDef::new("give", "Give player(s) a specified item.", give)
                 .usage(&["%player%", "%item%"]),
+        ),
+        Entry::new(
+            "GiveLoadoutCommand",
+            CommandDef::new(
+                "giveloadout",
+                "Grant target(s) the specified role's loadout.",
+                give_loadout,
+            )
+            .aliases(&["sendloadout", "giveinventory", "grantloadout"])
+            .usage(&["%player%", "%role%"]),
+        ),
+        Entry::new(
+            "CustomKeycardCommand",
+            CommandDef::new(
+                "customkeycard",
+                "Give player(s) a custom keycard.",
+                custom_keycard,
+            )
+            .aliases(&["ckeycard"])
+            .usage(&["%player%", "KeycardType"]),
+        ),
+        Entry::new(
+            "KeyCommand",
+            CommandDef::new(
+                "enkey",
+                "Displays an encryption key of a selected player(s).",
+                enkey,
+            )
+            .hidden()
+            .usage(&["%player%"]),
+        ),
+        Entry::new(
+            "ChangeNameCommand",
+            CommandDef::new(
+                "setname",
+                "Changes or resets player's name.",
+                set_name,
+            )
+            .aliases(&["setnickname", "setnick"])
+            .usage(&["%player%", "new name (optional)"]),
+        ),
+        Entry::new(
+            "DisplayNameCommand",
+            CommandDef::new("name", "Displays player's name.", display_name)
+                .aliases(&["nickname", "nick"])
+                .usage(&["%player%"]),
+        ),
+        Entry::new(
+            "ChangeCustomPlayerInfoCommand",
+            CommandDef::new(
+                "custominfo",
+                "Allows to quickly change the custom info string of a player",
+                custom_info,
+            )
+            .aliases(&["customi", "cinfo"])
+            .usage(&["%player%", "text (optional)"]),
+        ),
+        Entry::new(
+            "ScaleCommand",
+            CommandDef::new(
+                "scalechange",
+                "Changes scale of specified player(s). Affects hitboxes.",
+                scale_change,
+            )
+            .aliases(&["changescale"])
+            .usage(&["%player%", "X", "Y", "Z"]),
         ),
         Entry::new(
             "AddCandyCommand",
@@ -168,6 +234,26 @@ pub fn commands() -> Vec<Entry> {
         Entry::new(
             "KillCommand",
             CommandDef::new("kill", "Kills the specified player(s).", kill).usage(&["PlayerId"]),
+        ),
+        Entry::new(
+            "DisarmCommand",
+            CommandDef::new(
+                "disarm",
+                "Force disarming player(s), no matter if they have been cuffed before. They can be released only with RELEASE command.",
+                disarm,
+            )
+            .aliases(&["da"])
+            .usage(&["%player%"]),
+        ),
+        Entry::new(
+            "ReleaseCommand",
+            CommandDef::new(
+                "release",
+                "Releases the specified disarmed player(s).",
+                release,
+            )
+            .aliases(&["free"])
+            .usage(&["%player%"]),
         ),
         Entry::new(
             "GodCommand",
@@ -603,6 +689,472 @@ fn give(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
             format!("Failed to execute the command! Failures: {failures}\nLast error log:\n{last}"),
         )
     }
+}
+
+/// `GiveLoadoutCommand`. The C# `TryParseRole` name fallback is inverted (`!string.Equals`
+/// accepts the first non-matching role); only the `Enum.TryParse<RoleTypeId>` path is ported.
+fn give_loadout(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if args.len() < 2 {
+        return not_enough("giveloadout", 2);
+    }
+    if let Err(e) = ctx.check_permission(sender, perm::GIVING_ITEMS) {
+        return (false, e);
+    }
+    if !ctx.session.round_started() {
+        return (
+            false,
+            "Please start round before using this command.".to_owned(),
+        );
+    }
+    let t = targets::process(ctx, args, 0, false);
+    let Some(role_arg) = t.rest.as_ref().and_then(|a| a.first()) else {
+        return (false, "Invalid role ID / name.".to_owned());
+    };
+    let Some(r) = parse_role_arg(ctx, role_arg) else {
+        return (false, "Invalid role ID / name.".to_owned());
+    };
+    if !crate::inventory::has_defined_loadout(r) {
+        return (
+            false,
+            "Specified role does not have a defined inventory.".to_owned(),
+        );
+    }
+    // ProvideRoleFlag: a byte argument is RoleSpawnFlags; AssignInventory (bit 1) resets.
+    let reset_inventory = t
+        .rest
+        .as_ref()
+        .and_then(|a| a.get(1))
+        .and_then(|a| a.parse::<u8>().ok())
+        .is_none_or(|flags| flags & 1 != 0);
+    let mut count = 0;
+    for target in t.players {
+        if let Some(inv) = ctx.session.inventories_mut() {
+            inv.grant_loadout_admin(
+                target,
+                r,
+                reset_inventory,
+                ctx.players,
+                ctx.world,
+                ctx.server,
+                ctx.now,
+            );
+        }
+        let text = format!(
+            "{} gave {} the loadout of {}.",
+            ctx.log_name(sender),
+            ctx.logged_name(target),
+            role_name(r)
+        );
+        ctx.server_log(
+            Module::ClassChange,
+            &text,
+            LogType::RemoteAdminActivityGameChanging,
+        );
+        count += 1;
+    }
+    (
+        true,
+        format!(
+            "Done! Given {}'s loadout to {count} player{}!",
+            role_display_name(r),
+            if count == 1 { "" } else { "s" }
+        ),
+    )
+}
+
+/// `CustomKeycardCommand`: a customizable keycard whose details are parsed from the
+/// arguments after the keycard type, in prefab Details order.
+fn custom_keycard(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::GIVING_ITEMS) {
+        return (false, e);
+    }
+    if args.is_empty() {
+        return (
+            false,
+            "Please provide players to give the keycard to.".to_owned(),
+        );
+    }
+    // TryParseKeycard: an ItemType name that is a customizable KeycardItem.
+    let customizable = |ctx: &Ctx, item_type: i32| {
+        ctx.session
+            .inventories()
+            .and_then(|inv| inv.keycard_details(item_type))
+            .is_some_and(|details| details.iter().any(|d| d.ends_with("CustomPermsDetail")))
+    };
+    let keycard = args
+        .get(1)
+        .and_then(|a| ctx.schema.enum_value("ItemType", a))
+        .map(|v| v as i32)
+        .filter(|&t| customizable(ctx, t));
+    let Some(item_type) = keycard else {
+        // The available customizable keycards, in ItemType order.
+        let mut response =
+            String::from("Please choose one of the following options as your second argument:");
+        let mut types: Vec<i32> = ctx
+            .session
+            .inventories()
+            .map(|inv| {
+                inv.keycard_types()
+                    .into_iter()
+                    .filter(|&t| customizable(ctx, t))
+                    .collect()
+            })
+            .unwrap_or_default();
+        types.sort_unstable();
+        for t in types {
+            if let Some(name) = ctx.schema.enum_name("ItemType", i64::from(t)) {
+                response.push(' ');
+                response.push_str(name);
+            }
+        }
+        response.push('.');
+        return (false, response);
+    };
+    let t = targets::process(ctx, args, 0, false);
+    let rest: Vec<String> = t.rest.unwrap_or_default();
+    let details: Vec<String> = ctx
+        .session
+        .inventories()
+        .and_then(|inv| inv.keycard_details(item_type))
+        .unwrap_or_default()
+        .to_vec();
+    let specs: Vec<_> = details
+        .iter()
+        .filter_map(|d| crate::keycards::detail_spec(d.rsplit('.').next().unwrap_or(d)))
+        .collect();
+    // The usage lines of every customizable detail.
+    let mut required = String::new();
+    let mut total = 0;
+    for spec in &specs {
+        for u in spec.usage {
+            required.push_str("\n- ");
+            required.push_str(u);
+            total += 1;
+        }
+    }
+    // The C# bounds check is `newargs.Length + 1 < num` (one short is tolerated; the parse
+    // then throws at the missing argument).
+    if rest.len() + 1 < total {
+        let name = ctx
+            .schema
+            .enum_name("ItemType", i64::from(item_type))
+            .unwrap_or("?");
+        return (false, format!("{name} requires: {required}"));
+    }
+    let mut options = crate::keycards::CardOptions::default();
+    let mut offset = 0;
+    for spec in &specs {
+        let count = spec.usage.len();
+        // newargs[num2 + 1 ..]: the first detail argument is rest[1].
+        let slice: Vec<&str> = rest
+            .iter()
+            .skip(offset + 1)
+            .take(count)
+            .map(String::as_str)
+            .collect();
+        if slice.len() < count {
+            return (
+                false,
+                format!(
+                    "Arguments failed to parse at: {}.\nIndex was outside the bounds of the array.",
+                    spec.name
+                ),
+            );
+        }
+        if let Err(e) = crate::keycards::parse_detail_arguments(spec.name, &slice, &mut options) {
+            return (
+                false,
+                format!("Arguments failed to parse at: {}.\n{e}", spec.name),
+            );
+        }
+        offset += count;
+    }
+    let (mut failures, mut done) = (0, 0);
+    let mut last = String::new();
+    for target in t.players {
+        let name = ctx
+            .schema
+            .enum_name("ItemType", i64::from(item_type))
+            .unwrap_or("?")
+            .to_owned();
+        let result = ctx.session.inventories_mut().and_then(|inv| {
+            inv.give_card(
+                target,
+                item_type,
+                &options,
+                ctx.players,
+                ctx.world,
+                ctx.server,
+                ctx.now,
+            )
+            .ok()
+        });
+        match result {
+            Some(_) => {
+                let text = format!(
+                    "{} created {name} and gave it to {}.",
+                    ctx.log_name(sender),
+                    ctx.logged_name(target)
+                );
+                game_changing(ctx, &text);
+                done += 1;
+            }
+            None => {
+                failures += 1;
+                last =
+                    format!("Could not add {name}. Inventory is full or the item is not defined.");
+            }
+        }
+    }
+    if failures == 0 {
+        (true, affected(done))
+    } else {
+        (
+            true,
+            format!("Failed to execute the command! Failures: {failures}\nLast error log:\n{last}"),
+        )
+    }
+}
+
+/// `KeyCommand` (`enkey`, hidden): the players' AES keys, only with `enable_crypto_debug`.
+fn enkey(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    for perm in [
+        perm::SERVER_CONSOLE_COMMANDS,
+        perm::PERMISSIONS_MANAGEMENT,
+        perm::PLAYER_SENSITIVE_DATA_ACCESS,
+        perm::SERVER_CONFIGS,
+    ] {
+        if let Err(e) = ctx.check_permission(sender, perm) {
+            return (false, e);
+        }
+    }
+    if !ctx.info.crypto_debug {
+        return (
+            false,
+            "This command is disabled on this server!\nDO NOT ENABLE IT if you don't know what you are doing!\nEnabling this command is a SECURITY RISK. This is meant only for debugging purposes!"
+                .to_owned(),
+        );
+    }
+    let (players, _) = self_or_targets(ctx, args, sender);
+    if players.is_empty() {
+        return (false, "No players specified!".to_owned());
+    }
+    let mut response = String::from("Encryption keys:\n");
+    for target in players {
+        let text = format!(
+            "{} displayed encryption key of {}. THIS SHOULD NOT HAPPEN IF IT'S NOT A TEST! THIS IS A SECURITY RISK!",
+            ctx.log_name(sender),
+            ctx.logged_name(target)
+        );
+        game_changing(ctx, &text);
+        // BitConverter.ToString: uppercase hex bytes joined with '-'.
+        let key = match ctx.auth.encryption_key(target) {
+            Some(key) => key
+                .iter()
+                .map(|b| format!("{b:02X}"))
+                .collect::<Vec<_>>()
+                .join("-"),
+            None => "(null)".to_owned(),
+        };
+        response.push_str(&format!("{}: {key}\n", ctx.logged_name(target)));
+    }
+    (true, response)
+}
+
+/// `ChangeNameCommand` (`setname`): sets or resets the display name.
+fn set_name(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::PLAYERS_MANAGEMENT) {
+        return (false, e);
+    }
+    if args.is_empty() {
+        return (
+            false,
+            "To execute this command provide at least 1 argument!\nUsage: setname [PlayerIDs/PlayerNames] [new name (optional)] "
+                .to_owned(),
+        );
+    }
+    let t = targets::process(ctx, args, 0, false);
+    if t.players.is_empty() {
+        return (
+            false,
+            "Cannot find player(s) using the arguments provided!".to_owned(),
+        );
+    }
+    // newargs == null (a single argument) resets; otherwise the words join with spaces.
+    let text = t.rest.as_ref().map(|r| r.join(" "));
+    let mut out = String::new();
+    for target in t.players {
+        let nick = ctx.player_nickname(target);
+        let id = ctx.player_id(target).unwrap_or_default();
+        match &text {
+            None => {
+                let log = format!(
+                    "{} cleared nickname of player {id} ({nick}).",
+                    ctx.log_name(sender)
+                );
+                game_changing(ctx, &log);
+                out.push_str(&format!(
+                    "Reset {}'s display name.\n",
+                    ctx.logged_name(target)
+                ));
+                ctx.session
+                    .set_display_name(target, None, ctx.players, ctx.world);
+            }
+            Some(text) => {
+                let log = format!(
+                    "{} set nickname of player {id} ({nick}) to \"{text}\".",
+                    ctx.log_name(sender)
+                );
+                game_changing(ctx, &log);
+                out.push_str(&format!(
+                    "Set {}'s display name to: {text}\n",
+                    ctx.logged_name(target)
+                ));
+                ctx.session
+                    .set_display_name(target, Some(text), ctx.players, ctx.world);
+            }
+        }
+    }
+    (true, out.trim().to_owned())
+}
+
+/// `DisplayNameCommand` (`name`): the CombinedName of one or more players.
+fn display_name(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::PLAYERS_MANAGEMENT) {
+        return (false, e);
+    }
+    if args.is_empty() {
+        return (
+            false,
+            "To execute this command provide at least 1 argument!\nUsage: name [PlayerIDs/PlayerNames] "
+                .to_owned(),
+        );
+    }
+    let t = targets::process(ctx, args, 0, false);
+    if t.players.is_empty() {
+        return (
+            false,
+            "Cannot find player! Try using the player ID!".to_owned(),
+        );
+    }
+    if t.players.len() == 1 {
+        return (
+            true,
+            format!(
+                "Player {}'s name is: {}",
+                args[0],
+                ctx.session.combined_name(t.players[0])
+            ),
+        );
+    }
+    let mut out = String::from("Display names of specified players:\n");
+    for target in t.players {
+        // The C# Aggregate appends a stray quote after every name.
+        out.push_str(&format!(" - {}\"", ctx.session.combined_name(target)));
+    }
+    (true, out)
+}
+
+/// `ChangeCustomPlayerInfoCommand` (`custominfo`): sets or resets the custom info string.
+fn custom_info(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::PLAYERS_MANAGEMENT) {
+        return (false, e);
+    }
+    if args.is_empty() {
+        return (
+            false,
+            "To execute this command provide at least 1 argument!\nUsage: custominfo [PlayerIDs/PlayerNames] [text (optional)] "
+                .to_owned(),
+        );
+    }
+    let t = targets::process(ctx, args, 0, false);
+    if t.players.is_empty() {
+        return (
+            false,
+            "Cannot find player! Try using the player ID!".to_owned(),
+        );
+    }
+    let text = t.rest.as_ref().map(|r| r.join(" "));
+    let mut out = String::new();
+    for target in t.players {
+        let nick = ctx.player_nickname(target);
+        let id = ctx.player_id(target).unwrap_or_default();
+        match &text {
+            None => {
+                let log = format!(
+                    "{} cleared custom info of player {id} ({nick}).",
+                    ctx.log_name(sender)
+                );
+                game_changing(ctx, &log);
+                out.push_str(&format!(
+                    "Reset {}'s custom info.\n",
+                    ctx.logged_name(target)
+                ));
+                ctx.session
+                    .set_custom_info(target, None, ctx.players, ctx.world);
+            }
+            Some(text) => {
+                let log = format!(
+                    "{} set custom info of player {id} ({nick}) to \"{text}\".",
+                    ctx.log_name(sender)
+                );
+                game_changing(ctx, &log);
+                out.push_str(&format!(
+                    "Set {}'s custom info to: {text}\n",
+                    ctx.logged_name(target)
+                ));
+                ctx.session
+                    .set_custom_info(target, Some(text), ctx.players, ctx.world);
+            }
+        }
+    }
+    (true, out.trim().to_owned())
+}
+
+/// `ScaleCommand` (`scalechange`): no permission check in the original. The scale arguments
+/// are read from `arguments.ElementAt(1..3)`, so exactly one target argument works.
+fn scale_change(args: &[&str], _sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if args.len() < 4 {
+        // The C# returns true with this error text.
+        return (true, "Please enter 4 arguments.".to_owned());
+    }
+    let t = targets::process(ctx, args, 0, false);
+    if t.players.is_empty() {
+        return (false, "No player(s) found".to_owned());
+    }
+    let mut scale = [0.0f32; 3];
+    for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
+        match args[i + 1].parse::<f32>() {
+            Ok(v) => scale[i] = v,
+            Err(_) => {
+                return (
+                    false,
+                    format!("Unable to parse {} for {axis} scale", args[i + 1]),
+                );
+            }
+        }
+    }
+    let total = t.players.len();
+    let mut count = 0;
+    for target in t.players {
+        // Only IFpcRole players are scaled.
+        if ctx
+            .session
+            .role(target)
+            .is_some_and(|r| crate::roles::is_fpc(r.role))
+        {
+            ctx.session
+                .set_scale(target, scale, ctx.players, ctx.server, ctx.now);
+            count += 1;
+        }
+    }
+    (
+        true,
+        format!(
+            "Sucessfully scaled {count}/{total} player{}",
+            if total > 1 { "s" } else { "" }
+        ),
+    )
 }
 
 /// `AddCandyCommand`, with the release build's normal candy kinds.
@@ -1325,6 +1877,63 @@ fn add_experience(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
 /// `SetExperienceCommand`: sets the total experience.
 fn set_experience(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     scp079_experience(args, sender, ctx, "setexperience", true)
+}
+
+/// `DisarmCommand`: force custody with the admin sentinel (disarmer net id 0).
+fn disarm(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::PLAYERS_MANAGEMENT) {
+        return (false, e);
+    }
+    if args.is_empty() {
+        return (
+            false,
+            "To execute this command provide at least 1 argument!\nUsage: disarm [PlayerIDs/PlayerNames] "
+                .to_owned(),
+        );
+    }
+    let t = targets::process(ctx, args, 0, false);
+    let mut names = Vec::new();
+    for target in t.players {
+        ctx.session
+            .admin_disarm(target, ctx.players, ctx.world, ctx.server, ctx.now);
+        names.push(ctx.logged_name(target));
+    }
+    // "{sender} administratively disarmed {names}." (no "players" word).
+    let text = format!(
+        "{} administratively disarmed {}.",
+        ctx.log_name(sender),
+        names.join(", ")
+    );
+    game_changing(ctx, &text);
+    (true, affected(names.len()))
+}
+
+/// `ReleaseCommand`: `SetDisarmedStatus(null)` only; items are not returned.
+fn release(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::PLAYERS_MANAGEMENT) {
+        return (false, e);
+    }
+    if args.is_empty() {
+        return (
+            false,
+            "To execute this command provide at least 1 argument!\nUsage: release [PlayerIDs/PlayerNames] "
+                .to_owned(),
+        );
+    }
+    let t = targets::process(ctx, args, 0, false);
+    let mut names = Vec::new();
+    for target in t.players {
+        ctx.session
+            .admin_release(target, ctx.players, ctx.server, ctx.now);
+        names.push(ctx.logged_name(target));
+    }
+    let text = format!(
+        "{} administratively released {}.",
+        ctx.log_name(sender),
+        names.join(", ")
+    );
+    game_changing(ctx, &text);
+    (true, affected(names.len()))
 }
 
 /// `Misc.CommandOperationMode`.

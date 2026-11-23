@@ -142,6 +142,9 @@ impl Session {
             };
             let stats = self.spawnpoints.stats(role.role as i32);
             let (radius, height) = stats.map_or((0.36, 1.8), |s| (s.radius, s.height));
+            let scale = self.scale(conn);
+            let radius = radius * scale[0].max(scale[2]);
+            let height = height * scale[1];
             if ray_capsule(
                 from,
                 direction,

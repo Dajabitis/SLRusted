@@ -187,6 +187,11 @@ impl Authentication {
         self.players.get(&conn).is_some_and(|p| p.channel.has_key())
     }
 
+    /// `EncryptedChannelManager.EncryptionKey` (`enkey`, only with `enable_crypto_debug`).
+    pub fn encryption_key(&self, conn: ConnectionId) -> Option<[u8; 32]> {
+        self.players.get(&conn).and_then(|p| p.channel.key())
+    }
+
     /// `PlayerAuthenticationManager.DoNotTrack`.
     pub fn do_not_track(&self, conn: ConnectionId) -> bool {
         self.players.get(&conn).is_some_and(|p| p.do_not_track)

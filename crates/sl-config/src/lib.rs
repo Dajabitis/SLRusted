@@ -386,6 +386,9 @@ pub struct Authentication {
     pub skip_enforcement_for_local: bool,
     pub use_global_bans: bool,
     pub same_account_joining: bool,
+    /// `enable_crypto_debug`: exposes players' encryption keys to the `enkey` command.
+    /// A security risk; keep it off unless debugging the encrypted channel.
+    pub enable_crypto_debug: bool,
 }
 
 impl Default for Authentication {
@@ -396,6 +399,7 @@ impl Default for Authentication {
             skip_enforcement_for_local: true,
             use_global_bans: true,
             same_account_joining: false,
+            enable_crypto_debug: false,
         }
     }
 }

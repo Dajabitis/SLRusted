@@ -53,7 +53,13 @@ impl Disarming {
             .entries
             .iter()
             .filter_map(|(&target, &owner)| {
-                Some((players.get(target)?.net_id, players.get(owner)?.net_id))
+                // Disarmer 0 is the admin sentinel (DisarmCommand): no hub, net id 0.
+                let disarmer = if owner == 0 {
+                    0
+                } else {
+                    players.get(owner)?.net_id
+                };
+                Some((players.get(target)?.net_id, disarmer))
             })
             .take(u8::MAX as usize)
             .collect();

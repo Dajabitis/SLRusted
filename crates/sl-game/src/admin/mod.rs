@@ -122,6 +122,9 @@ pub struct ServerInfo {
     pub query_port_shift: i32,
     /// `TranslationReader`: the server's translation files (`None` when not loaded).
     pub translations: Option<std::sync::Arc<crate::translations::Translations>>,
+    /// `EncryptedChannelManager.CryptographyDebug` (`enable_crypto_debug`): the `enkey`
+    /// command is disabled unless this is set.
+    pub crypto_debug: bool,
 }
 
 /// The gameplay config keys `BanCommand` and `BanPlayer` read.
@@ -186,6 +189,7 @@ impl Default for ServerInfo {
             query_enabled: false,
             query_port_shift: 0,
             translations: None,
+            crypto_debug: false,
         }
     }
 }

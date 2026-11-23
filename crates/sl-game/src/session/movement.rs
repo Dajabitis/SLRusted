@@ -130,17 +130,86 @@ impl Motor {
 
 impl Session {
     /// `FpcStateProcessor.UpdateMovementState` lowers the camera by both the change in
-    /// the capsule's half-height and the shift of its center toward the ground.
+    /// the capsule's half-height and the shift of its center toward the ground. The camera
+    /// pivot is a child of the hub, so the hub's scale multiplies its height.
     pub(super) fn camera_height(&self, conn: ConnectionId, role: i8) -> f32 {
         self.spawnpoints.stats(role as i32).map_or(0.628, |stats| {
             let standing = stats.camera_height();
-            self.motors.get(&conn).map_or(standing, |motor| {
+            let height = self.motors.get(&conn).map_or(standing, |motor| {
                 let (_, offset) = motor
                     .crouch
                     .capsule(stats.height, stats.height * stats.crouch_height_ratio);
                 standing - 2.0 * offset
-            })
+            });
+            height * self.scale(conn)[1]
         })
+    }
+
+    /// `FpcScaleController.Scale`: the player's scale, `Vector3.one` unless changed.
+    pub fn scale(&self, conn: ConnectionId) -> Vec3 {
+        self.scales.get(&conn).copied().unwrap_or([1.0; 3])
+    }
+
+    /// `FpcScaleController.Scale` setter: remember the value and send
+    /// `SyncedScaleMessages.ScaleMessage` to every ready client.
+    pub fn set_scale(
+        &mut self,
+        conn: ConnectionId,
+        scale: Vec3,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        self.scales.insert(conn, scale);
+        for receiver in players.connections() {
+            if server.is_ready(receiver) {
+                self.send_scale(receiver, conn, scale, players, server, now);
+            }
+        }
+    }
+
+    /// `FpcScaleController.OnPlayerAdded`: every FPC player's scale, for a new client.
+    pub(crate) fn send_scales(
+        &self,
+        conn: ConnectionId,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let mut entries: Vec<(ConnectionId, Vec3)> =
+            self.scales.iter().map(|(&c, &s)| (c, s)).collect();
+        entries.sort_by_key(|(c, _)| *c);
+        for (target, scale) in entries {
+            // The C# sends only the scales of players with an IFpcRole right now.
+            if self
+                .roles
+                .get(&target)
+                .is_some_and(|r| crate::roles::is_fpc(r.role))
+            {
+                self.send_scale(conn, target, scale, players, server, now);
+            }
+        }
+    }
+
+    /// `SyncedScaleMessages.ScaleMessage`: the target's recyclable player id, then the scale.
+    fn send_scale(
+        &self,
+        receiver: ConnectionId,
+        target: ConnectionId,
+        scale: Vec3,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let Some(handle) = players.get(target) else {
+            return;
+        };
+        let mut w = NetworkWriter::new();
+        crate::fpc::write_player_id(&mut w, handle.player_id);
+        w.write_f32(scale[0]);
+        w.write_f32(scale[1]);
+        w.write_f32(scale[2]);
+        server.send_packed(receiver, &pack(self.scale_id, w.as_bytes()), RELIABLE, now);
     }
 
     /// `FpcGravityController.GetGravity`: the player's gravity, `DefaultGravity` unless changed.
@@ -244,6 +313,11 @@ impl Session {
         let Some(stats) = self.spawnpoints.stats(role as i32) else {
             return;
         };
+        // FpcScaleController: the hub's localScale scales the CharacterController's world
+        // radius and height (Unity applies lossyScale to both).
+        let scale = self.scale(conn);
+        let radius = stats.radius * scale[0].max(scale[2]);
+        let height = stats.height * scale[1];
         let active_time = now - self.role_started_at.get(&conn).copied().unwrap_or(now);
         let scp1853_immune =
             crate::scp1853::heavy_item_immune(self.effects.intensity(conn, Status::Scp1853));
@@ -391,14 +465,14 @@ impl Session {
                 .map(|f| self.waypoints.world(&f.position))?;
             let origin = [
                 position[0],
-                position[1] - (stats.height / 2.0 - stats.radius),
+                position[1] - (height / 2.0 - radius),
                 position[2],
             ];
             let solid = Filter::solid(mask);
             Some(
                 physics
-                    .sphere_cast(origin, stats.radius, [0.0, 1.0, 0.0], stats.height, solid)
-                    .map_or(stats.height, |h| h.distance + stats.radius),
+                    .sphere_cast(origin, radius, [0.0, 1.0, 0.0], height, solid)
+                    .map_or(height, |h| h.distance + radius),
             )
         });
         let gravity = self.gravity(conn);
@@ -438,6 +512,7 @@ impl Session {
         let stamina_changed = stamina != motor.sent_stamina;
         motor.sent_stamina = stamina;
         // FpcStateProcessor.UpdateMovementState: lower or raise the capsule before moving.
+        // The crouch lerp runs in local (unscaled) units; the world capsule scales after.
         let crouch_height = stats.height * stats.crouch_height_ratio;
         motor.crouch.update(
             requested == movement::CROUCHING,
@@ -445,9 +520,11 @@ impl Session {
             stats.height,
             crouch_height,
             dt,
-            || crouch_probe.unwrap_or(stats.height),
+            || crouch_probe.map_or(stats.height, |h| h / scale[1]),
         );
         let (capsule_height, capsule_center) = motor.crouch.capsule(stats.height, crouch_height);
+        let capsule_height = capsule_height * scale[1];
+        let capsule_center = capsule_center * scale[1];
 
         if scp173.is_some_and(|(observed, _)| !observed) {
             motor.free_at = now;
@@ -527,7 +604,7 @@ impl Session {
         } else if let (Some(physics), Some(mask)) = (&self.physics, player_mask) {
             let solid = Filter::solid(mask);
             let capsule = Capsule {
-                radius: stats.radius,
+                radius,
                 height: capsule_height,
                 step_offset: stats.step_offset,
                 skin_width: stats.skin_width,

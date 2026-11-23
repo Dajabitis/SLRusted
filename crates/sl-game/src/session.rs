@@ -67,6 +67,7 @@ const POSITION_OVERRIDE: &str =
     "PlayerRoles.FirstPersonControl.NetworkMessages.FpcPositionOverrideMessage";
 /// `SyncedGravityMessages.GravityMessage`.
 const GRAVITY_MESSAGE: &str = "PlayerRoles.FirstPersonControl.SyncedGravityMessages+GravityMessage";
+const SCALE_MESSAGE: &str = "PlayerRoles.FirstPersonControl.SyncedScaleMessages+ScaleMessage";
 /// How long positions are kept for backtracking (`FpcBacktracker`).
 const HISTORY_SECONDS: f64 = 1.0;
 
@@ -234,6 +235,8 @@ pub struct Session {
     restart_requested: bool,
     waves: Waves,
     unit_names: UnitNames,
+    /// `CassieAnnouncementDispatcher`: the queued announcements and their playback timers.
+    cassie: crate::cassie::Queue,
     previous_wave: HashMap<ConnectionId, Wave>,
     scp_damage_steps: HashMap<ConnectionId, i32>,
     pub(crate) roles: HashMap<ConnectionId, PlayerRole>,
@@ -401,6 +404,12 @@ pub struct Session {
     x_screen_edges: HashMap<ConnectionId, f32>,
     /// `NicknameSync.MyNick`.
     pub(crate) nicknames: HashMap<ConnectionId, String>,
+    /// `NicknameSync._displayName`: the raw custom name (`setname`), `None` when reset.
+    display_names: HashMap<ConnectionId, String>,
+    /// `NicknameSync._customPlayerInfoString` (`custominfo`).
+    custom_infos: HashMap<ConnectionId, String>,
+    /// `FpcScaleController.SyncedValues`: the scale of each player it was changed for.
+    pub(crate) scales: HashMap<ConnectionId, Vec3>,
     /// `VoiceChatPrivacySettings.FlagsOfPlayers`: the last `VcPrivacyMessage` of each client.
     vc_privacy: HashMap<ConnectionId, u8>,
     /// `Scp1344NetworkHandler.AlreadySyncedJoinNetIds`.
@@ -462,6 +471,7 @@ pub struct Session {
     position_override_id: u16,
     spectatable_visibility_id: u16,
     gravity_id: u16,
+    scale_id: u16,
 }
 
 struct RoundSummary {
@@ -508,6 +518,7 @@ impl Session {
             restart_requested: false,
             waves: Waves::default(),
             unit_names,
+            cassie: Default::default(),
             previous_wave: HashMap::new(),
             scp_damage_steps: HashMap::new(),
             roles,
@@ -617,6 +628,9 @@ impl Session {
             hitbox_motion: HashMap::new(),
             x_screen_edges: HashMap::new(),
             nicknames: HashMap::new(),
+            display_names: HashMap::new(),
+            custom_infos: HashMap::new(),
+            scales: HashMap::new(),
             vc_privacy: HashMap::new(),
             scp1344_synced: std::collections::HashSet::new(),
             scp1344: Default::default(),
@@ -655,6 +669,7 @@ impl Session {
             position_override_id: message_id(POSITION_OVERRIDE),
             spectatable_visibility_id: message_id(spectating::SPECTATABLE_VISIBILITY_MESSAGE),
             gravity_id: message_id(GRAVITY_MESSAGE),
+            scale_id: message_id(SCALE_MESSAGE),
         }
     }
 
@@ -924,6 +939,87 @@ impl Session {
     /// `NicknameSync.DisplayName` of a player, once known.
     pub fn set_nickname(&mut self, conn: ConnectionId, nickname: String) {
         self.nicknames.insert(conn, nickname);
+    }
+
+    /// `NicknameSync.UpdateCustomName`: the cleaned display name, or `None` when the raw
+    /// value is null or whitespace. Rich text is stripped, the result trimmed and cut to 48
+    /// UTF-16 units, then the custom-name marker is appended.
+    fn clean_display_name(raw: &str) -> Option<String> {
+        if raw.trim().is_empty() {
+            return None;
+        }
+        let stripped = raw.replace(['\n', '\r'], "");
+        let sanitized = stripped.replace(['<', '>'], "");
+        let sanitized = sanitized.replace("\\u003c", "").replace("\\u003e", "");
+        let trimmed = sanitized.trim();
+        let units: Vec<u16> = trimmed.encode_utf16().take(48).collect();
+        let mut clean = String::from_utf16_lossy(&units);
+        clean.push_str("<color=#855439>*</color>");
+        Some(clean)
+    }
+
+    /// `NicknameSync.DisplayName` setter (`setname`): the raw value goes to `_displayName`
+    /// (a SyncVar); `None` resets it. The cleaned name is what CombinedName shows.
+    pub fn set_display_name(
+        &mut self,
+        conn: ConnectionId,
+        name: Option<&str>,
+        players: &Players,
+        world: &mut World,
+    ) {
+        match name {
+            Some(name) => {
+                self.display_names.insert(conn, name.to_owned());
+            }
+            None => {
+                self.display_names.remove(&conn);
+            }
+        }
+        if let Some(handle) = players.get(conn)
+            && let Some(object) = world.get_mut(handle.net_id)
+        {
+            let _ = players
+                .factory
+                .set(object, NICKNAME, "_displayName", json!(name));
+        }
+    }
+
+    /// `NicknameSync.CustomPlayerInfo` setter (`custominfo`): `_customPlayerInfoString`.
+    pub fn set_custom_info(
+        &mut self,
+        conn: ConnectionId,
+        info: Option<&str>,
+        players: &Players,
+        world: &mut World,
+    ) {
+        match info {
+            Some(info) => {
+                self.custom_infos.insert(conn, info.to_owned());
+            }
+            None => {
+                self.custom_infos.remove(&conn);
+            }
+        }
+        if let Some(handle) = players.get(conn)
+            && let Some(object) = world.get_mut(handle.net_id)
+        {
+            let _ = players
+                .factory
+                .set(object, NICKNAME, "_customPlayerInfoString", json!(info));
+        }
+    }
+
+    /// `NicknameSync.CombinedName`: the cleaned custom name plus ` (MyNick)`, or MyNick.
+    pub fn combined_name(&self, conn: ConnectionId) -> String {
+        let nick = self.nickname(conn).unwrap_or("(null)");
+        match self
+            .display_names
+            .get(&conn)
+            .and_then(|raw| Self::clean_display_name(raw))
+        {
+            Some(clean) => format!("{clean} ({nick})"),
+            None => nick.to_owned(),
+        }
     }
 
     /// The message ids of `AutosyncMessage` and `AttachmentsSetupPreference`.
@@ -2722,6 +2818,44 @@ impl Session {
         self.send_rate = 1.0 / tickrate.clamp(10, 60) as f64;
     }
 
+    /// The CASSIE clip database (`CassieTtsAnnouncer`'s `_clipDatabase`), from cassie.json.
+    pub fn set_cassie_database(&mut self, database: crate::cassie::Database) {
+        self.cassie.set_database(database);
+    }
+
+    /// `CassieTtsAnnouncer.TryGetDatabase`, for `cassiewords`.
+    pub fn cassie_database(&self) -> Option<&crate::cassie::Database> {
+        self.cassie.database()
+    }
+
+    /// `CassieAnnouncement.AddToQueue`.
+    pub fn cassie_enqueue(&mut self, announcement: crate::cassie::Announcement) {
+        self.cassie.enqueue(announcement);
+    }
+
+    /// `CassieAnnouncementDispatcher.ClearAll`: the empty payload silences the clients; the
+    /// caller broadcasts the returned packet to every ready connection.
+    pub fn cassie_clear(&mut self) -> Vec<u8> {
+        self.cassie.clear_all()
+    }
+
+    /// `CassieAnnouncementDispatcher.UpdateQueue`: plays the next announcement when its turn
+    /// comes and sends the payload to every authenticated client (`SendToAuthenticated`).
+    fn update_cassie(
+        &mut self,
+        server: &mut MirrorServer,
+        ready_clients: &[(ConnectionId, String)],
+        now: f64,
+    ) {
+        let detonated = self.warhead.as_ref().is_some_and(|w| w.detonated());
+        if let Some(payload) = self.cassie.update(now, detonated, &mut rand::thread_rng()) {
+            let packet = payload.packet();
+            for &(conn, _) in ready_clients {
+                server.send_packed(conn, &packet, RELIABLE, now);
+            }
+        }
+    }
+
     /// The message id of `ScpSpawnPreferences.SpawnPreferences`.
     pub fn preferences_id(&self) -> u16 {
         self.preferences_id
@@ -2940,6 +3074,9 @@ impl Session {
         self.hitbox_motion.remove(&conn);
         self.x_screen_edges.remove(&conn);
         self.nicknames.remove(&conn);
+        self.display_names.remove(&conn);
+        self.custom_infos.remove(&conn);
+        self.scales.remove(&conn);
         self.vc_privacy.remove(&conn);
         self.admin_flags.remove(&conn);
         self.mute_flags.remove(&conn);
@@ -3008,6 +3145,8 @@ impl Session {
         self.scp079_send_initial(conn, players, server, now);
         // `Scp3114Identity.OnPlayerAdded`: the identity of every SCP-3114 so far.
         self.send_scp3114_identities(conn, players, server, now);
+        // `FpcScaleController.OnPlayerAdded`: every FPC player's scale.
+        self.send_scales(conn, players, server, now);
         self.started_at?;
         if self.roles.get(&conn).is_some_and(PlayerRole::is_alive) {
             return None;
@@ -3302,11 +3441,11 @@ impl Session {
                         })
                         .count();
                     let callsign = self.unit_names.current_name();
-                    let packet =
-                        crate::announcements::wave_packet(wave, callsign.as_deref(), scps, count);
-                    for &(conn, _) in ready_clients {
-                        server.send_packed(conn, &packet, RELIABLE, now);
-                    }
+                    // WaveAnnouncementBase.PlayAnnouncement: the wave announcement is queued
+                    // (default priority 0, glitch scale 1), not sent at once.
+                    let payload =
+                        crate::announcements::wave_payload(wave, callsign.as_deref(), scps, count);
+                    self.cassie_enqueue(crate::cassie::Announcement::new(payload, 0.0, 1.0));
                 }
                 self.waves.complete_spawn_with_spectators(
                     wave,
@@ -3690,6 +3829,7 @@ impl Session {
         logs.extend(self.update_round_end(world, server, now));
         logs.extend(self.update_waves(players, world, server, ready_clients, now));
         logs.extend(self.update_deadman(players, world, server, now, simulation_dt));
+        self.update_cassie(server, ready_clients, now);
         logs
     }
 
@@ -4402,6 +4542,10 @@ impl Session {
             };
             let stats = self.spawnpoints.stats(state.role as i32);
             let (radius, height) = stats.map_or((0.36, 1.8), |s| (s.radius, s.height));
+            // FpcScaleController: the hub's localScale scales the CharacterController too.
+            let scale = self.scale(conn);
+            let radius = radius * scale[0].max(scale[2]);
+            let height = height * scale[1];
             out.push(Viewer {
                 conn,
                 player_id: handle.player_id,

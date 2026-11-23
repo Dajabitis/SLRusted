@@ -180,6 +180,23 @@ const MAX_ITEMS: usize = 8;
 /// `ItemTierFlags.Common` from the schema.
 const COMMON_TIER: u8 = 0;
 
+/// `StartingInventories.DefinedInventories.ContainsKey`: the roles with a loadout.
+pub fn has_defined_loadout(r: i8) -> bool {
+    matches!(
+        r,
+        role::SCIENTIST
+            | role::FACILITY_GUARD
+            | role::NTF_PRIVATE
+            | role::NTF_SERGEANT
+            | role::NTF_SPECIALIST
+            | role::NTF_CAPTAIN
+            | role::CHAOS_CONSCRIPT
+            | role::CHAOS_RIFLEMAN
+            | role::CHAOS_MARAUDER
+            | role::CHAOS_REPRESSOR
+    )
+}
+
 /// `StartingInventories.DefinedInventories`: items and reserve ammo (roles spawned so far).
 fn loadout(r: i8) -> (&'static [i32], &'static [(i32, u16)]) {
     use item::*;
@@ -1721,6 +1738,16 @@ impl Inventories {
         Ok(())
     }
 
+    /// `KeycardItem.Details` of a keycard, in prefab order (`None` for other items).
+    pub fn keycard_details(&self, item_type: i32) -> Option<&[String]> {
+        self.data.keycard_details.get(&item_type).map(Vec::as_slice)
+    }
+
+    /// Every keycard item type (`InventoryItemLoader.AvailableItems` filtered to keycards).
+    pub fn keycard_types(&self) -> Vec<i32> {
+        self.data.keycard_details.keys().copied().collect()
+    }
+
     fn validate_card_options(
         &self,
         item_type: i32,
@@ -2286,7 +2313,23 @@ impl Inventories {
         server: &mut MirrorServer,
         now: f64,
     ) {
-        self.grant_loadout_with_reserve(conn, r, players, world, server, now, false);
+        self.grant_loadout_inner(conn, r, true, false, players, world, server, now);
+    }
+
+    /// `GiveLoadoutCommand` → `ServerGrantLoadout(target, role, resetInventory)`: with reset,
+    /// every item and the reserve ammo go first; without it, the loadout is added on top.
+    #[allow(clippy::too_many_arguments)]
+    pub fn grant_loadout_admin(
+        &mut self,
+        conn: ConnectionId,
+        r: i8,
+        reset_inventory: bool,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        self.grant_loadout_inner(conn, r, reset_inventory, false, players, world, server, now);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2300,8 +2343,27 @@ impl Inventories {
         now: f64,
         keep_reserve: bool,
     ) {
+        self.grant_loadout_inner(conn, r, true, keep_reserve, players, world, server, now);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn grant_loadout_inner(
+        &mut self,
+        conn: ConnectionId,
+        r: i8,
+        reset_inventory: bool,
+        keep_reserve: bool,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
         let (items, ammo) = loadout(r);
-        let old = self.players.remove(&conn).unwrap_or_default();
+        let old = if reset_inventory {
+            self.players.remove(&conn).unwrap_or_default()
+        } else {
+            PlayerInventory::default()
+        };
         for (s, t) in old.items {
             if s == old.current {
                 let effects = self.holster_effects(conn, s, t);
@@ -2310,7 +2372,11 @@ impl Inventories {
             self.destroy_item_state(s);
         }
         // Ammo first: starting firearms load their magazine from it.
-        let mut replacement = PlayerInventory::default();
+        let mut replacement = if reset_inventory {
+            PlayerInventory::default()
+        } else {
+            self.players.remove(&conn).unwrap_or_default()
+        };
         if keep_reserve {
             replacement.ammo = old.ammo;
         }

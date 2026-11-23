@@ -68,6 +68,11 @@ impl EncryptedChannel {
         self.key.is_some()
     }
 
+    /// The AES key, for the `enkey` debug command (`enable_crypto_debug` gates it).
+    pub fn key(&self) -> Option<[u8; 32]> {
+        self.key
+    }
+
     /// `TryPack`: encrypts when a key is available.
     pub fn pack(
         &mut self,
