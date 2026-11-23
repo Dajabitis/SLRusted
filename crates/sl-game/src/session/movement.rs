@@ -58,7 +58,10 @@ pub(crate) struct Motor {
 
 impl Motor {
     pub(super) fn new(role: i8, settings: &StaminaSettings, now: f64) -> Self {
-        let stamina = Stamina::new(is_human(role), settings, now);
+        // Scp3114MovementModule builds its FpcStateProcessor with DefaultUseRate even though
+        // it is an SCP: the skeleton drains stamina.
+        let uses_stamina = is_human(role) || role == crate::roles::role::SCP_3114;
+        let stamina = Stamina::new(uses_stamina, settings, now);
         Self {
             requested: movement::WALKING,
             received: None,
@@ -266,7 +269,8 @@ impl Session {
         let inv_speed_mult = armor_speed * item_mobility.movement_speed_multiplier;
         let inv_speed_limit = item_mobility.movement_speed_limit;
         let inv_sprint_mult = item_mobility.sprint_speed_multiplier;
-        if is_human(role)
+        // Inventory.UpdateMovementModifiers runs for every IInventoryRole (humans and SCP-3114).
+        if (is_human(role) || role == crate::roles::role::SCP_3114)
             && let Some(handle) = players.get(conn)
             && let Some(object) = world.get_mut(handle.net_id)
         {
@@ -308,6 +312,14 @@ impl Session {
             .scp173
             .get(&conn)
             .map(|s| (s.is_observed(), s.breakneck_active()));
+        // Scp3114MovementModule: the disguised speeds are the stolen human role's, and the
+        // skeleton drains stamina (at 1.8x) like a human.
+        let scp3114_speeds = self.scp3114_speeds(conn);
+        let scp3114_stamina = self.scp3114_stamina_multiplier(conn);
+        let scp1507_boost = self.scp1507_speed_boost(conn);
+        // FpcMotor movement locks: the strangle attacker and its victim cannot move.
+        let strangle_locked = self.scp3114_state(conn).is_some_and(|s| s.target.is_some())
+            || self.scp3114_strangle_victim(conn);
         // `Scp049MovementModule`: the sprint speed while a sense target is held.
         let scp049_sense = self.scp049.get(&conn).is_some_and(|s| s.sense_active());
         // `ZombieMovementModule`: the bloodlust-adjusted speed.
@@ -337,7 +349,8 @@ impl Session {
                 .get(&conn)
                 .is_some_and(|s| s.consume_in_progress())
             || scp096_locked
-            || scp106_locked;
+            || scp106_locked
+            || strangle_locked;
         let lock_grace = if movement_locked {
             match self.motors.get_mut(&conn) {
                 Some(motor) => {
@@ -409,13 +422,16 @@ impl Session {
             return;
         };
         let requested = stats.speeds.validate(motor.requested);
+        let stamina_sprinting_disabled = item_mobility.sprinting_disabled
+            || status_mobility.sprinting_disabled
+            || strangle_locked;
         fpc.movement_state = motor.stamina.update_with_regen(
             requested,
             dt,
             active_time,
-            inv_stamina_mod * status_mobility.stamina_usage_multiplier,
+            inv_stamina_mod * status_mobility.stamina_usage_multiplier * scp3114_stamina,
             status_mobility.stamina_regen_multiplier,
-            item_mobility.sprinting_disabled || status_mobility.sprinting_disabled,
+            stamina_sprinting_disabled,
             now,
         );
         let stamina = motor.stamina.synced();
@@ -437,7 +453,13 @@ impl Session {
             motor.free_at = now;
         }
         // `VelocityForState` applies the sprint modifier before blending into crouch speed.
-        let mut speeds = stats.speeds;
+        let mut speeds = scp3114_speeds.unwrap_or(stats.speeds);
+        // Scp1507MovementModule: the swarm boost raises walk/sprint/crouch together.
+        if scp1507_boost > 0.0 {
+            speeds.walk += scp1507_boost;
+            speeds.sprint += scp1507_boost;
+            speeds.crouch += scp1507_boost;
+        }
         speeds.sprint *= inv_sprint_mult;
         let (role_speed, jump_speed) = role_speed(
             role,
@@ -446,7 +468,10 @@ impl Session {
             scp173.map(|(observed, breakneck)| (observed, breakneck, now - motor.free_at)),
             motor.crouch.percent,
         );
-        let role_speed = if role == crate::roles::role::SCP_049 && scp049_sense {
+        // Scp1507MovementModule sets one speed for every state.
+        let role_speed = if crate::roles::is_flamingo(role) {
+            speeds.walk
+        } else if role == crate::roles::role::SCP_049 && scp049_sense {
             speeds.sprint
         } else if role == crate::roles::role::SCP_049_2 {
             zombie_speed.unwrap_or(role_speed)
@@ -464,7 +489,7 @@ impl Session {
             * status_mobility.movement_speed_multiplier
             * cold_speed
             * cola_speed;
-        let max_horiz_speed = if lock_grace {
+        let max_horiz_speed = if lock_grace || strangle_locked {
             0.0
         } else {
             role_speed.min(inv_speed_limit.min(status_mobility.movement_speed_limit))

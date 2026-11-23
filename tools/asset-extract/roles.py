@@ -21,6 +21,7 @@ SCP_ROLE_SCRIPTS = {
     "PlayerRoles.PlayableScps.Scp049.Zombies.ZombieRole",
     "PlayerRoles.PlayableScps.Scp096.Scp096Role",
     "PlayerRoles.PlayableScps.Scp106.Scp106Role",
+    "PlayerRoles.PlayableScps.Scp1507.Scp1507Role",
     "PlayerRoles.PlayableScps.Scp173.Scp173Role",
     "PlayerRoles.PlayableScps.Scp3114.Scp3114Role",
     "PlayerRoles.PlayableScps.Scp939.Scp939Role",
@@ -411,10 +412,12 @@ def extract_roles(ex, files: list[str]) -> list[dict]:
         if tree is None or go is None:
             continue
         human = script == SCRIPT_HUMAN_ROLE
+        # Scp1507Role serializes its own _team (OtherAlive / Flamingos / faction teams).
+        flamingo = script == "PlayerRoles.PlayableScps.Scp1507.Scp1507Role"
         entry = {
             "role": tree["_roleId"] if human else _role_type_id(ex, script, tree),
-            # Team.SCPs for FpcStandardScp.
-            "team": tree["_team"] if human else 0,
+            # Team.SCPs for FpcStandardScp; the flamingo variants carry their own team.
+            "team": tree["_team"] if (human or flamingo) else 0,
             "script": script,
             "object": go.m_Name,
             "active": bool(go.m_IsActive),
@@ -423,7 +426,7 @@ def extract_roles(ex, files: list[str]) -> list[dict]:
             "ragdoll": _ragdoll(ex, obj, tree.get("<Ragdoll>k__BackingField")),
         }
         # HumanRole._roleColor (PlayerRoleBase.RoleColor for the nickname and GetColoredName).
-        if human and tree.get("_roleColor") is not None:
+        if (human or flamingo) and tree.get("_roleColor") is not None:
             c = tree["_roleColor"]
             entry["role_color"] = [c["r"], c["g"], c["b"], c["a"]]
         if not human:

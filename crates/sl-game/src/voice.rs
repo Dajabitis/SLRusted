@@ -203,6 +203,8 @@ pub struct SendContext {
     pub scp1576_receiver: bool,
     /// `Scp079SpeakerAbility.CanTransmit` (the signal is not lost).
     pub scp079_can_transmit: bool,
+    /// `Scp3114VoiceModule.ValidateSend`: proximity is allowed while disguised.
+    pub scp3114_disguised: bool,
 }
 
 /// What a listener's voice module needs besides the channel the speaker sent.
@@ -254,11 +256,11 @@ impl VoiceRole {
                 Channel::Scp1576 => Some(Channel::Proximity),
                 _ => None,
             },
-            // `Scp3114VoiceModule.ValidateSend` would add proximity while disguised, but the
-            // disguise is a holiday-only identity that never spawns in this build.
+            // `Scp3114VoiceModule.ValidateSend`: proximity while disguised (the alt key).
             Self::Scp => match channel {
                 Channel::ScpChat => Some(Channel::ScpChat),
                 Channel::Mimicry if ctx.scp939 => Some(Channel::Mimicry),
+                Channel::Proximity if ctx.scp3114_disguised => Some(Channel::Proximity),
                 _ => None,
             },
             // `Scp079VoiceModule.ProcessInputs`: alt transmits through the room speaker on
@@ -575,6 +577,7 @@ mod tests {
             scp939: false,
             scp1576_receiver: false,
             scp079_can_transmit: true,
+            scp3114_disguised: false,
         };
         let radio = SendContext {
             has_radio: true,
@@ -627,6 +630,16 @@ mod tests {
             Some(Mimicry)
         );
         assert_eq!(VoiceRole::Scp.validate_send(Proximity, &scp939), None);
+        // A disguised SCP-3114 may speak proximity (the alt voice key).
+        let disguised = SendContext {
+            scp3114_disguised: true,
+            ..none
+        };
+        assert_eq!(
+            VoiceRole::Scp.validate_send(Proximity, &disguised),
+            Some(Proximity)
+        );
+        assert_eq!(VoiceRole::Scp.validate_send(Radio, &disguised), None);
         assert_eq!(
             VoiceRole::Spectator.validate_send(Spectator, &none),
             Some(Spectator)

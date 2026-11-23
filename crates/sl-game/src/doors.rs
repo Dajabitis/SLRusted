@@ -570,6 +570,19 @@ fn build_anim(
     })
 }
 
+/// A door's spawn-placement candidate (`CompatibleDoors` for the pinata).
+#[derive(Clone, Copy, Debug)]
+pub struct BreakableDoor {
+    /// The `DoorVariant` transform position.
+    pub position: [f32; 3],
+    /// `transform.forward`.
+    pub forward: [f32; 3],
+    /// `transform.right`.
+    pub right: [f32; 3],
+    /// The room (prefab instance index) of the door's object.
+    pub room: Option<usize>,
+}
+
 impl Doors {
     pub fn new(schema: std::sync::Arc<Schema>) -> Self {
         Self {
@@ -1846,6 +1859,29 @@ impl Doors {
                     component,
                     door.position,
                 ))
+            })
+            .collect()
+    }
+
+    /// `Scp956Pinata.TryGetSpawnPos`'s `CompatibleDoors`: every intact breakable door with its
+    /// `DoorVariant` transform pose and room.
+    pub fn breakables(&self, world: &World) -> Vec<BreakableDoor> {
+        self.doors
+            .iter()
+            .filter(|((net_id, component), door)| {
+                door.damageable
+                    && door.max_health.is_some()
+                    && !self.destroyed(world, (*net_id, *component))
+            })
+            .map(|((net_id, _), door)| {
+                let forward = door.forward;
+                BreakableDoor {
+                    position: door.portal_position,
+                    forward,
+                    // transform.right = forward rotated -90 degrees about y.
+                    right: [forward[2], 0.0, -forward[0]],
+                    room: self.rooms.get(net_id).copied(),
+                }
             })
             .collect()
     }

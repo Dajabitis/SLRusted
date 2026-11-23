@@ -516,9 +516,12 @@ impl Firearms {
         };
         let code = match reason {
             AddReason::MapPickup => tmpl.attachment_table.map_pickup_code(preference),
-            AddReason::AdminCommand | AddReason::StartingItem | AddReason::Scp914 => {
-                tmpl.validate_code(preference)
-            }
+            // `ItemAddReason.Scp2536` behaves like the admin/starting reasons: the prefab's
+            // default attachment table, validated.
+            AddReason::AdminCommand
+            | AddReason::StartingItem
+            | AddReason::Scp914
+            | AddReason::Scp2536 => tmpl.validate_code(preference),
         };
         let mut out = vec![Effect::AttachmentCode(code)];
         let mut attachments = attachments::State::default();

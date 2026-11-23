@@ -98,8 +98,16 @@ pub mod item {
     pub const GUN_A7: i32 = 53;
     pub const LANTERN: i32 = 54;
     pub const SCP1344: i32 = 55;
+    pub const SNOWBALL: i32 = 56;
+    pub const COAL: i32 = 57;
+    pub const SPECIAL_COAL: i32 = 58;
+    pub const SCP1507_TAPE: i32 = 59;
     pub const SURFACE_ACCESS_PASS: i32 = 61;
     pub const GUN_SCP127: i32 = 62;
+    pub const KEYCARD_CUSTOM_TASK_FORCE: i32 = 63;
+    pub const KEYCARD_CUSTOM_SITE02: i32 = 64;
+    pub const KEYCARD_CUSTOM_MANAGEMENT: i32 = 65;
+    pub const KEYCARD_CUSTOM_METAL_CASE: i32 = 66;
     pub const SCP1509: i32 = 68;
     pub const SCP021J: i32 = 69;
 }
@@ -116,6 +124,21 @@ pub mod category {
     pub const SPECIAL_WEAPON: i32 = 7;
     pub const AMMO: i32 = 8;
     pub const ARMOR: i32 = 9;
+}
+
+/// `KeycardItem` types: the stock cards, the surface pass and the custom cards
+/// (`items.json` category `Keycard`).
+pub fn is_keycard(item_type: i32) -> bool {
+    matches!(
+        item_type,
+        item::KEYCARD_JANITOR
+            ..=item::KEYCARD_O5
+                | item::SURFACE_ACCESS_PASS
+                | item::KEYCARD_CUSTOM_TASK_FORCE
+                | item::KEYCARD_CUSTOM_SITE02
+                | item::KEYCARD_CUSTOM_MANAGEMENT
+                | item::KEYCARD_CUSTOM_METAL_CASE
+    )
 }
 
 /// Lights toggled by their holder.
@@ -696,6 +719,8 @@ pub struct Inventories {
     /// `ServerConfigSynchronizer` limits (`limit_category_*`, `limit_ammo*`): the configured
     /// base per category and ammo type, replacing the standard limits when set.
     config_limits: ConfigLimits,
+    /// `TapeItem` uses pending the session's flamingo spawner decision.
+    tape_requests: Vec<(ConnectionId, u16)>,
 }
 
 /// The configured inventory limits (`InventoryLimits.GetCategoryLimit`/`GetAmmoLimit` read
@@ -741,6 +766,7 @@ impl Inventories {
             update_serials: Vec::new(),
             update_held: Vec::new(),
             config_limits: ConfigLimits::default(),
+            tape_requests: Vec::new(),
         }
     }
 
@@ -748,6 +774,11 @@ impl Inventories {
     /// limits replace the standard ones for every player at once.
     pub fn set_config_limits(&mut self, limits: ConfigLimits) {
         self.config_limits = limits;
+    }
+
+    /// `TapeItem` uses waiting for the session's flamingo spawner decision.
+    pub fn take_tape_requests(&mut self) -> Vec<(ConnectionId, u16)> {
+        std::mem::take(&mut self.tape_requests)
     }
 
     /// `AmmoPickup.SavedAmmo` of an ammo type's drop model (0 when unknown).
@@ -995,6 +1026,11 @@ impl Inventories {
 
     pub fn is_ammo(&self, item_type: i32) -> bool {
         self.data.ammo.contains(&item_type)
+    }
+
+    /// `ItemBase.Category` of an item type, when extracted.
+    pub fn item_category(&self, item_type: i32) -> Option<i32> {
+        self.data.categories.get(&item_type).copied()
     }
 
     /// `Item.Category == SCPItem`, excluding the objectively blacklisted SCP-330.
@@ -1988,6 +2024,15 @@ impl Inventories {
         now: f64,
     ) -> Result<(), mirror_proto::ReadError> {
         let (serial, item_type, data) = crate::firearms::read_autosync(payload)?;
+        // TapeItem.ServerProcessCmd: an empty command while the tape is held starts the
+        // flamingo spawner (the session decides success and sends the public RPC).
+        if item_type == item::SCP1507_TAPE
+            && self.current(conn) == Some((serial, item_type))
+            && data.is_empty()
+        {
+            self.tape_requests.push((conn, serial));
+            return Ok(());
+        }
         if item_type == item::COIN
             && self.current(conn) == Some((serial, item_type))
             && data.is_empty()
@@ -2131,6 +2176,33 @@ impl Inventories {
         self.serial
     }
 
+    /// `ServerAddItem(itemType, ItemAddReason.Scp2536, 0)` for a gift, plus its reserve ammo
+    /// (`Scp2536Utils.GrantAmmoReward`: one magazine of the firearm's primary ammo).
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_gift_item(
+        &mut self,
+        conn: ConnectionId,
+        item_type: i32,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<u16> {
+        let serial = self.add_item(conn, item_type, AddReason::Scp2536)?;
+        if let Some(template) = self.firearms.templates.get(item_type) {
+            let code = self.firearms.get(serial).map_or(0, |f| f.code);
+            let amount = template.ammo_max(code).max(0);
+            if amount > 0 && template.ammo_type >= 0 {
+                self.players
+                    .entry(conn)
+                    .or_default()
+                    .add_ammo(template.ammo_type, amount);
+            }
+        }
+        self.send(conn, players, world, server, now);
+        Some(serial)
+    }
+
     pub fn items(&self, conn: ConnectionId) -> Vec<(u16, i32)> {
         self.players
             .get(&conn)
@@ -2143,6 +2215,13 @@ impl Inventories {
         self.players
             .iter()
             .find_map(|(&conn, p)| p.items.iter().any(|(s, _)| *s == serial).then_some(conn))
+    }
+
+    /// Whether the player carries an item of `item_type` (`UserInventory.Items.Any`).
+    pub fn has_item(&self, conn: ConnectionId, item_type: i32) -> bool {
+        self.players
+            .get(&conn)
+            .is_some_and(|p| p.items.iter().any(|&(_, t)| t == item_type))
     }
 
     pub(crate) fn item_by_serial(&self, conn: ConnectionId, serial: u16) -> Option<i32> {

@@ -15,6 +15,8 @@ pub enum AddReason {
     StartingItem,
     MapPickup,
     Scp914,
+    /// `ItemAddReason.Scp2536` (the Christmas tree's gifts).
+    Scp2536,
 }
 
 /// Drop behavior hook before a held/inventory item becomes a world pickup.

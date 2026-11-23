@@ -135,4 +135,34 @@ mod tests {
         assert_eq!(c.evaluate(0.3), 1.0);
         assert_eq!(c.evaluate(0.6), 2.0);
     }
+
+    #[test]
+    fn stepped_curve_with_zero_weights_evaluates_past_the_last_key() {
+        // SCP-3114's ShieldOverHealth: constant (infinite-tangent) keys with weightedMode 3
+        // but zero weights; Evaluate(1) must clamp to the last key, not fail.
+        let data = curve(vec![
+            KeyframeData {
+                time: 0.1,
+                value: 700.0,
+                in_slope: f32::INFINITY,
+                out_slope: f32::INFINITY,
+                weighted_mode: 3,
+                in_weight: 0.0,
+                out_weight: 0.0,
+            },
+            KeyframeData {
+                time: 0.9,
+                value: 350.0,
+                in_slope: f32::INFINITY,
+                out_slope: f32::INFINITY,
+                weighted_mode: 3,
+                in_weight: 0.0,
+                out_weight: 0.0,
+            },
+        ]);
+        let c = AnimationCurve::new(&data).expect("zero-weight stepped curve");
+        assert_eq!(c.evaluate(1.0), 350.0);
+        assert_eq!(c.evaluate(0.05), 700.0);
+        assert_eq!(c.evaluate(0.5), 700.0);
+    }
 }

@@ -64,14 +64,22 @@ impl Session {
     }
 
     fn custody_allowed(&self, owner: ConnectionId, target: ConnectionId) -> bool {
-        self.roles
+        let owner_human = self
+            .roles
             .get(&owner)
-            .is_some_and(|r| crate::roles::is_human(r.role))
-            && self
-                .roles
-                .get(&target)
-                .is_some_and(|r| crate::roles::is_human(r.role))
-            && is_enemy(self.team_of(owner), self.team_of(target))
+            .is_some_and(|r| crate::roles::is_human(r.role));
+        if !owner_human {
+            return false;
+        }
+        let Some(target_role) = self.roles.get(&target).map(|r| r.role) else {
+            return false;
+        };
+        // Scp3114Role.AllowDisarming: only while disguised, against another faction
+        // (the stolen role's faction, not Team.SCPs).
+        if target_role == crate::roles::role::SCP_3114 {
+            return self.scp3114_allow_disarming(target, owner);
+        }
+        crate::roles::is_human(target_role) && is_enemy(self.team_of(owner), self.team_of(target))
     }
 
     pub(super) fn update_disarming(

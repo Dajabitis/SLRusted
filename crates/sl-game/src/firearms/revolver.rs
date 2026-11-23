@@ -358,7 +358,7 @@ impl State {
             ..Self::default()
         };
         match reason {
-            AddReason::AdminCommand => s.modify_ammo(tmpl, i32::MAX),
+            AddReason::AdminCommand | AddReason::Scp2536 => s.modify_ammo(tmpl, i32::MAX),
             AddReason::MapPickup => {
                 // `ServerProcessMapgenDistribution`: every chamber comes live.
                 s.chambers.fill(Chamber::Live);

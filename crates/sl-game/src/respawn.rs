@@ -275,6 +275,25 @@ impl Waves {
         self.dirty = true;
     }
 
+    /// `WaveManager.State == Idle`: no wave waiting or animating.
+    pub fn is_idle(&self) -> bool {
+        matches!(self.phase, Phase::Idle)
+    }
+
+    /// `Scp1507Spawner.UpdateWaitForRespawnCycle`: every wave's timer set to `interval`
+    /// (miniwaves scaled), then reset.
+    pub fn set_all_intervals(&mut self, interval: f64, mini_multiplier: f64) {
+        for (i, clock) in self.clocks.iter_mut().enumerate() {
+            clock.interval = if i >= 2 {
+                interval * mini_multiplier
+            } else {
+                interval
+            };
+            clock.elapsed = 0.0;
+        }
+        self.dirty = true;
+    }
+
     /// `ILimitedWave.RespawnTokens`, sampled by `DeadmanSwitch.OnUpdate`.
     pub fn respawn_tokens(&self, wave: Wave) -> Option<i32> {
         (!wave.is_mini() && self.enabled[wave as usize])

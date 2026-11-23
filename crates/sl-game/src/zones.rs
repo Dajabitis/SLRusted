@@ -44,8 +44,12 @@ pub struct Rooms {
     index: HashMap<[i32; 3], usize>,
     /// (position, zone) of every room by index: what collider owners point to.
     rooms: Vec<(Vec3, i32)>,
+    /// The room root's world rotation by index.
+    rotations: Vec<[f32; 4]>,
     /// `RoomIdentifier.Name` of every room by index.
     names: Vec<i32>,
+    /// The spawned prefab key of every room by index (`SpawnedRoom::prefab`).
+    prefabs: Vec<String>,
     bounds: Vec<Option<Bounds>>,
     /// `CurrentRoomPlayerCache.TryGetLastValid`: the zone of the last room each player was in.
     last_known: HashMap<ConnectionId, i32>,
@@ -70,7 +74,9 @@ impl Rooms {
                 .iter()
                 .map(|r| (r.position, r.zone))
                 .collect(),
+            rotations: facility.rooms.iter().map(|r| r.rotation).collect(),
             names: facility.rooms.iter().map(|r| r.name).collect(),
+            prefabs: facility.rooms.iter().map(|r| r.prefab.clone()).collect(),
             bounds: facility
                 .rooms
                 .iter()
@@ -108,6 +114,28 @@ impl Rooms {
     /// The number of generated rooms.
     pub fn room_count(&self) -> usize {
         self.rooms.len()
+    }
+
+    /// The room root's world rotation (`Scp3114InitialRagdollSpawner` transforms its local
+    /// spawn poses by `foundRoom.transform`).
+    pub fn room_rotation(&self, index: usize) -> Option<[f32; 4]> {
+        self.rotations.get(index).copied()
+    }
+
+    /// The spawned prefab key of the room (`SpawnedRoom::prefab`), for the holiday spawnpoints
+    /// `data/world/seasonal.json` keyed by prefab name.
+    pub fn room_prefab(&self, index: usize) -> Option<&str> {
+        self.prefabs.get(index).map(String::as_str)
+    }
+
+    /// Every room's index and world position.
+    pub fn all_positions(&self) -> impl Iterator<Item = (usize, Vec3)> + '_ {
+        self.rooms.iter().enumerate().map(|(i, (p, _))| (i, *p))
+    }
+
+    /// The index of the room whose origin is closest to `position`.
+    pub fn nearest_room(&self, position: Vec3) -> Option<usize> {
+        self.closest_index(position)
     }
 
     pub(crate) fn has_renderer_bounds(&self) -> bool {

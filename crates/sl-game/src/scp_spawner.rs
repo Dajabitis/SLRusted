@@ -42,8 +42,10 @@ impl Preferences {
     }
 }
 
-/// `ISpawnableScp.GetSpawnChance` (3114 only spawns on holidays: never in this build).
-fn spawn_chance(scp: i8, already: &[i8]) -> f32 {
+/// `ISpawnableScp.GetSpawnChance`. SCP-3114 only spawns on Halloween/Christmas
+/// (`Scp3114Role.EnableSpawning`); 14.2.9 compiles ActiveHoliday=None, so it needs the
+/// server's explicit holiday override.
+fn spawn_chance(scp: i8, already: &[i8], active_holiday: i32) -> f32 {
     match scp {
         SCP_079 => {
             if !already.is_empty() && !already.contains(&SCP_096) {
@@ -59,14 +61,20 @@ fn spawn_chance(scp: i8, already: &[i8]) -> f32 {
                 0.0
             }
         }
-        SCP_3114 => 0.0,
+        SCP_3114 => {
+            if crate::seasonal::scp3114_spawns(active_holiday) {
+                1.0
+            } else {
+                0.0
+            }
+        }
         _ => 1.0,
     }
 }
 
 /// `ISpawnableScp.AllowFallback` / `RespectPreferences`: false only for 3114 off-holiday.
-fn allows_fallback(scp: i8) -> bool {
-    scp != SCP_3114
+fn allows_fallback(scp: i8, active_holiday: i32) -> bool {
+    scp != SCP_3114 || crate::seasonal::scp3114_spawns(active_holiday)
 }
 
 /// A candidate: user id and its preferences.
@@ -92,14 +100,14 @@ impl ScpSpawner {
     }
 
     /// `ScpSpawner.NextScp`.
-    fn next_scp(enqueued: &[i8], rng: &mut impl Rng) -> i8 {
+    fn next_scp(enqueued: &[i8], active_holiday: i32, rng: &mut impl Rng) -> i8 {
         let chances: Vec<f32> = SPAWNABLE_SCPS
             .iter()
             .map(|s| {
                 if enqueued.contains(s) {
                     0.0
                 } else {
-                    spawn_chance(*s, enqueued).max(0.0)
+                    spawn_chance(*s, enqueued, active_holiday).max(0.0)
                 }
             })
             .collect();
@@ -110,7 +118,7 @@ impl ScpSpawner {
             let allowed: Vec<i8> = SPAWNABLE_SCPS
                 .iter()
                 .copied()
-                .filter(|s| allows_fallback(*s))
+                .filter(|s| allows_fallback(*s, active_holiday))
                 .collect();
             let least = allowed.iter().map(|s| count(*s)).min().unwrap_or(0);
             let backups: Vec<i8> = allowed.into_iter().filter(|s| count(*s) == least).collect();
@@ -131,11 +139,12 @@ impl ScpSpawner {
         &mut self,
         candidates: &[Candidate],
         target: usize,
+        active_holiday: i32,
         rng: &mut impl Rng,
     ) -> Vec<(usize, i8)> {
         let mut enqueued = Vec::new();
         for _ in 0..target {
-            let next = Self::next_scp(&enqueued, rng);
+            let next = Self::next_scp(&enqueued, active_holiday, rng);
             enqueued.push(next);
         }
         let mut chosen = self.choose_players(candidates, target, rng);
@@ -146,7 +155,7 @@ impl ScpSpawner {
             let points: Vec<i32> = chosen
                 .iter()
                 .map(|&i| {
-                    if !allows_fallback(scp) {
+                    if !allows_fallback(scp, active_holiday) {
                         return 0;
                     }
                     let pref = |s: i8| {
@@ -261,7 +270,7 @@ mod tests {
                 preferences: None,
             },
         ];
-        let picked = spawner.spawn_scps(&candidates, 1, &mut rng);
+        let picked = spawner.spawn_scps(&candidates, 1, crate::seasonal::holiday::NONE, &mut rng);
         assert_eq!(picked.len(), 1);
         let (who, scp) = picked[0];
         // A lone SCP is never 079 or 096 (they need another SCP first), nor 3114.

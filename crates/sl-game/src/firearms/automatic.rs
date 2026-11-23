@@ -336,7 +336,7 @@ impl State {
             s.magazine = s.magazine.max(1);
         }
         match reason {
-            AddReason::AdminCommand | AddReason::MapPickup => {
+            AddReason::AdminCommand | AddReason::MapPickup | AddReason::Scp2536 => {
                 s.magazine = tmpl.ammo_max(table, code) + 1;
                 out.push(tmpl.magazine_sync(serial, &s));
             }

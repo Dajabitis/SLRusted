@@ -82,6 +82,10 @@ stamina_balance_immunity = 3.0
 stamina_balance_regen_cd = 1.0
 # Multiplier of the regeneration speed (stamina_balance_regen_speed).
 stamina_balance_regen_speed = 1.0
+# Active holiday override (GameCore.Version.ActiveHoliday): 0 None, 1 Christmas,
+# 2 Halloween, 3 AprilFools. The 14.2.9 build compiles None; seasonal content
+# (SCP-3114 round spawns, SCP-1507, SCP-956/559/2536) only activates when set.
+active_holiday = 0
 
 [respawning]
 # StandardWaveConfig<T> enabled flags, in the game's config naming.
@@ -272,6 +276,9 @@ pub struct Gameplay {
     pub stamina_balance_regen_speed: f32,
     /// `pd_exit_count`: how many Pocket Dimension teleports let a captive out.
     pub pd_exit_count: usize,
+    /// `GameCore.Version.ActiveHoliday` override: 0 None (the 14.2.9 compiled value),
+    /// 1 Christmas, 2 Halloween, 3 AprilFools. Seasonal content only activates when set.
+    pub active_holiday: i32,
 }
 
 impl Default for Gameplay {
@@ -293,6 +300,7 @@ impl Default for Gameplay {
             stamina_balance_regen_cd: 1.0,
             stamina_balance_regen_speed: 1.0,
             pd_exit_count: 2,
+            active_holiday: 0,
         }
     }
 }

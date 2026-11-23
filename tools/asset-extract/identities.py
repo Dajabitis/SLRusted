@@ -86,6 +86,14 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                     "Scp914.Scp914Controller": ("KnobChangeCooldown", "TotalSequenceTime", "DoorCloseTime", "ItemUpgradeTime", "DoorOpenTime", "ChamberSize"),
                     "BreakableWindow": ("Health", "_preventScpDamage"),
                     "PlayerRoles.PlayableScps.Scp079.Scp079LostSignalHandler": ("_ghostlightLockoutDuration",),
+                    # Seasonal objects (holiday override): the pinata's AI timings and the cake's cycle.
+                    "Scp956Pinata": (
+                        "_changePositionCooldown", "_huntingTime", "_pinataRadius", "_doorOffset",
+                        "_raycastRange", "_raycastHeight", "_minDistance", "_floorHeight",
+                        "_targettingThickness", "_targettingRange", "_heightTolerance",
+                        "_spawnableZones"),
+                    "Scp559Cake": ("_maxSlices", "_spawnedDuration", "_respawnTime", "_cakeRadius"),
+                    "Christmas.Scp2536.Scp2536Controller": ("_minDistanceSqr", "_maxDistanceSqr"),
                 }.get(script, ())
                 entry["settings"] = {key: _jsonable(tree[key]) for key in keys if key in tree}
                 if script == "PlayerRoles.Voice.Intercom":

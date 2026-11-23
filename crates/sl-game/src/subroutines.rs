@@ -99,6 +99,44 @@ impl AbilityCooldown {
     pub fn write(&self, w: &mut NetworkWriter) {
         w.write_f64(self.next_use).write_f64(self.initial_time);
     }
+
+    /// `Remaining = 0`: ready now, with no initial time.
+    pub fn clear_remaining(&mut self, now: f64) {
+        self.initial_time = 0.0;
+        self.next_use = now;
+    }
+}
+
+/// `TolerantAbilityCooldown`: `IsReady` with a tolerance, and `Trigger` stacks the cooldown
+/// onto `NextUse` while it is not ready (the exact check, not the tolerant one).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TolerantAbilityCooldown {
+    pub cooldown: AbilityCooldown,
+    pub tolerance: f64,
+}
+
+impl Default for TolerantAbilityCooldown {
+    /// `new TolerantAbilityCooldown()` (tolerance 0.2).
+    fn default() -> Self {
+        Self {
+            cooldown: AbilityCooldown::default(),
+            tolerance: 0.2,
+        }
+    }
+}
+
+impl TolerantAbilityCooldown {
+    pub fn tolerant_is_ready(&self, now: f64) -> bool {
+        now >= self.cooldown.next_use - self.tolerance
+    }
+
+    pub fn trigger(&mut self, cooldown: f64, now: f64) {
+        if self.cooldown.is_ready(now) {
+            self.cooldown.trigger(cooldown, now);
+        } else {
+            self.cooldown.next_use += cooldown;
+        }
+    }
 }
 
 #[cfg(test)]

@@ -170,9 +170,22 @@ pub fn is_scp(r: i8) -> bool {
     )
 }
 
-/// `IFpcRole`: humans and the `FpcStandardScp` roles (SCP-079 has no body).
+/// `IFpcRole`: humans and the `FpcStandardScp` roles (SCP-079 has no body). The flamingo
+/// variants (`Scp1507Role`) have a first person body too.
 pub fn is_fpc(r: i8) -> bool {
-    is_human(r) || is_scp(r)
+    is_human(r) || is_scp(r) || is_flamingo(r)
+}
+
+/// `PlayerRolesUtils.IsFlamingo`: the SCP-1507 role family (any team).
+pub fn is_flamingo(r: i8) -> bool {
+    matches!(
+        r,
+        role::FLAMINGO
+            | role::ALPHA_FLAMINGO
+            | role::ZOMBIE_FLAMINGO
+            | role::NTF_FLAMINGO
+            | role::CHAOS_FLAMINGO
+    )
 }
 
 /// Roles whose native role class implements `ISpectatableRole`.
@@ -269,6 +282,7 @@ pub fn team_of(r: i8) -> u8 {
 pub fn is_supported(role: i8) -> bool {
     is_scp(role)
         || is_human(role)
+        || is_flamingo(role)
         || matches!(
             role,
             role::NONE | role::SPECTATOR | role::OVERWATCH | role::FILMMAKER | role::SCP_079
@@ -284,6 +298,9 @@ pub struct PlayerRole {
     pub yaw: f32,
     /// `HumanRole.UnitNameId`, assigned when the role is set.
     pub unit_name_id: u8,
+    /// `PlayerRoleManager.ServerSetRole`'s `RoleChangeReason`, synced by `Scp1507Role`
+    /// (`WritePublicSpawnData` prepends it). Defaults to `RoundStart`.
+    pub spawn_reason: u8,
 }
 
 impl Default for PlayerRole {
@@ -293,8 +310,25 @@ impl Default for PlayerRole {
             position: [0.0; 3],
             yaw: 0.0,
             unit_name_id: 0,
+            spawn_reason: crate::roles::change_reason::ROUND_START,
         }
     }
+}
+
+/// `PlayerRoles.RoleChangeReason`.
+pub mod change_reason {
+    pub const NONE: u8 = 0;
+    pub const ROUND_START: u8 = 1;
+    pub const LATE_JOIN: u8 = 2;
+    pub const RESPAWN: u8 = 3;
+    pub const DIED: u8 = 4;
+    pub const ESCAPED: u8 = 5;
+    pub const REVIVED: u8 = 6;
+    pub const REMOTE_ADMIN: u8 = 7;
+    pub const DESTROYED: u8 = 8;
+    pub const RESPAWN_MINIWAVE: u8 = 9;
+    pub const ITEM_USAGE: u8 = 10;
+    pub const RESURRECTED: u8 = 11;
 }
 
 impl PlayerRole {
@@ -335,6 +369,15 @@ pub fn write_role_sync(
         receiver_has_gameplay_data,
     ));
     match r.role {
+        x if is_flamingo(x) => {
+            // Scp1507Role.WritePublicSpawnData: the spawn reason byte, then the base data.
+            w.write_u8(r.spawn_reason);
+            let position = waypoints.relative(r.position);
+            position.write(w);
+            w.write_u16(sync_horizontal(
+                waypoints.relative_yaw(position.waypoint, r.yaw),
+            ));
+        }
         x if is_human(x) || is_scp(x) => {
             // HumanRole: Foundation Forces carry a unit name id.
             if uses_unit_names(r.role) {
@@ -427,6 +470,7 @@ impl RoleAssigner {
         players: &[(String, Option<Preferences>)],
         queue: &str,
         allow_scp_overflow: bool,
+        active_holiday: i32,
         rng: &mut impl Rng,
     ) -> Assignment {
         let total: Vec<u8> = queue
@@ -458,7 +502,10 @@ impl RoleAssigner {
             })
             .collect();
         let mut unassigned: Vec<usize> = (0..players.len()).collect();
-        for (index, scp) in self.scps.spawn_scps(&candidates, result.scp_slots, rng) {
+        for (index, scp) in self
+            .scps
+            .spawn_scps(&candidates, result.scp_slots, active_holiday, rng)
+        {
             if is_supported(scp) {
                 result.roles.push((index, scp));
                 unassigned.retain(|&i| i != index);
@@ -573,6 +620,7 @@ mod tests {
             &[("a@steam".into(), None)],
             DEFAULT_TEAM_QUEUE,
             false,
+            crate::seasonal::holiday::NONE,
             &mut rng,
         );
         assert_eq!(
@@ -583,7 +631,13 @@ mod tests {
             .iter()
             .map(|u| (u.to_string(), None))
             .collect();
-        let three = a.assign(&players, DEFAULT_TEAM_QUEUE, false, &mut rng);
+        let three = a.assign(
+            &players,
+            DEFAULT_TEAM_QUEUE,
+            false,
+            crate::seasonal::holiday::NONE,
+            &mut rng,
+        );
         // Queue 4,0,1: one SCP, then humans for the two others from 4,1 (ClassD, guard).
         assert_eq!(three.scp_slots, 1);
         assert_eq!(three.roles.len(), 3);
@@ -605,6 +659,7 @@ mod tests {
                 position: [1.0, 0.0, 0.0],
                 yaw: 180.0,
                 unit_name_id: 0,
+                ..Default::default()
             },
             false,
             false,

@@ -108,14 +108,22 @@ impl Session {
     }
 
     /// `DoorPermissionsPolicyExtensions.GetCombinedPermissions`: everything in bypass mode,
-    /// otherwise what the held item grants.
+    /// otherwise the role's permissions plus the held item's. SCP roles grant ScpOverride
+    /// (`FpcStandardScp.GetPermissions`); a disguised SCP-3114 only grants what it holds.
     pub fn door_permissions(&self, conn: ConnectionId) -> u16 {
         if self.has_admin_flag(conn, admin_flag::BYPASS_MODE) {
             return crate::doors::permission::ALL;
         }
-        self.inventories
+        let held = self
+            .inventories
             .as_ref()
-            .map_or(0, |i| i.held_permissions(conn))
+            .map_or(0, |i| i.held_permissions(conn));
+        let role_permissions = match self.roles.get(&conn).map(|r| r.role) {
+            Some(r) if r == crate::roles::role::SCP_3114 => self.scp3114_door_permissions(conn),
+            Some(r) if crate::roles::is_scp(r) => crate::doors::permission::SCP_OVERRIDE,
+            _ => 0,
+        };
+        held | role_permissions
     }
 
     /// `RoundStart.RoundLength`: seconds since the round started, `None` in the lobby.

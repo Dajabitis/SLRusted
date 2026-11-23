@@ -316,7 +316,7 @@ impl State {
             s.magazine = 1;
         }
         match reason {
-            AddReason::AdminCommand | AddReason::MapPickup => {
+            AddReason::AdminCommand | AddReason::MapPickup | AddReason::Scp2536 => {
                 s.magazine = tmpl.ammo_max(table, code) + 1;
             }
             AddReason::StartingItem => {
