@@ -261,6 +261,8 @@ struct Toy {
     controller_id: u8,
     /// Whether a collision body exists in the physics world for this toy.
     body: bool,
+    /// `Scp079CameraToy.OnStartServer`: the claimed `Scp079InteractableBase` SyncId.
+    camera_sync_id: u16,
 }
 
 /// `PrimitiveObjectToy`'s replicated shape state.
@@ -341,6 +343,9 @@ pub enum Interact {
     /// The interaction destroyed the toy.
     Destroyed,
 }
+
+/// A spawned camera toy: net id, claimed SyncId, label, and the three axis constraints.
+pub type CameraToyInfo = (u32, u16, String, (f32, f32), (f32, f32), (f32, f32));
 
 #[derive(Default)]
 pub struct AdminToys {
@@ -493,6 +498,7 @@ impl AdminToys {
         let mut object = instantiate(&template.template);
 
         let mut toy_scale = [1.0f32; 3];
+        let mut camera_sync_id = 0u16;
         let mut searchable = None;
         let mut searchable_shape = 0;
         let mut target = None;
@@ -774,6 +780,7 @@ impl AdminToys {
                 )?;
                 tail.extend_from_slice(&id.to_le_bytes());
                 self.camera_ids = Some(id);
+                camera_sync_id = id;
             }
             ToyKind::SportTarget | ToyKind::DboyTarget | ToyKind::BinaryTarget => {
                 let settings = &template.template.behaviours[template.component].settings;
@@ -827,6 +834,7 @@ impl AdminToys {
             capybara_collisions,
             controller_id: 0,
             body: false,
+            camera_sync_id,
         };
         // The server-side collision body (`SetPrimitive`/`SetCollider`/the prefab's colliders).
         if let Some(physics) = physics {
@@ -1769,6 +1777,46 @@ impl AdminToys {
     /// Every spawned toy's net id, for round-restart cleanup.
     pub fn ids(&self) -> Vec<u32> {
         self.toys.keys().copied().collect()
+    }
+
+    /// Every spawned camera toy: its net id, claimed SyncId, label and axis constraints.
+    pub fn camera_toys(&self) -> Vec<CameraToyInfo> {
+        let mut out = Vec::new();
+        for (&net_id, toy) in &self.toys {
+            if !toy.kind.is_camera() {
+                continue;
+            }
+            let Some(template) = self.templates.get(&toy.kind) else {
+                continue;
+            };
+            let settings = &template.template.behaviours[template.component].settings;
+            let label = settings
+                .get("Label")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let constraint = |key: &str| {
+                let v = settings.get(key);
+                (
+                    v.and_then(|v| v.get("x"))
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0) as f32,
+                    v.and_then(|v| v.get("y"))
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0) as f32,
+                )
+            };
+            out.push((
+                net_id,
+                toy.camera_sync_id,
+                label,
+                constraint("VerticalConstraint"),
+                constraint("HorizontalConstraint"),
+                constraint("ZoomConstraint"),
+            ));
+        }
+        out.sort_unstable_by_key(|(id, ..)| *id);
+        out
     }
 
     /// Whether the toy is a `PrimitiveObjectToy`.

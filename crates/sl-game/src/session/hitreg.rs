@@ -142,10 +142,12 @@ impl Session {
     /// `ExplosionGrenade.Explode`'s destructible half: `_doorDamageOverDistance` on the doors
     /// the blast overlaps and `BreakableWindow` damage on the windows in range. Pickups,
     /// projectiles (`IExplosionTrigger`) and rigidbodies are not implemented yet.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn explode_destructibles(
         &mut self,
         he: &He,
         attacker_is_scp: bool,
+        attacker: Option<ConnectionId>,
         center: Vec3,
         world: &mut World,
         _server: &mut MirrorServer,
@@ -190,10 +192,11 @@ impl Session {
             {
                 continue;
             }
-            self.windows.apply_damage(
+            self.windows.apply_damage_by(
                 net_id,
                 damage,
                 attacker_is_scp,
+                attacker,
                 &self.schema,
                 world,
                 self.physics.as_mut(),
@@ -453,10 +456,11 @@ impl Session {
                             shot.damage
                                 * (1.0 - beyond / shot.falloff_distance.max(1e-4)).clamp(0.0, 1.0)
                         };
-                        if self.windows.apply_damage(
+                        if self.windows.apply_damage_by(
                             h.group,
                             damage,
                             attacker_is_scp,
+                            Some(owner),
                             &self.schema,
                             world,
                             self.physics.as_mut(),

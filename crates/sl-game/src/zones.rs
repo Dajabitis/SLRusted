@@ -85,6 +85,11 @@ impl Rooms {
         self.names.get(index).copied()
     }
 
+    /// The number of registered rooms.
+    pub fn count(&self) -> usize {
+        self.rooms.len()
+    }
+
     /// Every room whose `RoomIdentifier.Name` is `name`.
     pub fn rooms_named(&self, name: i32) -> Vec<usize> {
         self.names

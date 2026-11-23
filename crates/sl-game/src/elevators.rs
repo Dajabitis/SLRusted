@@ -22,12 +22,20 @@ use crate::objects::{instantiate, set_sync_var};
 use crate::waypoints::Waypoints;
 
 const CHAMBER: &str = "Interactables.Interobjects.ElevatorChamber";
-/// `ElevatorGroup`.
+/// `ElevatorGroup` (schema.json).
 pub mod group {
+    pub const GATE_A01: i32 = 0;
+    pub const GATE_B: i32 = 1;
     pub const LCZ_A01: i32 = 2;
     pub const LCZ_A02: i32 = 3;
     pub const LCZ_B01: i32 = 4;
     pub const LCZ_B02: i32 = 5;
+    pub const NUKE_01: i32 = 6;
+    pub const SCP_049: i32 = 7;
+    pub const NUKE_02: i32 = 8;
+    pub const SERVER_ROOM: i32 = 9;
+    pub const GATE_A02: i32 = 10;
+    pub const ALL: [i32; 11] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 }
 
 /// How far from a floor door or the chamber a panel can be used (panels are not extracted).
@@ -378,6 +386,30 @@ impl Elevators {
             .iter()
             .find(|c| c.group == group)
             .map(|c| c.destination)
+    }
+
+    /// `ElevatorChamber.IsReadyForUserInput` of the group's chamber.
+    pub fn chamber_ready(&self, group: i32) -> bool {
+        self.chambers
+            .iter()
+            .find(|c| c.group == group)
+            .is_some_and(|c| c.ready_for_input())
+    }
+
+    /// `ElevatorChamber.NextLevel` of the group's chamber.
+    pub fn next_level(&self, group: i32) -> Option<usize> {
+        self.chambers
+            .iter()
+            .find(|c| c.group == group)
+            .map(|c| c.next_level())
+    }
+
+    /// The group's floor doors: (net id, stop position).
+    pub fn group_doors(&self, group: i32) -> Vec<(u32, Vec3)> {
+        self.doors
+            .get(&group)
+            .map(|doors| doors.iter().map(|d| (d.net_id, d.target)).collect())
+            .unwrap_or_default()
     }
 
     /// `ElevatorChamber.ServerSetDestination` for the group's chamber: a busy chamber queues the

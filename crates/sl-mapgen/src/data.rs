@@ -128,6 +128,15 @@ pub struct RoomData {
     /// Active cameras and speakers registered by `Scp079InteractableBase.RegisterIds`.
     #[serde(default)]
     pub scp079_interactables: Option<u16>,
+    /// `Scp079Camera`s of the room prefab (active ones), in hierarchy order.
+    #[serde(default)]
+    pub scp079_cameras: Vec<Scp079CameraData>,
+    /// `Scp079Speaker`s of the room prefab (active ones), in hierarchy order.
+    #[serde(default)]
+    pub scp079_speakers: Vec<Scp079SpeakerData>,
+    /// `Scp079Recontainer` of the room (HCZ_079), when present.
+    #[serde(default)]
+    pub scp079_recontainer: Option<Scp079RecontainerData>,
     /// Networked children in `GetComponentsInChildren<NetworkIdentity>(true)` order.
     pub identities: Vec<IdentityData>,
     /// Room connector spawnpoints in hierarchy (wake-up) order.
@@ -142,6 +151,55 @@ pub struct RoomData {
     pub lockers: Vec<RoomLockerData>,
     /// `HazardSpawnpointBase`s (sinkholes) used by the `HazardsDistributor`.
     pub hazard_spawnpoints: Vec<HazardSpawnpointData>,
+}
+
+/// A facility camera (`PlayerRoles.PlayableScps.Scp079.Cameras.Scp079Camera`) inside a room
+/// prefab. Its `SyncId` is assigned by `Scp079InteractableBase.RegisterIds` after the map is
+/// generated, by sorting every active camera and speaker by world position.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Scp079CameraData {
+    pub path: String,
+    pub local_position: [f32; 3],
+    pub local_rotation: [f32; 4],
+    pub label: String,
+    pub is_main: bool,
+    pub vertical: Scp079AxisData,
+    pub horizontal: Scp079AxisData,
+    pub zoom: Scp079AxisData,
+}
+
+/// A `CameraAxisBase`: the constraint range and the pivot's initial local rotation (the axis
+/// target starts at the pivot's Euler angle normalized into the range; zoom starts at 0).
+#[derive(Clone, Debug, Deserialize)]
+pub struct Scp079AxisData {
+    pub min: f32,
+    pub max: f32,
+    #[serde(default = "identity_rotation")]
+    pub pivot_rotation: [f32; 4],
+}
+
+/// A facility speaker (`Scp079Speaker`) inside a room prefab.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Scp079SpeakerData {
+    pub path: String,
+    pub local_position: [f32; 3],
+    pub local_rotation: [f32; 4],
+}
+
+/// `Scp079Recontainer` inside the SCP-079 containment room prefab.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Scp079RecontainerData {
+    pub path: String,
+    /// Hierarchy paths (from the room root) of the containment gate doors.
+    pub containment_gates: Vec<String>,
+    /// Hierarchy path of the activator's `BreakableWindow`.
+    pub activator_glass: Option<String>,
+    pub lockdown_duration: f32,
+    pub announcement_progress: String,
+    pub announcement_all_activated: String,
+    pub announcement_countdown: String,
+    pub announcement_success: String,
+    pub announcement_failure: String,
 }
 
 /// A `HazardSpawnpointBase` inside a room prefab.

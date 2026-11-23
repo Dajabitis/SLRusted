@@ -1431,6 +1431,51 @@ fn build_round(
     {
         session.set_scp939_cloud_template(t.clone());
     }
+
+    // SCP-079: the camera registry of this seed and the role's subroutine settings.
+    let scp079_cameras = sl_game::scp079::Cameras::build(mapgen, &facility);
+    log(format!(
+        "{} SCP-079 map cameras, {} speakers",
+        scp079_cameras.cameras().len(),
+        scp079_cameras.map_count() as usize - scp079_cameras.cameras().len()
+    ));
+    match sl_game::scp079::Params::from_roles(&roles) {
+        Some(p) => session.set_scp079(p, scp079_cameras),
+        None => log("roles.json has no SCP-079 subroutines: re-run tools/asset-extract roles"),
+    }
+    // The recontainer of the HCZ_079 room: its gates and activator glass by hierarchy path.
+    let mut recontainer_set = false;
+    for (room_index, room) in facility.rooms.iter().enumerate() {
+        let Some(data) = &mapgen.room(&room.room).scp079_recontainer else {
+            continue;
+        };
+        let resolve = |path: &str| -> Option<u32> {
+            owners
+                .iter()
+                .filter(|((instance, p), _)| {
+                    *instance == room_index && (p == path || p.starts_with(&format!("{path}/")))
+                })
+                .max_by_key(|((_, p), _)| p.len())
+                .map(|(_, id)| *id)
+        };
+        let gates: Vec<u32> = data
+            .containment_gates
+            .iter()
+            .filter_map(|path| resolve(path))
+            .collect();
+        let glass = data.activator_glass.as_deref().and_then(resolve);
+        if gates.is_empty() {
+            log("WARNING: SCP-079 recontainer gates not found among the spawned objects");
+            continue;
+        }
+        let recontainer = sl_game::scp079::recontainer::Recontainer::new(data, gates, glass);
+        session.set_scp079_recontainer(recontainer, world, &mut doors);
+        recontainer_set = true;
+        break;
+    }
+    if !recontainer_set {
+        log("WARNING: no SCP-079 recontainer (re-run tools/asset-extract colliders)");
+    }
     session.set_ragdolls(Ragdolls::new(&roles, templates));
     if let Some(t) = templates
         .prefabs
@@ -2068,6 +2113,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                             let info = connection_info.get(&conn).cloned().unwrap_or_default();
                             auth.on_player_added(conn, info);
                             session.on_player_added(conn);
+                            session.set_scp079_ids(conn, handle.player_id, handle.net_id);
                             roles.on_player_added(conn);
                             join_order.push(conn);
                             if !config.network.online {
@@ -2928,7 +2974,13 @@ fn run() -> Result<(), Box<dyn Error>> {
                     ) {
                         log(l);
                     }
-                    session.flush_door_ops(&mut world, &mut doors);
+                    session.flush_door_ops_with(
+                        &mut world,
+                        &mut doors,
+                        Some(&mut driver.mirror),
+                        Some(&players),
+                        now,
+                    );
                 }
             }
         }

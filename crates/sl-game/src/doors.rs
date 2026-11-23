@@ -7,9 +7,9 @@
 use std::collections::HashMap;
 
 use mirror_proto::{NetworkReader, NetworkWriter, RemoteCall, function_hash};
-use sl_net::MirrorServer;
 use sl_net::server::RELIABLE;
 use sl_net::world::World;
+use sl_net::{ConnectionId, MirrorServer};
 use sl_proto::{ObjectTemplate, Schema};
 
 use crate::geometry::Vec3;
@@ -466,6 +466,22 @@ pub enum DoorOp {
     LockdownRoom2176 {
         room: usize,
         lockdown_duration: f32,
+    },
+    /// `DoorVariant.ServerChangeLock` queued by SCP-079's abilities and the recontainer.
+    ChangeLock {
+        door: u32,
+        reason: u16,
+        state: bool,
+    },
+    /// `DoorVariant.NetworkTargetState` queued by SCP-079's lockdown and the recontainer.
+    SetOpen {
+        door: u32,
+        open: bool,
+    },
+    /// `Scp079DoorStateChanger`: `DoorVariant.ServerInteract(hub, 0)` with All permissions.
+    Scp079Interact {
+        owner: ConnectionId,
+        door: u32,
     },
 }
 
@@ -1375,6 +1391,130 @@ impl Doors {
             .filter(|(n, _)| *n == net_id)
             .map(|k| self.locks_of(world, *k))
             .fold(0, |a, b| a | b)
+    }
+
+    /// One door component's state for SCP-079's validation (`Scp079DoorAbility`): the locks,
+    /// the target state, destroyed, checkpoint, `IgnoreLockdowns` and the rooms it belongs to
+    /// (`DoorVariant.Rooms`: the object's room plus the ±1-offset probes of `RegisterRooms`).
+    pub fn scp079_view(
+        &self,
+        world: &World,
+        net_id: u32,
+        room_at: impl Fn([f32; 3]) -> Option<usize>,
+    ) -> Option<crate::scp079::DoorViewRooms> {
+        const REGISTER_OFFSETS: [[f32; 3]; 4] = [
+            [1.0, 1.0, 0.0],
+            [-1.0, 1.0, 0.0],
+            [0.0, 1.0, 1.0],
+            [0.0, 1.0, -1.0],
+        ];
+        let key = self
+            .doors
+            .keys()
+            .copied()
+            .filter(|(n, _)| *n == net_id)
+            .min()?;
+        let door = &self.doors[&key];
+        let mut rooms: Vec<usize> = self.rooms.get(&net_id).copied().into_iter().collect();
+        for off in REGISTER_OFFSETS {
+            if let Some(room) = room_at(std::array::from_fn(|k| door.position[k] + off[k]))
+                && !rooms.contains(&room)
+            {
+                rooms.push(room);
+            }
+        }
+        Some(crate::scp079::DoorViewRooms {
+            locks: self.locks_of(world, key),
+            open: self.target_state(world, key),
+            destroyed: self.destroyed(world, key),
+            checkpoint: door.kind == Kind::Checkpoint,
+            ignore_lockdowns: door.ignore_lockdowns,
+            rooms,
+        })
+    }
+
+    /// The door's required permission flags and animation state (`Scp079DoorStateChanger`
+    /// costs and the lockdown's `GetExactState` check).
+    pub fn scp079_door_info(&self, world: &World, net_id: u32) -> Option<(u16, f32)> {
+        let key = self
+            .doors
+            .keys()
+            .copied()
+            .filter(|(n, _)| *n == net_id)
+            .min()?;
+        let door = &self.doors[&key];
+        Some((
+            door.permissions,
+            door.exact_state(self.destroyed(world, key)),
+        ))
+    }
+
+    /// Every door object with its SCP-079 view (the lockdown and the recontainer iterate these).
+    pub fn scp079_doors(
+        &self,
+        world: &World,
+        room_at: impl Fn([f32; 3]) -> Option<usize> + Copy,
+    ) -> Vec<(u32, crate::scp079::DoorViewRooms, f32)> {
+        let mut ids: Vec<u32> = self.doors.keys().map(|(n, _)| *n).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids.into_iter()
+            .filter_map(|id| {
+                let view = self.scp079_view(world, id, room_at)?;
+                let (_, exact) = self.scp079_door_info(world, id)?;
+                Some((id, view, exact))
+            })
+            .collect()
+    }
+
+    /// The object's `transform.forward` of a door (the protection reward's local z axis).
+    pub fn door_forward(&self, net_id: u32) -> Option<[f32; 3]> {
+        let key = self
+            .doors
+            .keys()
+            .copied()
+            .filter(|(n, _)| *n == net_id)
+            .min()?;
+        Some(self.doors[&key].forward)
+    }
+
+    /// `Scp079DoorStateChanger`: only `BasicDoor` subclasses accept `ServerInteract` (the
+    /// native handler resolves the `DoorVariant` on the identity's own GameObject; elevator
+    /// doors and dummies are `NoInteraction`).
+    pub fn scp079_interactable(&self, net_id: u32) -> bool {
+        self.doors
+            .iter()
+            .any(|((n, _), d)| *n == net_id && d.kind == Kind::Basic)
+    }
+
+    /// `Scp079DoorStateChanger`: `DoorVariant.ServerInteract(hub, 0)` with SCP-079's All
+    /// permissions, without the distance check (the camera is the viewpoint). Returns the
+    /// interaction; the caller pays the cost only when the state changed.
+    pub fn scp079_interact(
+        &mut self,
+        world: &mut World,
+        server: &mut MirrorServer,
+        net_id: u32,
+        now: f64,
+    ) -> Interaction {
+        let Some(t) = self.templates.get(&net_id) else {
+            return Interaction::Ignored;
+        };
+        let Some(component) = t
+            .behaviours
+            .iter()
+            .position(|b| b.door.is_some() && !b.path.contains('/'))
+        else {
+            return Interaction::Ignored;
+        };
+        self.server_interact(
+            world,
+            server,
+            (net_id, component),
+            permission::ALL,
+            false,
+            now,
+        )
     }
 
     /// `Timed173PryableDoor`: after `TimeMark` (25 s) of the round the special lock is lifted,

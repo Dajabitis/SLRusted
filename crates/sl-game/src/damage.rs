@@ -112,6 +112,10 @@ pub mod translation {
     pub const SCP127_BULLETS: u8 = 30;
     pub const SCP1344: u8 = 28;
     pub const SCP1509: u8 = 31;
+    /// `DeathTranslations.Recontained` (the recontainer's kill handler).
+    pub const RECONTAINED: u8 = 0;
+    /// `DeathTranslations.Tesla`.
+    pub const TESLA: u8 = 13;
 }
 
 /// `HitboxType`.

@@ -13,6 +13,10 @@ pub mod ty {
     pub const TERMINATED_BY_SECURITY_SYSTEM: u8 = 6;
     pub const TERMINATED_BY_WARHEAD: u8 = 7;
     pub const LOST_IN_DECONTAMINATION: u8 = 14;
+    pub const GENERATORS_ACTIVATED: u8 = 15;
+    pub const ALL_GENERATORS_ENGAGED: u8 = 16;
+    pub const OVERCHARGE_IN: u8 = 17;
+    pub const OPERATIONAL_MODE: u8 = 18;
     pub const DECONTAMINATION_START: u8 = 19;
     pub const DECONTAMINATION_MINUTES: u8 = 20;
     pub const DECONTAMINATION_ONE_MINUTE: u8 = 21;

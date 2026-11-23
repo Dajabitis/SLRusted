@@ -81,6 +81,20 @@ impl FacilityObjects {
         })
     }
 
+    /// `Scp079BlackoutRoomAbility.RefreshCurrentController`: the room's light controller
+    /// within 50 m of the camera height, with its net id.
+    pub fn room_light_controller(&self, room: usize, camera_y: f32) -> Option<u32> {
+        self.objects
+            .iter()
+            .filter(|(_, o)| {
+                o.room == Some(room)
+                    && o.template.behaviour_index("RoomLightController").is_some()
+                    && (o.position[1] - camera_y).abs() <= 50.0
+            })
+            .map(|(&id, _)| id)
+            .min()
+    }
+
     pub fn coffee_handles(&self, id: u32) -> bool {
         self.objects
             .get(&id)
@@ -185,7 +199,7 @@ impl FacilityObjects {
     }
 
     /// `RoomLightController.LightsEnabled` of the controller `id` (treated as on when unknown).
-    fn lights_enabled(&self, world: &World, id: u32) -> bool {
+    pub fn lights_enabled(&self, world: &World, id: u32) -> bool {
         let Some(o) = self.objects.get(&id) else {
             return true;
         };

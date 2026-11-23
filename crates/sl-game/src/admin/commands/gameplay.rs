@@ -257,6 +257,26 @@ pub fn commands() -> Vec<Entry> {
             CommandDef::new("goto", "Teleports you to the specified player.", goto)
                 .usage(&["%player%"]),
         ),
+        Entry::new(
+            "AddExperienceCommand",
+            CommandDef::new(
+                "addexperience",
+                "Adds the specified experience of the player playing as SCP-079.",
+                add_experience,
+            )
+            .aliases(&["addexp", "add079exp", "addxp"])
+            .usage(&["%player%", "Experience"]),
+        ),
+        Entry::new(
+            "SetExperienceCommand",
+            CommandDef::new(
+                "setexperience",
+                "Sets the experience of the player playing as SCP-079.",
+                set_experience,
+            )
+            .aliases(&["setexp", "set079exp", "setxp", "exp"])
+            .usage(&["%player%", "New Experience"]),
+        ),
     ]
 }
 
@@ -1244,6 +1264,67 @@ fn kill(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     }
     log_players(ctx, sender, "administratively killed", &names);
     (true, affected(names.len()))
+}
+
+/// `Scp079CommandBase.Execute`: the value is the last argument, the players come first.
+fn scp079_experience(
+    args: &[&str],
+    sender: &Sender,
+    ctx: &mut Ctx,
+    command: &str,
+    set: bool,
+) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::PLAYERS_MANAGEMENT) {
+        return (false, e);
+    }
+    if args.len() < 2 {
+        return not_enough(command, 2);
+    }
+    let Ok(value) = args[args.len() - 1].parse::<u32>() else {
+        return (
+            false,
+            format!(
+                "Value argument must be a valid number.\nUsage: {command} {}",
+                def_of(command).display_usage()
+            ),
+        );
+    };
+    let t = targets::process(ctx, args, 0, false);
+    let mut names = Vec::new();
+    for target in t.players {
+        if ctx.session.scp079_set_experience(
+            target,
+            value as i32,
+            set,
+            ctx.players,
+            ctx.world,
+            ctx.server,
+            ctx.now,
+        ) {
+            names.push(ctx.logged_name(target));
+        }
+    }
+    if !names.is_empty() {
+        let text = format!(
+            "{} used \"{} ({value})\" command on player{}{}.",
+            ctx.log_name(sender),
+            command,
+            if names.len() == 1 { " " } else { "s " },
+            names.join(", ")
+        );
+        game_changing(ctx, &text);
+    }
+    (true, affected(names.len()))
+}
+
+/// `AddExperienceCommand`: grants experience with the admin-command reason.
+fn add_experience(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    scp079_experience(args, sender, ctx, "addexperience", false)
+}
+
+/// `SetExperienceCommand`: sets the total experience.
+fn set_experience(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    scp079_experience(args, sender, ctx, "setexperience", true)
 }
 
 /// `Misc.CommandOperationMode`.

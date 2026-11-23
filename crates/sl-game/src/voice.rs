@@ -177,6 +177,8 @@ pub fn radio_position(player_id: i32, waypoint: u8) -> Vec<u8> {
 pub enum VoiceRole {
     Human,
     Scp,
+    /// `Scp079VoiceModule`: ScpChat on the primary key, Proximity (the room speaker) on alt.
+    Scp079,
     Spectator,
     Overwatch,
     Lobby,
@@ -199,6 +201,8 @@ pub struct SendContext {
     pub scp939: bool,
     /// `Scp1576Item.ValidatedReceivers.Contains(speaker)`.
     pub scp1576_receiver: bool,
+    /// `Scp079SpeakerAbility.CanTransmit` (the signal is not lost).
+    pub scp079_can_transmit: bool,
 }
 
 /// What a listener's voice module needs besides the channel the speaker sent.
@@ -231,6 +235,7 @@ impl VoiceRole {
             role::NONE => Self::Lobby,
             role::SPECTATOR => Self::Spectator,
             role::OVERWATCH => Self::Overwatch,
+            role::SCP_079 => Self::Scp079,
             _ if is_human(id) => Self::Human,
             _ if is_scp(id) || id == role::SCP_049_2 => Self::Scp,
             _ => return None,
@@ -256,6 +261,13 @@ impl VoiceRole {
                 Channel::Mimicry if ctx.scp939 => Some(Channel::Mimicry),
                 _ => None,
             },
+            // `Scp079VoiceModule.ProcessInputs`: alt transmits through the room speaker on
+            // Proximity while the signal is up; primary is ScpChat.
+            Self::Scp079 => match channel {
+                Channel::ScpChat => Some(Channel::ScpChat),
+                Channel::Proximity if ctx.scp079_can_transmit => Some(Channel::Proximity),
+                _ => None,
+            },
             Self::Spectator | Self::Overwatch => (channel == Channel::Spectator).then_some(channel),
             Self::Lobby => (channel == Channel::PreGameLobby).then_some(channel),
         }
@@ -265,7 +277,7 @@ impl VoiceRole {
     pub fn receive(self, channel: Channel, ctx: &ReceiveContext) -> Option<Channel> {
         match self {
             Self::Human => Self::human_receive(channel, ctx),
-            Self::Scp => Self::scp_receive(channel, ctx),
+            Self::Scp | Self::Scp079 => Self::scp_receive(channel, ctx),
             Self::Spectator => Self::spectator_receive(channel, ctx),
             Self::Overwatch => Self::overwatch_receive(channel, ctx),
             Self::Lobby => Self::lobby_receive(channel, ctx),
@@ -403,6 +415,8 @@ struct PeerState {
     packets: u16,
     radio_until: f64,
     speaking_until: f64,
+    /// `VoiceModuleBase.CurrentChannel` of the last accepted frame.
+    channel: Option<Channel>,
     /// `OverwatchVoiceModule.DisabledChannels`, as `OverwatchSettingsInfoMessage` packs it.
     overwatch_disabled: u32,
     /// `OverwatchVoiceModule.UseSpatialAudio`, on by default.
@@ -417,6 +431,7 @@ impl Default for PeerState {
             packets: 0,
             radio_until: 0.0,
             speaking_until: 0.0,
+            channel: None,
             overwatch_disabled: 0,
             overwatch_spatial: true,
         }
@@ -484,11 +499,20 @@ impl Voice {
     /// `VoiceModule.CurrentChannel = channel` for an accepted frame.
     pub fn set_channel(&mut self, conn: ConnectionId, channel: Channel, now: f64) {
         let peer = self.peers.entry(conn).or_default();
+        peer.channel = Some(channel);
         peer.radio_until = if channel == Channel::Radio {
             now + RADIO_TAIL
         } else {
             now
         };
+    }
+
+    /// `VoiceModuleBase.CurrentChannel` while the player is sending.
+    pub fn current_channel(&self, conn: ConnectionId, now: f64) -> Option<Channel> {
+        self.peers
+            .get(&conn)
+            .filter(|peer| now < peer.speaking_until)
+            .and_then(|peer| peer.channel)
     }
 
     /// `VoiceModuleBase.ServerIsSending`: accepted voice has a 0.1 s silence tolerance.
@@ -550,6 +574,7 @@ mod tests {
             has_radio: false,
             scp939: false,
             scp1576_receiver: false,
+            scp079_can_transmit: true,
         };
         let radio = SendContext {
             has_radio: true,
@@ -582,6 +607,21 @@ mod tests {
         assert_eq!(VoiceRole::Human.validate_send(Scp1507, &receiver), None);
         assert_eq!(VoiceRole::Scp.validate_send(ScpChat, &none), Some(ScpChat));
         assert_eq!(VoiceRole::Scp.validate_send(Mimicry, &none), None);
+        // SCP-079: ScpChat on primary, the room speaker on alt while the signal is up.
+        assert_eq!(
+            VoiceRole::Scp079.validate_send(ScpChat, &none),
+            Some(ScpChat)
+        );
+        assert_eq!(
+            VoiceRole::Scp079.validate_send(Proximity, &none),
+            Some(Proximity)
+        );
+        let lost = SendContext {
+            scp079_can_transmit: false,
+            ..none
+        };
+        assert_eq!(VoiceRole::Scp079.validate_send(Proximity, &lost), None);
+        assert_eq!(VoiceRole::Scp079.validate_send(Radio, &radio), None);
         assert_eq!(
             VoiceRole::Scp.validate_send(Mimicry, &scp939),
             Some(Mimicry)

@@ -310,13 +310,37 @@ automatic start and locking. Deadman Switch uses exhausted wave tokens, its extr
 native SCP healing and late-join state sync. Detonation removes spawned SCP-244 pickups.
 Generators now unlock, open, start, stop, decay progress and engage using the prefab timings.
 Engagement grants its original activating faction an objective reward while SCP-079 exists.
-SCP-079 recontainment, its announcements and the three-generator overcharge sequence remain unported.
+
+SCP-079 is a playable role: it spawns without a first-person body (the hub parks at y 6000 like
+the original), starts on the "079 CONT CHAMBER" camera of the generated HCZ_079 room with full
+tier-0 auxiliary power, and every facility camera and speaker of the current seed is registered
+with the same position-sorted `SyncId`s the client computes. Camera switches cost auxiliary
+power by the original distance/floor/zone formula, rotation and zoom sync at the client's 15 Hz,
+and the map, breach scanner and speaker subroutines keep their state for spectators and late
+joiners. Abilities act on the real facility objects through the existing door/elevator/Tesla/
+light systems: opening and closing doors (cost sheet by required permission), locking one door
+(aux regen pauses, a closed locked door drains power), room lockdown, room and zone blackouts,
+sending elevators, firing the Tesla gate in the camera's grid cell, and pings. Experience and
+access tiers follow the prefab thresholds; termination, human-blocking and teammate-protection
+rewards grant it, and `addexperience`/`setexperience` (`addexp`, `setexp`, `exp`) manage it from
+Remote Admin. A Ghostlight shattering in the camera's room loses the signal. The recontainer
+announces generator progress and the overcharge through CASSIE with translated subtitles, kills
+SCP-079 with the Recontained death translation crediting the glass attacker, cuts HCZ power for
+the lockdown duration and restores it (elevator destination doors reopen). Voice: SCP chat on
+the primary key and the room speaker on alt (Proximity from the nearest speaker), and SCP-079
+hears proximity within 110 m of its camera. Admin camera toys join the same registry.
+Regenerate `data/world/roles.json` (`extract.py ... roles`) and `mapgen.json`/`colliders.json`
+(`extract.py ... colliders`) for the role's subroutine settings, the facility cameras and the
+recontainer. See [the SCP-079 implementation report](docs/scp079-implementation.md) for the
+confirmed wire formats, the extracted data and the remaining limitations (the HID-stopped
+reward awaits the Micro-HID port; the overcharge timing approximates the client-side
+announcement length).
 
 Not yet: SCP-079 control of airlock lockdown and door destruction, specialized SCP items, pickup
 physics, the Halloween lantern in lockers, spawns for SCP-079 cameras and pocket dimension
-escapes, workstation behaviour, the other SCPs' abilities, SCP-079 control and SCP voice
-abilities, Marshmallow/SCP-021-J, the SCP-079 reward for stopping a Micro HID, and the other
-interactables.
+escapes, workstation behaviour, SCP-3114's abilities, the remaining SCP voice
+abilities, Marshmallow/SCP-021-J, the SCP-079 reward for stopping a Micro HID, and the
+other interactables.
 See [item implementation status](docs/items.md) for the working and unfinished item mechanics.
 
 `forceclass` also supports all NTF and Chaos human roles (names or numeric IDs):
@@ -418,7 +442,8 @@ Remote Admin commands: `ban`, `offlineban` (`oban`), `unban`, `mute`, `unmute`, 
 `addcandy` (`candy`, `trickortreat`),
 `wave spawn`, `help`, `players`, `perm`, `hidetag`, `showtag`, `globaltag`, `nextround`,
 `restartnextround`, `stopnextround` (with a redirect port), `softrestart`, `quit`, `uptime`,
-`tps`, `buildinfo`, `config reload`, `srvcfg`, `contact`, `echo`, `noop`, `hello`. Server
+`tps`, `buildinfo`, `config reload`, `srvcfg`, `contact`, `echo`, `noop`, `hello`,
+`addexperience` (`addexp`, `add079exp`, `addxp`), `setexperience` (`setexp`, `set079exp`, `setxp`, `exp`). Server
 console only: `seed`, `itemlist`, `rolelist`, `idle`, `args`, `roundrestart`, `givecard`, and
 SLRusted's `tp <player id> <x> <y> <z>` and `decontime <offset seconds>` (the LCZ countdown offset).
 Game console (`.` in the client): `help`, `groups`, `hidetag`, `showtag`, `globaltag`,
@@ -452,7 +477,7 @@ Under LocalAdmin the server talks the TcpConsole protocol (`-console<port>`, `-p
 `-heartbeat`, `-appdatapath`), so `LocalAdmin.exe` can start it in place of `SCPSL.exe`.
 
 Not yet: the CASSIE word list and custom announcements, effects, disarm/release, destroying and
-repairing doors, lockdown, elevators, `raconfig`, dummies, and SCP-079 control of toy cameras,
+repairing doors, lockdown, elevators, `raconfig`, dummies,
 loadouts (`giveloadout`) and custom keycards, `enkey`, `rcon`, `wave list/set/pause/debug` and
 forced wave spawns, global badges and bans (the badge token parser and the Central Server
 audit are in `sl-auth` and [docs/central-server-gaps.md](docs/central-server-gaps.md)), and

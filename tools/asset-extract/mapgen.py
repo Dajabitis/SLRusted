@@ -51,6 +51,7 @@ SCP079_INTERACTABLE_SCRIPTS = {
     "PlayerRoles.PlayableScps.Scp079.Cameras.Scp079Camera",
     "PlayerRoles.PlayableScps.Scp079.Scp079Speaker",
 }
+SCRIPT_SCP079_RECONTAINER = "PlayerRoles.PlayableScps.Scp079.Scp079Recontainer"
 GENERATOR_KINDS = {
     "MapGeneration.AtlasZoneGenerator": "atlas",
     "MapGeneration.LightContainmentZoneGenerator": "lcz",
@@ -275,6 +276,9 @@ def _room(ex, owner, ref: dict, rooms: dict[str, dict], scenarios: dict[str, dic
         "holiday_variants": variants,
         "renderer_bounds": h["renderer_bounds"],
         "scp079_interactables": h["scp079_interactables"],
+        "scp079_cameras": h["scp079_cameras"],
+        "scp079_speakers": h["scp079_speakers"],
+        "scp079_recontainer": h["scp079_recontainer"],
         "identities": h["identities"],
         "connector_spawnpoints": h["connector_spawnpoints"],
         "structure_spawnpoints": h["structure_spawnpoints"],
@@ -309,9 +313,11 @@ def _hierarchy(ex, root_go) -> dict:
     transforms, components = {}, []
     renderer_bounds, mesh_bounds = [], {}
     scp079_interactables = 0
+    scp079_cameras, scp079_speakers = [], []
+    scp079_recontainer = None
 
     def walk(go, path: str, matrix, rotation, active: bool, blocked_above: bool = False, canvas: bool = False):
-        nonlocal scp079_interactables
+        nonlocal scp079_interactables, scp079_recontainer
         active = active and bool(go.m_IsActive)
         # StaticBaker: the outermost object with an Animator, AutoMoveAndRotate or an
         # IBlockStaticBatching component (outside canvases) is moved out of the room, keeping
@@ -369,6 +375,11 @@ def _hierarchy(ex, root_go) -> dict:
             local_position = [matrix[0][3], matrix[1][3], matrix[2][3]]
             if script in SCP079_INTERACTABLE_SCRIPTS and active:
                 scp079_interactables += 1
+                entry = _scp079_interactable(ex, reader, script, path, local_position, rotation)
+                if entry is not None:
+                    (scp079_cameras if script.endswith("Scp079Camera") else scp079_speakers).append(entry)
+            elif script == SCRIPT_SCP079_RECONTAINER and active:
+                scp079_recontainer = _recontainer(ex, reader, path)
             elif script == "Mirror.NetworkIdentity":
                 # StaticBaker reparents extracted objects to a scale-1 root keeping their world
                 # pose, so their spawn localScale is the accumulated (lossy) scale, not their own.
@@ -439,7 +450,76 @@ def _hierarchy(ex, root_go) -> dict:
         "transforms": transforms,
         "components": components,
         "scp079_interactables": scp079_interactables,
+        "scp079_cameras": scp079_cameras,
+        "scp079_speakers": scp079_speakers,
+        "scp079_recontainer": scp079_recontainer,
     }
+
+
+def _recontainer(ex, reader, path: str) -> dict | None:
+    """`Scp079Recontainer` (HCZ_079): the containment gates and activator glass by their
+    hierarchy paths in the room, the overcharge duration and the CASSIE lines."""
+    tree = ex.typetree(reader, SCRIPT_SCP079_RECONTAINER)
+    if tree is None:
+        return None
+
+    def component_path(ref):
+        if not ref or not ref.get("m_PathID") or ref.get("m_FileID"):
+            return None
+        try:
+            go = ex.pptr(reader, ref).deref().read().m_GameObject.read()
+        except Exception:  # noqa: BLE001
+            return None
+        names = [go.m_Name]
+        t = None
+        for comp in go.m_Component:
+            r = comp.component.deref()
+            if r.type.name in ("Transform", "RectTransform"):
+                t = r.read()
+                break
+        while t is not None and t.m_Father and t.m_Father.m_PathID:
+            t = t.m_Father.read()
+            names.append(t.m_GameObject.read().m_Name)
+        return "/".join(reversed(names))
+
+    return {
+        "path": path,
+        "containment_gates": [p for p in (component_path(r) for r in tree.get("_containmentGates") or []) if p],
+        "activator_glass": component_path(tree.get("_activatorGlass")),
+        "lockdown_duration": tree.get("_lockdownDuration", 0.0),
+        "announcement_progress": tree.get("_announcementProgress", ""),
+        "announcement_all_activated": tree.get("_announcementAllActivated", ""),
+        "announcement_countdown": tree.get("_announcementCountdown", ""),
+        "announcement_success": tree.get("_announcementSuccess", ""),
+        "announcement_failure": tree.get("_announcementFailure", ""),
+    }
+
+
+def _scp079_interactable(ex, reader, script: str, path: str, position, rotation) -> dict | None:
+    """A facility camera or speaker (`Scp079InteractableBase`): its pose relative to the room
+    root and, for cameras, the label, IsMain and the axis constraints with the pivot's initial
+    local rotation (the axis target starts there, normalized into the constraint range)."""
+    tree = ex.typetree(reader, script)
+    if tree is None:
+        return None
+    entry = {"path": path, "local_position": position, "local_rotation": rotation}
+    if not script.endswith("Scp079Camera"):
+        return entry
+    entry["label"] = tree.get("Label", "")
+    entry["is_main"] = bool(tree.get("IsMain"))
+    for axis, name in (("VerticalAxis", "vertical"), ("HorizontalAxis", "horizontal"), ("ZoomAxis", "zoom")):
+        a = tree.get(axis) or {}
+        c = a.get("_constraints") or {"x": 0.0, "y": 0.0}
+        entry[name] = {"min": c["x"], "max": c["y"]}
+        pivot = a.get("_pivot") or a.get("_zoomBone")
+        if pivot and pivot.get("m_PathID") and pivot.get("m_FileID") == 0:
+            try:
+                t = ex.pptr(reader, pivot).read()
+                q = t.m_LocalRotation
+                entry[name]["pivot_rotation"] = [q.x, q.y, q.z, q.w]
+            except Exception:  # noqa: BLE001 - unresolved pivots keep the identity rotation
+                pass
+    return entry
 
 
 def _hazard_spawnpoint(ex, component: dict) -> dict:

@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 
+use sl_net::ConnectionId;
 use sl_net::world::World;
 use sl_physics::PhysicsWorld;
 use sl_proto::{ObjectTemplate, Schema};
@@ -26,6 +27,9 @@ pub struct WindowInstance {
     pub broken: bool,
     /// `BreakableWindow._preventScpDamage`: SCP attackers cannot damage it.
     pub prevent_scps: bool,
+    /// `BreakableWindow.LastAttacker`: the connection that last damaged the window (the
+    /// recontainer credits it for the kill).
+    pub last_attacker: Option<ConnectionId>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -66,6 +70,7 @@ impl BreakableWindows {
                 health,
                 broken: false,
                 prevent_scps,
+                last_attacker: None,
             },
         );
         true
@@ -88,12 +93,34 @@ impl BreakableWindows {
     /// `BreakableWindow.Damage`: subtracts health and, at zero, sets the `IsBroken` SyncVar and
     /// disables the window's colliders (the client's `BreakWindow`). Returns `false` when
     /// `_preventScps` refuses an SCP attacker, like `CheckDamagePerms`.
-    #[allow(clippy::too_many_arguments)]
     pub fn apply_damage(
         &mut self,
         net_id: u32,
         damage: f32,
         attacker_is_scp: bool,
+        schema: &Schema,
+        world: &mut World,
+        physics: Option<&mut PhysicsWorld>,
+    ) -> bool {
+        self.apply_damage_by(
+            net_id,
+            damage,
+            attacker_is_scp,
+            None,
+            schema,
+            world,
+            physics,
+        )
+    }
+
+    /// `apply_damage` with the attacking connection recorded as `LastAttacker`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_damage_by(
+        &mut self,
+        net_id: u32,
+        damage: f32,
+        attacker_is_scp: bool,
+        attacker: Option<ConnectionId>,
         schema: &Schema,
         world: &mut World,
         physics: Option<&mut PhysicsWorld>,
@@ -106,6 +133,9 @@ impl BreakableWindows {
         }
         if !damage.is_finite() {
             return false;
+        }
+        if attacker.is_some() {
+            window.last_attacker = attacker;
         }
         window.health -= damage;
         if window.health > 0.0 || window.broken {

@@ -447,7 +447,15 @@ impl Session {
         self.explode_rigidbodies(he, center);
         self.searches
             .explode_jars(he, center, world, server, self.physics.as_ref(), now);
-        self.explode_destructibles(he, is_scp(attacker_role.role), center, world, server, now);
+        self.explode_destructibles(
+            he,
+            is_scp(attacker_role.role),
+            attacker,
+            center,
+            world,
+            server,
+            now,
+        );
         // `TantrumEnvironmentalHazard.CheckExplosion`.
         self.tantrums_near_explosion(center, players, world, server, now);
         let vest = attacker

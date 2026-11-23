@@ -2,6 +2,7 @@
 
 use super::Session;
 use crate::doors::{Doors, lock};
+use crate::players::Players;
 use sl_net::server::RELIABLE;
 use sl_net::{ConnectionId, MirrorServer, world::World};
 use sl_proto::ObjectTemplate;
@@ -168,13 +169,23 @@ impl Session {
         self.searches.destroy_scp244_pickups(world, server, now)
     }
 
-    /// Flushes any `DoorOp`s queued during firearm/throwable/Micro-HID/Jailbird updates against
-    /// `doors` and updates collision group states for any doors that opened or broke.
-    pub fn flush_door_ops(&mut self, world: &mut World, doors: &mut Doors) {
+    /// Flushes any `DoorOp`s queued during firearm/throwable/Micro-HID/Jailbird/SCP-079 updates
+    /// against `doors` and updates collision group states for any doors that opened or broke.
+    /// The optional server/players let SCP-079's door interaction send its denial RPCs and pay
+    /// its cost once the state changed.
+    pub fn flush_door_ops_with(
+        &mut self,
+        world: &mut World,
+        doors: &mut Doors,
+        server: Option<&mut MirrorServer>,
+        players: Option<&Players>,
+        now: f64,
+    ) {
         if self.pending_door_ops.is_empty() {
             return;
         }
         let warhead_in_progress = self.warhead.as_ref().is_some_and(|w| w.in_progress());
+        let mut server = server;
         for op in std::mem::take(&mut self.pending_door_ops) {
             match op {
                 crate::doors::DoorOp::DamageByNetId {
@@ -200,6 +211,90 @@ impl Session {
                         warhead_in_progress,
                         |pos| rooms.room_at(pos, physics),
                     );
+                }
+                crate::doors::DoorOp::ChangeLock {
+                    door,
+                    reason,
+                    state,
+                } => {
+                    doors.change_lock(world, door, reason, state);
+                }
+                crate::doors::DoorOp::SetOpen { door, open } => {
+                    doors.set_open(world, door, open);
+                }
+                crate::doors::DoorOp::Scp079Interact { owner, door } => {
+                    let Some(server) = server.as_deref_mut() else {
+                        continue;
+                    };
+                    let interaction = doors.scp079_interact(world, server, door, now);
+                    if let Some(players) = players {
+                        self.scp079_door_interacted(
+                            owner,
+                            door,
+                            interaction,
+                            players,
+                            world,
+                            server,
+                            now,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The variant without the SCP-079 interaction feedback (tests and callers without a
+    /// server handle).
+    pub fn flush_door_ops(&mut self, world: &mut World, doors: &mut Doors) {
+        self.flush_door_ops_with(world, doors, None, None, self.last_update.unwrap_or(0.0));
+    }
+
+    /// The map-update flush: everything except SCP-079's interactions (those need the server
+    /// handle and the cost feedback, and flush after the gameplay update).
+    pub(crate) fn flush_map_door_ops(&mut self, world: &mut World, doors: &mut Doors) {
+        if self.pending_door_ops.is_empty() {
+            return;
+        }
+        let warhead_in_progress = self.warhead.as_ref().is_some_and(|w| w.in_progress());
+        let ops = std::mem::take(&mut self.pending_door_ops);
+        for op in ops {
+            match op {
+                crate::doors::DoorOp::Scp079Interact { .. } => {
+                    self.pending_door_ops.push(op);
+                }
+                crate::doors::DoorOp::DamageByNetId {
+                    net_id,
+                    damage,
+                    damage_type,
+                } => {
+                    doors.damage_by_net_id(world, net_id, damage, damage_type);
+                }
+                crate::doors::DoorOp::ForceOpenBreakable { net_id } => {
+                    doors.force_open_breakable(world, net_id);
+                }
+                crate::doors::DoorOp::LockdownRoom2176 {
+                    room,
+                    lockdown_duration,
+                } => {
+                    let rooms = &self.rooms;
+                    let physics = self.physics.as_ref();
+                    doors.lockdown_room_2176(
+                        world,
+                        room,
+                        lockdown_duration,
+                        warhead_in_progress,
+                        |pos| rooms.room_at(pos, physics),
+                    );
+                }
+                crate::doors::DoorOp::ChangeLock {
+                    door,
+                    reason,
+                    state,
+                } => {
+                    doors.change_lock(world, door, reason, state);
+                }
+                crate::doors::DoorOp::SetOpen { door, open } => {
+                    doors.set_open(world, door, open);
                 }
             }
         }
