@@ -1,0 +1,88 @@
+# Central Server: аудит соответствия (14.2.9)
+
+Срез на 23 ноября 2026 года, ветка `feat/server-ops`. Сравнение оригинального
+`Assembly-CSharp` 14.2.9 (декомпиляция установленной копии) с текущей реализацией SLRusted.
+Публичная регистрация сервера **не включена** и новые запросы к реальному Central Server не
+отправляются без согласования владельца и Northwood (PLAN.md §2). Единственный живой запрос —
+получение публичного ключа токенов (`v5/publickey.php`), который оригинал тоже делает до
+всякой регистрации.
+
+## Что реализовано и проверено
+
+| Часть оригинала | Реализация | Проверка |
+|---|---|---|
+| `CentralServerKeyCache.MasterKey` | `schema.central_master_key_pem` (извлекается локально, не коммитится) | schema-extract |
+| `CentralServer.RefreshServerList` (`servers.php`, `;`-список, алфавитно-цифровые имена) | `sl_auth::central::fetch_server_list` / `parse_server_list` | юнит-тесты |
+| Выбор сервера: случайный из списка, `api` как запасной | `select_and_fetch_token_key` | юнит-тесты |
+| `v5/publickey.php?major=14`, проверка подписи мастер-ключом, CRLF/LF-нюанс PEM | `fetch_token_key` / `parse_public_key_response` | тесты с throwaway-ключом; live-тест `--ignored` |
+| `CentralServerKeyCache.ReadCache/SaveCache` (кэш с повторной проверкой подписи) | `data/cache/central_token_key.json`, проверяется мастер-ключом при загрузке | юнит-тесты |
+| `ServerConsole.RefreshPublicKey` (цикл 6 минут) | фоновой поток `spawn_key_refresh`, backoff 30 s→6 min при ошибках, остановка по флагу shutdown | smoke |
+| Preauth-флаги `CentralAuthPreauthFlags` (reserved slot, ignore bans/whitelist/geoblock, globally banned, auth rejected) | `sl_auth::preauth` полностью, включая `verified`-условия | табличные тесты решений |
+| Проверка клиента верификации (client type 1, challenge/response, коды 18/19) | `Preauth::verification_check`, поле `verification` | юнит-тесты |
+| `AuthenticationToken` (версия 2, usage, срок, challenge, public key hash, player id, версия игры, salt) | `sl_auth::token` / `auth::process_authentication_response` | векторы против кода игры |
+| `CheckBans`: локальный бан, `GlobalBan` NO/M1/M2/иное, `BypassBans` только на verified, enforce_same_ip | `auth::check_bans` | юнит-тесты |
+| Глобальные мьюты M1/M2 → `VoiceChatMutes` | `Joined::global_mute` → `set_mute_flags` | интеграционные тесты |
+| `SignedBadgeToken` присутствует в `AuthenticationResponse` и декодируется | `AuthResponse::signed_badge_token` | тесты кодека |
+
+## Что добавлено этим аудитом (изолированные парсеры и модели, без сети)
+
+- `sl_auth::badge::BadgeToken` — полная модель токена бейджа (PascalCase JSON), проверка
+  подписи с usage `"Badge request"`, проверки serial / SHA-512(salted user id) / nickname
+  ровно как в `ProcessAuthenticationResponse`, и `global_perms` — точная таблица битов
+  `GlobalPerms` (0x800000|0x100000 для management/banteam на verified, 0x1000 overwatch,
+  0x1020000 staff-маркер, `RaPermissions` или FullPerm при 0 + northwood access) с учётом
+  `enable_staff_access` / `enable_manager_access` / `enable_banteam_access` /
+  `enable_northwood_access`. Тесты на throwaway-ключе.
+- `sl_auth::authenticator` — `AuthenticatorResponse` (camelCase JSON),
+  `AuthenticatiorAuthReject`, `AuthenticatorPlayerObject(s)`, `PlayerListSerialized`,
+  `GlobalBanningResponse`, разбор эффектов ответа (`effects()`) и легаси-протокола
+  (`YES`, `New code generated:`, `:Restart:` и т.д.). Токены переносятся, но не логируются.
+
+## Пробелы (не реализовано; порядок — от меньшего риска к большему)
+
+1. **Применение badge-токена к игроку.** Парсер и проверки готовы (`sl_auth::badge`), но
+   `sl_game::auth` не вызывает их после аутентификации: `GlobalPerms` всегда 0, глобальный
+   бейдж не синхронизируется (`NetworkGlobalBadge`/`Signature`), staff-флаги не дают RA-доступ.
+   Следующий шаг: проверить токен в `Authentication::on_message`, передать `GlobalPerms` в
+   `ServerRoles`, синхронизировать подписанный бейдж и скрытие по `hide_*_badges_by_default`
+   (ключи есть в `config_remoteadmin.txt` оригинала; в нашем шаблоне их нет). Риск: неверные
+   права у Northwood-staff; нужен тест с вектором подписанного токена.
+2. **`gban_ban_ip`.** `BanPlayer.GlobalBanUser` при этом ключе выписывает вечный IP-бан
+   (4294967295 s). У нас ключ распознаётся как известный, но не применяется (диагностика
+   «not ported»). Зависит от п.1 (глобальный бан приходит через gban-kick/токен).
+3. **Глобальные баны на вход.** Preauth-флаг `GloballyBanned` и `GlobalBan` токена работают;
+   активная выдача глобальных банов (`RaGlobalBan`, `gban-kick`, `v5/globalbanning.php`,
+   `StaffAPI.txt`) не перенесена — это инструмент модерации Northwood, требует staff-доступа
+   из п.1 и явного согласования. `RaGlobalBan` ($5) отвечает пусто, `GbanKickCommand` отсутствует.
+4. **Регистрация и heartbeat** (`ServerConsole.RefreshServerData` →
+   `AuthenticatorQuery.SendData`, `v5/authenticator.php`): не запускаются. Модель ответа и
+   эффектов готова (`sl_auth::authenticator`), включая `authRejected` (отзыв токена игрока с
+   киком), `actions` (Restart/RoundRestart/UpdateData/RefreshKey/GetContactAddress) и
+   `verificationChallenge/Response` (поле `Preauth::verification` уже умеет их проверять).
+   Не хватает: сбор `newPlayers`/`playersList`, `verkey.txt` (чтение/запись, секрет),
+   `passcode`, цикл 5 s с полным обновлением каждые 10 итераций, `!verify static/dynamic`.
+   **Заблокировано согласованием с Northwood.**
+5. **`contactaddress.php`** (ответ на `GetContactAddress`) — не реализован; зависит от п.4.
+6. **`-cs:`/`-csd:`/`-cstest`/`testserver.txt`** — выбор сервера/домена/тестового режима из
+   аргументов не перенесён (домен фиксирован `scpslgame.com`, список разрешённых доменов
+   оригинала известен). Тестовый режим меняет проверку `TestSignature` токенов.
+7. **Кэш списка серверов** (`internal/CentralServers`) — у нас список не кэшируется между
+   запусками; при недоступности `servers.php` используется `api` (как в оригинале при пустом
+   кэше). Поведение при отказе совпадает, но холодный старт всегда ходит в сеть.
+8. **`server_list_port_override`, `serverinfo_pastebin_id`, `forward_ports` (UPnP)** —
+   ключи распознаются, но не применяются (листинг не используется; UPnP не перенесён).
+
+## Ключи и секреты
+
+- Мастер-ключ извлекается локально в `data/schema/schema.json` (git-ignored).
+- Кэш ключа токенов — `data/cache/central_token_key.json` (git-ignored), подписан мастер-ключом.
+- `verkey.txt`, `StaffAPI.txt`, `query_administrator_password`, `override_password` — секреты;
+  не коммитятся и не логируются. `config value` отказывается показывать query-пароль.
+- Тесты используют throwaway-ключи (`sl_crypto::SigningKey::generate`), никогда реальные.
+
+## Что НЕ делать без согласования
+
+- Не включать публичную регистрацию (`authenticator.php`) и `!verify`.
+- Не эмулировать Central Server и не подменять его адреса (EULA §8–9).
+- Не трогать античит и HWID-баны (EULA §7).
+- Не отправлять новые запросы к реальному Central Server из тестов (live-тест ключа — `ignored`).
