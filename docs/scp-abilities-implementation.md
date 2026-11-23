@@ -50,6 +50,21 @@ Malformed client input returns `Err(ReadError)` → the sender is disconnected.
 Diagnostics: `SLRUSTED_SCP_TRACE=1` logs every SCP subroutine command (connection, role, net id,
 sync index, payload size) and every read failure that disconnects its sender (`Session::on_subroutine`).
 
+### Follow-up fixes (un-skipped SCP-106 tests, damaged-effect curve)
+
+Regenerating `roles.json` exposed that `roles.py` wrote subroutine AnimationCurves in the raw
+Unity `m_Curve` form, which `AnimationCurveData` cannot deserialize — `Scp106Params::from_roles`
+returned `None`, so the SCP-106 integration tests had silently skipped. Fixing the extractor
+(`_plain` converts `m_Curve` to `keys`/`pre_infinity`/`post_infinity`) un-skipped them and revealed:
+
+| Fix | Cause | Original | Files |
+|---|---|---|---|
+| Corroding never ticked | `Effects::enable` set the expiry/intensity but never started the tick timer, so a ticking effect enabled through it (Corroding) never dealt `OnTick` damage | `TickingEffectBase.Enabled` resets `_timeTillTick` on the 0→1 transition | `effects.rs` (`enable` restarts ticks when the effect was off) |
+| Damaged effect silent on shield hits (curve) | the curve was evaluated at the raw health (2500), clamping to the last key; it is keyed by normalized health, and `me.hume_shield` is already the pre-damage shield | `Scp939DamagedEffect.CheckDamagedConditions` + `HsMax` (`NormalizedValue`) | `scp939.rs` (`Me.max_health`, normalize), `session/scp939.rs` |
+| SCP-106 capture into the void (test) | the fixture had no waypoint near the pocket room (y −300); the capture's relative position overflowed i16 and clamped to −128 | `RelativePosition.TryCompressPosition` clamps | `tests/scp106.rs` (pocket waypoint anchor) |
+
+`data/world/roles.json` must be regenerated (`tools/asset-extract/extract.py ... roles`).
+
 ## Tests
 
 Unit tests live in each module; integration tests in `crates/sl-game/tests/scpNNN.rs` (they skip
@@ -61,7 +76,7 @@ when `data/` is missing). Counts:
 | SCP-049-2 | 6 | 8 |
 | SCP-096 | 6 | 7 |
 | SCP-173 (tantrum) | — | 4 |
-| SCP-106 | 8 | 6 |
+| SCP-106 | 8 | 7 |
 | SCP-939 | 10 | 7 |
 
 Regression tests added for the disconnect/wire fixes (each fails on the old code):
