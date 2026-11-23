@@ -293,9 +293,9 @@ impl Session {
             }
             Action::SpawnCloud {
                 position,
-                hold_time,
+                hold_byte,
             } => {
-                self.spawn_scp939_cloud(owner, position, hold_time, players, world, server, now);
+                self.spawn_scp939_cloud(owner, position, hold_byte, players, world, server, now);
                 Vec::new()
             }
             Action::DestroyCloud => {
@@ -305,13 +305,14 @@ impl Session {
         }
     }
 
-    /// `Scp939AmnesticCloudInstance.ServerSetup`: instantiate the hazard prefab.
+    /// `Scp939AmnesticCloudInstance.ServerSetup`: instantiate the hazard prefab. `hold_byte` is
+    /// the normalized hold the instance would have written by now (0 on creation).
     #[allow(clippy::too_many_arguments)]
     fn spawn_scp939_cloud(
         &mut self,
         owner: ConnectionId,
         position: Vec3,
-        hold_time: f32,
+        hold_byte: u8,
         players: &Players,
         world: &mut World,
         server: &mut MirrorServer,
@@ -326,9 +327,7 @@ impl Session {
         let owner_net = players.get(owner).map_or(0, |h| h.net_id);
         if let Some(component) = object.components.first_mut() {
             let state = component.state_mut();
-            state
-                .sync_vars
-                .set(0, vec![(hold_time * 255.0).clamp(0.0, 255.0) as u8]);
+            state.sync_vars.set(0, vec![hold_byte]);
             state.sync_vars.set(1, vec![scp939::cloud_state::SPAWNING]);
             state.sync_vars.set(2, owner_net.to_le_bytes().to_vec());
             let relative = self.waypoints.relative(position);
@@ -407,10 +406,9 @@ impl Session {
         };
         if let Some(component) = object.components.first_mut() {
             let state = component.state_mut();
-            state.sync_vars.set(
-                0,
-                vec![(cloud.hold_time / 3.2 * 255.0).clamp(0.0, 255.0) as u8],
-            );
+            // `_syncHoldTime` is the normalized hold byte the instance writes
+            // (`RoundToInt(NormalizedHoldTime * 255)`); the client scales it back by /255.
+            state.sync_vars.set(0, vec![cloud.hold_byte]);
             state.sync_vars.set(1, vec![cloud.state]);
             let relative = self.waypoints.relative(cloud.position);
             let mut w = mirror_proto::NetworkWriter::new();

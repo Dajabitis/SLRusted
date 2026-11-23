@@ -272,7 +272,8 @@ pub enum Action {
     /// The cloud hazard object spawns / is destroyed (the session manages the object).
     SpawnCloud {
         position: Vec3,
-        hold_time: f32,
+        /// `_syncHoldTime` at creation: always 0 (the instance syncs it as the key is held).
+        hold_byte: u8,
     },
     DestroyCloud,
 }
@@ -313,6 +314,9 @@ pub struct Scp939 {
 pub struct Cloud {
     pub position: Vec3,
     pub state: u8,
+    /// `_syncHoldTime` as the instance writes it: `RoundToInt(NormalizedHoldTime * 255)`, where
+    /// `NormalizedHoldTime = Clamp01(HoldDuration / _maxHoldTime)`.
+    pub hold_byte: u8,
     pub hold_time: f32,
     pub range: f32,
     pub duration: f32,
@@ -688,6 +692,7 @@ impl Scp939 {
                 self.cloud = Some(Cloud {
                     position: me.camera.position,
                     state: cloud_state::SPAWNING,
+                    hold_byte: 0,
                     hold_time: 0.0,
                     range: 0.0,
                     duration: 0.0,
@@ -697,42 +702,83 @@ impl Scp939 {
                 });
                 out.push(Action::SpawnCloud {
                     position: me.camera.position,
-                    hold_time: 0.0,
+                    hold_byte: 0,
                 });
                 out.push(self.cloud_rpc(p));
             }
         } else if self.cloud_target {
-            // The key was released: the cloud is placed (or fails if held too briefly).
+            // `OnKeyUp`: the ability only stops tracking the key. Placement is the instance's job
+            // (`ServerUpdateSpawning` in `update`): it needs the instance's own hold timing, and
+            // a release before `_minHoldTime` fails only when the cooldown is not ready.
             self.cloud_target = false;
-            let hold = (now - self.cloud_hold_start) as f32;
-            if let Some(cloud) = &mut self.cloud {
-                if hold >= p.cloud_min_hold {
-                    let duration =
-                        sl_mapgen::curve::AnimationCurve::new(&p.cloud_duration_over_held)
-                            .map(|c| c.evaluate(hold))
-                            .unwrap_or(0.0);
-                    let range = sl_mapgen::curve::AnimationCurve::new(&p.cloud_range_over_held)
-                        .map(|c| c.evaluate(hold))
-                        .unwrap_or(0.0);
-                    cloud.state = cloud_state::CREATED;
-                    cloud.hold_time = hold;
-                    cloud.duration = duration;
-                    cloud.range = range;
-                    self.cloud_send_duration = duration;
-                    self.cloud_cooldown.trigger(p.cloud_placed_cooldown, now);
-                    // The placed cooldown's initial time is shifted by the duration (the client
-                    // does this in ClientProcessRpc; the server matches it).
-                    self.cloud_cooldown.initial_time += f64::from(duration);
-                } else {
-                    cloud.state = cloud_state::DESTROYED;
-                    self.cloud_send_duration = -128.0;
-                    out.push(Action::DestroyCloud);
-                    self.cloud = None;
-                }
-            }
             out.push(self.cloud_rpc(p));
         }
         Ok(())
+    }
+
+    /// `Scp939AmnesticCloudInstance.ServerUpdateSpawning`, run every frame while the cloud is
+    /// spawning: follow the owner's camera, sync the hold byte, then place the cloud at max hold
+    /// or after the key is released.
+    fn update_cloud_spawning(
+        &mut self,
+        p: &Scp939Params,
+        now: f64,
+        me: &Me,
+        out: &mut Vec<Action>,
+    ) -> bool {
+        let hold = (now - self.cloud_hold_start) as f32;
+        let Some(cloud) = &mut self.cloud else {
+            return false;
+        };
+        if cloud.state != cloud_state::SPAWNING {
+            return false;
+        }
+        // RefreshPosition(owner): the instance rides the owner's camera.
+        cloud.position = me.camera.position;
+        // `Network_syncHoldTime = (byte)RoundToInt(NormalizedHoldTime * 255f)`, keyed by the max
+        // hold, not by the raw seconds. It is written every spawning frame, held or not.
+        cloud.hold_time = hold;
+        cloud.hold_byte = if p.cloud_max_hold > 0.0 {
+            ((hold / p.cloud_max_hold).clamp(0.0, 1.0) * 255.0).round_ties_even() as u8
+        } else {
+            255
+        };
+        if self.cloud_target && hold < p.cloud_max_hold {
+            return true;
+        }
+        // `_lastHoldTime < _minHoldTime && !_cloud.Cooldown.IsReady` fails the placement. Holding
+        // to the max always places (the server just spent the failed cooldown on the key down).
+        if hold < p.cloud_min_hold && !self.cloud_cooldown.is_ready(now) {
+            if let Some(cloud) = &mut self.cloud {
+                cloud.state = cloud_state::DESTROYED;
+            }
+            self.cloud_send_duration = -128.0;
+            self.cloud_cooldown.trigger(p.cloud_failed_cooldown, now);
+            out.push(Action::DestroyCloud);
+            self.cloud = None;
+            out.push(self.cloud_rpc(p));
+            return false;
+        }
+        let duration = sl_mapgen::curve::AnimationCurve::new(&p.cloud_duration_over_held)
+            .map(|c| c.evaluate(hold))
+            .unwrap_or(0.0);
+        let range = sl_mapgen::curve::AnimationCurve::new(&p.cloud_range_over_held)
+            .map(|c| c.evaluate(hold))
+            .unwrap_or(0.0);
+        if let Some(cloud) = &mut self.cloud {
+            cloud.state = cloud_state::CREATED;
+            cloud.hold_time = hold;
+            cloud.duration = duration;
+            cloud.range = range;
+            cloud.elapsed = 0.0;
+        }
+        self.cloud_send_duration = duration;
+        self.cloud_target = false;
+        self.cloud_cooldown.trigger(p.cloud_placed_cooldown, now);
+        // ClientProcessRpc shifts the placed cooldown's initial time by the duration.
+        self.cloud_cooldown.initial_time += f64::from(duration);
+        out.push(self.cloud_rpc(p));
+        true
     }
 
     fn pause_cloud(&mut self, now: f64) {
@@ -794,8 +840,11 @@ impl Scp939 {
             self.lunge_state = lunge_state::NONE;
             out.push(self.lunge_rpc(p));
         }
-        // The cloud: the amnesia on the players inside, the duration and the destroy.
-        if let Some(cloud) = &mut self.cloud
+        // Scp939AmnesticCloudInstance.Update -> ServerUpdateSpawning: the instance, not the
+        // ability command, decides when the cloud is placed.
+        if self.update_cloud_spawning(p, now, me, out) {
+            // Placed this frame: skip the created-cloud scan for one tick.
+        } else if let Some(cloud) = &mut self.cloud
             && cloud.state == cloud_state::CREATED
         {
             cloud.elapsed += dt;
@@ -1201,15 +1250,27 @@ mod tests {
             .unwrap();
         assert!(s.cloud_target);
         assert!(s.cloud.is_some());
-        // Hold for 2 s, then release: the cloud is created.
+        // Hold for 2 s, then release: Scp939AmnesticCloudInstance.ServerUpdateSpawning places
+        // the cloud on the frame it sees the key released (not in the command handler).
         let mut release = NetworkWriter::new();
         release.write_bool(false);
         s.on_command(&p, &ctx(3.0), p.cloud, release.as_bytes(), &me(), &[], &[])
             .unwrap();
         assert!(!s.cloud_target);
+        assert_eq!(
+            s.cloud.as_ref().unwrap().state,
+            cloud_state::SPAWNING,
+            "the release does not place the cloud by itself"
+        );
+        let mut out = Vec::new();
+        s.update(&p, &ctx(3.01), &me(), &[], 0.01, &mut out);
         let cloud = s.cloud.as_ref().unwrap();
         assert_eq!(cloud.state, cloud_state::CREATED);
+        assert!((cloud.hold_time - 2.01).abs() < 0.05, "held 2.01 s");
         assert!(cloud.range > 0.0);
+        // The hold byte is normalized by the max hold, as the instance writes it:
+        // RoundToInt(Clamp01(2.01 / 3.2) * 255) = 160.
+        assert_eq!(cloud.hold_byte, 160);
         // A player inside gets amnesia.
         let t = target(5, [0.0, 0.9, 1.0]);
         let mut out = Vec::new();
@@ -1218,6 +1279,35 @@ mod tests {
             out.iter()
                 .any(|a| matches!(a, Action::Amnesia { target: 5, .. }))
         );
+    }
+
+    #[test]
+    fn cloud_places_itself_at_the_max_hold() {
+        // `ServerUpdateSpawning`: while the key is held, hold_time < _maxHoldTime returns; once
+        // it reaches the max the cloud is placed without waiting for the release.
+        let p = params();
+        let mut s = Scp939::spawn(0.0);
+        let mut hold = NetworkWriter::new();
+        hold.write_bool(true);
+        s.on_command(&p, &ctx(1.0), p.cloud, hold.as_bytes(), &me(), &[], &[])
+            .unwrap();
+        let mut out = Vec::new();
+        s.update(&p, &ctx(2.0), &me(), &[], 1.0, &mut out);
+        assert_eq!(
+            s.cloud.as_ref().unwrap().state,
+            cloud_state::SPAWNING,
+            "1 s < 3.2 s max hold"
+        );
+        assert!(s.cloud_target, "the key is still held");
+        let mut out = Vec::new();
+        s.update(&p, &ctx(4.3), &me(), &[], 1.0, &mut out);
+        assert_eq!(
+            s.cloud.as_ref().unwrap().state,
+            cloud_state::CREATED,
+            "3.3 s >= 3.2 s: placed at the max hold"
+        );
+        assert_eq!(s.cloud.as_ref().unwrap().hold_byte, 255);
+        assert!(!s.cloud_target, "the ability stops tracking the key");
     }
 
     #[test]
@@ -1230,9 +1320,10 @@ mod tests {
             .unwrap();
         let mut release = NetworkWriter::new();
         release.write_bool(false);
-        let out = s
-            .on_command(&p, &ctx(1.5), p.cloud, release.as_bytes(), &me(), &[], &[])
+        s.on_command(&p, &ctx(1.5), p.cloud, release.as_bytes(), &me(), &[], &[])
             .unwrap();
+        let mut out = Vec::new();
+        s.update(&p, &ctx(1.51), &me(), &[], 0.01, &mut out);
         assert!(s.cloud.is_none());
         assert!(out.contains(&Action::DestroyCloud));
     }

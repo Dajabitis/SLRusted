@@ -788,6 +788,12 @@ impl Session {
         self.ragdolls = ragdolls;
     }
 
+    /// Test hook: the spawned amnestic cloud hazard's asset id, so tests can find its object.
+    #[doc(hidden)]
+    pub fn scp939_cloud_asset_for_test(&self) -> Option<u32> {
+        self.scp939_cloud_template.as_ref().map(|t| t.asset_id)
+    }
+
     /// Test hook: reproduce a role whose hume-shield curve could not be evaluated (the old
     /// raw-`m_Curve` roles.json), so the sentinel path is exercised. Not used by the game.
     #[doc(hidden)]

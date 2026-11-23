@@ -325,12 +325,52 @@ fn cloud_amnesias_a_player_inside() {
     let mut release = NetworkWriter::new();
     release.write_bool(false);
     f.command(1, f.params.cloud, release.as_bytes(), now + 0.1);
-    // The cloud is created; the Class-D inside gets AmnesiaVision.
+    // Scp939AmnesticCloudInstance.ServerUpdateSpawning places it on its next frame; the Class-D
+    // inside then gets AmnesiaVision.
     f.update(now + 0.2);
+    f.update(now + 0.3);
     assert!(
         f.session.effect_intensity(2, "AmnesiaVision") > 0,
         "amnesia"
     );
+}
+
+#[test]
+fn cloud_places_itself_at_the_max_hold_and_syncs_the_normalized_hold_byte() {
+    let Some(mut f) = fixture() else { return };
+    place(&mut f.session, 1, 0.0, 0);
+    f.update(1.0);
+    let mut hold = NetworkWriter::new();
+    hold.write_bool(true);
+    f.command(1, f.params.cloud, hold.as_bytes(), 1.1);
+    // Hold past _maxHoldTime (3.2 s) without releasing.
+    let mut now = 1.1;
+    for _ in 0..40 {
+        now += 0.1;
+        f.update(now);
+    }
+    // The hazard object exists and its first SyncVar is the normalized hold byte the instance
+    // writes: RoundToInt(Clamp01(hold / 3.2) * 255) = 255 at the max hold.
+    let sync = cloud_sync_vars(&f);
+    let (hold_byte, state) = sync.expect("the cloud hazard was spawned");
+    assert_eq!(hold_byte, 255, "held to the max: 255/255");
+    assert_eq!(state, sl_game::scp939::cloud_state::CREATED, "placed");
+}
+
+/// The first two SyncVars (_syncHoldTime, _syncState) of the spawned cloud hazard object.
+fn cloud_sync_vars(f: &Fixture) -> Option<(u8, u8)> {
+    // The hazard prefab's asset id; the world object carries it without its template.
+    let asset = f.session.scp939_cloud_asset_for_test()?;
+    for (_, object) in f.world.objects() {
+        if object.asset_id != asset {
+            continue;
+        }
+        let state = object.components.first()?.state();
+        let hold = *state.sync_vars.get(0).first()?;
+        let cloud_state = *state.sync_vars.get(1).first()?;
+        return Some((hold, cloud_state));
+    }
+    None
 }
 
 #[test]
