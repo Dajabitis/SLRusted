@@ -103,15 +103,27 @@ pub struct ImpactSettings {
     pub tracer: bool,
 }
 
-/// `DisruptorHitregModule` single-shot impact explosion parameters.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// `DisruptorHitregModule` single-shot impact explosion parameters
+/// (`_singleShotExplosionSettings`, an `ExplosionGrenade` prefab).
+#[derive(Clone, Debug)]
 pub struct DisruptorExplosion {
     pub max_radius: f32,
     pub scp_damage_multiplier: f32,
+    pub shield_multiplier: f32,
+    pub force: f32,
+    pub lift: f32,
+    pub detection_mask: u32,
+    pub burned_duration: f32,
+    pub deafened_duration: f32,
+    pub concussed_duration: f32,
+    pub min_duration: f32,
+    pub damage_curve: sl_mapgen::data::AnimationCurveData,
+    pub duration_curve: sl_mapgen::data::AnimationCurveData,
+    pub door_curve: Option<sl_mapgen::data::AnimationCurveData>,
 }
 
 /// Hitreg archetype of an emitted `Shot`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub enum ShotKind {
     /// `SingleBulletHitscan` / `MultiBarrelHitscan` / `AttachmentDependentHitreg` single-ray.
     Single {
@@ -145,7 +157,7 @@ impl Default for ShotKind {
 }
 
 /// A shot the server fired: the hitscan runs `bullets` times from the backtracked camera.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Shot {
     pub serial: u16,
     pub item_type: i32,
@@ -183,7 +195,8 @@ pub enum To {
 }
 
 /// What a firearm asks `Session` / `Inventories` to do.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum Effect {
     /// An Autosync RPC of the owner's firearm: the subcomponent's sync id and bytes.
     Rpc { to: To, payload: Vec<u8> },
@@ -279,48 +292,6 @@ impl RawFirearm {
             .iter()
             .position(|s| s.script.ends_with(suffix))
     }
-
-    pub(crate) fn aim_template_fields(
-        &self,
-        action: &str,
-        reloader: Option<&str>,
-        ammo: &str,
-        hitreg: &str,
-    ) -> Option<AimTemplateFields> {
-        let action = self.subcomponent_index(action)?;
-        let reloader = match reloader {
-            Some(script) => self.subcomponent_index(script)?,
-            None => action,
-        };
-        let ammo = &self.subcomponents[self.subcomponent_index(ammo)?].fields;
-        let hitreg = &self.subcomponents[self.subcomponent_index(hitreg)?].fields;
-        Some(AimTemplateFields {
-            action: u8::try_from(action).ok()?,
-            reloader: u8::try_from(reloader).ok()?,
-            ammo_type: i32::try_from(
-                ammo["_ammoType"]
-                    .as_i64()
-                    .or_else(|| field(ammo, "AmmoType").as_i64())?,
-            )
-            .ok()?,
-            damage: float(field(hitreg, "BaseDamage"))?,
-            penetration: float(field(hitreg, "BasePenetration"))?,
-            full_damage_distance: float(field(hitreg, "FullDamageDistance"))?,
-            falloff_distance: float(field(hitreg, "DamageFalloffDistance"))?,
-            inaccuracy: float(field(hitreg, "BaseBulletInaccuracy"))?,
-        })
-    }
-}
-
-pub(crate) struct AimTemplateFields {
-    pub action: u8,
-    pub reloader: u8,
-    pub ammo_type: i32,
-    pub damage: f32,
-    pub penetration: f32,
-    pub full_damage_distance: f32,
-    pub falloff_distance: f32,
-    pub inaccuracy: f32,
 }
 
 #[allow(dead_code)]

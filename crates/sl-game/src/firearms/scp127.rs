@@ -31,21 +31,24 @@ impl Template {
         raw: &RawFirearm,
         _item_fields: &serde_json::Value,
     ) -> Option<Self> {
-        let fields = raw.aim_template_fields(
-            ".Scp127ActionModule",
-            Some(".AnimationTriggerReloaderModule"),
-            ".Scp127MagazineModule",
-            ".Scp127Hitscan",
-        )?;
+        let action = raw.subcomponent_index(".Scp127ActionModule")?;
+        let reloader = raw.subcomponent_index(".AnimationTriggerReloaderModule")?;
+        let magazine = raw.subcomponent_index(".Scp127MagazineModule")?;
+        let hitreg = raw.subcomponent_index(".Scp127Hitscan")?;
+        let m = &raw.subcomponents[magazine].fields;
+        let h = &raw.subcomponents[hitreg].fields;
         Some(Self {
-            action: fields.action,
-            reloader: fields.reloader,
-            ammo_type: fields.ammo_type,
-            damage: fields.damage,
-            penetration: fields.penetration,
-            full_damage_distance: fields.full_damage_distance,
-            falloff_distance: fields.falloff_distance,
-            inaccuracy: fields.inaccuracy,
+            action: action as u8,
+            reloader: reloader as u8,
+            ammo_type: m["_ammoType"].as_i64().unwrap_or(-1) as i32,
+            damage: super::types::float(super::types::field(h, "BaseDamage"))?,
+            penetration: super::types::float(super::types::field(h, "BasePenetration"))?,
+            full_damage_distance: super::types::float(super::types::field(
+                h,
+                "FullDamageDistance",
+            ))?,
+            falloff_distance: super::types::float(super::types::field(h, "DamageFalloffDistance"))?,
+            inaccuracy: super::types::float(super::types::field(h, "BaseBulletInaccuracy"))?,
         })
     }
 

@@ -652,7 +652,7 @@ impl AmmoBank for PlayerInventory {
 }
 
 /// Something a firearm asked for, with the item it is about.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Outgoing {
     pub owner: ConnectionId,
     pub serial: u16,

@@ -321,6 +321,38 @@ impl Session {
                 .collect(),
         };
 
+        // `DisruptorHitregModule.PrescanSingle`: the single shot is a penetrating sphere
+        // cast that damages every target along the beam (each further one divided by
+        // `_singleShotDivisionPerTarget`), passes through intact doors and explodes at the
+        // last hit. The rapid shot is an ordinary single-ray prescan.
+        if let ShotKind::Disruptor {
+            firing_state: crate::damage::disruptor_firing_state::FIRING_SINGLE,
+            radius,
+            explosion,
+            division_per_target,
+            ..
+        } = &shot.kind
+        {
+            let dir = dirs[0];
+            let logs = self.disruptor_beam(
+                owner,
+                shot,
+                camera,
+                dir,
+                *radius,
+                *division_per_target,
+                explosion.clone(),
+                &targets,
+                primary,
+                &attacker,
+                players,
+                world,
+                server,
+                now,
+            );
+            return logs;
+        }
+
         for dir in dirs {
             let wall_hit = match (&self.physics, walls) {
                 (Some(p), Some(mask)) => p.raycast(camera, dir, max, mask),
@@ -528,6 +560,273 @@ impl Session {
             server.send_packed(owner, &pack(self.hitmarker_id, w.as_bytes()), RELIABLE, now);
         }
         logs
+    }
+
+    /// `DisruptorHitregModule.PrescanSingle` + `ServerApplyDamage`: a `SphereCastAll` beam
+    /// through every target (each further one divided by `_singleShotDivisionPerTarget`),
+    /// intact doors are obstacles that take `BaseDamage` and let the beam pass, any other
+    /// wall stops it. The last hit point explodes with the single-shot settings.
+    #[allow(clippy::too_many_arguments)]
+    fn disruptor_beam(
+        &mut self,
+        owner: ConnectionId,
+        shot: &Shot,
+        camera: Vec3,
+        dir: Vec3,
+        radius: f32,
+        division: f32,
+        explosion: Option<crate::firearms::DisruptorExplosion>,
+        targets: &[(ConnectionId, Vec3, f32, f32, i8, f32)],
+        primary: Option<ConnectionId>,
+        attacker: &crate::damage::Attacker,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Vec<Log> {
+        let mut logs = Vec::new();
+        let max = shot.falloff_distance + shot.full_damage_distance;
+        let walls = self
+            .physics
+            .as_ref()
+            .map(|p| p.layers.mask(&["Default", "Glass", "CCTV", "Door"]));
+        // Collect every wall hit along the beam, sorted by distance.
+        let wall_hits: Vec<sl_physics::Hit> = match (&self.physics, walls) {
+            (Some(p), Some(mask)) => p.sphere_cast_all(camera, radius, dir, max, mask),
+            _ => Vec::new(),
+        };
+        // Player hits along the beam (capsule approximation, as the single-ray path).
+        let mut player_hits: Vec<(f32, ConnectionId, Vec3)> = Vec::new();
+        for &(conn, center, pradius, height, _role, _yaw) in targets {
+            if let Some(d) = ray_capsule(camera, dir, max, center, height / 2.0, pradius + radius) {
+                player_hits.push((d, conn, add(camera, scale(dir, d))));
+            }
+        }
+        player_hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // Merge walls and players by distance; walls that are intact doors let the beam
+        // pass (and take door damage), anything else stops it.
+        let mut penetrations = -1i32;
+        let mut last_point: Option<Vec3> = None;
+        let mut dealt: Vec<(ConnectionId, f32)> = Vec::new();
+        let mut hitmarker = 0.0f32;
+        let mut impacts = Vec::new();
+        let glass = self.physics.as_ref().and_then(|p| p.layers.index("Glass"));
+        let attacker_is_scp = self.roles.get(&owner).is_some_and(|r| is_scp(r.role));
+        let damage_at = |distance: f32| -> f32 {
+            let beyond = distance - shot.full_damage_distance;
+            if beyond <= 0.0 {
+                shot.damage
+            } else {
+                shot.damage * (1.0 - beyond / shot.falloff_distance.max(1e-4)).clamp(0.0, 1.0)
+            }
+        };
+        let mut wall_iter = wall_hits.iter().peekable();
+        let mut stopped = false;
+        for (distance, victim, point) in &player_hits {
+            // Process walls closer than this player first.
+            while let Some(h) = wall_iter.peek() {
+                if h.distance > *distance {
+                    break;
+                }
+                let h = wall_iter.next().unwrap();
+                last_point = Some(h.point);
+                let is_door = h.group != 0
+                    && self.door_targets.contains_key(&h.group)
+                    && !self.windows.handles(h.group);
+                if Some(h.layer) == glass && self.windows.handles(h.group) {
+                    let damage = damage_at(h.distance);
+                    if self.windows.apply_damage(
+                        h.group,
+                        damage,
+                        attacker_is_scp,
+                        &self.schema,
+                        world,
+                        self.physics.as_mut(),
+                    ) {
+                        hitmarker += damage;
+                    }
+                    impacts.push(Impact::Surface {
+                        point: h.point,
+                        glass: true,
+                    });
+                    continue;
+                }
+                if is_door {
+                    // `ServerApplyObstacleDamage`: the door takes BaseDamage and the beam
+                    // continues (`TryGetDoor`).
+                    self.pending_door_ops
+                        .push(crate::doors::DoorOp::DamageByNetId {
+                            net_id: h.group,
+                            damage: shot.damage,
+                            damage_type: crate::doors::damage_type::PARTICLE_DISRUPTOR,
+                        });
+                    impacts.push(Impact::Surface {
+                        point: h.point,
+                        glass: false,
+                    });
+                    continue;
+                }
+                impacts.push(Impact::Surface {
+                    point: h.point,
+                    glass: false,
+                });
+                stopped = true;
+                break;
+            }
+            if stopped {
+                break;
+            }
+            if primary.is_some()
+                && Some(*victim) != primary
+                && !is_enemy(self.team_of(owner), self.team_of(*victim))
+            {
+                continue;
+            }
+            penetrations += 1;
+            let damage = damage_at(*distance) / division.max(1e-4).powi(penetrations);
+            let handler = DamageHandler {
+                attacker: Some(attacker.clone()),
+                damage,
+                kind: Kind::Disruptor {
+                    firing_state: crate::damage::disruptor_firing_state::FIRING_SINGLE,
+                    fly_direction: dir,
+                },
+            };
+            let enemy = is_enemy(self.team_of(owner), self.team_of(*victim));
+            let (outcome, applied) =
+                self.deal_damage(*victim, handler, Some(owner), players, world, server, now);
+            if outcome == Outcome::Nothing {
+                continue;
+            }
+            match dealt.iter_mut().find(|(c, _)| *c == *victim) {
+                Some(d) => d.1 += damage,
+                None => dealt.push((*victim, damage)),
+            }
+            last_point = Some(*point);
+            if enemy || self.config.friendly_fire_multiplier > 0.0 {
+                hitmarker += damage;
+            }
+            logs.push(format!(
+                "connection {owner} disrupted connection {victim} ({applied:.1} damage{})",
+                if outcome == Outcome::Death {
+                    ", killed"
+                } else {
+                    ""
+                }
+            ));
+        }
+        // Remaining walls after the last player.
+        if !stopped {
+            for h in wall_iter {
+                last_point = Some(h.point);
+                let is_door = h.group != 0
+                    && self.door_targets.contains_key(&h.group)
+                    && !self.windows.handles(h.group);
+                if Some(h.layer) == glass && self.windows.handles(h.group) {
+                    let damage = damage_at(h.distance);
+                    if self.windows.apply_damage(
+                        h.group,
+                        damage,
+                        attacker_is_scp,
+                        &self.schema,
+                        world,
+                        self.physics.as_mut(),
+                    ) {
+                        hitmarker += damage;
+                    }
+                    impacts.push(Impact::Surface {
+                        point: h.point,
+                        glass: true,
+                    });
+                    continue;
+                }
+                if is_door {
+                    self.pending_door_ops
+                        .push(crate::doors::DoorOp::DamageByNetId {
+                            net_id: h.group,
+                            damage: shot.damage,
+                            damage_type: crate::doors::damage_type::PARTICLE_DISRUPTOR,
+                        });
+                    impacts.push(Impact::Surface {
+                        point: h.point,
+                        glass: false,
+                    });
+                    continue;
+                }
+                impacts.push(Impact::Surface {
+                    point: h.point,
+                    glass: false,
+                });
+                break;
+            }
+        }
+        // `ExplosionGrenade.Explode` at the last hit point minus 0.15 along the ray.
+        if let (Some(point), Some(settings)) = (last_point, explosion)
+            && settings.max_radius > 0.0
+        {
+            let center = add(point, scale(dir, -0.15));
+            if let Some(he) = self.disruptor_explosion_settings(&settings) {
+                self.explode_blast(
+                    &he,
+                    center,
+                    crate::damage::explosion_type::DISRUPTOR,
+                    Some(owner),
+                    attacker,
+                    players,
+                    world,
+                    server,
+                    now,
+                );
+            }
+        }
+        self.send_impacts(owner, shot, camera, &impacts, players, server, now);
+        let from = self.waypoints.relative(camera);
+        for (victim, damage) in dealt {
+            let mut w = NetworkWriter::new();
+            w.write_u8(damage.round_ties_even().clamp(1.0, 255.0) as u8);
+            from.write(&mut w);
+            server.send_packed(
+                victim,
+                &pack(self.damage_indicator_id, w.as_bytes()),
+                RELIABLE,
+                now,
+            );
+        }
+        if hitmarker > 0.0 && shot.damage > 0.0 {
+            let mut w = NetworkWriter::new();
+            write_hitmarker(&mut w, hitmarker / shot.damage);
+            server.send_packed(owner, &pack(self.hitmarker_id, w.as_bytes()), RELIABLE, now);
+        }
+        logs
+    }
+
+    /// The Disruptor's single-shot explosion settings as an HE blast
+    /// (`ParticleDisruptorExplosionSettings`: MaxRadius 0 and DetectionMask 0 in 14.2.9,
+    /// so the stock single shot does not splash; extracted overrides are honoured).
+    fn disruptor_explosion_settings(
+        &self,
+        settings: &crate::firearms::DisruptorExplosion,
+    ) -> Option<crate::grenades::He> {
+        Some(crate::grenades::He {
+            radius: settings.max_radius,
+            scp_multiplier: settings.scp_damage_multiplier,
+            shield_multiplier: settings.shield_multiplier,
+            force: settings.force,
+            lift: settings.lift,
+            damage: settings.damage_curve.clone(),
+            door_damage: settings.door_curve.clone(),
+            detection_mask: settings.detection_mask,
+            duration: settings.duration_curve.clone(),
+            effects: [
+                (crate::effects::Effect::Burned, settings.burned_duration),
+                (crate::effects::Effect::Deafened, settings.deafened_duration),
+                (
+                    crate::effects::Effect::Concussed,
+                    settings.concussed_duration,
+                ),
+            ],
+            min_duration: settings.min_duration,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -1,7 +1,14 @@
 //! 3-X Molecular Disruptor (`ParticleDisruptor`, `DisruptorActionModule`, `DisruptorHitregModule`,
 //! `DisruptorModeSelector`, `DisruptorAdsModule`, `MagazineModule` internal energy).
 //!
-//! Wave 2 owner: Slice 6 (`author-disruptor`).
+//! One trigger request spends one charge and starts a firing animation whose shot times
+//! (`_singleShotTimes` / `_rapidShotTimes`) enqueue server shot tickets; each ticket waits
+//! up to 0.07 s for the client's `CmdConfirmDischarge` backtrack before firing anyway.
+//! The animation's `EndShootingAnimation` event marks the serial reload-required; the
+//! reload clip's `FinishReloading` clears it. A last charge plays the break clip, whose
+//! `ServerDestroyItem` event destroys the weapon.
+
+use std::collections::VecDeque;
 
 use mirror_proto::{NetworkReader, NetworkWriter, ReadError};
 
@@ -9,14 +16,44 @@ use crate::hume_shield::HumeProvider;
 use crate::motor::MobilityModifiers;
 
 use super::attachments::{AttachmentTable, param};
+use super::audio::AudioTemplate;
 use super::audio_penalty;
 use super::inaccuracy;
-use super::types::{AddReason, AmmoBank, DropAction, Effect, OwnerContext, RawFirearm, To};
+use super::types::{
+    AddReason, AmmoBank, Backtrack, DisruptorExplosion, DropAction, Effect, OwnerContext,
+    RawFirearm, Shot, ShotKind, To, field, float, sub,
+};
+
+/// `DisruptorActionModule.MessageType`.
+mod msg {
+    pub const RPC_REQUIRE_RELOAD_TRUE: u8 = 0;
+    pub const RPC_REQUIRE_RELOAD_FALSE: u8 = 1;
+    pub const RPC_REQUIRE_RELOAD_FULL_RESYNC: u8 = 2;
+    pub const RPC_START_FIRING: u8 = 3;
+    #[allow(dead_code)] // sent only when a plugin blocks the shot; no plugin API yet
+    pub const RPC_STOP_FIRING: u8 = 4;
+    pub const RPC_ON_SHOT: u8 = 5;
+    pub const CMD_REQUEST_START_FIRING: u8 = 6;
+    pub const CMD_CONFIRM_DISCHARGE: u8 = 7;
+}
+
+/// `DisruptorActionModule.FiringState`.
+pub mod firing_state {
+    pub const NONE: u8 = 0;
+    pub const FIRING_RAPID: u8 = 1;
+    pub const FIRING_SINGLE: u8 = 2;
+}
+
+/// `DisruptorActionModule.ShotTicketTimeout`.
+const SHOT_TICKET_TIMEOUT: f64 = 0.07;
+/// `DisruptorModeSelector.SwitchCooldown`.
+const MODE_SWITCH_COOLDOWN: f64 = 0.4;
 
 #[derive(Clone, Debug, Default)]
 pub struct Template {
     pub action: u8,
     pub reloader: u8,
+    pub mode_selector: u8,
     pub ammo_type: i32,
     pub damage: f32,
     pub penetration: f32,
@@ -25,6 +62,23 @@ pub struct Template {
     pub inaccuracy: f32,
     magazine: u8,
     capacity: i32,
+    single_shot_times: Vec<f32>,
+    rapid_shot_times: Vec<f32>,
+    single_damage: f32,
+    single_falloff: f32,
+    single_division: f32,
+    single_thickness: f32,
+    rapid_damage: f32,
+    rapid_falloff: f32,
+    explosion: Option<DisruptorExplosion>,
+    /// The shoot/break clip lengths (the firing state ends with `EndShootingAnimation` or
+    /// `ServerDestroyItem`; both are timed from the extracted animator events).
+    shoot_single_end: f32,
+    shoot_rapid_end: f32,
+    break_single_destroy: f32,
+    break_rapid_destroy: f32,
+    reload_finish: f32,
+    audio: Option<AudioTemplate>,
 }
 
 impl Template {
@@ -33,32 +87,119 @@ impl Template {
         raw: &RawFirearm,
         _item_fields: &serde_json::Value,
     ) -> Option<Self> {
-        let fields = raw.aim_template_fields(
-            ".DisruptorActionModule",
-            None,
-            ".MagazineModule",
-            ".DisruptorHitregModule",
-        )?;
+        let action = raw.subcomponent_index(".DisruptorActionModule")?;
         let magazine = raw.subcomponent_index(".MagazineModule")?;
+        let hitreg = raw.subcomponent_index(".DisruptorHitregModule")?;
+        let mode_selector = raw.subcomponent_index(".DisruptorModeSelector")?;
+        let a = &raw.subcomponents[action].fields;
+        let m = &raw.subcomponents[magazine].fields;
+        let h = &raw.subcomponents[hitreg].fields;
+        let times = |v: &serde_json::Value| -> Option<Vec<f32>> {
+            v.as_array()?
+                .iter()
+                .map(|t| Some(t.as_f64()? as f32))
+                .collect()
+        };
+        // The single-shot explosion settings (`ExplosionGrenade` prefab reference).
+        let explosion = {
+            let ex = &h["_singleShotExplosionSettings"];
+            let f = &ex["fields"];
+            let curve = |name: &str| -> Option<sl_mapgen::data::AnimationCurveData> {
+                serde_json::from_value(ex["curves"][name].clone()).ok()
+            };
+            Some(DisruptorExplosion {
+                max_radius: float(&f["MaxRadius"])?,
+                scp_damage_multiplier: float(&f["ScpDamageMultiplier"])?,
+                shield_multiplier: float(&f["_humeShieldMultipler"])?,
+                force: float(&f["_rigidbodyBaseForce"])?,
+                lift: float(&f["_rigidbodyLiftForce"])?,
+                detection_mask: f["DetectionMask"].as_u64()? as u32,
+                burned_duration: float(&f["_burnedDuration"])?,
+                deafened_duration: float(&f["_deafenedDuration"])?,
+                concussed_duration: float(&f["_concussedDuration"])?,
+                min_duration: float(&f["_minimalDuration"])?,
+                damage_curve: curve("_playerDamageOverDistance")?,
+                duration_curve: curve("_effectDurationOverDistance")?,
+                door_curve: curve("_doorDamageOverDistance"),
+            })
+        };
+        // Animation event times: EndShootingAnimation / ServerDestroyItem / FinishReloading.
+        let event_time = |method: &str, clip_prefix: &str| -> Option<f32> {
+            let animator = raw.animator.as_ref()?;
+            for e in &raw.events {
+                if !e.calls.iter().any(|c| c.method == method) {
+                    continue;
+                }
+                let clip = e.clip.as_ref()?;
+                if !clip.name.starts_with(clip_prefix) {
+                    continue;
+                }
+                let _ = animator;
+                return Some(e.frame / clip.sample_rate.max(1.0));
+            }
+            None
+        };
+        let audio = AudioTemplate::parse(raw, &[], Vec::new());
         Some(Self {
-            action: fields.action,
-            reloader: fields.reloader,
-            ammo_type: fields.ammo_type,
-            damage: fields.damage,
-            penetration: fields.penetration,
-            full_damage_distance: fields.full_damage_distance,
-            falloff_distance: fields.falloff_distance,
-            inaccuracy: fields.inaccuracy,
-            magazine: u8::try_from(magazine).ok()?,
-            capacity: i32::try_from(
-                raw.subcomponents[magazine].fields["_defaultCapacity"].as_i64()?,
-            )
-            .ok()?,
+            action: action as u8,
+            reloader: action as u8,
+            mode_selector: mode_selector as u8,
+            ammo_type: m["_ammoType"].as_i64().unwrap_or(-1) as i32,
+            damage: float(field(h, "BaseDamage"))?,
+            penetration: float(field(h, "BasePenetration"))?,
+            full_damage_distance: float(field(h, "FullDamageDistance"))?,
+            falloff_distance: float(field(h, "DamageFalloffDistance"))?,
+            inaccuracy: float(field(h, "BaseBulletInaccuracy"))?,
+            magazine: magazine as u8,
+            capacity: m["_defaultCapacity"].as_i64()? as i32,
+            single_shot_times: times(&a["_singleShotTimes"])?,
+            rapid_shot_times: times(&a["_rapidShotTimes"])?,
+            single_damage: float(&h["_singleShotBaseDamage"])?,
+            single_falloff: float(&h["_singleShotFalloffDistance"])?,
+            single_division: float(&h["_singleShotDivisionPerTarget"])?,
+            single_thickness: float(&h["_singleShotThickness"])?,
+            rapid_damage: float(&h["_rapidFireBaseDamage"])?,
+            rapid_falloff: float(&h["_rapidFireFalloffDistance"])?,
+            explosion,
+            shoot_single_end: event_time("EndShootingAnimation", "shoot_single")?,
+            shoot_rapid_end: event_time("EndShootingAnimation", "shoot_rapid")?,
+            break_single_destroy: event_time("ServerDestroyItem", "break_single")?,
+            break_rapid_destroy: event_time("ServerDestroyItem", "break_rapid")?,
+            reload_finish: event_time("FinishReloading", "reload")?,
+            audio,
         })
     }
 
     pub fn ammo_max(&self, table: &AttachmentTable, code: u32) -> i32 {
         self.capacity + table.value(code, param::MAGAZINE_CAPACITY_MODIFIER, 0) as i32
+    }
+
+    fn magazine_sync(&self, serial: u16, magazine: i32) -> Effect {
+        let mut w = NetworkWriter::new();
+        w.write_u8(self.magazine)
+            .write_u16(serial)
+            .write_i32(magazine);
+        Effect::Rpc {
+            to: To::All,
+            payload: w.into_bytes(),
+        }
+    }
+
+    fn require_reload_rpc(&self, required: bool) -> Effect {
+        let mut w = NetworkWriter::new();
+        sub(
+            &mut w,
+            self.action,
+            if required {
+                msg::RPC_REQUIRE_RELOAD_TRUE
+            } else {
+                msg::RPC_REQUIRE_RELOAD_FALSE
+            },
+        );
+        Effect::Rpc {
+            to: To::All,
+            payload: w.into_bytes(),
+        }
     }
 }
 
@@ -66,6 +207,24 @@ impl Template {
 pub struct State {
     /// `MagazineModule.SyncData`: zero for absent, otherwise one plus remaining charges.
     magazine: i32,
+    /// `DisruptorModeSelector.SingleShotSelected` (server mirror of the client's choice).
+    single_selected: bool,
+    mode_switch_at: f64,
+    /// `CurFiringState` and `_firingElapsed`.
+    firing: u8,
+    last_active: u8,
+    firing_elapsed: f32,
+    /// Whether the current clip is the break variant (last charge).
+    breaking: bool,
+    /// `ReloadRequiredSerials` membership.
+    reload_required: bool,
+    reload_elapsed: f32,
+    /// `_shotTickets`: creation times of shots the animation owed.
+    tickets: VecDeque<f64>,
+    /// `_receivedShots`: client discharge confirmations.
+    received: VecDeque<Backtrack>,
+    destroy_pending: bool,
+    last_update: Option<f64>,
 }
 
 impl State {
@@ -102,16 +261,24 @@ impl State {
         false
     }
 
+    /// `DisruptorActionModule.IsBusy`: firing or reload-required.
     pub fn busy(&self) -> bool {
-        false
+        self.firing != firing_state::NONE || self.reload_required
     }
 
+    /// `ParticleDisruptor.AllowHolster`: firing blocks holstering unless it is the break
+    /// clip (DeleteOnDrop); a spent weapon can always be dropped (it is destroyed).
     pub fn allow_holster(&self, _tmpl: &Template) -> bool {
-        true
+        self.firing == firing_state::NONE || self.breaking || self.magazine_ammo() == 0
     }
 
+    /// `ParticleDisruptor.ServerDropItem`: DeleteOnDrop destroys the item instead.
     pub fn on_before_drop(&self, _tmpl: &Template) -> DropAction {
-        DropAction::SpawnPickup
+        if self.magazine_ammo() == 0 && self.firing == firing_state::NONE {
+            DropAction::Destroy
+        } else {
+            DropAction::SpawnPickup
+        }
     }
 
     pub fn extra_mobility(&self, _tmpl: &Template) -> MobilityModifiers {
@@ -123,14 +290,28 @@ impl State {
     }
 
     pub fn resync(&self, tmpl: &Template, serial: u16, out: &mut Vec<Effect>) {
+        out.push(tmpl.magazine_sync(serial, self.magazine));
+        if self.reload_required {
+            out.push(tmpl.require_reload_rpc(true));
+        }
+        // `DisruptorModeSelector`: the current mode to the new owner (bool only).
         let mut w = NetworkWriter::new();
-        w.write_u8(tmpl.magazine)
-            .write_u16(serial)
-            .write_i32(self.magazine);
+        w.write_u8(tmpl.mode_selector)
+            .write_bool(self.single_selected);
         out.push(Effect::Rpc {
             to: To::All,
             payload: w.into_bytes(),
         });
+    }
+
+    /// `ParticleDisruptor.ServerSendBrokenRpc`: the main-component (255) broken marker.
+    pub fn broken_rpc(serial: u16) -> Effect {
+        let mut w = NetworkWriter::new();
+        w.write_u8(u8::MAX).write_u16(serial);
+        Effect::Rpc {
+            to: To::All,
+            payload: w.into_bytes(),
+        }
     }
 
     pub fn new_player_sync_batch(
@@ -145,75 +326,326 @@ impl State {
             w.write_u16(serial).write_i32(state.magazine);
         }
         out.push((0, item_type, w.into_bytes()));
+        // `RpcRequireReloadFullResync`.
+        let mut w = NetworkWriter::new();
+        sub(&mut w, tmpl.action, msg::RPC_REQUIRE_RELOAD_FULL_RESYNC);
+        for &(serial, state) in list {
+            if state.reload_required {
+                w.write_u16(serial);
+            }
+        }
+        out.push((0, item_type, w.into_bytes()));
     }
 
     #[allow(clippy::too_many_arguments)]
     pub fn on_equipped(
         &mut self,
-        _tmpl: &Template,
+        tmpl: &Template,
         _table: &AttachmentTable,
-        _serial: u16,
+        serial: u16,
         _code: u32,
         _scp1853: u8,
-        _now: f64,
-        _out: &mut Vec<Effect>,
+        now: f64,
+        out: &mut Vec<Effect>,
     ) {
+        self.last_update = Some(now);
+        self.received.clear();
+        out.push(tmpl.magazine_sync(serial, self.magazine));
     }
 
-    pub fn on_holstered(&mut self, _tmpl: &Template, _serial: u16, _out: &mut Vec<Effect>) {}
+    pub fn on_holstered(&mut self, tmpl: &Template, _serial: u16, out: &mut Vec<Effect>) {
+        // Dropping mid-fire: the worldmodel extension schedules the remaining shots
+        // (`OnRemoved`); the serial stays reload-required. The pickup-side simulation is
+        // not ported, so the remaining tickets are dropped and the state marked.
+        if self.firing != firing_state::NONE {
+            self.reload_required = true;
+            out.push(tmpl.require_reload_rpc(true));
+        }
+        self.firing = firing_state::NONE;
+        self.tickets.clear();
+        self.received.clear();
+    }
 
     #[allow(clippy::too_many_arguments)]
     pub fn on_code_changed(
         &mut self,
-        _tmpl: &Template,
-        _table: &AttachmentTable,
-        _serial: u16,
+        tmpl: &Template,
+        table: &AttachmentTable,
+        serial: u16,
         _old_code: u32,
-        _new_code: u32,
-        _bank: &mut dyn AmmoBank,
-        _out: &mut Vec<Effect>,
+        new_code: u32,
+        bank: &mut dyn AmmoBank,
+        out: &mut Vec<Effect>,
     ) {
+        // `MagazineModule.OnAttachmentsApplied` (the Disruptor has no attachment slots in
+        // 14.2.9, but keep the invariant for extracted overrides).
+        let max = tmpl.ammo_max(table, new_code);
+        if self.magazine_ammo() > max {
+            self.magazine = max + 1;
+            out.push(tmpl.magazine_sync(serial, self.magazine));
+        }
+        let _ = bank;
     }
 
     #[allow(clippy::too_many_arguments)]
     pub fn on_command(
         &mut self,
-        _tmpl: &Template,
-        _table: &AttachmentTable,
+        tmpl: &Template,
+        table: &AttachmentTable,
         _inacc_tmpl: &inaccuracy::Template,
         _inacc_state: &mut inaccuracy::State,
         _audio_tmpl: &audio_penalty::Template,
         _audio_state: &mut audio_penalty::State,
-        _serial: u16,
-        _item_type: i32,
-        _code: u32,
-        _sync_id: u8,
-        _r: &mut NetworkReader,
+        serial: u16,
+        item_type: i32,
+        code: u32,
+        sync_id: u8,
+        r: &mut NetworkReader,
         _bank: &mut dyn AmmoBank,
-        _ctx: &OwnerContext,
-        _now: f64,
-        _out: &mut Vec<Effect>,
+        ctx: &OwnerContext,
+        now: f64,
+        out: &mut Vec<Effect>,
     ) -> Result<bool, ReadError> {
+        if sync_id == tmpl.action {
+            let header = r.read_u8()?;
+            match header {
+                msg::CMD_REQUEST_START_FIRING => {
+                    let single = r.read_bool()?;
+                    if r.remaining() != 0 {
+                        return Err(ReadError::InvalidData("trailing start-firing command"));
+                    }
+                    self.start_firing(tmpl, table, serial, item_type, code, ctx, single, now, out);
+                }
+                msg::CMD_CONFIRM_DISCHARGE => {
+                    let backtrack = Backtrack::read(r, now)?;
+                    self.received.push_back(backtrack);
+                    self.update_shot_requests(tmpl, table, serial, item_type, code, ctx, now, out);
+                }
+                _ => return Ok(true),
+            }
+            return Ok(true);
+        }
+        if sync_id == tmpl.mode_selector {
+            let single = r.read_bool()?;
+            if r.remaining() != 0 {
+                return Err(ReadError::InvalidData("trailing mode command"));
+            }
+            // `DisruptorModeSelector.ServerProcessCmd`: echo the new mode to everyone
+            // (the module writes just the bool, no subheader).
+            self.single_selected = single;
+            self.mode_switch_at = now + MODE_SWITCH_COOLDOWN;
+            let mut w = NetworkWriter::new();
+            w.write_u8(tmpl.mode_selector).write_bool(single);
+            out.push(Effect::Rpc {
+                to: To::All,
+                payload: w.into_bytes(),
+            });
+            return Ok(true);
+        }
         Ok(false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_firing(
+        &mut self,
+        tmpl: &Template,
+        table: &AttachmentTable,
+        serial: u16,
+        _item_type: i32,
+        code: u32,
+        ctx: &OwnerContext,
+        single: bool,
+        now: f64,
+        out: &mut Vec<Effect>,
+    ) {
+        // `ServerProcessStartCmd`: not reloading, not firing, charges remain.
+        if self.reload_required || self.firing != firing_state::NONE || self.magazine_ammo() == 0 {
+            return;
+        }
+        let last = self.magazine_ammo() == 1;
+        let mut w = NetworkWriter::new();
+        sub(&mut w, tmpl.action, msg::RPC_START_FIRING);
+        w.write_bool(single).write_bool(last);
+        out.push(Effect::Rpc {
+            to: To::All,
+            payload: w.into_bytes(),
+        });
+        self.magazine -= 1;
+        out.push(tmpl.magazine_sync(serial, self.magazine));
+        self.firing = if single {
+            firing_state::FIRING_SINGLE
+        } else {
+            firing_state::FIRING_RAPID
+        };
+        self.last_active = self.firing;
+        self.breaking = last;
+        self.firing_elapsed = 0.0;
+        self.last_update = Some(now);
+        // `DisruptorAudioModule.PlayDisruptorShot`: the firing clip on the Weapons channel
+        // and the action clip on NoDucking at 15 m.
+        if let Some(audio) = &tmpl.audio {
+            let base = if single { 0 } else { 4 };
+            let firing = base + if last { 3 } else { 2 };
+            let action = base + if last { 1 } else { 0 };
+            out.push(audio.gunshot(
+                firing,
+                table.value(
+                    code,
+                    param::GUNSHOT_LOUDNESS_MULTIPLIER,
+                    ctx.scp1853_intensity,
+                ),
+            ));
+            out.push(Effect::Audio(super::types::AudioRequest {
+                sync_id: audio.sync_id,
+                clip_index: action,
+                channel: super::audio::channel::NO_DUCKING,
+                range: 15.0,
+                pitch: 1.0,
+            }));
+        }
+    }
+
+    /// `ServerUpdateShotRequests`: pair animation tickets with client confirmations;
+    /// a ticket older than 0.07 s fires without a backtrack.
+    #[allow(clippy::too_many_arguments)]
+    fn update_shot_requests(
+        &mut self,
+        tmpl: &Template,
+        table: &AttachmentTable,
+        serial: u16,
+        item_type: i32,
+        code: u32,
+        ctx: &OwnerContext,
+        now: f64,
+        out: &mut Vec<Effect>,
+    ) {
+        while let Some(&created) = self.tickets.front() {
+            let backtrack = match self.received.pop_front() {
+                Some(b) => Some(b),
+                None if now - created >= SHOT_TICKET_TIMEOUT => None,
+                None => return,
+            };
+            self.tickets.pop_front();
+            self.server_fire(tmpl, table, serial, item_type, code, ctx, backtrack, out);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn server_fire(
+        &mut self,
+        tmpl: &Template,
+        table: &AttachmentTable,
+        serial: u16,
+        item_type: i32,
+        code: u32,
+        ctx: &OwnerContext,
+        backtrack: Option<Backtrack>,
+        out: &mut Vec<Effect>,
+    ) {
+        let state = self.last_active;
+        let mut w = NetworkWriter::new();
+        sub(&mut w, tmpl.action, msg::RPC_ON_SHOT);
+        w.write_u8(state);
+        out.push(Effect::Rpc {
+            to: To::AllButOwner,
+            payload: w.into_bytes(),
+        });
+        let Some(backtrack) = backtrack else {
+            // No confirmation arrived: the shot still happens (the original fires with a
+            // null primary target from the owner's current camera); without a backtrack
+            // there is no ray to trace, so only the RPC above goes out.
+            return;
+        };
+        let (damage, falloff) = match state {
+            firing_state::FIRING_SINGLE => (tmpl.single_damage, tmpl.single_falloff),
+            firing_state::FIRING_RAPID => (tmpl.rapid_damage, tmpl.rapid_falloff),
+            _ => return,
+        };
+        out.push(Effect::Shot(Shot {
+            serial,
+            item_type,
+            ammo_type: tmpl.ammo_type,
+            bullets: 1,
+            backtrack,
+            damage: damage * table.value(code, param::DAMAGE_MULTIPLIER, ctx.scp1853_intensity),
+            penetration: tmpl.penetration,
+            full_damage_distance: tmpl.full_damage_distance,
+            falloff_distance: falloff,
+            inaccuracy: tmpl.inaccuracy,
+            kind: ShotKind::Disruptor {
+                firing_state: state,
+                radius: tmpl.single_thickness,
+                range: tmpl.full_damage_distance + falloff,
+                explosion: (state == firing_state::FIRING_SINGLE)
+                    .then(|| tmpl.explosion.clone())
+                    .flatten(),
+                division_per_target: tmpl.single_division,
+            },
+        }));
     }
 
     #[allow(clippy::too_many_arguments)]
     pub fn equip_update(
         &mut self,
-        _tmpl: &Template,
-        _table: &AttachmentTable,
+        tmpl: &Template,
+        table: &AttachmentTable,
         _inacc_tmpl: &inaccuracy::Template,
         _inacc_state: &mut inaccuracy::State,
         _audio_tmpl: &audio_penalty::Template,
         _audio_state: &mut audio_penalty::State,
-        _serial: u16,
-        _item_type: i32,
-        _code: u32,
+        serial: u16,
+        item_type: i32,
+        code: u32,
         _bank: &mut dyn AmmoBank,
-        _ctx: &OwnerContext,
-        _now: f64,
-        _out: &mut Vec<Effect>,
+        ctx: &OwnerContext,
+        now: f64,
+        out: &mut Vec<Effect>,
     ) {
+        let dt = self.last_update.map_or(0.0, |t| (now - t) as f32);
+        self.last_update = Some(now);
+        // `UpdateAction`: the shot times inside the firing clip enqueue tickets.
+        if self.firing != firing_state::NONE {
+            let times = match self.firing {
+                firing_state::FIRING_SINGLE => &tmpl.single_shot_times,
+                _ => &tmpl.rapid_shot_times,
+            };
+            let next = self.firing_elapsed + dt;
+            for &t in times {
+                if t > self.firing_elapsed && t <= next {
+                    self.tickets.push_back(now);
+                }
+            }
+            self.firing_elapsed = next;
+            let end = match (self.firing, self.breaking) {
+                (firing_state::FIRING_SINGLE, false) => tmpl.shoot_single_end,
+                (firing_state::FIRING_SINGLE, true) => tmpl.break_single_destroy,
+                (_, false) => tmpl.shoot_rapid_end,
+                (_, true) => tmpl.break_rapid_destroy,
+            };
+            if self.firing_elapsed >= end {
+                if self.breaking {
+                    // `ServerDestroyItem`: the break clip ends the weapon.
+                    self.destroy_pending = true;
+                    out.push(Self::broken_rpc(serial));
+                    out.push(Effect::DestroyItem);
+                } else {
+                    // `EndShootingAnimation`: reload required.
+                    self.reload_required = true;
+                    out.push(tmpl.require_reload_rpc(true));
+                }
+                self.firing = firing_state::NONE;
+                self.firing_elapsed = 0.0;
+            }
+        } else if self.reload_required {
+            // The reload clip runs automatically; `FinishReloading` clears the flag.
+            self.reload_elapsed += dt;
+            if self.reload_elapsed >= tmpl.reload_finish {
+                self.reload_required = false;
+                self.reload_elapsed = 0.0;
+                out.push(tmpl.require_reload_rpc(false));
+            }
+        }
+        self.update_shot_requests(tmpl, table, serial, item_type, code, ctx, now, out);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -232,6 +664,8 @@ impl State {
     ) {
     }
 
+    /// `MagazineModule.ServerProcessScp914Creation` / `DisruptorItemProcessor` Fine/VeryFine:
+    /// the charges refill to the capacity, the serial is kept.
     pub fn on_scp914_recharge(
         &mut self,
         tmpl: &Template,
@@ -241,6 +675,8 @@ impl State {
         out: &mut Vec<Effect>,
     ) {
         self.magazine = tmpl.ammo_max(table, code) + 1;
-        self.resync(tmpl, serial, out);
+        self.reload_required = false;
+        out.push(tmpl.magazine_sync(serial, self.magazine));
+        out.push(tmpl.require_reload_rpc(false));
     }
 }

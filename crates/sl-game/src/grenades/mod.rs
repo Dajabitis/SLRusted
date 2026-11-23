@@ -194,13 +194,13 @@ pub(crate) struct He {
     pub(crate) shield_multiplier: f32,
     pub(crate) force: f32,
     pub(crate) lift: f32,
-    damage: AnimationCurveData,
+    pub(crate) damage: AnimationCurveData,
     pub(crate) door_damage: Option<AnimationCurveData>,
     /// `DetectionMask`: the layers `Physics.OverlapSphere` looks at for doors and destructibles.
     pub(crate) detection_mask: u32,
-    duration: AnimationCurveData,
-    effects: [(Effect, f32); 3],
-    min_duration: f32,
+    pub(crate) duration: AnimationCurveData,
+    pub(crate) effects: [(Effect, f32); 3],
+    pub(crate) min_duration: f32,
 }
 
 pub(crate) struct Flash {
