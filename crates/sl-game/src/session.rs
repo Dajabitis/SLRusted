@@ -115,6 +115,7 @@ mod objectives;
 mod pocket_dimension;
 mod scp021_j;
 pub mod scp1344;
+mod scp1507;
 mod scp1509;
 mod scp1853;
 mod scp244;
@@ -292,6 +293,12 @@ pub struct Session {
     /// SCP-3114's prefab data and per-connection state.
     pub(crate) scp3114_params: Option<crate::scp3114::Scp3114Params>,
     pub(crate) scp3114: HashMap<ConnectionId, crate::scp3114::Scp3114>,
+    /// SCP-1507's prefab data and per-connection state (the flamingo roles).
+    pub(crate) scp1507_params: Option<crate::scp1507::Scp1507Params>,
+    pub(crate) scp1507: HashMap<ConnectionId, crate::scp1507::Scp1507>,
+    /// The tape-triggered flamingo spawner and per-ragdoll revival progress.
+    pub(crate) flamingo_spawner: scp1507::FlamingoSpawner,
+    pub(crate) flamingo_revival: HashMap<u32, f32>,
     /// `Scp3114InitialRagdollSpawner._ragdollsSpawned`, reset each round.
     pub(crate) scp3114_initial_ragdolls_done: bool,
     /// SCP-3114 actions queued by `on_disconnected` (no world/server there).
@@ -467,6 +474,10 @@ impl Session {
             scp173: HashMap::new(),
             scp3114_params: None,
             scp3114: HashMap::new(),
+            scp1507_params: None,
+            scp1507: HashMap::new(),
+            flamingo_spawner: scp1507::FlamingoSpawner::default(),
+            flamingo_revival: HashMap::new(),
             scp3114_initial_ragdolls_done: false,
             pending_scp3114_actions: Vec::new(),
             pending_scp3114_ragdoll_removals: Vec::new(),
@@ -3288,6 +3299,11 @@ impl Session {
         self.update_hitbox_motion(now);
         // SCP-3114's subroutines run every frame (the strangle damage is per-frame).
         logs.extend(self.update_scp3114(players, world, server, now, dt));
+        logs.extend(self.update_scp1507(players, world, server, now, dt));
+        self.process_tape_requests(now);
+        if let Some(l) = self.update_flamingo_spawner(players, world, server, now, dt) {
+            logs.push(l);
+        }
         let tick = self.distribute_positions(players, server, ready_clients, now);
         for (owner, a) in std::mem::take(&mut self.pending_actions) {
             logs.extend(self.run_action(owner, a, players, world, server, now));
@@ -3373,6 +3389,8 @@ impl Session {
         self.started_at = Some(now);
         self.searches.reset_objectives();
         self.scp3114_initial_ragdolls_done = false;
+        self.flamingo_spawner = scp1507::FlamingoSpawner::default();
+        self.flamingo_revival.clear();
         self.start_decontamination(world, now);
         self.waves.begin(now);
         // NetworkRoundStarted = true and RpcRoundStarted on the host's CharacterClassManager.
@@ -3583,6 +3601,12 @@ impl Session {
             self.scp3114
                 .insert(conn, crate::scp3114::Scp3114::spawn(p, now));
         }
+        self.scp1507.remove(&conn);
+        if crate::roles::is_flamingo(r) && self.scp1507_params.is_some() {
+            let revived = state.spawn_reason == crate::roles::change_reason::REVIVED;
+            self.scp1507
+                .insert(conn, crate::scp1507::Scp1507::spawn(revived));
+        }
         self.history.remove(&conn);
         self.hitbox_motion.remove(&conn);
         if state.is_alive() {
@@ -3776,6 +3800,17 @@ impl Session {
         }
         if state.role == crate::scp3114::ROLE {
             return self.on_scp3114_subroutine(
+                conn,
+                msg.index,
+                &msg.payload,
+                players,
+                world,
+                server,
+                now,
+            );
+        }
+        if crate::roles::is_flamingo(state.role) {
+            return self.on_scp1507_subroutine(
                 conn,
                 msg.index,
                 &msg.payload,

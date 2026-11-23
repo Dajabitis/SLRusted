@@ -289,6 +289,7 @@ impl Session {
         // skeleton drains stamina (at 1.8x) like a human.
         let scp3114_speeds = self.scp3114_speeds(conn);
         let scp3114_stamina = self.scp3114_stamina_multiplier(conn);
+        let scp1507_boost = self.scp1507_speed_boost(conn);
         // FpcMotor movement locks: the strangle attacker and its victim cannot move.
         let strangle_locked = self.scp3114_state(conn).is_some_and(|s| s.target.is_some())
             || self.scp3114_strangle_victim(conn);
@@ -371,6 +372,12 @@ impl Session {
         }
         // `VelocityForState` applies the sprint modifier before blending into crouch speed.
         let mut speeds = scp3114_speeds.unwrap_or(stats.speeds);
+        // Scp1507MovementModule: the swarm boost raises walk/sprint/crouch together.
+        if scp1507_boost > 0.0 {
+            speeds.walk += scp1507_boost;
+            speeds.sprint += scp1507_boost;
+            speeds.crouch += scp1507_boost;
+        }
         speeds.sprint *= inv_sprint_mult;
         let (role_speed, jump_speed) = role_speed(
             role,
@@ -379,6 +386,12 @@ impl Session {
             scp173.map(|(observed, breakneck)| (observed, breakneck, now - motor.free_at)),
             motor.crouch.percent,
         );
+        // Scp1507MovementModule sets one speed for every state.
+        let role_speed = if crate::roles::is_flamingo(role) {
+            speeds.walk
+        } else {
+            role_speed
+        };
         let role_speed = role_speed
             * inv_speed_mult
             * status_mobility.movement_speed_multiplier

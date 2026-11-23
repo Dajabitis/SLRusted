@@ -32,6 +32,7 @@ const SCP018_DAMAGE_HANDLER: u8 = 10;
 const DISRUPTOR_DAMAGE_HANDLER: u8 = 11;
 const JAILBIRD_DAMAGE_HANDLER: u8 = 12;
 const SCP3114_DAMAGE_HANDLER: u8 = 14;
+const SCP1507_DAMAGE_HANDLER: u8 = 15;
 const CUSTOM_REASON_FIREARM_DAMAGE_HANDLER: u8 = 18;
 const SCP1509_DAMAGE_HANDLER: u8 = 20;
 /// `SpectatorSpawnReason.KilledByPlayer`.
@@ -92,6 +93,7 @@ pub mod translation {
     pub const BULLET_WOUNDS: u8 = 19;
     pub const HYPOTHERMIA: u8 = 23;
     pub const SCP3114_SLAP: u8 = 26;
+    pub const SCP1507_PECK: u8 = 29;
     pub const SCP127_BULLETS: u8 = 30;
     pub const SCP1344: u8 = 28;
     pub const SCP1509: u8 = 31;
@@ -184,6 +186,8 @@ pub enum Kind {
     Jailbird { move_direction: [f32; 3] },
     /// `Scp1509DamageHandler`.
     Scp1509 { move_direction: [f32; 3] },
+    /// `Scp1507DamageHandler` (the flamingo peck): no additional data beyond the attacker.
+    Scp1507,
     /// `Scp3114DamageHandler`. `replaced` is the handler a `SkinSteal` wraps
     /// (`new Scp3114DamageHandler(ragdoll, isStarting: false)`); it is serialized after
     /// the subtype and the starting flag.
@@ -364,6 +368,7 @@ impl DamageHandler {
             Kind::Jailbird { .. } => JAILBIRD_DAMAGE_HANDLER,
             Kind::Scp1509 { .. } => SCP1509_DAMAGE_HANDLER,
             Kind::Scp3114 { .. } => SCP3114_DAMAGE_HANDLER,
+            Kind::Scp1507 => SCP1507_DAMAGE_HANDLER,
         });
         if let Kind::CustomReasonFirearm { translation, .. } = self.kind {
             w.write_u8(translation);
@@ -416,7 +421,8 @@ impl DamageHandler {
             | Kind::Explosion { .. }
             | Kind::Scp018 { .. }
             | Kind::Jailbird { .. }
-            | Kind::Scp1509 { .. } => {}
+            | Kind::Scp1509 { .. }
+            | Kind::Scp1507 => {}
             Kind::Scp { translation } | Kind::Universal { translation } => {
                 w.write_u8(*translation);
             }

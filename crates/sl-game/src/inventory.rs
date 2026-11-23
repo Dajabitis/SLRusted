@@ -693,6 +693,8 @@ pub struct Inventories {
     /// `IAcquisitionConfirmationTrigger.AcquisitionAlreadyReceived`: serials whose acquisition
     /// the owner already confirmed (`CmdConfirmAcquisition` acts at most once per item).
     acquisition_confirmed: HashSet<u16>,
+    /// `TapeItem` uses pending the session's flamingo spawner decision.
+    tape_requests: Vec<(ConnectionId, u16)>,
 }
 
 impl Inventories {
@@ -725,7 +727,13 @@ impl Inventories {
             scp1344_wearers: HashSet::new(),
             blocked_equips: HashSet::new(),
             acquisition_confirmed: HashSet::new(),
+            tape_requests: Vec::new(),
         }
+    }
+
+    /// `TapeItem` uses waiting for the session's flamingo spawner decision.
+    pub fn take_tape_requests(&mut self) -> Vec<(ConnectionId, u16)> {
+        std::mem::take(&mut self.tape_requests)
     }
 
     /// `AmmoPickup.SavedAmmo` of an ammo type's drop model (0 when unknown).
@@ -1932,6 +1940,15 @@ impl Inventories {
         now: f64,
     ) -> Result<(), mirror_proto::ReadError> {
         let (serial, item_type, data) = crate::firearms::read_autosync(payload)?;
+        // TapeItem.ServerProcessCmd: an empty command while the tape is held starts the
+        // flamingo spawner (the session decides success and sends the public RPC).
+        if item_type == item::SCP1507_TAPE
+            && self.current(conn) == Some((serial, item_type))
+            && data.is_empty()
+        {
+            self.tape_requests.push((conn, serial));
+            return Ok(());
+        }
         if item_type == item::COIN
             && self.current(conn) == Some((serial, item_type))
             && data.is_empty()

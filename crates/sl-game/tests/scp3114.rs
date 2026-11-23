@@ -99,6 +99,7 @@ fn fixture() -> Option<Fixture> {
         root.join("world/identities.json"),
         root.join("world/mapgen.json"),
         root.join("world/roles.json"),
+        root.join("world/items.json"),
     ];
     if paths.iter().any(|p| !p.exists()) {
         eprintln!("skipped: extracted data missing");
@@ -132,6 +133,21 @@ fn fixture() -> Option<Fixture> {
     session.set_scp3114(params.clone());
     session.set_ragdolls(Ragdolls::new(&roles, &templates));
     session.set_rooms(sl_game::zones::Rooms::new(&facility));
+    let item_data =
+        sl_game::inventory::ItemData::parse(&std::fs::read_to_string(&paths[4]).unwrap()).unwrap();
+    session.set_inventories(sl_game::inventory::Inventories::new(item_data));
+    // The drop paths need the pickup templates registered (the reveal drops everything).
+    let db = sl_world::ItemDatabase::load(&paths[4], &paths[0]).unwrap();
+    for (&id, item) in &db.available(0) {
+        if let Some(template) = item
+            .pickup
+            .as_ref()
+            .and_then(|p| p.asset_id)
+            .and_then(|id| templates.prefabs.get(&id))
+        {
+            session.add_pickup_template(id, template.clone(), Some(item.weight.kg()));
+        }
+    }
     for conn in [1, 2] {
         server.on_connected(conn, 0.0);
         players
@@ -593,17 +609,28 @@ fn reveal_and_role_change_drop_the_inventory_and_clear_the_disguise() {
     f.tick(7.8);
     assert!(f.session.scp3114_disguised(1));
     // Give the disguised SCP-3114 an item, then reveal: it is dropped.
-    if let Some(inv) = f.session.inventories_mut() {
-        inv.give(
-            1,
-            sl_game::inventory::item::MEDKIT,
-            1,
-            &f.players,
-            &mut f.world,
-            &mut f.server,
-            7.9,
-        );
+    {
+        let world = &mut f.world;
+        let server = &mut f.server;
+        let players = &f.players;
+        let added = f.session.inventories_mut().and_then(|inv| {
+            inv.give(
+                1,
+                sl_game::inventory::item::MEDKIT,
+                1,
+                players,
+                world,
+                server,
+                7.9,
+            )
+        });
+        assert!(added.is_some(), "medkit added");
     }
+    assert_eq!(
+        f.session.inventories().map(|inv| inv.items(1).len()),
+        Some(1),
+        "the disguised SCP-3114 holds the medkit"
+    );
     f.send(1, f.params.reveal, Vec::new(), 8.0);
     assert!(!f.session.scp3114_disguised(1));
     let items = f

@@ -61,10 +61,13 @@ pub(crate) enum Effect {
     /// `CustomPlayerEffects.Strangled`: SCP-3114's strangle hold on the victim. Movement
     /// and interactions are locked; the SCP-3114 module deals the ticking damage.
     Strangled,
+    /// `CustomPlayerEffects.BecomingFlamingo`: the alpha's transformation fog (Christmas /
+    /// AprilFools). A marker effect; the visuals are client-side.
+    BecomingFlamingo,
 }
 
 /// `PlayerEffectsController.AllEffects`, the order `TryGetEffect` searches.
-pub(crate) const ALL: [Effect; 31] = [
+pub(crate) const ALL: [Effect; 32] = [
     Effect::Invigorated,
     Effect::Burned,
     Effect::Concussed,
@@ -96,6 +99,7 @@ pub(crate) const ALL: [Effect; 31] = [
     Effect::SeveredEyes,
     Effect::Hypothermia,
     Effect::Strangled,
+    Effect::BecomingFlamingo,
 ];
 
 /// `Bleeding.maxDamage`, the `damagePerTick` a freshly enabled effect starts from.
@@ -138,6 +142,7 @@ impl Effect {
             Self::SeveredEyes => "SeveredEyes",
             Self::Hypothermia => "Hypothermia",
             Self::Strangled => "Strangled",
+            Self::BecomingFlamingo => "BecomingFlamingo",
         }
     }
 
@@ -174,6 +179,7 @@ impl Effect {
             Self::SeveredEyes => "CustomPlayerEffects.SeveredEyes",
             Self::Hypothermia => crate::scp244::HYPOTHERMIA,
             Self::Strangled => "CustomPlayerEffects.Strangled",
+            Self::BecomingFlamingo => "CustomPlayerEffects.BecomingFlamingo",
         }
     }
 

@@ -205,14 +205,18 @@ mod tests {
     #[test]
     fn override_seed_forces_every_spawn() {
         let mut chances: std::collections::HashMap<String, f32> = std::collections::HashMap::new();
-        let out = roll_spawnables(&data(), holiday::CHRISTMAS, CHANCE_OVERRIDE_SEED, &mut chances);
+        let out = roll_spawnables(
+            &data(),
+            holiday::CHRISTMAS,
+            CHANCE_OVERRIDE_SEED,
+            &mut chances,
+        );
         assert!(out.iter().any(|d| d.objects == ["SCP-559 Cake", "SCP-956"]));
         assert!(out.iter().any(|d| d.objects == ["SCP-2536 Tree"]));
     }
 
     #[test]
     fn hubert_moon_chance_grows_on_failure() {
-        let mut chances: std::collections::HashMap<String, f32> = std::collections::HashMap::new();
         // Find a seed where the 10% roll fails, then check the increment.
         let mut failed_seed = None;
         for seed in 1..1000 {
