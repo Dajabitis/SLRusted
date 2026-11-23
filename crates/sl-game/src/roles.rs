@@ -215,6 +215,14 @@ pub fn is_human(r: i8) -> bool {
         || is_chaos(r)
 }
 
+/// The teams of the `HumanRole`s (what `Scp079ScannerTracker` and the blocking rewards track).
+pub fn is_human_team(t: i32) -> bool {
+    matches!(
+        t as u8,
+        team::CLASS_D | team::SCIENTISTS | team::FOUNDATION_FORCES | team::CHAOS_INSURGENCY
+    )
+}
+
 /// `HumanRole.UsesUnitNames`: Foundation Forces carry a unit name id.
 pub fn uses_unit_names(r: i8) -> bool {
     r == role::FACILITY_GUARD || is_ntf(r)
@@ -223,13 +231,14 @@ pub fn uses_unit_names(r: i8) -> bool {
 /// Roles whose spawn data is ported, including reinforcement humans changed by the console.
 ///
 /// The Filmmaker has no spawn data either: its class is `Team.Dead` with no first person body,
-/// no health and no spawnpoint, like a spectator.
+/// no health and no spawnpoint, like a spectator. SCP-079 writes no spawn data at all
+/// (`Scp079Role` implements neither spawn data writer interface).
 pub fn is_supported(role: i8) -> bool {
     is_scp(role)
         || is_human(role)
         || matches!(
             role,
-            role::NONE | role::SPECTATOR | role::OVERWATCH | role::FILMMAKER
+            role::NONE | role::SPECTATOR | role::OVERWATCH | role::FILMMAKER | role::SCP_079
         )
 }
 

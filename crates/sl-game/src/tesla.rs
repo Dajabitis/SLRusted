@@ -346,9 +346,11 @@ fn can_shock(gate: &Gate, p: &Player) -> bool {
 
 fn is_idle_range(gate: &Gate, p: &Player) -> bool {
     if p.role == crate::roles::role::SCP_079 {
+        // `Scp079Role.IsInIdleRange`: the camera's grid cell equals the gate's
+        // (`RoomUtils.CompareCoords`), not a distance check.
         return p
             .scp079_camera_position
-            .is_some_and(|pos| distance(gate.position, pos) == 0.0);
+            .is_some_and(|pos| crate::zones::coords(gate.position) == crate::zones::coords(pos));
     }
     if p.role == crate::roles::role::SCP_106 && p.scp106_stalking {
         return false;
@@ -439,5 +441,24 @@ mod tests {
                 .any(|e| matches!(e, Event::Triggered { .. }))
         );
         assert_eq!(gates.scp079_burst(1), Some(Event::InstantBurst { gate: 1 }));
+    }
+    #[test]
+    fn scp079_idles_a_gate_from_the_same_grid_cell() {
+        let mut gates = TeslaGates::default();
+        gates.add(1, [30.0, 0.0, 15.0], gate_config()).unwrap();
+        let mut drone = player(1, [0.0, 6000.0, 0.0]);
+        drone.role = crate::roles::role::SCP_079;
+        // Same cell (GridScale 15/100/15), several meters away: still idling.
+        drone.scp079_camera_position = Some([33.0, 2.0, 12.0]);
+        assert_eq!(
+            gates.update(&[drone], 0.1),
+            vec![Event::IdleStarted { gate: 1 }]
+        );
+        // A neighbouring cell does not idle the gate.
+        drone.scp079_camera_position = Some([45.0, 2.0, 15.0]);
+        assert_eq!(
+            gates.update(&[drone], 0.1),
+            vec![Event::IdleStopped { gate: 1 }]
+        );
     }
 }

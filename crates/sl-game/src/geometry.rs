@@ -106,6 +106,34 @@ pub fn euler(x: f32, y: f32, z: f32) -> [f32; 4] {
     multiply(multiply(axis(y, 1), axis(x, 0)), axis(z, 2))
 }
 
+/// `Quaternion.eulerAngles` in degrees (Unity's Z-X-Y extraction), each in `[0, 360)`.
+pub fn euler_angles(q: [f32; 4]) -> Vec3 {
+    let [x, y, z, w] = normalize_quaternion(q);
+    // Rotation matrix rows (Unity is left-handed; the matrix matches `euler` above).
+    let m00 = 1.0 - 2.0 * (y * y + z * z);
+    let m02 = 2.0 * (x * z + y * w);
+    let m10 = 2.0 * (x * y + z * w);
+    let m11 = 1.0 - 2.0 * (x * x + z * z);
+    let m12 = 2.0 * (y * z - x * w);
+    let m20 = 2.0 * (x * z - y * w);
+    let m22 = 1.0 - 2.0 * (x * x + y * y);
+    let (mut ex, ey, ez);
+    let sx = (-m12).clamp(-1.0, 1.0);
+    if sx.abs() < 0.9999999 {
+        ex = sx.asin().to_degrees();
+        ey = m10.atan2(m11).to_degrees();
+        ez = m02.atan2(m22).to_degrees();
+    } else {
+        // Gimbal lock: Unity folds the y rotation into z.
+        ex = sx.asin().to_degrees();
+        ey = m20.atan2(m00).to_degrees();
+        ez = 0.0;
+    }
+    let positive = |a: f32| if a < -0.0001 { a + 360.0 } else { a };
+    ex = positive(ex);
+    [ex, positive(ey), positive(ez)]
+}
+
 /// `HitscanHitregModuleBase.RandomizeRay`: the direction turned by up to `angle` degrees, the
 /// larger of two random draws scaling a random point in the unit ball.
 pub fn spread(dir: Vec3, angle: f32, rng: &mut impl rand::Rng) -> Vec3 {

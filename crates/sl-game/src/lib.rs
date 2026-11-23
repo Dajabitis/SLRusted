@@ -47,6 +47,7 @@ pub mod respawn;
 pub mod roles;
 pub mod round;
 pub mod round_end;
+pub mod scp079;
 pub mod scp1509;
 pub mod scp1576;
 pub mod scp173;
