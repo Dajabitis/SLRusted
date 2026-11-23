@@ -14,7 +14,7 @@ use sl_net::ConnectionId;
 use super::{Entry, affected};
 use crate::admin::command::{CommandDef, Outcome, Registry};
 use crate::admin::{Ctx, Sender, targets};
-use crate::roles::{is_supported, role, role_name};
+use crate::roles::{is_supported, role, role_display_name, role_name};
 use crate::session::admin::admin_flag;
 
 pub fn commands() -> Vec<Entry> {
@@ -29,6 +29,16 @@ pub fn commands() -> Vec<Entry> {
             "GiveCommand",
             CommandDef::new("give", "Give player(s) a specified item.", give)
                 .usage(&["%player%", "%item%"]),
+        ),
+        Entry::new(
+            "GiveLoadoutCommand",
+            CommandDef::new(
+                "giveloadout",
+                "Grant target(s) the specified role's loadout.",
+                give_loadout,
+            )
+            .aliases(&["sendloadout", "giveinventory", "grantloadout"])
+            .usage(&["%player%", "%role%"]),
         ),
         Entry::new(
             "AddCandyCommand",
@@ -602,6 +612,77 @@ fn give(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
             format!("Failed to execute the command! Failures: {failures}\nLast error log:\n{last}"),
         )
     }
+}
+
+/// `GiveLoadoutCommand`. The C# `TryParseRole` name fallback is inverted (`!string.Equals`
+/// accepts the first non-matching role); only the `Enum.TryParse<RoleTypeId>` path is ported.
+fn give_loadout(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if args.len() < 2 {
+        return not_enough("giveloadout", 2);
+    }
+    if let Err(e) = ctx.check_permission(sender, perm::GIVING_ITEMS) {
+        return (false, e);
+    }
+    if !ctx.session.round_started() {
+        return (
+            false,
+            "Please start round before using this command.".to_owned(),
+        );
+    }
+    let t = targets::process(ctx, args, 0, false);
+    let Some(role_arg) = t.rest.as_ref().and_then(|a| a.first()) else {
+        return (false, "Invalid role ID / name.".to_owned());
+    };
+    let Some(r) = parse_role_arg(ctx, role_arg) else {
+        return (false, "Invalid role ID / name.".to_owned());
+    };
+    if !crate::inventory::has_defined_loadout(r) {
+        return (
+            false,
+            "Specified role does not have a defined inventory.".to_owned(),
+        );
+    }
+    // ProvideRoleFlag: a byte argument is RoleSpawnFlags; AssignInventory (bit 1) resets.
+    let reset_inventory = t
+        .rest
+        .as_ref()
+        .and_then(|a| a.get(1))
+        .and_then(|a| a.parse::<u8>().ok())
+        .is_none_or(|flags| flags & 1 != 0);
+    let mut count = 0;
+    for target in t.players {
+        if let Some(inv) = ctx.session.inventories_mut() {
+            inv.grant_loadout_admin(
+                target,
+                r,
+                reset_inventory,
+                ctx.players,
+                ctx.world,
+                ctx.server,
+                ctx.now,
+            );
+        }
+        let text = format!(
+            "{} gave {} the loadout of {}.",
+            ctx.log_name(sender),
+            ctx.logged_name(target),
+            role_name(r)
+        );
+        ctx.server_log(
+            Module::ClassChange,
+            &text,
+            LogType::RemoteAdminActivityGameChanging,
+        );
+        count += 1;
+    }
+    (
+        true,
+        format!(
+            "Done! Given {}'s loadout to {count} player{}!",
+            role_display_name(r),
+            if count == 1 { "" } else { "s" }
+        ),
+    )
 }
 
 /// `AddCandyCommand`, with the release build's normal candy kinds.

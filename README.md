@@ -405,7 +405,7 @@ Remote Admin commands: `ban`, `offlineban` (`oban`), `unban`, `mute`, `unmute`, 
 `group info/grant/revoke/setcolor/settag/enablecover/disablecover`), `forcerole` (`fc`,
 `forceclass`), `give`, `strip`, `heal`, `hp`, `kill`, `god`, `noclip`, `bypass`, `overwatch`,
 `setspectatable` (`setspectvis`, `hidespectator`, `hidespec`),
-`bring`, `goto`, `disarm` (`da`), `release` (`free`), `roundlock`, `lobbylock`, `roundtime`, `forcestart`, `roundrestart`,
+`bring`, `goto`, `disarm` (`da`), `release` (`free`), `giveloadout` (`sendloadout`, `giveinventory`, `grantloadout`), `roundlock`, `lobbylock`, `roundtime`, `forcestart`, `roundrestart`,
 `warhead` (`detonate`, `cancel`, `instant`, `settime`, `lock`, `enable`, `disable`, `status`),
 `SERVER_EVENT`, `decontamination` (`force`, `enable`, `disable`, `status`), `overcharge`
 (`flicker`, `blackout`), `danger`, `forceattachments` (`forceatt`), `intercom-reset`,
@@ -455,7 +455,7 @@ Under LocalAdmin the server talks the TcpConsole protocol (`-console<port>`, `-p
 
 Not yet: effects, destroying and
 repairing doors, lockdown, elevators, `raconfig`, dummies, and SCP-079 control of toy cameras,
-loadouts (`giveloadout`) and custom keycards, `enkey`, `rcon`, `wave list/set/pause/debug` and
+custom keycards, `enkey`, `rcon`, `wave list/set/pause/debug` and
 forced wave spawns, the Query server (protocol in `sl-console`, not wired to commands), global
 badges and bans, config sharing, and the game's `config_gameplay.txt` (settings are in
 `slrusted.toml`).
