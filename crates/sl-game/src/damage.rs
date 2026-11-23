@@ -33,6 +33,7 @@ const DISRUPTOR_DAMAGE_HANDLER: u8 = 11;
 const JAILBIRD_DAMAGE_HANDLER: u8 = 12;
 const SCP3114_DAMAGE_HANDLER: u8 = 14;
 const SCP1507_DAMAGE_HANDLER: u8 = 15;
+const SCP956_DAMAGE_HANDLER: u8 = 16;
 const CUSTOM_REASON_FIREARM_DAMAGE_HANDLER: u8 = 18;
 const SCP1509_DAMAGE_HANDLER: u8 = 20;
 /// `SpectatorSpawnReason.KilledByPlayer`.
@@ -188,6 +189,9 @@ pub enum Kind {
     Scp1509 { move_direction: [f32; 3] },
     /// `Scp1507DamageHandler` (the flamingo peck): no additional data beyond the attacker.
     Scp1507,
+    /// `Scp956DamageHandler`: an instant kill whose `StartVelocity` is `(direction * 3 + up) * 9`;
+    /// the death scatters 20 candy pickups (one pink at 10%).
+    Scp956 { direction: [f32; 3] },
     /// `Scp3114DamageHandler`. `replaced` is the handler a `SkinSteal` wraps
     /// (`new Scp3114DamageHandler(ragdoll, isStarting: false)`); it is serialized after
     /// the subtype and the starting flag.
@@ -369,6 +373,7 @@ impl DamageHandler {
             Kind::Scp1509 { .. } => SCP1509_DAMAGE_HANDLER,
             Kind::Scp3114 { .. } => SCP3114_DAMAGE_HANDLER,
             Kind::Scp1507 => SCP1507_DAMAGE_HANDLER,
+            Kind::Scp956 { .. } => SCP956_DAMAGE_HANDLER,
         });
         if let Kind::CustomReasonFirearm { translation, .. } = self.kind {
             w.write_u8(translation);
@@ -404,6 +409,8 @@ impl DamageHandler {
                 );
                 add(base, scale(dir, self.damage.max(0.0) * 0.5))
             }
+            // Scp956DamageHandler.WriteAdditionalData replaces StartVelocity outright.
+            Kind::Scp956 { direction } => scale(add(scale(direction, 3.0), [0.0, 1.0, 0.0]), 9.0),
             _ => [velocity[0], velocity[1].max(0.0), velocity[2]],
         };
         for c in v {
@@ -422,7 +429,8 @@ impl DamageHandler {
             | Kind::Scp018 { .. }
             | Kind::Jailbird { .. }
             | Kind::Scp1509 { .. }
-            | Kind::Scp1507 => {}
+            | Kind::Scp1507
+            | Kind::Scp956 { .. } => {}
             Kind::Scp { translation } | Kind::Universal { translation } => {
                 w.write_u8(*translation);
             }

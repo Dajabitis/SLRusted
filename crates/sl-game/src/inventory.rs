@@ -2094,6 +2094,13 @@ impl Inventories {
             .unwrap_or_default()
     }
 
+    /// Whether the player carries an item of `item_type` (`UserInventory.Items.Any`).
+    pub fn has_item(&self, conn: ConnectionId, item_type: i32) -> bool {
+        self.players
+            .get(&conn)
+            .is_some_and(|p| p.items.iter().any(|&(_, t)| t == item_type))
+    }
+
     pub(crate) fn item_by_serial(&self, conn: ConnectionId, serial: u16) -> Option<i32> {
         self.players
             .get(&conn)?

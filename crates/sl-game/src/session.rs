@@ -124,6 +124,7 @@ mod scp3114;
 mod scp330;
 mod scp914;
 mod scp_throwables;
+mod seasonal_objects;
 pub mod spectating;
 pub mod sss;
 mod tesla;
@@ -296,6 +297,12 @@ pub struct Session {
     /// SCP-1507's prefab data and per-connection state (the flamingo roles).
     pub(crate) scp1507_params: Option<crate::scp1507::Scp1507Params>,
     pub(crate) scp1507: HashMap<ConnectionId, crate::scp1507::Scp1507>,
+    /// The seasonal (holiday) NetworkBehaviours: the SCP-956 pinata and the SCP-559 cake.
+    pub(crate) seasonal_objects: seasonal_objects::SeasonalObjects,
+    /// The extracted `data/world/seasonal.json` (spawnables, room spawnpoints).
+    pub(crate) seasonal: crate::seasonal::SeasonalData,
+    /// The breakable doors the pinata picks its spawn door from, once per round.
+    pub(crate) pinata_doors: Vec<seasonal_objects::PinataDoor>,
     /// The tape-triggered flamingo spawner and per-ragdoll revival progress.
     pub(crate) flamingo_spawner: scp1507::FlamingoSpawner,
     pub(crate) flamingo_revival: HashMap<u32, f32>,
@@ -478,6 +485,9 @@ impl Session {
             scp1507: HashMap::new(),
             flamingo_spawner: scp1507::FlamingoSpawner::default(),
             flamingo_revival: HashMap::new(),
+            seasonal_objects: seasonal_objects::SeasonalObjects::default(),
+            seasonal: crate::seasonal::SeasonalData::default(),
+            pinata_doors: Vec::new(),
             scp3114_initial_ragdolls_done: false,
             pending_scp3114_actions: Vec::new(),
             pending_scp3114_ragdoll_removals: Vec::new(),
@@ -2619,6 +2629,7 @@ impl Session {
             }
         }
         self.scp3114.remove(&conn);
+        self.scp1507.remove(&conn);
         self.pending_actions.retain(|(c, _)| *c != conn);
         self.pending_scp3114_actions.retain(|(c, _)| *c != conn);
         self.history.remove(&conn);
@@ -3304,6 +3315,7 @@ impl Session {
         if let Some(l) = self.update_flamingo_spawner(players, world, server, now, dt) {
             logs.push(l);
         }
+        logs.extend(self.update_seasonal_objects(players, world, server, now, dt));
         let tick = self.distribute_positions(players, server, ready_clients, now);
         for (owner, a) in std::mem::take(&mut self.pending_actions) {
             logs.extend(self.run_action(owner, a, players, world, server, now));
@@ -4659,7 +4671,13 @@ impl Session {
                 self.send_stat(conn, target.net_id, &stat, true, server, now);
             }
             if !shield.percentage()
-                || now <= self.scp_shield_regen_at.get(&conn).copied().unwrap_or(0.0)
+                || (now <= self.scp_shield_regen_at.get(&conn).copied().unwrap_or(0.0)
+                    // AnomalousRegeneration.HumeRegenCooldownEnabled = false.
+                    && !self.effects.active(
+                        conn,
+                        crate::effects::Effect::AnomalousRegeneration,
+                        self.simulation_now,
+                    ))
                 || self.cold.get(&conn).is_some_and(|cold| cold.shield.blocked)
             {
                 continue;

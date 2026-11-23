@@ -609,6 +609,22 @@ fn build_round(
     }
     session.set_elevators(elevators);
     session.set_rooms(sl_game::zones::Rooms::new(&facility));
+    // The holiday NetworkBehaviours (SCP-956 pinata, SCP-559 cake): only when the server owner
+    // opted into a holiday (the stock build compiles ActiveHoliday = None).
+    if config.gameplay.active_holiday != sl_game::seasonal::holiday::NONE {
+        let seasonal_path = config.world.data.join("world/seasonal.json");
+        match sl_game::seasonal::SeasonalData::load(&seasonal_path) {
+            Ok(data) => session.set_seasonal_data(data),
+            Err(error) => log(format!(
+                "WARNING: {}: {error} (re-run tools/asset-extract seasonal)",
+                seasonal_path.display()
+            )),
+        }
+        session.place_cake_spawnpoints();
+        session.build_pinata_doors(&doors, world);
+        let spawned = session.spawn_holiday_objects(seed, templates, world, server, now);
+        log(format!("holiday objects spawned: {spawned:?}"));
+    }
     let poses = config.world.data.join("world/hitbox_poses.json");
     match std::fs::read(&poses) {
         Ok(bytes) => match sl_game::hitboxes::locomotion::LocomotionPoses::parse(&bytes) {
@@ -1595,6 +1611,10 @@ fn run() -> Result<(), Box<dyn Error>> {
                         }
                         if session.coffee_handles(target) {
                             session.interact_coffee(conn, target, call.payload[4], &mut world);
+                            continue;
+                        }
+                        if session.cake_handles(target) {
+                            session.interact_cake(conn, &players, &mut world);
                             continue;
                         }
                         if session.workstation_handles(target) {

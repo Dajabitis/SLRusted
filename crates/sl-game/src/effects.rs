@@ -17,6 +17,7 @@ const PLAYER_EFFECTS_CONTROLLER: &str = "PlayerEffectsController";
 const TARGET_RPC_RECEIVE_PULSE: &str = "System.Void PlayerEffectsController::TargetRpcReceivePulse(Mirror.NetworkConnection,System.Byte)";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[allow(clippy::enum_variant_names)]
 pub(crate) enum Effect {
     Invigorated,
     Burned,
@@ -64,10 +65,26 @@ pub(crate) enum Effect {
     /// `CustomPlayerEffects.BecomingFlamingo`: the alpha's transformation fog (Christmas /
     /// AprilFools). A marker effect; the visuals are client-side.
     BecomingFlamingo,
+    /// `Scp956Target`: the pinata's victim. Intensity is the `EffectReason` (254 Child,
+    /// 255 HasCandy); after 10 s / 2.2 s enabled (`IsAffected`) it locks movement and
+    /// interactions and the server deselects the held item.
+    Scp956Target,
+    /// `Scp559Effect`: the cake slice (Christmas / AprilFools). Movement x1.05, stamina
+    /// usage x0.5, weapon reload x0.8 / draw x0.7 / recoil x1.1; healed by SCP-500.
+    Scp559Effect,
+    /// `CustomPlayerEffects.AnomalousRegeneration`: fills the hume shield on enable and
+    /// removes its regeneration cooldown while active (`IHumeRegenModifier`).
+    AnomalousRegeneration,
+    /// `CustomPlayerEffects.FocusedVision`: SCP-939's temporary focus (a marker here;
+    /// the vision itself is client-side).
+    FocusedVision,
+    /// `CustomPlayerEffects.AnomalousTarget`: marks non-SCP players for the SCPs
+    /// (TargetFinder gift); the highlight is client-side.
+    AnomalousTarget,
 }
 
 /// `PlayerEffectsController.AllEffects`, the order `TryGetEffect` searches.
-pub(crate) const ALL: [Effect; 32] = [
+pub(crate) const ALL: [Effect; 37] = [
     Effect::Invigorated,
     Effect::Burned,
     Effect::Concussed,
@@ -100,6 +117,11 @@ pub(crate) const ALL: [Effect; 32] = [
     Effect::Hypothermia,
     Effect::Strangled,
     Effect::BecomingFlamingo,
+    Effect::Scp956Target,
+    Effect::Scp559Effect,
+    Effect::AnomalousRegeneration,
+    Effect::FocusedVision,
+    Effect::AnomalousTarget,
 ];
 
 /// `Bleeding.maxDamage`, the `damagePerTick` a freshly enabled effect starts from.
@@ -143,6 +165,11 @@ impl Effect {
             Self::Hypothermia => "Hypothermia",
             Self::Strangled => "Strangled",
             Self::BecomingFlamingo => "BecomingFlamingo",
+            Self::Scp956Target => "Scp956Target",
+            Self::Scp559Effect => "Scp559Effect",
+            Self::AnomalousRegeneration => "AnomalousRegeneration",
+            Self::FocusedVision => "FocusedVision",
+            Self::AnomalousTarget => "AnomalousTarget",
         }
     }
 
@@ -180,6 +207,11 @@ impl Effect {
             Self::Hypothermia => crate::scp244::HYPOTHERMIA,
             Self::Strangled => "CustomPlayerEffects.Strangled",
             Self::BecomingFlamingo => "CustomPlayerEffects.BecomingFlamingo",
+            Self::Scp956Target => "Scp956Target",
+            Self::Scp559Effect => "Scp559Effect",
+            Self::AnomalousRegeneration => "CustomPlayerEffects.AnomalousRegeneration",
+            Self::FocusedVision => "CustomPlayerEffects.FocusedVision",
+            Self::AnomalousTarget => "CustomPlayerEffects.AnomalousTarget",
         }
     }
 
@@ -217,6 +249,14 @@ impl Effect {
                 // IMovementSpeedModifier (multiplier 1, limit set by the strangle module)
                 // and IStaminaModifier.SprintingDisabled.
                 modifiers.sprinting_disabled = true;
+            }
+            Self::Scp559Effect => {
+                modifiers.movement_speed_multiplier = 1.05;
+                modifiers.stamina_usage_multiplier = 0.5;
+            }
+            Self::Scp956Target => {
+                // `Scp956Target.IsAffected` gates the lock (2.2 s candy / 10 s child); the
+                // session applies it via `scp956_target_locked` once the effect aged enough.
             }
             _ => {}
         }
@@ -258,6 +298,8 @@ impl Effect {
             // CokeBase.IsHealable: SCP-500's UseMedicalItem disables both colas.
             Self::Scp207 | Self::AntiScp207 => item == item::SCP500,
             Self::Bleeding => item == item::MEDKIT,
+            // Scp559Effect.IsHealable.
+            Self::Scp559Effect => item == item::SCP500,
             _ => false,
         }
     }
@@ -286,11 +328,27 @@ pub(crate) struct Effects {
     ticks: HashMap<(ConnectionId, Effect), Ticks>,
     /// `Bleeding.damagePerTick`, reset to `maxDamage` whenever the effect is enabled.
     bleed_damage: HashMap<ConnectionId, f32>,
+    /// `Scp956Target._activeTime`: when the effect was last enabled (0 when disabled).
+    scp956_enabled_at: HashMap<ConnectionId, f64>,
 }
 
 impl Effects {
     pub(crate) fn is_indefinite(&self, conn: ConnectionId, effect: Effect) -> bool {
         self.expires.get(&(conn, effect)) == Some(&f64::INFINITY)
+    }
+
+    /// `Scp956Target.IsAffected` on the server (RTT term ignored): enabled longer than
+    /// 2.2 s with candy (intensity 255) or 10 s as a child (any other intensity).
+    pub(crate) fn scp956_target_affected(&self, conn: ConnectionId, now: f64) -> bool {
+        let Some(&enabled_at) = self.scp956_enabled_at.get(&conn) else {
+            return false;
+        };
+        let delay = if self.intensity(conn, Effect::Scp956Target) == u8::MAX {
+            2.2
+        } else {
+            10.0
+        };
+        now - enabled_at > delay
     }
 
     /// `StatusEffectBase.ServerChangeDuration(addDuration: true)` with the requested intensity.
@@ -334,6 +392,9 @@ impl Effects {
         if effect == Effect::Bleeding {
             self.bleed_damage.insert(conn, BLEED_MAX_DAMAGE);
         }
+        if effect == Effect::Scp956Target {
+            self.scp956_enabled_at.entry(conn).or_insert(now);
+        }
         self.intensities.insert((conn, effect), 1);
         Self::sync(conn, effect, 1, players, world);
     }
@@ -366,6 +427,9 @@ impl Effects {
         }
         if effect == Effect::Bleeding {
             self.bleed_damage.insert(conn, BLEED_MAX_DAMAGE);
+        }
+        if effect == Effect::Scp956Target {
+            self.scp956_enabled_at.insert(conn, now);
         }
         self.intensities.insert((conn, effect), 1);
         Self::sync(conn, effect, 1, players, world);
@@ -403,6 +467,9 @@ impl Effects {
             if effect == Effect::Bleeding {
                 self.bleed_damage.insert(conn, BLEED_MAX_DAMAGE);
             }
+            if effect == Effect::Scp956Target {
+                self.scp956_enabled_at.insert(conn, now);
+            }
         }
         self.intensities.insert((conn, effect), intensity);
         Self::sync(conn, effect, intensity, players, world);
@@ -438,6 +505,9 @@ impl Effects {
             self.restart_ticks(conn, effect, now, players);
             if effect == Effect::Bleeding {
                 self.bleed_damage.insert(conn, BLEED_MAX_DAMAGE);
+            }
+            if effect == Effect::Scp956Target {
+                self.scp956_enabled_at.insert(conn, now);
             }
         }
         self.intensities.insert((conn, effect), intensity);
@@ -493,6 +563,7 @@ impl Effects {
             Effect::Invigorated,
             Effect::Scp207,
             Effect::Strangled,
+            Effect::Scp559Effect,
         ] {
             if self.active(conn, effect, now) {
                 let rainbow =
@@ -507,6 +578,13 @@ impl Effects {
                     rainbow,
                 ));
             }
+        }
+        // `Scp956Target.IsAffected`: the lock starts 2.2 s (HasCandy) or 10 s (Child) after
+        // the effect was enabled; the server ignores the RTT compensation term.
+        if self.scp956_target_affected(conn, now) {
+            modifiers.movement_speed_multiplier = 0.0;
+            modifiers.movement_speed_limit = 0.0;
+            modifiers.sprinting_disabled = true;
         }
         modifiers
     }
@@ -540,6 +618,9 @@ impl Effects {
         if effect == Effect::Bleeding {
             self.bleed_damage.remove(&conn);
         }
+        if effect == Effect::Scp956Target {
+            self.scp956_enabled_at.remove(&conn);
+        }
         if self.expires.remove(&(conn, effect)).is_some() {
             Self::sync(conn, effect, 0, players, world);
         }
@@ -562,6 +643,14 @@ impl Effects {
 
     pub(crate) fn active(&self, conn: ConnectionId, effect: Effect, now: f64) -> bool {
         self.expires.get(&(conn, effect)).is_some_and(|t| *t > now)
+    }
+
+    /// `Scp956Target._activeTime`: seconds since the effect was enabled (0 when off).
+    #[allow(dead_code)]
+    pub(crate) fn scp956_active_time(&self, conn: ConnectionId, now: f64) -> f64 {
+        self.scp956_enabled_at
+            .get(&conn)
+            .map_or(0.0, |t| (now - t).max(0.0))
     }
 
     /// `StatusEffectBase.TimeLeft`: what is left of a timed effect (none when it is off).
@@ -611,6 +700,9 @@ impl Effects {
             if effect == Effect::Bleeding {
                 self.bleed_damage.remove(&conn);
             }
+            if effect == Effect::Scp956Target {
+                self.scp956_enabled_at.remove(&conn);
+            }
             Self::sync(conn, effect, 0, players, world);
             false
         });
@@ -639,6 +731,9 @@ impl Effects {
             }
             self.ticks.remove(&(owner, effect));
             self.intensities.remove(&(owner, effect));
+            if effect == Effect::Scp956Target {
+                self.scp956_enabled_at.remove(&owner);
+            }
             Self::sync(conn, effect, 0, players, world);
             false
         });
@@ -647,6 +742,7 @@ impl Effects {
     pub(crate) fn reset(&mut self, conn: ConnectionId, players: &Players, world: &mut World) {
         self.ticks.retain(|&(owner, _), _| owner != conn);
         self.bleed_damage.remove(&conn);
+        self.scp956_enabled_at.remove(&conn);
         self.expires.retain(|&(owner, effect), _| {
             if owner != conn {
                 return true;
@@ -662,6 +758,7 @@ impl Effects {
         self.intensities.retain(|&(owner, _), _| owner != conn);
         self.ticks.retain(|&(owner, _), _| owner != conn);
         self.bleed_damage.retain(|&owner, _| owner != conn);
+        self.scp956_enabled_at.remove(&conn);
     }
 
     /// `PlayerEffectsController.ServerSendPulse<T>()`: sends `TargetRpcReceivePulse` to `target`

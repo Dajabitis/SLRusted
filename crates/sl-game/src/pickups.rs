@@ -436,6 +436,15 @@ impl Searches {
         self.candy_pickups.insert(id, candies);
     }
 
+    /// Sets a freshly placed pickup's launch motion (`Scp956DamageHandler`'s candy scatter);
+    /// the physics body takes it when the body is built.
+    pub(crate) fn set_initial_motion(&mut self, id: u32, motion: Motion) {
+        if let Some(pickup) = self.pickups.get_mut(&id) {
+            pickup.initial_motion = Some(motion);
+            self.pending_bodies.insert(id);
+        }
+    }
+
     /// `Scp330SearchCompletor.Complete`: a partial pickup remains on the floor.
     #[allow(clippy::too_many_arguments)]
     fn collect_candy_pickup(
