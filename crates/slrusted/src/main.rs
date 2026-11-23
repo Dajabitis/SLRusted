@@ -1840,6 +1840,9 @@ fn run() -> Result<(), Box<dyn Error>> {
                     roles.on_disconnected(conn);
                     join_order.retain(|c| *c != conn);
                     connection_info.remove(&conn);
+                    // The "logged once" set must not accumulate entries for gone connections
+                    // across a long session with many reconnects.
+                    seen.retain(|(c, _)| *c != conn);
                     let addr = addresses.remove(&conn);
                     log(format!(
                         "connection {conn} ({}) disconnected",

@@ -40,6 +40,12 @@ pub struct ServerConfig {
     pub max_connections: usize,
     /// `disconnectInactiveConnections` / `disconnectInactiveTimeout`.
     pub inactive_timeout: Option<f64>,
+    /// Per-connection game-message rate guard (messages per second, sustained). The game
+    /// has no such limit; legitimate traffic is a few hundred per second at most (60 Hz
+    /// movement + 50 Hz voice + interaction bursts), so the default only trips on a flood.
+    /// Over the limit, messages are dropped (counted), never disconnected: a lagging client
+    /// catching up must not be kicked. 0 disables the guard.
+    pub message_rate_limit: u32,
 }
 
 impl Default for ServerConfig {
@@ -50,6 +56,7 @@ impl Default for ServerConfig {
             mtu: 1024,
             max_connections: usize::MAX,
             inactive_timeout: None,
+            message_rate_limit: 4096,
         }
     }
 }
@@ -125,6 +132,9 @@ struct Connection {
     last_ping_time: f64,
     remote_timestamp: f64,
     rtt: Option<f64>,
+    /// Token bucket for the game-message rate guard: tokens, last refill time.
+    rate_tokens: f64,
+    rate_refill: f64,
 }
 
 #[derive(Debug)]
@@ -218,6 +228,8 @@ impl MirrorServer {
                 last_ping_time: 0.0,
                 remote_timestamp: 0.0,
                 rtt: None,
+                rate_tokens: self.config.message_rate_limit as f64,
+                rate_refill: now,
             },
         );
         self.events.push_back(ServerEvent::Connected(conn));
@@ -298,12 +310,52 @@ impl MirrorServer {
         }
     }
 
-    fn dispatch(&mut self, conn: ConnectionId, message: &[u8], timestamp: f64, now: f64) -> bool {
+    /// The game-message rate guard: a token bucket refilled at `message_rate_limit` per
+    /// second with a one-second burst. Returns whether the message may be handled. Mirror's
+    /// own messages (ping/pong/ready) are exempt; only game messages and commands count.
+    fn rate_allow(&mut self, conn: ConnectionId, now: f64) -> bool {
+        let limit = self.config.message_rate_limit;
+        if limit == 0 {
+            return true;
+        }
         let Some(c) = self.connections.get_mut(&conn) else {
             return false;
         };
-        c.remote_timestamp = timestamp;
-        let event = match Message::decode(message) {
+        let elapsed = (now - c.rate_refill).max(0.0);
+        c.rate_refill = now;
+        c.rate_tokens = (c.rate_tokens + elapsed * limit as f64).min(limit as f64);
+        if c.rate_tokens >= 1.0 {
+            c.rate_tokens -= 1.0;
+            true
+        } else {
+            if let Some(m) = &self.metrics {
+                m.rate_limited.inc();
+            }
+            false
+        }
+    }
+
+    fn dispatch(&mut self, conn: ConnectionId, message: &[u8], timestamp: f64, now: f64) -> bool {
+        {
+            let Some(c) = self.connections.get_mut(&conn) else {
+                return false;
+            };
+            c.remote_timestamp = timestamp;
+        }
+        // The rate guard covers game messages and commands, not Mirror's own protocol.
+        let decoded = Message::decode(message);
+        let rate_limited = matches!(
+            decoded,
+            Ok(Some(Message::Command(_) | Message::EntityState { .. })) | Ok(None)
+        ) && !self.rate_allow(conn, now);
+        if rate_limited {
+            // Drop, do not disconnect: a flood is ignored, a lagging client recovers.
+            let c = self.connections.get_mut(&conn).unwrap();
+            c.last_message_time = now;
+            return true;
+        }
+        let c = self.connections.get_mut(&conn).unwrap();
+        let event = match decoded {
             Ok(Some(Message::Ready | Message::AddPlayer)) if self.scene_loading => {
                 c.last_message_time = now;
                 return true;

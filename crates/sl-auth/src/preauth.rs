@@ -133,6 +133,10 @@ pub struct PreauthConfig {
     pub use_reserved_slots: bool,
     /// `reconnectDelay` of the transport, used by the overload heuristic.
     pub reconnect_delay_ms: i64,
+    /// Most live challenges kept at once (a resource guard the game does not have). The
+    /// per-IP rate limit already caps one address to one challenge per window; 8192 covers
+    /// thousands of distinct addresses joining inside the 8 s challenge window.
+    pub max_challenges: usize,
 }
 
 impl Default for PreauthConfig {
@@ -164,6 +168,7 @@ impl Default for PreauthConfig {
             trusted_proxies: None,
             use_reserved_slots: true,
             reconnect_delay_ms: 1200,
+            max_challenges: 8192,
         }
     }
 }
@@ -665,6 +670,14 @@ impl Preauth {
         }
         if let Some(d) = self.check_ip_rate_limit(from) {
             return Ok(d);
+        }
+        if self.challenges.len() >= self.config.max_challenges {
+            // A challenge flood beyond any legitimate join burst: refuse instead of growing
+            // the map without bound. The sender retries after reconnect_delay.
+            if let Some(m) = &self.metrics {
+                m.preauth_rejected.inc();
+            }
+            return Ok(Decision::Ignore);
         }
 
         let mut rng = rand::thread_rng();
