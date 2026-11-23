@@ -591,6 +591,41 @@ impl Firearms {
         self.instances.remove(&serial);
     }
 
+    /// `Scp127MagazineModule.OnRemoved`: the drop pauses regeneration until `now + pause`.
+    pub fn on_dropped(&mut self, serial: u16, now: f64) {
+        if let Some(f) = self.instances.get_mut(&serial)
+            && let ArchetypeState::Scp127(s) = &mut f.state
+        {
+            s.on_dropped(now);
+        }
+    }
+
+    /// `Scp127MagazineModule.OnAdded` after a pickup: offline regeneration credit.
+    pub fn on_picked_up(&mut self, serial: u16, now: f64) -> Vec<Effect> {
+        let mut out = Vec::new();
+        let Some(f) = self.instances.get_mut(&serial) else {
+            return out;
+        };
+        let Some(tmpl) = self.templates.get(f.item_type) else {
+            return out;
+        };
+        if let (ArchetypeTemplate::Scp127(t), ArchetypeState::Scp127(s)) =
+            (&tmpl.archetype, &mut f.state)
+        {
+            s.on_picked_up(t, now, &mut out);
+        }
+        out
+    }
+
+    /// `Scp127TierManagerModule`: the tier record follows the owning player.
+    pub fn set_scp127_owner(&mut self, serial: u16, net_id: u32) {
+        if let Some(f) = self.instances.get_mut(&serial)
+            && let ArchetypeState::Scp127(s) = &mut f.state
+        {
+            s.set_owner(net_id);
+        }
+    }
+
     /// `Firearm.ApplyAttachmentsCode(code, reValidate: true)`.
     pub fn apply_attachment_code(&mut self, serial: u16, code: u32) -> Option<(i32, u32)> {
         struct EmptyBank;

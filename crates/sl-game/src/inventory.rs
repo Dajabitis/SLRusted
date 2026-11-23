@@ -1258,6 +1258,15 @@ impl Inventories {
         if self.is_armor(item_type) {
             self.dirty_capacity.insert(conn);
         }
+        // `Scp127MagazineModule.OnAdded`: offline regeneration credit, and the tier record
+        // follows the new owner (`Scp127TierManagerModule`).
+        if item_type == item::GUN_SCP127 {
+            let effects = self.firearms.on_picked_up(serial, now);
+            self.push_effects(conn, serial, item_type, effects);
+            if let Some(handle) = players.get(conn) {
+                self.firearms.set_scp127_owner(serial, handle.net_id);
+            }
+        }
         let effects = self.firearms.resync(serial);
         self.push_effects(conn, serial, item_type, effects);
         self.send(conn, players, world, server, now);
@@ -1741,6 +1750,10 @@ impl Inventories {
         }
         let effects = self.holster_effects(conn, serial, item_type);
         self.push_effects(conn, serial, item_type, effects);
+        // `Scp127MagazineModule.OnRemoved`: the drop pauses regeneration.
+        if item_type == item::GUN_SCP127 {
+            self.firearms.on_dropped(serial, now);
+        }
         if self.current(conn).is_some_and(|(s, _)| s == serial) {
             self.set_current(conn, 0, -1, players, world);
         }
@@ -1891,6 +1904,11 @@ impl Inventories {
         } else {
             self.add_item(conn, item_type, AddReason::AdminCommand)
         };
+        if item_type == item::GUN_SCP127
+            && let (Some(serial), Some(handle)) = (result.filter(|s| *s != 0), players.get(conn))
+        {
+            self.firearms.set_scp127_owner(serial, handle.net_id);
+        }
         self.send(conn, players, world, server, now);
         result
     }
@@ -2174,6 +2192,23 @@ impl Inventories {
         self.players.insert(conn, replacement);
         for &t in items {
             self.add_item(conn, t, AddReason::StartingItem);
+        }
+        // `Scp127TierManagerModule`: a starting SCP-127 belongs to this player.
+        if let Some(handle) = players.get(conn) {
+            let serials: Vec<u16> = self
+                .players
+                .get(&conn)
+                .map(|p| {
+                    p.items
+                        .iter()
+                        .filter(|(_, t)| *t == item::GUN_SCP127)
+                        .map(|(s, _)| *s)
+                        .collect()
+                })
+                .unwrap_or_default();
+            for serial in serials {
+                self.firearms.set_scp127_owner(serial, handle.net_id);
+            }
         }
         if old.current != 0 {
             self.set_current(conn, 0, -1, players, world);

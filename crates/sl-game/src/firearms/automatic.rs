@@ -353,6 +353,18 @@ impl State {
         (self.magazine - 1).max(0)
     }
 
+    /// `MagazineModule.ServerModifyAmmo` for SCP-127's regeneration and bonuses.
+    pub(crate) fn add_magazine_ammo(&mut self, amount: i32) {
+        if self.magazine > 0 {
+            self.magazine = (self.magazine_ammo() + amount).max(0) + 1;
+        }
+    }
+
+    /// The magazine sync RPC for an external caller (SCP-127 regeneration).
+    pub(crate) fn magazine_sync_effect(&self, tmpl: &Template, serial: u16) -> Effect {
+        tmpl.magazine_sync(serial, self)
+    }
+
     pub fn chambered(&self) -> i32 {
         self.chambered
     }
