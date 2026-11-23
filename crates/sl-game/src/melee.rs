@@ -44,6 +44,16 @@ impl TolerantCooldown {
         self.next_use = now + duration.max(0.0);
     }
 
+    /// `TolerantAbilityCooldown.Trigger`: ready now sets `now + cooldown`, otherwise the
+    /// cooldown extends the pending `NextUse` (rapid inputs queue, they do not reset).
+    pub fn trigger_tolerant(&mut self, now: f64, duration: f64) {
+        if now >= self.next_use {
+            self.next_use = now + duration.max(0.0);
+        } else {
+            self.next_use += duration.max(0.0);
+        }
+    }
+
     pub fn is_ready(&self, now: f64, tolerance: f64) -> bool {
         now + tolerance.max(0.0) >= self.next_use
     }

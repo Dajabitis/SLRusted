@@ -324,6 +324,12 @@ impl Session {
         } else {
             0.0
         };
+        // `IMovementInputOverride` (the Jailbird charge): computed before the motor borrows.
+        let jailbird_override = self.jailbird_movement_override(conn);
+        let jailbird_forward = self
+            .roles
+            .get(&conn)
+            .map_or([0.0, 0.0, 1.0], |r| self.camera(conn, r).body_forward());
         let (Some(motor), Some(fpc)) = (self.motors.get_mut(&conn), self.fpc.get_mut(&conn)) else {
             return;
         };
@@ -412,7 +418,18 @@ impl Session {
             };
             let mut rise = 0.0;
             if let Some(received) = motor.received {
-                let target = self.waypoints.world(&received);
+                let mut target = self.waypoints.world(&received);
+                // `IMovementInputOverride` (the Jailbird charge): the horizontal input is
+                // replaced by the owner's forward, so the server simulates the charge dash
+                // instead of trusting the client's claimed position.
+                if jailbird_override {
+                    let reach = max_horiz_speed * dt;
+                    target = [
+                        position[0] + jailbird_forward[0] * reach,
+                        target[1],
+                        position[2] + jailbird_forward[2] * reach,
+                    ];
+                }
                 rise = target[1] - position[1];
                 let limit = jump_speed.max(motor.vertical.speed());
                 let step = capsule.step_offset(rise, jump_speed);
