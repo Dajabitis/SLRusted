@@ -1,0 +1,30 @@
+{
+ "items": [
+  {
+   "item_type": 0,
+   "script": "Synthetic.Items.Alpha",
+   "category": 1,
+   "prefab": "Alpha",
+   "fields": {
+    "_weight": 0.5
+   },
+   "pickup": {
+    "asset_id": 444,
+    "prefab": "AlphaPickup"
+   }
+  },
+  {
+   "item_type": 1,
+   "script": "Synthetic.Items.Beta",
+   "category": 2,
+   "prefab": "Beta",
+   "fields": {
+    "_weight": 1.5
+   },
+   "pickup": {
+    "asset_id": 555,
+    "prefab": "BetaPickup"
+   }
+  }
+ ]
+}

@@ -1,0 +1,4 @@
+{
+ "_comment": "Owner-maintained records of features confirmed in the real game client. The audit tool NEVER writes this file and never sets CLIENT_VERIFIED from tests. Keys are coverage element keys (see coverage.json). Add entries only after actually verifying the feature in the client.",
+ "verified": {}
+}

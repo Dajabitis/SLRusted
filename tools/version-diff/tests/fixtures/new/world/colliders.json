@@ -1,0 +1,52 @@
+{
+ "layers": [
+  "Default",
+  "Wall"
+ ],
+ "collision_matrix": [
+  [
+   true,
+   true
+  ],
+  [
+   true,
+   false
+  ]
+ ],
+ "dynamics": {
+  "gravity": -9.81,
+  "fixed_step": 0.02
+ },
+ "meshes": [
+  {
+   "vertices": "AAAA",
+   "indices": "AAAA"
+  }
+ ],
+ "terrains": [],
+ "prefabs": {
+  "room:synthetic.assets:1001": [
+   {
+    "layer": 1,
+    "trigger": false,
+    "matrix": [
+     1,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0
+    ],
+    "path": "RoomA/Wall",
+    "shape": "box"
+   }
+  ]
+ },
+ "failures": 0
+}

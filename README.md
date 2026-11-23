@@ -25,6 +25,8 @@ emulates it.
 | `tools/schema-extract` | C#/Mono.Cecil: game DLLs → `data/schema/schema.json` (messages, ids, SyncVars, RPC hashes, enums) |
 | `tools/asset-extract` | Python/UnityPy: game assets → `data/world/`. This includes network templates in `identities.json`, item templates in `items.json`, and Facility geometry, pickup shapes, rigid-body settings and the layer collision matrix in `colliders.json`. The `colliders` target refreshes the matching `mapgen.json` as well. |
 | `tools/oracle-plugin` | LabApi plugin for the **official** server: dumps generated maps and the item templates for differential tests |
+| `tools/protocol-audit` | Python: static coverage table of the workspace against the extracted schema/world data (`scan`/`report`/`compare`/`check`); see [protocol coverage](docs/protocol-coverage.md) |
+| `tools/version-diff` | Python: structural diff of two extracted exports with severity and impact hints, plus the reproducible game-update workflow (`update.py`); see [version upgrade workflow](docs/version-upgrade-workflow.md) |
 | `tools/litenet-harness` | Runs pieces of the game's own code (LiteNetLib, cryptography, NetDataWriter, Mirror serialization) as references for `litenet`, `sl-crypto`, `sl-auth` and `mirror-proto` |
 | `tools/random-vectors` | Generates `System.Random` reference vectors from the real .NET runtime |
 
@@ -544,6 +546,32 @@ Tests that need locally generated data are skipped when it is absent:
   Mirror's own messages, SyncVar and `SyncList` state, component safety bytes) byte for byte with the game's Mirror.dll (`tests/fixtures/mirror_vectors.json`).
 
 Print the layout for a seed: `cargo run -p sl-mapgen --example layout -- <seed>`.
+
+### Protocol audit and version diff (Python)
+
+```sh
+# coverage table of the current code against the locally extracted data
+python -I tools/protocol-audit/audit.py scan --data data --out data/audit/coverage.json
+python -I tools/protocol-audit/audit.py report --coverage data/audit/coverage.json --markdown docs/protocol-coverage.md
+python -I tools/protocol-audit/audit.py check --coverage data/audit/coverage.json --baseline tools/protocol-audit/baseline.json
+
+# diff two extracted exports (exit 1 = breaking protocol changes)
+python -I tools/version-diff/diff.py data data/exports/new
+
+# whole update pipeline from an installed game build (extract, hash, diff, report)
+python -I tools/version-diff/update.py --game "<SCP SL Dedicated Server dir>"
+python -I tools/version-diff/update.py --self-test   # synthetic fixtures, no game needed
+
+# their test suites
+python -I tools/protocol-audit/tests/test_audit.py
+python -I tools/version-diff/tests/test_diff.py
+python -I tools/version-diff/tests/test_cli.py
+```
+
+Statuses are static-analysis evidence; CLIENT_VERIFIED comes only from the owner-maintained
+`tools/protocol-audit/client_verified.json`. See
+[protocol-audit limitations](docs/protocol-audit-limitations.md) and the
+[version upgrade workflow](docs/version-upgrade-workflow.md).
 
 ## Facility event settings
 
