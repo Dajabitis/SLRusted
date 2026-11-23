@@ -11,7 +11,7 @@ use sl_net::{ConnectionId, MirrorServer};
 use sl_proto::{ObjectTemplate, Templates};
 
 use crate::fpc::write_player_id;
-use crate::geometry::{add, multiply, scale, yaw_rotation};
+use crate::geometry::{add, multiply, scale, sub, yaw_rotation};
 use crate::objects::instantiate;
 use crate::roles::{is_human, role};
 use crate::spawnpoints::{HumanRoleData, RagdollPrefabData, base_role};
@@ -26,6 +26,7 @@ const FIREARM_DAMAGE_HANDLER: u8 = 1;
 const WARHEAD_DAMAGE_HANDLER: u8 = 2;
 const UNIVERSAL_DAMAGE_HANDLER: u8 = 3;
 const SCP_DAMAGE_HANDLER: u8 = 4;
+const SCP096_DAMAGE_HANDLER: u8 = 5;
 const SCP049_DAMAGE_HANDLER: u8 = 6;
 const MICRO_HID_DAMAGE_HANDLER: u8 = 7;
 const EXPLOSION_DAMAGE_HANDLER: u8 = 9;
@@ -68,6 +69,14 @@ pub mod scp049_attack {
     pub const SCP049_2: u8 = 2;
 }
 
+/// `Scp096DamageHandler.AttackType`.
+pub mod scp096_attack {
+    pub const GATE_KILL: u8 = 0;
+    pub const SLAP_LEFT: u8 = 1;
+    pub const SLAP_RIGHT: u8 = 2;
+    pub const CHARGE: u8 = 3;
+}
+
 /// `MicroHidFiringMode`.
 pub mod micro_hid_firing_mode {
     pub const PRIMARY_FIRE: u8 = 0;
@@ -88,6 +97,7 @@ pub mod translation {
     pub const MICRO_HID: u8 = 12;
     pub const EXPLOSION: u8 = 14;
     pub const SCP173: u8 = 16;
+    pub const SCP096: u8 = 15;
     pub const BULLET_WOUNDS: u8 = 19;
     pub const HYPOTHERMIA: u8 = 23;
     pub const SCP127_BULLETS: u8 = 30;
@@ -143,6 +153,8 @@ pub enum Kind {
     Scp { translation: u8 },
     /// `Scp049DamageHandler` with its `AttackType`.
     Scp049 { attack_type: u8 },
+    /// `Scp096DamageHandler` with its `AttackType` (the ragdoll velocity is set by the attack).
+    Scp096 { attack_type: u8 },
     /// `ExplosionDamageHandler`.
     Explosion { force: [f32; 3], explosion_type: u8 },
     /// `FirearmDamageHandler`.
@@ -225,6 +237,15 @@ impl DamageHandler {
         }
     }
 
+    /// `new Scp096DamageHandler(role, damage, attackType)`.
+    pub fn scp096(attacker: Attacker, damage: f32, attack_type: u8) -> Self {
+        Self {
+            attacker: Some(attacker),
+            damage,
+            kind: Kind::Scp096 { attack_type },
+        }
+    }
+
     /// `new UniversalDamageHandler(damage, translation)`.
     pub fn universal(damage: f32, translation: u8) -> Self {
         Self {
@@ -286,6 +307,43 @@ impl DamageHandler {
         }
     }
 
+    /// `Scp096DamageHandler.ApplyDamage` sets the ragdoll's start velocity by attack type.
+    /// `attacker_forward`/`attacker_right` are the attacker's camera directions.
+    pub fn scp096_velocity(
+        &self,
+        victim_position: [f32; 3],
+        attacker_position: [f32; 3],
+        attacker_forward: [f32; 3],
+        attacker_right: [f32; 3],
+        random: f32,
+    ) -> Option<[f32; 3]> {
+        let Kind::Scp096 { attack_type } = self.kind else {
+            return None;
+        };
+        let normalized = crate::geometry::normalized(sub(victim_position, attacker_position));
+        Some(match attack_type {
+            scp096_attack::CHARGE => {
+                let mut v = scale(normalized, 8.0);
+                v[1] = 3.5;
+                v
+            }
+            scp096_attack::SLAP_LEFT | scp096_attack::SLAP_RIGHT => {
+                let mut right = attacker_right;
+                if attack_type == scp096_attack::SLAP_LEFT {
+                    right = scale(right, -1.0);
+                }
+                let v = add(add(right, attacker_forward), [0.0, 1.0, 0.0]);
+                scale(v, (random + 1.5) * 3.0)
+            }
+            scp096_attack::GATE_KILL => {
+                let mut v = scale(normalized, 2.0);
+                v[1] = -10.0;
+                v
+            }
+            _ => return None,
+        })
+    }
+
     /// `WriteDamageHandler`: the id, then `StandardDamageHandler` (the victim's velocity in
     /// cm/s), `AttackerDamageHandler` (the attacker) and the handler's own data.
     /// Note `CustomReasonFirearmDamageHandler.WriteAdditionalData` writes its `translation` byte
@@ -295,6 +353,7 @@ impl DamageHandler {
             Kind::Warhead => WARHEAD_DAMAGE_HANDLER,
             Kind::Universal { .. } => UNIVERSAL_DAMAGE_HANDLER,
             Kind::Scp { .. } => SCP_DAMAGE_HANDLER,
+            Kind::Scp096 { .. } => SCP096_DAMAGE_HANDLER,
             Kind::Scp049 { .. } => SCP049_DAMAGE_HANDLER,
             Kind::Firearm { .. } => FIREARM_DAMAGE_HANDLER,
             Kind::CustomReasonFirearm { .. } => CUSTOM_REASON_FIREARM_DAMAGE_HANDLER,
@@ -359,6 +418,12 @@ impl DamageHandler {
             // Scp049DamageHandler.WriteAdditionalData: no translation, just the attack type.
             Kind::Scp049 { attack_type } => {
                 w.write_u8(*attack_type);
+            }
+            // Scp096DamageHandler does not override WriteAdditionalData: the base
+            // ScpDamageHandler writes its translation id (0 for the attack constructors);
+            // the attack type is not serialized.
+            Kind::Scp096 { .. } => {
+                w.write_u8(0);
             }
             Kind::MicroHid {
                 firing_mode,

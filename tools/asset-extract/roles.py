@@ -297,6 +297,43 @@ def _subroutines(ex, obj, ref) -> list[dict]:
     return out
 
 
+def _head_point(ex, fpc, movement) -> list[float] | None:
+    """`Scp096CharacterModel.Head` (the Face Target transform) in the model root's space, with
+    the root's scale: the point `Scp096TargetsTracker.IsObservedBy` checks the face against."""
+    model_ref = (movement or {}).get("CharacterModelTemplate")
+    if not model_ref or not model_ref.get("m_PathID"):
+        return None
+    go = ex.pptr(fpc, model_ref).deref().read()
+    model = None
+    for comp in go.m_Component:
+        r = comp.component.deref()
+        if r.type.name == "MonoBehaviour" and ex.script_name(r).endswith("Scp096CharacterModel"):
+            model = r
+            break
+    if model is None:
+        return None
+    script = ex.script_name(model)
+    tree = ex.typetree(model, script) or {}
+    head_ref = tree.get("<Head>k__BackingField")
+    if not head_ref or not head_ref.get("m_PathID"):
+        return None
+    head = ex.pptr(model, head_ref).deref().read()
+    root_t = _transform(go)
+    if root_t is None:
+        return None
+    root_id = root_t.object_reader.path_id
+    m = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+    t = head
+    while t is not None and t.object_reader.path_id != root_id:
+        m = _mul(_trs(t), m)
+        father = t.m_Father
+        t = father.read() if father and father.m_PathID else None
+    s = root_t.m_LocalScale
+    rs = [[s.x, 0, 0, 0], [0, s.y, 0, 0], [0, 0, s.z, 0], [0, 0, 0, 1]]
+    m = _mul(rs, m)
+    return [m[0][3], m[1][3], m[2][3]]
+
+
 def extract_roles(ex, files: list[str]) -> list[dict]:
     roles = []
     env = ex.load(*files)
@@ -326,6 +363,13 @@ def extract_roles(ex, files: list[str]) -> list[dict]:
             entry["armor_efficacy"] = tree.get("_armorEfficacy")
             entry["hume_shield"] = _hume_shield(ex, obj, tree.get("<HumeShieldModule>k__BackingField"))
             entry["subroutines"] = _subroutines(ex, obj, tree.get("<SubroutineModule>k__BackingField"))
+            fpc_ref = tree.get("<FpcModule>k__BackingField")
+            if fpc_ref and fpc_ref.get("m_PathID"):
+                fpc = ex.pptr(obj, fpc_ref).deref()
+                fpc_tree = ex.typetree(fpc, ex.script_name(fpc)) or {}
+                head = _head_point(ex, fpc, fpc_tree)
+                if head is not None:
+                    entry["head_point"] = head
         roles.append(entry)
     roles.sort(key=lambda r: (r["role"], r["object"]))
     return roles

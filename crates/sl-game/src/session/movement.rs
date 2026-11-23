@@ -288,6 +288,9 @@ impl Session {
         let scp049_sense = self.scp049.get(&conn).is_some_and(|s| s.sense_active());
         // `ZombieMovementModule`: the bloodlust-adjusted speed.
         let zombie_speed = self.scp0492.get(&conn).map(|s| s.speed());
+        // `Scp096MovementModule`: the rage/charge speed.
+        let scp096_speed = self.scp096.get(&conn).map(|s| s.speed());
+        let scp096_locked = self.scp096.get(&conn).is_some_and(|s| s.movement_locked());
         // `RagdollAbilityBase.LockMovement`: resurrecting locks SCP-049 in place, consuming
         // locks SCP-049-2 (`FpcMotor.DesiredMove`'s movementLocked branch).
         let movement_locked = self
@@ -297,7 +300,8 @@ impl Session {
             || self
                 .scp0492
                 .get(&conn)
-                .is_some_and(|s| s.consume_in_progress());
+                .is_some_and(|s| s.consume_in_progress())
+            || scp096_locked;
         let lock_grace = if movement_locked {
             match self.motors.get_mut(&conn) {
                 Some(motor) => {
@@ -404,6 +408,8 @@ impl Session {
             speeds.sprint
         } else if role == crate::roles::role::SCP_049_2 {
             zombie_speed.unwrap_or(role_speed)
+        } else if role == crate::roles::role::SCP_096 {
+            scp096_speed.unwrap_or(role_speed)
         } else {
             role_speed
         };

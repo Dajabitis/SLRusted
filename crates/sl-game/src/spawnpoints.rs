@@ -66,6 +66,9 @@ pub struct HumanRoleData {
     /// `HumanRole._roleColor` (`PlayerRoleBase.RoleColor`), RGBA floats.
     #[serde(default)]
     pub role_color: Option<[f32; 4]>,
+    /// `Scp096CharacterModel.Head` in the model root's space (the face point).
+    #[serde(default)]
+    pub head_point: Option<[f32; 3]>,
 }
 
 /// A `FirstPersonMovementModule` and its `CharacterControllerSettingsPreset`.
@@ -486,6 +489,7 @@ pub struct RoleSpawnpoints {
     stats: HashMap<i32, RoleStats>,
     shields: HashMap<i32, HumeShieldData>,
     models: HashMap<i32, std::sync::Arc<crate::hitboxes::ModelHitboxes>>,
+    heads: HashMap<i32, [f32; 3]>,
 }
 
 impl RoleSpawnpoints {
@@ -495,6 +499,7 @@ impl RoleSpawnpoints {
         let mut stats = HashMap::new();
         let mut models = HashMap::new();
         let mut shields = HashMap::new();
+        let mut heads = HashMap::new();
         for r in roles.iter().filter(|r| {
             r.active && !r.object.contains("Halloween") && !r.object.contains("Christmas")
         }) {
@@ -553,6 +558,9 @@ impl RoleSpawnpoints {
             if let Some(h) = &r.spawnpoint_handler {
                 handlers.insert(r.role, SpawnpointHandler::new(h, facility, rng));
             }
+            if let Some(head) = r.head_point {
+                heads.insert(r.role, head);
+            }
         }
         Self {
             handlers,
@@ -560,12 +568,18 @@ impl RoleSpawnpoints {
             stats,
             shields,
             models,
+            heads,
         }
     }
 
     /// The role's model hitboxes, when extracted.
     pub fn model(&self, role: i32) -> Option<&crate::hitboxes::ModelHitboxes> {
         self.models.get(&role).map(|m| m.as_ref())
+    }
+
+    /// `Scp096CharacterModel.Head` in the model root's space, when extracted.
+    pub fn head_point(&self, role: i32) -> Option<[f32; 3]> {
+        self.heads.get(&role).copied()
     }
 
     /// `IHealthbarRole.MaxHealth` and the hume shield of a role; `None` for roles without a
