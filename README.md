@@ -453,12 +453,12 @@ is the only way into the panel, and it also sets up the player's encrypted chann
 Under LocalAdmin the server talks the TcpConsole protocol (`-console<port>`, `-port<port>`,
 `-heartbeat`, `-appdatapath`), so `LocalAdmin.exe` can start it in place of `SCPSL.exe`.
 
-Not yet: effects, destroying and
-repairing doors, lockdown, elevators, `raconfig`, dummies, and SCP-079 control of toy cameras,
-`rcon`, `wave list/set/pause/debug` and
-forced wave spawns, the Query server (protocol in `sl-console`, not wired to commands), global
-badges and bans, config sharing, and the game's `config_gameplay.txt` (settings are in
-`slrusted.toml`).
+Not yet: `elevator`, `setconfig` (`raconfig`), `reloadconfig`, `remoteconsole` (`rcon`),
+`dummies`, `redirect`, `rids`, `visualizecolliders`, `audiopooldebug`, `line`,
+`friendlyfiredetector`, `externallookup`, `wave list/set/pause/debug`, the commands that need
+SCP-079, SCP-3114 or SCP-096/173, live log subscriptions, SCP-079 control of toy cameras, the
+Query server (protocol in `sl-console`, not wired to commands), global badges and bans, config
+sharing, and the game's `config_gameplay.txt` (settings are in `slrusted.toml`).
 
 ## Oracle plugin
 

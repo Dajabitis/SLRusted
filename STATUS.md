@@ -371,7 +371,7 @@ Remote Admin работает: панель клиента открываетс�
 - [x] `enkey` (скрытая): ключи шифрования игроков, четыре права, выключена без `authentication.enable_crypto_debug` (по умолчанию false, как `enable_crypto_debug`).
 - [x] `setname` (`setnickname`/`setnick`), `name` (`nickname`/`nick`) и `custominfo` (`customi`/`cinfo`): десятичное имя хранится в `NicknameSync._displayName` и уходит SyncVar'ом, `CombinedName` повторяет `UpdateCustomName` (санитизация `Misc.SanitizeRichText`, обрезка до 48 UTF-16, маркер `<color=#855439>*</color>`), `custominfo` пишет `_customPlayerInfoString`, права `PlayersManagement`.
 - [x] `scalechange` (`changescale`): масштаб `FpcScaleController` через `SyncedScaleMessages.ScaleMessage` всем готовым клиентам и повторно на входе, масштабирование капсулы, камеры, хитбоксов и raycast'ов; без проверки прав, как в оригинале.
-- [ ] Остальные RA-команды: эффекты, destroy/repair/lockdown дверей, лифты, raconfig, intercom text/mute, dummies, `rcon`, `executeas`-смежные и т.д. Аудит всех команд 14.2.9 — `docs/remote-admin-audit.md`.
+- [ ] Остальные RA-команды: `elevator`, `setconfig`, `reloadconfig`, `remoteconsole` (`rcon`), `dummies`, `redirect`, `rids`, `visualizecolliders`, `audiopooldebug`, `line`, `friendlyfiredetector` и `externallookup`. Полный список и зависимости — `docs/remote-admin-audit.md`.
 - [ ] Полная интеграция глобальных банов, глобальных бейджей и остальных Central Server флагов.
 - [ ] Регистрация, heartbeat, verification и прочие требуемые клиентские вызовы настоящего Central Server.
 - [ ] Query server: протокол готов в `sl-console`, но к выполнению команд не подключён.

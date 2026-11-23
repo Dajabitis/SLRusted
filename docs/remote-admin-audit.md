@@ -46,7 +46,7 @@ Permission names are `PlayerPermissions` flags (`sl_admin::permissions::perm`). 
 |---|---|---|---|---|---|---|
 | 1 | QueryCommand | query | – | ServerConsoleCommands | RA+console | Blocked (Query server is agent #10) |
 | 2 | CassieClear | clearcassie | cassieclear | Announcer | RA+console | Ported; queue clear added |
-| 3 | AudioPoolDebug | audiopooldebug | audiopoolingdebug | none | RA+console+client | Added (empty server pool report) |
+| 3 | AudioPoolDebug | audiopooldebug | audiopoolingdebug | none | RA+console+client | Missing |
 | 4 | BuildInfoCommand | buildinfo | v, ver, version | none | RA+console | Ported |
 | 5 | ConfigCommand | config | cfg | per-subcommand | RA+console | Ported (reload); path/value/open added |
 | 6 | ContactCommand | contact | – | RA access | RA+client | Ported |
@@ -61,10 +61,10 @@ Permission names are `PlayerPermissions` flags (`sl_admin::permissions::perm`). 
 | 15 | PermCommand | perm | – | none | RA+console | Ported |
 | 16 | PlayersCommand | players | pl, list | PlayerSensitiveDataAccess | RA+console | Ported; dummies excluded |
 | 17 | QuitCommand | quit | exit, stop | ServerConsoleCommands (+`-y` for players) | RA+console | Ported |
-| 18 | RedirectCommand | redirect | rstop, rexit, rquit | ServerConsoleCommands | RA+console | Added |
+| 18 | RedirectCommand | redirect | rstop, rexit, rquit | ServerConsoleCommands | RA+console | Missing |
 | 19 | RefreshCommandsCommand | refreshcommands | – | ServerConsoleCommands | RA+console | Ported |
 | 20 | RestartNextRoundCommand | restartnextround | rnr | ServerConsoleCommands | RA+console | Ported |
-| 21 | RidListCommand | ridlist | rids | none | RA+console | Added |
+| 21 | RidListCommand | ridlist | rids | none | RA+console | Missing |
 | 22 | ShowTagCommand | showtag | tag, stag, st, sh | in-game | RA+client | Ported |
 | 23 | SoftRestartCommand | softrestart | srestart, sr | ServerConsoleCommands | RA+console | Ported |
 | 24 | Shared.SrvCfgCommand | srvcfg | – | none (extended view needs ServerConsoleCommands/ServerConfigs) | RA+client | Ported |
@@ -92,12 +92,12 @@ Permission names are `PlayerPermissions` flags (`sl_admin::permissions::perm`). 
 | 46 | DisarmCommand | disarm | da | PlayersManagement | RA | Added |
 | 47 | DisplayNameCommand | name | nickname, nick | PlayersManagement | RA | Added |
 | 48 | EffectCommand | effect | pfx | Effects | RA | Ported; AllowEnabling gate added |
-| 49 | ElevatorCommand | elevator | lift, elev, el, lt | per-subcommand | RA | Added (list/lock/send/unlock/teleport) |
+| 49 | ElevatorCommand | elevator | lift, elev, el, lt | per-subcommand | RA | Missing |
 | 50 | ExecuteAsCommand | executeas | runas | ExecuteAs | RA | Ported; security tests added |
-| 51 | ExternalLookupCommand | externallookup | – | any of 8 view/manage perms, in-game | RA (hidden) | Added (disabled/urlonly; fullauth blocked) |
+| 51 | ExternalLookupCommand | externallookup | – | any of 8 view/manage perms, in-game | RA (hidden) | Missing (fullauth blocked) |
 | 52 | ForceAttachmentsCommand | forceattachments | forceatt | PlayersManagement, in-game | RA | Ported |
 | 53 | ForceRoleCommand | forcerole | fc, fr, forceclass | Forceclass* / Overwatch | RA | Ported |
-| 54 | FriendlyFireDetectorCommand | friendlyfiredetector | tk, tkd, teamkilldetector, ffd | PlayersManagement | RA | Added (status/pause/unpause; per-player stats blocked) |
+| 54 | FriendlyFireDetectorCommand | friendlyfiredetector | tk, tkd, teamkilldetector, ffd | PlayersManagement | RA | Missing |
 | 55 | GiveLoadoutCommand | giveloadout | sendloadout, giveinventory, grantloadout | GivingItems, round started | RA | Added |
 | 56 | GodCommand | god | – | PlayersManagement | RA | Ported |
 | 57 | GotoCommand | goto | – | PlayersManagement, in-game alive | RA | Ported |
@@ -117,10 +117,10 @@ Permission names are `PlayerPermissions` flags (`sl_admin::permissions::perm`). 
 | 71 | PermissionsManagementCommand | permissionsmanagement | pm | PermissionsManagement | RA | Ported |
 | 72 | PingCommand | ping | – | none (self) / PlayersManagement (other) | RA | Ported |
 | 73 | PocketDimensionDebug | pddebug | 106debug | RoundEvents | RA | Ported |
-| 74 | RAConfigCommand | setconfig | sc | ServerConfigs | RA | Added |
-| 75 | RconCommand | remoteconsole | remoteconsole, rcon, sudo | ServerConsoleCommands | RA | Added |
+| 74 | RAConfigCommand | setconfig | sc | ServerConfigs | RA | Missing |
+| 75 | RconCommand | remoteconsole | remoteconsole, rcon, sudo | ServerConsoleCommands | RA | Missing |
 | 76 | ReleaseCommand | release | free | PlayersManagement | RA | Added |
-| 77 | ReloadConfigCommand | reloadconfig | rc | ServerConfigs | RA | Added |
+| 77 | ReloadConfigCommand | reloadconfig | rc | ServerConfigs | RA | Missing |
 | 78 | WaveCommand | wave | wv | RespawnEvents | RA | Ported (spawn); list/set/forcepause/debug added |
 | 79 | RoomTPCommand | roomtp | rtp, ridtp | PlayersManagement, in-game | RA | Ported |
 | 80 | RoundLockCommand | roundlock | rl, rlock | RoundEvents | RA | Ported |
@@ -140,7 +140,7 @@ Permission names are `PlayerPermissions` flags (`sl_admin::permissions::perm`). 
 | 94 | StareCommand | stare | – | any of ForceclassSelf, ForceclassWithoutRestrictions, in-game | RA | Blocked (SCP-173/049-2/096 subroutines, agents #6/#8) |
 | 95 | StateCommand | 096state | state096, state | any of ForceclassSelf, ForceclassWithoutRestrictions, in-game | RA | Blocked (SCP-096, agent #6) |
 | 96 | VersionCommand | version | – | none | RA | Skipped (shadowed by `buildinfo` alias `version`) |
-| 97 | VisualizeCollidersCommand | visualizecolliders | visualisecolliders, viscols | FacilityManagement, in-game alive | RA | Added |
+| 97 | VisualizeCollidersCommand | visualizecolliders | visualisecolliders, viscols | FacilityManagement, in-game alive | RA | Missing |
 | 98 | WikiCommand | wiki | – | none | RA | Ported |
 | 99 | WarheadCommand | warhead | wh | WarheadEvents | RA | Ported |
 | 100 | StripdownCommand | stripdown | – | PermissionsManagement | RA+console | Blocked (reflection over live Unity objects) |
@@ -154,7 +154,7 @@ Permission names are `PlayerPermissions` flags (`sl_admin::permissions::perm`). 
 | 108 | ForceEquipCommand | forceequip | fequip, forceeq | GivingItems | RA | Ported |
 | 109 | GiveCommand | give | – | GivingItems | RA | Ported |
 | 110 | RemoveItemCommand | removeitem | – | GivingItems | RA | Ported |
-| 111 | DummiesCommand | dummies | dummy | FacilityManagement | RA | Added (spawn/destroy/follow/action) |
+| 111 | DummiesCommand | dummies | dummy | FacilityManagement | RA | Missing |
 | 112 | CloseDoorCommand | close | closedoor, c | FacilityManagement | RA | Ported; IgnoreRemoteAdmin filter added |
 | 113 | DestroyDoorCommand | destroy | destroydoor | FacilityManagement | RA | Ported; filter added |
 | 114 | DoorsListCommand | doorslist | doors, dl | FacilityManagement | RA | Ported |
@@ -170,7 +170,7 @@ Permission names are `PlayerPermissions` flags (`sl_admin::permissions::perm`). 
 | 124 | BroadcastCommand | broadcast | bc, alert | Broadcasting | RA | Ported |
 | 125 | ClearBroadcastCommand | clearbroadcasts | cl, clearbc, bcclear, clearalert, alertclear | Broadcasting | RA | Ported |
 | 126 | PlayerBroadcastCommand | playerbroadcast | pbc | Broadcasting | RA | Ported |
-| 127 | LineCommand | line | debugline, drawline, drawableline, lines | per-subcommand | RA+console | Added |
+| 127 | LineCommand | line | debugline, drawline, drawableline, lines | per-subcommand | RA+console | Missing |
 | 128 | PocketDimensionCommand | pocketdimension | pocketdim, shadowrealm, pd | PlayersManagement, in-game, round started | RA | Ported |
 | 129 | Console.RoundRestartCommand | roundrestart | rr, restart | RoundEvents | RA+console | Ported |
 | 130 | GiftCommand | gift | addgift | GivingItems | RA | Skipped (Christmas/SCP-2536 seasonal) |
