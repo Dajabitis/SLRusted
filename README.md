@@ -405,7 +405,7 @@ Remote Admin commands: `ban`, `offlineban` (`oban`), `unban`, `mute`, `unmute`, 
 `group info/grant/revoke/setcolor/settag/enablecover/disablecover`), `forcerole` (`fc`,
 `forceclass`), `give`, `strip`, `heal`, `hp`, `kill`, `god`, `noclip`, `bypass`, `overwatch`,
 `setspectatable` (`setspectvis`, `hidespectator`, `hidespec`),
-`bring`, `goto`, `disarm` (`da`), `release` (`free`), `giveloadout` (`sendloadout`, `giveinventory`, `grantloadout`), `customkeycard` (`ckeycard`), `roundlock`, `lobbylock`, `roundtime`, `forcestart`, `roundrestart`,
+`bring`, `goto`, `disarm` (`da`), `release` (`free`), `giveloadout` (`sendloadout`, `giveinventory`, `grantloadout`), `customkeycard` (`ckeycard`), `setname` (`setnickname`, `setnick`), `name` (`nickname`, `nick`), `custominfo` (`customi`, `cinfo`), `scalechange` (`changescale`), `roundlock`, `lobbylock`, `roundtime`, `forcestart`, `roundrestart`,
 `warhead` (`detonate`, `cancel`, `instant`, `settime`, `lock`, `enable`, `disable`, `status`),
 `SERVER_EVENT`, `decontamination` (`force`, `enable`, `disable`, `status`), `overcharge`
 (`flicker`, `blackout`), `danger`, `forceattachments` (`forceatt`), `intercom-reset`,
