@@ -41,6 +41,16 @@ pub fn commands() -> Vec<Entry> {
             .usage(&["%player%", "%role%"]),
         ),
         Entry::new(
+            "CustomKeycardCommand",
+            CommandDef::new(
+                "customkeycard",
+                "Give player(s) a custom keycard.",
+                custom_keycard,
+            )
+            .aliases(&["ckeycard"])
+            .usage(&["%player%", "KeycardType"]),
+        ),
+        Entry::new(
             "AddCandyCommand",
             CommandDef::new("addcandy", "Adds specific candies to player(s) bags.", add_candy)
                 .aliases(&["candy", "trickortreat"])
@@ -683,6 +693,160 @@ fn give_loadout(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
             if count == 1 { "" } else { "s" }
         ),
     )
+}
+
+/// `CustomKeycardCommand`: a customizable keycard whose details are parsed from the
+/// arguments after the keycard type, in prefab Details order.
+fn custom_keycard(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::GIVING_ITEMS) {
+        return (false, e);
+    }
+    if args.is_empty() {
+        return (
+            false,
+            "Please provide players to give the keycard to.".to_owned(),
+        );
+    }
+    // TryParseKeycard: an ItemType name that is a customizable KeycardItem.
+    let customizable = |ctx: &Ctx, item_type: i32| {
+        ctx.session
+            .inventories()
+            .and_then(|inv| inv.keycard_details(item_type))
+            .is_some_and(|details| details.iter().any(|d| d.ends_with("CustomPermsDetail")))
+    };
+    let keycard = args
+        .get(1)
+        .and_then(|a| ctx.schema.enum_value("ItemType", a))
+        .map(|v| v as i32)
+        .filter(|&t| customizable(ctx, t));
+    let Some(item_type) = keycard else {
+        // The available customizable keycards, in ItemType order.
+        let mut response =
+            String::from("Please choose one of the following options as your second argument:");
+        let mut types: Vec<i32> = ctx
+            .session
+            .inventories()
+            .map(|inv| {
+                inv.keycard_types()
+                    .into_iter()
+                    .filter(|&t| customizable(ctx, t))
+                    .collect()
+            })
+            .unwrap_or_default();
+        types.sort_unstable();
+        for t in types {
+            if let Some(name) = ctx.schema.enum_name("ItemType", i64::from(t)) {
+                response.push(' ');
+                response.push_str(name);
+            }
+        }
+        response.push('.');
+        return (false, response);
+    };
+    let t = targets::process(ctx, args, 0, false);
+    let rest: Vec<String> = t.rest.unwrap_or_default();
+    let details: Vec<String> = ctx
+        .session
+        .inventories()
+        .and_then(|inv| inv.keycard_details(item_type))
+        .unwrap_or_default()
+        .to_vec();
+    let specs: Vec<_> = details
+        .iter()
+        .filter_map(|d| crate::keycards::detail_spec(d.rsplit('.').next().unwrap_or(d)))
+        .collect();
+    // The usage lines of every customizable detail.
+    let mut required = String::new();
+    let mut total = 0;
+    for spec in &specs {
+        for u in spec.usage {
+            required.push_str("\n- ");
+            required.push_str(u);
+            total += 1;
+        }
+    }
+    // The C# bounds check is `newargs.Length + 1 < num` (one short is tolerated; the parse
+    // then throws at the missing argument).
+    if rest.len() + 1 < total {
+        let name = ctx
+            .schema
+            .enum_name("ItemType", i64::from(item_type))
+            .unwrap_or("?");
+        return (false, format!("{name} requires: {required}"));
+    }
+    let mut options = crate::keycards::CardOptions::default();
+    let mut offset = 0;
+    for spec in &specs {
+        let count = spec.usage.len();
+        // newargs[num2 + 1 ..]: the first detail argument is rest[1].
+        let slice: Vec<&str> = rest
+            .iter()
+            .skip(offset + 1)
+            .take(count)
+            .map(String::as_str)
+            .collect();
+        if slice.len() < count {
+            return (
+                false,
+                format!(
+                    "Arguments failed to parse at: {}.\nIndex was outside the bounds of the array.",
+                    spec.name
+                ),
+            );
+        }
+        if let Err(e) = crate::keycards::parse_detail_arguments(spec.name, &slice, &mut options) {
+            return (
+                false,
+                format!("Arguments failed to parse at: {}.\n{e}", spec.name),
+            );
+        }
+        offset += count;
+    }
+    let (mut failures, mut done) = (0, 0);
+    let mut last = String::new();
+    for target in t.players {
+        let name = ctx
+            .schema
+            .enum_name("ItemType", i64::from(item_type))
+            .unwrap_or("?")
+            .to_owned();
+        let result = ctx.session.inventories_mut().and_then(|inv| {
+            inv.give_card(
+                target,
+                item_type,
+                &options,
+                ctx.players,
+                ctx.world,
+                ctx.server,
+                ctx.now,
+            )
+            .ok()
+        });
+        match result {
+            Some(_) => {
+                let text = format!(
+                    "{} created {name} and gave it to {}.",
+                    ctx.log_name(sender),
+                    ctx.logged_name(target)
+                );
+                game_changing(ctx, &text);
+                done += 1;
+            }
+            None => {
+                failures += 1;
+                last =
+                    format!("Could not add {name}. Inventory is full or the item is not defined.");
+            }
+        }
+    }
+    if failures == 0 {
+        (true, affected(done))
+    } else {
+        (
+            true,
+            format!("Failed to execute the command! Failures: {failures}\nLast error log:\n{last}"),
+        )
+    }
 }
 
 /// `AddCandyCommand`, with the release build's normal candy kinds.

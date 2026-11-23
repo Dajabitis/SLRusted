@@ -100,6 +100,10 @@ pub mod item {
     pub const SCP1344: i32 = 55;
     pub const SURFACE_ACCESS_PASS: i32 = 61;
     pub const GUN_SCP127: i32 = 62;
+    pub const KEYCARD_CUSTOM_TASK_FORCE: i32 = 63;
+    pub const KEYCARD_CUSTOM_SITE02: i32 = 64;
+    pub const KEYCARD_CUSTOM_MANAGEMENT: i32 = 65;
+    pub const KEYCARD_CUSTOM_METAL_CASE: i32 = 66;
     pub const SCP1509: i32 = 68;
     pub const SCP021J: i32 = 69;
 }
@@ -1647,6 +1651,16 @@ impl Inventories {
             )?;
         }
         Ok(())
+    }
+
+    /// `KeycardItem.Details` of a keycard, in prefab order (`None` for other items).
+    pub fn keycard_details(&self, item_type: i32) -> Option<&[String]> {
+        self.data.keycard_details.get(&item_type).map(Vec::as_slice)
+    }
+
+    /// Every keycard item type (`InventoryItemLoader.AvailableItems` filtered to keycards).
+    pub fn keycard_types(&self) -> Vec<i32> {
+        self.data.keycard_details.keys().copied().collect()
     }
 
     fn validate_card_options(
