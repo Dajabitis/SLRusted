@@ -323,7 +323,10 @@ and `Filmmaker`.
 The primary NTF and Chaos waves and their miniwaves use spectator eligibility, faction influence, tokens and
 countdowns. NTF gets a shared callsign. `/wave spawn <ntf|chaos|NtfMini|ChaosMini>` exercises the same animation and spawn path, requiring an available token.
 Primary waves and miniwaves send their CASSIE lines and translated subtitles. The seasonal
-Christmas NTF announcement is not implemented. Kill, damage, escape, generator and ordinary
+Christmas NTF announcement is not implemented. The holiday objects are opt-in through
+`gameplay.active_holiday`: SCP-956 hunts candy carriers and scatters candy when it kills,
+SCP-559 is a cake that regenerates until SCP-500 or a role change, and SCP-2536 teleports
+around the map and hands out the 25 gifts in urgency order. A stock round never spawns them. Kill, damage, escape, generator and ordinary
 SCP-item pickup objectives send the native completion feed; repeated collection of the same
 serial cannot farm rewards. Unsupported item mechanics and SCP-914 upgrade paths remain pending.
 After a primary wave, its faction has 150 seconds to unlock a miniwave by gaining 10 influence,
@@ -343,9 +346,10 @@ item that permits holstering. The server checks distance and request cooldown, d
 gear/ammo and synchronizes the custody list, including late joiners. Custody ends on release,
 incompatible roles, disconnect, loss of the escort's last weapon or separation beyond 90 m.
 Detained players cannot search for pickups. Standard door, locker and elevator interactions
-are blocked unless `gameplay.allow_disarmed_interaction` is enabled. Remaining firearm action modules, effect/ability blockers and inventory roles such as
-disguised SCP-3114 still need their respective ports. Only native Firearm implements
-IDisarmingItem; carrying a special weapon can maintain existing custody.
+are blocked unless `gameplay.allow_disarmed_interaction` is enabled. Remaining firearm action modules, effect/ability blockers and SCP-3114's inventory-role
+blockers still need their respective ports (the role, its disguise, slap, strangle and dance
+are ported on this branch). Only native Firearm implements IDisarmingItem; carrying a special
+weapon can maintain existing custody.
 The new round paths also need [graphical-client acceptance testing](docs/round-validation.md).
 
 Spectators select a target through the native network message; private-and-spectator stats

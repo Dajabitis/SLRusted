@@ -18,11 +18,11 @@ use crate::effects::Effect as Status;
 use crate::geometry::{Vec3, add, length, multiply, normalized, rotate, scale, sqr_distance, sub};
 use crate::inventory::item;
 use crate::players::Players;
-use crate::roles::is_human;
+use crate::roles::{is_human, role};
 use crate::scp559::{self, Cake, CakeParams, CakeSpot};
 use crate::scp956::{self, Pinata, PinataParams, TargetView};
-use crate::seasonal::{self, SeasonalData};
 use crate::scp2536;
+use crate::seasonal::{self, SeasonalData};
 
 /// A `Scp559Spawnpoint` placed in the generated map.
 #[derive(Clone, Copy, Debug)]
@@ -266,8 +266,15 @@ impl Session {
     ) -> Option<Log> {
         let role = self.roles.get(&conn)?.role;
         let net_id = players.get(conn)?.net_id;
-        let items = self.inventories.as_ref().map_or(0, |inv| inv.items(conn).len());
-        let served = self.seasonal_objects.gifts.anomalous_served.contains(&net_id);
+        let items = self
+            .inventories
+            .as_ref()
+            .map_or(0, |inv| inv.items(conn).len());
+        let served = self
+            .seasonal_objects
+            .gifts
+            .anomalous_served
+            .contains(&net_id);
         let mut tree = self.seasonal_objects.tree.take()?;
         let index = tree.interact(
             conn,
@@ -298,7 +305,7 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> Option<&'static str> {
-        use crate::scp2536::{GiftKind, SpecialGift};
+        use crate::scp2536::GiftKind;
         let gifts = crate::scp2536::gift_table();
         let scp = crate::roles::is_scp(role_id);
         let round_length = self
@@ -307,11 +314,13 @@ impl Session {
         let net_id = players.get(conn)?.net_id;
         // The per-gift `CanBeGranted` gates that the session can answer.
         let gate_ctx = GiftGateContext {
-            conn,
             role: role_id,
             gifts: &self.seasonal_objects.gifts,
-            health: self.health.get(&conn).copied(),
-            items: self.inventories.as_ref().map_or(Vec::new(), |i| i.items(conn)),
+            health: self.health.get(&conn).cloned(),
+            items: self
+                .inventories
+                .as_ref()
+                .map_or(Vec::new(), |i| i.items(conn)),
             scp_targets: self.scp_1853_targets(conn),
         };
         let mut rng = rand::thread_rng();
@@ -322,6 +331,7 @@ impl Session {
             |g| gift_allowed(g, &gate_ctx),
             &mut rng,
         );
+        drop(gate_ctx);
         let gift = gifts.get(index)?;
         let name = gift_name(gift);
         match &gift.kind {
@@ -336,7 +346,8 @@ impl Session {
                 }
             }
             GiftKind::NonStandard => {
-                let item_type = crate::scp2536::roll_reward(crate::scp2536::NON_STANDARD_REWARDS, &mut rng);
+                let item_type =
+                    crate::scp2536::roll_reward(crate::scp2536::NON_STANDARD_REWARDS, &mut rng);
                 self.give_gift_item(conn, item_type, true, players, world, server, now);
             }
             GiftKind::Special(special) => {
@@ -349,6 +360,7 @@ impl Session {
         Some(name)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn give_gift_item(
         &mut self,
         conn: ConnectionId,
@@ -360,24 +372,33 @@ impl Session {
         now: f64,
     ) -> Option<()> {
         // `Scp2536ItemGift.GrantAllRewards` drops the last item when the inventory is full.
-        if self.inventories.as_ref().is_some_and(|inv| inv.items(conn).len() >= crate::scp2536::MAX_ITEMS)
-            && let Some(inv) = &mut self.inventories
-            && let Some((serial, _)) = inv.items(conn).last().copied()
-        {
+        let full = self
+            .inventories
+            .as_ref()
+            .is_some_and(|inv| inv.items(conn).len() >= crate::scp2536::MAX_ITEMS);
+        let last = self
+            .inventories
+            .as_ref()
+            .and_then(|inv| inv.items(conn).last().copied());
+        if full && let Some((serial, _)) = last {
             let position = self.position_of(conn);
-            self.searches.drop_item(
-                conn,
-                serial,
-                position,
-                inv,
-                players,
-                world,
-                server,
-                now,
-                &self.waypoints,
-            );
+            if let Some(inv) = &mut self.inventories {
+                self.searches.drop_item(
+                    conn,
+                    serial,
+                    position,
+                    inv,
+                    players,
+                    world,
+                    server,
+                    now,
+                    &self.waypoints,
+                );
+            }
         }
-        self.inventories.as_mut()?.add_gift_item(conn, item_type, players, world, server, now)?;
+        self.inventories
+            .as_mut()?
+            .add_gift_item(conn, item_type, players, world, server, now)?;
         Some(())
     }
 
@@ -420,10 +441,23 @@ impl Session {
                 }
             }
             SpeedBoost => {
-                self.effects
-                    .change_state(conn, Status::MovementBoost, 30, self.simulation_now, players, world);
-                self.effects
-                    .set_state(conn, Status::MovementBoost, 30, 25.0, self.simulation_now, players, world);
+                self.effects.change_state(
+                    conn,
+                    Status::MovementBoost,
+                    30,
+                    self.simulation_now,
+                    players,
+                    world,
+                );
+                self.effects.set_state(
+                    conn,
+                    Status::MovementBoost,
+                    30,
+                    25.0,
+                    self.simulation_now,
+                    players,
+                    world,
+                );
             }
             TemporaryFocus => {
                 self.effects.enable(
@@ -479,15 +513,7 @@ impl Session {
                         break;
                     };
                     self.set_role_with_flags(
-                        target,
-                        new_role,
-                        false,
-                        true,
-                        players,
-                        world,
-                        server,
-                        now,
-                        rng,
+                        target, new_role, false, true, players, world, server, now, rng,
                     );
                 }
             }
@@ -520,10 +546,11 @@ impl Session {
                 }
             }
             KeycardUpgrade => {
-                let keycard = self
-                    .inventories
-                    .as_ref()
-                    .and_then(|inv| inv.items(conn).into_iter().find(|(_, t)| crate::inventory::is_keycard(*t)))?;
+                let keycard = self.inventories.as_ref().and_then(|inv| {
+                    inv.items(conn)
+                        .into_iter()
+                        .find(|(_, t)| crate::inventory::is_keycard(*t))
+                })?;
                 let upgraded = crate::scp2536::upgrade_keycard(keycard.1, rng);
                 if let Some(inv) = &mut self.inventories {
                     inv.remove_item(conn, keycard.1, players, world);
@@ -531,7 +558,13 @@ impl Session {
                 self.give_gift_item(conn, upgraded, true, players, world, server, now)?;
             }
             StarterCard => {
-                self.give_gift_item(conn, item::KEYCARD_JANITOR, false, players, world, server, now)?;
+                // `Scp2536Reward(KeycardJanitor, 50)` and `(KeycardScientist, 50)`.
+                let card = if rng.r#gen::<f32>() < 0.5 {
+                    item::KEYCARD_JANITOR
+                } else {
+                    item::KEYCARD_SCIENTIST
+                };
+                self.give_gift_item(conn, card, false, players, world, server, now)?;
             }
             LastStand => {
                 self.seasonal_objects.gifts.last_stand_granted = true;
@@ -548,7 +581,9 @@ impl Session {
                     } else {
                         crate::scp330::Candy::random(rng)
                     };
-                    self.inventories.as_mut()?.grant_candy(conn, candy, players, world, server, now);
+                    self.inventories
+                        .as_mut()?
+                        .grant_candy(conn, candy, players, world, server, now);
                 }
             }
             Scp1576 => {
@@ -625,7 +660,7 @@ impl Session {
     fn spawn_flying_corpse(
         &mut self,
         conn: ConnectionId,
-        players: &Players,
+        _players: &Players,
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
@@ -654,14 +689,9 @@ impl Session {
         };
         let position = add(hit.point, [0.0, 0.5, 0.0]);
         let role = CORPSE_ROLES[rng.gen_range(0..CORPSE_ROLES.len())];
-        let nickname = format!(
-            "SCP-2536-{}",
-            rng.gen_range(6..self.order.len().max(7))
-        );
-        let handler = crate::damage::DamageHandler::universal(
-            0.0,
-            crate::damage::translation::ASPHYXIATED,
-        );
+        let nickname = format!("SCP-2536-{}", rng.gen_range(6..self.order.len().max(7)));
+        let handler =
+            crate::damage::DamageHandler::universal(0.0, crate::damage::translation::ASPHYXIATED);
         let rotation = crate::geometry::euler(camera.pitch, camera.yaw, 0.0);
         self.ragdolls.spawn_at(
             world,
@@ -882,8 +912,11 @@ impl Session {
                     world.send_rpc(server, call, true, sl_net::server::RELIABLE, now);
                 }
                 crate::scp2536::Action::HideTree => {
-                    let call =
-                        crate::scp2536::controller_call(&tree, crate::scp2536::RPC_HIDE_TREE, Vec::new());
+                    let call = crate::scp2536::controller_call(
+                        &tree,
+                        crate::scp2536::RPC_HIDE_TREE,
+                        Vec::new(),
+                    );
                     world.send_rpc(server, call, true, sl_net::server::RELIABLE, now);
                 }
                 crate::scp2536::Action::PrepareGifts | crate::scp2536::Action::GiftState { .. } => {
@@ -1203,10 +1236,9 @@ impl Session {
 }
 
 /// The player state a gift's `CanBeGranted` reads.
-struct GiftGateContext {
-    conn: ConnectionId,
+struct GiftGateContext<'a> {
     role: i8,
-    gifts: &'static crate::scp2536::Gifts,
+    gifts: &'a crate::scp2536::Gifts,
     health: Option<crate::damage::Health>,
     items: Vec<(u16, i32)>,
     scp_targets: i32,
@@ -1214,9 +1246,9 @@ struct GiftGateContext {
 
 /// The per-gift `CanBeGranted` checks the server can answer (the others fall back to "yes"
 /// where the underlying system is not ported; the gift then does nothing).
-fn gift_allowed(gift: &crate::scp2536::GiftDef, ctx: &GiftGateContext) -> bool {
+fn gift_allowed(gift: &crate::scp2536::GiftDef, ctx: &GiftGateContext<'_>) -> bool {
     use crate::scp2536::{GiftKind, SpecialGift};
-    let normalized_health = ctx.health.map(|h| {
+    let normalized_health = ctx.health.as_ref().map(|h| {
         if h.max_health <= 0.0 {
             0.0
         } else {
@@ -1228,41 +1260,50 @@ fn gift_allowed(gift: &crate::scp2536::GiftDef, ctx: &GiftGateContext) -> bool {
             let category = rewards.first().map(|(i, _)| *i).unwrap_or(item::NONE);
             match category {
                 // MedicalItems: hurt enough to need it.
-                i if matches!(i, item::MEDKIT | item::PAINKILLERS | item::ANTI_SCP207) => {
+                item::MEDKIT | item::PAINKILLERS | item::ANTI_SCP207 => {
                     normalized_health.is_some_and(|v| v <= 0.5)
                 }
                 // Throwables: no throwable yet.
-                i if matches!(i, item::GRENADE_HE | item::GRENADE_FLASH | item::SCP018 | item::SCP2176) => {
-                    !ctx.items.iter().any(|(_, t)| matches!(*t, item::GRENADE_HE | item::GRENADE_FLASH | item::SCP018 | item::SCP2176))
+                item::GRENADE_HE | item::GRENADE_FLASH | item::SCP018 | item::SCP2176 => {
+                    !ctx.items.iter().any(|(_, t)| {
+                        matches!(
+                            *t,
+                            item::GRENADE_HE | item::GRENADE_FLASH | item::SCP018 | item::SCP2176
+                        )
+                    })
                 }
                 // Emergency: SCP-500 is for a bad state; keep it open (its gates are
                 // CardiacArrest/Corroding/warhead, none of which are answerable here).
-                i if i == item::SCP500 => true,
+                item::SCP500 => true,
                 _ => true,
             }
         }
         GiftKind::AllItems => true,
         GiftKind::NonStandard => true,
         GiftKind::Special(special) => match special {
-            SpecialGift::KeycardUpgrade => ctx
-                .items
-                .iter()
-                .any(|(_, t)| crate::inventory::is_keycard(*t) && !matches!(*t, item::KEYCARD_MTF_CAPTAIN | item::KEYCARD_FACILITY_MANAGER | item::KEYCARD_O5 | item::KEYCARD_CHAOS_INSURGENCY)),
+            SpecialGift::KeycardUpgrade => ctx.items.iter().any(|(_, t)| {
+                crate::inventory::is_keycard(*t)
+                    && !matches!(
+                        *t,
+                        item::KEYCARD_MTF_CAPTAIN
+                            | item::KEYCARD_FACILITY_MANAGER
+                            | item::KEYCARD_O5
+                            | item::KEYCARD_CHAOS_INSURGENCY
+                    )
+            }),
             SpecialGift::StarterCard => !ctx
                 .items
                 .iter()
                 .any(|(_, t)| crate::inventory::is_keycard(*t)),
             SpecialGift::LastStand => {
-                !ctx.gifts.last_stand_granted
-                    && ctx.role != role::SCP_049_2
-                    && ctx.scp_targets <= 3
+                !ctx.gifts.last_stand_granted && ctx.role != role::SCP_049_2 && ctx.scp_targets <= 3
             }
             SpecialGift::Tape => {
-                ctx.gifts.tape_can_spawn
-                    && ctx.gifts.last_tape.is_none_or(|t| t > 0.0)
+                ctx.gifts.tape_can_spawn && ctx.gifts.last_tape.is_none_or(|t| t > 0.0)
             }
             SpecialGift::CandyBag => !ctx.items.iter().any(|(_, t)| *t == item::SCP330),
             SpecialGift::HealthBoost => normalized_health.is_some_and(|v| v <= 0.4),
+            SpecialGift::SpeedBoost => true,
             SpecialGift::HumeShieldRefresh => false,
             SpecialGift::NoPresent => ctx.role == role::SCP_096,
             SpecialGift::TemporaryFocus => ctx.role == role::SCP_939,

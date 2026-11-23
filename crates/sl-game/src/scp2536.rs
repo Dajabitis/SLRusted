@@ -32,8 +32,7 @@ pub const RPC_HIDE_TREE: &str = "System.Void Christmas.Scp2536.Scp2536Controller
 pub const RPC_PLAY_DISAPPEAR: &str =
     "System.Void Christmas.Scp2536.Scp2536Controller::RpcPlayDisappear()";
 pub const RPC_PLAY_TEAM_SPAWN: &str = "System.Void Christmas.Scp2536.Scp2536Controller::RpcPlayTeamSpawn(PlayerRoles.Team,UnityEngine.Vector3)";
-pub const RPC_SET_GIFT_STATE: &str =
-    "System.Void Christmas.Scp2536.Scp2536GiftController::RpcSetGiftState(System.Int32,System.Boolean)";
+pub const RPC_SET_GIFT_STATE: &str = "System.Void Christmas.Scp2536.Scp2536GiftController::RpcSetGiftState(System.Int32,System.Boolean)";
 
 /// `Scp2536Controller` timings.
 pub const INITIAL_DELAY: f64 = 60.0;
@@ -142,7 +141,6 @@ const MEDICAL: &[(i32, f32)] = &[
     (item::PAINKILLERS, 40.0),
     (item::ANTI_SCP207, 10.0),
 ];
-const STARTER_CARD: &[(i32, f32)] = &[(item::KEYCARD_JANITOR, 50.0), (item::KEYCARD_SCIENTIST, 50.0)];
 const TIER_ONE: &[(i32, f32)] = &[(item::GUN_COM15, 50.0), (item::GUN_COM18, 50.0)];
 const TIER_TWO: &[(i32, f32)] = &[
     (item::GUN_FSP9, 30.0),
@@ -176,7 +174,6 @@ const NAUGHTY: &[(i32, f32)] = &[
     (item::NONE, 10.0),
     (item::SCP021J, 10.0),
 ];
-const SCP1576_REWARD: &[(i32, f32)] = &[(item::SCP1576, 100.0)];
 const BUDDY_REWARD: &[(i32, f32)] = &[(item::ADRENALINE, 100.0)];
 
 /// The 25 gifts of `Scp2536GiftController`'s static constructor, urgency-ordered with stable
@@ -386,9 +383,8 @@ pub fn gift_table() -> Vec<GiftDef> {
     gifts
 }
 
-/// The `Scp1576` gift is not in the table (its own class is unreachable: `Scp1576` extends
-/// `Scp2536ItemGift` with `SCP1576` and 100 weight, and is the 26th gift only when its static
-/// flag allows it). It stays out of the roster to match the 25 entries above.
+// The `Scp1576` gift is not in the table: its own class is the 26th gift and is only reachable
+// while its static flag allows it, so it stays out of the 25-entry roster above.
 
 /// `Scp2536ItemGift.GenerateRandomReward`: a draw in `[0, sum)` against the cumulative weights.
 pub fn roll_reward(rewards: &[(i32, f32)], rng: &mut impl Rng) -> i32 {
@@ -518,7 +514,6 @@ pub enum Phase {
 #[derive(Clone, Debug)]
 pub struct Tree {
     pub net_id: u32,
-    template: ObjectTemplate,
     controller_component: u8,
     gift_component: u8,
     /// `_hidden`: true until the first appearance and after every hide.
@@ -548,7 +543,6 @@ impl Tree {
         let net_id = world.spawn(server, object, None, now);
         Some(Self {
             net_id,
-            template: template.clone(),
             controller_component,
             gift_component,
             hidden: true,
@@ -620,7 +614,8 @@ impl Tree {
         mut blocked: impl FnMut(&TreeSpot) -> bool,
         rng: &mut impl Rng,
     ) -> Option<(ConnectionId, i32)> {
-        let guaranteed = self.manifestations > 0 && self.manifestations % SCP_GUARANTEE_FREQUENCY == 0;
+        let guaranteed =
+            self.manifestations > 0 && self.manifestations % SCP_GUARANTEE_FREQUENCY == 0;
         let mut teams: Vec<i32> = Vec::new();
         for c in candidates {
             if !Self::targetable(c.role) {
@@ -728,6 +723,7 @@ impl Tree {
     }
 
     /// `TeleportingLogicCoroutine` for this frame.
+    #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
         round_started: bool,
@@ -777,18 +773,15 @@ impl Tree {
                 if now < deadline {
                     return out;
                 }
-                let spot = candidates
-                    .iter()
-                    .find(|c| c.conn == target)
-                    .and_then(|c| {
-                        Self::closest_spot(
-                            c.position,
-                            spots,
-                            min_distance_sqr,
-                            max_distance_sqr,
-                            &mut blocked,
-                        )
-                    });
+                let spot = candidates.iter().find(|c| c.conn == target).and_then(|c| {
+                    Self::closest_spot(
+                        c.position,
+                        spots,
+                        min_distance_sqr,
+                        max_distance_sqr,
+                        &mut blocked,
+                    )
+                });
                 let Some(spot) = spot else {
                     self.phase = Phase::Searching(now + RETRY_TIME);
                     return out;
@@ -986,25 +979,9 @@ impl Gifts {
 mod tests {
     use super::*;
 
-    fn template() -> ObjectTemplate {
-        ObjectTemplate {
-            scene_id: 0,
-            asset_id: 0,
-            server_only: false,
-            object: "SCP-2536 Tree".into(),
-            local_scale: [0.15; 3],
-            local_position: [0.0; 3],
-            local_rotation: [0.0, 0.0, 0.0, 1.0],
-            net_id_waypoint: false,
-            colliders: Vec::new(),
-            behaviours: Vec::new(),
-        }
-    }
-
     fn tree(now: f64) -> Tree {
         Tree {
             net_id: 1,
-            template: template(),
             controller_component: 0,
             gift_component: 1,
             hidden: true,
@@ -1082,7 +1059,13 @@ mod tests {
         let tier = |rewards: &'static [(i32, f32)]| {
             gifts
                 .iter()
-                .find(|g| g.kind == GiftKind::Item { rewards, ammo: true })
+                .find(|g| {
+                    g.kind
+                        == GiftKind::Item {
+                            rewards,
+                            ammo: true,
+                        }
+                })
                 .copied()
         };
         assert!(tier(TIER_ONE).is_some_and(|g| !g.available(100.0) && g.available(150.0)));
@@ -1121,12 +1104,25 @@ mod tests {
     fn appearance_cycle_sounds_then_moves_then_hides() {
         let mut tree = tree(0.0);
         let mut rng = rand::thread_rng();
-        let candidates = [candidate(1, crate::roles::team::FOUNDATION_FORCES as i32, role::NTF_PRIVATE)];
+        let candidates = [candidate(
+            1,
+            crate::roles::team::FOUNDATION_FORCES as i32,
+            role::NTF_PRIVATE,
+        )];
         let spots = spots();
         // Before the 60 s nothing happens.
         assert!(
-            tree.update(true, &candidates, &spots, DEFAULT_MIN_DISTANCE_SQR, DEFAULT_MAX_DISTANCE_SQR, |_| false, 30.0, &mut rng)
-                .is_empty()
+            tree.update(
+                true,
+                &candidates,
+                &spots,
+                DEFAULT_MIN_DISTANCE_SQR,
+                DEFAULT_MAX_DISTANCE_SQR,
+                |_| false,
+                30.0,
+                &mut rng
+            )
+            .is_empty()
         );
         // The 61 s search plays the team sound.
         let actions = tree.update(
@@ -1139,7 +1135,11 @@ mod tests {
             61.0,
             &mut rng,
         );
-        assert!(actions.iter().any(|a| matches!(a, Action::PlayTeamSpawn { .. })));
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, Action::PlayTeamSpawn { .. }))
+        );
         // 3 s later it moves and wraps the gifts.
         let actions = tree.update(
             true,
@@ -1207,17 +1207,9 @@ mod tests {
         let mut tree = tree(0.0);
         tree.hidden = false;
         let mut cooldowns = HashMap::new();
-        let index = tree.interact(
-            1,
-            0,
-            role::CLASS_D,
-            0,
-            false,
-            10.0,
-            &mut cooldowns,
-        );
+        let index = tree.interact(1, 0, role::CLASS_D, 0, false, 10.0, &mut cooldowns);
         assert_eq!(index, Some(0));
-        assert_eq!(tree.open[0], false);
+        assert!(!tree.open[0]);
         // Within the cooldown: refused, and the same box is empty anyway.
         assert_eq!(
             tree.interact(1, 1, role::CLASS_D, 0, false, 10.5, &mut cooldowns),

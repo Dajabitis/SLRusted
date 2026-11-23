@@ -292,6 +292,12 @@ impl Scp173 {
         }
     }
 
+    /// `AbilityCooldownReset` for SCP-173: `Scp173BreakneckSpeedsAbility.Cooldown.Clear()`.
+    /// The tantrum cooldown is not ported yet (its `Stained` effect is missing).
+    pub fn clear_cooldowns(&mut self, now: f64) {
+        self.breakneck_cooldown.clear_remaining(now);
+    }
+
     pub fn is_observed(&self) -> bool {
         self.current_observers > 0
     }

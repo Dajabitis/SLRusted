@@ -104,6 +104,10 @@ pub mod item {
     pub const SCP1507_TAPE: i32 = 59;
     pub const SURFACE_ACCESS_PASS: i32 = 61;
     pub const GUN_SCP127: i32 = 62;
+    pub const KEYCARD_CUSTOM_TASK_FORCE: i32 = 63;
+    pub const KEYCARD_CUSTOM_SITE02: i32 = 64;
+    pub const KEYCARD_CUSTOM_MANAGEMENT: i32 = 65;
+    pub const KEYCARD_CUSTOM_METAL_CASE: i32 = 66;
     pub const SCP1509: i32 = 68;
     pub const SCP021J: i32 = 69;
 }
@@ -120,6 +124,21 @@ pub mod category {
     pub const SPECIAL_WEAPON: i32 = 7;
     pub const AMMO: i32 = 8;
     pub const ARMOR: i32 = 9;
+}
+
+/// `KeycardItem` types: the stock cards, the surface pass and the custom cards
+/// (`items.json` category `Keycard`).
+pub fn is_keycard(item_type: i32) -> bool {
+    matches!(
+        item_type,
+        item::KEYCARD_JANITOR
+            ..=item::KEYCARD_O5
+                | item::SURFACE_ACCESS_PASS
+                | item::KEYCARD_CUSTOM_TASK_FORCE
+                | item::KEYCARD_CUSTOM_SITE02
+                | item::KEYCARD_CUSTOM_MANAGEMENT
+                | item::KEYCARD_CUSTOM_METAL_CASE
+    )
 }
 
 /// Lights toggled by their holder.

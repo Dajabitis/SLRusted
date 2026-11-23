@@ -266,7 +266,7 @@ slrusted/
 5. **SCP-939** (lunge, cloud, focus, **Mimicry** — запись и воспроизведение голосовых пакетов, mimic point, ripples/звуковая видимость)
 6. **SCP-079** (камеры, энергия/опыт/уровни, двери/лифты/блэкаут/локдаун/Tesla, ping, rewards, оверконы — только серверная часть)
 7. **SCP-3114** (скелет, маскировка, strangle, dance, identity — сложная синхронизация внешности)
-8. Сезонные: SCP-1507 (фламинго), SCP-956, SCP-2536 (Christmas gifts), Halloween-контент — низкий приоритет.
+8. Сезонные: SCP-1507 (фламинго), SCP-956, SCP-559 и SCP-2536 (Christmas gifts) готовы за флагом `gameplay.active_holiday`; остаётся Halloween-контент и Hubert Moon.
 - Общие: `HumeShield`-контроллеры, `PlayableScps.Subroutines` (кулдауны, `AbilityCooldown`, `KeySubroutine`), `ScpHudBase` серверные данные, SCP-термины CASSIE, взаимодействия с 079.
 
 ### Фаза 12 — Респавн и цели (2–3 нед.)
