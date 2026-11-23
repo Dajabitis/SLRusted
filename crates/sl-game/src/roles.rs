@@ -220,6 +220,39 @@ pub fn uses_unit_names(r: i8) -> bool {
     r == role::FACILITY_GUARD || is_ntf(r)
 }
 
+/// `PlayerRolesUtils.GetTeam` for a role id (the static role-to-team mapping the spawn data
+/// also carries). Dead/unknown roles are `Team.Dead`.
+pub fn team_of(r: i8) -> u8 {
+    match r {
+        role::CLASS_D => team::CLASS_D,
+        role::SCIENTIST => team::SCIENTISTS,
+        role::FACILITY_GUARD
+        | role::NTF_SPECIALIST
+        | role::NTF_SERGEANT
+        | role::NTF_CAPTAIN
+        | role::NTF_PRIVATE => team::FOUNDATION_FORCES,
+        role::CHAOS_CONSCRIPT
+        | role::CHAOS_RIFLEMAN
+        | role::CHAOS_MARAUDER
+        | role::CHAOS_REPRESSOR => team::CHAOS_INSURGENCY,
+        role::SCP_173
+        | role::SCP_106
+        | role::SCP_049
+        | role::SCP_049_2
+        | role::SCP_096
+        | role::SCP_079
+        | role::SCP_939
+        | role::SCP_3114 => team::SCPS,
+        role::FLAMINGO
+        | role::ALPHA_FLAMINGO
+        | role::ZOMBIE_FLAMINGO
+        | role::NTF_FLAMINGO
+        | role::CHAOS_FLAMINGO => team::FLAMINGOS,
+        role::TUTORIAL | role::CUSTOM_ROLE => team::OTHER_ALIVE,
+        _ => team::DEAD,
+    }
+}
+
 /// Roles whose spawn data is ported, including reinforcement humans changed by the console.
 ///
 /// The Filmmaker has no spawn data either: its class is `Team.Dead` with no first person body,

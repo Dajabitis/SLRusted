@@ -286,6 +286,16 @@ impl Searches {
             if !inventories.allow_holster(serial) {
                 return None;
             }
+            // `ParticleDisruptor.ServerDestroyItem`: the broken marker goes out before the
+            // item leaves the inventory.
+            if item_type == item::PARTICLE_DISRUPTOR {
+                inventories.push_effects(
+                    conn,
+                    serial,
+                    item_type,
+                    vec![crate::firearms::disruptor::State::broken_rpc(serial)],
+                );
+            }
             inventories.consume(conn, serial, players, world, server, now);
             return None;
         }

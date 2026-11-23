@@ -278,7 +278,15 @@ impl Session {
                 }
                 SpecialAction::SetMicroHid { broken, energy } => {
                     if let Some(inv) = self.inventories.as_mut() {
-                        let _ = inv.microhids.set_scp914_state(serial, broken, energy);
+                        let effects = inv.microhids.set_scp914_state(serial, broken, energy);
+                        inv.push_effects(conn, serial, item_type, effects);
+                    }
+                    continue;
+                }
+                SpecialAction::SetJailbird { coarse } => {
+                    if let Some(inv) = self.inventories.as_mut() {
+                        let effects = inv.jailbirds.on_scp914_upgraded(serial, coarse);
+                        inv.push_effects(conn, serial, item_type, effects);
                     }
                     continue;
                 }
@@ -454,7 +462,29 @@ impl Session {
             }
             Some(crate::scp914::SpecialAction::SetMicroHid { broken, energy }) => {
                 if let Some(inv) = self.inventories.as_mut() {
-                    let _ = inv.microhids.set_scp914_state(serial, broken, energy);
+                    let effects = inv.microhids.set_scp914_state(serial, broken, energy);
+                    inv.push_effects(sl_net::world::HOST_CONNECTION, serial, item_type, effects);
+                }
+                self.scp914_move_pickup(id, output_pos, rotation, world);
+            }
+            Some(crate::scp914::SpecialAction::SetJailbird { coarse }) => {
+                if let Some(inv) = self.inventories.as_mut() {
+                    let effects = inv.jailbirds.on_scp914_upgraded(serial, coarse);
+                    inv.push_effects(sl_net::world::HOST_CONNECTION, serial, item_type, effects);
+                }
+                // The pickup's Wear SyncVar follows the new usage.
+                if let Some(inv) = self.inventories.as_ref()
+                    && let Some(object) = world.get_mut(id)
+                    && let Some(template) = self.searches.template(item_type).map(|e| e.0.clone())
+                {
+                    let _ = crate::objects::set_sync_var(
+                        &self.schema,
+                        &template,
+                        object,
+                        "InventorySystem.Items.Jailbird.JailbirdPickup",
+                        "Wear",
+                        serde_json::json!(inv.jailbirds.pickup_wear(serial)),
+                    );
                 }
                 self.scp914_move_pickup(id, output_pos, rotation, world);
             }

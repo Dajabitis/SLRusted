@@ -3709,6 +3709,10 @@ impl Session {
         let prev_role = self.roles.get(&conn).map_or(role::NONE, |s| s.role);
         // `Scp049ResurrectAbility.Init` / `Scp049SenseAbility.OnRoleChanged` on every role change.
         self.on_scp049_role_changed(conn, prev_role, r);
+        // `Scp1509RespawnEligibility.OnServerRoleSet`: remember the role for faction preference.
+        if let Some(inv) = &mut self.inventories {
+            inv.scp1509s.record_role(conn, r);
+        }
         let mut state = PlayerRole {
             role: r,
             unit_name_id: self.unit_names.current_id(),

@@ -187,7 +187,7 @@ fn firearm_confirmation_resends_the_attachment_code() {
     assert!(
         outbox.iter().any(|o| o.owner == OWNER
             && o.serial == gun
-            && o.effect == Effect::AttachmentCode(code)),
+            && matches!(o.effect, Effect::AttachmentCode(c) if c == code)),
         "attachment code resent: {outbox:?}"
     );
     // Repeat: nothing.

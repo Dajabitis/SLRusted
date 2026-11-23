@@ -147,20 +147,34 @@ impl Session {
                     logs.extend(self.fire(o.owner, &shot, players, world, server, now));
                 }
                 Effect::Audio(req) => {
+                    // `AudioModule.ServerSend`: index, channel, range*20, pitch byte; only
+                    // players within range + 20 metres hear it (`ServerSendToNearbyPlayers`).
+                    let sender = self.roles.get(&o.owner).map(|r| r.position);
+                    let reach = req.range + crate::firearms::audio::SEND_DISTANCE_BUFFER;
                     let mut w = NetworkWriter::new();
                     w.write_u8(req.sync_id)
                         .write_u8(req.clip_index)
-                        .write_f32(req.max_distance)
-                        .write_f32(req.pitch);
-                    self.send_autosync_to(
-                        o.owner,
-                        o.serial,
-                        o.item_type,
-                        To::AllButOwner,
-                        w.as_bytes(),
-                        server,
-                        now,
-                    );
+                        .write_u8(req.channel)
+                        .write_u16((req.range * 20.0).round_ties_even().clamp(0.0, 65535.0) as u16)
+                        .write_u8(
+                            (crate::motor::inverse_lerp(0.3, 3.0, req.pitch) * 255.0)
+                                .round_ties_even()
+                                .clamp(0.0, 255.0) as u8,
+                        );
+                    let mut payload = NetworkWriter::new();
+                    write_autosync(&mut payload, o.serial, o.item_type, w.as_bytes());
+                    let packed = pack(self.autosync_id, payload.as_bytes());
+                    for &receiver in self.order.iter().filter(|&&c| {
+                        c != HOST_CONNECTION
+                            && c != o.owner
+                            && sender.is_none_or(|from| {
+                                self.roles
+                                    .get(&c)
+                                    .is_none_or(|r| sqr_distance(r.position, from) <= reach * reach)
+                            })
+                    }) {
+                        server.send_packed(receiver, &packed, RELIABLE, now);
+                    }
                 }
                 Effect::BurnNearby {
                     radius,

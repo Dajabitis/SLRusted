@@ -59,6 +59,9 @@ pub struct Template {
     pub(crate) chamber: Option<Sequence>,
     pub(crate) pickup: Option<Sequence>,
     pub(crate) draw: Option<DrawAnimation>,
+    /// `AudioModule` registry: gunshot definitions and the dry-fire clip.
+    pub(crate) audio: Option<super::audio::AudioTemplate>,
+    pub(crate) dry_fire_clip: Option<u8>,
 }
 
 impl Template {
@@ -73,6 +76,26 @@ impl Template {
         let hitreg = raw
             .subcomponent_index(".SingleBulletHitscan")
             .or_else(|| raw.subcomponent_index(".MultiBarrelHitscan"))?;
+        Self::parse_with(
+            raw,
+            action,
+            magazine,
+            reloader,
+            hitreg,
+            ".SingleBulletHitscan",
+        )
+    }
+
+    /// The same parse with explicit subcomponent indices, so `Scp127ActionModule` (an
+    /// `AutomaticActionModule` subclass) can reuse the clips and chamber logic.
+    pub(crate) fn parse_with(
+        raw: &RawFirearm,
+        action: usize,
+        magazine: usize,
+        reloader: usize,
+        hitreg: usize,
+        _hitreg_script: &str,
+    ) -> Option<Self> {
         let a = &raw.subcomponents[action].fields;
         let m = &raw.subcomponents[magazine].fields;
         let r = &raw.subcomponents[reloader].fields;
@@ -85,6 +108,35 @@ impl Template {
         let cycle = |o: &Op| *o == Op::CycleAction;
         let unload_chambered = |o: &Op| *o == Op::UnloadChambered;
         let equip = |o: &Op| *o == Op::Equip;
+
+        // `AutomaticActionModule.OnInit`: the dry-fire clip, then every gunshot sound.
+        let mut action_clips: Vec<&serde_json::Value> = Vec::new();
+        if a["_dryfireSound"].is_object() {
+            action_clips.push(&a["_dryfireSound"]);
+        }
+        if let Some(defs) = a["_gunshotSounds"].as_array() {
+            for def in defs {
+                if let Some(sounds) = def["RandomSounds"].as_array() {
+                    for clip in sounds {
+                        action_clips.push(clip);
+                    }
+                }
+            }
+        }
+        let audio = super::audio::AudioTemplate::parse(raw, &action_clips, Vec::new());
+        let gunshots = audio
+            .as_ref()
+            .map(|t| super::audio::gunshot_defs(a, &t.by_path))
+            .unwrap_or_default();
+        let audio = audio.map(|mut t| {
+            t.gunshots = gunshots;
+            t
+        });
+        let dry_fire_clip = audio.as_ref().and_then(|t| {
+            t.by_path
+                .get(&a["_dryfireSound"]["path_id"].as_i64()?)
+                .copied()
+        });
 
         Some(Self {
             action: action as u8,
@@ -111,6 +163,8 @@ impl Template {
             chamber: find(&|s| s.has(cycle) && !s.has(insert) && !s.has(remove) && !s.has(equip)),
             pickup: find(&|s| s.has(equip) && s.has(cycle)),
             draw: DrawAnimation::parse(raw),
+            audio,
+            dry_fire_clip,
         })
     }
 
@@ -211,6 +265,8 @@ impl Template {
                 out.push(self.action_sync(s));
             }
             Op::Stop | Op::Equip => {}
+            // Revolver/shotgun-only events never appear in an automatic firearm's clips.
+            _ => {}
         }
     }
 
@@ -295,6 +351,18 @@ impl State {
 
     pub fn magazine_ammo(&self) -> i32 {
         (self.magazine - 1).max(0)
+    }
+
+    /// `MagazineModule.ServerModifyAmmo` for SCP-127's regeneration and bonuses.
+    pub(crate) fn add_magazine_ammo(&mut self, amount: i32) {
+        if self.magazine > 0 {
+            self.magazine = (self.magazine_ammo() + amount).max(0) + 1;
+        }
+    }
+
+    /// The magazine sync RPC for an external caller (SCP-127 regeneration).
+    pub(crate) fn magazine_sync_effect(&self, tmpl: &Template, serial: u16) -> Effect {
+        tmpl.magazine_sync(serial, self)
     }
 
     pub fn chambered(&self) -> i32 {
@@ -397,6 +465,7 @@ impl State {
             let sequence = tmpl.pickup.clone().unwrap_or(Sequence {
                 events: vec![(0.0, Op::CycleAction)],
                 length: 0.0,
+                loop_clip: false,
             });
             self.job = Some(Job {
                 kind: JobKind::Pickup,
@@ -551,6 +620,7 @@ impl State {
                     vec![(0.0, Op::RemoveMagazine), (0.0, Op::UnloadChambered)]
                 },
                 length: 0.0,
+                loop_clip: false,
             });
             self.job = Some(Job {
                 kind: if reload {
@@ -737,6 +807,23 @@ impl State {
             });
             tmpl.cycle(serial, self, out);
             audio_state.emit_gunshot(audio_tmpl, table, code, ctx.scp1853_intensity, out);
+            // `PlayFire`: the gunshot definition matching ShotClipIdOverride and the
+            // chambers fired, on the Weapons channel at the loudness-scaled range.
+            if let Some(audio) = &tmpl.audio {
+                let clip_id =
+                    table.value(code, param::SHOT_CLIP_ID_OVERRIDE, ctx.scp1853_intensity) as i32;
+                if let Some(effect) = audio.automatic_gunshot(
+                    clip_id,
+                    fired,
+                    table.value(
+                        code,
+                        param::GUNSHOT_LOUDNESS_MULTIPLIER,
+                        ctx.scp1853_intensity,
+                    ),
+                ) {
+                    out.push(effect);
+                }
+            }
             let inaccuracy_deg =
                 inacc_state.effective_inaccuracy(inacc_tmpl, tmpl.inaccuracy, table, code, ctx);
             inacc_state.on_shot_fired(inacc_tmpl, between);
@@ -764,6 +851,10 @@ impl State {
                 to: To::All,
                 payload: w.into_bytes(),
             });
+            // `PlayDryFire`: the dry-fire clip on the DefaultSfx channel (12 m).
+            if let (Some(audio), Some(index)) = (&tmpl.audio, tmpl.dry_fire_clip) {
+                out.push(audio.clip(index, false, 1.0));
+            }
         }
         out.push(Self::response(tmpl, self, &request));
     }

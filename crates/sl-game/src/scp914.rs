@@ -407,6 +407,11 @@ pub enum SpecialAction {
         broken: Option<bool>,
         energy: Option<f32>,
     },
+    /// `JailbirdItem.ServerOnUpgraded` / `JailbirdPickup.ServerOnUpgraded` (`_fireUpgradeTrigger`):
+    /// Coarse sets the AlmostBroken usage, anything else resets it. The serial is kept.
+    SetJailbird {
+        coarse: bool,
+    },
     ShatterProjectile,
     SetScp244Destroyed,
     SetScp244PickedUp,
@@ -627,6 +632,20 @@ impl Recipes {
             Processor::Scp2176(_) if setting == knob::ROUGH => SpecialAction::ShatterProjectile,
             Processor::Scp2176(_) if setting == knob::VERY_FINE && random < 0.2 => {
                 SpecialAction::Preserve
+            }
+            // `_fireUpgradeTrigger` on the Jailbird's standard processor whose output keeps
+            // the item (Coarse/Fine): run `IUpgradeTrigger.ServerOnUpgraded` in place.
+            Processor::Standard {
+                fire_upgrade_trigger: true,
+                ..
+            } if item_type == item_type::JAILBIRD
+                && self
+                    .upgrade(item_type, setting, random)
+                    .is_some_and(|r| r.preserve_source) =>
+            {
+                SpecialAction::SetJailbird {
+                    coarse: setting == knob::COARSE,
+                }
             }
             Processor::Custom { source, .. } => SpecialAction::Unsupported(source.clone()),
             _ => SpecialAction::Items(self.upgrade(item_type, setting, random)?.item_types),

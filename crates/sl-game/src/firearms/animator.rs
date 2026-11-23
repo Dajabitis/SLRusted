@@ -20,10 +20,26 @@ pub(crate) enum Op {
     LockBolt,
     Stop,
     Equip,
+    /// `DoubleActionModule.SetCocked` (PersistentListenerMode.Bool is 6).
+    SetCocked(bool),
+    /// `CylinderAmmoModule.RotateCylinder`.
+    RotateCylinder(i32),
+    /// `CylinderAmmoModule.UnloadAllChambers`.
+    UnloadAllChambers,
+    /// `RevolverClipReloaderModule.ServerWithholdAmmo`.
+    WithholdAmmo,
+    /// `RevolverClipReloaderModule.InsertAmmoFromClip`.
+    InsertAmmoFromClip,
+    /// `RevolverRouletteModule.ServerRandomize`.
+    RandomizeCylinder,
+    /// `RevolverRouletteModule.EndSpin`.
+    EndSpin,
+    /// `PumpActionModule.Pump`.
+    Pump,
 }
 
 impl Op {
-    pub(crate) fn parse(method: &str, int: i64, mode: i64) -> Option<Op> {
+    pub(crate) fn parse(method: &str, int: i64, mode: i64, bool_arg: bool) -> Option<Op> {
         Some(match method {
             "ServerRemoveMagazine" => Op::RemoveMagazine,
             "ServerInsertMagazine" => Op::InsertMagazine,
@@ -37,6 +53,14 @@ impl Op {
             "ServerLockBolt" => Op::LockBolt,
             "StopReloadingAndUnloading" => Op::Stop,
             "Equip" => Op::Equip,
+            "SetCocked" => Op::SetCocked(bool_arg),
+            "RotateCylinder" => Op::RotateCylinder(if mode == 3 { int as i32 } else { 1 }),
+            "UnloadAllChambers" => Op::UnloadAllChambers,
+            "ServerWithholdAmmo" => Op::WithholdAmmo,
+            "InsertAmmoFromClip" => Op::InsertAmmoFromClip,
+            "ServerRandomize" => Op::RandomizeCylinder,
+            "EndSpin" => Op::EndSpin,
+            "Pump" => Op::Pump,
             _ => return None,
         })
     }
@@ -48,6 +72,7 @@ impl Op {
 pub(crate) struct Sequence {
     pub(crate) events: Vec<(f32, Op)>,
     pub(crate) length: f32,
+    pub(crate) loop_clip: bool,
 }
 
 impl Sequence {
@@ -65,7 +90,7 @@ impl Sequence {
             seq.length = clip.length;
             let time = e.frame / clip.sample_rate.max(1.0);
             for c in &e.calls {
-                if let Some(op) = Op::parse(&c.method, c.int, c.mode) {
+                if let Some(op) = Op::parse(&c.method, c.int, c.mode, c.bool) {
                     seq.events.push((time, op));
                 }
             }
@@ -80,6 +105,91 @@ impl Sequence {
         sorted.sort_by(|a, b| a.length.total_cmp(&b.length));
         sorted
     }
+
+    /// The server event sequence of every animation state, keyed by its name hash.
+    pub(crate) fn by_state(events: &[RawEvent]) -> HashMap<i64, Sequence> {
+        let mut states: HashMap<i64, Sequence> = HashMap::new();
+        for e in events {
+            let Some(clip) = &e.clip else {
+                continue;
+            };
+            let seq = states.entry(e.state).or_default();
+            seq.length = clip.length;
+            let time = e.frame / clip.sample_rate.max(1.0);
+            for c in &e.calls {
+                if let Some(op) = Op::parse(&c.method, c.int, c.mode, c.bool) {
+                    seq.events.push((time, op));
+                }
+            }
+        }
+        for seq in states.values_mut() {
+            seq.events.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
+        states
+    }
+}
+
+/// Selects the animation state an AnyState transition leads to when `trigger` fires, given the
+/// current animator parameter values, and returns that state's server event sequence. This is
+/// how the revolver/shotgun reload, unload, cock and spin branches are chosen on the server.
+pub(crate) fn triggered_sequence(
+    raw: &RawFirearm,
+    trigger: &str,
+    param: &impl Fn(&str) -> Option<f32>,
+) -> Option<Sequence> {
+    let animator = raw.animator.as_ref()?;
+    let by_hash = Sequence::by_state(&raw.events);
+    for layer in &animator.layers {
+        for tr in &layer.any_state_transitions {
+            let fires = tr
+                .conditions
+                .iter()
+                .any(|c| c.param == trigger && c.mode == RawAnimatorCondition::IF);
+            if !fires {
+                continue;
+            }
+            let matches = tr.conditions.iter().all(|c| {
+                if c.param == trigger {
+                    return true;
+                }
+                param(&c.param).is_some_and(|v| c.matches(v))
+            });
+            if !matches {
+                continue;
+            }
+            let Some(dest) = tr.destination_state else {
+                continue;
+            };
+            let Some(state) = layer.states.iter().find(|s| s.index == dest) else {
+                continue;
+            };
+            if let Some(seq) = by_hash.get(&state.hash) {
+                let mut seq = seq.clone();
+                seq.loop_clip = state.loop_clip;
+                return Some(seq);
+            }
+        }
+    }
+    None
+}
+
+/// The named state's server event sequence on the first layer that has it (used for the
+/// revolver's cock/decock clips, which are selected by attachment rather than a trigger).
+pub(crate) fn named_sequence(raw: &RawFirearm, name_prefix: &str) -> Option<Sequence> {
+    let animator = raw.animator.as_ref()?;
+    let by_hash = Sequence::by_state(&raw.events);
+    for layer in &animator.layers {
+        for state in &layer.states {
+            if state.name.starts_with(name_prefix)
+                && let Some(seq) = by_hash.get(&state.hash)
+            {
+                let mut seq = seq.clone();
+                seq.loop_clip = state.loop_clip;
+                return Some(seq);
+            }
+        }
+    }
+    None
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +200,12 @@ pub(crate) enum JobKind {
     Chamber,
     /// The first draw, which cocks the weapon.
     Pickup,
+    /// `RevolverRouletteModule`: the spin animation.
+    Spin,
+    /// `DoubleActionModule.TriggerCocking`: the hammer cock animation.
+    Cock,
+    /// `DoubleActionModule.TriggerDecocking`: the hammer decock animation.
+    Decock,
 }
 
 #[derive(Clone, Debug)]
