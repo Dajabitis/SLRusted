@@ -133,6 +133,10 @@ pub struct PreauthConfig {
     pub use_reserved_slots: bool,
     /// `reconnectDelay` of the transport, used by the overload heuristic.
     pub reconnect_delay_ms: i64,
+    /// Most live challenges kept at once (a resource guard the game does not have). The
+    /// per-IP rate limit already caps one address to one challenge per window; 8192 covers
+    /// thousands of distinct addresses joining inside the 8 s challenge window.
+    pub max_challenges: usize,
 }
 
 impl Default for PreauthConfig {
@@ -164,6 +168,7 @@ impl Default for PreauthConfig {
             trusted_proxies: None,
             use_reserved_slots: true,
             reconnect_delay_ms: 1200,
+            max_challenges: 8192,
         }
     }
 }
@@ -257,6 +262,8 @@ pub struct Preauth {
     pub central_key: Option<PublicKey>,
     /// `DelayConnections`: true until the round is ready, and during restarts.
     pub delay_connections: bool,
+    /// Optional metric registry (preauth outcome counters; no addresses are recorded).
+    pub metrics: Option<std::sync::Arc<sl_metrics::Metrics>>,
     /// Pending Central Server verification: (challenge, response).
     pub verification: Option<(String, String)>,
     challenges: HashMap<String, Challenge>,
@@ -288,6 +295,7 @@ impl Preauth {
             config,
             central_key,
             delay_connections: true,
+            metrics: None,
             verification: None,
             challenges: HashMap::new(),
             ip_rate_limit: HashSet::new(),
@@ -375,13 +383,27 @@ impl Preauth {
     ) -> Decision {
         let mut r = DataReader::new(data);
         // Any malformed read the game does with throwing getters ends in RejectForce(Error).
-        match self.process_inner(from, &mut r, pending_requests, now_unix, server) {
+        let decision = match self.process_inner(from, &mut r, pending_requests, now_unix, server) {
             Ok(decision) => decision,
             Err(Malformed) => {
                 self.count_rejection();
                 Decision::reject(RejectionReason::Error, true)
             }
+        };
+        if let Some(m) = &self.metrics {
+            match &decision {
+                Decision::Reject { data, .. } => {
+                    if data.first() == Some(&(RejectionReason::Challenge as u8)) {
+                        m.preauth_challenges.inc();
+                    } else {
+                        m.preauth_rejected.inc();
+                    }
+                }
+                Decision::Accept(_) => m.connections.inc(),
+                Decision::Ignore => {}
+            }
         }
+        decision
     }
 
     fn process_inner(
@@ -648,6 +670,14 @@ impl Preauth {
         }
         if let Some(d) = self.check_ip_rate_limit(from) {
             return Ok(d);
+        }
+        if self.challenges.len() >= self.config.max_challenges {
+            // A challenge flood beyond any legitimate join burst: refuse instead of growing
+            // the map without bound. The sender retries after reconnect_delay.
+            if let Some(m) = &self.metrics {
+                m.preauth_rejected.inc();
+            }
+            return Ok(Decision::Ignore);
         }
 
         let mut rng = rand::thread_rng();

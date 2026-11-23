@@ -9,3 +9,4 @@ publish.workspace = true
 [dependencies]
 litenet = { path = "../litenet" }
 mirror-proto = { path = "../mirror-proto" }
+sl-metrics = { path = "../sl-metrics" }

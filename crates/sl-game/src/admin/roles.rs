@@ -131,6 +131,8 @@ pub struct ServerRoles {
     pub rate_limit: (u32, f64),
     /// `ratelimit_kick`.
     pub rate_limit_kick: bool,
+    /// Optional metric registry (counts dropped commands only).
+    pub metrics: Option<std::sync::Arc<sl_metrics::Metrics>>,
 }
 
 impl ServerRoles {
@@ -140,6 +142,7 @@ impl ServerRoles {
             named_colors,
             rate_limit: COMMANDS_RATE_LIMIT,
             rate_limit_kick: true,
+            metrics: None,
         }
     }
 
@@ -187,6 +190,9 @@ impl ServerRoles {
             return true;
         }
         if limit.usages >= allowed {
+            if let Some(m) = &self.metrics {
+                m.rate_limited.inc();
+            }
             return false;
         }
         limit.usages += 1;

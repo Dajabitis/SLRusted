@@ -9,3 +9,4 @@ publish.workspace = true
 [dependencies]
 socket2 = { workspace = true }
 thiserror = { workspace = true }
+sl-metrics = { path = "../sl-metrics" }

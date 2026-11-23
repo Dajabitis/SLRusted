@@ -11,6 +11,6 @@ pub mod packet;
 pub mod udp;
 
 pub use data::{DataReader, DataWriter, Malformed};
-pub use host::{Config, ConnectionState, DisconnectReason, Event, Host, PeerId, SendError};
+pub use host::{Config, ConnectionState, DisconnectReason, Event, Host, Limits, PeerId, SendError};
 pub use packet::DeliveryMethod;
 pub use udp::UdpHost;

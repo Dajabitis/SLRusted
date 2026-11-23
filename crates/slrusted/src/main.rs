@@ -48,6 +48,7 @@ use sl_game::session::{NickCommand, Session, SessionConfig};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
 use sl_game::waypoints::Waypoints;
 use sl_mapgen::{MapGenData, MapGenerator};
+use sl_metrics::{Metrics, Probe};
 use sl_net::driver::{NetDriver, NetHandler, RequestAnswer};
 use sl_net::server::RELIABLE;
 use sl_net::world::World;
@@ -363,6 +364,26 @@ impl NetHandler for Frame<'_> {
             }
             Decision::Ignore => RequestAnswer::Ignore,
         }
+    }
+
+    fn entity_states(&mut self, conn: ConnectionId, now: f64) -> Vec<mirror_proto::Message> {
+        self.world.entity_states(conn, now)
+    }
+}
+
+/// The send tick's view: only the entity states (no connection requests arrive here).
+struct SendFrame<'a> {
+    world: &'a mut World,
+}
+
+impl NetHandler for SendFrame<'_> {
+    fn connection_request(
+        &mut self,
+        _addr: SocketAddr,
+        _data: &[u8],
+        _pending: usize,
+    ) -> RequestAnswer {
+        RequestAnswer::Ignore
     }
 
     fn entity_states(&mut self, conn: ConnectionId, now: f64) -> Vec<mirror_proto::Message> {
@@ -880,6 +901,25 @@ fn run() -> Result<(), Box<dyn Error>> {
         driver.mirror.register(id);
     }
 
+    // Local performance measurement and metrics export (off by default).
+    let metrics = Arc::new(Metrics::default());
+    metrics.set_enabled(config.metrics.enabled);
+    driver.udp.host.set_metrics(metrics.clone());
+    driver.mirror.set_metrics(metrics.clone());
+    let mut metrics_endpoint = None;
+    if !config.metrics.prometheus_bind.is_empty() {
+        let addr: SocketAddr = config.metrics.prometheus_bind.parse()?;
+        match sl_metrics::http::spawn(addr, metrics.clone()) {
+            Ok((bound, _handle)) => {
+                log(format!("metrics endpoint on http://{bound}/metrics"));
+                metrics_endpoint = Some(bound);
+            }
+            Err(e) => log(format!("metrics endpoint not started: {e}")),
+        }
+    }
+    let _ = metrics_endpoint;
+    let mut last_metrics_report = Instant::now();
+
     let mapgen = MapGenData::load(config.world.data.join("world/mapgen.json"))?;
     let mut world = World::new();
     let now = driver.now();
@@ -935,6 +975,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
     };
     let mut roles = ServerRoles::new(named_colors);
+    roles.metrics = Some(metrics.clone());
     players.override_password_enabled = admin_data.permissions.override_enabled();
     if let Some(refusal) = admin_data.permissions.override_refusal() {
         log(refusal);
@@ -994,12 +1035,14 @@ fn run() -> Result<(), Box<dyn Error>> {
         ..Default::default()
     };
     let mut auth = Authentication::new(auth_settings, token_key.clone());
+    auth.metrics = Some(metrics.clone());
     let preauth_config = PreauthConfig {
         online_mode: config.network.online,
         use_global_bans: config.authentication.use_global_bans,
         ..Default::default()
     };
     let mut preauth = Preauth::new(preauth_config, token_key);
+    preauth.metrics = Some(metrics.clone());
     // CharacterClassManager.Start on the host stops delaying connections.
     preauth.delay_connections = false;
 
@@ -1058,6 +1101,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
 
     loop {
+        let frame_start = Instant::now();
         if let Some(rx) = &key_updates {
             while let Ok(key) = rx.try_recv() {
                 preauth.central_key = Some(key.key.clone());
@@ -1071,8 +1115,22 @@ fn run() -> Result<(), Box<dyn Error>> {
         deferred_commands.extend(console.poll_commands());
         if restart_at.is_none() {
             for line in std::mem::take(&mut deferred_commands) {
+                let trimmed = line.trim();
+                // SLRusted diagnostics: the metric registry's local report.
+                if trimmed == "metrics" || trimmed == "metrics prometheus" {
+                    if trimmed == "metrics prometheus" {
+                        for l in sl_metrics::prometheus(&metrics).lines() {
+                            log(l);
+                        }
+                    } else {
+                        for l in metrics_report(&metrics) {
+                            log(l);
+                        }
+                    }
+                    continue;
+                }
                 let now = driver.now();
-                admin::console_command(&mut admin_ctx!(now), line.trim());
+                admin::console_command(&mut admin_ctx!(now), trimmed);
             }
         }
         if console.local_admin_lost().is_some() {
@@ -1081,25 +1139,30 @@ fn run() -> Result<(), Box<dyn Error>> {
             return Ok(());
         }
 
-        let view = View {
-            peers: addresses.len(),
-            slots: config.network.slots as usize,
-            data: RefCell::new(&mut admin_data),
-            online: config.network.online,
-        };
-        idle.simulation_time(Instant::now());
-        let mut frame = Frame {
-            preauth: &mut preauth,
-            view,
-            preauthenticated: &mut preauthenticated,
-            world: &mut world,
-            idle: &mut idle,
-        };
-        // Accumulate using the state that governed the elapsed interval. A transition handled
-        // later in this iteration affects only the next interval.
-        driver.poll(&mut frame)?;
+        let phase_start = Instant::now();
+        {
+            let view = View {
+                peers: addresses.len(),
+                slots: config.network.slots as usize,
+                data: RefCell::new(&mut admin_data),
+                online: config.network.online,
+            };
+            idle.simulation_time(Instant::now());
+            let mut frame = Frame {
+                preauth: &mut preauth,
+                view,
+                preauthenticated: &mut preauthenticated,
+                world: &mut world,
+                idle: &mut idle,
+            };
+            // Accumulate using the state that governed the elapsed interval. A transition
+            // handled later in this iteration affects only the next interval.
+            driver.poll_receive(&mut frame)?;
+        }
+        metrics.record(Probe::NetPoll, phase_start.elapsed());
         let now = driver.now();
 
+        let phase_start = Instant::now();
         while let Some(event) = driver.mirror.poll_event() {
             if restart_at.is_some()
                 && !matches!(
@@ -1768,6 +1831,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 }
                 ServerEvent::EntityState { .. } => {}
                 ServerEvent::Disconnected(conn) => {
+                    metrics.disconnections.inc();
                     let net_id = players.get(conn).map(|handle| handle.net_id);
                     let had_player = net_id.is_some();
                     session.on_disconnected(conn, net_id);
@@ -1776,6 +1840,9 @@ fn run() -> Result<(), Box<dyn Error>> {
                     roles.on_disconnected(conn);
                     join_order.retain(|c| *c != conn);
                     connection_info.remove(&conn);
+                    // The "logged once" set must not accumulate entries for gone connections
+                    // across a long session with many reconnects.
+                    seen.retain(|(c, _)| *c != conn);
                     let addr = addresses.remove(&conn);
                     log(format!(
                         "connection {conn} ({}) disconnected",
@@ -1797,6 +1864,11 @@ fn run() -> Result<(), Box<dyn Error>> {
             }
         }
 
+        metrics.record(Probe::Events, phase_start.elapsed());
+        let phase_start = Instant::now();
+        driver.poll_send(&mut SendFrame { world: &mut world })?;
+        metrics.record(Probe::NetSend, phase_start.elapsed());
+
         if let Some(transition) = idle.update(Instant::now(), join_order.len() + 1) {
             log_idle_transition(transition);
         }
@@ -1817,6 +1889,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 roles.clear();
                 join_order.clear();
                 seen.clear();
+                let build_start = Instant::now();
                 let mut next = build_round(
                     &config,
                     &schema,
@@ -1827,6 +1900,8 @@ fn run() -> Result<(), Box<dyn Error>> {
                     seed,
                     now,
                 )?;
+                metrics.record(Probe::RoundBuild, build_start.elapsed());
+                metrics.round_restarts.inc();
                 next.session.carry_role_history(&mut session);
                 // RoundSummary.RoundLock and RoundStart.LobbyLock are static: they outlive
                 // the round.
@@ -1879,6 +1954,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         let gameplay_due = idle.gameplay_due(Instant::now());
         let simulation_dt = (simulation_now - last_gameplay_simulation_time).max(0.0);
+        let game_start = Instant::now();
         if gameplay_due {
             // Time.smoothDeltaTime, roughly: an average over the last few frames.
             if simulation_dt > 0.0 {
@@ -1993,6 +2069,9 @@ fn run() -> Result<(), Box<dyn Error>> {
                     session.flush_door_ops(&mut world, &mut doors);
                 }
             }
+        }
+        if gameplay_due {
+            metrics.record(Probe::GameTick, game_start.elapsed());
         }
         for (admin, text) in session.take_admin_toy_console(&players) {
             auth.console(&mut driver.mirror, admin, &text, "green", now);
@@ -2110,11 +2189,166 @@ fn run() -> Result<(), Box<dyn Error>> {
 
         let tick = Instant::now();
         preauth.tick(tick - last_tick, tick);
+        metrics.record(Probe::Preauth, tick.elapsed());
         last_tick = tick;
+        metrics.record(Probe::Frame, frame_start.elapsed());
+        refresh_gauges(&metrics, &driver, &world, &session, join_order.len() + 1);
+        if config.metrics.enabled
+            && config.metrics.report_interval > 0
+            && last_metrics_report.elapsed()
+                >= Duration::from_secs(config.metrics.report_interval.into())
+        {
+            last_metrics_report = Instant::now();
+            for l in metrics_report(&metrics) {
+                log(l);
+            }
+        }
         std::thread::sleep(if idle.active() {
             IDLE_POLL_INTERVAL
         } else {
             POLL_INTERVAL
         });
     }
+}
+
+/// Refreshes the point-in-time gauges from the live server state. Cheap: a few len() reads.
+fn refresh_gauges(
+    metrics: &Metrics,
+    driver: &NetDriver,
+    world: &World,
+    session: &Session,
+    players: usize,
+) {
+    if !metrics.enabled() {
+        return;
+    }
+    metrics.players.set(players as u64);
+    metrics.net_objects.set(world.objects().count() as u64);
+    metrics
+        .physics_bodies
+        .set(session.physics().map_or(0, |p| p.instances().len()) as u64);
+    let (datagrams, bytes) = driver.udp.host.transmit_queue();
+    metrics.send_queue_datagrams.set(datagrams as u64);
+    metrics.send_queue_bytes.set(bytes as u64);
+    metrics
+        .pending_requests
+        .set(driver.udp.host.pending_requests() as u64);
+    metrics
+        .resident_bytes
+        .set(process_resident_bytes().unwrap_or(0));
+}
+
+/// The process's resident set size, for the memory gauge and reports.
+fn process_resident_bytes() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        psapi_working_set()
+    }
+    #[cfg(not(windows))]
+    {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let line = status.lines().find(|l| l.starts_with("VmRSS:"))?;
+        let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+        Some(kb * 1024)
+    }
+}
+
+#[cfg(windows)]
+fn psapi_working_set() -> Option<u64> {
+    #[repr(C)]
+    struct ProcessMemoryCounters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+        private_usage: usize,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> isize;
+        #[link_name = "K32GetProcessMemoryInfo"]
+        fn get_process_memory_info(
+            process: isize,
+            counters: *mut ProcessMemoryCounters,
+            cb: u32,
+        ) -> i32;
+    }
+    let mut counters = ProcessMemoryCounters {
+        cb: std::mem::size_of::<ProcessMemoryCounters>() as u32,
+        page_fault_count: 0,
+        peak_working_set_size: 0,
+        working_set_size: 0,
+        quota_peak_paged_pool_usage: 0,
+        quota_paged_pool_usage: 0,
+        quota_peak_non_paged_pool_usage: 0,
+        quota_non_paged_pool_usage: 0,
+        pagefile_usage: 0,
+        peak_pagefile_usage: 0,
+        private_usage: 0,
+    };
+    let ok = unsafe {
+        get_process_memory_info(
+            GetCurrentProcess(),
+            &mut counters,
+            std::mem::size_of::<ProcessMemoryCounters>() as u32,
+        )
+    };
+    (ok != 0).then_some(counters.working_set_size as u64)
+}
+
+/// The `metrics` console command's text: histograms and the live gauges/counters.
+fn metrics_report(metrics: &Metrics) -> Vec<String> {
+    let mut out = Vec::new();
+    if !metrics.enabled() {
+        out.push("metrics: disabled (set [metrics] enabled = true in slrusted.toml)".into());
+        return out;
+    }
+    for (probe, snap) in metrics.histograms() {
+        if snap.count > 0 {
+            out.push(snap.format_us(probe.name()));
+        }
+    }
+    out.push(format!(
+        "players {} | net objects {} | physics colliders {} | send queue {} datagrams / {} bytes | pending requests {}",
+        metrics.players.get(),
+        metrics.net_objects.get(),
+        metrics.physics_bodies.get(),
+        metrics.send_queue_datagrams.get(),
+        metrics.send_queue_bytes.get(),
+        metrics.pending_requests.get(),
+    ));
+    out.push(format!(
+        "net in {} datagrams / {} bytes, out {} / {} | batches in {} out {} | messages in {} out {}",
+        metrics.datagrams_in.get(),
+        metrics.bytes_in.get(),
+        metrics.datagrams_out.get(),
+        metrics.bytes_out.get(),
+        metrics.batches_in.get(),
+        metrics.batches_out.get(),
+        metrics.messages_in.get(),
+        metrics.messages_out.get(),
+    ));
+    out.push(format!(
+        "connections {} | disconnects {} | auth ok {} failed {} | preauth challenges {} rejected {} | rate limited {} | malformed disconnects {} | round restarts {}",
+        metrics.connections.get(),
+        metrics.disconnections.get(),
+        metrics.auth_ok.get(),
+        metrics.auth_failed.get(),
+        metrics.preauth_challenges.get(),
+        metrics.preauth_rejected.get(),
+        metrics.rate_limited.get(),
+        metrics.malformed_disconnects.get(),
+        metrics.round_restarts.get(),
+    ));
+    out.push(format!(
+        "resident memory {:.1} MiB",
+        metrics.resident_bytes.get() as f64 / (1024.0 * 1024.0)
+    ));
+    out
 }

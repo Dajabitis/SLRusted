@@ -1,0 +1,77 @@
+# Observability
+
+SLRusted measures itself with the `sl-metrics` crate: fixed-bucket latency histograms,
+monotonic counters and named gauges, plus a Prometheus text exposition. Everything is
+**off by default** and local-only; nothing is sent anywhere by the server.
+
+## Enabling
+
+In `slrusted.toml`:
+
+```toml
+[metrics]
+enabled = true            # collect histograms and counters
+report_interval = 30      # log a one-line summary every 30 s (0 disables)
+prometheus_bind = "127.0.0.1:9100"   # optional HTTP endpoint (loopback only)
+```
+
+- `enabled = false` (the default) makes every probe a single relaxed atomic load — no
+  allocation, no clock formatting, no locks.
+- `prometheus_bind` accepts only a loopback address (`127.0.0.1` / `::1`) with a nonzero
+  port; any other bind is rejected at config load. The endpoint serves `GET /metrics`
+  (and `/`) and refuses everything else. It runs on its own thread with a 2 s per-connection
+  timeout and a 4 KB request budget.
+
+## Console
+
+- `metrics` — prints the histograms (mean/p50/p95/p99/max, µs) and the live gauges/counters.
+- `metrics prometheus` — dumps the full Prometheus text to the console.
+
+## What is measured
+
+### Histograms (per-frame phases)
+
+| Probe | Region |
+|---|---|
+| `frame` | the whole game frame |
+| `net_poll` | transport + Mirror receive and event translation |
+| `events` | draining and handling Mirror server events |
+| `game_tick` | the gameplay simulation block |
+| `net_send` | the Mirror send tick (entity states, batching, flush) |
+| `preauth` | preauthentication processing |
+| `round_build` | one round rebuild |
+
+Each histogram keeps every sample in 64 log-spaced buckets (1 µs … ~18 s), so memory is
+bounded regardless of run length. Mean and max are exact; percentiles are the upper bound
+of the bucket containing the rank.
+
+### Counters
+
+`datagrams_received/sent_total`, `bytes_received/sent_total`, `batches_received/sent_total`,
+`messages_received/sent_total`, `malformed_disconnects_total`, `fragments_dropped_total`,
+`fragment_timeouts_total`, `send_queue_drops_total`, `preauth_rejected_total`,
+`preauth_challenges_total`, `auth_failed_total`, `auth_ok_total`, `connections_total`,
+`disconnections_total`, `round_restarts_total`, `rate_limited_total`.
+
+### Gauges
+
+`players`, `net_objects`, `physics_bodies` (collider instances), `send_queue_datagrams`,
+`send_queue_bytes`, `pending_requests`, `fragment_assemblies`, `resident_bytes`.
+
+## Security
+
+- **No secrets**: keys, tokens and authentication material never reach a metric or a log
+  line added here. Authentication outcomes are counted, not described.
+- **No high-cardinality labels**: the only label is the histogram `le` bucket bound. There
+  are no per-player, per-address or per-connection labels, and no Steam IDs anywhere.
+- **No external telemetry**: the server initiates no outbound metrics traffic. The Prometheus
+  endpoint is a passive, loopback-only scrape target.
+- **No crash reports** are sent anywhere. Existing server logs stay local under the app
+  folder (`ServerLogs/<port>/`), as in the official server.
+
+## Benchmarks vs. live metrics
+
+The `session_bench` and `replication_bench` examples use the same `sl-metrics` histograms
+to report fixed-load scenarios offline. They are **simulated** sessions (no Unity clients,
+no UDP) and are documented in [performance-report.md](performance-report.md). Live metrics
+come from the running server with real clients.

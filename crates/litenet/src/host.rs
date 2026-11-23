@@ -5,6 +5,8 @@ use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use sl_metrics::Metrics;
+
 use crate::channel::{Channel, ChannelIo, Received};
 use crate::packet::{
     CHANNELED_HEADER_SIZE, DeliveryMethod, FRAGMENT_HEADER_SIZE, MAX_CONNECTION_NUMBER,
@@ -66,6 +68,9 @@ pub struct Config {
     pub reconnect_delay_ms: u32,
     pub max_connect_attempts: u32,
     pub max_fragments: u16,
+    /// Resource guards (see [`Limits`]); the game's transport has none of these, so they
+    /// default to generous values that never touch legitimate traffic.
+    pub limits: Limits,
 }
 
 impl Default for Config {
@@ -77,6 +82,47 @@ impl Default for Config {
             reconnect_delay_ms: 1200,
             max_connect_attempts: 22,
             max_fragments: u16::MAX,
+            limits: Limits::default(),
+        }
+    }
+}
+
+/// Defensive resource limits the original transport does not enforce. Every default is far
+/// above legitimate traffic (a full 60-slot server's join burst, the largest inventory or
+/// SSS payload), so they only trip on abuse or a stuck peer. They are documented in
+/// `docs/resource-limits.md`.
+#[derive(Clone, Debug)]
+pub struct Limits {
+    /// Largest reassembled reliable message accepted, bytes. The wire allows
+    /// `max_fragments * (MTU - 10)` (~66 MB); the largest legitimate payload (a full spawn
+    /// snapshot batch) is a few hundred KB. 8 MiB leaves ample headroom.
+    pub max_reassembled_size: usize,
+    /// How long an incomplete fragment assembly may live before it is dropped. A reliable
+    /// sender resends missing parts within ~`resend_delay` (tens of ms); 10 s is generous.
+    pub fragment_timeout_ms: u32,
+    /// Most pending (unanswered) connection requests kept at once. Preauth answers each in
+    /// well under a millisecond; 4096 covers a join storm far beyond the slot count.
+    pub max_pending_requests: usize,
+    /// How long a pending connection request may sit unanswered before it is dropped.
+    pub pending_request_timeout_ms: u32,
+    /// Most datagrams queued for the socket at once (per host). The send tick drains every
+    /// frame; 65536 datagrams (~64 MB) is far beyond a full server's per-tick output.
+    pub max_transmit_queue: usize,
+    /// Most unreliable packets queued per peer before the oldest are dropped. Unreliable
+    /// data (movement, voice) is superseded by the next packet, so dropping the backlog is
+    /// safe; 4096 covers a long stall.
+    pub max_unreliable_queue: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_reassembled_size: 8 * 1024 * 1024,
+            fragment_timeout_ms: 10_000,
+            max_pending_requests: 4096,
+            pending_request_timeout_ms: 10_000,
+            max_transmit_queue: 65_536,
+            max_unreliable_queue: 4096,
         }
     }
 }
@@ -108,6 +154,8 @@ struct IncomingFragments {
     received: usize,
     total_size: usize,
     channel_id: u8,
+    /// When the first part arrived, for the assembly timeout.
+    started: Instant,
 }
 
 struct Peer {
@@ -192,16 +240,17 @@ impl Peer {
         self.resend_delay = RESEND_FIXED_DELAY + self.avg_rtt as f32 * RESEND_RTT_MULTIPLIER;
     }
 
-    /// `SendUserData`: small packets are merged into one datagram.
-    fn send_user_data(&mut self, mut packet: Packet, out: &mut VecDeque<(SocketAddr, Vec<u8>)>) {
+    /// `SendUserData`: small packets are merged into one datagram. `queue` enforces the
+    /// host's transmit-queue bound on each datagram produced.
+    fn send_user_data(&mut self, mut packet: Packet, queue: &mut impl FnMut(SocketAddr, Vec<u8>)) {
         packet.set_connection_number(self.connection_number);
         let needed = 1 + packet.len() + 2;
         if needed + 20 >= MTU {
-            out.push_back((self.addr, packet.0));
+            queue(self.addr, packet.0);
             return;
         }
         if self.merge_pos + needed > MTU {
-            self.send_merged(out);
+            self.send_merged(queue);
         }
         write_u16(&mut self.merge, self.merge_pos + 1, packet.len() as u16);
         self.merge[self.merge_pos + 3..self.merge_pos + 3 + packet.len()]
@@ -210,7 +259,7 @@ impl Peer {
         self.merge_count += 1;
     }
 
-    fn send_merged(&mut self, out: &mut VecDeque<(SocketAddr, Vec<u8>)>) {
+    fn send_merged(&mut self, queue: &mut impl FnMut(SocketAddr, Vec<u8>)) {
         if self.merge_count == 0 {
             return;
         }
@@ -222,7 +271,7 @@ impl Peer {
         } else {
             self.merge[3..3 + self.merge_pos - 2].to_vec()
         };
-        out.push_back((self.addr, data));
+        queue(self.addr, data);
         self.merge_pos = 0;
         self.merge_count = 0;
     }
@@ -241,10 +290,14 @@ pub struct Host {
     by_addr: HashMap<SocketAddr, PeerId>,
     free_ids: VecDeque<PeerId>,
     next_id: PeerId,
-    /// Pending connection requests (`_requestsDict`): addr -> (time, number, remote id).
-    requests: HashMap<SocketAddr, (i64, u8, i32)>,
+    /// Pending connection requests (`_requestsDict`): addr -> (time, number, remote id, arrival).
+    requests: HashMap<SocketAddr, (i64, u8, i32, Instant)>,
     transmit: VecDeque<(SocketAddr, Vec<u8>)>,
+    /// Total bytes currently in `transmit`, maintained incrementally so the queue bound is
+    /// O(1) to check (the queue can hold tens of thousands of datagrams).
+    transmit_bytes: usize,
     events: VecDeque<Event>,
+    metrics: Option<std::sync::Arc<Metrics>>,
 }
 
 impl Host {
@@ -259,13 +312,52 @@ impl Host {
             next_id: 0,
             requests: HashMap::new(),
             transmit: VecDeque::new(),
+            transmit_bytes: 0,
             events: VecDeque::new(),
+            metrics: None,
         }
+    }
+
+    /// Attaches the metric registry (transport counters; off unless the registry is enabled).
+    pub fn set_metrics(&mut self, metrics: std::sync::Arc<Metrics>) {
+        self.metrics = Some(metrics);
+    }
+
+    /// Pending unanswered connection requests (`_requestsDict`).
+    pub fn pending_requests(&self) -> usize {
+        self.requests.len()
+    }
+
+    /// Datagrams queued for the socket, and their total size.
+    pub fn transmit_queue(&self) -> (usize, usize) {
+        (self.transmit.len(), self.transmit_bytes)
     }
 
     /// Next datagram to send.
     pub fn poll_transmit(&mut self) -> Option<(SocketAddr, Vec<u8>)> {
-        self.transmit.pop_front()
+        let out = self.transmit.pop_front();
+        if let Some((_, data)) = &out {
+            self.transmit_bytes = self.transmit_bytes.saturating_sub(data.len());
+            if let Some(m) = &self.metrics {
+                m.datagrams_out.inc();
+                m.bytes_out.add(data.len() as u64);
+            }
+        }
+        out
+    }
+
+    /// Queues a datagram, enforcing the transmit-queue bound. Over the limit the datagram is
+    /// dropped (counted) rather than growing the queue without bound; reliable data is resent
+    /// by its channel, so a dropped batch recovers on the next resend.
+    fn queue_transmit(&mut self, to: SocketAddr, data: Vec<u8>) {
+        if self.transmit.len() >= self.config.limits.max_transmit_queue {
+            if let Some(m) = &self.metrics {
+                m.send_queue_drops.inc();
+            }
+            return;
+        }
+        self.transmit_bytes += data.len();
+        self.transmit.push_back((to, data));
     }
 
     pub fn poll_event(&mut self) -> Option<Event> {
@@ -348,7 +440,7 @@ impl Host {
         request.0[18..18 + address.len()].copy_from_slice(&address);
         request.0[18 + address.len()..].copy_from_slice(data);
         request.set_connection_number(connection_number);
-        self.transmit.push_back((addr, request.0.clone()));
+        self.queue_transmit(addr, request.0.clone());
         peer.connect_request = Some(request);
         self.add_peer(peer);
         Some(id)
@@ -356,7 +448,7 @@ impl Host {
 
     /// Accepts a pending request from `addr` (`ConnectionRequest.Accept`).
     pub fn accept(&mut self, addr: SocketAddr) -> Option<PeerId> {
-        let (time, number, remote_id) = self.requests.remove(&addr)?;
+        let (time, number, remote_id, _) = self.requests.remove(&addr)?;
         if let Some(&id) = self.by_addr.get(&addr) {
             return Some(id);
         }
@@ -370,7 +462,7 @@ impl Host {
         write_i64(&mut accept.0, 1, time);
         accept.0[9] = number;
         write_i32(&mut accept.0, 11, id);
-        self.transmit.push_back((addr, accept.0.clone()));
+        self.queue_transmit(addr, accept.0.clone());
         peer.connect_accept = Some(accept);
         self.add_peer(peer);
         self.events.push_back(Event::Connected { peer: id, addr });
@@ -380,7 +472,7 @@ impl Host {
     /// Rejects a pending request. `force` sends a single Disconnect without keeping any state
     /// (`RejectForce`); otherwise a short-lived peer repeats it until acknowledged (`Reject`).
     pub fn reject(&mut self, addr: SocketAddr, data: &[u8], force: bool) {
-        let Some((time, number, _)) = self.requests.remove(&addr) else {
+        let Some((time, number, _, _)) = self.requests.remove(&addr) else {
             return;
         };
         if force {
@@ -391,7 +483,7 @@ impl Host {
                 if p.len() < MTU {
                     p.0[9..].copy_from_slice(data);
                 }
-                self.transmit.push_back((addr, p.0));
+                self.queue_transmit(addr, p.0);
             }
             return;
         }
@@ -416,6 +508,7 @@ impl Host {
     ) -> Result<(), SendError> {
         let max_fragments = self.config.max_fragments;
         let channels = self.config.channels;
+        let max_unreliable = self.config.limits.max_unreliable_queue;
         let peer = self
             .peers
             .get_mut(peer as usize)
@@ -427,6 +520,14 @@ impl Host {
         if delivery == DeliveryMethod::Unreliable {
             if data.len() + 1 > MTU {
                 return Err(SendError::TooBig);
+            }
+            // Unreliable data (movement, voice) is superseded by the next packet; over the
+            // bound, drop the oldest backlog rather than grow it without limit.
+            while peer.unreliable.len() >= max_unreliable {
+                peer.unreliable.remove(0);
+                if let Some(m) = &self.metrics {
+                    m.send_queue_drops.inc();
+                }
             }
             let mut p = Packet::new(Property::Unreliable, data.len());
             p.0[1..].copy_from_slice(data);
@@ -516,13 +617,18 @@ impl Host {
             p.0[9..].copy_from_slice(data);
         }
         peer.state = ConnectionState::ShutdownRequested;
-        self.transmit.push_back((peer.addr, p.0.clone()));
-        peer.shutdown_packet = Some(p);
+        let addr = peer.addr;
+        peer.shutdown_packet = Some(p.clone());
+        self.queue_transmit(addr, p.0);
         true
     }
 
     /// Handles one received datagram.
     pub fn receive(&mut self, from: SocketAddr, data: &[u8], now: Instant) {
+        if let Some(m) = &self.metrics {
+            m.datagrams_in.inc();
+            m.bytes_in.add(data.len() as u64);
+        }
         if data.is_empty() || !verify(data) {
             return;
         }
@@ -541,7 +647,7 @@ impl Host {
         }
         let peer_id = self.by_addr.get(&from).copied();
         match property {
-            Property::ConnectRequest => self.on_connect_request(from, peer_id, &packet),
+            Property::ConnectRequest => self.on_connect_request(from, peer_id, &packet, now),
             Property::PeerNotFound => {
                 if let Some(id) = peer_id {
                     let peer = self.peers[id as usize].as_ref().unwrap();
@@ -627,7 +733,13 @@ impl Host {
         }
     }
 
-    fn on_connect_request(&mut self, from: SocketAddr, peer_id: Option<PeerId>, packet: &Packet) {
+    fn on_connect_request(
+        &mut self,
+        from: SocketAddr,
+        peer_id: Option<PeerId>,
+        packet: &Packet,
+        now: Instant,
+    ) {
         if packet.connection_number() >= MAX_CONNECTION_NUMBER {
             return;
         }
@@ -650,7 +762,7 @@ impl Host {
                 ConnectionState::Connected => {
                     if time == peer.connect_time {
                         if let Some(accept) = &peer.connect_accept {
-                            self.transmit.push_back((from, accept.0.clone()));
+                            self.queue_transmit(from, accept.0.clone());
                         }
                         return;
                     } else if time > peer.connect_time {
@@ -675,11 +787,19 @@ impl Host {
         if let Some(existing) = self.requests.get_mut(&from) {
             // ConnectionRequest.UpdateRequest
             if time >= existing.0 && (time != existing.0 || number != existing.1) {
-                *existing = (time, number, remote_id);
+                *existing = (time, number, remote_id, now);
             }
             return;
         }
-        self.requests.insert(from, (time, number, remote_id));
+        if self.requests.len() >= self.config.limits.max_pending_requests {
+            // A request storm beyond any legitimate join burst: refuse the newcomer rather
+            // than grow without bound. The sender retries (reconnect_delay) like any reject.
+            if let Some(m) = &self.metrics {
+                m.preauth_rejected.inc();
+            }
+            return;
+        }
+        self.requests.insert(from, (time, number, remote_id, now));
         self.events.push_back(Event::ConnectionRequest {
             addr: from,
             data: payload,
@@ -745,7 +865,8 @@ impl Host {
                     peer.pong_packet.set_sequence(packet.sequence());
                     let mut pong = peer.pong_packet.clone();
                     pong.set_connection_number(peer.connection_number);
-                    self.transmit.push_back((peer.addr, pong.0));
+                    let (addr, data) = (peer.addr, pong.0);
+                    self.queue_transmit(addr, data);
                 }
             }
             Property::Pong => {
@@ -781,8 +902,11 @@ impl Host {
                 if active {
                     peer.channel_active[idx as usize] = true;
                 }
+                // The channel's replies are queued after the peer borrow ends (below), so
+                // `queue_transmit` can take `&mut self`. Collect them with their destination.
+                let mut outgoing = Vec::new();
                 for p in send {
-                    peer.send_user_data(p, &mut self.transmit);
+                    peer.send_user_data(p, &mut |to, data| outgoing.push((to, data)));
                 }
                 for r in received {
                     match r {
@@ -794,9 +918,22 @@ impl Host {
                         }),
                         Received::Reliable(p, method) => {
                             let peer = self.peers[id as usize].as_mut().unwrap();
-                            if let Some((channel, data)) =
-                                add_reliable_packet(peer, p, channels, max_fragments)
+                            let mut dropped = 0;
+                            let delivered = add_reliable_packet(
+                                peer,
+                                p,
+                                channels,
+                                max_fragments,
+                                &self.config.limits,
+                                now,
+                                &mut dropped,
+                            );
+                            if dropped > 0
+                                && let Some(m) = &self.metrics
                             {
+                                m.fragments_dropped.add(dropped);
+                            }
+                            if let Some((channel, data)) = delivered {
                                 self.events.push_back(Event::Receive {
                                     peer: id,
                                     channel,
@@ -806,6 +943,9 @@ impl Host {
                             }
                         }
                     }
+                }
+                for (to, data) in outgoing {
+                    self.queue_transmit(to, data);
                 }
             }
             Property::Unreliable => self.events.push_back(Event::Receive {
@@ -823,7 +963,8 @@ impl Host {
                 {
                     let mut ok = packet;
                     ok.set_property(Property::MtuOk);
-                    self.transmit.push_back((peer.addr, ok.0));
+                    let addr = peer.addr;
+                    self.queue_transmit(addr, ok.0);
                 }
             }
             _ => {}
@@ -839,9 +980,46 @@ impl Host {
         let delta = if elapsed <= 0.0 { 0.001 } else { elapsed };
         let ticks = self.ticks(now);
         let timeout = self.config.disconnect_timeout_ms as f32;
+        // Resource guards: drop stale fragment assemblies and unanswered connection requests.
+        let fragment_timeout = Duration::from_millis(self.config.limits.fragment_timeout_ms.into());
+        let request_timeout =
+            Duration::from_millis(self.config.limits.pending_request_timeout_ms.into());
+        let mut expired_fragments = 0u64;
+        for slot in self.peers.iter_mut() {
+            let Some(peer) = slot.as_mut() else { continue };
+            let before = peer.fragments.len();
+            peer.fragments
+                .retain(|_, f| now.saturating_duration_since(f.started) < fragment_timeout);
+            expired_fragments += (before - peer.fragments.len()) as u64;
+        }
+        if expired_fragments > 0
+            && let Some(m) = &self.metrics
+        {
+            m.fragment_timeouts.add(expired_fragments);
+        }
+        self.requests.retain(|_, (_, _, _, arrived)| {
+            now.saturating_duration_since(*arrived) < request_timeout
+        });
         let mut remove = Vec::new();
         let mut force_disconnect = Vec::new();
-        for slot in self.peers.iter_mut() {
+        // Split borrows: the peer loop mutates `peers` while datagrams go to the transmit
+        // queue, so the queue bound is checked against the disjoint queue fields directly.
+        let peers = &mut self.peers;
+        let transmit = &mut self.transmit;
+        let transmit_bytes = &mut self.transmit_bytes;
+        let max_transmit = self.config.limits.max_transmit_queue;
+        let metrics = self.metrics.as_deref();
+        let mut queue = |to: SocketAddr, data: Vec<u8>| {
+            if transmit.len() >= max_transmit {
+                if let Some(m) = metrics {
+                    m.send_queue_drops.inc();
+                }
+                return;
+            }
+            *transmit_bytes += data.len();
+            transmit.push_back((to, data));
+        };
+        for slot in peers.iter_mut() {
             let Some(peer) = slot.as_mut() else { continue };
             if peer.state == ConnectionState::Disconnected && peer.time_since_last_packet > timeout
             {
@@ -864,7 +1042,8 @@ impl Host {
                         if peer.shutdown_timer >= SHUTDOWN_RESEND_MS {
                             peer.shutdown_timer = 0.0;
                             if let Some(p) = &peer.shutdown_packet {
-                                self.transmit.push_back((peer.addr, p.0.clone()));
+                                let (addr, data) = (peer.addr, p.0.clone());
+                                queue(addr, data);
                             }
                         }
                     }
@@ -878,7 +1057,8 @@ impl Host {
                         if peer.connect_attempts > self.config.max_connect_attempts {
                             force_disconnect.push((peer.id, DisconnectReason::ConnectionFailed));
                         } else if let Some(p) = &peer.connect_request {
-                            self.transmit.push_back((peer.addr, p.0.clone()));
+                            let (addr, data) = (peer.addr, p.0.clone());
+                            queue(addr, data);
                         }
                     }
                     continue;
@@ -898,7 +1078,8 @@ impl Host {
                 peer.ping_started = Some(now);
                 let mut ping = peer.ping_packet.clone();
                 ping.set_connection_number(peer.connection_number);
-                self.transmit.push_back((peer.addr, ping.0));
+                let addr = peer.addr;
+                queue(addr, ping.0);
             }
             peer.rtt_reset_timer += delta;
             if peer.rtt_reset_timer >= self.config.ping_interval_ms as f32 * 3.0 {
@@ -926,13 +1107,14 @@ impl Host {
                 peer.channel_active[idx] = channel.send_next_packets(&mut io);
             }
             for p in send {
-                peer.send_user_data(p, &mut self.transmit);
+                peer.send_user_data(p, &mut queue);
             }
             for p in std::mem::take(&mut peer.unreliable) {
-                peer.send_user_data(p, &mut self.transmit);
+                peer.send_user_data(p, &mut queue);
             }
-            peer.send_merged(&mut self.transmit);
+            peer.send_merged(&mut queue);
         }
+        drop(queue);
         for (id, reason) in force_disconnect {
             self.disconnect_peer(id, reason, true, &[], Vec::new());
         }
@@ -950,12 +1132,17 @@ pub enum SendError {
     TooBig,
 }
 
-/// `AddReliablePacket`: delivers whole packets, reassembles fragments.
+/// `AddReliablePacket`: delivers whole packets, reassembles fragments. Returns the delivered
+/// message, or `None` when the packet was dropped (invalid, over a limit, or still incomplete).
+/// `dropped` counts fragments refused by a resource limit (for metrics).
 fn add_reliable_packet(
     peer: &mut Peer,
     packet: Packet,
     channels: u8,
     max_fragments: u16,
+    limits: &Limits,
+    now: Instant,
+    dropped: &mut u64,
 ) -> Option<(u8, Vec<u8>)> {
     if !packet.is_fragmented() {
         return Some((
@@ -965,6 +1152,7 @@ fn add_reliable_packet(
     }
     let total = packet.fragments_total();
     if total > max_fragments {
+        *dropped += 1;
         return None;
     }
     let fragment_id = packet.fragment_id();
@@ -972,6 +1160,7 @@ fn add_reliable_packet(
     let channel_id = packet.channel_id();
     if !peer.fragments.contains_key(&fragment_id) {
         if peer.fragments.len() >= 32 * channels as usize * 2 {
+            *dropped += 1;
             return None;
         }
         peer.fragments.insert(
@@ -981,6 +1170,7 @@ fn add_reliable_packet(
                 received: 0,
                 total_size: 0,
                 channel_id,
+                started: now,
             },
         );
     }
@@ -988,7 +1178,13 @@ fn add_reliable_packet(
     if part >= entry.parts.len() || entry.parts[part].is_some() || channel_id != entry.channel_id {
         return None;
     }
-    entry.total_size += packet.len() - CHANNELED_HEADER_SIZE - FRAGMENT_HEADER_SIZE;
+    let part_size = packet.len() - CHANNELED_HEADER_SIZE - FRAGMENT_HEADER_SIZE;
+    if entry.total_size + part_size > limits.max_reassembled_size {
+        peer.fragments.remove(&fragment_id);
+        *dropped += 1;
+        return None;
+    }
+    entry.total_size += part_size;
     entry.parts[part] = Some(packet);
     entry.received += 1;
     if entry.received != entry.parts.len() {
@@ -1040,9 +1236,11 @@ mod merged_tests {
             );
             peer.connection_number = number;
             let mut out = VecDeque::new();
-            peer.send_user_data(Packet::new(Property::Unreliable, 1), &mut out);
-            peer.send_user_data(Packet::new(Property::Unreliable, 1), &mut out);
-            peer.send_merged(&mut out);
+            let mut queue = |to, data| out.push_back((to, data));
+            peer.send_user_data(Packet::new(Property::Unreliable, 1), &mut queue);
+            peer.send_user_data(Packet::new(Property::Unreliable, 1), &mut queue);
+            peer.send_merged(&mut queue);
+            drop(queue);
             let (_, data) = out.pop_front().unwrap();
             let packet = Packet(data);
             assert_eq!(packet.property(), Some(Property::Merged));

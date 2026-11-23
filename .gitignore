@@ -14,3 +14,6 @@ __pycache__/
 /slrusted.toml
 # Its Remote Admin files and server logs (app_folder).
 /AppData/
+
+# Local release archives (tools/release/package.py).
+/dist/
