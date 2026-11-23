@@ -53,6 +53,7 @@ pub mod scp173;
 pub mod scp1853;
 mod scp244;
 pub mod scp268;
+pub mod scp3114;
 pub mod scp330;
 pub mod scp914;
 pub mod scp_spawner;

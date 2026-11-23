@@ -14,7 +14,14 @@ pub struct AnimationCurve<'a> {
 impl<'a> AnimationCurve<'a> {
     /// Fails on features this evaluator does not implement (weighted tangents, looping ends).
     pub fn new(data: &'a AnimationCurveData) -> Result<Self, String> {
-        if data.keys.iter().any(|k| k.weighted_mode != 0) {
+        // Weighted tangents with zero weight are constant (stepped) segments; the evaluator
+        // treats infinite tangents as steps below, which is what Unity does for them. Only
+        // nonzero weights would need the weighted Hermite form.
+        if data
+            .keys
+            .iter()
+            .any(|k| k.weighted_mode != 0 && (k.in_weight != 0.0 || k.out_weight != 0.0))
+        {
             return Err("weighted keyframes are not supported".into());
         }
         if data.pre_infinity != WRAP_CLAMP_FOREVER || data.post_infinity != WRAP_CLAMP_FOREVER {
@@ -128,5 +135,35 @@ mod tests {
         let c = AnimationCurve::new(&data).unwrap();
         assert_eq!(c.evaluate(0.3), 1.0);
         assert_eq!(c.evaluate(0.6), 2.0);
+    }
+
+    #[test]
+    fn stepped_curve_with_zero_weights_evaluates_past_the_last_key() {
+        // SCP-3114's ShieldOverHealth: constant (infinite-tangent) keys with weightedMode 3
+        // but zero weights; Evaluate(1) must clamp to the last key, not fail.
+        let data = curve(vec![
+            KeyframeData {
+                time: 0.1,
+                value: 700.0,
+                in_slope: f32::INFINITY,
+                out_slope: f32::INFINITY,
+                weighted_mode: 3,
+                in_weight: 0.0,
+                out_weight: 0.0,
+            },
+            KeyframeData {
+                time: 0.9,
+                value: 350.0,
+                in_slope: f32::INFINITY,
+                out_slope: f32::INFINITY,
+                weighted_mode: 3,
+                in_weight: 0.0,
+                out_weight: 0.0,
+            },
+        ]);
+        let c = AnimationCurve::new(&data).expect("zero-weight stepped curve");
+        assert_eq!(c.evaluate(1.0), 350.0);
+        assert_eq!(c.evaluate(0.05), 700.0);
+        assert_eq!(c.evaluate(0.5), 700.0);
     }
 }

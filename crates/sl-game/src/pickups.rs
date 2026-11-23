@@ -865,9 +865,26 @@ impl Searches {
         let Some(role) = roles.get(&conn) else {
             return false;
         };
-        // HumanRole implements IInventoryRole; SCP roles cannot grab ordinary items.
+        // HumanRole implements IInventoryRole; so does Scp3114Role, with CanPickupItem's
+        // blacklist (SCP items, special weapons, the O5 and Facility Manager keycards).
         if !crate::roles::is_human(role.role) {
-            return false;
+            if role.role != crate::roles::role::SCP_3114 {
+                return false;
+            }
+            let Some(p) = self.pickups.get(&target) else {
+                return false;
+            };
+            if matches!(p.item, item::KEYCARD_O5 | item::KEYCARD_FACILITY_MANAGER)
+                || matches!(
+                    inventories.item_category(p.item),
+                    Some(
+                        crate::inventory::category::SCP_ITEM
+                            | crate::inventory::category::SPECIAL_WEAPON
+                    )
+                )
+            {
+                return false;
+            }
         }
         let (Some(p), Some(object)) = (self.pickups.get(&target), world.get(target)) else {
             return false;

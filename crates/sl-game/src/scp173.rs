@@ -77,18 +77,18 @@ const RAYCAST_FLOOR_DOT: f32 = 0.15;
 const RAYCAST_STABILITY_RADIUS_RATIO: f32 = 0.5;
 const RAYCAST_STABILITY_DISTANCE: f32 = 0.6;
 
-/// The collision world with the layer masks SCP-173 queries.
+/// The collision world with the layer masks the SCP abilities query.
 #[derive(Clone, Copy)]
 pub struct Collisions<'a> {
     pub world: &'a PhysicsWorld,
     /// `VisionInformation.VisionLayerMask`.
-    vision: u32,
+    pub vision: u32,
     /// `Scp173MovementModule.TpMask`: what collides with players.
-    teleport: u32,
+    pub teleport: u32,
     /// `PlayerRolesUtils.AttackMask`.
-    attack: u32,
+    pub attack: u32,
     /// `Scp173SnapAbility.SnapMask` without the hitboxes (players are tested separately).
-    snap: u32,
+    pub snap: u32,
 }
 
 impl<'a> Collisions<'a> {

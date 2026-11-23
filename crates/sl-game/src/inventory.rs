@@ -971,6 +971,11 @@ impl Inventories {
         self.data.ammo.contains(&item_type)
     }
 
+    /// `ItemBase.Category` of an item type, when extracted.
+    pub fn item_category(&self, item_type: i32) -> Option<i32> {
+        self.data.categories.get(&item_type).copied()
+    }
+
     /// `Item.Category == SCPItem`, excluding the objectively blacklisted SCP-330.
     pub fn is_scp_objective_item(&self, item_type: i32) -> bool {
         item_type != item::SCP330

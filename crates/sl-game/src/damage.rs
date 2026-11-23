@@ -31,6 +31,7 @@ const EXPLOSION_DAMAGE_HANDLER: u8 = 9;
 const SCP018_DAMAGE_HANDLER: u8 = 10;
 const DISRUPTOR_DAMAGE_HANDLER: u8 = 11;
 const JAILBIRD_DAMAGE_HANDLER: u8 = 12;
+const SCP3114_DAMAGE_HANDLER: u8 = 14;
 const CUSTOM_REASON_FIREARM_DAMAGE_HANDLER: u8 = 18;
 const SCP1509_DAMAGE_HANDLER: u8 = 20;
 /// `SpectatorSpawnReason.KilledByPlayer`.
@@ -60,6 +61,13 @@ pub mod disruptor_firing_state {
     pub const FIRING_SINGLE: u8 = 2;
 }
 
+/// `Scp3114DamageHandler.HandlerType`.
+pub mod scp3114_handler {
+    pub const SLAP: u8 = 0;
+    pub const STRANGULATION: u8 = 1;
+    pub const SKIN_STEAL: u8 = 2;
+}
+
 /// `MicroHidFiringMode`.
 pub mod micro_hid_firing_mode {
     pub const PRIMARY_FIRE: u8 = 0;
@@ -70,6 +78,7 @@ pub mod micro_hid_firing_mode {
 /// `DeathTranslations` ids.
 pub mod translation {
     pub const UNKNOWN: u8 = 3;
+    pub const ASPHYXIATED: u8 = 4;
     pub const FALLDOWN: u8 = 6;
     pub const POCKET_DECAY: u8 = 7;
     pub const BLEEDING: u8 = 5;
@@ -82,6 +91,7 @@ pub mod translation {
     pub const SCP173: u8 = 16;
     pub const BULLET_WOUNDS: u8 = 19;
     pub const HYPOTHERMIA: u8 = 23;
+    pub const SCP3114_SLAP: u8 = 26;
     pub const SCP127_BULLETS: u8 = 30;
     pub const SCP1344: u8 = 28;
     pub const SCP1509: u8 = 31;
@@ -174,6 +184,14 @@ pub enum Kind {
     Jailbird { move_direction: [f32; 3] },
     /// `Scp1509DamageHandler`.
     Scp1509 { move_direction: [f32; 3] },
+    /// `Scp3114DamageHandler`. `replaced` is the handler a `SkinSteal` wraps
+    /// (`new Scp3114DamageHandler(ragdoll, isStarting: false)`); it is serialized after
+    /// the subtype and the starting flag.
+    Scp3114 {
+        subtype: u8,
+        starting_ragdoll: bool,
+        replaced: Option<Box<DamageHandler>>,
+    },
 }
 
 /// `Vector3Extensions.NormalizeIgnoreY`.
@@ -213,6 +231,73 @@ impl DamageHandler {
             damage,
             kind: Kind::Universal { translation },
         }
+    }
+
+    /// `new Scp3114DamageHandler(attacker, damage, attackType)`.
+    pub fn scp3114(attacker: Attacker, damage: f32, subtype: u8) -> Self {
+        Self {
+            attacker: Some(attacker),
+            damage,
+            kind: Kind::Scp3114 {
+                subtype,
+                starting_ragdoll: false,
+                replaced: None,
+            },
+        }
+    }
+
+    /// `new Scp3114DamageHandler(ragdoll, isStarting)`: the handler a ragdoll is given
+    /// when SCP-3114 starts with it (`Slap` + starting) or steals its skin (`SkinSteal`
+    /// wrapping the previous handler, inheriting its starting flag).
+    pub fn scp3114_ragdoll(previous: &DamageHandler, is_starting: bool) -> Self {
+        let (subtype, starting_ragdoll, replaced) = if is_starting {
+            (scp3114_handler::SLAP, true, None)
+        } else {
+            let starting = matches!(
+                previous.kind,
+                Kind::Scp3114 {
+                    starting_ragdoll: true,
+                    ..
+                }
+            );
+            (
+                scp3114_handler::SKIN_STEAL,
+                starting,
+                Some(Box::new(previous.clone())),
+            )
+        };
+        Self {
+            attacker: None,
+            damage: 0.0,
+            kind: Kind::Scp3114 {
+                subtype,
+                starting_ragdoll,
+                replaced,
+            },
+        }
+    }
+
+    /// Whether this handler marks a ragdoll whose skin was already stolen
+    /// (`Scp3114Disguise.AnyValidateBegin` refuses those).
+    pub fn is_skin_steal(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::Scp3114 {
+                subtype: scp3114_handler::SKIN_STEAL,
+                ..
+            }
+        )
+    }
+
+    /// Whether this handler marks one of SCP-3114's starting ragdolls.
+    pub fn is_starting_ragdoll(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::Scp3114 {
+                starting_ragdoll: true,
+                ..
+            }
+        )
     }
 
     /// `StandardDamageHandler.Hitbox` as left by `FirearmDamageHandler.ProcessDamage`: a
@@ -278,6 +363,7 @@ impl DamageHandler {
             Kind::Disruptor { .. } => DISRUPTOR_DAMAGE_HANDLER,
             Kind::Jailbird { .. } => JAILBIRD_DAMAGE_HANDLER,
             Kind::Scp1509 { .. } => SCP1509_DAMAGE_HANDLER,
+            Kind::Scp3114 { .. } => SCP3114_DAMAGE_HANDLER,
         });
         if let Kind::CustomReasonFirearm { translation, .. } = self.kind {
             w.write_u8(translation);
@@ -318,8 +404,12 @@ impl DamageHandler {
         for c in v {
             w.write_i16((c * 100.0).round_ties_even().clamp(-32768.0, 32767.0) as i16);
         }
-        if let Some(attacker) = &self.attacker {
-            write_player_id(w, attacker.player_id);
+        match &self.attacker {
+            Some(attacker) => write_player_id(w, attacker.player_id),
+            // Scp3114DamageHandler is an AttackerDamageHandler: its ragdoll constructors
+            // leave Attacker = default(Footprint), which still writes player id 0.
+            None if matches!(self.kind, Kind::Scp3114 { .. }) => write_player_id(w, 0),
+            None => {}
         }
         match &self.kind {
             Kind::Warhead
@@ -358,6 +448,23 @@ impl DamageHandler {
                     .write_u8(*hitbox as u8)
                     .write_i8(direction[0])
                     .write_i8(direction[1]);
+            }
+            Kind::Scp3114 {
+                subtype,
+                starting_ragdoll,
+                replaced,
+            } => {
+                w.write_u8(*subtype).write_bool(*starting_ragdoll);
+                if *subtype == scp3114_handler::SKIN_STEAL {
+                    // WriteDamageHandler of the wrapped handler; the game always has one
+                    // (a ragdoll's previous Info.Handler). Velocity is zero: the ragdoll
+                    // ctor does not carry the victim's velocity into the wrapper.
+                    match replaced {
+                        Some(inner) => inner.write_handler(w, [0.0; 3]),
+                        None => DamageHandler::universal(0.0, translation::UNKNOWN)
+                            .write_handler(w, [0.0; 3]),
+                    }
+                }
             }
         }
     }
@@ -860,12 +967,36 @@ pub struct DeadPlayer {
     pub velocity: [f32; 3],
 }
 
+/// What the server keeps of a spawned ragdoll (`RagdollManager.AllRagdolls` plus the
+/// `RagdollData` it was spawned with). SCP-3114's disguise reads and rewrites these.
+#[derive(Clone, Debug)]
+pub struct RagdollInfo {
+    pub role: i8,
+    pub nickname: String,
+    /// The serialized `RagdollData` handler; rewritten by the bones conversion.
+    pub handler: DamageHandler,
+    /// World position of the ragdoll root (`Info.StartRelativePosition.Position`).
+    pub position: [f32; 3],
+    pub rotation: [f32; 4],
+    pub scale: [f32; 3],
+    pub creation_time: f64,
+    pub serial: u16,
+    /// `Info.OwnerHub`'s recyclable player id (0 for the starting ragdolls).
+    pub owner_player_id: i32,
+    /// `HumanRole.UnitNameId` at death (`Scp3114Disguise._prevUnitIds`).
+    pub unit_name_id: u8,
+    /// `Scp3114Ragdoll.Network_disguiseRole`, set on creation for SCP-3114's own ragdoll.
+    pub disguise_role: Option<i8>,
+}
+
 /// Ragdoll prefabs by role.
 #[derive(Default)]
 pub struct Ragdolls {
     by_role: HashMap<i8, (ObjectTemplate, RagdollPrefabData)>,
     /// `RagdollSerialGenerator`.
     last_serial: u16,
+    /// Spawned ragdolls by net id.
+    alive: HashMap<u32, RagdollInfo>,
 }
 
 impl Ragdolls {
@@ -882,6 +1013,7 @@ impl Ragdolls {
         Self {
             by_role,
             last_serial: 0,
+            alive: HashMap::new(),
         }
     }
 
@@ -894,6 +1026,24 @@ impl Ragdolls {
         self.last_serial
     }
 
+    /// The prefab of a role's ragdoll, when extracted.
+    pub fn prefab(&self, role: i8) -> Option<&(ObjectTemplate, RagdollPrefabData)> {
+        self.by_role.get(&role)
+    }
+
+    pub fn info(&self, net_id: u32) -> Option<&RagdollInfo> {
+        self.alive.get(&net_id)
+    }
+
+    pub fn infos(&self) -> impl Iterator<Item = (u32, &RagdollInfo)> {
+        self.alive.iter().map(|(&id, info)| (id, info))
+    }
+
+    /// `RagdollManager.OnRemovedRagdoll`: forget a destroyed ragdoll.
+    pub fn forget(&mut self, net_id: u32) -> bool {
+        self.alive.remove(&net_id).is_some()
+    }
+
     /// `ServerSpawnRagdoll`: the prefab with `RagdollData` set, spawned for everyone.
     pub fn spawn(
         &mut self,
@@ -904,37 +1054,199 @@ impl Ragdolls {
         kill: &DamageHandler,
         now: f64,
     ) -> Option<u32> {
-        let (template, data) = self.by_role.get(&dead.role)?;
-        let (template, data) = (template.clone(), data.clone());
-        let serial = self.next_serial();
-        // RagdollData: the hub's transform offset by the prefab's.
+        self.spawn_with_unit_name(world, server, waypoints, dead, kill, now, 0, None)
+    }
+
+    /// `ServerSpawnRagdoll` with the owner's `UnitNameId` and, for SCP-3114's own ragdoll,
+    /// the `Network_disguiseRole` SyncVar (`Scp3114Ragdoll.ServerOnRagdollCreated`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_with_unit_name(
+        &mut self,
+        world: &mut World,
+        server: &mut MirrorServer,
+        waypoints: &Waypoints,
+        dead: &DeadPlayer,
+        kill: &DamageHandler,
+        now: f64,
+        unit_name_id: u8,
+        disguise_role: Option<i8>,
+    ) -> Option<u32> {
+        let data = self.by_role.get(&dead.role)?.1.clone();
         let position = add(dead.position, data.local_position);
         let rotation = multiply(yaw_rotation(dead.yaw), data.local_rotation);
-        let relative = waypoints.relative(position);
-        let mut w = NetworkWriter::new();
-        w.write_u8(dead.role as u8)
-            .write_string(Some(&dead.nickname));
-        kill.write_handler(&mut w, dead.velocity);
-        relative.write(&mut w);
-        // LowPrecisionQuaternion of the rotation relative to the waypoint (identity for
-        // NetIdWaypoints).
-        for c in rotation {
-            w.write_i8((c * 127.0) as i8);
-        }
-        w.write_vector3(data.local_scale)
-            .write_f64(now)
-            .write_u16(serial);
-        write_player_id(&mut w, dead.player_id);
+        self.spawn_at(
+            world,
+            server,
+            waypoints,
+            SpawnRagdoll {
+                role: dead.role,
+                nickname: &dead.nickname,
+                handler: kill,
+                velocity: dead.velocity,
+                position,
+                rotation,
+                scale: data.local_scale,
+                owner_player_id: dead.player_id,
+                unit_name_id,
+                disguise_role,
+            },
+            now,
+        )
+    }
 
+    /// `RagdollManager.ServerCreateRagdoll`: a ragdoll of `role` at an explicit world pose
+    /// (the starting ragdolls of `Scp3114InitialRagdollSpawner`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_at(
+        &mut self,
+        world: &mut World,
+        server: &mut MirrorServer,
+        waypoints: &Waypoints,
+        spawn: SpawnRagdoll<'_>,
+        now: f64,
+    ) -> Option<u32> {
+        let (template, data) = self.by_role.get(&spawn.role)?.clone();
+        let serial = self.next_serial();
+        let relative = waypoints.relative(spawn.position);
+        if relative.out_of_range {
+            return None;
+        }
+        let scale = if spawn.scale == [0.0; 3] {
+            data.local_scale
+        } else {
+            spawn.scale
+        };
+        let bytes = ragdoll_data(
+            &relative,
+            spawn.rotation,
+            scale,
+            spawn.role,
+            spawn.nickname,
+            spawn.handler,
+            spawn.velocity,
+            now,
+            serial,
+            spawn.owner_player_id,
+        );
         let mut object = instantiate(&template);
         // OnSyncDataChanged places the ragdoll before it is spawned.
         object.position = waypoints.world(&relative);
-        object.rotation = rotation;
-        object.scale = data.local_scale;
+        object.rotation = spawn.rotation;
+        object.scale = scale;
         let state = object.components.first_mut()?.state_mut();
-        state.sync_vars.set(0, w.into_bytes());
-        Some(world.spawn(server, object, None, now))
+        state.sync_vars.set(0, bytes);
+        // Scp3114Ragdoll._disguiseRole (the second SyncVar, after Info).
+        if let Some(disguise) = spawn.disguise_role
+            && let Some(index) = template
+                .behaviours
+                .first()
+                .and_then(|b| b.sync_var_index("_disguiseRole"))
+        {
+            object.components[0]
+                .state_mut()
+                .sync_vars
+                .set(index, vec![disguise as u8]);
+        }
+        let net_id = world.spawn(server, object, None, now);
+        self.alive.insert(
+            net_id,
+            RagdollInfo {
+                role: spawn.role,
+                nickname: spawn.nickname.to_owned(),
+                handler: spawn.handler.clone(),
+                position: spawn.position,
+                rotation: spawn.rotation,
+                scale,
+                creation_time: now,
+                serial,
+                owner_player_id: spawn.owner_player_id,
+                unit_name_id: spawn.unit_name_id,
+                disguise_role: spawn.disguise_role,
+            },
+        );
+        Some(net_id)
     }
+
+    /// `Scp3114RagdollToBonesConverter.ServerConvertNew`: rewrite `NetworkInfo` with the
+    /// SkinSteal handler wrapping the previous one, keeping role, pose, nickname and
+    /// creation time. The SyncVar goes to every observer; late joiners get it on spawn.
+    pub fn convert_to_bones(
+        &mut self,
+        world: &mut World,
+        waypoints: &Waypoints,
+        net_id: u32,
+    ) -> Option<()> {
+        let info = self.alive.get_mut(&net_id)?;
+        let wrapped = DamageHandler::scp3114_ragdoll(&info.handler, false);
+        info.handler = wrapped;
+        let relative = waypoints.relative(info.position);
+        let bytes = ragdoll_data(
+            &relative,
+            info.rotation,
+            info.scale,
+            info.role,
+            &info.nickname,
+            &info.handler,
+            [0.0; 3],
+            info.creation_time,
+            info.serial,
+            info.owner_player_id,
+        );
+        let object = world.get_mut(net_id)?;
+        object
+            .components
+            .first_mut()?
+            .state_mut()
+            .sync_vars
+            .set(0, bytes);
+        Some(())
+    }
+}
+
+/// The inputs of `Ragdolls::spawn_at` (`RagdollData` plus the server-side extras).
+pub struct SpawnRagdoll<'a> {
+    pub role: i8,
+    pub nickname: &'a str,
+    pub handler: &'a DamageHandler,
+    /// The victim's velocity, serialized into the handler (`StartVelocity`).
+    pub velocity: [f32; 3],
+    pub position: [f32; 3],
+    pub rotation: [f32; 4],
+    /// `[0.0; 3]` takes the prefab's scale (`RagdollManager.GetDefaultScale`).
+    pub scale: [f32; 3],
+    pub owner_player_id: i32,
+    pub unit_name_id: u8,
+    pub disguise_role: Option<i8>,
+}
+
+/// `RagdollDataReaderWriter.WriteRagdollData`.
+#[allow(clippy::too_many_arguments)]
+fn ragdoll_data(
+    relative: &crate::waypoints::RelativePosition,
+    rotation: [f32; 4],
+    scale: [f32; 3],
+    role: i8,
+    nickname: &str,
+    handler: &DamageHandler,
+    velocity: [f32; 3],
+    creation_time: f64,
+    serial: u16,
+    owner_player_id: i32,
+) -> Vec<u8> {
+    let mut w = NetworkWriter::new();
+    w.write_u8(role as u8).write_string(Some(nickname));
+    handler.write_handler(&mut w, velocity);
+    relative.write(&mut w);
+    // LowPrecisionQuaternion of the rotation relative to the waypoint (identity for
+    // NetIdWaypoints).
+    for c in rotation {
+        w.write_i8((c * 127.0) as i8);
+    }
+    w.write_vector3(scale)
+        .write_f64(creation_time)
+        .write_u16(serial);
+    write_player_id(&mut w, owner_player_id);
+    w.into_bytes()
 }
 
 #[cfg(test)]
@@ -967,6 +1279,59 @@ mod tests {
                 0
             ]
         );
+    }
+
+    #[test]
+    fn scp3114_handler_serializes_subtype_starting_and_the_wrapped_handler() {
+        let attacker = Attacker {
+            net_id: 9,
+            player_id: 2,
+            nickname: "bones".into(),
+            role: role::SCP_3114,
+        };
+        // Slap: id 14, velocity, attacker, subtype 0, starting false.
+        let slap = DamageHandler::scp3114(attacker.clone(), 20.0, scp3114_handler::SLAP);
+        let mut w = NetworkWriter::new();
+        slap.write_handler(&mut w, [0.0; 3]);
+        assert_eq!(
+            w.as_bytes(),
+            &[SCP3114_DAMAGE_HANDLER, 0, 0, 0, 0, 0, 0, 2, 0, 0]
+        );
+        // The starting ragdoll handler: Slap + starting, no attacker (player id 0).
+        let starting = DamageHandler::scp3114_ragdoll(&slap, true);
+        let mut w = NetworkWriter::new();
+        starting.write_handler(&mut w, [0.0; 3]);
+        assert_eq!(
+            w.as_bytes(),
+            &[SCP3114_DAMAGE_HANDLER, 0, 0, 0, 0, 0, 0, 0, 0, 1]
+        );
+        // SkinSteal wraps the previous handler and inherits its starting flag.
+        let stolen = DamageHandler::scp3114_ragdoll(&starting, false);
+        assert!(stolen.is_skin_steal());
+        let mut w = NetworkWriter::new();
+        stolen.write_handler(&mut w, [0.0; 3]);
+        let mut expected = vec![SCP3114_DAMAGE_HANDLER, 0, 0, 0, 0, 0, 0, 0];
+        expected.extend([scp3114_handler::SKIN_STEAL, 1]);
+        expected.extend([SCP3114_DAMAGE_HANDLER, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(w.as_bytes(), expected);
+        // A normal death handler wrapped keeps its own bytes.
+        let firearm = shot(Hitbox::Body, 30.0);
+        let wrapped = DamageHandler::scp3114_ragdoll(&firearm, false);
+        assert!(!matches!(
+            wrapped.kind,
+            Kind::Scp3114 {
+                starting_ragdoll: true,
+                ..
+            }
+        ));
+        let mut w = NetworkWriter::new();
+        wrapped.write_handler(&mut w, [0.0; 3]);
+        let mut expected = vec![SCP3114_DAMAGE_HANDLER, 0, 0, 0, 0, 0, 0, 0];
+        expected.extend([scp3114_handler::SKIN_STEAL, 0]);
+        let mut inner = NetworkWriter::new();
+        firearm.write_handler(&mut inner, [0.0; 3]);
+        expected.extend(inner.as_bytes());
+        assert_eq!(w.as_bytes(), expected);
     }
 
     #[test]

@@ -56,7 +56,10 @@ pub(crate) struct Motor {
 
 impl Motor {
     pub(super) fn new(role: i8, settings: &StaminaSettings, now: f64) -> Self {
-        let stamina = Stamina::new(is_human(role), settings, now);
+        // Scp3114MovementModule builds its FpcStateProcessor with DefaultUseRate even though
+        // it is an SCP: the skeleton drains stamina.
+        let uses_stamina = is_human(role) || role == crate::roles::role::SCP_3114;
+        let stamina = Stamina::new(uses_stamina, settings, now);
         Self {
             requested: movement::WALKING,
             received: None,
@@ -239,7 +242,8 @@ impl Session {
         let inv_speed_mult = armor_speed * item_mobility.movement_speed_multiplier;
         let inv_speed_limit = item_mobility.movement_speed_limit;
         let inv_sprint_mult = item_mobility.sprint_speed_multiplier;
-        if is_human(role)
+        // Inventory.UpdateMovementModifiers runs for every IInventoryRole (humans and SCP-3114).
+        if (is_human(role) || role == crate::roles::role::SCP_3114)
             && let Some(handle) = players.get(conn)
             && let Some(object) = world.get_mut(handle.net_id)
         {
@@ -281,6 +285,13 @@ impl Session {
             .scp173
             .get(&conn)
             .map(|s| (s.is_observed(), s.breakneck_active()));
+        // Scp3114MovementModule: the disguised speeds are the stolen human role's, and the
+        // skeleton drains stamina (at 1.8x) like a human.
+        let scp3114_speeds = self.scp3114_speeds(conn);
+        let scp3114_stamina = self.scp3114_stamina_multiplier(conn);
+        // FpcMotor movement locks: the strangle attacker and its victim cannot move.
+        let strangle_locked = self.scp3114_state(conn).is_some_and(|s| s.target.is_some())
+            || self.scp3114_strangle_victim(conn);
         let player_mask = self.physics.as_ref().and_then(|p| {
             p.layers
                 .index("Player")
@@ -328,13 +339,16 @@ impl Session {
             return;
         };
         let requested = stats.speeds.validate(motor.requested);
+        let stamina_sprinting_disabled = item_mobility.sprinting_disabled
+            || status_mobility.sprinting_disabled
+            || strangle_locked;
         fpc.movement_state = motor.stamina.update_with_regen(
             requested,
             dt,
             active_time,
-            inv_stamina_mod * status_mobility.stamina_usage_multiplier,
+            inv_stamina_mod * status_mobility.stamina_usage_multiplier * scp3114_stamina,
             status_mobility.stamina_regen_multiplier,
-            item_mobility.sprinting_disabled || status_mobility.sprinting_disabled,
+            stamina_sprinting_disabled,
             now,
         );
         let stamina = motor.stamina.synced();
@@ -356,7 +370,7 @@ impl Session {
             motor.free_at = now;
         }
         // `VelocityForState` applies the sprint modifier before blending into crouch speed.
-        let mut speeds = stats.speeds;
+        let mut speeds = scp3114_speeds.unwrap_or(stats.speeds);
         speeds.sprint *= inv_sprint_mult;
         let (role_speed, jump_speed) = role_speed(
             role,
@@ -370,8 +384,11 @@ impl Session {
             * status_mobility.movement_speed_multiplier
             * cold_speed
             * cola_speed;
-        let max_horiz_speed =
-            role_speed.min(inv_speed_limit.min(status_mobility.movement_speed_limit));
+        let max_horiz_speed = if strangle_locked {
+            0.0
+        } else {
+            role_speed.min(inv_speed_limit.min(status_mobility.movement_speed_limit))
+        };
         let jump_speed = jump_speed * effect_jump;
         let mut contact: Option<(Vec3, u32, usize, String)> = None;
         let start = self.waypoints.world(&fpc.position);

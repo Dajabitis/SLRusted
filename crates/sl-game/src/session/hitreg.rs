@@ -18,7 +18,7 @@ use crate::geometry::{
 use crate::grenades::He;
 use crate::hitboxes::locomotion::{LocomotionPoses, Mode};
 use crate::players::Players;
-use crate::roles::{is_enemy, is_scp};
+use crate::roles::{is_enemy, is_scp, role};
 use crate::scp173::TARGET_BACKTRACKING;
 
 pub(super) struct HitboxMotion {
@@ -496,7 +496,12 @@ impl Session {
                 hitbox_index,
                 bleeds: damage > 0.0,
             });
-            if enemy || self.config.friendly_fire_multiplier > 0.0 {
+            if (enemy || self.config.friendly_fire_multiplier > 0.0)
+                && !self.scp3114_prevents_hitmarker(
+                    victim,
+                    self.roles.get(&owner).map_or(role::NONE, |r| r.role),
+                )
+            {
                 hitmarker += damage;
             }
             logs.push(format!(

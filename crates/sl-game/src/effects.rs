@@ -58,10 +58,13 @@ pub(crate) enum Effect {
     Blindness,
     SeveredEyes,
     Hypothermia,
+    /// `CustomPlayerEffects.Strangled`: SCP-3114's strangle hold on the victim. Movement
+    /// and interactions are locked; the SCP-3114 module deals the ticking damage.
+    Strangled,
 }
 
 /// `PlayerEffectsController.AllEffects`, the order `TryGetEffect` searches.
-pub(crate) const ALL: [Effect; 30] = [
+pub(crate) const ALL: [Effect; 31] = [
     Effect::Invigorated,
     Effect::Burned,
     Effect::Concussed,
@@ -92,6 +95,7 @@ pub(crate) const ALL: [Effect; 30] = [
     Effect::Blindness,
     Effect::SeveredEyes,
     Effect::Hypothermia,
+    Effect::Strangled,
 ];
 
 /// `Bleeding.maxDamage`, the `damagePerTick` a freshly enabled effect starts from.
@@ -133,6 +137,7 @@ impl Effect {
             Self::Blindness => "Blindness",
             Self::SeveredEyes => "SeveredEyes",
             Self::Hypothermia => "Hypothermia",
+            Self::Strangled => "Strangled",
         }
     }
 
@@ -168,6 +173,7 @@ impl Effect {
             Self::Blindness => "CustomPlayerEffects.Blindness",
             Self::SeveredEyes => "CustomPlayerEffects.SeveredEyes",
             Self::Hypothermia => crate::scp244::HYPOTHERMIA,
+            Self::Strangled => "CustomPlayerEffects.Strangled",
         }
     }
 
@@ -201,6 +207,11 @@ impl Effect {
                 modifiers.sprinting_disabled = true;
             }
             Self::Invigorated | Self::Scp207 => modifiers.stamina_usage_multiplier = 0.0,
+            Self::Strangled => {
+                // IMovementSpeedModifier (multiplier 1, limit set by the strangle module)
+                // and IStaminaModifier.SprintingDisabled.
+                modifiers.sprinting_disabled = true;
+            }
             _ => {}
         }
         modifiers
@@ -475,6 +486,7 @@ impl Effects {
             Effect::PocketCorroding,
             Effect::Invigorated,
             Effect::Scp207,
+            Effect::Strangled,
         ] {
             if self.active(conn, effect, now) {
                 let rainbow =

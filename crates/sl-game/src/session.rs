@@ -119,6 +119,7 @@ mod scp1509;
 mod scp1853;
 mod scp244;
 mod scp268;
+mod scp3114;
 mod scp330;
 mod scp914;
 mod scp_throwables;
@@ -283,6 +284,15 @@ pub struct Session {
     /// SCP-173's prefab data, when roles.json has it; without it SCP-173 has no abilities.
     scp173_params: Option<Scp173Params>,
     scp173: HashMap<ConnectionId, Scp173>,
+    /// SCP-3114's prefab data and per-connection state.
+    pub(crate) scp3114_params: Option<crate::scp3114::Scp3114Params>,
+    pub(crate) scp3114: HashMap<ConnectionId, crate::scp3114::Scp3114>,
+    /// `Scp3114InitialRagdollSpawner._ragdollsSpawned`, reset each round.
+    pub(crate) scp3114_initial_ragdolls_done: bool,
+    /// SCP-3114 actions queued by `on_disconnected` (no world/server there).
+    pub(crate) pending_scp3114_actions: Vec<(ConnectionId, crate::scp3114::Action)>,
+    /// Ragdolls destroyed by cleanup; the wearers are revealed on the next update.
+    pub(crate) pending_scp3114_ragdoll_removals: Vec<u32>,
     /// Actions of SCP-173s waiting for the next update (a player left while observing).
     pending_actions: Vec<(ConnectionId, Action)>,
     /// Recent world positions of first person players: (time, position).
@@ -450,6 +460,11 @@ impl Session {
             voice: Voice::default(),
             scp173_params: None,
             scp173: HashMap::new(),
+            scp3114_params: None,
+            scp3114: HashMap::new(),
+            scp3114_initial_ragdolls_done: false,
+            pending_scp3114_actions: Vec::new(),
+            pending_scp3114_ragdoll_removals: Vec::new(),
             pending_actions: Vec::new(),
             history: HashMap::new(),
             locomotion_poses: Default::default(),
@@ -629,7 +644,7 @@ impl Session {
         }
     }
 
-    fn context(&self, now: f64) -> Context<'_> {
+    pub(crate) fn context(&self, now: f64) -> Context<'_> {
         Context {
             waypoints: &self.waypoints,
             collisions: self.physics.as_ref().map(Collisions::new),
@@ -656,6 +671,8 @@ impl Session {
             .collect();
         for &net_id in &targets {
             self.ragdolls_alive.retain(|(id, _)| *id != net_id);
+            self.ragdolls.forget(net_id);
+            self.pending_scp3114_ragdoll_removals.push(net_id);
             world.destroy(server, net_id, now);
         }
         targets.len()
@@ -1334,7 +1351,11 @@ impl Session {
                 return true;
             }
         };
-        if self.is_disarmed(conn) || self.has_severed_hands(conn) {
+        if self.is_disarmed(conn)
+            || self.has_severed_hands(conn)
+            || self.scp3114_blocks_grab(conn)
+            || self.scp3114_strangle_victim(conn)
+        {
             self.searches.cancel(conn, world, server, now);
             self.admin_toys.cancel(conn, world, server, now);
             SearchMessage::invalidate(server, conn, request_id, now);
@@ -1960,6 +1981,7 @@ impl Session {
                 has_radio: radio_usable,
                 scp939: speaker.role == role::SCP_939,
                 scp1576_receiver: self.scp1576.is_receiver(conn),
+                scp3114_disguised: self.scp3114_disguised(conn),
             };
             let Some(sent) = role.validate_send(channel, &ctx) else {
                 return true;
@@ -2073,12 +2095,18 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> bool {
-        if !self
-            .roles
-            .get(&conn)
-            .is_some_and(|r| crate::roles::is_human(r.role))
-        {
+        let role = self.roles.get(&conn).map_or(role::NONE, |r| r.role);
+        // A disguised SCP-3114 carries items but cannot use them (ItemPrimaryAction);
+        // the strangled victim cannot either (ItemUsage).
+        let blocked = self.scp3114_blocks_primary(conn) || self.scp3114_strangle_victim(conn);
+        let usable = crate::roles::is_human(role)
+            || (role == crate::scp3114::ROLE && self.scp3114_disguised(conn));
+        if !usable {
             return true;
+        }
+        if blocked {
+            // Validate the shape (status byte + serial) so a malformed message disconnects.
+            return payload.len() == 3 && payload[0] <= 1;
         }
         let held = self.inventories.as_ref().and_then(|i| i.current(conn));
         if self.has_severed_hands(conn)
@@ -2445,7 +2473,7 @@ impl Session {
         true
     }
 
-    fn record_position(&mut self, conn: ConnectionId, position: Vec3, now: f64) {
+    pub(crate) fn record_position(&mut self, conn: ConnectionId, position: Vec3, now: f64) {
         let h = self.history.entry(conn).or_default();
         h.push_back((now, position));
         while h.front().is_some_and(|(t, _)| *t < now - HISTORY_SECONDS) && h.len() > 2 {
@@ -2558,7 +2586,25 @@ impl Session {
             }
         }
         self.scp173.remove(&conn);
+        // SCP-3114 strangle holds on the leaving player end with the TargetKilled RPC;
+        // queue the actions for the next update (on_disconnected has no world/server).
+        if let Some(p) = self.scp3114_params.clone() {
+            let now = self.last_update.unwrap_or(0.0);
+            let owners: Vec<ConnectionId> = self.scp3114.keys().copied().collect();
+            for owner in owners {
+                if let Some(mut state) = self.scp3114.remove(&owner) {
+                    let mut out = Vec::new();
+                    state.on_player_removed(&p, &self.context(now), conn, now, &mut out);
+                    self.scp3114.insert(owner, state);
+                    for action in out {
+                        self.pending_scp3114_actions.push((owner, action));
+                    }
+                }
+            }
+        }
+        self.scp3114.remove(&conn);
         self.pending_actions.retain(|(c, _)| *c != conn);
+        self.pending_scp3114_actions.retain(|(c, _)| *c != conn);
         self.history.remove(&conn);
         self.hitbox_motion.remove(&conn);
         self.x_screen_edges.remove(&conn);
@@ -2627,10 +2673,12 @@ impl Session {
         self.send_hidden_spectatables(conn, players, server, now);
         // `FpcGravityController.OnPlayerAdded`: every gravity changed so far.
         self.send_gravities(conn, players, server, now);
-        let started = self.started_at?;
+        // `Scp3114Identity.OnPlayerAdded`: the identity of every SCP-3114 so far.
+        self.send_scp3114_identities(conn, players, server, now);
         if self.roles.get(&conn).is_some_and(PlayerRole::is_alive) {
             return None;
         }
+        let started = self.started_at?;
         // Late joiners within late_join_time get the next human role; nobody does by default.
         let r = if self.summary.as_ref().is_none_or(|s| s.end.playing())
             && now - started <= self.config.late_join_time
@@ -3233,9 +3281,17 @@ impl Session {
         let dt = self.last_update.map_or(0.0, |t| (now - t).max(0.0)) as f32;
         self.update_movement(players, world, server, dt, now);
         self.update_hitbox_motion(now);
+        // SCP-3114's subroutines run every frame (the strangle damage is per-frame).
+        logs.extend(self.update_scp3114(players, world, server, now, dt));
         let tick = self.distribute_positions(players, server, ready_clients, now);
         for (owner, a) in std::mem::take(&mut self.pending_actions) {
             logs.extend(self.run_action(owner, a, players, world, server, now));
+        }
+        for (owner, a) in std::mem::take(&mut self.pending_scp3114_actions) {
+            logs.extend(self.run_scp3114_action(owner, a, players, world, server, now));
+        }
+        for net_id in std::mem::take(&mut self.pending_scp3114_ragdoll_removals) {
+            self.scp3114_on_ragdoll_removed(net_id, players, world, server, now);
         }
         if tick {
             self.send_radio_positions(players, server, ready_clients, now);
@@ -3311,6 +3367,7 @@ impl Session {
         let mut logs = vec!["the round has started".to_owned()];
         self.started_at = Some(now);
         self.searches.reset_objectives();
+        self.scp3114_initial_ragdolls_done = false;
         self.start_decontamination(world, now);
         self.waves.begin(now);
         // NetworkRoundStarted = true and RpcRoundStarted on the host's CharacterClassManager.
@@ -3464,6 +3521,23 @@ impl Session {
         self.scp_shield_regen_at.remove(&conn);
         self.scp_shield_sent_max.remove(&conn);
         self.scp1853.reset(conn);
+        // PlayerRoleManager.OnRoleChanged: a strangle hold on this player ends.
+        if let Some(p) = self.scp3114_params.clone() {
+            let now = self.last_update.unwrap_or(0.0);
+            let owners: Vec<ConnectionId> = self.scp3114.keys().copied().collect();
+            for owner in owners {
+                if let Some(mut state) = self.scp3114.remove(&owner) {
+                    if state.target.is_some_and(|t| t.victim == conn) {
+                        let mut out = Vec::new();
+                        state.on_player_removed(&p, &self.context(now), conn, now, &mut out);
+                        for action in out {
+                            self.pending_scp3114_actions.push((owner, action));
+                        }
+                    }
+                    self.scp3114.insert(owner, state);
+                }
+            }
+        }
         if r == role::SPECTATOR
             && let Some(wave) = Wave::for_team(self.team_of(conn) as u8)
         {
@@ -3495,6 +3569,13 @@ impl Session {
         self.scp173.remove(&conn);
         if r == scp173::ROLE && self.scp173_params.is_some() {
             self.scp173.insert(conn, Scp173::spawn(now));
+        }
+        self.scp3114.remove(&conn);
+        if r == crate::scp3114::ROLE
+            && let Some(p) = &self.scp3114_params
+        {
+            self.scp3114
+                .insert(conn, crate::scp3114::Scp3114::spawn(p, now));
         }
         self.history.remove(&conn);
         self.hitbox_motion.remove(&conn);
@@ -3602,6 +3683,11 @@ impl Session {
         if !self.pending_stats.contains(&conn) {
             self.pending_stats.push(conn);
         }
+        // Scp3114InitialRagdollSpawner.OnServerRoleSet: the first SCP-3114 of the round
+        // spawns the two starting ragdolls in its containment chamber.
+        if r == crate::scp3114::ROLE {
+            self.spawn_scp3114_initial_ragdolls(conn, players, world, server, now);
+        }
     }
 
     fn reset_medicine(
@@ -3624,7 +3710,7 @@ impl Session {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn drop_items_at(
+    pub(crate) fn drop_items_at(
         &mut self,
         conn: ConnectionId,
         position: Vec3,
@@ -3682,6 +3768,17 @@ impl Session {
         if msg.index == 0 || state.role != msg.role {
             return Ok(Vec::new());
         }
+        if state.role == crate::scp3114::ROLE {
+            return self.on_scp3114_subroutine(
+                conn,
+                msg.index,
+                &msg.payload,
+                players,
+                world,
+                server,
+                now,
+            );
+        }
         let (Some(p), Some(mut s)) = (self.scp173_params.clone(), self.scp173.remove(&conn)) else {
             return Ok(Vec::new());
         };
@@ -3703,7 +3800,7 @@ impl Session {
         Ok(logs)
     }
 
-    fn position_of(&self, conn: ConnectionId) -> Vec3 {
+    pub(crate) fn position_of(&self, conn: ConnectionId) -> Vec3 {
         self.roles.get(&conn).map_or([0.0; 3], |r| r.position)
     }
 
@@ -3717,7 +3814,7 @@ impl Session {
     }
 
     /// Every other player as abilities see them (`ReferenceHub.AllHubs` without the host).
-    fn viewers(&self, except: ConnectionId, players: &Players, now: f64) -> Vec<Viewer> {
+    pub(crate) fn viewers(&self, except: ConnectionId, players: &Players, now: f64) -> Vec<Viewer> {
         let mut out = Vec::new();
         for &conn in &self.order {
             if conn == HOST_CONNECTION || conn == except {
@@ -3815,7 +3912,7 @@ impl Session {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn send_subroutine(
+    pub(crate) fn send_subroutine(
         &self,
         owner: ConnectionId,
         index: u8,
@@ -3992,12 +4089,29 @@ impl Session {
             }),
             velocity: self.velocity(victim),
         };
-        if leave_drops
-            && let Some(net_id) =
-                self.ragdolls
-                    .spawn(world, server, &self.waypoints, &dead, kill, now)
-        {
-            self.ragdolls_alive.push((net_id, now));
+        if leave_drops {
+            // Scp3114Disguise._prevUnitIds and Scp3114Ragdoll.Network_disguiseRole.
+            let unit_name_id = state.unit_name_id;
+            let disguise_role = if state.role == crate::scp3114::ROLE {
+                Some(
+                    self.scp3114_death_disguise_role(victim)
+                        .unwrap_or(role::NONE),
+                )
+            } else {
+                None
+            };
+            if let Some(net_id) = self.ragdolls.spawn_with_unit_name(
+                world,
+                server,
+                &self.waypoints,
+                &dead,
+                kill,
+                now,
+                unit_name_id,
+                disguise_role,
+            ) {
+                self.ragdolls_alive.push((net_id, now));
+            }
         }
         self.reset_medicine(victim, players, world, server, now);
         self.reset_scp1576(victim, players, world, server, now);
@@ -4228,6 +4342,8 @@ impl Session {
             return (Outcome::Nothing, 0.0);
         };
         let role = self.roles.get(&victim).map_or(-1, |r| r.role);
+        // IDamageHandlerProcessingRole (Scp3114DamageProcessor) runs before ApplyDamage.
+        self.scp3114_process_damage(victim, &mut handler);
         let grenade = matches!(handler.kind, Kind::Explosion { .. });
         // `StandardDamageHandler.ProcessDamage` runs after the firearm's hitbox choice and
         // armor, multiplying by every enabled `IDamageModifierEffect`.
@@ -4316,6 +4432,9 @@ impl Session {
                     health_dealt,
                     self.simulation_now,
                 );
+                // Scp3114Strangle.OnThisPlayerDamaged: a held attacker taking damage
+                // interrupts its strangle (after the immunity window).
+                self.scp3114_on_damaged(victim, players, world, server, now);
                 if let Some(att_conn) = attacker.filter(|&c| c != victim) {
                     let att_ctx = self.firearm_owner_context(att_conn, now);
                     if let Some(inv) = &mut self.inventories
@@ -4448,7 +4567,7 @@ impl Session {
         }
     }
 
-    fn scp_shield_max(&self, role: i8, health: &Health) -> Option<f32> {
+    pub(crate) fn scp_shield_max(&self, role: i8, health: &Health) -> Option<f32> {
         let shield = self.spawnpoints.shield(role).filter(|s| s.dynamic())?;
         if role == crate::roles::role::SCP_049_2 {
             // `ZombieShieldController.HsMax` is always `MaxShield`.

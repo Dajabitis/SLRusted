@@ -39,6 +39,8 @@ pub struct Rooms {
     index: HashMap<[i32; 3], usize>,
     /// (position, zone) of every room by index: what collider owners point to.
     rooms: Vec<(Vec3, i32)>,
+    /// The room root's world rotation by index.
+    rotations: Vec<[f32; 4]>,
     /// `RoomIdentifier.Name` of every room by index.
     names: Vec<i32>,
     bounds: Vec<Option<Bounds>>,
@@ -65,6 +67,7 @@ impl Rooms {
                 .iter()
                 .map(|r| (r.position, r.zone))
                 .collect(),
+            rotations: facility.rooms.iter().map(|r| r.rotation).collect(),
             names: facility.rooms.iter().map(|r| r.name).collect(),
             bounds: facility
                 .rooms
@@ -93,6 +96,12 @@ impl Rooms {
     /// `RoomIdentifier.transform.position` of the room at `index`.
     pub fn room_position(&self, index: usize) -> Option<Vec3> {
         self.rooms.get(index).map(|r| r.0)
+    }
+
+    /// The room root's world rotation (`Scp3114InitialRagdollSpawner` transforms its local
+    /// spawn poses by `foundRoom.transform`).
+    pub fn room_rotation(&self, index: usize) -> Option<[f32; 4]> {
+        self.rotations.get(index).copied()
     }
 
     pub(crate) fn has_renderer_bounds(&self) -> bool {
