@@ -182,7 +182,9 @@ fn load_collisions(
         return None;
     }
     let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
+    let _ = std::thread::Builder::new()
+        .name("Collision world".into())
+        .spawn(move || {
         let started = Instant::now();
         let extras = sl_game::collision::Extras {
             structures: &structures,
@@ -221,7 +223,7 @@ fn load_collisions(
             }
             Err(e) => log(format!("collision world not loaded: {e}")),
         }
-    });
+        });
     Some(rx)
 }
 
@@ -894,33 +896,62 @@ fn load_cached_key(data: &std::path::Path, master_pem: &str) -> Option<TokenKey>
 
 /// Fetches the token key off the game loop: right away, then every `REFRESH_INTERVAL` like
 /// `ServerConsole.RefreshPublicKey`. Each verified key is cached and handed to the game.
-fn spawn_key_refresh(master_pem: String, data: PathBuf) -> mpsc::Receiver<TokenKey> {
+/// A failed fetch is retried with backoff (the game sleeps 6 minutes after a bad signature;
+/// a network error retries sooner, capped at the refresh interval). The thread exits when
+/// the game loop signals shutdown.
+fn spawn_key_refresh(
+    master_pem: String,
+    data: PathBuf,
+    shutdown: Arc<std::sync::atomic::AtomicBool>,
+) -> mpsc::Receiver<TokenKey> {
+    use std::sync::atomic::Ordering;
     let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        loop {
-            let mut central = CentralConfig::default();
-            match select_and_fetch_token_key(&mut central, &master_pem) {
-                Ok(key) => {
-                    log(format!(
-                        "Central Server {}: token key SHA-256 {}",
-                        central.server, key.sha256
-                    ));
-                    let path = data.join(KEY_CACHE);
-                    if let Some(dir) = path.parent() {
-                        let _ = std::fs::create_dir_all(dir);
+    let _ = std::thread::Builder::new()
+        .name("Central Server key refresh".into())
+        .spawn(move || {
+            // Consecutive failures back off 30 s, 60 s, 120 s... up to REFRESH_INTERVAL.
+            let mut failures: u32 = 0;
+            loop {
+                let mut central = CentralConfig::default();
+                match select_and_fetch_token_key(&mut central, &master_pem) {
+                    Ok(key) => {
+                        failures = 0;
+                        log(format!(
+                            "Central Server {}: token key SHA-256 {}",
+                            central.server, key.sha256
+                        ));
+                        let path = data.join(KEY_CACHE);
+                        if let Some(dir) = path.parent() {
+                            let _ = std::fs::create_dir_all(dir);
+                        }
+                        if let Err(e) = std::fs::write(&path, &key.response) {
+                            log(format!("could not cache the token key: {e}"));
+                        }
+                        if tx.send(key).is_err() {
+                            return;
+                        }
                     }
-                    if let Err(e) = std::fs::write(&path, &key.response) {
-                        log(format!("could not cache the token key: {e}"));
-                    }
-                    if tx.send(key).is_err() {
-                        return;
+                    Err(e) => {
+                        failures = failures.saturating_add(1);
+                        log(format!("getting the Central Server key failed: {e}"));
                     }
                 }
-                Err(e) => log(format!("getting the Central Server key failed: {e}")),
+                let delay = if failures == 0 {
+                    REFRESH_INTERVAL
+                } else {
+                    let backoff = Duration::from_secs(30u64 << failures.min(5));
+                    backoff.min(REFRESH_INTERVAL)
+                };
+                // Sleep in short steps so a shutdown is noticed promptly.
+                let deadline = Instant::now() + delay;
+                while Instant::now() < deadline {
+                    if shutdown.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(200).min(deadline - Instant::now()));
+                }
             }
-            std::thread::sleep(REFRESH_INTERVAL);
-        }
-    });
+        });
     rx
 }
 
@@ -1431,6 +1462,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     // The Central Server key that signs player tokens; nobody can authenticate without it. The
     // cached one is used at once; a fresh one is fetched in the background.
+    let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut token_key = None;
     let mut key_updates = None;
     if config.network.online {
@@ -1450,7 +1482,11 @@ fn run() -> Result<(), Box<dyn Error>> {
                 log("no cached Central Server key; players can authenticate once it is downloaded")
             }
         }
-        key_updates = Some(spawn_key_refresh(master, config.world.data.clone()));
+        key_updates = Some(spawn_key_refresh(
+            master,
+            config.world.data.clone(),
+            shutdown.clone(),
+        ));
     } else {
         log("offline mode: players are not authenticated");
     }
@@ -1691,6 +1727,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         if console.local_admin_lost().is_some() {
             // ServerStatic.OnConsoleExited.
             log("LocalAdmin closed the console connection; shutting down.");
+            shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
             if let Some(query) = query_server.take() {
                 query.stop();
             }
@@ -2519,7 +2556,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 roles.clear();
                 join_order.clear();
                 seen.clear();
-                let mut next = build_round(
+                let built = build_round(
                     &config,
                     &schema,
                     &templates,
@@ -2528,7 +2565,33 @@ fn run() -> Result<(), Box<dyn Error>> {
                     &mut driver.mirror,
                     seed,
                     now,
-                )?;
+                );
+                let mut next = match built {
+                    Ok(next) => next,
+                    Err(e) => {
+                        // A failed rebuild leaves an empty scene; continuing would run a
+                        // corrupted session. Tell the players and shut down predictably.
+                        log_color(
+                            format!("round restart failed: {e}; shutting down"),
+                            ConsoleColor::Red,
+                        );
+                        send_code(OutputCode::ExitActionShutdown);
+                        let mut payload = vec![FULL_RESTART, 0];
+                        payload.extend_from_slice(&0f32.to_le_bytes());
+                        let msg = pack(message_id(ROUND_RESTART_MESSAGE), &payload);
+                        let connections: Vec<_> = driver.mirror.connections().collect();
+                        for conn in connections {
+                            driver.mirror.send_packed(conn, &msg, RELIABLE, now);
+                        }
+                        let _ = driver.flush();
+                        let _ = admin_data.logs.flush();
+                        shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
+                        if let Some(query) = query_server.take() {
+                            query.stop();
+                        }
+                        return Err(format!("round restart failed: {e}").into());
+                    }
+                };
                 next.session.carry_role_history(&mut session);
                 // RoundSummary.RoundLock and RoundStart.LobbyLock are static: they outlive
                 // the round.
@@ -2761,6 +2824,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             }
             let _ = driver.flush();
             let _ = admin_data.logs.flush();
+            shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
             if let Some(query) = query_server.take() {
                 query.stop();
             }
@@ -2820,6 +2884,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 }
                 let _ = driver.flush();
                 let _ = admin_data.logs.flush();
+                shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
                 if let Some(query) = query_server.take() {
                     query.stop();
                 }
