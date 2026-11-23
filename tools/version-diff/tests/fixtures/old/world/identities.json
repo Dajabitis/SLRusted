@@ -1,0 +1,100 @@
+{
+ "scene": [
+  {
+   "scene_id": "00000000000000A1",
+   "asset_id": 111,
+   "server_only": false,
+   "object": "SceneThing",
+   "local_scale": [
+    1,
+    1,
+    1
+   ],
+   "local_position": [
+    0,
+    0,
+    0
+   ],
+   "local_rotation": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "behaviours": [
+    {
+     "script": "Synthetic.Thing",
+     "path": "SceneThing",
+     "enabled": true,
+     "sync_vars": {
+      "State": 1,
+      "Label": "hi"
+     },
+     "settings": {}
+    }
+   ]
+  }
+ ],
+ "prefabs": [
+  {
+   "scene_id": "0000000000000000",
+   "asset_id": 222,
+   "server_only": false,
+   "object": "ThingPrefab",
+   "local_scale": [
+    1,
+    1,
+    1
+   ],
+   "local_position": [
+    0,
+    0,
+    0
+   ],
+   "local_rotation": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "behaviours": [
+    {
+     "script": "Synthetic.Thing",
+     "path": "ThingPrefab",
+     "enabled": true,
+     "sync_vars": {
+      "State": 0
+     },
+     "settings": {}
+    }
+   ]
+  }
+ ],
+ "nested": [
+  {
+   "root": "RoomA",
+   "path": "RoomA/Inner",
+   "scene_id": "0000000000000000",
+   "asset_id": 333,
+   "server_only": false,
+   "object": "Inner",
+   "local_scale": [
+    1,
+    1,
+    1
+   ],
+   "local_position": [
+    1,
+    0,
+    0
+   ],
+   "local_rotation": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "behaviours": []
+  }
+ ]
+}

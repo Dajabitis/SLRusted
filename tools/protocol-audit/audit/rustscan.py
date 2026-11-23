@@ -213,7 +213,7 @@ def build(root: Path) -> RustIndex:
             if value is not None:
                 idx.id_bindings.setdefault(var, set()).add(value)
                 idx.field_ids.append(Site(f.path, _line_of(f.text, m.start()), var, value, True))
-        if f.path.endswith("slrusted/src/main.rs"):
+        if f.path.endswith("/src/main.rs"):
             for m in GUARD_RE.finditer(f.text):
                 cond = m.group(1)
                 if "message_id(" not in cond and "function_hash" not in cond and "_id()" not in cond and "_hash" not in cond:

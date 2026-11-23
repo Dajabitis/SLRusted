@@ -103,6 +103,9 @@ class Builder:
         # Handler: a dispatch guard in the server binary compares against this id, or a session
         # field id accessor is compared in a guard.
         main = "crates/slrusted/src/main.rs"
+        if not any(f.path == main for f in idx.files):
+            mains = [f.path for f in idx.files if f.path.endswith("/src/main.rs")]
+            main = mains[0] if mains else main
         guards = idx.guards.get(main, [])
         const_names = {c for _, _, c in const_refs}
         field_names = {s.fn for s in field_sites}  # e.g. preferences_id
@@ -234,6 +237,9 @@ class Builder:
             return
         idx = self.idx
         main = "crates/slrusted/src/main.rs"
+        if not any(f.path == main for f in idx.files):
+            mains = [f.path for f in idx.files if f.path.endswith("/src/main.rs")]
+            main = mains[0] if mains else main
         guards = idx.guards.get(main, [])
         main_file = next((f for f in idx.files if f.path == main), None)
         # local `let xxx_hash = function_hash(...)` bindings in main.rs

@@ -1,0 +1,39 @@
+[
+ {
+  "role": 0,
+  "team": 0,
+  "script": "Synthetic.Roles.Scp000",
+  "object": "SCP-000",
+  "max_health": 2000,
+  "subroutines": [
+   {
+    "script": "Synthetic.Scp000.AbilityOne",
+    "fields": {
+     "Cooldown": 5.0
+    }
+   },
+   {
+    "script": "Synthetic.Scp000.AbilityTwo",
+    "fields": {
+     "Range": 3.0
+    }
+   }
+  ]
+ },
+ {
+  "role": 1,
+  "team": 1,
+  "script": "Synthetic.Roles.HumanA",
+  "object": "HumanA",
+  "max_health": 100,
+  "subroutines": []
+ },
+ {
+  "role": 2,
+  "team": 3,
+  "script": "Synthetic.Roles.HumanB",
+  "object": "HumanB",
+  "max_health": 100,
+  "subroutines": []
+ }
+]
