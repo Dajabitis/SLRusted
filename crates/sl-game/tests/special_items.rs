@@ -219,6 +219,27 @@ impl Setup {
             .get(index)[0]
     }
 
+    /// The client-visible `Hypothermia` effect intensity (the `_syncIntensity` list entry).
+    fn effect_intensity(&self, conn: ConnectionId) -> u8 {
+        let component = self
+            .players
+            .factory
+            .component_index("PlayerEffectsController")
+            .unwrap() as usize;
+        let hypothermia = self
+            .players
+            .factory
+            .effect_index("InventorySystem.Items.Usables.Scp244.Hypothermia.Hypothermia")
+            .unwrap();
+        self.world
+            .get(self.players.get(conn).unwrap().net_id)
+            .unwrap()
+            .components[component]
+            .state()
+            .lists[0]
+            .items()[hypothermia][0]
+    }
+
     fn deploy_jar(&mut self, position: [f32; 3]) -> u32 {
         self.session
             .place_pickup(
@@ -566,8 +587,25 @@ fn scp244_spreads_through_each_open_door_and_leaves_cold_to_decay() {
         "the north door cannot open the east bound"
     );
     doors.set_open(&mut s.world, east, true);
-    step(&mut s, &mut doors, 140..180);
-    assert!(intensity(&s, 2) > 1, "opening east admits fog");
+    // `UpdateConditions` gates the bound on `IsConsideredOpen`, so the leaf must clear 0.7
+    // before the fog crosses; the smoothed bounds then grow over the following frames.
+    step(&mut s, &mut doors, 140..141);
+    assert_eq!(
+        intensity(&s, 2),
+        0,
+        "the first animation tick does not admit fog"
+    );
+    let mut admitted = None;
+    for frame in 141..260 {
+        step(&mut s, &mut doors, frame..frame + 1);
+        if intensity(&s, 2) > 1 && admitted.is_none() {
+            admitted = Some(frame);
+        }
+    }
+    assert!(
+        admitted.is_some_and(|frame| frame > 140),
+        "opening east admits fog once the leaf clears the considered-open threshold"
+    );
 
     let firearms = &s.session.inventories().unwrap().firearms;
     let template = firearms.templates.get(item::GUN_FSP9).unwrap();
@@ -579,7 +617,7 @@ fn scp244_spreads_through_each_open_door_and_leaves_cold_to_decay() {
     let mut command = NetworkWriter::new();
     sl_game::firearms::write_autosync(&mut command, firearm, item::GUN_FSP9, &[aim, 1]);
     assert!(s.session.on_autosync(2, command.as_bytes(), 9.0));
-    step(&mut s, &mut doors, 180..182);
+    step(&mut s, &mut doors, 260..262);
     let aimed = &s
         .session
         .inventories()
@@ -596,16 +634,16 @@ fn scp244_spreads_through_each_open_door_and_leaves_cold_to_decay() {
 
     doors.set_open(&mut s.world, east, false);
     let mut lingering = false;
-    // The door closes over its animation; fog keeps passing until the panel reaches the frame,
-    // then the temperature decays through intensity 1. Observe past the close.
-    for frame in 182..360 {
+    // The door closes over its animation; fog keeps passing until the leaf drops back below the
+    // considered-open threshold, then the temperature decays through intensity 1.
+    for frame in 262..440 {
         step(&mut s, &mut doors, frame..frame + 1);
         lingering |= intensity(&s, 2) == 1;
     }
     assert!(lingering, "temperature lingers after losing exposure");
     assert_eq!(intensity(&s, 2), 0);
     s.world.destroy(&mut s.server, jar, 18.0);
-    step(&mut s, &mut doors, 360..600);
+    step(&mut s, &mut doors, 440..680);
     assert_eq!(intensity(&s, 1), 0);
     assert_eq!(intensity(&s, 2), 0);
 }
@@ -656,4 +694,107 @@ fn scp244_drains_dynamic_shield_and_regeneration_resumes_outside_fog() {
     );
     s.step(9.4);
     assert_eq!(s.session.health(1).unwrap().hume_shield, 0.0);
+}
+
+/// A jar whose object is destroyed out from under `Searches` (a network destroy, a round teardown
+/// or a map command) must not panic in `update_jars` nor leave a player exposed. The retain
+/// closure in `update_jars` is the only place the fog notices a vanished jar, and `jar_exposure`
+/// must skip the missing object rather than resurrect a stale cloud.
+#[test]
+fn scp244_forgets_a_jar_whose_object_vanished() {
+    let Some(mut s) = setup() else { return };
+    s.session.set_role(
+        2,
+        role::FACILITY_GUARD,
+        &s.players,
+        &mut s.world,
+        &mut s.server,
+        0.0,
+        &mut rand::thread_rng(),
+    );
+    assert!(s.session.teleport(1, [0.0, 0.0, 0.0], &mut s.server, 0.0));
+    assert!(s.session.teleport(2, [30.0, 0.0, 0.0], &mut s.server, 0.0));
+    let jar = s.deploy_jar([0.0, 0.0, 1.0]);
+    // Let the fog grow until the fixture player at the origin is fully inside it.
+    for frame in 0..200 {
+        s.step(f64::from(frame) * 0.05);
+    }
+    let exposed = s.effect_intensity(1);
+    assert!(exposed > 0, "the fixture player stands inside the fog");
+
+    // Destroy the object without going through the pickup paths.
+    s.world.destroy(&mut s.server, jar, 10.0);
+    assert!(s.world.get(jar).is_none(), "the jar object is gone");
+    for frame in 200..900 {
+        s.step(f64::from(frame) * 0.05);
+    }
+
+    assert_eq!(
+        s.effect_intensity(1),
+        0,
+        "a vanished jar leaves no lingering cloud"
+    );
+}
+
+/// A player who drops inside the fog and rejoins starts clean. `on_player_added` only registers
+/// the connection, so `cold` must be gone: a rejoined player respawned outside the cloud shows no
+/// effect, whereas stale temperature would keep `Hypothermia` active at intensity 1.
+#[test]
+fn scp244_rejoin_starts_without_the_previous_cold() {
+    let Some(mut s) = setup() else { return };
+    s.session.set_role(
+        2,
+        role::FACILITY_GUARD,
+        &s.players,
+        &mut s.world,
+        &mut s.server,
+        0.0,
+        &mut rand::thread_rng(),
+    );
+    assert!(s.session.teleport(1, [30.0, 0.0, 0.0], &mut s.server, 0.0));
+    assert!(s.session.teleport(2, [0.0, 0.0, 0.0], &mut s.server, 0.0));
+    let jar = s.deploy_jar([0.0, 0.0, 1.0]);
+    // Grow the fog over the player and let the temperature build.
+    for frame in 0..200 {
+        s.step(f64::from(frame) * 0.05);
+    }
+    assert!(
+        s.effect_intensity(2) > 1,
+        "the leaving player is deep in the fog"
+    );
+
+    // Drop the connection the way the server does: the player object is destroyed with it, then
+    // a fresh connection joins. Remove the cloud first so a leftover intensity cannot be a fresh
+    // exposure: only a stale cold could keep `Hypothermia` alive.
+    s.world.destroy(&mut s.server, jar, 10.02);
+    s.step(10.03);
+    let net_id = s.players.get(2).map(|handle| handle.net_id);
+    s.session.on_disconnected(2, net_id);
+    s.players
+        .on_disconnected(&mut s.world, &mut s.server, 2, 10.05);
+    s.session.on_player_added(2);
+    s.players
+        .on_add_player(&mut s.world, &mut s.server, 2, 10.1)
+        .unwrap();
+    s.session.set_role(
+        2,
+        role::FACILITY_GUARD,
+        &s.players,
+        &mut s.world,
+        &mut s.server,
+        10.1,
+        &mut rand::thread_rng(),
+    );
+    s.step(10.2);
+    assert_eq!(
+        s.effect_intensity(2),
+        0,
+        "a rejoined player keeps no cold from the earlier life"
+    );
+    s.step(10.4);
+    assert_eq!(
+        s.effect_intensity(2),
+        0,
+        "and no stale temperature keeps the effect alive"
+    );
 }

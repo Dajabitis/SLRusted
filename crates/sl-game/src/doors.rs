@@ -1786,19 +1786,22 @@ impl Doors {
         })
     }
 
-    pub(crate) fn fog_portal_open(&self, world: &World, key: (u32, usize)) -> bool {
+    /// Whether SCP-244 fog passes through a door: `DoorVariant.IsConsideredOpen()`, the same gate
+    /// `Scp244DeployablePickup.UpdateConditions` uses. A leaf that has just left the frame holds
+    /// the fog back until it clears the considered-open threshold.
+    pub fn fog_portal_open(&self, world: &World, key: (u32, usize)) -> bool {
+        // `CheckpointDoor.IsConsideredOpen`: any sub door. A checkpoint's own component carries
+        // the sub doors, so resolve it first.
         if let Some(checkpoint) = self.checkpoints.get(&key) {
             return checkpoint
                 .sub_doors
                 .iter()
                 .any(|&index| self.fog_portal_open(world, (key.0, index)));
         }
-        // `DoorVariant.IsVisibleThrough` reads the animated panel's displacement
-        // (`GetExactState() > 0`), not the target: fog follows the moving leaves.
         let Some(door) = self.doors.get(&key) else {
             return false;
         };
-        door.exact_state(self.destroyed(world, key)) > 0.0
+        door.considered_open(self.destroyed(world, key))
     }
 
     /// `IScp106PassableDoor.IsScp106Passable` of a door object: passable unless it restricts

@@ -5,7 +5,7 @@ use sl_mapgen::{curve::AnimationCurve, data::AnimationCurveData};
 use sl_proto::templates::EffectSlot;
 
 use crate::firearms::{param, types::ColdWeaponModifiers};
-use crate::geometry::{Vec3, length, sub};
+use crate::geometry::{Bounds, Vec3, add, dot, length, scale, sqr_distance, sub};
 use crate::inventory::item;
 use crate::zones::Rooms;
 
@@ -14,6 +14,9 @@ use transfer::{Layout, PortalId, Transfer};
 
 pub(crate) const PICKUP: &str = "InventorySystem.Items.Usables.Scp244.Scp244DeployablePickup";
 pub(crate) const HYPOTHERMIA: &str = "InventorySystem.Items.Usables.Scp244.Hypothermia.Hypothermia";
+
+/// `Scp244Utils.IntersectRay`: a cloud blocks sight only once it is at least this grown.
+const BLOCKING_SIZE: f32 = 0.55;
 
 pub(crate) fn is_jar(item_type: i32) -> bool {
     matches!(item_type, item::SCP244A | item::SCP244B)
@@ -142,6 +145,12 @@ impl Fog {
         self.transfer.resample();
     }
 
+    /// Test hook: install cloud bounds without a room layout.
+    #[cfg(test)]
+    fn set_bounds_for_test(&mut self, area: Bounds) {
+        self.transfer.set_bounds(area);
+    }
+
     pub(crate) fn has_bounds(&self) -> bool {
         self.transfer.active()
     }
@@ -152,6 +161,36 @@ impl Fog {
         } else {
             self.size * self.settings.max_diameter / 2.0
         }
+    }
+
+    /// `Scp244Utils.IntersectRay`: whether the cloud swallows the segment `observer..target`, as
+    /// seen by `VisionInformation.TargetInViewDirection`. Only a live, at-least-half-grown cloud
+    /// counts, and only when the ray crosses both its bounds and its diameter around the centre.
+    pub(crate) fn blocks_sight(&self, center: Vec3, observer: Vec3, target: Vec3) -> bool {
+        if self.state == State::Idle || self.size < BLOCKING_SIZE {
+            return false;
+        }
+        if !self.has_bounds() {
+            return false;
+        }
+        let Some(area) = self.transfer.bounds() else {
+            return false;
+        };
+        let direction = sub(target, observer);
+        let distance = length(direction);
+        if distance == 0.0 {
+            return false;
+        }
+        let unit = scale(direction, 1.0 / distance);
+        // `Bounds.IntersectRay`: reject a ray that misses the box or starts beyond it.
+        let (near, far) = ray_bounds(area, observer, unit);
+        if far < near.max(0.0) || near > distance {
+            return false;
+        }
+        // The closest point of the segment to the cloud's centre must sit inside the radius.
+        let to_center = dot(sub(center, observer), unit).clamp(0.0, distance);
+        let on_ray = add(observer, scale(unit, to_center));
+        sqr_distance(center, on_ray) < self.radius() * self.radius()
     }
 
     /// Room bounds, radial and vertical falloff in `Scp244DeployablePickup.FogPercentForPoint`.
@@ -369,5 +408,119 @@ pub(crate) struct Exposure {
 impl Exposure {
     pub(crate) fn active(&self) -> bool {
         self.temperature > 0.0 || self.instant > 0.0
+    }
+}
+
+/// The entry and exit parameters of a ray against `area` (`Bounds.IntersectRay`). A ray that
+/// misses reports `far < near`.
+fn ray_bounds(area: Bounds, origin: Vec3, direction: Vec3) -> (f32, f32) {
+    let mut near = f32::NEG_INFINITY;
+    let mut far = f32::INFINITY;
+    for axis in 0..3 {
+        let d = direction[axis];
+        let o = origin[axis];
+        if d.abs() < f32::EPSILON {
+            if o < area.min[axis] || o > area.max[axis] {
+                return (1.0, 0.0);
+            }
+            continue;
+        }
+        let inv = 1.0 / d;
+        let mut t0 = (area.min[axis] - o) * inv;
+        let mut t1 = (area.max[axis] - o) * inv;
+        if t0 > t1 {
+            std::mem::swap(&mut t0, &mut t1);
+        }
+        near = near.max(t0);
+        far = far.min(t1);
+    }
+    (near, far)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn area(min: Vec3, max: Vec3) -> Bounds {
+        Bounds { min, max }
+    }
+
+    #[test]
+    fn ray_bounds_reports_the_crossing_interval_and_misses() {
+        let box_ = area([-1.0; 3], [1.0; 3]);
+        // Straight through the middle, from -5 to +5 on x.
+        let (near, far) = ray_bounds(box_, [-5.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        assert!((near - 4.0).abs() < 1e-5, "near {near}");
+        assert!((far - 6.0).abs() < 1e-5, "far {far}");
+
+        // Parallel and outside: no crossing, `far < near`.
+        let (near, far) = ray_bounds(box_, [-5.0, 3.0, 0.0], [1.0, 0.0, 0.0]);
+        assert!(far < near, "a miss reports far {far} < near {near}");
+
+        // Pointing away from the box behind the origin: the span is entirely negative.
+        let (near, far) = ray_bounds(box_, [-5.0, 0.0, 0.0], [-1.0, 0.0, 0.0]);
+        assert!(far < 0.0 && near < 0.0, "behind: near {near} far {far}");
+
+        // Inside the box: the entry is behind the origin.
+        let (near, far) = ray_bounds(box_, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        assert!(near < 0.0 && far > 0.0, "inside near {near} far {far}");
+    }
+
+    /// The sight check needs the live bounds, the 55% growth gate and the radius around the
+    /// segment's closest point; each is a separate rejection in `Scp244Utils.IntersectRay`.
+    #[test]
+    fn fog_blocks_sight_only_when_grown_and_actually_in_the_way() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let path = root.join("world/items.json");
+        if !path.exists() {
+            return;
+        }
+        let data =
+            crate::inventory::ItemData::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let settings = data
+            .jar_settings
+            .get(&item::SCP244A)
+            .expect("regenerate items.json")
+            .clone();
+        let mut fog = Fog::new(settings, State::Active);
+        // Let the cloud grow to full size and register a bound.
+        for _ in 0..400 {
+            fog.step(0.05, 0.0);
+        }
+        fog.set_bounds_for_test(Bounds {
+            min: [-9.0, -5.0, -9.0],
+            max: [9.0, 5.0, 9.0],
+        });
+        assert!(fog.size >= BLOCKING_SIZE);
+
+        let center = [0.0, 1.0, 0.0];
+        // A 20 m line through the cloud, beyond the 8.6 m ignore distance.
+        let observer = [-12.0, 1.0, 0.0];
+        let target = [12.0, 1.0, 0.0];
+        assert!(
+            fog.blocks_sight(center, observer, target),
+            "a line through the cloud hides the target"
+        );
+        // A line well outside the cloud's radius does not.
+        assert!(
+            !fog.blocks_sight(center, [-12.0, 1.0, 40.0], [12.0, 1.0, 40.0]),
+            "a line beside the cloud leaves the target visible"
+        );
+
+        // A registry-built cloud below the growth gate never hides anything.
+        let mut small = Fog::new(
+            data.jar_settings.get(&item::SCP244A).unwrap().clone(),
+            State::Active,
+        );
+        small.step(0.01, 0.0);
+        small.set_bounds_for_test(Bounds {
+            min: [-9.0, -5.0, -9.0],
+            max: [9.0, 5.0, 9.0],
+        });
+        assert!(small.size < BLOCKING_SIZE);
+        assert!(
+            !small.blocks_sight(center, observer, target),
+            "a cloud under half grown does not hide anything"
+        );
     }
 }
