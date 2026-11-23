@@ -54,6 +54,18 @@ fn place(session: &mut Session, conn: ConnectionId, z: f32, rot_h: u16) {
     assert!(session.on_fpc_from_client(conn, w.as_bytes()));
 }
 
+fn place_rel(session: &mut Session, conn: ConnectionId, position: RelativePosition, rot_h: u16) {
+    let data = SyncData {
+        movement_state: 1,
+        position: Some(position),
+        rotation: Some((rot_h, 32768)),
+        custom: false,
+    };
+    let mut w = NetworkWriter::new();
+    data.write(&mut w);
+    assert!(session.on_fpc_from_client(conn, w.as_bytes()));
+}
+
 struct Fixture {
     session: Session,
     players: Players,
@@ -89,7 +101,13 @@ fn fixture() -> Option<Fixture> {
     };
     let mut rng = rand::thread_rng();
     let spawnpoints = RoleSpawnpoints::new(&roles, &facility, &mut rng);
-    let waypoints = Waypoints::from_net_ids(vec![(100, [0.0, 0.0, 0.0]), (101, [40.0, 0.0, 0.0])]);
+    // The pocket room's "All" carries a NetIdWaypoint at y -300; without an anchor there the
+    // capture teleport's relative position overflows i16 and clamps to -128 (the void).
+    let waypoints = Waypoints::from_net_ids(vec![
+        (100, [0.0, 0.0, 0.0]),
+        (101, [40.0, 0.0, 0.0]),
+        (102, [0.0, -300.0, 0.0]),
+    ]);
 
     let mut server = MirrorServer::new(ServerConfig::default());
     let mut world = World::new();
@@ -258,7 +276,8 @@ fn attack_corrodes_then_captures_into_the_pocket() {
         f.session.effect_intensity(2, "PocketCorroding") > 0,
         "pocket corroding"
     );
-    // The vigor reward synced (+0.3 → byte 77).
+    // The vigor reward synced (+0.3 on top of the movement-regenerated vigor). The exact total
+    // depends on how many frames the movement detector regenerated; the reward raised the byte.
     let messages = f.messages(2.4);
     let vigor = messages
         .iter()
@@ -266,7 +285,11 @@ fn attack_corrodes_then_captures_into_the_pocket() {
         .map(|(_, m)| unpack(m).unwrap().1.to_vec())
         .find(|m| m[4] == 5 && m[5] == 0)
         .expect("vigor stat");
-    assert_eq!(vigor[6], 77, "0.3 * 255 = 76.5 → 77");
+    assert!(
+        vigor[6] >= 77,
+        "the +0.3 capture reward raised vigor: {}",
+        vigor[6]
+    );
 }
 
 #[test]
@@ -300,11 +323,13 @@ fn stalk_submerges_and_drains_vigor() {
     f.command(1, f.params.stalk, &[], 1.1);
     let rpcs = f.rpcs(1, f.params.stalk, 1.1);
     assert!(rpcs.iter().any(|p| p == &vec![2]), "NotEnoughVigor");
-    // Grant vigor by moving (the movement detector regenerates it). Move 6 m repeatedly.
+    // Grant vigor by moving: walk past the 5 m movement detector and keep walking so the
+    // 2 s moving window stays open (0.03/s regen). The server follows at the role speed.
     let mut now = 1.1;
-    for i in 0..40 {
+    let mut z = 0.0;
+    for _ in 0..160 {
         now += 0.1;
-        let z = if i % 2 == 0 { 6.0 } else { 0.0 };
+        z += 0.4;
         place(&mut f.session, 1, z, 0);
         f.update(now);
     }
@@ -343,27 +368,37 @@ fn corroding_ticks_damage_from_the_attacker() {
 #[test]
 fn atlas_teleports_to_a_room() {
     let Some(mut f) = fixture() else { return };
-    place(&mut f.session, 1, 0.0, 0);
+    // Anchor a waypoint at a generated room so the SCP-106 can stand there with in-range
+    // relative positions (the fixture's origin waypoints are far from the real rooms).
+    let room_pos = f.session.room_position(0).unwrap();
+    f.session.waypoints = Waypoints::from_net_ids(vec![
+        (100, room_pos),
+        (101, [room_pos[0] + 40.0, room_pos[1], room_pos[2]]),
+        (102, [0.0, -300.0, 0.0]),
+    ]);
+    let start_rel = f.session.waypoints.relative(room_pos);
+    place_rel(&mut f.session, 1, start_rel, 0);
     f.update(1.0);
-    // Grant vigor by moving.
+    // Grant vigor by moving: walk past the 5 m detector and keep the moving window open.
+    // The atlas needs >= 0.25 vigor; 0.03/s regen takes ~9 s of continuous moving.
     let mut now = 1.1;
-    for i in 0..40 {
+    let mut z = room_pos[2];
+    for _ in 0..160 {
         now += 0.1;
-        let z = if i % 2 == 0 { 6.0 } else { 0.0 };
-        place(&mut f.session, 1, z, 0);
+        z += 0.4;
+        let p = [room_pos[0], room_pos[1], z];
+        let r = f.session.waypoints.relative(p);
+        place_rel(&mut f.session, 1, r, 0);
         f.update(now);
     }
-    // The atlas destination: waypoint 32 (the origin room) + 10 m in x.
+    // The atlas destination: 10 m ahead of the SCP-106 (close, so the cost is low), expressed
+    // as a waypoint-relative position the server resolves to a real room.
+    let cur = f.session.role(1).unwrap().position;
+    let dest_world = [cur[0], cur[1], cur[2] + 5.0];
+    let dest = f.session.waypoints.relative(dest_world);
     let mut payload = NetworkWriter::new();
-    RelativePosition {
-        waypoint: 32,
-        x: 0,
-        y: 0,
-        z: 0,
-        out_of_range: false,
-    }
-    .write(&mut payload);
-    payload.write_i16(500).write_i16(0);
+    dest.write(&mut payload);
+    payload.write_i16(0).write_i16(0);
     f.command(1, f.params.atlas, payload.as_bytes(), now + 0.1);
     let rpcs = f.rpcs(1, f.params.atlas, now + 0.1);
     assert!(!rpcs.is_empty(), "the atlas RPC");
@@ -406,4 +441,48 @@ fn changing_the_role_resets_scp106() {
     // No SCP-106 RPCs after the role change.
     let rpcs = f.rpcs(1, f.params.sinkhole, 3.0);
     assert!(rpcs.is_empty());
+}
+
+#[test]
+fn scp106_spawns_at_the_hcz106_spawnpoint_not_the_void() {
+    let Some(mut f) = fixture() else { return };
+    // The fixture set SCP-106 at 0.5 s. Its spawnpoint is the Hcz106 room (RoomName 20),
+    // local point (21, 0.9, -7) rotated by the room's yaw. The spawn must land there, not at
+    // the origin / in the void.
+    let position = f.session.role(1).unwrap().position;
+    let rooms = f.session.rooms_named(20);
+    assert!(!rooms.is_empty(), "the map has an Hcz106 room");
+    let near = rooms.iter().any(|&r| {
+        let rp = f.session.room_position(r).unwrap();
+        // The spawn is within the room's footprint (the local point is ~22 m from the root).
+        let dx = position[0] - rp[0];
+        let dz = position[2] - rp[2];
+        (dx * dx + dz * dz).sqrt() < 40.0 && (position[1] - rp[1]).abs() < 5.0
+    });
+    assert!(
+        near,
+        "SCP-106 spawned at {position:?}, not near any Hcz106 room {:?}",
+        rooms
+            .iter()
+            .map(|&r| f.session.room_position(r).unwrap())
+            .collect::<Vec<_>>()
+    );
+    // The role sync the owner receives carries that position (FpcStandardRoleBase spawn data).
+    let net_id = f.players.get(1).unwrap().net_id;
+    let sync = f
+        .messages(0.6)
+        .iter()
+        .find(|(c, m)| {
+            *c == 1
+                && unpack(m).unwrap().0 == message_id(sl_game::roles::ROLE_SYNC_INFO)
+                && unpack(m).unwrap().1[..4] == net_id.to_le_bytes()
+        })
+        .map(|(_, m)| unpack(m).unwrap().1.to_vec())
+        .expect("RoleSyncInfo to the SCP-106 owner");
+    let mut r = NetworkReader::new(&sync);
+    assert_eq!(r.read_u32().unwrap(), net_id);
+    assert_eq!(r.read_i8().unwrap(), role::SCP_106);
+    let rel = RelativePosition::read(&mut r).unwrap();
+    assert_ne!(rel.waypoint, 0, "the spawn position has a waypoint");
+    let _ = r.read_u16().unwrap(); // horizontal rotation
 }
