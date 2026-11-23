@@ -96,6 +96,19 @@ impl IdleMode {
         self.normal_interval = Duration::from_secs_f64(1.0 / f64::from(tickrate.max(1)));
     }
 
+    /// `ConfigFile.ReloadGameConfigs`: the idle settings are re-read live. An active idle
+    /// mode with the feature now disabled exits at once.
+    pub fn set_settings(&mut self, config: Settings) {
+        self.enabled = config.enabled;
+        self.idle_time = Duration::from_millis(u64::from(config.idle_time_ms));
+        self.preauth_time = Duration::from_millis(u64::from(config.preauth_time_ms));
+        self.tickrate = match config.tickrate {
+            -1 => -1,
+            1.. => config.tickrate,
+            _ => 1,
+        };
+    }
+
     /// `IdleMode.FixedUpdate`: at most one hub, including the dedicated server's host.
     pub fn update(&mut self, now: Instant, hub_count: usize) -> Option<Transition> {
         if !self.enabled

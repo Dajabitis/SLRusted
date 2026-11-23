@@ -662,6 +662,33 @@ impl Doors {
         }
     }
 
+    /// `AlphaWarheadController.OnConfigReloaded`: while the countdown runs, every pryable
+    /// gate follows the new `lock_gates_on_countdown` (locked open, or unlocked).
+    pub fn warhead_gates_reloaded(&mut self, world: &mut World, lock_gates: bool) {
+        let keys: Vec<_> = self
+            .doors
+            .keys()
+            .copied()
+            .filter(|(id, i)| {
+                self.templates
+                    .get(id)
+                    .and_then(|t| t.behaviours.get(*i))
+                    .is_some_and(|b| {
+                        self.schema
+                            .hierarchy(&b.script)
+                            .iter()
+                            .any(|c| c.name == "Interactables.Interobjects.PryableDoor")
+                    })
+            })
+            .collect();
+        for key in keys {
+            if lock_gates {
+                self.set_target_state(world, key, true);
+            }
+            self.change_lock_of(world, key, lock::WARHEAD, lock_gates);
+        }
+    }
+
     /// `AlphaWarheadController.Detonate`: lift doors retain the Warhead opening lock.
     pub fn lock_elevators_for_warhead(&mut self, world: &mut World) {
         let keys: Vec<_> = self

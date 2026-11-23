@@ -156,6 +156,13 @@ impl MirrorServer {
         &self.config
     }
 
+    /// A config reload changed the send rate or the slot count. Existing connections are
+    /// untouched; the new rate applies from the next send interval.
+    pub fn set_live_config(&mut self, send_rate: u32, max_connections: usize) {
+        self.config.send_rate = send_rate.max(1);
+        self.config.max_connections = max_connections;
+    }
+
     /// Accepts a game message id. Like Mirror, a message without a handler disconnects the client.
     pub fn register(&mut self, id: u16) {
         self.registered.insert(id);

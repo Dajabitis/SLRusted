@@ -447,6 +447,27 @@ impl Warhead {
         self.deadman.is_some()
     }
 
+    /// `AlphaWarheadController` config values re-read on `ConfigFile.ReloadGameConfigs`.
+    /// The scenario of a running countdown is not re-selected (the C# keeps `CurScenario`);
+    /// the automatic countdown re-arms when its time changes from disabled to enabled.
+    pub fn reload_config(&mut self, config: Config) {
+        let was_auto = self.config.auto_start;
+        if !self.in_progress() && config.start_duration != self.config.start_duration {
+            // Start: pick the scenario matching the new duration, else the default.
+            if let Some(id) = self
+                .starts
+                .iter()
+                .rposition(|s| s.time == config.start_duration)
+            {
+                self.scenario_id = id as u8;
+            }
+        }
+        if was_auto <= 0.0 && config.auto_start > 0.0 && !self.detonated {
+            self.automatic_available = true;
+        }
+        self.config = config;
+    }
+
     pub fn kills(&self) -> Option<i32> {
         self.detonated.then_some(self.kills)
     }

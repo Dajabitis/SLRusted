@@ -293,6 +293,15 @@ impl Stamina {
         (self.value.clamp(0.0, 1.0) * 255.0).round_ties_even() as u8
     }
 
+    /// `ConfigFile.ReloadGameConfigs`: `FpcStateProcessor` reads the stamina defaults on
+    /// every access, so a reload changes the rates of living players too. The current value
+    /// and the regen stopwatch are kept.
+    pub fn reload_settings(&mut self, human: bool, settings: &StaminaSettings) {
+        self.use_rate = if human { settings.use_rate } else { 0.0 };
+        self.spawn_immunity = settings.spawn_immunity as f64;
+        self.curve = regeneration_curve(settings);
+    }
+
     /// `UpdateMovementState`: the state others see (`SyncMovementState`). `active_time` is
     /// the role's; `usage_multiplier` combines the active `IStaminaModifier`s.
     pub fn update(

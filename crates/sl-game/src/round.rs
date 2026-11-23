@@ -51,6 +51,17 @@ impl Round {
         self.timer
     }
 
+    /// `ConfigFile.ReloadGameConfigs` re-reads `lobby_waiting_time`; the lobby countdown
+    /// uses the new value from its next tick (a started round is unaffected).
+    pub fn set_lobby_waiting_time(&mut self, seconds: i16) {
+        self.original_time = seconds;
+    }
+
+    /// `CustomNetworkManager.ReservedMaxPlayers` after a `max_players` reload.
+    pub fn set_reserved_max_players(&mut self, players: usize) {
+        self.reserved_max_players = players;
+    }
+
     /// `CharacterClassManager.ForceRoundStart`: false if the round already started.
     pub fn force_start(&mut self) -> Option<RoundEvent> {
         if self.started || self.timer == -1 {

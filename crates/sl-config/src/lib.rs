@@ -6,6 +6,7 @@
 //! precedence).
 
 pub mod gameplay;
+pub mod reload;
 pub mod sharing;
 
 use std::net::{IpAddr, SocketAddr};
