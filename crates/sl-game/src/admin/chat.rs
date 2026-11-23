@@ -20,10 +20,10 @@ pub fn process_admin_chat(ctx: &mut Ctx, sender: &Sender, message: &str) {
         }
         return;
     }
-    // The host's net id stands in for the console.
+    // The host's net id stands in for the console and query clients.
     let net_id = match sender {
         Sender::Player(conn) => ctx.players.get(*conn).map_or(0, |h| h.net_id),
-        Sender::Console => ctx.players.host().map_or(0, |h| h.net_id),
+        Sender::Console | Sender::Query(_) => ctx.players.host().map_or(0, |h| h.net_id),
     };
     let mut q = sanitize_rich_text(&message.replace('~', "-"), "[", "]")
         .trim()

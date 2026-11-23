@@ -381,6 +381,15 @@ enum Control {
     Console(String),
     LiveLog(String),
     DisconnectAll,
+    DisconnectOne(QueryClientId),
+    /// `QueryServer.ReloadConfig`: the static settings the loop reads.
+    Reload {
+        permissions: u64,
+        kick_power: u8,
+        timeout: u16,
+        maximum_time_difference: i32,
+        clients_limit: usize,
+    },
     Stop,
 }
 
@@ -605,9 +614,27 @@ impl QueryServer {
         self.clients.lock().map(|c| c.clone()).unwrap_or_default()
     }
 
+    /// `QueryServer.ReloadConfig`: the live settings (permissions, kick power, timeout,
+    /// clock tolerance, client limit). Listeners, password and buffer size are fixed at
+    /// start, as in the C# (they are read by the constructor only).
+    pub fn reload_config(&self, settings: &QuerySettings) {
+        let _ = self.control.send(Control::Reload {
+            permissions: settings.permissions,
+            kick_power: settings.kick_power,
+            timeout: settings.timeout_ms.max(MIN_TIMEOUT_MS),
+            maximum_time_difference: settings.maximum_time_difference.max(0),
+            clients_limit: usize::try_from(settings.clients_limit.max(1)).unwrap_or(1),
+        });
+    }
+
     /// `QueryServer.DisconnectAllClients`.
     pub fn disconnect_all(&self) {
         let _ = self.control.send(Control::DisconnectAll);
+    }
+
+    /// `QueryCommandSender.Disconnect`: one client (`disconnect` command).
+    pub fn disconnect(&self, client: QueryClientId) {
+        let _ = self.control.send(Control::DisconnectOne(client));
     }
 
     /// `QueryServer.StopServer`: tells every client the server is shutting down and closes.
@@ -867,6 +894,24 @@ impl Worker {
                 for user in &mut self.users {
                     user.disconnect = true;
                 }
+            }
+            Control::DisconnectOne(client) => {
+                if let Some(i) = self.user_index(client) {
+                    self.users[i].disconnect = true;
+                }
+            }
+            Control::Reload {
+                permissions,
+                kick_power,
+                timeout,
+                maximum_time_difference,
+                clients_limit,
+            } => {
+                self.permissions = permissions;
+                self.kick_power = kick_power;
+                self.timeout = timeout;
+                self.maximum_time_difference = maximum_time_difference;
+                self.clients_limit = clients_limit;
             }
             Control::Stop => {}
         }
