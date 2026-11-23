@@ -1,0 +1,8 @@
+{
+  "name": "join-handshake",
+  "description": "Synthetic: the Mirror join handshake a client sends after Scene+Seed.",
+  "records": [
+    { "dir": "c2s", "hex": "3c9d", "label": "ReadyMessage" },
+    { "dir": "c2s", "hex": "1d33", "label": "AddPlayerMessage" }
+  ]
+}

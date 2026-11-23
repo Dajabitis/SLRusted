@@ -1050,6 +1050,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "protocol-replay"
+version = "0.1.0"
+dependencies = [
+ "litenet",
+ "mirror-proto",
+ "serde",
+ "serde_json",
+ "sl-bot",
+ "sl-net",
+ "sl-proto",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
