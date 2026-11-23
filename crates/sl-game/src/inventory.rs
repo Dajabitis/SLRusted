@@ -98,6 +98,10 @@ pub mod item {
     pub const GUN_A7: i32 = 53;
     pub const LANTERN: i32 = 54;
     pub const SCP1344: i32 = 55;
+    pub const SNOWBALL: i32 = 56;
+    pub const COAL: i32 = 57;
+    pub const SPECIAL_COAL: i32 = 58;
+    pub const SCP1507_TAPE: i32 = 59;
     pub const SURFACE_ACCESS_PASS: i32 = 61;
     pub const GUN_SCP127: i32 = 62;
     pub const SCP1509: i32 = 68;

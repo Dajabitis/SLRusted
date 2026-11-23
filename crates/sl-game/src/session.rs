@@ -156,6 +156,10 @@ pub struct SessionConfig {
     pub allow_disarmed_interaction: bool,
     /// `stamina_balance_*`.
     pub stamina: crate::motor::StaminaSettings,
+    /// `GameCore.Version.ActiveHoliday` override (0 = None, the 14.2.9 compiled value).
+    /// Seasonal content (SCP-3114 spawns, SCP-1507, SCP-956/559/2536) only activates
+    /// when this is set to a holiday; the stock build never does.
+    pub active_holiday: i32,
 }
 
 impl Default for SessionConfig {
@@ -175,6 +179,7 @@ impl Default for SessionConfig {
             cuffed_escape_changes_team: true,
             allow_disarmed_interaction: false,
             stamina: Default::default(),
+            active_holiday: crate::seasonal::holiday::NONE,
         }
     }
 }
@@ -3401,6 +3406,7 @@ impl Session {
             &users,
             &self.config.team_queue,
             self.config.allow_scp_overflow,
+            self.config.active_holiday,
             &mut rng,
         );
         for scp in &assignment.unserved_scps {

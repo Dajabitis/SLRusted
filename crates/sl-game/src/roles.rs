@@ -376,6 +376,7 @@ impl RoleAssigner {
         players: &[(String, Option<Preferences>)],
         queue: &str,
         allow_scp_overflow: bool,
+        active_holiday: i32,
         rng: &mut impl Rng,
     ) -> Assignment {
         let total: Vec<u8> = queue
@@ -407,7 +408,10 @@ impl RoleAssigner {
             })
             .collect();
         let mut unassigned: Vec<usize> = (0..players.len()).collect();
-        for (index, scp) in self.scps.spawn_scps(&candidates, result.scp_slots, rng) {
+        for (index, scp) in
+            self.scps
+                .spawn_scps(&candidates, result.scp_slots, active_holiday, rng)
+        {
             if is_supported(scp) {
                 result.roles.push((index, scp));
                 unassigned.retain(|&i| i != index);
@@ -522,6 +526,7 @@ mod tests {
             &[("a@steam".into(), None)],
             DEFAULT_TEAM_QUEUE,
             false,
+            crate::seasonal::holiday::NONE,
             &mut rng,
         );
         assert_eq!(
@@ -532,7 +537,13 @@ mod tests {
             .iter()
             .map(|u| (u.to_string(), None))
             .collect();
-        let three = a.assign(&players, DEFAULT_TEAM_QUEUE, false, &mut rng);
+        let three = a.assign(
+            &players,
+            DEFAULT_TEAM_QUEUE,
+            false,
+            crate::seasonal::holiday::NONE,
+            &mut rng,
+        );
         // Queue 4,0,1: one SCP, then humans for the two others from 4,1 (ClassD, guard).
         assert_eq!(three.scp_slots, 1);
         assert_eq!(three.roles.len(), 3);

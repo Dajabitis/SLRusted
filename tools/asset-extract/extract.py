@@ -29,7 +29,7 @@ keyed like mapgen.json's rooms; `extract.py ... colliders` runs only these two s
 Also writes server_roles.json: `ServerRoles` of the player prefab, with its badge colours
 (server_roles.py); `extract.py ... server_roles` runs only this step.
 
-Usage: python extract.py <SCPSL_Data dir> <output dir> [identities|colliders|items|server_roles|roles]
+Usage: python extract.py <SCPSL_Data dir> <output dir> [identities|colliders|items|server_roles|roles|seasonal]
 """
 
 from __future__ import annotations
@@ -52,6 +52,7 @@ from mapgen import extract_mapgen  # noqa: E402
 from colliders import extract_colliders  # noqa: E402
 from elevators import extract_elevators  # noqa: E402
 from server_roles import extract_server_roles  # noqa: E402
+from seasonal import extract_seasonal  # noqa: E402
 
 FACILITY_SCENE = "Assets/_Scenes/Facility.unity"
 PREFAB_FILES = ["sharedassets2.assets", "resources.assets"]
@@ -276,7 +277,7 @@ def write_server_roles(ex, out_dir: Path, prefab_files: list[str]) -> None:
 
 
 def main() -> int:
-    targets = ([], ["identities"], ["colliders"], ["items"], ["server_roles"], ["roles"])
+    targets = ([], ["identities"], ["colliders"], ["items"], ["server_roles"], ["roles"], ["seasonal"])
     if len(sys.argv) not in (3, 4) or sys.argv[3:] not in targets:
         print(__doc__.strip().splitlines()[-1], file=sys.stderr)
         return 2
@@ -299,6 +300,14 @@ def main() -> int:
         return 0
     scenes = ex.build_scenes()
     facility_level = f"level{scenes.index(FACILITY_SCENE)}"
+    if sys.argv[3:] == ["seasonal"]:
+        seasonal = extract_seasonal(ex, facility_level, identity_files)
+        (out_dir / "world").mkdir(parents=True, exist_ok=True)
+        (out_dir / "world" / "seasonal.json").write_text(json.dumps(seasonal, indent=1), encoding="utf-8")
+        print(f"seasonal.json      {len(seasonal['spawnables'])} spawnables, "
+              f"{sum(len(v) for v in seasonal['spawnpoints'].values())} spawnpoints "
+              f"in {len(seasonal['spawnpoints'])} rooms")
+        return 0
     schema_path = out_dir.parent / "schema" / "schema.json"
     ex.static_blockers |= set(json.loads(schema_path.read_text(encoding="utf-8")).get("static_batching_blockers", []))
     if sys.argv[3:] == ["colliders"]:

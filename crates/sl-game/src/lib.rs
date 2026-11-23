@@ -57,6 +57,7 @@ pub mod scp3114;
 pub mod scp330;
 pub mod scp914;
 pub mod scp_spawner;
+pub mod seasonal;
 pub mod session;
 pub mod spawnpoints;
 pub mod sss;

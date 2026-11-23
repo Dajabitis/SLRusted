@@ -570,6 +570,7 @@ fn build_round(
                 regen_cooldown: config.gameplay.stamina_balance_regen_cd,
                 regen_speed: config.gameplay.stamina_balance_regen_speed,
             },
+            active_holiday: config.gameplay.active_holiday,
         },
         schema.clone(),
         spawnpoints,
