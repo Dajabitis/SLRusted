@@ -127,6 +127,7 @@ mod scp914;
 mod scp_throwables;
 pub mod spectating;
 pub mod sss;
+mod tantrum;
 mod tesla;
 mod warhead;
 pub mod workstations;
@@ -297,6 +298,9 @@ pub struct Session {
     scp096: HashMap<ConnectionId, crate::scp096::Scp096>,
     /// `Scp096RageManager.HumeShieldBlocked`: the shield does not regenerate while enraged.
     scp096_shield_blocked: std::collections::HashSet<ConnectionId>,
+    /// The TantrumObj prefab and the spawned tantrums (`TantrumEnvironmentalHazard`).
+    tantrum_template: Option<ObjectTemplate>,
+    tantrums: Vec<tantrum::Tantrum>,
     /// SCP-049 indicator resyncs queued by a role change (sent on the next ability update).
     pending_scp049_actions: Vec<(ConnectionId, crate::scp049::Action)>,
     /// `Scp049ResurrectAbility.ResurrectedPlayers`, by connection (static in the game, cleared
@@ -482,6 +486,8 @@ impl Session {
             scp096_params: None,
             scp096: HashMap::new(),
             scp096_shield_blocked: std::collections::HashSet::new(),
+            tantrum_template: None,
+            tantrums: Vec::new(),
             pending_scp049_actions: Vec::new(),
             resurrections: HashMap::new(),
             cardiac_attacker: HashMap::new(),
@@ -972,6 +978,11 @@ impl Session {
     /// `ZombieMovementModule.MovementSpeed` of a zombie (for tests and the console).
     pub fn zombie_speed(&self, conn: ConnectionId) -> Option<f32> {
         self.scp0492.get(&conn).map(|s| s.speed())
+    }
+
+    /// `StatusEffectBase.Intensity` of an effect by name (for tests and the console).
+    pub fn effect_intensity(&self, conn: ConnectionId, name: &str) -> u8 {
+        crate::effects::by_name(name).map_or(0, |e| self.effects.intensity(conn, e))
     }
 
     pub fn on_player_added(&mut self, conn: ConnectionId) {
@@ -3344,6 +3355,7 @@ impl Session {
             logs.extend(self.update_abilities(players, world, server, now));
             logs.extend(self.update_scp0492(players, world, server, now, dt));
             logs.extend(self.update_scp096(players, world, server, now, dt));
+            logs.extend(self.update_tantrums(players, world, server, now, dt));
             logs.extend(self.update_escapes(players, world, server, ready_clients, now));
         }
         for event in self.round.update(now, ready_clients.len()) {
@@ -4046,7 +4058,23 @@ impl Session {
                     return Vec::new();
                 };
                 let kill = DamageHandler::scp_kill(attacker, translation::SCP173);
+                // `Scp173TantrumAbility.CheckDeath`: a Stained victim rewards the shield.
+                let stained = self
+                    .effects
+                    .active(victim, Status::Stained, self.simulation_now);
+                let victim_role = self.roles.get(&victim).map_or(role::NONE, |r| r.role);
                 if self.kill(victim, &kill, players, world, server, now) {
+                    if stained && let Some(s) = self.scp173.get(&owner) {
+                        let reward = s.stained_kill_reward(victim_role);
+                        let max = self
+                            .health
+                            .get(&owner)
+                            .and_then(|h| self.scp_shield_max(role::SCP_173, h));
+                        if let (Some(h), Some(max)) = (self.health.get_mut(&owner), max) {
+                            h.hume_shield = (h.hume_shield + reward).min(max);
+                            self.send_health(owner, players, server, now);
+                        }
+                    }
                     vec![format!(
                         "connection {victim} was killed by {} (connection {owner})",
                         role_name(kill.attacker_role().unwrap_or(role::NONE))
@@ -4054,6 +4082,10 @@ impl Session {
                 } else {
                     Vec::new()
                 }
+            }
+            Action::Tantrum(position) => {
+                self.spawn_tantrum(position, world, server, now);
+                vec![format!("SCP-173 (connection {owner}) left a tantrum")]
             }
         }
     }

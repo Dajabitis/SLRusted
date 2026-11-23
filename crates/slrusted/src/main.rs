@@ -810,6 +810,13 @@ fn build_round(
         None => log("roles.json has no SCP-096 head point: re-run tools/asset-extract (roles)"),
     }
     session.set_ragdolls(Ragdolls::new(&roles, templates));
+    if let Some(t) = templates
+        .prefabs
+        .values()
+        .find(|t| t.object == "TantrumObj")
+    {
+        session.set_tantrum_template(t.clone());
+    }
     // Explosion door damage measures the distance to the door object; doors never move.
     session.set_door_targets(doors.damageable_components());
     session.register_fog_doors(&doors);

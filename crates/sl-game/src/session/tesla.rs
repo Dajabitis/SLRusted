@@ -68,7 +68,20 @@ impl Session {
                     self.tesla_rpc(gate, RPC_DONE_IDLING, world, server, now)
                 }
                 crate::tesla::Event::Triggered { gate, .. } => {
-                    self.tesla_rpc(gate, RPC_PLAY_ANIMATION, world, server, now)
+                    self.tesla_rpc(gate, RPC_PLAY_ANIMATION, world, server, now);
+                    // `TeslaGate.TantrumsToBeDestroyed`: the burst destroys nearby tantrums.
+                    let pos = self
+                        .teslas
+                        .gate_positions()
+                        .find(|(id, _)| *id == gate)
+                        .map(|(_, p)| p);
+                    if let Some(pos) = pos {
+                        let range = self.teslas.idle_radius(gate).unwrap_or(4.0);
+                        let ids = self.tantrums_in_tesla_range(pos, range);
+                        for net_id in ids {
+                            self.destroy_tantrum_by_id(net_id, players, world, server, now);
+                        }
+                    }
                 }
                 crate::tesla::Event::InstantBurst { gate } => {
                     self.tesla_rpc(gate, RPC_INSTANT_BURST, world, server, now)

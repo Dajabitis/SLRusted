@@ -60,10 +60,12 @@ pub(crate) enum Effect {
     Hypothermia,
     /// `CardiacArrest`: SCP-049's attack, 8 damage per tick until cured or expired.
     CardiacArrest,
+    /// `Stained`: SCP-173's tantrum, x0.8 speed and no sprinting.
+    Stained,
 }
 
 /// `PlayerEffectsController.AllEffects`, the order `TryGetEffect` searches.
-pub(crate) const ALL: [Effect; 31] = [
+pub(crate) const ALL: [Effect; 32] = [
     Effect::Invigorated,
     Effect::Burned,
     Effect::Concussed,
@@ -95,6 +97,7 @@ pub(crate) const ALL: [Effect; 31] = [
     Effect::SeveredEyes,
     Effect::Hypothermia,
     Effect::CardiacArrest,
+    Effect::Stained,
 ];
 
 /// `Bleeding.maxDamage`, the `damagePerTick` a freshly enabled effect starts from.
@@ -137,6 +140,7 @@ impl Effect {
             Self::SeveredEyes => "SeveredEyes",
             Self::Hypothermia => "Hypothermia",
             Self::CardiacArrest => "CardiacArrest",
+            Self::Stained => "Stained",
         }
     }
 
@@ -173,6 +177,7 @@ impl Effect {
             Self::SeveredEyes => "CustomPlayerEffects.SeveredEyes",
             Self::Hypothermia => crate::scp244::HYPOTHERMIA,
             Self::CardiacArrest => "CustomPlayerEffects.CardiacArrest",
+            Self::Stained => "CustomPlayerEffects.Stained",
         }
     }
 
@@ -208,6 +213,11 @@ impl Effect {
             Self::Invigorated | Self::Scp207 => modifiers.stamina_usage_multiplier = 0.0,
             // CardiacArrest.StaminaUsageMultiplier; sprinting stays allowed.
             Self::CardiacArrest => modifiers.stamina_usage_multiplier = 3.0,
+            // Stained: x0.8 speed, sprinting disabled.
+            Self::Stained => {
+                modifiers.movement_speed_multiplier = 0.8;
+                modifiers.sprinting_disabled = true;
+            }
             _ => {}
         }
         modifiers
@@ -485,6 +495,7 @@ impl Effects {
             Effect::Invigorated,
             Effect::Scp207,
             Effect::CardiacArrest,
+            Effect::Stained,
         ] {
             if self.active(conn, effect, now) {
                 let rainbow =

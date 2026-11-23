@@ -448,6 +448,8 @@ impl Session {
         self.searches
             .explode_jars(he, center, world, server, self.physics.as_ref(), now);
         self.explode_destructibles(he, is_scp(attacker_role.role), center, world, server, now);
+        // `TantrumEnvironmentalHazard.CheckExplosion`.
+        self.tantrums_near_explosion(center, players, world, server, now);
         let vest = attacker
             .and_then(|c| self.inventories.as_ref()?.body_armor(c))
             .map_or(0, |(_, vest)| vest);
