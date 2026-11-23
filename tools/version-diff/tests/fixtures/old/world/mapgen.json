@@ -1,0 +1,50 @@
+{
+ "rooms": {
+  "synthetic.assets:1001": {
+   "prefab": "RoomA",
+   "name": 1,
+   "shape": 1,
+   "zone": 1,
+   "min_amount": 1,
+   "max_amount": 1,
+   "identities": [
+    {
+     "path": "RoomA/Inner",
+     "local_position": [
+      1,
+      0,
+      0
+     ]
+    }
+   ],
+   "connector_spawnpoints": [
+    {
+     "path": "RoomA/Door",
+     "local_position": [
+      5,
+      0,
+      0
+     ]
+    }
+   ],
+   "renderer_bounds": [
+    [
+     0,
+     0,
+     0
+    ]
+   ]
+  }
+ },
+ "connectors": {
+  "c1": {
+   "prefab": "ConnA",
+   "asset_id": 666,
+   "is_door": true
+  }
+ },
+ "generators": [],
+ "pair_definitions": [],
+ "structures": [],
+ "item_scenarios": []
+}

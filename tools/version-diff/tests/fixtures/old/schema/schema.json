@@ -1,0 +1,231 @@
+{
+ "game_version": "1.2.3",
+ "extractor": "synthetic",
+ "messages": [
+  {
+   "name": "Synthetic.PingMessage",
+   "assembly": "Synthetic",
+   "id": 36117,
+   "fields": [
+    {
+     "name": "Value",
+     "type": "System.Int32"
+    }
+   ],
+   "writer": "Mirror.GeneratedNetworkCode::_Write_Synthetic.PingMessage",
+   "write_steps": [
+    {
+     "field": "Value",
+     "call": "Mirror.NetworkWriterExtensions::WriteInt"
+    }
+   ]
+  },
+  {
+   "name": "Synthetic.PongMessage",
+   "assembly": "Synthetic",
+   "id": 13263,
+   "fields": [
+    {
+     "name": "Value",
+     "type": "System.Int32"
+    },
+    {
+     "name": "Tag",
+     "type": "System.String"
+    }
+   ],
+   "writer": "Mirror.GeneratedNetworkCode::_Write_Synthetic.PongMessage",
+   "write_steps": [
+    {
+     "field": "Value",
+     "call": "Mirror.NetworkWriterExtensions::WriteInt"
+    },
+    {
+     "field": "Tag",
+     "call": "Mirror.NetworkWriterExtensions::WriteString"
+    }
+   ]
+  },
+  {
+   "name": "Synthetic.RemovedMessage",
+   "assembly": "Synthetic",
+   "id": 19623,
+   "fields": [],
+   "writer": "Mirror.GeneratedNetworkCode::_Write_Synthetic.RemovedMessage",
+   "write_steps": []
+  },
+  {
+   "name": "Synthetic.Unicode+\u0421\u043e\u043e\u0431\u0449\u0435\u043d\u0438\u0435",
+   "assembly": "Synthetic",
+   "id": 63088,
+   "fields": [
+    {
+     "name": "Text",
+     "type": "System.String"
+    }
+   ],
+   "writer": "Mirror.GeneratedNetworkCode::_Write_Synthetic.Unicode/\u0421\u043e\u043e\u0431\u0449\u0435\u043d\u0438\u0435",
+   "write_steps": [
+    {
+     "field": "Text",
+     "call": "Mirror.NetworkWriterExtensions::WriteString"
+    }
+   ]
+  }
+ ],
+ "behaviours": [
+  {
+   "name": "Mirror.NetworkBehaviour",
+   "assembly": "Mirror",
+   "base": null,
+   "is_abstract": true,
+   "overrides_on_serialize": false,
+   "sync_vars": [],
+   "sync_objects": [],
+   "remote_calls": []
+  },
+  {
+   "name": "Synthetic.BaseThing",
+   "assembly": "Synthetic",
+   "base": "Mirror.NetworkBehaviour",
+   "is_abstract": true,
+   "overrides_on_serialize": false,
+   "sync_vars": [
+    {
+     "name": "BaseValue",
+     "type": "System.Int32",
+     "hook": null,
+     "dirty_bit": 1
+    }
+   ],
+   "sync_objects": [],
+   "remote_calls": []
+  },
+  {
+   "name": "Synthetic.Thing",
+   "assembly": "Synthetic",
+   "base": "Synthetic.BaseThing",
+   "is_abstract": false,
+   "overrides_on_serialize": false,
+   "sync_vars": [
+    {
+     "name": "State",
+     "type": "System.Byte",
+     "hook": null,
+     "dirty_bit": 2
+    },
+    {
+     "name": "Label",
+     "type": "System.String",
+     "hook": null,
+     "dirty_bit": 4
+    }
+   ],
+   "sync_objects": [
+    {
+     "name": "Entries",
+     "type": "Mirror.SyncList`1<System.Byte>"
+    }
+   ],
+   "remote_calls": [
+    {
+     "kind": "Command",
+     "signature": "System.Void Synthetic.Thing::CmdDoStuff(System.UInt16)",
+     "hash": 20227,
+     "requires_authority": true
+    },
+    {
+     "kind": "ClientRpc",
+     "signature": "System.Void Synthetic.Thing::RpcNotify(System.String)",
+     "hash": 48788
+    },
+    {
+     "kind": "TargetRpc",
+     "signature": "System.Void Synthetic.Thing::TargetTell(Mirror.NetworkConnection,System.Byte)",
+     "hash": 34092
+    }
+   ]
+  }
+ ],
+ "enums": [
+  {
+   "name": "Synthetic.ItemType",
+   "underlying": "System.Int32",
+   "is_flags": false,
+   "values": [
+    {
+     "name": "None",
+     "value": -1
+    },
+    {
+     "name": "Alpha",
+     "value": 0
+    },
+    {
+     "name": "Beta",
+     "value": 1
+    }
+   ]
+  },
+  {
+   "name": "Synthetic.RoleTypeId",
+   "underlying": "System.SByte",
+   "is_flags": false,
+   "values": [
+    {
+     "name": "Scp000",
+     "value": 0
+    },
+    {
+     "name": "HumanA",
+     "value": 1
+    },
+    {
+     "name": "HumanB",
+     "value": 2
+    }
+   ]
+  }
+ ],
+ "writers": {
+  "System.Int32": "Mirror.NetworkWriterExtensions::WriteInt",
+  "System.String": "Mirror.NetworkWriterExtensions::WriteString",
+  "System.Byte": "Mirror.NetworkWriterExtensions::WriteByte",
+  "System.UInt16": "Mirror.NetworkWriterExtensions::WriteUShort",
+  "Synthetic.Custom": "Synthetic.CustomSerializer::WriteCustom"
+ },
+ "generated_writers": {
+  "Synthetic.PingMessage": [
+   {
+    "field": "Value",
+    "call": "Mirror.NetworkWriterExtensions::WriteInt"
+   }
+  ],
+  "Synthetic.PongMessage": [
+   {
+    "field": "Value",
+    "call": "Mirror.NetworkWriterExtensions::WriteInt"
+   },
+   {
+    "field": "Tag",
+    "call": "Mirror.NetworkWriterExtensions::WriteString"
+   }
+  ],
+  "Synthetic.RemovedMessage": [],
+  "Synthetic.Unicode+\u0421\u043e\u043e\u0431\u0449\u0435\u043d\u0438\u0435": [
+   {
+    "field": "Text",
+    "call": "Mirror.NetworkWriterExtensions::WriteString"
+   }
+  ]
+ },
+ "status_effects": {
+  "Synthetic.Effects.Happy": null,
+  "Synthetic.Effects.Sad": null
+ },
+ "item_weights": {},
+ "holiday_items": {},
+ "static_batching_blockers": [],
+ "hazard_chance_keys": {},
+ "warnings": []
+}

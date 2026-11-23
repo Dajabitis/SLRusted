@@ -1,0 +1,8 @@
+{
+ "unity_version": "6000.0.1f1",
+ "build_scenes": [
+  "Assets/Menu.unity",
+  "Assets/Facility.unity"
+ ],
+ "typetree_failures": {}
+}
