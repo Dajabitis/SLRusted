@@ -9,11 +9,14 @@ order (their index + 1 is the `SyncIndex` of `SubroutineMessage`) with their pla
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from mapgen import _mul, _trs
 
 SCRIPT_HUMAN_ROLE = "PlayerRoles.HumanRole"
-# FpcStandardScp subclasses (the playable SCPs and SCP-049-2).
+# Playable SCP role classes: FpcStandardScp subclasses and Scp079Role (no FPC body).
 SCP_ROLE_SCRIPTS = {
+    "PlayerRoles.PlayableScps.Scp079.Scp079Role",
     "PlayerRoles.PlayableScps.Scp049.Scp049Role",
     "PlayerRoles.PlayableScps.Scp049.Zombies.ZombieRole",
     "PlayerRoles.PlayableScps.Scp096.Scp096Role",
@@ -297,6 +300,31 @@ def _subroutines(ex, obj, ref) -> list[dict]:
     return out
 
 
+def _role_type_id(ex, script: str, tree: dict) -> int:
+    """FpcStandardScp serializes `_roleTypeId`; Scp079Role overrides the property, so its value
+    comes from the RoleTypeId enum in the schema (member name = class name minus 'Role')."""
+    if "_roleTypeId" in tree:
+        return tree["_roleTypeId"]
+    member = script.rsplit(".", 1)[-1].removesuffix("Role")
+    import json
+    import os
+    candidates = []
+    if os.environ.get("SL_SCHEMA"):
+        candidates.append(Path(os.environ["SL_SCHEMA"]))
+    # The repository checkout that owns this extractor (tools/asset-extract/../../data).
+    candidates.append(Path(__file__).resolve().parent.parent.parent / "data" / "schema" / "schema.json")
+    for schema_path in candidates:
+        if not schema_path.exists():
+            continue
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        for enum in schema.get("enums", []):
+            if enum["name"] == "PlayerRoles.RoleTypeId":
+                for v in enum["values"]:
+                    if v["name"] == member:
+                        return v["value"]
+    raise RuntimeError(f"RoleTypeId.{member} not found in schema.json (set SL_SCHEMA)")
+
+
 def extract_roles(ex, files: list[str]) -> list[dict]:
     roles = []
     env = ex.load(*files)
@@ -307,7 +335,7 @@ def extract_roles(ex, files: list[str]) -> list[dict]:
             continue
         human = script == SCRIPT_HUMAN_ROLE
         entry = {
-            "role": tree["_roleId"] if human else tree["_roleTypeId"],
+            "role": tree["_roleId"] if human else _role_type_id(ex, script, tree),
             # Team.SCPs for FpcStandardScp.
             "team": tree["_team"] if human else 0,
             "script": script,
@@ -322,8 +350,11 @@ def extract_roles(ex, files: list[str]) -> list[dict]:
             c = tree["_roleColor"]
             entry["role_color"] = [c["r"], c["g"], c["b"], c["a"]]
         if not human:
-            entry["max_health"] = tree.get("_maxHealth", 0)
-            entry["armor_efficacy"] = tree.get("_armorEfficacy")
+            # Scp079Role has no health, armor or hume shield (not an IHealthbarRole).
+            if "_maxHealth" in tree:
+                entry["max_health"] = tree.get("_maxHealth", 0)
+            if "_armorEfficacy" in tree:
+                entry["armor_efficacy"] = tree.get("_armorEfficacy")
             entry["hume_shield"] = _hume_shield(ex, obj, tree.get("<HumeShieldModule>k__BackingField"))
             entry["subroutines"] = _subroutines(ex, obj, tree.get("<SubroutineModule>k__BackingField"))
         roles.append(entry)
