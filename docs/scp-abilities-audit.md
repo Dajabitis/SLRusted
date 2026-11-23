@@ -42,7 +42,7 @@ Subroutines: 1 `ZombieAudioPlayer`, 2 `ZombieIndicatorTracker`, 3 `ZombieAttackA
 | Ability | Original class | Command / RPC payload | Status | Notes |
 |---|---|---|---|---|
 | Spawn health | `ZombieRole.SpawnObject` | public spawn data: u16 max HP + bool confirmation box | implemented | 600 for sense targets, ×0.9 per revival, rounded to tens; HS starts 0 |
-| Attack | `ZombieAttackAbility` (`SingleTargetAttackAbility`) | cmd: relative position + quaternion + target list; rpc: `AttackResult` byte | implemented | 40 damage, 1.3 s tolerant cooldown (0.2), 0.7 radius / 0.5 offset sphere, primary target by GetDot, windows/doors destructible |
+| Attack | `ZombieAttackAbility` (`SingleTargetAttackAbility`) | cmd: relative position + **LowPrecisionQuaternion (4×i8/127)** + target list; rpc: `AttackResult` byte | implemented | 40 damage, 1.3 s tolerant cooldown (0.2), 0.7 radius / 0.5 offset sphere, primary target by GetDot, windows/doors destructible. **Fixed:** the quaternion was read as 4×f32, so every real attack overran the payload and disconnected the zombie ("General Error"); now read via `geometry::read_low_precision_quaternion` |
 | Consume | `ZombieConsumeAbility` (`RagdollAbilityBase`) | cmd: ragdoll ref; rpc: ragdoll + completion + error | implemented | 7 s, +100 HP, cannot cancel, human corpses only, FullHealth/AlreadyConsumed/BeingConsumed refusals |
 | Bloodlust | `ZombieBloodlustAbility` + `ZombieMovementModule` | rpc: bool looking at target | implemented | speed ramps 4.9→5.4 while a human is in view (350 m), 1 s ticks +0.05/−0.1, looking timer 1..5 s; consume forces speed + simulated stare |
 | Shield | `ZombieShieldController` | stat sync | implemented | 100 max, 20/s regen only within 10 m of an active Doctor's Call |
@@ -117,12 +117,15 @@ Subroutines: 1 `Scp939ClawAbility`, 2 `Scp939FocusAbility`, 3 `Scp939FocusKeySyn
 | Focus | `Scp939FocusAbility` + `Scp939FocusKeySync` | cmd: bool held; rpc: i16 frozen rot + waypoint | implemented | Ctrl key, 0.5/s transition, frozen rotation, 45° lunge angle limit, speed slowdown (×(1−state), −0.13 tolerance, 0 after 3.5 s) |
 | Lunge | `Scp939LungeAbility` | cmd: position + target id + target relpos; rpc: state byte | implemented | 120 target / 30 secondary (6.5 m²), tolerance checks, AttackMask LoS, landing states, pitch-based speed curves |
 | Amnestic cloud | `Scp939AmnesticCloudAbility` + `Scp939AmnesticCloudInstance` | cmd: bool; rpc: bool + cooldown + duration | implemented | 1.2–3.2 s hold, range/duration curves, 2.5 s AmnesiaVision inside, 80 s placed / 4 s failed cooldown, pause on attack, hazard object SyncVars |
-| Damaged effect | `Scp939DamagedEffect` | rpc: random byte | implemented | shield-break or high-damage (90, 10 s) trigger, 3 s absolute cooldown, 80/s decay |
+| Damaged effect | `Scp939DamagedEffect` | rpc: random byte (0..254) | implemented | **Fixed:** added the `ShieldOverHealth` curve-match condition (`Mathf.Approximately(HsCurrent+AbsorbedHumeDamage, curve(CurValue+DealtHealthDamage))`) that fires on every shield-only hit; shield-break and high-damage (90, 10 s) triggers, 3 s absolute cooldown, 80/s decay; no RPC on lethal damage |
 | Mimicry | `MimicryRecorder`/`MimicryTransmitter`/`EnvironmentalMimicry`/`MimicPointController` | — | missing | voice recording/playback; the Mimicry channel and privacy flags are stored |
 | Ripples | `RipplePlayer` + the ripple triggers | — | missing | sound-source visualization |
 
 HP 2500, HS regen 5 %/s after 10 s, walk 4.6 / sprint 6.4. `Scp939DamageHandler` (id 13) carries
-the damage type and the LungeSecondary hit position (ragdoll velocity).
+the damage type and the LungeSecondary hit position. **Fixed:** the hit position was written as a
+12-byte `Vector3`; the original writes a `RelativePosition` (waypoint + 3×i16), so a secondary
+lunge kill desynced every ragdoll reader. The focus RPC now carries the owner's real waypoint
+(was a placeholder 0).
 
 ## SCP-079 (`Scp079Role`, role id 7) — not started
 

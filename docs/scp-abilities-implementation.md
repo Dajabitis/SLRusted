@@ -38,6 +38,18 @@ Malformed client input returns `Err(ReadError)` → the sender is disconnected.
 | `c15752d` | SCP-106 | attack/Corroding/pocket capture, stalk, sinkhole, Hunter's Atlas, vigor stat, HS gate, speeds; pocket dimension wired (`pd_exit_count`); extractor writes stalk speed + door passability |
 | `bd61b09` | SCP-939 | claw, focus, lunge, amnestic cloud, damaged effect; `Scp939DamageHandler`, AmnesiaVision effect; extractor inlines the cloud instance balance |
 
+### Disconnect / wire fixes (agent №6)
+
+| Fix | Cause | Original | Files |
+|---|---|---|---|
+| SCP-049-2 attack disconnect ("General Error") | `on_attack` / `attack_sphere` read the camera quaternion as 4×f32 (16 bytes); `ScpAttackAbilityBase.ClientWriteCmd` writes a `LowPrecisionQuaternion` (4×i8/127, 4 bytes). A real 11-byte attack payload overran the 23-byte read → `ReadError` → disconnect | `ScpAttackAbilityBase.ServerProcessCmd` (`ReadLowPrecisionQuaternion`) | `scp0492.rs`, `session/scp0492.rs`, shared `geometry::read_low_precision_quaternion` / `write_low_precision_quaternion` (also used by 173 snap, 939 claw, grenades, ragdoll rotation) |
+| SCP-939 secondary-lunge ragdoll desync | `Scp939DamageHandler.WriteAdditionalData` wrote the LungeSecondary hit position as a 12-byte `Vector3`; the original writes a `RelativePosition` (waypoint + 3×i16). Every ragdoll reader (`BasicRagdoll.Start` → `ReadRagdollData`) misaligned after a secondary lunge kill | `Scp939DamageHandler.WriteAdditionalData` (`WriteRelativePosition(_hitPos)`) | `damage.rs` (`Kind::Scp939.hit_position` now `RelativePosition`), `scp939.rs` (`Action::Damage.hit_position`) |
+| SCP-939 damaged effect silent on shield hits | `on_damaged` lacked the `ShieldOverHealth` curve-match condition, so a shield-only hit (the common case) never played the damaged effect | `Scp939DamagedEffect.CheckDamagedConditions` (`Mathf.Approximately`) | `scp939.rs`, `session/scp939.rs` (passes the role's shield curve) |
+| SCP-939 focus RPC waypoint | `focus_rpc` wrote a placeholder waypoint 0; the client resolves the frozen rotation against it, desyncing the focus aim | `Scp939FocusAbility.ServerWriteRpc` (`_relativeWaypoint`) | `scp939.rs` (`focus_rpc_payload`), `session/scp939.rs` (rewrites with the owner's waypoint) |
+
+Diagnostics: `SLRUSTED_SCP_TRACE=1` logs every SCP subroutine command (connection, role, net id,
+sync index, payload size) and every read failure that disconnects its sender (`Session::on_subroutine`).
+
 ## Tests
 
 Unit tests live in each module; integration tests in `crates/sl-game/tests/scpNNN.rs` (they skip
@@ -46,11 +58,25 @@ when `data/` is missing). Counts:
 | Role | Unit | Integration |
 |---|---|---|
 | SCP-049 | 12 | 9 |
-| SCP-049-2 | 6 | 7 |
+| SCP-049-2 | 6 | 8 |
 | SCP-096 | 6 | 7 |
 | SCP-173 (tantrum) | — | 4 |
 | SCP-106 | 8 | 6 |
-| SCP-939 | 6 | 5 |
+| SCP-939 | 10 | 7 |
+
+Regression tests added for the disconnect/wire fixes (each fails on the old code):
+
+- `scp0492::claw_attack_accepts_the_clients_low_precision_quaternion` (integration): a real
+  `LowPrecisionQuaternion` attack payload (90° yaw miss + identity hit) — the old 4×f32 read
+  returned `Err` and disconnected.
+- `damage::scp939_lunge_secondary_writes_the_hit_position_as_a_relative_position` (unit): asserts
+  the exact wire bytes and that a client-style reader consumes them with no remainder.
+- `damage::scp939_lunge_secondary_velocity_points_away_from_the_hit` (unit).
+- `scp939::damaged_effect_fires_when_the_shield_matches_the_curve`,
+  `..._stays_silent_when_the_shield_is_off_curve`, `..._fires_when_the_shield_breaks`,
+  `..._does_not_fire_on_lethal_damage` (unit).
+- `scp939::damaged_effect_fires_on_a_shield_only_hit`,
+  `scp939::focus_rpc_carries_the_owners_waypoint` (integration).
 
 `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
 `cargo test --workspace --no-fail-fast` and `cargo build --release -p slrusted` all pass.
