@@ -139,7 +139,21 @@ impl ModelHitboxes {
         dir: Vec3,
         max: f32,
     ) -> Option<ModelHit> {
-        let (local_origin, local_dir) = self.model_ray(center, yaw, origin, dir);
+        self.raycast_scaled(center, yaw, [1.0; 3], origin, dir, max)
+    }
+
+    /// `raycast` with the owner's `FpcScaleController.Scale`: the hub's localScale scales the
+    /// model root's offset; the hitboxes stay in the model's own space.
+    pub fn raycast_scaled(
+        &self,
+        center: Vec3,
+        yaw: f32,
+        scale: Vec3,
+        origin: Vec3,
+        dir: Vec3,
+        max: f32,
+    ) -> Option<ModelHit> {
+        let (local_origin, local_dir) = self.model_ray(center, yaw, scale, origin, dir);
         let hit = self.world.raycast(local_origin, local_dir, max, 1)?;
         let index = hit.owner.checked_sub(1)? as usize;
         Some(ModelHit {
@@ -160,7 +174,23 @@ impl ModelHitboxes {
         dir: Vec3,
         max: f32,
     ) -> Option<ModelHit> {
-        let (origin, dir) = self.model_ray(center, yaw, origin, dir);
+        self.raycast_in_pose_scaled(center, yaw, matrices, [1.0; 3], origin, dir, max)
+    }
+
+    /// `raycast_in_pose` with the owner's scale: the pose matrices are in the model's local
+    /// space, and the ray is divided by the scale in `model_ray`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn raycast_in_pose_scaled(
+        &self,
+        center: Vec3,
+        yaw: f32,
+        matrices: &[[f32; 12]],
+        scale: Vec3,
+        origin: Vec3,
+        dir: Vec3,
+        max: f32,
+    ) -> Option<ModelHit> {
+        let (origin, dir) = self.model_ray(center, yaw, scale, origin, dir);
         self.colliders
             .iter()
             .filter_map(|collider| {
@@ -175,14 +205,39 @@ impl ModelHitboxes {
             .min_by(|a, b| a.distance.total_cmp(&b.distance))
     }
 
-    fn model_ray(&self, center: Vec3, yaw: f32, origin: Vec3, dir: Vec3) -> (Vec3, Vec3) {
+    fn model_ray(
+        &self,
+        center: Vec3,
+        yaw: f32,
+        scale: Vec3,
+        origin: Vec3,
+        dir: Vec3,
+    ) -> (Vec3, Vec3) {
         let body = yaw_rotation(yaw);
-        let root_position = add(center, rotate(body, self.local_position));
+        // CharacterModel.OnPlayerMove: TransformPoint scales the model offset by the hub's
+        // localScale. The model is a child of the hub (SetModel: SetParent(Hub.transform)),
+        // so its hitboxes inherit the scale; dividing the ray by it undoing that.
+        let offset = [
+            self.local_position[0] * scale[0],
+            self.local_position[1] * scale[1],
+            self.local_position[2] * scale[2],
+        ];
+        let root_position = add(center, rotate(body, offset));
         // `CharacterModel.OnPlayerMove`: the prefab's offset multiplies the owner's yaw.
         let inverse = conjugate(multiply(self.local_rotation, body));
+        let local_origin = rotate(inverse, sub(origin, root_position));
+        let local_dir = rotate(inverse, dir);
         (
-            rotate(inverse, sub(origin, root_position)),
-            rotate(inverse, dir),
+            [
+                local_origin[0] / scale[0],
+                local_origin[1] / scale[1],
+                local_origin[2] / scale[2],
+            ],
+            [
+                local_dir[0] / scale[0],
+                local_dir[1] / scale[1],
+                local_dir[2] / scale[2],
+            ],
         )
     }
 }

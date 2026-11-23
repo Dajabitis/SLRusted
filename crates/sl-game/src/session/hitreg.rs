@@ -286,6 +286,10 @@ impl Session {
             }
             let stats = self.spawnpoints.stats(r.role as i32);
             let (radius, height) = stats.map_or((0.36, 1.8), |s| (s.radius, s.height));
+            // FpcScaleController: the hub's localScale scales the CharacterController too.
+            let scale = self.scale(conn);
+            let radius = radius * scale[0].max(scale[2]);
+            let height = height * scale[1];
             let yaw = self.view_yaw(conn, r.yaw);
             targets.push((conn, center, radius, height, r.role, yaw));
         }
@@ -328,36 +332,40 @@ impl Session {
             let wall = wall_hit.as_ref().map_or(max, |h| h.distance);
             let mut best: Option<(f32, ConnectionId, Hitbox, u8)> = None;
             for &(conn, center, radius, height, role, yaw) in &targets {
-                let hit = match self.spawnpoints.model(role as i32) {
-                    Some(model) => {
-                        ray_capsule(camera, dir, wall, center, height / 2.0, radius + 1.0)
-                            .and_then(|_| match self.current_pose(conn, role, now) {
-                                Some(pose) => {
-                                    model.raycast_in_pose(center, yaw, pose, camera, dir, wall)
-                                }
-                                None => model.raycast(center, yaw, camera, dir, wall),
-                            })
-                            .map(|h| (h.distance, Hitbox::from_type(h.kind), h.index))
-                    }
-                    None => ray_capsule(camera, dir, wall, center, height / 2.0, radius + 0.1).map(
-                        |d| {
-                            let point = add(camera, scale(dir, d));
-                            let relative = (point[1] - (center[1] - height / 2.0)) / height;
-                            let hitbox = if relative >= 0.85 {
-                                Hitbox::Headshot
-                            } else if relative < 0.45 {
-                                Hitbox::Limb
-                            } else {
-                                Hitbox::Body
-                            };
-                            let index = self
-                                .spawnpoints
-                                .stats(role as i32)
-                                .map_or(0, |s| s.hitbox_index[hitbox as usize]);
-                            (d, hitbox, index)
-                        },
-                    ),
-                };
+                let hit =
+                    match self.spawnpoints.model(role as i32) {
+                        Some(model) => {
+                            ray_capsule(camera, dir, wall, center, height / 2.0, radius + 1.0)
+                                .and_then(|_| {
+                                    let scale = self.scale(conn);
+                                    match self.current_pose(conn, role, now) {
+                                        Some(pose) => model.raycast_in_pose_scaled(
+                                            center, yaw, pose, scale, camera, dir, wall,
+                                        ),
+                                        None => model
+                                            .raycast_scaled(center, yaw, scale, camera, dir, wall),
+                                    }
+                                })
+                                .map(|h| (h.distance, Hitbox::from_type(h.kind), h.index))
+                        }
+                        None => ray_capsule(camera, dir, wall, center, height / 2.0, radius + 0.1)
+                            .map(|d| {
+                                let point = add(camera, scale(dir, d));
+                                let relative = (point[1] - (center[1] - height / 2.0)) / height;
+                                let hitbox = if relative >= 0.85 {
+                                    Hitbox::Headshot
+                                } else if relative < 0.45 {
+                                    Hitbox::Limb
+                                } else {
+                                    Hitbox::Body
+                                };
+                                let index = self
+                                    .spawnpoints
+                                    .stats(role as i32)
+                                    .map_or(0, |s| s.hitbox_index[hitbox as usize]);
+                                (d, hitbox, index)
+                            }),
+                    };
                 if let Some((d, hitbox, index)) = hit
                     && best.is_none_or(|b| d < b.0)
                 {

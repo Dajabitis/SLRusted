@@ -1,11 +1,12 @@
 //! Player gameplay commands: roles (`ForceRoleCommand`, overwatch), items (`GiveCommand`,
 //! `StripCommand`), health (`HealCommand`, `SetHealthCommand`, `KillCommand`), admin flags
 //! (`GodCommand`, `NoclipCommand`, `BypassCommand`), custody (`DisarmCommand`,
-//! `ReleaseCommand`) and teleports (`BringCommand`, `GotoCommand`).
+//! `ReleaseCommand`), names (`ChangeNameCommand`, `DisplayNameCommand`,
+//! `ChangeCustomPlayerInfoCommand`), scale (`ScaleCommand`) and teleports (`BringCommand`,
+//! `GotoCommand`).
 //!
 //! Not ported yet: `EffectCommand`, `ClearEffectsCommand`, `ForceEquipCommand`,
-//! `RemoveItemCommand`, `PlayerInventoryCommand`, `CustomKeycardCommand`, `GiveLoadoutCommand`,
-//! name and size commands.
+//! `RemoveItemCommand`, `PlayerInventoryCommand`.
 
 use sl_admin::logs::{LogType, Module};
 use sl_admin::permissions::perm;
@@ -59,6 +60,42 @@ pub fn commands() -> Vec<Entry> {
             )
             .hidden()
             .usage(&["%player%"]),
+        ),
+        Entry::new(
+            "ChangeNameCommand",
+            CommandDef::new(
+                "setname",
+                "Changes or resets player's name.",
+                set_name,
+            )
+            .aliases(&["setnickname", "setnick"])
+            .usage(&["%player%", "new name (optional)"]),
+        ),
+        Entry::new(
+            "DisplayNameCommand",
+            CommandDef::new("name", "Displays player's name.", display_name)
+                .aliases(&["nickname", "nick"])
+                .usage(&["%player%"]),
+        ),
+        Entry::new(
+            "ChangeCustomPlayerInfoCommand",
+            CommandDef::new(
+                "custominfo",
+                "Allows to quickly change the custom info string of a player",
+                custom_info,
+            )
+            .aliases(&["customi", "cinfo"])
+            .usage(&["%player%", "text (optional)"]),
+        ),
+        Entry::new(
+            "ScaleCommand",
+            CommandDef::new(
+                "scalechange",
+                "Changes scale of specified player(s). Affects hitboxes.",
+                scale_change,
+            )
+            .aliases(&["changescale"])
+            .usage(&["%player%", "X", "Y", "Z"]),
         ),
         Entry::new(
             "AddCandyCommand",
@@ -902,6 +939,202 @@ fn enkey(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         response.push_str(&format!("{}: {key}\n", ctx.logged_name(target)));
     }
     (true, response)
+}
+
+/// `ChangeNameCommand` (`setname`): sets or resets the display name.
+fn set_name(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::PLAYERS_MANAGEMENT) {
+        return (false, e);
+    }
+    if args.is_empty() {
+        return (
+            false,
+            "To execute this command provide at least 1 argument!\nUsage: setname [PlayerIDs/PlayerNames] [new name (optional)] "
+                .to_owned(),
+        );
+    }
+    let t = targets::process(ctx, args, 0, false);
+    if t.players.is_empty() {
+        return (
+            false,
+            "Cannot find player(s) using the arguments provided!".to_owned(),
+        );
+    }
+    // newargs == null (a single argument) resets; otherwise the words join with spaces.
+    let text = t.rest.as_ref().map(|r| r.join(" "));
+    let mut out = String::new();
+    for target in t.players {
+        let nick = ctx.player_nickname(target);
+        let id = ctx.player_id(target).unwrap_or_default();
+        match &text {
+            None => {
+                let log = format!(
+                    "{} cleared nickname of player {id} ({nick}).",
+                    ctx.log_name(sender)
+                );
+                game_changing(ctx, &log);
+                out.push_str(&format!(
+                    "Reset {}'s display name.\n",
+                    ctx.logged_name(target)
+                ));
+                ctx.session
+                    .set_display_name(target, None, ctx.players, ctx.world);
+            }
+            Some(text) => {
+                let log = format!(
+                    "{} set nickname of player {id} ({nick}) to \"{text}\".",
+                    ctx.log_name(sender)
+                );
+                game_changing(ctx, &log);
+                out.push_str(&format!(
+                    "Set {}'s display name to: {text}\n",
+                    ctx.logged_name(target)
+                ));
+                ctx.session
+                    .set_display_name(target, Some(text), ctx.players, ctx.world);
+            }
+        }
+    }
+    (true, out.trim().to_owned())
+}
+
+/// `DisplayNameCommand` (`name`): the CombinedName of one or more players.
+fn display_name(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::PLAYERS_MANAGEMENT) {
+        return (false, e);
+    }
+    if args.is_empty() {
+        return (
+            false,
+            "To execute this command provide at least 1 argument!\nUsage: name [PlayerIDs/PlayerNames] "
+                .to_owned(),
+        );
+    }
+    let t = targets::process(ctx, args, 0, false);
+    if t.players.is_empty() {
+        return (
+            false,
+            "Cannot find player! Try using the player ID!".to_owned(),
+        );
+    }
+    if t.players.len() == 1 {
+        return (
+            true,
+            format!(
+                "Player {}'s name is: {}",
+                args[0],
+                ctx.session.combined_name(t.players[0])
+            ),
+        );
+    }
+    let mut out = String::from("Display names of specified players:\n");
+    for target in t.players {
+        // The C# Aggregate appends a stray quote after every name.
+        out.push_str(&format!(" - {}\"", ctx.session.combined_name(target)));
+    }
+    (true, out)
+}
+
+/// `ChangeCustomPlayerInfoCommand` (`custominfo`): sets or resets the custom info string.
+fn custom_info(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::PLAYERS_MANAGEMENT) {
+        return (false, e);
+    }
+    if args.is_empty() {
+        return (
+            false,
+            "To execute this command provide at least 1 argument!\nUsage: custominfo [PlayerIDs/PlayerNames] [text (optional)] "
+                .to_owned(),
+        );
+    }
+    let t = targets::process(ctx, args, 0, false);
+    if t.players.is_empty() {
+        return (
+            false,
+            "Cannot find player! Try using the player ID!".to_owned(),
+        );
+    }
+    let text = t.rest.as_ref().map(|r| r.join(" "));
+    let mut out = String::new();
+    for target in t.players {
+        let nick = ctx.player_nickname(target);
+        let id = ctx.player_id(target).unwrap_or_default();
+        match &text {
+            None => {
+                let log = format!(
+                    "{} cleared custom info of player {id} ({nick}).",
+                    ctx.log_name(sender)
+                );
+                game_changing(ctx, &log);
+                out.push_str(&format!(
+                    "Reset {}'s custom info.\n",
+                    ctx.logged_name(target)
+                ));
+                ctx.session
+                    .set_custom_info(target, None, ctx.players, ctx.world);
+            }
+            Some(text) => {
+                let log = format!(
+                    "{} set custom info of player {id} ({nick}) to \"{text}\".",
+                    ctx.log_name(sender)
+                );
+                game_changing(ctx, &log);
+                out.push_str(&format!(
+                    "Set {}'s custom info to: {text}\n",
+                    ctx.logged_name(target)
+                ));
+                ctx.session
+                    .set_custom_info(target, Some(text), ctx.players, ctx.world);
+            }
+        }
+    }
+    (true, out.trim().to_owned())
+}
+
+/// `ScaleCommand` (`scalechange`): no permission check in the original. The scale arguments
+/// are read from `arguments.ElementAt(1..3)`, so exactly one target argument works.
+fn scale_change(args: &[&str], _sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if args.len() < 4 {
+        // The C# returns true with this error text.
+        return (true, "Please enter 4 arguments.".to_owned());
+    }
+    let t = targets::process(ctx, args, 0, false);
+    if t.players.is_empty() {
+        return (false, "No player(s) found".to_owned());
+    }
+    let mut scale = [0.0f32; 3];
+    for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
+        match args[i + 1].parse::<f32>() {
+            Ok(v) => scale[i] = v,
+            Err(_) => {
+                return (
+                    false,
+                    format!("Unable to parse {} for {axis} scale", args[i + 1]),
+                );
+            }
+        }
+    }
+    let total = t.players.len();
+    let mut count = 0;
+    for target in t.players {
+        // Only IFpcRole players are scaled.
+        if ctx
+            .session
+            .role(target)
+            .is_some_and(|r| crate::roles::is_fpc(r.role))
+        {
+            ctx.session
+                .set_scale(target, scale, ctx.players, ctx.server, ctx.now);
+            count += 1;
+        }
+    }
+    (
+        true,
+        format!(
+            "Sucessfully scaled {count}/{total} player{}",
+            if total > 1 { "s" } else { "" }
+        ),
+    )
 }
 
 /// `AddCandyCommand`, with the release build's normal candy kinds.
