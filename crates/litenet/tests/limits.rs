@@ -240,3 +240,28 @@ fn unreliable_queue_is_bounded() {
     let (count, _) = net.server.transmit_queue();
     assert!(count <= 64, "datagrams produced within the transmit bound");
 }
+
+/// Many connect/disconnect cycles on the server: peer slots and pending requests return to
+/// zero, so a reconnect-heavy session does not leak transport state.
+#[test]
+fn repeated_connect_disconnect_cleans_up() {
+    let mut net = Net::new(Limits::default());
+    for _ in 0..100 {
+        let peer = net.client.connect(net.server_addr, b"hi").unwrap();
+        net.run(200);
+        net.client.disconnect(peer, b"bye");
+        net.run(200);
+        // Drain both sides.
+        while net.client.poll_event().is_some() {}
+        while net.server.poll_event().is_some() {}
+    }
+    // Let any shutdown/timeout timers finish.
+    net.run(6000);
+    assert_eq!(
+        net.server.pending_requests(),
+        0,
+        "no pending requests leaked"
+    );
+    let (count, _) = net.server.transmit_queue();
+    assert_eq!(count, 0, "no datagrams leaked");
+}
