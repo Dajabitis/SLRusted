@@ -62,6 +62,7 @@ pub mod sss;
 pub mod stats;
 pub mod subroutines;
 pub mod tesla;
+pub mod translations;
 pub mod voice;
 pub mod warhead;
 pub mod waypoints;

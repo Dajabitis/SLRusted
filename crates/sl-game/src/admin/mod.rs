@@ -120,6 +120,8 @@ pub struct ServerInfo {
     /// `enable_query` and `query_port_shift` for `srvcfg`.
     pub query_enabled: bool,
     pub query_port_shift: i32,
+    /// `TranslationReader`: the server's translation files (`None` when not loaded).
+    pub translations: Option<std::sync::Arc<crate::translations::Translations>>,
 }
 
 /// The gameplay config keys `BanCommand` and `BanPlayer` read.
@@ -183,6 +185,7 @@ impl Default for ServerInfo {
             gameplay_config: None,
             query_enabled: false,
             query_port_shift: 0,
+            translations: None,
         }
     }
 }

@@ -390,6 +390,31 @@ fn load_gameplay_yaml(path: Option<&std::path::Path>) -> Option<Arc<sl_admin::Ya
     sl_admin::YamlConfig::load(path).ok().map(Arc::new)
 }
 
+/// `TranslationReader.Refresh`: the server build always reads `Translations/en`. A missing
+/// directory is logged once and leaves the defaults in place.
+fn load_translations() -> Option<Arc<sl_game::translations::Translations>> {
+    let root = PathBuf::from("Translations");
+    match sl_game::translations::Translations::load(&root, sl_game::translations::DEFAULT_LANGUAGE)
+    {
+        Ok(t) if t.loaded() => {
+            log(format!(
+                "translations loaded from {}",
+                t.dir()
+                    .map_or_else(|| "?".to_owned(), |p| p.display().to_string())
+            ));
+            Some(Arc::new(t))
+        }
+        Ok(_) => {
+            log("no Translations/en directory: server texts use their built-in defaults");
+            None
+        }
+        Err(e) => {
+            log(format!("translations not loaded: {e}"));
+            None
+        }
+    }
+}
+
 /// The mtimes of the watched config files (missing files count as `None`).
 fn config_file_mtimes(
     sources: &sl_config::reload::Sources,
@@ -1545,6 +1570,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         gameplay_config: load_gameplay_yaml(config_sources.gameplay.as_deref()),
         query_enabled: game_settings.settings.query.enabled,
         query_port_shift: game_settings.settings.query.port_shift,
+        translations: load_translations(),
         ..Default::default()
     };
     let mut requests = Requests::default();
@@ -2702,6 +2728,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         if std::mem::take(&mut requests.reload_translations) {
             // TranslationReader.Refresh: re-read the server's translation files.
+            server_info.translations = load_translations();
             log("Translations have been reloaded! Some elements may require full level reload.");
         }
         if let Some(state) = requests.idle.take() {
