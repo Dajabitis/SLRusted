@@ -400,6 +400,51 @@ fn every_door_family_opens_to_the_considered_open_state() {
     }
 }
 
+/// `Scp244DeployablePickup.UpdateConditions` gates fog on `DoorVariant.IsConsideredOpen()`, so a
+/// leaf that has just left the frame still holds the fog back until it clears the 0.7 threshold.
+/// Using `GetExactState() > 0` instead let the fog through on the first animation tick.
+#[test]
+fn fog_waits_for_the_considered_open_threshold_not_the_first_animation_tick() {
+    let Some(mut f) = DoorFixture::new() else {
+        return;
+    };
+    let (id, comp) = f.door("LCZ BreakableDoor");
+    let key = (id, comp);
+    assert!(
+        !f.doors.fog_portal_open(&f.world, key),
+        "a closed door holds the fog back"
+    );
+
+    // Start opening. The panel leaves the frame on the first tick, but the leaf is nowhere near
+    // far enough apart for a player to pass.
+    f.doors.set_component_open(&mut f.world, key, true);
+    f.step(1, 0.02);
+    let (_, exact, _) = f.doors.animation_state(&f.world, key).unwrap();
+    assert!(
+        exact > 0.0 && exact <= 0.7,
+        "expected the leaf past the frame but below the considered-open threshold, got {exact}"
+    );
+    assert!(
+        !f.doors.fog_portal_open(&f.world, key),
+        "fog must not pass a leaf below the considered-open threshold (exact {exact})"
+    );
+
+    // Once the leaf clears the threshold the fog follows it.
+    let open_time = f.doors.animation(key).unwrap().open_time;
+    f.step((open_time / 0.02).ceil() as u32 + 5, 0.02);
+    let (_, exact, _) = f.doors.animation_state(&f.world, key).unwrap();
+    assert!(exact > 0.99, "fully open reads exact {exact}");
+    assert!(
+        f.doors.fog_portal_open(&f.world, key),
+        "a considered-open door admits the fog"
+    );
+
+    // A destroyed door reads 1 and stays passable for the fog.
+    f.doors.set_component_open(&mut f.world, key, false);
+    f.step((open_time / 0.02).ceil() as u32 + 5, 0.02);
+    assert!(!f.doors.fog_portal_open(&f.world, key), "closed again");
+}
+
 /// A player walking through a door that starts closing while they are in the doorway is not
 /// corrected: the leaves are triggers until they reach the frame, so the server's sweep passes.
 #[test]
