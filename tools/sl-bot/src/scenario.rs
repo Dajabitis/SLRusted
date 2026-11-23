@@ -319,7 +319,8 @@ impl Runner {
                 let id = self.player_id(step.bot)?;
                 let item = step.str("item")?;
                 let item_type = parse_item(&item)?;
-                self.server.console(&format!("/give {id} {item}"))?;
+                // GiveCommand.ParseItems accepts numeric ItemType ids only.
+                self.server.console(&format!("/give {id} {item_type}"))?;
                 let timeout = self.capped(step.step_timeout(10.0));
                 let bot = self.bot(step.bot)?;
                 let ok = bot.wait_until(timeout, |b| {
@@ -607,8 +608,10 @@ impl Runner {
         let t = self.capped(step.step_timeout(30.0));
         let bot = self.bot(step.bot)?;
         let position = bot.position().ok_or("bot has no position (no role yet)")?;
-        // Floor pickups: spawned objects whose template is a pickup prefab (Info SyncVar).
-        let mut best: Option<(u32, [f32; 3], f32)> = None;
+        // Floor pickups: spawned objects with a PickupSyncInfo (Info SyncVar), sorted by
+        // distance. Try the nearest few: a pickup can sit behind a wall or inside a locker
+        // where the search distance check refuses it, so fall through to the next candidate.
+        let mut candidates: Vec<(u32, [f32; 3], f32)> = Vec::new();
         for object in bot.world.objects.values() {
             let is_pickup = object
                 .components
@@ -619,33 +622,37 @@ impl Runner {
             }
             let p = object.spawn.position;
             let d: f32 = (0..3).map(|i| (position[i] - p[i]).powi(2)).sum();
-            if best.is_none_or(|(_, _, bd)| d < bd) {
-                best = Some((object.spawn.net_id, p, d));
+            candidates.push((object.spawn.net_id, p, d));
+        }
+        candidates.sort_by(|a, b| a.2.total_cmp(&b.2));
+        if candidates.is_empty() {
+            return Err("no floor pickup in the map".into());
+        }
+        let id = self.player_id(step.bot)?;
+        for (net_id, point, _) in candidates.into_iter().take(5) {
+            self.server
+                .console(&format!("tp {id} {} {} {}", point[0], point[1], point[2]))?;
+            let bot = self.bot(step.bot)?;
+            bot.wait_until(t, |b| {
+                b.events
+                    .iter()
+                    .any(|(_, e)| matches!(e, NetEvent::PositionOverride(_)))
+            })?;
+            // Let the motor settle at the teleported position before searching.
+            bot.wait_until(Duration::from_millis(300).min(t), |_| false)
+                .ok();
+            let before = bot.inventory.len();
+            bot.search(42, net_id);
+            let ok = bot.wait_until(Duration::from_secs(5).min(t), |b| {
+                b.inventory.len() > before && !b.world.objects.contains_key(&net_id)
+            })?;
+            if ok {
+                let serials: Vec<u16> = bot.inventory.iter().map(|(_, s)| *s).collect();
+                bot.confirm_acquisition(&serials)?;
+                return Ok(());
             }
         }
-        let (net_id, point, _) = best.ok_or("no floor pickup in the map")?;
-        let id = self.player_id(step.bot)?;
-        self.server
-            .console(&format!("tp {id} {} {} {}", point[0], point[1], point[2]))?;
-        let bot = self.bot(step.bot)?;
-        bot.wait_until(t, |b| {
-            b.events
-                .iter()
-                .any(|(_, e)| matches!(e, NetEvent::PositionOverride(_)))
-        })?;
-        let before = bot.inventory.len();
-        bot.search(42, net_id);
-        let ok = bot.wait_until(t, |b| {
-            b.inventory.len() > before && !b.world.objects.contains_key(&net_id)
-        })?;
-        if ok {
-            // Confirm the acquisition like the real client does after TargetRefreshItems.
-            let serials: Vec<u16> = bot.inventory.iter().map(|(_, s)| *s).collect();
-            bot.confirm_acquisition(&serials)?;
-            Ok(())
-        } else {
-            Err(format!("pickup {net_id} was not collected"))
-        }
+        Err("no nearby pickup could be collected".into())
     }
 
     fn assert(&mut self, step: &Step) -> Result<(), String> {
