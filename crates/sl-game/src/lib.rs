@@ -53,6 +53,7 @@ pub mod scp1576;
 pub mod scp173;
 pub mod scp1853;
 mod scp244;
+pub mod scp2536;
 pub mod scp268;
 pub mod scp3114;
 pub mod scp330;

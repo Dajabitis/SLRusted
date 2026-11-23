@@ -15,13 +15,14 @@ use sl_proto::{ObjectTemplate, Templates};
 use super::{Log, Session};
 use crate::damage::Outcome;
 use crate::effects::Effect as Status;
-use crate::geometry::{Vec3, add, length, normalized, rotate, scale, sqr_distance, sub};
+use crate::geometry::{Vec3, add, length, multiply, normalized, rotate, scale, sqr_distance, sub};
 use crate::inventory::item;
 use crate::players::Players;
 use crate::roles::is_human;
 use crate::scp559::{self, Cake, CakeParams, CakeSpot};
 use crate::scp956::{self, Pinata, PinataParams, TargetView};
 use crate::seasonal::{self, SeasonalData};
+use crate::scp2536;
 
 /// A `Scp559Spawnpoint` placed in the generated map.
 #[derive(Clone, Copy, Debug)]
@@ -35,10 +36,18 @@ pub(crate) struct PlacedCakeSpot {
 pub(crate) struct SeasonalObjects {
     pub pinata: Option<Pinata>,
     pub cake: Option<Cake>,
+    /// The SCP-2536 tree and its gift state.
+    pub tree: Option<crate::scp2536::Tree>,
+    pub gifts: crate::scp2536::Gifts,
+    /// Every placed `Scp2536Spawnpoint`.
+    pub tree_spots: Vec<crate::scp2536::TreeSpot>,
     /// Every placed `Scp559Spawnpoint` with the room it belongs to.
     pub cake_spots: Vec<PlacedCakeSpot>,
     pub params: Option<PinataParams>,
     pub cake_params: Option<CakeParams>,
+    /// `Scp2536Controller._minDistanceSqr` / `_maxDistanceSqr`.
+    pub tree_min_distance_sqr: f32,
+    pub tree_max_distance_sqr: f32,
     /// The spawnable chances persist across rounds (`HolidaySpawnable.CurrentSpawnChance`).
     pub chances: HashMap<String, f32>,
 }
@@ -93,6 +102,8 @@ impl Session {
                     self.spawn_pinata(&template, world, server, now)
                 } else if template.behaviour_index(scp559::SCRIPT).is_some() {
                     self.spawn_cake(&template, world, server, now)
+                } else if template.behaviour_index(scp2536::CONTROLLER).is_some() {
+                    self.spawn_tree(&template, world, server, now)
                 } else {
                     Err("no seasonal behaviour".to_owned())
                 };
@@ -135,6 +146,34 @@ impl Session {
         Ok(())
     }
 
+    fn spawn_tree(
+        &mut self,
+        template: &ObjectTemplate,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Result<(), String> {
+        let tree = crate::scp2536::Tree::spawn(template, world, server, now)
+            .ok_or("Scp2536Controller components missing; regenerate identities.json")?;
+        let settings = |key: &str, default: f32| {
+            template
+                .behaviours
+                .iter()
+                .find(|b| b.script == crate::scp2536::CONTROLLER)
+                .and_then(|b| b.settings.get(key))
+                .and_then(|v| v.as_f64())
+                .map_or(default, |v| v as f32)
+        };
+        self.seasonal_objects.tree_min_distance_sqr = settings("_minDistanceSqr", 2.0);
+        self.seasonal_objects.tree_max_distance_sqr = settings("_maxDistanceSqr", 300.0);
+        self.seasonal_objects.gifts = crate::scp2536::Gifts {
+            tape_chances: 30.0,
+            ..crate::scp2536::Gifts::default()
+        };
+        self.seasonal_objects.tree = Some(tree);
+        Ok(())
+    }
+
     /// Places the `Scp559Spawnpoint`s of the holiday room variants once the map exists.
     pub fn place_cake_spawnpoints(&mut self) {
         if self.config.active_holiday == seasonal::holiday::NONE {
@@ -165,6 +204,31 @@ impl Session {
             }
         }
         self.seasonal_objects.cake_spots = spots;
+
+        // The SCP-2536 spawnpoints of the Christmas room variants.
+        let rooms: Vec<(usize, Vec3, [f32; 4], String)> = self
+            .rooms
+            .all_positions()
+            .filter_map(|(room, position)| {
+                let rotation = self.rooms.room_rotation(room)?;
+                let prefab = self.rooms.room_prefab(room)?.to_owned();
+                Some((room, position, rotation, prefab))
+            })
+            .collect();
+        let mut tree_spots = Vec::new();
+        for (room, position, rotation, prefab) in rooms {
+            let Some(list) = self.seasonal.spawnpoints.get(&prefab) else {
+                continue;
+            };
+            for point in list.iter().filter(|p| p.kind == "scp2536") {
+                tree_spots.push(crate::scp2536::TreeSpot {
+                    position: add(position, rotate(rotation, point.local_position)),
+                    rotation: multiply(rotation, point.local_rotation),
+                    room,
+                });
+            }
+        }
+        self.seasonal_objects.tree_spots = tree_spots;
     }
 
     pub fn pinata_net_id(&self) -> Option<u32> {
@@ -178,6 +242,474 @@ impl Session {
     /// Whether a `CmdServerInteract` targets the SCP-559 cake.
     pub fn cake_handles(&self, net_id: u32) -> bool {
         self.seasonal_objects.cake.as_ref().map(|c| c.net_id) == Some(net_id)
+    }
+
+    /// Whether a `CmdServerInteract` targets the SCP-2536 tree's gift boxes.
+    pub fn tree_handles(&self, net_id: u32) -> bool {
+        self.seasonal_objects.tree.as_ref().map(|t| t.net_id) == Some(net_id)
+    }
+
+    pub fn tree_net_id(&self) -> Option<u32> {
+        self.seasonal_objects.tree.as_ref().map(|t| t.net_id)
+    }
+
+    /// `Scp2536GiftController.ServerInteract` and `ServerGrantRandomGift`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn interact_tree(
+        &mut self,
+        conn: ConnectionId,
+        collider: u8,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<Log> {
+        let role = self.roles.get(&conn)?.role;
+        let net_id = players.get(conn)?.net_id;
+        let items = self.inventories.as_ref().map_or(0, |inv| inv.items(conn).len());
+        let served = self.seasonal_objects.gifts.anomalous_served.contains(&net_id);
+        let mut tree = self.seasonal_objects.tree.take()?;
+        let index = tree.interact(
+            conn,
+            collider,
+            role,
+            items,
+            served,
+            now,
+            &mut self.seasonal_objects.gifts.cooldowns,
+        );
+        self.seasonal_objects.tree = Some(tree);
+        let index = index?;
+        let tree = self.seasonal_objects.tree.as_ref()?;
+        let call = crate::scp2536::gift_state_call(tree, index, false);
+        world.send_rpc(server, call, true, sl_net::server::RELIABLE, now);
+        let gift = self.grant_random_gift(conn, role, players, world, server, now)?;
+        Some(format!("connection {conn} opened a SCP-2536 gift: {gift}"))
+    }
+
+    /// `Scp2536GiftController.ServerGrantRandomGift`: pick and grant one gift, returning its
+    /// name for the log.
+    fn grant_random_gift(
+        &mut self,
+        conn: ConnectionId,
+        role_id: i8,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<&'static str> {
+        use crate::scp2536::{GiftKind, SpecialGift};
+        let gifts = crate::scp2536::gift_table();
+        let scp = crate::roles::is_scp(role_id);
+        let round_length = self
+            .started_at
+            .map_or(0.0, |started| (now - started).max(0.0));
+        let net_id = players.get(conn)?.net_id;
+        // The per-gift `CanBeGranted` gates that the session can answer.
+        let gate_ctx = GiftGateContext {
+            conn,
+            role: role_id,
+            gifts: &self.seasonal_objects.gifts,
+            health: self.health.get(&conn).copied(),
+            items: self.inventories.as_ref().map_or(Vec::new(), |i| i.items(conn)),
+            scp_targets: self.scp_1853_targets(conn),
+        };
+        let mut rng = rand::thread_rng();
+        let index = crate::scp2536::choose_gift_with_override(
+            &gifts,
+            scp,
+            round_length,
+            |g| gift_allowed(g, &gate_ctx),
+            &mut rng,
+        );
+        let gift = gifts.get(index)?;
+        let name = gift_name(gift);
+        match &gift.kind {
+            GiftKind::Item { rewards, ammo } => {
+                let item_type = crate::scp2536::roll_reward(rewards, &mut rng);
+                self.give_gift_item(conn, item_type, *ammo, players, world, server, now)?;
+            }
+            GiftKind::AllItems => {
+                // Emergency: every reward (SCP-500 then SCP-207), dropping when full.
+                for &(item_type, _) in crate::scp2536::EMERGENCY_REWARDS {
+                    self.give_gift_item(conn, item_type, true, players, world, server, now);
+                }
+            }
+            GiftKind::NonStandard => {
+                let item_type = crate::scp2536::roll_reward(crate::scp2536::NON_STANDARD_REWARDS, &mut rng);
+                self.give_gift_item(conn, item_type, true, players, world, server, now);
+            }
+            GiftKind::Special(special) => {
+                self.grant_special_gift(conn, *special, players, world, server, now, &mut rng)?;
+            }
+        }
+        if gift.anomalous {
+            self.seasonal_objects.gifts.anomalous_served.insert(net_id);
+        }
+        Some(name)
+    }
+
+    fn give_gift_item(
+        &mut self,
+        conn: ConnectionId,
+        item_type: i32,
+        _ammo: bool,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<()> {
+        // `Scp2536ItemGift.GrantAllRewards` drops the last item when the inventory is full.
+        if self.inventories.as_ref().is_some_and(|inv| inv.items(conn).len() >= crate::scp2536::MAX_ITEMS)
+            && let Some(inv) = &mut self.inventories
+            && let Some((serial, _)) = inv.items(conn).last().copied()
+        {
+            let position = self.position_of(conn);
+            self.searches.drop_item(
+                conn,
+                serial,
+                position,
+                inv,
+                players,
+                world,
+                server,
+                now,
+                &self.waypoints,
+            );
+        }
+        self.inventories.as_mut()?.add_gift_item(conn, item_type, players, world, server, now)?;
+        Some(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn grant_special_gift(
+        &mut self,
+        conn: ConnectionId,
+        gift: crate::scp2536::SpecialGift,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+        rng: &mut impl Rng,
+    ) -> Option<()> {
+        use crate::effects::Effect as Status;
+        use crate::scp2536::SpecialGift::*;
+        match gift {
+            HealthBoost => {
+                let health = self.health.get_mut(&conn)?;
+                health.health = (health.health + health.max_health * 0.15).min(health.max_health);
+                self.send_health(conn, players, server, now);
+            }
+            HumeShieldRefresh => {
+                self.effects.enable(
+                    conn,
+                    Status::AnomalousRegeneration,
+                    20.0,
+                    self.simulation_now,
+                    players,
+                    world,
+                );
+                // `AnomalousRegeneration.Enabled`: the shield fills up immediately.
+                let max = self
+                    .health
+                    .get(&conn)
+                    .and_then(|h| self.scp_shield_max(self.roles.get(&conn)?.role, h));
+                if let (Some(max), Some(health)) = (max, self.health.get_mut(&conn)) {
+                    health.hume_shield = max;
+                    self.send_health(conn, players, server, now);
+                }
+            }
+            SpeedBoost => {
+                self.effects
+                    .change_state(conn, Status::MovementBoost, 30, self.simulation_now, players, world);
+                self.effects
+                    .set_state(conn, Status::MovementBoost, 30, 25.0, self.simulation_now, players, world);
+            }
+            TemporaryFocus => {
+                self.effects.enable(
+                    conn,
+                    Status::FocusedVision,
+                    40.0,
+                    self.simulation_now,
+                    players,
+                    world,
+                );
+            }
+            NoPresent => {
+                // `Scp096RageCycleAbility.ServerTryEnableInput(15)`: SCP-096's rage is not
+                // ported, so the gift only logs.
+            }
+            VigorBoost => {
+                // `VigorStat.CurValue = MaxValue`: SCP-106's vigor is not ported.
+            }
+            AbilityCooldownReset => {
+                if self.roles.get(&conn)?.role == role::SCP_173
+                    && let Some(mut state) = self.scp173.remove(&conn)
+                {
+                    state.clear_cooldowns(now);
+                    self.scp173.insert(conn, state);
+                }
+            }
+            ZombieInABox => {
+                let target = self.available_spectator(conn, players)?;
+                self.set_role_with_flags(
+                    target,
+                    role::SCP_049_2,
+                    false,
+                    true,
+                    players,
+                    world,
+                    server,
+                    now,
+                    rng,
+                );
+            }
+            BuddyInABox => {
+                let team = self.team_of(conn);
+                let new_role = match team {
+                    t if t == crate::roles::team::CLASS_D as i32
+                        || t == crate::roles::team::CHAOS_INSURGENCY as i32 =>
+                    {
+                        role::CHAOS_FLAMINGO
+                    }
+                    _ => role::NTF_FLAMINGO,
+                };
+                for _ in 0..2 {
+                    let Some(target) = self.available_spectator(conn, players) else {
+                        break;
+                    };
+                    self.set_role_with_flags(
+                        target,
+                        new_role,
+                        false,
+                        true,
+                        players,
+                        world,
+                        server,
+                        now,
+                        rng,
+                    );
+                }
+            }
+            FlyingCorpse => {
+                self.spawn_flying_corpse(conn, players, world, server, now, rng);
+            }
+            TargetFinder => {
+                let targets = self.target_count();
+                if targets == 0 || targets > 5 {
+                    return None;
+                }
+                for &other in &self.order {
+                    let Some(role) = self.roles.get(&other) else {
+                        continue;
+                    };
+                    let team = self.team_of(other);
+                    if team != crate::roles::team::SCPS as i32
+                        && team != crate::roles::team::DEAD as i32
+                        && role.is_alive()
+                    {
+                        self.effects.enable(
+                            other,
+                            Status::AnomalousTarget,
+                            15.0,
+                            self.simulation_now,
+                            players,
+                            world,
+                        );
+                    }
+                }
+            }
+            KeycardUpgrade => {
+                let keycard = self
+                    .inventories
+                    .as_ref()
+                    .and_then(|inv| inv.items(conn).into_iter().find(|(_, t)| crate::inventory::is_keycard(*t)))?;
+                let upgraded = crate::scp2536::upgrade_keycard(keycard.1, rng);
+                if let Some(inv) = &mut self.inventories {
+                    inv.remove_item(conn, keycard.1, players, world);
+                }
+                self.give_gift_item(conn, upgraded, true, players, world, server, now)?;
+            }
+            StarterCard => {
+                self.give_gift_item(conn, item::KEYCARD_JANITOR, false, players, world, server, now)?;
+            }
+            LastStand => {
+                self.seasonal_objects.gifts.last_stand_granted = true;
+                let reward = crate::scp2536::roll_reward(crate::scp2536::LAST_STAND_REWARDS, rng);
+                self.give_gift_item(conn, reward, true, players, world, server, now)?;
+                if rng.gen_range(1..=100) > 40 {
+                    self.give_gift_item(conn, item::SCP021J, false, players, world, server, now)?;
+                }
+            }
+            CandyBag => {
+                for _ in 0..6 {
+                    let candy = if rng.r#gen::<f32>() < 0.05 {
+                        crate::scp330::Candy::Pink
+                    } else {
+                        crate::scp330::Candy::random(rng)
+                    };
+                    self.inventories.as_mut()?.grant_candy(conn, candy, players, world, server, now);
+                }
+            }
+            Scp1576 => {
+                if self.seasonal_objects.gifts.scp1576_granted {
+                    return None;
+                }
+                self.seasonal_objects.gifts.scp1576_granted = true;
+                self.give_gift_item(conn, item::SCP1576, false, players, world, server, now)?;
+            }
+            Tape => {
+                self.seasonal_objects.gifts.last_tape = Some(now);
+                self.seasonal_objects.gifts.tape_chances = 30.0;
+                self.give_gift_item(conn, item::SCP1507_TAPE, false, players, world, server, now)?;
+            }
+            Naughty => {
+                let reward = crate::scp2536::roll_reward(crate::scp2536::NAUGHTY_REWARDS, rng);
+                match reward {
+                    item::NONE => {
+                        // The pinata appears behind the player.
+                        self.pinata_behind_target(conn, players, world, server, now, rng);
+                    }
+                    item::GRENADE_HE | item::GRENADE_FLASH => {
+                        self.give_gift_item(conn, reward, false, players, world, server, now)?;
+                    }
+                    _ => {
+                        self.give_gift_item(conn, reward, false, players, world, server, now)?;
+                    }
+                }
+            }
+        }
+        Some(())
+    }
+
+    fn target_count(&self) -> i32 {
+        let mut targets = 0;
+        for &conn in &self.order {
+            let Some(role) = self.roles.get(&conn) else {
+                continue;
+            };
+            let team = self.team_of(conn);
+            if role.is_alive()
+                && team != crate::roles::team::SCPS as i32
+                && team != crate::roles::team::DEAD as i32
+            {
+                targets += 1;
+            }
+        }
+        targets
+    }
+
+    fn scp_1853_targets(&self, _conn: ConnectionId) -> i32 {
+        0
+    }
+
+    /// `WaveSpawner.GetAvailablePlayers(team)` for a gift: one ready spectator of the team.
+    fn available_spectator(
+        &self,
+        claimant: ConnectionId,
+        players: &Players,
+    ) -> Option<ConnectionId> {
+        let team = self.team_of(claimant);
+        self.order.iter().copied().find(|&c| {
+            c != claimant
+                && self.team_of(c) == team
+                && self
+                    .roles
+                    .get(&c)
+                    .is_some_and(|r| r.role == role::SPECTATOR)
+                && players.get(c).is_some()
+        })
+    }
+
+    /// `FlyingCorpse.ServerGrant`: a scaled ragdoll 6.05 m ahead, thrown away.
+    fn spawn_flying_corpse(
+        &mut self,
+        conn: ConnectionId,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+        rng: &mut impl Rng,
+    ) {
+        const CORPSE_ROLES: [i8; 8] = [
+            role::NTF_PRIVATE,
+            role::NTF_SERGEANT,
+            role::NTF_CAPTAIN,
+            role::NTF_SPECIALIST,
+            role::CHAOS_MARAUDER,
+            role::CHAOS_REPRESSOR,
+            role::CHAOS_RIFLEMAN,
+            role::CHAOS_CONSCRIPT,
+        ];
+        let Some(state) = self.roles.get(&conn).copied() else {
+            return;
+        };
+        let camera = self.camera(conn, &state);
+        let Some(physics) = self.physics.as_ref() else {
+            return;
+        };
+        let mask = physics.layers.mask(&["Default", "Door"]);
+        let Some(hit) = physics.raycast(camera.position, camera.forward(), 6.05, mask) else {
+            return;
+        };
+        let position = add(hit.point, [0.0, 0.5, 0.0]);
+        let role = CORPSE_ROLES[rng.gen_range(0..CORPSE_ROLES.len())];
+        let nickname = format!(
+            "SCP-2536-{}",
+            rng.gen_range(6..self.order.len().max(7))
+        );
+        let handler = crate::damage::DamageHandler::universal(
+            0.0,
+            crate::damage::translation::ASPHYXIATED,
+        );
+        let rotation = crate::geometry::euler(camera.pitch, camera.yaw, 0.0);
+        self.ragdolls.spawn_at(
+            world,
+            server,
+            &self.waypoints,
+            crate::damage::SpawnRagdoll {
+                role,
+                nickname: &nickname,
+                handler: &handler,
+                velocity: [0.0; 3],
+                position,
+                rotation,
+                scale: [0.75; 3],
+                disguise_role: None,
+                owner_player_id: 0,
+                unit_name_id: 0,
+            },
+            now,
+        );
+    }
+
+    /// `Scp956Pinata.SpawnBehindTarget` (the Naughty gift's `ItemType.None`).
+    fn pinata_behind_target(
+        &mut self,
+        conn: ConnectionId,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+        rng: &mut impl Rng,
+    ) {
+        let (Some(mut pinata), Some(params), Some(state)) = (
+            self.seasonal_objects.pinata.take(),
+            self.seasonal_objects.params,
+            self.roles.get(&conn).copied(),
+        ) else {
+            return;
+        };
+        let camera = self.camera(conn, &state);
+        let actions =
+            pinata.spawn_behind_target(&params, conn, state.position, camera.forward(), rng);
+        for action in actions {
+            if let scp956::Action::SyncVar(name, value) = action {
+                pinata.apply_sync(&self.schema, world, name, value);
+            }
+        }
+        let _ = (players, server, now);
+        self.seasonal_objects.pinata = Some(pinata);
     }
 
     /// The appeared cake's world position (`Scp559Cake.position`), for the reach check.
@@ -268,7 +800,102 @@ impl Session {
         }
         let mut logs = self.update_pinata(players, world, server, now, dt);
         self.update_cake(players, world, now, dt);
+        logs.extend(self.update_tree(players, world, server, now));
         logs.shrink_to_fit();
+        logs
+    }
+
+    /// `Scp2536Controller.TeleportingLogicCoroutine` for this frame.
+    fn update_tree(
+        &mut self,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Vec<Log> {
+        let Some(mut tree) = self.seasonal_objects.tree.take() else {
+            return Vec::new();
+        };
+        let candidates: Vec<crate::scp2536::Candidate> = self
+            .order
+            .iter()
+            .filter_map(|&conn| {
+                let role = self.roles.get(&conn)?;
+                let handle = players.get(conn)?;
+                Some(crate::scp2536::Candidate {
+                    conn,
+                    net_id: handle.net_id,
+                    team: self.team_of(conn),
+                    fpc: self.fpc.contains_key(&conn),
+                    role: role.role,
+                    position: role.position,
+                })
+            })
+            .collect();
+        let spots = self.seasonal_objects.tree_spots.clone();
+        let min = self.seasonal_objects.tree_min_distance_sqr;
+        let max = self.seasonal_objects.tree_max_distance_sqr;
+        let round_started = self.round_started();
+        // `Scp2536Controller.CanFindPosition`'s clutter check: the tree's own bounds against
+        // the room connectors are not extracted, so only the room is tracked.
+        let mut rng = rand::thread_rng();
+        let actions = tree.update(
+            round_started,
+            &candidates,
+            &spots,
+            min,
+            max,
+            |_| false,
+            now,
+            &mut rng,
+        );
+        let mut logs = Vec::new();
+        for action in actions {
+            crate::scp2536::apply_tree_pose_for(&action, world, tree.net_id);
+            match &action {
+                crate::scp2536::Action::PlayTeamSpawn { team, position } => {
+                    let call = crate::scp2536::controller_call(
+                        &tree,
+                        crate::scp2536::RPC_PLAY_TEAM_SPAWN,
+                        crate::scp2536::play_team_spawn_payload(*team, *position),
+                    );
+                    world.send_rpc(server, call, true, sl_net::server::RELIABLE, now);
+                }
+                crate::scp2536::Action::MoveTree {
+                    position,
+                    rotation,
+                    seed,
+                } => {
+                    let call = crate::scp2536::controller_call(
+                        &tree,
+                        crate::scp2536::RPC_MOVE_TREE,
+                        crate::scp2536::move_tree_payload(*position, *rotation, *seed),
+                    );
+                    world.send_rpc(server, call, true, sl_net::server::RELIABLE, now);
+                }
+                crate::scp2536::Action::PlayDisappear => {
+                    let call = crate::scp2536::controller_call(
+                        &tree,
+                        crate::scp2536::RPC_PLAY_DISAPPEAR,
+                        Vec::new(),
+                    );
+                    world.send_rpc(server, call, true, sl_net::server::RELIABLE, now);
+                }
+                crate::scp2536::Action::HideTree => {
+                    let call =
+                        crate::scp2536::controller_call(&tree, crate::scp2536::RPC_HIDE_TREE, Vec::new());
+                    world.send_rpc(server, call, true, sl_net::server::RELIABLE, now);
+                }
+                crate::scp2536::Action::PrepareGifts | crate::scp2536::Action::GiftState { .. } => {
+                    for index in 0..tree.box_states().len() {
+                        let call = crate::scp2536::gift_state_call(&tree, index, true);
+                        world.send_rpc(server, call, true, sl_net::server::RELIABLE, now);
+                    }
+                    logs.push("SCP-2536 gifts prepared".to_owned());
+                }
+            }
+        }
+        self.seasonal_objects.tree = Some(tree);
         logs
     }
 
@@ -572,6 +1199,112 @@ impl Session {
                 })
             })
             .collect();
+    }
+}
+
+/// The player state a gift's `CanBeGranted` reads.
+struct GiftGateContext {
+    conn: ConnectionId,
+    role: i8,
+    gifts: &'static crate::scp2536::Gifts,
+    health: Option<crate::damage::Health>,
+    items: Vec<(u16, i32)>,
+    scp_targets: i32,
+}
+
+/// The per-gift `CanBeGranted` checks the server can answer (the others fall back to "yes"
+/// where the underlying system is not ported; the gift then does nothing).
+fn gift_allowed(gift: &crate::scp2536::GiftDef, ctx: &GiftGateContext) -> bool {
+    use crate::scp2536::{GiftKind, SpecialGift};
+    let normalized_health = ctx.health.map(|h| {
+        if h.max_health <= 0.0 {
+            0.0
+        } else {
+            h.health / h.max_health
+        }
+    });
+    match &gift.kind {
+        GiftKind::Item { rewards, .. } => {
+            let category = rewards.first().map(|(i, _)| *i).unwrap_or(item::NONE);
+            match category {
+                // MedicalItems: hurt enough to need it.
+                i if matches!(i, item::MEDKIT | item::PAINKILLERS | item::ANTI_SCP207) => {
+                    normalized_health.is_some_and(|v| v <= 0.5)
+                }
+                // Throwables: no throwable yet.
+                i if matches!(i, item::GRENADE_HE | item::GRENADE_FLASH | item::SCP018 | item::SCP2176) => {
+                    !ctx.items.iter().any(|(_, t)| matches!(*t, item::GRENADE_HE | item::GRENADE_FLASH | item::SCP018 | item::SCP2176))
+                }
+                // Emergency: SCP-500 is for a bad state; keep it open (its gates are
+                // CardiacArrest/Corroding/warhead, none of which are answerable here).
+                i if i == item::SCP500 => true,
+                _ => true,
+            }
+        }
+        GiftKind::AllItems => true,
+        GiftKind::NonStandard => true,
+        GiftKind::Special(special) => match special {
+            SpecialGift::KeycardUpgrade => ctx
+                .items
+                .iter()
+                .any(|(_, t)| crate::inventory::is_keycard(*t) && !matches!(*t, item::KEYCARD_MTF_CAPTAIN | item::KEYCARD_FACILITY_MANAGER | item::KEYCARD_O5 | item::KEYCARD_CHAOS_INSURGENCY)),
+            SpecialGift::StarterCard => !ctx
+                .items
+                .iter()
+                .any(|(_, t)| crate::inventory::is_keycard(*t)),
+            SpecialGift::LastStand => {
+                !ctx.gifts.last_stand_granted
+                    && ctx.role != role::SCP_049_2
+                    && ctx.scp_targets <= 3
+            }
+            SpecialGift::Tape => {
+                ctx.gifts.tape_can_spawn
+                    && ctx.gifts.last_tape.is_none_or(|t| t > 0.0)
+            }
+            SpecialGift::CandyBag => !ctx.items.iter().any(|(_, t)| *t == item::SCP330),
+            SpecialGift::HealthBoost => normalized_health.is_some_and(|v| v <= 0.4),
+            SpecialGift::HumeShieldRefresh => false,
+            SpecialGift::NoPresent => ctx.role == role::SCP_096,
+            SpecialGift::TemporaryFocus => ctx.role == role::SCP_939,
+            SpecialGift::VigorBoost => false,
+            SpecialGift::ZombieInABox => ctx.role == role::SCP_049,
+            SpecialGift::BuddyInABox => false,
+            SpecialGift::FlyingCorpse => ctx.role == role::SCP_3114,
+            SpecialGift::TargetFinder => ctx.scp_targets > 0 && ctx.scp_targets <= 5,
+            SpecialGift::AbilityCooldownReset => ctx.role == role::SCP_173,
+            SpecialGift::Scp1576 => !ctx.gifts.scp1576_granted,
+            SpecialGift::Naughty => false,
+        },
+    }
+}
+
+/// The gift's name for the log.
+fn gift_name(gift: &crate::scp2536::GiftDef) -> &'static str {
+    use crate::scp2536::{GiftKind, SpecialGift};
+    match &gift.kind {
+        GiftKind::Item { .. } => "item gift",
+        GiftKind::AllItems => "Emergency",
+        GiftKind::NonStandard => "NonStandardWeapons",
+        GiftKind::Special(special) => match special {
+            SpecialGift::Naughty => "Naughty",
+            SpecialGift::KeycardUpgrade => "KeycardUpgrade",
+            SpecialGift::LastStand => "LastStand",
+            SpecialGift::StarterCard => "StarterCard",
+            SpecialGift::Tape => "TapeGift",
+            SpecialGift::CandyBag => "CandyBagGift",
+            SpecialGift::BuddyInABox => "BuddyInABox",
+            SpecialGift::FlyingCorpse => "FlyingCorpse",
+            SpecialGift::HealthBoost => "HealthBoost",
+            SpecialGift::HumeShieldRefresh => "HumeShieldRefresh",
+            SpecialGift::NoPresent => "NoPresent",
+            SpecialGift::SpeedBoost => "SpeedBoost",
+            SpecialGift::TemporaryFocus => "TemporaryFocus",
+            SpecialGift::VigorBoost => "VigorBoost",
+            SpecialGift::ZombieInABox => "ZombieInABox",
+            SpecialGift::TargetFinder => "TargetFinder",
+            SpecialGift::AbilityCooldownReset => "AbilityCooldownReset",
+            SpecialGift::Scp1576 => "Scp1576",
+        },
     }
 }
 

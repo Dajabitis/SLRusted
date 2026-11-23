@@ -2087,6 +2087,33 @@ impl Inventories {
         self.serial
     }
 
+    /// `ServerAddItem(itemType, ItemAddReason.Scp2536, 0)` for a gift, plus its reserve ammo
+    /// (`Scp2536Utils.GrantAmmoReward`: one magazine of the firearm's primary ammo).
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_gift_item(
+        &mut self,
+        conn: ConnectionId,
+        item_type: i32,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<u16> {
+        let serial = self.add_item(conn, item_type, AddReason::Scp2536)?;
+        if let Some(template) = self.firearms.templates.get(item_type) {
+            let code = self.firearms.get(serial).map_or(0, |f| f.code);
+            let amount = template.ammo_max(code).max(0);
+            if amount > 0 && template.ammo_type >= 0 {
+                self.players
+                    .entry(conn)
+                    .or_default()
+                    .add_ammo(template.ammo_type, amount);
+            }
+        }
+        self.send(conn, players, world, server, now);
+        Some(serial)
+    }
+
     pub fn items(&self, conn: ConnectionId) -> Vec<(u16, i32)> {
         self.players
             .get(&conn)
