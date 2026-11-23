@@ -39,6 +39,7 @@ impl Session {
             recent: self.recent_bounds(conn, state.position, 0.1, now),
             health: health.map_or(0.0, |h| h.health),
             hume_shield: health.map_or(0.0, |h| h.hume_shield),
+            max_health: health.map_or(0.0, |h| h.max_health),
         }
     }
 

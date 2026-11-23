@@ -207,6 +207,8 @@ pub struct Me {
     /// `HealthStat.CurValue` / `HumeShieldStat.CurValue` (the damaged effect).
     pub health: f32,
     pub hume_shield: f32,
+    /// `HealthStat.MaxValue` (the damaged effect normalizes the health for the shield curve).
+    pub max_health: f32,
 }
 
 /// Another player as SCP-939's abilities see it.
@@ -862,12 +864,20 @@ impl Scp939 {
             return;
         }
         // CheckDamagedConditions: Mathf.Approximately(HsCurrent + AbsorbedHumeDamage,
-        // ShieldOverHealth.Evaluate(CurValue + DealtHealthDamage)).
+        // ShieldOverHealth.Evaluate(CurValue + DealtHealthDamage)). The curve is keyed by the
+        // normalized health (HsMax evaluates it at NormalizedValue), so normalize here too.
         let curve_match = shield_over_health
             .and_then(|data| sl_mapgen::curve::AnimationCurve::new(data).ok())
             .is_some_and(|curve| {
-                let a = me.hume_shield + hume_dealt;
-                let b = curve.evaluate(me.health + health_dealt);
+                // a is the PRE-damage shield: me.hume_shield is read before the stats commit,
+                // so it already equals HsCurrent + AbsorbedHumeDamage.
+                let a = me.hume_shield;
+                let normalized = if me.max_health > 0.0 {
+                    (me.health + health_dealt) / me.max_health
+                } else {
+                    0.0
+                };
+                let b = curve.evaluate(normalized);
                 (a - b).abs() < f32::EPSILON.max((a.abs().max(b.abs())) * 1e-6)
             });
         let shield_broke = hume_dealt > 0.0 && me.hume_shield - hume_dealt <= 0.0;
@@ -1008,6 +1018,7 @@ mod tests {
             recent: Bounds::point([0.0, 0.9, 0.0]),
             health: 2500.0,
             hume_shield: 500.0,
+            max_health: 2500.0,
         }
     }
 
@@ -1228,12 +1239,12 @@ mod tests {
 
     #[test]
     fn damaged_effect_fires_when_the_shield_matches_the_curve() {
-        // CheckDamagedConditions: HsCurrent + AbsorbedHumeDamage ==
-        // ShieldOverHealth.Evaluate(CurValue + DealtHealthDamage). A shield-only hit at full
-        // health satisfies it (500 + 40 == curve(2500 + 0) == 540).
+        // CheckDamagedConditions: the pre-damage shield (me.hume_shield, read before the stats
+        // commit) == ShieldOverHealth.Evaluate(normalized pre-damage health). A shield-only hit
+        // at full health satisfies it (500 == curve(1.0) == 500).
         let p = params();
         let mut s = Scp939::spawn(0.0);
-        let curve = curve(vec![(0.0, 0.0), (2500.0, 540.0)]);
+        let curve = curve(vec![(0.0, 0.0), (1.0, 500.0)]);
         let mut out = Vec::new();
         s.on_damaged(&p, 4.0, 40.0, 0.0, 40.0, &me(), Some(&curve), &mut out);
         assert!(
@@ -1244,11 +1255,11 @@ mod tests {
 
     #[test]
     fn damaged_effect_stays_silent_when_the_shield_is_off_curve() {
-        // The shield (500) does not match the curve at the pre-damage health (curve(2500) = 400),
+        // The shield (500) does not match the curve at full health (curve(1.0) = 400),
         // it did not break, and the total is below the threshold: no RPC.
         let p = params();
         let mut s = Scp939::spawn(0.0);
-        let curve = curve(vec![(0.0, 0.0), (2500.0, 400.0)]);
+        let curve = curve(vec![(0.0, 0.0), (1.0, 400.0)]);
         let mut out = Vec::new();
         s.on_damaged(&p, 4.0, 40.0, 0.0, 40.0, &me(), Some(&curve), &mut out);
         assert!(
@@ -1264,7 +1275,7 @@ mod tests {
         let mut s = Scp939::spawn(0.0);
         let mut me = me();
         me.hume_shield = 30.0;
-        let curve = curve(vec![(0.0, 0.0), (2500.0, 400.0)]);
+        let curve = curve(vec![(0.0, 0.0), (1.0, 400.0)]);
         let mut out = Vec::new();
         // 40 damage: 30 absorbed by the shield (it breaks), 10 to health.
         s.on_damaged(&p, 4.0, 40.0, 10.0, 30.0, &me, Some(&curve), &mut out);
@@ -1282,7 +1293,7 @@ mod tests {
         let mut me = me();
         me.health = 30.0;
         me.hume_shield = 0.0;
-        let curve = curve(vec![(0.0, 0.0), (30.0, 0.0)]);
+        let curve = curve(vec![(0.0, 0.0), (1.0, 0.0)]);
         let mut out = Vec::new();
         s.on_damaged(&p, 4.0, 40.0, 30.0, 0.0, &me, Some(&curve), &mut out);
         assert!(

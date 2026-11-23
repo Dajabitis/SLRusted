@@ -200,6 +200,10 @@ impl Fixture {
             })
             .collect()
     }
+
+    fn messages(&mut self, now: f64) -> Vec<(ConnectionId, Vec<u8>)> {
+        received(&mut self.server, now)
+    }
 }
 
 fn claw_payload(z: f32, targets: &[(i32, f32)]) -> Vec<u8> {
@@ -354,6 +358,8 @@ fn changing_the_role_resets_scp939() {
     let Some(mut f) = fixture() else { return };
     place(&mut f.session, 1, 0.0, 0);
     f.update(1.0);
+    // Drain the queued SCP-939 RPCs so only post-change traffic is checked.
+    let _ = f.messages(1.5);
     f.session.set_role(
         1,
         role::CLASS_D,
