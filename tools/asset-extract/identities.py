@@ -171,6 +171,20 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                         ),
                         "cooldown": tree.get("_cooldownDuration", 0.0),
                         "local_position": [row[3] for row in matrix[:3]],
+                        # IScp106PassableDoor: BreakableDoor/PryableDoor (and its
+                        # Timed173PryableDoor subclass) restrict SCP-106 while locked
+                        # (_restrict106WhileLocked); BasicNonInteractableDoor blocks it outright
+                        # (_blockScp106). Plain BasicDoor and ElevatorDoor are not passable.
+                        "scp106_passable": (
+                            not tree.get("_blockScp106", False)
+                            if script == "Interactables.Interobjects.BasicNonInteractableDoor"
+                            else script in (
+                                "Interactables.Interobjects.BreakableDoor",
+                                "Interactables.Interobjects.PryableDoor",
+                                "Interactables.Interobjects.Timed173PryableDoor",
+                            )
+                        ),
+                        "scp106_restrict_locked": bool(tree.get("_restrict106WhileLocked", False)),
                     }
                     if anim is not None:
                         entry["door"]["animation"] = anim

@@ -60,10 +60,7 @@ impl Request {
         let request = match r.read_u8().ok()? {
             0 => Self::Begin,
             mode @ (1 | 2) => {
-                let mut q = [0.0; 4];
-                for axis in &mut q {
-                    *axis = f32::from(r.read_i8().ok()?) / 127.0;
-                }
+                let q = crate::geometry::read_low_precision_quaternion(&mut r).ok()?;
                 let position = RelativePosition::read(&mut r).ok()?;
                 let velocity = [r.read_f32().ok()?, r.read_f32().ok()?, r.read_f32().ok()?];
                 if !velocity.into_iter().all(f32::is_finite) {
@@ -71,7 +68,7 @@ impl Request {
                 }
                 let pose = ThrowPose {
                     position,
-                    rotation: normalize_quaternion(q),
+                    rotation: q,
                     velocity: limit_velocity(velocity),
                 };
                 if mode == 1 {

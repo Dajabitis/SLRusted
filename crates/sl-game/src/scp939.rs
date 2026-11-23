@@ -1,0 +1,1396 @@
+//! SCP-939 (`Scp939Role` and its subroutines): the claw attack (`Scp939ClawAbility` on
+//! `ScpAttackAbilityBase`), the focus that slows and aims the lunge (`Scp939FocusAbility` +
+//! `Scp939FocusKeySync`), the lunge (`Scp939LungeAbility`), the amnestic cloud
+//! (`Scp939AmnesticCloudAbility` + `Scp939AmnesticCloudInstance`) and the damaged effect
+//! (`Scp939DamagedEffect`).
+//!
+//! The attack's detection sphere and the lunge's line of sight run against the collision world
+//! and the players' hitbox models; without one (no colliders.json) walls do not block them.
+//! Mimicry (the voice recorder/transmitter) and the ripple triggers are not ported.
+
+use mirror_proto::{NetworkReader, NetworkWriter, ReadError};
+use rand::Rng;
+use sl_mapgen::data::AnimationCurveData;
+use sl_net::ConnectionId;
+
+use crate::damage::scp939_damage;
+use crate::fpc::read_player_id;
+use crate::geometry::{Bounds, Camera, Vec3, add, normalized, rotate, scale, sqr_distance, sub};
+use crate::roles::role;
+use crate::scp173::{Recipients, is_enemy_of_scps};
+use crate::spawnpoints::{HumanRoleData, base_role};
+use crate::subroutines::AbilityCooldown;
+use crate::waypoints::{RelativePosition, Waypoints};
+
+/// `Scp939ClawAbility`.
+const CLAW_DAMAGE: f32 = 40.0;
+const CLAW_COOLDOWN: f64 = 0.72;
+const ATTACK_TOLERANCE: f64 = 0.2;
+/// `Scp939LungeAbility`.
+pub const LUNGE_DAMAGE: f32 = 120.0;
+pub const LUNGE_SECONDARY_DAMAGE: f32 = 30.0;
+/// `Scp939FocusAbility`.
+const FOCUS_RESEND_COOLDOWN: f64 = 1.5;
+const FOCUS_ANGLE_SYNC_ACCURACY: f32 = 64.0;
+/// `Scp939Motor`.
+const FOCUS_TOLERANCE_OFFSET: f32 = 0.13;
+const FOCUS_TIME_TOLERANCE: f32 = 3.5;
+/// `Scp939DamagedEffect`.
+const DAMAGED_ABSOLUTE_COOLDOWN: f64 = 3.0;
+const DAMAGED_HIGH_COOLDOWN: f64 = 10.0;
+const DAMAGED_HIGH_THRESHOLD: f32 = 90.0;
+const DAMAGED_HIGH_DECAY: f32 = 80.0;
+/// `Scp939LungeState`.
+pub mod lunge_state {
+    pub const NONE: u8 = 0;
+    pub const TRIGGERED: u8 = 1;
+    pub const LAND_HIT: u8 = 2;
+    pub const LAND_REGULAR: u8 = 3;
+    pub const LAND_HARSH: u8 = 4;
+}
+/// `ScpAttackAbilityBase.AttackResult`.
+pub mod attack_result {
+    pub const NONE: u8 = 0;
+    pub const ATTACKED_OBJECT: u8 = 1;
+    pub const ATTACKED_PLAYER: u8 = 2;
+    pub const KILLED_PLAYER: u8 = 6;
+}
+/// `Scp939AmnesticCloudInstance.CloudState`.
+pub mod cloud_state {
+    pub const SPAWNING: u8 = 0;
+    pub const CREATED: u8 = 1;
+    pub const DESTROYED: u8 = 2;
+}
+
+/// SCP-939's prefab data: subroutine sync indices and serialized settings.
+#[derive(Clone, Debug)]
+pub struct Scp939Params {
+    pub claw: u8,
+    pub focus: u8,
+    pub focus_key: u8,
+    pub lunge: u8,
+    pub damaged: u8,
+    pub cloud: u8,
+    /// `Scp939ClawAbility._detectionRadius` / `_detectionOffset`.
+    pub detection_radius: f32,
+    pub detection_offset: f32,
+    /// `Scp939FocusAbility._transitionSpeed`.
+    pub focus_transition_speed: f32,
+    /// `Scp939LungeAbility` tolerances and curves.
+    pub harsh_landing_height: f32,
+    pub lunge_angle_limit: f32,
+    pub overall_tolerance: f32,
+    pub bottom_tolerance: f32,
+    pub secondary_range_sqr: f32,
+    pub jump_speed_over_pitch: AnimationCurveData,
+    pub forward_speed_over_pitch: AnimationCurveData,
+    /// `Scp939AmnesticCloudAbility._failedCooldown` / `_placedCooldown`.
+    pub cloud_failed_cooldown: f64,
+    pub cloud_placed_cooldown: f64,
+    /// The cloud instance's balance (`Scp939AmnesticCloudInstance`).
+    pub cloud_min_hold: f32,
+    pub cloud_max_hold: f32,
+    pub cloud_amnesia_duration: f32,
+    pub cloud_pause_duration: f32,
+    pub cloud_destroy_time: f32,
+    pub cloud_max_height_distance: f32,
+    pub cloud_source_offset: Vec3,
+    pub cloud_range_over_held: AnimationCurveData,
+    pub cloud_duration_over_held: AnimationCurveData,
+    /// The movement speeds.
+    pub walk_speed: f32,
+    pub sprint_speed: f32,
+    pub radius: f32,
+    pub height: f32,
+}
+
+impl Scp939Params {
+    pub fn from_roles(roles: &[HumanRoleData]) -> Option<Self> {
+        let data = base_role(roles, i32::from(role::SCP_939))?;
+        let index = |name: &str| {
+            data.subroutines
+                .iter()
+                .position(|s| s.script.ends_with(name))
+                .map(|i| i as u8 + 1)
+        };
+        let fields = |name: &str| {
+            data.subroutines
+                .iter()
+                .find(|s| s.script.ends_with(name))
+                .map(|s| &s.fields)
+        };
+        let float = |v: &serde_json::Value| v.as_f64().map(|f| f as f32);
+        let curve = |v: &serde_json::Value| serde_json::from_value(v.clone()).ok();
+        let claw = fields(".Scp939ClawAbility")?;
+        let focus = fields(".Scp939FocusAbility")?;
+        let lunge = fields(".Scp939LungeAbility")?;
+        let cloud = fields(".Scp939AmnesticCloudAbility")?;
+        let instance = &cloud["instance"];
+        let movement = data.movement.as_ref()?;
+        Some(Self {
+            claw: index(".Scp939ClawAbility")?,
+            focus: index(".Scp939FocusAbility")?,
+            focus_key: index(".Scp939FocusKeySync")?,
+            lunge: index(".Scp939LungeAbility")?,
+            damaged: index(".Scp939DamagedEffect")?,
+            cloud: index(".Scp939AmnesticCloudAbility")?,
+            detection_radius: float(&claw["_detectionRadius"])?,
+            detection_offset: float(&claw["_detectionOffset"])?,
+            focus_transition_speed: float(&focus["_transitionSpeed"])?,
+            harsh_landing_height: float(&lunge["_harshLandingHeight"])?,
+            lunge_angle_limit: float(&lunge["_lungeAngleLimit"])?,
+            overall_tolerance: float(&lunge["_overallTolerance"])?,
+            bottom_tolerance: float(&lunge["_bottomTolerance"])?,
+            secondary_range_sqr: float(&lunge["_secondaryRangeSqr"])?,
+            jump_speed_over_pitch: curve(&lunge["_jumpSpeedOverPitch"])?,
+            forward_speed_over_pitch: curve(&lunge["_forwardSpeedOverPitch"])?,
+            cloud_failed_cooldown: cloud["_failedCooldown"].as_f64()?,
+            cloud_placed_cooldown: cloud["_placedCooldown"].as_f64()?,
+            cloud_min_hold: float(&instance["_minHoldTime"])?,
+            cloud_max_hold: float(&instance["_maxHoldTime"])?,
+            cloud_amnesia_duration: float(&instance["_amnesiaDuration"])?,
+            cloud_pause_duration: float(&instance["_pauseDuration"])?,
+            cloud_destroy_time: float(&instance["_destroyTime"])?,
+            cloud_max_height_distance: float(&instance["<MaxHeightDistance>k__BackingField"])?,
+            cloud_source_offset: [
+                float(&instance["<SourceOffset>k__BackingField"]["x"])?,
+                float(&instance["<SourceOffset>k__BackingField"]["y"])?,
+                float(&instance["<SourceOffset>k__BackingField"]["z"])?,
+            ],
+            cloud_range_over_held: curve(&instance["_rangeOverHeldTime"])?,
+            cloud_duration_over_held: curve(&instance["_durationOverHeldTime"])?,
+            walk_speed: movement.walk_speed,
+            sprint_speed: movement.sprint_speed,
+            radius: movement.radius,
+            height: movement.height,
+        })
+    }
+}
+
+/// The collision world with the masks SCP-939's abilities query.
+#[derive(Clone, Copy)]
+pub struct Collisions<'a> {
+    pub world: &'a sl_physics::PhysicsWorld,
+    /// `PlayerRolesUtils.AttackMask` for the lunge's line of sight.
+    attack: u32,
+}
+
+impl<'a> Collisions<'a> {
+    pub fn new(world: &'a sl_physics::PhysicsWorld) -> Self {
+        let l = &world.layers;
+        Self {
+            world,
+            attack: l.mask(&["Default", "Door", "Glass"]),
+        }
+    }
+}
+
+/// What SCP-939's checks run against.
+#[derive(Clone, Copy)]
+pub struct Context<'a> {
+    pub waypoints: &'a Waypoints,
+    pub collisions: Option<Collisions<'a>>,
+    pub now: f64,
+}
+
+/// SCP-939 itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Me {
+    pub conn: ConnectionId,
+    pub player_id: i32,
+    pub position: Vec3,
+    pub camera: Camera,
+    pub grounded: bool,
+    /// The hub's yaw (the lunge freezes the focus rotation).
+    pub yaw: f32,
+    pub recent: Bounds,
+    /// `HealthStat.CurValue` / `HumeShieldStat.CurValue` (the damaged effect).
+    pub health: f32,
+    pub hume_shield: f32,
+    /// `HealthStat.MaxValue` (the damaged effect normalizes the health for the shield curve).
+    pub max_health: f32,
+}
+
+/// Another player as SCP-939's abilities see it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Target {
+    pub conn: ConnectionId,
+    pub player_id: i32,
+    pub team: i32,
+    pub fpc: bool,
+    pub position: Vec3,
+    pub yaw: f32,
+    pub radius: f32,
+    pub height: f32,
+    /// Whether the claw's detection sphere overlaps this player's hitboxes (session-computed).
+    pub hitbox_hit: bool,
+    pub recent: Bounds,
+    /// `Invigorated.IsEnabled` (the cloud does not amnesia an invigorated player).
+    pub invigorated: bool,
+}
+
+/// A destructible the claw found (a window or a damageable door).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Destructible {
+    pub net_id: u32,
+    pub center: Vec3,
+    pub is_window: bool,
+}
+
+/// What the session does for SCP-939.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    Rpc {
+        index: u8,
+        payload: Vec<u8>,
+        to: Recipients,
+    },
+    /// `DealDamage(Scp939DamageHandler)`. `hit_position` is the lunge's claimed owner position
+    /// (`_hitPos`, serialized as a `RelativePosition` for `LungeSecondary`).
+    Damage {
+        target: ConnectionId,
+        damage: f32,
+        damage_type: u8,
+        hit_position: RelativePosition,
+    },
+    DamageDestructible {
+        net_id: u32,
+        damage: f32,
+        is_window: bool,
+    },
+    /// `Hitmarker.SendHitmarkerDirectly(owner, size)`.
+    Hitmarker(f32),
+    /// `EnableEffect<AmnesiaVision>(duration)` on a player in the cloud.
+    Amnesia {
+        target: ConnectionId,
+        duration: f32,
+    },
+    /// `AmnesiaVision.IsEnabled = false` (the cloud paused).
+    ClearAmnesia {
+        target: ConnectionId,
+    },
+    /// The cloud hazard object spawns / is destroyed (the session manages the object).
+    SpawnCloud {
+        position: Vec3,
+        /// `_syncHoldTime` at creation: always 0 (the instance syncs it as the key is held).
+        hold_byte: u8,
+    },
+    DestroyCloud,
+}
+
+/// The server-side state of one SCP-939.
+#[derive(Clone, Debug)]
+pub struct Scp939 {
+    /// `Scp939ClawAbility` (`ScpAttackAbilityBase`).
+    claw_cooldown: AbilityCooldown,
+    claw_triggered: bool,
+    claw_result: u8,
+    /// `Scp939FocusKeySync.FocusKeyHeld`.
+    pub focus_key_held: bool,
+    /// `Scp939FocusAbility`.
+    pub focus_state: f32,
+    focus_target: bool,
+    focus_frozen_rot: f32,
+    focus_frozen_at: f64,
+    focus_send_cooldown: AbilityCooldown,
+    /// `Scp939LungeAbility`.
+    pub lunge_state: u8,
+    lunge_trigger_pos: Vec3,
+    lunge_pitch: f32,
+    /// `Scp939AmnesticCloudAbility`.
+    pub cloud_target: bool,
+    cloud_cooldown: AbilityCooldown,
+    cloud_hold_start: f64,
+    cloud_send_duration: f32,
+    /// The active cloud instance (one at a time per SCP-939).
+    pub cloud: Option<Cloud>,
+    /// `Scp939DamagedEffect`.
+    damaged_last: f64,
+    damaged_total: f32,
+}
+
+/// A spawned amnestic cloud (`Scp939AmnesticCloudInstance`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cloud {
+    pub position: Vec3,
+    pub state: u8,
+    /// `_syncHoldTime` as the instance writes it: `RoundToInt(NormalizedHoldTime * 255)`, where
+    /// `NormalizedHoldTime = Clamp01(HoldDuration / _maxHoldTime)`.
+    pub hold_byte: u8,
+    pub hold_time: f32,
+    pub range: f32,
+    pub duration: f32,
+    pub elapsed: f32,
+    /// The players inside (`AffectedPlayers`).
+    pub affected: Vec<ConnectionId>,
+    /// `_overallCooldown` (the pause after an attack).
+    pub pause_until: f64,
+}
+
+impl Scp939 {
+    /// `SpawnObject` / `ResetObject`.
+    pub fn spawn(now: f64) -> Self {
+        Self {
+            claw_cooldown: AbilityCooldown::default(),
+            claw_triggered: false,
+            claw_result: attack_result::NONE,
+            focus_key_held: false,
+            focus_state: 0.0,
+            focus_target: false,
+            focus_frozen_rot: 0.0,
+            focus_frozen_at: now,
+            focus_send_cooldown: AbilityCooldown::default(),
+            lunge_state: lunge_state::NONE,
+            lunge_trigger_pos: [0.0; 3],
+            lunge_pitch: 0.0,
+            cloud_target: false,
+            cloud_cooldown: AbilityCooldown::default(),
+            cloud_hold_start: 0.0,
+            cloud_send_duration: 0.0,
+            cloud: None,
+            damaged_last: now,
+            damaged_total: 0.0,
+        }
+    }
+
+    /// `Scp939FocusAbility.AngularDeviation`.
+    pub fn angular_deviation(&self, yaw: f32) -> f32 {
+        if self.focus_state <= 0.0 {
+            return 0.0;
+        }
+        let mut d = (yaw - self.focus_frozen_rot) % 360.0;
+        if d > 180.0 {
+            d -= 360.0;
+        }
+        if d < -180.0 {
+            d += 360.0;
+        }
+        d
+    }
+
+    /// `Scp939LungeAbility.IsReady`.
+    pub fn lunge_ready(&self, p: &Scp939Params, yaw: f32) -> bool {
+        self.focus_state >= 1.0
+            && self.lunge_state == lunge_state::NONE
+            && self.angular_deviation(yaw).abs() < p.lunge_angle_limit
+    }
+
+    /// `Scp939Motor.Speed`: the focus slows, the lunge overrides, the cloud hold slows.
+    pub fn speed(&self, p: &Scp939Params, base_speed: f32, now: f64) -> f32 {
+        if self.lunge_state == lunge_state::TRIGGERED {
+            return sl_mapgen::curve::AnimationCurve::new(&p.forward_speed_over_pitch)
+                .map(|c| c.evaluate(self.lunge_pitch))
+                .unwrap_or(base_speed);
+        }
+        if self.cloud_target {
+            let hold = (now - self.cloud_hold_start) as f32;
+            return base_speed * (1.0 - hold).clamp(0.0, 1.0);
+        }
+        let mut num = self.focus_state;
+        if self.focus_target {
+            if (now - self.focus_frozen_at) as f32 > FOCUS_TIME_TOLERANCE {
+                return 0.0;
+            }
+            num -= FOCUS_TOLERANCE_OFFSET;
+        }
+        base_speed * (1.0 - num).clamp(0.0, 1.0)
+    }
+
+    fn rpc(&self, index: u8, payload: Vec<u8>) -> Action {
+        Action::Rpc {
+            index,
+            payload,
+            to: Recipients::All,
+        }
+    }
+
+    fn claw_rpc(&self, p: &Scp939Params) -> Action {
+        let mut w = NetworkWriter::new();
+        if !self.claw_triggered {
+            w.write_u8(self.claw_result);
+        }
+        self.rpc(p.claw, w.into_bytes())
+    }
+
+    fn focus_rpc(&self, p: &Scp939Params) -> Action {
+        let mut w = NetworkWriter::new();
+        let mut num =
+            (self.focus_frozen_rot * FOCUS_ANGLE_SYNC_ACCURACY).round_ties_even() as i32 + 1;
+        if !self.focus_target {
+            num *= -1;
+        }
+        w.write_i16(num as i16);
+        // The relative waypoint is resolved by the session (it knows the position); 0 stands in
+        // for the tests, the session rewrites it.
+        w.write_u8(0);
+        self.rpc(p.focus, w.into_bytes())
+    }
+
+    /// `Scp939FocusAbility.ServerWriteRpc` with the real `_relativeWaypoint` (the session knows
+    /// the owner's position; the module's `focus_rpc` writes 0 for the unit tests).
+    pub fn focus_rpc_payload(&self, waypoint: u8) -> Vec<u8> {
+        let mut w = NetworkWriter::new();
+        let mut num =
+            (self.focus_frozen_rot * FOCUS_ANGLE_SYNC_ACCURACY).round_ties_even() as i32 + 1;
+        if !self.focus_target {
+            num *= -1;
+        }
+        w.write_i16(num as i16);
+        w.write_u8(waypoint);
+        w.into_bytes()
+    }
+
+    fn lunge_rpc(&self, p: &Scp939Params) -> Action {
+        let mut w = NetworkWriter::new();
+        w.write_u8(self.lunge_state);
+        self.rpc(p.lunge, w.into_bytes())
+    }
+
+    fn cloud_rpc(&self, p: &Scp939Params) -> Action {
+        let mut w = NetworkWriter::new();
+        w.write_bool(self.cloud_target);
+        if !self.cloud_target {
+            self.cloud_cooldown.write(&mut w);
+            w.write_f32(self.cloud_send_duration);
+        }
+        self.rpc(p.cloud, w.into_bytes())
+    }
+
+    /// `Scp939FocusKeySync.ServerProcessCmd`.
+    fn on_focus_key(&mut self, r: &mut NetworkReader) -> Result<(), ReadError> {
+        self.focus_key_held = r.read_bool()?;
+        Ok(())
+    }
+
+    /// `Scp939ClawAbility.ServerProcessCmd` (the two-step `ScpAttackAbilityBase` protocol).
+    #[allow(clippy::too_many_arguments)]
+    fn on_claw(
+        &mut self,
+        p: &Scp939Params,
+        ctx: &Context,
+        r: &mut NetworkReader,
+        me: &Me,
+        targets: &[Target],
+        destructibles: &[Destructible],
+        out: &mut Vec<Action>,
+    ) -> Result<(), ReadError> {
+        let now = ctx.now;
+        // The claw is refused while focused or deploying the cloud.
+        if self.focus_state != 0.0 || self.cloud_target {
+            return Ok(());
+        }
+        let position = RelativePosition::read(r)?;
+        if position.waypoint == 0 {
+            self.claw_triggered = true;
+            out.push(self.claw_rpc(p));
+            return Ok(());
+        }
+        if now < self.claw_cooldown.next_use - ATTACK_TOLERANCE {
+            return Ok(());
+        }
+        self.claw_triggered = false;
+        let claimed = ctx.waypoints.world(&position);
+        let rotation = crate::geometry::read_low_precision_quaternion(r)?;
+        let forward = normalized(rotate(rotation, [0.0, 0.0, 1.0]));
+        let mut claims: Vec<(i32, Vec3)> = Vec::new();
+        while r.remaining() > 0 {
+            let id = read_player_id(r)?;
+            let rel = RelativePosition::read(r)?;
+            claims.push((id, ctx.waypoints.world(&rel)));
+        }
+        let owner_position = me.recent.closest_point(claimed);
+        let camera = add(
+            owner_position,
+            [0.0, me.camera.position[1] - me.position[1], 0.0],
+        );
+        let origin = add(camera, scale(forward, p.detection_offset));
+        self.claw_result = attack_result::NONE;
+        // DetectDestructibles.
+        for d in destructibles {
+            if sqr_distance(origin, d.center) > p.detection_radius * p.detection_radius {
+                continue;
+            }
+            let blocked = ctx
+                .collisions
+                .is_some_and(|c| c.world.linecast(camera, d.center, c.attack));
+            if blocked {
+                continue;
+            }
+            out.push(Action::DamageDestructible {
+                net_id: d.net_id,
+                damage: CLAW_DAMAGE,
+                is_window: d.is_window,
+            });
+            self.claw_result |= attack_result::ATTACKED_OBJECT;
+        }
+        // The detected players.
+        let mut detected: Vec<(&Target, Vec3)> = Vec::new();
+        for t in targets {
+            if !t.fpc || !is_enemy_of_scps(t.team) || !t.hitbox_hit {
+                continue;
+            }
+            let claim = claims
+                .iter()
+                .find(|(id, _)| *id == t.player_id)
+                .map(|(_, p)| *p);
+            let center = match claim {
+                Some(c) => t.recent.closest_point(c),
+                None => t.position,
+            };
+            detected.push((t, center));
+        }
+        // DamagePlayers: the primary target takes the full damage, the rest split it.
+        let num = (detected.len() as f32 - 1.0).max(0.0);
+        if let Some((primary, _)) = detected.iter().copied().max_by(|a, b| {
+            let da = get_dot(&me.camera, a.1, a.0.radius, a.0.height);
+            let db = get_dot(&me.camera, b.1, b.0.radius, b.0.height);
+            da.total_cmp(&db)
+        }) {
+            for (t, _) in &detected {
+                let damage = if t.conn == primary.conn {
+                    CLAW_DAMAGE
+                } else if num > 0.0 {
+                    CLAW_DAMAGE / num
+                } else {
+                    CLAW_DAMAGE
+                };
+                out.push(Action::Damage {
+                    target: t.conn,
+                    damage,
+                    damage_type: scp939_damage::CLAW,
+                    hit_position: position,
+                });
+                self.claw_result |= attack_result::ATTACKED_PLAYER;
+            }
+        }
+        if self.claw_cooldown.is_ready(now) {
+            self.claw_cooldown.trigger(CLAW_COOLDOWN, now);
+        } else {
+            self.claw_cooldown.next_use += CLAW_COOLDOWN;
+        }
+        out.push(self.claw_rpc(p));
+        if self.claw_result != attack_result::NONE {
+            out.push(Action::Hitmarker(1.0));
+            // The cloud pauses when the claw lands.
+            self.pause_cloud(now);
+        }
+        Ok(())
+    }
+
+    /// `Scp939LungeAbility.ServerProcessCmd`.
+    #[allow(clippy::too_many_arguments)]
+    fn on_lunge(
+        &mut self,
+        p: &Scp939Params,
+        ctx: &Context,
+        r: &mut NetworkReader,
+        me: &Me,
+        targets: &[Target],
+        out: &mut Vec<Action>,
+    ) -> Result<(), ReadError> {
+        let now = ctx.now;
+        let position = RelativePosition::read(r)?;
+        let id = read_player_id(r)?;
+        let target_rel = RelativePosition::read(r)?;
+        // The first message (no target) triggers the lunge when ready.
+        if self.lunge_state != lunge_state::TRIGGERED {
+            if !self.lunge_ready(p, me.yaw) {
+                return Ok(());
+            }
+            self.lunge_trigger_pos = me.position;
+            self.lunge_pitch = me.camera.pitch;
+            self.lunge_state = lunge_state::TRIGGERED;
+            out.push(self.lunge_rpc(p));
+        }
+        if id == 0 {
+            return Ok(());
+        }
+        let Some(target) = targets.iter().find(|t| t.player_id == id) else {
+            return Ok(());
+        };
+        if !target.fpc || !is_enemy_of_scps(target.team) {
+            return Ok(());
+        }
+        // FpcBacktracker(target, claimed) and FpcBacktracker(owner, target position).
+        let claimed_target = ctx.waypoints.world(&target_rel);
+        let target_position = target.recent.closest_point(claimed_target);
+        let owner_position = me.recent.closest_point(target_position);
+        let v = sub(target_position, owner_position);
+        let flat_sqr = v[0] * v[0] + v[2] * v[2];
+        if flat_sqr > p.overall_tolerance * p.overall_tolerance
+            || v[1] > p.overall_tolerance
+            || v[1] < -p.bottom_tolerance
+        {
+            return Ok(());
+        }
+        let claimed_owner = ctx.waypoints.world(&position);
+        let owner_position = me.recent.closest_point(claimed_owner);
+        let blocked = ctx
+            .collisions
+            .is_some_and(|c| c.world.linecast(owner_position, target_position, c.attack));
+        let mut hit = false;
+        let mut hitmarker = 0.0f32;
+        if !blocked {
+            out.push(Action::Damage {
+                target: target.conn,
+                damage: LUNGE_DAMAGE,
+                damage_type: scp939_damage::LUNGE_TARGET,
+                hit_position: position,
+            });
+            hit = true;
+            hitmarker = 1.0;
+        }
+        // The secondary targets within the range.
+        let vector = [owner_position[0], target_position[1], owner_position[2]];
+        for t in targets {
+            if t.conn == target.conn || !t.fpc || !is_enemy_of_scps(t.team) {
+                continue;
+            }
+            if sqr_distance(t.position, vector) > p.secondary_range_sqr {
+                continue;
+            }
+            let blocked = ctx
+                .collisions
+                .is_some_and(|c| c.world.linecast(t.position, owner_position, c.attack));
+            if blocked {
+                continue;
+            }
+            out.push(Action::Damage {
+                target: t.conn,
+                damage: LUNGE_SECONDARY_DAMAGE,
+                damage_type: scp939_damage::LUNGE_SECONDARY,
+                hit_position: position,
+            });
+            hit = true;
+            hitmarker = hitmarker.max(0.6);
+        }
+        if hit {
+            out.push(Action::Hitmarker(hitmarker));
+            self.pause_cloud(now);
+        }
+        self.lunge_state = lunge_state::LAND_HIT;
+        out.push(self.lunge_rpc(p));
+        Ok(())
+    }
+
+    /// `Scp939AmnesticCloudAbility.ServerProcessCmd`.
+    fn on_cloud(
+        &mut self,
+        p: &Scp939Params,
+        ctx: &Context,
+        r: &mut NetworkReader,
+        me: &Me,
+        out: &mut Vec<Action>,
+    ) -> Result<(), ReadError> {
+        let now = ctx.now;
+        let target = r.read_bool()?;
+        if target {
+            if self.cloud_cooldown.is_ready(now) && self.focus_state == 0.0 {
+                self.cloud_target = true;
+                self.cloud_hold_start = now;
+                self.cloud_cooldown.trigger(p.cloud_failed_cooldown, now);
+                self.cloud = Some(Cloud {
+                    position: me.camera.position,
+                    state: cloud_state::SPAWNING,
+                    hold_byte: 0,
+                    hold_time: 0.0,
+                    range: 0.0,
+                    duration: 0.0,
+                    elapsed: 0.0,
+                    affected: Vec::new(),
+                    pause_until: 0.0,
+                });
+                out.push(Action::SpawnCloud {
+                    position: me.camera.position,
+                    hold_byte: 0,
+                });
+                out.push(self.cloud_rpc(p));
+            }
+        } else if self.cloud_target {
+            // `OnKeyUp`: the ability only stops tracking the key. Placement is the instance's job
+            // (`ServerUpdateSpawning` in `update`): it needs the instance's own hold timing, and
+            // a release before `_minHoldTime` fails only when the cooldown is not ready.
+            self.cloud_target = false;
+            out.push(self.cloud_rpc(p));
+        }
+        Ok(())
+    }
+
+    /// `Scp939AmnesticCloudInstance.ServerUpdateSpawning`, run every frame while the cloud is
+    /// spawning: follow the owner's camera, sync the hold byte, then place the cloud at max hold
+    /// or after the key is released.
+    fn update_cloud_spawning(
+        &mut self,
+        p: &Scp939Params,
+        now: f64,
+        me: &Me,
+        out: &mut Vec<Action>,
+    ) -> bool {
+        let hold = (now - self.cloud_hold_start) as f32;
+        let Some(cloud) = &mut self.cloud else {
+            return false;
+        };
+        if cloud.state != cloud_state::SPAWNING {
+            return false;
+        }
+        // RefreshPosition(owner): the instance rides the owner's camera.
+        cloud.position = me.camera.position;
+        // `Network_syncHoldTime = (byte)RoundToInt(NormalizedHoldTime * 255f)`, keyed by the max
+        // hold, not by the raw seconds. It is written every spawning frame, held or not.
+        cloud.hold_time = hold;
+        cloud.hold_byte = if p.cloud_max_hold > 0.0 {
+            ((hold / p.cloud_max_hold).clamp(0.0, 1.0) * 255.0).round_ties_even() as u8
+        } else {
+            255
+        };
+        if self.cloud_target && hold < p.cloud_max_hold {
+            return true;
+        }
+        // `_lastHoldTime < _minHoldTime && !_cloud.Cooldown.IsReady` fails the placement. Holding
+        // to the max always places (the server just spent the failed cooldown on the key down).
+        if hold < p.cloud_min_hold && !self.cloud_cooldown.is_ready(now) {
+            if let Some(cloud) = &mut self.cloud {
+                cloud.state = cloud_state::DESTROYED;
+            }
+            self.cloud_send_duration = -128.0;
+            self.cloud_cooldown.trigger(p.cloud_failed_cooldown, now);
+            out.push(Action::DestroyCloud);
+            self.cloud = None;
+            out.push(self.cloud_rpc(p));
+            return false;
+        }
+        let duration = sl_mapgen::curve::AnimationCurve::new(&p.cloud_duration_over_held)
+            .map(|c| c.evaluate(hold))
+            .unwrap_or(0.0);
+        let range = sl_mapgen::curve::AnimationCurve::new(&p.cloud_range_over_held)
+            .map(|c| c.evaluate(hold))
+            .unwrap_or(0.0);
+        if let Some(cloud) = &mut self.cloud {
+            cloud.state = cloud_state::CREATED;
+            cloud.hold_time = hold;
+            cloud.duration = duration;
+            cloud.range = range;
+            cloud.elapsed = 0.0;
+        }
+        self.cloud_send_duration = duration;
+        self.cloud_target = false;
+        self.cloud_cooldown.trigger(p.cloud_placed_cooldown, now);
+        // ClientProcessRpc shifts the placed cooldown's initial time by the duration.
+        self.cloud_cooldown.initial_time += f64::from(duration);
+        out.push(self.cloud_rpc(p));
+        true
+    }
+
+    fn pause_cloud(&mut self, now: f64) {
+        if let Some(cloud) = &mut self.cloud {
+            cloud.pause_until = now + 1.2;
+        }
+    }
+
+    /// The per-frame update: the focus state, the lunge landing, the cloud and the damaged decay.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update(
+        &mut self,
+        p: &Scp939Params,
+        ctx: &Context,
+        me: &Me,
+        targets: &[Target],
+        dt: f32,
+        out: &mut Vec<Action>,
+    ) {
+        let now = ctx.now;
+        // Scp939FocusAbility.Update: the target state and the transition.
+        let available = me.grounded;
+        let target = available
+            && self.focus_key_held
+            && self.claw_cooldown.is_ready(now)
+            && (self.focus_target || self.focus_state == 0.0)
+            && self.lunge_state != lunge_state::TRIGGERED;
+        if target != self.focus_target {
+            if target && self.focus_state == 0.0 {
+                self.focus_frozen_rot = me.yaw;
+                self.focus_frozen_at = now;
+            }
+            self.focus_target = target;
+            self.focus_send_cooldown = AbilityCooldown::default();
+        }
+        self.focus_state = (self.focus_state
+            + dt * if self.focus_target {
+                p.focus_transition_speed
+            } else {
+                -p.focus_transition_speed
+            })
+        .clamp(0.0, 1.0);
+        if self.focus_send_cooldown.is_ready(now) {
+            out.push(self.focus_rpc(p));
+            self.focus_send_cooldown.trigger(FOCUS_RESEND_COOLDOWN, now);
+        }
+        // Scp939LungeAbility.OnGrounded: the landing.
+        if self.lunge_state == lunge_state::TRIGGERED && me.grounded {
+            let harsh = me.position[1] < self.lunge_trigger_pos[1] - p.harsh_landing_height;
+            self.lunge_state = if harsh {
+                lunge_state::LAND_HARSH
+            } else {
+                lunge_state::LAND_REGULAR
+            };
+            out.push(self.lunge_rpc(p));
+        }
+        // OnFocusStateChanged: the lunge resets when the focus drops.
+        if self.focus_state <= 0.0 && self.lunge_state != lunge_state::NONE {
+            self.lunge_state = lunge_state::NONE;
+            out.push(self.lunge_rpc(p));
+        }
+        // Scp939AmnesticCloudInstance.Update -> ServerUpdateSpawning: the instance, not the
+        // ability command, decides when the cloud is placed.
+        if self.update_cloud_spawning(p, now, me, out) {
+            // Placed this frame: skip the created-cloud scan for one tick.
+        } else if let Some(cloud) = &mut self.cloud
+            && cloud.state == cloud_state::CREATED
+        {
+            cloud.elapsed += dt;
+            if cloud.elapsed > cloud.duration {
+                cloud.state = cloud_state::DESTROYED;
+                out.push(Action::DestroyCloud);
+            } else if now >= cloud.pause_until {
+                let source = add(cloud.position, p.cloud_source_offset);
+                for t in targets {
+                    if !t.fpc || !is_enemy_of_scps(t.team) || t.invigorated {
+                        continue;
+                    }
+                    if (t.position[1] - source[1]).abs() > p.cloud_max_height_distance {
+                        continue;
+                    }
+                    let dx = t.position[0] - source[0];
+                    let dz = t.position[2] - source[2];
+                    if dx * dx + dz * dz > cloud.range * cloud.range {
+                        continue;
+                    }
+                    out.push(Action::Amnesia {
+                        target: t.conn,
+                        duration: p.cloud_amnesia_duration,
+                    });
+                    if !cloud.affected.contains(&t.conn) {
+                        cloud.affected.push(t.conn);
+                    }
+                }
+            }
+        }
+        if self
+            .cloud
+            .as_ref()
+            .is_some_and(|c| c.state == cloud_state::DESTROYED)
+        {
+            self.cloud = None;
+        }
+        // Scp939DamagedEffect.Update: the damage total decays.
+        if self.damaged_total > 0.0 {
+            self.damaged_total =
+                (self.damaged_total - dt * DAMAGED_HIGH_DECAY).clamp(0.0, DAMAGED_HIGH_THRESHOLD);
+        }
+    }
+
+    /// `Scp939DamagedEffect.CheckDamagedConditions`: the shield matches the curve at the
+    /// pre-damage health, or it broke, or the high-damage total. `me.health`/`me.hume_shield`
+    /// are the values BEFORE the damage (the session calls this before committing the stats).
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_damaged(
+        &mut self,
+        p: &Scp939Params,
+        now: f64,
+        total_damage: f32,
+        health_dealt: f32,
+        hume_dealt: f32,
+        me: &Me,
+        shield_over_health: Option<&AnimationCurveData>,
+        out: &mut Vec<Action>,
+    ) {
+        // _hpStat.CurValue <= 0 after the damage: the effect does not fire on death.
+        if me.health - health_dealt <= 0.0 {
+            return;
+        }
+        self.damaged_total += total_damage;
+        if now - self.damaged_last < DAMAGED_ABSOLUTE_COOLDOWN {
+            return;
+        }
+        // CheckDamagedConditions: Mathf.Approximately(HsCurrent + AbsorbedHumeDamage,
+        // ShieldOverHealth.Evaluate(CurValue + DealtHealthDamage)). The curve is keyed by the
+        // normalized health (HsMax evaluates it at NormalizedValue), so normalize here too.
+        let curve_match = shield_over_health
+            .and_then(|data| sl_mapgen::curve::AnimationCurve::new(data).ok())
+            .is_some_and(|curve| {
+                // a is the PRE-damage shield: me.hume_shield is read before the stats commit,
+                // so it already equals HsCurrent + AbsorbedHumeDamage.
+                let a = me.hume_shield;
+                let normalized = if me.max_health > 0.0 {
+                    (me.health + health_dealt) / me.max_health
+                } else {
+                    0.0
+                };
+                let b = curve.evaluate(normalized);
+                (a - b).abs() < f32::EPSILON.max((a.abs().max(b.abs())) * 1e-6)
+            });
+        let shield_broke = hume_dealt > 0.0 && me.hume_shield - hume_dealt <= 0.0;
+        let high = now - self.damaged_last > DAMAGED_HIGH_COOLDOWN
+            && self.damaged_total >= DAMAGED_HIGH_THRESHOLD;
+        if curve_match || shield_broke || high {
+            let mut w = NetworkWriter::new();
+            // Random.Range(0, 255): 0..254 inclusive.
+            w.write_u8(rand::thread_rng().gen_range(0..255));
+            out.push(self.rpc(p.damaged, w.into_bytes()));
+            self.damaged_last = now;
+        }
+        // The cloud pauses for the attacker (OnAnyPlayerDamaged).
+        self.pause_cloud(now);
+    }
+
+    /// The session marks a claw kill (`AttackResult.KilledPlayer`).
+    pub fn mark_killed(&mut self) {
+        self.claw_result |= attack_result::KILLED_PLAYER;
+    }
+
+    /// A `SubroutineMessage` from SCP-939's owner.
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_command(
+        &mut self,
+        p: &Scp939Params,
+        ctx: &Context,
+        index: u8,
+        payload: &[u8],
+        me: &Me,
+        targets: &[Target],
+        destructibles: &[Destructible],
+    ) -> Result<Vec<Action>, ReadError> {
+        let mut r = NetworkReader::new(payload);
+        let mut out = Vec::new();
+        if index == p.focus_key {
+            self.on_focus_key(&mut r)?;
+        } else if index == p.claw {
+            self.on_claw(p, ctx, &mut r, me, targets, destructibles, &mut out)?;
+        } else if index == p.lunge {
+            self.on_lunge(p, ctx, &mut r, me, targets, &mut out)?;
+        } else if index == p.cloud {
+            self.on_cloud(p, ctx, &mut r, me, &mut out)?;
+        }
+        Ok(out)
+    }
+}
+
+/// `FpcExtensionMethods.GetDot`.
+fn get_dot(camera: &Camera, target: Vec3, radius: f32, height: f32) -> f32 {
+    let mut local = camera.inverse_transform_point(target);
+    local[0] = crate::geometry::move_towards(local[0], 0.0, radius * 0.5);
+    local[1] = crate::geometry::move_towards(local[1], 0.0, height * 0.5);
+    normalized(local)[2]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static W: std::sync::LazyLock<Waypoints> = std::sync::LazyLock::new(Waypoints::default);
+
+    fn curve(keys: Vec<(f32, f32)>) -> AnimationCurveData {
+        AnimationCurveData {
+            keys: keys
+                .into_iter()
+                .map(|(time, value)| sl_mapgen::data::KeyframeData {
+                    time,
+                    value,
+                    in_slope: 0.0,
+                    out_slope: 0.0,
+                    weighted_mode: 0,
+                    in_weight: 0.0,
+                    out_weight: 0.0,
+                })
+                .collect(),
+            pre_infinity: 2,
+            post_infinity: 2,
+        }
+    }
+
+    fn params() -> Scp939Params {
+        Scp939Params {
+            claw: 1,
+            focus: 2,
+            focus_key: 3,
+            lunge: 4,
+            damaged: 5,
+            cloud: 6,
+            detection_radius: 1.0,
+            detection_offset: 0.8,
+            focus_transition_speed: 0.5,
+            harsh_landing_height: 0.9,
+            lunge_angle_limit: 45.0,
+            overall_tolerance: 0.8,
+            bottom_tolerance: 1.7,
+            secondary_range_sqr: 6.5,
+            jump_speed_over_pitch: curve(vec![(-13.0, 4.5), (10.0, 7.5)]),
+            forward_speed_over_pitch: curve(vec![(-13.0, 15.0), (10.0, 12.0)]),
+            cloud_failed_cooldown: 4.0,
+            cloud_placed_cooldown: 80.0,
+            cloud_min_hold: 1.2,
+            cloud_max_hold: 3.2,
+            cloud_amnesia_duration: 2.5,
+            cloud_pause_duration: 1.2,
+            cloud_destroy_time: 15.0,
+            cloud_max_height_distance: 2.8,
+            cloud_source_offset: [0.0, -0.2, 0.0],
+            cloud_range_over_held: curve(vec![(0.0, 0.0), (1.0, 3.0), (4.0, 7.2)]),
+            cloud_duration_over_held: curve(vec![(2.0, 40.0), (4.0, 60.0)]),
+            walk_speed: 4.6,
+            sprint_speed: 6.4,
+            radius: 0.36,
+            height: 1.8,
+        }
+    }
+
+    fn ctx(now: f64) -> Context<'static> {
+        Context {
+            waypoints: &W,
+            collisions: None,
+            now,
+        }
+    }
+
+    fn me() -> Me {
+        Me {
+            conn: 1,
+            player_id: 1,
+            position: [0.0, 0.9, 0.0],
+            camera: Camera {
+                position: [0.0, 1.528, 0.0],
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+            grounded: true,
+            yaw: 0.0,
+            recent: Bounds::point([0.0, 0.9, 0.0]),
+            health: 2500.0,
+            hume_shield: 500.0,
+            max_health: 2500.0,
+        }
+    }
+
+    fn target(conn: ConnectionId, position: Vec3) -> Target {
+        Target {
+            conn,
+            player_id: conn + 1,
+            team: 4,
+            fpc: true,
+            position,
+            yaw: 0.0,
+            radius: 0.36,
+            height: 1.8,
+            hitbox_hit: true,
+            recent: Bounds::point(position),
+            invigorated: false,
+        }
+    }
+
+    fn claw_payload(z: f32, targets: &[(i32, f32)]) -> Vec<u8> {
+        let mut w = NetworkWriter::new();
+        RelativePosition {
+            waypoint: 32,
+            x: 0,
+            y: 0,
+            z: (z * 256.0) as i16,
+            out_of_range: false,
+        }
+        .write(&mut w);
+        for c in [0i8, 0, 0, 127] {
+            w.write_i8(c);
+        }
+        for (id, tz) in targets {
+            crate::fpc::write_player_id(&mut w, *id);
+            RelativePosition {
+                waypoint: 32,
+                x: 0,
+                y: 0,
+                z: (tz * 256.0) as i16,
+                out_of_range: false,
+            }
+            .write(&mut w);
+        }
+        w.into_bytes()
+    }
+
+    #[test]
+    fn claw_damages_the_primary_target_and_splits_the_rest() {
+        let p = params();
+        let mut s = Scp939::spawn(0.0);
+        let t1 = target(5, [0.0, 0.9, 1.0]);
+        let t2 = target(6, [0.3, 0.9, 1.0]);
+        let out = s
+            .on_command(
+                &p,
+                &ctx(1.0),
+                p.claw,
+                &claw_payload(0.0, &[(6, 1.0), (7, 1.0)]),
+                &me(),
+                &[t1, t2],
+                &[],
+            )
+            .unwrap();
+        // The primary (closest to the camera forward) takes 40, the other 40/1.
+        let damages: Vec<f32> = out
+            .iter()
+            .filter_map(|a| match a {
+                Action::Damage { damage, .. } => Some(*damage),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(damages.len(), 2);
+        assert!(damages.contains(&40.0));
+        assert!(out.contains(&Action::Hitmarker(1.0)));
+    }
+
+    #[test]
+    fn claw_refused_while_focused() {
+        let p = params();
+        let mut s = Scp939::spawn(0.0);
+        s.focus_state = 0.5;
+        let out = s
+            .on_command(
+                &p,
+                &ctx(1.0),
+                p.claw,
+                &claw_payload(0.0, &[(6, 1.0)]),
+                &me(),
+                &[target(5, [0.0, 0.9, 1.0])],
+                &[],
+            )
+            .unwrap();
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn focus_slows_and_the_lunge_needs_full_focus() {
+        let p = params();
+        let mut s = Scp939::spawn(0.0);
+        s.focus_key_held = true;
+        let mut now = 0.0;
+        for _ in 0..30 {
+            now += 0.1;
+            let mut out = Vec::new();
+            s.update(&p, &ctx(now), &me(), &[], 0.1, &mut out);
+        }
+        assert!(s.focus_state >= 1.0);
+        // The focus slows the speed.
+        assert!(s.speed(&p, 4.6, now) < 4.6);
+        // The lunge is ready at full focus with no angular deviation.
+        assert!(s.lunge_ready(&p, 0.0));
+        // A large deviation refuses it.
+        assert!(!s.lunge_ready(&p, 90.0));
+    }
+
+    #[test]
+    fn lunge_damages_the_target_and_secondary() {
+        let p = params();
+        let mut s = Scp939::spawn(0.0);
+        s.focus_state = 1.0;
+        s.focus_frozen_rot = 0.0;
+        let t = target(5, [0.0, 0.9, 0.5]);
+        let secondary = target(6, [0.5, 0.9, 0.5]);
+        let mut payload = NetworkWriter::new();
+        RelativePosition {
+            waypoint: 32,
+            x: 0,
+            y: 0,
+            z: 0,
+            out_of_range: false,
+        }
+        .write(&mut payload);
+        crate::fpc::write_player_id(&mut payload, 6);
+        RelativePosition {
+            waypoint: 32,
+            x: 0,
+            y: 0,
+            z: 128,
+            out_of_range: false,
+        }
+        .write(&mut payload);
+        let out = s
+            .on_command(
+                &p,
+                &ctx(1.0),
+                p.lunge,
+                payload.as_bytes(),
+                &me(),
+                &[t, secondary],
+                &[],
+            )
+            .unwrap();
+        assert!(out.iter().any(|a| matches!(
+            a,
+            Action::Damage {
+                damage: 120.0,
+                damage_type: 15,
+                ..
+            }
+        )));
+        assert!(out.iter().any(|a| matches!(
+            a,
+            Action::Damage {
+                damage: 30.0,
+                damage_type: 16,
+                ..
+            }
+        )));
+        assert_eq!(s.lunge_state, lunge_state::LAND_HIT);
+    }
+
+    #[test]
+    fn cloud_deploys_and_amnesias_players_inside() {
+        let p = params();
+        let mut s = Scp939::spawn(0.0);
+        // Deploy (hold).
+        let mut hold = NetworkWriter::new();
+        hold.write_bool(true);
+        s.on_command(&p, &ctx(1.0), p.cloud, hold.as_bytes(), &me(), &[], &[])
+            .unwrap();
+        assert!(s.cloud_target);
+        assert!(s.cloud.is_some());
+        // Hold for 2 s, then release: Scp939AmnesticCloudInstance.ServerUpdateSpawning places
+        // the cloud on the frame it sees the key released (not in the command handler).
+        let mut release = NetworkWriter::new();
+        release.write_bool(false);
+        s.on_command(&p, &ctx(3.0), p.cloud, release.as_bytes(), &me(), &[], &[])
+            .unwrap();
+        assert!(!s.cloud_target);
+        assert_eq!(
+            s.cloud.as_ref().unwrap().state,
+            cloud_state::SPAWNING,
+            "the release does not place the cloud by itself"
+        );
+        let mut out = Vec::new();
+        s.update(&p, &ctx(3.01), &me(), &[], 0.01, &mut out);
+        let cloud = s.cloud.as_ref().unwrap();
+        assert_eq!(cloud.state, cloud_state::CREATED);
+        assert!((cloud.hold_time - 2.01).abs() < 0.05, "held 2.01 s");
+        assert!(cloud.range > 0.0);
+        // The hold byte is normalized by the max hold, as the instance writes it:
+        // RoundToInt(Clamp01(2.01 / 3.2) * 255) = 160.
+        assert_eq!(cloud.hold_byte, 160);
+        // A player inside gets amnesia.
+        let t = target(5, [0.0, 0.9, 1.0]);
+        let mut out = Vec::new();
+        s.update(&p, &ctx(3.1), &me(), &[t], 0.1, &mut out);
+        assert!(
+            out.iter()
+                .any(|a| matches!(a, Action::Amnesia { target: 5, .. }))
+        );
+    }
+
+    #[test]
+    fn cloud_places_itself_at_the_max_hold() {
+        // `ServerUpdateSpawning`: while the key is held, hold_time < _maxHoldTime returns; once
+        // it reaches the max the cloud is placed without waiting for the release.
+        let p = params();
+        let mut s = Scp939::spawn(0.0);
+        let mut hold = NetworkWriter::new();
+        hold.write_bool(true);
+        s.on_command(&p, &ctx(1.0), p.cloud, hold.as_bytes(), &me(), &[], &[])
+            .unwrap();
+        let mut out = Vec::new();
+        s.update(&p, &ctx(2.0), &me(), &[], 1.0, &mut out);
+        assert_eq!(
+            s.cloud.as_ref().unwrap().state,
+            cloud_state::SPAWNING,
+            "1 s < 3.2 s max hold"
+        );
+        assert!(s.cloud_target, "the key is still held");
+        let mut out = Vec::new();
+        s.update(&p, &ctx(4.3), &me(), &[], 1.0, &mut out);
+        assert_eq!(
+            s.cloud.as_ref().unwrap().state,
+            cloud_state::CREATED,
+            "3.3 s >= 3.2 s: placed at the max hold"
+        );
+        assert_eq!(s.cloud.as_ref().unwrap().hold_byte, 255);
+        assert!(!s.cloud_target, "the ability stops tracking the key");
+    }
+
+    #[test]
+    fn cloud_fails_when_held_too_briefly() {
+        let p = params();
+        let mut s = Scp939::spawn(0.0);
+        let mut hold = NetworkWriter::new();
+        hold.write_bool(true);
+        s.on_command(&p, &ctx(1.0), p.cloud, hold.as_bytes(), &me(), &[], &[])
+            .unwrap();
+        let mut release = NetworkWriter::new();
+        release.write_bool(false);
+        s.on_command(&p, &ctx(1.5), p.cloud, release.as_bytes(), &me(), &[], &[])
+            .unwrap();
+        let mut out = Vec::new();
+        s.update(&p, &ctx(1.51), &me(), &[], 0.01, &mut out);
+        assert!(s.cloud.is_none());
+        assert!(out.contains(&Action::DestroyCloud));
+    }
+
+    #[test]
+    fn damaged_effect_fires_when_the_shield_matches_the_curve() {
+        // CheckDamagedConditions: the pre-damage shield (me.hume_shield, read before the stats
+        // commit) == ShieldOverHealth.Evaluate(normalized pre-damage health). A shield-only hit
+        // at full health satisfies it (500 == curve(1.0) == 500).
+        let p = params();
+        let mut s = Scp939::spawn(0.0);
+        let curve = curve(vec![(0.0, 0.0), (1.0, 500.0)]);
+        let mut out = Vec::new();
+        s.on_damaged(&p, 4.0, 40.0, 0.0, 40.0, &me(), Some(&curve), &mut out);
+        assert!(
+            out.iter().any(|a| matches!(a, Action::Rpc { index: 5, payload, .. } if payload.len() == 1 && payload[0] < 255)),
+            "the damaged RPC fires on the curve match"
+        );
+    }
+
+    #[test]
+    fn damaged_effect_stays_silent_when_the_shield_is_off_curve() {
+        // The shield (500) does not match the curve at full health (curve(1.0) = 400),
+        // it did not break, and the total is below the threshold: no RPC.
+        let p = params();
+        let mut s = Scp939::spawn(0.0);
+        let curve = curve(vec![(0.0, 0.0), (1.0, 400.0)]);
+        let mut out = Vec::new();
+        s.on_damaged(&p, 4.0, 40.0, 0.0, 40.0, &me(), Some(&curve), &mut out);
+        assert!(
+            !out.iter()
+                .any(|a| matches!(a, Action::Rpc { index: 5, .. })),
+            "no RPC when none of the conditions hold"
+        );
+    }
+
+    #[test]
+    fn damaged_effect_fires_when_the_shield_breaks() {
+        let p = params();
+        let mut s = Scp939::spawn(0.0);
+        let mut me = me();
+        me.hume_shield = 30.0;
+        let curve = curve(vec![(0.0, 0.0), (1.0, 400.0)]);
+        let mut out = Vec::new();
+        // 40 damage: 30 absorbed by the shield (it breaks), 10 to health.
+        s.on_damaged(&p, 4.0, 40.0, 10.0, 30.0, &me, Some(&curve), &mut out);
+        assert!(
+            out.iter()
+                .any(|a| matches!(a, Action::Rpc { index: 5, .. })),
+            "the RPC fires when the shield breaks"
+        );
+    }
+
+    #[test]
+    fn damaged_effect_does_not_fire_on_lethal_damage() {
+        let p = params();
+        let mut s = Scp939::spawn(0.0);
+        let mut me = me();
+        me.health = 30.0;
+        me.hume_shield = 0.0;
+        let curve = curve(vec![(0.0, 0.0), (1.0, 0.0)]);
+        let mut out = Vec::new();
+        s.on_damaged(&p, 4.0, 40.0, 30.0, 0.0, &me, Some(&curve), &mut out);
+        assert!(
+            !out.iter()
+                .any(|a| matches!(a, Action::Rpc { index: 5, .. })),
+            "no RPC when the damage kills (_hpStat.CurValue <= 0)"
+        );
+    }
+}

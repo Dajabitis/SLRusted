@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::error::Error;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -1054,6 +1054,8 @@ fn build_round(
     let mut doors = Doors::new(schema.clone());
     // (prefab instance, identity path) -> net id, for the door panels of the collision world.
     let mut owners: HashMap<(usize, String), u32> = HashMap::new();
+    // net id -> identity path, for the pocket teleport trigger lookup.
+    let mut facility_object_paths: HashMap<u32, String> = HashMap::new();
     let mut elevators = match ElevatorData::load(&config.world.data.join("world/elevators.json")) {
         Ok(data) => Elevators::new(data),
         Err(e) => {
@@ -1074,6 +1076,7 @@ fn build_round(
             Some(o.instance),
         ));
         owners.insert(owner_key, net_id);
+        facility_object_paths.insert(net_id, o.path.clone());
         doors.add(net_id, &o.template, o.world_position, o.world_rotation);
         doors.set_room(net_id, o.instance);
         doors.set_object_path(net_id, o.path.clone());
@@ -1252,8 +1255,20 @@ fn build_round(
             now,
         );
     }
+    session.set_pocket_exit_count(config.gameplay.pd_exit_count);
+    let pocket_triggers = pocket_teleport_triggers(&config.world.data, &facility);
     for (id, template, position, rotation, room) in &facility_objects {
         session.register_facility_object(*id, template, *position, *rotation, *room, world);
+        // PocketDimensionTeleport.OnTriggerEnter: the pocket room's trigger colliders, keyed by
+        // the identity path the collider file records.
+        if template
+            .behaviour_index("PocketDimensionTeleport")
+            .is_some()
+            && let Some(path) = facility_object_paths.get(id)
+            && let Some(&radius) = room.and_then(|r| pocket_triggers.get(&(r, path.clone())))
+        {
+            session.add_pocket_teleport(*id, template, *position, *rotation, radius);
+        }
     }
     for (id, template, position, rotation, _) in &facility_objects {
         if template
@@ -1389,7 +1404,41 @@ fn build_round(
         Some(p) => session.set_scp173(p),
         None => log("roles.json has no SCP-173 subroutines: re-run tools/asset-extract"),
     }
+    match sl_game::scp049::Scp049Params::from_roles(&roles) {
+        Some(p) => session.set_scp049(p),
+        None => log("roles.json has no SCP-049 subroutines: re-run tools/asset-extract"),
+    }
+    match sl_game::scp0492::Scp0492Params::from_roles(&roles) {
+        Some(p) => session.set_scp0492(p),
+        None => log("roles.json has no SCP-049-2 subroutines: re-run tools/asset-extract"),
+    }
+    match sl_game::scp096::Scp096Params::from_roles(&roles) {
+        Some(p) => session.set_scp096(p),
+        None => log("roles.json has no SCP-096 head point: re-run tools/asset-extract (roles)"),
+    }
+    match sl_game::scp106::Scp106Params::from_roles(&roles) {
+        Some(p) => session.set_scp106(p),
+        None => log("roles.json has no SCP-106 stalk speed: re-run tools/asset-extract (roles)"),
+    }
+    match sl_game::scp939::Scp939Params::from_roles(&roles) {
+        Some(p) => session.set_scp939(p),
+        None => log("roles.json has no SCP-939 cloud instance: re-run tools/asset-extract (roles)"),
+    }
+    if let Some(t) = templates
+        .prefabs
+        .values()
+        .find(|t| t.object == "Amnestic Cloud Hazard")
+    {
+        session.set_scp939_cloud_template(t.clone());
+    }
     session.set_ragdolls(Ragdolls::new(&roles, templates));
+    if let Some(t) = templates
+        .prefabs
+        .values()
+        .find(|t| t.object == "TantrumObj")
+    {
+        session.set_tantrum_template(t.clone());
+    }
     // Explosion door damage measures the distance to the door object; doors never move.
     session.set_door_targets(doors.damageable_components());
     session.register_fog_doors(&doors);
@@ -1408,6 +1457,38 @@ fn build_round(
         distribution,
         collisions,
     })
+}
+
+/// The pocket room's `PocketDimensionTeleport` trigger radii, keyed by (room index, identity
+/// path), from the collider file. The teleports are spheres; without the file they are absent.
+fn pocket_teleport_triggers(
+    data_dir: &Path,
+    facility: &sl_mapgen::Facility,
+) -> HashMap<(usize, String), f32> {
+    let mut out = HashMap::new();
+    let Ok(file) = ColliderFile::load(&data_dir.join("world/colliders.json")) else {
+        return out;
+    };
+    for (index, room) in facility.rooms.iter().enumerate() {
+        let Some(colliders) = file.prefabs.get(&format!("room:{}", room.room)) else {
+            continue;
+        };
+        for collider in colliders {
+            if !collider.trigger {
+                continue;
+            }
+            let Some(identity) = &collider.identity else {
+                continue;
+            };
+            if !identity.contains("Teleport") {
+                continue;
+            }
+            if let sl_physics::data::ShapeData::Sphere { radius, .. } = collider.shape {
+                out.insert((index, identity.clone()), radius);
+            }
+        }
+    }
+    out
 }
 
 fn run() -> Result<(), Box<dyn Error>> {

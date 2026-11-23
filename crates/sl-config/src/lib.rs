@@ -270,6 +270,8 @@ pub struct Gameplay {
     pub stamina_balance_immunity: f32,
     pub stamina_balance_regen_cd: f32,
     pub stamina_balance_regen_speed: f32,
+    /// `pd_exit_count`: how many Pocket Dimension teleports let a captive out.
+    pub pd_exit_count: usize,
 }
 
 impl Default for Gameplay {
@@ -290,6 +292,7 @@ impl Default for Gameplay {
             stamina_balance_immunity: 3.0,
             stamina_balance_regen_cd: 1.0,
             stamina_balance_regen_speed: 1.0,
+            pd_exit_count: 2,
         }
     }
 }

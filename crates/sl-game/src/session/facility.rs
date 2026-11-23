@@ -83,6 +83,10 @@ impl Session {
         self.rooms.room_position(room)
     }
 
+    pub fn room_count(&self) -> usize {
+        self.rooms.room_count()
+    }
+
     pub fn room_has_light(&self, room: usize) -> bool {
         self.facility.has_light(room)
     }

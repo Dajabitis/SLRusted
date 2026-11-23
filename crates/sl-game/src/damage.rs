@@ -11,11 +11,11 @@ use sl_net::{ConnectionId, MirrorServer};
 use sl_proto::{ObjectTemplate, Templates};
 
 use crate::fpc::write_player_id;
-use crate::geometry::{add, multiply, scale, yaw_rotation};
+use crate::geometry::{add, multiply, scale, sub, yaw_rotation};
 use crate::objects::instantiate;
 use crate::roles::{is_human, role};
 use crate::spawnpoints::{HumanRoleData, RagdollPrefabData, base_role};
-use crate::waypoints::Waypoints;
+use crate::waypoints::{RelativePosition, Waypoints};
 
 pub const HITMARKER: &str = "Hitmarker+HitmarkerMessage";
 pub const DAMAGE_INDICATOR: &str =
@@ -26,11 +26,14 @@ const FIREARM_DAMAGE_HANDLER: u8 = 1;
 const WARHEAD_DAMAGE_HANDLER: u8 = 2;
 const UNIVERSAL_DAMAGE_HANDLER: u8 = 3;
 const SCP_DAMAGE_HANDLER: u8 = 4;
+const SCP096_DAMAGE_HANDLER: u8 = 5;
+const SCP049_DAMAGE_HANDLER: u8 = 6;
 const MICRO_HID_DAMAGE_HANDLER: u8 = 7;
 const EXPLOSION_DAMAGE_HANDLER: u8 = 9;
 const SCP018_DAMAGE_HANDLER: u8 = 10;
 const DISRUPTOR_DAMAGE_HANDLER: u8 = 11;
 const JAILBIRD_DAMAGE_HANDLER: u8 = 12;
+const SCP939_DAMAGE_HANDLER: u8 = 13;
 const CUSTOM_REASON_FIREARM_DAMAGE_HANDLER: u8 = 18;
 const SCP1509_DAMAGE_HANDLER: u8 = 20;
 /// `SpectatorSpawnReason.KilledByPlayer`.
@@ -60,6 +63,29 @@ pub mod disruptor_firing_state {
     pub const FIRING_SINGLE: u8 = 2;
 }
 
+/// `Scp049DamageHandler.AttackType`.
+pub mod scp049_attack {
+    pub const INSTAKILL: u8 = 0;
+    pub const CARDIAC_ARREST: u8 = 1;
+    pub const SCP049_2: u8 = 2;
+}
+
+/// `Scp096DamageHandler.AttackType`.
+pub mod scp096_attack {
+    pub const GATE_KILL: u8 = 0;
+    pub const SLAP_LEFT: u8 = 1;
+    pub const SLAP_RIGHT: u8 = 2;
+    pub const CHARGE: u8 = 3;
+}
+
+/// `Scp939DamageType`.
+pub mod scp939_damage {
+    pub const NONE: u8 = 0;
+    pub const CLAW: u8 = 14;
+    pub const LUNGE_TARGET: u8 = 15;
+    pub const LUNGE_SECONDARY: u8 = 16;
+}
+
 /// `MicroHidFiringMode`.
 pub mod micro_hid_firing_mode {
     pub const PRIMARY_FIRE: u8 = 0;
@@ -80,6 +106,7 @@ pub mod translation {
     pub const MICRO_HID: u8 = 12;
     pub const EXPLOSION: u8 = 14;
     pub const SCP173: u8 = 16;
+    pub const SCP096: u8 = 15;
     pub const BULLET_WOUNDS: u8 = 19;
     pub const HYPOTHERMIA: u8 = 23;
     pub const SCP127_BULLETS: u8 = 30;
@@ -133,6 +160,17 @@ pub enum Kind {
     Universal { translation: u8 },
     /// `ScpDamageHandler` with its `DeathTranslation.Id`.
     Scp { translation: u8 },
+    /// `Scp049DamageHandler` with its `AttackType`.
+    Scp049 { attack_type: u8 },
+    /// `Scp096DamageHandler` with its `AttackType` (the ragdoll velocity is set by the attack).
+    Scp096 { attack_type: u8 },
+    /// `Scp939DamageHandler` with its `Scp939DamageType` and, for `LungeSecondary`, the hit
+    /// position the ragdoll velocity is measured from (`_hitPos`, a `RelativePosition` on the
+    /// wire).
+    Scp939 {
+        damage_type: u8,
+        hit_position: RelativePosition,
+    },
     /// `ExplosionDamageHandler`.
     Explosion { force: [f32; 3], explosion_type: u8 },
     /// `FirearmDamageHandler`.
@@ -206,6 +244,42 @@ impl DamageHandler {
         }
     }
 
+    /// `new Scp049DamageHandler(hub, damage, attackType)`.
+    pub fn scp049(attacker: Attacker, damage: f32, attack_type: u8) -> Self {
+        Self {
+            attacker: Some(attacker),
+            damage,
+            kind: Kind::Scp049 { attack_type },
+        }
+    }
+
+    /// `new Scp096DamageHandler(role, damage, attackType)`.
+    pub fn scp096(attacker: Attacker, damage: f32, attack_type: u8) -> Self {
+        Self {
+            attacker: Some(attacker),
+            damage,
+            kind: Kind::Scp096 { attack_type },
+        }
+    }
+
+    /// `new Scp939DamageHandler(role, damage, type)`. The hit position is only carried by
+    /// `LungeSecondary` (`_hitPos = new RelativePosition(scp939.FpcModule.Position)`).
+    pub fn scp939(
+        attacker: Attacker,
+        damage: f32,
+        damage_type: u8,
+        hit_position: RelativePosition,
+    ) -> Self {
+        Self {
+            attacker: Some(attacker),
+            damage,
+            kind: Kind::Scp939 {
+                damage_type,
+                hit_position,
+            },
+        }
+    }
+
     /// `new UniversalDamageHandler(damage, translation)`.
     pub fn universal(damage: f32, translation: u8) -> Self {
         Self {
@@ -251,14 +325,80 @@ impl DamageHandler {
             Some(attacker) => {
                 w.write_u8(KILLED_BY_PLAYER)
                     .write_u32(attacker.net_id)
-                    .write_string(Some(&attacker.nickname))
-                    .write_i8(attacker.role);
+                    .write_string(Some(&attacker.nickname));
+                // `Scp049DamageHandler.WriteDeathScreen` names SCP-049 for a zombie's kill too.
+                let role = if matches!(self.kind, Kind::Scp049 { .. }) {
+                    role::SCP_049
+                } else {
+                    attacker.role
+                };
+                w.write_i8(role);
             }
             None => {
                 w.write_u8(SPAWN_REASON_OTHER).write_u32(0);
                 self.write_handler(w, velocity);
             }
         }
+    }
+
+    /// `Scp939DamageHandler.ProcessRagdoll`: LungeSecondary throws the ragdoll away from the hit
+    /// position (y 3.5, normalized to 5.5). LungeTarget uses the lunge death animation (not
+    /// ported); the claw keeps the base velocity.
+    pub fn scp939_velocity(
+        &self,
+        ragdoll_position: [f32; 3],
+        waypoints: &Waypoints,
+    ) -> Option<[f32; 3]> {
+        let Kind::Scp939 {
+            damage_type,
+            hit_position,
+        } = self.kind
+        else {
+            return None;
+        };
+        if damage_type != scp939_damage::LUNGE_SECONDARY {
+            return None;
+        }
+        let mut v = sub(ragdoll_position, waypoints.world(&hit_position));
+        v[1] = 3.5;
+        Some(scale(crate::geometry::normalized(v), 5.5))
+    }
+
+    /// `Scp096DamageHandler.ApplyDamage` sets the ragdoll's start velocity by attack type.
+    /// `attacker_forward`/`attacker_right` are the attacker's camera directions.
+    pub fn scp096_velocity(
+        &self,
+        victim_position: [f32; 3],
+        attacker_position: [f32; 3],
+        attacker_forward: [f32; 3],
+        attacker_right: [f32; 3],
+        random: f32,
+    ) -> Option<[f32; 3]> {
+        let Kind::Scp096 { attack_type } = self.kind else {
+            return None;
+        };
+        let normalized = crate::geometry::normalized(sub(victim_position, attacker_position));
+        Some(match attack_type {
+            scp096_attack::CHARGE => {
+                let mut v = scale(normalized, 8.0);
+                v[1] = 3.5;
+                v
+            }
+            scp096_attack::SLAP_LEFT | scp096_attack::SLAP_RIGHT => {
+                let mut right = attacker_right;
+                if attack_type == scp096_attack::SLAP_LEFT {
+                    right = scale(right, -1.0);
+                }
+                let v = add(add(right, attacker_forward), [0.0, 1.0, 0.0]);
+                scale(v, (random + 1.5) * 3.0)
+            }
+            scp096_attack::GATE_KILL => {
+                let mut v = scale(normalized, 2.0);
+                v[1] = -10.0;
+                v
+            }
+            _ => return None,
+        })
     }
 
     /// `WriteDamageHandler`: the id, then `StandardDamageHandler` (the victim's velocity in
@@ -270,6 +410,8 @@ impl DamageHandler {
             Kind::Warhead => WARHEAD_DAMAGE_HANDLER,
             Kind::Universal { .. } => UNIVERSAL_DAMAGE_HANDLER,
             Kind::Scp { .. } => SCP_DAMAGE_HANDLER,
+            Kind::Scp096 { .. } => SCP096_DAMAGE_HANDLER,
+            Kind::Scp049 { .. } => SCP049_DAMAGE_HANDLER,
             Kind::Firearm { .. } => FIREARM_DAMAGE_HANDLER,
             Kind::CustomReasonFirearm { .. } => CUSTOM_REASON_FIREARM_DAMAGE_HANDLER,
             Kind::MicroHid { .. } => MICRO_HID_DAMAGE_HANDLER,
@@ -277,6 +419,7 @@ impl DamageHandler {
             Kind::Scp018 { .. } => SCP018_DAMAGE_HANDLER,
             Kind::Disruptor { .. } => DISRUPTOR_DAMAGE_HANDLER,
             Kind::Jailbird { .. } => JAILBIRD_DAMAGE_HANDLER,
+            Kind::Scp939 { .. } => SCP939_DAMAGE_HANDLER,
             Kind::Scp1509 { .. } => SCP1509_DAMAGE_HANDLER,
         });
         if let Kind::CustomReasonFirearm { translation, .. } = self.kind {
@@ -329,6 +472,27 @@ impl DamageHandler {
             | Kind::Scp1509 { .. } => {}
             Kind::Scp { translation } | Kind::Universal { translation } => {
                 w.write_u8(*translation);
+            }
+            // Scp049DamageHandler.WriteAdditionalData: no translation, just the attack type.
+            Kind::Scp049 { attack_type } => {
+                w.write_u8(*attack_type);
+            }
+            // Scp096DamageHandler does not override WriteAdditionalData: the base
+            // ScpDamageHandler writes its translation id (0 for the attack constructors);
+            // the attack type is not serialized.
+            Kind::Scp096 { .. } => {
+                w.write_u8(0);
+            }
+            // Scp939DamageHandler.WriteAdditionalData: the damage type, and the hit position
+            // (a RelativePosition) for LungeSecondary.
+            Kind::Scp939 {
+                damage_type,
+                hit_position,
+            } => {
+                w.write_u8(*damage_type);
+                if *damage_type == scp939_damage::LUNGE_SECONDARY {
+                    hit_position.write(w);
+                }
             }
             Kind::MicroHid {
                 firing_mode,
@@ -754,6 +918,20 @@ pub fn apply_damage(
         }
     }
 
+    // Scp939DamageHandler.ProcessDamage: the claw penetrates human body armor at 75%.
+    if let Kind::Scp939 {
+        damage_type: scp939_damage::CLAW,
+        ..
+    } = handler.kind
+        && is_human(victim.role)
+        && handler.damage > 0.0
+        && let Some(efficacy) = victim.armor_efficacy(Hitbox::Body)
+    {
+        let shielded = stats.hume_shield.clamp(0.0, handler.damage);
+        let base = (handler.damage - shielded).max(0.0);
+        handler.damage = armored(efficacy, base, 75) + shielded;
+    }
+
     // Scp1509DamageHandler.ApplyDamage: zombie/flamingo 2x before base.ApplyDamage.
     if matches!(handler.kind, Kind::Scp1509 { .. })
         && matches!(
@@ -860,6 +1038,25 @@ pub struct DeadPlayer {
     pub velocity: [f32; 3],
 }
 
+/// A spawned ragdoll's `RagdollData`, as the server keeps it for the abilities that read corpses
+/// (`Scp049ResurrectAbility`, `ZombieConsumeAbility`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RagdollRecord {
+    pub net_id: u32,
+    /// `Info.OwnerHub`'s connection; `None` once the player left.
+    pub owner: Option<ConnectionId>,
+    pub owner_player_id: i32,
+    pub role: i8,
+    pub position: [f32; 3],
+    pub creation_time: f64,
+    /// `Info.Handler is AttackerDamageHandler`.
+    pub attacker_handler: bool,
+    /// The owner died as a zombie (`Scp049ResurrectAbility.DeadZombies`).
+    pub dead_zombie: bool,
+    /// A zombie consumed this corpse (`ZombieConsumeAbility.ConsumedRagdolls`).
+    pub consumed: bool,
+}
+
 /// Ragdoll prefabs by role.
 #[derive(Default)]
 pub struct Ragdolls {
@@ -918,9 +1115,7 @@ impl Ragdolls {
         relative.write(&mut w);
         // LowPrecisionQuaternion of the rotation relative to the waypoint (identity for
         // NetIdWaypoints).
-        for c in rotation {
-            w.write_i8((c * 127.0) as i8);
-        }
+        crate::geometry::write_low_precision_quaternion(&mut w, rotation);
         w.write_vector3(data.local_scale)
             .write_f64(now)
             .write_u16(serial);
@@ -989,6 +1184,94 @@ mod tests {
         let mut w = NetworkWriter::new();
         write_hitmarker(&mut w, 1.0);
         assert_eq!(w.as_bytes(), &[100, 1, 1, 0, 0, 0]);
+    }
+
+    #[test]
+    fn scp939_lunge_secondary_writes_the_hit_position_as_a_relative_position() {
+        // Scp939DamageHandler.WriteAdditionalData: the type byte, then _hitPos as a
+        // RelativePosition (waypoint + 3 x i16), NOT a Vector3. A 12-byte Vector3 here
+        // desyncs every reader of the ragdoll (BasicRagdoll.Start -> ReadRagdollData).
+        let handler = DamageHandler::scp939(
+            Attacker {
+                net_id: 9,
+                player_id: 2,
+                nickname: "dog".into(),
+                role: role::SCP_939,
+            },
+            30.0,
+            scp939_damage::LUNGE_SECONDARY,
+            RelativePosition {
+                waypoint: 32,
+                x: 256,
+                y: 512,
+                z: -128,
+                out_of_range: false,
+            },
+        );
+        let mut w = NetworkWriter::new();
+        handler.write_handler(&mut w, [0.0; 3]);
+        // Id 13, velocity (3 x i16 = 0), attacker id 2, type 16, waypoint 32, x/y/z.
+        assert_eq!(
+            w.as_bytes(),
+            &[13, 0, 0, 0, 0, 0, 0, 2, 16, 32, 0, 1, 0, 2, 128, 255]
+        );
+        // The client reads it back exactly (ReadRagdollData's ReadAdditionalData path).
+        let mut r = mirror_proto::NetworkReader::new(w.as_bytes());
+        assert_eq!(r.read_u8().unwrap(), SCP939_DAMAGE_HANDLER);
+        r.read_i16().unwrap();
+        r.read_i16().unwrap();
+        r.read_i16().unwrap();
+        assert_eq!(crate::fpc::read_player_id(&mut r).unwrap(), 2);
+        assert_eq!(r.read_u8().unwrap(), scp939_damage::LUNGE_SECONDARY);
+        let hit = RelativePosition::read(&mut r).unwrap();
+        assert_eq!(hit.waypoint, 32);
+        assert_eq!((hit.x, hit.y, hit.z), (256, 512, -128));
+        assert_eq!(
+            r.remaining(),
+            0,
+            "no unread bytes: the ragdoll reader stays aligned"
+        );
+        // The claw and the lunge target carry no hit position.
+        for damage_type in [scp939_damage::CLAW, scp939_damage::LUNGE_TARGET] {
+            let handler = DamageHandler::scp939(
+                Attacker {
+                    net_id: 9,
+                    player_id: 2,
+                    nickname: "dog".into(),
+                    role: role::SCP_939,
+                },
+                40.0,
+                damage_type,
+                RelativePosition::NONE,
+            );
+            let mut w = NetworkWriter::new();
+            handler.write_handler(&mut w, [0.0; 3]);
+            assert_eq!(w.as_bytes(), &[13, 0, 0, 0, 0, 0, 0, 2, damage_type]);
+        }
+    }
+
+    #[test]
+    fn scp939_lunge_secondary_velocity_points_away_from_the_hit() {
+        let waypoints = Waypoints::from_net_ids(vec![(100, [10.0, 0.0, 0.0])]);
+        let handler = DamageHandler::scp939(
+            Attacker {
+                net_id: 9,
+                player_id: 2,
+                nickname: "dog".into(),
+                role: role::SCP_939,
+            },
+            30.0,
+            scp939_damage::LUNGE_SECONDARY,
+            waypoints.relative([10.0, 0.0, 0.0]),
+        );
+        // The ragdoll at (10, 0, 5): away from the hit on +z, y forced to 3.5, length 5.5.
+        let v = handler
+            .scp939_velocity([10.0, 0.0, 5.0], &waypoints)
+            .expect("secondary velocity");
+        assert!(v[0].abs() < 1e-4);
+        assert!((v[1] - 3.5 / (3.5f32.hypot(5.0)) * 5.5).abs() < 1e-3);
+        assert!(v[2] > 0.0);
+        assert!((crate::geometry::length(v) - 5.5).abs() < 1e-3);
     }
 
     #[test]

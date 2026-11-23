@@ -157,6 +157,13 @@ impl TeslaGates {
         self.gates.iter().map(|(id, g)| (*id, g.position))
     }
 
+    /// The gate's idle radius (`TeslaGate.IsInIdleRange`), for the tantrum destruction.
+    pub fn idle_radius(&self, id: u32) -> Option<f32> {
+        self.index
+            .get(&id)
+            .map(|&i| self.gates[i].1.config.idle_radius)
+    }
+
     /// `Scp2176Projectile.ServerOverloadTesla`: sets `InactiveTime = (InactiveTime > 0 ? 0.1 :
     /// lockdown_duration - 1.0)`, emits `RpcInstantBurst`, and clears `ServerSideIdle(false)`.
     pub fn overload_2176(

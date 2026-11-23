@@ -65,7 +65,9 @@ pub fn class_changed(health: f32, hume_shield: Option<f32>, admin_flags: u8) -> 
         },
         // HumeShieldStat: without a hume shield the max is float.MinValue; with one, the shield
         // starts full (DynamicHumeShieldController.SpawnObject) and the max follows HsMax. The
-        // max is written as a float.
+        // max is written as a float. `float.MinValue` is only for roles that are not
+        // `IHumeShieldedRole`: the client treats it as "no override" and recomputes the max from
+        // its own prefab, so a shielded role must send its real HsMax here.
         StatValues {
             sync_id: 4,
             mode: SyncMode::PrivateAndSpectators,
@@ -80,6 +82,17 @@ pub fn class_changed(health: f32, hume_shield: Option<f32>, admin_flags: u8) -> 
             max: vec![255],
         },
     ]
+}
+
+/// `HumeShieldStat.ClassChanged`: the `float.MinValue` sentinel is written only for roles that are
+/// not `IHumeShieldedRole`. A role with a hume shield controller must always report a real max, so
+/// a shielded role whose curve could not be evaluated reports 0 instead of the sentinel.
+pub fn hume_shield_max(shielded: bool, computed: Option<f32>) -> Option<f32> {
+    if shielded {
+        Some(computed.unwrap_or(0.0))
+    } else {
+        None
+    }
 }
 
 /// `SyncedStatBase.CanReceive` for a remote receiver.
@@ -116,6 +129,24 @@ pub fn write_stat(w: &mut NetworkWriter, net_id: u32, stat: &StatValues, max: bo
 mod tests {
     use super::*;
     use crate::roles::role;
+
+    #[test]
+    fn hume_shield_max_never_sends_the_sentinel_to_a_shielded_role() {
+        // `HumeShieldStat.ClassChanged`: float.MinValue only for roles without
+        // `IHumeShieldedRole`. This is the forced-role SCP-939 report: a shielded role whose
+        // curve was not evaluated (the old raw-m_Curve roles.json) must report 0, not the
+        // sentinel.
+        assert_eq!(hume_shield_max(false, None), None);
+        assert_eq!(hume_shield_max(true, None), Some(0.0));
+        assert_eq!(hume_shield_max(true, Some(350.0)), Some(350.0));
+        // The sentinel path itself still exists for unshielded roles, exactly as the original.
+        let stats = class_changed(100.0, hume_shield_max(false, None), 0);
+        assert_eq!(stats[4].max, f32::MIN.to_le_bytes().to_vec());
+        // A shielded role never encodes it.
+        let stats = class_changed(2500.0, hume_shield_max(true, None), 0);
+        assert_eq!(stats[4].max, 0.0f32.to_le_bytes().to_vec());
+        assert_ne!(stats[4].max, f32::MIN.to_le_bytes().to_vec());
+    }
 
     #[test]
     fn class_d_health() {

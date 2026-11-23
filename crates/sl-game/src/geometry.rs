@@ -1,6 +1,8 @@
 //! Vector math in Unity's conventions (left-handed, y up; yaw about y, positive pitch looks up),
 //! for the checks the server makes about where players look.
 
+use mirror_proto::{NetworkReader, NetworkWriter, ReadError};
+
 pub type Vec3 = [f32; 3];
 
 pub fn add(a: Vec3, b: Vec3) -> Vec3 {
@@ -65,6 +67,19 @@ pub fn normalize_quaternion(q: [f32; 4]) -> [f32; 4] {
         [0.0, 0.0, 0.0, 1.0]
     } else {
         q.map(|c| c / m)
+    }
+}
+
+/// `LowPrecisionQuaternion.Value`: four signed bytes over 127, normalized.
+pub fn read_low_precision_quaternion(r: &mut NetworkReader) -> Result<[f32; 4], ReadError> {
+    let q = [r.read_i8()?, r.read_i8()?, r.read_i8()?, r.read_i8()?].map(|c| c as f32 / 127.0);
+    Ok(normalize_quaternion(q))
+}
+
+/// `LowPrecisionQuaternion`'s constructor: each component times 127, truncated to a signed byte.
+pub fn write_low_precision_quaternion(w: &mut NetworkWriter, q: [f32; 4]) {
+    for c in q {
+        w.write_i8((c * 127.0) as i8);
     }
 }
 

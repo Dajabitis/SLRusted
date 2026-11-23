@@ -185,6 +185,31 @@ impl ModelHitboxes {
             rotate(inverse, dir),
         )
     }
+
+    /// `Physics.OverlapSphere` against the model's hitboxes: the indices of the hitboxes the
+    /// sphere overlaps, for a player whose capsule is centered at `center` and who looks `yaw`.
+    pub fn overlap_sphere(&self, center: Vec3, yaw: f32, sphere: Vec3, radius: f32) -> Vec<u8> {
+        let body = yaw_rotation(yaw);
+        let root_position = add(center, rotate(body, self.local_position));
+        let inverse = conjugate(multiply(self.local_rotation, body));
+        let local = rotate(inverse, sub(sphere, root_position));
+        let mut out: Vec<u8> = self
+            .colliders
+            .iter()
+            .filter(|c| {
+                sl_physics::data::sphere_overlaps_primitive(
+                    &c.shape,
+                    &Affine::from_rows(&c.matrix),
+                    local,
+                    radius,
+                )
+            })
+            .filter_map(|c| u8::try_from(c.hitbox).ok())
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
 }
 
 #[cfg(test)]

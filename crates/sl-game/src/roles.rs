@@ -277,6 +277,7 @@ pub(crate) fn sync_horizontal(yaw: f32) -> u16 {
 /// `RoleSyncInfo.Write` for `target` as `receiver` sees it: the role the receiver is told
 /// (`visible_role`), then the spawn data of the target's own role (`RoleSyncInfo` keeps the
 /// role object of the target even when the role it writes is obfuscated).
+/// `zombie` is `ZombieRole`'s `_syncMaxHealth` / `_showConfirmationBox` when the target is one.
 pub fn write_role_sync(
     w: &mut NetworkWriter,
     target_net_id: u32,
@@ -284,6 +285,7 @@ pub fn write_role_sync(
     receiver_is_target: bool,
     receiver_has_gameplay_data: bool,
     waypoints: &Waypoints,
+    zombie: Option<(u16, bool)>,
 ) {
     w.write_u32(target_net_id).write_i8(visible_role(
         r.role,
@@ -295,6 +297,11 @@ pub fn write_role_sync(
             // HumanRole: Foundation Forces carry a unit name id.
             if uses_unit_names(r.role) {
                 w.write_u8(r.unit_name_id);
+            }
+            // ZombieRole.WritePublicSpawnData prepends its two fields to the FPC spawn data.
+            if r.role == role::SCP_049_2 {
+                let (max, confirm) = zombie.unwrap_or((0, false));
+                w.write_u16(max).write_bool(confirm);
             }
             // FpcStandardRoleBase.WritePublicSpawnData. The horizontal angle is relative to
             // the written waypoint (`FpcMouseLook.GetSyncValues`).
@@ -313,13 +320,14 @@ pub fn write_role_sync(
 }
 
 /// `RoleSyncInfoPack.WritePlayers`: every player's role as the receiver sees it, `AllHubs`
-/// order.
+/// order. `zombie_health` carries `ZombieRole._syncMaxHealth` / `_showConfirmationBox` by net id.
 pub fn write_role_pack(
     w: &mut NetworkWriter,
     players: &[(u32, PlayerRole)],
     receiver_net_id: u32,
     receiver_has_gameplay_data: bool,
     waypoints: &Waypoints,
+    zombie_health: &HashMap<u32, (u16, bool)>,
 ) {
     w.write_u16(players.len() as u16);
     for (net_id, r) in players {
@@ -330,6 +338,7 @@ pub fn write_role_pack(
             *net_id == receiver_net_id,
             receiver_has_gameplay_data,
             waypoints,
+            zombie_health.get(net_id).copied(),
         );
     }
 }
@@ -558,6 +567,7 @@ mod tests {
             false,
             false,
             &w,
+            None,
         );
         assert_eq!(
             out.as_bytes(),
@@ -574,6 +584,7 @@ mod tests {
             true,
             false,
             &w,
+            None,
         );
         assert_eq!(spectator.as_bytes(), &[7, 0, 0, 0, 2, 0]);
     }
@@ -610,14 +621,14 @@ mod tests {
         };
         // `OverwatchRole` writes no public spawn data: only the obfuscated role follows.
         let mut to_others = NetworkWriter::new();
-        write_role_sync(&mut to_others, 9, &overwatch, false, false, &w);
+        write_role_sync(&mut to_others, 9, &overwatch, false, false, &w, None);
         assert_eq!(to_others.as_bytes(), &[9, 0, 0, 0, 2]);
         let mut to_privileged = NetworkWriter::new();
-        write_role_sync(&mut to_privileged, 9, &overwatch, false, true, &w);
+        write_role_sync(&mut to_privileged, 9, &overwatch, false, true, &w, None);
         assert_eq!(to_privileged.as_bytes(), &[9, 0, 0, 0, 21]);
         // The owner is told its role and gets the private spawn data (no death screen).
         let mut to_owner = NetworkWriter::new();
-        write_role_sync(&mut to_owner, 9, &overwatch, true, false, &w);
+        write_role_sync(&mut to_owner, 9, &overwatch, true, false, &w, None);
         assert_eq!(to_owner.as_bytes(), &[9, 0, 0, 0, 21, 0]);
 
         let mut pack = NetworkWriter::new();
@@ -636,10 +647,18 @@ mod tests {
             10,
             false,
             &w,
+            &HashMap::new(),
         );
         assert_eq!(pack.as_bytes()[..7], [2, 0, 9, 0, 0, 0, 2]);
         let mut privileged_pack = NetworkWriter::new();
-        write_role_pack(&mut privileged_pack, &[(9, overwatch)], 10, true, &w);
+        write_role_pack(
+            &mut privileged_pack,
+            &[(9, overwatch)],
+            10,
+            true,
+            &w,
+            &HashMap::new(),
+        );
         assert_eq!(privileged_pack.as_bytes(), &[1, 0, 9, 0, 0, 0, 21]);
     }
 }

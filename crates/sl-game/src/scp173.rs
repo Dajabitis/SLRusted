@@ -18,6 +18,7 @@ use crate::geometry::{
     Bounds, Camera, Vec3, add, angle_2d, dot, length, move_towards, normalize_quaternion,
     normalized, ray_capsule, rotate, scale, sub,
 };
+use crate::roles::role;
 use crate::spawnpoints::{HumanRoleData, base_role};
 use crate::subroutines::AbilityCooldown;
 use crate::waypoints::Waypoints;
@@ -68,6 +69,12 @@ const HITBOX_MARGIN: f32 = 0.15;
 const RECHARGE_TIME: f64 = 40.0;
 const STARE_LIMIT: f32 = 10.0;
 const MINIMAL_TIME: f32 = 1.0;
+/// `Scp173TantrumAbility`.
+const TANTRUM_COOLDOWN: f64 = 30.0;
+const TANTRUM_RAY_DISTANCE: f32 = 3.0;
+const TANTRUM_HEIGHT: f32 = 1.25;
+const STAINED_KILL_REWARD: f32 = 400.0;
+const STAINED_KILL_REWARD_REDUCED: f32 = 100.0;
 
 /// `Scp173MovementModule` teleport checks.
 const RAYCAST_FLOOR_HEIGHT: f32 = 3.6;
@@ -257,6 +264,8 @@ pub enum Action {
     Kill(ConnectionId),
     /// `Hitmarker.SendHitmarkerDirectly(owner, 1)`.
     Hitmarker,
+    /// `Scp173TantrumAbility`: spawn a TantrumEnvironmentalHazard at the ground point + 1.25.
+    Tantrum(Vec3),
 }
 
 /// The server-side state of one SCP-173.
@@ -272,6 +281,8 @@ pub struct Scp173 {
     disable_time: f32,
     breakneck_cooldown: AbilityCooldown,
     cmd_data: u8,
+    /// `Scp173TantrumAbility.Cooldown`.
+    tantrum_cooldown: AbilityCooldown,
 }
 
 impl Scp173 {
@@ -289,6 +300,7 @@ impl Scp173 {
             disable_time: 0.0,
             breakneck_cooldown,
             cmd_data: 0,
+            tantrum_cooldown: AbilityCooldown::default(),
         }
     }
 
@@ -579,8 +591,64 @@ impl Scp173 {
             } else if self.breakneck_cooldown.is_ready(now) {
                 self.set_breakneck(p, true, now, &mut out);
             }
+        } else if index == p.tantrum {
+            self.on_tantrum(p, ctx, me, &mut out);
         }
         Ok(out)
+    }
+
+    /// `Scp173TantrumAbility.ServerProcessCmd`: not observed, no blink sustain, ground within
+    /// 3 m; the tantrum spawns at the ground point + 1.25.
+    fn on_tantrum(&mut self, p: &Scp173Params, ctx: &Context, me: &Me, out: &mut Vec<Action>) {
+        let now = ctx.now;
+        if !self.tantrum_cooldown.is_ready(now)
+            || self.remaining_sustain_percent(now) > 0.0
+            || self.is_observed()
+        {
+            return;
+        }
+        // Physics.Raycast(position, down, 3, _tantrumMask). The mask is the player collision
+        // mask (the floor); without a collision world the ground is the feet height.
+        let ground = match ctx.collisions {
+            Some(c) => c
+                .world
+                .raycast(
+                    me.position,
+                    [0.0, -1.0, 0.0],
+                    TANTRUM_RAY_DISTANCE,
+                    c.teleport,
+                )
+                .map(|h| h.point),
+            None => Some([
+                me.position[0],
+                me.position[1] - p.height / 2.0,
+                me.position[2],
+            ]),
+        };
+        let Some(ground) = ground else {
+            return;
+        };
+        self.tantrum_cooldown.trigger(TANTRUM_COOLDOWN, now);
+        let mut w = NetworkWriter::new();
+        self.tantrum_cooldown.write(&mut w);
+        out.push(Action::Rpc {
+            index: p.tantrum,
+            payload: w.into_bytes(),
+            to: Recipients::All,
+        });
+        out.push(Action::Tantrum(add(ground, [0.0, TANTRUM_HEIGHT, 0.0])));
+    }
+
+    /// `Scp173TantrumAbility.CheckDeath`: a Stained victim killed by this SCP-173 rewards it.
+    pub fn stained_kill_reward(&self, victim_role: i8) -> f32 {
+        if matches!(
+            victim_role,
+            role::FLAMINGO | role::ALPHA_FLAMINGO | role::NTF_FLAMINGO | role::CHAOS_FLAMINGO
+        ) {
+            STAINED_KILL_REWARD_REDUCED
+        } else {
+            STAINED_KILL_REWARD
+        }
     }
 
     fn on_teleport(
@@ -770,8 +838,7 @@ impl Scp173 {
         };
         let target_claim = waypoints.world(&crate::waypoints::RelativePosition::read(r)?);
         let owner_claim = waypoints.world(&crate::waypoints::RelativePosition::read(r)?);
-        let q = [r.read_i8()?, r.read_i8()?, r.read_i8()?, r.read_i8()?].map(|c| c as f32 / 127.0);
-        let rotation = normalize_quaternion(q);
+        let rotation = crate::geometry::read_low_precision_quaternion(r)?;
         // The positions both sides claim, within what the server has seen of them recently.
         let target_position = target.recent.closest_point(target_claim);
         let owner_position = me.recent.closest_point(owner_claim);

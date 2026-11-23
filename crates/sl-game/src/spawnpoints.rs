@@ -66,6 +66,9 @@ pub struct HumanRoleData {
     /// `HumanRole._roleColor` (`PlayerRoleBase.RoleColor`), RGBA floats.
     #[serde(default)]
     pub role_color: Option<[f32; 4]>,
+    /// `Scp096CharacterModel.Head` in the model root's space (the face point).
+    #[serde(default)]
+    pub head_point: Option<[f32; 3]>,
 }
 
 /// A `FirstPersonMovementModule` and its `CharacterControllerSettingsPreset`.
@@ -104,6 +107,9 @@ pub struct MovementData {
     /// The model's hitbox colliders.
     #[serde(default)]
     pub model: Option<crate::hitboxes::ModelData>,
+    /// `Scp106MovementModule._stalkSpeed`: the speed while submerged.
+    #[serde(default)]
+    pub stalk_speed: Option<f32>,
 }
 
 fn default_radius() -> f32 {
@@ -486,6 +492,7 @@ pub struct RoleSpawnpoints {
     stats: HashMap<i32, RoleStats>,
     shields: HashMap<i32, HumeShieldData>,
     models: HashMap<i32, std::sync::Arc<crate::hitboxes::ModelHitboxes>>,
+    heads: HashMap<i32, [f32; 3]>,
 }
 
 impl RoleSpawnpoints {
@@ -495,6 +502,7 @@ impl RoleSpawnpoints {
         let mut stats = HashMap::new();
         let mut models = HashMap::new();
         let mut shields = HashMap::new();
+        let mut heads = HashMap::new();
         for r in roles.iter().filter(|r| {
             r.active && !r.object.contains("Halloween") && !r.object.contains("Christmas")
         }) {
@@ -553,6 +561,9 @@ impl RoleSpawnpoints {
             if let Some(h) = &r.spawnpoint_handler {
                 handlers.insert(r.role, SpawnpointHandler::new(h, facility, rng));
             }
+            if let Some(head) = r.head_point {
+                heads.insert(r.role, head);
+            }
         }
         Self {
             handlers,
@@ -560,6 +571,7 @@ impl RoleSpawnpoints {
             stats,
             shields,
             models,
+            heads,
         }
     }
 
@@ -568,14 +580,34 @@ impl RoleSpawnpoints {
         self.models.get(&role).map(|m| m.as_ref())
     }
 
+    /// `Scp096CharacterModel.Head` in the model root's space, when extracted.
+    pub fn head_point(&self, role: i32) -> Option<[f32; 3]> {
+        self.heads.get(&role).copied()
+    }
+
     /// `IHealthbarRole.MaxHealth` and the hume shield of a role; `None` for roles without a
     /// health bar (spectators...).
     pub fn stats(&self, role: i32) -> Option<RoleStats> {
         self.stats.get(&role).copied()
     }
 
+    /// Test hook: lets a test remove the precomputed shield of a role. Not used by the game.
+    #[doc(hidden)]
+    pub fn stats_mut(&mut self, role: i32) -> Option<&mut RoleStats> {
+        self.stats.get_mut(&role)
+    }
+
     pub(crate) fn shield(&self, role: i8) -> Option<&HumeShieldData> {
         self.shields.get(&i32::from(role))
+    }
+
+    /// Drops a role's hume-shield curve so the "controller without a curve" state can be
+    /// reproduced in tests (the old raw-`m_Curve` roles.json produced it).
+    #[doc(hidden)]
+    pub fn clear_hume_curve(&mut self, role: i8) {
+        if let Some(s) = self.shields.get_mut(&i32::from(role)) {
+            s.curve = None;
+        }
     }
 
     pub fn team(&self, role: i32) -> Option<i32> {

@@ -151,6 +151,12 @@ pub struct DoorData {
     /// The door's animation timing and panel travel (BasicDoor and its kin).
     #[serde(default)]
     pub animation: Option<DoorAnimation>,
+    /// `IScp106PassableDoor`: SCP-106 may pass through this door's colliders.
+    #[serde(default)]
+    pub scp106_passable: bool,
+    /// `BreakableDoor._restrict106WhileLocked`: passable only while unlocked or open.
+    #[serde(default)]
+    pub scp106_restrict_locked: bool,
 }
 
 /// The interactable an `InteractableCollider` belongs to.

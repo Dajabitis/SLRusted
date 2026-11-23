@@ -58,10 +58,18 @@ pub(crate) enum Effect {
     Blindness,
     SeveredEyes,
     Hypothermia,
+    /// `CardiacArrest`: SCP-049's attack, 8 damage per tick until cured or expired.
+    CardiacArrest,
+    /// `Stained`: SCP-173's tantrum, x0.8 speed and no sprinting.
+    Stained,
+    /// `Corroding`: SCP-106's attack, 2.1 damage per tick from the stored attacker.
+    Corroding,
+    /// `AmnesiaVision`: SCP-939's amnestic cloud, a vision overlay (no server-side modifier).
+    AmnesiaVision,
 }
 
 /// `PlayerEffectsController.AllEffects`, the order `TryGetEffect` searches.
-pub(crate) const ALL: [Effect; 30] = [
+pub(crate) const ALL: [Effect; 34] = [
     Effect::Invigorated,
     Effect::Burned,
     Effect::Concussed,
@@ -92,6 +100,10 @@ pub(crate) const ALL: [Effect; 30] = [
     Effect::Blindness,
     Effect::SeveredEyes,
     Effect::Hypothermia,
+    Effect::CardiacArrest,
+    Effect::Stained,
+    Effect::Corroding,
+    Effect::AmnesiaVision,
 ];
 
 /// `Bleeding.maxDamage`, the `damagePerTick` a freshly enabled effect starts from.
@@ -133,6 +145,10 @@ impl Effect {
             Self::Blindness => "Blindness",
             Self::SeveredEyes => "SeveredEyes",
             Self::Hypothermia => "Hypothermia",
+            Self::CardiacArrest => "CardiacArrest",
+            Self::Stained => "Stained",
+            Self::Corroding => "Corroding",
+            Self::AmnesiaVision => "AmnesiaVision",
         }
     }
 
@@ -168,6 +184,10 @@ impl Effect {
             Self::Blindness => "CustomPlayerEffects.Blindness",
             Self::SeveredEyes => "CustomPlayerEffects.SeveredEyes",
             Self::Hypothermia => crate::scp244::HYPOTHERMIA,
+            Self::CardiacArrest => "CustomPlayerEffects.CardiacArrest",
+            Self::Stained => "CustomPlayerEffects.Stained",
+            Self::Corroding => "CustomPlayerEffects.Corroding",
+            Self::AmnesiaVision => "CustomPlayerEffects.AmnesiaVision",
         }
     }
 
@@ -201,6 +221,15 @@ impl Effect {
                 modifiers.sprinting_disabled = true;
             }
             Self::Invigorated | Self::Scp207 => modifiers.stamina_usage_multiplier = 0.0,
+            // CardiacArrest.StaminaUsageMultiplier; sprinting stays allowed.
+            Self::CardiacArrest => modifiers.stamina_usage_multiplier = 3.0,
+            // Corroding.StaminaRegenMultiplier = 0.
+            Self::Corroding => modifiers.stamina_regen_multiplier = 0.0,
+            // Stained: x0.8 speed, sprinting disabled.
+            Self::Stained => {
+                modifiers.movement_speed_multiplier = 0.8;
+                modifiers.sprinting_disabled = true;
+            }
             _ => {}
         }
         modifiers
@@ -238,6 +267,8 @@ impl Effect {
             Self::Burned => matches!(item, item::MEDKIT | item::SCP500),
             Self::Concussed => matches!(item, item::SCP500 | item::ADRENALINE | item::PAINKILLERS),
             Self::Deafened | Self::Scp1853 | Self::Poisoned => item == item::SCP500,
+            // CardiacArrest.IsHealable: SCP-500 and Adrenaline.
+            Self::CardiacArrest => matches!(item, item::SCP500 | item::ADRENALINE),
             // CokeBase.IsHealable: SCP-500's UseMedicalItem disables both colas.
             Self::Scp207 | Self::AntiScp207 => item == item::SCP500,
             Self::Bleeding => item == item::MEDKIT,
@@ -313,7 +344,12 @@ impl Effects {
             return;
         }
         let expires = self.expires.entry((conn, effect)).or_insert(now);
+        let was_off = *expires <= now;
         *expires = expires.max(now) + f64::from(duration);
+        if was_off {
+            // TickingEffectBase.Enabled: a fresh enable restarts the tick timer.
+            self.restart_ticks(conn, effect, now, players);
+        }
         if effect == Effect::Bleeding {
             self.bleed_damage.insert(conn, BLEED_MAX_DAMAGE);
         }
@@ -475,6 +511,8 @@ impl Effects {
             Effect::PocketCorroding,
             Effect::Invigorated,
             Effect::Scp207,
+            Effect::CardiacArrest,
+            Effect::Stained,
         ] {
             if self.active(conn, effect, now) {
                 let rainbow =

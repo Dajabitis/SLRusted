@@ -246,7 +246,7 @@ impl Layers {
 }
 
 /// The closest point of segment `a b` to `p`.
-fn closest_on_segment(p: Vec3, a: Vec3, b: Vec3) -> Vec3 {
+pub(crate) fn closest_on_segment(p: Vec3, a: Vec3, b: Vec3) -> Vec3 {
     let ab = sub(b, a);
     let len2 = dot(ab, ab);
     if len2 <= 0.0 {

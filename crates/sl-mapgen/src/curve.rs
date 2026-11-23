@@ -14,7 +14,13 @@ pub struct AnimationCurve<'a> {
 impl<'a> AnimationCurve<'a> {
     /// Fails on features this evaluator does not implement (weighted tangents, looping ends).
     pub fn new(data: &'a AnimationCurveData) -> Result<Self, String> {
-        if data.keys.iter().any(|k| k.weighted_mode != 0) {
+        // WeightedMode.Both (3) with zero weights is Unity's "constant" step tangent: the
+        // weights are the default 0, so the segment still evaluates as an unweighted step.
+        if data
+            .keys
+            .iter()
+            .any(|k| k.weighted_mode != 0 && (k.in_weight != 0.0 || k.out_weight != 0.0))
+        {
             return Err("weighted keyframes are not supported".into());
         }
         if data.pre_infinity != WRAP_CLAMP_FOREVER || data.post_infinity != WRAP_CLAMP_FOREVER {

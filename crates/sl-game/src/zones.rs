@@ -19,6 +19,11 @@ pub mod zone {
     pub const OTHER: i32 = 5;
 }
 
+/// `MapGeneration.RoomName` values the game logic names.
+pub mod room_name {
+    pub const POCKET: i32 = 36;
+}
+
 /// `RoomIdentifier.GridScale`.
 pub(crate) const GRID_SCALE: Vec3 = [15.0, 100.0, 15.0];
 /// `RoomUtils.TryRaycastRoom`: how far up and down room colliders are looked for.
@@ -93,6 +98,11 @@ impl Rooms {
     /// `RoomIdentifier.transform.position` of the room at `index`.
     pub fn room_position(&self, index: usize) -> Option<Vec3> {
         self.rooms.get(index).map(|r| r.0)
+    }
+
+    /// The number of generated rooms.
+    pub fn room_count(&self) -> usize {
+        self.rooms.len()
     }
 
     pub(crate) fn has_renderer_bounds(&self) -> bool {

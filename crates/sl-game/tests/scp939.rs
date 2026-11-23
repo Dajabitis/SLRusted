@@ -1,0 +1,559 @@
+//! SCP-939 against a Class-D: the claw damages, the focus slows and enables the lunge, the lunge
+//! kills, the amnestic cloud amnesias a player inside, and the damaged effect fires. Needs the
+//! extracted data (skipped otherwise).
+
+use std::path::Path;
+use std::sync::Arc;
+
+use mirror_proto::{NetworkReader, NetworkWriter, message_id, unbatch, unpack};
+use sl_game::damage::Ragdolls;
+use sl_game::fpc::{SyncData, write_player_id};
+use sl_game::player::{PlayerConfig, PlayerFactory};
+use sl_game::players::Players;
+use sl_game::roles::role;
+use sl_game::scp939::Scp939Params;
+use sl_game::session::{Session, SessionConfig};
+use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
+use sl_game::stats::STAT_MESSAGE;
+use sl_game::subroutines::{SUBROUTINE_MESSAGE, SubroutineMessage};
+use sl_game::waypoints::{RelativePosition, Waypoints};
+use sl_mapgen::{MapGenData, MapGenerator};
+use sl_net::world::World;
+use sl_net::{ConnectionId, MirrorServer, ServerConfig};
+
+fn received(server: &mut MirrorServer, now: f64) -> Vec<(ConnectionId, Vec<u8>)> {
+    server.broadcast(now, |_| vec![]);
+    let mut out = Vec::new();
+    while let Some(t) = server.poll_transmit() {
+        out.extend(
+            unbatch(&t.data)
+                .unwrap()
+                .1
+                .into_iter()
+                .map(|m| (t.conn, m.to_vec())),
+        );
+    }
+    out
+}
+
+fn place(session: &mut Session, conn: ConnectionId, z: f32, rot_h: u16) {
+    let data = SyncData {
+        movement_state: 1,
+        position: Some(RelativePosition {
+            waypoint: 32,
+            x: 0,
+            y: 0,
+            z: (z * 256.0) as i16,
+            out_of_range: false,
+        }),
+        rotation: Some((rot_h, 32768)),
+        custom: false,
+    };
+    let mut w = NetworkWriter::new();
+    data.write(&mut w);
+    assert!(session.on_fpc_from_client(conn, w.as_bytes()));
+}
+
+struct Fixture {
+    session: Session,
+    players: Players,
+    world: World,
+    server: MirrorServer,
+    params: Scp939Params,
+    ready: Vec<(ConnectionId, String)>,
+    rng: rand::rngs::ThreadRng,
+}
+
+fn fixture() -> Option<Fixture> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let paths = [
+        root.join("schema/schema.json"),
+        root.join("world/identities.json"),
+        root.join("world/mapgen.json"),
+        root.join("world/roles.json"),
+    ];
+    if paths.iter().any(|p| !p.exists()) {
+        eprintln!("skipped: extracted data missing");
+        return None;
+    }
+    let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
+    let templates = sl_proto::Templates::load(&schema, &paths[1]).unwrap();
+    let facility = MapGenerator::new(&MapGenData::load(&paths[2]).unwrap())
+        .unwrap()
+        .generate(12345);
+    let roles: Vec<HumanRoleData> =
+        serde_json::from_str(&std::fs::read_to_string(&paths[3]).unwrap()).unwrap();
+    let Some(params) = Scp939Params::from_roles(&roles) else {
+        eprintln!("skipped: roles.json predates the SCP-939 cloud instance");
+        return None;
+    };
+    let mut rng = rand::thread_rng();
+    let spawnpoints = RoleSpawnpoints::new(&roles, &facility, &mut rng);
+    let waypoints = Waypoints::from_net_ids(vec![(100, [0.0, 0.0, 0.0]), (101, [40.0, 0.0, 0.0])]);
+
+    let mut server = MirrorServer::new(ServerConfig::default());
+    let mut world = World::new();
+    let factory =
+        PlayerFactory::new(schema.clone(), &templates, PlayerConfig::default(), 0).unwrap();
+    let mut players = Players::new(factory, "salt".into());
+    players.spawn_host(&mut world, &mut server, 0.0).unwrap();
+    let mut session = Session::new(
+        SessionConfig::default(),
+        schema,
+        spawnpoints,
+        waypoints,
+        None,
+        20,
+    );
+    session.set_scp939(params.clone());
+    session.set_ragdolls(Ragdolls::new(&roles, &templates));
+    if let Some(t) = templates
+        .prefabs
+        .values()
+        .find(|t| t.object == "Amnestic Cloud Hazard")
+    {
+        session.set_scp939_cloud_template(t.clone());
+    }
+    for conn in [1, 2] {
+        server.on_connected(conn, 0.0);
+        players
+            .on_add_player(&mut world, &mut server, conn, 0.0)
+            .unwrap()
+            .unwrap();
+        session.on_player_added(conn);
+    }
+    session.set_nickname(1, "Dog".into());
+    session.set_nickname(2, "Victim".into());
+    let ready = vec![
+        (1, "ID_Offline_1".to_owned()),
+        (2, "ID_Offline_2".to_owned()),
+    ];
+    session.update(&players, &mut world, &mut server, &ready, 0.0);
+    session.set_role(
+        1,
+        role::SCP_939,
+        &players,
+        &mut world,
+        &mut server,
+        0.5,
+        &mut rng,
+    );
+    session.set_role(
+        2,
+        role::CLASS_D,
+        &players,
+        &mut world,
+        &mut server,
+        0.5,
+        &mut rng,
+    );
+    Some(Fixture {
+        session,
+        players,
+        world,
+        server,
+        params,
+        ready,
+        rng,
+    })
+}
+
+impl Fixture {
+    fn command(&mut self, conn: ConnectionId, index: u8, payload: &[u8], now: f64) {
+        let msg = SubroutineMessage {
+            index,
+            target: self.players.get(conn).unwrap().player_id,
+            role: self.session.role(conn).unwrap().role,
+            payload: payload.to_vec(),
+        };
+        let mut w = NetworkWriter::new();
+        msg.write(&mut w);
+        self.session
+            .on_subroutine(
+                conn,
+                w.as_bytes(),
+                &self.players,
+                &mut self.world,
+                &mut self.server,
+                now,
+            )
+            .unwrap();
+    }
+
+    fn update(&mut self, now: f64) {
+        self.session.update(
+            &self.players,
+            &mut self.world,
+            &mut self.server,
+            &self.ready,
+            now,
+        );
+    }
+
+    fn rpcs(&mut self, conn: ConnectionId, index: u8, now: f64) -> Vec<Vec<u8>> {
+        received(&mut self.server, now)
+            .iter()
+            .filter(|(c, m)| *c == conn && unpack(m).unwrap().0 == message_id(SUBROUTINE_MESSAGE))
+            .filter_map(|(_, m)| {
+                let msg =
+                    SubroutineMessage::read(&mut NetworkReader::new(unpack(m).unwrap().1)).ok()?;
+                (msg.index == index).then(|| msg.payload.clone())
+            })
+            .collect()
+    }
+
+    fn messages(&mut self, now: f64) -> Vec<(ConnectionId, Vec<u8>)> {
+        received(&mut self.server, now)
+    }
+}
+
+fn claw_payload(z: f32, targets: &[(i32, f32)]) -> Vec<u8> {
+    let mut w = NetworkWriter::new();
+    RelativePosition {
+        waypoint: 32,
+        x: 0,
+        y: 0,
+        z: (z * 256.0) as i16,
+        out_of_range: false,
+    }
+    .write(&mut w);
+    for c in [0i8, 0, 0, 127] {
+        w.write_i8(c);
+    }
+    for (id, tz) in targets {
+        write_player_id(&mut w, *id);
+        RelativePosition {
+            waypoint: 32,
+            x: 0,
+            y: 0,
+            z: (tz * 256.0) as i16,
+            out_of_range: false,
+        }
+        .write(&mut w);
+    }
+    w.into_bytes()
+}
+
+#[test]
+fn claw_damages_and_kills() {
+    let Some(mut f) = fixture() else { return };
+    place(&mut f.session, 1, 0.0, 0);
+    place(&mut f.session, 2, 1.0, 32768);
+    f.update(1.0);
+    let victim_id = f.players.get(2).unwrap().player_id;
+    f.command(
+        1,
+        f.params.claw,
+        &claw_payload(0.0, &[(victim_id, 1.0)]),
+        1.1,
+    );
+    let hp = f.session.health(2).unwrap();
+    assert!(hp.health < 100.0, "the claw landed: {}", hp.health);
+    // The claw cooldown is 0.72 s; after it, two more claws kill (40 x3 > 100).
+    f.command(
+        1,
+        f.params.claw,
+        &claw_payload(0.0, &[(victim_id, 1.0)]),
+        1.9,
+    );
+    f.command(
+        1,
+        f.params.claw,
+        &claw_payload(0.0, &[(victim_id, 1.0)]),
+        2.7,
+    );
+    assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
+}
+
+#[test]
+fn focus_enables_the_lunge_and_the_lunge_kills() {
+    let Some(mut f) = fixture() else { return };
+    place(&mut f.session, 1, 0.0, 0);
+    place(&mut f.session, 2, 0.5, 32768);
+    f.update(1.0);
+    // Hold the focus key (Ctrl).
+    let mut hold = NetworkWriter::new();
+    hold.write_bool(true);
+    f.command(1, f.params.focus_key, hold.as_bytes(), 1.1);
+    // The focus reaches full after 2 s (transition 0.5/s).
+    let mut now = 1.1;
+    for _ in 0..30 {
+        now += 0.1;
+        f.update(now);
+    }
+    // The lunge: the first message triggers it, the second carries the target.
+    let victim_id = f.players.get(2).unwrap().player_id;
+    let mut payload = NetworkWriter::new();
+    RelativePosition {
+        waypoint: 32,
+        x: 0,
+        y: 0,
+        z: 0,
+        out_of_range: false,
+    }
+    .write(&mut payload);
+    write_player_id(&mut payload, victim_id);
+    RelativePosition {
+        waypoint: 32,
+        x: 0,
+        y: 0,
+        z: 128,
+        out_of_range: false,
+    }
+    .write(&mut payload);
+    f.command(1, f.params.lunge, payload.as_bytes(), now + 0.1);
+    // The lunge deals 120 damage: the Class-D (100 HP) dies.
+    assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
+}
+
+#[test]
+fn cloud_amnesias_a_player_inside() {
+    let Some(mut f) = fixture() else { return };
+    place(&mut f.session, 1, 0.0, 0);
+    place(&mut f.session, 2, 1.0, 32768);
+    f.update(1.0);
+    // Deploy the cloud (hold F).
+    let mut hold = NetworkWriter::new();
+    hold.write_bool(true);
+    f.command(1, f.params.cloud, hold.as_bytes(), 1.1);
+    // Hold for 2 s, then release.
+    let mut now = 1.1;
+    for _ in 0..20 {
+        now += 0.1;
+        f.update(now);
+    }
+    let mut release = NetworkWriter::new();
+    release.write_bool(false);
+    f.command(1, f.params.cloud, release.as_bytes(), now + 0.1);
+    // Scp939AmnesticCloudInstance.ServerUpdateSpawning places it on its next frame; the Class-D
+    // inside then gets AmnesiaVision.
+    f.update(now + 0.2);
+    f.update(now + 0.3);
+    assert!(
+        f.session.effect_intensity(2, "AmnesiaVision") > 0,
+        "amnesia"
+    );
+}
+
+#[test]
+fn cloud_places_itself_at_the_max_hold_and_syncs_the_normalized_hold_byte() {
+    let Some(mut f) = fixture() else { return };
+    place(&mut f.session, 1, 0.0, 0);
+    f.update(1.0);
+    let mut hold = NetworkWriter::new();
+    hold.write_bool(true);
+    f.command(1, f.params.cloud, hold.as_bytes(), 1.1);
+    // Hold past _maxHoldTime (3.2 s) without releasing.
+    let mut now = 1.1;
+    for _ in 0..40 {
+        now += 0.1;
+        f.update(now);
+    }
+    // The hazard object exists and its first SyncVar is the normalized hold byte the instance
+    // writes: RoundToInt(Clamp01(hold / 3.2) * 255) = 255 at the max hold.
+    let sync = cloud_sync_vars(&f);
+    let (hold_byte, state) = sync.expect("the cloud hazard was spawned");
+    assert_eq!(hold_byte, 255, "held to the max: 255/255");
+    assert_eq!(state, sl_game::scp939::cloud_state::CREATED, "placed");
+}
+
+/// The first two SyncVars (_syncHoldTime, _syncState) of the spawned cloud hazard object.
+fn cloud_sync_vars(f: &Fixture) -> Option<(u8, u8)> {
+    // The hazard prefab's asset id; the world object carries it without its template.
+    let asset = f.session.scp939_cloud_asset_for_test()?;
+    for (_, object) in f.world.objects() {
+        if object.asset_id != asset {
+            continue;
+        }
+        let state = object.components.first()?.state();
+        let hold = *state.sync_vars.get(0).first()?;
+        let cloud_state = *state.sync_vars.get(1).first()?;
+        return Some((hold, cloud_state));
+    }
+    None
+}
+
+#[test]
+fn cloud_refused_while_focused() {
+    let Some(mut f) = fixture() else { return };
+    place(&mut f.session, 1, 0.0, 0);
+    f.update(1.0);
+    let mut hold = NetworkWriter::new();
+    hold.write_bool(true);
+    f.command(1, f.params.focus_key, hold.as_bytes(), 1.1);
+    let mut now = 1.1;
+    for _ in 0..10 {
+        now += 0.1;
+        f.update(now);
+    }
+    // The cloud is refused while the focus is active.
+    let mut cloud = NetworkWriter::new();
+    cloud.write_bool(true);
+    f.command(1, f.params.cloud, cloud.as_bytes(), now + 0.1);
+    let rpcs = f.rpcs(1, f.params.cloud, now + 0.1);
+    assert!(rpcs.is_empty(), "the cloud is refused while focused");
+}
+
+#[test]
+fn changing_the_role_resets_scp939() {
+    let Some(mut f) = fixture() else { return };
+    place(&mut f.session, 1, 0.0, 0);
+    f.update(1.0);
+    // Drain the queued SCP-939 RPCs so only post-change traffic is checked.
+    let _ = f.messages(1.5);
+    f.session.set_role(
+        1,
+        role::CLASS_D,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        2.0,
+        &mut f.rng,
+    );
+    f.update(3.0);
+    assert_eq!(f.session.role(1).unwrap().role, role::CLASS_D);
+    let rpcs = f.rpcs(1, f.params.focus, 3.0);
+    assert!(rpcs.is_empty());
+}
+
+#[test]
+fn damaged_effect_fires_on_a_shield_only_hit() {
+    let Some(mut f) = fixture() else { return };
+    place(&mut f.session, 1, 0.0, 0);
+    place(&mut f.session, 2, 5.0, 0);
+    f.update(1.0);
+    // The SCP-939 starts with a full hume shield. A 40-damage hit is absorbed entirely by the
+    // shield; the pre-damage shield matches ShieldOverHealth at full health, so the damaged
+    // effect fires (Scp939DamagedEffect.CheckDamagedConditions).
+    let before = f.session.health(1).unwrap();
+    assert!(before.hume_shield > 0.0, "the shield starts full");
+    let attacker = sl_game::damage::Attacker {
+        net_id: f.players.get(2).unwrap().net_id,
+        player_id: f.players.get(2).unwrap().player_id,
+        nickname: "Victim".into(),
+        role: role::CLASS_D,
+    };
+    let handler = sl_game::damage::DamageHandler::scp939(
+        attacker,
+        40.0,
+        sl_game::damage::scp939_damage::CLAW,
+        sl_game::waypoints::RelativePosition::NONE,
+    );
+    f.session.deal_damage(
+        1,
+        handler,
+        Some(2),
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        4.0,
+    );
+    let after = f.session.health(1).unwrap();
+    assert!(
+        (after.health - before.health).abs() < 1e-3,
+        "the shield absorbed the hit"
+    );
+    assert!(after.hume_shield < before.hume_shield);
+    let rpcs = f.rpcs(1, f.params.damaged, 4.0);
+    assert_eq!(rpcs.len(), 1, "the damaged RPC fires");
+    assert_eq!(rpcs[0].len(), 1);
+    assert!(rpcs[0][0] < 255, "Random.Range(0, 255)");
+}
+
+#[test]
+fn forced_scp939_role_sends_a_positive_hume_shield_max() {
+    let Some(mut f) = fixture() else { return };
+    // forceclass path: set_role with a fresh SCP-939, then the deferred stat sync. With the real
+    // extracted curve the role must report its actual HsMax.
+    f.session.set_role(
+        1,
+        role::SCP_939,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.0,
+        &mut f.rng,
+    );
+    f.update(1.5);
+    let max = hume_max_bytes(&mut f, 1, 1.5);
+    assert!(
+        f32::from_le_bytes(max.unwrap()) > 0.0,
+        "the forced SCP-939 hume shield max must be the real curve value"
+    );
+}
+
+#[test]
+fn forced_scp939_role_never_sends_the_hume_shield_sentinel() {
+    let Some(mut f) = fixture() else { return };
+    // Agent #13's data state: the SCP-939 shield curve unavailable (the old raw-m_Curve
+    // roles.json), so the role reports no computed shield. A role with a hume shield controller
+    // must still never send f32::MIN, which the client renders as a broken bar.
+    f.session.break_hume_curve_for_test(role::SCP_939);
+    f.session.set_role(
+        1,
+        role::SCP_939,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.0,
+        &mut f.rng,
+    );
+    f.update(1.5);
+    let max = hume_max_bytes(&mut f, 1, 1.5).expect("the role change sent the HumeShieldStat max");
+    assert_ne!(
+        max,
+        f32::MIN.to_le_bytes(),
+        "the forced SCP-939 hume shield max leaked the f32::MIN sentinel"
+    );
+    assert!(f32::from_le_bytes(max) >= 0.0);
+}
+
+/// The HumeShieldStat max (sync id 4, max = true) the server sent for `conn`.
+fn hume_max_bytes(f: &mut Fixture, conn: ConnectionId, now: f64) -> Option<[u8; 4]> {
+    let net_id = f.players.get(conn).unwrap().net_id;
+    for (_, m) in f.messages(now) {
+        let (id, payload) = unpack(&m).unwrap();
+        if id != message_id(STAT_MESSAGE) || payload.len() < 10 {
+            continue;
+        }
+        let mut r = NetworkReader::new(payload);
+        if r.read_u32().unwrap() != net_id {
+            continue;
+        }
+        if r.read_u8().unwrap() != 4 || r.read_u8().unwrap() != 1 {
+            continue;
+        }
+        return Some(payload[6..10].try_into().unwrap());
+    }
+    None
+}
+
+#[test]
+fn focus_rpc_carries_the_owners_waypoint() {
+    let Some(mut f) = fixture() else { return };
+    place(&mut f.session, 1, 0.0, 0);
+    place(&mut f.session, 2, 5.0, 0);
+    f.update(1.0);
+    // Hold the focus key so the focus RPC reports a target.
+    let mut hold = NetworkWriter::new();
+    hold.write_bool(true);
+    f.command(1, f.params.focus_key, hold.as_bytes(), 1.1);
+    let mut now = 1.1;
+    let mut saw_focus = false;
+    for _ in 0..30 {
+        now += 0.1;
+        f.update(now);
+        for payload in f.rpcs(1, f.params.focus, now) {
+            let mut r = NetworkReader::new(&payload);
+            let num = r.read_i16().unwrap();
+            let waypoint = r.read_u8().unwrap();
+            if num > 0 {
+                // The waypoint must be the owner's real one (32 for the first net-id waypoint),
+                // not the placeholder 0 that would desync the client's frozen rotation.
+                assert_eq!(waypoint, 32, "the focus RPC carries the owner's waypoint");
+                saw_focus = true;
+            }
+        }
+    }
+    assert!(saw_focus, "the focus reached a target state");
+}
