@@ -1,12 +1,12 @@
 //! Round and facility commands: locks (`RoundLockCommand`, `LobbyLockCommand`),
 //! `RoundTimeCommand`, the warhead (`WarheadCommand`, `ServerEventCommand`),
-//! `DecontaminationCommand`, broadcasts, doors (`BaseDoorCommand` and its children,
-//! `DoorsListCommand`, `DoorTPCommand`) and waves (`WaveCommand spawn`).
+//! `DecontaminationCommand`, broadcasts, CASSIE (`CassieCommand` and friends, queued through
+//! `cassie::Queue`), doors (`BaseDoorCommand` and its children, `DoorsListCommand`, `DoorTPCommand`)
+//! and waves (`WaveCommand spawn`).
 //!
-//! Not ported yet: CASSIE (`CassieCommand` and friends: no voice lines), `DestroyDoorCommand`
-//! and `RepairDoorCommand` (door health), `LockdownCommand`, `ElevatorCommand`,
-//! `CleanupCommand`, `RAConfigCommand`, the intercom commands, and the other `wave`
-//! subcommands (`list`, `set`, `pause`, `debug`).
+//! Not ported yet: `DestroyDoorCommand` and `RepairDoorCommand` (door health),
+//! `LockdownCommand`, `ElevatorCommand`, `CleanupCommand`, `RAConfigCommand`,
+//! and the other `wave` subcommands (`list`, `set`, `pause`, `debug`).
 
 use sl_admin::logs::{LogType, Module};
 use sl_admin::permissions::perm;
@@ -186,6 +186,10 @@ pub fn commands() -> Vec<Entry> {
                 cassie_advanced,
             )
             .usage(&["message"]),
+        ),
+        Entry::new(
+            "CassieWordsCommand",
+            CommandDef::new("cassiewords", "Lists CASSIE words.", cassie_words),
         ),
         Entry::new(
             "BroadcastCommand",
@@ -381,8 +385,12 @@ Usage: cassie [message] "
         text
     );
     game_changing(ctx, &log);
-    let packet = crate::announcements::tts_packet(&text, true, true);
-    send_cassie(ctx, &packet);
+    // new CassieAnnouncement(new CassieTtsPayload(text), 0f, 0f).AddToQueue().
+    ctx.session.cassie_enqueue(crate::cassie::Announcement::new(
+        crate::announcements::Payload::tts(text, true, true),
+        0.0,
+        0.0,
+    ));
     (true, "Announcement sent!".to_owned())
 }
 
@@ -406,8 +414,11 @@ Usage: cassie_silent [message] "
         text
     );
     game_changing(ctx, &log);
-    let packet = crate::announcements::tts_packet(&text, true, false);
-    send_cassie(ctx, &packet);
+    ctx.session.cassie_enqueue(crate::cassie::Announcement::new(
+        crate::announcements::Payload::tts(text, true, false),
+        0.0,
+        0.0,
+    ));
     (true, "Silent announcement sent!".to_owned())
 }
 
@@ -451,7 +462,7 @@ fn cassie_advanced(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     if args.len() < 3 {
         return (false, "Announcement is empty".to_owned());
     }
-    let packet = if mode == 2 {
+    let payload = if mode == 2 {
         let Ok(words) = args[2].parse::<usize>() else {
             return (
                 false,
@@ -465,10 +476,10 @@ fn cassie_advanced(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         let split = (3 + words).min(args.len());
         let subtitles = format_arguments(&args[3..split], 0);
         let content = format_arguments(args, split).to_uppercase();
-        crate::announcements::custom_tts_packet(&content, &subtitles, background)
+        crate::announcements::Payload::custom(content, subtitles, background)
     } else {
         let content = format_arguments(args, 2).to_uppercase();
-        crate::announcements::tts_packet(&content, mode == 1, background)
+        crate::announcements::Payload::tts(content, mode == 1, background)
     };
     let log = format!(
         "{} started an advanced cassie announcement: {}.",
@@ -476,7 +487,8 @@ fn cassie_advanced(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         format_arguments(args, 0)
     );
     game_changing(ctx, &log);
-    send_cassie(ctx, &packet);
+    ctx.session
+        .cassie_enqueue(crate::cassie::Announcement::new(payload, 0.0, 0.0));
     (true, "Announcement sent!".to_owned())
 }
 
@@ -487,9 +499,31 @@ fn cassie_clear(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     }
     let text = format!("{} ran the clearcassie command", ctx.log_name(sender));
     game_changing(ctx, &text);
-    let packet = crate::announcements::clear_packet();
+    let packet = ctx.session.cassie_clear();
     send_cassie(ctx, &packet);
     (true, "Cleared Cassie word queue!".to_owned())
+}
+
+/// `CassieWordsCommand`: the API names, optionally filtered by a case-insensitive regex.
+fn cassie_words(args: &[&str], _sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    let Some(db) = ctx.session.cassie_database() else {
+        return (false, "Unable to fetch line database.".to_owned());
+    };
+    let names: Vec<&str> = match args.first() {
+        Some(pattern) => match regex::RegexBuilder::new(pattern)
+            .case_insensitive(true)
+            .build()
+        {
+            Ok(re) => db.api_names().filter(|n| re.is_match(n)).collect(),
+            // The Regex constructor throws; CommandProcessor catches it and replies with
+            // the exception text.
+            Err(e) => {
+                return (false, format!("Command execution failed! Error: {e}"));
+            }
+        },
+        None => db.api_names().collect(),
+    };
+    (true, format!("CASSIE words: {}", names.join(" ")))
 }
 
 /// `FacilityZone` names, as `Enum.ToString` prints them.

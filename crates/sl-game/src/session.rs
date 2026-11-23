@@ -211,6 +211,8 @@ pub struct Session {
     restart_requested: bool,
     waves: Waves,
     unit_names: UnitNames,
+    /// `CassieAnnouncementDispatcher`: the queued announcements and their playback timers.
+    cassie: crate::cassie::Queue,
     previous_wave: HashMap<ConnectionId, Wave>,
     scp_damage_steps: HashMap<ConnectionId, i32>,
     pub(crate) roles: HashMap<ConnectionId, PlayerRole>,
@@ -398,6 +400,7 @@ impl Session {
             restart_requested: false,
             waves: Waves::default(),
             unit_names,
+            cassie: Default::default(),
             previous_wave: HashMap::new(),
             scp_damage_steps: HashMap::new(),
             roles,
@@ -2396,6 +2399,44 @@ impl Session {
         self.send_rate = 1.0 / tickrate.clamp(10, 60) as f64;
     }
 
+    /// The CASSIE clip database (`CassieTtsAnnouncer`'s `_clipDatabase`), from cassie.json.
+    pub fn set_cassie_database(&mut self, database: crate::cassie::Database) {
+        self.cassie.set_database(database);
+    }
+
+    /// `CassieTtsAnnouncer.TryGetDatabase`, for `cassiewords`.
+    pub fn cassie_database(&self) -> Option<&crate::cassie::Database> {
+        self.cassie.database()
+    }
+
+    /// `CassieAnnouncement.AddToQueue`.
+    pub fn cassie_enqueue(&mut self, announcement: crate::cassie::Announcement) {
+        self.cassie.enqueue(announcement);
+    }
+
+    /// `CassieAnnouncementDispatcher.ClearAll`: the empty payload silences the clients; the
+    /// caller broadcasts the returned packet to every ready connection.
+    pub fn cassie_clear(&mut self) -> Vec<u8> {
+        self.cassie.clear_all()
+    }
+
+    /// `CassieAnnouncementDispatcher.UpdateQueue`: plays the next announcement when its turn
+    /// comes and sends the payload to every authenticated client (`SendToAuthenticated`).
+    fn update_cassie(
+        &mut self,
+        server: &mut MirrorServer,
+        ready_clients: &[(ConnectionId, String)],
+        now: f64,
+    ) {
+        let detonated = self.warhead.as_ref().is_some_and(|w| w.detonated());
+        if let Some(payload) = self.cassie.update(now, detonated, &mut rand::thread_rng()) {
+            let packet = payload.packet();
+            for &(conn, _) in ready_clients {
+                server.send_packed(conn, &packet, RELIABLE, now);
+            }
+        }
+    }
+
     /// The message id of `ScpSpawnPreferences.SpawnPreferences`.
     pub fn preferences_id(&self) -> u16 {
         self.preferences_id
@@ -2920,11 +2961,11 @@ impl Session {
                         })
                         .count();
                     let callsign = self.unit_names.current_name();
-                    let packet =
-                        crate::announcements::wave_packet(wave, callsign.as_deref(), scps, count);
-                    for &(conn, _) in ready_clients {
-                        server.send_packed(conn, &packet, RELIABLE, now);
-                    }
+                    // WaveAnnouncementBase.PlayAnnouncement: the wave announcement is queued
+                    // (default priority 0, glitch scale 1), not sent at once.
+                    let payload =
+                        crate::announcements::wave_payload(wave, callsign.as_deref(), scps, count);
+                    self.cassie_enqueue(crate::cassie::Announcement::new(payload, 0.0, 1.0));
                 }
                 self.waves.complete_spawn_with_spectators(
                     wave,
@@ -3253,6 +3294,7 @@ impl Session {
         logs.extend(self.update_round_end(world, server, now));
         logs.extend(self.update_waves(players, world, server, ready_clients, now));
         logs.extend(self.update_deadman(players, world, server, now, simulation_dt));
+        self.update_cassie(server, ready_clients, now);
         logs
     }
 

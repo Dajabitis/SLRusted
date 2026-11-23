@@ -578,6 +578,17 @@ fn build_round(
         config.network.slots as usize,
     );
     session.set_tickrate(config.network.tickrate);
+    // CassieTtsAnnouncer's clip database: the queue needs the durations to time announcements.
+    match sl_game::cassie::Database::load(&config.world.data.join("world/cassie.json")) {
+        Ok(db) => {
+            log(format!("{} CASSIE lines", db.api_names().count()));
+            session.set_cassie_database(db);
+        }
+        Err(e) => log(format!(
+            "no CASSIE database ({e}): re-run tools/asset-extract cassie; \
+             announcements will not play"
+        )),
+    }
     // At ParentRoomRegistration, the facility's original SCP-079 interactables already own IDs.
     let scp079_map_count = facility.rooms.iter().try_fold(0u16, |total, room| {
         total.checked_add(mapgen.room(&room.room).scp079_interactables?)
@@ -2100,8 +2111,15 @@ fn run() -> Result<(), Box<dyn Error>> {
             }
             let msg = pack(message_id(ROUND_RESTART_MESSAGE), &[FAST_RESTART]);
             let connections: Vec<_> = driver.mirror.connections().collect();
-            for conn in connections {
+            for &conn in &connections {
                 driver.mirror.send_packed(conn, &msg, RELIABLE, now);
+            }
+            // RoundRestart.OnRestartTriggered: CassieAnnouncementDispatcher.ClearAll.
+            let clear = session.cassie_clear();
+            for conn in connections {
+                if driver.mirror.is_ready(conn) {
+                    driver.mirror.send_packed(conn, &clear, RELIABLE, now);
+                }
             }
             driver.mirror.begin_scene_reload(now);
             preauth.delay_connections = true;

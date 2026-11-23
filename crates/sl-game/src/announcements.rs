@@ -5,8 +5,6 @@ use mirror_proto::{NetworkWriter, message_id, pack};
 use crate::respawn::Wave;
 
 const CASSIE_TTS_PAYLOAD: &str = "Cassie.CassieTtsPayload";
-/// `CassieTtsPayload.SubtitleMode.FromTranslation` plus its PlayBackground bit.
-const FROM_TRANSLATION_BACKGROUND: u8 = 127 + 3;
 
 /// `Subtitles.SubtitleType` values from the 14.2.9 schema.
 mod subtitle {
@@ -19,20 +17,101 @@ mod subtitle {
     pub const CHAOS_MINIWAVE_ENTRANCE: u8 = 30;
 }
 
-#[derive(Debug)]
-struct Part {
-    kind: u8,
-    data: Option<String>,
+/// One `Subtitles.SubtitlePart`: its type and optional data strings.
+#[derive(Clone, Debug)]
+pub struct Part {
+    pub kind: u8,
+    pub data: Option<String>,
 }
 
-/// `WaveAnnouncementBase.PlayAnnouncement`: a Mirror message containing a CASSIE line and
-/// translated subtitle parts. `callsign` is the current NTF naming rule's `ALPHA-03` name.
-pub fn wave_packet(
+/// `CassieTtsPayload.SubtitleMode` and the data it carries.
+#[derive(Clone, Debug)]
+pub enum Subtitles {
+    None,
+    Automatic,
+    Custom(String),
+    Translation(Vec<Part>),
+}
+
+/// `CassieTtsPayload`: what the queue holds until the announcement plays. The content may be
+/// glitchified (`CassieAnnouncement.OnStartedPlaying`) before `packet` serializes it.
+#[derive(Clone, Debug)]
+pub struct Payload {
+    pub content: String,
+    pub background: bool,
+    pub subtitles: Subtitles,
+}
+
+impl Payload {
+    /// `CassieTtsPayload(customAnnouncement, autoGenerateSubtitles, playBackground)`.
+    pub fn tts(content: impl Into<String>, automatic: bool, background: bool) -> Self {
+        Self {
+            content: content.into(),
+            background,
+            subtitles: if automatic {
+                Subtitles::Automatic
+            } else {
+                Subtitles::None
+            },
+        }
+    }
+
+    /// `CassieTtsPayload(customAnnouncement, customSubtitles, playBackground)`.
+    pub fn custom(
+        content: impl Into<String>,
+        subtitles: impl Into<String>,
+        background: bool,
+    ) -> Self {
+        Self {
+            content: content.into(),
+            background,
+            subtitles: Subtitles::Custom(subtitles.into()),
+        }
+    }
+
+    /// `CassieTtsPayload.WriteSelf`.
+    pub fn packet(&self) -> Vec<u8> {
+        let mut writer = NetworkWriter::new();
+        writer.write_string(Some(&self.content));
+        let mode = match &self.subtitles {
+            Subtitles::None => 0,
+            Subtitles::Automatic => 1,
+            Subtitles::Custom(_) => 2,
+            Subtitles::Translation(_) => 3,
+        };
+        writer.write_u8(mode + if self.background { 127 } else { 0 });
+        match &self.subtitles {
+            Subtitles::Custom(text) => {
+                writer.write_string(Some(text));
+            }
+            Subtitles::Translation(parts) => {
+                writer.write_u8(parts.len() as u8);
+                for part in parts {
+                    match &part.data {
+                        Some(value) => {
+                            writer.write_u8(1).write_string(Some(value));
+                        }
+                        None => {
+                            writer.write_u8(0);
+                        }
+                    }
+                    writer.write_u8(part.kind);
+                }
+            }
+            _ => {}
+        }
+        pack(message_id(CASSIE_TTS_PAYLOAD), writer.as_bytes())
+    }
+}
+
+/// `WaveAnnouncementBase.PlayAnnouncement`: a CASSIE line and translated subtitle parts.
+/// `callsign` is the current NTF naming rule's `ALPHA-03` name.
+pub fn wave_payload(
     wave: Wave,
     callsign: Option<&str>,
     scp_count: usize,
     spawned_count: usize,
-) -> Vec<u8> {
+) -> Payload {
     let (content, parts) = match wave {
         Wave::Ntf => ntf_primary(callsign, scp_count),
         Wave::Chaos => (
@@ -56,41 +135,31 @@ pub fn wave_packet(
         ),
     };
 
-    let mut writer = NetworkWriter::new();
-    writer
-        .write_string(Some(&content))
-        .write_u8(FROM_TRANSLATION_BACKGROUND)
-        .write_u8(parts.len() as u8);
-    for part in parts {
-        match part.data {
-            Some(value) => {
-                writer.write_u8(1).write_string(Some(&value));
-            }
-            None => {
-                writer.write_u8(0);
-            }
-        }
-        writer.write_u8(part.kind);
+    Payload {
+        content,
+        background: true,
+        subtitles: Subtitles::Translation(parts),
     }
-    pack(message_id(CASSIE_TTS_PAYLOAD), writer.as_bytes())
+}
+
+/// The serialized wave announcement (tests and callers that send it directly).
+pub fn wave_packet(
+    wave: Wave,
+    callsign: Option<&str>,
+    scp_count: usize,
+    spawned_count: usize,
+) -> Vec<u8> {
+    wave_payload(wave, callsign, scp_count, spawned_count).packet()
 }
 
 /// `CassieTtsPayload` with `Automatic` (or `None`) subtitles: the announcement commands.
 pub fn tts_packet(content: &str, automatic_subtitles: bool, background: bool) -> Vec<u8> {
-    let mut writer = NetworkWriter::new();
-    writer.write_string(Some(content));
-    let mode = u8::from(automatic_subtitles);
-    writer.write_u8(mode + if background { 127 } else { 0 });
-    pack(message_id(CASSIE_TTS_PAYLOAD), writer.as_bytes())
+    Payload::tts(content, automatic_subtitles, background).packet()
 }
 
 /// `CassieTtsPayload` with `SubtitleMode.Custom`: `cassieadvanced`.
 pub fn custom_tts_packet(content: &str, subtitles: &str, background: bool) -> Vec<u8> {
-    let mut writer = NetworkWriter::new();
-    writer.write_string(Some(content));
-    writer.write_u8(2 + if background { 127 } else { 0 });
-    writer.write_string(Some(subtitles));
-    pack(message_id(CASSIE_TTS_PAYLOAD), writer.as_bytes())
+    Payload::custom(content, subtitles, background).packet()
 }
 
 /// `CassieAnnouncementDispatcher.ClearAll`: an empty custom payload silences the clients.
