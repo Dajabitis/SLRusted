@@ -801,6 +801,10 @@ fn build_round(
         Some(p) => session.set_scp049(p),
         None => log("roles.json has no SCP-049 subroutines: re-run tools/asset-extract"),
     }
+    match sl_game::scp0492::Scp0492Params::from_roles(&roles) {
+        Some(p) => session.set_scp0492(p),
+        None => log("roles.json has no SCP-049-2 subroutines: re-run tools/asset-extract"),
+    }
     session.set_ragdolls(Ragdolls::new(&roles, templates));
     // Explosion door damage measures the distance to the door object; doors never move.
     session.set_door_targets(doors.damageable_components());

@@ -111,7 +111,7 @@ impl Session {
     }
 
     /// The corpses the resurrection and the indicators read (`RagdollManager.AllRagdolls`).
-    fn scp049_corpses(&self, world: &World) -> Vec<Corpse> {
+    pub(crate) fn scp049_corpses(&self, world: &World) -> Vec<Corpse> {
         let mut out: Vec<Corpse> = self
             .ragdoll_records
             .values()

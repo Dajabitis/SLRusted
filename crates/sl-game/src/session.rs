@@ -115,6 +115,7 @@ mod objectives;
 mod pocket_dimension;
 mod scp021_j;
 mod scp049;
+mod scp0492;
 pub mod scp1344;
 mod scp1509;
 mod scp1853;
@@ -287,6 +288,9 @@ pub struct Session {
     /// SCP-049's prefab data, when roles.json has it; without it SCP-049 has no abilities.
     scp049_params: Option<crate::scp049::Scp049Params>,
     scp049: HashMap<ConnectionId, crate::scp049::Scp049>,
+    /// SCP-049-2's prefab data, when roles.json has it; without it the zombie has no abilities.
+    scp0492_params: Option<crate::scp0492::Scp0492Params>,
+    scp0492: HashMap<ConnectionId, crate::scp0492::Scp0492>,
     /// SCP-049 indicator resyncs queued by a role change (sent on the next ability update).
     pending_scp049_actions: Vec<(ConnectionId, crate::scp049::Action)>,
     /// `Scp049ResurrectAbility.ResurrectedPlayers`, by connection (static in the game, cleared
@@ -467,6 +471,8 @@ impl Session {
             scp173: HashMap::new(),
             scp049_params: None,
             scp049: HashMap::new(),
+            scp0492_params: None,
+            scp0492: HashMap::new(),
             pending_scp049_actions: Vec::new(),
             resurrections: HashMap::new(),
             cardiac_attacker: HashMap::new(),
@@ -526,6 +532,11 @@ impl Session {
     /// Enables SCP-049's abilities.
     pub fn set_scp049(&mut self, params: crate::scp049::Scp049Params) {
         self.scp049_params = Some(params);
+    }
+
+    /// Enables SCP-049-2's abilities.
+    pub fn set_scp0492(&mut self, params: crate::scp0492::Scp0492Params) {
+        self.scp0492_params = Some(params);
     }
 
     /// Enables collision checks. Toys spawned before the collision world arrived get their
@@ -942,6 +953,11 @@ impl Session {
         let mut ids: Vec<u32> = self.ragdoll_records.keys().copied().collect();
         ids.sort_unstable();
         ids
+    }
+
+    /// `ZombieMovementModule.MovementSpeed` of a zombie (for tests and the console).
+    pub fn zombie_speed(&self, conn: ConnectionId) -> Option<f32> {
+        self.scp0492.get(&conn).map(|s| s.speed())
     }
 
     pub fn on_player_added(&mut self, conn: ConnectionId) {
@@ -2599,6 +2615,7 @@ impl Session {
             s.on_player_removed(conn);
         }
         self.scp049.remove(&conn);
+        self.scp0492.remove(&conn);
         self.resurrections.remove(&conn);
         self.cardiac_attacker.remove(&conn);
         self.zombie_health.remove(&conn);
@@ -3306,6 +3323,7 @@ impl Session {
         if tick {
             self.send_radio_positions(players, server, ready_clients, now);
             logs.extend(self.update_abilities(players, world, server, now));
+            logs.extend(self.update_scp0492(players, world, server, now, dt));
             logs.extend(self.update_escapes(players, world, server, ready_clients, now));
         }
         for event in self.round.update(now, ready_clients.len()) {
@@ -3569,6 +3587,12 @@ impl Session {
         if r == role::SCP_049 && self.scp049_params.is_some() {
             self.scp049.insert(conn, crate::scp049::Scp049::spawn());
         }
+        self.scp0492.remove(&conn);
+        if r == role::SCP_049_2
+            && let Some(p) = &self.scp0492_params
+        {
+            self.scp0492.insert(conn, crate::scp0492::Scp0492::spawn(p));
+        }
         // `ZombieRole.SpawnObject`: the synced max health and the confirmation box.
         self.zombie_health.remove(&conn);
         if r == role::SCP_049_2 {
@@ -3786,6 +3810,9 @@ impl Session {
         }
         if state.role == role::SCP_049 {
             return self.on_scp049_subroutine(conn, &msg, players, world, server, now);
+        }
+        if state.role == role::SCP_049_2 {
+            return self.on_scp0492_subroutine(conn, &msg, players, world, server, now);
         }
         let (Some(p), Some(mut s)) = (self.scp173_params.clone(), self.scp173.remove(&conn)) else {
             return Ok(Vec::new());

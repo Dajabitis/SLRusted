@@ -329,6 +329,42 @@ pub fn raycast_primitive(
         .map(|(distance, _)| distance)
 }
 
+/// Whether a sphere overlaps a box, sphere or capsule placed by a current transform
+/// (`Physics.OverlapSphere` against one collider).
+pub fn sphere_overlaps_primitive(
+    shape: &ShapeData,
+    transform: &Affine,
+    center: Vec3,
+    radius: f32,
+) -> bool {
+    let Some((shape, transform)) = primitive_geometry(shape, transform) else {
+        return false;
+    };
+    let near = |p: Vec3| {
+        let d = crate::math::sub(center, p);
+        crate::math::dot(d, d) <= radius * radius
+    };
+    match shape {
+        crate::Shape::Box => {
+            let Some(inverse) = transform.inverse() else {
+                return false;
+            };
+            let local = inverse.point(center);
+            let clamped = local.map(|c| c.clamp(-0.5, 0.5));
+            near(transform.point(clamped))
+        }
+        crate::Shape::Sphere {
+            center: c,
+            radius: r,
+        } => crate::math::length(crate::math::sub(center, c)) <= r + radius,
+        crate::Shape::Capsule { a, b, radius: r } => {
+            let axis = crate::closest_on_segment(center, a, b);
+            crate::math::length(crate::math::sub(center, axis)) <= r + radius
+        }
+        crate::Shape::Mesh(_) => false,
+    }
+}
+
 /// Builds the collision world from prefabs placed in the world.
 pub struct WorldBuilder<'a> {
     data: &'a ColliderFile,

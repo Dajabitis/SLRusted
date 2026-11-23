@@ -286,12 +286,18 @@ impl Session {
             .map(|s| (s.is_observed(), s.breakneck_active()));
         // `Scp049MovementModule`: the sprint speed while a sense target is held.
         let scp049_sense = self.scp049.get(&conn).is_some_and(|s| s.sense_active());
-        // `RagdollAbilityBase.LockMovement`: resurrecting locks SCP-049 in place
-        // (`FpcMotor.DesiredMove`'s movementLocked branch).
+        // `ZombieMovementModule`: the bloodlust-adjusted speed.
+        let zombie_speed = self.scp0492.get(&conn).map(|s| s.speed());
+        // `RagdollAbilityBase.LockMovement`: resurrecting locks SCP-049 in place, consuming
+        // locks SCP-049-2 (`FpcMotor.DesiredMove`'s movementLocked branch).
         let movement_locked = self
             .scp049
             .get(&conn)
-            .is_some_and(|s| s.resurrect_in_progress());
+            .is_some_and(|s| s.resurrect_in_progress())
+            || self
+                .scp0492
+                .get(&conn)
+                .is_some_and(|s| s.consume_in_progress());
         let lock_grace = if movement_locked {
             match self.motors.get_mut(&conn) {
                 Some(motor) => {
@@ -396,6 +402,8 @@ impl Session {
         );
         let role_speed = if role == crate::roles::role::SCP_049 && scp049_sense {
             speeds.sprint
+        } else if role == crate::roles::role::SCP_049_2 {
+            zombie_speed.unwrap_or(role_speed)
         } else {
             role_speed
         };
