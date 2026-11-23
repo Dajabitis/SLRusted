@@ -30,6 +30,68 @@ impl Session {
         })
     }
 
+    /// The player's current camera (tests and admin tools).
+    pub fn scp079_camera(&self, conn: ConnectionId) -> Option<u16> {
+        self.scp079.get(&conn).map(|s| s.camera)
+    }
+
+    /// The player's current aux power.
+    pub fn scp079_aux(&self, conn: ConnectionId) -> Option<f32> {
+        self.scp079.get(&conn).map(|s| s.aux())
+    }
+
+    /// The zone of a camera's room.
+    pub fn room_zone_of_camera(&self, camera: u16) -> i32 {
+        self.scp079_camera_room(camera)
+            .map(|r| self.rooms.room_zone(r))
+            .unwrap_or(zone::NONE)
+    }
+
+    /// The number of generated rooms.
+    pub fn room_count(&self) -> usize {
+        self.rooms.count()
+    }
+
+    /// The room registry (tests resolve door rooms with it).
+    pub fn rooms_ref(&self) -> &crate::zones::Rooms {
+        &self.rooms
+    }
+
+    /// `RoomLightController` of a room near a height (`Scp079BlackoutRoomAbility`).
+    pub fn room_light_controller(&self, room: usize, camera_y: f32) -> Option<u32> {
+        self.facility.room_light_controller(room, camera_y)
+    }
+
+    /// `RoomLightController.LightsEnabled`.
+    pub fn room_lights_enabled(&self, controller: u32, world: &World) -> bool {
+        self.facility.lights_enabled(world, controller)
+    }
+
+    /// Every Tesla gate's net id and position.
+    pub fn tesla_gate_positions(&self) -> Vec<(u32, [f32; 3])> {
+        self.teslas.gate_positions().collect()
+    }
+
+    /// `BreakableWindow.Damage` with the attacker recorded (tests and the warhead).
+    pub fn damage_window(
+        &mut self,
+        net_id: u32,
+        damage: f32,
+        attacker_is_scp: bool,
+        attacker: Option<ConnectionId>,
+        world: &mut World,
+    ) -> bool {
+        self.windows.apply_damage_by(
+            net_id,
+            damage,
+            attacker_is_scp,
+            attacker,
+            &self.schema,
+            world,
+            self.physics.as_mut(),
+        )
+    }
+
     /// `Scp079TierManager.ServerGrantExperience` / `TotalExp` setter (the RA commands).
     /// Returns whether the target plays SCP-079.
     #[allow(clippy::too_many_arguments)]
@@ -260,7 +322,8 @@ impl Session {
                 return Ok(Vec::new());
             };
             let doors = self.scp079_room_doors(room);
-            return Ok(s.cmd_lockdown(p, room, &doors, Some(room), now));
+            let actions = s.cmd_lockdown(p, room, &doors, Some(room), now);
+            return Ok(actions);
         }
         if index == p.blackout_room {
             let camera_room = self.scp079_camera_room(s.camera);

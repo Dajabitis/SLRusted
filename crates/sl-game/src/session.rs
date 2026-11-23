@@ -857,7 +857,9 @@ impl Session {
         self.update_decontamination_map(world, doors, now, dt);
         self.update_warhead_map(world, doors, now);
         self.update_lockdown(world, doors, now);
-        self.flush_door_ops(world, doors);
+        // Only the damage/force-open/2176 ops flush here; SCP-079's interactions need the
+        // server handle and flush in `flush_door_ops_with` after the gameplay update.
+        self.flush_map_door_ops(world, doors);
         let started = self.started_at?;
         if self.timed_173_done || now - started < 25.0 {
             return None;

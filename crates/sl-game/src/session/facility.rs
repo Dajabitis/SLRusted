@@ -244,4 +244,55 @@ impl Session {
     pub fn flush_door_ops(&mut self, world: &mut World, doors: &mut Doors) {
         self.flush_door_ops_with(world, doors, None, None, self.last_update.unwrap_or(0.0));
     }
+
+    /// The map-update flush: everything except SCP-079's interactions (those need the server
+    /// handle and the cost feedback, and flush after the gameplay update).
+    pub(crate) fn flush_map_door_ops(&mut self, world: &mut World, doors: &mut Doors) {
+        if self.pending_door_ops.is_empty() {
+            return;
+        }
+        let warhead_in_progress = self.warhead.as_ref().is_some_and(|w| w.in_progress());
+        let ops = std::mem::take(&mut self.pending_door_ops);
+        for op in ops {
+            match op {
+                crate::doors::DoorOp::Scp079Interact { .. } => {
+                    self.pending_door_ops.push(op);
+                }
+                crate::doors::DoorOp::DamageByNetId {
+                    net_id,
+                    damage,
+                    damage_type,
+                } => {
+                    doors.damage_by_net_id(world, net_id, damage, damage_type);
+                }
+                crate::doors::DoorOp::ForceOpenBreakable { net_id } => {
+                    doors.force_open_breakable(world, net_id);
+                }
+                crate::doors::DoorOp::LockdownRoom2176 {
+                    room,
+                    lockdown_duration,
+                } => {
+                    let rooms = &self.rooms;
+                    let physics = self.physics.as_ref();
+                    doors.lockdown_room_2176(
+                        world,
+                        room,
+                        lockdown_duration,
+                        warhead_in_progress,
+                        |pos| rooms.room_at(pos, physics),
+                    );
+                }
+                crate::doors::DoorOp::ChangeLock {
+                    door,
+                    reason,
+                    state,
+                } => {
+                    doors.change_lock(world, door, reason, state);
+                }
+                crate::doors::DoorOp::SetOpen { door, open } => {
+                    doors.set_open(world, door, open);
+                }
+            }
+        }
+    }
 }
