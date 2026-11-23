@@ -722,6 +722,18 @@ impl YamlConfig {
         self.commit(lines)
     }
 
+    /// Keys whose value a typed getter failed to parse since the last load (the C# comments
+    /// such lines out on the spot; see [`Self::comment_invalid_values`]).
+    pub fn invalid_keys(&self) -> Vec<String> {
+        let mut keys = Vec::new();
+        for (key, _) in self.invalid.borrow().iter() {
+            if !keys.contains(key) {
+                keys.push(key.clone());
+            }
+        }
+        keys
+    }
+
     /// `YamlConfig.CommentInvalid`: prefixes every `key: ` line with `#INVALID {kind} - ` and,
     /// when validation is enabled, writes the file.
     pub fn comment_invalid(&mut self, key: &str, kind: &str) -> io::Result<()> {

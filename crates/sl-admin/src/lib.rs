@@ -13,7 +13,8 @@
 //! <app>/ServerLogs/<port>/Round <start>.txt    ServerLogs
 //! ```
 //!
-//! Config sharing (`config_sharing.txt`, other folders for `Paths[n]`) is not ported: every
+//! Config sharing (`config_sharing.txt`) is applied by `sl-config::sharing`: it moves each
+//! file kind to its share directory through the optional dirs below. With no sharing every
 //! list lives in the per-port folder, which is the game's default.
 
 pub mod bans;
@@ -33,15 +34,24 @@ pub use bans::{BanDetails, BanHandler, BanType};
 pub use config_file::YamlConfig;
 pub use lists::{Mutes, ReservedSlots, WhiteList};
 pub use logs::{LogType, Module, ServerLogs};
-pub use permissions::{PermissionsError, PermissionsHandler, UserGroup};
+pub use permissions::{GroupSharing, PermissionsError, PermissionsHandler, UserGroup};
 
-/// Where each file lives (see the crate docs).
+/// Where each file lives (see the crate docs). The optional dirs are the `ConfigSharing`
+/// share directories; `None` keeps the file in the per-port config folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdminPaths {
     /// `FileManager.GetAppFolder(serverConfig: true)`: `<app>/config/<port>`.
     pub config: PathBuf,
     /// `<app>/ServerLogs/<port>`.
     pub server_logs: PathBuf,
+    /// `ConfigSharing.Paths[0]` (bans), when shared.
+    pub bans_dir: Option<PathBuf>,
+    /// `ConfigSharing.Paths[1]` (mutes), when shared.
+    pub mutes_dir: Option<PathBuf>,
+    /// `ConfigSharing.Paths[2]` (whitelist), when shared.
+    pub whitelist_dir: Option<PathBuf>,
+    /// `ConfigSharing.Paths[3]` (reserved slots), when shared.
+    pub reserved_slots_dir: Option<PathBuf>,
 }
 
 impl AdminPaths {
@@ -50,6 +60,10 @@ impl AdminPaths {
         Self {
             config: app_folder.join("config").join(&port),
             server_logs: app_folder.join("ServerLogs").join(&port),
+            bans_dir: None,
+            mutes_dir: None,
+            whitelist_dir: None,
+            reserved_slots_dir: None,
         }
     }
 
@@ -58,19 +72,31 @@ impl AdminPaths {
     }
 
     pub fn bans(&self, ban_type: BanType) -> PathBuf {
-        self.config.join(ban_type.file_name())
+        self.bans_dir
+            .as_ref()
+            .unwrap_or(&self.config)
+            .join(ban_type.file_name())
     }
 
     pub fn mutes(&self) -> PathBuf {
-        self.config.join("mutes.txt")
+        self.mutes_dir
+            .as_ref()
+            .unwrap_or(&self.config)
+            .join("mutes.txt")
     }
 
     pub fn whitelist(&self) -> PathBuf {
-        self.config.join("UserIDWhitelist.txt")
+        self.whitelist_dir
+            .as_ref()
+            .unwrap_or(&self.config)
+            .join("UserIDWhitelist.txt")
     }
 
     pub fn reserved_slots(&self) -> PathBuf {
-        self.config.join("UserIDReservedSlots.txt")
+        self.reserved_slots_dir
+            .as_ref()
+            .unwrap_or(&self.config)
+            .join("UserIDReservedSlots.txt")
     }
 }
 
@@ -115,8 +141,20 @@ impl AdminData {
         enable_whitelist: bool,
         now: DateTime<Utc>,
     ) -> Result<Self, AdminDataError> {
+        Self::load_with_sharing(paths, GroupSharing::default(), enable_whitelist, true, now)
+    }
+
+    /// Like [`Self::load`], with the `ConfigSharing` group files and config validation flag.
+    pub fn load_with_sharing(
+        paths: AdminPaths,
+        sharing: GroupSharing,
+        enable_whitelist: bool,
+        validate: bool,
+        now: DateTime<Utc>,
+    ) -> Result<Self, AdminDataError> {
         std::fs::create_dir_all(&paths.config).map_err(io_at(&paths.config))?;
-        let permissions = PermissionsHandler::load(paths.remote_admin_config())?;
+        let permissions =
+            PermissionsHandler::load_with(paths.remote_admin_config(), sharing, validate)?;
         let user_bans = paths.bans(BanType::UserId);
         let bans = BanHandler::init(&user_bans, paths.bans(BanType::Ip), now)
             .map_err(io_at(&user_bans))?;
@@ -152,13 +190,60 @@ impl AdminData {
         }
     }
 
-    /// `ConfigCommand reload` / `ReloadConfigCommand`: re-reads the groups and the lists.
-    /// Returns the errors, one line each; everything that loaded is kept.
+    /// `ConfigFile.ReloadGameConfigs`: re-reads the groups and the lists. Returns the
+    /// errors, one line each; everything that loaded is kept.
     pub fn reload(&mut self, enable_whitelist: bool, now: DateTime<Utc>) -> Vec<String> {
         let mut errors = Vec::new();
         if let Err(e) = self.permissions.reload() {
             errors.push(e.to_string());
         }
+        errors.extend(self.reload_lists(enable_whitelist, now));
+        errors
+    }
+
+    /// `ConfigSharing.Reload` moved the files: re-point the stores and re-read everything.
+    pub fn reload_paths(
+        &mut self,
+        paths: AdminPaths,
+        enable_whitelist: bool,
+        now: DateTime<Utc>,
+    ) -> Vec<String> {
+        let mut errors = Vec::new();
+        self.bans =
+            match BanHandler::init(paths.bans(BanType::UserId), paths.bans(BanType::Ip), now) {
+                Ok(bans) => bans,
+                Err(e) => {
+                    errors.push(format!("Bans: {e}"));
+                    std::mem::replace(&mut self.bans, BanHandler::in_memory())
+                }
+            };
+        self.whitelist = match WhiteList::load(paths.whitelist(), enable_whitelist) {
+            Ok(list) => list,
+            Err(e) => {
+                errors.push(format!("Whitelist: {e}"));
+                WhiteList::in_memory(enable_whitelist)
+            }
+        };
+        self.reserved_slots = match ReservedSlots::load(paths.reserved_slots()) {
+            Ok(list) => list,
+            Err(e) => {
+                errors.push(format!("Reserved slots: {e}"));
+                ReservedSlots::in_memory()
+            }
+        };
+        self.mutes = match Mutes::load(paths.mutes()) {
+            Ok(list) => list,
+            Err(e) => {
+                errors.push(format!("Mutes: {e}"));
+                Mutes::in_memory()
+            }
+        };
+        self.paths = Some(paths);
+        errors
+    }
+
+    fn reload_lists(&mut self, enable_whitelist: bool, now: DateTime<Utc>) -> Vec<String> {
+        let mut errors = Vec::new();
         if let Err(e) = self.bans.remove_expired_bans(now) {
             errors.push(format!("Bans: {e}"));
         }

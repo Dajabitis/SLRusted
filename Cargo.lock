@@ -1360,6 +1360,8 @@ name = "sl-config"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "sl-admin",
+ "sl-console",
  "thiserror",
  "toml",
 ]

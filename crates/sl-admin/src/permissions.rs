@@ -747,6 +747,12 @@ impl PermissionsHandler {
         self.rebuild()
     }
 
+    /// Reloads with a new sharing layout (`ConfigSharing.Reload` changed the shared paths).
+    pub fn reload_with_sharing(&mut self, sharing: GroupSharing) -> Result<(), PermissionsError> {
+        self.sharing = sharing;
+        self.reload()
+    }
+
     /// `PermissionsHandler.RegisterPermission`: adds a permission with the next free bit (for
     /// plugins). Registered permissions survive [`Self::reload`] (the C# loses them whenever the
     /// handler is recreated).
