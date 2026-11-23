@@ -591,8 +591,23 @@ impl RoleSpawnpoints {
         self.stats.get(&role).copied()
     }
 
+    /// Test hook: lets a test remove the precomputed shield of a role. Not used by the game.
+    #[doc(hidden)]
+    pub fn stats_mut(&mut self, role: i32) -> Option<&mut RoleStats> {
+        self.stats.get_mut(&role)
+    }
+
     pub(crate) fn shield(&self, role: i8) -> Option<&HumeShieldData> {
         self.shields.get(&i32::from(role))
+    }
+
+    /// Drops a role's hume-shield curve so the "controller without a curve" state can be
+    /// reproduced in tests (the old raw-`m_Curve` roles.json produced it).
+    #[doc(hidden)]
+    pub fn clear_hume_curve(&mut self, role: i8) {
+        if let Some(s) = self.shields.get_mut(&i32::from(role)) {
+            s.curve = None;
+        }
     }
 
     pub fn team(&self, role: i32) -> Option<i32> {

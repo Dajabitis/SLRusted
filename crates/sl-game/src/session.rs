@@ -788,6 +788,16 @@ impl Session {
         self.ragdolls = ragdolls;
     }
 
+    /// Test hook: reproduce a role whose hume-shield curve could not be evaluated (the old
+    /// raw-`m_Curve` roles.json), so the sentinel path is exercised. Not used by the game.
+    #[doc(hidden)]
+    pub fn break_hume_curve_for_test(&mut self, role: i8) {
+        self.spawnpoints.clear_hume_curve(role);
+        if let Some(stats) = self.spawnpoints.stats_mut(role as i32) {
+            stats.hume_shield = None;
+        }
+    }
+
     /// `NicknameSync.DisplayName` of a player, once known.
     pub fn set_nickname(&mut self, conn: ConnectionId, nickname: String) {
         self.nicknames.insert(conn, nickname);
@@ -5098,6 +5108,16 @@ impl Session {
                     .is_alive()
                     .then(|| self.hume_shield.synced_max(conn))
                     .flatten()
+            })
+            // `HumeShieldStat.ClassChanged` writes float.MinValue only for roles that are not
+            // `IHumeShieldedRole`. A role with a hume shield controller must never send the
+            // sentinel: a missing curve evaluates to 0, so report 0 rather than None.
+            .or_else(|| {
+                let shielded = self
+                    .spawnpoints
+                    .shield(state.role)
+                    .is_some_and(|s| s.dynamic());
+                crate::stats::hume_shield_max(shielded, None)
             });
         for mut stat in class_changed(
             health.map_or(0.0, |h| h.max_health),

@@ -14,6 +14,7 @@ use sl_game::roles::role;
 use sl_game::scp939::Scp939Params;
 use sl_game::session::{Session, SessionConfig};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
+use sl_game::stats::STAT_MESSAGE;
 use sl_game::subroutines::{SUBROUTINE_MESSAGE, SubroutineMessage};
 use sl_game::waypoints::{RelativePosition, Waypoints};
 use sl_mapgen::{MapGenData, MapGenerator};
@@ -417,6 +418,74 @@ fn damaged_effect_fires_on_a_shield_only_hit() {
     assert_eq!(rpcs.len(), 1, "the damaged RPC fires");
     assert_eq!(rpcs[0].len(), 1);
     assert!(rpcs[0][0] < 255, "Random.Range(0, 255)");
+}
+
+#[test]
+fn forced_scp939_role_sends_a_positive_hume_shield_max() {
+    let Some(mut f) = fixture() else { return };
+    // forceclass path: set_role with a fresh SCP-939, then the deferred stat sync. With the real
+    // extracted curve the role must report its actual HsMax.
+    f.session.set_role(
+        1,
+        role::SCP_939,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.0,
+        &mut f.rng,
+    );
+    f.update(1.5);
+    let max = hume_max_bytes(&mut f, 1, 1.5);
+    assert!(
+        f32::from_le_bytes(max.unwrap()) > 0.0,
+        "the forced SCP-939 hume shield max must be the real curve value"
+    );
+}
+
+#[test]
+fn forced_scp939_role_never_sends_the_hume_shield_sentinel() {
+    let Some(mut f) = fixture() else { return };
+    // Agent #13's data state: the SCP-939 shield curve unavailable (the old raw-m_Curve
+    // roles.json), so the role reports no computed shield. A role with a hume shield controller
+    // must still never send f32::MIN, which the client renders as a broken bar.
+    f.session.break_hume_curve_for_test(role::SCP_939);
+    f.session.set_role(
+        1,
+        role::SCP_939,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.0,
+        &mut f.rng,
+    );
+    f.update(1.5);
+    let max = hume_max_bytes(&mut f, 1, 1.5).expect("the role change sent the HumeShieldStat max");
+    assert_ne!(
+        max,
+        f32::MIN.to_le_bytes(),
+        "the forced SCP-939 hume shield max leaked the f32::MIN sentinel"
+    );
+    assert!(f32::from_le_bytes(max) >= 0.0);
+}
+
+/// The HumeShieldStat max (sync id 4, max = true) the server sent for `conn`.
+fn hume_max_bytes(f: &mut Fixture, conn: ConnectionId, now: f64) -> Option<[u8; 4]> {
+    let net_id = f.players.get(conn).unwrap().net_id;
+    for (_, m) in f.messages(now) {
+        let (id, payload) = unpack(&m).unwrap();
+        if id != message_id(STAT_MESSAGE) || payload.len() < 10 {
+            continue;
+        }
+        let mut r = NetworkReader::new(payload);
+        if r.read_u32().unwrap() != net_id {
+            continue;
+        }
+        if r.read_u8().unwrap() != 4 || r.read_u8().unwrap() != 1 {
+            continue;
+        }
+        return Some(payload[6..10].try_into().unwrap());
+    }
+    None
 }
 
 #[test]
