@@ -314,6 +314,7 @@ impl Session {
                 right,
                 up,
                 shot.inaccuracy,
+                &mut rng,
             ),
             _ => (0..shot.bullets.max(1))
                 .map(|_| spread(forward, shot.inaccuracy, &mut rng))

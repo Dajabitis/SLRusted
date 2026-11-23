@@ -1739,7 +1739,7 @@ impl Inventories {
         if category != category::ARMOR && !self.is_supported_slot_item(item_type, category) {
             return None;
         }
-        let effects = self.holster_effects(serial, item_type);
+        let effects = self.holster_effects(conn, serial, item_type);
         self.push_effects(conn, serial, item_type, effects);
         if self.current(conn).is_some_and(|(s, _)| s == serial) {
             self.set_current(conn, 0, -1, players, world);
@@ -1756,9 +1756,12 @@ impl Inventories {
         Some(item_type)
     }
 
-    fn holster_effects(&mut self, serial: u16, item_type: i32) -> Vec<Effect> {
+    fn holster_effects(&mut self, conn: ConnectionId, serial: u16, item_type: i32) -> Vec<Effect> {
         if self.firearms.is_firearm(item_type) {
-            return self.firearms.on_holstered(serial);
+            let Some(inv) = self.players.get_mut(&conn) else {
+                return self.firearms.on_holstered(serial);
+            };
+            return self.firearms.on_holstered_with_bank(serial, inv);
         }
         match item_type {
             item::MICRO_HID => self.microhids.on_holstered(serial),
@@ -2068,6 +2071,13 @@ impl Inventories {
             .unwrap_or_default()
     }
 
+    /// The connection holding a serial, if any.
+    pub fn owner_of(&self, serial: u16) -> Option<ConnectionId> {
+        self.players
+            .iter()
+            .find_map(|(&conn, p)| p.items.iter().any(|(s, _)| *s == serial).then_some(conn))
+    }
+
     pub(crate) fn item_by_serial(&self, conn: ConnectionId, serial: u16) -> Option<i32> {
         self.players
             .get(&conn)?
@@ -2087,7 +2097,7 @@ impl Inventories {
         if let Some(p) = self.players.remove(&conn) {
             for (s, t) in p.items {
                 if s == p.current {
-                    let effects = self.holster_effects(s, t);
+                    let effects = self.holster_effects(conn, s, t);
                     self.push_effects(conn, s, t, effects);
                 }
                 self.destroy_item_state(s);
@@ -2148,7 +2158,7 @@ impl Inventories {
         let old = self.players.remove(&conn).unwrap_or_default();
         for (s, t) in old.items {
             if s == old.current {
-                let effects = self.holster_effects(s, t);
+                let effects = self.holster_effects(conn, s, t);
                 self.push_effects(conn, s, t, effects);
             }
             self.destroy_item_state(s);
@@ -2197,7 +2207,7 @@ impl Inventories {
         }) else {
             return false;
         };
-        let effects = self.holster_effects(serial, item_type);
+        let effects = self.holster_effects(conn, serial, item_type);
         self.push_effects(conn, serial, item_type, effects);
         self.destroy_item_state(serial);
         if current == serial {
@@ -2223,7 +2233,7 @@ impl Inventories {
             return;
         };
         for (serial, item_type) in &old.items {
-            let effects = self.holster_effects(*serial, *item_type);
+            let effects = self.holster_effects(conn, *serial, *item_type);
             self.push_effects(conn, *serial, *item_type, effects);
             self.destroy_item_state(*serial);
         }
@@ -2425,7 +2435,7 @@ impl Inventories {
         }
         // OnHolstered, then OnEquipped.
         if let Some((s, t)) = previous {
-            let effects = self.holster_effects(s, t);
+            let effects = self.holster_effects(conn, s, t);
             self.push_effects(conn, s, t, effects);
         }
         match next {

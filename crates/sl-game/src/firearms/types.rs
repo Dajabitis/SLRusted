@@ -123,12 +123,14 @@ pub enum ShotKind {
     },
     /// `BuckshotHitreg` multi-pellet pattern.
     Buckshot(super::buckshot::ShotSpec),
-    /// `DisruptorHitregModule` penetrating `SphereCastAll` beam (`radius = 0.2`, `range = 65`).
+    /// `DisruptorHitregModule` penetrating `SphereCastAll` beam.
     Disruptor {
         firing_state: u8,
         radius: f32,
         range: f32,
         explosion: Option<DisruptorExplosion>,
+        /// `_singleShotDivisionPerTarget`: each further target takes damage / this^index.
+        division_per_target: f32,
     },
 }
 
@@ -159,14 +161,16 @@ pub struct Shot {
     pub kind: ShotKind,
 }
 
-/// `AudioModule` clip broadcast request.
+/// `AudioModule.ServerSend`: a third-person clip broadcast (index, mixer channel, audible
+/// range in metres, pitch). Receivers are everyone but the owner within `range + 20`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AudioRequest {
     pub sync_id: u8,
     pub clip_index: u8,
-    pub max_distance: f32,
+    /// `AudioPooling.MixerChannel`.
+    pub channel: u8,
+    pub range: f32,
     pub pitch: f32,
-    pub is_gunshot: bool,
 }
 
 /// Who an Autosync RPC goes to.

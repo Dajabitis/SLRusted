@@ -4,6 +4,7 @@
 
 pub(crate) mod animator;
 pub mod attachments;
+pub mod audio;
 pub mod audio_penalty;
 pub mod automatic;
 pub mod buckshot;
@@ -790,6 +791,19 @@ impl Firearms {
 
     /// `OnHolstered`.
     pub fn on_holstered(&mut self, serial: u16) -> Vec<Effect> {
+        struct EmptyBank;
+        impl AmmoBank for EmptyBank {
+            fn ammo(&self, _: i32) -> u16 {
+                0
+            }
+            fn add_ammo(&mut self, _: i32, _: i32) {}
+        }
+        self.on_holstered_with_bank(serial, &mut EmptyBank)
+    }
+
+    /// `OnHolstered` with the owner's reserve, so a revolver's withheld clip rounds are
+    /// refunded (`RevolverClipReloaderModule.OnHolstered`).
+    pub fn on_holstered_with_bank(&mut self, serial: u16, bank: &mut dyn AmmoBank) -> Vec<Effect> {
         let Some(f) = self.instances.get_mut(&serial) else {
             return Vec::new();
         };
@@ -808,6 +822,7 @@ impl Firearms {
             }
             (ArchetypeTemplate::Revolver(t), ArchetypeState::Revolver(s)) => {
                 s.on_holstered(t, serial, &mut out);
+                s.refund_withheld(t, bank, &mut out);
             }
             (ArchetypeTemplate::Shotgun(t), ArchetypeState::Shotgun(s)) => {
                 s.on_holstered(t, serial, &mut out);
@@ -1405,6 +1420,7 @@ mod tests {
                         ev(2.0, Op::Stop),
                     ],
                     length: 3.0,
+                    loop_clip: false,
                 }),
                 reload_empty: Some(Sequence {
                     events: vec![
@@ -1413,25 +1429,32 @@ mod tests {
                         ev(1.5, Op::CycleAction),
                     ],
                     length: 3.0,
+                    loop_clip: false,
                 }),
                 unload: Some(Sequence {
                     events: vec![ev(0.5, Op::RemoveMagazine), ev(1.0, Op::UnloadChambered)],
                     length: 2.0,
+                    loop_clip: false,
                 }),
                 load: Some(Sequence {
                     events: vec![ev(1.0, Op::InsertMagazine), ev(1.5, Op::Stop)],
                     length: 2.0,
+                    loop_clip: false,
                 }),
                 load_chamber: None,
                 chamber: Some(Sequence {
                     events: vec![ev(0.5, Op::CycleAction), ev(1.0, Op::Stop)],
                     length: 1.5,
+                    loop_clip: false,
                 }),
                 pickup: Some(Sequence {
                     events: vec![ev(0.6, Op::CycleAction), ev(1.1, Op::Equip)],
                     length: 1.6,
+                    loop_clip: false,
                 }),
                 draw: None,
+                audio: None,
+                dry_fire_clip: None,
             }),
         }
     }
@@ -1521,7 +1544,10 @@ mod tests {
         });
         let mut bank = Bank([(29, 70u16)].into());
         let out = fa.on_added(5, 23, AddReason::StartingItem, 0b110, &mut bank);
-        assert!(out.contains(&Effect::AttachmentCode(0b110)));
+        assert!(
+            out.iter()
+                .any(|e| matches!(e, Effect::AttachmentCode(0b110)))
+        );
         assert_eq!(fa.get(5).unwrap().magazine_ammo(), 30);
         assert_eq!(bank.ammo(29), 40);
         fa.on_equipped(5, 0.0);
