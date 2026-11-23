@@ -117,9 +117,12 @@ def cmd_check(args: argparse.Namespace) -> int:
         failures.append(f"orphaned tests {len(problems['orphaned_tests'])} > {args.max_orphaned}")
     if args.baseline:
         base = json.loads(Path(args.baseline).read_text(encoding="utf-8-sig"))
-        diff = compare_coverage(base, doc)
-        if diff["removed"] and not args.allow_removed:
-            failures.append(f"{len(diff['removed'])} elements disappeared since the baseline")
+        if "elements" in base:
+            diff = compare_coverage(base, doc)
+            if diff["removed"] and not args.allow_removed:
+                failures.append(f"{len(diff['removed'])} elements disappeared since the baseline")
+        # counts-only baselines are committed (no game-derived names); full
+        # coverage.json baselines stay local.
         base_counts = base.get("counts", {}).get("by_category", {})
         new_counts = doc.get("counts", {}).get("by_category", {})
         for cat, row in base_counts.items():

@@ -1,0 +1,135 @@
+{
+ "tool_version": "0.1.0",
+ "game_version": "14.2.9",
+ "counts": {
+  "total": 1822,
+  "by_status": {
+   "IMPLEMENTED": 872,
+   "PARTIAL": 284,
+   "NOT_IMPLEMENTED": 666,
+   "UNKNOWN": 0,
+   "CLIENT_VERIFIED": 0
+  },
+  "by_category": {
+   "message": {
+    "IMPLEMENTED": 82,
+    "PARTIAL": 0,
+    "NOT_IMPLEMENTED": 21,
+    "UNKNOWN": 0,
+    "CLIENT_VERIFIED": 0
+   },
+   "client_rpc": {
+    "IMPLEMENTED": 25,
+    "PARTIAL": 2,
+    "NOT_IMPLEMENTED": 33,
+    "UNKNOWN": 0,
+    "CLIENT_VERIFIED": 0
+   },
+   "target_rpc": {
+    "IMPLEMENTED": 15,
+    "PARTIAL": 0,
+    "NOT_IMPLEMENTED": 5,
+    "UNKNOWN": 0,
+    "CLIENT_VERIFIED": 0
+   },
+   "command": {
+    "IMPLEMENTED": 9,
+    "PARTIAL": 0,
+    "NOT_IMPLEMENTED": 19,
+    "UNKNOWN": 0,
+    "CLIENT_VERIFIED": 0
+   },
+   "behaviour": {
+    "IMPLEMENTED": 27,
+    "PARTIAL": 93,
+    "NOT_IMPLEMENTED": 25,
+    "UNKNOWN": 0,
+    "CLIENT_VERIFIED": 0
+   },
+   "syncvar": {
+    "IMPLEMENTED": 35,
+    "PARTIAL": 109,
+    "NOT_IMPLEMENTED": 19,
+    "UNKNOWN": 0,
+    "CLIENT_VERIFIED": 0
+   },
+   "syncobject": {
+    "IMPLEMENTED": 0,
+    "PARTIAL": 5,
+    "NOT_IMPLEMENTED": 1,
+    "UNKNOWN": 0,
+    "CLIENT_VERIFIED": 0
+   },
+   "serializer": {
+    "IMPLEMENTED": 103,
+    "PARTIAL": 62,
+    "NOT_IMPLEMENTED": 82,
+    "UNKNOWN": 0,
+    "CLIENT_VERIFIED": 0
+   },
+   "enum": {
+    "IMPLEMENTED": 11,
+    "PARTIAL": 0,
+    "NOT_IMPLEMENTED": 346,
+    "UNKNOWN": 0,
+    "CLIENT_VERIFIED": 0
+   },
+   "item_type": {
+    "IMPLEMENTED": 54,
+    "PARTIAL": 11,
+    "NOT_IMPLEMENTED": 6,
+    "UNKNOWN": 0,
+    "CLIENT_VERIFIED": 0
+   },
+   "role_type": {
+    "IMPLEMENTED": 30,
+    "PARTIAL": 1,
+    "NOT_IMPLEMENTED": 0,
+    "UNKNOWN": 0,
+    "CLIENT_VERIFIED": 0
+   },
+   "status_effect": {
+    "IMPLEMENTED": 30,
+    "PARTIAL": 0,
+    "NOT_IMPLEMENTED": 43,
+    "UNKNOWN": 0,
+    "CLIENT_VERIFIED": 0
+   },
+   "damage_handler": {
+    "IMPLEMENTED": 16,
+    "PARTIAL": 0,
+    "NOT_IMPLEMENTED": 0,
+    "UNKNOWN": 0,
+    "CLIENT_VERIFIED": 0
+   },
+   "subroutine": {
+    "IMPLEMENTED": 9,
+    "PARTIAL": 1,
+    "NOT_IMPLEMENTED": 66,
+    "UNKNOWN": 0,
+    "CLIENT_VERIFIED": 0
+   },
+   "prefab": {
+    "IMPLEMENTED": 273,
+    "PARTIAL": 0,
+    "NOT_IMPLEMENTED": 0,
+    "UNKNOWN": 0,
+    "CLIENT_VERIFIED": 0
+   },
+   "scene_object": {
+    "IMPLEMENTED": 8,
+    "PARTIAL": 0,
+    "NOT_IMPLEMENTED": 0,
+    "UNKNOWN": 0,
+    "CLIENT_VERIFIED": 0
+   },
+   "room": {
+    "IMPLEMENTED": 145,
+    "PARTIAL": 0,
+    "NOT_IMPLEMENTED": 0,
+    "UNKNOWN": 0,
+    "CLIENT_VERIFIED": 0
+   }
+  }
+ }
+}
