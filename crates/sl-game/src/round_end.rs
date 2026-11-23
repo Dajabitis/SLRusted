@@ -76,6 +76,15 @@ impl ClassList {
         self.class_ds + self.scientists + self.chaos + self.foundation + self.flamingos
     }
 
+    /// `RoundSummary.classlistStart.class_ds` / `.scientists` (the SCP-1509 respawn criteria).
+    pub fn class_ds(&self) -> i32 {
+        self.class_ds
+    }
+
+    pub fn scientists(&self) -> i32 {
+        self.scientists
+    }
+
     fn faction_count(&self) -> usize {
         [
             self.scientists + self.foundation > 0,

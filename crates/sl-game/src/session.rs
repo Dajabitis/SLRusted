@@ -3472,6 +3472,10 @@ impl Session {
             self.previous_wave.remove(&conn);
         }
         self.scp_damage_steps.remove(&conn);
+        // `Scp1509RespawnEligibility.OnServerRoleSet`: remember the role for faction preference.
+        if let Some(inv) = &mut self.inventories {
+            inv.scp1509s.record_role(conn, r);
+        }
         let mut state = PlayerRole {
             role: r,
             unit_name_id: self.unit_names.current_id(),
