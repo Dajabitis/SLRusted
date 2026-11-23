@@ -259,8 +259,7 @@ impl Session {
                     && self.roles.get(&c).is_some_and(|r| {
                         r.is_alive()
                             && sqr_distance(r.position, cam.position) <= radius * radius
-                            && (self.config.friendly_fire_multiplier > 0.0
-                                || is_enemy(owner_team, self.team_of(c)))
+                            && (self.config.friendly_fire || is_enemy(owner_team, self.team_of(c)))
                             && dot(forward, normalized(sub(r.position, cam.position))) >= min_dot
                     })
             })

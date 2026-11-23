@@ -4,9 +4,11 @@
 //! `cassie::Queue`), doors (`BaseDoorCommand` and its children, `DoorsListCommand`, `DoorTPCommand`)
 //! and waves (`WaveCommand spawn`).
 //!
+//! and the elevators (`ElevatorCommand` and its children).
+//!
 //! Not ported yet: `DestroyDoorCommand` and `RepairDoorCommand` (door health),
-//! `LockdownCommand`, `ElevatorCommand`, `CleanupCommand`, `RAConfigCommand`,
-//! and the other `wave` subcommands (`list`, `set`, `pause`, `debug`).
+//! `LockdownCommand`, `CleanupCommand`, and the other `wave` subcommands (`list`, `set`,
+//! `pause`, `debug`).
 
 use sl_admin::logs::{LogType, Module};
 use sl_admin::permissions::perm;
@@ -281,6 +283,17 @@ pub fn commands() -> Vec<Entry> {
             )
             .aliases(&["dtp", "doorteleport"])
             .usage(&["%player%", "%door%"]),
+        ),
+        Entry::new(
+            "ElevatorCommand",
+            CommandDef::new(
+                "elevator",
+                "Parent command for elevator-related actions.",
+                elevator,
+            )
+            .aliases(&["elevators", "lift", "lifts"])
+            .usage(&["list/lock/send/teleport/unlock"])
+            .subcommands(elevator_subcommands),
         ),
         Entry::new(
             "WaveCommand",
@@ -1828,6 +1841,508 @@ fn doors_list(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         true,
         format!("List of named doors in the facility:\n{}", lines.join("\n")),
     )
+}
+
+/// `ElevatorCommand`: the parent of `list`/`lock`/`send`/`teleport`/`unlock`.
+fn elevator(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    elevator_subcommands().execute_parent(args, sender, ctx, |_, _, _| {
+        (
+            false,
+            "Please specify a valid subcommand!\n- elevator list [\"detailed\"]\n- elevator lock <Elevator ID / \"all\"> <level / \"dynamic\" (optional)>\n- elevator send <Elevator ID / \"all\"> [level ID]\n- elevator teleport <Elevator ID> <Target Players> [\"inside\"/level ID/\"outside\"]\n- elevator unlock <Elevator ID / \"all\"> <level (optional)>\n".to_owned(),
+        )
+    })
+}
+
+fn elevator_subcommands() -> Registry {
+    Registry::of([
+        CommandDef::new("list", "Lists all elevators.", elevator_list).aliases(&[
+            "ls",
+            "lst",
+            "elevators",
+            "lifts",
+            "els",
+            "elevs",
+        ]),
+        CommandDef::new("lock", "Locks an elevator.", elevator_lock).aliases(&["l", "lck"]),
+        CommandDef::new("send", "Sends an elevator.", elevator_send).aliases(&["s", "snd"]),
+        CommandDef::new("teleport", "Teleports to an elevator.", elevator_teleport)
+            .aliases(&["t", "tp", "goto", "tele"]),
+        CommandDef::new("unlock", "Unlocks an elevator.", elevator_unlock)
+            .aliases(&["u", "ul", "ulck"]),
+    ])
+}
+
+/// `ElevatorListCommand`.
+fn elevator_list(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::FACILITY_MANAGEMENT) {
+        return (false, e);
+    }
+    let detailed = args.first().is_some_and(|a| {
+        a.eq_ignore_ascii_case("detailed")
+            || a.eq_ignore_ascii_case("d")
+            || a.eq_ignore_ascii_case("det")
+    });
+    let mut out = "Detected the following elevators:".to_owned();
+    for group in crate::elevators::group::ALL {
+        out.push_str("\n- ");
+        out.push_str(&elevator_description(ctx, group, detailed));
+    }
+    (true, out)
+}
+
+/// `ElevatorListCommand.AppendElevatorData`.
+fn elevator_description(ctx: &Ctx, group: i32, detailed: bool) -> String {
+    use crate::elevators::group_name;
+    let name = group_name(group);
+    if !ctx.session.elevators().has_chamber(group) {
+        return format!("Elevator \"{name}\" does not exist.");
+    }
+    let doors = ctx.session.elevators().group_doors(group);
+    if doors.is_empty() {
+        return format!("Elevator \"{name}\" has 0 levels.");
+    }
+    let mut out = format!("Elevator \"{name}\" has {} levels. Currently ", doors.len());
+    let at = doors.iter().position(|&(net_id, _)| {
+        ctx.doors
+            .target_states(ctx.world, net_id)
+            .into_iter()
+            .any(|open| open)
+    });
+    match at {
+        Some(level) => out.push_str(&format!("at level {level}")),
+        None => out.push_str("in transit"),
+    }
+    let locks: Vec<u16> = doors
+        .iter()
+        .map(|&(net_id, _)| ctx.doors.locks(ctx.world, net_id))
+        .collect();
+    let all = locks.iter().fold(u16::MAX, |a, b| a & b);
+    let any = locks.iter().fold(0, |a, b| a | b);
+    let admin = crate::doors::lock::ADMIN_COMMAND;
+    let mut fully_locked = false;
+    if ctx.session.elevators().dynamic_lock(group) == Some(true) {
+        out.push_str(" and dynamic administrative lock is active");
+    } else if all & admin != 0 {
+        out.push_str(" and administratively locked");
+        fully_locked = true;
+    } else if any & admin != 0 {
+        out.push_str(" and PARTIALLY administratively locked");
+    } else if all != 0 {
+        out.push_str(" and locked");
+        fully_locked = true;
+    } else if any != 0 {
+        out.push_str(" and PARTIALLY locked");
+    }
+    out.push('.');
+    if !detailed {
+        return out;
+    }
+    for (level, &(net_id, position)) in doors.iter().enumerate() {
+        out.push_str(&format!(
+            "\n-   Level {level} at height {}",
+            position[1].round()
+        ));
+        if let Some(room) = ctx.doors.room(net_id)
+            && let Some(name) = ctx.session.room_name(room)
+        {
+            out.push_str(&format!(
+                " (room: \"{}\")",
+                super::gameplay::room_name_text(name)
+            ));
+        }
+        let door_locks = ctx.doors.locks(ctx.world, net_id);
+        if door_locks != 0 && !fully_locked {
+            out.push_str(if door_locks & admin != 0 {
+                " (administratively locked)"
+            } else {
+                " (locked)"
+            });
+        }
+    }
+    out.push('\n');
+    out
+}
+
+/// `ElevatorLockCommand`.
+fn elevator_lock(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::FACILITY_MANAGEMENT) {
+        return (false, e);
+    }
+    let level = match args.len() {
+        1 => Some(-1),
+        2 if args[1].eq_ignore_ascii_case("d") || args[1].eq_ignore_ascii_case("dynamic") => {
+            Some(-2)
+        }
+        2 => args[1].parse::<i32>().ok().filter(|&v| v >= 0),
+        _ => None,
+    };
+    let Some(level) = level else {
+        return (
+            false,
+            "Syntax error: elevator lock <Elevator ID / \"all\"> <level / \"dynamic\" (optional)>"
+                .to_owned(),
+        );
+    };
+    elevator_set_lock(ctx, sender, args[0], true, level)
+}
+
+/// `ElevatorUnlockCommand`.
+fn elevator_unlock(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::FACILITY_MANAGEMENT) {
+        return (false, e);
+    }
+    let level = match args.len() {
+        1 => Some(-1),
+        2 => args[1].parse::<i32>().ok().filter(|&v| v >= 0),
+        _ => None,
+    };
+    let Some(level) = level else {
+        return (
+            false,
+            "Syntax error: elevator unlock <Elevator ID / \"all\"> <level (optional)>".to_owned(),
+        );
+    };
+    elevator_set_lock(ctx, sender, args[0], false, level)
+}
+
+/// `ElevatorLockCommand.TrySetLock`: one group, or every group for `all`/`*`.
+fn elevator_set_lock(
+    ctx: &mut Ctx,
+    sender: &Sender,
+    id: &str,
+    locked: bool,
+    level: i32,
+) -> Outcome {
+    use crate::elevators::{group::ALL, group_name};
+    let all = id.eq_ignore_ascii_case("all") || id == "*";
+    if !all {
+        let Some(group) = crate::elevators::parse_group(id) else {
+            return (false, format!("Elevator \"{id}\" not found."));
+        };
+        if !elevator_set_lock_group(ctx, sender, group, locked, level) {
+            return (
+                false,
+                format!(
+                    "Could not update lock status for elevator \"{}\".",
+                    group_name(group)
+                ),
+            );
+        }
+        return (
+            true,
+            format!(
+                "Elevator \"{}\" has been {}.",
+                group_name(group),
+                if locked { "locked" } else { "unlocked" }
+            ),
+        );
+    }
+    let mut out = String::new();
+    let mut success = true;
+    for group in ALL {
+        if elevator_set_lock_group(ctx, sender, group, locked, level) {
+            out.push_str(&format!(
+                "Elevator \"{}\" has been {}.\n",
+                group_name(group),
+                if locked { "locked" } else { "unlocked" }
+            ));
+        } else {
+            success = false;
+            out.push_str(&format!(
+                "Could not update lock status for elevator \"{}\".\n",
+                group_name(group)
+            ));
+        }
+    }
+    (success, out)
+}
+
+/// `ElevatorLockCommand.SetLock`.
+fn elevator_set_lock_group(
+    ctx: &mut Ctx,
+    sender: &Sender,
+    group: i32,
+    lock: bool,
+    level: i32,
+) -> bool {
+    use crate::elevators::group_name;
+    if level < -2 || !ctx.session.elevators().has_chamber(group) {
+        return false;
+    }
+    let admin = crate::doors::lock::ADMIN_COMMAND;
+    let doors = ctx.session.elevators().group_doors(group);
+    match level {
+        -1 => {
+            if ctx.session.elevators().dynamic_lock(group) == Some(true) {
+                elevator_log(
+                    ctx,
+                    sender,
+                    format!("disabled dynamic lock for elevator {}.", group_name(group)),
+                );
+                ctx.session
+                    .set_elevator_dynamic_lock(ctx.world, ctx.doors, group, false);
+                if !lock {
+                    return true;
+                }
+            }
+            let states: Vec<bool> = doors
+                .iter()
+                .map(|&(net_id, _)| ctx.doors.locks(ctx.world, net_id) & admin != 0)
+                .collect();
+            if lock && states.iter().all(|&s| s) {
+                return true;
+            }
+            if !lock && states.iter().all(|&s| !s) {
+                return true;
+            }
+            elevator_log(
+                ctx,
+                sender,
+                format!(
+                    "{} elevator {}.",
+                    if lock { "locked" } else { "unlocked" },
+                    group_name(group)
+                ),
+            );
+            for (net_id, _) in doors {
+                ctx.doors.change_lock(ctx.world, net_id, admin, lock);
+            }
+            true
+        }
+        -2 => {
+            if ctx.session.elevators().dynamic_lock(group) == Some(true) {
+                return false;
+            }
+            elevator_log(
+                ctx,
+                sender,
+                format!("enabled dynamic lock for elevator {}.", group_name(group)),
+            );
+            ctx.session
+                .set_elevator_dynamic_lock(ctx.world, ctx.doors, group, true);
+            true
+        }
+        _ => {
+            let level = level as usize;
+            let Some(&(net_id, _)) = doors.get(level) else {
+                return false;
+            };
+            let locked = ctx.doors.locks(ctx.world, net_id) & admin != 0;
+            if locked == lock {
+                return true;
+            }
+            elevator_log(
+                ctx,
+                sender,
+                format!(
+                    "{} level {} of elevator {}.",
+                    if lock { "locked" } else { "unlocked" },
+                    level,
+                    group_name(group)
+                ),
+            );
+            if ctx.session.elevators().dynamic_lock(group) == Some(true) {
+                elevator_log(
+                    ctx,
+                    sender,
+                    format!("disabled dynamic lock for elevator {}.", group_name(group)),
+                );
+                ctx.session
+                    .set_elevator_dynamic_lock(ctx.world, ctx.doors, group, false);
+            }
+            ctx.doors.change_lock(ctx.world, net_id, admin, lock);
+            true
+        }
+    }
+}
+
+/// `ElevatorSendCommand`.
+fn elevator_send(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::FACILITY_MANAGEMENT) {
+        return (false, e);
+    }
+    if args.is_empty() || args.len() > 2 {
+        return (
+            false,
+            "Syntax error: elevator send <Elevator ID / \"all\"> [level]".to_owned(),
+        );
+    }
+    let all = args[0].eq_ignore_ascii_case("all") || args[0] == "*";
+    let level = match args.get(1) {
+        Some(text) => match text.parse::<i32>() {
+            Ok(level) if level >= 0 => level,
+            _ => return (false, "Level must be a nonnegative integer.".to_owned()),
+        },
+        None => -1,
+    };
+    if !all {
+        let Some(group) = crate::elevators::parse_group(args[0]) else {
+            return (false, format!("Elevator \"{}\" not found.", args[0]));
+        };
+        return elevator_send_group(ctx, sender, group, level);
+    }
+    let mut out = String::new();
+    let mut success = true;
+    for group in crate::elevators::group::ALL {
+        let (ok, text) = elevator_send_group(ctx, sender, group, -1);
+        success &= ok;
+        out.push_str(&text);
+        out.push('\n');
+    }
+    (success, out)
+}
+
+/// `ElevatorSendCommand.SendElevator`.
+fn elevator_send_group(ctx: &mut Ctx, sender: &Sender, group: i32, level: i32) -> Outcome {
+    use crate::elevators::group_name;
+    let name = group_name(group);
+    let levels = ctx.session.elevators().level_count(group);
+    if levels == 0 {
+        return (
+            false,
+            format!("No doors for \"{name}\" could not be found in the Facility."),
+        );
+    }
+    if !ctx.session.elevators().has_chamber(group) {
+        return (
+            false,
+            format!("Chamber for elevator \"{name}\" is not spawned."),
+        );
+    }
+    let level = if level == -1 {
+        ctx.session
+            .elevators()
+            .next_level(group)
+            .unwrap_or_default() as i32
+    } else if level as usize >= levels {
+        return (
+            false,
+            format!("Elevator \"{name}\" does not have a level {level}."),
+        );
+    } else {
+        level
+    };
+    ctx.session
+        .set_elevator_destination(group, level as usize, true, ctx.world);
+    elevator_log(
+        ctx,
+        sender,
+        format!("sent elevator {name} to level {level}."),
+    );
+    (
+        true,
+        format!("Elevator \"{name}\" has been sent to level {level}."),
+    )
+}
+
+/// `ElevatorTeleportCommand`.
+fn elevator_teleport(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    use crate::elevators::group_name;
+    if let Err(e) = ctx.check_permission(sender, perm::PLAYERS_MANAGEMENT) {
+        return (false, e);
+    }
+    if args.len() < 2 {
+        return (
+            false,
+            "Syntax error: elevator teleport <Elevator ID> <Target Players> [\"inside\"/level ID/\"outside\"]".to_owned(),
+        );
+    }
+    let Some(group) = crate::elevators::parse_group(args[0]) else {
+        return (false, format!("Elevator \"{}\" not found.", args[0]));
+    };
+    let name = group_name(group);
+    if !ctx.session.elevators().has_chamber(group) {
+        return (
+            false,
+            format!("Elevator \"{name}\" could not be found in the Facility."),
+        );
+    }
+    let levels = ctx.session.elevators().level_count(group);
+    let t = targets::process(ctx, args, 1, false);
+    if t.players.is_empty() {
+        return (false, "No players have been selected.".to_owned());
+    }
+    let index = ctx.session.elevators().chamber_index(group);
+    let mut position = index
+        .and_then(|i| ctx.session.elevators().chamber(i))
+        .map_or([0.0; 3], |(_, p)| p);
+    position[1] += 0.8;
+    let mut place = "inside".to_owned();
+    if let Some(arg) = t.rest.as_ref().and_then(|r| r.first()) {
+        let lower = arg.to_lowercase();
+        match lower.as_str() {
+            "o" | "out" | "outside" => {
+                let net_id = index
+                    .and_then(|i| ctx.session.elevators().chamber(i))
+                    .map(|(net_id, _)| net_id);
+                if let Some(door) = net_id.and_then(|net_id| {
+                    ctx.doors
+                        .ra_doors(ctx.world)
+                        .into_iter()
+                        .find(|d| d.net_id == net_id && d.main)
+                }) {
+                    position = safe_door_position(ctx, &door);
+                }
+                place = "outside".to_owned();
+            }
+            "i" | "in" | "ins" | "inside" => {}
+            _ => {
+                let Ok(level) = arg.parse::<i32>() else {
+                    return (false, format!("Invalid level ID: {arg}"));
+                };
+                if level < 0 || level as usize >= levels {
+                    return (
+                        false,
+                        format!("Selected elevator doesn't have level {arg}."),
+                    );
+                }
+                let net_id = ctx
+                    .session
+                    .elevators()
+                    .group_doors(group)
+                    .get(level as usize)
+                    .map(|&(net_id, _)| net_id);
+                if let Some(door) = net_id.and_then(|net_id| {
+                    ctx.doors
+                        .ra_doors(ctx.world)
+                        .into_iter()
+                        .find(|d| d.net_id == net_id && d.main)
+                }) {
+                    position = safe_door_position(ctx, &door);
+                }
+                place = format!("level {level}");
+            }
+        }
+    }
+    let mut names = Vec::new();
+    for target in t.players {
+        if ctx.session.teleport(target, position, ctx.server, ctx.now) {
+            names.push(ctx.logged_name(target));
+        }
+    }
+    if !names.is_empty() {
+        let text = format!(
+            "{} teleported player{}{} to elevator {name} ({place}).",
+            ctx.log_name(sender),
+            if names.len() == 1 { " " } else { "s " },
+            names.join(", ")
+        );
+        game_changing(ctx, &text);
+    }
+    (
+        true,
+        format!(
+            "Done! The request affected {} player{}",
+            names.len(),
+            if names.len() == 1 { "!" } else { "s!" }
+        ),
+    )
+}
+
+/// `ServerLogs` line of the elevator subcommands (`{LogName} ...`).
+fn elevator_log(ctx: &mut Ctx, sender: &Sender, text: String) {
+    let line = format!("{} {text}", ctx.log_name(sender));
+    game_changing(ctx, &line);
 }
 
 /// `DoorTPCommand.EnsurePositionSafety`: one metre above the door, stepped forward until a

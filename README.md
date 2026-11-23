@@ -487,9 +487,18 @@ is the only way into the panel, and it also sets up the player's encrypted chann
 Under LocalAdmin the server talks the TcpConsole protocol (`-console<port>`, `-port<port>`,
 `-heartbeat`, `-appdatapath`), so `LocalAdmin.exe` can start it in place of `SCPSL.exe`.
 
-Not yet: effects, destroying and repairing doors, lockdown, elevators, `raconfig`
-(`setconfig`), `reloadconfig`, dummies, `redirect`, `rids`, `visualizecolliders`,
-`audiopooldebug`, `line`, `friendlyfiredetector`, `externallookup`, `rcon`, live log
+Administrative additions of the final pass: `elevator` (`list`/`lock`/`unlock`/`send`/
+`teleport` over the real chambers and floor doors), `setconfig` (`sc`, the five options of
+14.2.9: friendly fire, player-list title, pocket-dimension exit refresh and the three spawn
+protection settings), `reloadconfig`, `remoteconsole` (`rcon`/`sudo`, `!` central commands
+refused), `redirect`/`ridlist`, `line` (server-side debug lines), `setlevel`/`addexperience`/
+`setexperience`, `stare`, `096state` and `scp3114history`. Spawn protection is a real port:
+`spawn_protect_*` in the game config, the effect granted on a role change, and damage
+cancelled in `deal_damage` (with `prevent_all` and the protected shooter rule).
+
+Not yet: effects, destroying and repairing doors, lockdown, dummies,
+`visualizecolliders`, `audiopooldebug` (both client-side), `friendlyfiredetector`,
+`externallookup` (Central Server), `stripdown` (reflection over live Unity objects), live log
 subscriptions, `wave list/set/pause/debug` and
 forced wave spawns, global badges and bans (the badge token parser and the Central Server
 audit are in `sl-auth` and [docs/central-server-gaps.md](docs/central-server-gaps.md)), and

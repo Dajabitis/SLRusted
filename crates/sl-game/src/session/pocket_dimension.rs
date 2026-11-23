@@ -105,6 +105,12 @@ impl Session {
     }
 
     /// `PocketDimensionTeleport.DebugBool = ...` from `pddebug`.
+    /// `PocketDimensionTeleport.RefreshExit` (`setconfig PD_REFRESH_EXIT`); the original
+    /// writes the static but never reads it in 14.2.9.
+    pub fn set_pocket_dimension_refresh_exit(&mut self, value: bool) {
+        self.pocket_dimension.refresh_exit = value;
+    }
+
     pub fn set_pocket_dimension_debug(&mut self, debug: bool) {
         self.pocket_dimension.set_debug(debug);
     }

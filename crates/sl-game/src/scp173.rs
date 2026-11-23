@@ -283,6 +283,10 @@ pub struct Scp173 {
     cmd_data: u8,
     /// `Scp173TantrumAbility.Cooldown`.
     tantrum_cooldown: AbilityCooldown,
+    /// `Scp173ObserversTracker.SimulatedStare`: an artificial observer for the given time.
+    simulated_stare_until: f64,
+    /// `Scp173ObserversTracker._simulatedTargets`, 0 or 1.
+    simulated_targets: i32,
 }
 
 impl Scp173 {
@@ -297,6 +301,8 @@ impl Scp173 {
             initial_stop_time: 0.0,
             end_sustain_time: 0.0,
             breakneck_since: None,
+            simulated_stare_until: 0.0,
+            simulated_targets: 0,
             disable_time: 0.0,
             breakneck_cooldown,
             cmd_data: 0,
@@ -492,6 +498,12 @@ impl Scp173 {
     ) {
         let now = ctx.now;
         let mut count = self.current_observers;
+        // `Scp173ObserversTracker.SimulatedStare`: a fake observer while the timer runs.
+        let simulated = i32::from(now < self.simulated_stare_until);
+        if simulated != self.simulated_targets {
+            count += simulated - self.simulated_targets;
+            self.simulated_targets = simulated;
+        }
         for v in viewers {
             if !is_enemy_of_scps(v.team) || !v.fpc {
                 if self.observers.remove(&v.conn) {
@@ -510,6 +522,11 @@ impl Scp173 {
             }
         }
         self.set_observers(p, count, now, out);
+    }
+
+    /// `Scp173ObserversTracker.SimulatedStare` setter (`StareCommand` for SCP-173).
+    pub fn set_simulated_stare(&mut self, duration: f32, now: f64) {
+        self.simulated_stare_until = now + f64::from(duration);
     }
 
     /// `ReferenceHub.OnPlayerRemoved`.

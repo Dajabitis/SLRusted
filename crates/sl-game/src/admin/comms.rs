@@ -467,10 +467,9 @@ fn server_status(ctx: &mut Ctx, sender: &Sender) {
         ctx.session.round_locked(),
         ctx.session.round.lobby_lock,
         ctx.session.warhead().is_some_and(|w| w.locked),
-        ctx.session.config.friendly_fire_multiplier > 0.0,
-        // SpawnProtected.IsProtectionEnabled (spawn_protect_enabled): spawn protection is not
-        // ported, and the config defaults to off.
-        false,
+        ctx.session.config.friendly_fire,
+        // SpawnProtected.IsProtectionEnabled (spawn_protect_enabled).
+        ctx.session.config.spawn_protect.enabled,
     ];
     let data: String = flags.iter().map(|f| format!("{},", u8::from(*f))).collect();
     client_data(ctx, sender, id::SERVER_STATUS, &data);

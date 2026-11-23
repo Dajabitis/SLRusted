@@ -396,7 +396,7 @@ impl Session {
             let body = role.position;
             {
                 if attacker == Some(conn)
-                    || (self.config.friendly_fire_multiplier <= 0.0
+                    || (!self.config.friendly_fire
                         && attacker_team.is_some_and(|t| !is_enemy(t, self.team_of(conn))))
                 {
                     continue;

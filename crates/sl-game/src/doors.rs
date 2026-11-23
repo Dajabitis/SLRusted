@@ -1562,6 +1562,11 @@ impl Doors {
         opened
     }
 
+    /// The room (prefab instance index) of a door's object, for the elevator list.
+    pub fn room(&self, net_id: u32) -> Option<usize> {
+        self.rooms.get(&net_id).copied()
+    }
+
     /// `DoorVariant.ServerChangeLock` on every door component of an object.
     pub fn change_lock(&mut self, world: &mut World, net_id: u32, reason: u16, state: bool) {
         let keys: Vec<(u32, usize)> = self

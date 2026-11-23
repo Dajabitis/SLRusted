@@ -80,6 +80,18 @@ impl Session {
         self.rooms.rooms_named(name)
     }
 
+    /// The player's camera (`ReferenceHub.PlayerCameraReference` replacement): position and
+    /// the yaw/pitch the FPC reports.
+    pub fn camera_of(&self, conn: ConnectionId) -> Option<crate::geometry::Camera> {
+        let state = self.roles.get(&conn)?;
+        Some(self.camera(conn, state))
+    }
+
+    /// `RoomIdentifier.Name` of the room at `index`.
+    pub fn room_name(&self, index: usize) -> Option<i32> {
+        self.rooms.room_name(index)
+    }
+
     pub fn room_position(&self, room: usize) -> Option<[f32; 3]> {
         self.rooms.room_position(room)
     }

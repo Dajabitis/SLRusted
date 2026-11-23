@@ -176,7 +176,7 @@ impl Session {
             p.layers
                 .mask(&["Default", "InvisibleCollider", "Fence", "Door", "Glass"])
         });
-        let ff_on = self.config.friendly_fire_multiplier > 0.0;
+        let ff_on = self.config.friendly_fire;
         let mut candidates: Vec<(ConnectionId, Vec3)> = Vec::new();
         for &conn in &self.order {
             if conn == HOST_CONNECTION || conn == owner {

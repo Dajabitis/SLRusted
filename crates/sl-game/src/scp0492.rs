@@ -257,6 +257,11 @@ impl Scp0492 {
         self.looking_at_target
     }
 
+    /// `ZombieBloodlustAbility.SimulatedStare` setter (`StareCommand` for SCP-049-2).
+    pub fn set_simulated_stare(&mut self, duration: f32, now: f64) {
+        self.simulated_stare_until = now + f64::from(duration);
+    }
+
     fn rpc(&self, index: u8, payload: Vec<u8>) -> Action {
         Action::Rpc {
             index,

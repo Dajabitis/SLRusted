@@ -33,6 +33,11 @@ impl Session {
         self.scp3114.get(&conn)
     }
 
+    /// `Scp3114History.RoundOverallHistory`: `scp3114history` prints it.
+    pub(crate) fn scp3114_history(&self) -> &crate::scp3114_history::Scp3114History {
+        &self.scp3114_history
+    }
+
     /// Whether the player is an SCP-3114 with an active disguise.
     pub fn scp3114_disguised(&self, conn: ConnectionId) -> bool {
         self.scp3114.get(&conn).is_some_and(Scp3114::disguised)
@@ -114,7 +119,7 @@ impl Session {
         };
         // HitboxIdentity.IsDamageable: with friendly fire on, everyone but the dead and
         // two SCPs; else IsEnemy.
-        if self.config.friendly_fire_multiplier > 0.0 {
+        if self.config.friendly_fire {
             a == crate::roles::team::DEAD as i32
                 || b == crate::roles::team::DEAD as i32
                 || (a == crate::roles::team::SCPS as i32 && b == crate::roles::team::SCPS as i32)
@@ -242,7 +247,23 @@ impl Session {
                 state.set_audio_kill_time(now + f64::from(ttk.max(0.0)));
             }
             let mut rng = rand::thread_rng();
+            let before = state.status;
             let actions = state.update(&p, &self.context(now), &me, &viewers, dt, &mut rng);
+            // `Scp3114History.OnStatusChanged`: record the ragdoll that became the identity,
+            // or "No disguise" when it ends.
+            if state.status != before {
+                let entry = match (state.status, state.ragdoll) {
+                    (crate::scp3114::DisguiseStatus::Active, Some((net_id, _))) => self
+                        .ragdolls
+                        .info(net_id)
+                        .map(|info| (Some(info.nickname.clone()), Some(info.role))),
+                    _ => Some((None, None)),
+                };
+                if let Some((nickname, role)) = entry {
+                    self.scp3114_history
+                        .record_status(conn, nickname, role, now);
+                }
+            }
             self.scp3114.insert(conn, state);
             for action in actions {
                 logs.extend(self.run_scp3114_action(conn, action, players, world, server, now));

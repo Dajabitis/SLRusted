@@ -14,6 +14,7 @@ use sl_net::ConnectionId;
 
 use super::{Entry, affected};
 use crate::admin::command::{CommandDef, Outcome, Registry};
+use crate::admin::text::parse_float;
 use crate::admin::{Ctx, Sender, targets};
 use crate::roles::{is_supported, role, role_display_name, role_name};
 use crate::session::admin::admin_flag;
@@ -339,6 +340,46 @@ pub fn commands() -> Vec<Entry> {
             .usage(&["RoomID"]),
         ),
         Entry::new(
+            "LineCommand",
+            CommandDef::new(
+                "line",
+                "Controls or displays information about the Wave system.",
+                line,
+            )
+            .aliases(&["debugline", "drawline", "drawableline", "lines"])
+            .usage(&["help/toggle/test/duration", "[value]"])
+            .subcommands(line_subcommands),
+        ),
+        Entry::new(
+            "StareCommand",
+            CommandDef::new(
+                "stare",
+                "Forces yourself to be stared at as SCP-173, look at a fake human as 049-2 or enable rage cycle as 096.",
+                stare,
+            )
+            .usage(&["Time=Duration"]),
+        ),
+        Entry::new(
+            "StateCommand",
+            CommandDef::new(
+                "096state",
+                "Prints which state you are in server-side as 096.",
+                state096,
+            )
+            .aliases(&["state096", "state"])
+            .usage(&["a"]),
+        ),
+        Entry::new(
+            "Scp3114HistoryCommand",
+            CommandDef::new(
+                "scp3114history",
+                "Prints identity history of SCP-3114.",
+                scp3114history,
+            )
+            .aliases(&["3114history", "history3114", "historyscp3114"])
+            .usage(&["Instance ID (if multiple recorded)"]),
+        ),
+        Entry::new(
             "GotoCommand",
             CommandDef::new("goto", "Teleports you to the specified player.", goto)
                 .usage(&["%player%"]),
@@ -363,6 +404,16 @@ pub fn commands() -> Vec<Entry> {
             .aliases(&["setexp", "set079exp", "setxp", "exp"])
             .usage(&["%player%", "New Experience"]),
         ),
+        Entry::new(
+            "SetLevelCommand",
+            CommandDef::new(
+                "setlevel",
+                "Sets the level of the player playing as SCP-079.",
+                set_level,
+            )
+            .aliases(&["settier", "level", "lvl"])
+            .usage(&["%player%", "New Level"]),
+        ),
     ]
 }
 
@@ -372,6 +423,104 @@ fn def_of(name: &str) -> CommandDef {
         .map(|e| e.def)
         .find(|c| c.name == name)
         .expect("command defined in this module")
+}
+
+/// `StareCommand`: a simulated stare for the sender's SCP role.
+fn stare(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_any_permission(
+        sender,
+        &[perm::FORCECLASS_SELF, perm::FORCECLASS_WITHOUT_RESTRICTIONS],
+    ) {
+        return (false, e);
+    }
+    let Sender::Player(conn) = sender else {
+        return (false, "Only players can run this command.".to_owned());
+    };
+    let conn = *conn;
+    if args.is_empty() {
+        return not_enough("stare", 1);
+    }
+    let Some(duration) = parse_float(args[0]) else {
+        return (
+            false,
+            "To execute this command provide the duration!
+Usage: stare Time=Duration"
+                .to_owned(),
+        );
+    };
+    let role = ctx.session.roles.get(&conn).map_or(-1, |p| p.role);
+    if role == role::SCP_173 {
+        if !ctx.session.scp173_set_simulated_stare(conn, duration) {
+            return (false, "SCP-173's observers tracker not found!".to_owned());
+        }
+        return (true, "SCP-173 stared at successfully!".to_owned());
+    }
+    if role == role::SCP_049_2 {
+        if !ctx.session.scp0492_set_simulated_stare(conn, duration) {
+            return (false, "SCP-049-2's vision tracker not found!".to_owned());
+        }
+        return (
+            true,
+            "SCP-049-2 targeting a fake human successfully!".to_owned(),
+        );
+    }
+    if role == role::SCP_096 {
+        if !ctx.session.scp096_try_enable_input(
+            conn,
+            f64::from(duration),
+            ctx.players,
+            ctx.world,
+            ctx.server,
+            ctx.now,
+        ) {
+            return (false, "SCP-096's rage cycle ability not found!".to_owned());
+        }
+        return (
+            true,
+            "SCP-096's rage cycle has begun, you can now ENRAGE!".to_owned(),
+        );
+    }
+    // The original logs the (null) response and replies with nothing.
+    game_changing(ctx, &format!("{}'s ", ctx.log_name(sender)));
+    (true, String::new())
+}
+
+/// `StateCommand` (`096state`).
+fn state096(_args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_any_permission(
+        sender,
+        &[perm::FORCECLASS_SELF, perm::FORCECLASS_WITHOUT_RESTRICTIONS],
+    ) {
+        return (false, e);
+    }
+    let Sender::Player(conn) = sender else {
+        return (false, "Only players can run this command.".to_owned());
+    };
+    let Some((rage, ability)) = ctx.session.scp096_state(*conn) else {
+        return (false, "You must be SCP-096 to use this command.".to_owned());
+    };
+    let response =
+        format!("Your current state server-side is: RageState: {rage} | AbilityState: {ability}");
+    game_changing(ctx, &format!("{}'s {response}", ctx.log_name(sender)));
+    (true, response)
+}
+
+/// `Scp3114HistoryCommand`.
+fn scp3114history(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::PLAYERS_MANAGEMENT) {
+        return (false, e);
+    }
+    let specific = args.first().map(|a| a.parse::<i32>().unwrap_or(-1));
+    let text = ctx.session.scp3114_history().print(specific, ctx.now, |r| {
+        crate::scp3114_history::colored_role_name(
+            r,
+            ctx.session
+                .spawnpoints
+                .stats(i32::from(r))
+                .and_then(|s| s.role_color),
+        )
+    });
+    (true, text)
 }
 
 fn not_enough(name: &str, count: usize) -> Outcome {
@@ -1879,6 +2028,60 @@ fn set_experience(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     scp079_experience(args, sender, ctx, "setexperience", true)
 }
 
+/// `SetLevelCommand`: sets the total experience to the level's absolute threshold.
+fn set_level(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::PLAYERS_MANAGEMENT) {
+        return (false, e);
+    }
+    if args.len() < 2 {
+        return not_enough("setlevel", 2);
+    }
+    let Ok(value) = args[args.len() - 1].parse::<u32>() else {
+        return (
+            false,
+            format!(
+                "Value argument must be a valid number.
+Usage: setlevel {}",
+                def_of("setlevel").display_usage()
+            ),
+        );
+    };
+    let level = value as i32;
+    // `SetLevelCommand.OnExecute`: levels start at 1; the index is the level minus two.
+    let logged = level - 2;
+    let thresholds = ctx.session.scp079_absolute_thresholds().unwrap_or_default();
+    let exp = if level <= 1 || thresholds.is_empty() {
+        0
+    } else {
+        thresholds[(level - 2).clamp(0, thresholds.len() as i32 - 1) as usize]
+    };
+    let t = targets::process(ctx, args, 0, false);
+    let mut names = Vec::new();
+    for target in t.players {
+        if ctx.session.scp079_set_experience(
+            target,
+            exp,
+            true,
+            ctx.players,
+            ctx.world,
+            ctx.server,
+            ctx.now,
+        ) {
+            names.push(ctx.logged_name(target));
+        }
+    }
+    if !names.is_empty() {
+        let text = format!(
+            "{} used \"setlevel ({logged})\" command on player{}{}.",
+            ctx.log_name(sender),
+            if names.len() == 1 { " " } else { "s " },
+            names.join(", ")
+        );
+        game_changing(ctx, &text);
+    }
+    (true, affected(names.len()))
+}
+
 /// `DisarmCommand`: force custody with the admin sentinel (disarmer net id 0).
 fn disarm(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     if let Err(e) = ctx.check_permission(sender, perm::PLAYERS_MANAGEMENT) {
@@ -2306,7 +2509,7 @@ fn goto(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
 }
 
 /// `MapGeneration.RoomName` values, in enum order.
-const ROOM_NAMES: [&str; 42] = [
+pub(crate) const ROOM_NAMES: [&str; 42] = [
     "Unnamed",
     "LczClassDSpawn",
     "LczComputerRoom",
@@ -2350,6 +2553,19 @@ const ROOM_NAMES: [&str; 42] = [
     "HczWaysideIncinerator",
     "HczRampTunnel",
 ];
+
+/// A `RoomName` value's enum name (`RoomIdentifier.Name.ToString`).
+pub(crate) fn room_name_text(name: i32) -> &'static str {
+    usize::try_from(name)
+        .ok()
+        .and_then(|i| ROOM_NAMES.get(i).copied())
+        .unwrap_or("Unnamed")
+}
+
+/// `MapGeneration.RoomName.Unnamed`.
+pub(crate) mod room_name {
+    pub const UNNAMED: i32 = 0;
+}
 
 /// `Enum.TryParse<RoomName>`: a name (ignoring case) or a number.
 fn parse_room_name(text: &str) -> Option<i32> {
@@ -2418,6 +2634,193 @@ fn room_tp(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     );
     game_changing(ctx, &text);
     (true, "You have been teleported.".to_owned())
+}
+
+/// `LineCommand`: the drawable-line debugging subcommands.
+fn line(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    line_subcommands().execute_parent(args, sender, ctx, |_, _, _| {
+        (
+            false,
+            format!(
+                "Unknown subcommand.\nUsage: line {}.",
+                def_of("line").display_usage()
+            ),
+        )
+    })
+}
+
+fn line_subcommands() -> Registry {
+    Registry::of([
+        CommandDef::new(
+            "setduration",
+            "Overrides the duration of any new lines to the specified value.",
+            line_setduration,
+        )
+        .aliases(&["setdur", "duration", "dur", "d"]),
+        CommandDef::new(
+            "help",
+            "Displays the information/introduction guide on drawable lines.",
+            line_help,
+        )
+        .aliases(&["h"]),
+        CommandDef::new(
+            "test",
+            "Creates a new line directly in front of the player.",
+            line_test,
+        )
+        .aliases(&["t"]),
+        CommandDef::new(
+            "toggle",
+            "Toggles whether the line system can generate new instances.",
+            line_toggle,
+        )
+        .aliases(&["tg"]),
+    ])
+}
+
+/// `LineToggleCommand`: flips `DrawableLines.IsDebugModeEnabled`.
+fn line_toggle(_: &[&str], _: &Sender, ctx: &mut Ctx) -> Outcome {
+    let enabled = !ctx.session.drawable_lines.debug_enabled;
+    ctx.session.drawable_lines.debug_enabled = enabled;
+    let state = if enabled {
+        "<color=green>enabled</color>"
+    } else {
+        "<color=red>disabled</color>"
+    };
+    (
+        true,
+        format!("<color=white>The drawable line system is now <b>{state}</b>.</color>"),
+    )
+}
+
+/// `LineDurationCommand`: `DurationOverride`; a non-number or a non-positive value resets it.
+fn line_setduration(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::PERMISSIONS_MANAGEMENT) {
+        return (false, e);
+    }
+    let value = args.first().and_then(|a| a.parse::<f32>().ok());
+    match value {
+        Some(value) if value > 0.0 => {
+            ctx.session.drawable_lines.duration_override = Some(value);
+            (
+                true,
+                format!(
+                    "<color=white>The drawable line system now has a default duration of <b>{value:.2}s</b>.</color>"
+                ),
+            )
+        }
+        _ => {
+            if ctx
+                .session
+                .drawable_lines
+                .duration_override
+                .take()
+                .is_some()
+            {
+                (true, "Duration override value has been reset.".to_owned())
+            } else {
+                (false, "You must specify a valid duration!".to_owned())
+            }
+        }
+    }
+}
+
+/// `LineTestCommand`: a random polyline in front of the sender, sent when debug mode is on.
+fn line_test(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    let Sender::Player(conn) = sender else {
+        return (
+            false,
+            "You must be a player in order to execute this command.".to_owned(),
+        );
+    };
+    let Some(camera) = ctx.session.camera_of(*conn) else {
+        return (
+            false,
+            "You must be a player in order to execute this command.".to_owned(),
+        );
+    };
+    use rand::Rng;
+    let mut rng = rand::thread_rng();
+    let count = rng.gen_range(3..7);
+    let forward = camera.forward();
+    let right = camera.right();
+    let up = [0.0, 1.0, 0.0];
+    let mut distance = |allow_negative: bool| {
+        let negative = allow_negative && rng.gen_range(0..2) == 0;
+        let value = rng.gen_range(0.85f32..2.0);
+        if negative { -value } else { value }
+    };
+    let mut positions = Vec::with_capacity(count);
+    let mut position = camera.position;
+    for i in 0..count {
+        match i {
+            0 => {}
+            1 => {
+                let d = distance(false);
+                position = std::array::from_fn(|k| position[k] + forward[k] * d);
+            }
+            _ => {
+                let f = distance(false);
+                let u = distance(true);
+                let r = distance(true);
+                position = std::array::from_fn(|k| {
+                    position[k] + forward[k] * f + up[k] * u + right[k] * r
+                });
+            }
+        }
+        positions.push(position);
+    }
+    let ready: Vec<ConnectionId> = ctx
+        .join_order
+        .iter()
+        .copied()
+        .filter(|&c| ctx.server.is_ready(c))
+        .collect();
+    ctx.session
+        .drawable_lines
+        .generate_line(ctx.server, ready, Some(6.5), &positions, ctx.now);
+    let first = positions[0];
+    let last = positions[count - 1];
+    (
+        true,
+        format!(
+            "Drawn a line between ({:.1}, {:.1}, {:.1}) and ({:.1}, {:.1}, {:.1}), with {} segments.",
+            first[0],
+            first[1],
+            first[2],
+            last[0],
+            last[1],
+            last[2],
+            count - 1
+        ),
+    )
+}
+
+/// `LineHelpCommand`: the in-game guide.
+fn line_help(_: &[&str], _: &Sender, _: &mut Ctx) -> Outcome {
+    let lines = [
+        "<color=#5399FA>Welcome to the Drawable Lines system.</color>",
+        "",
+        "<b><color=#5399FA>Here is an overview of each possible subcommand:</color></b>",
+        "\t<color=#e9d2f4>-</color> <color=#f3d34a>Toggle</color> <color=#e9d2f4>—</color> <color=#f3d34a>\"Enables or disables the line system. Server and clients may toggle this setting independently.\"</color>",
+        "\t<color=#e9d2f4>-</color> <color=#f3d34a>Duration</color> <color=#e9d2f4>—</color> <color=#f3d34a>\"Forces the duration of all new lines to a new specific value. Input a non-value like a word or symbol to reset.\"</color>",
+        "\t<color=#e9d2f4>-</color> <color=#f3d34a>Test</color> <color=#e9d2f4>—</color> <color=#f3d34a>\"Creates a new test line. Depending on which console it was sent through, may originate from the client or server.\"</color>",
+        "\t<color=#e9d2f4>-</color> <color=#f3d34a>Help</color> <color=#e9d2f4>—</color> <color=#f3d34a>\"Displays the information/introduction guide on drawable lines.\"</color>",
+        "",
+        "<b><color=#5399FA>F.A.Q:</color></b>",
+        "<color=#e5625e>Q: What do the line colors indicate?</color>",
+        "<color=#39cc74>A: The colors are selected arbitrarily by the developer making them. However, by default, server will create red lines, while clients will create green lines.</color>",
+        "",
+        "<color=#e5625e>Q: Can I safely set the duration of lines to an absurd level?</color>",
+        "<color=#39cc74>A: Setting the duration to a lower value than originally input, so if you set it to 10s, then 1s, all existing lines with a duration longer than 10s will be lowered to 1 second.</color>",
+        "",
+        "<color=#e5625e>Q: Why do most things not draw lines?</color>",
+        "<color=#39cc74>A: This supposed to be a debugging system, for developers. An in-game alternative to Gizmos. So lines may be added if needed.</color>",
+        "",
+        "<color=#e5625e>Q: Why is the toggle different for servers and clients?</color>",
+        "<color=#39cc74>A: Using the toggle command will, by default, enable lines based on where it was input. Enabling lines on the server will enable server-based lines. Some scripts are client-sided, therefor any lines generated by them, may only generate if the client has debug lines enabled. Same goes for the server.</color>",
+    ];
+    (true, lines.join("\n"))
 }
 
 #[cfg(test)]

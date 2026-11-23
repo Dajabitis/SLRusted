@@ -279,6 +279,16 @@ pub struct Gameplay {
     /// `GameCore.Version.ActiveHoliday` override: 0 None (the 14.2.9 compiled value),
     /// 1 Christmas, 2 Halloween, 3 AprilFools. Seasonal content only activates when set.
     pub active_holiday: i32,
+    /// `spawn_protect_enabled` (`SpawnProtected.IsProtectionEnabled`).
+    pub spawn_protect_enabled: bool,
+    /// `spawn_protect_time` (`SpawnProtected.SpawnDuration`), seconds.
+    pub spawn_protect_time: f32,
+    /// `spawn_protect_can_shoot` (`SpawnProtected.CanShoot`).
+    pub spawn_protect_can_shoot: bool,
+    /// `spawn_protect_prevent_all` (`SpawnProtected.PreventAllDamage`).
+    pub spawn_protect_prevent_all: bool,
+    /// `spawn_protect_team` (`ProtectedTeams`); empty means NTF and Chaos.
+    pub spawn_protect_team: Vec<i32>,
 }
 
 impl Default for Gameplay {
@@ -301,6 +311,11 @@ impl Default for Gameplay {
             stamina_balance_regen_speed: 1.0,
             pd_exit_count: 2,
             active_holiday: 0,
+            spawn_protect_enabled: false,
+            spawn_protect_time: 8.0,
+            spawn_protect_can_shoot: false,
+            spawn_protect_prevent_all: false,
+            spawn_protect_team: Vec::new(),
         }
     }
 }

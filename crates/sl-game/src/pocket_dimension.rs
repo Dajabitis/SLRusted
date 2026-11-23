@@ -70,6 +70,9 @@ pub struct PocketDimension {
     exit_count: usize,
     /// `PocketDimensionTeleport.DebugBool`: every teleport lets the captive out.
     debug: bool,
+    /// `PocketDimensionTeleport.RefreshExit` (`setconfig PD_REFRESH_EXIT`): written, but
+    /// never read in 14.2.9 - the exits are not re-rolled.
+    pub refresh_exit: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

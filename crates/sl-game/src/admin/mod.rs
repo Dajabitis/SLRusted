@@ -439,6 +439,77 @@ pub fn process_query(ctx: &mut Ctx, sender: &Sender, query: &str) {
     execute_command(ctx, sender, query);
 }
 
+/// `ServerConsole.EnterCommand(text, sender)` from `RconCommand`: the server console's own
+/// parsing, but replies go to `sender` (`CommandSender.Print`, mirrored by the game console
+/// channel for players) instead of the server log.
+pub fn console_command_as(ctx: &mut Ctx, line: &str, sender: &Sender) {
+    if line
+        .split(' ')
+        .next()
+        .is_some_and(|c| c.len() > 1 && c.starts_with('!'))
+    {
+        print_to(
+            ctx,
+            sender,
+            "Central server commands are not supported by this server.",
+            false,
+        );
+        return;
+    }
+    let admin_chat = line.starts_with('@');
+    if (line.starts_with('/') || admin_chat) && line.len() > 1 {
+        if admin_chat {
+            chat::process_admin_chat(ctx, sender, &line[1..]);
+            return;
+        }
+        let query = line[1..].trim_start_matches('$');
+        if query.is_empty() {
+            print_to(ctx, sender, "Command cant be empty!", true);
+            return;
+        }
+        process_query(ctx, sender, query);
+        return;
+    }
+    ctx.handler = HandlerKind::GameConsole;
+    let args = text::split_query(line.trim());
+    let Some(first) = args.first() else {
+        return;
+    };
+    let Some(command) = ctx.handlers.game_console.get(first) else {
+        print_to(
+            ctx,
+            sender,
+            &format!("Command {first} does not exist!"),
+            false,
+        );
+        return;
+    };
+    let args: Vec<&str> = args[1..].iter().map(String::as_str).collect();
+    let (success, response) = (command.run)(&args, sender, ctx);
+    let response = text::close_all_rich_text_tags(&response);
+    if !response.trim().is_empty() {
+        print_to(ctx, sender, &response, success);
+    }
+}
+
+/// `CommandSender.Print(text, color)`: the console logs the text, a player gets it on the
+/// Remote Admin response channel (`PlayerCommandSender.Print` uses
+/// `QueryProcessor.SendToClient`), a query client gets a `ConsoleString`.
+fn print_to(ctx: &mut Ctx, sender: &Sender, text: &str, success: bool) {
+    match sender {
+        Sender::Console => ctx.log_color(
+            text,
+            if success {
+                LogColor::Green
+            } else {
+                LogColor::Red
+            },
+        ),
+        Sender::Player(_) => ctx.reply(sender, text, success, true, ""),
+        Sender::Query(_) => ctx.print(sender, text),
+    }
+}
+
 /// The command half of `CommandProcessor.ProcessQuery`; the console calls it directly.
 /// Returns the response text (`null` for none).
 pub fn execute_command(ctx: &mut Ctx, sender: &Sender, query: &str) -> Option<String> {

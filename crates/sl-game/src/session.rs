@@ -161,9 +161,14 @@ pub struct SessionConfig {
     pub lobby_waiting_time: i16,
     /// `late_join_time`, seconds after the round start during which joiners still spawn.
     pub late_join_time: f64,
-    /// `friendly_fire_multiplier` while friendly fire is on; 0 (the default, friendly fire
-    /// off) keeps teammates unharmed.
+    /// `friendly_fire` (`ServerConsole.FriendlyFire`): whether teammates can be damaged at all.
+    pub friendly_fire: bool,
+    /// `friendly_fire_multiplier`: the damage multiplier of friendly fire while it is on.
     pub friendly_fire_multiplier: f32,
+    /// `player_list_title` (`PlayerList.Title`): the player list's header, rich text allowed.
+    pub player_list_title: String,
+    /// `spawn_protect_*` (`CustomPlayerEffects.SpawnProtected`'s statics).
+    pub spawn_protect: crate::spawn_protect::SpawnProtection,
     /// `end_round_on_one_player`.
     pub end_round_on_one_player: bool,
     /// `auto_round_restart_time`.
@@ -180,6 +185,17 @@ pub struct SessionConfig {
     pub active_holiday: i32,
 }
 
+impl SessionConfig {
+    /// `AttackerDamageHandler._ffMultiplier`: the multiplier when friendly fire is on, else 0.
+    pub fn ff_multiplier(&self) -> f32 {
+        if self.friendly_fire {
+            self.friendly_fire_multiplier
+        } else {
+            0.0
+        }
+    }
+}
+
 impl Default for SessionConfig {
     fn default() -> Self {
         Self {
@@ -190,7 +206,10 @@ impl Default for SessionConfig {
             allow_scp_overflow: false,
             lobby_waiting_time: 20,
             late_join_time: 0.0,
-            friendly_fire_multiplier: 0.0,
+            friendly_fire: false,
+            friendly_fire_multiplier: 0.4,
+            player_list_title: "<color=red>SL: Rusted</color>".into(),
+            spawn_protect: Default::default(),
             end_round_on_one_player: false,
             auto_round_restart_time: 10,
             keep_items_after_escaping: true,
@@ -225,6 +244,10 @@ pub struct Session {
     deadman: crate::deadman::DeadmanSwitch,
     pub config: SessionConfig,
     pub round: Round,
+    /// `DrawableLine.DrawableLines`: the debug line system's server-side statics.
+    pub drawable_lines: crate::drawable_lines::DrawableLines,
+    /// The spawned `ServerConfigSynchronizer` (`setconfig` refreshes its SyncVars live).
+    config_synchronizer: Option<(sl_proto::ObjectTemplate, u32)>,
     pub waypoints: Waypoints,
     pub(crate) schema: Arc<Schema>,
     assigner: RoleAssigner,
@@ -394,6 +417,8 @@ pub struct Session {
     pub(crate) pending_scp3114_actions: Vec<(ConnectionId, crate::scp3114::Action)>,
     /// Ragdolls destroyed by cleanup; the wearers are revealed on the next update.
     pub(crate) pending_scp3114_ragdoll_removals: Vec<u32>,
+    /// `Scp3114History.RoundOverallHistory`: what `scp3114history` prints.
+    pub(crate) scp3114_history: crate::scp3114_history::Scp3114History,
     /// Actions of SCP-173s waiting for the next update (a player left while observing).
     pending_actions: Vec<(ConnectionId, Action)>,
     /// Recent world positions of first person players: (time, position).
@@ -509,6 +534,8 @@ impl Session {
             deadman: crate::deadman::DeadmanSwitch::new(config.dms_activation_time),
             config,
             round,
+            drawable_lines: crate::drawable_lines::DrawableLines::default(),
+            config_synchronizer: None,
             waypoints,
             schema: schema.clone(),
             assigner: RoleAssigner::default(),
@@ -622,6 +649,7 @@ impl Session {
             scp3114_initial_ragdolls_done: false,
             pending_scp3114_actions: Vec::new(),
             pending_scp3114_ragdoll_removals: Vec::new(),
+            scp3114_history: Default::default(),
             pending_actions: Vec::new(),
             history: HashMap::new(),
             locomotion_poses: Default::default(),
@@ -676,6 +704,30 @@ impl Session {
     /// Enables SCP-173's abilities.
     pub fn set_scp173(&mut self, params: Scp173Params) {
         self.scp173_params = Some(params);
+    }
+
+    /// `StareCommand.PeanutStare`: `Scp173ObserversTracker.SimulatedStare`.
+    pub fn scp173_set_simulated_stare(&mut self, conn: ConnectionId, duration: f32) -> bool {
+        let now = self.simulation_now;
+        match self.scp173.get_mut(&conn) {
+            Some(s) => {
+                s.set_simulated_stare(duration, now);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// `StareCommand.ZombieStare`: `ZombieBloodlustAbility.SimulatedStare`.
+    pub fn scp0492_set_simulated_stare(&mut self, conn: ConnectionId, duration: f32) -> bool {
+        let now = self.simulation_now;
+        match self.scp0492.get_mut(&conn) {
+            Some(s) => {
+                s.set_simulated_stare(duration, now);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Enables SCP-049's abilities.
@@ -1062,6 +1114,30 @@ impl Session {
         &self.elevators
     }
 
+    /// `ElevatorChamber.ServerSetDestination` of a group (`ElevatorSendCommand`).
+    pub fn set_elevator_destination(
+        &mut self,
+        group: i32,
+        level: usize,
+        allow_queueing: bool,
+        world: &mut World,
+    ) {
+        let schema = self.schema.clone();
+        self.elevators
+            .set_destination(&schema, world, group, level, allow_queueing);
+    }
+
+    /// `ElevatorChamber.DynamicAdminLock` setter (`ElevatorLockCommand`).
+    pub fn set_elevator_dynamic_lock(
+        &mut self,
+        world: &mut World,
+        doors: &mut crate::doors::Doors,
+        group: i32,
+        state: bool,
+    ) {
+        self.elevators.set_dynamic_lock(world, doors, group, state);
+    }
+
     /// Whether a door interaction targets an elevator door or chamber.
     pub fn elevator_handles(&self, net_id: u32) -> bool {
         self.elevators.handles(net_id)
@@ -1251,6 +1327,36 @@ impl Session {
     /// countdown, the stamina rates of living players, the wave flags and the Deadman Switch.
     /// Role assignment reads `team_queue` at the next round start; nothing here regenerates
     /// the map or touches network sessions.
+    /// The spawned `ServerConfigSynchronizer`: registered once the scene is built.
+    pub fn set_config_synchronizer(&mut self, template: sl_proto::ObjectTemplate, net_id: u32) {
+        self.config_synchronizer = Some((template, net_id));
+    }
+
+    /// `ServerConfigSynchronizer.RefreshAllConfigs` after `setconfig`: `RefreshMainBools`
+    /// (friendly fire) and `RefreshRAConfigs`' server name. The inventory limits do not
+    /// change, so the two SyncLists are left alone.
+    pub fn refresh_server_config(&mut self, world: &mut World) {
+        let Some((template, net_id)) = self.config_synchronizer.clone() else {
+            return;
+        };
+        let config = crate::objects::SceneConfig {
+            player_list_title: self.config.player_list_title.clone(),
+            friendly_fire: self.config.friendly_fire,
+            ..Default::default()
+        };
+        let _ = crate::objects::refresh_config_synchronizer(&template, net_id, &config, world);
+    }
+
+    /// `SpawnProtected.CheckPlayer`: the effect is on and protection is enabled.
+    fn spawn_protected(&self, conn: ConnectionId) -> bool {
+        self.config.spawn_protect.enabled
+            && self.effects.active(
+                conn,
+                crate::effects::Effect::SpawnProtected,
+                self.simulation_now,
+            )
+    }
+
     pub fn reload_gameplay_config(&mut self, config: SessionConfig) {
         self.round.set_lobby_waiting_time(config.lobby_waiting_time);
         for (&conn, motor) in &mut self.motors {
@@ -3889,6 +3995,8 @@ impl Session {
         self.started_at = Some(now);
         self.searches.reset_objectives();
         self.scp3114_initial_ragdolls_done = false;
+        // `Scp3114History.SpawnObject` clears the static list on a new round.
+        self.scp3114_history = Default::default();
         self.flamingo_spawner = scp1507::FlamingoSpawner::default();
         self.flamingo_revival.clear();
         self.start_decontamination(world, now);
@@ -4101,6 +4209,18 @@ impl Session {
         }
         self.voice.on_role_changed(conn);
         self.role_started_at.insert(conn, now);
+        // `PlayerRoleManager.CurrentRole`: `SpawnProtected.TryGiveProtection`.
+        if self.config.spawn_protect.protects(self.team_of(conn)) {
+            let duration = self.config.spawn_protect.duration;
+            self.effects.enable(
+                conn,
+                crate::effects::Effect::SpawnProtected,
+                duration,
+                now,
+                players,
+                world,
+            );
+        }
         // Subroutines are reset with the old role and spawned with the new one.
         self.scp173.remove(&conn);
         if r == scp173::ROLE && self.scp173_params.is_some() {
@@ -4152,11 +4272,18 @@ impl Session {
         }
         self.scp079_on_role_changed(conn, r, players, world, server, now);
         self.scp3114.remove(&conn);
+        self.scp3114_history.forget(conn);
         if r == crate::scp3114::ROLE
             && let Some(p) = &self.scp3114_params
         {
             self.scp3114
                 .insert(conn, crate::scp3114::Scp3114::spawn(p, now));
+            // `Scp3114History.SpawnObject`: a new instance this round.
+            self.scp3114_history.spawn(
+                conn,
+                self.nicknames.get(&conn).cloned().unwrap_or_default(),
+                now,
+            );
         }
         self.scp1507.remove(&conn);
         if crate::roles::is_flamingo(r) && self.scp1507_params.is_some() {
@@ -5106,6 +5233,26 @@ impl Session {
             return (Outcome::Nothing, 0.0);
         };
         let role = self.roles.get(&victim).map_or(-1, |r| r.role);
+        // `AttackerDamageHandler.ProcessDamage`/`DisableSpawnProtect` and
+        // `SpawnProtected.GetDamageModifier`: a protected player takes nothing from anybody
+        // but themselves (`prevent_all` covers non-player sources), and a protected shooter
+        // deals no damage either while `spawn_protect_can_shoot` is set.
+        if self.config.spawn_protect.enabled {
+            if self.config.spawn_protect.can_shoot
+                && attacker.is_some_and(|a| a != victim && self.spawn_protected(a))
+            {
+                return (Outcome::Nothing, 0.0);
+            }
+            if self.spawn_protected(victim) {
+                match attacker {
+                    Some(a) if a != victim => return (Outcome::Nothing, 0.0),
+                    None if self.config.spawn_protect.prevent_all => {
+                        return (Outcome::Nothing, 0.0);
+                    }
+                    _ => {}
+                }
+            }
+        }
         // IDamageHandlerProcessingRole (Scp3114DamageProcessor) runs before ApplyDamage.
         self.scp3114_process_damage(victim, &mut handler);
         let grenade = matches!(handler.kind, Kind::Explosion { .. });
@@ -5157,12 +5304,7 @@ impl Session {
         {
             handler.damage *= 1.25;
         }
-        let outcome = apply_damage(
-            &mut handler,
-            &mut stats,
-            &info,
-            self.config.friendly_fire_multiplier,
-        );
+        let outcome = apply_damage(&mut handler, &mut stats, &info, self.config.ff_multiplier());
         let previous_shield = self
             .health
             .get(&victim)

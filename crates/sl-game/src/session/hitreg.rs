@@ -541,7 +541,7 @@ impl Session {
                 hitbox_index,
                 bleeds: damage > 0.0,
             });
-            if (enemy || self.config.friendly_fire_multiplier > 0.0)
+            if (enemy || self.config.friendly_fire)
                 && !self.scp3114_prevents_hitmarker(
                     victim,
                     self.roles.get(&owner).map_or(role::NONE, |r| r.role),
@@ -720,7 +720,7 @@ impl Session {
                 None => dealt.push((*victim, damage)),
             }
             last_point = Some(*point);
-            if enemy || self.config.friendly_fire_multiplier > 0.0 {
+            if enemy || self.config.friendly_fire {
                 hitmarker += damage;
             }
             logs.push(format!(

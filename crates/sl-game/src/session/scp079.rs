@@ -87,6 +87,11 @@ impl Session {
         )
     }
 
+    /// `Scp079TierManager.AbsoluteThresholds`: the experience at which each level starts.
+    pub fn scp079_absolute_thresholds(&self) -> Option<Vec<i32>> {
+        self.scp079_params.as_ref().map(|p| p.absolute_thresholds())
+    }
+
     /// `Scp079TierManager.ServerGrantExperience` / `TotalExp` setter (the RA commands).
     /// Returns whether the target plays SCP-079.
     #[allow(clippy::too_many_arguments)]

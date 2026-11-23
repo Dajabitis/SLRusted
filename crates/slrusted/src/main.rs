@@ -44,7 +44,7 @@ use sl_game::objects::{SceneConfig, spawn_scene_objects};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
 use sl_game::scp173::Scp173Params;
-use sl_game::session::{NickCommand, Session, SessionConfig};
+use sl_game::session::{NickCommand, Session};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
 use sl_game::waypoints::Waypoints;
 use sl_mapgen::{MapGenData, MapGenerator};
@@ -751,7 +751,16 @@ fn session_config(config: &Config) -> sl_game::session::SessionConfig {
         allow_scp_overflow: config.roles.allow_scp_overflow,
         lobby_waiting_time: config.lobby.waiting_time,
         late_join_time: config.roles.late_join_time,
-        friendly_fire_multiplier: config.gameplay.effective_friendly_fire(),
+        friendly_fire: config.gameplay.friendly_fire,
+        friendly_fire_multiplier: config.gameplay.friendly_fire_multiplier,
+        player_list_title: config.lobby.player_list_title.clone(),
+        spawn_protect: sl_game::spawn_protect::SpawnProtection {
+            enabled: config.gameplay.spawn_protect_enabled,
+            can_shoot: config.gameplay.spawn_protect_can_shoot,
+            prevent_all: config.gameplay.spawn_protect_prevent_all,
+            duration: config.gameplay.spawn_protect_time,
+            teams: config.gameplay.spawn_protect_team.clone(),
+        },
         end_round_on_one_player: config.gameplay.end_round_on_one_player,
         auto_round_restart_time: config.gameplay.auto_round_restart_time,
         keep_items_after_escaping: config.gameplay.keep_items_after_escaping,
@@ -1145,28 +1154,7 @@ fn build_round(
         waypoints.len()
     ));
     let mut session = Session::new(
-        SessionConfig {
-            online_mode: config.network.online,
-            dms_enabled: config.warhead.dms_enabled,
-            dms_activation_time: config.warhead.dms_activation_time,
-            team_queue: config.roles.team_queue.clone(),
-            allow_scp_overflow: config.roles.allow_scp_overflow,
-            lobby_waiting_time: config.lobby.waiting_time,
-            late_join_time: config.roles.late_join_time,
-            friendly_fire_multiplier: config.gameplay.effective_friendly_fire(),
-            end_round_on_one_player: config.gameplay.end_round_on_one_player,
-            auto_round_restart_time: config.gameplay.auto_round_restart_time,
-            keep_items_after_escaping: config.gameplay.keep_items_after_escaping,
-            cuffed_escape_changes_team: config.gameplay.cuffed_escape_changes_team,
-            allow_disarmed_interaction: config.gameplay.allow_disarmed_interaction,
-            stamina: sl_game::motor::StaminaSettings {
-                use_rate: config.gameplay.stamina_balance_use,
-                spawn_immunity: config.gameplay.stamina_balance_immunity,
-                regen_cooldown: config.gameplay.stamina_balance_regen_cd,
-                regen_speed: config.gameplay.stamina_balance_regen_speed,
-            },
-            active_holiday: config.gameplay.active_holiday,
-        },
+        session_config(config),
         schema.clone(),
         spawnpoints,
         waypoints,
@@ -1174,6 +1162,17 @@ fn build_round(
         config.network.slots as usize,
     );
     session.set_tickrate(config.network.tickrate);
+    // `ServerConfigSynchronizer.Singleton`: `setconfig` refreshes its SyncVars live.
+    if let Some(template) = templates
+        .scene
+        .iter()
+        .find(|t| t.behaviour_index("ServerConfigSynchronizer").is_some())
+        && let Some((id, _)) = world
+            .objects()
+            .find(|(_, o)| o.scene_id == template.scene_id)
+    {
+        session.set_config_synchronizer(template.clone(), id);
+    }
     // CassieTtsAnnouncer's clip database: the queue needs the durations to time announcements.
     match sl_game::cassie::Database::load(&config.world.data.join("world/cassie.json")) {
         Ok(db) => {

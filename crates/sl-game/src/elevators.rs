@@ -38,6 +38,40 @@ pub mod group {
     pub const ALL: [i32; 11] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 }
 
+/// `ElevatorGroup`'s display name (`EnumUtils<ElevatorGroup>.Values[i].ToString()`).
+pub fn group_name(group: i32) -> String {
+    GROUP_NAMES
+        .get(group.max(0) as usize)
+        .map_or_else(|| group.to_string(), |name| (*name).to_owned())
+}
+
+/// `ElevatorGroup` names (`EnumUtils<ElevatorGroup>.Values`), by value.
+pub const GROUP_NAMES: [&str; 11] = [
+    "GateA01",
+    "GateB",
+    "LczA01",
+    "LczA02",
+    "LczB01",
+    "LczB02",
+    "Nuke01",
+    "Scp049",
+    "Nuke02",
+    "ServerRoom",
+    "GateA02",
+];
+
+/// `ElevatorCommand.TryParseGroup`: a number that is a defined group, or a group name
+/// ignoring case.
+pub fn parse_group(text: &str) -> Option<i32> {
+    if let Ok(value) = text.parse::<i32>() {
+        return group::ALL.contains(&value).then_some(value);
+    }
+    GROUP_NAMES
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case(text))
+        .map(|index| index as i32)
+}
+
 /// How far from a floor door or the chamber a panel can be used (panels are not extracted).
 const PANEL_REACH: f32 = 4.0;
 
@@ -119,6 +153,9 @@ struct Chamber {
     queued: Option<usize>,
     sequence: Sequence,
     started: f64,
+    /// `ElevatorChamber.DynamicAdminLock`: every floor but the destination is locked with
+    /// the AdminCommand reason and follows the chamber.
+    dynamic_lock: bool,
     going_up: bool,
     pending_relocation: bool,
     position: Vec3,
@@ -276,6 +313,7 @@ impl Elevators {
                 queued: None,
                 sequence: Sequence::Ready,
                 started: now,
+                dynamic_lock: false,
                 going_up: false,
                 pending_relocation: false,
                 position: first.target,
@@ -553,6 +591,61 @@ impl Elevators {
                 size,
             );
         }
+        // `ElevatorChamber.UpdateDynamicLock`: the AdminCommand lock follows the destination.
+        for c in &self.chambers {
+            if !c.dynamic_lock {
+                continue;
+            }
+            for (i, d) in c.doors.iter().enumerate() {
+                doors.change_lock(
+                    world,
+                    d.net_id,
+                    crate::doors::lock::ADMIN_COMMAND,
+                    i != c.destination,
+                );
+            }
+        }
+    }
+
+    /// `ElevatorChamber.TryGetChamber`: the group has a spawned chamber.
+    pub fn has_chamber(&self, group: i32) -> bool {
+        self.chambers.iter().any(|c| c.group == group)
+    }
+
+    /// `ElevatorChamber.DynamicAdminLock` of the group's chamber.
+    pub fn dynamic_lock(&self, group: i32) -> Option<bool> {
+        self.chambers
+            .iter()
+            .find(|c| c.group == group)
+            .map(|c| c.dynamic_lock)
+    }
+
+    /// `ElevatorChamber.DynamicAdminLock` setter (`ElevatorLockCommand`'s dynamic lock).
+    pub fn set_dynamic_lock(
+        &mut self,
+        world: &mut World,
+        doors: &mut Doors,
+        group: i32,
+        state: bool,
+    ) {
+        let Some(c) = self.chambers.iter_mut().find(|c| c.group == group) else {
+            return;
+        };
+        c.dynamic_lock = state;
+        for (i, d) in c.doors.iter().enumerate() {
+            let locked = state && i != c.destination;
+            doors.change_lock(world, d.net_id, crate::doors::lock::ADMIN_COMMAND, locked);
+        }
+    }
+
+    /// `ElevatorDoor.GetDoorsForGroup(group).Count`.
+    pub fn level_count(&self, group: i32) -> usize {
+        self.doors.get(&group).map_or(0, Vec::len)
+    }
+
+    /// The group's chamber index (0-based, in spawn order).
+    pub fn chamber_index(&self, group: i32) -> Option<usize> {
+        self.chambers.iter().position(|c| c.group == group)
     }
 
     /// Every chamber's net id and prefab name (its collision body).

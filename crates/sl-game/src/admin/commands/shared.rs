@@ -1,9 +1,9 @@
 //! `CommandSystem.Commands.Shared` and `CommandSystem.Commands.Console`: the commands the
 //! Remote Admin, the server console and the game console share, and the console-only ones.
 //!
-//! Not ported: `IpCommand` (asks the Central Server), `RedirectCommand`,
-//! `Subscribe`/`Unsubscribe` (server log live feed), `HttpInfoCommand` and the client-only
-//! debug commands.
+//! Not ported: `IpCommand` (asks the Central Server), `Subscribe`/`Unsubscribe` (server log
+//! live feed), `HttpInfoCommand`, `AudioPoolDebug` (the Unity audio pool is client-side) and
+//! the client-only debug commands.
 
 use sl_admin::PermissionsHandler;
 use sl_admin::config_file::GAME_VERSION;
@@ -12,6 +12,7 @@ use sl_admin::permissions::{PERMISSION_CODES, perm, permission_type, permission_
 
 use super::Entry;
 use crate::admin::command::{CommandDef, Outcome, Registry};
+use crate::admin::text::parse_bool;
 use crate::admin::{Ctx, NextRoundAction, Sender, roles};
 use crate::roles::{role, role_display_name, role_name};
 
@@ -91,6 +92,16 @@ pub fn commands() -> Vec<Entry> {
             .usage(&["Port number to redirect players (Optional)"]),
         ),
         Entry::new(
+            "RedirectCommand",
+            CommandDef::new(
+                "redirect",
+                "Shutdowns the server and redirects all the players to a server on another port.",
+                redirect,
+            )
+            .aliases(&["rstop", "rexit", "rquit"])
+            .usage(&["port number"]),
+        ),
+        Entry::new(
             "SoftRestartCommand",
             CommandDef::new(
                 "softrestart",
@@ -98,6 +109,15 @@ pub fn commands() -> Vec<Entry> {
                 soft_restart,
             )
             .aliases(&["srestart", "sr"]),
+        ),
+        Entry::new(
+            "RidListCommand",
+            CommandDef::new(
+                "ridlist",
+                "Displays a list of all room ids.",
+                rid_list,
+            )
+            .aliases(&["rids"]),
         ),
         Entry::new(
             "UptimeRoundsCommand",
@@ -163,6 +183,22 @@ pub fn commands() -> Vec<Entry> {
             CommandDef::new("srvcfg", "Displays the server config.", srvcfg),
         ),
         Entry::new(
+            "RconCommand",
+            CommandDef::new(
+                "remoteconsole",
+                "Runs a command as the server console.",
+                remote_console,
+            )
+            .aliases(&["remoteconsole", "rcon", "sudo"])
+            .usage(&["Command"]),
+        ),
+        Entry::new(
+            "RAConfigCommand",
+            CommandDef::new("setconfig", "Sets the server configuration.", set_config)
+                .aliases(&["sc"])
+                .usage(&["Option", "Value"]),
+        ),
+        Entry::new(
             "ConfigCommand",
             CommandDef::new(
                 "config",
@@ -172,6 +208,15 @@ pub fn commands() -> Vec<Entry> {
             .aliases(&["cfg"])
             .usage(&["Reload/Path/Value/Open"])
             .subcommands(config_subcommands),
+        ),
+        Entry::new(
+            "ReloadConfigCommand",
+            CommandDef::new(
+                "reloadconfig",
+                "Reloads all configs.",
+                reload_config,
+            )
+            .aliases(&["rc"]),
         ),
         Entry::new(
             "RefreshCommandsCommand",
@@ -429,6 +474,79 @@ fn quit(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     (true, "<size=50>GOODBYE!</size>".to_owned())
 }
 
+/// `RedirectCommand`: shut the server down and send every player to another port.
+fn redirect(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::SERVER_CONSOLE_COMMANDS) {
+        return (false, e);
+    }
+    let port = match (args.len(), args.first()) {
+        (1, Some(arg)) => arg.parse::<u16>().ok(),
+        _ => None,
+    };
+    let Some(port) = port else {
+        return (
+            false,
+            "First argument must be a valid port number.".to_owned(),
+        );
+    };
+    let text = format!(
+        "{} redirected all players to port {port}.",
+        ctx.log_name(sender)
+    );
+    log_game_changing(ctx, &text);
+    ctx.requests.idle = Some(false);
+    ctx.requests.next_round = Some(NextRoundAction::Shutdown);
+    ctx.requests.redirect_port = Some(port);
+    ctx.requests.restart_round = true;
+    (
+        true,
+        format!(
+            "Players have been redirected to port {port}. Server will shutdown in a couple of seconds."
+        ),
+    )
+}
+
+/// `RidListCommand`: room names and how many of each the map has.
+fn rid_list(_: &[&str], _: &Sender, ctx: &mut Ctx) -> Outcome {
+    let mut counts = std::collections::BTreeMap::<i32, usize>::new();
+    for i in 0..ctx.session.room_count() {
+        let Some(name) = ctx.session.room_name(i) else {
+            continue;
+        };
+        if name == super::gameplay::room_name::UNNAMED {
+            continue;
+        }
+        *counts.entry(name).or_default() += 1;
+    }
+    if counts.is_empty() {
+        return (false, "There are no rooms!".to_owned());
+    }
+    let mut out = String::from("--- RID List ---");
+    for (name, count) in counts {
+        out.push_str(&format!(
+            "
+- {} ({count})",
+            super::gameplay::room_name_text(name)
+        ));
+    }
+    (true, out)
+}
+
+/// `ReloadConfigCommand`: `ConfigFile.ReloadGameConfigs`.
+fn reload_config(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::SERVER_CONFIGS) {
+        return (false, e);
+    }
+    let text = format!("{} reloaded configuration files.", ctx.log_name(sender));
+    ctx.server_log(
+        Module::Administrative,
+        &text,
+        LogType::RemoteAdminActivityMisc,
+    );
+    ctx.requests.reload_game_config = true;
+    (true, "Reloaded all configs!".to_owned())
+}
+
 /// The `StopNextRound` state after this query's requests.
 fn pending_next_round(ctx: &Ctx) -> NextRoundAction {
     ctx.requests.next_round.unwrap_or(ctx.info.next_round)
@@ -678,6 +796,142 @@ fn contact(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     )
 }
 
+/// `RconCommand`: the line goes through the server console's command handler as `sender`.
+fn remote_console(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::SERVER_CONSOLE_COMMANDS) {
+        return (false, e);
+    }
+    if args.is_empty() {
+        return (
+            false,
+            "To execute this command provide at least 1 argument!
+Usage: remoteconsole Command"
+                .to_owned(),
+        );
+    }
+    if args[0].starts_with('!') {
+        // `allow_central_server_commands_as_ServerConsoleCommands`: not read here, and the
+        // central server commands are not supported at all.
+        return (
+            false,
+            "Running central server commands in Remote Admin is disabled in RA config file!"
+                .to_owned(),
+        );
+    }
+    let text = args.join(" ");
+    let log = format!(
+        "{} executed command as server console: {text}.",
+        ctx.log_name(sender)
+    );
+    ctx.server_log(
+        Module::Administrative,
+        &log,
+        LogType::RemoteAdminActivityGameChanging,
+    );
+    crate::admin::console_command_as(ctx, &text, sender);
+    (
+        true,
+        format!("Command \"{text}\" executed in server console!"),
+    )
+}
+
+/// `RAConfigCommand`: `setconfig`, gated on `ServerConfigs`. The values the original keeps
+/// in statics (`ServerConsole.FriendlyFire`, `PlayerList.Title`, `SpawnProtected.*`,
+/// `PocketDimensionTeleport.RefreshExit`) live in the session's config here.
+fn set_config(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::SERVER_CONFIGS) {
+        return (false, e);
+    }
+    if args.len() < 2 {
+        return (
+            false,
+            "To execute this command provide at least 2 arguments!".to_owned(),
+        );
+    }
+    let option = args[0];
+    let value = args[1..].join(" ").trim().to_owned();
+    // `ServerLogs.AddLog`: written before the value is validated, like the original.
+    let text = format!(
+        "{} changed server configuration: {option}: {value}.",
+        ctx.log_name(sender),
+    );
+    ctx.server_log(
+        Module::Administrative,
+        &text,
+        LogType::RemoteAdminActivityGameChanging,
+    );
+    // `bool.TryParse`, then the `toggle` spelling the original accepts for three keys.
+    let parse_or_toggle = |current: bool| -> Option<bool> {
+        parse_bool(&value).or_else(|| value.eq_ignore_ascii_case("toggle").then_some(!current))
+    };
+    let done = |state: bool| {
+        format!(
+            "Done! Config [{option}] has been set to [{}]!",
+            yes_no(state)
+        )
+    };
+    match option.to_uppercase().as_str() {
+        "FRIENDLY_FIRE" => {
+            let Some(state) = parse_or_toggle(ctx.session.config.friendly_fire) else {
+                return (
+                    false,
+                    format!("{option} has invalid value, {value} is not a valid bool!"),
+                );
+            };
+            ctx.session.config.friendly_fire = state;
+            ctx.session.refresh_server_config(ctx.world);
+            (true, done(state))
+        }
+        "PLAYER_LIST_TITLE" => {
+            // `NameFormatter.ProcessExpression` interpolation is not ported: the text is the
+            // title verbatim.
+            ctx.session.config.player_list_title = value.clone();
+            ctx.session.refresh_server_config(ctx.world);
+            (
+                true,
+                format!(
+                    "Done! Config [{option}] has been set to [{}]!",
+                    ctx.session.config.player_list_title
+                ),
+            )
+        }
+        "PD_REFRESH_EXIT" => {
+            let Some(state) = parse_bool(&value) else {
+                return (
+                    false,
+                    format!("{option} has invalid value, {value} is not a valid bool!"),
+                );
+            };
+            ctx.session.set_pocket_dimension_refresh_exit(state);
+            (true, done(state))
+        }
+        "SPAWN_PROTECT_ENABLED" => {
+            let Some(state) = parse_or_toggle(ctx.session.config.spawn_protect.enabled) else {
+                return (
+                    false,
+                    format!("{option} has invalid value, {value} is not a valid bool!"),
+                );
+            };
+            ctx.session.config.spawn_protect.enabled = state;
+            (true, done(state))
+        }
+        "SPAWN_PROTECT_TIME" => {
+            let Ok(time) = value.parse::<i32>() else {
+                return (
+                    false,
+                    format!("{option} has invalid value, {value} is not a valid integer!"),
+                );
+            };
+            ctx.session.config.spawn_protect.duration = time as f32;
+            (
+                true,
+                format!("Done! Config [{option}] has been set to [{time}]!"),
+            )
+        }
+        _ => (false, format!("Invalid config {option}")),
+    }
+}
+
 fn yes_no(b: bool) -> &'static str {
     if b { "True" } else { "False" }
 }
@@ -695,7 +949,7 @@ fn srvcfg(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         ),
     };
     let password = yes_no(ctx.data.permissions.override_enabled());
-    let friendly_fire = yes_no(ctx.session.config.friendly_fire_multiplier > 0.0);
+    let friendly_fire = yes_no(ctx.session.config.friendly_fire);
     let online = yes_no(info.online);
     let whitelist = yes_no(info.whitelist);
     let query_status = format!(

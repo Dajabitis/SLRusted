@@ -61,10 +61,10 @@ Permission names are `PlayerPermissions` flags (`sl_admin::permissions::perm`). 
 | 15 | PermCommand | perm | – | none | RA+console | Ported |
 | 16 | PlayersCommand | players | pl, list | PlayerSensitiveDataAccess | RA+console | Ported; dummies excluded |
 | 17 | QuitCommand | quit | exit, stop | ServerConsoleCommands (+`-y` for players) | RA+console | Ported |
-| 18 | RedirectCommand | redirect | rstop, rexit, rquit | ServerConsoleCommands | RA+console | Missing |
+| 18 | RedirectCommand | redirect | rstop, rexit, rquit | ServerConsoleCommands | RA+console | Ported (through the restart machinery; set `requests.redirect_port`) |
 | 19 | RefreshCommandsCommand | refreshcommands | – | ServerConsoleCommands | RA+console | Ported |
 | 20 | RestartNextRoundCommand | restartnextround | rnr | ServerConsoleCommands | RA+console | Ported |
-| 21 | RidListCommand | ridlist | rids | none | RA+console | Missing |
+| 21 | RidListCommand | ridlist | rids | none | RA+console | Ported |
 | 22 | ShowTagCommand | showtag | tag, stag, st, sh | in-game | RA+client | Ported |
 | 23 | SoftRestartCommand | softrestart | srestart, sr | ServerConsoleCommands | RA+console | Ported |
 | 24 | Shared.SrvCfgCommand | srvcfg | – | none (extended view needs ServerConsoleCommands/ServerConfigs) | RA+client | Ported |
@@ -92,7 +92,7 @@ Permission names are `PlayerPermissions` flags (`sl_admin::permissions::perm`). 
 | 46 | DisarmCommand | disarm | da | PlayersManagement | RA | Added |
 | 47 | DisplayNameCommand | name | nickname, nick | PlayersManagement | RA | Added |
 | 48 | EffectCommand | effect | pfx | Effects | RA | Ported; AllowEnabling gate added |
-| 49 | ElevatorCommand | elevator | lift, elev, el, lt | per-subcommand | RA | Missing |
+| 49 | ElevatorCommand | elevator | lift, elev, el, lt | FacilityManagement (list/lock/send/unlock), PlayersManagement (teleport) | RA | Ported |
 | 50 | ExecuteAsCommand | executeas | runas | ExecuteAs | RA | Ported; security tests added |
 | 51 | ExternalLookupCommand | externallookup | – | any of 8 view/manage perms, in-game | RA (hidden) | Missing (fullauth blocked) |
 | 52 | ForceAttachmentsCommand | forceattachments | forceatt | PlayersManagement, in-game | RA | Ported |
@@ -117,19 +117,19 @@ Permission names are `PlayerPermissions` flags (`sl_admin::permissions::perm`). 
 | 71 | PermissionsManagementCommand | permissionsmanagement | pm | PermissionsManagement | RA | Ported |
 | 72 | PingCommand | ping | – | none (self) / PlayersManagement (other) | RA | Ported |
 | 73 | PocketDimensionDebug | pddebug | 106debug | RoundEvents | RA | Ported |
-| 74 | RAConfigCommand | setconfig | sc | ServerConfigs | RA | Missing |
-| 75 | RconCommand | remoteconsole | remoteconsole, rcon, sudo | ServerConsoleCommands | RA | Missing |
+| 74 | RAConfigCommand | setconfig | sc | ServerConfigs | RA | Ported (five options, see the notes) |
+| 75 | RconCommand | remoteconsole | remoteconsole, rcon, sudo | ServerConsoleCommands | RA | Ported (`!` central commands refused) |
 | 76 | ReleaseCommand | release | free | PlayersManagement | RA | Added |
-| 77 | ReloadConfigCommand | reloadconfig | rc | ServerConfigs | RA | Missing |
+| 77 | ReloadConfigCommand | reloadconfig | rc | ServerConfigs | RA | Ported |
 | 78 | WaveCommand | wave | wv | RespawnEvents | RA | Ported (spawn); list/set/forcepause/debug added |
 | 79 | RoomTPCommand | roomtp | rtp, ridtp | PlayersManagement, in-game | RA | Ported |
 | 80 | RoundLockCommand | roundlock | rl, rlock | RoundEvents | RA | Ported |
 | 81 | RoundTimeCommand | roundtime | rtime, rt | none | RA | Ported |
 | 82 | ScaleCommand | scalechange | changescale | none (original has no permission check) | RA | Added |
-| 83 | AddExperienceCommand | addexperience | addexp, add079exp, addxp | PlayersManagement | RA | Blocked (SCP-079, agent #8) |
-| 84 | SetExperienceCommand | setexperience | setexp, set079exp, setxp, exp | PlayersManagement | RA | Blocked (SCP-079, agent #8) |
-| 85 | SetLevelCommand | setlevel | settier, level, lvl | PlayersManagement | RA | Blocked (SCP-079, agent #8) |
-| 86 | Scp3114HistoryCommand | scp3114history | 3114history, history3114, historyscp3114 | PlayersManagement | RA | Blocked (SCP-3114, agent #9) |
+| 83 | AddExperienceCommand | addexperience | addexp, add079exp, addxp | PlayersManagement | RA | Ported |
+| 84 | SetExperienceCommand | setexperience | setexp, set079exp, setxp, exp | PlayersManagement | RA | Ported |
+| 85 | SetLevelCommand | setlevel | settier, level, lvl | PlayersManagement | RA | Ported |
+| 86 | Scp3114HistoryCommand | scp3114history | 3114history, history3114, historyscp3114 | PlayersManagement | RA | Ported (per-round identity history) |
 | 87 | SetGravityCommand | setgravity | – | none (original has no permission check) | RA | Ported |
 | 88 | SetGroupCommand | setgroup | sg, setrole | SetGroup | RA | Ported |
 | 89 | SetHealthCommand | hp | sethealth, sethp | PlayersManagement | RA | Ported |
@@ -137,8 +137,8 @@ Permission names are `PlayerPermissions` flags (`sl_admin::permissions::perm`). 
 | 91 | SetMaxHealthCommand | maxhp | setmaxhealth, setmaxhp | PlayersManagement | RA | Ported |
 | 92 | SpawnToyCommand | spawntoy | – | FacilityManagement, in-game | RA | Ported |
 | 93 | SSSExampleCommand | sssimplementationexample | sssexample | PermissionsManagement | RA | Ported |
-| 94 | StareCommand | stare | – | any of ForceclassSelf, ForceclassWithoutRestrictions, in-game | RA | Blocked (SCP-173/049-2/096 subroutines, agents #6/#8) |
-| 95 | StateCommand | 096state | state096, state | any of ForceclassSelf, ForceclassWithoutRestrictions, in-game | RA | Blocked (SCP-096, agent #6) |
+| 94 | StareCommand | stare | – | any of ForceclassSelf, ForceclassWithoutRestrictions, in-game | RA | Ported |
+| 95 | StateCommand | 096state | state096, state | any of ForceclassSelf, ForceclassWithoutRestrictions, in-game | RA | Ported |
 | 96 | VersionCommand | version | – | none | RA | Skipped (shadowed by `buildinfo` alias `version`) |
 | 97 | VisualizeCollidersCommand | visualizecolliders | visualisecolliders, viscols | FacilityManagement, in-game alive | RA | Missing |
 | 98 | WikiCommand | wiki | – | none | RA | Ported |
@@ -170,7 +170,7 @@ Permission names are `PlayerPermissions` flags (`sl_admin::permissions::perm`). 
 | 124 | BroadcastCommand | broadcast | bc, alert | Broadcasting | RA | Ported |
 | 125 | ClearBroadcastCommand | clearbroadcasts | cl, clearbc, bcclear, clearalert, alertclear | Broadcasting | RA | Ported |
 | 126 | PlayerBroadcastCommand | playerbroadcast | pbc | Broadcasting | RA | Ported |
-| 127 | LineCommand | line | debugline, drawline, drawableline, lines | per-subcommand | RA+console | Missing |
+| 127 | LineCommand | line | debugline, drawline, drawableline, lines | per-subcommand | RA+console | Ported (server-side lines; client-only subcommands documented) |
 | 128 | PocketDimensionCommand | pocketdimension | pocketdim, shadowrealm, pd | PlayersManagement, in-game, round started | RA | Ported |
 | 129 | Console.RoundRestartCommand | roundrestart | rr, restart | RoundEvents | RA+console | Ported |
 | 130 | GiftCommand | gift | addgift | GivingItems | RA | Skipped (Christmas/SCP-2536 seasonal) |
@@ -237,3 +237,52 @@ Permission names are `PlayerPermissions` flags (`sl_admin::permissions::perm`). 
 - **Spawn protection** (`SpawnProtected`): `spawn_protect_enabled` (default false),
   `spawn_protect_time` (default 8), teams default to FoundationForces + ChaosInsurgency; while
   active it cancels attacker damage and blocks enabling negative effects.
+## Final integration pass (23–24.11.2026)
+
+Ported in this pass, all with integration tests (`crates/sl-game/tests/ra_commands_more.rs`):
+
+- **`elevator`** (`ElevatorCommand` + `ElevatorListCommand`, `ElevatorLockCommand`,
+  `ElevatorUnlockCommand`, `ElevatorSendCommand`, `ElevatorTeleportCommand`): groups are the
+  `ElevatorGroup` enum (`elevators::group::ALL`, names in `elevators::GROUP_NAMES`), so `list`
+  prints one line per group with level count, transit state and lock state (`-1` all levels,
+  `-2`/`dynamic` re-applies the admin lock on every floor but the destination). `send` uses
+  `ServerSetDestination(level, allowQueueing: true)`; `teleport` places players in the chamber,
+  at a floor door (through `DoorTPCommand.EnsurePositionSafety`) or outside the chamber door.
+  Permissions: `FacilityManagement` for list/lock/send/unlock, `PlayersManagement` for teleport
+  (the original's `ElevatorTeleportCommand` checks the latter). Every successful change writes the
+  usual `Administrative`/`RemoteAdminActivity_GameChanging` log line.
+- **`setconfig`** (`RAConfigCommand`): the five options of 14.2.9 only (`FRIENDLY_FIRE`,
+  `PLAYER_LIST_TITLE`, `PD_REFRESH_EXIT`, `SPAWN_PROTECT_ENABLED`, `SPAWN_PROTECT_TIME`), parsed
+  with `bool.TryParse` (plus the `toggle` spelling) and `int.TryParse`. The log line is written
+  before the value is validated, like the original. `FRIENDLY_FIRE`/`PLAYER_LIST_TITLE` refresh
+  the spawned `ServerConfigSynchronizer` (`RefreshMainBools` + `RefreshRAConfigs`' server name);
+  the inventory-limit lists are left untouched because they cannot change here.
+  `PD_REFRESH_EXIT` only stores `PocketDimensionTeleport.RefreshExit`, which 14.2.9 never reads.
+- **`remoteconsole`** (`RconCommand`, aliases `rcon`/`sudo`): runs the line through the server
+  console's own parser as the sender (`console_command_as`): `/cmd` and `@admin-chat` prefixes
+  work, game-console commands run through the game-console handler, replies go back to the
+  sender. A leading `!` is refused because the central server commands are not supported at all
+  here (the original gated them on `allow_central_server_commands_as_ServerConsoleCommands`).
+- **`stare`** (`StareCommand`): SCP-173 sets `Scp173ObserversTracker.SimulatedStare` (a fake
+  observer for the duration, tracked as `simulated_targets` so the blink timer reacts), SCP-049-2
+  sets `ZombieBloodlustAbility.SimulatedStare` (bloodlust sees a fake human), SCP-096 calls
+  `Scp096RageCycleAbility.ServerTryEnableInput(duration)`. Other roles log and reply nothing, as
+  the original's null response does.
+- **`096state`** (`StateCommand`): prints `RageState` and `AbilityState` by name
+  (`Docile`/`Distressed`/`Enraged`/`Calming`, `None`/`TryingNotToCry`/`Attacking`/`Charging`/
+  `PryingGate`) and logs the line.
+- **`scp3114history`** (`Scp3114HistoryCommand`): a per-round list of SCP-3114 instances
+  (`crates/sl-game/src/scp3114_history.rs`), one per spawn, each with the identity history
+  recorded at every disguise status change (ragdoll nickname + role, or "No disguise"), cleared
+  when a round starts, printed with minutes/seconds ages and `GetColoredName`-style role colours.
+- **`setlevel`/`addexperience`/`setexperience`**, **`redirect`**, **`ridlist`**, **`reloadconfig`**
+  and **`line`** were finished in the same pass.
+
+Still not ported, documented instead of faked:
+
+- `visualizecolliders` and `audiopooldebug` are client-side (collider gizmos and the Unity audio
+  pool); a dedicated server has nothing to draw or pool.
+- `dummies` needs the `DummyNetworkConnection` player prefabs; `friendlyfiredetector` needs the
+  `FriendlyFireDetector` subsystem; `externallookup` asks the Central Server; `stripdown` reflects
+  over live Unity objects; `subscribe`/`unsubscribe` need the server-log live feed. All of these
+  are listed as blocked/unsupported in the audit table rather than returning fake data.

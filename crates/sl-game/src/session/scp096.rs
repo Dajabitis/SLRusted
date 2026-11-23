@@ -205,6 +205,36 @@ impl Session {
         logs
     }
 
+    /// `StareCommand.ShyStare`: `Scp096RageCycleAbility.ServerTryEnableInput`.
+    pub fn scp096_try_enable_input(
+        &mut self,
+        conn: ConnectionId,
+        duration: f64,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let Some(p) = self.scp096_params.clone() else {
+            return false;
+        };
+        let Some(state) = self.scp096.get_mut(&conn) else {
+            return false;
+        };
+        let actions = state.server_try_enable_input(&p, duration, now);
+        for a in actions {
+            self.run_scp096_action(conn, a, players, world, server, now);
+        }
+        true
+    }
+
+    /// `StateCommand` (`096state`): `RageState` and `AbilityState` by name.
+    pub fn scp096_state(&self, conn: ConnectionId) -> Option<(&'static str, &'static str)> {
+        self.scp096
+            .get(&conn)
+            .map(|s| (s.rage_name(), s.ability_name()))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn run_scp096_action(
         &mut self,

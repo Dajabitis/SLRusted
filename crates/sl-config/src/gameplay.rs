@@ -360,6 +360,11 @@ fn supported(key: &str) -> bool {
             | "stamina_balance_immunity"
             | "stamina_balance_regen_cd"
             | "stamina_balance_regen_speed"
+            | "spawn_protect_enabled"
+            | "spawn_protect_time"
+            | "spawn_protect_can_shoot"
+            | "spawn_protect_prevent_all"
+            | "spawn_protect_team"
             | "auto_round_restart_time"
             | "friendly_fire"
             | "friendly_fire_multiplier"
@@ -490,6 +495,13 @@ pub fn overlay(
         c.gameplay.stamina_balance_immunity = yaml.get_float("stamina_balance_immunity", 3.0);
         c.gameplay.stamina_balance_regen_cd = yaml.get_float("stamina_balance_regen_cd", 1.0);
         c.gameplay.stamina_balance_regen_speed = yaml.get_float("stamina_balance_regen_speed", 1.0);
+        c.gameplay.spawn_protect_enabled = yaml.get_bool("spawn_protect_enabled", false);
+        c.gameplay.spawn_protect_time = yaml.get_float("spawn_protect_time", 8.0);
+        c.gameplay.spawn_protect_can_shoot = yaml.get_bool("spawn_protect_can_shoot", false);
+        c.gameplay.spawn_protect_prevent_all = yaml.get_bool("spawn_protect_prevent_all", false);
+        c.gameplay.spawn_protect_team = yaml
+            .get_parsed_list::<i32>("spawn_protect_team")
+            .unwrap_or_default();
     }
     if has("warhead") {
         c.warhead.warhead_tminus_start_duration = yaml.get_int("warhead_tminus_start_duration", 90);

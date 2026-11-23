@@ -334,6 +334,37 @@ impl Scp096 {
         }
     }
 
+    /// `Scp096StateController.RageState`.
+    pub fn rage(&self) -> u8 {
+        self.rage
+    }
+
+    /// `Scp096StateController.AbilityState`.
+    pub fn ability(&self) -> u8 {
+        self.ability
+    }
+
+    /// `Scp096RageState`'s name (`EnumUtils<Scp096RageState>`).
+    pub fn rage_name(&self) -> &'static str {
+        match self.rage {
+            rage_state::DISTRESSED => "Distressed",
+            rage_state::ENRAGED => "Enraged",
+            rage_state::CALMING => "Calming",
+            _ => "Docile",
+        }
+    }
+
+    /// `Scp096AbilityState`'s name (`EnumUtils<Scp096AbilityState>`).
+    pub fn ability_name(&self) -> &'static str {
+        match self.ability {
+            ability_state::TRYING_NOT_TO_CRY => "TryingNotToCry",
+            ability_state::ATTACKING => "Attacking",
+            ability_state::CHARGING => "Charging",
+            ability_state::PRYING_GATE => "PryingGate",
+            _ => "None",
+        }
+    }
+
     pub fn is_enraged(&self) -> bool {
         self.rage == rage_state::ENRAGED
     }
@@ -503,8 +534,29 @@ impl Scp096 {
     }
 
     /// `Scp096RageCycleAbility.ServerTryEnableInput`.
+    pub fn server_try_enable_input(
+        &mut self,
+        p: &Scp096Params,
+        duration: f64,
+        now: f64,
+    ) -> Vec<Action> {
+        let mut out = Vec::new();
+        self.try_enable_input_for(p, duration, now, &mut out);
+        out
+    }
+
     fn try_enable_input(&mut self, p: &Scp096Params, ctx: &Context, out: &mut Vec<Action>) {
-        self.activation.trigger(ACTIVATION_DURATION, ctx.now);
+        self.try_enable_input_for(p, ACTIVATION_DURATION, ctx.now, out);
+    }
+
+    fn try_enable_input_for(
+        &mut self,
+        p: &Scp096Params,
+        duration: f64,
+        now: f64,
+        out: &mut Vec<Action>,
+    ) {
+        self.activation.trigger(duration, now);
         let mut w = NetworkWriter::new();
         self.activation.write(&mut w);
         out.push(self.rpc(p.rage_cycle, w.into_bytes()));

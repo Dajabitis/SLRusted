@@ -91,10 +91,13 @@ pub(crate) enum Effect {
     /// `CustomPlayerEffects.AnomalousTarget`: marks non-SCP players for the SCPs
     /// (TargetFinder gift); the highlight is client-side.
     AnomalousTarget,
+    /// `CustomPlayerEffects.SpawnProtected`: the spawn immunity a role change grants while
+    /// `spawn_protect_enabled` is set. Damage is cancelled in `Session::deal_damage`.
+    SpawnProtected,
 }
 
 /// `PlayerEffectsController.AllEffects`, the order `TryGetEffect` searches.
-pub(crate) const ALL: [Effect; 42] = [
+pub(crate) const ALL: [Effect; 43] = [
     Effect::Invigorated,
     Effect::Burned,
     Effect::Concussed,
@@ -137,6 +140,7 @@ pub(crate) const ALL: [Effect; 42] = [
     Effect::AnomalousRegeneration,
     Effect::FocusedVision,
     Effect::AnomalousTarget,
+    Effect::SpawnProtected,
 ];
 
 /// `Bleeding.maxDamage`, the `damagePerTick` a freshly enabled effect starts from.
@@ -190,6 +194,7 @@ impl Effect {
             Self::AnomalousRegeneration => "AnomalousRegeneration",
             Self::FocusedVision => "FocusedVision",
             Self::AnomalousTarget => "AnomalousTarget",
+            Self::SpawnProtected => "SpawnProtected",
         }
     }
 
@@ -237,6 +242,7 @@ impl Effect {
             Self::AnomalousRegeneration => "CustomPlayerEffects.AnomalousRegeneration",
             Self::FocusedVision => "CustomPlayerEffects.FocusedVision",
             Self::AnomalousTarget => "CustomPlayerEffects.AnomalousTarget",
+            Self::SpawnProtected => "CustomPlayerEffects.SpawnProtected",
         }
     }
 

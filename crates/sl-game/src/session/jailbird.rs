@@ -175,7 +175,7 @@ impl Session {
             p.layers
                 .mask(&["Default", "InvisibleCollider", "Fence", "Door"])
         });
-        let ff_on = self.config.friendly_fire_multiplier > 0.0;
+        let ff_on = self.config.friendly_fire;
         // Candidates: players whose capsule overlaps the sphere, in front, with line of sight.
         let mut candidates: Vec<(ConnectionId, Vec3)> = Vec::new();
         for &conn in &self.order {
