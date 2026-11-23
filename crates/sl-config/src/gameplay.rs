@@ -325,6 +325,14 @@ pub const KNOWN_KEYS: &[&str] = &[
     "geoblocking_blacklist",
     // Nondedicated only.
     "port_queue",
+    // StandardWaveConfig<T>/PrimaryWaveConfig<T>: typeof(T).Name.ToLower() + "_enabled"
+    // and "_size_percentage" (Respawning.Config).
+    "ntfspawnwave_enabled",
+    "chaosspawnwave_enabled",
+    "ntfminiwave_enabled",
+    "chaosminiwave_enabled",
+    "ntfspawnwave_size_percentage",
+    "chaosspawnwave_size_percentage",
 ];
 
 /// The `ff_detector_*` family is known as a whole (the friendly fire detector is not ported).
@@ -407,6 +415,15 @@ fn supported(key: &str) -> bool {
             | "limit_ammo9x19"
     ) || key.starts_with("query_")
         || key == "enable_query"
+        || matches!(
+            key,
+            "ntfspawnwave_enabled"
+                | "chaosspawnwave_enabled"
+                | "ntfminiwave_enabled"
+                | "chaosminiwave_enabled"
+                | "ntfspawnwave_size_percentage"
+                | "chaosspawnwave_size_percentage"
+        )
 }
 
 /// Reads `config_gameplay.txt` on top of `base` (the TOML settings). `toml_sections` are the
@@ -499,6 +516,17 @@ pub fn overlay(
         c.idle.idle_mode_time = yaml.get_uint("idle_mode_time", 5000);
         c.idle.idle_mode_preauth_time = yaml.get_uint("idle_mode_preauth_time", 30000);
         c.idle.idle_mode_tickrate = yaml.get_short("idle_mode_tickrate", 1);
+    }
+    if has("respawning") {
+        // StandardWaveConfig<T>.OnConfigRefresh / PrimaryWaveConfig<T>.SizePercentage.
+        c.respawning.ntfspawnwave_enabled = yaml.get_bool("ntfspawnwave_enabled", true);
+        c.respawning.chaosspawnwave_enabled = yaml.get_bool("chaosspawnwave_enabled", true);
+        c.respawning.ntfminiwave_enabled = yaml.get_bool("ntfminiwave_enabled", true);
+        c.respawning.chaosminiwave_enabled = yaml.get_bool("chaosminiwave_enabled", true);
+        c.respawning.ntfspawnwave_size_percentage =
+            yaml.get_float("ntfspawnwave_size_percentage", 0.65);
+        c.respawning.chaosspawnwave_size_percentage =
+            yaml.get_float("chaosspawnwave_size_percentage", 0.65);
     }
     if has("admin") {
         c.admin.enable_whitelist = yaml.get_bool("enable_whitelist", false);
@@ -821,5 +849,23 @@ mod tests {
         assert_eq!(s.config.inventory.limit_category_keycard, -2);
         assert_eq!(s.config.inventory.limit_ammo9x19, 0);
         assert_eq!(s.config.inventory.limit_ammo12gauge, 30);
+    }
+
+    #[test]
+    fn wave_settings_from_the_game_file() {
+        let yaml = YamlConfig::from_text(
+            "ntfspawnwave_enabled: false\nchaosminiwave_enabled: false\nntfspawnwave_size_percentage: 0.4\n",
+        );
+        let s = overlay(&Config::default(), &yaml, &HashSet::new());
+        assert_eq!(s.config.respawning.enabled(), [false, true, true, false]);
+        assert_eq!(s.config.respawning.primary_sizes(), [0.4, 0.65]);
+        assert!(
+            !s.unsupported_used
+                .contains(&"ntfspawnwave_enabled".to_owned())
+        );
+        // The TOML [respawning] section wins.
+        let base = Config::parse("[respawning]\nntfspawnwave_enabled = true\n", "x").unwrap();
+        let s = overlay(&base, &yaml, &sections(&["respawning"]));
+        assert!(s.config.respawning.ntfspawnwave_enabled);
     }
 }
