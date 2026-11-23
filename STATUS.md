@@ -429,6 +429,18 @@ PhysX для Class-D в 13 сценариях. Release-сборка, Clippy с `
 изменённых файлов прошли. Общая проверка форматирования показала правки в параллельно
 изменяемых `pickups.rs` и `session/scp914.rs`.
 
+Прогон 23.11.2026 после серверной инфраструктуры (агент #10, `feat/server-ops`):
+`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` и
+`cargo build --release -p slrusted` прошли. Новые проверки: конфиги (дефолты оригинала,
+приоритет источников, невалидные/неизвестные ключи, sharing, атомарный reload с откатом,
+разделение live/restart-required, debounce), Query (несколько клиентов, permissions,
+неверный пароль, oversized/timeout, bounded-очередь), переводы (кириллица/BOM,
+плейсхолдеры, fallback, установленные файлы 14.2.9), badge/authenticator-парсеры,
+ServerLogs (отказ записи, повтор, переполнение), интеграционные `server_ops` (hot reload
+во время активного раунда через UDP, исполнение Query-команд и permissions через бинарник).
+Локальный `data/world/colliders.json` обновлён из основной копии (primitive_meshes для
+admin-toys-тестов); игровые данные не коммитятся.
+
 ## Рекомендуемый порядок следующих работ
 
 Срез аудита `main` (`2c74a66`), 20.11.2026. Первая строка включает изменения этой итерации.
