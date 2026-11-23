@@ -64,10 +64,12 @@ pub(crate) enum Effect {
     Stained,
     /// `Corroding`: SCP-106's attack, 2.1 damage per tick from the stored attacker.
     Corroding,
+    /// `AmnesiaVision`: SCP-939's amnestic cloud, a vision overlay (no server-side modifier).
+    AmnesiaVision,
 }
 
 /// `PlayerEffectsController.AllEffects`, the order `TryGetEffect` searches.
-pub(crate) const ALL: [Effect; 33] = [
+pub(crate) const ALL: [Effect; 34] = [
     Effect::Invigorated,
     Effect::Burned,
     Effect::Concussed,
@@ -101,6 +103,7 @@ pub(crate) const ALL: [Effect; 33] = [
     Effect::CardiacArrest,
     Effect::Stained,
     Effect::Corroding,
+    Effect::AmnesiaVision,
 ];
 
 /// `Bleeding.maxDamage`, the `damagePerTick` a freshly enabled effect starts from.
@@ -145,6 +148,7 @@ impl Effect {
             Self::CardiacArrest => "CardiacArrest",
             Self::Stained => "Stained",
             Self::Corroding => "Corroding",
+            Self::AmnesiaVision => "AmnesiaVision",
         }
     }
 
@@ -183,6 +187,7 @@ impl Effect {
             Self::CardiacArrest => "CustomPlayerEffects.CardiacArrest",
             Self::Stained => "CustomPlayerEffects.Stained",
             Self::Corroding => "CustomPlayerEffects.Corroding",
+            Self::AmnesiaVision => "CustomPlayerEffects.AmnesiaVision",
         }
     }
 

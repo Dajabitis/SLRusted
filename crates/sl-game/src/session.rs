@@ -125,6 +125,7 @@ mod scp244;
 mod scp268;
 mod scp330;
 mod scp914;
+mod scp939;
 mod scp_throwables;
 pub mod spectating;
 pub mod sss;
@@ -304,6 +305,12 @@ pub struct Session {
     scp106: HashMap<ConnectionId, crate::scp106::Scp106>,
     /// `Corroding.AttackerHub` by victim.
     corroding_attacker: HashMap<ConnectionId, Attacker>,
+    /// SCP-939's prefab data, when roles.json has it; without it SCP-939 has no abilities.
+    scp939_params: Option<crate::scp939::Scp939Params>,
+    scp939: HashMap<ConnectionId, crate::scp939::Scp939>,
+    /// The Amnestic Cloud Hazard prefab and the spawned cloud objects by owner.
+    scp939_cloud_template: Option<ObjectTemplate>,
+    scp939_cloud_ids: HashMap<ConnectionId, u32>,
     /// The TantrumObj prefab and the spawned tantrums (`TantrumEnvironmentalHazard`).
     tantrum_template: Option<ObjectTemplate>,
     tantrums: Vec<tantrum::Tantrum>,
@@ -495,6 +502,10 @@ impl Session {
             scp106_params: None,
             scp106: HashMap::new(),
             corroding_attacker: HashMap::new(),
+            scp939_params: None,
+            scp939: HashMap::new(),
+            scp939_cloud_template: None,
+            scp939_cloud_ids: HashMap::new(),
             tantrum_template: None,
             tantrums: Vec::new(),
             pending_scp049_actions: Vec::new(),
@@ -576,6 +587,16 @@ impl Session {
     /// `pd_exit_count`: how many Pocket Dimension teleports let a captive out.
     pub fn set_pocket_exit_count(&mut self, count: usize) {
         self.pocket_dimension = crate::pocket_dimension::PocketDimension::new(count);
+    }
+
+    /// Enables SCP-939's abilities.
+    pub fn set_scp939(&mut self, params: crate::scp939::Scp939Params) {
+        self.scp939_params = Some(params);
+    }
+
+    /// The Amnestic Cloud Hazard prefab.
+    pub fn set_scp939_cloud_template(&mut self, template: ObjectTemplate) {
+        self.scp939_cloud_template = Some(template);
     }
 
     /// Enables collision checks. Toys spawned before the collision world arrived get their
@@ -2666,6 +2687,8 @@ impl Session {
         self.scp096.remove(&conn);
         self.scp096_shield_blocked.remove(&conn);
         self.scp106.remove(&conn);
+        self.scp939.remove(&conn);
+        self.scp939_cloud_ids.remove(&conn);
         self.resurrections.remove(&conn);
         self.cardiac_attacker.remove(&conn);
         self.corroding_attacker.remove(&conn);
@@ -3395,6 +3418,7 @@ impl Session {
             logs.extend(self.update_scp0492(players, world, server, now, dt));
             logs.extend(self.update_scp096(players, world, server, now, dt));
             logs.extend(self.update_scp106(players, world, server, doors, now, dt));
+            logs.extend(self.update_scp939(players, world, server, now, dt));
             logs.extend(self.update_tantrums(players, world, server, now, dt));
             logs.extend(self.update_escapes(players, world, server, ready_clients, now));
         }
@@ -3678,6 +3702,10 @@ impl Session {
             self.scp106
                 .insert(conn, crate::scp106::Scp106::spawn(p, position));
         }
+        self.scp939.remove(&conn);
+        if r == role::SCP_939 && self.scp939_params.is_some() {
+            self.scp939.insert(conn, crate::scp939::Scp939::spawn(now));
+        }
         // `ZombieRole.SpawnObject`: the synced max health and the confirmation box.
         self.zombie_health.remove(&conn);
         if r == role::SCP_049_2 {
@@ -3904,6 +3932,9 @@ impl Session {
         }
         if state.role == role::SCP_106 {
             return self.on_scp106_subroutine(conn, &msg, players, world, server, now);
+        }
+        if state.role == role::SCP_939 {
+            return self.on_scp939_subroutine(conn, &msg, players, world, server, now);
         }
         let (Some(p), Some(mut s)) = (self.scp173_params.clone(), self.scp173.remove(&conn)) else {
             return Ok(Vec::new());
@@ -4234,7 +4265,9 @@ impl Session {
                 self.waypoints
                     .world_yaw(f.position.waypoint, f.rot_h as f32 / 65535.0 * 360.0)
             }),
-            velocity: self.velocity(victim),
+            velocity: kill
+                .scp939_velocity(state.position)
+                .unwrap_or_else(|| self.velocity(victim)),
         };
         if leave_drops
             && let Some(net_id) =
@@ -4589,6 +4622,19 @@ impl Session {
                 // `Scp096TargetsTracker.AddTargetOnDamage`: the attacker becomes a target.
                 if role == role::SCP_096 && handler.attacker.is_some() {
                     self.on_scp096_damaged(victim, attacker, players, world, server, now);
+                }
+                // `Scp939DamagedEffect.OnDamaged`.
+                if role == role::SCP_939 && handler.attacker.is_some() {
+                    self.on_scp939_damaged(
+                        victim,
+                        health_dealt + hume_dealt,
+                        health_dealt,
+                        hume_dealt,
+                        players,
+                        world,
+                        server,
+                        now,
+                    );
                 }
                 if let Some(att_conn) = attacker.filter(|&c| c != victim) {
                     let att_ctx = self.firearm_owner_context(att_conn, now);

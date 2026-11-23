@@ -296,7 +296,26 @@ def _subroutines(ex, obj, ref) -> list[dict]:
     for sref in tree.get("AllSubroutines") or []:
         sub = ex.pptr(reader, sref).deref()
         script = ex.script_name(sub)
-        out.append({"script": script, "fields": _plain(ex.typetree(sub, script) or {})})
+        fields = _plain(ex.typetree(sub, script) or {})
+        # Scp939AmnesticCloudAbility._instancePrefab is a PPtr to the cloud hazard prefab; its
+        # balance fields (hold times, amnesia/pause durations, the range/duration curves, the
+        # hazard area) live on that prefab, not on the subroutine. Inline them.
+        if script.endswith("Scp939AmnesticCloudAbility"):
+            raw = ex.typetree(sub, script) or {}
+            inst_ref = raw.get("_instancePrefab")
+            if inst_ref and inst_ref.get("m_PathID"):
+                inst = ex.pptr(sub, inst_ref).deref()
+                it = ex.typetree(inst, ex.script_name(inst)) or {}
+                fields["instance"] = _plain({
+                    k: it.get(k)
+                    for k in (
+                        "_minHoldTime", "_maxHoldTime", "_amnesiaDuration", "_pauseDuration",
+                        "_destroyTime", "_rangeOverHeldTime", "_durationOverHeldTime",
+                        "<MaxDistance>k__BackingField", "<MaxHeightDistance>k__BackingField",
+                        "<SourceOffset>k__BackingField",
+                    )
+                })
+        out.append({"script": script, "fields": fields})
     return out
 
 

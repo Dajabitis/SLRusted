@@ -33,6 +33,7 @@ const EXPLOSION_DAMAGE_HANDLER: u8 = 9;
 const SCP018_DAMAGE_HANDLER: u8 = 10;
 const DISRUPTOR_DAMAGE_HANDLER: u8 = 11;
 const JAILBIRD_DAMAGE_HANDLER: u8 = 12;
+const SCP939_DAMAGE_HANDLER: u8 = 13;
 const CUSTOM_REASON_FIREARM_DAMAGE_HANDLER: u8 = 18;
 const SCP1509_DAMAGE_HANDLER: u8 = 20;
 /// `SpectatorSpawnReason.KilledByPlayer`.
@@ -75,6 +76,14 @@ pub mod scp096_attack {
     pub const SLAP_LEFT: u8 = 1;
     pub const SLAP_RIGHT: u8 = 2;
     pub const CHARGE: u8 = 3;
+}
+
+/// `Scp939DamageType`.
+pub mod scp939_damage {
+    pub const NONE: u8 = 0;
+    pub const CLAW: u8 = 14;
+    pub const LUNGE_TARGET: u8 = 15;
+    pub const LUNGE_SECONDARY: u8 = 16;
 }
 
 /// `MicroHidFiringMode`.
@@ -155,6 +164,12 @@ pub enum Kind {
     Scp049 { attack_type: u8 },
     /// `Scp096DamageHandler` with its `AttackType` (the ragdoll velocity is set by the attack).
     Scp096 { attack_type: u8 },
+    /// `Scp939DamageHandler` with its `Scp939DamageType` and, for `LungeSecondary`, the hit
+    /// position the ragdoll velocity is measured from.
+    Scp939 {
+        damage_type: u8,
+        hit_position: [f32; 3],
+    },
     /// `ExplosionDamageHandler`.
     Explosion { force: [f32; 3], explosion_type: u8 },
     /// `FirearmDamageHandler`.
@@ -246,6 +261,23 @@ impl DamageHandler {
         }
     }
 
+    /// `new Scp939DamageHandler(role, damage, type)`.
+    pub fn scp939(
+        attacker: Attacker,
+        damage: f32,
+        damage_type: u8,
+        hit_position: [f32; 3],
+    ) -> Self {
+        Self {
+            attacker: Some(attacker),
+            damage,
+            kind: Kind::Scp939 {
+                damage_type,
+                hit_position,
+            },
+        }
+    }
+
     /// `new UniversalDamageHandler(damage, translation)`.
     pub fn universal(damage: f32, translation: u8) -> Self {
         Self {
@@ -307,6 +339,25 @@ impl DamageHandler {
         }
     }
 
+    /// `Scp939DamageHandler.ProcessRagdoll`: LungeSecondary throws the ragdoll away from the hit
+    /// position (y 3.5, normalized to 5.5). LungeTarget uses the lunge death animation (not
+    /// ported); the claw keeps the base velocity.
+    pub fn scp939_velocity(&self, ragdoll_position: [f32; 3]) -> Option<[f32; 3]> {
+        let Kind::Scp939 {
+            damage_type,
+            hit_position,
+        } = self.kind
+        else {
+            return None;
+        };
+        if damage_type != scp939_damage::LUNGE_SECONDARY {
+            return None;
+        }
+        let mut v = sub(ragdoll_position, hit_position);
+        v[1] = 3.5;
+        Some(scale(crate::geometry::normalized(v), 5.5))
+    }
+
     /// `Scp096DamageHandler.ApplyDamage` sets the ragdoll's start velocity by attack type.
     /// `attacker_forward`/`attacker_right` are the attacker's camera directions.
     pub fn scp096_velocity(
@@ -362,6 +413,7 @@ impl DamageHandler {
             Kind::Scp018 { .. } => SCP018_DAMAGE_HANDLER,
             Kind::Disruptor { .. } => DISRUPTOR_DAMAGE_HANDLER,
             Kind::Jailbird { .. } => JAILBIRD_DAMAGE_HANDLER,
+            Kind::Scp939 { .. } => SCP939_DAMAGE_HANDLER,
             Kind::Scp1509 { .. } => SCP1509_DAMAGE_HANDLER,
         });
         if let Kind::CustomReasonFirearm { translation, .. } = self.kind {
@@ -424,6 +476,17 @@ impl DamageHandler {
             // the attack type is not serialized.
             Kind::Scp096 { .. } => {
                 w.write_u8(0);
+            }
+            // Scp939DamageHandler.WriteAdditionalData: the damage type, and the hit position
+            // for LungeSecondary.
+            Kind::Scp939 {
+                damage_type,
+                hit_position,
+            } => {
+                w.write_u8(*damage_type);
+                if *damage_type == scp939_damage::LUNGE_SECONDARY {
+                    w.write_vector3(*hit_position);
+                }
             }
             Kind::MicroHid {
                 firing_mode,
@@ -847,6 +910,20 @@ pub fn apply_damage(
             }
             _ => return Outcome::Nothing,
         }
+    }
+
+    // Scp939DamageHandler.ProcessDamage: the claw penetrates human body armor at 75%.
+    if let Kind::Scp939 {
+        damage_type: scp939_damage::CLAW,
+        ..
+    } = handler.kind
+        && is_human(victim.role)
+        && handler.damage > 0.0
+        && let Some(efficacy) = victim.armor_efficacy(Hitbox::Body)
+    {
+        let shielded = stats.hume_shield.clamp(0.0, handler.damage);
+        let base = (handler.damage - shielded).max(0.0);
+        handler.damage = armored(efficacy, base, 75) + shielded;
     }
 
     // Scp1509DamageHandler.ApplyDamage: zombie/flamingo 2x before base.ApplyDamage.

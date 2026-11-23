@@ -828,6 +828,17 @@ fn build_round(
         Some(p) => session.set_scp106(p),
         None => log("roles.json has no SCP-106 stalk speed: re-run tools/asset-extract (roles)"),
     }
+    match sl_game::scp939::Scp939Params::from_roles(&roles) {
+        Some(p) => session.set_scp939(p),
+        None => log("roles.json has no SCP-939 cloud instance: re-run tools/asset-extract (roles)"),
+    }
+    if let Some(t) = templates
+        .prefabs
+        .values()
+        .find(|t| t.object == "Amnestic Cloud Hazard")
+    {
+        session.set_scp939_cloud_template(t.clone());
+    }
     session.set_ragdolls(Ragdolls::new(&roles, templates));
     if let Some(t) = templates
         .prefabs

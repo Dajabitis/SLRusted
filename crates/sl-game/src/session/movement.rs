@@ -302,6 +302,11 @@ impl Session {
             .scp106
             .get(&conn)
             .is_some_and(|s| s.during_animation(now));
+        // `Scp939Motor`: the focus/lunge/cloud speed multiplier (applied to the role speed).
+        let scp939_speed = self
+            .scp939_params
+            .as_ref()
+            .and_then(|p| self.scp939.get(&conn).map(|s| (p, s)));
         // `RagdollAbilityBase.LockMovement`: resurrecting locks SCP-049 in place, consuming
         // locks SCP-049-2 (`FpcMotor.DesiredMove`'s movementLocked branch).
         let movement_locked = self
@@ -424,6 +429,8 @@ impl Session {
             scp096_speed.unwrap_or(role_speed)
         } else if role == crate::roles::role::SCP_106 {
             scp106_speed.unwrap_or(role_speed)
+        } else if role == crate::roles::role::SCP_939 {
+            scp939_speed.map_or(role_speed, |(p, s)| s.speed(p, role_speed, now))
         } else {
             role_speed
         };

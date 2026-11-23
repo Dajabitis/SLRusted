@@ -59,6 +59,7 @@ mod scp244;
 pub mod scp268;
 pub mod scp330;
 pub mod scp914;
+pub mod scp939;
 pub mod scp_spawner;
 pub mod session;
 pub mod spawnpoints;
