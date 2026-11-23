@@ -188,6 +188,10 @@ struct Door {
     bypass_2176: bool,
     /// `INonInteractableDoor.IgnoreLockdowns`.
     ignore_lockdowns: bool,
+    /// `IScp106PassableDoor`: SCP-106 may pass through this door's colliders.
+    scp106_passable: bool,
+    /// `BreakableDoor._restrict106WhileLocked`: passable only while unlocked or open.
+    scp106_restrict_locked: bool,
     /// World position of the door's object.
     position: [f32; 3],
     /// World position of the `DoorVariant` transform used by `RegisterRooms`.
@@ -725,6 +729,8 @@ impl Doors {
                     event_opener: d.event_opener,
                     bypass_2176: d.bypass_2176,
                     ignore_lockdowns: d.ignore_lockdowns,
+                    scp106_passable: d.scp106_passable,
+                    scp106_restrict_locked: d.scp106_restrict_locked,
                     position: world_position,
                     portal_position: crate::geometry::add(
                         world_position,
@@ -1613,6 +1619,54 @@ impl Doors {
             return false;
         };
         door.exact_state(self.destroyed(world, key)) > 0.0
+    }
+
+    /// `IScp106PassableDoor.IsScp106Passable` of a door object: passable unless it restricts
+    /// SCP-106 while locked (`_restrict106WhileLocked && ActiveLocks != 0` → `TargetState`).
+    fn scp106_passable_now(&self, world: &World, key: (u32, usize), door: &Door) -> bool {
+        if !door.scp106_passable {
+            return false;
+        }
+        if door.scp106_restrict_locked && self.locks_of(world, key) != 0 {
+            return self.target_state(world, key);
+        }
+        true
+    }
+
+    /// The passable doors (`SafeLocationFinder.GetLocations` over `IScp106PassableDoor`s):
+    /// `(net id, portal position, room)` for the atlas destination search. Nested duplicates
+    /// are skipped like `fog_portals`.
+    pub fn passable_106_doors(&self, world: &World) -> Vec<(u32, [f32; 3], usize)> {
+        let mut out = Vec::new();
+        for (&key, door) in &self.doors {
+            let duplicate = self
+                .mirrors
+                .get(&key)
+                .is_some_and(|_| self.templates[&key.0].behaviours[key.1].path.contains('/'));
+            if duplicate || !self.scp106_passable_now(world, key, door) {
+                continue;
+            }
+            if let Some(&room) = self.rooms.get(&key.0) {
+                out.push((key.0, door.portal_position, room));
+            }
+        }
+        out.sort_by_key(|&(net_id, _, room)| (net_id, room));
+        out.dedup_by_key(|entry| (entry.0, entry.2));
+        out
+    }
+
+    /// `Scp106MovementModule.GetSlowdownFromCollider` for a door object: `Some(exact state)`
+    /// when the door is passable for SCP-106 right now, else `None` (the collider blocks).
+    pub fn passable_106_exact_state(&self, world: &World, net_id: u32) -> Option<f32> {
+        let mut best: Option<f32> = None;
+        for (&key, door) in &self.doors {
+            if key.0 != net_id || !self.scp106_passable_now(world, key, door) {
+                continue;
+            }
+            let exact = door.exact_state(self.destroyed(world, key));
+            best = Some(best.map_or(exact, |b: f32| b.max(exact)));
+        }
+        best
     }
 
     /// Damageable door components and positions for firearm/explosion collision routing.

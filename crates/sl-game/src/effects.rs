@@ -62,10 +62,12 @@ pub(crate) enum Effect {
     CardiacArrest,
     /// `Stained`: SCP-173's tantrum, x0.8 speed and no sprinting.
     Stained,
+    /// `Corroding`: SCP-106's attack, 2.1 damage per tick from the stored attacker.
+    Corroding,
 }
 
 /// `PlayerEffectsController.AllEffects`, the order `TryGetEffect` searches.
-pub(crate) const ALL: [Effect; 32] = [
+pub(crate) const ALL: [Effect; 33] = [
     Effect::Invigorated,
     Effect::Burned,
     Effect::Concussed,
@@ -98,6 +100,7 @@ pub(crate) const ALL: [Effect; 32] = [
     Effect::Hypothermia,
     Effect::CardiacArrest,
     Effect::Stained,
+    Effect::Corroding,
 ];
 
 /// `Bleeding.maxDamage`, the `damagePerTick` a freshly enabled effect starts from.
@@ -141,6 +144,7 @@ impl Effect {
             Self::Hypothermia => "Hypothermia",
             Self::CardiacArrest => "CardiacArrest",
             Self::Stained => "Stained",
+            Self::Corroding => "Corroding",
         }
     }
 
@@ -178,6 +182,7 @@ impl Effect {
             Self::Hypothermia => crate::scp244::HYPOTHERMIA,
             Self::CardiacArrest => "CustomPlayerEffects.CardiacArrest",
             Self::Stained => "CustomPlayerEffects.Stained",
+            Self::Corroding => "CustomPlayerEffects.Corroding",
         }
     }
 
@@ -213,6 +218,8 @@ impl Effect {
             Self::Invigorated | Self::Scp207 => modifiers.stamina_usage_multiplier = 0.0,
             // CardiacArrest.StaminaUsageMultiplier; sprinting stays allowed.
             Self::CardiacArrest => modifiers.stamina_usage_multiplier = 3.0,
+            // Corroding.StaminaRegenMultiplier = 0.
+            Self::Corroding => modifiers.stamina_regen_multiplier = 0.0,
             // Stained: x0.8 speed, sprinting disabled.
             Self::Stained => {
                 modifiers.movement_speed_multiplier = 0.8;

@@ -107,6 +107,9 @@ pub struct MovementData {
     /// The model's hitbox colliders.
     #[serde(default)]
     pub model: Option<crate::hitboxes::ModelData>,
+    /// `Scp106MovementModule._stalkSpeed`: the speed while submerged.
+    #[serde(default)]
+    pub stalk_speed: Option<f32>,
 }
 
 fn default_radius() -> f32 {

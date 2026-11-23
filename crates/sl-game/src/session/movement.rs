@@ -79,6 +79,11 @@ impl Motor {
         self.vertical.reset();
     }
 
+    /// `FpcMotor.ReceivedPosition`: what the client last claimed (for `MovementDetected`).
+    pub(crate) fn received(&self) -> Option<RelativePosition> {
+        self.received
+    }
+
     /// `FpcSyncData.TryApply` and `FpcFromClientMessage.ProcessMessage`: the requested state,
     /// the position and a jump request from `FpcFromClientMessage`.
     pub(super) fn receive(&mut self, state: u8, position: Option<RelativePosition>, jump: bool) {
@@ -291,6 +296,12 @@ impl Session {
         // `Scp096MovementModule`: the rage/charge speed.
         let scp096_speed = self.scp096.get(&conn).map(|s| s.speed());
         let scp096_locked = self.scp096.get(&conn).is_some_and(|s| s.movement_locked());
+        // `Scp106MovementModule`: the stalk/slowdown/boost speed.
+        let scp106_speed = self.scp106.get(&conn).map(|s| s.speed());
+        let scp106_locked = self
+            .scp106
+            .get(&conn)
+            .is_some_and(|s| s.during_animation(now));
         // `RagdollAbilityBase.LockMovement`: resurrecting locks SCP-049 in place, consuming
         // locks SCP-049-2 (`FpcMotor.DesiredMove`'s movementLocked branch).
         let movement_locked = self
@@ -301,7 +312,8 @@ impl Session {
                 .scp0492
                 .get(&conn)
                 .is_some_and(|s| s.consume_in_progress())
-            || scp096_locked;
+            || scp096_locked
+            || scp106_locked;
         let lock_grace = if movement_locked {
             match self.motors.get_mut(&conn) {
                 Some(motor) => {
@@ -410,6 +422,8 @@ impl Session {
             zombie_speed.unwrap_or(role_speed)
         } else if role == crate::roles::role::SCP_096 {
             scp096_speed.unwrap_or(role_speed)
+        } else if role == crate::roles::role::SCP_106 {
+            scp106_speed.unwrap_or(role_speed)
         } else {
             role_speed
         };

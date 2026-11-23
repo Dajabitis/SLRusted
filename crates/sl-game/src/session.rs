@@ -117,6 +117,7 @@ mod scp021_j;
 mod scp049;
 mod scp0492;
 mod scp096;
+mod scp106;
 pub mod scp1344;
 mod scp1509;
 mod scp1853;
@@ -298,6 +299,11 @@ pub struct Session {
     scp096: HashMap<ConnectionId, crate::scp096::Scp096>,
     /// `Scp096RageManager.HumeShieldBlocked`: the shield does not regenerate while enraged.
     scp096_shield_blocked: std::collections::HashSet<ConnectionId>,
+    /// SCP-106's prefab data, when roles.json has it; without it SCP-106 has no abilities.
+    scp106_params: Option<crate::scp106::Scp106Params>,
+    scp106: HashMap<ConnectionId, crate::scp106::Scp106>,
+    /// `Corroding.AttackerHub` by victim.
+    corroding_attacker: HashMap<ConnectionId, Attacker>,
     /// The TantrumObj prefab and the spawned tantrums (`TantrumEnvironmentalHazard`).
     tantrum_template: Option<ObjectTemplate>,
     tantrums: Vec<tantrum::Tantrum>,
@@ -486,6 +492,9 @@ impl Session {
             scp096_params: None,
             scp096: HashMap::new(),
             scp096_shield_blocked: std::collections::HashSet::new(),
+            scp106_params: None,
+            scp106: HashMap::new(),
+            corroding_attacker: HashMap::new(),
             tantrum_template: None,
             tantrums: Vec::new(),
             pending_scp049_actions: Vec::new(),
@@ -557,6 +566,16 @@ impl Session {
     /// Enables SCP-096's abilities.
     pub fn set_scp096(&mut self, params: crate::scp096::Scp096Params) {
         self.scp096_params = Some(params);
+    }
+
+    /// Enables SCP-106's abilities.
+    pub fn set_scp106(&mut self, params: crate::scp106::Scp106Params) {
+        self.scp106_params = Some(params);
+    }
+
+    /// `pd_exit_count`: how many Pocket Dimension teleports let a captive out.
+    pub fn set_pocket_exit_count(&mut self, count: usize) {
+        self.pocket_dimension = crate::pocket_dimension::PocketDimension::new(count);
     }
 
     /// Enables collision checks. Toys spawned before the collision world arrived get their
@@ -2646,8 +2665,10 @@ impl Session {
         self.scp0492.remove(&conn);
         self.scp096.remove(&conn);
         self.scp096_shield_blocked.remove(&conn);
+        self.scp106.remove(&conn);
         self.resurrections.remove(&conn);
         self.cardiac_attacker.remove(&conn);
+        self.corroding_attacker.remove(&conn);
         self.zombie_health.remove(&conn);
         for record in self.ragdoll_records.values_mut() {
             if record.owner == Some(conn) {
@@ -3167,6 +3188,22 @@ impl Session {
                     );
                     self.deal_damage(conn, handler, attacker_conn, players, world, server, now);
                 }
+                Status::Corroding => {
+                    // `Corroding.OnTick`: 2.1 damage from the attacker that corroded the victim.
+                    let Some(attacker) = self.corroding_attacker.get(&conn).cloned() else {
+                        continue;
+                    };
+                    let attacker_conn = self
+                        .order
+                        .iter()
+                        .copied()
+                        .find(|&c| players.get(c).is_some_and(|p| p.net_id == attacker.net_id));
+                    let handler = DamageHandler {
+                        damage: 2.1,
+                        ..DamageHandler::scp_kill(attacker, translation::POCKET_DECAY)
+                    };
+                    self.deal_damage(conn, handler, attacker_conn, players, world, server, now);
+                }
                 Status::Bleeding => {
                     // `Bleeding.OnTick`: `damagePerTick` scaled by RainbowTaste, halved and
                     // clamped for the next tick.
@@ -3325,6 +3362,8 @@ impl Session {
         logs.extend(self.update_scp1509(players, world, server, now, simulation_dt as f32));
         self.update_human_hume_shields(players, server, simulation_now, now, simulation_dt as f32);
         self.update_scp_hume_shields(players, server, now, simulation_dt as f32);
+        // PocketDimensionTeleport.OnTriggerEnter and PocketCorroding.OnTick.
+        self.update_pocket_dimension(players, world, server, now);
         let wall_dt = self
             .last_update
             .map_or(0.0, |previous| (now - previous).max(0.0));
@@ -3355,6 +3394,7 @@ impl Session {
             logs.extend(self.update_abilities(players, world, server, now));
             logs.extend(self.update_scp0492(players, world, server, now, dt));
             logs.extend(self.update_scp096(players, world, server, now, dt));
+            logs.extend(self.update_scp106(players, world, server, doors, now, dt));
             logs.extend(self.update_tantrums(players, world, server, now, dt));
             logs.extend(self.update_escapes(players, world, server, ready_clients, now));
         }
@@ -3630,6 +3670,14 @@ impl Session {
         if r == role::SCP_096 && self.scp096_params.is_some() {
             self.scp096.insert(conn, crate::scp096::Scp096::spawn());
         }
+        self.scp106.remove(&conn);
+        if r == role::SCP_106
+            && let Some(p) = &self.scp106_params
+        {
+            let position = self.roles.get(&conn).map_or([0.0; 3], |s| s.position);
+            self.scp106
+                .insert(conn, crate::scp106::Scp106::spawn(p, position));
+        }
         // `ZombieRole.SpawnObject`: the synced max health and the confirmation box.
         self.zombie_health.remove(&conn);
         if r == role::SCP_049_2 {
@@ -3853,6 +3901,9 @@ impl Session {
         }
         if state.role == role::SCP_096 {
             return self.on_scp096_subroutine(conn, &msg, players, world, server, now);
+        }
+        if state.role == role::SCP_106 {
+            return self.on_scp106_subroutine(conn, &msg, players, world, server, now);
         }
         let (Some(p), Some(mut s)) = (self.scp173_params.clone(), self.scp173.remove(&conn)) else {
             return Ok(Vec::new());
@@ -4742,6 +4793,24 @@ impl Session {
                 let previous = health.hume_shield;
                 if previous < max {
                     health.hume_shield = (previous + shield.regeneration_rate * dt).min(max);
+                    self.send_hume_current(conn, previous, players, server, now);
+                }
+                continue;
+            }
+            // `Scp106HumeShieldController.HsRegeneration`: RegenerationRate * HsMax, only while
+            // stalking and hidden (fully submerged).
+            if role.role == role::SCP_106 {
+                if !self.scp106_shield_regenerating(conn, now)
+                    || now <= self.scp_shield_regen_at.get(&conn).copied().unwrap_or(0.0)
+                {
+                    continue;
+                }
+                let Some(health) = self.health.get_mut(&conn) else {
+                    continue;
+                };
+                let previous = health.hume_shield;
+                if previous < max {
+                    health.hume_shield = (previous + shield.regeneration_rate * max * dt).min(max);
                     self.send_hume_current(conn, previous, players, server, now);
                 }
                 continue;

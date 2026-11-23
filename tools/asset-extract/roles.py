@@ -119,6 +119,9 @@ def _movement(ex, obj, ref) -> dict | None:
         "crouch_height_ratio": tree.get("CrouchHeightRatio", 0.0),
         "fall_damage": _fall_damage(ex, reader, tree.get("FallDamageSettings")),
     }
+    # Scp106MovementModule._stalkSpeed: the speed while submerged (not in the base module).
+    if "_stalkSpeed" in tree:
+        out["stalk_speed"] = tree["_stalkSpeed"]
     cc_ref = tree.get("CharacterControllerSettings")
     if cc_ref and cc_ref.get("m_PathID"):
         cc = ex.pptr(reader, cc_ref).deref()

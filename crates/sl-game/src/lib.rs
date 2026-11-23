@@ -50,6 +50,7 @@ pub mod round_end;
 pub mod scp049;
 pub mod scp0492;
 pub mod scp096;
+pub mod scp106;
 pub mod scp1509;
 pub mod scp1576;
 pub mod scp173;
