@@ -29,7 +29,7 @@ use sl_auth::preauth::{
 };
 use sl_config::Config;
 use sl_console::{Console, ConsoleColor, Logger, OutputCode, ServerArgs};
-use sl_game::admin::{self, Ctx, Handlers, NextRoundAction, Requests, ServerRoles};
+use sl_game::admin::{self, Ctx, Handlers, NextRoundAction, Requests, Sender, ServerRoles};
 use sl_game::auth::{AuthSettings, Authentication, ConnectionInfo, FIXED_DELTA_TIME};
 use sl_game::collision::build_collisions;
 use sl_game::damage::Ragdolls;
@@ -88,6 +88,70 @@ fn round_seed(config: &Config) -> i32 {
     config
         .seed()
         .unwrap_or_else(|| rand::thread_rng().gen_range(1..i32::MAX))
+}
+
+/// `ServerConfigSynchronizer` scene values from the config: the player list title, friendly
+/// fire and the inventory limits (`RefreshCategoryLimits`/`RefreshAmmoLimits`).
+fn scene_config(config: &Config) -> SceneConfig {
+    use sl_game::inventory::item;
+    let inv = &config.inventory;
+    // ItemCategory 0..9 in enum order; categories without a standard limit get sbyte.MaxValue.
+    let category_limits = vec![
+        i8::MAX, // None
+        inv.limit_category_keycard,
+        inv.limit_category_medical,
+        -1, // Radio
+        inv.limit_category_firearm,
+        inv.limit_category_grenade,
+        inv.limit_category_scpitem,
+        -1,      // SpecialWeapon (MicroHID)
+        i8::MAX, // Ammo
+        -1,      // Armor
+    ];
+    let ammo_limits = vec![
+        (item::AMMO_9, inv.limit_ammo9x19),
+        (item::AMMO_556, inv.limit_ammo556x45),
+        (item::AMMO_762, inv.limit_ammo762x39),
+        (item::AMMO_44CAL, inv.limit_ammo44cal),
+        (item::AMMO_12GAUGE, inv.limit_ammo12gauge),
+    ];
+    SceneConfig {
+        player_list_title: config.lobby.player_list_title.clone(),
+        friendly_fire: config.gameplay.friendly_fire,
+        category_limits,
+        ammo_limits,
+    }
+}
+
+/// The configured inventory limits for `Inventories` (only the keys with a standard limit;
+/// `InventoryLimits.GetCategoryLimit` reads the rest from the synchronizer's list).
+fn config_limits(config: &Config) -> sl_game::inventory::ConfigLimits {
+    use sl_game::inventory::{category, item};
+    let inv = &config.inventory;
+    let mut limits = sl_game::inventory::ConfigLimits::default();
+    limits
+        .categories
+        .insert(category::KEYCARD, inv.limit_category_keycard);
+    limits
+        .categories
+        .insert(category::MEDICAL, inv.limit_category_medical);
+    limits
+        .categories
+        .insert(category::SCP_ITEM, inv.limit_category_scpitem);
+    limits
+        .categories
+        .insert(category::FIREARM, inv.limit_category_firearm);
+    limits
+        .categories
+        .insert(category::GRENADE, inv.limit_category_grenade);
+    limits.ammo.insert(item::AMMO_9, inv.limit_ammo9x19);
+    limits.ammo.insert(item::AMMO_556, inv.limit_ammo556x45);
+    limits.ammo.insert(item::AMMO_762, inv.limit_ammo762x39);
+    limits.ammo.insert(item::AMMO_44CAL, inv.limit_ammo44cal);
+    limits
+        .ammo
+        .insert(item::AMMO_12GAUGE, inv.limit_ammo12gauge);
+    limits
 }
 
 fn send_seed(server: &mut MirrorServer, conn: ConnectionId, seed: i32, now: f64) {
@@ -161,8 +225,9 @@ fn load_collisions(
     Some(rx)
 }
 
-/// The configuration file, then command line overrides.
-fn load_config() -> Result<Config, Box<dyn Error>> {
+/// The configuration file, then command line overrides. Returns the TOML path and the
+/// sections it contains (they win over `config_gameplay.txt`).
+fn load_config() -> Result<(Config, PathBuf, std::collections::HashSet<String>), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("{USAGE}");
@@ -197,6 +262,9 @@ fn load_config() -> Result<Config, Box<dyn Error>> {
         }
     }
     let (mut config, created) = Config::load_or_create(&path)?;
+    let sections = std::fs::read_to_string(&path)
+        .map(|text| Config::sections(&text))
+        .unwrap_or_default();
     if created {
         log(format!(
             "created {} with the default settings",
@@ -219,7 +287,426 @@ fn load_config() -> Result<Config, Box<dyn Error>> {
             _ => return Err(USAGE.into()),
         }
     }
-    Ok(config)
+    Ok((config, path, sections))
+}
+
+/// Logs what the game config sets that this server does not apply, and what it does not
+/// know. Never silent: a typo in a key or an unsupported setting is visible in the console.
+fn report_config_diagnostics(settings: &sl_config::gameplay::GameplaySettings) {
+    for key in &settings.unknown {
+        log_color(
+            format!("config_gameplay.txt: unknown key '{key}' (ignored)"),
+            ConsoleColor::Yellow,
+        );
+    }
+    for key in &settings.invalid {
+        log_color(
+            format!("config_gameplay.txt: invalid value for '{key}', using the default"),
+            ConsoleColor::Yellow,
+        );
+    }
+    if !settings.unsupported_used.is_empty() {
+        log_color(
+            format!(
+                "config_gameplay.txt: not ported yet, ignored: {}",
+                settings.unsupported_used.join(", ")
+            ),
+            ConsoleColor::Yellow,
+        );
+    }
+    if settings.crypto_debug_requested {
+        log_color(
+            "enable_crypto_debug is refused: this server never enables cryptography debug.",
+            ConsoleColor::Yellow,
+        );
+    }
+}
+
+/// `CustomLiteNetLib4MirrorTransport` settings from the game config on top of the TOML
+/// authentication section.
+fn preauth_config(
+    config: &Config,
+    overrides: &sl_config::gameplay::PreauthOverrides,
+) -> PreauthConfig {
+    use sl_auth::preauth::ChallengeType;
+    let trusted_proxies: std::collections::HashSet<std::net::IpAddr> = overrides
+        .trusted_proxies
+        .iter()
+        .filter_map(|s| match s.parse() {
+            Ok(addr) => Some(addr),
+            Err(_) => {
+                log_color(
+                    format!("Couldn't parse trusted proxy IP address: {s}"),
+                    ConsoleColor::Red,
+                );
+                None
+            }
+        })
+        .collect();
+    PreauthConfig {
+        online_mode: config.network.online,
+        use_global_bans: config.authentication.use_global_bans,
+        use_challenge: overrides.use_challenge,
+        challenge_mode: match overrides.challenge_mode {
+            1 => ChallengeType::Md5,
+            2 => ChallengeType::Sha1,
+            _ => ChallengeType::Reply,
+        },
+        challenge_base_length: overrides.challenge_base_length,
+        challenge_secret_length: overrides.challenge_secret_length,
+        challenge_window: Duration::from_secs(u64::from(overrides.challenge_window_secs)),
+        challenge_clean_period: Duration::from_secs(u64::from(
+            overrides.challenge_clean_period_secs,
+        )),
+        ip_rate_limiting: overrides.ip_rate_limiting,
+        user_rate_limiting: overrides.user_rate_limiting,
+        ip_rate_limit_window: Duration::from_secs(u64::from(overrides.ip_rate_limit_window_secs)),
+        user_rate_limit_window: Duration::from_secs(u64::from(
+            overrides.user_rate_limit_window_secs,
+        )),
+        rejection_threshold: overrides.rejection_threshold,
+        issued_threshold: overrides.issued_threshold,
+        delay_time: overrides.delay_time,
+        geoblock_ignore_whitelisted: overrides.geoblock_ignore_whitelisted,
+        use_reserved_slots: overrides.use_reserved_slots,
+        trusted_proxies: (!trusted_proxies.is_empty()).then_some(trusted_proxies),
+        ..Default::default()
+    }
+}
+
+/// `CustomNetworkManager._CreateLobby`: starts the query server when enabled. A bad password
+/// or bind address is logged by `QueryServer::start` and leaves it disabled.
+fn start_query_server(
+    game_port: u16,
+    settings: &sl_console::QuerySettings,
+) -> Option<sl_console::QueryServer> {
+    let logger = LOGGER.get().cloned().unwrap_or_else(Logger::stdout);
+    sl_console::QueryServer::start(game_port, settings, logger)
+}
+
+/// The raw `config_gameplay.txt` for `config value` (`None` without the file).
+fn load_gameplay_yaml(path: Option<&std::path::Path>) -> Option<Arc<sl_admin::YamlConfig>> {
+    let path = path?;
+    sl_admin::YamlConfig::load(path).ok().map(Arc::new)
+}
+
+/// The mtimes of the watched config files (missing files count as `None`).
+fn config_file_mtimes(
+    sources: &sl_config::reload::Sources,
+) -> Vec<(PathBuf, Option<std::time::SystemTime>)> {
+    let mut files = vec![sources.toml.clone()];
+    files.extend(sources.gameplay.iter().cloned());
+    files.extend(sources.sharing.iter().cloned());
+    files
+        .into_iter()
+        .map(|p| {
+            let mtime = std::fs::metadata(&p).and_then(|m| m.modified()).ok();
+            (p, mtime)
+        })
+        .collect()
+}
+
+/// `QueryUser.HandleMessage` → `ServerConsole.EnterCommand(command, QueryCommandSender)`:
+/// the same dispatcher the console uses, with the query client's own permissions.
+fn run_query_command(ctx: &mut Ctx, command: sl_console::QueryCommand) {
+    let sender = Sender::Query(admin::QuerySender {
+        client: command.client,
+        sender_id: command.sender_id.clone(),
+        permissions: command.permissions,
+        kick_power: command.kick_power,
+        flags: command.flags,
+    });
+    let line = command.command.trim();
+    if line.is_empty() {
+        return;
+    }
+    // ServerConsole.EnterCommand: '!' goes to the Central Server (not supported here).
+    if line.starts_with('!') && line.len() > 1 {
+        ctx.print(
+            &sender,
+            "Central server commands are not supported by this server.",
+        );
+        return;
+    }
+    let admin_chat = line.starts_with('@');
+    if (line.starts_with('/') || admin_chat) && line.len() > 1 {
+        if admin_chat {
+            admin::chat::process_admin_chat(ctx, &sender, &line[1..]);
+            return;
+        }
+        let query = line[1..].trim_start_matches('$');
+        if query.is_empty() {
+            ctx.print(&sender, "Command cant be empty!");
+            return;
+        }
+        admin::process_query(ctx, &sender, query);
+        return;
+    }
+    // GameCore.Console.TypeCommand: a console command, answered with Print.
+    ctx.handler = admin::HandlerKind::GameConsole;
+    let args = sl_game::admin::text::split_query(line);
+    let Some(first) = args.first() else {
+        return;
+    };
+    let Some(command_def) = ctx.handlers.game_console.get(first) else {
+        ctx.print(&sender, &format!("Command {first} does not exist!"));
+        return;
+    };
+    let args: Vec<&str> = args[1..].iter().map(String::as_str).collect();
+    let (success, response) = (command_def.run)(&args, &sender, ctx);
+    let response = sl_game::admin::text::close_all_rich_text_tags(&response);
+    if !response.trim().is_empty() {
+        ctx.print(&sender, &response);
+        let _ = success;
+    }
+}
+
+/// `ConfigFile.ReloadGameConfigs` + `OnConfigReloaded`: applies a validated candidate.
+/// Live settings take effect at once; restart-required ones are logged and deferred. The
+/// map is never regenerated and network sessions are never broken by a reload.
+#[allow(clippy::too_many_arguments)]
+fn apply_config_reload(
+    candidate: sl_config::reload::Candidate,
+    config: &mut Config,
+    game_settings: &mut sl_config::reload::Candidate,
+    sharing: &mut sl_config::sharing::Sharing,
+    session: &mut Session,
+    doors: &mut Doors,
+    world: &mut World,
+    server: &mut MirrorServer,
+    idle: &mut IdleMode,
+    admin_data: &mut AdminData,
+    roles: &mut ServerRoles,
+    players: &mut Players,
+    server_info: &mut admin::ServerInfo,
+    auth: &mut Authentication,
+    preauth: &mut Preauth,
+    query_server: &mut Option<sl_console::QueryServer>,
+    console: &Console,
+    config_sources: &sl_config::reload::Sources,
+    join_order: &[ConnectionId],
+    schema: &Arc<Schema>,
+    templates: &Templates,
+    round_reloading: bool,
+) {
+    let change = sl_config::reload::classify(config, &candidate.settings.config);
+    if change.is_empty()
+        && candidate.settings.query == game_settings.settings.query
+        && candidate.sharing == *sharing
+    {
+        return;
+    }
+    for name in &change.restart_required {
+        log_color(
+            format!("config reload: {name} changed; it applies after a server restart"),
+            ConsoleColor::Yellow,
+        );
+    }
+    let next = candidate.settings.config.clone();
+
+    // The session's live gameplay settings (lobby timer, stamina, waves, DMS, FF...).
+    session.reload_gameplay_config(session_config(&next));
+    session.configure_waves(next.respawning.enabled(), next.respawning.primary_sizes());
+    session.set_tickrate(next.network.tickrate);
+    session
+        .round
+        .set_reserved_max_players(next.network.slots as usize);
+    if let Some(inventories) = session.inventories_mut() {
+        inventories.set_config_limits(config_limits(&next));
+    }
+    // ServerConfigSynchronizer: the title, friendly fire and the limits clients read.
+    let scene = scene_config(&next);
+    if let Some(template) = templates
+        .scene
+        .iter()
+        .find(|t| t.behaviour_index("ServerConfigSynchronizer").is_some())
+    {
+        let ids: Vec<u32> = world
+            .objects()
+            .filter(|(_, o)| o.scene_id == template.scene_id)
+            .map(|(id, _)| id)
+            .collect();
+        for net_id in ids {
+            let _ = sl_game::objects::refresh_config_synchronizer(template, net_id, &scene, world);
+        }
+    }
+    // Warhead config and the gate locks of a running countdown.
+    let w = &next.warhead;
+    session.reload_warhead_config(
+        sl_game::warhead::Config {
+            start_duration: w.warhead_tminus_start_duration,
+            cooldown: f64::from(w.warhead_cooldown),
+            open_doors: w.open_doors_on_countdown,
+            lock_gates: w.lock_gates_on_countdown,
+            isolate_checkpoints: w.isolate_zones_on_countdown,
+            auto_start: w.auto_warhead_start_minutes * 60.0,
+            auto_lock: w.auto_warhead_lock,
+        },
+        world,
+        doors,
+    );
+    // Idle mode and the transport's live rates.
+    idle.set_settings(IdleSettings {
+        enabled: next.idle.idle_mode_enabled,
+        idle_time_ms: next.idle.idle_mode_time,
+        preauth_time_ms: next.idle.idle_mode_preauth_time,
+        tickrate: next.idle.idle_mode_tickrate,
+    });
+    idle.set_normal_tickrate(next.network.tickrate);
+    server.set_live_config(next.network.tickrate, next.network.slots as usize);
+    // Authentication settings (not the online mode or the key: those need a restart).
+    auth.settings.timeout = next.authentication.timeout;
+    auth.settings.use_global_bans = next.authentication.use_global_bans;
+    auth.settings.enforce_same_ip = next.authentication.enforce_same_ip;
+    auth.settings.skip_enforcement_for_local = next.authentication.skip_enforcement_for_local;
+    auth.settings.allow_same_account = next.authentication.same_account_joining;
+    let pa = preauth_config(&next, candidate.settings.preauth());
+    preauth.config.use_challenge = pa.use_challenge;
+    preauth.config.challenge_mode = pa.challenge_mode;
+    preauth.config.challenge_base_length = pa.challenge_base_length;
+    preauth.config.challenge_secret_length = pa.challenge_secret_length;
+    preauth.config.challenge_window = pa.challenge_window;
+    preauth.config.challenge_clean_period = pa.challenge_clean_period;
+    preauth.config.ip_rate_limiting = pa.ip_rate_limiting;
+    preauth.config.user_rate_limiting = pa.user_rate_limiting;
+    preauth.config.ip_rate_limit_window = pa.ip_rate_limit_window;
+    preauth.config.user_rate_limit_window = pa.user_rate_limit_window;
+    preauth.config.rejection_threshold = pa.rejection_threshold;
+    preauth.config.issued_threshold = pa.issued_threshold;
+    preauth.config.delay_time = pa.delay_time;
+    preauth.config.geoblock_ignore_whitelisted = pa.geoblock_ignore_whitelisted;
+    preauth.config.use_reserved_slots = pa.use_reserved_slots;
+    preauth.config.trusted_proxies = pa.trusted_proxies;
+    preauth.config.use_global_bans = next.authentication.use_global_bans;
+    // Admin settings and the sharing layout; the lists are re-read from their (new) paths.
+    roles.rate_limit = (
+        next.admin.ratelimit_commands_threshold,
+        f64::from(next.admin.ratelimit_commands_window),
+    );
+    roles.rate_limit_kick = next.admin.ratelimit_kick;
+    if candidate.sharing != *sharing {
+        *sharing = candidate.sharing.clone();
+        if let Some(paths) = &admin_data.paths {
+            let moved = sharing.admin_paths(paths);
+            admin_data.paths = Some(moved.clone());
+            for e in admin_data.reload_paths(moved, next.admin.enable_whitelist, Utc::now()) {
+                log_color(e, ConsoleColor::Red);
+            }
+        }
+        if let Err(e) = admin_data
+            .permissions
+            .reload_with_sharing(sharing.group_sharing())
+        {
+            log_color(format!("permissions reload: {e}"), ConsoleColor::Red);
+        }
+    } else {
+        for e in admin_data.reload(next.admin.enable_whitelist, Utc::now()) {
+            log_color(e, ConsoleColor::Red);
+        }
+    }
+    for w in admin_data.permissions.warnings() {
+        log_color(w, ConsoleColor::Yellow);
+    }
+    players.override_password_enabled = admin_data.permissions.override_enabled();
+    // The Remote Admin view of the server.
+    server_info.tickrate = next.network.tickrate;
+    server_info.max_players = u32::from(next.network.slots);
+    server_info.server_name = next.lobby.player_list_title.clone();
+    server_info.whitelist = next.admin.enable_whitelist;
+    server_info.contact_email = next.admin.contact_email.clone();
+    server_info.config_seed = next.world.seed;
+    server_info.gameplay_config = load_gameplay_yaml(config_sources.gameplay.as_deref());
+    server_info.query_enabled = candidate.settings.query.enabled;
+    server_info.query_port_shift = candidate.settings.query.port_shift;
+    server_info.bans = admin::BanSettings {
+        ip_banning: next.admin.ip_banning,
+        broadcast_kicks: next.admin.broadcast_kicks,
+        broadcast_kick_text: next.admin.broadcast_kick_text.clone(),
+        broadcast_kick_duration: next.admin.broadcast_kick_duration,
+        broadcast_bans: next.admin.broadcast_bans,
+        broadcast_ban_text: next.admin.broadcast_ban_text.clone(),
+        broadcast_ban_duration: next.admin.broadcast_ban_duration,
+        ..Default::default()
+    };
+    // QueryServer.ReloadConfig: the running server keeps its listeners and password (a
+    // change of those needs a restart); permissions, limits and timeouts apply live.
+    if candidate.settings.query != game_settings.settings.query {
+        let old = &game_settings.settings.query;
+        let new = &candidate.settings.query;
+        if old.enabled != new.enabled
+            || old.administrator_password != new.administrator_password
+            || old.bind_ip1 != new.bind_ip1
+            || old.bind_ip2 != new.bind_ip2
+            || old.port_shift != new.port_shift
+            || old.rx_buffer_size != new.rx_buffer_size
+        {
+            log_color(
+                "config reload: query listeners/password changed; they apply after a server restart",
+                ConsoleColor::Yellow,
+            );
+        }
+        if let Some(query) = query_server {
+            query.reload_config(new);
+        }
+    }
+    // Permissions of connected players follow the reloaded groups.
+    if !round_reloading {
+        let mut ctx = Ctx {
+            handlers: &Handlers::new(),
+            handler: admin::HandlerKind::RemoteAdmin,
+            info: server_info,
+            session,
+            players,
+            world,
+            server,
+            doors,
+            auth,
+            roles,
+            data: admin_data,
+            join_order,
+            schema,
+            now: 0.0,
+            utc: Utc::now(),
+            requests: &mut Requests::default(),
+            query: query_server.as_ref(),
+        };
+        for &conn in join_order {
+            admin::roles::refresh_permissions(&mut ctx, conn, false);
+        }
+        for (text, color) in ctx.requests.logs.drain(..) {
+            log_color(text, color);
+        }
+    }
+    let _ = console;
+    *config = next;
+    *game_settings = candidate;
+    log("Configuration reloaded.");
+}
+
+/// The session's gameplay settings from the merged config (the same mapping `build_round`
+/// uses at startup).
+fn session_config(config: &Config) -> sl_game::session::SessionConfig {
+    sl_game::session::SessionConfig {
+        online_mode: config.network.online,
+        dms_enabled: config.warhead.dms_enabled,
+        dms_activation_time: config.warhead.dms_activation_time,
+        team_queue: config.roles.team_queue.clone(),
+        allow_scp_overflow: config.roles.allow_scp_overflow,
+        lobby_waiting_time: config.lobby.waiting_time,
+        late_join_time: config.roles.late_join_time,
+        friendly_fire_multiplier: config.gameplay.effective_friendly_fire(),
+        end_round_on_one_player: config.gameplay.end_round_on_one_player,
+        auto_round_restart_time: config.gameplay.auto_round_restart_time,
+        keep_items_after_escaping: config.gameplay.keep_items_after_escaping,
+        cuffed_escape_changes_team: config.gameplay.cuffed_escape_changes_team,
+        allow_disarmed_interaction: config.gameplay.allow_disarmed_interaction,
+        stamina: sl_game::motor::StaminaSettings {
+            use_rate: config.gameplay.stamina_balance_use,
+            spawn_immunity: config.gameplay.stamina_balance_immunity,
+            regen_cooldown: config.gameplay.stamina_balance_regen_cd,
+            regen_speed: config.gameplay.stamina_balance_regen_speed,
+        },
+    }
 }
 
 /// The server console's output (`ServerConsole.AddLog`): LocalAdmin or stdout.
@@ -438,9 +925,7 @@ fn build_round(
     seed: i32,
     now: f64,
 ) -> Result<RoundScene, Box<dyn Error>> {
-    let scene_config = SceneConfig {
-        player_list_title: config.lobby.player_list_title.clone(),
-    };
+    let scene_config = scene_config(config);
     let scene = spawn_scene_objects(schema, &templates.scene, &scene_config, world, server, now)?;
     log(format!("spawned {} scene objects", scene.len()));
 
@@ -720,7 +1205,8 @@ fn build_round(
         item_data.keycard_permissions.len(),
         item_data.firearms.len()
     ));
-    let inventories = Inventories::new(item_data);
+    let mut inventories = Inventories::new(item_data);
+    inventories.set_config_limits(config_limits(config));
     let recipe_data: serde_json::Value = serde_json::from_str(&items_json)?;
     session.set_scp914_recipes(sl_game::scp914::Recipes::from_items_value(&recipe_data)?);
     let db = sl_world::ItemDatabase::load(
@@ -823,7 +1309,8 @@ fn run() -> Result<(), Box<dyn Error>> {
     let server_args = ServerArgs::parse(std::env::args())?;
     let mut console = Console::from_args(&server_args)?;
     let _ = LOGGER.set(console.logger());
-    let mut config = load_config()?;
+    let (toml_base, toml_path, toml_sections) = load_config()?;
+    let mut config = toml_base.clone();
     if let Some(port) = server_args.port {
         config.network.port = port;
     }
@@ -831,6 +1318,83 @@ fn run() -> Result<(), Box<dyn Error>> {
         config.admin.app_folder = PathBuf::from(path);
     }
     log(format!("slrusted {}", env!("CARGO_PKG_VERSION")));
+
+    // GameCore.ConfigFile: config/<port>/config_gameplay.txt under the TOML settings, and
+    // config_sharing.txt for the administrative files. -configpath overrides the per-port
+    // directory (FileManager.SetConfigFolder).
+    let config_folder = server_args
+        .config_path
+        .as_ref()
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir());
+    if let Some(path) = &server_args.config_path
+        && !PathBuf::from(path).is_dir()
+    {
+        log(format!(
+            "-configpath {path} is not an existing directory; using the per-port config folder"
+        ));
+    }
+    let validate_configs = !server_args.disable_config_validation;
+    let templates_dir = PathBuf::from("ConfigTemplates");
+    let gameplay_path = match sl_config::gameplay::config_gameplay_path(
+        &config.admin.app_folder,
+        config.network.port,
+        config_folder.as_deref(),
+        templates_dir.is_dir().then_some(templates_dir.as_path()),
+    ) {
+        Ok((path, created)) => {
+            if created {
+                log(format!("created {} from ConfigTemplates", path.display()));
+            }
+            Some(path)
+        }
+        Err(e) => {
+            log(format!("Error during copying config file: {e}"));
+            None
+        }
+    };
+    let sharing_path = sl_config::sharing::config_sharing_path(
+        &config.admin.app_folder,
+        config.network.port,
+        config_folder.as_deref(),
+    )
+    .ok();
+    let config_sources = sl_config::reload::Sources {
+        toml: toml_path,
+        gameplay: gameplay_path,
+        sharing: sharing_path,
+    };
+    // Precedence: command line > keys the TOML actually sets > config_gameplay.txt >
+    // the game's getter defaults. The TOML base carries the --flag overrides already.
+    let mut game_settings = sl_config::reload::load_candidate_with(
+        &config_sources,
+        &toml_base,
+        &toml_sections,
+        &config.admin.app_folder,
+        config.network.port,
+        config_folder.as_deref(),
+        validate_configs,
+    )?;
+    report_config_diagnostics(&game_settings.settings);
+    let mut config = game_settings.settings.config.clone();
+    // The official -port/-appdatapath win over both files.
+    if let Some(port) = server_args.port {
+        config.network.port = port;
+    }
+    if let Some(path) = &server_args.app_data_path {
+        config.admin.app_folder = PathBuf::from(path);
+    }
+    game_settings.settings.config = config.clone();
+    let sharing = game_settings.sharing.clone();
+    let mut sharing = sharing;
+    log(format!(
+        "loaded {} (game config {})",
+        config_sources.toml.display(),
+        config_sources
+            .gameplay
+            .as_ref()
+            .map_or_else(|| "not used".to_owned(), |p| p.display().to_string())
+    ));
 
     let schema = Arc::new(Schema::load(&config.world.data.join("schema/schema.json"))?);
     let templates = Templates::load(&schema, &config.world.data.join("world/identities.json"))?;
@@ -913,13 +1477,22 @@ fn run() -> Result<(), Box<dyn Error>> {
     idle.set_normal_tickrate(config.network.tickrate);
     let mut join_order: Vec<ConnectionId> = Vec::new();
 
-    // Remote Admin: groups, bans, lists and logs under the app folder.
-    let admin_paths = AdminPaths::new(&config.admin.app_folder, config.network.port);
+    // Remote Admin: groups, bans, lists and logs under the app folder, with config sharing.
+    let admin_paths = sharing.admin_paths(&AdminPaths::new(
+        &config.admin.app_folder,
+        config.network.port,
+    ));
     log(format!(
         "Config files loaded from {}",
         admin_paths.config.display()
     ));
-    let mut admin_data = AdminData::load(admin_paths, config.admin.enable_whitelist, Utc::now())?;
+    let mut admin_data = AdminData::load_with_sharing(
+        admin_paths,
+        sharing.group_sharing(),
+        config.admin.enable_whitelist,
+        validate_configs,
+        Utc::now(),
+    )?;
     for w in admin_data.permissions.warnings() {
         log_color(w, ConsoleColor::Yellow);
     }
@@ -969,11 +1542,15 @@ fn run() -> Result<(), Box<dyn Error>> {
             broadcast_ban_duration: config.admin.broadcast_ban_duration,
             ..Default::default()
         },
+        gameplay_config: load_gameplay_yaml(config_sources.gameplay.as_deref()),
+        query_enabled: game_settings.settings.query.enabled,
+        query_port_shift: game_settings.settings.query.port_shift,
         ..Default::default()
     };
     let mut requests = Requests::default();
     let mut restart_by_admin = false;
     let mut deferred_commands: Vec<String> = Vec::new();
+    let mut deferred_query_commands: Vec<sl_console::QueryCommand> = Vec::new();
     let mut last_logs_flush = Instant::now();
     let log_start = sl_admin::logs::LogStartInfo::default();
     if let Err(e) = admin_data
@@ -994,14 +1571,23 @@ fn run() -> Result<(), Box<dyn Error>> {
         ..Default::default()
     };
     let mut auth = Authentication::new(auth_settings, token_key.clone());
-    let preauth_config = PreauthConfig {
-        online_mode: config.network.online,
-        use_global_bans: config.authentication.use_global_bans,
-        ..Default::default()
-    };
-    let mut preauth = Preauth::new(preauth_config, token_key);
+    let mut preauth = Preauth::new(
+        preauth_config(&config, game_settings.settings.preauth()),
+        token_key,
+    );
     // CharacterClassManager.Start on the host stops delaying connections.
     preauth.delay_connections = false;
+
+    // QueryServer: the encrypted remote console. Disabled by default (enable_query); the
+    // binary binds only what the config names, never all interfaces on its own.
+    let mut query_server = start_query_server(config.network.port, &game_settings.settings.query);
+    if let Some(query) = &query_server {
+        console.logger().add_output(query.console_output());
+    }
+    // Config hot reload: watch the TOML and the game files, debounce, validate, apply.
+    let mut config_watcher = sl_config::reload::Watcher::new(sl_config::reload::DEBOUNCE);
+    let mut config_mtimes = config_file_mtimes(&config_sources);
+    let mut pending_reload: Option<sl_config::reload::Candidate> = None;
 
     // Names for the log: what clients send that is not handled yet.
     let message_names: HashMap<u16, String> = schema
@@ -1053,6 +1639,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 now: $now,
                 utc: Utc::now(),
                 requests: &mut requests,
+                query: query_server.as_ref(),
             }
         };
     }
@@ -1078,7 +1665,96 @@ fn run() -> Result<(), Box<dyn Error>> {
         if console.local_admin_lost().is_some() {
             // ServerStatic.OnConsoleExited.
             log("LocalAdmin closed the console connection; shutting down.");
+            if let Some(query) = query_server.take() {
+                query.stop();
+            }
+            let _ = admin_data.logs.flush();
             return Ok(());
+        }
+
+        // QueryServer: commands run on the game loop as their own sender; the replies go
+        // back through the query server. While the Facility reloads they wait, like console
+        // commands.
+        let query_now = driver.now();
+        if let Some(query) = &query_server {
+            for event in query.poll() {
+                match event {
+                    sl_console::QueryEvent::Command(command) => {
+                        if restart_at.is_some() {
+                            deferred_query_commands.push(command);
+                            continue;
+                        }
+                        run_query_command(&mut admin_ctx!(query_now), command);
+                    }
+                    sl_console::QueryEvent::ServerLog(text) => {
+                        admin_data.logs.add(
+                            sl_admin::logs::Module::Networking,
+                            &text,
+                            sl_admin::logs::LogType::Query,
+                            Utc::now(),
+                        );
+                        query.live_log(&text);
+                    }
+                }
+            }
+        }
+        if restart_at.is_none() {
+            for command in std::mem::take(&mut deferred_query_commands) {
+                run_query_command(&mut admin_ctx!(query_now), command);
+            }
+        }
+
+        // Config hot reload: notice file changes, debounce, then load and validate a full
+        // candidate before anything is applied. A bad update keeps the running settings.
+        let mtimes = config_file_mtimes(&config_sources);
+        if mtimes != config_mtimes {
+            config_mtimes = mtimes;
+            config_watcher.note(Instant::now());
+        }
+        let watch_files: Vec<PathBuf> = config_mtimes.iter().map(|(p, _)| p.clone()).collect();
+        if pending_reload.is_none() && config_watcher.due(Instant::now(), &watch_files) {
+            match sl_config::reload::load_candidate(
+                &config_sources,
+                &config.admin.app_folder,
+                config.network.port,
+                config_folder.as_deref(),
+                validate_configs,
+            ) {
+                Ok(candidate) => {
+                    report_config_diagnostics(&candidate.settings);
+                    pending_reload = Some(candidate);
+                }
+                Err(e) => log_color(
+                    format!("config reload failed, keeping the current settings: {e}"),
+                    ConsoleColor::Red,
+                ),
+            }
+        }
+        if let Some(candidate) = pending_reload.take() {
+            apply_config_reload(
+                candidate,
+                &mut config,
+                &mut game_settings,
+                &mut sharing,
+                &mut session,
+                &mut doors,
+                &mut world,
+                &mut driver.mirror,
+                &mut idle,
+                &mut admin_data,
+                &mut roles,
+                &mut players,
+                &mut server_info,
+                &mut auth,
+                &mut preauth,
+                &mut query_server,
+                &console,
+                &config_sources,
+                &join_order,
+                &schema,
+                &templates,
+                restart_at.is_some(),
+            );
         }
 
         let view = View {
@@ -2010,6 +2686,24 @@ fn run() -> Result<(), Box<dyn Error>> {
                 log(refusal);
             }
         }
+        if std::mem::take(&mut requests.reload_game_config) {
+            // ConfigCommand.ReloadCommand: the gameplay config too, not just the RA files.
+            config_watcher.note(Instant::now());
+        }
+        if std::mem::take(&mut requests.query_kick_all)
+            && let Some(query) = &query_server
+        {
+            query.disconnect_all();
+        }
+        if let Some(client) = requests.query_disconnect.take()
+            && let Some(query) = &query_server
+        {
+            query.disconnect(client);
+        }
+        if std::mem::take(&mut requests.reload_translations) {
+            // TranslationReader.Refresh: re-read the server's translation files.
+            log("Translations have been reloaded! Some elements may require full level reload.");
+        }
         if let Some(state) = requests.idle.take() {
             // IdleMode.SetIdleMode.
             if let Some(transition) = idle.set_active(state, Instant::now()) {
@@ -2040,6 +2734,9 @@ fn run() -> Result<(), Box<dyn Error>> {
             }
             let _ = driver.flush();
             let _ = admin_data.logs.flush();
+            if let Some(query) = query_server.take() {
+                query.stop();
+            }
             log("Shutting down the server...");
             return Ok(());
         }
@@ -2096,6 +2793,9 @@ fn run() -> Result<(), Box<dyn Error>> {
                 }
                 let _ = driver.flush();
                 let _ = admin_data.logs.flush();
+                if let Some(query) = query_server.take() {
+                    query.stop();
+                }
                 return Ok(());
             }
             let msg = pack(message_id(ROUND_RESTART_MESSAGE), &[FAST_RESTART]);
