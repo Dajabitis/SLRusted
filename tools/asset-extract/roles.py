@@ -90,11 +90,30 @@ def _hume_shield(ex, obj, ref) -> dict | None:
     }
 
 
+def _curve(value):
+    """An AnimationCurve as `sl_mapgen::data::AnimationCurveData` reads it (keys / pre_infinity /
+    post_infinity), with infinite tangents as strings. The raw Unity `m_Curve` form is not what
+    the Rust curve evaluator deserializes."""
+    if not value or "m_Curve" not in value:
+        return None
+    return {
+        "keys": [
+            {k: _json_float(key[k]) for k in ("time", "value", "inSlope", "outSlope", "weightedMode", "inWeight", "outWeight")}
+            for key in value["m_Curve"]
+        ],
+        "pre_infinity": value["m_PreInfinity"],
+        "post_infinity": value["m_PostInfinity"],
+    }
+
+
 def _plain(v):
-    """Serialized values without object references (PPtrs) and what is left empty without them."""
+    """Serialized values without object references (PPtrs) and what is left empty without them.
+    AnimationCurves are converted to the keys/pre_infinity/post_infinity form the Rust side reads."""
     if isinstance(v, dict):
         if set(v) == {"m_FileID", "m_PathID"}:
             return None
+        if "m_Curve" in v:
+            return _curve(v)
         out = {k: p for k, p in ((k, _plain(x)) for k, x in v.items()) if p is not None and p != {}}
         return out
     if isinstance(v, list):
