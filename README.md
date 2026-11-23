@@ -108,7 +108,7 @@ sprinting, and `RainbowTaste` reduces the slowdown from `Disabled`. All 14 firea
 the draw animation's `Equip` event. Automatic firearms suppress ADS during reload and unload and
 preserve animation progress when the draw or reload rate changes. Their server-side bullet spread
 uses the ADS transition, movement and subsequent shots. The owning client applies the ADS movement
-limit. The Revolver, Shotgun, Particle Disruptor and SCP-127 still need their action and ammo states.
+limit. The Revolver fires its cylinder double-action or cocked, the Shotgun pumps two barrels and loops its reload, the Particle Disruptor schedules its single and rapid beams from the animation, and SCP-127 regenerates its magazine and levels up with damage.
 Hitreg uses the prefab's model rotation offset
 and adjusts the firing origin with the camera during supported crouch states.
 Regenerate `identities.json` and `roles.json`
@@ -141,10 +141,13 @@ state read from the extracted item data; a weapon's weight is its template `Base
 active attachments, and human Hume Shield providers (SCP-127, SCP-1509) sync `HumeShieldStat`
 (id 4). The hitscan executor covers single rays, buckshot pellets and the Disruptor beam, and
 stops at walls, doors and windows; impact effects cover tracers, bullet holes, glass cracks and
-blood. Only the automatic action is implemented: the revolver, shotgun, Disruptor and SCP-127
-have their templates, per-serial state and command routing, but their fire, reload and effect
-handlers are still empty, so they can be given and picked up yet do not act. Micro HID, Jailbird
-and SCP-1509 have the same scaffolding. SCP-018 and SCP-2176 have server-side collision and
+blood. All five archetypes act: the automatic guns, the double-action Revolver with its per-chamber
+cylinder and speedloader reload, the pump Shotgun with its two cocked barrels and looping
+reload, the Particle Disruptor with its energy magazine, scheduled beams, discharge confirmation
+and last-charge destruction, and SCP-127 with its regenerating magazine and damage-driven tiers.
+The Micro HID runs its full cycle (wind-up, beam, charge beam and overcharge explosion), the
+Jailbird its swing, charge, wear and broken explosion, and SCP-1509 its melee, Hume Shield and
+spectator resurrection. SCP-018 and SCP-2176 have server-side collision and
 detonation, and SCP-1853 applies danger stacks, Poisoned and modifier effects.
 
 SCP-330 supports the bowl, individual candy selection, transfers, eating and common candy
@@ -310,8 +313,8 @@ SCP-079 recontainment, its announcements and the three-generator overcharge sequ
 Not yet: SCP-079 control of airlock lockdown and door destruction, specialized SCP items, pickup
 physics, the Halloween lantern in lockers, spawns for SCP-079 cameras and pocket dimension
 escapes, workstation behaviour, the other SCPs' abilities, SCP-079 control and SCP voice
-abilities, the actions of the revolver, shotgun, Particle Disruptor and SCP-127, Micro HID,
-Jailbird, SCP-1509 and other interactables.
+abilities, Marshmallow/SCP-021-J, the SCP-079 reward for stopping a Micro HID, and the other
+interactables.
 See [item implementation status](docs/items.md) for the working and unfinished item mechanics.
 
 `forceclass` also supports all NTF and Chaos human roles (names or numeric IDs):
