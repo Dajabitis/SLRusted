@@ -589,6 +589,7 @@ impl Config {
             if addr.port() == 0 {
                 return Err("metrics.prometheus_bind needs a nonzero port".into());
             }
+        }
         if !self.gameplay.stamina_balance_use.is_finite()
             || !self.gameplay.stamina_balance_immunity.is_finite()
             || !self.gameplay.stamina_balance_regen_cd.is_finite()
