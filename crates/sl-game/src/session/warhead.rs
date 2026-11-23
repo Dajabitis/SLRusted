@@ -129,6 +129,26 @@ impl Session {
             .set_nukesite_enabled(&self.schema, world, enabled);
     }
 
+    /// `ConfigFile.OnConfigReloaded` on the warhead: the config values are re-read, and while
+    /// a countdown runs the gate locks follow `lock_gates_on_countdown` at once.
+    pub fn reload_warhead_config(
+        &mut self,
+        config: Config,
+        world: &mut World,
+        doors: &mut Doors,
+    ) -> bool {
+        let Some(warhead) = &mut self.warhead else {
+            return false;
+        };
+        let in_progress = warhead.in_progress();
+        let lock_gates = config.lock_gates;
+        warhead.reload_config(config);
+        if in_progress {
+            doors.warhead_gates_reloaded(world, lock_gates);
+        }
+        true
+    }
+
     pub(super) fn update_warhead_map(&mut self, world: &mut World, doors: &mut Doors, now: f64) {
         self.warhead_panels.update();
         let Some(warhead) = &mut self.warhead else {

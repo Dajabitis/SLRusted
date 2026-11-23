@@ -1,7 +1,13 @@
-//! Server configuration: `slrusted.toml`.
+//! Server configuration: `slrusted.toml` plus the game's `config_gameplay.txt`.
 //!
 //! Every setting has a default; a missing file is created from [`TEMPLATE`], which documents
-//! them. Unknown keys are errors, so typos do not go unnoticed.
+//! them. Unknown keys are errors, so typos do not go unnoticed. The game's own config file is
+//! read through [`gameplay`] and layered under the TOML settings (see its module docs for the
+//! precedence).
+
+pub mod gameplay;
+pub mod reload;
+pub mod sharing;
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -157,6 +163,20 @@ report_interval = 0
 # Serve the Prometheus text exposition over HTTP on this loopback address (empty disables).
 # Only 127.0.0.1 / ::1 binds are accepted; nothing is sent anywhere by the server itself.
 prometheus_bind = ""
+[inventory]
+# ServerConfigSynchronizer category and ammo limits (limit_category_*, limit_ammo*).
+# Category limits: negative values count as their magnitude (one item of that category).
+limit_category_keycard = 3
+limit_category_medical = 3
+limit_category_scpitem = 3
+limit_category_firearm = 1
+limit_category_grenade = 2
+# Ammo limits; 0 means unlimited (ushort.MaxValue), as InventoryLimits.GetAmmoLimit does.
+limit_ammo9x19 = 40
+limit_ammo556x45 = 40
+limit_ammo762x39 = 40
+limit_ammo44cal = 18
+limit_ammo12gauge = 14
 "#;
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -382,6 +402,7 @@ pub struct Config {
     pub idle: Idle,
     pub warhead: Warhead,
     pub admin: Admin,
+    pub inventory: Inventory,
     pub metrics: MetricsSettings,
 }
 
@@ -394,6 +415,40 @@ pub struct MetricsSettings {
     pub report_interval: u32,
     /// Loopback socket address for the Prometheus HTTP endpoint; empty disables it.
     pub prometheus_bind: String,
+}
+
+/// `ServerConfigSynchronizer` inventory limits (`limit_category_*`, `limit_ammo*`).
+/// `InventoryLimits.StandardCategoryLimits` / `StandardAmmoLimits` defaults.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Inventory {
+    pub limit_category_keycard: i8,
+    pub limit_category_medical: i8,
+    pub limit_category_scpitem: i8,
+    pub limit_category_firearm: i8,
+    pub limit_category_grenade: i8,
+    pub limit_ammo9x19: u16,
+    pub limit_ammo556x45: u16,
+    pub limit_ammo762x39: u16,
+    pub limit_ammo44cal: u16,
+    pub limit_ammo12gauge: u16,
+}
+
+impl Default for Inventory {
+    fn default() -> Self {
+        Self {
+            limit_category_keycard: 3,
+            limit_category_medical: 3,
+            limit_category_scpitem: 3,
+            limit_category_firearm: 1,
+            limit_category_grenade: 2,
+            limit_ammo9x19: 40,
+            limit_ammo556x45: 40,
+            limit_ammo762x39: 40,
+            limit_ammo44cal: 18,
+            limit_ammo12gauge: 14,
+        }
+    }
 }
 
 /// Remote Admin data and command limits.
@@ -534,8 +589,28 @@ impl Config {
             if addr.port() == 0 {
                 return Err("metrics.prometheus_bind needs a nonzero port".into());
             }
+        if !self.gameplay.stamina_balance_use.is_finite()
+            || !self.gameplay.stamina_balance_immunity.is_finite()
+            || !self.gameplay.stamina_balance_regen_cd.is_finite()
+            || !self.gameplay.stamina_balance_regen_speed.is_finite()
+        {
+            return Err("gameplay.stamina_balance_* must be finite".into());
+        }
+        if !self.roles.late_join_time.is_finite() || self.roles.late_join_time < 0.0 {
+            return Err("roles.late_join_time must be finite and nonnegative".into());
         }
         Ok(())
+    }
+
+    /// The section names a TOML text actually contains (`[network]`, `[gameplay]`, ...).
+    /// [`gameplay::overlay`] lets those sections win over `config_gameplay.txt`.
+    pub fn sections(text: &str) -> std::collections::HashSet<String> {
+        text.lines()
+            .filter_map(|l| {
+                let l = l.trim();
+                l.strip_prefix('[')?.strip_suffix(']').map(str::to_owned)
+            })
+            .collect()
     }
 
     /// Reads the file, or creates it from [`TEMPLATE`] when it does not exist. Returns whether

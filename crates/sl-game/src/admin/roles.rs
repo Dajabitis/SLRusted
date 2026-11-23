@@ -263,7 +263,9 @@ fn rpc_reset_fixed(ctx: &mut Ctx, conn: ConnectionId) {
         .send_rpc(ctx.server, call, true, RELIABLE, ctx.now);
 }
 
-/// `TargetSetHiddenRole(connection, role)` on `owner`'s object, sent to `to`.
+/// `TargetSetHiddenRole(connection, role)` on `owner`'s object, sent to `to`. The payload
+/// is the raw badge text: the client applies `TranslateGlobalBadge` and appends the
+/// localized "(hidden)" itself, so no translation happens on the server here.
 fn target_set_hidden_role(ctx: &mut Ctx, owner: ConnectionId, to: ConnectionId, role: &str) {
     let mut w = NetworkWriter::new();
     w.write_string(Some(role));
@@ -648,6 +650,40 @@ pub fn refresh_hidden_tag(ctx: &mut Ctx, conn: ConnectionId) {
     }
 }
 
+/// `ServerRoles.TranslateGlobalBadge`: a `[bracketed]` badge whose text is a line of the
+/// English `Badges.txt` is shown as the localized line (the server reads `en`). Anything
+/// else is returned unchanged. The result is rich-text sanitized as the C# does.
+pub fn translate_global_badge(
+    translations: Option<&crate::translations::Translations>,
+    badge: &str,
+    hidden: bool,
+) -> String {
+    let text = if hidden {
+        badge
+    } else {
+        match badge.strip_prefix('[').and_then(|b| b.strip_suffix(']')) {
+            Some(inner) => inner,
+            None => return badge.to_owned(),
+        }
+    };
+    let Some(translations) = translations else {
+        return badge.to_owned();
+    };
+    let Some(lines) = translations.fallback_lines("Badges") else {
+        return badge.to_owned();
+    };
+    let Some(index) = lines.iter().position(|l| l == text) else {
+        return badge.to_owned();
+    };
+    let localized = translations.get("Badges", index, text);
+    let content = if hidden {
+        localized
+    } else {
+        format!("[{localized}]")
+    };
+    super::text::sanitize_rich_text(&content, "", "")
+}
+
 /// `ServerRoles.RefreshLocalTag` (`showtag`): the group again, shown.
 pub fn refresh_local_tag(ctx: &mut Ctx, conn: ConnectionId) {
     if let Some(p) = ctx.roles.get_mut(conn) {
@@ -739,5 +775,39 @@ mod tests {
         assert!(roles.allow_command(1, 10.5));
         assert!(!roles.allow_command(1, 11.0));
         assert!(roles.allow_command(1, 13.5));
+    }
+
+    #[test]
+    fn global_badge_translation_matches_the_fallback_lines() {
+        let dir = std::env::temp_dir().join(format!("slrusted-badge-tr-{}", std::process::id()));
+        let en = dir.join("en");
+        std::fs::create_dir_all(&en).unwrap();
+        std::fs::write(en.join("Badges.txt"), "Northwood Staff\nStudio Director\n").unwrap();
+        let t = crate::translations::Translations::load(&dir, "en").unwrap();
+        // A known bracketed badge is translated and re-bracketed.
+        assert_eq!(
+            translate_global_badge(Some(&t), "[Northwood Staff]", false),
+            "[Northwood Staff]"
+        );
+        // Hidden form: no brackets, sanitized.
+        assert_eq!(
+            translate_global_badge(Some(&t), "Northwood Staff", true),
+            "Northwood Staff"
+        );
+        // Unknown text and non-bracketed text pass through unchanged.
+        assert_eq!(
+            translate_global_badge(Some(&t), "[Someone Else]", false),
+            "[Someone Else]"
+        );
+        assert_eq!(
+            translate_global_badge(Some(&t), "Northwood Staff", false),
+            "Northwood Staff"
+        );
+        // Without translations nothing changes.
+        assert_eq!(
+            translate_global_badge(None, "[Northwood Staff]", false),
+            "[Northwood Staff]"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

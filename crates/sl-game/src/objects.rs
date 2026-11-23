@@ -66,14 +66,85 @@ pub struct SceneConfig {
     /// `player_list_title`: the player list's header (`ServerConfigSynchronizer.ServerName`),
     /// rich text allowed.
     pub player_list_title: String,
+    /// `ServerConfigSynchronizer.MainBoolsSync`: bit 0 friendly fire, bit 1 achievements
+    /// disabled (always false here: achievements are not ported).
+    pub friendly_fire: bool,
+    /// `ServerConfigSynchronizer.CategoryLimits`, by `ItemCategory` value (the configured
+    /// limit or the standard one; categories without a standard limit get `sbyte.MaxValue`).
+    pub category_limits: Vec<i8>,
+    /// `ServerConfigSynchronizer.AmmoLimitsSync`: (ammo `ItemType`, limit) pairs.
+    pub ammo_limits: Vec<(i32, u16)>,
 }
 
 impl Default for SceneConfig {
     fn default() -> Self {
         Self {
             player_list_title: "<color=red>SL: Rusted</color>".into(),
+            friendly_fire: false,
+            category_limits: Vec::new(),
+            ammo_limits: Vec::new(),
         }
     }
+}
+
+/// `ServerConfigSynchronizer.RefreshMainBools`/`RefreshCategoryLimits`/`RefreshAmmoLimits`
+/// on the spawned scene object: the SyncVar and the two SyncLists clients read their limits
+/// from. `net_id` is the object with the component; returns false without it.
+pub fn refresh_config_synchronizer(
+    template: &ObjectTemplate,
+    net_id: u32,
+    config: &SceneConfig,
+    world: &mut World,
+) -> Result<bool, ObjectError> {
+    let Some(component) = template.behaviour_index("ServerConfigSynchronizer") else {
+        return Ok(false);
+    };
+    let Some(object) = world.get_mut(net_id) else {
+        return Ok(false);
+    };
+    // MainBoolsSync: Misc.BoolsToByte(FriendlyFire, AchievementsDisabled).
+    let mut w = NetworkWriter::new();
+    w.write_u8(u8::from(config.friendly_fire));
+    let behaviour = &template.behaviours[component];
+    if let Some(i) = behaviour.sync_var_index("MainBoolsSync") {
+        object.components[component]
+            .state_mut()
+            .sync_vars
+            .set(i, w.into_bytes());
+    }
+    if let Some(i) = behaviour.sync_var_index("ServerName") {
+        let mut w = NetworkWriter::new();
+        w.write_string(Some(&config.player_list_title));
+        object.components[component]
+            .state_mut()
+            .sync_vars
+            .set(i, w.into_bytes());
+    }
+    let state = object.components[component].state_mut();
+    // The SyncLists in declaration order: CategoryLimits, AmmoLimitsSync,
+    // RemoteAdminPredefinedBanTemplates (the last stays empty: not ported).
+    if !state.lists.is_empty() && !config.category_limits.is_empty() {
+        let items: Vec<Vec<u8>> = config
+            .category_limits
+            .iter()
+            .map(|&limit| vec![limit as u8])
+            .collect();
+        state.lists[0].reset(items);
+    }
+    if state.lists.len() > 1 && !config.ammo_limits.is_empty() {
+        // AmmoLimitSerializer.WriteAmmoLimit: byte AmmoType, ushort Limit.
+        let items: Vec<Vec<u8>> = config
+            .ammo_limits
+            .iter()
+            .map(|&(item_type, limit)| {
+                let mut w = NetworkWriter::new();
+                w.write_u8(item_type as u8).write_u16(limit);
+                w.into_bytes()
+            })
+            .collect();
+        state.lists[1].reset(items);
+    }
+    Ok(true)
 }
 
 /// `NetworkServer.SpawnObjects` for the Facility scene: every scene object, with what server code
@@ -113,6 +184,12 @@ pub fn spawn_scene_objects(
                 "ServerName",
                 json!(config.player_list_title),
             )?;
+            // RefreshMainBools / RefreshCategoryLimits / RefreshAmmoLimits run on the host's
+            // first Update; the values are in place before anyone connects.
+            let net_id = world.spawn(server, object, None, now);
+            refresh_config_synchronizer(template, net_id, config, world)?;
+            ids.push(net_id);
+            continue;
         }
         ids.push(world.spawn(server, object, None, now));
     }

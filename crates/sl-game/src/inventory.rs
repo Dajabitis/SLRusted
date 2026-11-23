@@ -693,6 +693,19 @@ pub struct Inventories {
     /// firearm list, so the per-tick update does not allocate them fresh each call.
     update_serials: Vec<u16>,
     update_held: Vec<(ConnectionId, u16, i32)>,
+    /// `ServerConfigSynchronizer` limits (`limit_category_*`, `limit_ammo*`): the configured
+    /// base per category and ammo type, replacing the standard limits when set.
+    config_limits: ConfigLimits,
+}
+
+/// The configured inventory limits (`InventoryLimits.GetCategoryLimit`/`GetAmmoLimit` read
+/// them from `ServerConfigSynchronizer`). `None` entries use the standard limits.
+#[derive(Clone, Debug, Default)]
+pub struct ConfigLimits {
+    /// By `ItemCategory` value.
+    pub categories: HashMap<i32, i8>,
+    /// By ammo `ItemType` value; 0 means unlimited (`ushort.MaxValue`).
+    pub ammo: HashMap<i32, u16>,
 }
 
 impl Inventories {
@@ -727,7 +740,14 @@ impl Inventories {
             acquisition_confirmed: HashSet::new(),
             update_serials: Vec::new(),
             update_held: Vec::new(),
+            config_limits: ConfigLimits::default(),
         }
+    }
+
+    /// `ServerConfigSynchronizer.RefreshCategoryLimits`/`RefreshAmmoLimits`: the configured
+    /// limits replace the standard ones for every player at once.
+    pub fn set_config_limits(&mut self, limits: ConfigLimits) {
+        self.config_limits = limits;
     }
 
     /// `AmmoPickup.SavedAmmo` of an ammo type's drop model (0 when unknown).
@@ -1012,7 +1032,21 @@ impl Inventories {
         self.players.get(&conn).map_or(0, |p| p.ammo(item_type))
     }
     pub fn ammo_limit(&self, conn: ConnectionId, item_type: i32) -> u16 {
-        // InventoryLimits.StandardAmmoLimits.
+        // InventoryLimits.GetAmmoLimit: the configured limit (ServerConfigSynchronizer),
+        // else InventoryLimits.StandardAmmoLimits; a configured 0 means unlimited, and the
+        // armor bonus does not apply to it (the C# returns early).
+        if let Some(&limit) = self.config_limits.ammo.get(&item_type) {
+            if limit == 0 {
+                return u16::MAX;
+            }
+            let extra = self
+                .worn_armor(conn)
+                .and_then(|(_, t)| self.data.armor_ammo_limits.get(&t))
+                .and_then(|m| m.get(&item_type))
+                .copied()
+                .unwrap_or(0);
+            return (i32::from(limit) + extra).clamp(0, u16::MAX as i32) as u16;
+        }
         let base = match item_type {
             item::AMMO_12GAUGE => 14,
             item::AMMO_44CAL => 18,
@@ -1028,13 +1062,17 @@ impl Inventories {
         (base + extra).clamp(0, u16::MAX as i32) as u16
     }
     pub fn category_limit(&self, conn: ConnectionId, category: i32) -> usize {
-        // InventoryLimits.StandardCategoryLimits; negative limits count as their magnitude.
-        let base: i32 = match category {
-            category::KEYCARD | category::MEDICAL | category::SCP_ITEM => 3,
-            category::RADIO | category::SPECIAL_WEAPON | category::ARMOR => -1,
-            category::FIREARM => 1,
-            category::GRENADE => 2,
-            _ => MAX_ITEMS as i32,
+        // InventoryLimits.GetCategoryLimit: the configured limit, else
+        // StandardCategoryLimits; negative limits count as their magnitude.
+        let base: i32 = match self.config_limits.categories.get(&category) {
+            Some(&limit) => i32::from(limit),
+            None => match category {
+                category::KEYCARD | category::MEDICAL | category::SCP_ITEM => 3,
+                category::RADIO | category::SPECIAL_WEAPON | category::ARMOR => -1,
+                category::FIREARM => 1,
+                category::GRENADE => 2,
+                _ => MAX_ITEMS as i32,
+            },
         };
         let extra = self
             .worn_armor(conn)

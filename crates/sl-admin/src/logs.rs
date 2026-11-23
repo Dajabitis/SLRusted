@@ -172,7 +172,14 @@ pub struct ServerLogs {
     queue: Vec<ServerLog>,
     /// `LoggingState.Write`: something other than the start messages was logged.
     pending_write: bool,
+    /// Entries dropped because the queue stayed full (a failing disk must not grow memory
+    /// without bound). Reported once per overflow streak.
+    dropped: usize,
 }
+
+/// The most entries kept queued while the writer cannot flush (a full disk, a removed
+/// directory). At ~200 bytes per line this caps the queue around a few megabytes.
+const MAX_QUEUED: usize = 10_000;
 
 impl ServerLogs {
     /// Logs written under `dir` (`ServerLogs/<port>`, see `AdminPaths::server_logs_dir`).
@@ -182,6 +189,7 @@ impl ServerLogs {
             file_name: None,
             queue: Vec::new(),
             pending_write: false,
+            dropped: 0,
         }
     }
 
@@ -192,6 +200,7 @@ impl ServerLogs {
             file_name: None,
             queue: Vec::new(),
             pending_write: false,
+            dropped: 0,
         }
     }
 
@@ -243,6 +252,13 @@ impl ServerLogs {
         kind: LogType,
         now: &DateTime<FixedOffset>,
     ) {
+        // A writer that cannot flush (full disk, removed directory) must not grow the queue
+        // without bound: keep the newest entries, count the dropped ones.
+        if self.queue.len() >= MAX_QUEUED {
+            let excess = self.queue.len() - MAX_QUEUED + 1;
+            self.queue.drain(..excess);
+            self.dropped += excess;
+        }
         self.queue.push(ServerLog {
             content,
             kind,
@@ -277,11 +293,23 @@ impl ServerLogs {
     /// queued line to the current file (creating `ServerLogs/<port>`) and returns the lines
     /// for the live log outputs (`ServerLogLiveFeed`). Does nothing before
     /// [`Self::start_logging`], like the C# writer that is not running yet.
+    ///
+    /// A write failure keeps the queue (bounded by [`MAX_QUEUED`]) so the next pass retries;
+    /// the error is returned for the caller to log once, not swallowed.
     pub fn flush(&mut self) -> io::Result<Vec<String>> {
         if !self.pending_write || self.file_name.is_none() {
             return Ok(Vec::new());
         }
-        let lines: Vec<String> = self.queue.iter().map(ServerLog::line).collect();
+        let mut lines: Vec<String> = self.queue.iter().map(ServerLog::line).collect();
+        if self.dropped > 0 {
+            lines.push(format!(
+                "{} | {} | {} | {} log entries dropped: the log writer could not keep up",
+                time::rfc3339_time(&Local::now().fixed_offset()),
+                to_max(LogType::InternalMessage.name(), max_len(&LOG_TYPE_NAMES)),
+                to_max(Module::GameLogic.name(), max_len(&MODULE_NAMES)),
+                self.dropped
+            ));
+        }
         if let Some(path) = self.current_file() {
             if let Some(dir) = path.parent() {
                 fs::create_dir_all(dir)?;
@@ -294,6 +322,7 @@ impl ServerLogs {
             fileio::append_string(&path, &text)?;
         }
         self.queue.clear();
+        self.dropped = 0;
         self.pending_write = false;
         Ok(lines)
     }
@@ -384,5 +413,52 @@ mod tests {
         assert_eq!(logs.queued().len(), 6);
         assert_eq!(logs.flush().unwrap().len(), 6);
         assert!(logs.queued().is_empty());
+    }
+
+    #[test]
+    fn failed_flush_keeps_the_queue_and_retries() {
+        let dir = TestDir::new("logs-retry");
+        // A file where the directory should be: create_dir_all fails on every flush.
+        let blocker = dir.join("blocked");
+        fileio::write_string(&blocker, "not a directory").unwrap();
+        let mut logs = ServerLogs::new(blocker.join("7777"));
+        logs.start_logging(at(0), &LogStartInfo::default()).unwrap();
+        logs.add_at(Module::Door, "one", LogType::GameEvent, at(1));
+        assert!(logs.flush().is_err());
+        // The entry survives for the next pass; nothing is silently lost.
+        assert_eq!(logs.queued().len(), 6);
+        assert!(logs.flush().is_err());
+        assert_eq!(logs.queued().len(), 6);
+        // Once the path works, everything queued is written.
+        std::fs::remove_file(&blocker).unwrap();
+        let written = logs.flush().unwrap();
+        assert_eq!(written.len(), 6);
+        assert!(logs.queued().is_empty());
+    }
+
+    #[test]
+    fn queue_is_bounded_when_the_writer_cannot_flush() {
+        let dir = TestDir::new("logs-bound");
+        let blocker = dir.join("blocked");
+        fileio::write_string(&blocker, "not a directory").unwrap();
+        let mut logs = ServerLogs::new(blocker.join("7777"));
+        logs.start_logging(at(0), &LogStartInfo::default()).unwrap();
+        // The 5 start messages are queued too, so the overflow begins 5 entries early.
+        for i in 0..(MAX_QUEUED + 500) {
+            logs.add_at(
+                Module::Door,
+                &format!("line {i}"),
+                LogType::GameEvent,
+                at(1),
+            );
+            let _ = logs.flush();
+        }
+        assert!(logs.queued().len() <= MAX_QUEUED);
+        assert_eq!(logs.dropped, 505);
+        std::fs::remove_file(&blocker).unwrap();
+        let written = logs.flush().unwrap();
+        // The overflow is reported once in the written lines.
+        assert!(written.last().unwrap().contains("505 log entries dropped"));
+        assert_eq!(logs.dropped, 0);
     }
 }

@@ -52,6 +52,9 @@ const MIN_TIMEOUT_MS: u16 = 500;
 const LOOP_SLEEP: Duration = Duration::from_millis(15);
 /// `QueryUser`: `_s.WriteTimeout = 150`.
 const WRITE_TIMEOUT: Duration = Duration::from_millis(150);
+/// The most commands and log lines kept queued for the game loop. A stalled loop must not
+/// grow the queue without bound; over the limit the client is told and disconnected.
+const MAX_PENDING_EVENTS: usize = 1024;
 /// `RemoteAdminResponse.HeaderSize`.
 const RA_RESPONSE_HEADER_SIZE: usize = 5;
 
@@ -381,6 +384,17 @@ enum Control {
     Console(String),
     LiveLog(String),
     DisconnectAll,
+    DisconnectOne(QueryClientId),
+    /// The game loop drained this many events (the bounded queue's accounting).
+    Drained(usize),
+    /// `QueryServer.ReloadConfig`: the static settings the loop reads.
+    Reload {
+        permissions: u64,
+        kick_power: u8,
+        timeout: u16,
+        maximum_time_difference: i32,
+        clients_limit: usize,
+    },
     Stop,
 }
 
@@ -505,6 +519,7 @@ impl QueryServer {
             kick_power: settings.kick_power,
             logger: logger.clone(),
             events: event_tx,
+            pending_events: 0,
             clients: clients.clone(),
         };
         let thread = std::thread::Builder::new()
@@ -540,7 +555,11 @@ impl QueryServer {
 
     /// Commands and server log lines since the last call. Never blocks.
     pub fn poll(&self) -> Vec<QueryEvent> {
-        self.events.try_iter().collect()
+        let events: Vec<QueryEvent> = self.events.try_iter().collect();
+        if !events.is_empty() {
+            let _ = self.control.send(Control::Drained(events.len()));
+        }
+        events
     }
 
     /// `QueryCommandSender.Print`: console output for the client (`ConsoleString`).
@@ -605,9 +624,27 @@ impl QueryServer {
         self.clients.lock().map(|c| c.clone()).unwrap_or_default()
     }
 
+    /// `QueryServer.ReloadConfig`: the live settings (permissions, kick power, timeout,
+    /// clock tolerance, client limit). Listeners, password and buffer size are fixed at
+    /// start, as in the C# (they are read by the constructor only).
+    pub fn reload_config(&self, settings: &QuerySettings) {
+        let _ = self.control.send(Control::Reload {
+            permissions: settings.permissions,
+            kick_power: settings.kick_power,
+            timeout: settings.timeout_ms.max(MIN_TIMEOUT_MS),
+            maximum_time_difference: settings.maximum_time_difference.max(0),
+            clients_limit: usize::try_from(settings.clients_limit.max(1)).unwrap_or(1),
+        });
+    }
+
     /// `QueryServer.DisconnectAllClients`.
     pub fn disconnect_all(&self) {
         let _ = self.control.send(Control::DisconnectAll);
+    }
+
+    /// `QueryCommandSender.Disconnect`: one client (`disconnect` command).
+    pub fn disconnect(&self, client: QueryClientId) {
+        let _ = self.control.send(Control::DisconnectOne(client));
     }
 
     /// `QueryServer.StopServer`: tells every client the server is shutting down and closes.
@@ -761,6 +798,8 @@ struct Worker {
     kick_power: u8,
     logger: Logger,
     events: mpsc::Sender<QueryEvent>,
+    /// Events handed to the game loop but not yet drained (bounded queue).
+    pending_events: usize,
     clients: Arc<Mutex<Vec<String>>>,
 }
 
@@ -867,6 +906,27 @@ impl Worker {
                 for user in &mut self.users {
                     user.disconnect = true;
                 }
+            }
+            Control::DisconnectOne(client) => {
+                if let Some(i) = self.user_index(client) {
+                    self.users[i].disconnect = true;
+                }
+            }
+            Control::Drained(n) => {
+                self.pending_events = self.pending_events.saturating_sub(n);
+            }
+            Control::Reload {
+                permissions,
+                kick_power,
+                timeout,
+                maximum_time_difference,
+                clients_limit,
+            } => {
+                self.permissions = permissions;
+                self.kick_power = kick_power;
+                self.timeout = timeout;
+                self.maximum_time_difference = maximum_time_difference;
+                self.clients_limit = clients_limit;
             }
             Control::Stop => {}
         }
@@ -1108,15 +1168,37 @@ impl Worker {
             return false;
         }
         if message.content_type == SERVER_CONTENT_COMMAND {
+            // A stalled game loop must not grow the queue without bound: over the limit the
+            // client is told and disconnected, as a full server refuses new clients.
+            if self.pending_events >= MAX_PENDING_EVENTS {
+                self.logger.log(
+                    &format!(
+                        "Query connection from {remote} disconnected (the server is not processing commands)."
+                    ),
+                    ConsoleColor::Yellow,
+                );
+                self.send_text(
+                    i,
+                    "The server is not processing query commands.",
+                    ClientContentType::QueryMessage,
+                );
+                return false;
+            }
             let user = &self.users[i];
-            let _ = self.events.send(QueryEvent::Command(QueryCommand {
-                client: user.id,
-                command: String::from_utf8_lossy(&message.payload).into_owned(),
-                sender_id: user.sender_id.clone(),
-                permissions: user.permissions,
-                kick_power: user.kick_power,
-                flags: user.flags,
-            }));
+            if self
+                .events
+                .send(QueryEvent::Command(QueryCommand {
+                    client: user.id,
+                    command: String::from_utf8_lossy(&message.payload).into_owned(),
+                    sender_id: user.sender_id.clone(),
+                    permissions: user.permissions,
+                    kick_power: user.kick_power,
+                    flags: user.flags,
+                }))
+                .is_ok()
+            {
+                self.pending_events += 1;
+            }
         } else {
             self.send_text(
                 i,
@@ -1236,8 +1318,15 @@ impl Worker {
         true
     }
 
-    fn server_log(&self, text: String) {
-        let _ = self.events.send(QueryEvent::ServerLog(text));
+    fn server_log(&mut self, text: String) {
+        // Log lines share the bounded queue; over the limit the line is dropped (the
+        // console already logged the event itself).
+        if self.pending_events >= MAX_PENDING_EVENTS {
+            return;
+        }
+        if self.events.send(QueryEvent::ServerLog(text)).is_ok() {
+            self.pending_events += 1;
+        }
     }
 
     /// `QueryUser.Send(string, ...)`: whitespace-only text is not sent.
@@ -1817,5 +1906,124 @@ mod tests {
         let mut text = [0u8; 21];
         second.read_exact(&mut text).unwrap();
         assert_eq!(&text, b"Query server is full.");
+    }
+
+    #[test]
+    fn several_clients_run_commands_independently() {
+        // A fixed loopback port: the bind-0-then-rebind trick races with other tests'
+        // servers when the whole suite runs in parallel.
+        let server = QueryServer::start(27811, &settings(0), quiet_logger()).unwrap();
+        let addr = server.local_addrs()[0];
+        let mut a =
+            QueryClient::connect(addr, PASSWORD, ClientFlags::NONE, None, Some("alice")).unwrap();
+        let mut b =
+            QueryClient::connect(addr, PASSWORD, ClientFlags::NONE, None, Some("bob")).unwrap();
+        assert_eq!(
+            text_of(&a.read_message().unwrap()).1,
+            "Authentication successful!"
+        );
+        assert_eq!(
+            text_of(&b.read_message().unwrap()).1,
+            "Authentication successful!"
+        );
+        a.send_command("players").unwrap();
+        b.send_command("uptime").unwrap();
+        // Both commands arrive; their order depends on the worker's pass.
+        let mut commands = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while commands.len() < 2 && Instant::now() < deadline {
+            for event in server.poll() {
+                if let QueryEvent::Command(command) = event {
+                    commands.push(command);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(commands.len(), 2, "commands: {commands:?}");
+        commands.sort_by(|x, y| x.command.cmp(&y.command));
+        assert_eq!(commands[0].command, "players");
+        assert_eq!(commands[1].command, "uptime");
+        let first = commands
+            .iter()
+            .find(|c| c.command == "players")
+            .unwrap()
+            .clone();
+        let second = commands
+            .iter()
+            .find(|c| c.command == "uptime")
+            .unwrap()
+            .clone();
+        assert!(first.sender_id.starts_with("alice ("));
+        assert!(second.sender_id.starts_with("bob ("));
+        assert_ne!(first.client, second.client);
+        // Each reply reaches only its own client.
+        server.respond(first.client, "for alice", true);
+        server.respond(second.client, "for bob", true);
+        assert_eq!(text_of(&a.read_message().unwrap()).1, "for alice");
+        assert_eq!(text_of(&b.read_message().unwrap()).1, "for bob");
+        assert_eq!(server.clients().len(), 2);
+        // Disconnecting one leaves the other working.
+        server.disconnect(first.client);
+        assert_eq!(
+            text_of(&a.read_message().unwrap()).1,
+            "Closing connection..."
+        );
+        b.send_command("ping").unwrap();
+        assert_eq!(wait_command(&server).command, "ping");
+        server.stop();
+    }
+
+    #[test]
+    fn oversized_packet_is_refused_before_decryption() {
+        let server = start();
+        let addr = server.local_addrs()[0];
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        // Read the server handshake, then claim a packet larger than query_rx_buffer_size.
+        let mut length = [0u8; 2];
+        stream.read_exact(&mut length).unwrap();
+        let mut body = vec![0u8; usize::from(u16::from_be_bytes(length))];
+        stream.read_exact(&mut body).unwrap();
+        let mut claim = (4096u16 + 1).to_be_bytes().to_vec();
+        claim.extend([0u8; 8]);
+        stream.write_all(&claim).unwrap();
+        let text = b"Query input can't exceed 4096 bytes (limit set in config).";
+        let mut got = vec![0u8; text.len()];
+        stream.read_exact(&mut got).unwrap();
+        assert_eq!(got, text);
+        // The connection is closed afterwards (a force disconnect resets it on Windows).
+        let mut end = [0u8; 1];
+        match stream.read(&mut end) {
+            Ok(0) => {}
+            Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {}
+            other => panic!("expected a closed connection, got {other:?}"),
+        }
+        server.stop();
+    }
+
+    #[test]
+    fn silent_client_is_dropped_after_the_timeout() {
+        let free = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let mut s = settings(0);
+        // The constructor clamps to 500 ms.
+        s.timeout_ms = 100;
+        let server = QueryServer::start(port, &s, quiet_logger()).unwrap();
+        let addr = server.local_addrs()[0];
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut length = [0u8; 2];
+        stream.read_exact(&mut length).unwrap();
+        let mut body = vec![0u8; usize::from(u16::from_be_bytes(length))];
+        stream.read_exact(&mut body).unwrap();
+        // No handshake: the server drops the connection after the timeout.
+        let mut end = [0u8; 1];
+        assert_eq!(stream.read(&mut end).unwrap(), 0);
+        server.stop();
     }
 }

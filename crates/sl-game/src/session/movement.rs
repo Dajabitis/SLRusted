@@ -76,6 +76,11 @@ impl Motor {
         self.vertical.reset();
     }
 
+    /// A config reload changed the stamina settings.
+    pub(super) fn reload_stamina(&mut self, human: bool, settings: &StaminaSettings) {
+        self.stamina.reload_settings(human, settings);
+    }
+
     /// `FpcSyncData.TryApply` and `FpcFromClientMessage.ProcessMessage`: the requested state,
     /// the position and a jump request from `FpcFromClientMessage`.
     pub(super) fn receive(&mut self, state: u8, position: Option<RelativePosition>, jump: bool) {

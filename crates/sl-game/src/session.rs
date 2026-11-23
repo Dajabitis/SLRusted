@@ -917,6 +917,23 @@ impl Session {
         self.roles.get(&conn).copied()
     }
 
+    /// `ConfigFile.ReloadGameConfigs` for the settings the session reads live: the lobby
+    /// countdown, the stamina rates of living players, the wave flags and the Deadman Switch.
+    /// Role assignment reads `team_queue` at the next round start; nothing here regenerates
+    /// the map or touches network sessions.
+    pub fn reload_gameplay_config(&mut self, config: SessionConfig) {
+        self.round.set_lobby_waiting_time(config.lobby_waiting_time);
+        for (&conn, motor) in &mut self.motors {
+            let human = self
+                .roles
+                .get(&conn)
+                .is_some_and(|r| crate::roles::is_human(r.role));
+            motor.reload_stamina(human, &config.stamina);
+        }
+        self.configure_deadman(config.dms_enabled, config.dms_activation_time);
+        self.config = config;
+    }
+
     pub fn on_player_added(&mut self, conn: ConnectionId) {
         self.roles.insert(conn, PlayerRole::default());
         self.order.push(conn);

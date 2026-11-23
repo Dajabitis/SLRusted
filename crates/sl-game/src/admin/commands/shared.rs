@@ -1,9 +1,9 @@
 //! `CommandSystem.Commands.Shared` and `CommandSystem.Commands.Console`: the commands the
 //! Remote Admin, the server console and the game console share, and the console-only ones.
 //!
-//! Not ported: `QueryCommand` (needs the query server wired to commands), `IpCommand` (asks
-//! the Central Server), `RedirectCommand`, `Subscribe`/`Unsubscribe` (server log live feed),
-//! `HttpInfoCommand`, `DisconnectCommand` and the client-only debug commands.
+//! Not ported: `IpCommand` (asks the Central Server), `RedirectCommand`,
+//! `Subscribe`/`Unsubscribe` (server log live feed), `HttpInfoCommand` and the client-only
+//! debug commands.
 
 use sl_admin::PermissionsHandler;
 use sl_admin::config_file::GAME_VERSION;
@@ -17,6 +17,24 @@ use crate::roles::{role, role_display_name, role_name};
 
 pub fn commands() -> Vec<Entry> {
     vec![
+        Entry::new(
+            "QueryCommand",
+            CommandDef::new("query", "Manages query client connections.", query)
+                .usage(&["kickall (optional)"]),
+        ),
+        Entry::new(
+            "DisconnectCommand",
+            CommandDef::new("disconnect", "Disconnect from server.", disconnect)
+                .aliases(&["dc"]),
+        ),
+        Entry::new(
+            "ReloadTranslationsCommand",
+            CommandDef::new(
+                "reloadtranslations",
+                "Reloads game translations",
+                reload_translations,
+            ),
+        ),
         Entry::new(
             "HelloCommand",
             CommandDef::new("hello", "Hi!", hello),
@@ -342,15 +360,61 @@ fn players(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     (true, out)
 }
 
-/// `QuitCommand`. A player has to confirm with `-y`.
+/// `QueryCommand`: lists the connected query clients or disconnects them all.
+fn query(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::SERVER_CONSOLE_COMMANDS) {
+        return (false, e);
+    }
+    let (success, response) = sl_console::query::query_command(ctx.query, args);
+    if success
+        && args
+            .first()
+            .is_some_and(|a| a.eq_ignore_ascii_case("kickall") || a.eq_ignore_ascii_case("ka"))
+    {
+        ctx.server_log(
+            Module::Administrative,
+            &format!("{} disconnected all query clients.", ctx.log_name(sender)),
+            LogType::RemoteAdminActivityMisc,
+        );
+        ctx.requests.query_kick_all = true;
+    }
+    (success, response)
+}
+
+/// `DisconnectCommand`: only a query client (or a game client, not ported) can use it.
+fn disconnect(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Sender::Query(q) = sender {
+        ctx.requests.query_disconnect = Some(q.client);
+        return (true, String::new());
+    }
+    (
+        false,
+        "This command can be only executed on a game client or server query client!".to_owned(),
+    )
+}
+
+/// `ReloadTranslationsCommand`.
+fn reload_translations(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::SERVER_CONSOLE_COMMANDS) {
+        return (false, e);
+    }
+    ctx.requests.reload_translations = true;
+    (
+        true,
+        "Translations have been reloaded! Some elements may require full level reload.".to_owned(),
+    )
+}
+
+/// `QuitCommand`. A player or query client has to confirm with `-y`.
 fn quit(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
-    if matches!(sender, Sender::Player(_))
+    if !matches!(sender, Sender::Console)
         && !args.first().is_some_and(|a| a.eq_ignore_ascii_case("-y"))
     {
-        return (
-            false,
-            "[WARNING] This command stops the entire server. It doesn't disconnect you from the server.\nTo confirm server shutdown add \"-y\" argument.".to_owned(),
-        );
+        let mut response = "[WARNING] This command stops the entire server. It doesn't disconnect you from the server.\nTo confirm server shutdown add \"-y\" argument.".to_owned();
+        if matches!(sender, Sender::Query(_)) {
+            response += "\nTo disconnect from query use \"disconnect\" command.";
+        }
+        return (false, response);
     }
     if let Err(e) = ctx.check_permission(sender, perm::SERVER_CONSOLE_COMMANDS) {
         return (false, e);
@@ -625,7 +689,7 @@ fn srvcfg(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     let info = ctx.info;
     let extended = match sender {
         Sender::Console => true,
-        Sender::Player(_) => PermissionsHandler::is_permitted(
+        Sender::Player(_) | Sender::Query(_) => PermissionsHandler::is_permitted(
             ctx.permissions(sender),
             perm::SERVER_CONSOLE_COMMANDS | perm::SERVER_CONFIGS,
         ),
@@ -634,6 +698,11 @@ fn srvcfg(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     let friendly_fire = yes_no(ctx.session.config.friendly_fire_multiplier > 0.0);
     let online = yes_no(info.online);
     let whitelist = yes_no(info.whitelist);
+    let query_status = format!(
+        "{} with port shift {}",
+        yes_no(info.query_enabled),
+        info.query_port_shift
+    );
     let mut out = String::new();
     if extended {
         out.push_str("Extended server configuration:\n");
@@ -647,7 +716,7 @@ fn srvcfg(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         out.push_str(&format!("RA password authentication: {password}\n"));
         out.push_str("IP banning: True\n");
         out.push_str(&format!("Whitelist: {whitelist}\n"));
-        out.push_str("Query status: False with port shift 0\n");
+        out.push_str(&format!("Query status: {query_status}\n"));
         out.push_str(&format!("Friendly fire: {friendly_fire}\n"));
         out.push_str(&format!("Map seed: {}\n", info.config_seed));
     } else {
@@ -666,7 +735,59 @@ fn srvcfg(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
 fn config_subcommands() -> Registry {
     Registry::of([
         CommandDef::new("reload", "Reloads the games config", config_reload).aliases(&["r", "rld"]),
+        CommandDef::new("path", "Returns the path to the config file", config_path),
+        CommandDef::new(
+            "value",
+            "Returns the value of specified config key",
+            config_value,
+        )
+        .aliases(&["val"])
+        .usage(&["Key"]),
     ])
+}
+
+/// `PathCommand`: the per-port config directory.
+fn config_path(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::SERVER_CONFIGS) {
+        return (false, e);
+    }
+    let path = ctx
+        .data
+        .paths
+        .as_ref()
+        .map(|p| p.config.display().to_string())
+        .unwrap_or_default();
+    (true, format!("Configuration file path: <i>{path}</i>"))
+}
+
+/// `ValueCommand`: a raw key of the gameplay config. The query password is never shown.
+fn config_value(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::SERVER_CONFIGS) {
+        return (false, e);
+    }
+    let Some(key) = args.first() else {
+        return (false, "Please specify the config key!".to_owned());
+    };
+    if key.eq_ignore_ascii_case("query_administrator_password")
+        || key.eq_ignore_ascii_case("administrator_query_password")
+    {
+        return (
+            false,
+            "You can't read value of this config key for security reasons.".to_owned(),
+        );
+    }
+    match ctx
+        .info
+        .gameplay_config
+        .as_ref()
+        .and_then(|c| c.try_get_string(key))
+    {
+        Some(value) => (true, format!("The value of <i>'{key}'</i> is: {value}")),
+        None => (
+            false,
+            format!("Key <i>'{key}'</i> is not present in the config!"),
+        ),
+    }
 }
 
 /// `ConfigCommand` (`Open`, `Path` and `Value` are not ported: the game config is
@@ -681,8 +802,8 @@ fn config(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     })
 }
 
-/// `ConfigCommand.ReloadCommand`: the Remote Admin config and the lists (`slrusted.toml` is
-/// read at startup only).
+/// `ConfigCommand.ReloadCommand`: the Remote Admin config, the lists and the gameplay
+/// config (`ConfigFile.ReloadGameConfigs`).
 fn config_reload(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     if let Err(e) = ctx.check_permission(sender, perm::SERVER_CONFIGS) {
         return (false, e);
@@ -697,6 +818,7 @@ fn config_reload(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         LogType::RemoteAdminActivityMisc,
     );
     ctx.requests.reload_admin_data = true;
+    ctx.requests.reload_game_config = true;
     (
         true,
         "Configuration file successfully reloaded. Some of the changes will be applied in the next round.".to_owned(),
@@ -719,7 +841,7 @@ fn perm_command(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
             .get(*conn)
             .and_then(|p| p.group.as_ref())
             .map_or("0".to_owned(), |g| g.required_kick_power.to_string()),
-        Sender::Console => "N/A".to_owned(),
+        Sender::Console | Sender::Query(_) => "N/A".to_owned(),
     };
     let permissions = ctx.permissions(sender);
     let handler = &ctx.data.permissions;

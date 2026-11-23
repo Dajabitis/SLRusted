@@ -33,7 +33,7 @@ use crate::session::Session;
 pub use command::{CommandDef, Outcome, Registry};
 pub use commands::{Entry, Handlers};
 pub use roles::{AdminPlayer, ServerRoles};
-pub use sender::Sender;
+pub use sender::{QuerySender, Sender};
 
 /// `QueryProcessor.CommandDescriptionSyncMaxLength`.
 pub const COMMAND_DESCRIPTION_SYNC_MAX_LENGTH: usize = 80;
@@ -54,10 +54,18 @@ pub struct Requests {
     pub next_round: Option<NextRoundAction>,
     /// Re-read `config_remoteadmin.txt` and the ban/whitelist/reserved slot files.
     pub reload_admin_data: bool,
+    /// Re-read the gameplay config too (`config reload`, `ConfigFile.ReloadGameConfigs`).
+    pub reload_game_config: bool,
     /// `IdleMode.SetIdleMode`.
     pub idle: Option<bool>,
     /// `ServerStatic.ShutdownRedirectPort`.
     pub redirect_port: Option<u16>,
+    /// `QueryServer.DisconnectAllClients` (`query kickall`).
+    pub query_kick_all: bool,
+    /// `QueryCommandSender.Disconnect` (`disconnect` from a query client).
+    pub query_disconnect: Option<sl_console::QueryClientId>,
+    /// `TranslationReader.Refresh` (`reloadtranslations`).
+    pub reload_translations: bool,
 }
 
 /// Which `CommandHandler` runs the command (`HelpCommand` and `RefreshCommandsCommand` take
@@ -107,6 +115,13 @@ pub struct ServerInfo {
     /// `ServerStatic.ShutdownRedirectPort`.
     pub redirect_port: u16,
     pub bans: BanSettings,
+    /// The loaded `config_gameplay.txt` for `config value` (`None` without the file).
+    pub gameplay_config: Option<std::sync::Arc<sl_admin::YamlConfig>>,
+    /// `enable_query` and `query_port_shift` for `srvcfg`.
+    pub query_enabled: bool,
+    pub query_port_shift: i32,
+    /// `TranslationReader`: the server's translation files (`None` when not loaded).
+    pub translations: Option<std::sync::Arc<crate::translations::Translations>>,
 }
 
 /// The gameplay config keys `BanCommand` and `BanPlayer` read.
@@ -167,6 +182,10 @@ impl Default for ServerInfo {
             next_round: NextRoundAction::DoNothing,
             redirect_port: 0,
             bans: BanSettings::default(),
+            gameplay_config: None,
+            query_enabled: false,
+            query_port_shift: 0,
+            translations: None,
         }
     }
 }
@@ -202,6 +221,9 @@ pub struct Ctx<'a> {
     pub now: f64,
     pub utc: DateTime<Utc>,
     pub requests: &'a mut Requests,
+    /// The running query server, for `QueryCommandSender` replies and the `query` command.
+    /// `None` when the query server is disabled or not started.
+    pub query: Option<&'a sl_console::QueryServer>,
 }
 
 impl Ctx<'_> {
@@ -215,7 +237,8 @@ impl Ctx<'_> {
     }
 
     /// `CommandSender.RaReply`: the console prints the text; a player gets a
-    /// `RemoteAdminResponse` on the Remote Admin channel.
+    /// `RemoteAdminResponse` on the Remote Admin channel; a query client gets it through the
+    /// query server (which applies its SuppressRaResponses/RemoteAdminMetadata flags).
     pub fn reply(
         &mut self,
         sender: &Sender,
@@ -237,6 +260,25 @@ impl Ctx<'_> {
                     self.now,
                 );
             }
+            Sender::Query(q) => {
+                if let Some(query) = self.query {
+                    query.ra_reply(q.client, text, success, log_to_console, override_display);
+                }
+            }
+        }
+    }
+
+    /// `CommandSender.Print`: plain console output for the sender (query clients get a
+    /// `ConsoleString`; the console logs; players have no Print channel in the game).
+    pub fn print(&mut self, sender: &Sender, text: &str) {
+        match sender {
+            Sender::Console => self.log(text),
+            Sender::Player(_) => {}
+            Sender::Query(q) => {
+                if let Some(query) = self.query {
+                    query.print(q.client, text);
+                }
+            }
         }
     }
 
@@ -250,6 +292,7 @@ impl Ctx<'_> {
         match sender {
             Sender::Console => u64::MAX,
             Sender::Player(conn) => self.roles.get(*conn).map_or(0, |p| p.permissions),
+            Sender::Query(q) => q.permissions,
         }
     }
 
@@ -297,6 +340,7 @@ impl Ctx<'_> {
         match sender {
             Sender::Console => u8::MAX,
             Sender::Player(conn) => self.roles.get(*conn).map_or(0, |p| p.kick_power()),
+            Sender::Query(q) => q.kick_power,
         }
     }
 
@@ -305,6 +349,7 @@ impl Ctx<'_> {
         match sender {
             Sender::Console => sender::CONSOLE_NAME.to_owned(),
             Sender::Player(conn) => self.auth.user_id(*conn).unwrap_or_default().to_owned(),
+            Sender::Query(q) => q.sender_id.clone(),
         }
     }
 
@@ -313,6 +358,7 @@ impl Ctx<'_> {
         match sender {
             Sender::Console => sender::CONSOLE_NAME.to_owned(),
             Sender::Player(conn) => self.player_nickname(*conn),
+            Sender::Query(q) => q.sender_id.clone(),
         }
     }
 
@@ -325,6 +371,7 @@ impl Ctx<'_> {
                 self.player_nickname(*conn),
                 self.auth.user_id(*conn).unwrap_or_default()
             ),
+            Sender::Query(q) => q.sender_id.clone(),
         }
     }
 

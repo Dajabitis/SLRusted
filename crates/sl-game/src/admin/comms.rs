@@ -314,7 +314,7 @@ fn player_info(ctx: &mut Ctx, sender: &Sender, data: &str) {
     // A player sender may always see hidden badges here (flag3/flag4 forced true).
     let (view_local, view_global) = match sender {
         Sender::Player(_) => (true, true),
-        Sender::Console => (
+        Sender::Console | Sender::Query(_) => (
             ctx.has_permission(sender, perm::VIEW_HIDDEN_BADGES),
             ctx.has_permission(sender, perm::VIEW_HIDDEN_GLOBAL_BADGES),
         ),
