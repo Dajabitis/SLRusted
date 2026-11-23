@@ -208,6 +208,16 @@ impl Transfer {
             centered(center, size).sqr_distance(point).sqrt()
         })
     }
+
+    /// The current cloud bounds, for sight occlusion (`Scp244Utils.IntersectRay`).
+    pub(super) fn bounds(&self) -> Option<Bounds> {
+        self.current
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_bounds(&mut self, area: Bounds) {
+        self.current = Some(area);
+    }
 }
 
 fn centered(center: Vec3, size: Vec3) -> Bounds {

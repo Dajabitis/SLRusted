@@ -32,8 +32,8 @@ struct VisionTarget {
 }
 
 /// `VisionInformation.IsInView(originHub, fpcRole)`: the target's capsule, the origin's camera,
-/// `GetVisionInformation` without fog and the line of sight on the vision mask. Darkness is not
-/// simulated.
+/// `GetVisionInformation` and the line of sight on the vision mask. Darkness is not simulated;
+/// `fog_hidden` carries `Scp244Utils.CheckVisibility` from the caller.
 #[allow(clippy::too_many_arguments)]
 fn is_in_view(
     camera: &Camera,
@@ -43,7 +43,11 @@ fn is_in_view(
     on_surface: bool,
     physics: Option<&sl_physics::PhysicsWorld>,
     vision_mask: u32,
+    fog_hidden: bool,
 ) -> bool {
+    if fog_hidden {
+        return false;
+    }
     if (camera.position[1] - target[1]).abs() >= SAME_FLOOR {
         return false;
     }
@@ -277,6 +281,8 @@ impl Session {
                         target.on_surface,
                         self.physics.as_ref(),
                         vision_mask,
+                        self.searches
+                            .fog_blocks_sight(camera.position, target.position, world),
                     )
                 {
                     continue;

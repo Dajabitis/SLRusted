@@ -13,6 +13,9 @@ use crate::geometry::{Vec3, rotate, sqr_distance};
 use crate::grenades::He;
 use crate::scp244::transfer::Layout;
 use crate::scp244::{Fog, PICKUP, Settings, State};
+
+/// `Scp244Utils.CheckVisibility`: inside this squared distance fog never hides anything (8.6 m).
+const SIGHT_IGNORE_DISTANCE_SQ: f32 = 73.96;
 use crate::zones::Rooms;
 
 pub(super) struct Jar {
@@ -170,6 +173,20 @@ impl Searches {
                 Some(exposure)
             })
             .sum()
+    }
+
+    /// `Scp244Utils.CheckVisibility`: whether any deployed cloud swallows the segment from
+    /// `observer` to `target`. Beyond 8.6 m (`73.96` squared) a cloud in the way hides the target
+    /// from `VisionInformation`, which feeds the SCP-1853 dangers and other view checks.
+    pub(crate) fn fog_blocks_sight(&self, observer: Vec3, target: Vec3, world: &World) -> bool {
+        if sqr_distance(observer, target) <= SIGHT_IGNORE_DISTANCE_SQ {
+            return false;
+        }
+        self.jars.iter().any(|(&id, jar)| {
+            world
+                .get(id)
+                .is_some_and(|object| jar.fog.blocks_sight(object.position, observer, target))
+        })
     }
 
     /// `Scp244DeployablePickup.Damage`: only explosions damage it, and the fog outlives its model.
