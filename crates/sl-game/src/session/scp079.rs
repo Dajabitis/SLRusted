@@ -47,11 +47,6 @@ impl Session {
             .unwrap_or(zone::NONE)
     }
 
-    /// The number of generated rooms.
-    pub fn room_count(&self) -> usize {
-        self.rooms.count()
-    }
-
     /// The room registry (tests resolve door rooms with it).
     pub fn rooms_ref(&self) -> &crate::zones::Rooms {
         &self.rooms
