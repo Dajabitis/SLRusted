@@ -69,7 +69,10 @@ pub struct World {
     objects: BTreeMap<u32, NetObject>,
     next_net_id: u32,
     players: HashMap<ConnectionId, u32>,
-    tick: Option<(f64, TickSerialization)>,
+    /// Reused serialization cache: cleared and refilled each send tick instead of allocating
+    /// a fresh HashMap (and rehashing every net id) per tick.
+    tick_cache: TickSerialization,
+    tick_time: Option<f64>,
 }
 
 impl World {
@@ -81,7 +84,8 @@ impl World {
     pub fn clear_scene(&mut self) {
         self.objects.clear();
         self.players.clear();
-        self.tick = None;
+        self.tick_time = None;
+        self.tick_cache.clear();
     }
 
     pub fn get(&self, net_id: u32) -> Option<&NetObject> {
@@ -306,25 +310,25 @@ impl World {
     /// `BroadcastToConnection`: entity states of everything `conn` observes. Each object is
     /// serialized once per send tick (identified by `now`), which also clears its dirty bits.
     pub fn entity_states(&mut self, conn: ConnectionId, now: f64) -> Vec<Message> {
-        if self.tick.as_ref().is_none_or(|(t, _)| *t != now) {
-            let mut cache = HashMap::new();
+        if self.tick_time != Some(now) {
+            self.tick_cache.clear();
             for (net_id, object) in &mut self.objects {
                 if !object.observers.is_empty() {
-                    cache.insert(
-                        *net_id,
-                        serialize_server(&mut object.components_mut(), false, now),
-                    );
+                    let (owner, observers) =
+                        serialize_server(&mut object.components_mut(), false, now);
+                    if !owner.is_empty() || !observers.is_empty() {
+                        self.tick_cache.insert(*net_id, (owner, observers));
+                    }
                 }
             }
-            self.tick = Some((now, cache));
+            self.tick_time = Some(now);
         }
-        let cache = &self.tick.as_ref().unwrap().1;
         let mut messages = Vec::new();
         for (net_id, object) in &self.objects {
             if !object.observers.contains(&conn) {
                 continue;
             }
-            let Some((owner, observers)) = cache.get(net_id) else {
+            let Some((owner, observers)) = self.tick_cache.get(net_id) else {
                 continue;
             };
             let payload = if object.owner == Some(conn) {

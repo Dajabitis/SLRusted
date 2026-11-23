@@ -689,6 +689,10 @@ pub struct Inventories {
     /// `IAcquisitionConfirmationTrigger.AcquisitionAlreadyReceived`: serials whose acquisition
     /// the owner already confirmed (`CmdConfirmAcquisition` acts at most once per item).
     acquisition_confirmed: HashSet<u16>,
+    /// Reused scratch for `update_with_contexts`: the sorted firearm serials and the held
+    /// firearm list, so the per-tick update does not allocate them fresh each call.
+    update_serials: Vec<u16>,
+    update_held: Vec<(ConnectionId, u16, i32)>,
 }
 
 impl Inventories {
@@ -721,6 +725,8 @@ impl Inventories {
             scp1344_wearers: HashSet::new(),
             blocked_equips: HashSet::new(),
             acquisition_confirmed: HashSet::new(),
+            update_serials: Vec::new(),
+            update_held: Vec::new(),
         }
     }
 
@@ -2012,7 +2018,10 @@ impl Inventories {
         for (&conn, p) in &mut self.players {
             p.owner_context = context_of(conn);
         }
-        for serial in self.firearms.serials() {
+        // Reuse the serial scratch instead of allocating a sorted Vec every tick.
+        self.firearms.serials_into(&mut self.update_serials);
+        for i in 0..self.update_serials.len() {
+            let serial = self.update_serials[i];
             let owner = self
                 .players
                 .iter()
@@ -2027,18 +2036,20 @@ impl Inventories {
                 effects,
             );
         }
-        let held: Vec<(ConnectionId, u16, i32)> = self
-            .players
-            .iter()
-            .filter_map(|(c, p)| {
-                p.items
-                    .iter()
-                    .find(|(s, _)| *s == p.current && p.current != 0)
-                    .map(|(s, t)| (*c, *s, *t))
-            })
-            .filter(|(_, _, t)| self.firearms.is_firearm(*t))
-            .collect();
-        for (conn, serial, item_type) in held {
+        self.update_held.clear();
+        self.update_held.extend(
+            self.players
+                .iter()
+                .filter_map(|(c, p)| {
+                    p.items
+                        .iter()
+                        .find(|(s, _)| *s == p.current && p.current != 0)
+                        .map(|(s, t)| (*c, *s, *t))
+                })
+                .filter(|(_, _, t)| self.firearms.is_firearm(*t)),
+        );
+        for i in 0..self.update_held.len() {
+            let (conn, serial, item_type) = self.update_held[i];
             let ctx = context_of(conn);
             let Some(inv) = self.players.get_mut(&conn) else {
                 continue;

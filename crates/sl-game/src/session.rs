@@ -244,6 +244,11 @@ pub struct Session {
     pub(crate) gravities: HashMap<ConnectionId, Vec3>,
     /// `FpcServerPositionDistributor.PreviouslySent`: (receiver, target) → what it last got.
     sent: HashMap<(ConnectionId, ConnectionId), FpcState>,
+    /// Reused scratch for `distribute_positions` (the per-receiver entry list and writers),
+    /// so the O(players²) send tick does not allocate a Vec and two buffers per receiver.
+    position_entries: Vec<(i32, SyncData)>,
+    position_writer: NetworkWriter,
+    position_packet: NetworkWriter,
     /// Seconds per position message (`1 / clamp(server_tickrate, 10, 60)`).
     send_rate: f64,
     send_cooldown: f64,
@@ -420,6 +425,9 @@ impl Session {
             motor_trace_last: HashMap::new(),
             gravities: HashMap::new(),
             sent: HashMap::new(),
+            position_entries: Vec::new(),
+            position_writer: NetworkWriter::new(),
+            position_packet: NetworkWriter::new(),
             send_rate: 1.0 / 60.0,
             send_cooldown: 0.0,
             last_update: None,
@@ -3278,7 +3286,7 @@ impl Session {
         }
         self.send_cooldown -= self.send_rate;
         for &(receiver, _) in ready_clients {
-            let mut entries = Vec::new();
+            self.position_entries.clear();
             for &target in &self.order {
                 if target == HOST_CONNECTION || target == receiver {
                     continue;
@@ -3291,16 +3299,16 @@ impl Session {
                     .sent
                     .insert((receiver, target), *state)
                     .unwrap_or_default();
-                entries.push((handle.player_id, SyncData::delta(&prev, state)));
+                self.position_entries
+                    .push((handle.player_id, SyncData::delta(&prev, state)));
             }
-            let mut w = NetworkWriter::new();
-            write_positions(&mut w, &entries);
-            server.send_packed(
-                receiver,
-                &pack(self.fpc_position_id, w.as_bytes()),
-                RELIABLE,
-                now,
-            );
+            self.position_writer.clear();
+            write_positions(&mut self.position_writer, &self.position_entries);
+            self.position_packet.clear();
+            self.position_packet
+                .write_u16(self.fpc_position_id)
+                .write_bytes(self.position_writer.as_bytes());
+            server.send_packed(receiver, self.position_packet.as_bytes(), RELIABLE, now);
         }
         true
     }

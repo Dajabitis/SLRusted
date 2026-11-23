@@ -327,6 +327,14 @@ impl Firearms {
         s
     }
 
+    /// Fills `out` with the sorted firearm serials, reusing its capacity (the per-tick update
+    /// path, to avoid allocating a fresh Vec every call).
+    pub fn serials_into(&self, out: &mut Vec<u16>) {
+        out.clear();
+        out.extend(self.instances.keys().copied());
+        out.sort_unstable();
+    }
+
     pub fn is_firearm(&self, item_type: i32) -> bool {
         self.templates.get(item_type).is_some()
     }
