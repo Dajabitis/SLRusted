@@ -1184,8 +1184,14 @@ impl Session {
             now,
         );
         self.scp079_protection_cooldown = cooldown;
-        // Write the cleared trackers back.
-        for ((&c, _), (_, tracker)) in self.scp079_teammates.clone().iter().zip(teammates) {
+        // Write the cleared trackers back (only the teammates that were still tracked).
+        let conns: Vec<ConnectionId> = self
+            .scp079_teammates
+            .keys()
+            .copied()
+            .filter(|c| self.roles.contains_key(c))
+            .collect();
+        for (c, (_, tracker)) in conns.into_iter().zip(teammates) {
             if let Some(t) = self.scp079_teammates.get_mut(&c) {
                 *t = tracker;
             }
