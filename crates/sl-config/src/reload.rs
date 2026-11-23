@@ -352,16 +352,31 @@ mod tests {
         let start = Instant::now();
         watcher.note(start);
         // Too early.
-        assert!(!watcher.due(start + Duration::from_millis(10), std::slice::from_ref(&file)));
+        assert!(!watcher.due(
+            start + Duration::from_millis(10),
+            std::slice::from_ref(&file)
+        ));
         // Quiet period passed: first check records sizes, does not fire yet.
-        assert!(!watcher.due(start + Duration::from_millis(60), std::slice::from_ref(&file)));
+        assert!(!watcher.due(
+            start + Duration::from_millis(60),
+            std::slice::from_ref(&file)
+        ));
         // The file is still being written: size changed, postpone.
         std::fs::write(&file, "a: 1\nb: 2\n").unwrap();
-        assert!(!watcher.due(start + Duration::from_millis(120), std::slice::from_ref(&file)));
+        assert!(!watcher.due(
+            start + Duration::from_millis(120),
+            std::slice::from_ref(&file)
+        ));
         // Stable across two checks a quiet period apart: fire.
-        assert!(watcher.due(start + Duration::from_millis(180), std::slice::from_ref(&file)));
+        assert!(watcher.due(
+            start + Duration::from_millis(180),
+            std::slice::from_ref(&file)
+        ));
         // Fired once; no event pending.
-        assert!(!watcher.due(start + Duration::from_millis(400), std::slice::from_ref(&file)));
+        assert!(!watcher.due(
+            start + Duration::from_millis(400),
+            std::slice::from_ref(&file)
+        ));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

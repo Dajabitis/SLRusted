@@ -449,9 +449,31 @@ Under LocalAdmin the server talks the TcpConsole protocol (`-console<port>`, `-p
 Not yet: the CASSIE word list and custom announcements, effects, disarm/release, destroying and
 repairing doors, lockdown, elevators, `raconfig`, dummies, and SCP-079 control of toy cameras,
 loadouts (`giveloadout`) and custom keycards, `enkey`, `rcon`, `wave list/set/pause/debug` and
-forced wave spawns, the Query server (protocol in `sl-console`, not wired to commands), global
-badges and bans, config sharing, and the game's `config_gameplay.txt` (settings are in
-`slrusted.toml`).
+forced wave spawns, global badges and bans (the badge token parser and the Central Server
+audit are in `sl-auth` and [docs/central-server-gaps.md](docs/central-server-gaps.md)), and
+public server-list registration (blocked on Northwood's agreement).
+
+## Server operations
+
+The game's own `config/<port>/config_gameplay.txt` is read under `slrusted.toml` (the TOML
+sections present in the file win; the command line wins over both), with the original getter
+defaults and clamps. Unknown, invalid and not-yet-ported keys are reported, never silently
+accepted. `config_sharing.txt` shares bans, mutes, whitelist, reserved slots and groups
+between ports. Config files are watched and hot-reloaded atomically: live settings (server
+name, slots, tickrate, friendly fire, stamina, waves, idle, warhead, inventory limits, query
+permissions...) apply mid-round without regenerating the map or breaking sessions; bind
+address, port, online mode, data dir and app folder need a restart. `config reload` triggers
+the same path; `config path`/`config value` inspect it (the query password is never shown).
+
+The Query server (`enable_query: true` in the game config) runs the encrypted remote console
+on `query_bind_ip1`/`query_bind_ip2`, executes RA and console commands through the same
+dispatcher with the client's `query_permissions`/`query_kick_power`, and stops with the
+server. `query` lists/kicks query clients, `disconnect` drops the calling query client.
+Server texts load `Translations/en` (`reloadtranslations` re-reads them); the client
+localizes its own UI, so network payloads are never translated server-side.
+
+See [docs/server-operations.md](docs/server-operations.md) for the full precedence rules,
+supported keys, reload semantics and reliability behaviour.
 
 ## Oracle plugin
 

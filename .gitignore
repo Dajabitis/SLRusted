@@ -12,5 +12,5 @@ tools/**/.venv/
 __pycache__/
 # The server's local configuration (created on first start).
 /slrusted.toml
-# Its Remote Admin files and server logs (app_folder).
-/AppData/
+# Its Remote Admin files and server logs (app_folder), in any checkout.
+AppData/
