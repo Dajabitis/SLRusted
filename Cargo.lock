@@ -1356,6 +1356,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "sl-bot"
+version = "0.1.0"
+dependencies = [
+ "litenet",
+ "mirror-proto",
+ "serde",
+ "serde_json",
+ "sl-admin",
+ "sl-auth",
+ "sl-crypto",
+ "sl-game",
+ "sl-mapgen",
+ "sl-proto",
+ "toml",
+]
+
+[[package]]
 name = "sl-config"
 version = "0.1.0"
 dependencies = [

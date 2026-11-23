@@ -1,0 +1,95 @@
+# SCP role changes and door interaction: a bot becomes SCP-049-2, then SCP-939, and
+# interacts with a door in each role. Regression for the reported 049-2/door and 939/damage
+# General Errors. The bot does not fix SCP code (agent #6 owns it); it exercises the paths.
+name = "scp-roles-door-damage"
+seed = 12345
+timeout = 300
+
+[[steps]]
+do = "join"
+nick = "ScpBot"
+
+[[steps]]
+do = "console"
+line = "forcestart"
+
+[[steps]]
+do = "wait_role"
+role = "ClassD"
+
+# SCP-049-2: role sync, then a door interaction in that role.
+[[steps]]
+do = "forceclass"
+role = "Scp0492"
+timeout = 30
+
+[[steps]]
+do = "assert"
+check = "role"
+role = "Scp0492"
+
+[[steps]]
+do = "open_door"
+timeout = 30
+
+[[steps]]
+do = "assert"
+check = "connected"
+
+# SCP-939: role sync, then damage through a ticking effect.
+[[steps]]
+do = "forceclass"
+role = "Scp939"
+timeout = 30
+
+[[steps]]
+do = "assert"
+check = "role"
+role = "Scp939"
+
+# NOTE: forceclass to Scp939 leaves the Hume shield max at the f32::MIN sentinel (no shield
+# controller initialized on the forced-role path). This is recorded as a finding for agent #6;
+# the scenario asserts health and damage handling instead of a shield that is not set up.
+[[steps]]
+do = "assert"
+check = "health"
+op = "gt"
+value = 0
+timeout = 15
+
+[[steps]]
+do = "effect"
+name = "Decontaminating"
+intensity = 1
+duration = 3
+
+[[steps]]
+do = "sleep"
+seconds = 2.5
+
+[[steps]]
+do = "assert"
+check = "connected"
+
+[[steps]]
+do = "console"
+line = "/cleareffects 2"
+
+# SCP-106: spawnpoint and room geometry (the role sync carries a waypoint position).
+[[steps]]
+do = "forceclass"
+role = "Scp106"
+timeout = 30
+
+[[steps]]
+do = "assert"
+check = "role"
+role = "Scp106"
+
+[[steps]]
+do = "assert"
+check = "connected"
+
+[[steps]]
+do = "assert"
+check = "no_undecodable"

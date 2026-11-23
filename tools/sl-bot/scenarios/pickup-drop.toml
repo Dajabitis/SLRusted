@@ -1,0 +1,55 @@
+# Pickup and drop: collect a floor item through the search protocol, drop it, and confirm
+# the inventory and world state stay consistent. Regression for pickup/drop General Errors.
+name = "pickup-drop"
+seed = 12345
+timeout = 240
+
+[[steps]]
+do = "join"
+nick = "PickupBot"
+
+[[steps]]
+do = "console"
+line = "forcestart"
+
+[[steps]]
+do = "wait_role"
+role = "ClassD"
+
+# Collect the nearest floor pickup.
+[[steps]]
+do = "pickup"
+timeout = 30
+
+[[steps]]
+do = "assert"
+check = "connected"
+
+# Give a known item and drop it.
+[[steps]]
+do = "give"
+item = "Medkit"
+timeout = 15
+
+[[steps]]
+do = "assert"
+check = "inventory_has"
+item = "Medkit"
+
+[[steps]]
+do = "drop"
+item = "Medkit"
+timeout = 15
+
+[[steps]]
+do = "assert"
+check = "inventory_lacks"
+item = "Medkit"
+
+[[steps]]
+do = "assert"
+check = "connected"
+
+[[steps]]
+do = "assert"
+check = "no_undecodable"
