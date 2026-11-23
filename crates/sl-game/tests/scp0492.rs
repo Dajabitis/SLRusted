@@ -221,8 +221,8 @@ impl Fixture {
     }
 }
 
-/// The attack command: the claimed position, the camera rotation (identity = +z) and the
-/// nearby target list.
+/// The attack command as `ScpAttackAbilityBase.ClientWriteCmd` writes it: the claimed position,
+/// the camera rotation as a LowPrecisionQuaternion (identity = +z) and the nearby target list.
 fn attack_payload(z: f32, targets: &[(i32, f32)]) -> Vec<u8> {
     let mut w = NetworkWriter::new();
     RelativePosition {
@@ -233,9 +233,8 @@ fn attack_payload(z: f32, targets: &[(i32, f32)]) -> Vec<u8> {
         out_of_range: false,
     }
     .write(&mut w);
-    for c in [0.0f32, 0.0, 0.0, 1.0] {
-        w.write_f32(c);
-    }
+    // ScpAttackAbilityBase.ClientWriteCmd writes a LowPrecisionQuaternion (4 x i8 / 127).
+    sl_game::geometry::write_low_precision_quaternion(&mut w, [0.0, 0.0, 0.0, 1.0]);
     for (id, tz) in targets {
         sl_game::fpc::write_player_id(&mut w, *id);
         RelativePosition {
@@ -326,6 +325,67 @@ fn claw_attack_triggers_then_damages() {
     assert_eq!(rpcs[0], vec![2], "AttackedPlayer");
     assert!(f.session.health(2).is_none(), "the victim is dead");
     assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
+}
+
+#[test]
+fn claw_attack_accepts_the_clients_low_precision_quaternion() {
+    let Some(mut f) = fixture() else { return };
+    place(&mut f.session, 1, 0.0, 0);
+    place(&mut f.session, 2, 1.0, 0);
+    f.update(1.0);
+    let victim_id = f.players.get(2).unwrap().player_id;
+    // A non-identity camera rotation (90 degrees yaw) as LowPrecisionQuaternion bytes:
+    // a full f32 quaternion here would overflow the payload and disconnect the zombie.
+    let mut w = NetworkWriter::new();
+    RelativePosition {
+        waypoint: 32,
+        x: 0,
+        y: 0,
+        z: 0,
+        out_of_range: false,
+    }
+    .write(&mut w);
+    let yaw = std::f32::consts::FRAC_PI_2 / 2.0;
+    sl_game::geometry::write_low_precision_quaternion(&mut w, [0.0, yaw.sin(), 0.0, yaw.cos()]);
+    sl_game::fpc::write_player_id(&mut w, victim_id);
+    RelativePosition {
+        waypoint: 32,
+        x: 0,
+        y: 0,
+        z: 256,
+        out_of_range: false,
+    }
+    .write(&mut w);
+    f.command(1, f.params.attack, w.as_bytes(), 1.2);
+    let rpcs = f.rpcs(1, f.params.attack, 1.2);
+    assert_eq!(rpcs.len(), 1, "the attack must deserialize");
+    // Facing +x after the 90 degree yaw: the target on +z is missed, not an error.
+    assert_eq!(rpcs[0], vec![0], "None");
+    assert_eq!(f.session.health(2).unwrap().health, 100.0);
+    // Aim at the target with the same encoding: yaw 0 puts the detection sphere on +z.
+    let mut w = NetworkWriter::new();
+    RelativePosition {
+        waypoint: 32,
+        x: 0,
+        y: 0,
+        z: 0,
+        out_of_range: false,
+    }
+    .write(&mut w);
+    sl_game::geometry::write_low_precision_quaternion(&mut w, [0.0, 0.0, 0.0, 1.0]);
+    sl_game::fpc::write_player_id(&mut w, victim_id);
+    RelativePosition {
+        waypoint: 32,
+        x: 0,
+        y: 0,
+        z: 256,
+        out_of_range: false,
+    }
+    .write(&mut w);
+    f.command(1, f.params.attack, w.as_bytes(), 2.6);
+    let rpcs = f.rpcs(1, f.params.attack, 2.6);
+    assert_eq!(rpcs, vec![vec![2]], "AttackedPlayer");
+    assert!((f.session.health(2).unwrap().health - 60.0).abs() < 1e-3);
 }
 
 #[test]

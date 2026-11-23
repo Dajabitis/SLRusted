@@ -70,6 +70,14 @@ const GRAVITY_MESSAGE: &str = "PlayerRoles.FirstPersonControl.SyncedGravityMessa
 /// How long positions are kept for backtracking (`FpcBacktracker`).
 const HISTORY_SECONDS: f64 = 1.0;
 
+/// `SLRUSTED_SCP_TRACE=1`: log every SCP subroutine command (connection, role, net id, sync
+/// index, payload size) and every read failure that disconnects its sender. Off by default;
+/// the path is event-driven, so this never logs per game tick.
+fn scp_trace() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var("SLRUSTED_SCP_TRACE").as_deref() == Ok("1"))
+}
+
 /// `SLRUSTED_DOOR_TRACE=1`: log door collision state changes (off by default).
 /// `SLRUSTED_DOOR_TRACE=<net-id>`: also dump that door's panel registration and per-progress
 /// collider poses once, for diagnosing a specific door.
@@ -3914,47 +3922,82 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> Result<Vec<Log>, ReadError> {
-        let msg = SubroutineMessage::read(&mut NetworkReader::new(payload))?;
+        let trace = scp_trace();
+        let msg = match SubroutineMessage::read(&mut NetworkReader::new(payload)) {
+            Ok(msg) => msg,
+            Err(e) => {
+                if trace {
+                    eprintln!(
+                        "SCP trace conn={conn} role={:?} net_id={:?}: SubroutineMessage read failed ({e:?}), {} bytes, disconnecting",
+                        self.roles.get(&conn).map(|r| r.role),
+                        players.get(conn).map(|h| h.net_id),
+                        payload.len(),
+                    );
+                }
+                return Err(e);
+            }
+        };
         let Some(state) = self.roles.get(&conn).copied() else {
             return Ok(Vec::new());
         };
+        if trace {
+            eprintln!(
+                "SCP trace conn={conn} role={} net_id={:?} index={} payload={} bytes",
+                state.role,
+                players.get(conn).map(|h| h.net_id),
+                msg.index,
+                msg.payload.len(),
+            );
+        }
         if msg.index == 0 || state.role != msg.role {
             return Ok(Vec::new());
         }
-        if state.role == role::SCP_049 {
-            return self.on_scp049_subroutine(conn, &msg, players, world, server, now);
-        }
-        if state.role == role::SCP_049_2 {
-            return self.on_scp0492_subroutine(conn, &msg, players, world, server, now);
-        }
-        if state.role == role::SCP_096 {
-            return self.on_scp096_subroutine(conn, &msg, players, world, server, now);
-        }
-        if state.role == role::SCP_106 {
-            return self.on_scp106_subroutine(conn, &msg, players, world, server, now);
-        }
-        if state.role == role::SCP_939 {
-            return self.on_scp939_subroutine(conn, &msg, players, world, server, now);
-        }
-        let (Some(p), Some(mut s)) = (self.scp173_params.clone(), self.scp173.remove(&conn)) else {
-            return Ok(Vec::new());
+        let result = if state.role == role::SCP_049 {
+            self.on_scp049_subroutine(conn, &msg, players, world, server, now)
+        } else if state.role == role::SCP_049_2 {
+            self.on_scp0492_subroutine(conn, &msg, players, world, server, now)
+        } else if state.role == role::SCP_096 {
+            self.on_scp096_subroutine(conn, &msg, players, world, server, now)
+        } else if state.role == role::SCP_106 {
+            self.on_scp106_subroutine(conn, &msg, players, world, server, now)
+        } else if state.role == role::SCP_939 {
+            self.on_scp939_subroutine(conn, &msg, players, world, server, now)
+        } else {
+            let (Some(p), Some(mut s)) = (self.scp173_params.clone(), self.scp173.remove(&conn))
+            else {
+                return Ok(Vec::new());
+            };
+            let me = self.me(conn, players, now);
+            let viewers = self.viewers(conn, players, now);
+            let result = s.on_command(
+                &p,
+                &self.context(now),
+                msg.index,
+                &msg.payload,
+                &me,
+                &viewers,
+            );
+            self.scp173.insert(conn, s);
+            let mut logs = Vec::new();
+            match result {
+                Ok(actions) => {
+                    for a in actions {
+                        logs.extend(self.run_action(conn, a, players, world, server, now));
+                    }
+                    Ok(logs)
+                }
+                Err(e) => Err(e),
+            }
         };
-        let me = self.me(conn, players, now);
-        let viewers = self.viewers(conn, players, now);
-        let result = s.on_command(
-            &p,
-            &self.context(now),
-            msg.index,
-            &msg.payload,
-            &me,
-            &viewers,
-        );
-        self.scp173.insert(conn, s);
-        let mut logs = Vec::new();
-        for a in result? {
-            logs.extend(self.run_action(conn, a, players, world, server, now));
+        if trace && let Err(e) = &result {
+            eprintln!(
+                "SCP trace conn={conn} role={} index={} payload={} bytes: read failed ({e:?}), disconnecting",
+                state.role,
+                msg.index,
+                msg.payload.len(),
+            );
         }
-        Ok(logs)
+        result
     }
 
     fn position_of(&self, conn: ConnectionId) -> Vec3 {

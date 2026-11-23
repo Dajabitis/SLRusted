@@ -321,13 +321,8 @@ fn attack_sphere(
     if position.waypoint == 0 {
         return None;
     }
-    let q = [
-        r.read_f32().ok()?,
-        r.read_f32().ok()?,
-        r.read_f32().ok()?,
-        r.read_f32().ok()?,
-    ];
-    let rotation = crate::geometry::normalize_quaternion(q);
+    // ScpAttackAbilityBase writes a LowPrecisionQuaternion (4 x i8 / 127), not 4 x f32.
+    let rotation = crate::geometry::read_low_precision_quaternion(&mut r).ok()?;
     let forward = normalized(rotate(rotation, [0.0, 0.0, 1.0]));
     let claimed = waypoints.world(&position);
     let owner_position = me.recent.closest_point(claimed);

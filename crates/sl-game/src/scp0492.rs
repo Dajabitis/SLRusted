@@ -325,8 +325,8 @@ impl Scp0492 {
         }
         self.attack_triggered = false;
         let claimed = ctx.waypoints.world(&position);
-        let q = [r.read_f32()?, r.read_f32()?, r.read_f32()?, r.read_f32()?];
-        let rotation = crate::geometry::normalize_quaternion(q);
+        // ScpAttackAbilityBase writes a LowPrecisionQuaternion (4 x i8 / 127), not 4 x f32.
+        let rotation = crate::geometry::read_low_precision_quaternion(r)?;
         let forward = normalized(crate::geometry::rotate(rotation, [0.0, 0.0, 1.0]));
         // The client's claimed positions of the nearby targets, read to the end.
         let mut claims: Vec<(i32, Vec3)> = Vec::new();
@@ -734,8 +734,9 @@ mod tests {
     fn attack_payload(position: RelativePosition, rotation: [f32; 4]) -> Vec<u8> {
         let mut w = NetworkWriter::new();
         position.write(&mut w);
-        for c in rotation {
-            w.write_f32(c);
+        // ScpAttackAbilityBase.ClientWriteCmd: the trigger message is just the position.
+        if position.waypoint != 0 {
+            crate::geometry::write_low_precision_quaternion(&mut w, rotation);
         }
         w.into_bytes()
     }

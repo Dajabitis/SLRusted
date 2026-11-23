@@ -838,8 +838,7 @@ impl Scp173 {
         };
         let target_claim = waypoints.world(&crate::waypoints::RelativePosition::read(r)?);
         let owner_claim = waypoints.world(&crate::waypoints::RelativePosition::read(r)?);
-        let q = [r.read_i8()?, r.read_i8()?, r.read_i8()?, r.read_i8()?].map(|c| c as f32 / 127.0);
-        let rotation = normalize_quaternion(q);
+        let rotation = crate::geometry::read_low_precision_quaternion(r)?;
         // The positions both sides claim, within what the server has seen of them recently.
         let target_position = target.recent.closest_point(target_claim);
         let owner_position = me.recent.closest_point(owner_claim);

@@ -1109,9 +1109,7 @@ impl Ragdolls {
         relative.write(&mut w);
         // LowPrecisionQuaternion of the rotation relative to the waypoint (identity for
         // NetIdWaypoints).
-        for c in rotation {
-            w.write_i8((c * 127.0) as i8);
-        }
+        crate::geometry::write_low_precision_quaternion(&mut w, rotation);
         w.write_vector3(data.local_scale)
             .write_f64(now)
             .write_u16(serial);
