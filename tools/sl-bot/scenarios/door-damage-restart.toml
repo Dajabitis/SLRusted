@@ -1,0 +1,89 @@
+# The full loop from the mission: join, role, teleport, door, damage, death, restart,
+# and no stale state after the restart.
+name = "door-damage-restart"
+seed = 12345
+timeout = 300
+
+[[steps]]
+do = "join"
+nick = "LoopBot"
+
+[[steps]]
+do = "console"
+line = "forcestart"
+
+[[steps]]
+do = "wait_role"
+role = "ClassD"
+
+[[steps]]
+do = "assert"
+check = "health"
+op = "eq"
+value = 100
+
+# Open the nearest door through the real interaction command.
+[[steps]]
+do = "open_door"
+timeout = 30
+
+# Damage through a ticking effect (Decontaminating: max/10 + 5 per tick).
+[[steps]]
+do = "effect"
+name = "Decontaminating"
+intensity = 1
+duration = 3
+
+[[steps]]
+do = "sleep"
+seconds = 2.5
+
+[[steps]]
+do = "assert"
+check = "health"
+op = "lt"
+value = 100
+
+[[steps]]
+do = "console"
+line = "/cleareffects 2"
+
+# Death: the bot becomes a spectator with a death screen.
+[[steps]]
+do = "kill"
+timeout = 15
+
+[[steps]]
+do = "assert"
+check = "role"
+role = "Spectator"
+
+[[steps]]
+do = "assert"
+check = "event_seen"
+kind = "role"
+
+# Round restart over the same connection.
+[[steps]]
+do = "restart"
+
+[[steps]]
+do = "wait_restarted"
+timeout = 60
+
+[[steps]]
+do = "assert"
+check = "no_stale_objects"
+
+[[steps]]
+do = "assert"
+check = "connected"
+
+[[steps]]
+do = "assert"
+check = "objects_min"
+value = 300
+
+[[steps]]
+do = "assert"
+check = "no_undecodable"

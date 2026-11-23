@@ -480,6 +480,10 @@ in `hoster_policy.txt` there.
 cargo test --workspace
 ```
 
+The automated testing complex (protocol test bot, scenario runner, protocol replay, decoder
+fuzzing, bounded load and the extended oracle) lives in `tools/sl-bot`, `tools/protocol-replay`,
+`tools/oracle-normalize` and `fuzz`; see [docs/testing-lab.md](docs/testing-lab.md).
+
 Tests that need locally generated data are skipped when it is absent:
 - `mirror-proto` cross-checks every message id and RPC hash against `data/schema/schema.json`;
 - `sl-mapgen` regenerates every map in `data/oracle/` and compares rooms, networked objects inside

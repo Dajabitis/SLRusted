@@ -37,6 +37,9 @@ pub struct Behaviour {
     pub base: Option<String>,
     pub is_abstract: bool,
     pub overrides_on_serialize: bool,
+    /// The class declares its own Weaver `SerializeSyncVars` (a dirty mask per such class).
+    #[serde(default)]
+    pub overrides_serialize_sync_vars: bool,
     pub sync_vars: Vec<SyncVar>,
     pub sync_objects: Vec<SyncObject>,
     pub remote_calls: Vec<RemoteCall>,

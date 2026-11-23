@@ -27,6 +27,7 @@ namespace SLOracle;
 ///   SLORACLE_QUIT     if set to 1, shuts the server (and LocalAdmin) down once dumping is finished
 ///   SLORACLE_PHYSICS  if set to 1, records the fixed-step Rigidbody probe instead of map dumps
 ///   SLORACLE_HITBOXES if set to 1, samples the native character Animator instead of map dumps
+///   SLORACLE_EXTENDED if set to 1, also writes extended.json (spawnpoints, rooms, doors, raycasts, role stats)
 ///
 /// The item templates (InventoryItemLoader.AvailableItems) are dumped to items.json on the first
 /// map generation, and the initial serialization of every spawned object (plus a fresh instance of
@@ -49,6 +50,7 @@ public sealed class OraclePlugin : Plugin
     private bool _quitWhenDone;
     private bool _physicsProbe;
     private bool _hitboxProbe;
+    private bool _extendedProbe;
     private bool _itemsDumped;
     // Pickups as created by the ItemDistributor (ItemSpawned fires before physics moves them).
     private readonly List<string> _distributed = new();
@@ -61,6 +63,7 @@ public sealed class OraclePlugin : Plugin
         _quitWhenDone = Environment.GetEnvironmentVariable("SLORACLE_QUIT") == "1";
         _physicsProbe = Environment.GetEnvironmentVariable("SLORACLE_PHYSICS") == "1";
         _hitboxProbe = Environment.GetEnvironmentVariable("SLORACLE_HITBOXES") == "1";
+        _extendedProbe = Environment.GetEnvironmentVariable("SLORACLE_EXTENDED") == "1";
         Directory.CreateDirectory(_outDir);
         ServerEvents.MapGenerated += OnMapGenerated;
         ServerEvents.ItemSpawned += OnItemSpawned;
@@ -122,6 +125,10 @@ public sealed class OraclePlugin : Plugin
                 string path = Path.Combine(_outDir, $"map_{seed}.json");
                 File.WriteAllText(path, DumpMap(seed));
                 Logger.Info($"SLOracle: dumped seed {seed} -> {path}");
+                if (_extendedProbe)
+                {
+                    ExtendedProbe.Record(_outDir, seed);
+                }
                 if (!_itemsDumped)
                 {
                     string itemsPath = Path.Combine(_outDir, "items.json");

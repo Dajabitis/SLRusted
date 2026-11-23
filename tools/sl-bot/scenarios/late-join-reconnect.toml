@@ -1,0 +1,88 @@
+# Late join and reconnect during active network states: a second bot joins after the round
+# started, then disconnects and reconnects. Regression for late-join/reconnect General Errors.
+name = "late-join-reconnect"
+seed = 12345
+timeout = 300
+
+[server]
+slots = 20
+# Allow late joiners to spawn during the round (default 0 = spectators only).
+settings = "[roles]\nlate_join_time = 300\n"
+
+[[steps]]
+do = "join"
+bot = 0
+nick = "HostBot"
+
+[[steps]]
+do = "console"
+line = "forcestart"
+
+[[steps]]
+do = "wait_role"
+bot = 0
+role = "ClassD"
+
+# Open a door so there is an active network state when the second bot joins.
+[[steps]]
+do = "open_door"
+bot = 0
+timeout = 30
+
+# Late join: the second bot connects mid-round and gets the current world snapshot.
+[[steps]]
+do = "late_join"
+bot = 1
+nick = "LateBot"
+timeout = 60
+
+[[steps]]
+do = "assert"
+bot = 1
+check = "connected"
+
+[[steps]]
+do = "assert"
+bot = 1
+check = "objects_min"
+value = 300
+
+[[steps]]
+do = "assert"
+bot = 1
+check = "no_undecodable"
+
+# The late joiner gets a role (late join assigns Class-D during the round).
+[[steps]]
+do = "wait_role"
+bot = 1
+role = "ClassD"
+timeout = 30
+
+# Reconnect: drop the second bot and rejoin it.
+[[steps]]
+do = "reconnect"
+bot = 1
+nick = "LateBot2"
+timeout = 60
+
+[[steps]]
+do = "assert"
+bot = 1
+check = "connected"
+
+[[steps]]
+do = "assert"
+bot = 1
+check = "objects_min"
+value = 300
+
+[[steps]]
+do = "assert"
+bot = 0
+check = "connected"
+
+[[steps]]
+do = "assert"
+bot = 1
+check = "no_undecodable"

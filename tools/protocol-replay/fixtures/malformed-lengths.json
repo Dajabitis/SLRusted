@@ -1,0 +1,9 @@
+{
+  "name": "malformed-lengths",
+  "description": "Synthetic protocol violations: truncated and unknown payloads must be rejected, not accepted. Expected: 2 violations.",
+  "records": [
+    { "dir": "c2s", "hex": "01", "label": "one byte (no full id)" },
+    { "dir": "c2s", "hex": "ffff", "label": "unknown game id" },
+    { "dir": "c2s", "hex": "3c9d", "label": "valid Ready (control, not a violation)" }
+  ]
+}
