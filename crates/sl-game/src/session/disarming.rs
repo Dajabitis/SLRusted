@@ -88,13 +88,16 @@ impl Session {
             .map(|(&t, &o)| (t, o))
             .collect();
         for (target, owner) in entries {
-            if !self.custody_allowed(owner, target)
-                || self
-                    .inventories
-                    .as_ref()
-                    .is_none_or(|inv| !inv.carries_weapon(owner))
-                || sqr_distance(self.position_of(owner), self.position_of(target))
-                    > RELEASE_DISTANCE_SQUARED
+            // DisarmedPlayers.ValidateEntry: disarmer 0 (DisarmCommand) skips every check;
+            // the entry lives until release or a role change.
+            if owner != HOST_CONNECTION
+                && (!self.custody_allowed(owner, target)
+                    || self
+                        .inventories
+                        .as_ref()
+                        .is_none_or(|inv| !inv.carries_weapon(owner))
+                    || sqr_distance(self.position_of(owner), self.position_of(target))
+                        > RELEASE_DISTANCE_SQUARED)
             {
                 self.disarming.release(target);
                 continue;

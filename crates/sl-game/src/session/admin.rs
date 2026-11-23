@@ -421,6 +421,60 @@ impl Session {
         true
     }
 
+    /// `DisarmCommand`: `SetDisarmedStatus(null)`, `ServerDropEverything`, then the entry
+    /// with disarmer 0 (the admin sentinel `ValidateEntry` skips). The list goes out at once.
+    pub fn admin_disarm(
+        &mut self,
+        conn: ConnectionId,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        self.disarming.release(conn);
+        self.drop_items_at(conn, self.position_of(conn), players, world, server, now);
+        if let Some(inv) = &mut self.inventories {
+            for (item, amount) in inv.ammo_entries(conn) {
+                self.searches.drop_ammo(
+                    conn,
+                    item,
+                    amount,
+                    self.roles[&conn].position,
+                    inv,
+                    players,
+                    world,
+                    server,
+                    now,
+                    &self.waypoints,
+                );
+            }
+        }
+        self.disarming.entries.insert(conn, HOST_CONNECTION);
+        let packed = self.disarming.snapshot(players);
+        for &c in &self.order {
+            if server.is_ready(c) {
+                server.send_packed(c, &packed, RELIABLE, now);
+            }
+        }
+    }
+
+    /// `ReleaseCommand`: `SetDisarmedStatus(null)` and the list, nothing else.
+    pub fn admin_release(
+        &mut self,
+        conn: ConnectionId,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        self.disarming.release(conn);
+        let packed = self.disarming.snapshot(players);
+        for &c in &self.order {
+            if server.is_ready(c) {
+                server.send_packed(c, &packed, RELIABLE, now);
+            }
+        }
+    }
+
     /// `FpcNoclipToggleMessage.ProcessMessage`: a permitted player with a first-person role
     /// flips its noclip flag; other roles are told noclip is not supported. Returns the
     /// game console line for the player, if any.

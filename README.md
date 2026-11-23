@@ -405,7 +405,7 @@ Remote Admin commands: `ban`, `offlineban` (`oban`), `unban`, `mute`, `unmute`, 
 `group info/grant/revoke/setcolor/settag/enablecover/disablecover`), `forcerole` (`fc`,
 `forceclass`), `give`, `strip`, `heal`, `hp`, `kill`, `god`, `noclip`, `bypass`, `overwatch`,
 `setspectatable` (`setspectvis`, `hidespectator`, `hidespec`),
-`bring`, `goto`, `roundlock`, `lobbylock`, `roundtime`, `forcestart`, `roundrestart`,
+`bring`, `goto`, `disarm` (`da`), `release` (`free`), `roundlock`, `lobbylock`, `roundtime`, `forcestart`, `roundrestart`,
 `warhead` (`detonate`, `cancel`, `instant`, `settime`, `lock`, `enable`, `disable`, `status`),
 `SERVER_EVENT`, `decontamination` (`force`, `enable`, `disable`, `status`), `overcharge`
 (`flicker`, `blackout`), `danger`, `forceattachments` (`forceatt`), `intercom-reset`,
@@ -453,7 +453,7 @@ is the only way into the panel, and it also sets up the player's encrypted chann
 Under LocalAdmin the server talks the TcpConsole protocol (`-console<port>`, `-port<port>`,
 `-heartbeat`, `-appdatapath`), so `LocalAdmin.exe` can start it in place of `SCPSL.exe`.
 
-Not yet: effects, disarm/release, destroying and
+Not yet: effects, destroying and
 repairing doors, lockdown, elevators, `raconfig`, dummies, and SCP-079 control of toy cameras,
 loadouts (`giveloadout`) and custom keycards, `enkey`, `rcon`, `wave list/set/pause/debug` and
 forced wave spawns, the Query server (protocol in `sl-console`, not wired to commands), global

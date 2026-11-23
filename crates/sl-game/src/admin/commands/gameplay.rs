@@ -1,11 +1,10 @@
 //! Player gameplay commands: roles (`ForceRoleCommand`, overwatch), items (`GiveCommand`,
 //! `StripCommand`), health (`HealCommand`, `SetHealthCommand`, `KillCommand`), admin flags
-//! (`GodCommand`, `NoclipCommand`, `BypassCommand`) and teleports (`BringCommand`,
-//! `GotoCommand`).
+//! (`GodCommand`, `NoclipCommand`, `BypassCommand`), custody (`DisarmCommand`,
+//! `ReleaseCommand`) and teleports (`BringCommand`, `GotoCommand`).
 //!
-//! Not ported yet: `DisarmCommand`/`ReleaseCommand` (admin custody without a disarmer),
-//! `EffectCommand`, `ClearEffectsCommand`, `ForceEquipCommand`, `RemoveItemCommand`,
-//! `PlayerInventoryCommand`, `CustomKeycardCommand`, `GiveLoadoutCommand`,
+//! Not ported yet: `EffectCommand`, `ClearEffectsCommand`, `ForceEquipCommand`,
+//! `RemoveItemCommand`, `PlayerInventoryCommand`, `CustomKeycardCommand`, `GiveLoadoutCommand`,
 //! name and size commands.
 
 use sl_admin::logs::{LogType, Module};
@@ -168,6 +167,26 @@ pub fn commands() -> Vec<Entry> {
         Entry::new(
             "KillCommand",
             CommandDef::new("kill", "Kills the specified player(s).", kill).usage(&["PlayerId"]),
+        ),
+        Entry::new(
+            "DisarmCommand",
+            CommandDef::new(
+                "disarm",
+                "Force disarming player(s), no matter if they have been cuffed before. They can be released only with RELEASE command.",
+                disarm,
+            )
+            .aliases(&["da"])
+            .usage(&["%player%"]),
+        ),
+        Entry::new(
+            "ReleaseCommand",
+            CommandDef::new(
+                "release",
+                "Releases the specified disarmed player(s).",
+                release,
+            )
+            .aliases(&["free"])
+            .usage(&["%player%"]),
         ),
         Entry::new(
             "GodCommand",
@@ -1243,6 +1262,63 @@ fn kill(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         }
     }
     log_players(ctx, sender, "administratively killed", &names);
+    (true, affected(names.len()))
+}
+
+/// `DisarmCommand`: force custody with the admin sentinel (disarmer net id 0).
+fn disarm(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::PLAYERS_MANAGEMENT) {
+        return (false, e);
+    }
+    if args.is_empty() {
+        return (
+            false,
+            "To execute this command provide at least 1 argument!\nUsage: disarm [PlayerIDs/PlayerNames] "
+                .to_owned(),
+        );
+    }
+    let t = targets::process(ctx, args, 0, false);
+    let mut names = Vec::new();
+    for target in t.players {
+        ctx.session
+            .admin_disarm(target, ctx.players, ctx.world, ctx.server, ctx.now);
+        names.push(ctx.logged_name(target));
+    }
+    // "{sender} administratively disarmed {names}." (no "players" word).
+    let text = format!(
+        "{} administratively disarmed {}.",
+        ctx.log_name(sender),
+        names.join(", ")
+    );
+    game_changing(ctx, &text);
+    (true, affected(names.len()))
+}
+
+/// `ReleaseCommand`: `SetDisarmedStatus(null)` only; items are not returned.
+fn release(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::PLAYERS_MANAGEMENT) {
+        return (false, e);
+    }
+    if args.is_empty() {
+        return (
+            false,
+            "To execute this command provide at least 1 argument!\nUsage: release [PlayerIDs/PlayerNames] "
+                .to_owned(),
+        );
+    }
+    let t = targets::process(ctx, args, 0, false);
+    let mut names = Vec::new();
+    for target in t.players {
+        ctx.session
+            .admin_release(target, ctx.players, ctx.server, ctx.now);
+        names.push(ctx.logged_name(target));
+    }
+    let text = format!(
+        "{} administratively released {}.",
+        ctx.log_name(sender),
+        names.join(", ")
+    );
+    game_changing(ctx, &text);
     (true, affected(names.len()))
 }
 
