@@ -154,6 +154,7 @@ pub fn protection_reward(
 /// `HidStoppedReward.TryGrant`: a Micro-HID wound down (or its holder died) at ≥75% charge
 /// with an SCP teammate within √600 m, in a room a 079 interacted with. `available` is the
 /// once-per-life flag; `micro_damage_cooldown` blocks the reward for 10 s after HID damage.
+#[allow(clippy::too_many_arguments)]
 pub fn hid_stopped_reward(
     s: &mut Scp079,
     p: &Params,
@@ -187,7 +188,7 @@ pub fn hid_stopped_reward(
 
 /// `Scp079PingAbility` processor ranges (`IPingProcessor.Range`), in index order:
 /// Generator, Projectile, MicroHid, Human, Elevator, Door, Default.
-const PING_RANGES: [f32; 7] = [90.0, 60.0, 60.0, 60.0, 60.0, 60.0, 60.0];
+pub const PING_RANGES: [f32; 7] = [90.0, 60.0, 60.0, 60.0, 60.0, 60.0, 60.0];
 
 /// `Scp079ScannerSequence` constants.
 const SCAN_COUNTDOWN: f64 = 20.0;
@@ -309,16 +310,10 @@ impl Params {
         let float = |v: &serde_json::Value| v.as_f64().map(|f| f as f32);
         let int = |v: &serde_json::Value| v.as_i64().map(|i| i as i32);
         let floats = |v: &serde_json::Value| -> Option<Vec<f32>> {
-            v.as_array()?
-                .iter()
-                .map(|x| float(x))
-                .collect::<Option<Vec<_>>>()
+            v.as_array()?.iter().map(float).collect::<Option<Vec<_>>>()
         };
         let ints = |v: &serde_json::Value| -> Option<Vec<i32>> {
-            v.as_array()?
-                .iter()
-                .map(|x| int(x))
-                .collect::<Option<Vec<_>>>()
+            v.as_array()?.iter().map(int).collect::<Option<Vec<_>>>()
         };
         let tier = fields(".Scp079TierManager")?;
         let aux = fields(".Scp079AuxManager")?;
@@ -338,12 +333,7 @@ impl Params {
         let costsheet = door["_doorCostsheet"]
             .as_array()?
             .iter()
-            .filter_map(|c| {
-                Some((
-                    u16::try_from(c["Perm"].as_i64()?).ok()?,
-                    int(&c["Cost"])?,
-                ))
-            })
+            .filter_map(|c| Some((u16::try_from(c["Perm"].as_i64()?).ok()?, int(&c["Cost"])?)))
             .collect();
         Some(Self {
             tier: index(".Scp079TierManager")?,
@@ -549,7 +539,11 @@ pub fn switch_cost(
     let horizontal = (((from[0] - to[0]).powi(2) + (from[2] - to[2]).powi(2)).sqrt()
         * COST_PER_METER)
         .ceil() as i32;
-    let base = if same_floor { horizontal } else { COST_PER_FLOOR };
+    let base = if same_floor {
+        horizontal
+    } else {
+        COST_PER_FLOOR
+    };
     if from_zone == to_zone {
         let adjacent: i32 = (0..3).map(|i| (from_coords[i] - to_coords[i]).pow(2)).sum();
         if adjacent <= 1 {
@@ -580,7 +574,10 @@ pub enum Recipients {
     EveryoneButOwner,
     /// `Scp079PingAbility.ServerCheckReceiver`: SCPs near the point (FPC ones by the
     /// processor's range), spectators always.
-    Ping { position: Vec3, processor: u8 },
+    Ping {
+        position: Vec3,
+        processor: u8,
+    },
 }
 
 /// What the session does for SCP-079. The facility effects go through the existing systems.
@@ -846,9 +843,11 @@ impl Scp079 {
             team::CLASS_D => Some(30),
             team::SCIENTISTS => Some(40),
             team::OTHER_ALIVE => Some(50),
-            team::FOUNDATION_FORCES => {
-                Some(if victim_role == role::FACILITY_GUARD { 30 } else { 50 })
-            }
+            team::FOUNDATION_FORCES => Some(if victim_role == role::FACILITY_GUARD {
+                30
+            } else {
+                50
+            }),
             team::FLAMINGOS => Some(15),
             _ => None,
         }
@@ -857,6 +856,7 @@ impl Scp079 {
     /// `TerminationRewards.GainReward`: a first person player died. `tesla` marks the Tesla
     /// translation (the only direct-termination handler), `attacker_team` the attacker's team
     /// (`None` for handlers without one), `self_kill` the attacker being the victim.
+    #[allow(clippy::too_many_arguments)]
     pub fn termination_reward(
         &mut self,
         p: &Params,
@@ -905,11 +905,12 @@ impl Scp079 {
 
     /// `Scp079LostSignalHandler.ServerLoseSignal`.
     pub fn lose_signal(&mut self, p: &Params, now: f64) -> Action {
-        self.recovery_time = now + f64::from(if self.lost(now) {
-            0.0
-        } else {
-            p.ghostlight_lockout
-        });
+        self.recovery_time = now
+            + f64::from(if self.lost(now) {
+                0.0
+            } else {
+                p.ghostlight_lockout
+            });
         let mut w = NetworkWriter::new();
         w.write_f64(self.recovery_time);
         Action::Rpc {
@@ -1095,11 +1096,7 @@ impl Scp079 {
 
     /// The per-frame update of the subroutines (`Update` of the aux manager, the lock changer,
     /// the lockdown, the speaker ability and the tier manager's dirty flush).
-    pub fn update(
-        &mut self,
-        p: &Params,
-        ctx: &UpdateContext,
-    ) -> Vec<Action> {
+    pub fn update(&mut self, p: &Params, ctx: &UpdateContext) -> Vec<Action> {
         let now = ctx.now;
         let dt = ctx.dt;
         let mut out = Vec::new();
@@ -1181,7 +1178,7 @@ impl Scp079 {
             });
         }
         // Scp079AuxManager.SyncValues: only when the floored value changed.
-        let floored = (self.aux.floor().min(65535.0) as u16).max(0);
+        let floored = self.aux.floor().min(65535.0) as u16;
         if floored != self.aux_sent {
             self.aux_sent = floored;
             let mut w = NetworkWriter::new();
@@ -1389,16 +1386,18 @@ impl Scp079 {
 
     /// `Scp079DoorStateChanger.ServerProcessCmd`: open or close the highlighted door. The
     /// session runs `ServerInteract` when this returns the action; `door_toggled` pays once
-    /// the state actually changed.
+    /// the state actually changed. `interactable` is the door's `AllowInteracting` class
+    /// check (only BasicDoor subclasses accept the interaction).
     pub fn cmd_door_state(
         &mut self,
         door: u32,
         view: DoorView,
         required_permissions: u16,
+        interactable: bool,
         p: &Params,
         now: f64,
     ) -> Vec<Action> {
-        if self.lost(now) {
+        if self.lost(now) || !interactable {
             return Vec::new();
         }
         let action = if view.open {
@@ -1505,12 +1504,10 @@ impl Scp079 {
         camera_room: Option<usize>,
         now: f64,
     ) -> Vec<Action> {
-        let any_valid = doors
-            .iter()
-            .any(|d| {
-                let view = d.view.view_in(camera_room);
-                validate_door(DoorAction::Closed, view) && validate_door(DoorAction::Locked, view)
-            });
+        let any_valid = doors.iter().any(|d| {
+            let view = d.view.view_in(camera_room);
+            validate_door(DoorAction::Closed, view) && validate_door(DoorAction::Locked, view)
+        });
         if self.tier < p.lockdown_min_tier.max(0) as usize
             || !any_valid
             || self.lockdown_cooldown_remaining(now) > 0.0
@@ -1528,8 +1525,7 @@ impl Scp079 {
             }];
         }
         self.set_aux(p, self.aux - p.lockdown_cost as f32);
-        self.lockdown_next_use =
-            now + f64::from(p.lockdown_duration + p.lockdown_cooldown);
+        self.lockdown_next_use = now + f64::from(p.lockdown_duration + p.lockdown_cooldown);
         self.lockdown_room = Some(room);
         self.lockdown_doors.clear();
         let mut w = NetworkWriter::new();
@@ -1563,10 +1559,7 @@ impl Scp079 {
             .count() as i32;
         let ready = controller.is_some_and(|(id, lights_on)| {
             lights_on
-                && self
-                    .blackout_cooldowns
-                    .get(&id)
-                    .is_none_or(|&t| t < now)
+                && self.blackout_cooldowns.get(&id).is_none_or(|&t| t < now)
                 && on_cooldown < capacity
                 && self.aux_floored() >= cost
         }) && !self.lost(now);
@@ -1785,7 +1778,11 @@ impl Scp079 {
     }
 
     /// `Scp079ScannerZoneSelector.ServerProcessCmd`.
-    pub fn cmd_scanner_zones(&mut self, p: &Params, payload: &[u8]) -> Result<Vec<Action>, ReadError> {
+    pub fn cmd_scanner_zones(
+        &mut self,
+        p: &Params,
+        payload: &[u8],
+    ) -> Result<Vec<Action>, ReadError> {
         let mut r = NetworkReader::new(payload);
         read_bool_array(&mut r, &mut self.scanner.zones)?;
         Ok(vec![Action::Rpc {
@@ -1796,7 +1793,11 @@ impl Scp079 {
     }
 
     /// `Scp079ScannerTeamFilterSelector.ServerProcessCmd`.
-    pub fn cmd_scanner_teams(&mut self, p: &Params, payload: &[u8]) -> Result<Vec<Action>, ReadError> {
+    pub fn cmd_scanner_teams(
+        &mut self,
+        p: &Params,
+        payload: &[u8],
+    ) -> Result<Vec<Action>, ReadError> {
         let mut r = NetworkReader::new(payload);
         read_bool_array(&mut r, &mut self.scanner.teams)?;
         Ok(vec![Action::Rpc {
@@ -1846,13 +1847,11 @@ impl Scp079 {
                         .filter(|h| {
                             h.conn != human.conn
                                 && crate::roles::is_enemy(h.team, human.team)
-                                && sqr_distance(h.position, human.position)
-                                    < SCANNER_ENEMY_PROX_SQR
+                                && sqr_distance(h.position, human.position) < SCANNER_ENEMY_PROX_SQR
                         })
                         .count()
                         .max(1) as f32;
-                    let radius =
-                        p.scanner_baseline_radius + p.scanner_additive_radius / enemies;
+                    let radius = p.scanner_baseline_radius + p.scanner_additive_radius / enemies;
                     if sqr_distance(human.position, tracked.center) > radius * radius {
                         tracked.center = human.position;
                         tracked.reset_at = now;
@@ -2184,38 +2183,74 @@ mod tests {
     fn switch_costs_follow_the_native_formula() {
         // Same room, same floor: free.
         assert_eq!(
-            switch_cost([0.0, 0.0, 0.0], zone::HEAVY_CONTAINMENT, [0, 0, 0],
-                        [5.0, 0.0, 5.0], zone::HEAVY_CONTAINMENT, [0, 0, 0]),
+            switch_cost(
+                [0.0, 0.0, 0.0],
+                zone::HEAVY_CONTAINMENT,
+                [0, 0, 0],
+                [5.0, 0.0, 5.0],
+                zone::HEAVY_CONTAINMENT,
+                [0, 0, 0]
+            ),
             0
         );
         // Same zone, adjacent cell (one grid step along x), cross-floor: the floor cost only.
         assert_eq!(
-            switch_cost([0.0, 0.0, 0.0], zone::HEAVY_CONTAINMENT, [0, 0, 0],
-                        [15.0, 100.0, 0.0], zone::HEAVY_CONTAINMENT, [1, 1, 0]),
+            switch_cost(
+                [0.0, 0.0, 0.0],
+                zone::HEAVY_CONTAINMENT,
+                [0, 0, 0],
+                [15.0, 100.0, 0.0],
+                zone::HEAVY_CONTAINMENT,
+                [1, 1, 0]
+            ),
             5 + 3
         );
         // Adjacent along one axis only: the floor cost replaces the horizontal one.
         assert_eq!(
-            switch_cost([0.0, 0.0, 0.0], zone::HEAVY_CONTAINMENT, [0, 0, 0],
-                        [3.0, 100.0, 0.0], zone::HEAVY_CONTAINMENT, [0, 1, 0]),
+            switch_cost(
+                [0.0, 0.0, 0.0],
+                zone::HEAVY_CONTAINMENT,
+                [0, 0, 0],
+                [3.0, 100.0, 0.0],
+                zone::HEAVY_CONTAINMENT,
+                [0, 1, 0]
+            ),
             5
         );
         // Same zone, far cell, same floor: ceil(distance * 0.16).
         assert_eq!(
-            switch_cost([0.0, 0.0, 0.0], zone::LIGHT_CONTAINMENT, [0, 0, 0],
-                        [100.0, 0.0, 0.0], zone::LIGHT_CONTAINMENT, [7, 0, 0]),
+            switch_cost(
+                [0.0, 0.0, 0.0],
+                zone::LIGHT_CONTAINMENT,
+                [0, 0, 0],
+                [100.0, 0.0, 0.0],
+                zone::LIGHT_CONTAINMENT,
+                [7, 0, 0]
+            ),
             16
         );
         // Cross-zone neighbours: base + 10.
         assert_eq!(
-            switch_cost([0.0, 0.0, 0.0], zone::HEAVY_CONTAINMENT, [0, 0, 0],
-                        [10.0, 0.0, 0.0], zone::LIGHT_CONTAINMENT, [1, 0, 0]),
+            switch_cost(
+                [0.0, 0.0, 0.0],
+                zone::HEAVY_CONTAINMENT,
+                [0, 0, 0],
+                [10.0, 0.0, 0.0],
+                zone::LIGHT_CONTAINMENT,
+                [1, 0, 0]
+            ),
             2 + 10
         );
         // Surface to LCZ skips two zones: base + 10 + 40.
         assert_eq!(
-            switch_cost([0.0, 300.0, 0.0], zone::SURFACE, [0, 3, 0],
-                        [0.0, 0.0, 0.0], zone::LIGHT_CONTAINMENT, [0, 0, 0]),
+            switch_cost(
+                [0.0, 300.0, 0.0],
+                zone::SURFACE,
+                [0, 3, 0],
+                [0.0, 0.0, 0.0],
+                zone::LIGHT_CONTAINMENT,
+                [0, 0, 0]
+            ),
             5 + 10 + 40
         );
     }
@@ -2277,10 +2312,20 @@ mod tests {
     fn door_costs_use_the_cost_sheet() {
         let p = params();
         assert_eq!(p.door_cost(0, false, 100.0), 5);
-        assert_eq!(p.door_cost(crate::doors::permission::CHECKPOINTS, false, 100.0), 10);
-        assert_eq!(p.door_cost(crate::doors::permission::EXIT_GATES, false, 100.0), 80);
         assert_eq!(
-            p.door_cost(crate::doors::permission::CONTAINMENT_LEVEL_THREE, false, 100.0),
+            p.door_cost(crate::doors::permission::CHECKPOINTS, false, 100.0),
+            10
+        );
+        assert_eq!(
+            p.door_cost(crate::doors::permission::EXIT_GATES, false, 100.0),
+            80
+        );
+        assert_eq!(
+            p.door_cost(
+                crate::doors::permission::CONTAINMENT_LEVEL_THREE,
+                false,
+                100.0
+            ),
             110
         );
         // Closing the door locked by 079 adds closed(20) - open(10).
@@ -2302,36 +2347,60 @@ mod tests {
         assert!(validate_door(DoorAction::Locked, base));
         assert!(!validate_door(
             DoorAction::Locked,
-            DoorView { checkpoint: true, ..base }
+            DoorView {
+                checkpoint: true,
+                ..base
+            }
         ));
         assert!(!validate_door(
             DoorAction::Opened,
-            DoorView { locks: lock::WARHEAD, ..base }
+            DoorView {
+                locks: lock::WARHEAD,
+                ..base
+            }
         ));
         assert!(!validate_door(
             DoorAction::Closed,
-            DoorView { locks: lock::ISOLATION, ..base }
+            DoorView {
+                locks: lock::ISOLATION,
+                ..base
+            }
         ));
         // 079's own locks allow everything (ScpOverride).
         assert!(validate_door(
             DoorAction::Opened,
-            DoorView { locks: lock::REGULAR_079, ..base }
+            DoorView {
+                locks: lock::REGULAR_079,
+                ..base
+            }
         ));
         assert!(!validate_door(
             DoorAction::Opened,
-            DoorView { locks: lock::NO_POWER, ..base }
+            DoorView {
+                locks: lock::NO_POWER,
+                ..base
+            }
         ));
         assert!(!validate_door(
             DoorAction::Opened,
-            DoorView { ignore_lockdowns: true, ..base }
+            DoorView {
+                ignore_lockdowns: true,
+                ..base
+            }
         ));
         assert!(!validate_door(
             DoorAction::Opened,
-            DoorView { visible: false, ..base }
+            DoorView {
+                visible: false,
+                ..base
+            }
         ));
         assert!(!validate_door(
             DoorAction::Opened,
-            DoorView { destroyed: true, ..base }
+            DoorView {
+                destroyed: true,
+                ..base
+            }
         ));
     }
 

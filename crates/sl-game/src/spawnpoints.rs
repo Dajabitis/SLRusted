@@ -499,6 +499,10 @@ impl RoleSpawnpoints {
             r.active && !r.object.contains("Halloween") && !r.object.contains("Christmas")
         }) {
             teams.insert(r.role, r.team);
+            // Scp079Role is not an IHealthbarRole: no health, no character controller.
+            if r.role == i32::from(crate::roles::role::SCP_079) {
+                continue;
+            }
             if let Some(m) = r
                 .movement
                 .as_ref()

@@ -4,7 +4,7 @@
 //! `Lockdown2176`).
 
 use mirror_proto::{NetworkWriter, message_id, pack};
-use sl_net::{MirrorServer, world::World};
+use sl_net::{ConnectionId, MirrorServer, world::World};
 
 use super::Session;
 use crate::damage::{DamageHandler, Kind, explosion_type};
@@ -285,5 +285,18 @@ impl Session {
             room,
             lockdown_duration: duration,
         });
+        // `Scp079LostSignalHandler`: a Ghostlight shattering in a 079's camera room loses its
+        // signal (god mode is immune). The RPC goes out on the next SCP-079 update.
+        let owners: Vec<ConnectionId> = self
+            .scp079
+            .iter()
+            .filter(|(_, s)| self.scp079_cameras.room_of(s.camera) == Some(room))
+            .map(|(&conn, _)| conn)
+            .collect();
+        for conn in owners {
+            if !self.has_admin_flag(conn, crate::session::admin::admin_flag::GOD_MODE) {
+                self.scp079_pending_signal_loss.push((conn, now));
+            }
+        }
     }
 }

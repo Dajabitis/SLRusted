@@ -16,7 +16,7 @@ use crate::zones::{Rooms, coords};
 /// `Scp079CurrentCameraSync.DefaultCameraName`.
 const DEFAULT_CAMERA_LABEL: &str = "079 CONT CHAMBER";
 /// `MapGeneration.RoomName.Hcz079` (schema.json).
-const ROOM_HCZ_079: i32 = 18;
+pub const ROOM_HCZ_079: i32 = 18;
 
 /// One camera axis: the constraint range and the current target value.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -89,7 +89,10 @@ impl Camera {
     }
 
     /// `Scp079Camera.ApplyAxes`.
-    pub fn apply_axes(&mut self, r: &mut mirror_proto::NetworkReader) -> Result<(), mirror_proto::ReadError> {
+    pub fn apply_axes(
+        &mut self,
+        r: &mut mirror_proto::NetworkReader,
+    ) -> Result<(), mirror_proto::ReadError> {
         let v = r.read_u16()?;
         let h = r.read_u16()?;
         let z = r.read_u8()?;
@@ -135,13 +138,8 @@ struct Instance {
 }
 
 enum InstanceKind {
-    Camera {
-        room: usize,
-        data: Scp079CameraData,
-    },
-    Speaker {
-        room: usize,
-    },
+    Camera { room: usize, data: Scp079CameraData },
+    Speaker { room: usize },
 }
 
 impl Cameras {
@@ -283,9 +281,21 @@ impl Cameras {
             id,
             position,
             label,
-            vertical: Axis { min: vertical.0, max: vertical.1, value: 0.0 },
-            horizontal: Axis { min: horizontal.0, max: horizontal.1, value: 0.0 },
-            zoom: Axis { min: zoom.0, max: zoom.1, value: 0.0 },
+            vertical: Axis {
+                min: vertical.0,
+                max: vertical.1,
+                value: 0.0,
+            },
+            horizontal: Axis {
+                min: horizontal.0,
+                max: horizontal.1,
+                value: 0.0,
+            },
+            zoom: Axis {
+                min: zoom.0,
+                max: zoom.1,
+                value: 0.0,
+            },
         });
     }
 

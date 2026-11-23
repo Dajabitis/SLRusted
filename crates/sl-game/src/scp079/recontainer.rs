@@ -67,7 +67,10 @@ pub enum Action {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Subtitle {
     /// GeneratorsActivated {0} of {1}.
-    Progress { engaged: usize, total: usize },
+    Progress {
+        engaged: usize,
+        total: usize,
+    },
     /// AllGeneratorsEngaged.
     AllEngaged,
     /// OverchargeIn.
@@ -79,11 +82,7 @@ pub enum Subtitle {
 
 impl Recontainer {
     /// The room prefab's component data, with the gates and glass resolved to net ids.
-    pub fn new(
-        data: &Scp079RecontainerData,
-        gates: Vec<u32>,
-        glass: Option<u32>,
-    ) -> Self {
+    pub fn new(data: &Scp079RecontainerData, gates: Vec<u32>, glass: Option<u32>) -> Self {
         Self {
             gates,
             glass,
@@ -111,6 +110,7 @@ impl Recontainer {
     }
 
     /// `Update`: `RefreshActivator`, `RefreshAmount` and the overcharge timer.
+    #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
         engaged: usize,
@@ -259,7 +259,10 @@ mod tests {
         let r = Recontainer::new(&data(), vec![1, 2], Some(3));
         assert_eq!(
             r.initial(),
-            vec![Action::Gates { open: false, locked: true }]
+            vec![Action::Gates {
+                open: false,
+                locked: true
+            }]
         );
     }
 
@@ -271,16 +274,31 @@ mod tests {
             first,
             vec![Action::Announce {
                 content: "1 outof 3 generators activated".into(),
-                subtitle: Subtitle::Progress { engaged: 1, total: 3 },
+                subtitle: Subtitle::Progress {
+                    engaged: 1,
+                    total: 3
+                },
             }]
         );
         let all = r.update(3, 3, false, None, true, false, 20.0);
-        assert!(all.contains(&Action::Gates { open: true, locked: true }));
-        assert!(all.iter().any(|a| matches!(a, Action::Announce { subtitle: Subtitle::AllEngaged, .. })));
+        assert!(all.contains(&Action::Gates {
+            open: true,
+            locked: true
+        }));
+        assert!(all.iter().any(|a| matches!(
+            a,
+            Action::Announce {
+                subtitle: Subtitle::AllEngaged,
+                ..
+            }
+        )));
         // No 079 alive: the gates open unlocked.
         let mut r = Recontainer::new(&data(), vec![1], None);
         let all = r.update(3, 3, false, None, false, false, 20.0);
-        assert!(all.contains(&Action::Gates { open: true, locked: false }));
+        assert!(all.contains(&Action::Gates {
+            open: true,
+            locked: false
+        }));
     }
 
     #[test]
@@ -296,15 +314,40 @@ mod tests {
         );
         // Not yet: the countdown is still playing.
         assert!(r.update(0, 3, true, Some(7), true, false, 12.0).is_empty());
-        let overcharge = r.update(0, 3, true, Some(7), true, false, 10.0 + COUNTDOWN_SPEAKING_TIME);
+        let overcharge = r.update(
+            0,
+            3,
+            true,
+            Some(7),
+            true,
+            false,
+            10.0 + COUNTDOWN_SPEAKING_TIME,
+        );
         assert!(overcharge.contains(&Action::Kill079 { attacker: Some(7) }));
         assert!(overcharge.contains(&Action::FlickerHcz));
-        assert!(overcharge.contains(&Action::Gates { open: true, locked: false }));
+        assert!(overcharge.contains(&Action::Gates {
+            open: true,
+            locked: false
+        }));
         // The lockdown ends: unlock, and the failure line when nothing was killed.
         r.set_kill_result(false);
-        let end = r.update(0, 3, true, Some(7), false, false, 10.0 + COUNTDOWN_SPEAKING_TIME + 10.0);
+        let end = r.update(
+            0,
+            3,
+            true,
+            Some(7),
+            false,
+            false,
+            10.0 + COUNTDOWN_SPEAKING_TIME + 10.0,
+        );
         assert!(end.contains(&Action::UnlockHcz));
-        assert!(end.iter().any(|a| matches!(a, Action::Announce { subtitle: Subtitle::OperationalMode, .. })));
+        assert!(end.iter().any(|a| matches!(
+            a,
+            Action::Announce {
+                subtitle: Subtitle::OperationalMode,
+                ..
+            }
+        )));
     }
 
     #[test]
@@ -312,11 +355,30 @@ mod tests {
         let mut r = Recontainer::new(&data(), vec![1], None);
         let out = r.last_scp_died(true, 10.0);
         assert!(out.contains(&Action::EngageAll));
-        assert!(out.contains(&Action::Gates { open: true, locked: true }));
+        assert!(out.contains(&Action::Gates {
+            open: true,
+            locked: true
+        }));
         // The delayed variant waits the extra 3 seconds.
-        let early = r.update(3, 3, false, None, true, false, 10.0 + COUNTDOWN_SPEAKING_TIME);
+        let early = r.update(
+            3,
+            3,
+            false,
+            None,
+            true,
+            false,
+            10.0 + COUNTDOWN_SPEAKING_TIME,
+        );
         assert!(!early.contains(&Action::FlickerHcz));
-        let late = r.update(3, 3, false, None, true, false, 10.0 + COUNTDOWN_SPEAKING_TIME + MIN_DELAY);
+        let late = r.update(
+            3,
+            3,
+            false,
+            None,
+            true,
+            false,
+            10.0 + COUNTDOWN_SPEAKING_TIME + MIN_DELAY,
+        );
         assert!(late.contains(&Action::FlickerHcz));
         // Without a 079 nothing happens.
         let mut r = Recontainer::new(&data(), vec![1], None);

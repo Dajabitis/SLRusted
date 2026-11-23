@@ -58,10 +58,12 @@ pub(crate) enum Effect {
     Blindness,
     SeveredEyes,
     Hypothermia,
+    /// `CustomPlayerEffects.Scanned`: the breach scanner's detection marker.
+    Scanned,
 }
 
 /// `PlayerEffectsController.AllEffects`, the order `TryGetEffect` searches.
-pub(crate) const ALL: [Effect; 30] = [
+pub(crate) const ALL: [Effect; 31] = [
     Effect::Invigorated,
     Effect::Burned,
     Effect::Concussed,
@@ -92,6 +94,7 @@ pub(crate) const ALL: [Effect; 30] = [
     Effect::Blindness,
     Effect::SeveredEyes,
     Effect::Hypothermia,
+    Effect::Scanned,
 ];
 
 /// `Bleeding.maxDamage`, the `damagePerTick` a freshly enabled effect starts from.
@@ -133,6 +136,7 @@ impl Effect {
             Self::Blindness => "Blindness",
             Self::SeveredEyes => "SeveredEyes",
             Self::Hypothermia => "Hypothermia",
+            Self::Scanned => "Scanned",
         }
     }
 
@@ -168,6 +172,7 @@ impl Effect {
             Self::Blindness => "CustomPlayerEffects.Blindness",
             Self::SeveredEyes => "CustomPlayerEffects.SeveredEyes",
             Self::Hypothermia => crate::scp244::HYPOTHERMIA,
+            Self::Scanned => "CustomPlayerEffects.Scanned",
         }
     }
 

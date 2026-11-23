@@ -22,7 +22,7 @@ use crate::damage::{
     Attacker, DAMAGE_INDICATOR, DamageHandler, DeadPlayer, HITMARKER, Health, Hitbox, Kind,
     Outcome, Ragdolls, Victim, apply_damage, translation, write_hitmarker,
 };
-use crate::doors::Doors;
+use crate::doors::{Doors, lock};
 use crate::effects::{Effect as Status, Effects};
 use crate::elevators::Elevators;
 use crate::escape::Scenario;
@@ -114,6 +114,7 @@ mod movement;
 mod objectives;
 mod pocket_dimension;
 mod scp021_j;
+mod scp079;
 pub mod scp1344;
 mod scp1509;
 mod scp1853;
@@ -283,6 +284,31 @@ pub struct Session {
     /// SCP-173's prefab data, when roles.json has it; without it SCP-173 has no abilities.
     scp173_params: Option<Scp173Params>,
     scp173: HashMap<ConnectionId, Scp173>,
+    /// SCP-079's prefab data, the camera registry of the map and the per-player state.
+    pub(crate) scp079_params: Option<crate::scp079::Params>,
+    pub(crate) scp079_cameras: crate::scp079::Cameras,
+    pub(crate) scp079: HashMap<ConnectionId, crate::scp079::Scp079>,
+    /// `Scp079Recontainer` of the HCZ_079 room, when its data is extracted.
+    pub(crate) scp079_recontainer: Option<crate::scp079::recontainer::Recontainer>,
+    /// `HumanBlockingRewards._lastBlockTime` / `TeammateProtectionRewards._grantTargetCooldown`.
+    pub(crate) scp079_last_block: f64,
+    pub(crate) scp079_protection_cooldown: f64,
+    /// `TeammateProtectionRewards.Teammates`: FPC SCPs and their recent attackers.
+    pub(crate) scp079_teammates: HashMap<ConnectionId, crate::scp079::TrackedTeammate>,
+    /// `HidStoppedReward._available` / `_microDamageCooldown`.
+    pub(crate) scp079_hid_available: bool,
+    pub(crate) scp079_hid_damage_cooldown: f64,
+    /// The door states SCP-079's commands and update read (refreshed each frame from Doors).
+    pub(crate) scp079_door_snapshot: HashMap<u32, crate::scp079::DoorViewRooms>,
+    pub(crate) scp079_door_info: HashMap<u32, (u16, f32)>,
+    pub(crate) scp079_door_forward: HashMap<u32, [f32; 3]>,
+    /// Doors whose class accepts `ServerInteract` (BasicDoor subclasses).
+    pub(crate) scp079_door_interactable: std::collections::HashSet<u32>,
+    /// Player ids and net ids by connection (the session does not own the Players handles).
+    pub(crate) scp079_player_ids: HashMap<ConnectionId, i32>,
+    pub(crate) scp079_net_ids: HashMap<ConnectionId, u32>,
+    /// `Scp079LostSignalHandler.ServerLoseSignal` requests (a Ghostlight shattered).
+    pub(crate) scp079_pending_signal_loss: Vec<(ConnectionId, f64)>,
     /// Actions of SCP-173s waiting for the next update (a player left while observing).
     pending_actions: Vec<(ConnectionId, Action)>,
     /// Recent world positions of first person players: (time, position).
@@ -450,6 +476,22 @@ impl Session {
             voice: Voice::default(),
             scp173_params: None,
             scp173: HashMap::new(),
+            scp079_params: None,
+            scp079_cameras: Default::default(),
+            scp079: HashMap::new(),
+            scp079_recontainer: None,
+            scp079_last_block: f64::NEG_INFINITY,
+            scp079_protection_cooldown: f64::NEG_INFINITY,
+            scp079_teammates: HashMap::new(),
+            scp079_hid_available: false,
+            scp079_hid_damage_cooldown: f64::NEG_INFINITY,
+            scp079_door_snapshot: HashMap::new(),
+            scp079_door_info: HashMap::new(),
+            scp079_door_forward: HashMap::new(),
+            scp079_door_interactable: Default::default(),
+            scp079_player_ids: HashMap::new(),
+            scp079_net_ids: HashMap::new(),
+            scp079_pending_signal_loss: Vec::new(),
             pending_actions: Vec::new(),
             history: HashMap::new(),
             locomotion_poses: Default::default(),
@@ -499,6 +541,30 @@ impl Session {
     /// Enables SCP-173's abilities.
     pub fn set_scp173(&mut self, params: Scp173Params) {
         self.scp173_params = Some(params);
+    }
+
+    /// Enables SCP-079's abilities with the map's camera registry.
+    pub fn set_scp079(&mut self, params: crate::scp079::Params, cameras: crate::scp079::Cameras) {
+        self.scp079_params = Some(params);
+        self.scp079_cameras = cameras;
+    }
+
+    /// `Scp079Recontainer.Start`: the containment gates close and lock.
+    pub fn set_scp079_recontainer(
+        &mut self,
+        recontainer: crate::scp079::recontainer::Recontainer,
+        world: &mut World,
+        doors: &mut Doors,
+    ) {
+        for action in recontainer.initial() {
+            if let crate::scp079::recontainer::Action::Gates { open, locked } = action {
+                for &door in &recontainer.gates {
+                    doors.set_open(world, door, open);
+                    doors.change_lock(world, door, lock::SPECIAL_DOOR_FEATURE, locked);
+                }
+            }
+        }
+        self.scp079_recontainer = Some(recontainer);
     }
 
     /// Enables collision checks. Toys spawned before the collision world arrived get their
@@ -914,6 +980,13 @@ impl Session {
         self.order.push(conn);
         self.pending_pack.push(conn);
         self.pending_firearm_sync.push(conn);
+    }
+
+    /// Caches the player's ids for the SCP-079 reward hooks (the session does not own the
+    /// Players handles). Called by the main loop when a player is added.
+    pub fn set_scp079_ids(&mut self, conn: ConnectionId, player_id: i32, net_id: u32) {
+        self.scp079_player_ids.insert(conn, player_id);
+        self.scp079_net_ids.insert(conn, net_id);
     }
 
     /// `SpectatorNetworking.SpectatedNetIdSyncMessage`: apply the observer's selected target.
@@ -1428,7 +1501,7 @@ impl Session {
                 .rooms
                 .main_coords(camera.position, self.physics.as_ref()),
         };
-        self.admin_toys.spawn(
+        let net_id = self.admin_toys.spawn(
             kind,
             admin,
             args,
@@ -1438,7 +1511,19 @@ impl Session {
             &mut self.waypoints,
             server,
             now,
-        )
+        )?;
+        // A camera toy joins the SCP-079 camera registry (`Scp079CameraToy.OnStartServer`).
+        if kind.is_camera()
+            && let Some((_, sync_id, label, vertical, horizontal, zoom)) = self
+                .admin_toys
+                .camera_toys()
+                .into_iter()
+                .find(|(id, ..)| *id == net_id)
+        {
+            self.scp079_cameras
+                .add_toy(sync_id, pose.camera, label, vertical, horizontal, zoom);
+        }
+        Ok(net_id)
     }
 
     /// The `CommandName` of a spawned toy.
@@ -1497,14 +1582,24 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> Option<String> {
-        self.admin_toys.destroy_with_physics(
+        let camera_sync_id = self
+            .admin_toys
+            .camera_toys()
+            .into_iter()
+            .find(|(id, ..)| *id == net_id)
+            .map(|(_, sync_id, ..)| sync_id);
+        let command = self.admin_toys.destroy_with_physics(
             net_id,
             world,
             &mut self.waypoints,
             self.physics.as_mut(),
             server,
             now,
-        )
+        );
+        if let Some(sync_id) = camera_sync_id {
+            self.scp079_cameras.remove_toy(sync_id);
+        }
+        command
     }
 
     /// `AdminToyBase.NetworkPosition/Rotation/Scale` of a toy (server-side API, as LabAPI's
@@ -1960,6 +2055,7 @@ impl Session {
                 has_radio: radio_usable,
                 scp939: speaker.role == role::SCP_939,
                 scp1576_receiver: self.scp1576.is_receiver(conn),
+                scp079_can_transmit: self.scp079.get(&conn).is_none_or(|s| !s.lost(now)),
             };
             let Some(sent) = role.validate_send(channel, &ctx) else {
                 return true;
@@ -1996,16 +2092,24 @@ impl Session {
             let Some(role) = VoiceRole::for_role(listener.role) else {
                 continue;
             };
-            // `StandardScpVoiceModule.CheckProximity` of SCP-079 falls back to its camera,
-            // which this server does not simulate: the drone hears no proximity.
+            // `StandardScpVoiceModule.CheckProximity` of SCP-079 measures from its camera.
             let listener_fpc = crate::roles::is_fpc(listener.role);
             // `observer.GetCurrentZone() == FacilityZone.Surface` picks the visibility range.
             let listener_on_surface = speaker_fpc
                 && listener_fpc
                 && self.rooms.zone_at(listener.position, self.physics.as_ref())
                     == crate::zones::zone::SURFACE;
-            let proximity_visible = listener.role != role::SCP_079
-                && voice::proximity_visible(&voice::VisibilityContext {
+            let proximity_visible = if listener.role == role::SCP_079 {
+                // The drone hears proximity within 110 m of its current camera.
+                self.scp079
+                    .get(&target)
+                    .and_then(|s| self.scp079_cameras.position_of(s.camera))
+                    .is_some_and(|camera| {
+                        sqr_distance(camera, speaker.position)
+                            <= voice::SCP_PROXIMITY_RANGE * voice::SCP_PROXIMITY_RANGE
+                    })
+            } else {
+                voice::proximity_visible(&voice::VisibilityContext {
                     speaker_invisible,
                     // `FpcVisibilityController.IgnoredFlags` of the listener's controller.
                     listener_scp1344: self.effects.active(
@@ -2018,7 +2122,8 @@ impl Session {
                     speaker: speaker.position,
                     listener: listener.position,
                     listener_on_surface,
-                });
+                })
+            };
             let ctx = voice::ReceiveContext {
                 flags: self.voice.flags(target),
                 round_started,
@@ -2558,6 +2663,9 @@ impl Session {
             }
         }
         self.scp173.remove(&conn);
+        self.scp079_on_disconnected(conn);
+        self.scp079_player_ids.remove(&conn);
+        self.scp079_net_ids.remove(&conn);
         self.pending_actions.retain(|(c, _)| *c != conn);
         self.history.remove(&conn);
         self.hitbox_motion.remove(&conn);
@@ -2627,6 +2735,8 @@ impl Session {
         self.send_hidden_spectatables(conn, players, server, now);
         // `FpcGravityController.OnPlayerAdded`: every gravity changed so far.
         self.send_gravities(conn, players, server, now);
+        // SCP-079's `OnPlayerAdded` handlers: the new client gets the current state.
+        self.scp079_send_initial(conn, players, server, now);
         let started = self.started_at?;
         if self.roles.get(&conn).is_some_and(PlayerRole::is_alive) {
             return None;
@@ -3242,6 +3352,7 @@ impl Session {
             logs.extend(self.update_abilities(players, world, server, now));
             logs.extend(self.update_escapes(players, world, server, ready_clients, now));
         }
+        logs.extend(self.update_scp079(players, world, server, doors, now, simulation_dt as f32));
         for event in self.round.update(now, ready_clients.len()) {
             match event {
                 RoundEvent::Timer(t) => self.set_timer(world, t),
@@ -3481,6 +3592,11 @@ impl Session {
             state.position = position;
             state.yaw = yaw;
         }
+        if r == role::SCP_079 {
+            // Scp079Role.SpawnObject: the hub parks far above the facility.
+            state.position = [0.0, 6000.0, 0.0];
+            state.yaw = 0.0;
+        }
         self.roles.insert(conn, state);
         self.sync_round_target_count(world);
         self.spectating
@@ -3496,6 +3612,7 @@ impl Session {
         if r == scp173::ROLE && self.scp173_params.is_some() {
             self.scp173.insert(conn, Scp173::spawn(now));
         }
+        self.scp079_on_role_changed(conn, r, players, world, server, now);
         self.history.remove(&conn);
         self.hitbox_motion.remove(&conn);
         if state.is_alive() {
@@ -3511,9 +3628,10 @@ impl Session {
             }
         }
         // The movement module of the new role, at the spawnpoint; what others were sent about the
-        // old one is forgotten (ResetPlayer).
+        // old one is forgotten (ResetPlayer). SCP-079 has no first person body: its hub parks
+        // at y 6000 (Scp079Role.SpawnObject) and the client renders through its camera.
         self.sent.retain(|(_, t), _| *t != conn);
-        if state.is_alive() {
+        if state.is_alive() && crate::roles::is_fpc(r) {
             let relative = self.waypoints.relative(state.position);
             let fpc = FpcState {
                 position: relative,
@@ -3682,6 +3800,9 @@ impl Session {
         if msg.index == 0 || state.role != msg.role {
             return Ok(Vec::new());
         }
+        if state.role == role::SCP_079 {
+            return self.on_subroutine_079(conn, &msg, players, world, server, now);
+        }
         let (Some(p), Some(mut s)) = (self.scp173_params.clone(), self.scp173.remove(&conn)) else {
             return Ok(Vec::new());
         };
@@ -3699,6 +3820,31 @@ impl Session {
         let mut logs = Vec::new();
         for a in result? {
             logs.extend(self.run_action(conn, a, players, world, server, now));
+        }
+        Ok(logs)
+    }
+
+    /// The SCP-079 branch of `SubroutineMessage.ServerApplyTrigger`.
+    fn on_subroutine_079(
+        &mut self,
+        conn: ConnectionId,
+        msg: &SubroutineMessage,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Result<Vec<Log>, ReadError> {
+        let Some(p) = self.scp079_params.clone() else {
+            return Ok(Vec::new());
+        };
+        let Some(mut s) = self.scp079.remove(&conn) else {
+            return Ok(Vec::new());
+        };
+        let result = self.scp079_command(&p, &mut s, conn, msg, players, world, server, now);
+        self.scp079.insert(conn, s);
+        let mut logs = Vec::new();
+        for a in result? {
+            logs.extend(self.run_scp079_action(conn, a, players, world, server, now));
         }
         Ok(logs)
     }
@@ -3968,6 +4114,7 @@ impl Session {
             }
         }
         self.on_scp1509_kill(victim, attacker_conn, kill, players, world, server, now);
+        self.scp079_on_death(victim, kill, players, world, server, now);
         if let Some(wave) = Wave::for_team(self.team_of(victim) as u8) {
             self.waves.on_death(wave);
         }
@@ -4316,6 +4463,7 @@ impl Session {
                     health_dealt,
                     self.simulation_now,
                 );
+                self.scp079_on_damaged(victim, attacker, &handler, health_dealt, now);
                 if let Some(att_conn) = attacker.filter(|&c| c != victim) {
                     let att_ctx = self.firearm_owner_context(att_conn, now);
                     if let Some(inv) = &mut self.inventories

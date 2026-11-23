@@ -384,6 +384,31 @@ impl Generators {
         events
     }
 
+    /// `Scp079Generator.Engaged` of every generator, and the total count
+    /// (`Scp079Recontainer.AllGenerators`).
+    pub fn engaged_count(&self) -> (usize, usize) {
+        let engaged = self
+            .entries
+            .values()
+            .filter(|g| g.flags & ENGAGED != 0)
+            .count();
+        (engaged, self.entries.len())
+    }
+
+    /// `Scp079Recontainer.OnServerRoleChanged`: force every generator's `Engaged` flag.
+    pub fn engage_all(&mut self, world: &mut World) {
+        let ids: Vec<u32> = self.entries.keys().copied().collect();
+        for id in ids {
+            if let Some(g) = self.entries.get_mut(&id) {
+                g.flags |= ENGAGED;
+                g.flags &= !ACTIVATING;
+                g.activation_started = None;
+                g.activator = None;
+                Self::sync(g, world, id);
+            }
+        }
+    }
+
     fn sync(g: &Generator, world: &mut World, net_id: u32) {
         if let Some(object) = world.get_mut(net_id) {
             let vars = &mut object.components[g.component].state_mut().sync_vars;
