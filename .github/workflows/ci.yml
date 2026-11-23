@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  # No closed game assets are present in CI; data-dependent tests skip themselves.
+  RUST_BACKTRACE: 1
+
+jobs:
+  build-test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+        run: |
+          rustup show
+          rustc --version
+          cargo --version
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ matrix.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Format check
+        run: cargo fmt --all --check
+
+      - name: Clippy (no warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build release
+        run: cargo build --release -p slrusted
+
+      - name: Test (asset-dependent tests skip without data/)
+        run: cargo test --workspace --no-fail-fast
+
+      - name: Record toolchain version
+        if: always()
+        run: rustc --version > toolchain-${{ matrix.os }}.txt
+
+      - name: Upload test artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: results-${{ matrix.os }}
+          path: toolchain-${{ matrix.os }}.txt
+
+  # The closed Northwood assets are never downloaded or committed. This job documents how to
+  # run the asset-dependent suites locally; it does not pretend to run them in CI.
+  asset-tests-note:
+    name: asset-dependent tests (local only)
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "Asset-dependent tests (oracle maps, schema hashes, item templates) require"
+          echo "data/ generated locally from your own game copy. They skip in CI by design."
+          echo "See README 'Generating local data' and docs/release-process.md."
