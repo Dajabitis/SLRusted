@@ -559,6 +559,11 @@ impl Elevators {
         Some((c.doors[c.destination].net_id, c.position))
     }
 
+    /// The chamber object's own net id (its in-cabin panel), for inspection and tests.
+    pub fn chamber_net_id(&self, index: usize) -> Option<u32> {
+        self.chambers.get(index).map(|c| c.net_id)
+    }
+
     /// (group, sequence, destination) of every chamber, for logs and tests.
     pub fn states(&self) -> Vec<(i32, Sequence, usize)> {
         self.chambers

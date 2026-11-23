@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 
 use litenet::DeliveryMethod;
 use mirror_proto::{Batcher, Message, RemoteCall, unbatch, unpack};
+use sl_metrics::Metrics;
 
 /// Mirror connection id: the LiteNetLib peer id plus one (0 is the host's local connection).
 pub type ConnectionId = i32;
@@ -136,6 +137,7 @@ pub struct MirrorServer {
     events: VecDeque<ServerEvent>,
     transmits: VecDeque<Transmit>,
     disconnects: VecDeque<ConnectionId>,
+    metrics: Option<std::sync::Arc<Metrics>>,
 }
 
 impl MirrorServer {
@@ -149,7 +151,13 @@ impl MirrorServer {
             events: VecDeque::new(),
             transmits: VecDeque::new(),
             disconnects: VecDeque::new(),
+            metrics: None,
         }
+    }
+
+    /// Attaches the metric registry (message/batch counters).
+    pub fn set_metrics(&mut self, metrics: std::sync::Arc<Metrics>) {
+        self.metrics = Some(metrics);
     }
 
     pub fn config(&self) -> &ServerConfig {
@@ -269,11 +277,21 @@ impl MirrorServer {
             return;
         }
         let Ok((timestamp, messages)) = unbatch(data) else {
+            if let Some(m) = &self.metrics {
+                m.malformed_disconnects.inc();
+            }
             self.disconnect(conn);
             return;
         };
+        if let Some(m) = &self.metrics {
+            m.batches_in.inc();
+            m.messages_in.add(messages.len() as u64);
+        }
         for message in messages {
             if message.len() < 2 || !self.dispatch(conn, message, timestamp, now) {
+                if let Some(m) = &self.metrics {
+                    m.malformed_disconnects.inc();
+                }
                 self.disconnect(conn);
                 return;
             }
@@ -367,6 +385,9 @@ impl MirrorServer {
             }
         };
         batcher.add_message(packed, now);
+        if let Some(m) = &self.metrics {
+            m.messages_out.inc();
+        }
         true
     }
 
@@ -437,6 +458,9 @@ impl MirrorServer {
             let c = self.connections.get_mut(&conn).unwrap();
             for (channel, batcher) in &mut c.batchers {
                 while let Some(data) = batcher.take_batch() {
+                    if let Some(m) = &self.metrics {
+                        m.batches_out.inc();
+                    }
                     self.transmits.push_back(Transmit {
                         conn,
                         channel: *channel,

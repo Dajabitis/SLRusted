@@ -147,6 +147,16 @@ broadcast_ban_text = "%nick% has been banned from this server."
 broadcast_ban_duration = 5
 # Shown by the contact command (contact_email).
 contact_email = ""
+
+[metrics]
+# Collect per-frame timing histograms and counters (off by default; near-zero cost when off).
+# The console command `metrics` prints a summary; `metrics prometheus` dumps the export.
+enabled = false
+# Log a one-line performance summary every N seconds (0 disables the periodic line).
+report_interval = 0
+# Serve the Prometheus text exposition over HTTP on this loopback address (empty disables).
+# Only 127.0.0.1 / ::1 binds are accepted; nothing is sent anywhere by the server itself.
+prometheus_bind = ""
 "#;
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -372,6 +382,18 @@ pub struct Config {
     pub idle: Idle,
     pub warhead: Warhead,
     pub admin: Admin,
+    pub metrics: MetricsSettings,
+}
+
+/// Local performance measurement and metrics export. Off by default; no external telemetry.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct MetricsSettings {
+    pub enabled: bool,
+    /// Seconds between periodic performance log lines; 0 disables them.
+    pub report_interval: u32,
+    /// Loopback socket address for the Prometheus HTTP endpoint; empty disables it.
+    pub prometheus_bind: String,
 }
 
 /// Remote Admin data and command limits.
@@ -499,6 +521,19 @@ impl Config {
             .any(|v| !v.is_finite() || *v < 0.0)
         {
             return Err("respawning size percentages must be finite and nonnegative".into());
+        }
+        if !self.metrics.prometheus_bind.is_empty() {
+            let addr: SocketAddr = self
+                .metrics
+                .prometheus_bind
+                .parse()
+                .map_err(|_| "metrics.prometheus_bind must be a socket address".to_string())?;
+            if !addr.ip().is_loopback() {
+                return Err("metrics.prometheus_bind must be a loopback address".into());
+            }
+            if addr.port() == 0 {
+                return Err("metrics.prometheus_bind needs a nonzero port".into());
+            }
         }
         Ok(())
     }

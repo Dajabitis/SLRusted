@@ -78,6 +78,13 @@ impl NetDriver {
     /// One server frame: transport receive (early update), then the send tick (late update).
     /// Game events are left in [`MirrorServer::poll_event`].
     pub fn poll(&mut self, handler: &mut impl NetHandler) -> io::Result<()> {
+        self.poll_receive(handler)?;
+        self.poll_send(handler)
+    }
+
+    /// The receive half of [`Self::poll`]: transport, event translation and Mirror dispatch.
+    /// Split out so the caller can time the phases separately.
+    pub fn poll_receive(&mut self, handler: &mut impl NetHandler) -> io::Result<()> {
         self.udp.poll()?;
         let now = self.now();
         let events: Vec<Event> = std::iter::from_fn(|| self.udp.host.poll_event()).collect();
@@ -104,6 +111,12 @@ impl NetDriver {
                 Event::Receive { peer, data, .. } => self.mirror.on_data(conn_of(peer), &data, now),
             }
         }
+        Ok(())
+    }
+
+    /// The send half of [`Self::poll`]: the Mirror send tick and the transport flush.
+    pub fn poll_send(&mut self, handler: &mut impl NetHandler) -> io::Result<()> {
+        let now = self.now();
         self.mirror
             .broadcast(now, |conn| handler.entity_states(conn, now));
         self.pump();

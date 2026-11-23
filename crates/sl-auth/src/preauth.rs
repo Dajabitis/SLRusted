@@ -257,6 +257,8 @@ pub struct Preauth {
     pub central_key: Option<PublicKey>,
     /// `DelayConnections`: true until the round is ready, and during restarts.
     pub delay_connections: bool,
+    /// Optional metric registry (preauth outcome counters; no addresses are recorded).
+    pub metrics: Option<std::sync::Arc<sl_metrics::Metrics>>,
     /// Pending Central Server verification: (challenge, response).
     pub verification: Option<(String, String)>,
     challenges: HashMap<String, Challenge>,
@@ -288,6 +290,7 @@ impl Preauth {
             config,
             central_key,
             delay_connections: true,
+            metrics: None,
             verification: None,
             challenges: HashMap::new(),
             ip_rate_limit: HashSet::new(),
@@ -375,13 +378,27 @@ impl Preauth {
     ) -> Decision {
         let mut r = DataReader::new(data);
         // Any malformed read the game does with throwing getters ends in RejectForce(Error).
-        match self.process_inner(from, &mut r, pending_requests, now_unix, server) {
+        let decision = match self.process_inner(from, &mut r, pending_requests, now_unix, server) {
             Ok(decision) => decision,
             Err(Malformed) => {
                 self.count_rejection();
                 Decision::reject(RejectionReason::Error, true)
             }
+        };
+        if let Some(m) = &self.metrics {
+            match &decision {
+                Decision::Reject { data, .. } => {
+                    if data.first() == Some(&(RejectionReason::Challenge as u8)) {
+                        m.preauth_challenges.inc();
+                    } else {
+                        m.preauth_rejected.inc();
+                    }
+                }
+                Decision::Accept(_) => m.connections.inc(),
+                Decision::Ignore => {}
+            }
         }
+        decision
     }
 
     fn process_inner(

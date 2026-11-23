@@ -2417,6 +2417,11 @@ impl Session {
         self.fpc_from_client_id
     }
 
+    /// The server's copy of a player's movement sync state, for inspection and tests.
+    pub fn fpc_state(&self, conn: ConnectionId) -> Option<crate::fpc::FpcState> {
+        self.fpc.get(&conn).copied()
+    }
+
     /// `FpcFromClientMessage.ProcessMessage`: the player's own movement. With a motor the
     /// requested state and position wait for `update_movement`; the rotation applies now.
     pub fn on_fpc_from_client(&mut self, conn: ConnectionId, payload: &[u8]) -> bool {

@@ -22,6 +22,7 @@ sl-admin = { path = "../sl-admin" }
 sl-auth = { path = "../sl-auth" }
 sl-console = { path = "../sl-console" }
 sl-crypto = { path = "../sl-crypto" }
+sl-metrics = { path = "../sl-metrics" }
 unicode-general-category = { workspace = true }
 
 [dev-dependencies]

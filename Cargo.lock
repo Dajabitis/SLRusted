@@ -719,6 +719,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 name = "litenet"
 version = "0.1.0"
 dependencies = [
+ "sl-metrics",
  "socket2",
  "thiserror",
 ]
@@ -1351,6 +1352,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sl-crypto",
+ "sl-metrics",
  "thiserror",
  "ureq",
 ]
@@ -1409,6 +1411,7 @@ dependencies = [
  "sl-console",
  "sl-crypto",
  "sl-mapgen",
+ "sl-metrics",
  "sl-net",
  "sl-physics",
  "sl-proto",
@@ -1428,11 +1431,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sl-metrics"
+version = "0.1.0"
+
+[[package]]
 name = "sl-net"
 version = "0.1.0"
 dependencies = [
  "litenet",
  "mirror-proto",
+ "sl-metrics",
 ]
 
 [[package]]
@@ -1495,6 +1503,7 @@ dependencies = [
  "sl-crypto",
  "sl-game",
  "sl-mapgen",
+ "sl-metrics",
  "sl-net",
  "sl-physics",
  "sl-proto",

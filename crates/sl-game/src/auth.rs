@@ -126,6 +126,8 @@ pub struct Authentication {
     pub settings: AuthSettings,
     /// The Central Server's token key; without it every token fails verification.
     pub token_key: Option<PublicKey>,
+    /// Optional metric registry (authentication outcome counters; no ids are recorded).
+    pub metrics: Option<std::sync::Arc<sl_metrics::Metrics>>,
     players: HashMap<ConnectionId, PlayerAuth>,
     response_id: u16,
     encrypted_id: u16,
@@ -138,6 +140,7 @@ impl Authentication {
         Self {
             settings,
             token_key,
+            metrics: None,
             players: HashMap::new(),
             response_id: message_id(AUTHENTICATION_RESPONSE),
             encrypted_id: message_id(ENCRYPTED_MESSAGE),
@@ -486,6 +489,9 @@ impl Authentication {
                 );
             }
         }
+        if let Some(m) = &self.metrics {
+            m.auth_ok.inc();
+        }
         Some(Joined {
             conn,
             user_id: auth.user_id,
@@ -505,6 +511,9 @@ impl Authentication {
         reason: &str,
         now: f64,
     ) {
+        if let Some(m) = &self.metrics {
+            m.auth_failed.inc();
+        }
         self.console(
             server,
             conn,

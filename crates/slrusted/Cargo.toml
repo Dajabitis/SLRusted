@@ -23,3 +23,4 @@ sl-net = { path = "../sl-net" }
 sl-physics = { path = "../sl-physics" }
 sl-proto = { path = "../sl-proto" }
 sl-world = { path = "../sl-world" }
+sl-metrics = { path = "../sl-metrics" }

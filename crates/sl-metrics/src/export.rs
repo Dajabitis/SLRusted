@@ -1,0 +1,125 @@
+//! Prometheus text exposition (version 0.0.4) of a [`crate::Metrics`] registry.
+//!
+//! Every label value here is a compile-time constant (probe names); nothing player-,
+//! address- or key-derived ever reaches this output.
+
+use std::fmt::Write;
+
+use crate::{BUCKETS, Metrics, bucket_bound_ns};
+
+/// Renders the registry as Prometheus text. Histograms export cumulative `_bucket` counts
+/// with `le` in seconds, plus `_sum`/`_count`; counters and gauges export as-is.
+pub fn prometheus(m: &Metrics) -> String {
+    let mut out = String::new();
+    for (probe, snap) in m.histograms() {
+        let name = format!("slrusted_{}_seconds", probe.name());
+        let _ = writeln!(out, "# TYPE {name} histogram");
+        let mut cumulative = 0u64;
+        for (i, &n) in snap.buckets.iter().enumerate() {
+            cumulative += n;
+            let le = if i + 1 >= BUCKETS {
+                "+Inf".to_string()
+            } else {
+                format!("{:.9}", bucket_bound_ns(i) as f64 / 1e9)
+            };
+            let _ = writeln!(out, "{name}_bucket{{le=\"{le}\"}} {cumulative}");
+        }
+        let _ = writeln!(
+            out,
+            "{name}_sum {:.9}",
+            snap.mean_ns as f64 * snap.count as f64 / 1e9
+        );
+        let _ = writeln!(out, "{name}_count {}", snap.count);
+        let _ = writeln!(
+            out,
+            "# TYPE slrusted_{p}_max_seconds gauge\nslrusted_{p}_max_seconds {v:.9}",
+            p = probe.name(),
+            v = snap.max_ns as f64 / 1e9
+        );
+    }
+    let counters: [(&str, u64); 22] = [
+        ("slrusted_datagrams_received_total", m.datagrams_in.get()),
+        ("slrusted_datagrams_sent_total", m.datagrams_out.get()),
+        ("slrusted_bytes_received_total", m.bytes_in.get()),
+        ("slrusted_bytes_sent_total", m.bytes_out.get()),
+        ("slrusted_batches_received_total", m.batches_in.get()),
+        ("slrusted_batches_sent_total", m.batches_out.get()),
+        ("slrusted_messages_received_total", m.messages_in.get()),
+        ("slrusted_messages_sent_total", m.messages_out.get()),
+        (
+            "slrusted_malformed_disconnects_total",
+            m.malformed_disconnects.get(),
+        ),
+        (
+            "slrusted_fragments_dropped_total",
+            m.fragments_dropped.get(),
+        ),
+        (
+            "slrusted_fragment_timeouts_total",
+            m.fragment_timeouts.get(),
+        ),
+        ("slrusted_send_queue_drops_total", m.send_queue_drops.get()),
+        ("slrusted_preauth_rejected_total", m.preauth_rejected.get()),
+        (
+            "slrusted_preauth_challenges_total",
+            m.preauth_challenges.get(),
+        ),
+        ("slrusted_auth_failed_total", m.auth_failed.get()),
+        ("slrusted_auth_ok_total", m.auth_ok.get()),
+        ("slrusted_connections_total", m.connections.get()),
+        ("slrusted_disconnections_total", m.disconnections.get()),
+        ("slrusted_round_restarts_total", m.round_restarts.get()),
+        ("slrusted_rate_limited_total", m.rate_limited.get()),
+        ("slrusted_players", m.players.get()),
+        ("slrusted_net_objects", m.net_objects.get()),
+    ];
+    for (name, value) in counters {
+        let kind = if name.ends_with("_total") {
+            "counter"
+        } else {
+            "gauge"
+        };
+        let _ = writeln!(out, "# TYPE {name} {kind}\n{name} {value}");
+    }
+    let gauges: [(&str, u64); 6] = [
+        ("slrusted_physics_bodies", m.physics_bodies.get()),
+        (
+            "slrusted_send_queue_datagrams",
+            m.send_queue_datagrams.get(),
+        ),
+        ("slrusted_send_queue_bytes", m.send_queue_bytes.get()),
+        ("slrusted_pending_requests", m.pending_requests.get()),
+        ("slrusted_fragment_assemblies", m.fragment_assemblies.get()),
+        ("slrusted_resident_bytes", m.resident_bytes.get()),
+    ];
+    for (name, value) in gauges {
+        let _ = writeln!(out, "# TYPE {name} gauge\n{name} {value}");
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Probe;
+    use std::time::Duration;
+
+    #[test]
+    fn exposition_shape() {
+        let m = Metrics::default();
+        m.set_enabled(true);
+        m.record(Probe::Frame, Duration::from_micros(500));
+        m.connections.add(3);
+        m.players.set(2);
+        let text = prometheus(&m);
+        assert!(text.contains("# TYPE slrusted_frame_seconds histogram"));
+        assert!(text.contains("slrusted_frame_seconds_bucket{le=\"+Inf\"} 1"));
+        assert!(text.contains("slrusted_frame_seconds_count 1"));
+        assert!(text.contains("slrusted_connections_total 3"));
+        assert!(text.contains("slrusted_players 2"));
+        // No dynamic label values: every label is the constant `le`.
+        for line in text.lines().filter(|l| l.contains('{')) {
+            assert!(line.contains("{le=\""), "{line}");
+        }
+    }
+}

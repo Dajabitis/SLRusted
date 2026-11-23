@@ -5,6 +5,8 @@ use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use sl_metrics::Metrics;
+
 use crate::channel::{Channel, ChannelIo, Received};
 use crate::packet::{
     CHANNELED_HEADER_SIZE, DeliveryMethod, FRAGMENT_HEADER_SIZE, MAX_CONNECTION_NUMBER,
@@ -245,6 +247,7 @@ pub struct Host {
     requests: HashMap<SocketAddr, (i64, u8, i32)>,
     transmit: VecDeque<(SocketAddr, Vec<u8>)>,
     events: VecDeque<Event>,
+    metrics: Option<std::sync::Arc<Metrics>>,
 }
 
 impl Host {
@@ -260,12 +263,36 @@ impl Host {
             requests: HashMap::new(),
             transmit: VecDeque::new(),
             events: VecDeque::new(),
+            metrics: None,
         }
+    }
+
+    /// Attaches the metric registry (transport counters; off unless the registry is enabled).
+    pub fn set_metrics(&mut self, metrics: std::sync::Arc<Metrics>) {
+        self.metrics = Some(metrics);
+    }
+
+    /// Pending unanswered connection requests (`_requestsDict`).
+    pub fn pending_requests(&self) -> usize {
+        self.requests.len()
+    }
+
+    /// Datagrams queued for the socket, and their total size.
+    pub fn transmit_queue(&self) -> (usize, usize) {
+        (
+            self.transmit.len(),
+            self.transmit.iter().map(|(_, d)| d.len()).sum(),
+        )
     }
 
     /// Next datagram to send.
     pub fn poll_transmit(&mut self) -> Option<(SocketAddr, Vec<u8>)> {
-        self.transmit.pop_front()
+        let out = self.transmit.pop_front();
+        if let (Some(m), Some((_, data))) = (&self.metrics, &out) {
+            m.datagrams_out.inc();
+            m.bytes_out.add(data.len() as u64);
+        }
+        out
     }
 
     pub fn poll_event(&mut self) -> Option<Event> {
@@ -523,6 +550,10 @@ impl Host {
 
     /// Handles one received datagram.
     pub fn receive(&mut self, from: SocketAddr, data: &[u8], now: Instant) {
+        if let Some(m) = &self.metrics {
+            m.datagrams_in.inc();
+            m.bytes_in.add(data.len() as u64);
+        }
         if data.is_empty() || !verify(data) {
             return;
         }
