@@ -826,17 +826,52 @@ class Builder:
                 occ = rs.literal_occurrences(idx, short, tests=False)
                 mapped = bool(occ)
                 if occ:
-                    # referenced by name in role params (index looked up from data): logic when
-                    # a src file both names it and handles commands/updates.
                     for f, l in occ[:4]:
                         refs.append(_ref(f, l))
                     ev.serializer = True  # SubroutineMessage codec is generic
-                    logic_files = [f for f, _ in occ if "/tests/" not in f]
-                    for path in logic_files:
+                    # Logic path 1: the params struct names the class only via
+                    # index(".Class")/fields(".Class"); its fields (p.blink, params.snap...)
+                    # are then used in command/update code. Map class -> field and look for uses.
+                    field_map: dict[str, str] = {}
+                    for path in {f for f, _ in occ if "/tests/" not in f}:
                         fobj = next((x for x in idx.files if x.path == path), None)
-                        if fobj and ("on_command" in fobj.text or "fn update" in fobj.text):
+                        if fobj is None:
+                            continue
+                        for m in re.finditer(r"(\w+)\s*:\s*(?:index|fields)\(\s*\"([^\"]+)\"\s*\)", fobj.text):
+                            if m.group(2).endswith(short) or m.group(2).endswith("." + short.rsplit(".", 1)[-1]):
+                                field_map[path] = m.group(1)
+                    for path, field in field_map.items():
+                        fobj = next((x for x in idx.files if x.path == path), None)
+                        if fobj is None:
+                            continue
+                        uses = [
+                            line for line in fobj.text.splitlines()
+                            if re.search(rf"\b(?:p|params|self)\.{re.escape(field)}\b", line.split("//")[0])
+                            and not line.lstrip().startswith("//")
+                        ]
+                        # exclude the params construction itself (field: index(...))
+                        uses = [u for u in uses if "index(" not in u and "fields(" not in u]
+                        if uses:
                             ev.logic = True
                             break
+                    # Logic path 2: the class leaf appears in real code of a handling module.
+                    if not ev.logic:
+                        leaf = short.rsplit(".", 1)[-1]
+                        for path in {f for f, _ in occ if "/tests/" not in f}:
+                            fobj = next((x for x in idx.files if x.path == path), None)
+                            if fobj is None:
+                                continue
+                            handles = "on_command" in fobj.text or "fn update" in fobj.text
+                            used = any(
+                                leaf in line.split("//")[0] and not line.lstrip().startswith("//")
+                                and "index(" not in line and "fields(" not in line
+                                for line in fobj.text.splitlines()
+                            )
+                            if handles and used:
+                                ev.logic = True
+                                break
+                    if not ev.logic:
+                        e.limitations.append("subroutine named in role params but no command/update handling matched")
                 tests = rs.wire_test_hits(idx, [short])
                 ev.wire_test = bool(tests)
                 ev.unit_test = bool(rs.unit_test_hits(idx, short))

@@ -4,8 +4,8 @@
  "counts": {
   "total": 1822,
   "by_status": {
-   "IMPLEMENTED": 872,
-   "PARTIAL": 284,
+   "IMPLEMENTED": 869,
+   "PARTIAL": 287,
    "NOT_IMPLEMENTED": 666,
    "UNKNOWN": 0,
    "CLIENT_VERIFIED": 0
@@ -103,8 +103,8 @@
     "CLIENT_VERIFIED": 0
    },
    "subroutine": {
-    "IMPLEMENTED": 9,
-    "PARTIAL": 1,
+    "IMPLEMENTED": 6,
+    "PARTIAL": 4,
     "NOT_IMPLEMENTED": 66,
     "UNKNOWN": 0,
     "CLIENT_VERIFIED": 0
