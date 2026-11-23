@@ -1,0 +1,94 @@
+# SCP abilities implementation — 14.2.9
+
+What was ported, how it is wired, what is autotested and what remains. Companion to
+[scp-abilities-audit.md](scp-abilities-audit.md) (the per-ability original-vs-port table).
+
+Base: `origin/main` `152e9a8`. Branch `feat/scp-abilities`, worktree `D:\SLRusted-scp`.
+Every gameplay value was read from the decompiled 14.2.9 `Assembly-CSharp.dll` or the extracted
+`data/world/roles.json` / `identities.json` / `colliders.json`; none from memory.
+
+## Architecture
+
+Each role follows the SCP-173 pattern:
+
+- A pure module `crates/sl-game/src/scpNNN.rs`: `Params::from_roles` (reads the subroutine
+  `SyncIndex` = position in `roles.json` `subroutines` + 1, and the serialized prefab fields),
+  `Me`/`Target` input structs, an `Action` enum, and `on_command` / `update` returning
+  `Vec<Action>`. No network or session access — fully unit-testable.
+- A session integration `crates/sl-game/src/session/scpNNN.rs`: builds the inputs from the
+  session state, dispatches `SubroutineMessage` by role in `Session::on_subroutine`, runs the
+  actions (RPCs, damage, effects, teleports), and ticks the role in `update_with_doors`'s `tick`
+  block.
+- Role state spawns/resets in `change_role_inner` and is forgotten in `on_disconnected`.
+- Speeds feed `session/movement.rs`'s `update_motor`; movement locks use the `FpcMotor`
+  grace-period override path.
+
+All ability traffic is `PlayerRoles.Subroutines.SubroutineMessage` (SyncIndex byte + player id +
+role i8 + length-prefixed payload). Cooldowns serialize as f64 `NextUse` then f64 `InitialTime`.
+Malformed client input returns `Err(ReadError)` → the sender is disconnected.
+
+## Commits
+
+| Commit | Role | Scope |
+|---|---|---|
+| `53aef5a` | SCP-049 | attack (CardiacArrest), sense, Doctor's Call, resurrection, corpse indicators, ZombieRole spawn data, zombie shield gate; shared `vision.rs`; curve evaluator accepts WeightedMode.Both |
+| `9c7ecc8` | SCP-049-2 | claw attack, consume, bloodlust; `ModelHitboxes::overlap_sphere` + `sl_physics::data::sphere_overlaps_primitive` |
+| `c19970d` | SCP-096 | face detection, rage cycle, slap, charge, Try Not To Cry; extractor writes the Head point; `Scp096DamageHandler` |
+| `7d71d49` | SCP-173 | tantrum + Stained effect, hazard object, explosion/tesla destruction, stained-kill reward |
+| `c15752d` | SCP-106 | attack/Corroding/pocket capture, stalk, sinkhole, Hunter's Atlas, vigor stat, HS gate, speeds; pocket dimension wired (`pd_exit_count`); extractor writes stalk speed + door passability |
+| `bd61b09` | SCP-939 | claw, focus, lunge, amnestic cloud, damaged effect; `Scp939DamageHandler`, AmnesiaVision effect; extractor inlines the cloud instance balance |
+
+## Tests
+
+Unit tests live in each module; integration tests in `crates/sl-game/tests/scpNNN.rs` (they skip
+when `data/` is missing). Counts:
+
+| Role | Unit | Integration |
+|---|---|---|
+| SCP-049 | 12 | 9 |
+| SCP-049-2 | 6 | 7 |
+| SCP-096 | 6 | 7 |
+| SCP-173 (tantrum) | — | 4 |
+| SCP-106 | 8 | 6 |
+| SCP-939 | 6 | 5 |
+
+`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+`cargo test --workspace --no-fail-fast` and `cargo build --release -p slrusted` all pass.
+
+## Data regeneration
+
+The extractors were extended; `data/world` must be regenerated with the current scripts:
+
+- `roles.json`: SCP-096 Head point (`_head_point`), SCP-106 `_stalkSpeed`, SCP-939 cloud instance
+  balance inlined into `Scp939AmnesticCloudAbility`.
+- `identities.json`: `IScp106PassableDoor` flags (`scp106_passable`, `scp106_restrict_locked`).
+
+```
+python -I tools/asset-extract/extract.py "<SCPSL_Data>" data/world roles
+python -I tools/asset-extract/extract.py "<SCPSL_Data>" data/world identities
+```
+
+`data/schema/schema.json` was regenerated with `tools/schema-extract` (14.2.9). `data/` is
+git-ignored and never committed.
+
+## Not ported (honest gaps)
+
+- **SCP-079** — whole role (cameras, energy, tiers, facility control, recontainer). Not a
+  supported role yet. Large multi-subsystem; left whole, not stubbed.
+- **SCP-3114** — whole role (identity, disguise, fake model, strangle, dance, slap,
+  ragdoll-to-bones). Holiday-only spawn; disguise tightly coupled to model/inventory. Left whole.
+- **SCP-939 mimicry** (voice recorder/transmitter/environmental) and **ripples** — the Mimicry
+  voice channel and privacy flags are stored, but recording/playback and the ripple triggers are
+  not ported.
+- **SCP-096 pry gate** (`Scp096PrygateAbility`).
+- **SCP-049 / SCP-049-2 / SCP-096 / SCP-106 / SCP-939 chase themes** — client-side music, no
+  server state.
+- **SCP-049-2 growl** — the 14.2.9 prefab's `_sounds` array is empty, so the original never sends
+  it; deliberately not ported.
+- **SCP-173 hitbox precision** — upright capsule approximation; per-bone hitboxes not ported.
+- **SCP-106 pocket item manager** — modeled (`pocket_dimension.rs`) but not wired to spawned
+  pickups.
+- **Seasonal** (SCP-1507/956/2536) — not normal-round roles.
+
+No role here is client-verified; the owner tests with the game client. See the manual checklist
+in the final report.
