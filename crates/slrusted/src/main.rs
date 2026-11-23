@@ -657,10 +657,17 @@ fn apply_config_reload(
     };
     // QueryServer.ReloadConfig: the running server keeps its listeners and password (a
     // change of those needs a restart); permissions, limits and timeouts apply live.
+    // Enabling the query server from a reload starts it (the game reads enable_query at
+    // startup only; starting it here is SLRusted's hot-reload extension).
     if candidate.settings.query != game_settings.settings.query {
         let old = &game_settings.settings.query;
         let new = &candidate.settings.query;
-        if old.enabled != new.enabled
+        if query_server.is_none() && new.enabled {
+            *query_server = start_query_server(config.network.port, new);
+            if let Some(query) = query_server {
+                console.logger().add_output(query.console_output());
+            }
+        } else if old.enabled != new.enabled
             || old.administrator_password != new.administrator_password
             || old.bind_ip1 != new.bind_ip1
             || old.bind_ip2 != new.bind_ip2
@@ -1783,8 +1790,15 @@ fn run() -> Result<(), Box<dyn Error>> {
                 config_folder.as_deref(),
                 validate_configs,
             ) {
-                Ok(candidate) => {
+                Ok(mut candidate) => {
                     report_config_diagnostics(&candidate.settings);
+                    // The official -port/-appdatapath stay in force across reloads.
+                    if let Some(port) = server_args.port {
+                        candidate.settings.config.network.port = port;
+                    }
+                    if let Some(path) = &server_args.app_data_path {
+                        candidate.settings.config.admin.app_folder = PathBuf::from(path);
+                    }
                     pending_reload = Some(candidate);
                 }
                 Err(e) => log_color(
