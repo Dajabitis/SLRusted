@@ -431,7 +431,9 @@ PhysX для Class-D в 13 сценариях. Release-сборка, Clippy с `
 
 Прогон 23.11.2026 после серверной инфраструктуры (агент #10, `feat/server-ops`):
 `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` и
-`cargo build --release -p slrusted` прошли. Новые проверки: конфиги (дефолты оригинала,
+`cargo build --release -p slrusted` прошли. Полный `cargo test --workspace --no-fail-fast`:
+32 набора, 469 исполненных тестов без ошибок, один live-тест Central Server остался
+`ignored`. Новые проверки: конфиги (дефолты оригинала,
 приоритет источников, невалидные/неизвестные ключи, sharing, атомарный reload с откатом,
 разделение live/restart-required, debounce), Query (несколько клиентов, permissions,
 неверный пароль, oversized/timeout, bounded-очередь), переводы (кириллица/BOM,
