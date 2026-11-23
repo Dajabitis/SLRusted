@@ -4309,7 +4309,7 @@ impl Session {
                     .world_yaw(f.position.waypoint, f.rot_h as f32 / 65535.0 * 360.0)
             }),
             velocity: kill
-                .scp939_velocity(state.position)
+                .scp939_velocity(state.position, &self.waypoints)
                 .unwrap_or_else(|| self.velocity(victim)),
         };
         if leave_drops

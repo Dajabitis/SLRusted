@@ -9,6 +9,7 @@
 //! Mimicry (the voice recorder/transmitter) and the ripple triggers are not ported.
 
 use mirror_proto::{NetworkReader, NetworkWriter, ReadError};
+use rand::Rng;
 use sl_mapgen::data::AnimationCurveData;
 use sl_net::ConnectionId;
 
@@ -242,12 +243,13 @@ pub enum Action {
         payload: Vec<u8>,
         to: Recipients,
     },
-    /// `DealDamage(Scp939DamageHandler)`.
+    /// `DealDamage(Scp939DamageHandler)`. `hit_position` is the lunge's claimed owner position
+    /// (`_hitPos`, serialized as a `RelativePosition` for `LungeSecondary`).
     Damage {
         target: ConnectionId,
         damage: f32,
         damage_type: u8,
-        hit_position: Vec3,
+        hit_position: RelativePosition,
     },
     DamageDestructible {
         net_id: u32,
@@ -418,6 +420,20 @@ impl Scp939 {
         self.rpc(p.focus, w.into_bytes())
     }
 
+    /// `Scp939FocusAbility.ServerWriteRpc` with the real `_relativeWaypoint` (the session knows
+    /// the owner's position; the module's `focus_rpc` writes 0 for the unit tests).
+    pub fn focus_rpc_payload(&self, waypoint: u8) -> Vec<u8> {
+        let mut w = NetworkWriter::new();
+        let mut num =
+            (self.focus_frozen_rot * FOCUS_ANGLE_SYNC_ACCURACY).round_ties_even() as i32 + 1;
+        if !self.focus_target {
+            num *= -1;
+        }
+        w.write_i16(num as i16);
+        w.write_u8(waypoint);
+        w.into_bytes()
+    }
+
     fn lunge_rpc(&self, p: &Scp939Params) -> Action {
         let mut w = NetworkWriter::new();
         w.write_u8(self.lunge_state);
@@ -468,9 +484,7 @@ impl Scp939 {
         }
         self.claw_triggered = false;
         let claimed = ctx.waypoints.world(&position);
-        // LowPrecisionQuaternion: 4 x i8 / 127.
-        let q = [r.read_i8()?, r.read_i8()?, r.read_i8()?, r.read_i8()?].map(|c| c as f32 / 127.0);
-        let rotation = crate::geometry::normalize_quaternion(q);
+        let rotation = crate::geometry::read_low_precision_quaternion(r)?;
         let forward = normalized(rotate(rotation, [0.0, 0.0, 1.0]));
         let mut claims: Vec<(i32, Vec3)> = Vec::new();
         while r.remaining() > 0 {
@@ -538,7 +552,7 @@ impl Scp939 {
                     target: t.conn,
                     damage,
                     damage_type: scp939_damage::CLAW,
-                    hit_position: me.position,
+                    hit_position: position,
                 });
                 self.claw_result |= attack_result::ATTACKED_PLAYER;
             }
@@ -615,7 +629,7 @@ impl Scp939 {
                 target: target.conn,
                 damage: LUNGE_DAMAGE,
                 damage_type: scp939_damage::LUNGE_TARGET,
-                hit_position: me.position,
+                hit_position: position,
             });
             hit = true;
             hitmarker = 1.0;
@@ -639,7 +653,7 @@ impl Scp939 {
                 target: t.conn,
                 damage: LUNGE_SECONDARY_DAMAGE,
                 damage_type: scp939_damage::LUNGE_SECONDARY,
-                hit_position: me.position,
+                hit_position: position,
             });
             hit = true;
             hitmarker = hitmarker.max(0.6);
@@ -824,7 +838,9 @@ impl Scp939 {
         }
     }
 
-    /// `Scp939DamagedEffect.OnDamaged`: the damaged RPC when the conditions hold.
+    /// `Scp939DamagedEffect.CheckDamagedConditions`: the shield matches the curve at the
+    /// pre-damage health, or it broke, or the high-damage total. `me.health`/`me.hume_shield`
+    /// are the values BEFORE the damage (the session calls this before committing the stats).
     #[allow(clippy::too_many_arguments)]
     pub fn on_damaged(
         &mut self,
@@ -834,23 +850,33 @@ impl Scp939 {
         health_dealt: f32,
         hume_dealt: f32,
         me: &Me,
+        shield_over_health: Option<&AnimationCurveData>,
         out: &mut Vec<Action>,
     ) {
-        if me.health <= 0.0 {
+        // _hpStat.CurValue <= 0 after the damage: the effect does not fire on death.
+        if me.health - health_dealt <= 0.0 {
             return;
         }
         self.damaged_total += total_damage;
         if now - self.damaged_last < DAMAGED_ABSOLUTE_COOLDOWN {
             return;
         }
-        // CheckDamagedConditions: the shield matches the curve, or it broke, or high damage.
-        let shield_broke = hume_dealt > 0.0 && me.hume_shield == 0.0;
+        // CheckDamagedConditions: Mathf.Approximately(HsCurrent + AbsorbedHumeDamage,
+        // ShieldOverHealth.Evaluate(CurValue + DealtHealthDamage)).
+        let curve_match = shield_over_health
+            .and_then(|data| sl_mapgen::curve::AnimationCurve::new(data).ok())
+            .is_some_and(|curve| {
+                let a = me.hume_shield + hume_dealt;
+                let b = curve.evaluate(me.health + health_dealt);
+                (a - b).abs() < f32::EPSILON.max((a.abs().max(b.abs())) * 1e-6)
+            });
+        let shield_broke = hume_dealt > 0.0 && me.hume_shield - hume_dealt <= 0.0;
         let high = now - self.damaged_last > DAMAGED_HIGH_COOLDOWN
             && self.damaged_total >= DAMAGED_HIGH_THRESHOLD;
-        let _ = health_dealt;
-        if shield_broke || high {
+        if curve_match || shield_broke || high {
             let mut w = NetworkWriter::new();
-            w.write_u8(rand::random::<u8>());
+            // Random.Range(0, 255): 0..254 inclusive.
+            w.write_u8(rand::thread_rng().gen_range(0..255));
             out.push(self.rpc(p.damaged, w.into_bytes()));
             self.damaged_last = now;
         }
@@ -1198,5 +1224,71 @@ mod tests {
             .unwrap();
         assert!(s.cloud.is_none());
         assert!(out.contains(&Action::DestroyCloud));
+    }
+
+    #[test]
+    fn damaged_effect_fires_when_the_shield_matches_the_curve() {
+        // CheckDamagedConditions: HsCurrent + AbsorbedHumeDamage ==
+        // ShieldOverHealth.Evaluate(CurValue + DealtHealthDamage). A shield-only hit at full
+        // health satisfies it (500 + 40 == curve(2500 + 0) == 540).
+        let p = params();
+        let mut s = Scp939::spawn(0.0);
+        let curve = curve(vec![(0.0, 0.0), (2500.0, 540.0)]);
+        let mut out = Vec::new();
+        s.on_damaged(&p, 4.0, 40.0, 0.0, 40.0, &me(), Some(&curve), &mut out);
+        assert!(
+            out.iter().any(|a| matches!(a, Action::Rpc { index: 5, payload, .. } if payload.len() == 1 && payload[0] < 255)),
+            "the damaged RPC fires on the curve match"
+        );
+    }
+
+    #[test]
+    fn damaged_effect_stays_silent_when_the_shield_is_off_curve() {
+        // The shield (500) does not match the curve at the pre-damage health (curve(2500) = 400),
+        // it did not break, and the total is below the threshold: no RPC.
+        let p = params();
+        let mut s = Scp939::spawn(0.0);
+        let curve = curve(vec![(0.0, 0.0), (2500.0, 400.0)]);
+        let mut out = Vec::new();
+        s.on_damaged(&p, 4.0, 40.0, 0.0, 40.0, &me(), Some(&curve), &mut out);
+        assert!(
+            !out.iter()
+                .any(|a| matches!(a, Action::Rpc { index: 5, .. })),
+            "no RPC when none of the conditions hold"
+        );
+    }
+
+    #[test]
+    fn damaged_effect_fires_when_the_shield_breaks() {
+        let p = params();
+        let mut s = Scp939::spawn(0.0);
+        let mut me = me();
+        me.hume_shield = 30.0;
+        let curve = curve(vec![(0.0, 0.0), (2500.0, 400.0)]);
+        let mut out = Vec::new();
+        // 40 damage: 30 absorbed by the shield (it breaks), 10 to health.
+        s.on_damaged(&p, 4.0, 40.0, 10.0, 30.0, &me, Some(&curve), &mut out);
+        assert!(
+            out.iter()
+                .any(|a| matches!(a, Action::Rpc { index: 5, .. })),
+            "the RPC fires when the shield breaks"
+        );
+    }
+
+    #[test]
+    fn damaged_effect_does_not_fire_on_lethal_damage() {
+        let p = params();
+        let mut s = Scp939::spawn(0.0);
+        let mut me = me();
+        me.health = 30.0;
+        me.hume_shield = 0.0;
+        let curve = curve(vec![(0.0, 0.0), (30.0, 0.0)]);
+        let mut out = Vec::new();
+        s.on_damaged(&p, 4.0, 40.0, 30.0, 0.0, &me, Some(&curve), &mut out);
+        assert!(
+            !out.iter()
+                .any(|a| matches!(a, Action::Rpc { index: 5, .. })),
+            "no RPC when the damage kills (_hpStat.CurValue <= 0)"
+        );
     }
 }

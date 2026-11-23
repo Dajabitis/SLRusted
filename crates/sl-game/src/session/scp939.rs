@@ -11,6 +11,7 @@ use crate::effects::Effect;
 use crate::geometry::{Vec3, add, normalized, rotate, scale, sqr_distance};
 use crate::objects::instantiate;
 use crate::players::Players;
+use crate::roles::role;
 use crate::scp173::TARGET_BACKTRACKING;
 use crate::scp939::{self, Action, Collisions, Context, Destructible, Me, Target};
 use crate::subroutines::SubroutineMessage;
@@ -175,6 +176,16 @@ impl Session {
             };
             let mut out = Vec::new();
             s.update(&p, &self.scp939_context(now), &me, &targets, dt, &mut out);
+            // Scp939FocusAbility.ServerWriteRpc writes the owner's current waypoint; the
+            // module's placeholder 0 would desync the client's frozen rotation.
+            let waypoint = self.waypoints.relative(me.position).waypoint;
+            for a in &mut out {
+                if let Action::Rpc { index, payload, .. } = a
+                    && *index == p.focus
+                {
+                    *payload = s.focus_rpc_payload(waypoint);
+                }
+            }
             self.scp939.insert(conn, s);
             self.sync_scp939_cloud(conn, world);
             for a in out {
@@ -360,6 +371,8 @@ impl Session {
         let Some(mut s) = self.scp939.remove(&victim) else {
             return;
         };
+        let shield = self.spawnpoints.shield(role::SCP_939);
+        let curve = shield.and_then(|s| s.curve.as_ref());
         let mut out = Vec::new();
         s.on_damaged(
             &p,
@@ -368,6 +381,7 @@ impl Session {
             health_dealt,
             hume_dealt,
             &me,
+            curve,
             &mut out,
         );
         self.scp939.insert(victim, s);
@@ -417,14 +431,7 @@ fn claw_sphere(
     if position.waypoint == 0 {
         return None;
     }
-    let q = [
-        r.read_i8().ok()?,
-        r.read_i8().ok()?,
-        r.read_i8().ok()?,
-        r.read_i8().ok()?,
-    ]
-    .map(|c| c as f32 / 127.0);
-    let rotation = crate::geometry::normalize_quaternion(q);
+    let rotation = crate::geometry::read_low_precision_quaternion(&mut r).ok()?;
     let forward = normalized(rotate(rotation, [0.0, 0.0, 1.0]));
     let claimed = waypoints.world(&position);
     let owner_position = me.recent.closest_point(claimed);

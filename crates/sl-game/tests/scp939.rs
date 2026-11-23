@@ -368,3 +368,77 @@ fn changing_the_role_resets_scp939() {
     let rpcs = f.rpcs(1, f.params.focus, 3.0);
     assert!(rpcs.is_empty());
 }
+
+#[test]
+fn damaged_effect_fires_on_a_shield_only_hit() {
+    let Some(mut f) = fixture() else { return };
+    place(&mut f.session, 1, 0.0, 0);
+    place(&mut f.session, 2, 5.0, 0);
+    f.update(1.0);
+    // The SCP-939 starts with a full hume shield. A 40-damage hit is absorbed entirely by the
+    // shield; the pre-damage shield matches ShieldOverHealth at full health, so the damaged
+    // effect fires (Scp939DamagedEffect.CheckDamagedConditions).
+    let before = f.session.health(1).unwrap();
+    assert!(before.hume_shield > 0.0, "the shield starts full");
+    let attacker = sl_game::damage::Attacker {
+        net_id: f.players.get(2).unwrap().net_id,
+        player_id: f.players.get(2).unwrap().player_id,
+        nickname: "Victim".into(),
+        role: role::CLASS_D,
+    };
+    let handler = sl_game::damage::DamageHandler::scp939(
+        attacker,
+        40.0,
+        sl_game::damage::scp939_damage::CLAW,
+        sl_game::waypoints::RelativePosition::NONE,
+    );
+    f.session.deal_damage(
+        1,
+        handler,
+        Some(2),
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        4.0,
+    );
+    let after = f.session.health(1).unwrap();
+    assert!(
+        (after.health - before.health).abs() < 1e-3,
+        "the shield absorbed the hit"
+    );
+    assert!(after.hume_shield < before.hume_shield);
+    let rpcs = f.rpcs(1, f.params.damaged, 4.0);
+    assert_eq!(rpcs.len(), 1, "the damaged RPC fires");
+    assert_eq!(rpcs[0].len(), 1);
+    assert!(rpcs[0][0] < 255, "Random.Range(0, 255)");
+}
+
+#[test]
+fn focus_rpc_carries_the_owners_waypoint() {
+    let Some(mut f) = fixture() else { return };
+    place(&mut f.session, 1, 0.0, 0);
+    place(&mut f.session, 2, 5.0, 0);
+    f.update(1.0);
+    // Hold the focus key so the focus RPC reports a target.
+    let mut hold = NetworkWriter::new();
+    hold.write_bool(true);
+    f.command(1, f.params.focus_key, hold.as_bytes(), 1.1);
+    let mut now = 1.1;
+    let mut saw_focus = false;
+    for _ in 0..30 {
+        now += 0.1;
+        f.update(now);
+        for payload in f.rpcs(1, f.params.focus, now) {
+            let mut r = NetworkReader::new(&payload);
+            let num = r.read_i16().unwrap();
+            let waypoint = r.read_u8().unwrap();
+            if num > 0 {
+                // The waypoint must be the owner's real one (32 for the first net-id waypoint),
+                // not the placeholder 0 that would desync the client's frozen rotation.
+                assert_eq!(waypoint, 32, "the focus RPC carries the owner's waypoint");
+                saw_focus = true;
+            }
+        }
+    }
+    assert!(saw_focus, "the focus reached a target state");
+}
