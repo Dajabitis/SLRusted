@@ -438,8 +438,10 @@ PhysX для Class-D в 13 сценариях. Release-сборка, Clippy с `
 плейсхолдеры, fallback, установленные файлы 14.2.9), badge/authenticator-парсеры,
 ServerLogs (отказ записи, повтор, переполнение), интеграционные `server_ops` (hot reload
 во время активного раунда через UDP, исполнение Query-команд и permissions через бинарник).
-Локальный `data/world/colliders.json` обновлён из основной копии (primitive_meshes для
-admin-toys-тестов); игровые данные не коммитятся.
+Найдена и исправлена регрессия: при пустом `slrusted.toml` игровой overlay затирал флаги
+командной строки (`--bind`/`--offline`/`--seed`); теперь overrides применяются поверх
+overlay, smoke-набор снова проходит. Локальный `data/world/colliders.json` обновлён из
+основной копии (primitive_meshes для admin-toys-тестов); игровые данные не коммитятся.
 
 ## Рекомендуемый порядок следующих работ
 
