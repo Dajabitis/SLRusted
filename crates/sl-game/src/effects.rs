@@ -344,7 +344,12 @@ impl Effects {
             return;
         }
         let expires = self.expires.entry((conn, effect)).or_insert(now);
+        let was_off = *expires <= now;
         *expires = expires.max(now) + f64::from(duration);
+        if was_off {
+            // TickingEffectBase.Enabled: a fresh enable restarts the tick timer.
+            self.restart_ticks(conn, effect, now, players);
+        }
         if effect == Effect::Bleeding {
             self.bleed_damage.insert(conn, BLEED_MAX_DAMAGE);
         }
