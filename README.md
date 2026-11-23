@@ -455,7 +455,7 @@ Under LocalAdmin the server talks the TcpConsole protocol (`-console<port>`, `-p
 
 Not yet: effects, destroying and
 repairing doors, lockdown, elevators, `raconfig`, dummies, and SCP-079 control of toy cameras,
-`enkey`, `rcon`, `wave list/set/pause/debug` and
+`rcon`, `wave list/set/pause/debug` and
 forced wave spawns, the Query server (protocol in `sl-console`, not wired to commands), global
 badges and bans, config sharing, and the game's `config_gameplay.txt` (settings are in
 `slrusted.toml`).

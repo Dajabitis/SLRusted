@@ -107,6 +107,9 @@ pub struct ServerInfo {
     /// `ServerStatic.ShutdownRedirectPort`.
     pub redirect_port: u16,
     pub bans: BanSettings,
+    /// `EncryptedChannelManager.CryptographyDebug` (`enable_crypto_debug`): the `enkey`
+    /// command is disabled unless this is set.
+    pub crypto_debug: bool,
 }
 
 /// The gameplay config keys `BanCommand` and `BanPlayer` read.
@@ -167,6 +170,7 @@ impl Default for ServerInfo {
             next_round: NextRoundAction::DoNothing,
             redirect_port: 0,
             bans: BanSettings::default(),
+            crypto_debug: false,
         }
     }
 }

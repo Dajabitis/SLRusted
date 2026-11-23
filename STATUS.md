@@ -368,7 +368,8 @@ Remote Admin работает: панель клиента открываетс�
 - [x] `disarm` (`da`) / `release` (`free`): административный захват с disarmer 0 (без проверок дистанции/оружия, до release или смены роли), выброс всех предметов и патронов, список `DisarmedPlayersListMessage` сразу.
 - [x] `giveloadout` (`sendloadout`/`giveinventory`/`grantloadout`): лоадаут 10 определённых ролей, флаг RoleSpawnFlags (AssignInventory сбрасывает инвентарь), только после старта раунда, право GivingItems.
 - [x] `customkeycard` (`ckeycard`): кастомные ключ-карты (4 типа), детали парсятся в порядке префаба, цвета по имени/hex (`Misc.TryParseColor`), ошибки на имени детали, синхронизация `KeycardDetailSynchronizer`.
-- [ ] Остальные RA-команды: эффекты, destroy/repair/lockdown дверей, лифты, raconfig, intercom text/mute, dummies, `enkey`, `rcon`, `executeas`-смежные и т.д. Аудит всех команд 14.2.9 — `docs/remote-admin-audit.md`.
+- [x] `enkey` (скрытая): ключи шифрования игроков, четыре права, выключена без `authentication.enable_crypto_debug` (по умолчанию false, как `enable_crypto_debug`).
+- [ ] Остальные RA-команды: эффекты, destroy/repair/lockdown дверей, лифты, raconfig, intercom text/mute, dummies, `rcon`, `executeas`-смежные и т.д. Аудит всех команд 14.2.9 — `docs/remote-admin-audit.md`.
 - [ ] Полная интеграция глобальных банов, глобальных бейджей и остальных Central Server флагов.
 - [ ] Регистрация, heartbeat, verification и прочие требуемые клиентские вызовы настоящего Central Server.
 - [ ] Query server: протокол готов в `sl-console`, но к выполнению команд не подключён.

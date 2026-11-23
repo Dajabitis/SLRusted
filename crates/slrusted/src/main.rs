@@ -970,6 +970,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         ip: config.network.bind.to_string(),
         config_seed: config.world.seed,
         contact_email: config.admin.contact_email.clone(),
+        crypto_debug: config.authentication.enable_crypto_debug,
         bans: admin::BanSettings {
             ip_banning: config.admin.ip_banning,
             broadcast_kicks: config.admin.broadcast_kicks,

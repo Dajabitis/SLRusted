@@ -51,6 +51,16 @@ pub fn commands() -> Vec<Entry> {
             .usage(&["%player%", "KeycardType"]),
         ),
         Entry::new(
+            "KeyCommand",
+            CommandDef::new(
+                "enkey",
+                "Displays an encryption key of a selected player(s).",
+                enkey,
+            )
+            .hidden()
+            .usage(&["%player%"]),
+        ),
+        Entry::new(
             "AddCandyCommand",
             CommandDef::new("addcandy", "Adds specific candies to player(s) bags.", add_candy)
                 .aliases(&["candy", "trickortreat"])
@@ -847,6 +857,51 @@ fn custom_keycard(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
             format!("Failed to execute the command! Failures: {failures}\nLast error log:\n{last}"),
         )
     }
+}
+
+/// `KeyCommand` (`enkey`, hidden): the players' AES keys, only with `enable_crypto_debug`.
+fn enkey(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    for perm in [
+        perm::SERVER_CONSOLE_COMMANDS,
+        perm::PERMISSIONS_MANAGEMENT,
+        perm::PLAYER_SENSITIVE_DATA_ACCESS,
+        perm::SERVER_CONFIGS,
+    ] {
+        if let Err(e) = ctx.check_permission(sender, perm) {
+            return (false, e);
+        }
+    }
+    if !ctx.info.crypto_debug {
+        return (
+            false,
+            "This command is disabled on this server!\nDO NOT ENABLE IT if you don't know what you are doing!\nEnabling this command is a SECURITY RISK. This is meant only for debugging purposes!"
+                .to_owned(),
+        );
+    }
+    let (players, _) = self_or_targets(ctx, args, sender);
+    if players.is_empty() {
+        return (false, "No players specified!".to_owned());
+    }
+    let mut response = String::from("Encryption keys:\n");
+    for target in players {
+        let text = format!(
+            "{} displayed encryption key of {}. THIS SHOULD NOT HAPPEN IF IT'S NOT A TEST! THIS IS A SECURITY RISK!",
+            ctx.log_name(sender),
+            ctx.logged_name(target)
+        );
+        game_changing(ctx, &text);
+        // BitConverter.ToString: uppercase hex bytes joined with '-'.
+        let key = match ctx.auth.encryption_key(target) {
+            Some(key) => key
+                .iter()
+                .map(|b| format!("{b:02X}"))
+                .collect::<Vec<_>>()
+                .join("-"),
+            None => "(null)".to_owned(),
+        };
+        response.push_str(&format!("{}: {key}\n", ctx.logged_name(target)));
+    }
+    (true, response)
 }
 
 /// `AddCandyCommand`, with the release build's normal candy kinds.
