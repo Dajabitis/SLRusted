@@ -3779,8 +3779,29 @@ impl Session {
                 ..Default::default()
             };
             self.fpc.insert(conn, fpc);
-            self.motors
-                .insert(conn, movement::Motor::new(r, &self.config.stamina, now));
+            let mut motor = movement::Motor::new(r, &self.config.stamina, now);
+            // The spawn point rests on the floor: start grounded instead of free-falling.
+            if let Some(physics) = self.physics.as_ref()
+                && let Some(stats) = self.spawnpoints.stats(r as i32)
+                && let Some(mask) = physics
+                    .layers
+                    .index("Player")
+                    .map(|l| physics.layers.colliding_with(l))
+            {
+                let half = (stats.height / 2.0 - stats.radius).max(0.0);
+                let origin = [
+                    state.position[0],
+                    state.position[1] - half + stats.step_offset,
+                    state.position[2],
+                ];
+                let reach = stats.step_offset + stats.skin_width + 0.1;
+                let solid = sl_physics::Filter::solid(mask);
+                let grounded = physics
+                    .sphere_cast(origin, stats.radius, [0.0, -1.0, 0.0], reach, solid)
+                    .is_some();
+                motor.probe_ground(grounded);
+            }
+            self.motors.insert(conn, motor);
         } else {
             self.fpc.remove(&conn);
             self.motors.remove(&conn);

@@ -2,6 +2,7 @@
 //! stalk submerges and drains vigor, the vigor stat syncs, and the pocket decay kills a captive.
 //! Needs the extracted data (skipped otherwise).
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -441,6 +442,177 @@ fn changing_the_role_resets_scp106() {
     // No SCP-106 RPCs after the role change.
     let rpcs = f.rpcs(1, f.params.sinkhole, 3.0);
     assert!(rpcs.is_empty());
+}
+
+#[test]
+fn scp106_spawn_position_survives_the_relative_encoding() {
+    let Some(mut f) = fixture() else { return };
+    // The role sync carries the spawn as a RelativePosition; FpcStandardRoleBase.ReadSpawnData
+    // ignores waypoint 0 entirely, and a clamped (out of range) offset lands in the void.
+    // Build the waypoints the way the server does, from the map's NetIdWaypoint objects.
+    let anchors: Vec<(u32, [f32; 3])> = match fixture_waypoint_anchors() {
+        Some(a) => a,
+        None => return,
+    };
+    assert!(!anchors.is_empty(), "the map spawns NetIdWaypoint objects");
+    f.session.waypoints = Waypoints::from_net_ids(anchors);
+    f.session.set_role(
+        1,
+        role::SCP_106,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.0,
+        &mut f.rng,
+    );
+    let position = f.session.role(1).unwrap().position;
+    let relative = f.session.waypoints.relative(position);
+    assert_ne!(
+        relative.waypoint, 0,
+        "SCP-106 spawned at {position:?}, which has no waypoint: the client ignores the spawn data"
+    );
+    assert!(
+        !relative.out_of_range,
+        "the spawn offset from waypoint {} is out of i16 range: {relative:?}",
+        relative.waypoint
+    );
+    // The client reconstructs the position it was sent, to within the 1/256 m accuracy.
+    let back = f.session.waypoints.world(&relative);
+    let error = crate::dist(&back, position);
+    assert!(
+        error < 0.02,
+        "the relative encoding moved the spawn by {error} m: {position:?} -> {back:?}"
+    );
+}
+
+/// The map objects that carry a `NetIdWaypoint`, as `main.rs` collects them.
+fn fixture_waypoint_anchors() -> Option<Vec<(u32, [f32; 3])>> {
+    use sl_game::map::map_objects;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).ok()?);
+    let templates = sl_proto::Templates::load(&schema, &root.join("world/identities.json")).ok()?;
+    let facility = MapGenerator::new(&MapGenData::load(root.join("world/mapgen.json")).ok()?)
+        .ok()?
+        .generate(12345);
+    let (objects, _) = map_objects(&facility, &templates);
+    Some(
+        objects
+            .iter()
+            .filter(|o| o.template.net_id_waypoint)
+            .enumerate()
+            .map(|(i, o)| (i as u32 + 1, o.world_position))
+            .collect(),
+    )
+}
+
+fn dist(a: &[f32; 3], b: [f32; 3]) -> f32 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+#[test]
+fn scp106_spawn_waypoint_table_is_not_saturated() {
+    let Some(anchors) = fixture_waypoint_anchors() else {
+        return;
+    };
+    // NetIdWaypoint ids start at 32 and the table holds 255 entries, so at most 223 anchors
+    // survive. Extra ones are dropped silently, and a spawn far from the survivors can clamp.
+    eprintln!(
+        "waypoint anchors: {} (table holds {})",
+        anchors.len(),
+        255 - 32
+    );
+    assert!(
+        anchors.len() <= 255 - 32,
+        "the map has {} NetIdWaypoint objects, more than the {} the id table holds; \
+         later net ids are dropped (`NetIdWaypoint.Update` orders by net id and increments \
+         a byte from 32)",
+        anchors.len(),
+        255 - 32
+    );
+}
+
+#[test]
+fn scp106_spawn_keeps_him_on_the_floor_over_the_first_ticks() {
+    let Some(mut f) = fixture() else { return };
+    // Real collision world, built the way the server builds it from colliders.json.
+    let Some(physics) = fixture_physics() else {
+        return;
+    };
+    f.session.set_physics(physics, &f.world);
+    f.session.waypoints = match fixture_waypoint_anchors() {
+        Some(a) => Waypoints::from_net_ids(a),
+        None => return,
+    };
+    f.session.set_role(
+        1,
+        role::SCP_106,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.0,
+        &mut f.rng,
+    );
+    let spawn = f.session.role(1).unwrap().position;
+    // HCZ rooms sit at y = -100 (oracle map_12345); the Hcz106 spawnpoint is (21, 0.9, -7)
+    // local, i.e. near that height. Compare against the room, not an absolute guess.
+    let room = f.session.rooms_named(20);
+    assert!(!room.is_empty(), "the map has an Hcz106 room");
+    let room_y = f.session.room_position(room[0]).unwrap()[1];
+    assert!(
+        (spawn[1] - (room_y + 0.9)).abs() < 0.05,
+        "SCP-106 spawned at {spawn:?}, not at the Hcz106 spawnpoint height ({} + 0.9)",
+        room_y
+    );
+    // The role is set mid-frame, so this update simulates a dt near a second. The spawn point
+    // rests on the floor (a few millimetres inside it), and a motor that starts ungrounded
+    // free-falls 0.5 * g * dt^2 in that first frame, straight through the floor.
+    f.update(1.0);
+    let after = f.session.role(1).unwrap().position;
+    assert!(
+        (after[1] - spawn[1]).abs() < 0.2,
+        "SCP-106 moved {:.2} m vertically in the role-change frame ({} -> {})",
+        after[1] - spawn[1],
+        spawn[1],
+        after[1]
+    );
+    // Feed the client's own position back for a second of ticks: he must stay on the floor.
+    let rel = f.session.waypoints.relative(spawn);
+    let mut now = 1.1;
+    let mut lowest = after[1];
+    for _ in 0..60 {
+        now += 1.0 / 30.0;
+        place_rel(&mut f.session, 1, rel, 0);
+        f.update(now);
+        lowest = lowest.min(f.session.role(1).unwrap().position[1]);
+    }
+    assert!(
+        lowest > spawn[1] - 1.0,
+        "SCP-106 fell {:.2} m from the spawn ({spawn:?} -> {lowest:.2}) over the first ticks",
+        spawn[1] - lowest
+    );
+}
+
+/// The facility's collision world with every map collider, as `main.rs` builds it.
+fn fixture_physics() -> Option<sl_physics::PhysicsWorld> {
+    use sl_game::collision::{Extras, build_collisions};
+    use sl_game::map::map_objects;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).ok()?);
+    let templates = sl_proto::Templates::load(&schema, &root.join("world/identities.json")).ok()?;
+    let facility = MapGenerator::new(&MapGenData::load(root.join("world/mapgen.json")).ok()?)
+        .ok()?
+        .generate(12345);
+    let data = sl_physics::data::ColliderFile::load(&root.join("world/colliders.json")).ok()?;
+    // main.rs: (prefab instance, identity path) -> net id, handed to the world builder so the
+    // room objects' colliders attach to their owners.
+    let (objects, _) = map_objects(&facility, &templates);
+    let owners: HashMap<(usize, String), u32> = objects
+        .iter()
+        .enumerate()
+        .map(|(i, o)| ((o.instance, o.path.clone()), i as u32 + 1))
+        .collect();
+    let (physics, _) = build_collisions(&data, &facility, &owners, Extras::default()).ok()?;
+    Some(physics)
 }
 
 #[test]

@@ -84,6 +84,20 @@ impl Motor {
         self.received
     }
 
+    /// `CharacterController.isGrounded` after a spawn teleport: a spawn point rests on the floor,
+    /// sometimes a few millimetres *inside* it (Unity tolerates that penetration and reports
+    /// grounded). Starting `grounded = false` makes the first frame free-fall with
+    /// `0.5 * g * dt^2`; a role set mid-frame yields a dt near a second, i.e. 9.8 m of fall
+    /// straight through the floor. `FpcStandardRoleBase.ReadSpawnData` leaves the motor
+    /// grounded, so probe instead of guessing.
+    pub(super) fn probe_ground(&mut self, grounded: bool) {
+        if grounded {
+            self.vertical.grounded = true;
+            self.vertical.velocity = 0.0;
+            self.vertical.wants_jump = false;
+        }
+    }
+
     /// `FpcSyncData.TryApply` and `FpcFromClientMessage.ProcessMessage`: the requested state,
     /// the position and a jump request from `FpcFromClientMessage`.
     pub(super) fn receive(&mut self, state: u8, position: Option<RelativePosition>, jump: bool) {
