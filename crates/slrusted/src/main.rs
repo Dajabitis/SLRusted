@@ -227,9 +227,19 @@ fn load_collisions(
     Some(rx)
 }
 
-/// The configuration file, then command line overrides. Returns the TOML path and the
-/// sections it contains (they win over `config_gameplay.txt`).
-fn load_config() -> Result<(Config, PathBuf, std::collections::HashSet<String>), Box<dyn Error>> {
+/// The loaded TOML base plus what the command line and the game overlay need.
+type LoadedConfig = (
+    Config,
+    PathBuf,
+    std::collections::HashSet<String>,
+    Vec<(String, String)>,
+);
+
+/// The configuration file, then command line overrides. Returns the TOML base (with the
+/// --flag overrides applied), the path, the sections it contains (they win over
+/// `config_gameplay.txt`) and the overrides themselves (re-applied after the game overlay,
+/// so the command line always wins).
+fn load_config() -> Result<LoadedConfig, Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("{USAGE}");
@@ -276,20 +286,32 @@ fn load_config() -> Result<(Config, PathBuf, std::collections::HashSet<String>),
         log(format!("loaded {}", path.display()));
     }
     let bad = |flag: &str, e: &dyn std::fmt::Display| format!("{flag}: {e}\n{USAGE}");
-    for (flag, value) in overrides {
-        match flag.as_str() {
-            "--bind" => config.network.bind = value.parse().map_err(|e| bad(&flag, &e))?,
-            "--port" => config.network.port = value.parse().map_err(|e| bad(&flag, &e))?,
-            "--slots" => config.network.slots = value.parse().map_err(|e| bad(&flag, &e))?,
-            "--tickrate" => config.network.tickrate = value.parse().map_err(|e| bad(&flag, &e))?,
-            "--offline" => config.network.online = false,
-            "--data" => config.world.data = PathBuf::from(value),
-            "--seed" => config.world.seed = value.parse().map_err(|e| bad(&flag, &e))?,
-            "--title" => config.lobby.player_list_title = value,
-            _ => return Err(USAGE.into()),
-        }
+    for (flag, value) in &overrides {
+        apply_override(&mut config, flag, value, &bad)?;
     }
-    Ok((config, path, sections))
+    Ok((config, path, sections, overrides))
+}
+
+/// One command line override (`--bind`, `--port`, ...). Applied to the TOML base and again
+/// after the game overlay, so the command line always wins over both files.
+fn apply_override(
+    config: &mut Config,
+    flag: &str,
+    value: &str,
+    bad: &dyn Fn(&str, &dyn std::fmt::Display) -> String,
+) -> Result<(), Box<dyn Error>> {
+    match flag {
+        "--bind" => config.network.bind = value.parse().map_err(|e| bad(flag, &e))?,
+        "--port" => config.network.port = value.parse().map_err(|e| bad(flag, &e))?,
+        "--slots" => config.network.slots = value.parse().map_err(|e| bad(flag, &e))?,
+        "--tickrate" => config.network.tickrate = value.parse().map_err(|e| bad(flag, &e))?,
+        "--offline" => config.network.online = false,
+        "--data" => config.world.data = PathBuf::from(value),
+        "--seed" => config.world.seed = value.parse().map_err(|e| bad(flag, &e))?,
+        "--title" => config.lobby.player_list_title = value.to_owned(),
+        _ => return Err(USAGE.into()),
+    }
+    Ok(())
 }
 
 /// Logs what the game config sets that this server does not apply, and what it does not
@@ -1372,7 +1394,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let server_args = ServerArgs::parse(std::env::args())?;
     let mut console = Console::from_args(&server_args)?;
     let _ = LOGGER.set(console.logger());
-    let (toml_base, toml_path, toml_sections) = load_config()?;
+    let (toml_base, toml_path, toml_sections, cli_overrides) = load_config()?;
     let mut config = toml_base.clone();
     if let Some(port) = server_args.port {
         config.network.port = port;
@@ -1440,6 +1462,12 @@ fn run() -> Result<(), Box<dyn Error>> {
     )?;
     report_config_diagnostics(&game_settings.settings);
     let mut config = game_settings.settings.config.clone();
+    // The command line wins over both files: re-apply the --flag overrides after the game
+    // overlay (an empty TOML has no sections, so the overlay would otherwise reset them).
+    let bad = |flag: &str, e: &dyn std::fmt::Display| format!("{flag}: {e}\n{USAGE}");
+    for (flag, value) in &cli_overrides {
+        apply_override(&mut config, flag, value, &bad)?;
+    }
     // The official -port/-appdatapath win over both files.
     if let Some(port) = server_args.port {
         config.network.port = port;

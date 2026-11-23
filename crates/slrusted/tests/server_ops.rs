@@ -79,7 +79,7 @@ fn start_with_args(
         .arg("-appdatapath")
         .arg(&app)
         .args(extra)
-        .stdout(Stdio::null())
+        .stdout(Stdio::inherit())
         .stdin(Stdio::piped())
         .spawn()
         .unwrap();
