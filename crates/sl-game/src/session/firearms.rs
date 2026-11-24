@@ -38,6 +38,7 @@ impl Session {
                 .cold
                 .get(&conn)
                 .map_or_else(Default::default, |cold| cold.weapon_modifiers),
+            item_usage_blocked: self.effects.active(conn, StatusEffect::Strangled, now),
         }
     }
 

@@ -602,6 +602,21 @@ impl Firearms {
         self.instances.remove(&serial);
     }
 
+    /// `Firearm` subcomponents' `OnRemoved(pickup)`: dropping a firearm resets its flashlight
+    /// (`FlashlightAttachment.OnRemoved` sends the enabled state).
+    pub fn on_pickup_removed(&mut self, serial: u16) -> Vec<Effect> {
+        let mut out = Vec::new();
+        let Some(f) = self.instances.get_mut(&serial) else {
+            return out;
+        };
+        let Some(tmpl) = self.templates.get(f.item_type) else {
+            return out;
+        };
+        f.attachments
+            .on_removed(&tmpl.attachment_table, serial, &mut out);
+        out
+    }
+
     /// `Scp127MagazineModule.OnRemoved`: the drop pauses regeneration until `now + pause`.
     pub fn on_dropped(&mut self, serial: u16, now: f64) {
         if let Some(f) = self.instances.get_mut(&serial)
@@ -921,6 +936,8 @@ impl Firearms {
             f.code,
             sync_id,
             &mut r,
+            now,
+            ctx.item_usage_blocked,
             &mut out,
         )? {
             return Ok(out);
@@ -1438,6 +1455,7 @@ mod tests {
                 }),
                 flashlight_sync_id: None,
                 reflex_sight_sync_id: None,
+                attachment_sync_ids: vec![0, 1, 2],
             },
             inaccuracy_tmpl: inaccuracy::Template::default(),
             audio_penalty_tmpl: audio_penalty::Template::default(),

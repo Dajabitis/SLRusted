@@ -48,6 +48,9 @@ pub struct OwnerContext {
     pub sprint_speed: f32,
     pub scp1853_intensity: u8,
     pub cold_weapon: ColdWeaponModifiers,
+    /// `ModularAutosyncItem.ItemUsageBlocked`: `Owner.HasBlock(BlockedInteraction.ItemUsage)`
+    /// (the `Strangled` status effect).
+    pub item_usage_blocked: bool,
 }
 
 /// `InstantStatusSubEffect` percent deltas for weapon parameters used by the server.

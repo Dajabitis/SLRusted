@@ -81,6 +81,9 @@ pub struct AttachmentTable {
     pub impacts: Option<ImpactEffects>,
     pub flashlight_sync_id: Option<u8>,
     pub reflex_sight_sync_id: Option<u8>,
+    /// For each entry of `attachments`, its `AllSubcomponents` index (`SyncId`); the vector
+    /// position is the attachment's code bit (`Attachment.Index`).
+    pub attachment_sync_ids: Vec<u8>,
 }
 
 impl AttachmentTable {
@@ -95,6 +98,13 @@ impl AttachmentTable {
                     .collect()
             })
             .unwrap_or_default();
+        let attachment_sync_ids: Vec<u8> = raw
+            .subcomponents
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.fields.get("_slot").is_some())
+            .map(|(i, _)| i as u8)
+            .collect();
         let attachments = raw
             .subcomponents
             .iter()
@@ -152,6 +162,7 @@ impl AttachmentTable {
             impacts,
             flashlight_sync_id,
             reflex_sight_sync_id,
+            attachment_sync_ids,
         }
     }
 
@@ -318,13 +329,67 @@ impl AttachmentTable {
 }
 
 /// Per-instance attachment subcomponent state (`FlashlightAttachment`, `ReflexSightAttachment`).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct State {
+    /// `FlashlightAttachment.GetEnabled(serial)`: `!DisabledSerials.Contains(serial)`. The light
+    /// is on by default; a toggle flips it, a drop resets it.
     pub flashlight_enabled: bool,
+    /// `FlashlightAttachment.nextAllowedTime`: the 0.5 s toggle cooldown.
+    flashlight_cooldown: f64,
     pub reflex_texture: u8,
 }
 
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            flashlight_enabled: true,
+            flashlight_cooldown: 0.0,
+            reflex_texture: 0,
+        }
+    }
+}
+
+/// `FlashlightAttachment.RpcType`.
+mod flashlight_rpc {
+    pub const ENABLED: u8 = 0;
+    pub const DISABLED: u8 = 1;
+}
+
+impl AttachmentTable {
+    /// The code bit of an attachment occupying `sync_id` (its ordinal among attachments, which
+    /// is `Attachment.Index`), or `None` when the subcomponent is not an attachment.
+    fn code_bit(&self, sync_id: u8) -> Option<u32> {
+        let index = self
+            .attachment_sync_ids
+            .iter()
+            .position(|id| *id == sync_id)?;
+        (index < 32).then_some(1 << index)
+    }
+}
+
 impl State {
+    fn flashlight_bit(&self, table: &AttachmentTable, code: u32) -> bool {
+        table
+            .code_bit(table.flashlight_sync_id.unwrap_or(u8::MAX))
+            .is_some_and(|bit| code & bit != 0)
+    }
+
+    /// `FlashlightAttachment.ServerSendStatus`: one byte after the sync id.
+    fn flashlight_rpc(table: &AttachmentTable, enabled: bool, out: &mut Vec<Effect>) {
+        let Some(sync_id) = table.flashlight_sync_id else {
+            return;
+        };
+        let state = if enabled {
+            flashlight_rpc::ENABLED
+        } else {
+            flashlight_rpc::DISABLED
+        };
+        out.push(Effect::Rpc {
+            to: super::types::To::All,
+            payload: vec![sync_id, state],
+        });
+    }
+
     pub fn on_added(
         &mut self,
         _table: &AttachmentTable,
@@ -346,43 +411,81 @@ impl State {
     pub fn on_holstered(&mut self, _table: &AttachmentTable, _serial: u16, _out: &mut Vec<Effect>) {
     }
 
+    /// `FlashlightAttachment.IsEnabled` setter: losing the attachment while the light is off
+    /// resets the serial to enabled.
     pub fn on_code_changed(
         &mut self,
-        _table: &AttachmentTable,
+        table: &AttachmentTable,
         _serial: u16,
-        _old_code: u32,
-        _new_code: u32,
-        _out: &mut Vec<Effect>,
+        old_code: u32,
+        new_code: u32,
+        out: &mut Vec<Effect>,
     ) {
+        let was = self.flashlight_bit(table, old_code);
+        let now = self.flashlight_bit(table, new_code);
+        if was && !now && !self.flashlight_enabled {
+            self.flashlight_enabled = true;
+            Self::flashlight_rpc(table, true, out);
+        }
     }
 
+    /// `FlashlightAttachment.ServerProcessCmd`: the toggle command (no data after the sync id).
+    #[allow(clippy::too_many_arguments)]
     pub fn on_command(
         &mut self,
         table: &AttachmentTable,
         _serial: u16,
-        _code: u32,
+        code: u32,
         sync_id: u8,
         _r: &mut NetworkReader,
-        _out: &mut Vec<Effect>,
+        now: f64,
+        item_usage_blocked: bool,
+        out: &mut Vec<Effect>,
     ) -> Result<bool, ReadError> {
-        if table.flashlight_sync_id == Some(sync_id) || table.reflex_sight_sync_id == Some(sync_id)
-        {
+        if table.flashlight_sync_id == Some(sync_id) {
+            if self.flashlight_bit(table, code)
+                && !item_usage_blocked
+                && now >= self.flashlight_cooldown
+            {
+                self.flashlight_enabled = !self.flashlight_enabled;
+                self.flashlight_cooldown = now + 0.5;
+                Self::flashlight_rpc(table, self.flashlight_enabled, out);
+            }
+            return Ok(true);
+        }
+        if table.reflex_sight_sync_id == Some(sync_id) {
             // Implemented in Wave 2 Slice 1 (`author-attachments`).
             return Ok(true);
         }
         Ok(false)
     }
 
-    pub fn new_player_sync(
-        &self,
-        _table: &AttachmentTable,
-        _serial: u16,
-        _item_type: i32,
-        _out: &mut Vec<(u16, i32, Vec<u8>)>,
-    ) {
+    /// `FlashlightAttachment.OnRemoved`: dropping the firearm breaks the light back on.
+    pub fn on_removed(&mut self, table: &AttachmentTable, _serial: u16, out: &mut Vec<Effect>) {
+        if table.flashlight_sync_id.is_some() {
+            self.flashlight_enabled = true;
+            Self::flashlight_rpc(table, true, out);
+        }
     }
 
-    pub fn is_emitting_light(&self, _table: &AttachmentTable, _code: u32) -> bool {
-        false
+    /// `FlashlightAttachment.ServerOnPlayerConnected`: a late joiner learns the disabled serials.
+    pub fn new_player_sync(
+        &self,
+        table: &AttachmentTable,
+        serial: u16,
+        item_type: i32,
+        out: &mut Vec<(u16, i32, Vec<u8>)>,
+    ) {
+        if self.flashlight_enabled {
+            return;
+        }
+        if let Some(sync_id) = table.flashlight_sync_id {
+            out.push((serial, item_type, vec![sync_id, flashlight_rpc::DISABLED]));
+        }
+    }
+
+    /// `ILightEmittingItem.IsEmittingLight`.
+    pub fn is_emitting_light(&self, table: &AttachmentTable, code: u32) -> bool {
+        self.flashlight_bit(table, code) && self.flashlight_enabled
     }
 }

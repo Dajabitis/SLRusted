@@ -1967,6 +1967,10 @@ impl Inventories {
         }
         let effects = self.holster_effects(conn, serial, item_type);
         self.push_effects(conn, serial, item_type, effects);
+        if self.firearms.is_firearm(item_type) {
+            let reset = self.firearms.on_pickup_removed(serial);
+            self.push_effects(conn, serial, item_type, reset);
+        }
         // `Scp127MagazineModule.OnRemoved`: the drop pauses regeneration.
         if item_type == item::GUN_SCP127 {
             self.firearms.on_dropped(serial, now);
