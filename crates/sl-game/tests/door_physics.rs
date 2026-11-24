@@ -462,10 +462,29 @@ fn walking_through_an_open_room_embedded_door_is_not_corrected() {
     walk_door_scenario("Keycard BreakableDoor", true);
 }
 
+/// The surface gate of Gate A in the `Outside` room: the big pryable gate whose visual opens
+/// but which the report says still blocks the player.
+#[test]
+fn walking_through_the_open_surface_gate_is_not_corrected() {
+    walk_door_scenario_in(Some("Outside"), "Unsecured Pryable GateDoor", true);
+}
+
+/// The Gate A gate in the entrance-zone gate room, beyond the surface elevator.
+#[test]
+fn walking_through_the_open_ez_gate_is_not_corrected() {
+    walk_door_scenario_in(Some("EZ_GateA"), "Keycard Pryable GateDoor", true);
+}
+
 /// Shared FPC walk scenario for a door of `object_name`. When `room_embedded`, only doors whose
 /// identity path sits inside a room (has a parent) are considered. The door is opened fully, the
 /// player walks through (no override expected), then it is closed and the same walk is blocked.
 fn walk_door_scenario(object_name: &str, room_embedded: bool) {
+    walk_door_scenario_in(None, object_name, room_embedded);
+}
+
+/// The same walk for a door inside a specific room prefab (`EZ_GateA`, `Outside`...): the
+/// surface gates are the doors players cannot pass in the client.
+fn walk_door_scenario_in(room: Option<&str>, object_name: &str, room_embedded: bool) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let paths = [
         "schema/schema.json",
@@ -507,7 +526,14 @@ fn walk_door_scenario(object_name: &str, room_embedded: bool) {
             anchors.push((net_id, p));
         }
         let embedded = o.path.contains('/');
+        let in_room = room.is_none_or(|r| {
+            facility
+                .rooms
+                .get(o.instance)
+                .is_some_and(|room| room.prefab.starts_with(r))
+        });
         if t.object == object_name
+            && in_room
             && chosen.is_none()
             && embedded == room_embedded
             && let Some((i, _)) = t
@@ -576,9 +602,16 @@ fn walk_door_scenario(object_name: &str, room_embedded: bool) {
         &mut rng,
     );
 
-    // Open the door fully, then stand a meter in front of it, facing through.
+    // Open the door fully, then stand a meter in front of it, facing through. The gate doors
+    // take over three seconds, so the settle time comes from the door's own animation.
+    let settle = |doors: &Doors| {
+        let time = doors
+            .animation((door_id, comp))
+            .map_or(2.0, |a| a.open_time.max(a.close_time));
+        ((time / 0.02).ceil() as u32) + 10
+    };
     doors.set_component_open(&mut world, (door_id, comp), true);
-    for _ in 0..120 {
+    for _ in 0..settle(&doors) {
         doors.update(&mut world, 0.02);
         session.sync_door_physics(&world, &doors);
     }
@@ -675,7 +708,7 @@ fn walk_door_scenario(object_name: &str, room_embedded: bool) {
 
     // Close the door fully; the same walk must now be blocked and corrected.
     doors.set_component_open(&mut world, (door_id, comp), false);
-    for _ in 0..120 {
+    for _ in 0..settle(&doors) {
         doors.update(&mut world, 0.02);
         session.sync_door_physics(&world, &doors);
     }
