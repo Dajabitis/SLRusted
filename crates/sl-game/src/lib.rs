@@ -46,6 +46,7 @@ pub mod pickups;
 pub mod player;
 pub mod players;
 pub mod pocket_dimension;
+pub mod pocket_exit;
 pub mod respawn;
 pub mod roles;
 pub mod round;

@@ -658,3 +658,42 @@ fn scp106_spawns_at_the_hcz106_spawnpoint_not_the_void() {
     assert_ne!(rel.waypoint, 0, "the spawn position has a waypoint");
     let _ = r.read_u16().unwrap(); // horizontal rotation
 }
+
+#[test]
+fn pocket_exit_lands_next_to_a_connector_of_the_capture_zone() {
+    let Some(mut f) = fixture() else { return };
+    let Some(physics) = fixture_physics() else {
+        return;
+    };
+    f.session.set_physics(physics, &f.world);
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let facility = MapGenerator::new(&MapGenData::load(root.join("world/mapgen.json")).unwrap())
+        .unwrap()
+        .generate(12345);
+    f.session.set_connectors(&facility);
+    let hcz = sl_game::zones::zone::HEAVY_CONTAINMENT;
+    let poses = f.session.pocket_exit_poses(None, hcz);
+    assert!(
+        !poses.is_empty(),
+        "the oracle map has HCZ connectors that link two rooms"
+    );
+    let room = f.session.rooms_named(20)[0]; // Hcz106
+    let capture = f.session.room_position(room).unwrap();
+    for _ in 0..8 {
+        let exit = f.session.pocket_exit_position(1, capture, None);
+        assert_ne!(exit, capture, "the exit did not move the victim");
+        // The safe position stays within the cast range of the pose it started from, and the
+        // pose is a connector of the capture room's zone.
+        let nearest = poses
+            .iter()
+            .map(|pose| {
+                let d = [exit[0] - pose.position[0], exit[2] - pose.position[2]];
+                (d[0] * d[0] + d[1] * d[1]).sqrt()
+            })
+            .fold(f32::MAX, f32::min);
+        assert!(
+            nearest <= 12.1,
+            "the exit {exit:?} is {nearest:.2} m from the nearest HCZ connector pose"
+        );
+    }
+}

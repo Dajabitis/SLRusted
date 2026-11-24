@@ -230,8 +230,9 @@ heals 100 HP immediately). Consumable activation, cancellation and removal are t
 healing is capped at the role's maximum health. Adrenaline restores stamina, adds 40 AHP and
 grants eight seconds of Invigorated. SCP-207 heals 30 HP, refills the stamina, raises the
 movement speed and stacks up to four intensities, ticking damage over the extracted stack
-values and the movement state; Anti-SCP-207 heals over its own stacks and grows the artificial
-health once the health is full. Mixing the two colas disables the fresh drink and explodes the
+values and the movement state; Anti-SCP-207 heals over its own stacks, grows the artificial
+health once the health is full and saves its drinker from a lethal hit (1 HP, 0.75 s of damage
+immunity, 2 s against tesla). Mixing the two colas disables the fresh drink and explodes the
 drinker after 1.05 s. Medicines clear the grenade effects they cure in SCP:SL.
 HE and flashbangs use the server-timed pin, weak/full throw and cancel protocol. The same
 Rapier world handles their contacts, bounce and rotation, with CCD enabled for fast throws.

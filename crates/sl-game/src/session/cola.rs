@@ -5,11 +5,14 @@
 
 use std::collections::HashMap;
 
+use mirror_proto::{NetworkWriter, message_id, pack};
+use sl_net::server::RELIABLE;
+use sl_net::world::HOST_CONNECTION;
 use sl_net::{ConnectionId, MirrorServer, world::World};
 use sl_proto::CokeStack;
 
 use super::Session;
-use crate::damage::{DamageHandler, translation};
+use crate::damage::{DamageHandler, Health, Outcome, Victim, apply_damage, translation};
 use crate::effects::Effect as Status;
 use crate::geometry::Vec3;
 use crate::inventory::item;
@@ -21,6 +24,11 @@ pub(crate) const MAX_COLAS: u8 = 4;
 
 /// `CokeBase.ConflictExplosionDelay`: seconds between mixing the colas and the explosion.
 const CONFLICT_EXPLOSION_DELAY: f64 = 1.05;
+
+/// `AntiScp207.DamageImmunityTime`: after a death save every hit takes nothing this long.
+const DAMAGE_IMMUNITY_TIME: f64 = 0.75;
+/// `AntiScp207.TeslaImmunityTime`: tesla damage stays zeroed this long after a save.
+const TESLA_IMMUNITY_TIME: f64 = 2.0;
 
 /// `Scp207`'s `StateMultipliers` (`CokeBase.GetMovementStateMultiplier`: walking with no
 /// velocity counts as crouching).
@@ -52,6 +60,18 @@ fn anti_scp207_multiplier(movement_state: u8, moving: bool) -> f32 {
 pub(crate) struct Colas {
     explosions: Vec<(ConnectionId, Status, f64)>,
     last_positions: HashMap<ConnectionId, Vec3>,
+    /// `AntiScp207._lastSaveTime`: when the effect last saved its owner from certain death.
+    saves: HashMap<ConnectionId, f64>,
+}
+
+/// `AntiScp207.GetDamageModifier`'s verdict for one handler.
+pub(crate) enum AntiScp207Modifier {
+    /// No save: the damage is applied normally.
+    Normal,
+    /// A save immunity window (`DamageImmunityTime`/`TeslaImmunityTime`) zeroes the damage.
+    Immune,
+    /// The handler was lethal: the effect saved the owner (new stats are ready to send).
+    Saved,
 }
 
 /// `CokeBase.IntensityChanged`: the stack for an intensity, clamped to the array as the game
@@ -85,11 +105,19 @@ impl Session {
     }
 
     /// `CokeBase.MovementSpeedMultiplier`: the current stack's speed multiplier of the cola
-    /// that is on (1 without one; `Vitality` overriding it is not ported).
+    /// that is on (1 without one). `AntiScp207` returns `VitalitySpeedMultipler` (1) while
+    /// `Vitality` is enabled; `Scp207` keeps its stack's speed.
     pub(crate) fn cola_speed_multiplier(&self, conn: ConnectionId, players: &Players) -> f32 {
         for effect in [Status::Scp207, Status::AntiScp207] {
             if self.effects.intensity(conn, effect) == 0 {
                 continue;
+            }
+            if effect == Status::AntiScp207
+                && self
+                    .effects
+                    .active(conn, Status::Vitality, self.simulation_now)
+            {
+                return 1.0;
             }
             let Some(stacks) = players.factory.cola_stacks(effect.script()) else {
                 continue;
@@ -141,6 +169,106 @@ impl Session {
                 exploding,
                 self.simulation_now + CONFLICT_EXPLOSION_DELAY,
             ));
+        }
+    }
+
+    /// `AntiScp207.GetDamageModifier`: a lethal hit is saved once (health 1, hume 0, the AHP
+    /// processes cleared, the effect disabled) and the following 0.75 s (2 s against tesla)
+    /// take nothing. `KILL` handlers and the effect's own translations bypass the save; the
+    /// probe applies the handler to a copy of the stats exactly as `dhb.ApplyDamage(hub)`
+    /// would, minus the nested re-application of the other modifier effects.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn anti_scp207_modifier(
+        &mut self,
+        conn: ConnectionId,
+        handler: &DamageHandler,
+        stats: &mut Health,
+        info: &Victim,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> AntiScp207Modifier {
+        // `StandardDamageHandler.ApplyDamage` returns the kill before `ProcessDamage` runs.
+        if handler.damage == crate::damage::KILL || handler.damage <= 0.0 {
+            return AntiScp207Modifier::Normal;
+        }
+        if let Some(last_save) = self.cola.saves.get(&conn).copied() {
+            if self.simulation_now <= last_save + DAMAGE_IMMUNITY_TIME {
+                return AntiScp207Modifier::Immune;
+            }
+            if self.simulation_now <= last_save + TESLA_IMMUNITY_TIME
+                && matches!(
+                    handler.kind,
+                    crate::damage::Kind::Universal {
+                        translation: translation::TESLA
+                    }
+                )
+            {
+                return AntiScp207Modifier::Immune;
+            }
+        }
+        if !self
+            .effects
+            .active(conn, Status::AntiScp207, self.simulation_now)
+        {
+            return AntiScp207Modifier::Normal;
+        }
+        // The cola's own damage and the 1509 handler are never saved from.
+        let exempt = match &handler.kind {
+            crate::damage::Kind::Universal { translation } => matches!(
+                *translation,
+                translation::SCP207 | translation::POCKET_DECAY | translation::SCP1509
+            ),
+            crate::damage::Kind::Scp1509 { .. } => true,
+            _ => false,
+        };
+        if exempt {
+            return AntiScp207Modifier::Normal;
+        }
+        let mut probe_handler = handler.clone();
+        let mut probe_stats = stats.clone();
+        if apply_damage(
+            &mut probe_handler,
+            &mut probe_stats,
+            info,
+            self.config.ff_multiplier(),
+        ) != Outcome::Death
+        {
+            return AntiScp207Modifier::Normal;
+        }
+        stats.health = 1.0;
+        stats.hume_shield = 0.0;
+        stats.ahp.kill_all_processes();
+        self.effects
+            .disable(conn, Status::AntiScp207, players, world);
+        self.cola.saves.insert(conn, self.simulation_now);
+        self.send_anti_scp207_break(conn, players, server, now);
+        AntiScp207Modifier::Saved
+    }
+
+    /// `AntiScp207+BreakMessage`: the effect's break sound to every ready client.
+    fn send_anti_scp207_break(
+        &self,
+        conn: ConnectionId,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let Some(role) = self.roles.get(&conn) else {
+            return;
+        };
+        if players.get(conn).is_none() {
+            return;
+        }
+        const MESSAGE: &str = "CustomPlayerEffects.AntiScp207+BreakMessage";
+        let mut writer = NetworkWriter::new();
+        writer.write_vector3(role.position);
+        let packet = pack(message_id(MESSAGE), writer.as_bytes());
+        for &receiver in &self.order {
+            if receiver != HOST_CONNECTION && server.is_ready(receiver) {
+                server.send_packed(receiver, &packet, RELIABLE, now);
+            }
         }
     }
 

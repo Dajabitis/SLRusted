@@ -1312,6 +1312,8 @@ fn build_round(
     }
     session.set_elevators(elevators);
     session.set_rooms(sl_game::zones::Rooms::new(&facility));
+    // The connector transforms the SCP-106 pocket exit finder (and SCP-330's black candy) use.
+    session.set_connectors(&facility);
     // The holiday NetworkBehaviours (SCP-956 pinata, SCP-559 cake): only when the server owner
     // opted into a holiday (the stock build compiles ActiveHoliday = None).
     if config.gameplay.active_holiday != sl_game::seasonal::holiday::NONE {

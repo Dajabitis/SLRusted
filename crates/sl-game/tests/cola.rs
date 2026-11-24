@@ -269,3 +269,94 @@ fn scp500_cures_the_cola_effect() {
         "the cola kept ticking after the cure: {healed} -> {after}"
     );
 }
+
+/// `setup`'s one-liner for a session on one connection, kept by the tests below.
+fn anti_coke(s: &mut Setup) {
+    s.drink(item::ANTI_SCP207);
+    assert_eq!(
+        s.session.effect_intensity(1, "AntiScp207"),
+        1,
+        "the anti-cola did not activate"
+    );
+}
+
+fn hit(s: &mut Setup, damage: f32, translation_id: u8) -> bool {
+    let (outcome, _) = s.session.deal_damage(
+        1,
+        DamageHandler::universal(damage, translation_id),
+        None,
+        &s.players,
+        &mut s.world,
+        &mut s.server,
+        s.now,
+    );
+    s.session.health(1).is_some() && outcome != sl_game::damage::Outcome::Death
+}
+
+#[test]
+fn anti_scp207_saves_from_a_lethal_hit_once() {
+    let Some(mut s) = setup() else {
+        return;
+    };
+    anti_coke(&mut s);
+    let before = s.session.health(1).unwrap().health;
+    assert!(before > 1.0);
+    // A lethal bullet wound: AntiScp207.GetDamageModifier saves the drinker at 1 HP and the
+    // effect is disabled (the AHP process is cleared too).
+    assert!(hit(&mut s, 200.0, translation::BULLET_WOUNDS));
+    let saved = s.session.health(1).unwrap();
+    assert!((saved.health - 1.0).abs() < 0.01, "{}", saved.health);
+    assert_eq!(saved.ahp.value(), 0.0);
+    assert_eq!(
+        s.session.effect_intensity(1, "AntiScp207"),
+        0,
+        "effect still on"
+    );
+    // `DamageImmunityTime` (0.75 s): everything takes nothing.
+    assert!(hit(&mut s, 200.0, translation::BULLET_WOUNDS));
+    assert!((s.session.health(1).unwrap().health - 1.0).abs() < 0.01);
+    // Past 0.75 s but inside `TeslaImmunityTime` (2 s) only tesla damage is zeroed.
+    for _ in 0..8 {
+        s.step();
+    }
+    assert!(hit(&mut s, 200.0, translation::TESLA));
+    assert!(
+        s.session.health(1).is_some(),
+        "tesla immunity expired early"
+    );
+    // A non-tesla hit after the short window kills: the effect is disabled.
+    for _ in 0..8 {
+        s.step();
+    }
+    let lethal = s.session.deal_damage(
+        1,
+        DamageHandler::universal(200.0, translation::BULLET_WOUNDS),
+        None,
+        &s.players,
+        &mut s.world,
+        &mut s.server,
+        s.now,
+    );
+    assert_eq!(lethal.0, sl_game::damage::Outcome::Death);
+    assert!(s.session.health(1).is_none());
+}
+
+#[test]
+fn anti_scp207_never_saves_from_its_own_translations() {
+    let Some(mut s) = setup() else {
+        return;
+    };
+    anti_coke(&mut s);
+    // `GetDamageModifier` returns 1 for the cola's own damage; the save never runs.
+    let (outcome, _) = s.session.deal_damage(
+        1,
+        DamageHandler::universal(200.0, translation::SCP207),
+        None,
+        &s.players,
+        &mut s.world,
+        &mut s.server,
+        s.now,
+    );
+    assert_eq!(outcome, sl_game::damage::Outcome::Death);
+    assert!(s.session.health(1).is_none());
+}

@@ -4,7 +4,6 @@ use sl_net::{ConnectionId, MirrorServer};
 use crate::damage::{DamageHandler, Outcome, translation};
 use crate::effects::Effect as Status;
 use crate::players::Players;
-use crate::roles::role;
 use crate::session::Session;
 use crate::zones::room_name;
 
@@ -131,6 +130,7 @@ impl Session {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        doors: Option<&crate::doors::Doors>,
     ) -> bool {
         let Some(action) = self.pocket_dimension.trigger(
             teleport_id,
@@ -152,7 +152,7 @@ impl Session {
                 };
                 // `Scp106PocketExitFinder.GetBestExitPosition`: a safe pose in the capture
                 // room's zone, else the capture position itself.
-                let position = self.pocket_exit_position(capture);
+                let position = self.pocket_exit_position(victim, capture, doors);
                 let returned = self.teleport(victim, position, server, now);
                 if returned {
                     self.effects
@@ -188,10 +188,15 @@ impl Session {
         }
     }
 
-    /// `Scp106PocketExitFinder.GetBestExitPosition`: a random safe pose among the passable doors
-    /// of the capture room's zone (far from the SCPs), else the capture position. Without a
-    /// collision world or doors the capture position stands.
-    fn pocket_exit_position(&self, capture: [f32; 3]) -> [f32; 3] {
+    /// `Scp106PocketExitFinder.GetBestExitPosition`: a random safe pose among the passable
+    /// connectors and doors of the capture room's zone (far from the SCPs), else the capture
+    /// position. Without a collision world or poses the capture position stands.
+    pub fn pocket_exit_position(
+        &self,
+        victim: ConnectionId,
+        capture: [f32; 3],
+        doors: Option<&crate::doors::Doors>,
+    ) -> [f32; 3] {
         let Some(physics) = self.physics.as_ref() else {
             return capture;
         };
@@ -199,43 +204,23 @@ impl Session {
             return capture;
         };
         let zone = self.rooms.room_zone(room);
-        // The candidate doors: passable, no required permissions, in the zone. The session does
-        // not hold the Doors here, so the room positions of the zone stand in as the poses.
-        let candidates: Vec<[f32; 3]> = (0..self.room_count())
-            .filter(|&r| self.rooms.room_zone(r) == zone && r != room)
-            .filter_map(|r| self.room_position(r))
-            .collect();
-        if candidates.is_empty() {
+        let poses = self.pocket_exit_poses(doors, zone);
+        if poses.is_empty() {
             return capture;
         }
-        // GetRandomPose: prefer a pose far from every SCP (zombies count x0.3).
-        let scps: Vec<([f32; 3], bool)> = self
-            .roles
-            .iter()
-            .filter(|(_, r)| crate::roles::is_scp(r.role))
-            .map(|(_, r)| (r.position, r.role == role::SCP_049_2))
-            .collect();
-        let mut best: Option<[f32; 3]> = None;
-        let mut best_score = f32::MAX;
-        for pose in &candidates {
-            let mut score = 0.0;
-            let mut far = true;
-            for &(scp, zombie) in &scps {
-                let mut d = crate::geometry::sqr_distance(*pose, scp);
-                if zombie {
-                    d *= 0.3;
-                }
-                if d < 750.0 {
-                    far = false;
-                }
-                score += d;
-            }
-            if far && score < best_score {
-                best_score = score;
-                best = Some(*pose);
-            }
-        }
-        best.unwrap_or(capture)
+        let mut rng = rand::thread_rng();
+        let Some(pose) = self.pocket_exit_pose(&poses, &mut rng) else {
+            return capture;
+        };
+        let (radius, height) = self.character_size(victim);
+        crate::pocket_exit::safe_position_for_pose(
+            &pose,
+            crate::pocket_exit::raycast_range(zone),
+            radius,
+            height,
+            physics,
+            &mut rng,
+        )
     }
 
     /// `PocketCorroding.OnTick`: escalating damage while the victim remains in Pocket.
@@ -245,6 +230,7 @@ impl Session {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        doors: Option<&crate::doors::Doors>,
     ) -> Vec<(ConnectionId, Outcome, f32)> {
         let mut outcomes = Vec::new();
         let positions: std::collections::HashMap<_, _> = self
@@ -264,7 +250,16 @@ impl Session {
                 continue;
             }
             let debug = self.pocket_dimension.debug();
-            self.pocket_dimension_trigger(victim, teleport_id, debug, players, world, server, now);
+            self.pocket_dimension_trigger(
+                victim,
+                teleport_id,
+                debug,
+                players,
+                world,
+                server,
+                now,
+                doors,
+            );
         }
         // `PocketCorroding.OnTick` only damages while the victim's last known room is Pocket;
         // outside it the effect disables itself (and the captive is released).

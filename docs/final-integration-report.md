@@ -9,9 +9,9 @@ is still missing. Nothing here was merged or pushed to `main`.
 - Branch: `integration/slrusted-final`, created from `main` at `152e9a8`.
 - Worktree: `D:\SLRusted-final` (the shared `D:\SLRusted\target` cache is used for builds; the
   `data/` junction points at the usual local extracted data, which is git-ignored).
-- 12 merge commits, 114 commits in total on top of `152e9a8`.
+- 13 merge commits, 118 commits in total on top of `152e9a8`.
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo test --workspace --no-fail-fast` (996 passed, 0 failed, 1 ignored, 146 suites) and
+  `cargo test --workspace --no-fail-fast` (1005 passed, 0 failed, 1 ignored, 146 suites) and
   `cargo build --release -p slrusted` all pass.
 - The official Unity client was **not** verified: the client install on this machine is IL2CPP and
   the protocol/timing checks below come from the Rust server, its own client emulator (`sl-bot`),
@@ -122,7 +122,7 @@ Run from `D:\SLRusted-final` with the shared target directory:
 | --- | --- |
 | `cargo fmt --all --check` | clean |
 | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| `cargo test --workspace --no-fail-fast` | 996 passed, 0 failed, 1 ignored (146 suites) |
+| `cargo test --workspace --no-fail-fast` | 1005 passed, 0 failed, 1 ignored (146 suites) |
 | `cargo build --release -p slrusted` | `target/release/slrusted.exe`, 15.5 MB |
 | `sl-bot` smoke (`tools/sl-bot/tests/load.rs`) | `two_clients_join_and_stay_connected`, `five_clients_with_reconnect_churn` passed |
 
@@ -162,7 +162,7 @@ Coverage relevant to this integration, all green
 - Global bans/badges and the full Central Server registration/heartbeat flow
   (`docs/central-server-gaps.md`); the badge/authenticator parsers exist, their application to
   players does not.
-- SCP-330 black-candy teleport and seasonal variants, snowball/coal flight and effects, SCP-244
+- SCP-330 seasonal candy variants, snowball/coal flight and effects, SCP-244
   target state during door movement, coffee/other interactive object audit.
 - Full damage/effect matrix between roles, remaining `IInventoryRole` restrictions (including
   SCP-3114 item locks), window/glass destruction from all damage sources, and the remaining

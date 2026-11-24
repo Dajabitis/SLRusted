@@ -25,7 +25,7 @@ tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py <SCPS
 | SCP-500 | Pickup/drop, server-timed activation/cancel/consumption, immediate 100 HP healing and asset-curve regeneration (100 HP over approximately 10 s), cures Burned, Concussed and Deafened. |
 | Adrenaline | 40 AHP, full stamina, eight seconds of Invigorated and cures Concussed. |
 | SCP-207 | Pickup/drop, server-timed consumption, 30 HP and full stamina on activation, four intensities with the extracted stack damage and movement multipliers, no sprint stamina cost, SCP-500 cure. Mixing it with Anti-SCP-207 disables the fresh drink and explodes the drinker after 1.05 s. |
-| Anti-SCP-207 | Pickup/drop, server-timed consumption, the extracted stack healing at full or missing health and the growing persistent AHP process once full, speed penalty, SCP-500 cure. The damage modifier (death save, tesla immunity) and the `Vitality` override are not ported. |
+| Anti-SCP-207 | Pickup/drop, server-timed consumption, the extracted stack healing at full or missing health and the growing persistent AHP process once full, speed penalty, SCP-500 cure. The damage modifier is ported: a lethal hit leaves the drinker at 1 HP with the AHP processes cleared and the effect disabled (with the break sound), and the following 0.75 s take no damage while tesla damage stays zeroed for 2 s; the cola's own translations and the 1509 handler are never saved from. `Vitality` returns the speed multiplier to 1. |
 | SCP-1576 | Pickup/drop, four-second use, 30 s transmission, receivers within 110 units of an active headset, effect intensity following the remaining time and a 120 s per-serial cooldown. |
 | SCP-1853 | Danger stacks, the SCP-207 and Anti-SCP-207 conflicts, Poisoned damage and weapon, search and use modifiers. |
 | SCP-268 | Timed use, Invisibility, a personal cooldown and forced holstering when the effect expires. |
@@ -45,10 +45,10 @@ Supported equipment keeps its serial when dropped on death or recovered after es
 - SCP-244 door animation thresholds and the Hypothermia recoil/inaccuracy modifiers.
 - SCP-1853's `CardiacArrest` and `RageTarget` dangers: the trackers, values and `danger` command
   exist, but nothing feeds them yet (`CardiacArrest`'s effect and SCP-096's target tracker).
-- Anti-SCP-207's damage modifier (the death save and tesla immunity) and the `Vitality`
-  movement override.
-- Black candy's `TeleportOutcome` (needs `Scp106PocketExitFinder`/`SafeLocationFinder`) and the
-  seasonal candy behaviours.
+- The exact ordering of the nested modifier re-application inside `AntiScp207`'s simulation
+  (the probe applies the handler once with the other modifiers, not twice).
+- The seasonal candy behaviours (the ordinary outcomes, including black candy's teleport through
+  `Scp106PocketExitFinder`/`SafeLocationFinder`, are ported).
 - Remaining status effects and cures, and wearable combinations beyond armor.
 - Ordinary pickup physics, dynamic item spawns (SCP-079 cameras, pocket escapes), search latency
   compensation and final verification in the official graphical client with multiple players.

@@ -342,6 +342,18 @@ pub struct DoorInfo {
     pub damageable: bool,
 }
 
+/// A door the SCP-106 pocket exit finder may pick (`SafeLocationFinder` with `ValidateDoor`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExitDoor {
+    /// `DoorVariant.transform.position` (the component's transform, not the object root).
+    pub position: [f32; 3],
+    /// `DoorVariant.transform.forward` (the object root's; door components carry no extracted
+    /// local rotation).
+    pub forward: [f32; 3],
+    /// `DoorVariant.Rooms`, as `RegisterRooms` probes them (grid cells, then raycasts).
+    pub rooms: Vec<usize>,
+}
+
 /// `CheckpointDoor.SequenceState`.
 const IDLE: u8 = 0;
 const GRANTED: u8 = 1;
@@ -1373,6 +1385,61 @@ impl Doors {
                     room: self.rooms.get(&key.0).copied(),
                     damageable: d.damageable && d.max_health.is_some(),
                 }
+            })
+            .collect()
+    }
+
+    /// The doors `SafeLocationFinder.GetLocations` may offer as pocket exits
+    /// (`Scp106PocketExitFinder.ValidateDoor`): a `BasicDoor` whose nametag is not
+    /// `ESCAPE_FINAL`, that needs no permissions and has at least two interactable colliders.
+    /// `room_at` is `RoomUtils.TryGetRoom`, for the `RegisterRooms` probes.
+    pub fn exit_finder_doors(&self, room_at: impl Fn(Vec3) -> Option<usize>) -> Vec<ExitDoor> {
+        /// `DoorVariant.RegisterRooms` probes.
+        const REGISTER_OFFSETS: [[f32; 3]; 4] = [
+            [1.0, 1.0, 0.0],
+            [-1.0, 1.0, 0.0],
+            [0.0, 1.0, 1.0],
+            [0.0, 1.0, -1.0],
+        ];
+        let mut keys: Vec<(u32, usize)> = self.doors.keys().copied().collect();
+        keys.sort_unstable();
+        keys.into_iter()
+            .filter_map(|key| {
+                let door = &self.doors[&key];
+                // `dv is BasicDoor`: checkpoints derive from `DoorVariant`, so they are out.
+                if door.kind != Kind::Basic {
+                    return None;
+                }
+                if self
+                    .names
+                    .get(&key.0)
+                    .is_some_and(|name| name == "ESCAPE_FINAL")
+                {
+                    return None;
+                }
+                if door.permissions != 0 {
+                    return None;
+                }
+                let colliders = self.colliders.get(&key.0).map_or(0, |list| {
+                    list.iter().filter(|c| c.component == key.1).count()
+                });
+                if colliders < 2 {
+                    return None;
+                }
+                let mut rooms: Vec<usize> = self.rooms.get(&key.0).copied().into_iter().collect();
+                for offset in REGISTER_OFFSETS {
+                    let probe: Vec3 = std::array::from_fn(|i| door.portal_position[i] + offset[i]);
+                    if let Some(room) = room_at(probe)
+                        && !rooms.contains(&room)
+                    {
+                        rooms.push(room);
+                    }
+                }
+                Some(ExitDoor {
+                    position: door.portal_position,
+                    forward: door.forward,
+                    rooms,
+                })
             })
             .collect()
     }

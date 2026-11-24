@@ -313,6 +313,7 @@ impl Session {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        doors: Option<&crate::doors::Doors>,
     ) {
         let mut completed = Vec::new();
         self.candy.eating.retain(|&conn, eating| {
@@ -345,6 +346,7 @@ impl Session {
                 world,
                 server,
                 now,
+                doors,
             );
             if let Some(inv) = self.inventories.as_mut() {
                 inv.select_serial(conn, 0, players, world);
@@ -362,6 +364,7 @@ impl Session {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     fn apply_candy(
         &mut self,
         conn: ConnectionId,
@@ -371,6 +374,7 @@ impl Session {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        doors: Option<&crate::doors::Doors>,
     ) {
         let simulation_now = self.simulation_now;
         match candy {
@@ -490,7 +494,9 @@ impl Session {
                     );
                 }
             }
-            Candy::Black => self.apply_black_candy(conn, serial, players, world, server, now),
+            Candy::Black => {
+                self.apply_black_candy(conn, serial, players, world, server, now, doors)
+            }
         }
     }
 
@@ -520,6 +526,7 @@ impl Session {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     fn apply_black_candy(
         &mut self,
         conn: ConnectionId,
@@ -528,6 +535,7 @@ impl Session {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        doors: Option<&crate::doors::Doors>,
     ) {
         let rng = &mut rand::thread_rng();
         match rng.gen_range(0..6) {
@@ -536,7 +544,16 @@ impl Session {
                     inv.duplicate_black_candy(conn, serial);
                 }
             }
-            1 => self.apply_candy(conn, serial, Candy::Pink, players, world, server, now),
+            1 => self.apply_candy(
+                conn,
+                serial,
+                Candy::Pink,
+                players,
+                world,
+                server,
+                now,
+                doors,
+            ),
             2 => {
                 for _ in 0..rng.gen_range(2..=4) {
                     if !self.roles.get(&conn).is_some_and(|r| r.is_alive()) {
@@ -550,14 +567,68 @@ impl Session {
                         world,
                         server,
                         now,
+                        doors,
                     );
                 }
             }
             3 => self.black_candy_statuses(conn, players, world, rng),
-            // TeleportOutcome needs the SCP-106 safe-location candidate finder.
-            4 => {}
+            4 => {
+                self.black_candy_teleport(conn, doors, server, now);
+            }
             _ => self.vanish_from_candy(conn, players, world, server, now),
         }
+    }
+
+    /// `TeleportOutcome.ServerGrant`: move to `Scp106PocketExitFinder`'s best exit position of
+    /// a random containment zone, unless the warhead detonated or is detonating. With no poses
+    /// (or no physics) the candy leaves the player where they are, as the original does when
+    /// `GetPosesForZone` comes back empty.
+    fn black_candy_teleport(
+        &mut self,
+        conn: ConnectionId,
+        doors: Option<&crate::doors::Doors>,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        if self
+            .warhead
+            .as_ref()
+            .is_some_and(|warhead| warhead.detonated() || warhead.in_progress())
+        {
+            return false;
+        }
+        let Some(state) = self.roles.get(&conn).filter(|role| role.is_alive()) else {
+            return false;
+        };
+        // `target.roleManager.CurrentRole is IFpcRole`.
+        if !crate::roles::is_fpc(state.role) {
+            return false;
+        }
+        let mut rng = rand::thread_rng();
+        let zone = crate::pocket_exit::POSSIBLE_ZONES
+            [rng.gen_range(0..crate::pocket_exit::POSSIBLE_ZONES.len())];
+        let poses = self.pocket_exit_poses(doors, zone);
+        if poses.is_empty() {
+            return false;
+        }
+        let Some(pose) = self.pocket_exit_pose(&poses, &mut rng) else {
+            return false;
+        };
+        let position = match self.physics.as_ref() {
+            Some(physics) => {
+                let (radius, height) = self.character_size(conn);
+                crate::pocket_exit::safe_position_for_pose(
+                    &pose,
+                    crate::pocket_exit::raycast_range(zone),
+                    radius,
+                    height,
+                    physics,
+                    &mut rng,
+                )
+            }
+            None => pose.position,
+        };
+        self.teleport(conn, position, server, now)
     }
 
     fn black_candy_statuses(

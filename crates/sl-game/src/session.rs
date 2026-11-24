@@ -492,6 +492,8 @@ pub struct Session {
     warhead_events: Vec<crate::warhead::Event>,
     /// The facility's rooms by grid cell, and each player's last known zone.
     pub(crate) rooms: crate::zones::Rooms,
+    /// The spawned connectors (`RoomCullingConnection` poses) of the pocket exit finder.
+    pub(crate) connector_poses: Vec<crate::pocket_exit::ConnectorPose>,
     /// Whether `Timed173PryableDoor` has opened this round.
     timed_173_done: bool,
     /// `LockdownCommand`'s pending timed unlock: the zone filter and the time.
@@ -700,6 +702,7 @@ impl Session {
             warhead_panels: Default::default(),
             warhead_events: Vec::new(),
             rooms: crate::zones::Rooms::default(),
+            connector_poses: Vec::new(),
             lockers: Lockers::default(),
             timed_173_done: false,
             lockdown_unlock: None,
@@ -3880,7 +3883,7 @@ impl Session {
         );
         self.update_scp1576(players, world, server, now, simulation_now);
         self.update_scp268(players, world, server, now);
-        self.update_candy(players, world, server, now);
+        self.update_candy(players, world, server, now, doors);
         self.update_visor(players, world, server, now);
         self.update_cold(players, world, server, doors, now, simulation_dt as f32);
         let firearm_contexts: HashMap<ConnectionId, crate::firearms::OwnerContext> = self
@@ -3903,7 +3906,7 @@ impl Session {
         self.update_human_hume_shields(players, server, simulation_now, now, simulation_dt as f32);
         self.update_scp_hume_shields(players, server, now, simulation_dt as f32);
         // PocketDimensionTeleport.OnTriggerEnter and PocketCorroding.OnTick.
-        self.update_pocket_dimension(players, world, server, now);
+        self.update_pocket_dimension(players, world, server, now, doors);
         let wall_dt = self
             .last_update
             .map_or(0.0, |previous| (now - previous).max(0.0));
@@ -5455,6 +5458,20 @@ impl Session {
                 .active(victim, Status::Burned, self.simulation_now)
         {
             handler.damage *= 1.25;
+        }
+        // `AntiScp207.GetDamageModifier`: the cola's death save and its immunity windows.
+        match self.anti_scp207_modifier(
+            victim, &handler, &mut stats, &info, players, world, server, now,
+        ) {
+            cola::AntiScp207Modifier::Normal => {}
+            cola::AntiScp207Modifier::Immune => {
+                return (Outcome::Nothing, 0.0);
+            }
+            cola::AntiScp207Modifier::Saved => {
+                self.health.insert(victim, stats);
+                self.send_health(victim, players, server, now);
+                return (Outcome::Nothing, 0.0);
+            }
         }
         let outcome = apply_damage(&mut handler, &mut stats, &info, self.config.ff_multiplier());
         let previous_shield = self
