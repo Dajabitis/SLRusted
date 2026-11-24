@@ -8,6 +8,7 @@ use std::sync::Arc;
 use mirror_proto::{NetworkReader, NetworkWriter, message_id, unbatch, unpack};
 use sl_game::damage::Ragdolls;
 use sl_game::fpc::SyncData;
+use sl_game::inventory::{Inventories, ItemData, item};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
 use sl_game::roles::role;
@@ -229,6 +230,69 @@ fn looking_at_the_face_adds_a_target() {
                     .is_ok_and(|msg| msg.index == f.params.rage_cycle)
         }),
         "the rage cycle activation"
+    );
+}
+
+#[test]
+fn a_rage_target_adds_scp1853_danger() {
+    let Some(mut f) = fixture() else { return };
+    let items = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
+    if !items.exists() {
+        eprintln!("skipped: extracted items.json missing");
+        return;
+    }
+    f.session.set_inventories(Inventories::new(
+        ItemData::parse(&std::fs::read_to_string(items).unwrap()).unwrap(),
+    ));
+    // The Class-D drinks SCP-1853 (2.88 s use, 2.35 s activation).
+    let serial = {
+        let inv = f.session.inventories_mut().unwrap();
+        let serial = inv
+            .give(
+                2,
+                item::SCP1853,
+                1,
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                0.6,
+            )
+            .expect("SCP-1853 is given");
+        assert!(
+            inv.select(2, &serial.to_le_bytes(), &f.players, &mut f.world)
+                .is_some()
+        );
+        serial
+    };
+    let mut w = NetworkWriter::new();
+    w.write_u8(0).write_u16(serial);
+    assert!(f.session.on_usable(2, w.as_bytes(), &mut f.server, 0.7));
+    f.update(3.6);
+    // Just the effect's own baseline: 1 danger at intensity 4.
+    assert_eq!(f.session.effect_intensity(2, "Scp1853"), 4);
+    assert!(
+        !f.session
+            .danger_info(2, "Viewer", 4.8)
+            .unwrap()
+            .contains("RageTargetDanger")
+    );
+    // The Class-D looks at the SCP-096's face: `RageTargetDanger` adds its two stacks.
+    place(&mut f.session, 1, 0.0, 0);
+    place(&mut f.session, 2, 5.0, 32768);
+    f.update(5.0);
+    // The 1853 update runs before the 096 target tracker in the tick, so one more frame.
+    f.update(5.1);
+    // The baseline plus `RageTargetDanger`'s two stacks and the SCP the Class-D now sees
+    // in front (`ScpEncounterDanger`): 4 danger -> intensity 16.
+    assert_eq!(
+        f.session.effect_intensity(2, "Scp1853"),
+        16,
+        "1 + 2 + 1 danger -> intensity 16"
+    );
+    let info = f.session.danger_info(2, "Viewer", 5.2).unwrap();
+    assert!(
+        info.contains("RageTargetDanger:</color> 2 danger stacks"),
+        "{info}"
     );
 }
 

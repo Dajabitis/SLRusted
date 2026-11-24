@@ -167,8 +167,8 @@ impl ExpiringDanger {
     }
 }
 
-/// A `DangerStackBase` fed by a server flag (`WarheadDanger`, `CorrodingDanger`, and the two
-/// dangers waiting for unported effects). `TimeTracker` only starts when the source stops,
+/// A `DangerStackBase` fed by a server flag (`WarheadDanger`, `CardiacArrestDanger`,
+/// `RageTargetDanger`, `CorrodingDanger`). `TimeTracker` only starts when the source stops,
 /// which keeps the danger for `Duration` seconds after the fact.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LatchingDanger {

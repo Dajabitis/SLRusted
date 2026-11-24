@@ -423,7 +423,10 @@ fn guard_shoots_class_d() {
             .iter()
             .all(|(_, d)| d[d.len() - 1] as i8 == role::CLASS_D)
     );
-    assert!(alive.iter().all(|(_, d)| matches!(d[d.len() - 2], 0 | 4)));
+    // The aim sits on the head/body border, but the 9 mm spread (`HitscanHitregModule`'s
+    // `Vector3.Slerp` cone) can graze a limb: every message still carries one of the model's
+    // hitbox indices (body 0, limbs 1-3, head 4).
+    assert!(alive.iter().all(|(_, d)| d[d.len() - 2] <= 4));
     assert_eq!(last[0].1[last[0].1.len() - 1] as i8, role::SPECTATOR);
     assert!(seen.iter().all(|(t, _)| *t != 0), "no walls here");
     let fa = session.inventories().unwrap().firearms.get(serial).unwrap();

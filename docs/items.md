@@ -27,7 +27,7 @@ tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py <SCPS
 | SCP-207 | Pickup/drop, server-timed consumption, 30 HP and full stamina on activation, four intensities with the extracted stack damage and movement multipliers, no sprint stamina cost, SCP-500 cure. Mixing it with Anti-SCP-207 disables the fresh drink and explodes the drinker after 1.05 s. |
 | Anti-SCP-207 | Pickup/drop, server-timed consumption, the extracted stack healing at full or missing health and the growing persistent AHP process once full, speed penalty, SCP-500 cure. The damage modifier is ported: a lethal hit leaves the drinker at 1 HP with the AHP processes cleared and the effect disabled (with the break sound), and the following 0.75 s take no damage while tesla damage stays zeroed for 2 s; the cola's own translations and the 1509 handler are never saved from. `Vitality` returns the speed multiplier to 1. |
 | SCP-1576 | Pickup/drop, four-second use, 30 s transmission, receivers within 110 units of an active headset, effect intensity following the remaining time and a 120 s per-serial cooldown. |
-| SCP-1853 | Danger stacks, the SCP-207 and Anti-SCP-207 conflicts, Poisoned damage and weapon, search and use modifiers. |
+| SCP-1853 | Danger stacks, the SCP-207 and Anti-SCP-207 conflicts, Poisoned damage and weapon, search and use modifiers. All eight dangers are fed: the warhead, `CardiacArrest`, being an SCP-096 rage target, pocket corrosion, damage taken, SCP/zombie/armed-enemy sightings. |
 | SCP-268 | Timed use, Invisibility, a personal cooldown and forced holstering when the effect expires. |
 | SCP-330 | Bowl, six-candy bag, individual or full-bag drops, partial transfers, server-timed eating, the standard color effects and `addcandy`. The third take applies SeveredHands. |
 | SCP-1344 | Inspection, staged equipping, wearable and status synchronization, blindness decay, cancelable removal and SeveredEyes damage. |
@@ -51,8 +51,6 @@ Supported equipment keeps its serial when dropped on death or recovered after es
   component).
 - SCP-244 door animation thresholds (the Hypothermia draw/reload/ADS speed and hip/ADS
   inaccuracy modifiers are ported).
-- SCP-1853's `CardiacArrest` and `RageTarget` dangers: the trackers, values and `danger` command
-  exist, but nothing feeds them yet (`CardiacArrest`'s effect and SCP-096's target tracker).
 - The exact ordering of the nested modifier re-application inside `AntiScp207`'s simulation
   (the probe applies the handler once with the other modifiers, not twice).
 - The seasonal candy behaviours (the ordinary outcomes, including black candy's teleport through

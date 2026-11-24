@@ -8,6 +8,7 @@ use std::sync::Arc;
 use mirror_proto::{NetworkReader, NetworkWriter, message_id, unbatch, unpack};
 use sl_game::damage::{HITMARKER, Ragdolls};
 use sl_game::fpc::{SyncData, write_player_id};
+use sl_game::inventory::{Inventories, ItemData, item};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
 use sl_game::roles::{ROLE_SYNC_INFO, role};
@@ -276,6 +277,68 @@ fn attack_applies_cardiac_arrest_and_ticks_to_death() {
     assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
     let hp = f.session.health(2);
     assert!(hp.is_none(), "the dead have no health");
+}
+
+#[test]
+fn cardiac_arrest_adds_scp1853_danger() {
+    let Some(mut f) = fixture() else { return };
+    let items = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
+    if !items.exists() {
+        eprintln!("skipped: extracted items.json missing");
+        return;
+    }
+    f.session.set_inventories(Inventories::new(
+        ItemData::parse(&std::fs::read_to_string(items).unwrap()).unwrap(),
+    ));
+    // The Class-D drinks SCP-1853 (2.88 s use, 2.35 s activation).
+    let serial = {
+        let inv = f.session.inventories_mut().unwrap();
+        let serial = inv
+            .give(
+                2,
+                item::SCP1853,
+                1,
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                0.6,
+            )
+            .expect("SCP-1853 is given");
+        assert!(
+            inv.select(2, &serial.to_le_bytes(), &f.players, &mut f.world)
+                .is_some()
+        );
+        serial
+    };
+    let mut w = NetworkWriter::new();
+    w.write_u8(0).write_u16(serial);
+    assert!(f.session.on_usable(2, w.as_bytes(), &mut f.server, 0.7));
+    f.update(3.6);
+    assert_eq!(f.session.effect_intensity(2, "Scp1853"), 4);
+    assert!(
+        !f.session
+            .danger_info(2, "Victim", 3.7)
+            .unwrap()
+            .contains("CardiacArrestDanger")
+    );
+    // SCP-049's attack applies `CardiacArrest`, which `CardiacArrestDanger` follows.
+    place(&mut f.session, 1, 1.0, 0);
+    place(&mut f.session, 2, 0.0, 0);
+    f.update(3.8);
+    let victim_id = f.players.get(2).unwrap().player_id;
+    let mut payload = NetworkWriter::new();
+    write_player_id(&mut payload, victim_id);
+    f.command(1, f.params.attack, payload.as_bytes(), 3.9);
+    f.update(4.0);
+    let info = f.session.danger_info(2, "Victim", 4.1).unwrap();
+    assert!(
+        info.contains("CardiacArrestDanger:</color> 2 danger stacks"),
+        "{info}"
+    );
+    assert!(
+        f.session.effect_intensity(2, "Scp1853") >= 12,
+        "the two cardiac stacks raise the intensity"
+    );
 }
 
 #[test]

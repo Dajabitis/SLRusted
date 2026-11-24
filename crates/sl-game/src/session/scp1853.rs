@@ -296,16 +296,37 @@ impl Session {
             // `CorrodingDanger` watches `Corroding` and `PocketCorroding`; only the pocket
             // dimension's effect is ported.
             let corroding = self.effects.active(conn, Effect::PocketCorroding, now);
-            updates.push((conn, warhead, corroding, scp_encounters, zombies, armed));
+            // `CardiacArrestDanger` follows the effect; `RageTargetDanger` follows any living
+            // SCP-096's `Scp096TargetsTracker`.
+            let cardiac_arrest = self.effects.active(conn, Effect::CardiacArrest, now);
+            let rage_target = self.scp096.values().any(|scp| scp.targets.contains(&conn));
+            updates.push((
+                conn,
+                warhead,
+                corroding,
+                cardiac_arrest,
+                rage_target,
+                scp_encounters,
+                zombies,
+                armed,
+            ));
         }
         let mut intensities = Vec::with_capacity(updates.len());
-        for (conn, warhead, corroding, scp_encounters, zombies, armed) in updates {
+        for (
+            conn,
+            warhead,
+            corroding,
+            cardiac_arrest,
+            rage_target,
+            scp_encounters,
+            zombies,
+            armed,
+        ) in updates
+        {
             let state: &mut PlayerDanger = self.scp1853.get_mut(conn);
             state.warhead.update(warhead, now);
-            // `CardiacArrestDanger` and `RageTargetDanger` wait for their unported source
-            // (`CardiacArrest`, SCP-096's `Scp096TargetsTracker`).
-            state.cardiac_arrest.update(false, now);
-            state.rage_target.update(false, now);
+            state.cardiac_arrest.update(cardiac_arrest, now);
+            state.rage_target.update(rage_target, now);
             state.corroding.update(corroding, now);
             state.damaged.prune(now);
             state.scp_encounter.update(&scp_encounters, now);
