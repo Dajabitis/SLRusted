@@ -602,6 +602,15 @@ impl Firearms {
         self.instances.remove(&serial);
     }
 
+    /// `ReserveAmmoSync.TryUnpack`: the firearm's `IPrimaryAmmoContainerModule.AmmoType`
+    /// (magazine or revolver cylinder; the Particle Disruptor has neither).
+    pub fn reserve_ammo_type(&self, serial: u16) -> Option<i32> {
+        let firearm = self.instances.get(&serial)?;
+        let template = self.templates.get(firearm.item_type)?;
+        (!matches!(template.archetype, ArchetypeTemplate::Disruptor(_)))
+            .then_some(template.ammo_type)
+    }
+
     /// `Firearm` subcomponents' `OnRemoved(pickup)`: dropping a firearm resets its flashlight
     /// (`FlashlightAttachment.OnRemoved` sends the enabled state).
     pub fn on_pickup_removed(&mut self, serial: u16) -> Vec<Effect> {

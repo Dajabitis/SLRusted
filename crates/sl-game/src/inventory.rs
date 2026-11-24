@@ -2386,6 +2386,22 @@ impl Inventories {
             .find_map(|&(id, item)| (id == serial).then_some(item))
     }
 
+    /// `ReserveAmmoSync.UpdateDelta` / `SendAllToNewSpectator`: (owner, ammo type, reserve) of
+    /// every owned firearm with a primary ammo container, in the owner's item order.
+    pub fn reserve_ammo_entries(&self) -> Vec<(ConnectionId, i32, u16)> {
+        let mut out = Vec::new();
+        for (conn, inv) in &self.players {
+            for (serial, _) in &inv.items {
+                let Some(ammo_type) = self.firearms.reserve_ammo_type(*serial) else {
+                    continue;
+                };
+                out.push((*conn, ammo_type, inv.ammo(ammo_type)));
+            }
+        }
+        out.sort_unstable_by_key(|(conn, _, _)| *conn);
+        out
+    }
+
     pub(crate) fn ammo_entries(&self, conn: ConnectionId) -> Vec<(i32, u16)> {
         self.players
             .get(&conn)

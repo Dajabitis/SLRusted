@@ -59,6 +59,9 @@ use crate::voice::{self, Voice, VoiceRole};
 use crate::waypoints::Waypoints;
 
 const SPAWN_PREFERENCES: &str = "PlayerRoles.RoleAssign.ScpSpawnPreferences+SpawnPreferences";
+/// `ReserveAmmoSync.ReserveAmmoMessage`.
+const RESERVE_AMMO_MESSAGE: &str =
+    "InventorySystem.Items.Firearms.Ammo.ReserveAmmoSync+ReserveAmmoMessage";
 const NICKNAME: &str = "NicknameSync";
 const RPC_ROUND_STARTED: &str = "System.Void CharacterClassManager::RpcRoundStarted()";
 const ROUND_START: &str = "GameCore.RoundStart";
@@ -278,6 +281,10 @@ pub struct Session {
     role_sync_id: u16,
     role_pack_id: u16,
     stat_id: u16,
+    /// `InventorySystem.Items.Firearms.Ammo.ReserveAmmoSync+ReserveAmmoMessage`.
+    reserve_ammo_id: u16,
+    /// `ReserveAmmoSync.ServerLastSent`: the last (ammo type, reserve) told per owner.
+    reserve_last_sent: HashMap<ConnectionId, (i32, u16)>,
     /// `ScpSpawnPreferences.Preferences`, by connection.
     preferences: HashMap<ConnectionId, Preferences>,
     preferences_id: u16,
@@ -575,6 +582,8 @@ impl Session {
             role_sync_id: message_id(ROLE_SYNC_INFO),
             role_pack_id: message_id(ROLE_SYNC_INFO_PACK),
             stat_id: message_id(STAT_MESSAGE),
+            reserve_ammo_id: message_id(RESERVE_AMMO_MESSAGE),
+            reserve_last_sent: HashMap::new(),
             preferences: HashMap::new(),
             preferences_id: message_id(SPAWN_PREFERENCES),
             scps_overflowing: false,
@@ -1125,6 +1134,22 @@ impl Session {
     /// The message ids of `AutosyncMessage` and `AttachmentsSetupPreference`.
     pub fn autosync_id(&self) -> u16 {
         self.autosync_id
+    }
+
+    /// The message id of `ReserveAmmoSync.ReserveAmmoMessage`.
+    pub fn reserve_ammo_message_id(&self) -> u16 {
+        self.reserve_ammo_id
+    }
+
+    /// `(ammo type, reserve)` of every firearm the connection carries (`ReserveAmmoSync`).
+    pub fn reserve_ammo_of(&self, conn: ConnectionId) -> Vec<(i32, u16)> {
+        self.inventories.as_ref().map_or_else(Vec::new, |inv| {
+            inv.reserve_ammo_entries()
+                .into_iter()
+                .filter(|(owner, _, _)| *owner == conn)
+                .map(|(_, ammo_type, amount)| (ammo_type, amount))
+                .collect()
+        })
     }
 
     pub fn attachment_preference_id(&self) -> u16 {
@@ -3282,6 +3307,7 @@ impl Session {
         self.pending_stats.retain(|c| *c != conn);
         self.order.retain(|c| *c != conn);
         self.pending_pack.retain(|c| *c != conn);
+        self.reserve_last_sent.remove(&conn);
     }
 
     /// `ForceRoundStart` (the `forcestart` command).
@@ -4505,6 +4531,11 @@ impl Session {
             } else {
                 inventories.clear(conn, players, world, server, now);
             }
+        }
+        // `ReserveAmmoSync.PlayerRoleManager.OnServerRoleSet`: a non-alive role gets the reserve
+        // ammo of every firearm the alive players carry.
+        if !state.is_alive() {
+            self.send_reserve_ammo_to(conn, players, server, now);
         }
         // PlayerStats: ClassChanged marks every synced stat dirty; the next update sends them
         // (who may receive them is decided then, once every role of the round is set).

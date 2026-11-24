@@ -201,7 +201,83 @@ impl Session {
                 inv.refresh(conn, players, world, server, now);
             }
         }
+        self.sync_reserve_ammo(players, server, now);
         logs
+    }
+
+    /// `ReserveAmmoSync.UpdateDelta`: spectators see the reserve ammo of the firearm owners,
+    /// re-sent only when the (ammo type, amount) changed.
+    pub(crate) fn sync_reserve_ammo(
+        &mut self,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let Some(inv) = &self.inventories else {
+            return;
+        };
+        let entries = inv.reserve_ammo_entries();
+        let spectators: Vec<ConnectionId> = self
+            .order
+            .iter()
+            .copied()
+            .filter(|&c| {
+                c != HOST_CONNECTION
+                    && self
+                        .roles
+                        .get(&c)
+                        .is_some_and(|r| r.role == crate::roles::role::SPECTATOR)
+            })
+            .collect();
+        for (conn, ammo_type, amount) in entries {
+            if self.reserve_last_sent.get(&conn) == Some(&(ammo_type, amount)) {
+                continue;
+            }
+            self.reserve_last_sent.insert(conn, (ammo_type, amount));
+            let Some(handle) = players.get(conn) else {
+                continue;
+            };
+            let mut w = NetworkWriter::new();
+            w.write_i8(ammo_type as i8).write_u8(amount.min(255) as u8);
+            crate::fpc::write_player_id(&mut w, handle.player_id);
+            let packed = pack(self.reserve_ammo_id, w.as_bytes());
+            for &receiver in &spectators {
+                server.send_packed(receiver, &packed, RELIABLE, now);
+            }
+        }
+    }
+
+    /// `ReserveAmmoSync.SendAllToNewSpectator`: on becoming a spectator, every owned firearm's
+    /// reserve is sent to the new spectator.
+    pub(crate) fn send_reserve_ammo_to(
+        &mut self,
+        spectator: ConnectionId,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let Some(inv) = &self.inventories else {
+            return;
+        };
+        let entries: Vec<_> = inv
+            .reserve_ammo_entries()
+            .into_iter()
+            .filter(|(conn, _, _)| *conn != spectator)
+            .collect();
+        for (conn, ammo_type, amount) in entries {
+            let Some(handle) = players.get(conn) else {
+                continue;
+            };
+            let mut w = NetworkWriter::new();
+            w.write_i8(ammo_type as i8).write_u8(amount.min(255) as u8);
+            crate::fpc::write_player_id(&mut w, handle.player_id);
+            server.send_packed(
+                spectator,
+                &pack(self.reserve_ammo_id, w.as_bytes()),
+                RELIABLE,
+                now,
+            );
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
