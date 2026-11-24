@@ -140,7 +140,18 @@ pub fn build_collisions(
                 if c.layer != door_layer.unwrap_or(u8::MAX)
                     && c.layer != glass_layer.unwrap_or(u8::MAX)
                 {
-                    return 0;
+                    // `BlastDoor` is not a `DoorVariant` and its leaves are on the Default
+                    // layer. An identity with extracted panel travel still gets its own group
+                    // so its colliders can slide instead of staying at the authored pose.
+                    let net_id = owner_of(c);
+                    return if extras
+                        .door_panels
+                        .is_some_and(|panels| panels.contains_key(&net_id))
+                    {
+                        net_id
+                    } else {
+                        0
+                    };
                 }
                 owner_of(c)
             };

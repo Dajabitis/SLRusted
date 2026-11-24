@@ -35,6 +35,8 @@ struct RawBehaviour {
     #[serde(default)]
     door: Option<DoorData>,
     #[serde(default)]
+    blast: Option<BlastDoorAnimation>,
+    #[serde(default)]
     elevator: Option<ElevatorDoorData>,
     #[serde(default)]
     airlock: Option<AirlockData>,
@@ -115,6 +117,19 @@ pub struct DoorAnimation {
     pub panels: Vec<DoorPanel>,
     #[serde(default)]
     pub state: Option<DoorStateTransforms>,
+}
+
+/// `BlastDoor`'s Animator: the networked `IsOpen` bool picks between the clip that holds the
+/// leaves apart and the clip that slides them shut. There is no `DoorVariant`, so no
+/// `GetExactState` and no collider trigger phase: the leaves are solid and only move.
+#[derive(Clone, Debug, Deserialize)]
+pub struct BlastDoorAnimation {
+    /// Seconds from closed to open.
+    pub open_time: f32,
+    /// Seconds from open to closed.
+    pub close_time: f32,
+    /// The leaves' travel, in the identity root's space.
+    pub panels: Vec<DoorPanel>,
 }
 
 /// A door's serialized settings (`DoorVariant.RequiredPermissions`, `BasicDoor._cooldownDuration`).
@@ -239,6 +254,8 @@ pub struct BehaviourTemplate {
     pub settings: HashMap<String, Value>,
     /// Door settings, for doors.
     pub door: Option<DoorData>,
+    /// `BlastDoor`'s animation, for the surface gates' blast doors.
+    pub blast: Option<BlastDoorAnimation>,
     /// Elevator door settings.
     pub elevator: Option<ElevatorDoorData>,
     pub airlock: Option<AirlockData>,
@@ -448,6 +465,7 @@ fn behaviour(
         settings: raw.settings.clone(),
         decontamination: raw.decontamination.clone(),
         door: raw.door.clone(),
+        blast: raw.blast.clone(),
         elevator: raw.elevator.clone(),
         airlock: raw.airlock.clone(),
     })

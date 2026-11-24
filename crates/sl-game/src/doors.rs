@@ -321,6 +321,28 @@ impl Door {
     }
 }
 
+/// `BlastDoor` (the surface gates' blast doors): a plain `NetworkBehaviour`, not a `DoorVariant`.
+/// Its Animator's `IsOpen` bool holds the two leaves apart or slides them shut; the colliders are
+/// always solid and only move, and the prefab authors them at the closed pose.
+#[derive(Clone, Debug)]
+struct BlastDoor {
+    /// The `BlastDoor` component on the object.
+    component: usize,
+    anim: BlastDoorAnim,
+    /// `_isOpen`: the pose the animator is heading to.
+    open: bool,
+    /// 0 = closed pose, 1 = open pose.
+    progress: f32,
+}
+
+/// `BlastDoor`'s animation model: the clip lengths and the leaves' travel.
+#[derive(Clone, Debug)]
+struct BlastDoorAnim {
+    open_time: f32,
+    close_time: f32,
+    panels: Vec<PanelMotion>,
+}
+
 /// A door as the Remote Admin door commands see it (`DoorVariant.AllDoors`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct DoorInfo {
@@ -441,6 +463,8 @@ pub struct Doors {
     mirrors: HashMap<(u32, usize), (u32, usize)>,
     /// `DoorScheduledUnlocker.Entries`: `(remaining_seconds, flags_to_unset)` per door component.
     scheduled_unlocks: HashMap<(u32, usize), (f32, u16)>,
+    /// The surface gates' `BlastDoor`s by net id.
+    blast: HashMap<u32, BlastDoor>,
 }
 
 /// Result of applying the game's `BreakableDoor.ServerDamage` rules.
@@ -512,6 +536,19 @@ fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
     ]
 }
 
+/// A translation authored in an identity root's space, in world space: the root scales its
+/// children's local positions, so the clip's local travel must be scaled before it is rotated.
+fn world_delta(rotation: [f32; 4], scale: [f32; 3], delta: [f32; 3]) -> [f32; 3] {
+    rotate(
+        rotation,
+        [
+            delta[0] * scale[0],
+            delta[1] * scale[1],
+            delta[2] * scale[2],
+        ],
+    )
+}
+
 fn kind_of(schema: &Schema, script: &str) -> Kind {
     let chain: Vec<&str> = schema
         .hierarchy(script)
@@ -556,10 +593,11 @@ fn build_anim(
     script: &str,
     d: &sl_proto::templates::DoorData,
     world_rotation: [f32; 4],
+    world_scale: [f32; 3],
     spawn_open: bool,
 ) -> Option<DoorAnim> {
     let a = d.animation.as_ref()?;
-    let rot = |v: [f32; 3]| rotate(world_rotation, v);
+    let rot = |v: [f32; 3]| world_delta(world_rotation, world_scale, v);
     let state = a.state.as_ref()?;
     Some(DoorAnim {
         open_time: a.open_time.max(0.001),
@@ -612,6 +650,7 @@ impl Doors {
             remaining_health: HashMap::new(),
             mirrors: HashMap::new(),
             scheduled_unlocks: HashMap::new(),
+            blast: HashMap::new(),
         }
     }
 
@@ -783,7 +822,14 @@ impl Doors {
                 .sync_var_index("TargetState")
                 .and_then(|idx| b.state.sync_vars.get(idx).first().copied())
                 .is_some_and(|v| v != 0);
-            let anim = build_anim(&self.schema, &b.script, d, world_rotation, initial_open);
+            let anim = build_anim(
+                &self.schema,
+                &b.script,
+                d,
+                world_rotation,
+                t.local_scale,
+                initial_open,
+            );
             self.doors.insert(
                 (net_id, i),
                 Door {
@@ -840,6 +886,40 @@ impl Doors {
                     },
                 );
             }
+        }
+        for (i, b) in t.behaviours.iter().enumerate() {
+            let Some(blast) = &b.blast else { continue };
+            // An ancestor identity lists the same component below its root; only the identity
+            // that owns it (path == its own name) drives the leaves.
+            if b.path.contains('/') || self.blast.contains_key(&net_id) {
+                continue;
+            }
+            // `BlastDoor` declares `_isOpen = true`: the gates spawn open between rounds.
+            let open = b
+                .sync_var_index("_isOpen")
+                .and_then(|idx| b.state.sync_vars.get(idx).first().copied())
+                .is_some_and(|v| v != 0);
+            self.blast.insert(
+                net_id,
+                BlastDoor {
+                    component: i,
+                    anim: BlastDoorAnim {
+                        open_time: blast.open_time.max(0.001),
+                        close_time: blast.close_time.max(0.001),
+                        panels: blast
+                            .panels
+                            .iter()
+                            .map(|p| PanelMotion {
+                                path: p.path.clone(),
+                                delta: world_delta(world_rotation, t.local_scale, p.delta),
+                            })
+                            .collect(),
+                    },
+                    open,
+                    progress: if open { 1.0 } else { 0.0 },
+                },
+            );
+            any = true;
         }
         if !any {
             return;
@@ -1803,6 +1883,29 @@ impl Doors {
                 }
             }
         }
+        for (&net_id, blast) in &self.blast {
+            let Some(t) = self.templates.get(&net_id) else {
+                continue;
+            };
+            let behaviour_path = &t.behaviours[blast.component].path;
+            let prefix = match self
+                .object_paths
+                .get(&net_id)
+                .and_then(|p| p.rsplit_once('/'))
+            {
+                Some((parent, _)) => format!("{parent}/{behaviour_path}"),
+                None => behaviour_path.clone(),
+            };
+            let entry = out.entry(net_id).or_default();
+            for panel in &blast.anim.panels {
+                let full = format!("{prefix}/{}", panel.path);
+                // The prefab authors the leaves at the closed pose, so no base offset: progress
+                // 0 is the authored pose and progress 1 slides them into their pockets.
+                if !entry.iter().any(|(p, _, _)| *p == full) {
+                    entry.push((full, panel.delta, [0.0; 3]));
+                }
+            }
+        }
         out
     }
 
@@ -1810,6 +1913,15 @@ impl Doors {
     /// (closing), its animation progress, and whether the whole group is disabled (destroyed).
     /// A checkpoint combines its sub doors: the most-open leaf drives the shared panels.
     pub fn physics_state(&self, world: &World, net_id: u32) -> DoorPhysics {
+        if let Some(blast) = self.blast.get(&net_id) {
+            // The leaves are always solid; only their pose animates. No closing trigger phase:
+            // `BlastDoor` has no `SetColliders`.
+            return DoorPhysics {
+                enabled: true,
+                trigger: false,
+                progress: blast.progress,
+            };
+        }
         let mut progress: f32 = 0.0;
         let mut trigger = false;
         let mut any = false;
@@ -1967,7 +2079,37 @@ impl Doors {
 
     /// Every door object's net id (with duplicates removed by the caller).
     pub fn object_ids(&self) -> impl Iterator<Item = u32> + '_ {
-        self.doors.keys().map(|(n, _)| *n)
+        self.doors
+            .keys()
+            .map(|(n, _)| *n)
+            .chain(self.blast.keys().copied())
+    }
+
+    /// The surface gates' blast doors: net id, `BlastDoor.IsOpen` and animation progress.
+    pub fn blast_doors(&self) -> Vec<(u32, bool, f32)> {
+        let mut out: Vec<(u32, bool, f32)> = self
+            .blast
+            .iter()
+            .map(|(&net_id, blast)| (net_id, blast.open, blast.progress))
+            .collect();
+        out.sort_unstable_by_key(|b| b.0);
+        out
+    }
+
+    /// Drives every blast door's `IsOpen` bool. Only the warhead uses it in a round (it shuts
+    /// them before the detonation, and they spawn open again next round); the animator reaches
+    /// both poses, so the same call opens them again.
+    pub fn set_blast_doors_open(&mut self, open: bool) {
+        for blast in self.blast.values_mut() {
+            blast.open = open;
+        }
+    }
+
+    /// `AlphaWarheadController.ServerUpdateDetonationTime` shuts every `BlastDoor` two seconds
+    /// before the detonation. `warhead::Panels` writes the `_isOpen` SyncVar (the client's
+    /// animator follows it); this starts the server-side travel of the leaves' colliders.
+    pub fn close_blast_doors(&mut self) {
+        self.set_blast_doors_open(false);
     }
 
     /// One door component's animation state: `(progress, exact state, colliders are triggers)`.
@@ -2020,6 +2162,22 @@ impl Doors {
                 *t += dt;
             }
             d.step_animation(dt, Some(target), destroyed);
+        }
+        // `BlastDoor` has no `TargetState`: its leaves move whenever `_isOpen` differs from the
+        // pose they reached. The warhead only ever shuts them (until the round restarts).
+        for blast in self.blast.values_mut() {
+            let target = if blast.open { 1.0 } else { 0.0 };
+            let duration = if blast.open {
+                blast.anim.open_time
+            } else {
+                blast.anim.close_time
+            };
+            let step = dt / duration;
+            if blast.progress < target {
+                blast.progress = (blast.progress + step).min(target);
+            } else if blast.progress > target {
+                blast.progress = (blast.progress - step).max(target);
+            }
         }
         let keys: Vec<(u32, usize)> = self.checkpoints.keys().copied().collect();
         for key in keys {

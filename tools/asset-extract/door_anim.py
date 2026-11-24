@@ -162,6 +162,184 @@ def _state_panels(ex, owner, tree, root_go, panels) -> dict | None:
     return out
 
 
+def blast_door_animation(ex, owner, go, root_go) -> dict | None:
+    """`BlastDoor`'s animation: the `IsOpen` bool flips between a clip that holds the open pose
+    and a clip that slides the two leaves shut.
+
+    Unlike `BasicDoor` there is no `GetExactState`; the object only drives an Animator. The open
+    state's clip holds the leaves apart (constant keys), the closing clip runs from that pose to
+    the authored one. `close_time` is the closing clip's length; the opening transition is
+    normalized to the closed state's length, which is the same clip, so both directions take it.
+    """
+    anim = None
+    for comp in go.m_Component:
+        component = comp.component.deref()
+        if component.type.name == "Animator":
+            anim = component
+            break
+    if anim is None:
+        return None
+    try:
+        anim_tree = anim.read_typetree()
+        ctrl_ref = anim_tree.get("m_Controller") or {}
+        if not ctrl_ref.get("m_PathID"):
+            return None
+        ctrl = ex.pptr(anim, ctrl_ref).deref()
+        ct = ctrl.read_typetree()
+        anim_go = anim.read().m_GameObject.read()
+    except Exception:  # noqa: BLE001 - objects without a readable controller are skipped
+        return None
+    controller = ct.get("m_Controller") or {}
+    machines = controller.get("m_StateMachineArray") or []
+    if not machines:
+        return None
+    sm = machines[0]["data"]
+    states = sm.get("m_StateConstantArray") or []
+    clips = ct.get("m_AnimationClips") or []
+    values = (controller.get("m_Values") or {}).get("data", {}).get("m_ValueArray", [])
+    event_ids = set()
+    for s in states:
+        for t in s["data"].get("m_TransitionConstantArray", []):
+            for c in t["data"].get("m_ConditionConstantArray", []):
+                event_ids.add(c["data"]["m_EventID"])
+    is_open_id = None
+    for v in values:
+        if v["m_ID"] in event_ids and v.get("m_Type") == 4:
+            is_open_id = v["m_ID"]
+            break
+    if is_open_id is None:
+        return None
+
+    def clip_of(state):
+        d = state["data"]
+        trees = d.get("m_BlendTreeConstantArray") or []
+        if not trees:
+            return None
+        nodes = trees[0]["data"].get("m_NodeArray") or []
+        if not nodes:
+            return None
+        clip_id = nodes[0]["data"].get("m_ClipID", -1)
+        if clip_id < 0 or clip_id >= len(clips):
+            return None
+        if d.get("m_Speed", 1.0) <= 0:
+            return None
+        reader = ex.pptr(ctrl, clips[clip_id]).deref()
+        length = reader.read_typetree().get("m_MuscleClip", {}).get("m_StopTime", 0.0)
+        return {"reader": reader, "duration": length / abs(d.get("m_Speed", 1.0))}
+
+    closed_index = None
+    open_index = None
+    for i, s in enumerate(states):
+        for t in s["data"].get("m_TransitionConstantArray", []):
+            for c in t["data"].get("m_ConditionConstantArray", []):
+                cd = c["data"]
+                if cd["m_EventID"] != is_open_id or cd["m_ConditionMode"] != 1:
+                    continue
+                dest = t["data"].get("m_DestinationState", -1)
+                if 0 <= dest < len(states) and dest != i:
+                    closed_index, open_index = i, dest
+    if closed_index is None:
+        return None
+    closed = clip_of(states[closed_index])
+    opened = clip_of(states[open_index])
+    if closed is None or opened is None:
+        return None
+    # The open state's clip holds the resting open pose; the closed state's clip runs from the
+    # open pose to the authored one, so its stop keys are the closed pose.
+    open_keys = _clip_keys(opened["reader"], anim_go)
+    closed_keys = _clip_keys(closed["reader"], anim_go)
+    panels = []
+    for path, open_value in open_keys.items():
+        closed_value = closed_keys.get(path)
+        if closed_value is None:
+            continue
+        delta = [open_value[k] - closed_value[k] for k in range(3)]
+        if all(abs(v) < 1e-6 for v in delta):
+            continue
+        match = _find_go(anim_go, path)
+        if match is None:
+            continue
+        full_path = _path_to(match, root_go)
+        if full_path is None:
+            continue
+        parent = _transform(match).m_Father
+        parent_go = parent.read().m_GameObject.read() if parent.m_PathID else root_go
+        parent_rel = _pose_relative(parent_go, root_go)
+        if parent_rel is None:
+            continue
+        root_delta = [sum(parent_rel[r][k] * delta[k] for k in range(3)) for r in range(3)]
+        panels.append({"path": full_path, "delta": root_delta})
+    if not panels:
+        return None
+    return {
+        "open_time": max(opened["duration"], 0.001),
+        "close_time": max(closed["duration"], 0.001),
+        "panels": panels,
+    }
+
+
+def _clip_keys(clip_reader, anim_go) -> dict[str, list[float]]:
+    """The clip's `m_LocalPosition` stop keys by hierarchy path from the animator."""
+    tree = clip_reader.read_typetree()
+    binds = tree.get("m_ClipBindingConstant", {}).get("genericBindings", [])
+    deltas = tree.get("m_MuscleClip", {}).get("m_ValueArrayDelta", [])
+    out = {}
+    for i, b in enumerate(binds):
+        if b.get("attribute") != 1 or b.get("typeID") != 4 or b.get("customType") != 0:
+            continue
+        if i * 3 + 2 >= len(deltas):
+            continue
+        path = _crc_path(b["path"], anim_go)
+        if path is None:
+            continue
+        out[path] = [deltas[i * 3 + k]["m_Stop"] for k in range(3)]
+    return out
+
+
+def _crc_path(hash_value, anim_go) -> str | None:
+    """The hierarchy path from `anim_go` whose CRC32 is `hash_value`."""
+    match = []
+
+    def walk(go, path):
+        if match:
+            return
+        t = _transform(go)
+        if t is None:
+            return
+        for child_ptr in t.m_Children:
+            child = child_ptr.read()
+            child_go = child.m_GameObject.read()
+            child_path = f"{path}/{child_go.m_Name}" if path else child_go.m_Name
+            if _crc(child_path) == hash_value:
+                match.append(child_path)
+                return
+            walk(child_go, child_path)
+
+    walk(anim_go, "")
+    return match[0] if match else None
+
+
+def _find_go(anim_go, path):
+    """The GameObject at a hierarchy path below `anim_go`."""
+    if not path:
+        return None
+    cur = anim_go
+    for part in path.split("/"):
+        found = None
+        t = _transform(cur)
+        if t is None:
+            return None
+        for child_ptr in t.m_Children:
+            child_go = child_ptr.read().m_GameObject.read()
+            if child_go.m_Name == part:
+                found = child_go
+                break
+        if found is None:
+            return None
+        cur = found
+    return cur
+
+
 def door_animation(ex, owner, tree, root_go) -> dict | None:
     """The door's animation settings, or None when it has no usable Animator."""
     ref = tree.get("MainAnimator") or {}

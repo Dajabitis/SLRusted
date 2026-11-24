@@ -3054,6 +3054,9 @@ fn run() -> Result<(), Box<dyn Error>> {
             session.set_admin_toy_colliders(Some(colliders));
             session.set_physics(physics, &world);
             session.sync_doors(doors.open_states(&world));
+            // The doors' own states (including the blast doors that spawn open) are more precise
+            // than `sync_doors`' on/off approximation; apply them before the first gameplay tick.
+            session.sync_door_physics(&world, &doors);
             for (net_id, bitmask) in walls {
                 doors.set_wall_bitmask(&mut world, net_id, bitmask);
             }

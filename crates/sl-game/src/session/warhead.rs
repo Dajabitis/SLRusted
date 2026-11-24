@@ -165,7 +165,10 @@ impl Session {
                     doors.warhead_event(world, false, config.isolate_checkpoints, config.lock_gates)
                 }
                 Event::CloseBlastDoors => {
-                    self.warhead_panels.close_blast_doors(&self.schema, world)
+                    // `BlastDoor.ServerSetTargetState(false)`: the SyncVar drives the client
+                    // animators, `Doors` moves the server-side colliders with them.
+                    self.warhead_panels.close_blast_doors(&self.schema, world);
+                    doors.close_blast_doors();
                 }
                 Event::Detonate => {
                     doors.lock_elevators_for_warhead(world);

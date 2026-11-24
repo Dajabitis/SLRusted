@@ -159,6 +159,13 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                         **{key: [{"time": v["TimeToDetonate"], "additional": v["AdditionalTime"]}
                                  for v in tree[key]] for key in ("StartScenarios", "ResumeScenarios")},
                     }
+                if script == "BlastDoor" and not entry.get("blast"):
+                    # `BlastDoor` has no DoorVariant: only an Animator whose `IsOpen` bool holds
+                    # the leaves apart or slides them shut.
+                    from door_anim import blast_door_animation
+                    anim = blast_door_animation(ex, reader, go, root_go)
+                    if anim is not None:
+                        entry["blast"] = anim
                 policy = tree.get("RequiredPermissions")
                 if isinstance(policy, dict) and "RequiredPermissions" in policy:
                     from door_anim import door_animation

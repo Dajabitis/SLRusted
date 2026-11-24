@@ -129,12 +129,14 @@ impl Fixture {
         }
     }
 
-    /// Set every door component's target (sub doors included, so checkpoints settle too).
+    /// Set every door component's target (sub doors included, so checkpoints settle too) and
+    /// move the surface gates' blast doors, which have no `TargetState`.
     fn set_all(&mut self, open: bool) {
         let keys: Vec<(u32, usize)> = self.by_name.values().flatten().copied().collect();
         for key in keys {
             self.doors.set_component_open(&mut self.world, key, open);
         }
+        self.doors.set_blast_doors_open(open);
     }
 
     /// The world-space center of a group's first panel collider at its current pose. Only
