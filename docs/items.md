@@ -33,7 +33,7 @@ tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py <SCPS
 | SCP-1344 | Inspection, staged equipping, wearable and status synchronization, blindness decay, cancelable removal and SeveredEyes damage. |
 | SCP-244a/b | Timed deployment, tipped-jar activation, chance-based HCZ spawn for SCP-244b, fog growth, room and door transfer, longer searches of deployed jars, and fog lingering after retrieval or blast destruction. Hypothermia accounts for exposure, temperature, damage, movement, searching and automatic firearm draw/reload/ADS speed. A timed Remote Admin effect can force exposure. |
 | SCP-018 and SCP-2176 | Throws, contacts, activation and explosion or shatter. SCP-2176 also triggers flashes, local lockdown and Tesla overload. |
-| HE and flashbang | Pin, weak/full throw, cancel, drop after pin pull, synchronized fuse and motion, blast cover, damage and timed effects. The blast also damages breakable windows (`_playerDamageOverDistance` with line-of-sight blockers) and damageable doors (`_doorDamageOverDistance`, no line-of-sight check). |
+| HE and flashbang | Pin, weak/full throw, cancel, drop after pin pull, synchronized fuse and motion, blast cover, damage and timed effects. The blast also damages breakable windows (`_playerDamageOverDistance` with line-of-sight blockers) and damageable doors (`_doorDamageOverDistance`, no line-of-sight check). A dropped HE or flashbang (a `TimedGrenadePickup`) within 40 % of the blast radius and in line of sight is destroyed and replaced by its activated projectile owned by the explosion's attacker, so it explodes on its own fuse. |
 | Snowball, coal, SCP-2536 special coal | Pin, weak/full throw and cancel. The whole flight is precomputed at the throw (`TrajectoryPhysics`: a sphere cast every 0.1 s against the static world), synced as start/end time, start/end waypoint positions and the start vertical velocity, and the pickup is swept every frame with a capsule (`OverlapCapsule` from the previous position to the current one, radius 0.1). The first player hitbox touched takes the effect once per projectile and only when `HitboxIdentity.IsDamageable` (`_friendlyFireInteraction`): the snowball deals 15 direct health damage (no AHP/hume shield) doubled on a headshot and doubled again when cooked (primed over four seconds), applies `Snowed` for 5 s and pushes the victim 15 m/s horizontally and 2 m/s up along `TrajPhysics.LastVelocity`; the plain coal consumes the hit; the special coal moves a hit human onto the nearest first-person SCP (SCP-1507 roles outside the SCP team excluded) and zeroes the look angles. The thrower is immune for `_selfDamageDelay` (1 s snowball/coal, 0.3 s special coal), the pickup is removed `_destroyTime` after the landing point (2/3/5 s) and the sweep stops at the destination while the server keeps flying (the original's `_stopProjectileOnImpact` only stops clients). |
 
 Search reservations, distance/role checks and cancellation apply to supported pickups.
@@ -41,7 +41,6 @@ Supported equipment keeps its serial when dropped on death or recovered after es
 
 ## Still unfinished
 
-- Grenade chain reactions.
 - The seasonal projectiles' leftovers: the extracted prefabs omit the collision mask and the
   destroyed-object fragment, so the flight casts against the `Grenade` layer's collision mask and
   no fragments spawn; `_cookedSettings` was not extracted, so a cooked snowball only doubles its
@@ -55,7 +54,11 @@ Supported equipment keeps its serial when dropped on death or recovered after es
   (the probe applies the handler once with the other modifiers, not twice).
 - The seasonal candy behaviours (the ordinary outcomes, including black candy's teleport through
   `Scp106PocketExitFinder`/`SafeLocationFinder`, are ported).
-- Remaining status effects and cures, and wearable combinations beyond armor.
+- The effects the stock server never enables (`Asphyxiated`, `Ensnared`, `Exhausted`,
+  `SilentWalk`), `PitDeath` (its `PitKiller` scene triggers are not extracted), the Halloween
+  SCP-330 candies and the Marshmallow Man item with their effects (`Metal`, `SugarHigh`,
+  `SugarRush`, `Spicy`, `OrangeCandy`, `WhiteCandy`, `SlowMetabolism`, `Prismatic`, `SugarCrave`,
+  `TraumatizedByEvil`), remaining cures, and wearable combinations beyond armor.
 - Ordinary pickup physics, dynamic item spawns (SCP-079 cameras, pocket escapes), search latency
   compensation and final verification in the official graphical client with multiple players.
 

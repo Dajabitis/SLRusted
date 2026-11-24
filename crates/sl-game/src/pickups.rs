@@ -17,6 +17,7 @@ use mirror_proto::{NetworkReader, NetworkWriter, RemoteCall, function_hash, mess
 use sl_net::server::RELIABLE;
 use sl_net::world::World;
 use sl_net::{ConnectionId, MirrorServer};
+use sl_physics::PhysicsWorld;
 use sl_physics::dynamics::{Dynamics, Motion};
 use std::collections::{BTreeSet, HashMap};
 
@@ -145,6 +146,17 @@ struct Pickup {
     attachment_code: u32,
 }
 
+/// A `TimedGrenadePickup` that `TimedGrenadePickup.OnExplosionDetected` accepted: the caller
+/// replaces it with the item's activated projectile (`ExplosionGrenade` chain reactions).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TriggeredGrenade {
+    pub(crate) net_id: u32,
+    pub(crate) item: i32,
+    pub(crate) serial: u16,
+    pub(crate) position: [f32; 3],
+    pub(crate) rotation: [f32; 4],
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct PickupView {
     pub net_id: u32,
@@ -191,6 +203,13 @@ impl Searches {
     /// The id of the player's active search, if any (`SearchSessionPipe.Session`).
     pub fn active_id(&self, conn: ConnectionId) -> Option<u8> {
         self.active.get(&conn).map(|s| s.id)
+    }
+
+    /// Every running search and its pickup, for the events that destroy pickups mid-search.
+    pub(crate) fn active_searches(&self) -> impl Iterator<Item = (ConnectionId, u32)> + '_ {
+        self.active
+            .iter()
+            .map(|(&conn, search)| (conn, search.target))
     }
 
     /// Completed ordinary pickups eligible for `ScpItemPickupObjective`.
@@ -436,6 +455,58 @@ impl Searches {
             self.remove_tracked(net_id);
             world.destroy(server, net_id, now);
         }
+    }
+
+    /// `ExplosionGrenade.Explode`'s `IExplosionTrigger` half. `OnExplosionDetected` ignores the
+    /// blast past 40 % of its radius and anything behind the throw blocker mask; accepted
+    /// pickups are replaced by their projectile on the next `TimedGrenadePickup.Update`.
+    pub(crate) fn explosion_triggers(
+        &self,
+        center: [f32; 3],
+        max_radius: f32,
+        is_grenade: impl Fn(i32) -> bool,
+        blocker: u32,
+        physics: Option<&PhysicsWorld>,
+        world: &World,
+    ) -> Vec<TriggeredGrenade> {
+        if max_radius <= 0.0 {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (&net_id, pickup) in &self.pickups {
+            if !is_grenade(pickup.item) {
+                continue;
+            }
+            // `InventoryItemLoader.AvailableItems[item] is ThrowableItem`: the pickup prefab
+            // carries `TimedGrenadePickup`, which the other projectile pickups do not.
+            let timed = self.catalog.get(&pickup.item).is_some_and(|(template, _)| {
+                template
+                    .behaviours
+                    .iter()
+                    .any(|b| b.script.ends_with("TimedGrenadePickup"))
+            });
+            if !timed {
+                continue;
+            }
+            let Some(object) = world.get(net_id) else {
+                continue;
+            };
+            let distance = crate::geometry::length(crate::geometry::sub(object.position, center));
+            if distance / max_radius > 0.4 {
+                continue;
+            }
+            if physics.is_some_and(|p| p.linecast(object.position, center, blocker)) {
+                continue;
+            }
+            out.push(TriggeredGrenade {
+                net_id,
+                item: pickup.item,
+                serial: pickup.serial,
+                position: object.position,
+                rotation: object.rotation,
+            });
+        }
+        out
     }
 
     pub fn template(&self, item_type: i32) -> Option<&(ObjectTemplate, Option<f32>)> {

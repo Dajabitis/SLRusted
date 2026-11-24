@@ -11,7 +11,7 @@ is still missing. Nothing here was merged or pushed to `main`.
   `data/` junction points at the usual local extracted data, which is git-ignored).
 - 13 merge commits, 118 commits in total on top of `152e9a8`.
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo test --workspace --no-fail-fast` (1014 passed, 0 failed, 1 ignored, 147 suites) and
+  `cargo test --workspace --no-fail-fast` (1017 passed, 0 failed, 1 ignored, 148 suites) and
   `cargo build --release -p slrusted` all pass.
 - The official Unity client was **not** verified: the client install on this machine is IL2CPP and
   the protocol/timing checks below come from the Rust server, its own client emulator (`sl-bot`),
@@ -122,7 +122,7 @@ Run from `D:\SLRusted-final` with the shared target directory:
 | --- | --- |
 | `cargo fmt --all --check` | clean |
 | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| `cargo test --workspace --no-fail-fast` | 1014 passed, 0 failed, 1 ignored (147 suites) |
+| `cargo test --workspace --no-fail-fast` | 1017 passed, 0 failed, 1 ignored (148 suites) |
 | `cargo build --release -p slrusted` | `target/release/slrusted.exe`, 15.5 MB |
 | `sl-bot` smoke (`tools/sl-bot/tests/load.rs`) | `two_clients_join_and_stay_connected`, `five_clients_with_reconnect_churn` passed |
 
@@ -180,7 +180,9 @@ Coverage relevant to this integration, all green
 - Last integration commit before this report: `af06768` ("cargo fmt after the integration merges").
 - Follow-up ports on the same branch: `676dfdd` (report and HID reward status), `ccdbbe6` (the
   remaining Remote Admin commands), `9ae34da` (the friendly fire detector), `13d8195` (black candy
-  teleport, Anti-SCP-207 death save, Vitality) and the seasonal projectile port.
+  teleport, Anti-SCP-207 death save, Vitality), the seasonal projectile port, the SCP-079
+  HID-stopped reward, the SCP-1853 `CardiacArrest`/`RageTarget` dangers and the grenade chain
+  reactions.
 - `git log --oneline` lists the full series above; the branch tip is the newest commit.
 - Push: `git push -u origin integration/slrusted-final` (no force push). Remote branch:
   `origin/integration/slrusted-final`. `main` was not touched.

@@ -438,6 +438,72 @@ impl Session {
         }
     }
 
+    /// `ExplosionGrenade.Explode`'s chain reaction: every `TimedGrenadePickup` the blast reaches
+    /// (`OnExplosionDetected` accepts within 40 % of the radius and with line of sight) turns
+    /// into its activated projectile with the explosion's attacker as `PreviousOwner`, and the
+    /// pickup itself is destroyed.
+    #[allow(clippy::too_many_arguments)]
+    fn explode_triggers(
+        &mut self,
+        he: &crate::grenades::He,
+        center: Vec3,
+        attacker: Option<ConnectionId>,
+        attacker_role: &Attacker,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let Some(physics) = self.physics.as_ref() else {
+            return;
+        };
+        let blocker = hit_blocker_mask(physics);
+        let items: Vec<i32> = self.grenades.configs.keys().copied().collect();
+        let triggers = self.searches.explosion_triggers(
+            center,
+            he.radius,
+            |item| items.contains(&item),
+            blocker,
+            self.physics.as_ref(),
+            world,
+        );
+        if triggers.is_empty() {
+            return;
+        }
+        let searching: Vec<ConnectionId> = self
+            .searches
+            .active_searches()
+            .filter(|(_, target)| triggers.iter().any(|t| t.net_id == *target))
+            .map(|(conn, _)| conn)
+            .collect();
+        for conn in searching {
+            self.searches.cancel(conn, world, server, now);
+        }
+        for trigger in triggers {
+            let weight = self.searches.template(trigger.item).and_then(|(_, w)| *w);
+            self.searches.remove_tracked(trigger.net_id);
+            world.destroy(server, trigger.net_id, now);
+            self.grenades.spawn(
+                // `Footprint` without a hub: no player owns the triggered projectile.
+                attacker.unwrap_or(-1),
+                attacker_role.clone(),
+                trigger.item,
+                trigger.serial,
+                weight,
+                trigger.position,
+                trigger.rotation,
+                [0.0; 3],
+                [0.0; 3],
+                &self.schema,
+                &self.waypoints,
+                world,
+                server,
+                now,
+                false,
+                self.physics.as_mut(),
+            );
+        }
+    }
+
     /// `ExplosionGrenade.Explode` with HE settings: the damage, the throw force, destructible
     /// door/window damage and the timed effects for everyone near `center` with line of sight.
     #[allow(clippy::too_many_arguments)]
@@ -465,6 +531,7 @@ impl Session {
             server,
             now,
         );
+        self.explode_triggers(he, center, attacker, attacker_role, world, server, now);
         // `TantrumEnvironmentalHazard.CheckExplosion`.
         self.tantrums_near_explosion(center, players, world, server, now);
         let vest = attacker
