@@ -1252,8 +1252,10 @@ impl Session {
         if !self.roles.get(&conn).is_some_and(|r| r.is_alive()) || !self.fpc.contains_key(&conn) {
             return false;
         }
+        // `ServerOverridePosition`: `MainModule.Position` becomes the requested point and the
+        // wire copy is its fixed-point encoding. Keeping the server's own pose continuous (not
+        // the 1/256 m copy) is what keeps the movement sweep out of walls.
         let relative = self.waypoints.relative(position);
-        let world_position = self.waypoints.world(&relative);
         if let Some(f) = self.fpc.get_mut(&conn) {
             f.position = relative;
         }
@@ -1262,9 +1264,9 @@ impl Session {
         }
         self.hitbox_motion.remove(&conn);
         if let Some(r) = self.roles.get_mut(&conn) {
-            r.position = world_position;
+            r.position = position;
         }
-        self.record_position(conn, world_position, now);
+        self.record_position(conn, position, now);
         self.send_position_override(conn, relative, server, now);
         true
     }

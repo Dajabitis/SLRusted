@@ -449,6 +449,17 @@ impl Session {
                 .map(|layer| p.layers.colliding_with(layer))
         });
         let noclip = self.has_admin_flag(conn, super::admin::admin_flag::NOCLIP);
+        // `FpcMotor.Position` (`MainModule.Position`) is the server's own continuous pose; the
+        // synced `FpcState.position` is a 1/256 m fixed-point copy for the wire. Reading the wire
+        // copy back every frame quantizes the server's pose a few millimetres at a time, and a
+        // capsule that creeps into a panel starts *inside* it, where a sphere cast ignores the
+        // overlap: the player then slides through a closed door. Physics stays on the continuous
+        // pose.
+        let continuous_position = self
+            .roles
+            .get(&conn)
+            .map(|r| r.position)
+            .filter(|p| p.iter().all(|v| v.is_finite()));
         // `FpcStateProcessor.GetMaxHeight`: how tall the capsule can be before it hits a
         // ceiling. Only needed while crouching or standing up.
         let crouch_probe = self.motors.get(&conn).and_then(|motor| {
@@ -459,10 +470,11 @@ impl Session {
             if !needed {
                 return None;
             }
-            let position = self
-                .fpc
-                .get(&conn)
-                .map(|f| self.waypoints.world(&f.position))?;
+            let position = continuous_position.or_else(|| {
+                self.fpc
+                    .get(&conn)
+                    .map(|f| self.waypoints.world(&f.position))
+            })?;
             let origin = [
                 position[0],
                 position[1] - (height / 2.0 - radius),
@@ -573,7 +585,7 @@ impl Session {
         };
         let jump_speed = jump_speed * effect_jump;
         let mut contact: Option<(Vec3, u32, usize, String)> = None;
-        let start = self.waypoints.world(&fpc.position);
+        let start = continuous_position.unwrap_or_else(|| self.waypoints.world(&fpc.position));
         let mut position = start;
         let mut rejected = false;
         let mut landing = None;
