@@ -46,7 +46,114 @@ impl CardOptions {
     }
 }
 
-pub fn payload(details: &[String], serial: u16, options: &CardOptions) -> Result<Vec<u8>, String> {
+/// `NametagDetail`'s `KeycardWordsCollection` references and the prefab's `Customizable`
+/// flag, which decide the written text (`WriteDefault`/`WriteNewPickup`/`WriteNewItem`).
+/// Every prefix collection holds a single word, so `Words.RandomItem()` is deterministic.
+#[derive(Clone, Debug, Default)]
+pub struct Nametag {
+    /// `_fallbackPrefix.Words`, empty when the collection is null.
+    pub fallback_prefix: Vec<String>,
+    /// `_roleBasedPrefixes`: the roles the override applies to and its collection's words.
+    pub role_prefixes: Vec<(Vec<i32>, Vec<String>)>,
+    /// `_fakeNamesPeople.Words`.
+    pub people: Vec<String>,
+    /// `_fakeNamesScp914.Words`.
+    pub scp914: Vec<String>,
+    /// `KeycardItem.Customizable`: `WriteNewItem` writes the client-set name instead of the
+    /// owner's `NicknameSync.DisplayName`.
+    pub customizable: bool,
+}
+
+impl Nametag {
+    /// `WriteNameWithPrefix`'s collection lookup: the first `_roleBasedPrefixes` entry whose
+    /// `Roles` contains the role, else `_fallbackPrefix`.
+    fn prefix(&self, role: i8) -> Option<&str> {
+        let mut words = &self.fallback_prefix;
+        for (roles, list) in &self.role_prefixes {
+            if roles.contains(&i32::from(role)) {
+                words = list;
+                break;
+            }
+        }
+        words.first().map(String::as_str)
+    }
+
+    /// `WriteNameWithPrefix`.
+    fn with_prefix(&self, name: &str, role: i8) -> String {
+        match self.prefix(role) {
+            Some(prefix) => format!("{prefix} {name}"),
+            None => name.to_owned(),
+        }
+    }
+
+    /// `WriteNewPickup`'s fake name: the SCP-914 list inside `RoomName.Lcz914`, `People`
+    /// elsewhere. The game draws an unseeded random word; the serial keeps one card's name
+    /// stable across resends.
+    fn pickup_word(&self, scp914: bool, seed: u16) -> Option<String> {
+        let preferred = if scp914 { &self.scp914 } else { &self.people };
+        let words = if preferred.is_empty() {
+            &self.people
+        } else {
+            preferred
+        };
+        (!words.is_empty()).then(|| words[seed as usize % words.len()].clone())
+    }
+}
+
+/// Which `KeycardDetailSynchronizer` write path produces a payload.
+#[derive(Clone, Copy, Debug)]
+pub enum CardOrigin<'a> {
+    /// `ApplyTemplateDetails` / `WriteDefault`: what the prefab shows before any sync message.
+    Template,
+    /// `ServerProcessPickup` / `WriteNewPickup`: a card lying in the world.
+    Pickup { scp914: bool, seed: u16 },
+    /// `ServerProcessItem` / `WriteNewItem`: a card added to an inventory. `owner` is the
+    /// `NicknameSync.DisplayName` of the player it was added to (`None` when unknown), `role`
+    /// their `RoleTypeId` (the prefix override lookup).
+    Item { owner: Option<&'a str>, role: i8 },
+}
+
+/// `NametagDetail`'s text for one write path.
+fn nametag_text(
+    options: &CardOptions,
+    nametag: Option<&Nametag>,
+    origin: CardOrigin<'_>,
+) -> Option<String> {
+    let Some(nametag) = nametag else {
+        // Without the extracted word lists keep the previous behaviour (the prefab default).
+        return options
+            .holder
+            .clone()
+            .or_else(|| Some("Name Not Set".to_owned()));
+    };
+    match origin {
+        CardOrigin::Template => Some(nametag.with_prefix("Name Not Set", crate::roles::role::NONE)),
+        CardOrigin::Pickup { scp914, seed } => {
+            let word = nametag.pickup_word(scp914, seed)?;
+            if scp914 {
+                // The 914 branch writes the word alone, without the prefix.
+                Some(word)
+            } else {
+                Some(nametag.with_prefix(&word, crate::roles::role::NONE))
+            }
+        }
+        CardOrigin::Item { owner, role } => {
+            if nametag.customizable {
+                options.holder.clone()
+            } else {
+                owner.map(|owner| nametag.with_prefix(owner, role))
+            }
+        }
+    }
+}
+
+pub fn payload(
+    details: &[String],
+    serial: u16,
+    options: &CardOptions,
+    nametag: Option<&Nametag>,
+    origin: CardOrigin<'_>,
+) -> Result<Vec<u8>, String> {
     options.validate()?;
     let mut w = NetworkWriter::new();
     for detail in details {
@@ -73,7 +180,8 @@ pub fn payload(details: &[String], serial: u16, options: &CardOptions) -> Result
                     .write_bytes(&options.label_color.unwrap_or([255; 4]));
             }
             "NametagDetail" => {
-                w.write_string(options.holder.as_deref().or(Some("Name Not Set")));
+                let text = nametag_text(options, nametag, origin);
+                w.write_string(text.as_deref());
             }
             "CustomSerialNumberDetail" => {
                 w.write_string(options.serial_number.as_deref());
@@ -286,6 +394,151 @@ mod tests {
         assert_eq!(try_parse_color("#GG0000"), None);
         // The named list is case-sensitive (the C# switch is ordinal).
         assert_eq!(try_parse_color("Red"), None);
+    }
+
+    fn nametag_payload(
+        origin: CardOrigin<'_>,
+        tag: Option<&Nametag>,
+        options: &CardOptions,
+    ) -> String {
+        let details = vec!["InventorySystem.Items.Keycards.NametagDetail".to_owned()];
+        let bytes = payload(&details, 7, options, tag, origin).unwrap();
+        mirror_proto::NetworkReader::new(&bytes)
+            .read_string()
+            .unwrap()
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn nametag_follows_the_three_write_paths() {
+        // `KeycardOperative`'s data: `_fallbackPrefix` "Pvt.", an override for
+        // `RoleTypeId.NtfSpecialist` with "Spec.".
+        let tag = Nametag {
+            fallback_prefix: vec!["Pvt.".to_owned()],
+            role_prefixes: vec![(
+                vec![i32::from(crate::roles::role::NTF_SPECIALIST)],
+                vec!["Spec.".to_owned()],
+            )],
+            people: vec!["Atkins".to_owned()],
+            scp914: vec!["Q0hBSVI".to_owned()],
+            customizable: false,
+        };
+        let options = CardOptions::default();
+        assert_eq!(
+            nametag_payload(CardOrigin::Template, Some(&tag), &options),
+            "Pvt. Name Not Set"
+        );
+        assert_eq!(
+            nametag_payload(
+                CardOrigin::Pickup {
+                    scp914: false,
+                    seed: 7
+                },
+                Some(&tag),
+                &options
+            ),
+            "Pvt. Atkins"
+        );
+        // The SCP-914 branch writes the word alone, without the prefix.
+        assert_eq!(
+            nametag_payload(
+                CardOrigin::Pickup {
+                    scp914: true,
+                    seed: 7
+                },
+                Some(&tag),
+                &options
+            ),
+            "Q0hBSVI"
+        );
+        assert_eq!(
+            nametag_payload(
+                CardOrigin::Item {
+                    owner: Some("Bright"),
+                    role: crate::roles::role::SCIENTIST
+                },
+                Some(&tag),
+                &options
+            ),
+            "Pvt. Bright"
+        );
+        // The owner's role selects the override (`_roleBasedPrefixes`).
+        assert_eq!(
+            nametag_payload(
+                CardOrigin::Item {
+                    owner: Some("Bright"),
+                    role: crate::roles::role::NTF_SPECIALIST
+                },
+                Some(&tag),
+                &options
+            ),
+            "Spec. Bright"
+        );
+        // A customizable prefab writes its `_customNametag` instead of the owner (null when
+        // the card was not configured).
+        let custom = Nametag {
+            customizable: true,
+            ..tag.clone()
+        };
+        assert_eq!(
+            nametag_payload(
+                CardOrigin::Item {
+                    owner: Some("Bright"),
+                    role: crate::roles::role::NONE
+                },
+                Some(&custom),
+                &options
+            ),
+            ""
+        );
+        let configured = CardOptions {
+            holder: Some("Someone".to_owned()),
+            ..CardOptions::default()
+        };
+        assert_eq!(
+            nametag_payload(
+                CardOrigin::Item {
+                    owner: Some("Bright"),
+                    role: crate::roles::role::NONE
+                },
+                Some(&custom),
+                &configured
+            ),
+            "Someone"
+        );
+        // No prefix collection (`KeycardJanitor`): the bare name.
+        let bare = Nametag {
+            fallback_prefix: Vec::new(),
+            role_prefixes: Vec::new(),
+            ..tag.clone()
+        };
+        assert_eq!(
+            nametag_payload(CardOrigin::Template, Some(&bare), &options),
+            "Name Not Set"
+        );
+        assert_eq!(
+            nametag_payload(
+                CardOrigin::Pickup {
+                    scp914: false,
+                    seed: 7
+                },
+                Some(&bare),
+                &options
+            ),
+            "Atkins"
+        );
+        // Without extracted words the previous default is kept.
+        assert_eq!(
+            nametag_payload(
+                CardOrigin::Pickup {
+                    scp914: false,
+                    seed: 7
+                },
+                None,
+                &options
+            ),
+            "Name Not Set"
+        );
     }
 
     #[test]

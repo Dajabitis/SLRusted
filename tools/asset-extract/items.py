@@ -20,6 +20,7 @@ see tools/schema-extract (item_weights) and the oracle item dump.
 from __future__ import annotations
 
 import ctypes
+import struct
 
 SCRIPT_FAST_RESOURCES = "FastResources.FastResourcesDatabase"
 ITEM_BASE_TYPE_NAME = "InventorySystem.Items.ItemBase, Assembly-CSharp"
@@ -771,8 +772,60 @@ def _keycard_details(ex, owner, refs: list | None, gfx_ref=None) -> list[dict] |
             gfx = ex.pptr(owner, gfx_ref).deref()
             gfx_tree = ex.typetree(gfx, ex.script_name(gfx)) or {}
             fields["variant_count"] = len(gfx_tree.get("<ElementVariants>k__BackingField") or [])
-        details.append({"script": script, "fields": fields})
+        detail = {"script": script, "fields": fields}
+        if script.endswith(".NametagDetail"):
+            detail["nametag"] = {
+                "prefix": _keycard_words(ex, reader, tree.get("_fallbackPrefix")),
+                "role_prefixes": [
+                    {
+                        "roles": [r for r in (entry.get("Roles") or []) if isinstance(r, int)],
+                        "prefix": _keycard_words(ex, reader, entry.get("Prefix")),
+                    }
+                    for entry in (tree.get("_roleBasedPrefixes") or [])
+                    if isinstance(entry, dict)
+                ],
+                "people": _keycard_words(ex, reader, tree.get("_fakeNamesPeople")),
+                "scp914": _keycard_words(ex, reader, tree.get("_fakeNamesScp914")),
+            }
+        details.append(detail)
     return details
+
+
+def _keycard_words(ex, owner, ref) -> dict | None:
+    """A `KeycardWordsCollection` asset's `m_Name` and `Words` (fake names and prefixes)."""
+    if not _has_pptr(ref):
+        return None
+    reader = ex.pptr(owner, ref).deref()
+    tree = ex.typetree(reader, ex.script_name(reader))
+    if tree is not None:
+        name = tree.get("m_Name") or ""
+        words = [w for w in (tree.get("Words") or []) if isinstance(w, str)]
+    else:
+        # TypeTreeGenerator fails on `KeycardWordsCollection`; the object is a plain
+        # `m_Name`, `_ids`, `_lastId`, `_lastSeed`, `Words` layout.
+        name, words = _keycard_words_raw(reader.get_raw_data())
+    if not words:
+        return None
+    return {"name": name, "words": words}
+
+
+def _keycard_words_raw(raw: bytes) -> tuple[str, list[str]]:
+    """`m_Name` and the `Words` string array of a `KeycardWordsCollection` MonoBehaviour."""
+    def aligned_string(off: int) -> tuple[str, int]:
+        (length,) = struct.unpack_from("<i", raw, off)
+        off += 4
+        text = raw[off : off + length].decode("utf-8", "replace").rstrip("\r\n\x00")
+        return text, (off + length + 3) & ~3
+
+    # MonoBehaviour header: m_GameObject PPtr, m_Enabled, m_Script PPtr.
+    name, off = aligned_string(28)
+    (count,) = struct.unpack_from("<i", raw, off)
+    off += 4
+    words = []
+    for _ in range(max(count, 0)):
+        word, off = aligned_string(off)
+        words.append(word)
+    return name, words
 
 
 def _keycard_extra_weight(ex, owner, ref: dict | None) -> float | None:

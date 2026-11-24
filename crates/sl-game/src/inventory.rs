@@ -342,6 +342,35 @@ struct RawDetail {
     script: String,
     #[serde(default)]
     fields: HashMap<String, serde_json::Value>,
+    /// `NametagDetail`'s `KeycardWordsCollection` references (`items.py`).
+    #[serde(default)]
+    nametag: Option<RawNametag>,
+}
+
+#[derive(Deserialize)]
+struct RawNametag {
+    #[serde(default)]
+    prefix: Option<RawWords>,
+    #[serde(default)]
+    role_prefixes: Vec<RawRolePrefix>,
+    #[serde(default)]
+    people: Option<RawWords>,
+    #[serde(default)]
+    scp914: Option<RawWords>,
+}
+
+#[derive(Deserialize)]
+struct RawRolePrefix {
+    #[serde(default)]
+    roles: Vec<i32>,
+    #[serde(default)]
+    prefix: Option<RawWords>,
+}
+
+#[derive(Deserialize)]
+struct RawWords {
+    #[serde(default)]
+    words: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -376,6 +405,8 @@ pub struct ItemData {
     consumables: HashSet<i32>,
     pub categories: HashMap<i32, i32>,
     pub keycard_details: HashMap<i32, Vec<String>>,
+    /// `NametagDetail` word lists of each keycard.
+    pub keycard_nametags: HashMap<i32, crate::keycards::Nametag>,
     pub card_variant_counts: HashMap<i32, (usize, usize)>,
     pub radio_idle_costs: Vec<f32>,
     radio_talking_costs: Vec<f32>,
@@ -612,6 +643,35 @@ impl ItemData {
                         .map(|d| d.script.clone())
                         .collect(),
                 );
+                if let Some(tag) = i
+                    .keycard_details
+                    .iter()
+                    .flatten()
+                    .find_map(|d| d.nametag.as_ref())
+                {
+                    let words = |words: Option<&RawWords>| {
+                        words.map(|w| w.words.clone()).unwrap_or_default()
+                    };
+                    data.keycard_nametags.insert(
+                        i.item_type,
+                        crate::keycards::Nametag {
+                            fallback_prefix: words(tag.prefix.as_ref()),
+                            role_prefixes: tag
+                                .role_prefixes
+                                .iter()
+                                .map(|r| (r.roles.clone(), words(r.prefix.as_ref())))
+                                .collect(),
+                            people: words(tag.people.as_ref()),
+                            scp914: words(tag.scp914.as_ref()),
+                            // Unity serializes bools as 0/1 integers (`as_bool` is false).
+                            customizable: i
+                                .fields
+                                .get("<Customizable>k__BackingField")
+                                .and_then(|v| v.as_u64())
+                                .is_some_and(|v| v != 0),
+                        },
+                    );
+                }
             }
             if i.category == category::AMMO {
                 data.ammo.push(i.item_type);
@@ -738,6 +798,12 @@ pub struct Inventories {
     config_limits: ConfigLimits,
     /// `TapeItem` uses pending the session's flamingo spawner decision.
     tape_requests: Vec<(ConnectionId, u16)>,
+    /// `NicknameSync.DisplayName` per player, for `NametagDetail`'s `WriteNewItem`
+    /// (`KeycardDetailSynchronizer.ServerProcessItem`). Mirrored from the session whenever the
+    /// name changes, because a keycard's payload is baked when the item is added.
+    card_owners: HashMap<ConnectionId, String>,
+    /// `RoleTypeId` per player, for the `NametagDetail._roleBasedPrefixes` lookup.
+    card_roles: HashMap<ConnectionId, i8>,
 }
 
 /// The configured inventory limits (`InventoryLimits.GetCategoryLimit`/`GetAmmoLimit` read
@@ -784,7 +850,18 @@ impl Inventories {
             update_held: Vec::new(),
             config_limits: ConfigLimits::default(),
             tape_requests: Vec::new(),
+            card_owners: HashMap::new(),
+            card_roles: HashMap::new(),
         }
+    }
+
+    /// `NicknameSync.DisplayName` and `RoleTypeId`, as `NametagDetail.WriteNewItem` reads them.
+    pub fn set_card_owner(&mut self, conn: ConnectionId, name: Option<String>, role: i8) {
+        self.card_roles.insert(conn, role);
+        match name {
+            Some(name) => self.card_owners.insert(conn, name),
+            None => self.card_owners.remove(&conn),
+        };
     }
 
     /// `ServerConfigSynchronizer.RefreshCategoryLimits`/`RefreshAmmoLimits`: the configured
@@ -1532,7 +1609,14 @@ impl Inventories {
     }
 
     pub(crate) fn initialize_pickup(&mut self, serial: u16, item_type: i32, reason: AddReason) {
-        self.ensure_card(serial, item_type);
+        self.ensure_card(
+            serial,
+            item_type,
+            crate::keycards::CardOrigin::Pickup {
+                scp914: reason == AddReason::Scp914,
+                seed: serial,
+            },
+        );
         self.ensure_simple(serial, item_type);
         if self.firearms.is_firearm(item_type) {
             let mut bank = PlayerInventory::default();
@@ -1551,23 +1635,30 @@ impl Inventories {
         }
     }
 
-    fn ensure_card(&mut self, serial: u16, item_type: i32) {
+    /// `KeycardDetailSynchronizer.ServerProcessPickup` / `ServerProcessItem`: the first payload
+    /// of a serial wins (`Database.ContainsKey`), so a picked-up card keeps its fake name.
+    fn ensure_card(&mut self, serial: u16, item_type: i32, origin: crate::keycards::CardOrigin) {
         if self.card_states.contains_key(&serial) {
             return;
         }
-        if let Some(details) = self.data.keycard_details.get(&item_type)
-            && let Ok(payload) = crate::keycards::payload(details, serial, &Default::default())
-        {
-            let perms = self
-                .data
-                .keycard_permissions
-                .get(&item_type)
-                .copied()
-                .unwrap_or(0);
-            self.item_messages
-                .push(crate::keycards::message(serial, &payload));
-            self.card_states.insert(serial, (perms, payload));
-        }
+        let Some(details) = self.data.keycard_details.get(&item_type) else {
+            return;
+        };
+        let nametag = self.data.keycard_nametags.get(&item_type);
+        let Ok(payload) =
+            crate::keycards::payload(details, serial, &Default::default(), nametag, origin)
+        else {
+            return;
+        };
+        let perms = self
+            .data
+            .keycard_permissions
+            .get(&item_type)
+            .copied()
+            .unwrap_or(0);
+        self.item_messages
+            .push(crate::keycards::message(serial, &payload));
+        self.card_states.insert(serial, (perms, payload));
     }
 
     fn ensure_simple(&mut self, serial: u16, item_type: i32) {
@@ -1780,7 +1871,17 @@ impl Inventories {
         if !details.iter().any(|s| s.ends_with("CustomPermsDetail")) {
             return Err("card is not customizable".into());
         }
-        let payload = crate::keycards::payload(details, serial, options)?;
+        let nametag = self.data.keycard_nametags.get(&item_type);
+        let payload = crate::keycards::payload(
+            details,
+            serial,
+            options,
+            nametag,
+            crate::keycards::CardOrigin::Item {
+                owner: None,
+                role: crate::roles::role::NONE,
+            },
+        )?;
         let permissions = level_permissions(
             options.containment as i64,
             options.armory as i64,
@@ -1812,7 +1913,16 @@ impl Inventories {
         if !details.iter().any(|s| s.ends_with("CustomPermsDetail")) {
             return Err("card is not customizable".into());
         }
-        crate::keycards::payload(details, 0, options)?;
+        crate::keycards::payload(
+            details,
+            0,
+            options,
+            self.data.keycard_nametags.get(&item_type),
+            crate::keycards::CardOrigin::Item {
+                owner: None,
+                role: crate::roles::role::NONE,
+            },
+        )?;
         let serial = self
             .give(conn, item_type, 1, players, world, server, now)
             .ok_or("inventory is full")?;
@@ -1957,7 +2067,20 @@ impl Inventories {
             return None;
         }
         let serial = self.next_serial();
-        self.ensure_card(serial, item_type);
+        let owner = self.card_owners.get(&conn).cloned();
+        let role = self
+            .card_roles
+            .get(&conn)
+            .copied()
+            .unwrap_or(crate::roles::role::NONE);
+        self.ensure_card(
+            serial,
+            item_type,
+            crate::keycards::CardOrigin::Item {
+                owner: owner.as_deref(),
+                role,
+            },
+        );
         self.ensure_simple(serial, item_type);
         let preference = self.preference(conn, item_type);
         let inv = self.players.get_mut(&conn)?;
@@ -2276,6 +2399,10 @@ impl Inventories {
                 self.destroy_item_state(s);
             }
         }
+        self.card_owners.remove(&conn);
+        self.card_roles.remove(&conn);
+        self.card_owners.remove(&conn);
+        self.card_roles.remove(&conn);
         self.preferences.remove(&conn);
         self.radio_sent.remove(&conn);
         self.armor_sent.remove(&conn);

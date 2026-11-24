@@ -12,7 +12,7 @@ tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py <SCPS
 
 | Items | Behavior |
 |---|---|
-| Standard/custom keycards, Surface Access Pass | Serial, held permissions, drop/pickup; custom detail payloads, configured text/colors/printed serial/rank/wear and late-join synchronization. `givecard` creates configured cards. |
+| Standard/custom keycards, Surface Access Pass | Serial, held permissions, drop/pickup; custom detail payloads, configured text/colors/printed serial/rank/wear and late-join synchronization. `givecard` creates configured cards. `NametagDetail` follows the three write paths: a map pickup draws a `People` fake name (`Names914` inside SCP-914), an inventory card writes the owner `DisplayName`, a custom card writes the configured holder, each with the prefab prefix (`_fallbackPrefix`, or the `_roleBasedPrefixes` override for the owner role). |
 | COM-15/18/45, FSP-9, Crossvec, E-11-SR, AK, Logicer, FR-MG-0, A7 | Automatic action, attachments, magazine/chamber/action state, reload/unload, ADS state sync and hitscan damage. The held weapon applies its prefab's weight-based sprint and stamina modifiers where present. Magazine, chamber and attachments survive drop, collection by another player and late joining. |
 | 9 mm, 5.56, 7.62, .44, 12 gauge ammo | Reserve synchronization, partial pickup, remaining box count, dropping and armor-dependent capacity. |
 | Light/combat/heavy armor | Collection replaces the old vest, damage efficacy, wearable synchronization, ammo and category capacity. Excess items/ammo are dropped on capacity loss. Worn armor applies movement and stamina penalties, with SCP-1853 immunity. |

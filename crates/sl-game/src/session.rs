@@ -1016,6 +1016,28 @@ impl Session {
     /// `NicknameSync.DisplayName` of a player, once known.
     pub fn set_nickname(&mut self, conn: ConnectionId, nickname: String) {
         self.nicknames.insert(conn, nickname);
+        self.sync_card_owner(conn);
+    }
+
+    /// `NicknameSync.DisplayName`: the cleaned custom name, or `MyNick` when none is set.
+    pub fn display_name(&self, conn: ConnectionId) -> Option<String> {
+        self.display_names
+            .get(&conn)
+            .and_then(|raw| Self::clean_display_name(raw))
+            .or_else(|| self.nicknames.get(&conn).cloned())
+    }
+
+    /// Keeps `NametagDetail`'s `WriteNewItem` text (`KeycardDetailSynchronizer`) in step with
+    /// the player's name and role; the payload is baked when a keycard is added to the inventory.
+    fn sync_card_owner(&mut self, conn: ConnectionId) {
+        let name = self.display_name(conn);
+        let role = self
+            .roles
+            .get(&conn)
+            .map_or(crate::roles::role::NONE, |r| r.role);
+        if let Some(inventories) = &mut self.inventories {
+            inventories.set_card_owner(conn, name, role);
+        }
     }
 
     /// `NicknameSync.UpdateCustomName`: the cleaned display name, or `None` when the raw
@@ -1059,6 +1081,7 @@ impl Session {
                 .factory
                 .set(object, NICKNAME, "_displayName", json!(name));
         }
+        self.sync_card_owner(conn);
     }
 
     /// `NicknameSync.CustomPlayerInfo` setter (`custominfo`): `_customPlayerInfoString`.
@@ -1327,6 +1350,7 @@ impl Session {
                 .set(object, NICKNAME, "_myNickSync", json!(synced.clone()));
         }
         self.nicknames.insert(conn, synced);
+        self.sync_card_owner(conn);
         Some(if nickname == Nickname::Empty {
             NickCommand::Empty
         } else {
@@ -1496,6 +1520,21 @@ impl Session {
         let (use_time, cancel_time) = inventories.scp268_times();
         self.scp268.configure(use_time, cancel_time);
         self.inventories = Some(inventories);
+        let owners: Vec<(ConnectionId, Option<String>)> = self
+            .nicknames
+            .keys()
+            .copied()
+            .map(|conn| (conn, self.display_name(conn)))
+            .collect();
+        if let Some(inventories) = &mut self.inventories {
+            for (conn, name) in owners {
+                let role = self
+                    .roles
+                    .get(&conn)
+                    .map_or(crate::roles::role::NONE, |r| r.role);
+                inventories.set_card_owner(conn, name, role);
+            }
+        }
     }
 
     pub fn configure_waves(&mut self, enabled: [bool; 4], size: [f32; 2]) {
@@ -4240,6 +4279,7 @@ impl Session {
             state.yaw = 0.0;
         }
         self.roles.insert(conn, state);
+        self.sync_card_owner(conn);
         self.sync_round_target_count(world);
         self.spectating
             .on_role_changed(conn, matches!(r, role::SPECTATOR | role::OVERWATCH));
