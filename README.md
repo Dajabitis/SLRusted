@@ -219,6 +219,9 @@ Regenerate `data/world/colliders.json` with `extract.py ... colliders` to enable
 The command also refreshes its matching `mapgen.json`. The [physics benchmark](docs/physics-benchmark.md)
 covers the cost of map loading, contact solving and replication. The [physics tuning report](docs/physics-tuning.md)
 describes the PhysX sliding comparison and the optional per-item server and Mirror trace.
+Door and gate colliders travel with the animated leaves, so the server sweeps against the
+continuous player pose instead of its 1/256 m network copy; see the
+[door collision report](docs/door-collision-stability.md).
 Humans can search and collect ordinary floor items (keycards, medical items, radios, grenades,
 items without a category) and every firearm with an extracted template (only the automatic ones
 act, as described above): the server validates distance and inventory capacity, reserves
