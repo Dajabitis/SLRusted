@@ -1,5 +1,7 @@
-//! Throwable item requests and networked HE, flashbang, SCP-018 and SCP-2176 projectiles.
+//! Throwable item requests and networked HE, flashbang, SCP-018, SCP-2176 and the seasonal
+//! `FlybyDetectorProjectile` projectiles.
 
+pub mod flyby;
 pub mod scp018;
 pub mod scp2176;
 
@@ -180,6 +182,8 @@ pub(crate) struct Config {
 
 pub(crate) enum Blast {
     He(He),
+    /// `FlybyDetectorProjectile`: a precomputed parabola swept for player hitboxes.
+    Flyby(flyby::Config),
     Flash(Flash),
     Scp018(scp018::Config),
     Scp2176(scp2176::Config),
@@ -291,8 +295,17 @@ impl Config {
     fn resolve(item: i32, raw: RawConfig, templates: &Templates) -> Option<Self> {
         let p = &raw.projectile;
         let template = templates.prefabs.get(&p.asset_id)?.clone();
+        let flyby_kind = match item {
+            item::SNOWBALL => Some(flyby::Kind::Snowball),
+            item::COAL => Some(flyby::Kind::Coal),
+            item::SPECIAL_COAL => Some(flyby::Kind::SpecialCoal),
+            _ => None,
+        };
+        // The flyby projectiles have no `_syncTargetTime`; their flight is synced through
+        // `PhysicsModuleSyncData` instead.
         let component = template.behaviours.iter().position(|b| {
-            b.sync_var_index("Info").is_some() && b.sync_var_index("_syncTargetTime").is_some()
+            b.sync_var_index("Info").is_some()
+                && (flyby_kind.is_some() || b.sync_var_index("_syncTargetTime").is_some())
         })? as u8;
         let field = |name: &str| {
             let value = p.fields.get(name)?.as_f64()? as f32;
@@ -338,6 +351,7 @@ impl Config {
             }
             item::SCP018 => Blast::Scp018(scp018::Config::resolve(p)?),
             item::SCP2176 => Blast::Scp2176(scp2176::Config::resolve(p)?),
+            _ if flyby_kind.is_some() => Blast::Flyby(flyby::Config::resolve(p, flyby_kind?)?),
             _ => return None,
         };
         let fuse = f64::from(field("_fuseTime").unwrap_or(0.0));
@@ -429,6 +443,8 @@ pub(crate) struct Projectile {
     motion_sync: Option<MotionSync>,
     pub(crate) scp018: Option<scp018::ProjectileState>,
     pub(crate) scp2176: Option<scp2176::ProjectileState>,
+    /// The precomputed `TrajectoryPhysics` flight of a `FlybyDetectorProjectile`.
+    pub(crate) flyby: Option<flyby::ProjectileState>,
     /// The `_syncTargetTime` last written to the pickup (`TimeGrenade.TargetTime`).
     synced_end: f64,
 }
@@ -442,7 +458,42 @@ pub(crate) struct Scp018Event {
     pub(crate) event: scp018::Event,
 }
 
+/// One frame of a flying `FlybyDetectorProjectile` sweep, drained by `Grenades::update`.
+pub(crate) struct FlybyEvent {
+    pub(crate) net_id: u32,
+    pub(crate) item: i32,
+    pub(crate) owner: ConnectionId,
+    pub(crate) attacker: Attacker,
+    pub(crate) event: flyby::Event,
+}
+
+/// The layers a thrown projectile flies through: `Grenade`'s collision matrix row.
+pub(crate) fn flight_mask(physics: &PhysicsWorld) -> u32 {
+    physics
+        .layers
+        .index("Grenade")
+        .map(|i| physics.layers.colliding_with(i))
+        .unwrap_or(u32::MAX)
+}
+
 impl Grenades {
+    /// The flyby hook of a seasonal projectile, if the item resolved to one.
+    pub(crate) fn flyby_config(&self, item: i32) -> Option<flyby::Config> {
+        match &self.configs.get(&item)?.blast {
+            Blast::Flyby(config) => Some(config.clone()),
+            _ => None,
+        }
+    }
+
+    /// `_alreadyHitPlayers.Add`: whether this connection is newly touched by the projectile.
+    pub(crate) fn flyby_contact(&mut self, net_id: u32, conn: ConnectionId) -> bool {
+        self.active
+            .iter_mut()
+            .find(|p| p.net_id == net_id)
+            .and_then(|p| p.flyby.as_mut())
+            .is_some_and(|state| state.already_hit.insert(conn))
+    }
+
     pub(crate) fn load(&mut self, raw: HashMap<i32, RawConfig>, templates: &Templates) -> usize {
         self.configs = raw
             .into_iter()
@@ -470,6 +521,7 @@ impl Grenades {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        cooked: bool,
         physics: Option<&mut PhysicsWorld>,
     ) -> bool {
         let Some(config) = self.configs.get(&item) else {
@@ -485,18 +537,46 @@ impl Grenades {
             source: PickupSource::Spawnpoint(String::new()),
             deferred: None,
         };
-        let (end, scp018_state, scp2176_state) = match &config.blast {
+        let (end, scp018_state, scp2176_state, flyby_state) = match &config.blast {
             Blast::Scp018(cfg) => (
                 cfg.initial_end(now, config.fuse),
                 Some(scp018::ProjectileState::default()),
+                None,
                 None,
             ),
             Blast::Scp2176(cfg) => (
                 cfg.initial_end(now, config.fuse),
                 None,
                 Some(scp2176::ProjectileState::default()),
+                None,
             ),
-            _ => (now + config.fuse, None, None),
+            Blast::Flyby(cfg) => {
+                // `TrajectoryPhysics.ServerSetup`: the whole flight is resolved at the throw.
+                let (end_position, duration, vertical) = match physics.as_deref() {
+                    Some(world) => flyby::flight(
+                        world,
+                        flight_mask(world),
+                        position,
+                        velocity,
+                        cfg.radius,
+                        waypoints,
+                    ),
+                    // Without a static world there is nothing to cast against; keep the pickup
+                    // alive for a second so the sweep still runs.
+                    None => (add(position, scale(velocity, 1.0)), 1.0, velocity[1]),
+                };
+                let state = flyby::ProjectileState::new(
+                    cfg,
+                    position,
+                    end_position,
+                    now,
+                    now + duration,
+                    vertical,
+                    cooked,
+                );
+                (now + duration, None, None, Some(state))
+            }
+            _ => (now + config.fuse, None, None, None),
         };
         let mut projectile = Projectile {
             owner,
@@ -516,6 +596,7 @@ impl Grenades {
             motion_sync: None,
             scp018: scp018_state,
             scp2176: scp2176_state,
+            flyby: flyby_state,
             synced_end: 0.0,
         };
         let Ok(mut object) =
@@ -526,23 +607,30 @@ impl Grenades {
         let component = config.component as usize;
         let sync_end = if end.is_finite() { end } else { 0.0 };
         projectile.synced_end = sync_end;
-        if set_sync_var(
-            schema,
-            &config.template,
-            &mut object,
-            &config.template.behaviours[component].script,
-            "_syncTargetTime",
-            json!(sync_end),
-        )
-        .is_err()
+        // `TimeGrenade.Network_syncTargetTime` only exists on the timed grenades; the flyby
+        // projectiles sync their whole flight through `PhysicsModuleSyncData` instead.
+        if projectile.flyby.is_none()
+            && set_sync_var(
+                schema,
+                &config.template,
+                &mut object,
+                &config.template.behaviours[component].script,
+                "_syncTargetTime",
+                json!(sync_end),
+            )
+            .is_err()
         {
             return false;
         }
-        let state = object.components[component].state_mut();
-        let Some(list) = state.lists.first_mut() else {
+        let bytes = match &projectile.flyby {
+            Some(flight) => Some(flyby::sync_data(flight, waypoints)),
+            None => projectile.snapshot(waypoints),
+        };
+        let Some(bytes) = bytes else {
             return false;
         };
-        let Some(bytes) = projectile.snapshot(waypoints) else {
+        let state = object.components[component].state_mut();
+        let Some(list) = state.lists.first_mut() else {
             return false;
         };
         list.reset_bytes(&bytes);
@@ -580,20 +668,30 @@ impl Grenades {
         server: &mut MirrorServer,
         now: f64,
         simulation_scale: f32,
-    ) -> (Vec<(Projectile, RelativePosition)>, Vec<Scp018Event>) {
-        let flight_mask = physics
-            .as_deref()
-            .and_then(|p| {
-                p.layers
-                    .index("Grenade")
-                    .map(|i| p.layers.colliding_with(i))
-            })
-            .unwrap_or(u32::MAX);
+    ) -> (
+        Vec<(Projectile, RelativePosition)>,
+        Vec<Scp018Event>,
+        Vec<FlybyEvent>,
+    ) {
+        let flight_mask = physics.as_deref().map(flight_mask).unwrap_or(u32::MAX);
         let mut explosions = Vec::new();
         let mut scp_events = Vec::new();
+        let mut flyby_events = Vec::new();
         self.active.retain_mut(|p| {
             let config = &self.configs[&p.item];
             let trace = sl_physics::dynamics::traced_item() == Some(p.net_id);
+            if p.flyby.is_some() {
+                return update_flyby(
+                    p,
+                    config,
+                    waypoints,
+                    world,
+                    server,
+                    now,
+                    simulation_scale,
+                    &mut flyby_events,
+                );
+            }
             let dynamics = physics.as_deref_mut().and_then(PhysicsWorld::dynamics_mut);
             let force_explode = if p.motion_sync.is_some() {
                 let Some(motion) = dynamics.as_deref().and_then(|d| d.motion(p.net_id)) else {
@@ -732,8 +830,59 @@ impl Grenades {
             }
             true
         });
-        (explosions, scp_events)
+        (explosions, scp_events, flyby_events)
     }
+}
+
+/// `SingleTrajectoryProjectile.Update` + `TrajectoryPhysics.UpdateTrajectory` for one frame.
+#[allow(clippy::too_many_arguments)]
+fn update_flyby(
+    projectile: &mut Projectile,
+    config: &Config,
+    waypoints: &Waypoints,
+    world: &mut World,
+    server: &mut MirrorServer,
+    now: f64,
+    simulation_scale: f32,
+    events: &mut Vec<FlybyEvent>,
+) -> bool {
+    let Blast::Flyby(cfg) = &config.blast else {
+        return false;
+    };
+    // `Time.deltaTime` follows the idle slowdown; the trajectory itself is driven by network
+    // time, like `TrajectoryPhysics`.
+    let dt = (now - projectile.simulated) as f32 * simulation_scale;
+    projectile.simulated = now;
+    let flight = projectile.flyby.as_mut().unwrap();
+    // `FlybyDetectorProjectile.Update` decrements `_selfDamageDelay` after the
+    // `AlreadyCollided` early return, then sweeps.
+    if !flight.reached(now) {
+        flight.self_damage -= dt;
+    }
+    if let Some(event) = flight.advance(now) {
+        events.push(FlybyEvent {
+            net_id: projectile.net_id,
+            item: projectile.item,
+            owner: projectile.owner,
+            attacker: projectile.attacker.clone(),
+            event,
+        });
+    }
+    let reached = flight.reached(now);
+    let position = if reached { flight.end } else { flight.previous };
+    let destroy_at = flight.end_time + cfg.destroy_time;
+    projectile.position = position;
+    if let Some(object) = world.get_mut(projectile.net_id) {
+        object.position = position;
+    }
+    if world.get(projectile.net_id).is_none() {
+        return false;
+    }
+    if waypoints.relative(position).out_of_range || (reached && now >= destroy_at) {
+        world.destroy(server, projectile.net_id, now);
+        return false;
+    }
+    true
 }
 
 impl Projectile {

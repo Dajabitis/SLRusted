@@ -94,10 +94,13 @@ pub(crate) enum Effect {
     /// `CustomPlayerEffects.SpawnProtected`: the spawn immunity a role change grants while
     /// `spawn_protect_enabled` is set. Damage is cancelled in `Session::deal_damage`.
     SpawnProtected,
+    /// `Snowed`: the snowball's five-second marker (`IHolidayEffect`, Christmas/AprilFools). It
+    /// has no modifiers of its own and only exists while the holiday is active.
+    Snowed,
 }
 
 /// `PlayerEffectsController.AllEffects`, the order `TryGetEffect` searches.
-pub(crate) const ALL: [Effect; 43] = [
+pub(crate) const ALL: [Effect; 44] = [
     Effect::Invigorated,
     Effect::Burned,
     Effect::Concussed,
@@ -141,6 +144,7 @@ pub(crate) const ALL: [Effect; 43] = [
     Effect::FocusedVision,
     Effect::AnomalousTarget,
     Effect::SpawnProtected,
+    Effect::Snowed,
 ];
 
 /// `Bleeding.maxDamage`, the `damagePerTick` a freshly enabled effect starts from.
@@ -195,6 +199,7 @@ impl Effect {
             Self::FocusedVision => "FocusedVision",
             Self::AnomalousTarget => "AnomalousTarget",
             Self::SpawnProtected => "SpawnProtected",
+            Self::Snowed => "Snowed",
         }
     }
 
@@ -243,6 +248,7 @@ impl Effect {
             Self::FocusedVision => "CustomPlayerEffects.FocusedVision",
             Self::AnomalousTarget => "CustomPlayerEffects.AnomalousTarget",
             Self::SpawnProtected => "CustomPlayerEffects.SpawnProtected",
+            Self::Snowed => "Snowed",
         }
     }
 

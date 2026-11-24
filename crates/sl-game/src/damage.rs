@@ -33,6 +33,7 @@ const EXPLOSION_DAMAGE_HANDLER: u8 = 9;
 const SCP018_DAMAGE_HANDLER: u8 = 10;
 const DISRUPTOR_DAMAGE_HANDLER: u8 = 11;
 const JAILBIRD_DAMAGE_HANDLER: u8 = 12;
+const SNOWBALL_DAMAGE_HANDLER: u8 = 17;
 const SCP939_DAMAGE_HANDLER: u8 = 13;
 const SCP3114_DAMAGE_HANDLER: u8 = 14;
 const SCP1507_DAMAGE_HANDLER: u8 = 15;
@@ -229,6 +230,9 @@ pub enum Kind {
     },
     /// `JailbirdDamageHandler`.
     Jailbird { move_direction: [f32; 3] },
+    /// `SnowballDamageHandler`: direct health damage plus a 15 m/s horizontal, 2 m/s upward
+    /// push along `_moveDirection`.
+    Snowball { move_direction: [f32; 3] },
     /// `Scp1509DamageHandler`.
     Scp1509 { move_direction: [f32; 3] },
     /// `Scp1507DamageHandler` (the flamingo peck): no additional data beyond the attacker.
@@ -524,6 +528,7 @@ impl DamageHandler {
             Kind::Scp018 { .. } => SCP018_DAMAGE_HANDLER,
             Kind::Disruptor { .. } => DISRUPTOR_DAMAGE_HANDLER,
             Kind::Jailbird { .. } => JAILBIRD_DAMAGE_HANDLER,
+            Kind::Snowball { .. } => SNOWBALL_DAMAGE_HANDLER,
             Kind::Scp939 { .. } => SCP939_DAMAGE_HANDLER,
             Kind::Scp1509 { .. } => SCP1509_DAMAGE_HANDLER,
             Kind::Scp3114 { .. } => SCP3114_DAMAGE_HANDLER,
@@ -556,6 +561,17 @@ impl DamageHandler {
                 );
                 scale(dir, self.damage.max(0.0))
             }
+            // `SnowballDamageHandler.ApplyDamage` adds to the victim's own velocity.
+            Kind::Snowball { move_direction } => {
+                let base = [velocity[0], velocity[1].max(0.0), velocity[2]];
+                add(
+                    base,
+                    add(
+                        scale(normalize_ignore_y(move_direction), 15.0),
+                        [0.0, 2.0, 0.0],
+                    ),
+                )
+            }
             Kind::Scp1509 { move_direction } => {
                 let base = [velocity[0], velocity[1].max(0.0), velocity[2]];
                 let dir = add(
@@ -583,6 +599,7 @@ impl DamageHandler {
             | Kind::Explosion { .. }
             | Kind::Scp018 { .. }
             | Kind::Jailbird { .. }
+            | Kind::Snowball { .. }
             | Kind::Scp1509 { .. }
             | Kind::Scp1507
             | Kind::Scp956 { .. } => {}
@@ -955,6 +972,32 @@ pub fn apply_damage(
         }
         if victim.role == role::SCP_049_2 {
             handler.damage *= 4.0;
+        }
+        let dealt = stats.health.min(handler.damage).max(0.0);
+        stats.health -= handler.damage;
+        return if stats.health <= 0.0 {
+            Outcome::Death
+        } else {
+            Outcome::Damaged {
+                health: dealt,
+                hume_shield: 0.0,
+            }
+        };
+    }
+
+    // SnowballDamageHandler.ApplyDamage: ProcessDamage, then direct HP (no AHP/hume shield).
+    // `AllowSelfDamage` is true: a snowball that passes the self-delay check hurts its thrower.
+    if let Kind::Snowball { .. } = handler.kind {
+        attacker_process_damage(
+            &mut handler.damage,
+            handler.attacker.is_some(),
+            true,
+            false,
+            victim,
+            ff_multiplier,
+        );
+        if handler.damage <= 0.0 {
+            return Outcome::Nothing;
         }
         let dealt = stats.health.min(handler.damage).max(0.0);
         stats.health -= handler.damage;

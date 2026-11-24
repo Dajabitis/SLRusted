@@ -11,7 +11,7 @@ is still missing. Nothing here was merged or pushed to `main`.
   `data/` junction points at the usual local extracted data, which is git-ignored).
 - 13 merge commits, 118 commits in total on top of `152e9a8`.
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo test --workspace --no-fail-fast` (1005 passed, 0 failed, 1 ignored, 146 suites) and
+  `cargo test --workspace --no-fail-fast` (1010 passed, 0 failed, 1 ignored, 147 suites) and
   `cargo build --release -p slrusted` all pass.
 - The official Unity client was **not** verified: the client install on this machine is IL2CPP and
   the protocol/timing checks below come from the Rust server, its own client emulator (`sl-bot`),
@@ -122,7 +122,7 @@ Run from `D:\SLRusted-final` with the shared target directory:
 | --- | --- |
 | `cargo fmt --all --check` | clean |
 | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| `cargo test --workspace --no-fail-fast` | 1005 passed, 0 failed, 1 ignored (146 suites) |
+| `cargo test --workspace --no-fail-fast` | 1010 passed, 0 failed, 1 ignored (147 suites) |
 | `cargo build --release -p slrusted` | `target/release/slrusted.exe`, 15.5 MB |
 | `sl-bot` smoke (`tools/sl-bot/tests/load.rs`) | `two_clients_join_and_stay_connected`, `five_clients_with_reconnect_churn` passed |
 
@@ -136,6 +136,9 @@ Coverage relevant to this integration, all green
   and the seasonal objects (`scp1507`, `seasonal_objects`, `seasonal_colliders`);
 - weapons and Micro-HID (`firearms`, `microhid`, `revolver`, `shotgun`, `disruptor`, `scp127`,
   `jailbird`, `scp1509`), inventory (`inventory`, `item_states`, `items_oracle`, `ammo_armor`);
+- grenades and the seasonal projectiles (`grenades`, `flyby`: the precomputed flight, the swept
+  hitboxes, the snowball's 15/30/60 direct damage and the special coal's teleport onto the nearest
+  SCP);
 - Remote Admin (`disarm_commands`, `name_scale_commands`, `keycard_commands`, `loadout_commands`,
   `enkey_commands`, `cassie_commands`, `admin_toys*`, `remote_admin` unit tests), Query Server
   (`server_ops`), authentication/pre-authentication (`auth`, `auth_flow`, `preauth`), SSS
@@ -162,8 +165,9 @@ Coverage relevant to this integration, all green
 - Global bans/badges and the full Central Server registration/heartbeat flow
   (`docs/central-server-gaps.md`); the badge/authenticator parsers exist, their application to
   players does not.
-- SCP-330 seasonal candy variants, snowball/coal flight and effects, SCP-244
-  target state during door movement, coffee/other interactive object audit.
+- SCP-330 seasonal candy variants, the seasonal projectiles' client-only pieces (the
+  destroyed-projectile fragments, `RpcStopProjectile`/`RpcBonk` and the holiday-gated `Snowed`
+  effect), SCP-244 target state during door movement, coffee/other interactive object audit.
 - Full damage/effect matrix between roles, remaining `IInventoryRole` restrictions (including
   SCP-3114 item locks), window/glass destruction from all damage sources, and the remaining
   death-screen/ragdoll handlers.
@@ -173,7 +177,9 @@ Coverage relevant to this integration, all green
 ## Final state
 
 - Last integration commit before this report: `af06768` ("cargo fmt after the integration merges").
-- The report commit is the tip of `integration/slrusted-final`; `git log --oneline` lists the full
-  series above.
+- Follow-up ports on the same branch: `676dfdd` (report and HID reward status), `ccdbbe6` (the
+  remaining Remote Admin commands), `9ae34da` (the friendly fire detector), `13d8195` (black candy
+  teleport, Anti-SCP-207 death save, Vitality) and the seasonal projectile port.
+- `git log --oneline` lists the full series above; the branch tip is the newest commit.
 - Push: `git push -u origin integration/slrusted-final` (no force push). Remote branch:
   `origin/integration/slrusted-final`. `main` was not touched.

@@ -65,6 +65,8 @@ const ROUND_START: &str = "GameCore.RoundStart";
 const CLASS_MANAGER: &str = "CharacterClassManager";
 const POSITION_OVERRIDE: &str =
     "PlayerRoles.FirstPersonControl.NetworkMessages.FpcPositionOverrideMessage";
+const ROTATION_OVERRIDE: &str =
+    "PlayerRoles.FirstPersonControl.NetworkMessages.FpcRotationOverrideMessage";
 /// `SyncedGravityMessages.GravityMessage`.
 const GRAVITY_MESSAGE: &str = "PlayerRoles.FirstPersonControl.SyncedGravityMessages+GravityMessage";
 const SCALE_MESSAGE: &str = "PlayerRoles.FirstPersonControl.SyncedScaleMessages+ScaleMessage";
@@ -114,6 +116,7 @@ mod decontamination;
 mod disarming;
 mod facility;
 mod firearms;
+mod flyby;
 mod grenade_actions;
 mod hitreg;
 pub mod intercom;
@@ -508,6 +511,7 @@ pub struct Session {
     subroutine_id: u16,
     pub(crate) hitmarker_id: u16,
     position_override_id: u16,
+    rotation_override_id: u16,
     spectatable_visibility_id: u16,
     gravity_id: u16,
     scale_id: u16,
@@ -715,6 +719,7 @@ impl Session {
             subroutine_id: message_id(SUBROUTINE_MESSAGE),
             hitmarker_id: message_id(HITMARKER),
             position_override_id: message_id(POSITION_OVERRIDE),
+            rotation_override_id: message_id(ROTATION_OVERRIDE),
             spectatable_visibility_id: message_id(spectating::SPECTATABLE_VISIBILITY_MESSAGE),
             gravity_id: message_id(GRAVITY_MESSAGE),
             scale_id: message_id(SCALE_MESSAGE),

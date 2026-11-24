@@ -809,6 +809,28 @@ impl Session {
         }
     }
 
+    /// `FirstPersonMovementModule.ServerOverrideRotation`: zeroes the victim's look angles
+    /// (`TryOverrideRotation(Vector3.zero)`) and sends the `FpcRotationOverrideMessage`.
+    pub(super) fn rotation_override(
+        &mut self,
+        conn: ConnectionId,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        if let Some(fpc) = self.fpc.get_mut(&conn) {
+            fpc.rot_h = 0;
+            fpc.rot_v = 0;
+        }
+        let mut w = NetworkWriter::new();
+        w.write_vector2([0.0; 2]);
+        server.send_packed(
+            conn,
+            &pack(self.rotation_override_id, w.as_bytes()),
+            RELIABLE,
+            now,
+        );
+    }
+
     /// `FirstPersonMovementModule.ServerOverridePosition`.
     pub(super) fn send_position_override(
         &self,

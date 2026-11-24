@@ -109,6 +109,10 @@ impl Session {
                 let (velocity, angular) = config
                     .settings(matches!(request, Request::Full(_)))
                     .impulse(*pose);
+                // `SnowballItem.ProcessRequest`/`IsCooked`: a snowball primed for longer than
+                // four seconds doubles its damage.
+                let cooked = item == crate::inventory::item::SNOWBALL
+                    && now - since > crate::grenades::flyby::COOKING_TIME;
                 let remove = config.remove_at(now);
                 let weight = self.searches.template(item).and_then(|(_, w)| *w);
                 if !self.grenades.spawn(
@@ -126,6 +130,7 @@ impl Session {
                     world,
                     server,
                     now,
+                    cooked,
                     self.physics.as_mut(),
                 ) {
                     return true;
@@ -214,6 +219,7 @@ impl Session {
             world,
             server,
             now,
+            false,
             self.physics.as_mut(),
         ) {
             return false;
@@ -291,7 +297,7 @@ impl Session {
         for conn in finished {
             self.reset_throw(conn, players, world, server, now);
         }
-        let (explosions, scp_events) = self.grenades.update(
+        let (explosions, scp_events, flyby_events) = self.grenades.update(
             self.physics.as_mut(),
             &self.schema,
             &self.waypoints,
@@ -302,6 +308,9 @@ impl Session {
         );
         for event in scp_events {
             self.apply_scp018_event(event, players, world, server, now);
+        }
+        for event in flyby_events {
+            self.apply_flyby_event(event, players, world, server, now);
         }
         let active_scp018: std::collections::HashSet<u32> = self
             .grenades
@@ -618,7 +627,7 @@ impl Session {
         );
     }
 
-    fn grenade_hitmarker(
+    pub(super) fn grenade_hitmarker(
         &self,
         conn: ConnectionId,
         count: f32,

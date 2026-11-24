@@ -34,15 +34,23 @@ tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py <SCPS
 | SCP-244a/b | Timed deployment, tipped-jar activation, chance-based HCZ spawn for SCP-244b, fog growth, room and door transfer, longer searches of deployed jars, and fog lingering after retrieval or blast destruction. Hypothermia accounts for exposure, temperature, damage, movement, searching and automatic firearm draw/reload/ADS speed. A timed Remote Admin effect can force exposure. |
 | SCP-018 and SCP-2176 | Throws, contacts, activation and explosion or shatter. SCP-2176 also triggers flashes, local lockdown and Tesla overload. |
 | HE and flashbang | Pin, weak/full throw, cancel, drop after pin pull, synchronized fuse and motion, blast cover, damage and timed effects. The blast also damages breakable windows (`_playerDamageOverDistance` with line-of-sight blockers) and damageable doors (`_doorDamageOverDistance`, no line-of-sight check). |
+| Snowball, coal, SCP-2536 special coal | Pin, weak/full throw and cancel. The whole flight is precomputed at the throw (`TrajectoryPhysics`: a sphere cast every 0.1 s against the static world), synced as start/end time, start/end waypoint positions and the start vertical velocity, and the pickup is swept every frame with a capsule (`OverlapCapsule` from the previous position to the current one, radius 0.1). The first player hitbox touched takes the effect once per projectile and only when `HitboxIdentity.IsDamageable` (`_friendlyFireInteraction`): the snowball deals 15 direct health damage (no AHP/hume shield) doubled on a headshot and doubled again when cooked (primed over four seconds), applies `Snowed` for 5 s and pushes the victim 15 m/s horizontally and 2 m/s up along `TrajPhysics.LastVelocity`; the plain coal consumes the hit; the special coal moves a hit human onto the nearest first-person SCP (SCP-1507 roles outside the SCP team excluded) and zeroes the look angles. The thrower is immune for `_selfDamageDelay` (1 s snowball/coal, 0.3 s special coal), the pickup is removed `_destroyTime` after the landing point (2/3/5 s) and the sweep stops at the destination while the server keeps flying (the original's `_stopProjectileOnImpact` only stops clients). |
 
 Search reservations, distance/role checks and cancellation apply to supported pickups.
 Supported equipment keeps its serial when dropped on death or recovered after escape.
 
 ## Still unfinished
 
-- Remaining grenade chain reactions and specialized projectile mechanics for snowballs and coal
-  (SCP-018 itself is wired: the handler sets the client physics module).
-- SCP-244 door animation thresholds and the Hypothermia recoil/inaccuracy modifiers.
+- Grenade chain reactions.
+- The seasonal projectiles' leftovers: the extracted prefabs omit the collision mask and the
+  destroyed-object fragment, so the flight casts against the `Grenade` layer's collision mask and
+  no fragments spawn; `_cookedSettings` was not extracted, so a cooked snowball only doubles its
+  damage and keeps the base throw velocity; the client-only `RpcStopProjectile`/`RpcBonk` audio
+  and particle hooks are not sent; `Snowed` only exists while a holiday that enables it is active
+  (the stock server has none, so its effect call is ignored like the original's missing
+  component).
+- SCP-244 door animation thresholds (the Hypothermia draw/reload/ADS speed and hip/ADS
+  inaccuracy modifiers are ported).
 - SCP-1853's `CardiacArrest` and `RageTarget` dangers: the trackers, values and `danger` command
   exist, but nothing feeds them yet (`CardiacArrest`'s effect and SCP-096's target tracker).
 - The exact ordering of the nested modifier re-application inside `AntiScp207`'s simulation
@@ -58,6 +66,9 @@ Supported equipment keeps its serial when dropped on death or recovered after es
 `cargo test --workspace --no-fail-fast` covers item transfers, ammo conservation, armor swaps,
 medicine timers and role resets. `special_items` exercises SCP-330 and SCP-244, and
 `client_messages` covers the SCP-1344 status protocol, equipping and removal. Grenade tests
-check throws, fuses, cover and friendly fire against the extracted settings. Tests requiring
+check throws, fuses, cover and friendly fire against the extracted settings. The `flyby` test
+throws a snowball and the SCP-2536 coal down a corridor: the snowball damages a scientist but
+never the thrower, the pickup disappears two seconds after landing, and the coal moves the struck
+human onto the SCP sitting across the room. Tests requiring
 extracted assets or oracle fixtures skip when those files are absent. Graphical client testing
 of appearance, animations and sounds remains open.

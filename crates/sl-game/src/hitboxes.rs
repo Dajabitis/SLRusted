@@ -8,7 +8,7 @@ use sl_physics::PhysicsWorld;
 use sl_physics::data::{ColliderData, ColliderFile, ShapeData, WorldBuilder, raycast_primitive};
 use sl_physics::math::Affine;
 
-use crate::geometry::{Vec3, add, multiply, rotate, sub};
+use crate::geometry::{Vec3, add, length, multiply, rotate, scale, sub};
 
 pub mod locomotion;
 
@@ -239,6 +239,35 @@ impl ModelHitboxes {
                 local_dir[2] / scale[2],
             ],
         )
+    }
+
+    /// `Physics.OverlapCapsule` against the model's hitboxes, approximated by spheres sampled
+    /// every half radius along the sweep: the `HitboxIdentity` index of the first hitbox the
+    /// capsule touches, in flight order.
+    pub fn overlap_capsule(
+        &self,
+        center: Vec3,
+        yaw: f32,
+        from: Vec3,
+        to: Vec3,
+        radius: f32,
+    ) -> Option<u8> {
+        let delta = sub(to, from);
+        let distance = length(delta);
+        let steps = (distance / (radius * 0.5).max(0.02)).ceil().max(1.0) as usize;
+        for step in 0..=steps {
+            let t = step as f32 / steps as f32;
+            let point = add(from, scale(delta, t));
+            if let Some(&index) = self.overlap_sphere(center, yaw, point, radius).first() {
+                return Some(index);
+            }
+        }
+        None
+    }
+
+    /// The `HitboxType` of a `HitboxIdentity` index.
+    pub fn hitbox_kind(&self, index: u8) -> u8 {
+        self.kinds.get(&(index as usize)).copied().unwrap_or(0)
     }
 
     /// `Physics.OverlapSphere` against the model's hitboxes: the indices of the hitboxes the

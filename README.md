@@ -150,10 +150,13 @@ and last-charge destruction, and SCP-127 with its regenerating magazine and dama
 The Micro HID runs its full cycle (wind-up, beam, charge beam and overcharge explosion), the
 Jailbird its swing, charge, wear and broken explosion, and SCP-1509 its melee, Hume Shield and
 spectator resurrection. SCP-018 and SCP-2176 have server-side collision and
-detonation, and SCP-1853 applies danger stacks, Poisoned and modifier effects.
+detonation, SCP-1853 applies danger stacks, Poisoned and modifier effects, and the seasonal
+throwables (snowball, coal and SCP-2536's special coal) precompute their flight, sweep it for
+player hitboxes, deal the snowball's direct damage and push, and teleport a coal-struck human onto
+the nearest SCP.
 
-SCP-330 supports the bowl, individual candy selection, transfers, eating and common candy
-effects. `addcandy <player> <color>` grants a specific candy. SCP-1344 supports wearing,
+SCP-330 supports the bowl, individual candy selection, transfers, eating, common candy
+effects and the black candy's teleport out of the Pocket Dimension. `addcandy <player> <color>` grants a specific candy. SCP-1344 supports wearing,
 inspection and timed removal. SCP-244 supports deploying, retrieving and breaking jars. Fog
 grows within room renderer bounds and expands into connected rooms through open doors. Fog
 follows the animated panel displacement (`GetExactState`), not the target state. Hypothermia affects damage, movement, searching,
