@@ -20,6 +20,7 @@ pub mod escape;
 pub mod facility;
 pub mod firearms;
 pub mod fpc;
+pub mod friendly_fire;
 pub mod generators;
 pub mod geometry;
 pub mod grenades;

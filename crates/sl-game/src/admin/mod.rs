@@ -12,6 +12,7 @@ pub mod chat;
 pub mod command;
 pub mod commands;
 pub mod comms;
+pub mod detector;
 pub mod password;
 pub mod roles;
 pub mod sender;

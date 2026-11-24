@@ -169,6 +169,8 @@ pub struct SessionConfig {
     pub player_list_title: String,
     /// `spawn_protect_*` (`CustomPlayerEffects.SpawnProtected`'s statics).
     pub spawn_protect: crate::spawn_protect::SpawnProtection,
+    /// `ff_detector_*` (`FriendlyFireConfig`): the teamkill detector's settings.
+    pub ff_detector: crate::friendly_fire::Config,
     /// `end_round_on_one_player`.
     pub end_round_on_one_player: bool,
     /// `auto_round_restart_time`.
@@ -210,6 +212,7 @@ impl Default for SessionConfig {
             friendly_fire_multiplier: 0.4,
             player_list_title: "<color=red>SL: Rusted</color>".into(),
             spawn_protect: Default::default(),
+            ff_detector: crate::friendly_fire::Config::default(),
             end_round_on_one_player: false,
             auto_round_restart_time: 10,
             keep_items_after_escaping: true,
@@ -310,8 +313,17 @@ pub struct Session {
     pub(crate) admin_toys: crate::admin_toys::AdminToys,
     /// `ServerSpecificSettingsSync`: the server settings tab and its implementation examples.
     pub(crate) sss: sss::Sss,
-    /// The RA permissions of every connection, refreshed by the main loop for the SSS examples.
+    /// The RA permissions of every connection, refreshed by the main loop for the SSS examples
+    /// and the friendly fire detector immunity.
     pub(crate) sss_permission_cache: HashMap<ConnectionId, u64>,
+    /// `FriendlyFireHandler` of every player and the `ff_detector_*` settings.
+    pub(crate) friendly_fire: crate::friendly_fire::FriendlyFire,
+    /// The detector actions waiting for the main loop.
+    pub(crate) friendly_fire_triggers: Vec<crate::friendly_fire::Trigger>,
+    /// `Footprint.LogUserID` and `IpAddress` of every connection for the detector's bans.
+    pub(crate) player_identities: HashMap<ConnectionId, (Option<String>, String)>,
+    /// The identities of players who already left, by net id (`Footprint` keeps them).
+    pub(crate) retired_identities: HashMap<u32, (Option<String>, String)>,
     candy: scp330::State,
     cold: HashMap<ConnectionId, scp244::Cold>,
     fog_layout: crate::scp244::transfer::Layout,
@@ -518,6 +530,7 @@ impl Session {
         reserved_max_players: usize,
     ) -> Self {
         let round = Round::new(config.lobby_waiting_time, reserved_max_players);
+        let friendly_fire = crate::friendly_fire::FriendlyFire::new(config.ff_detector.clone());
         let mut roles = HashMap::new();
         roles.insert(HOST_CONNECTION, PlayerRole::default());
         let mut unit_names = UnitNames::default();
@@ -580,6 +593,10 @@ impl Session {
             admin_toys: crate::admin_toys::AdminToys::with_schema(schema),
             sss: sss::Sss::default(),
             sss_permission_cache: HashMap::new(),
+            friendly_fire,
+            friendly_fire_triggers: Vec::new(),
+            player_identities: HashMap::new(),
+            retired_identities: HashMap::new(),
             candy: Default::default(),
             cold: HashMap::new(),
             fog_layout: Default::default(),
@@ -1367,6 +1384,8 @@ impl Session {
             motor.reload_stamina(human, &config.stamina);
         }
         self.configure_deadman(config.dms_enabled, config.dms_activation_time);
+        // `ConfigFile.ReloadGameConfigs`: PauseDetector survives a reload.
+        self.friendly_fire.set_config(config.ff_detector.clone());
         self.config = config;
     }
 
@@ -1389,6 +1408,8 @@ impl Session {
 
     pub fn on_player_added(&mut self, conn: ConnectionId) {
         self.roles.insert(conn, PlayerRole::default());
+        self.friendly_fire
+            .on_player_added(conn, self.simulation_now);
         self.order.push(conn);
         self.pending_pack.push(conn);
         self.pending_firearm_sync.push(conn);
@@ -3114,6 +3135,15 @@ impl Session {
         self.scp_shield_regen_at.remove(&conn);
         self.scp_shield_sent_max.remove(&conn);
         self.scp1853.reset(conn);
+        self.friendly_fire.forget(conn);
+        if let Some(identity) = self.player_identities.remove(&conn)
+            && let Some(net_id) = net_id
+        {
+            if self.retired_identities.len() >= 4096 {
+                self.retired_identities.clear();
+            }
+            self.retired_identities.insert(net_id, identity);
+        }
         self.rooms.forget(conn);
         self.grenades.held.remove(&conn);
         self.voice.on_disconnected(conn);
@@ -4905,6 +4935,8 @@ impl Session {
                 .copied()
                 .find(|&c| players.get(c).is_some_and(|p| p.net_id == att.net_id))
         });
+        // `PlayerStats.OnAnyPlayerDied` fires before the ragdoll and the drops.
+        self.queue_friendly_fire_death(victim, kill, attacker_conn);
         let victim_ctx = self.firearm_owner_context(victim, now);
         if let Some(inv) = &mut self.inventories {
             for (serial, item_type) in inv.items(victim) {
@@ -5212,6 +5244,126 @@ impl Session {
         }
     }
 
+    /// `FriendlyFireHandler.IsFriendlyFire` + `OnAnyDamaged`/`OnAnyDied`: a friendly hit or kill
+    /// queues the detector action for the main loop (`admin::detector`).
+    fn check_friendly_fire(
+        &mut self,
+        victim: ConnectionId,
+        handler: &DamageHandler,
+        attacker_conn: Option<ConnectionId>,
+        died: bool,
+        damage: f32,
+    ) -> Option<crate::friendly_fire::Trigger> {
+        if self.friendly_fire.paused() || handler.ignores_friendly_fire_detector() {
+            return None;
+        }
+        let attacker = handler.attacker.as_ref()?;
+        let Some(conn) = attacker_conn else {
+            // `ExplosionDamageHandler` whose attacker left: only deaths count.
+            if !died || !matches!(handler.kind, crate::damage::Kind::Explosion { .. }) {
+                return None;
+            }
+            let identity = self.friendly_fire_identity(None, attacker.net_id);
+            return self
+                .friendly_fire
+                .explosion_after_disconnecting(attacker, identity);
+        };
+        if conn == victim {
+            return None;
+        }
+        let attacker_team = self.spawnpoints.team(i32::from(attacker.role))?;
+        if crate::roles::faction(self.team_of(victim)) != crate::roles::faction(attacker_team) {
+            return None;
+        }
+        let victim_is_class_d = self
+            .roles
+            .get(&victim)
+            .is_some_and(|r| r.role == role::CLASS_D);
+        if self.friendly_fire.config().ignore_class_d
+            && victim_is_class_d
+            && attacker.role == role::CLASS_D
+        {
+            return None;
+        }
+        let immunity = self.sss_permission_cache.get(&conn).copied().unwrap_or(0)
+            & sl_admin::permissions::perm::FRIENDLY_FIRE_DETECTOR_IMMUNITY
+            != 0;
+        if immunity {
+            return None;
+        }
+        let now = self.simulation_now;
+        let identity = self.friendly_fire_identity(Some(conn), attacker.net_id);
+        if died {
+            self.friendly_fire
+                .register_kill(conn, attacker, identity, now)
+        } else {
+            self.friendly_fire
+                .register_damage(conn, attacker, damage, identity, now)
+        }
+    }
+
+    /// Queues the detector action a damage event produced.
+    fn queue_friendly_fire_damage(
+        &mut self,
+        victim: ConnectionId,
+        handler: &DamageHandler,
+        attacker: Option<ConnectionId>,
+        damage: f32,
+    ) {
+        if let Some(trigger) = self.check_friendly_fire(victim, handler, attacker, false, damage) {
+            self.friendly_fire_triggers.push(trigger);
+        }
+    }
+
+    /// Queues the detector action a death event produced.
+    fn queue_friendly_fire_death(
+        &mut self,
+        victim: ConnectionId,
+        handler: &DamageHandler,
+        attacker: Option<ConnectionId>,
+    ) {
+        if let Some(trigger) = self.check_friendly_fire(victim, handler, attacker, true, 0.0) {
+            self.friendly_fire_triggers.push(trigger);
+        }
+    }
+
+    /// `ConfigFile.ReloadGameConfigs`: the `ff_detector_*` settings.
+    pub fn set_friendly_fire_config(&mut self, config: crate::friendly_fire::Config) {
+        self.friendly_fire.set_config(config);
+    }
+
+    /// `FriendlyFireConfig.PauseDetector` and the detector counters (for `friendlyfiredetector`).
+    pub fn friendly_fire(&self) -> &crate::friendly_fire::FriendlyFire {
+        &self.friendly_fire
+    }
+
+    pub fn set_friendly_fire_paused(&mut self, paused: bool) {
+        self.friendly_fire.set_paused(paused);
+    }
+
+    /// The actions the main loop executes (`admin::detector::execute`).
+    pub fn take_friendly_fire_triggers(&mut self) -> Vec<crate::friendly_fire::Trigger> {
+        std::mem::take(&mut self.friendly_fire_triggers)
+    }
+
+    /// `authManager.UserId` and `connectionToClient.address`: what a `Footprint` of this player
+    /// carries, kept for the detector's explosion-after-disconnection bans.
+    pub fn set_player_identity(&mut self, conn: ConnectionId, user_id: Option<String>, ip: String) {
+        self.player_identities.insert(conn, (user_id, ip));
+    }
+
+    /// The identity the detector's `Footprint` would have captured.
+    fn friendly_fire_identity(
+        &self,
+        conn: Option<ConnectionId>,
+        net_id: u32,
+    ) -> Option<(Option<String>, String)> {
+        if let Some(conn) = conn {
+            return self.player_identities.get(&conn).cloned();
+        }
+        self.retired_identities.get(&net_id).cloned()
+    }
+
     /// `PlayerStats.DealDamage`: the handler applied to the victim's health; a death runs
     /// `KillPlayer`. Returns what happened and the damage the handler ended up with.
     #[allow(clippy::too_many_arguments)]
@@ -5323,6 +5475,7 @@ impl Session {
                 health: health_dealt,
                 hume_shield: hume_dealt,
             } => {
+                self.queue_friendly_fire_damage(victim, &handler, attacker, handler.damage);
                 if handler.attacker.is_some() {
                     self.record_damage_objective(victim, &handler, &stats, server, now);
                 }
@@ -5380,6 +5533,8 @@ impl Session {
                 self.send_health(victim, players, server, now);
             }
             Outcome::Death => {
+                // `PlayerStats.DealDamage` raises `OnAnyPlayerDamaged` before `OnAnyPlayerDied`.
+                self.queue_friendly_fire_damage(victim, &handler, attacker, handler.damage);
                 self.health.insert(victim, stats);
                 self.kill(victim, &handler, players, world, server, now);
             }

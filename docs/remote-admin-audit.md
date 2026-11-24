@@ -46,7 +46,7 @@ Permission names are `PlayerPermissions` flags (`sl_admin::permissions::perm`). 
 |---|---|---|---|---|---|---|
 | 1 | QueryCommand | query | – | ServerConsoleCommands | RA+console | Blocked (Query server is agent #10) |
 | 2 | CassieClear | clearcassie | cassieclear | Announcer | RA+console | Ported; queue clear added |
-| 3 | AudioPoolDebug | audiopooldebug | audiopoolingdebug | none | RA+console+client | Missing |
+| 3 | AudioPoolDebug | audiopooldebug | audiopoolingdebug | none | RA+console+client | Skipped (Unity audio pool is client-side) |
 | 4 | BuildInfoCommand | buildinfo | v, ver, version | none | RA+console | Ported |
 | 5 | ConfigCommand | config | cfg | per-subcommand | RA+console | Ported (reload); path/value/open added |
 | 6 | ContactCommand | contact | – | RA access | RA+client | Ported |
@@ -94,10 +94,10 @@ Permission names are `PlayerPermissions` flags (`sl_admin::permissions::perm`). 
 | 48 | EffectCommand | effect | pfx | Effects | RA | Ported; AllowEnabling gate added |
 | 49 | ElevatorCommand | elevator | lift, elev, el, lt | FacilityManagement (list/lock/send/unlock), PlayersManagement (teleport) | RA | Ported |
 | 50 | ExecuteAsCommand | executeas | runas | ExecuteAs | RA | Ported; security tests added |
-| 51 | ExternalLookupCommand | externallookup | – | any of 8 view/manage perms, in-game | RA (hidden) | Missing (fullauth blocked) |
+| 51 | ExternalLookupCommand | externallookup | – | any of 8 view/manage perms, in-game | RA (hidden) | Blocked (asks the Central Server) |
 | 52 | ForceAttachmentsCommand | forceattachments | forceatt | PlayersManagement, in-game | RA | Ported |
 | 53 | ForceRoleCommand | forcerole | fc, fr, forceclass | Forceclass* / Overwatch | RA | Ported |
-| 54 | FriendlyFireDetectorCommand | friendlyfiredetector | tk, tkd, teamkilldetector, ffd | PlayersManagement | RA | Missing |
+| 54 | FriendlyFireDetectorCommand | friendlyfiredetector | tk, tkd, teamkilldetector, ffd | PlayersManagement | RA | Ported (`status`/`pause`/`unpause`, per-player counters; webhook reports are not sent) |
 | 55 | GiveLoadoutCommand | giveloadout | sendloadout, giveinventory, grantloadout | GivingItems, round started | RA | Added |
 | 56 | GodCommand | god | – | PlayersManagement | RA | Ported |
 | 57 | GotoCommand | goto | – | PlayersManagement, in-game alive | RA | Ported |
@@ -140,7 +140,7 @@ Permission names are `PlayerPermissions` flags (`sl_admin::permissions::perm`). 
 | 94 | StareCommand | stare | – | any of ForceclassSelf, ForceclassWithoutRestrictions, in-game | RA | Ported |
 | 95 | StateCommand | 096state | state096, state | any of ForceclassSelf, ForceclassWithoutRestrictions, in-game | RA | Ported |
 | 96 | VersionCommand | version | – | none | RA | Skipped (shadowed by `buildinfo` alias `version`) |
-| 97 | VisualizeCollidersCommand | visualizecolliders | visualisecolliders, viscols | FacilityManagement, in-game alive | RA | Missing |
+| 97 | VisualizeCollidersCommand | visualizecolliders | visualisecolliders, viscols | FacilityManagement, in-game alive | RA | Skipped (collider gizmos are client-side) |
 | 98 | WikiCommand | wiki | – | none | RA | Ported |
 | 99 | WarheadCommand | warhead | wh | WarheadEvents | RA | Ported |
 | 100 | StripdownCommand | stripdown | – | PermissionsManagement | RA+console | Blocked (reflection over live Unity objects) |
@@ -154,7 +154,7 @@ Permission names are `PlayerPermissions` flags (`sl_admin::permissions::perm`). 
 | 108 | ForceEquipCommand | forceequip | fequip, forceeq | GivingItems | RA | Ported |
 | 109 | GiveCommand | give | – | GivingItems | RA | Ported |
 | 110 | RemoveItemCommand | removeitem | – | GivingItems | RA | Ported |
-| 111 | DummiesCommand | dummies | dummy | FacilityManagement | RA | Missing |
+| 111 | DummiesCommand | dummies | dummy | FacilityManagement | RA | Blocked (needs `DummyNetworkConnection` player prefabs) |
 | 112 | CloseDoorCommand | close | closedoor, c | FacilityManagement | RA | Ported; IgnoreRemoteAdmin filter added |
 | 113 | DestroyDoorCommand | destroy | destroydoor | FacilityManagement | RA | Ported; filter added |
 | 114 | DoorsListCommand | doorslist | doors, dl | FacilityManagement | RA | Ported |
@@ -282,7 +282,9 @@ Still not ported, documented instead of faked:
 
 - `visualizecolliders` and `audiopooldebug` are client-side (collider gizmos and the Unity audio
   pool); a dedicated server has nothing to draw or pool.
-- `dummies` needs the `DummyNetworkConnection` player prefabs; `friendlyfiredetector` needs the
-  `FriendlyFireDetector` subsystem; `externallookup` asks the Central Server; `stripdown` reflects
-  over live Unity objects; `subscribe`/`unsubscribe` need the server-log live feed. All of these
-  are listed as blocked/unsupported in the audit table rather than returning fake data.
+- `dummies` needs the `DummyNetworkConnection` player prefabs; `externallookup` asks the Central
+  Server; `stripdown` reflects over live Unity objects; `subscribe`/`unsubscribe` need the
+  server-log live feed. All of these are listed as blocked/unsupported in the audit table rather
+  than returning fake data. `friendlyfiredetector` is ported, but its optional webhook report
+  (`ff_detector_*_webhook_report`, `CheaterReport`) goes to the Central Server and is not sent;
+  the kill, kick, ban, admin-chat, broadcast and server-log actions all run.

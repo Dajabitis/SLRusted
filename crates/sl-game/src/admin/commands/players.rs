@@ -2,8 +2,8 @@
 //! `BanPlayer`), voice mutes (`CommandSystem.Commands.RemoteAdmin.MutingAndIntercom`) and
 //! groups (`SetGroupCommand`, `PermissionsManagementCommand`).
 //!
-//! Not ported: `GbanKickCommand` and `ExternalLookupCommand` (Northwood global moderation),
-//! `IntercomTextCommand` (no intercom yet).
+//! Not ported: `GbanKickCommand` (Northwood global moderation) and `ExternalLookupCommand`
+//! (asks the Central Server).
 
 use std::net::IpAddr;
 

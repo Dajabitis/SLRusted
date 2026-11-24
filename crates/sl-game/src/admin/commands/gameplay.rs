@@ -1,12 +1,11 @@
 //! Player gameplay commands: roles (`ForceRoleCommand`, overwatch), items (`GiveCommand`,
-//! `StripCommand`), health (`HealCommand`, `SetHealthCommand`, `KillCommand`), admin flags
-//! (`GodCommand`, `NoclipCommand`, `BypassCommand`), custody (`DisarmCommand`,
-//! `ReleaseCommand`), names (`ChangeNameCommand`, `DisplayNameCommand`,
-//! `ChangeCustomPlayerInfoCommand`), scale (`ScaleCommand`) and teleports (`BringCommand`,
-//! `GotoCommand`).
-//!
-//! Not ported yet: `EffectCommand`, `ClearEffectsCommand`, `ForceEquipCommand`,
-//! `RemoveItemCommand`, `PlayerInventoryCommand`.
+//! `StripCommand`, `ForceEquipCommand`, `RemoveItemCommand`, `PlayerInventoryCommand`), health
+//! (`HealCommand`, `SetHealthCommand`, `KillCommand`), effects (`EffectCommand`,
+//! `ClearEffectsCommand`), admin flags (`GodCommand`, `NoclipCommand`, `BypassCommand`),
+//! custody (`DisarmCommand`, `ReleaseCommand`), names (`ChangeNameCommand`,
+//! `DisplayNameCommand`, `ChangeCustomPlayerInfoCommand`), scale (`ScaleCommand`), SCP
+//! subroutines (`StareCommand`, `StateCommand`, `Scp3114HistoryCommand`, the SCP-079 experience
+//! and level commands) and teleports (`BringCommand`, `GotoCommand`).
 
 use sl_admin::logs::{LogType, Module};
 use sl_admin::permissions::perm;
@@ -351,6 +350,16 @@ pub fn commands() -> Vec<Entry> {
             .subcommands(line_subcommands),
         ),
         Entry::new(
+            "FriendlyFireDetectorCommand",
+            CommandDef::new(
+                "friendlyfiredetector",
+                "Friendly fire detection and logging",
+                friendly_fire_detector,
+            )
+            .aliases(&["tk", "tkd", "teamkilldetector", "ffd"])
+            .usage(&["Player ID or Name/status/pause/unpause>"]),
+        ),
+        Entry::new(
             "StareCommand",
             CommandDef::new(
                 "stare",
@@ -521,6 +530,72 @@ fn scp3114history(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         )
     });
     (true, text)
+}
+
+/// `FriendlyFireDetectorCommand` (`friendlyfiredetector`, `tk`, `tkd`, `teamkilldetector`,
+/// `ffd`): `status`, `pause`, `unpause` or one player's counters.
+fn friendly_fire_detector(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if args.is_empty() {
+        return not_enough("friendlyfiredetector", 1);
+    }
+    if let Err(e) = ctx.check_permission(sender, perm::PLAYERS_MANAGEMENT) {
+        return (false, e);
+    }
+    match args[0] {
+        "status" => {
+            let paused = ctx.session.friendly_fire().paused();
+            return (true, crate::admin::detector::status_text(paused));
+        }
+        "pause" => {
+            if ctx.session.friendly_fire().paused() {
+                return (
+                    false,
+                    "Friendly fire detector is already paused.".to_owned(),
+                );
+            }
+            ctx.session.set_friendly_fire_paused(true);
+            game_changing(
+                ctx,
+                &format!("{} paused Friendly Fire Detector.", ctx.log_name(sender)),
+            );
+            return (true, "Friendly fire detector has been paused.".to_owned());
+        }
+        "unpause" => {
+            if !ctx.session.friendly_fire().paused() {
+                return (false, "Friendly fire detector is not paused.".to_owned());
+            }
+            ctx.session.set_friendly_fire_paused(false);
+            game_changing(
+                ctx,
+                &format!(
+                    "{} unpaused paused Friendly Fire Detector.",
+                    ctx.log_name(sender)
+                ),
+            );
+            return (true, "Friendly fire detector has been unpaused.".to_owned());
+        }
+        _ => {}
+    }
+    let targets = targets::process(ctx, args, 0, false);
+    if targets.players.len() > 1 {
+        return (
+            false,
+            "FFD command requires exact one selected player, not an array of players!".to_owned(),
+        );
+    }
+    let [target] = targets.players[..] else {
+        return (
+            false,
+            "The specified player was not found! \nUsage: FFD <Player ID or Name/status/pause/unpause>"
+                .to_owned(),
+        );
+    };
+    let config = ctx.session.friendly_fire().config();
+    let stats = ctx.session.friendly_fire().stats(target);
+    (
+        true,
+        crate::admin::detector::stats_text(&stats, config.window, config.spawn_window),
+    )
 }
 
 fn not_enough(name: &str, count: usize) -> Outcome {

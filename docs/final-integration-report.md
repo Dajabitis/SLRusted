@@ -11,7 +11,7 @@ is still missing. Nothing here was merged or pushed to `main`.
   `data/` junction points at the usual local extracted data, which is git-ignored).
 - 12 merge commits, 114 commits in total on top of `152e9a8`.
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo test --workspace --no-fail-fast` (965 passed, 0 failed, 1 ignored, 145 suites) and
+  `cargo test --workspace --no-fail-fast` (996 passed, 0 failed, 1 ignored, 146 suites) and
   `cargo build --release -p slrusted` all pass.
 - The official Unity client was **not** verified: the client install on this machine is IL2CPP and
   the protocol/timing checks below come from the Rust server, its own client emulator (`sl-bot`),
@@ -122,7 +122,7 @@ Run from `D:\SLRusted-final` with the shared target directory:
 | --- | --- |
 | `cargo fmt --all --check` | clean |
 | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| `cargo test --workspace --no-fail-fast` | 965 passed, 0 failed, 1 ignored (145 suites) |
+| `cargo test --workspace --no-fail-fast` | 996 passed, 0 failed, 1 ignored (146 suites) |
 | `cargo build --release -p slrusted` | `target/release/slrusted.exe`, 15.5 MB |
 | `sl-bot` smoke (`tools/sl-bot/tests/load.rs`) | `two_clients_join_and_stay_connected`, `five_clients_with_reconnect_churn` passed |
 
@@ -154,9 +154,11 @@ Coverage relevant to this integration, all green
   gate.
 - CASSIE death-of-SCP announcements, Halloween content, Hubert Moon and the remaining seasonal
   CASSIE lines.
-- Remaining Remote Admin commands: `elevator`, `setconfig`, `reloadconfig`, `remoteconsole`
-  (`rcon`), `dummies`, `redirect`, `rids`, `visualizecolliders`, `audiopooldebug`, `line`,
-  `friendlyfiredetector`, `externallookup` (see `docs/remote-admin-audit.md`).
+- Remaining Remote Admin commands: `dummies`, `visualizecolliders`, `audiopooldebug` (the last
+  two are client-side), `externallookup` (Central Server), `stripdown`, `subscribe`/`unsubscribe`
+  (see `docs/remote-admin-audit.md`). The admin commands added after this report (`elevator`,
+  `setconfig`, `reloadconfig`, `remoteconsole`, `redirect`, `rids`, `line`, `stare`, `096state`,
+  `scp3114history`, spawn protection and `friendlyfiredetector`) are listed in `STATUS.md`.
 - Global bans/badges and the full Central Server registration/heartbeat flow
   (`docs/central-server-gaps.md`); the badge/authenticator parsers exist, their application to
   players does not.

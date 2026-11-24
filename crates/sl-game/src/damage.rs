@@ -129,6 +129,8 @@ pub mod translation {
     pub const RECONTAINED: u8 = 0;
     /// `DeathTranslations.Tesla`.
     pub const TESLA: u8 = 13;
+    /// `DeathTranslations.FriendlyFireDetector` (the teamkill detector's kill).
+    pub const FRIENDLY_FIRE: u8 = 22;
 }
 
 /// `HitboxType`.
@@ -265,6 +267,12 @@ pub struct DamageHandler {
 }
 
 impl DamageHandler {
+    /// `AttackerDamageHandler.IgnoreFriendlyFireDetector`: the SCP-1509 (Marshmallow) and
+    /// SCP-018 handlers never count towards the detector.
+    pub fn ignores_friendly_fire_detector(&self) -> bool {
+        matches!(self.kind, Kind::Scp1509 { .. } | Kind::Scp018 { .. })
+    }
+
     /// `new ScpDamageHandler(hub, translation)`: an instant kill.
     pub fn scp_kill(attacker: Attacker, translation: u8) -> Self {
         Self {

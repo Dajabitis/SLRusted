@@ -1,14 +1,12 @@
 //! Round and facility commands: locks (`RoundLockCommand`, `LobbyLockCommand`),
 //! `RoundTimeCommand`, the warhead (`WarheadCommand`, `ServerEventCommand`),
 //! `DecontaminationCommand`, broadcasts, CASSIE (`CassieCommand` and friends, queued through
-//! `cassie::Queue`), doors (`BaseDoorCommand` and its children, `DoorsListCommand`, `DoorTPCommand`)
-//! and waves (`WaveCommand spawn`).
+//! `cassie::Queue`), doors (`BaseDoorCommand` and its children incl. `DestroyDoorCommand` and
+//! `RepairDoorCommand`, `DoorsListCommand`, `DoorTPCommand`), the elevators (`ElevatorCommand`
+//! and its children) and waves (`WaveCommand spawn`).
 //!
-//! and the elevators (`ElevatorCommand` and its children).
-//!
-//! Not ported yet: `DestroyDoorCommand` and `RepairDoorCommand` (door health),
-//! `LockdownCommand`, `CleanupCommand`, and the other `wave` subcommands (`list`, `set`,
-//! `pause`, `debug`).
+//! Not ported yet: `LockdownCommand`, `CleanupCommand`, and the other `wave` subcommands
+//! (`list`, `set`, `pause`, `debug`).
 
 use sl_admin::logs::{LogType, Module};
 use sl_admin::permissions::perm;

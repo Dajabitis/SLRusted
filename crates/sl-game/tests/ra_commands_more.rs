@@ -2,6 +2,7 @@
 //! `remoteconsole`, the `elevator` group, `stare`, `096state` and `scp3114history`, through the
 //! dispatcher. Needs the extracted data for the SCP fixtures (skipped otherwise).
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -393,4 +394,318 @@ fn spawn_protection_cancels_damage_after_a_role_change() {
         0.8,
     );
     assert_eq!(dealt, 0.0);
+}
+
+// --- Friendly Fire Detector -------------------------------------------------------------
+
+/// A config with only the Respawn detector live, for the wiring tests.
+fn only_spawn_detector(
+    action: sl_game::friendly_fire::Action,
+    damage: f32,
+) -> sl_game::friendly_fire::Config {
+    let mut config = sl_game::friendly_fire::Config::default();
+    for d in &mut config.detectors {
+        d.enabled = false;
+    }
+    let spawn = &mut config.detectors[3];
+    spawn.enabled = true;
+    spawn.action = action;
+    spawn.damage = damage;
+    spawn.kills = 0;
+    config
+}
+
+impl Fixture {
+    fn attacker(&self, conn: ConnectionId, role: i8) -> sl_game::damage::Attacker {
+        let handle = self.players.get(conn).unwrap();
+        sl_game::damage::Attacker {
+            net_id: handle.net_id,
+            player_id: handle.player_id,
+            nickname: format!("Player{conn}"),
+            role,
+        }
+    }
+
+    fn hurt(
+        &mut self,
+        victim: ConnectionId,
+        attacker: sl_game::damage::Attacker,
+        damage: f32,
+        kind: sl_game::damage::Kind,
+        now: f64,
+    ) -> (sl_game::damage::Outcome, f32) {
+        let handler = sl_game::damage::DamageHandler {
+            attacker: Some(attacker),
+            damage,
+            kind,
+        };
+        // Friendly damage is zeroed while `friendly_fire` is off; the detector counts the
+        // post-multiplier damage the victim actually takes.
+        self.session.config.friendly_fire = true;
+        self.session.config.friendly_fire_multiplier = 1.0;
+        self.session.deal_damage(
+            victim,
+            handler,
+            Some(1),
+            &self.players,
+            &mut self.world,
+            &mut self.server,
+            now,
+        )
+    }
+}
+
+#[test]
+fn friendly_fire_detector_counts_friendly_damage_for_the_main_loop() {
+    let Some(mut f) = fixture() else { return };
+    f.set_role(1, role::FACILITY_GUARD);
+    f.set_role(2, role::FACILITY_GUARD);
+    f.session.set_friendly_fire_config(only_spawn_detector(
+        sl_game::friendly_fire::Action::Kick,
+        5.0,
+    ));
+    let attacker = f.attacker(1, role::FACILITY_GUARD);
+    let (outcome, _) = f.hurt(
+        2,
+        attacker,
+        10.0,
+        sl_game::damage::Kind::Scp { translation: 16 },
+        1.0,
+    );
+    assert!(matches!(outcome, sl_game::damage::Outcome::Damaged { .. }));
+    let triggers = f.session.take_friendly_fire_triggers();
+    assert_eq!(triggers.len(), 1);
+    assert_eq!(triggers[0].detector, "Respawn");
+    assert_eq!(triggers[0].action, sl_game::friendly_fire::Action::Kick);
+    assert_eq!(triggers[0].nickname, "Player1");
+    assert_eq!(triggers[0].role, role::FACILITY_GUARD);
+    assert!(triggers[0].user_id.is_none());
+}
+
+#[test]
+fn friendly_fire_detector_skips_other_factions_and_immunity() {
+    let Some(mut f) = fixture() else { return };
+    f.set_role(1, role::CHAOS_CONSCRIPT);
+    f.set_role(2, role::FACILITY_GUARD);
+    f.session.set_friendly_fire_config(only_spawn_detector(
+        sl_game::friendly_fire::Action::Kill,
+        1.0,
+    ));
+    let attacker = f.attacker(1, role::CHAOS_CONSCRIPT);
+    let _ = f.hurt(
+        2,
+        attacker,
+        10.0,
+        sl_game::damage::Kind::Scp { translation: 16 },
+        1.0,
+    );
+    assert!(f.session.take_friendly_fire_triggers().is_empty());
+
+    // Same faction, but the attacker carries FriendlyFireDetectorImmunity.
+    f.set_role(1, role::FACILITY_GUARD);
+    let attacker = f.attacker(1, role::FACILITY_GUARD);
+    f.session.set_sss_permissions(
+        [(
+            1,
+            sl_admin::permissions::perm::FRIENDLY_FIRE_DETECTOR_IMMUNITY,
+        )]
+        .into_iter()
+        .collect(),
+    );
+    let _ = f.hurt(
+        2,
+        attacker,
+        10.0,
+        sl_game::damage::Kind::Scp { translation: 16 },
+        2.0,
+    );
+    assert!(f.session.take_friendly_fire_triggers().is_empty());
+
+    // Without the bit the hit counts again.
+    f.session.set_sss_permissions(HashMap::new());
+    let attacker = f.attacker(1, role::FACILITY_GUARD);
+    let _ = f.hurt(
+        2,
+        attacker,
+        10.0,
+        sl_game::damage::Kind::Scp { translation: 16 },
+        3.0,
+    );
+    assert_eq!(f.session.take_friendly_fire_triggers().len(), 1);
+}
+
+#[test]
+fn friendly_fire_detector_ignores_class_d_teamkills_when_configured() {
+    let Some(mut f) = fixture() else { return };
+    f.set_role(1, role::CLASS_D);
+    f.set_role(2, role::CLASS_D);
+    let mut config = only_spawn_detector(sl_game::friendly_fire::Action::Kill, 1.0);
+    config.ignore_class_d = true;
+    f.session.set_friendly_fire_config(config.clone());
+    let attacker = f.attacker(1, role::CLASS_D);
+    let _ = f.hurt(
+        2,
+        attacker,
+        10.0,
+        sl_game::damage::Kind::Scp { translation: 16 },
+        1.0,
+    );
+    assert!(f.session.take_friendly_fire_triggers().is_empty());
+
+    // A staff attacker on a Class-D victim is not friendly fire at all (factions differ).
+    f.set_role(1, role::FACILITY_GUARD);
+    let attacker = f.attacker(1, role::FACILITY_GUARD);
+    let _ = f.hurt(
+        2,
+        attacker,
+        10.0,
+        sl_game::damage::Kind::Scp { translation: 16 },
+        2.0,
+    );
+    assert!(f.session.take_friendly_fire_triggers().is_empty());
+
+    // With the setting off, Class-D on Class-D counts again.
+    f.set_role(1, role::CLASS_D);
+    config.ignore_class_d = false;
+    f.session.set_friendly_fire_config(config);
+    let attacker = f.attacker(1, role::CLASS_D);
+    let _ = f.hurt(
+        2,
+        attacker,
+        10.0,
+        sl_game::damage::Kind::Scp { translation: 16 },
+        3.0,
+    );
+    assert_eq!(f.session.take_friendly_fire_triggers().len(), 1);
+}
+
+#[test]
+fn friendly_fire_detector_ignores_marshmallow_and_scp018() {
+    let Some(mut f) = fixture() else { return };
+    f.set_role(1, role::FACILITY_GUARD);
+    f.set_role(2, role::FACILITY_GUARD);
+    f.session.set_friendly_fire_config(only_spawn_detector(
+        sl_game::friendly_fire::Action::Kill,
+        1.0,
+    ));
+    let attacker = f.attacker(1, role::FACILITY_GUARD);
+    let _ = f.hurt(
+        2,
+        attacker,
+        10.0,
+        sl_game::damage::Kind::Scp1509 {
+            move_direction: [0.0; 3],
+        },
+        1.0,
+    );
+    assert!(f.session.take_friendly_fire_triggers().is_empty());
+}
+
+#[test]
+fn explosion_after_disconnecting_reports_a_disconnected_attacker() {
+    let Some(mut f) = fixture() else { return };
+    f.set_role(2, role::FACILITY_GUARD);
+    let mut config = sl_game::friendly_fire::Config::default();
+    config.explosion.action = sl_game::friendly_fire::Action::Ban;
+    config.explosion.ban_time = 42;
+    f.session.set_friendly_fire_config(config);
+    // The grenade's owner is gone: net id 999 is not connected.
+    let ghost = sl_game::damage::Attacker {
+        net_id: 999,
+        player_id: 7,
+        nickname: "Gone".into(),
+        role: role::CHAOS_CONSCRIPT,
+    };
+    let handler = sl_game::damage::DamageHandler {
+        attacker: Some(ghost),
+        damage: sl_game::damage::KILL,
+        kind: sl_game::damage::Kind::Explosion {
+            force: [0.0; 3],
+            explosion_type: 0,
+        },
+    };
+    let (outcome, _) = f.session.deal_damage(
+        2,
+        handler,
+        None,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.0,
+    );
+    assert_eq!(outcome, sl_game::damage::Outcome::Death);
+    let triggers = f.session.take_friendly_fire_triggers();
+    // The hurt event sees a hub-less attacker and only the death event reports.
+    assert_eq!(triggers.len(), 1);
+    assert_eq!(triggers[0].conn, None);
+    assert_eq!(triggers[0].detector, "Explosion After Disconnection");
+    assert_eq!(triggers[0].ban_time, 42);
+    assert_eq!(triggers[0].nickname, "Gone");
+}
+
+#[test]
+fn friendly_fire_detector_command_status_pause_and_stats() {
+    let Some(mut f) = fixture() else { return };
+    let response = f
+        .run(&Sender::Player(2), "friendlyfiredetector status", 1.0)
+        .unwrap();
+    assert!(response.contains("You don't have permissions"));
+    assert!(response.contains("PlayersManagement"));
+
+    let response = f.run(&Sender::Console, "ffd status", 1.0).unwrap();
+    assert_eq!(
+        response,
+        "FFD#Friendly fire detector is currently **NOT** paused."
+    );
+    let response = f.run(&Sender::Console, "ffd pause", 1.0).unwrap();
+    assert_eq!(response, "Friendly fire detector has been paused.");
+    let response = f.run(&Sender::Console, "ffd pause", 1.0).unwrap();
+    assert_eq!(response, "Friendly fire detector is already paused.");
+    let response = f.run(&Sender::Console, "ffd status", 1.0).unwrap();
+    assert_eq!(response, "FFD#Friendly fire detector is currently paused.");
+
+    // A paused detector counts nothing.
+    f.set_role(1, role::FACILITY_GUARD);
+    f.set_role(2, role::FACILITY_GUARD);
+    f.session.set_friendly_fire_config(only_spawn_detector(
+        sl_game::friendly_fire::Action::Kill,
+        1.0,
+    ));
+    let attacker = f.attacker(1, role::FACILITY_GUARD);
+    let _ = f.hurt(
+        2,
+        attacker,
+        10.0,
+        sl_game::damage::Kind::Scp { translation: 16 },
+        1.0,
+    );
+    assert!(f.session.take_friendly_fire_triggers().is_empty());
+
+    let response = f.run(&Sender::Console, "ffd unpause", 1.0).unwrap();
+    assert_eq!(response, "Friendly fire detector has been unpaused.");
+    let response = f.run(&Sender::Console, "ffd unpause", 1.0).unwrap();
+    assert_eq!(response, "Friendly fire detector is not paused.");
+
+    let id = f.players.get(1).unwrap().player_id;
+    let response = f.run(&Sender::Console, &format!("ffd {id}"), 1.0).unwrap();
+    assert!(response.starts_with(
+        "--- Friendly Fire Detector Stats ---\nKills - Damage dealt\n\nRound: 0 - 0\nLife: 0 - 0\nWindow: 0 - 0 [Window: 180s]\nRespawn: 0 - 0 [Window: 120s]"
+    ));
+    let response = f.run(&Sender::Console, "ffd 999", 1.0).unwrap();
+    assert_eq!(
+        response,
+        "The specified player was not found! \nUsage: FFD <Player ID or Name/status/pause/unpause>"
+    );
+    let ids = format!(
+        "{}.{}",
+        f.players.get(1).unwrap().player_id,
+        f.players.get(2).unwrap().player_id
+    );
+    let response = f.run(&Sender::Console, &format!("ffd {ids}"), 1.0).unwrap();
+    assert_eq!(
+        response,
+        "FFD command requires exact one selected player, not an array of players!"
+    );
+    let response = f.run(&Sender::Console, "ffd", 1.0).unwrap();
+    assert!(response.starts_with("To execute this command provide at least 1 argument!"));
 }

@@ -433,6 +433,7 @@ pub struct Config {
     pub warhead: Warhead,
     pub admin: Admin,
     pub inventory: Inventory,
+    pub ff_detector: FriendlyFire,
     pub metrics: MetricsSettings,
 }
 
@@ -479,6 +480,151 @@ impl Default for Inventory {
             limit_ammo12gauge: 14,
         }
     }
+}
+
+/// `FriendlyFireConfig`: the `ff_detector_*` keys of `config_gameplay.txt`. Ban times are
+/// already resolved to seconds; an unparsable one falls back to the game's defaults.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct FriendlyFire {
+    pub round_enabled: bool,
+    pub life_enabled: bool,
+    pub window_enabled: bool,
+    pub spawn_enabled: bool,
+    pub explosion_after_disconnecting_enabled: bool,
+    /// `kill`, `kick`, `ban` or anything else (`noop`), as the game's `ParseAction` reads it.
+    pub round_action: String,
+    pub life_action: String,
+    pub window_action: String,
+    pub spawn_action: String,
+    pub explosion_after_disconnecting_action: String,
+    pub round_kills: u32,
+    pub life_kills: u32,
+    pub window_kills: u32,
+    pub spawn_kills: u32,
+    pub round_damage: u32,
+    pub life_damage: u32,
+    pub window_damage: u32,
+    pub spawn_damage: u32,
+    /// Ban durations in seconds (`Misc.RelativeTimeToSeconds`).
+    pub round_ban_time: i64,
+    pub life_ban_time: i64,
+    pub window_ban_time: i64,
+    pub spawn_ban_time: i64,
+    pub explosion_after_disconnecting_ban_time: i64,
+    pub round_ban_reason: String,
+    pub life_ban_reason: String,
+    pub window_ban_reason: String,
+    pub spawn_ban_reason: String,
+    pub explosion_after_disconnecting_ban_reason: String,
+    pub round_kill_reason: String,
+    pub life_kill_reason: String,
+    pub window_kill_reason: String,
+    pub spawn_kill_reason: String,
+    /// `None` when the matching `*_adminchat_enable` is off (the original stores `null`).
+    pub round_admin_message: Option<String>,
+    pub life_admin_message: Option<String>,
+    pub window_admin_message: Option<String>,
+    pub spawn_admin_message: Option<String>,
+    pub explosion_after_disconnecting_admin_message: Option<String>,
+    pub round_broadcast_message: Option<String>,
+    pub life_broadcast_message: Option<String>,
+    pub window_broadcast_message: Option<String>,
+    pub spawn_broadcast_message: Option<String>,
+    pub explosion_after_disconnecting_broadcast_message: Option<String>,
+    /// `*_webhook_report`; the webhook itself (the Central Server report) is not ported.
+    pub round_webhook: bool,
+    pub life_webhook: bool,
+    pub window_webhook: bool,
+    pub spawn_webhook: bool,
+    pub explosion_after_disconnecting_webhook: bool,
+    pub window: u32,
+    pub spawn_window: u32,
+    pub broadcast_time: u16,
+    pub admin_chat_time: u16,
+    pub ignore_class_d: bool,
+}
+
+impl Default for FriendlyFire {
+    /// The `ReloadGameConfigs` defaults.
+    fn default() -> Self {
+        Self {
+            round_enabled: true,
+            life_enabled: true,
+            window_enabled: true,
+            spawn_enabled: true,
+            explosion_after_disconnecting_enabled: true,
+            round_action: "ban".into(),
+            life_action: "ban".into(),
+            window_action: "ban".into(),
+            spawn_action: "ban".into(),
+            explosion_after_disconnecting_action: "ban".into(),
+            round_kills: 6,
+            life_kills: 4,
+            window_kills: 3,
+            spawn_kills: 2,
+            round_damage: 500,
+            life_damage: 300,
+            window_damage: 250,
+            spawn_damage: 180,
+            round_ban_time: 86400,
+            life_ban_time: 86400,
+            window_ban_time: 57600,
+            spawn_ban_time: 172800,
+            explosion_after_disconnecting_ban_time: 172800,
+            round_ban_reason: "You have been automatically banned for teamkilling.".into(),
+            life_ban_reason: "You have been automatically banned for teamkilling.".into(),
+            window_ban_reason: "You have been automatically banned for teamkilling.".into(),
+            spawn_ban_reason: "You have been automatically banned for teamkilling.".into(),
+            explosion_after_disconnecting_ban_reason:
+                "You have been automatically banned for teamkilling.".into(),
+            round_kill_reason: "You have been automatically killed for teamkilling.".into(),
+            life_kill_reason: "You have been automatically killed for teamkilling.".into(),
+            window_kill_reason: "You have been automatically killed for teamkilling.".into(),
+            spawn_kill_reason: "You have been automatically killed for teamkilling.".into(),
+            round_admin_message: None,
+            life_admin_message: None,
+            window_admin_message: None,
+            spawn_admin_message: None,
+            explosion_after_disconnecting_admin_message: None,
+            round_broadcast_message: None,
+            life_broadcast_message: None,
+            window_broadcast_message: None,
+            spawn_broadcast_message: None,
+            explosion_after_disconnecting_broadcast_message: None,
+            round_webhook: true,
+            life_webhook: true,
+            window_webhook: true,
+            spawn_webhook: true,
+            explosion_after_disconnecting_webhook: true,
+            window: 180,
+            spawn_window: 120,
+            broadcast_time: 5,
+            admin_chat_time: 6,
+            ignore_class_d: false,
+        }
+    }
+}
+
+impl FriendlyFire {
+    /// `FriendlyFireConfig.ParseAction`: `kill`, `kick`, `ban` (lowercase), otherwise `noop`.
+    pub fn parse_action(action: &str) -> FriendlyFireAction {
+        match action.to_lowercase().as_str() {
+            "kill" => FriendlyFireAction::Kill,
+            "kick" => FriendlyFireAction::Kick,
+            "ban" => FriendlyFireAction::Ban,
+            _ => FriendlyFireAction::Noop,
+        }
+    }
+}
+
+/// `FriendlyFireAction`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FriendlyFireAction {
+    Noop,
+    Kill,
+    Kick,
+    Ban,
 }
 
 /// Remote Admin data and command limits.

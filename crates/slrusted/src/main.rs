@@ -742,6 +742,103 @@ fn apply_config_reload(
 
 /// The session's gameplay settings from the merged config (the same mapping `build_round`
 /// uses at startup).
+/// `ff_detector_*` (the `FriendlyFireConfig` statics) mapped onto the session's detector.
+fn friendly_fire_config(src: &sl_config::FriendlyFire) -> sl_game::friendly_fire::Config {
+    use sl_game::friendly_fire::{Action, Config as DetectorConfig, Detection};
+    let detection = |enabled: bool,
+                     action: &str,
+                     kills: u32,
+                     damage: u32,
+                     ban_time: i64,
+                     ban_reason: &str,
+                     kill_reason: &str,
+                     admin_message: &Option<String>,
+                     broadcast: &Option<String>,
+                     webhook: bool| Detection {
+        enabled,
+        action: Action::parse(action),
+        kills,
+        damage: damage as f32,
+        ban_time,
+        ban_reason: ban_reason.to_owned(),
+        kill_reason: kill_reason.to_owned(),
+        admin_message: admin_message.clone(),
+        broadcast: broadcast.clone(),
+        webhook,
+    };
+    let f = src;
+    DetectorConfig {
+        detectors: [
+            detection(
+                f.round_enabled,
+                &f.round_action,
+                f.round_kills,
+                f.round_damage,
+                f.round_ban_time,
+                &f.round_ban_reason,
+                &f.round_kill_reason,
+                &f.round_admin_message,
+                &f.round_broadcast_message,
+                f.round_webhook,
+            ),
+            detection(
+                f.life_enabled,
+                &f.life_action,
+                f.life_kills,
+                f.life_damage,
+                f.life_ban_time,
+                &f.life_ban_reason,
+                &f.life_kill_reason,
+                &f.life_admin_message,
+                &f.life_broadcast_message,
+                f.life_webhook,
+            ),
+            detection(
+                f.window_enabled,
+                &f.window_action,
+                f.window_kills,
+                f.window_damage,
+                f.window_ban_time,
+                &f.window_ban_reason,
+                &f.window_kill_reason,
+                &f.window_admin_message,
+                &f.window_broadcast_message,
+                f.window_webhook,
+            ),
+            detection(
+                f.spawn_enabled,
+                &f.spawn_action,
+                f.spawn_kills,
+                f.spawn_damage,
+                f.spawn_ban_time,
+                &f.spawn_ban_reason,
+                &f.spawn_kill_reason,
+                &f.spawn_admin_message,
+                &f.spawn_broadcast_message,
+                f.spawn_webhook,
+            ),
+        ],
+        explosion: detection(
+            f.explosion_after_disconnecting_enabled,
+            &f.explosion_after_disconnecting_action,
+            0,
+            0,
+            f.explosion_after_disconnecting_ban_time,
+            &f.explosion_after_disconnecting_ban_reason,
+            &f.explosion_after_disconnecting_ban_reason,
+            &f.explosion_after_disconnecting_admin_message,
+            &f.explosion_after_disconnecting_broadcast_message,
+            f.explosion_after_disconnecting_webhook,
+        ),
+        window: f64::from(f.window),
+        spawn_window: f64::from(f.spawn_window),
+        broadcast_time: f.broadcast_time,
+        admin_chat_time: f.admin_chat_time,
+        ignore_class_d: f.ignore_class_d,
+        paused: false,
+    }
+}
+
 fn session_config(config: &Config) -> sl_game::session::SessionConfig {
     sl_game::session::SessionConfig {
         online_mode: config.network.online,
@@ -754,6 +851,7 @@ fn session_config(config: &Config) -> sl_game::session::SessionConfig {
         friendly_fire: config.gameplay.friendly_fire,
         friendly_fire_multiplier: config.gameplay.friendly_fire_multiplier,
         player_list_title: config.lobby.player_list_title.clone(),
+        ff_detector: friendly_fire_config(&config.ff_detector),
         spawn_protect: sl_game::spawn_protect::SpawnProtection {
             enabled: config.gameplay.spawn_protect_enabled,
             can_shoot: config.gameplay.spawn_protect_can_shoot,
@@ -2444,6 +2542,12 @@ fn run() -> Result<(), Box<dyn Error>> {
                             j.user_id, j.nickname, j.conn
                         ));
                         session.set_nickname(j.conn, j.nickname.clone());
+                        // The `Footprint` of a later explosion detector keeps these.
+                        session.set_player_identity(
+                            j.conn,
+                            auth.user_id(j.conn).map(str::to_owned),
+                            auth.address(j.conn).unwrap_or_default().to_owned(),
+                        );
                         // VoiceChatMutes flags, then ServerRoles.RefreshPermissions and the
                         // real id for admins.
                         let mutes = admin_data.mutes.flags_on_auth(
@@ -3028,6 +3132,11 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         if gameplay_due {
             metrics.record(Probe::GameTick, game_start.elapsed());
+        }
+        // `FriendlyFireDetector.TakeAction`: the bans, kicks and kills the detector decided on
+        // while the session was counting.
+        for trigger in session.take_friendly_fire_triggers() {
+            admin::detector::execute(&mut admin_ctx!(now), &trigger);
         }
         for (admin, text) in session.take_admin_toy_console(&players) {
             auth.console(&mut driver.mirror, admin, &text, "green", now);

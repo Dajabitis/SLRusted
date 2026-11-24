@@ -137,6 +137,19 @@ pub fn parse_role(s: &str) -> Option<i8> {
         .map(|i| i as i8 - 1)
 }
 
+/// `Team.GetFaction`: SCPs, Foundation staff (forces, scientists), Foundation enemies (chaos,
+/// Class-D), the rest unclassified and the flamingos. Returned in the enum's order
+/// (`Faction.SCP`, `FoundationStaff`, `FoundationEnemy`, `Unclassified`, `Flamingos`).
+pub fn faction(team: i32) -> u8 {
+    match team {
+        0 => 0,
+        1 | 3 => 1,
+        2 | 4 => 2,
+        7 => 4,
+        _ => 3,
+    }
+}
+
 /// `HitboxIdentity.IsEnemy(Team, Team)`: never the dead, never two SCPs, otherwise players of
 /// different factions.
 pub fn is_enemy(a: i32, b: i32) -> bool {
@@ -144,15 +157,6 @@ pub fn is_enemy(a: i32, b: i32) -> bool {
     if a == 5 || b == 5 || (a == 0 && b == 0) {
         return false;
     }
-    // Team.GetFaction: SCPs, Foundation staff (forces, scientists), Foundation enemies (chaos,
-    // Class-D), flamingos, and the rest unclassified.
-    let faction = |t: i32| match t {
-        0 => 0,
-        1 | 3 => 1,
-        2 | 4 => 2,
-        7 => 3,
-        _ => 4,
-    };
     faction(a) != faction(b)
 }
 

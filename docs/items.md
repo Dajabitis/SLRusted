@@ -40,21 +40,15 @@ Supported equipment keeps its serial when dropped on death or recovered after es
 
 ## Still unfinished
 
-- Remaining grenade chain reactions, SCP-018's client physics-module switch, and specialized
-  projectile mechanics for snowballs and coal.
-- Revolver, shotgun, Particle Disruptor and SCP-127: the shared archetype plumbing, templates,
-  per-serial state and command routing exist, but their fire/reload/effect handlers are empty.
-  Those items can be given and collected, yet do not act.
-- Micro HID, Jailbird, Marshmallow and SCP-1509: templates, state containers, melee helpers and
-  message parsing exist; charge, attacks, effects and the Session integration are stubs.
-- SCP-244 door animation thresholds, Hypothermia recoil and inaccuracy modifiers, Hume Shield role-specific regeneration
-  suppression and forced exposure. The server currently attenuates fog by distance and height and
-  checks for obstructing doors across rooms.
-- SCP-1853 danger sources for `CardiacArrest` and `RageTarget`, plus darkness and fog in its
-  visibility check.
+- Remaining grenade chain reactions and specialized projectile mechanics for snowballs and coal
+  (SCP-018 itself is wired: the handler sets the client physics module).
+- SCP-244 door animation thresholds and the Hypothermia recoil/inaccuracy modifiers.
+- SCP-1853's `CardiacArrest` and `RageTarget` dangers: the trackers, values and `danger` command
+  exist, but nothing feeds them yet (`CardiacArrest`'s effect and SCP-096's target tracker).
 - Anti-SCP-207's damage modifier (the death save and tesla immunity) and the `Vitality`
   movement override.
-- Black candy's teleport outcome and seasonal candy behaviors.
+- Black candy's `TeleportOutcome` (needs `Scp106PocketExitFinder`/`SafeLocationFinder`) and the
+  seasonal candy behaviours.
 - Remaining status effects and cures, and wearable combinations beyond armor.
 - Ordinary pickup physics, dynamic item spawns (SCP-079 cameras, pocket escapes), search latency
   compensation and final verification in the official graphical client with multiple players.

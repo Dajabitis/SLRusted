@@ -492,13 +492,15 @@ Administrative additions of the final pass: `elevator` (`list`/`lock`/`unlock`/`
 14.2.9: friendly fire, player-list title, pocket-dimension exit refresh and the three spawn
 protection settings), `reloadconfig`, `remoteconsole` (`rcon`/`sudo`, `!` central commands
 refused), `redirect`/`ridlist`, `line` (server-side debug lines), `setlevel`/`addexperience`/
-`setexperience`, `stare`, `096state` and `scp3114history`. Spawn protection is a real port:
-`spawn_protect_*` in the game config, the effect granted on a role change, and damage
+`setexperience`, `stare`, `096state`, `scp3114history` and `friendlyfiredetector`
+(`tk`/`tkd`/`teamkilldetector`/`ffd`, with the Round/Life/Window/Respawn detectors, the
+explosion-after-disconnection report and the kill/kick/ban actions). Spawn protection is a real
+port: `spawn_protect_*` in the game config, the effect granted on a role change, and damage
 cancelled in `deal_damage` (with `prevent_all` and the protected shooter rule).
 
 Not yet: effects, destroying and repairing doors, lockdown, dummies,
-`visualizecolliders`, `audiopooldebug` (both client-side), `friendlyfiredetector`,
-`externallookup` (Central Server), `stripdown` (reflection over live Unity objects), live log
+`visualizecolliders`, `audiopooldebug` (both client-side), `externallookup` (Central Server),
+`stripdown` (reflection over live Unity objects), live log
 subscriptions, `wave list/set/pause/debug` and
 forced wave spawns, global badges and bans (the badge token parser and the Central Server
 audit are in `sl-auth` and [docs/central-server-gaps.md](docs/central-server-gaps.md)), and

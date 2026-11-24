@@ -22,6 +22,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use sl_admin::YamlConfig;
+use sl_admin::bans::relative_time_to_seconds;
 
 use crate::{Config, ConfigError};
 
@@ -335,7 +336,7 @@ pub const KNOWN_KEYS: &[&str] = &[
     "chaosspawnwave_size_percentage",
 ];
 
-/// The `ff_detector_*` family is known as a whole (the friendly fire detector is not ported).
+/// The `ff_detector_*` family is known as a whole (every key `FriendlyFireConfig` reads).
 fn known(key: &str) -> bool {
     KNOWN_KEYS.contains(&key) || key.starts_with("ff_detector_")
 }
@@ -343,6 +344,9 @@ fn known(key: &str) -> bool {
 /// Keys of [`KNOWN_KEYS`] SLRusted applies. Everything else the file sets is reported through
 /// [`GameplaySettings::unsupported_used`].
 fn supported(key: &str) -> bool {
+    if key.starts_with("ff_detector_") {
+        return true;
+    }
     matches!(
         key,
         "server_name"
@@ -429,6 +433,166 @@ fn supported(key: &str) -> bool {
                 | "ntfspawnwave_size_percentage"
                 | "chaosspawnwave_size_percentage"
         )
+}
+
+fn read_friendly_fire(yaml: &YamlConfig, ff: &mut crate::FriendlyFire, invalid: &mut Vec<String>) {
+    ff.round_enabled = yaml.get_bool("ff_detector_round_enabled", true);
+    ff.life_enabled = yaml.get_bool("ff_detector_life_enabled", true);
+    ff.window_enabled = yaml.get_bool("ff_detector_window_enabled", true);
+    ff.spawn_enabled = yaml.get_bool("ff_detector_spawn_enabled", true);
+    ff.explosion_after_disconnecting_enabled =
+        yaml.get_bool("ff_detector_explosion_after_disconnecting_enabled", true);
+    ff.round_action = yaml.get_string("ff_detector_round_action", "ban");
+    ff.life_action = yaml.get_string("ff_detector_life_action", "ban");
+    ff.window_action = yaml.get_string("ff_detector_window_action", "ban");
+    ff.spawn_action = yaml.get_string("ff_detector_spawn_action", "ban");
+    ff.explosion_after_disconnecting_action =
+        yaml.get_string("ff_detector_explosion_after_disconnecting_action", "ban");
+    // Kick and Kill make no sense for a disconnected attacker: the game replaces them.
+    if matches!(
+        crate::FriendlyFire::parse_action(&ff.explosion_after_disconnecting_action),
+        crate::FriendlyFireAction::Kick | crate::FriendlyFireAction::Kill
+    ) {
+        ff.explosion_after_disconnecting_action = "noop".into();
+    }
+    ff.round_kills = yaml.get_uint("ff_detector_round_kills", 6);
+    ff.life_kills = yaml.get_uint("ff_detector_life_kills", 4);
+    ff.window_kills = yaml.get_uint("ff_detector_window_kills", 3);
+    ff.spawn_kills = yaml.get_uint("ff_detector_spawn_kills", 2);
+    ff.round_damage = yaml.get_uint("ff_detector_round_damage", 500);
+    ff.life_damage = yaml.get_uint("ff_detector_life_damage", 300);
+    ff.window_damage = yaml.get_uint("ff_detector_window_damage", 250);
+    ff.spawn_damage = yaml.get_uint("ff_detector_spawn_damage", 180);
+    // Misc.RelativeTimeToSeconds over the five durations in one try/catch: one bad value
+    // restores every default.
+    let ban_times = [
+        ("ff_detector_round_ban_time", "24h"),
+        ("ff_detector_life_ban_time", "24h"),
+        ("ff_detector_window_ban_time", "16h"),
+        ("ff_detector_spawn_ban_time", "48h"),
+        ("ff_detector_explosion_after_disconnecting_ban_time", "48h"),
+    ];
+    let mut parsed = [86400i64, 86400, 57600, 172800, 172800];
+    for (i, (key, def)) in ban_times.into_iter().enumerate() {
+        match relative_time_to_seconds(&yaml.get_string(key, def), 1) {
+            Some(seconds) => parsed[i] = seconds,
+            None => {
+                parsed = [86400, 86400, 57600, 172800, 172800];
+                invalid.extend(ban_times.iter().map(|(key, _)| (*key).to_owned()));
+                break;
+            }
+        }
+    }
+    [
+        ff.round_ban_time,
+        ff.life_ban_time,
+        ff.window_ban_time,
+        ff.spawn_ban_time,
+        ff.explosion_after_disconnecting_ban_time,
+    ] = parsed;
+    ff.round_ban_reason = yaml.get_string(
+        "ff_detector_round_bankick_reason",
+        "You have been automatically banned for teamkilling.",
+    );
+    ff.life_ban_reason = yaml.get_string(
+        "ff_detector_life_bankick_reason",
+        "You have been automatically banned for teamkilling.",
+    );
+    ff.window_ban_reason = yaml.get_string(
+        "ff_detector_window_bankick_reason",
+        "You have been automatically banned for teamkilling.",
+    );
+    ff.spawn_ban_reason = yaml.get_string(
+        "ff_detector_spawn_bankick_reason",
+        "You have been automatically banned for teamkilling.",
+    );
+    ff.explosion_after_disconnecting_ban_reason = yaml.get_string(
+        "ff_detector_explosion_after_disconnecting_bankick_reason",
+        "You have been automatically banned for teamkilling.",
+    );
+    ff.round_kill_reason = yaml.get_string(
+        "ff_detector_round_kill_reason",
+        "You have been automatically killed for teamkilling.",
+    );
+    ff.life_kill_reason = yaml.get_string(
+        "ff_detector_life_kill_reason",
+        "You have been automatically killed for teamkilling.",
+    );
+    ff.window_kill_reason = yaml.get_string(
+        "ff_detector_window_kill_reason",
+        "You have been automatically killed for teamkilling.",
+    );
+    ff.spawn_kill_reason = yaml.get_string(
+        "ff_detector_spawn_kill_reason",
+        "You have been automatically killed for teamkilling.",
+    );
+    let message = |enable: &str, key: &str, def: &str| -> Option<String> {
+        yaml.get_bool(enable, false)
+            .then(|| yaml.get_string(key, def))
+    };
+    ff.round_admin_message = message(
+        "ff_detector_round_adminchat_enable",
+        "ff_detector_round_adminchat_message",
+        "%nick has been banned for teamkilling (round detector).",
+    );
+    ff.life_admin_message = message(
+        "ff_detector_life_adminchat_enable",
+        "ff_detector_life_adminchat_message",
+        "%nick has been banned for teamkilling (life detector).",
+    );
+    ff.window_admin_message = message(
+        "ff_detector_window_adminchat_enable",
+        "ff_detector_window_adminchat_message",
+        "%nick has been banned for teamkilling (window detector).",
+    );
+    ff.spawn_admin_message = message(
+        "ff_detector_spawn_adminchat_enable",
+        "ff_detector_spawn_adminchat_message",
+        "%nick has been banned for teamkilling (spawn detector).",
+    );
+    ff.explosion_after_disconnecting_admin_message = message(
+        "ff_detector_explosion_after_disconnecting_adminchat_enable",
+        "ff_detector_explosion_after_disconnecting_adminchat_message",
+        "%nick has been banned for teamkilling (explosion after disconnecting detector).",
+    );
+    ff.round_broadcast_message = message(
+        "ff_detector_round_broadcast_enable",
+        "ff_detector_round_broadcast_message",
+        "%nick has been automatically banned for teamkilling.",
+    );
+    ff.life_broadcast_message = message(
+        "ff_detector_life_broadcast_enable",
+        "ff_detector_life_broadcast_message",
+        "%nick has been automatically banned for teamkilling.",
+    );
+    ff.window_broadcast_message = message(
+        "ff_detector_window_broadcast_enable",
+        "ff_detector_window_broadcast_message",
+        "%nick has been automatically banned for teamkilling.",
+    );
+    ff.spawn_broadcast_message = message(
+        "ff_detector_spawn_broadcast_enable",
+        "ff_detector_spawn_broadcast_message",
+        "%nick has been automatically banned for teamkilling.",
+    );
+    ff.explosion_after_disconnecting_broadcast_message = message(
+        "ff_detector_explosion_after_disconnecting_broadcast_enable",
+        "ff_detector_explosion_after_disconnecting_broadcast_message",
+        "%nick has been automatically banned for teamkilling.",
+    );
+    ff.round_webhook = yaml.get_bool("ff_detector_round_webhook_report", true);
+    ff.life_webhook = yaml.get_bool("ff_detector_life_webhook_report", true);
+    ff.window_webhook = yaml.get_bool("ff_detector_window_webhook_report", true);
+    ff.spawn_webhook = yaml.get_bool("ff_detector_spawn_webhook_report", true);
+    ff.explosion_after_disconnecting_webhook = yaml.get_bool(
+        "ff_detector_explosion_after_disconnecting_webhook_report",
+        true,
+    );
+    ff.broadcast_time = yaml.get_ushort("ff_detector_global_broadcast_seconds", 5);
+    ff.admin_chat_time = yaml.get_ushort("ff_detector_global_adminchat_seconds", 6);
+    ff.window = yaml.get_uint("ff_detector_window_seconds", 180);
+    ff.spawn_window = yaml.get_uint("ff_detector_spawn_window_seconds", 120);
+    ff.ignore_class_d = yaml.get_bool("ff_detector_classD_can_damage_classD", false);
 }
 
 /// Reads `config_gameplay.txt` on top of `base` (the TOML settings). `toml_sections` are the
@@ -642,6 +806,10 @@ pub fn overlay(
         preauth.trusted_proxies = yaml.get_string_list("trusted_proxies_ip_addresses");
     }
 
+    // FriendlyFireConfig (ReloadGameConfigs): the `ff_detector_*` block of the game file.
+    let mut ffd_invalid = Vec::new();
+    read_friendly_fire(yaml, &mut c.ff_detector, &mut ffd_invalid);
+
     // Diagnostics: what the file sets that this server does not apply, and what it does not
     // know at all. `GetKeys` includes list items, so only `key: ` lines count as keys here.
     let mut unsupported_used = Vec::new();
@@ -663,7 +831,8 @@ pub fn overlay(
     let crypto_debug_requested = yaml.get_bool("enable_crypto_debug", false);
 
     // The typed getters record every value they could not parse; surface those keys.
-    let invalid = yaml.invalid_keys();
+    let mut invalid = yaml.invalid_keys();
+    invalid.extend(ffd_invalid);
 
     // Validate the merged result with the TOML rules (finite floats, nonempty queue...).
     GameplaySettings {
@@ -791,11 +960,81 @@ mod tests {
         let s = overlay(&Config::default(), &yaml, &HashSet::new());
         assert_eq!(s.unknown, ["made_up_key"]);
         assert!(s.unsupported_used.contains(&"afk_time".to_owned()));
+        // The friendly fire detector is ported: its keys are applied, not reported.
         assert!(
-            s.unsupported_used
+            !s.unsupported_used
                 .contains(&"ff_detector_round_enabled".to_owned())
         );
         assert!(!s.unsupported_used.contains(&"server_name".to_owned()));
+    }
+
+    #[test]
+    fn friendly_fire_detector_keys_are_read() {
+        let yaml = YamlConfig::from_text(
+            "ff_detector_round_action: KILL
+ff_detector_life_action: noop
+ff_detector_window_kills: 9
+ff_detector_spawn_window_seconds: 30
+ff_detector_round_ban_time: 2h
+ff_detector_window_ban_time: 90m
+ff_detector_round_adminchat_enable: true
+ff_detector_round_adminchat_message: %nick did it
+ff_detector_classD_can_damage_classD: true
+",
+        );
+        let s = overlay(&Config::default(), &yaml, &HashSet::new());
+        let ff = &s.config.ff_detector;
+        // ParseAction lowercases: "KILL" is a kill.
+        assert_eq!(ff.round_action, "KILL");
+        assert_eq!(
+            crate::FriendlyFire::parse_action(&ff.round_action),
+            crate::FriendlyFireAction::Kill
+        );
+        assert_eq!(
+            crate::FriendlyFire::parse_action(&ff.life_action),
+            crate::FriendlyFireAction::Noop
+        );
+        assert_eq!(ff.window_kills, 9);
+        assert_eq!(ff.spawn_window, 30);
+        assert_eq!(ff.round_ban_time, 7200);
+        assert_eq!(ff.window_ban_time, 5400);
+        assert_eq!(ff.round_admin_message.as_deref(), Some("%nick did it"));
+        // The toggle is off, so the default message is not stored.
+        assert!(ff.life_admin_message.is_none());
+        assert!(ff.ignore_class_d);
+        assert!(s.invalid.is_empty(), "{:?}", s.invalid);
+    }
+
+    #[test]
+    fn a_bad_ban_time_restores_every_ban_default() {
+        let yaml = YamlConfig::from_text(
+            "ff_detector_round_ban_time: 5x
+ff_detector_window_ban_time: 1h
+",
+        );
+        let s = overlay(&Config::default(), &yaml, &HashSet::new());
+        let ff = &s.config.ff_detector;
+        assert_eq!(ff.round_ban_time, 86400);
+        // Misc.RelativeTimeToSeconds runs in one try/catch: the good value falls back too.
+        assert_eq!(ff.window_ban_time, 57600);
+        assert!(s.invalid.contains(&"ff_detector_round_ban_time".to_owned()));
+        assert!(
+            s.invalid
+                .contains(&"ff_detector_window_ban_time".to_owned())
+        );
+    }
+
+    #[test]
+    fn kill_and_kick_explosion_actions_become_noop() {
+        let yaml = YamlConfig::from_text(
+            "ff_detector_explosion_after_disconnecting_action: Kick
+",
+        );
+        let s = overlay(&Config::default(), &yaml, &HashSet::new());
+        assert_eq!(
+            s.config.ff_detector.explosion_after_disconnecting_action,
+            "noop"
+        );
     }
 
     #[test]
