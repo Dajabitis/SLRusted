@@ -38,6 +38,10 @@ impl Session {
                 .cold
                 .get(&conn)
                 .map_or_else(Default::default, |cold| cold.weapon_modifiers),
+            near_workstation: self
+                .roles
+                .get(&conn)
+                .is_some_and(|r| self.workstations.any_online_near(r.position)),
             item_usage_blocked: self.effects.active(conn, StatusEffect::Strangled, now),
         }
     }
@@ -113,6 +117,7 @@ impl Session {
                         o.item_type,
                         to,
                         &payload,
+                        players,
                         server,
                         now,
                     );
@@ -123,7 +128,9 @@ impl Session {
                     to,
                     payload,
                 } => {
-                    self.send_autosync_to(o.owner, serial, item_type, to, &payload, server, now);
+                    self.send_autosync_to(
+                        o.owner, serial, item_type, to, &payload, players, server, now,
+                    );
                 }
                 Effect::AttachmentCode(code) => {
                     let mut w = NetworkWriter::new();
@@ -288,12 +295,17 @@ impl Session {
         item_type: i32,
         to: To,
         payload: &[u8],
+        players: &Players,
         server: &mut MirrorServer,
         now: f64,
     ) {
         let mut w = NetworkWriter::new();
         write_autosync(&mut w, serial, item_type, payload);
         let packed = pack(self.autosync_id, w.as_bytes());
+        let owner_net_id = players.get(owner).map(|p| p.net_id);
+        let spectating = |receiver: ConnectionId| {
+            owner_net_id.is_some_and(|net_id| self.spectating.is_spectating(receiver, net_id))
+        };
         for &receiver in &self.order {
             let send = receiver != HOST_CONNECTION
                 && match to {
@@ -301,6 +313,8 @@ impl Session {
                     To::Owner => receiver == owner,
                     To::AllButOwner => receiver != owner,
                     To::Specific(target) => receiver == target,
+                    To::Spectators => spectating(receiver),
+                    To::OwnerAndSpectators => receiver == owner || spectating(receiver),
                 };
             if send {
                 server.send_packed(receiver, &packed, RELIABLE, now);

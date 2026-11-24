@@ -192,6 +192,11 @@ impl AttachmentTable {
         result
     }
 
+    /// Whether `sync_id`'s attachment bit is part of `code` (`Attachment.IsEnabled`).
+    pub fn is_enabled(&self, code: u32, sync_id: u8) -> bool {
+        self.code_bit(sync_id).is_some_and(|bit| code & bit != 0)
+    }
+
     /// Code assigned on `AddReason::MapPickup` (`AttachmentCodeSync`: randomized in Slice 1).
     pub fn map_pickup_code(&self, preference: u32) -> u32 {
         self.validate_code(preference)

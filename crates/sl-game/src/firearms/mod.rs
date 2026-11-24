@@ -250,6 +250,8 @@ pub struct Firearm {
     pub item_type: i32,
     pub code: u32,
     pub equipped: bool,
+    /// `Firearm.ServerIsPersonal`: the item came from a loadout, an admin command or SCP-2536.
+    pub personal: bool,
     pub attachments: attachments::State,
     pub inaccuracy: inaccuracy::State,
     pub audio_penalty: audio_penalty::State,
@@ -304,6 +306,8 @@ impl Firearm {
 pub struct Firearms {
     pub templates: FirearmTemplates,
     instances: HashMap<u16, Firearm>,
+    /// `ReflexSightAttachment.SyncData`: the packed reticle values per serial.
+    reflex: HashMap<u16, u16>,
 }
 
 impl Firearms {
@@ -311,6 +315,7 @@ impl Firearms {
         Self {
             templates,
             instances: HashMap::new(),
+            reflex: HashMap::new(),
         }
     }
 
@@ -588,6 +593,10 @@ impl Firearms {
                 item_type,
                 code,
                 equipped: false,
+                personal: matches!(
+                    reason,
+                    AddReason::StartingItem | AddReason::AdminCommand | AddReason::Scp2536
+                ),
                 attachments,
                 inaccuracy: inaccuracy::State::default(),
                 audio_penalty: audio_penalty::State,
@@ -595,11 +604,19 @@ impl Firearms {
                 limited_draw: None,
             },
         );
+        // `ReflexSightAttachment.OnAdded`: a non-personal firearm re-announces its reticle.
+        if let Some(sync_id) = tmpl.attachment_table.reflex_sight_sync_id
+            && !self.instances.get(&serial).is_some_and(|f| f.personal)
+            && let Some(value) = self.reflex.get(&serial).copied()
+        {
+            out.push(Self::reflex_effect(To::OwnerAndSpectators, sync_id, value));
+        }
         out
     }
 
     pub fn on_removed(&mut self, serial: u16) {
         self.instances.remove(&serial);
+        self.reflex.remove(&serial);
     }
 
     /// `ReserveAmmoSync.TryUnpack`: the firearm's `IPrimaryAmmoContainerModule.AmmoType`
@@ -609,6 +626,74 @@ impl Firearms {
         let template = self.templates.get(firearm.item_type)?;
         (!matches!(template.archetype, ArchetypeTemplate::Disruptor(_)))
             .then_some(template.ammo_type)
+    }
+
+    /// `ReflexSightAttachment.ModifyValues` / `SendUserPrefs`: a reticle change (workstation
+    /// required) or the owner's stored preference (sent once, personal weapons only).
+    fn reflex_command(
+        &mut self,
+        serial: u16,
+        personal: bool,
+        sync_id: u8,
+        r: &mut NetworkReader,
+        ctx: &OwnerContext,
+    ) -> Vec<Effect> {
+        let (Ok(change), Ok(value)) = (r.read_bool(), r.read_u16()) else {
+            return Vec::new();
+        };
+        if r.remaining() != 0 {
+            return Vec::new();
+        }
+        if change {
+            if !ctx.near_workstation {
+                return Vec::new();
+            }
+        } else if !personal || self.reflex.contains_key(&serial) {
+            return Vec::new();
+        }
+        self.reflex.insert(serial, value);
+        vec![Self::reflex_effect(
+            if change {
+                To::OwnerAndSpectators
+            } else {
+                To::Spectators
+            },
+            sync_id,
+            value,
+        )]
+    }
+
+    /// `ReflexSightAttachment.ServerSendData`: the stored reticle of a serial.
+    fn reflex_effect(to: To, sync_id: u8, value: u16) -> Effect {
+        let mut w = NetworkWriter::new();
+        w.write_u8(sync_id).write_u16(value);
+        Effect::Rpc {
+            to,
+            payload: w.into_bytes(),
+        }
+    }
+
+    /// `ReflexSightAttachment.SyncData`: the stored reticle of a serial.
+    pub fn reflex_value(&self, serial: u16) -> Option<u16> {
+        self.reflex.get(&serial).copied()
+    }
+
+    /// `(serial, item type, sync id, reticle)` of every firearm with a reflex sight.
+    pub fn reflex_entries(&self) -> Vec<(u16, i32, u8, u16)> {
+        let mut out = Vec::new();
+        for (serial, value) in &self.reflex {
+            let Some(f) = self.instances.get(serial) else {
+                continue;
+            };
+            let Some(tmpl) = self.templates.get(f.item_type) else {
+                continue;
+            };
+            if let Some(sync_id) = tmpl.attachment_table.reflex_sight_sync_id {
+                out.push((*serial, f.item_type, sync_id, *value));
+            }
+        }
+        out.sort_unstable_by_key(|(serial, _, _, _)| *serial);
+        out
     }
 
     /// `Firearm` subcomponents' `OnRemoved(pickup)`: dropping a firearm resets its flashlight
@@ -796,6 +881,13 @@ impl Firearms {
         let mut out = vec![Effect::AttachmentCode(f.code)];
         f.attachments
             .on_equipped(&tmpl.attachment_table, serial, f.code, &mut out);
+        // `ReflexSightAttachment.OnEquipped`: spectators get the reticle of an enabled sight.
+        if let Some(sync_id) = tmpl.attachment_table.reflex_sight_sync_id
+            && tmpl.attachment_table.is_enabled(f.code, sync_id)
+            && let Some(value) = self.reflex.get(&serial).copied()
+        {
+            out.push(Self::reflex_effect(To::Spectators, sync_id, value));
+        }
         f.inaccuracy.on_equipped();
         f.limited_draw = tmpl.limited_draw.as_ref().and_then(|animation| {
             let inputs = DrawInputs {
@@ -929,6 +1021,19 @@ impl Firearms {
     ) -> Result<Vec<Effect>, ReadError> {
         let mut r = NetworkReader::new(payload);
         let sync_id = r.read_u8()?;
+        // `ReflexSightAttachment.AllowCmdsWhileHolstered`: its command is accepted even when the
+        // firearm is not held.
+        let Some(item_type) = self.instances.get(&serial).map(|f| f.item_type) else {
+            return Ok(Vec::new());
+        };
+        let reflex_id = self
+            .templates
+            .get(item_type)
+            .and_then(|t| t.attachment_table.reflex_sight_sync_id);
+        if reflex_id == Some(sync_id) {
+            let personal = self.instances.get(&serial).is_some_and(|f| f.personal);
+            return Ok(self.reflex_command(serial, personal, sync_id, &mut r, ctx));
+        }
         let Some(f) = self.instances.get_mut(&serial) else {
             return Ok(Vec::new());
         };

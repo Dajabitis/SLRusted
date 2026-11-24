@@ -48,6 +48,8 @@ pub struct OwnerContext {
     pub sprint_speed: f32,
     pub scp1853_intensity: u8,
     pub cold_weapon: ColdWeaponModifiers,
+    /// `AttachmentsServerHandler.AnyWorkstationsNearby`: an online workstation within reach.
+    pub near_workstation: bool,
     /// `ModularAutosyncItem.ItemUsageBlocked`: `Owner.HasBlock(BlockedInteraction.ItemUsage)`
     /// (the `Strangled` status effect).
     pub item_usage_blocked: bool,
@@ -197,6 +199,10 @@ pub enum To {
     Owner,
     AllButOwner,
     Specific(ConnectionId),
+    /// The players spectating the owner (`IsSpectatedBy`).
+    Spectators,
+    /// The owner and the players spectating it.
+    OwnerAndSpectators,
 }
 
 /// What a firearm asks `Session` / `Inventories` to do.
