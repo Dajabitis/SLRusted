@@ -349,8 +349,10 @@ fn server_motor_on_the_facility() {
     assert!(overrides > 0, "no override for a flying client");
     assert!((session.role(1).unwrap().position[1] - ground).abs() < 0.05);
 
-    // A long fall: from 8 m above the spawnpoint, 17.7 m/s at the ground, 3.2 m/s over the
-    // human minimum: (3.2^0.8) * 31.4 + 10 = 90 damage.
+    // A long fall: from 8 m above the spawnpoint. The motor integrates the fall explicitly in
+    // 0.02 s steps (`FpcMotor.UpdateFloating` adds gravity, then moves by the velocity), so it
+    // lands at 18.03 m/s instead of the analytic 17.71. That is 3.53 m/s over the human
+    // minimum: (3.53^0.8) * 31.4 + 10 = 96 damage, about 4 HP left.
     let top = [spawn[0], spawn[1] + 8.0, spawn[2]];
     assert!(session.teleport(1, top, &mut server, now));
     step(&mut session, &mut server, &mut world, &mut now, 0.02);
@@ -368,7 +370,7 @@ fn server_motor_on_the_facility() {
     }
     let health = session.health(1).expect("still alive").health;
     assert!(
-        (5.0..20.0).contains(&health),
+        (0.5..10.0).contains(&health),
         "health after the fall {health}"
     );
     assert_eq!(
