@@ -548,6 +548,59 @@ impl Session {
         }
     }
 
+    /// `HidStoppedReward.TryGrant`: a Micro-HID wound down (or its holder died) at ≥75% charge
+    /// while an SCP (`includeZombies: false`) stood within √600 m of the holder and an SCP-079
+    /// had marked the holder's room within the last 12 s. The grant clears the per-079-life
+    /// availability flag and pays 50 experience with the `ExpGainHidStopped` HUD translation.
+    pub(crate) fn scp079_hid_stopped(&mut self, holder: ConnectionId, readiness: f32, now: f64) {
+        if !self.scp079_hid_available || now < self.scp079_hid_damage_cooldown {
+            return;
+        }
+        let Some(state) = self
+            .roles
+            .get(&holder)
+            .copied()
+            .filter(|state| crate::roles::is_fpc(state.role))
+        else {
+            return;
+        };
+        let Some(room) = self.current_room(holder) else {
+            return;
+        };
+        let teammates: Vec<crate::geometry::Vec3> = self
+            .order
+            .iter()
+            .filter_map(|conn| self.roles.get(conn))
+            .filter(|teammate| {
+                crate::roles::is_scp(teammate.role)
+                    && teammate.role != role::SCP_049_2
+                    && crate::roles::is_fpc(teammate.role)
+            })
+            .map(|teammate| teammate.position)
+            .collect();
+        let Some(params) = self.scp079_params.clone() else {
+            return;
+        };
+        let owners: Vec<ConnectionId> = self.scp079.keys().copied().collect();
+        for owner in owners {
+            let Some(mut s) = self.scp079.remove(&owner) else {
+                continue;
+            };
+            crate::scp079::hid_stopped_reward(
+                &mut s,
+                &params,
+                state.position,
+                Some(room),
+                readiness,
+                &teammates,
+                &mut self.scp079_hid_available,
+                self.scp079_hid_damage_cooldown,
+                now,
+            );
+            self.scp079.insert(owner, s);
+        }
+    }
+
     fn players_net_id(&self, conn: ConnectionId) -> Option<u32> {
         // The session does not own the Players handles; the net id is cached at role set.
         self.scp079_net_ids.get(&conn).copied()

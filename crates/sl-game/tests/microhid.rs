@@ -81,6 +81,43 @@ fn microhid_release_winds_down() {
 }
 
 #[test]
+fn microhid_wind_down_reports_its_progress_once() {
+    let Some(mut inv) = inventories() else {
+        return;
+    };
+    let serial = 21;
+    inv.microhids.on_added(serial, AddReason::AdminCommand);
+    inv.microhids.on_equipped(serial, 0.0);
+    let input_sync = inv.microhids.template.as_ref().unwrap().input_sync;
+    inv.microhids
+        .on_command(serial, &[input_sync, input::PRIMARY], 0.0)
+        .unwrap();
+    let mut t = 0.0;
+    while t < 4.6 {
+        inv.microhids.update(serial, 0.05, t);
+        t += 0.05;
+    }
+    assert_eq!(inv.microhids.get(serial).unwrap().phase, phase::FIRING);
+    // `CycleController.OnPhaseChanged(WindingDown)` fires exactly once per transition and
+    // reports the wind-up progress at that moment (`HidStoppedReward`).
+    inv.microhids
+        .on_command(serial, &[input_sync, 0], t)
+        .unwrap();
+    let mut downs = Vec::new();
+    let mut t2 = t;
+    while t2 < t + 4.0 {
+        let (_, events) = inv.microhids.update(serial, 0.05, t2);
+        downs.extend(events.into_iter().filter_map(|e| match e {
+            HidEvent::WindDown { readiness, .. } => Some(readiness),
+            _ => None,
+        }));
+        t2 += 0.05;
+    }
+    assert_eq!(downs.len(), 1, "one notification per phase change");
+    assert!(downs[0] >= 0.75, "wound up before the release: {downs:?}");
+}
+
+#[test]
 fn microhid_charge_sustain_explodes_after_eight_seconds() {
     let Some(mut inv) = inventories() else {
         return;

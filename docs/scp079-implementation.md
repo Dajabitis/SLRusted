@@ -106,9 +106,10 @@ All actions go through the existing systems; nothing is duplicated:
 - Breach scanner: tier index ≥3, zone/team selectors, 20 s countdown (+4 s per added zone,
   capped), 3.2 s scan, camping detection (10 + 40/enemies radius, 15 s), `Scanned` effect 7 s,
   result with the room-center position. The `Scanned` effect was added to the effects table.
-- The HID-stopped reward helper (`hid_stopped_reward`, 50 exp, ≥75% charge, SCP teammate within
-  √600 m, 10 s damage cooldown) is ported but **not triggered**: the Micro-HID item itself is
-  not ported (agent №7's scope). The damage cooldown hook is wired.
+- The HID-stopped reward (`hid_stopped_reward`, 50 exp, ≥75% charge, SCP teammate within
+  √600 m, 10 s damage cooldown) is wired to both native hooks: `CycleController.OnPhaseChanged`
+  with `MicroHidPhase.WindingDown` (one event per transition, carrying the wind-up progress at
+  that moment) and the holder's death while the wound-up Micro-HID is their current item.
 
 ## 2. Confirmed network messages
 
@@ -215,8 +216,8 @@ slrusted` succeeds.
   finishes playing on the client (`Cassie079RecontainAnnouncement.OnFinishedPlaying`); the
   server cannot observe that. The port waits a fixed 6 s speaking-time estimate (+3 s for the
   delayed last-SCP variant). The exact line length depends on the client's TTS.
-- **HID-stopped reward** awaits the Micro-HID port (agent №7). The helper and the damage
-  cooldown are ready; nothing triggers the wind-down/death grant yet.
+- **HID-stopped reward** follows the server's phase transition and death hooks; the client-side
+  indicator (the HUD translation) is sent as the ordinary experience RPC.
 - **Scanner camping refresh** refreshes one tracked player per frame like the native tracker,
   but the port's frame is the server tick, not Unity's render frame; camping detection is
   slightly coarser at low tickrates.

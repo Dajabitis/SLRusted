@@ -4945,6 +4945,17 @@ impl Session {
         });
         // `PlayerStats.OnAnyPlayerDied` fires before the ragdoll and the drops.
         self.queue_friendly_fire_death(victim, kill, attacker_conn);
+        // `HidStoppedReward.OnAnyPlayerDied`: dying while holding a wound-up Micro-HID.
+        let hid_readiness = self.inventories.as_ref().and_then(|inv| {
+            let (serial, item_type) = inv.current(victim)?;
+            if item_type != crate::inventory::item::MICRO_HID {
+                return None;
+            }
+            inv.microhids.get(serial).map(|instance| instance.windup)
+        });
+        if let Some(readiness) = hid_readiness {
+            self.scp079_hid_stopped(victim, readiness, now);
+        }
         let victim_ctx = self.firearm_owner_context(victim, now);
         if let Some(inv) = &mut self.inventories {
             for (serial, item_type) in inv.items(victim) {

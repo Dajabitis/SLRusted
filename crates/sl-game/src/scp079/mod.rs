@@ -2256,6 +2256,106 @@ mod tests {
     }
 
     #[test]
+    fn hid_stopped_reward_needs_a_teammate_a_marked_room_and_readiness() {
+        let p = params();
+        let mut s = Scp079::spawn(&p, 1);
+        let mut available = true;
+        let human = [0.0, 0.0, 0.0];
+        let teammate = [10.0, 0.0, 0.0];
+        let grant = |s: &mut Scp079,
+                     room: Option<usize>,
+                     readiness: f32,
+                     teammates: &[[f32; 3]],
+                     available: &mut bool,
+                     cooldown: f64,
+                     now: f64| {
+            hid_stopped_reward(
+                s, &p, human, room, readiness, teammates, available, cooldown, now,
+            )
+        };
+        // No room, no marked room, too little wind-up, no nearby SCP: all refused.
+        assert!(!grant(
+            &mut s,
+            None,
+            1.0,
+            &[teammate],
+            &mut available,
+            f64::NEG_INFINITY,
+            100.0
+        ));
+        assert!(!grant(
+            &mut s,
+            Some(3),
+            1.0,
+            &[teammate],
+            &mut available,
+            f64::NEG_INFINITY,
+            100.0
+        ));
+        s.mark_rooms(&[3], 100.0);
+        assert!(!grant(
+            &mut s,
+            Some(3),
+            0.74,
+            &[teammate],
+            &mut available,
+            f64::NEG_INFINITY,
+            100.0
+        ));
+        assert!(!grant(
+            &mut s,
+            Some(3),
+            1.0,
+            &[],
+            &mut available,
+            f64::NEG_INFINITY,
+            100.0
+        ));
+        // `ScpMinProximitySqr` 600: 30 m is too far.
+        assert!(!grant(
+            &mut s,
+            Some(3),
+            1.0,
+            &[[30.0, 0.0, 0.0]],
+            &mut available,
+            f64::NEG_INFINITY,
+            100.0
+        ));
+        // Micro-HID damage within 10 s blocks the reward.
+        assert!(!grant(
+            &mut s,
+            Some(3),
+            1.0,
+            &[teammate],
+            &mut available,
+            110.0,
+            100.0
+        ));
+        assert!(grant(
+            &mut s,
+            Some(3),
+            1.0,
+            &[teammate],
+            &mut available,
+            f64::NEG_INFINITY,
+            100.0
+        ));
+        assert_eq!(s.total_exp(), HID_REWARD);
+        assert!(!available, "once per 079 life");
+        // A marked room expires after `MarkDuration` (12 s).
+        let mut available = true;
+        assert!(!grant(
+            &mut s,
+            Some(3),
+            1.0,
+            &[teammate],
+            &mut available,
+            f64::NEG_INFINITY,
+            113.0
+        ));
+    }
+
+    #[test]
     fn tiers_follow_the_absolute_thresholds() {
         let p = params();
         let mut s = Scp079::spawn(&p, 1);

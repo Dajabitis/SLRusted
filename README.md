@@ -336,9 +336,8 @@ hears proximity within 110 m of its camera. Admin camera toys join the same regi
 Regenerate `data/world/roles.json` (`extract.py ... roles`) and `mapgen.json`/`colliders.json`
 (`extract.py ... colliders`) for the role's subroutine settings, the facility cameras and the
 recontainer. See [the SCP-079 implementation report](docs/scp079-implementation.md) for the
-confirmed wire formats, the extracted data and the remaining limitations (the HID-stopped
-reward awaits the Micro-HID port; the overcharge timing approximates the client-side
-announcement length).
+confirmed wire formats, the extracted data and the remaining limitations (the overcharge timing
+approximates the client-side announcement length).
 
 Not yet: SCP-079 control of airlock lockdown and door destruction, specialized SCP items, pickup
 physics, the Halloween lantern in lockers, spawns for SCP-079 cameras and pocket dimension

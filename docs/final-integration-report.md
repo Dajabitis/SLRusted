@@ -11,7 +11,7 @@ is still missing. Nothing here was merged or pushed to `main`.
   `data/` junction points at the usual local extracted data, which is git-ignored).
 - 13 merge commits, 118 commits in total on top of `152e9a8`.
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo test --workspace --no-fail-fast` (1010 passed, 0 failed, 1 ignored, 147 suites) and
+  `cargo test --workspace --no-fail-fast` (1014 passed, 0 failed, 1 ignored, 147 suites) and
   `cargo build --release -p slrusted` all pass.
 - The official Unity client was **not** verified: the client install on this machine is IL2CPP and
   the protocol/timing checks below come from the Rust server, its own client emulator (`sl-bot`),
@@ -122,7 +122,7 @@ Run from `D:\SLRusted-final` with the shared target directory:
 | --- | --- |
 | `cargo fmt --all --check` | clean |
 | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| `cargo test --workspace --no-fail-fast` | 1010 passed, 0 failed, 1 ignored (147 suites) |
+| `cargo test --workspace --no-fail-fast` | 1014 passed, 0 failed, 1 ignored (147 suites) |
 | `cargo build --release -p slrusted` | `target/release/slrusted.exe`, 15.5 MB |
 | `sl-bot` smoke (`tools/sl-bot/tests/load.rs`) | `two_clients_join_and_stay_connected`, `five_clients_with_reconnect_churn` passed |
 
@@ -139,6 +139,9 @@ Coverage relevant to this integration, all green
 - grenades and the seasonal projectiles (`grenades`, `flyby`: the precomputed flight, the swept
   hitboxes, the snowball's 15/30/60 direct damage and the special coal's teleport onto the nearest
   SCP);
+- the SCP-079 HID-stopped reward (`scp079`: the `CycleController.OnPhaseChanged` wind-down event
+  and the holder's death both call `HidStoppedReward`, with its readiness, room-mark, nearby-SCP
+  and damage-cooldown gates);
 - Remote Admin (`disarm_commands`, `name_scale_commands`, `keycard_commands`, `loadout_commands`,
   `enkey_commands`, `cassie_commands`, `admin_toys*`, `remote_admin` unit tests), Query Server
   (`server_ops`), authentication/pre-authentication (`auth`, `auth_flow`, `preauth`), SSS
@@ -150,8 +153,6 @@ Coverage relevant to this integration, all green
 
 ## Not implemented / still open
 
-- SCP-079 `HidStoppedReward`: the API (`scp079::hid_stopped_reward`, damage cooldown, HUD reward)
-  is now merged, but the call from the Micro-HID wind-down/owner death is still not wired.
 - Marshmallow and SCP-021-J (`MarshmallowMan`, `MarshmallowEffect`, `SugarCrave`) are not ported.
 - SCP-939 mimicry (voice recording/playback) and the ripples/audio-visibility layer; SCP-096 pry
   gate.

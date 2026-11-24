@@ -11,6 +11,7 @@ use std::sync::Arc;
 use mirror_proto::{NetworkReader, NetworkWriter, message_id, unbatch, unpack};
 use sl_game::doors::{Doors, lock};
 use sl_game::elevators::{ElevatorData, Elevators};
+use sl_game::inventory::{Inventories, ItemData, item};
 use sl_game::map::{apply_spawn_state, map_objects};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
@@ -778,6 +779,197 @@ fn late_join_gets_the_current_state_and_role_change_cleans_up() {
         "the lock released on role change"
     );
     assert!(f.session.scp079_camera(1).is_none());
+}
+
+#[test]
+fn microhid_wind_down_pays_079_once_with_an_scp_nearby() {
+    let Some(mut f) = fixture(12345) else { return };
+    let items = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
+    if !items.exists() {
+        eprintln!("skipped: extracted items.json missing");
+        return;
+    }
+    f.session.set_inventories(Inventories::new(
+        ItemData::parse(&std::fs::read_to_string(items).unwrap()).unwrap(),
+    ));
+    f.set_role(1, role::SCP_079, 1.0);
+    f.set_role(2, role::SCIENTIST, 1.0);
+    f.set_role(3, role::SCP_173, 1.0);
+    f.rpcs(1.0);
+    // Both the human and the SCP stand in the marked door's room.
+    let room = f.door_rooms(f.door)[0];
+    let center = f.session.rooms_ref().room_position(room).unwrap();
+    assert!(f.session.teleport(2, center, &mut f.server, 1.1));
+    assert!(f.session.teleport(
+        3,
+        [center[0] + 2.0, center[1], center[2]],
+        &mut f.server,
+        1.1
+    ));
+    // 079 marks the room by toggling a door it sees through that room's camera.
+    let p = f.params.clone();
+    let camera = f
+        .cameras
+        .cameras()
+        .iter()
+        .find(|c| f.door_rooms(f.door).contains(&c.room))
+        .unwrap()
+        .id;
+    let mut payload = NetworkWriter::new();
+    payload.write_u8(0).write_u16(camera);
+    f.command(1, p.camera, payload.into_bytes(), 1.2);
+    f.step(1.3);
+    let mut payload = NetworkWriter::new();
+    payload.write_u32(f.door);
+    f.command(1, p.door_state, payload.into_bytes(), 1.4);
+    f.step(1.5);
+    // The scientist winds up a Micro-HID, then releases it while holding it.
+    let serial = {
+        let inv = f.session.inventories_mut().unwrap();
+        let serial = inv
+            .give(
+                2,
+                item::MICRO_HID,
+                1,
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                2.0,
+            )
+            .expect("the Micro-HID is given");
+        assert!(
+            inv.select(2, &serial.to_le_bytes(), &f.players, &mut f.world)
+                .is_some()
+        );
+        let sync = inv.microhids.template.as_ref().unwrap().input_sync;
+        inv.microhids
+            .on_command(serial, &[sync, sl_game::microhid::input::PRIMARY], 2.0)
+            .unwrap();
+        serial
+    };
+    for t in 0..310 {
+        f.step(2.1 + f64::from(t) / 60.0);
+    }
+    {
+        let inv = f.session.inventories_mut().unwrap();
+        let sync = inv.microhids.template.as_ref().unwrap().input_sync;
+        inv.microhids.on_command(serial, &[sync, 0], 7.3).unwrap();
+    }
+    // The next cycle update reports the wind-down; `HidStoppedReward` pays 50 experience.
+    for t in 0..5 {
+        f.step(7.4 + f64::from(t) / 60.0);
+    }
+    let rpcs = f.rpcs(7.5);
+    let tier = rpcs
+        .iter()
+        .filter(|(_, index, _)| *index == p.tier)
+        .map(|(_, _, payload)| payload.clone())
+        .next_back()
+        .expect("the tier rpc after the reward");
+    assert_eq!(&tier[..2], &50u16.to_le_bytes(), "50 exp for the HID");
+}
+
+#[test]
+fn microhid_holder_death_pays_079_once_with_an_scp_nearby() {
+    let Some(mut f) = fixture(12345) else { return };
+    let items = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
+    if !items.exists() {
+        eprintln!("skipped: extracted items.json missing");
+        return;
+    }
+    f.session.set_inventories(Inventories::new(
+        ItemData::parse(&std::fs::read_to_string(items).unwrap()).unwrap(),
+    ));
+    f.set_role(1, role::SCP_079, 1.0);
+    f.set_role(2, role::SCIENTIST, 1.0);
+    f.set_role(3, role::SCP_173, 1.0);
+    f.rpcs(1.0);
+    let room = f.door_rooms(f.door)[0];
+    let center = f.session.rooms_ref().room_position(room).unwrap();
+    assert!(f.session.teleport(2, center, &mut f.server, 1.1));
+    assert!(f.session.teleport(
+        3,
+        [center[0] + 2.0, center[1], center[2]],
+        &mut f.server,
+        1.1
+    ));
+    let p = f.params.clone();
+    let camera = f
+        .cameras
+        .cameras()
+        .iter()
+        .find(|c| f.door_rooms(f.door).contains(&c.room))
+        .unwrap()
+        .id;
+    let mut payload = NetworkWriter::new();
+    payload.write_u8(0).write_u16(camera);
+    f.command(1, p.camera, payload.into_bytes(), 1.2);
+    f.step(1.3);
+    let mut payload = NetworkWriter::new();
+    payload.write_u32(f.door);
+    f.command(1, p.door_state, payload.into_bytes(), 1.4);
+    f.step(1.5);
+    let serial = {
+        let inv = f.session.inventories_mut().unwrap();
+        let serial = inv
+            .give(
+                2,
+                item::MICRO_HID,
+                1,
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                2.0,
+            )
+            .expect("the Micro-HID is given");
+        assert!(
+            inv.select(2, &serial.to_le_bytes(), &f.players, &mut f.world)
+                .is_some()
+        );
+        let sync = inv.microhids.template.as_ref().unwrap().input_sync;
+        inv.microhids
+            .on_command(serial, &[sync, sl_game::microhid::input::PRIMARY], 2.0)
+            .unwrap();
+        serial
+    };
+    for t in 0..310 {
+        f.step(2.1 + f64::from(t) / 60.0);
+    }
+    assert_eq!(
+        f.session
+            .inventories()
+            .unwrap()
+            .microhids
+            .get(serial)
+            .unwrap()
+            .phase,
+        sl_game::microhid::phase::FIRING,
+        "the weapon is wound up and firing"
+    );
+    // `HidStoppedReward.OnAnyPlayerDied`: a guard's kill, so `TerminationRewards` pays nothing.
+    let kill = sl_game::damage::DamageHandler {
+        attacker: Some(sl_game::damage::Attacker {
+            net_id: f.players.get(3).unwrap().net_id,
+            player_id: f.players.get(3).unwrap().player_id,
+            nickname: "Guard".into(),
+            role: role::FACILITY_GUARD,
+        }),
+        damage: sl_game::damage::KILL,
+        kind: sl_game::damage::Kind::Scp { translation: 0 },
+    };
+    assert!(
+        f.session
+            .kill(2, &kill, &f.players, &mut f.world, &mut f.server, 7.4)
+    );
+    f.step(7.5);
+    let rpcs = f.rpcs(7.5);
+    let tier = rpcs
+        .iter()
+        .filter(|(_, index, _)| *index == p.tier)
+        .map(|(_, _, payload)| payload.clone())
+        .next_back()
+        .expect("the tier rpc after the reward");
+    assert_eq!(&tier[..2], &50u16.to_le_bytes(), "50 exp for the HID");
 }
 
 #[test]

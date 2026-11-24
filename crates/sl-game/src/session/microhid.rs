@@ -56,6 +56,20 @@ impl Session {
                 HidEvent::Explode { serial } => {
                     logs.extend(self.microhid_explode(owner, serial, players, world, server, now));
                 }
+                HidEvent::WindDown { serial, readiness } => {
+                    // `HidStoppedReward.OnPhaseChanged`: only the hub whose current item is the
+                    // Micro-HID counts (`InventoryExtensions.TryGetHubHoldingSerial`).
+                    let holder = self.inventories.as_ref().and_then(|inv| {
+                        self.order.iter().copied().find(|&conn| {
+                            inv.current(conn).is_some_and(|(s, kind)| {
+                                s == serial && kind == crate::inventory::item::MICRO_HID
+                            })
+                        })
+                    });
+                    if let Some(holder) = holder {
+                        self.scp079_hid_stopped(holder, readiness, now);
+                    }
+                }
             }
         }
         logs

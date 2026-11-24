@@ -267,6 +267,9 @@ pub enum HidEvent {
     Fire { serial: u16, mode: u8, damage: f32 },
     /// `ChargeFireModeModule.ServerExplode`: the overcharge explosion.
     Explode { serial: u16 },
+    /// `CycleController.OnPhaseChanged` with `MicroHidPhase.WindingDown`: the wind-up progress
+    /// at that moment (`HidStoppedReward`).
+    WindDown { serial: u16, readiness: f32 },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -539,6 +542,7 @@ impl MicroHids {
             return (out, events);
         };
         let params = mode_params(inst.mode);
+        let previous_phase = inst.phase;
         match inst.phase {
             phase::STANDBY => {
                 inst.idle_timer += dt;
@@ -607,6 +611,13 @@ impl MicroHids {
                 }
             }
             _ => {}
+        }
+        // `CycleController.Phase` setter: the change notification fires once per transition.
+        if inst.phase == phase::WINDING_DOWN && previous_phase != phase::WINDING_DOWN {
+            events.push(HidEvent::WindDown {
+                serial,
+                readiness: inst.windup,
+            });
         }
         // `EnergyManagerModule.EquipUpdate`: drain by phase.
         if inst.phase != phase::STANDBY {
