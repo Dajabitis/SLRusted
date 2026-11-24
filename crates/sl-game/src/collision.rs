@@ -25,6 +25,10 @@ pub type DoorPanelMotion = (String, Vec3, Vec3);
 /// Animated door panels by door net id. Colliders below a panel path ride its motion.
 pub type DoorPanelMap = HashMap<u32, Vec<DoorPanelMotion>>;
 
+/// Every spawn of an identity whose `(prefab instance, path)` key is not unique: a prefab can
+/// hold duplicate sibling names, and the colliders are attributed to the nearest spawn.
+pub type DuplicateOwners = HashMap<(usize, String), Vec<(u32, Vec3)>>;
+
 /// `WallableSmallNodeRoomConnector` wall panels get their own collision groups, distinct from the
 /// door's net id (which groups the moving door panels): the forward/back wall panels stay solid
 /// while the door opens. The groups are derived from the door's net id so they never collide with
@@ -43,6 +47,11 @@ pub struct Extras<'a> {
     /// Animated door panels by door net id (see `DoorPanelMotion`). `None` keeps every door
     /// collider static.
     pub door_panels: Option<&'a DoorPanelMap>,
+    /// Identities that appear more than once in a room prefab (duplicate sibling names, e.g. the
+    /// two `BlastDoor`s under `GateA`): their net ids and world positions, in spawn order. Their
+    /// colliders are grouped by the placement they were authored at instead of the last spawn
+    /// winning the (instance, path) key.
+    pub duplicate_owners: Option<&'a DuplicateOwners>,
 }
 
 /// The index of the room a position is in: the room registered at its grid cell, else the
@@ -85,28 +94,55 @@ pub fn build_collisions(
     let mut panel_groups: Vec<u32> = Vec::new();
     let mut place =
         |key: String, instance: usize, owner: u32, position, rotation| -> Result<(), DataError> {
+            // The net id of the object a collider belongs to. A prefab can hold two siblings
+            // with the same name (both `GateA/BlastDoor`s of the surface, two `LCZ_173` doors):
+            // the (instance, path) key is then ambiguous, so the collider is attributed to the
+            // placement whose pose it was authored at.
+            let owner_of = |c: &sl_physics::data::ColliderData| -> u32 {
+                let Some(identity) = &c.identity else {
+                    return 0;
+                };
+                let key = (instance, identity.clone());
+                if let Some(candidates) = extras
+                    .duplicate_owners
+                    .and_then(|owners| owners.get(&key))
+                    .filter(|candidates| candidates.len() > 1)
+                {
+                    let m = &c.matrix;
+                    let local = [m[3], m[7], m[11]];
+                    let world = add(position, rotate(rotation, local));
+                    let nearest = candidates
+                        .iter()
+                        .min_by(|a, b| {
+                            let da: f32 = (0..3).map(|k| (a.1[k] - world[k]).powi(2)).sum();
+                            let db: f32 = (0..3).map(|k| (b.1[k] - world[k]).powi(2)).sum();
+                            da.total_cmp(&db)
+                        })
+                        .map(|owner| owner.0);
+                    if let Some(net_id) = nearest {
+                        return net_id;
+                    }
+                }
+                owners.get(&key).copied().unwrap_or(0)
+            };
             // Door panels and breakable windows are grouped by the net id of the object they
             // belong to, so opening a door or breaking a window disables exactly its colliders.
             let group_of = |c: &sl_physics::data::ColliderData| -> u32 {
                 // Wallable connector wall panels: their own group, enabled by wall detection.
                 if let Some(panel) = &c.wall_panel {
-                    return c
-                        .identity
-                        .as_ref()
-                        .and_then(|identity| owners.get(&(instance, identity.clone())))
-                        .map(|&net_id| wall_panel_group(net_id, panel == "forward"))
-                        .unwrap_or(0);
+                    let net_id = owner_of(c);
+                    return if net_id == 0 {
+                        0
+                    } else {
+                        wall_panel_group(net_id, panel == "forward")
+                    };
                 }
                 if c.layer != door_layer.unwrap_or(u8::MAX)
                     && c.layer != glass_layer.unwrap_or(u8::MAX)
                 {
                     return 0;
                 }
-                c.identity
-                    .as_ref()
-                    .and_then(|identity| owners.get(&(instance, identity.clone())))
-                    .copied()
-                    .unwrap_or(0)
+                owner_of(c)
             };
             // Animated door panels: a collider below a panel's hierarchy path rides that
             // panel's closed -> open translation (the longest matching path wins).

@@ -64,10 +64,15 @@ impl DoorFixture {
         apply_spawn_state(&schema, &mut map, &mut clock).unwrap();
         let mut doors = Doors::new(schema.clone());
         let mut owners = HashMap::new();
+        let mut duplicate_owners: sl_game::collision::DuplicateOwners = HashMap::new();
         let mut by_name: HashMap<String, Vec<(u32, usize)>> = HashMap::new();
         for o in map {
             let (t, p, r) = (o.template.clone(), o.world_position, o.world_rotation);
             let net_id = world.spawn(&mut server, o.object, None, 0.0);
+            duplicate_owners
+                .entry((o.instance, o.path.clone()))
+                .or_default()
+                .push((net_id, p));
             owners.insert((o.instance, o.path.clone()), net_id);
             doors.add(net_id, &t, p, r);
             doors.set_object_path(net_id, o.path.clone());
@@ -89,6 +94,7 @@ impl DoorFixture {
             &owners,
             Extras {
                 door_panels: Some(&panels),
+                duplicate_owners: Some(&duplicate_owners),
                 ..Extras::default()
             },
         )
@@ -514,11 +520,16 @@ fn walk_door_scenario_in(room: Option<&str>, object_name: &str, room_embedded: b
     apply_spawn_state(&schema, &mut map, &mut clock).unwrap();
     let mut doors = Doors::new(schema.clone());
     let mut owners = HashMap::new();
+    let mut duplicate_owners: sl_game::collision::DuplicateOwners = HashMap::new();
     let mut anchors = Vec::new();
     let mut chosen: Option<(u32, usize, [f32; 3], [f32; 3])> = None;
     for o in map {
         let (t, p, r) = (o.template.clone(), o.world_position, o.world_rotation);
         let net_id = world.spawn(&mut server, o.object, None, 0.0);
+        duplicate_owners
+            .entry((o.instance, o.path.clone()))
+            .or_default()
+            .push((net_id, p));
         owners.insert((o.instance, o.path.clone()), net_id);
         doors.add(net_id, &t, p, r);
         doors.set_object_path(net_id, o.path.clone());
@@ -558,6 +569,7 @@ fn walk_door_scenario_in(room: Option<&str>, object_name: &str, room_embedded: b
         &owners,
         Extras {
             door_panels: Some(&panels),
+            duplicate_owners: Some(&duplicate_owners),
             ..Extras::default()
         },
     )

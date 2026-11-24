@@ -112,6 +112,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             structures: &structures,
             chambers: &[(9000, "ElevatorChamber".into())],
             door_panels: panels.as_ref(),
+            ..Extras::default()
         },
     )?;
     assert!(missing.is_empty(), "missing colliders: {missing:?}");

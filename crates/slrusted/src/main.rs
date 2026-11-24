@@ -174,6 +174,7 @@ fn load_collisions(
     path: PathBuf,
     facility: sl_mapgen::Facility,
     owners: HashMap<(usize, String), u32>,
+    duplicate_owners: sl_game::collision::DuplicateOwners,
     structures: Vec<sl_mapgen::SpawnedStructure>,
     chambers: Vec<(u32, String)>,
     door_panels: sl_game::collision::DoorPanelMap,
@@ -191,6 +192,7 @@ fn load_collisions(
             structures: &structures,
             chambers: &chambers,
             door_panels: Some(&door_panels),
+            duplicate_owners: Some(&duplicate_owners),
         };
         let built = ColliderFile::load(&path).and_then(|data| {
             let (mut physics, missing) = build_collisions(&data, &facility, &owners, extras)?;
@@ -1162,6 +1164,9 @@ fn build_round(
     let mut doors = Doors::new(schema.clone());
     // (prefab instance, identity path) -> net id, for the door panels of the collision world.
     let mut owners: HashMap<(usize, String), u32> = HashMap::new();
+    // (prefab instance, identity path) -> every spawn of that identity; a prefab can hold two
+    // same-named siblings (the surface gates' two `BlastDoor`s), which `owners` collapses.
+    let mut duplicate_owners: sl_game::collision::DuplicateOwners = HashMap::new();
     // net id -> identity path, for the pocket teleport trigger lookup.
     let mut facility_object_paths: HashMap<u32, String> = HashMap::new();
     let mut elevators = match ElevatorData::load(&config.world.data.join("world/elevators.json")) {
@@ -1183,6 +1188,10 @@ fn build_round(
             o.world_rotation,
             Some(o.instance),
         ));
+        duplicate_owners
+            .entry(owner_key.clone())
+            .or_default()
+            .push((net_id, position));
         owners.insert(owner_key, net_id);
         facility_object_paths.insert(net_id, o.path.clone());
         doors.add(net_id, &o.template, o.world_position, o.world_rotation);
@@ -1628,6 +1637,7 @@ fn build_round(
         config.world.data.join("world/colliders.json"),
         facility,
         owners,
+        duplicate_owners,
         structure_colliders,
         session.elevators().chamber_prefabs(),
         doors.panel_motions(),
