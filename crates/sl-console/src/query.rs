@@ -1667,11 +1667,23 @@ mod tests {
         logger
     }
 
+    /// A free port, bound once to learn its number and released before the query server binds
+    /// it again. Another test can take the port in that window, so retry with a fresh one
+    /// instead of failing the suite under load.
+    fn start_on_free_port(settings: &QuerySettings) -> QueryServer {
+        for _ in 0..20 {
+            let free = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = free.local_addr().unwrap().port();
+            drop(free);
+            if let Some(server) = QueryServer::start(port, settings, quiet_logger()) {
+                return server;
+            }
+        }
+        panic!("query server starts");
+    }
+
     fn start() -> QueryServer {
-        let free = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = free.local_addr().unwrap().port();
-        drop(free);
-        QueryServer::start(port, &settings(0), quiet_logger()).expect("query server starts")
+        start_on_free_port(&settings(0))
     }
 
     fn wait_command(server: &QueryServer) -> QueryCommand {
@@ -1890,12 +1902,9 @@ mod tests {
 
     #[test]
     fn full_server_answers_raw() {
-        let free = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = free.local_addr().unwrap().port();
-        drop(free);
         let mut s = settings(0);
         s.clients_limit = 0;
-        let server = QueryServer::start(port, &s, quiet_logger()).unwrap();
+        let server = start_on_free_port(&s);
         let addr = server.local_addrs()[0];
         // The limit is clamped to 1: the first client gets in, the second does not.
         let _first = QueryClient::connect(addr, PASSWORD, ClientFlags::NONE, None, None).unwrap();
