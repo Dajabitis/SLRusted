@@ -35,6 +35,10 @@ reloader job for this rejection.
   was busy. The original treats the queued or cooling action as busy when validating reloads;
   Rust now rejects that premature reload instead. The source of the reported client log's
   particular sequence still requires client and server traces.
+- Pending automatic shots were discarded when the same inventory item was holstered and
+  re-equipped. They now remain queued and can either fire or time out on re-equipping. Dropping
+  the item clears the transient queue because the original destroys its inventory instance;
+  pending shots cannot transfer to the pickup's next owner.
 - A refused second reload/unload request used to send a stop RPC even while a reload was
   active. The client cleared its reloader state while the server kept the job; shots could then
   receive `ModuleBusy`. This is fixed for automatic firearms and the shotgun. The automatic
@@ -55,9 +59,6 @@ reloader job for this rejection.
 - The original's `ItemPrimaryAction` blocker and all other busy modules need a complete parity
   audit; ownership, current item, and selected existing effect checks do not establish that
   every original blocker is covered.
-- Rust clears queued automatic shots on holster and equip. The checked original action module
-  does not clear its queue in its holster callback. The lifetime of pending requests across
-  switching, dropping and ownership transfer needs an end-to-end check before changing it.
 - Extracted-data tests exercise automatic weapons, revolver, shotgun, disruptor and SCP-127;
   they do not replace client QA for all attachments, rapid inputs, cancellation, weapon switch,
   drop/pickup, reconnect and late join. The opt-in shot trace currently covers the automatic

@@ -708,6 +708,11 @@ impl Firearms {
         };
         f.attachments
             .on_removed(&tmpl.attachment_table, serial, &mut out);
+        match &mut f.state {
+            ArchetypeState::Automatic(state) => state.reset_on_drop(),
+            ArchetypeState::Scp127(state) => state.automatic.reset_on_drop(),
+            _ => {}
+        }
         out
     }
 

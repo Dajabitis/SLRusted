@@ -477,7 +477,6 @@ impl State {
         now: f64,
         out: &mut Vec<Effect>,
     ) {
-        self.queue.clear();
         self.last_update = Some(now);
         let rates = AnimationRates::for_owner(table, code, ctx);
         let inputs = DrawInputs {
@@ -518,7 +517,6 @@ impl State {
     }
 
     pub fn on_holstered(&mut self, tmpl: &Template, _serial: u16, out: &mut Vec<Effect>) {
-        self.queue.clear();
         self.draw = None;
         if let Some(job) = self.job.take()
             && matches!(
@@ -532,6 +530,16 @@ impl State {
             self.bolt_locked = false;
             out.push(tmpl.action_sync(self));
         }
+    }
+
+    /// A dropped item destroys the inventory instance; its pickup keeps only synced state.
+    pub(crate) fn reset_on_drop(&mut self) {
+        self.queue.clear();
+        self.cooldown = 0.0;
+        self.last_was_ready = true;
+        self.last_update = None;
+        self.last_shot_at = None;
+        self.next_command_id = 0;
     }
 
     #[allow(clippy::too_many_arguments)]

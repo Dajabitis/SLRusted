@@ -406,6 +406,86 @@ fn queued_or_cooling_shots_prevent_reload_from_preempting_them() {
 }
 
 #[test]
+fn queued_shots_survive_holster_but_not_drop() {
+    // AutomaticActionModule.MessageHeader.RpcRejectionReason / RejectionReason.TimedOut.
+    const REJECTION: u8 = 6;
+    const TIMED_OUT: u8 = 1;
+    const NO_BUSY_MODULE: u8 = 0;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
+    if !path.exists() {
+        eprintln!("skipped: extracted items.json missing");
+        return;
+    }
+    let templates = FirearmTemplates::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let action = templates
+        .get(item::GUN_FSP9)
+        .expect("regenerate items.json: FSP-9 template missing")
+        .action_sync_id();
+    let mut firearms = Firearms::new(templates);
+    let mut reserve = Reserve {
+        ammo_type: item::AMMO_9,
+        rounds: 90,
+    };
+    let serial = 46;
+    firearms.on_added(
+        serial,
+        item::GUN_FSP9,
+        AddReason::StartingItem,
+        0,
+        &mut reserve,
+    );
+    firearms.on_equipped(serial, 0.0);
+    firearms.update(serial, &mut reserve, 3.0);
+    let shoot = automatic_shot(action);
+
+    firearms
+        .on_command(serial, &shoot, &mut reserve, 4.0)
+        .unwrap();
+    firearms.on_holstered(serial);
+    firearms.on_equipped(serial, 4.1);
+    assert!(
+        firearms
+            .update(serial, &mut reserve, 4.1)
+            .iter()
+            .any(|effect| matches!(effect, Effect::Shot(_))),
+        "a queued shot remains on the same inventory instance after a quick switch"
+    );
+
+    firearms.update(serial, &mut reserve, 4.5);
+    firearms
+        .on_command(serial, &shoot, &mut reserve, 4.5)
+        .unwrap();
+    firearms.on_holstered(serial);
+    firearms.on_equipped(serial, 5.0);
+    let timed_out = firearms.update(serial, &mut reserve, 5.0);
+    assert!(
+        timed_out.iter().any(|effect| matches!(effect,
+        Effect::Rpc { payload, .. } if payload == &[action, REJECTION, TIMED_OUT, NO_BUSY_MODULE])),
+        "a pending request that ages out while holstered gets a timeout response"
+    );
+    assert!(
+        timed_out
+            .iter()
+            .all(|effect| !matches!(effect, Effect::Shot(_)))
+    );
+
+    firearms
+        .on_command(serial, &shoot, &mut reserve, 6.0)
+        .unwrap();
+    firearms.on_holstered(serial);
+    firearms.on_pickup_removed(serial);
+    firearms.on_picked_up(serial, 6.05);
+    firearms.on_equipped(serial, 6.1);
+    assert!(
+        firearms
+            .update(serial, &mut reserve, 6.1)
+            .iter()
+            .all(|effect| !matches!(effect, Effect::Shot(_))),
+        "a dropped weapon must not transfer its previous owner's pending shot"
+    );
+}
+
+#[test]
 fn logicer_unload_waits_for_the_extracted_magazine_removal_event() {
     // AnimatorReloaderModuleBase.ReloaderMessageHeader.Unload.
     const UNLOAD: u8 = 1;
