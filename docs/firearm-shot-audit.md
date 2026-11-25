@@ -30,6 +30,11 @@ reloader job for this rejection.
 
 ## Confirmed differences fixed
 
+- A reload request could start while a shot was already queued or the automatic action was
+  cooling down. The next equipped update then rejected the queued shot because the new reload
+  was busy. The original treats the queued or cooling action as busy when validating reloads;
+  Rust now rejects that premature reload instead. The source of the reported client log's
+  particular sequence still requires client and server traces.
 - A refused second reload/unload request used to send a stop RPC even while a reload was
   active. The client cleared its reloader state while the server kept the job; shots could then
   receive `ModuleBusy`. This is fixed for automatic firearms and the shotgun. The automatic

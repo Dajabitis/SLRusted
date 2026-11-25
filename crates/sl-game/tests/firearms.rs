@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use mirror_proto::{NetworkWriter, message_id, unbatch, unpack};
 use sl_game::damage::{DAMAGE_INDICATOR, HITMARKER, Ragdolls};
+use sl_game::firearms::attachments::slot;
 use sl_game::firearms::param::ADS_SPEED_MULTIPLIER;
 use sl_game::firearms::{
     AUTOSYNC_MESSAGE, AddReason, AmmoBank, Effect, FirearmTemplates, Firearms, read_autosync,
@@ -25,6 +26,45 @@ use sl_game::waypoints::{RelativePosition, Waypoints};
 use sl_mapgen::{MapGenData, MapGenerator};
 use sl_net::world::World;
 use sl_net::{ConnectionId, MirrorServer, ServerConfig};
+
+struct Reserve {
+    ammo_type: i32,
+    rounds: u16,
+}
+
+impl AmmoBank for Reserve {
+    fn ammo(&self, ammo: i32) -> u16 {
+        if ammo == self.ammo_type {
+            self.rounds
+        } else {
+            0
+        }
+    }
+
+    fn add_ammo(&mut self, ammo: i32, delta: i32) {
+        if ammo == self.ammo_type {
+            self.rounds = (i32::from(self.rounds) + delta).clamp(0, i32::from(u16::MAX)) as u16;
+        }
+    }
+}
+
+fn automatic_shot(action: u8) -> Vec<u8> {
+    // AutomaticActionModule.MessageHeader.CmdShoot.
+    const SHOOT: u8 = 0;
+    let mut command = NetworkWriter::new();
+    command
+        .write_u8(action)
+        .write_u8(SHOOT)
+        .write_u8(0)
+        .write_u8(0);
+    RelativePosition::NONE.write(&mut command);
+    for component in [0.0f32, 0.0, 0.0, 1.0] {
+        command.write_f32(component);
+    }
+    write_player_id(&mut command, 0);
+    RelativePosition::NONE.write(&mut command);
+    command.into_bytes()
+}
 
 fn received(server: &mut MirrorServer, now: f64) -> Vec<(ConnectionId, Vec<u8>)> {
     server.broadcast(now, |_| vec![]);
@@ -206,22 +246,8 @@ fn repeated_reload_does_not_end_the_clients_active_reload() {
     const RELOAD: u8 = 0;
     const STOP: u8 = 2;
     const REQUEST_REJECTED: u8 = 3;
-    const SHOOT: u8 = 0;
     const REJECTION: u8 = 6;
     const MODULE_BUSY: u8 = 2;
-
-    struct Reserve(u16);
-    impl AmmoBank for Reserve {
-        fn ammo(&self, ammo: i32) -> u16 {
-            if ammo == item::AMMO_9 { self.0 } else { 0 }
-        }
-
-        fn add_ammo(&mut self, ammo: i32, delta: i32) {
-            if ammo == item::AMMO_9 {
-                self.0 = (i32::from(self.0) + delta).clamp(0, i32::from(u16::MAX)) as u16;
-            }
-        }
-    }
 
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
     if !path.exists() {
@@ -235,7 +261,10 @@ fn repeated_reload_does_not_end_the_clients_active_reload() {
     let action = template.action_sync_id();
     let reloader = template.reloader_sync_id();
     let mut firearms = Firearms::new(templates.clone());
-    let mut reserve = Reserve(90);
+    let mut reserve = Reserve {
+        ammo_type: item::AMMO_9,
+        rounds: 90,
+    };
     let serial = 42;
     firearms.on_added(
         serial,
@@ -264,20 +293,9 @@ fn repeated_reload_does_not_end_the_clients_active_reload() {
         "a rejected request must not stop an already running reload on the client"
     );
 
-    let mut shoot = NetworkWriter::new();
-    shoot
-        .write_u8(action)
-        .write_u8(SHOOT)
-        .write_u8(0)
-        .write_u8(0);
-    RelativePosition::NONE.write(&mut shoot);
-    for component in [0.0f32, 0.0, 0.0, 1.0] {
-        shoot.write_f32(component);
-    }
-    shoot.write_u8(0);
-    RelativePosition::NONE.write(&mut shoot);
+    let shoot = automatic_shot(action);
     firearms
-        .on_command(serial, shoot.as_bytes(), &mut reserve, 4.2)
+        .on_command(serial, &shoot, &mut reserve, 4.2)
         .unwrap();
     let busy = firearms.update(serial, &mut reserve, 4.2);
     assert!(busy.iter().any(|effect| matches!(effect,
@@ -307,7 +325,7 @@ fn repeated_reload_does_not_end_the_clients_active_reload() {
     firearms.update(serial, &mut reserve, 10.0);
     assert!(!firearms.get(serial).unwrap().busy());
     firearms
-        .on_command(serial, shoot.as_bytes(), &mut reserve, 10.0)
+        .on_command(serial, &shoot, &mut reserve, 10.0)
         .unwrap();
     assert!(
         firearms
@@ -318,21 +336,79 @@ fn repeated_reload_does_not_end_the_clients_active_reload() {
 }
 
 #[test]
+fn queued_or_cooling_shots_prevent_reload_from_preempting_them() {
+    // AnimatorReloaderModuleBase.ReloaderMessageHeader.
+    const RELOAD: u8 = 0;
+    const REQUEST_REJECTED: u8 = 3;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
+    if !path.exists() {
+        eprintln!("skipped: extracted items.json missing");
+        return;
+    }
+    let templates = FirearmTemplates::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let template = templates
+        .get(item::GUN_FSP9)
+        .expect("regenerate items.json: FSP-9 template missing");
+    let action = template.action_sync_id();
+    let reloader = template.reloader_sync_id();
+    let mut firearms = Firearms::new(templates);
+    let mut reserve = Reserve {
+        ammo_type: item::AMMO_9,
+        rounds: 90,
+    };
+    let serial = 45;
+    firearms.on_added(
+        serial,
+        item::GUN_FSP9,
+        AddReason::StartingItem,
+        0,
+        &mut reserve,
+    );
+    firearms.on_equipped(serial, 0.0);
+    firearms.update(serial, &mut reserve, 3.0);
+
+    firearms
+        .on_command(serial, &automatic_shot(action), &mut reserve, 4.0)
+        .unwrap();
+    let reload = [reloader, RELOAD];
+    let refused = firearms
+        .on_command(serial, &reload, &mut reserve, 4.0)
+        .unwrap();
+    assert!(
+        refused.iter().any(|effect| matches!(effect,
+        Effect::Rpc { payload, .. } if payload == &[reloader, REQUEST_REJECTED])),
+        "a queued shot must block the reload request"
+    );
+    assert!(
+        firearms
+            .update(serial, &mut reserve, 4.0)
+            .iter()
+            .any(|effect| matches!(effect, Effect::Shot(_))),
+        "the queued shot must fire instead of being rejected by the new reload"
+    );
+
+    let refused = firearms
+        .on_command(serial, &reload, &mut reserve, 4.01)
+        .unwrap();
+    assert!(
+        refused.iter().any(|effect| matches!(effect,
+        Effect::Rpc { payload, .. } if payload == &[reloader, REQUEST_REJECTED])),
+        "the action remains busy during its shot cooldown"
+    );
+    firearms.update(serial, &mut reserve, 4.2);
+    firearms
+        .on_command(serial, &reload, &mut reserve, 4.2)
+        .unwrap();
+    assert!(
+        firearms.get(serial).unwrap().busy(),
+        "reload starts once the action is idle"
+    );
+}
+
+#[test]
 fn logicer_unload_waits_for_the_extracted_magazine_removal_event() {
     // AnimatorReloaderModuleBase.ReloaderMessageHeader.Unload.
     const UNLOAD: u8 = 1;
-    struct Reserve(u16);
-    impl AmmoBank for Reserve {
-        fn ammo(&self, ammo: i32) -> u16 {
-            if ammo == item::AMMO_762 { self.0 } else { 0 }
-        }
-        fn add_ammo(&mut self, ammo: i32, delta: i32) {
-            if ammo == item::AMMO_762 {
-                self.0 = (i32::from(self.0) + delta).clamp(0, i32::from(u16::MAX)) as u16;
-            }
-        }
-    }
-
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
     if !path.exists() {
         eprintln!("skipped: extracted items.json missing");
@@ -344,7 +420,10 @@ fn logicer_unload_waits_for_the_extracted_magazine_removal_event() {
         .expect("regenerate items.json: Logicer template missing")
         .reloader_sync_id();
     let mut firearms = Firearms::new(templates);
-    let mut reserve = Reserve(0);
+    let mut reserve = Reserve {
+        ammo_type: item::AMMO_762,
+        rounds: 0,
+    };
     let serial = 43;
     firearms.on_added(
         serial,
@@ -368,30 +447,18 @@ fn logicer_unload_waits_for_the_extracted_magazine_removal_event() {
         original_ammo,
         "the magazine must remain until the removal event"
     );
-    assert_eq!(reserve.0, 0);
+    assert_eq!(reserve.rounds, 0);
     firearms.update(serial, &mut reserve, 6.0);
     assert_eq!(firearms.get(serial).unwrap().magazine_ammo(), 0);
-    assert_eq!(i32::from(reserve.0), original_ammo);
+    assert_eq!(i32::from(reserve.rounds), original_ammo);
     firearms.update(serial, &mut reserve, 8.0);
     assert!(!firearms.get(serial).unwrap().busy());
 }
 
 #[test]
 fn e11_extended_magazine_uses_its_own_reload_animation() {
-    // AttachmentSlot.Ammunition and AnimatorReloaderModuleBase.ReloaderMessageHeader.Reload.
-    const AMMUNITION_SLOT: i64 = 4;
+    // AnimatorReloaderModuleBase.ReloaderMessageHeader.Reload.
     const RELOAD: u8 = 0;
-    struct Reserve(u16);
-    impl AmmoBank for Reserve {
-        fn ammo(&self, ammo: i32) -> u16 {
-            if ammo == item::AMMO_556 { self.0 } else { 0 }
-        }
-        fn add_ammo(&mut self, ammo: i32, delta: i32) {
-            if ammo == item::AMMO_556 {
-                self.0 = (i32::from(self.0) + delta).clamp(0, i32::from(u16::MAX)) as u16;
-            }
-        }
-    }
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
     if !path.exists() {
         eprintln!("skipped: extracted items.json missing");
@@ -406,14 +473,17 @@ fn e11_extended_magazine_uses_its_own_reload_animation() {
         .attachments
         .iter()
         .enumerate()
-        .filter(|(_, attachment)| attachment.slot == AMMUNITION_SLOT)
+        .filter(|(_, attachment)| attachment.slot == slot::AMMUNITION)
         .nth(1)
         .expect("regenerate items.json: E-11-SR extended magazine missing")
         .0;
     let preference = 1u32 << extended;
     let reloader = template.reloader_sync_id();
     let mut firearms = Firearms::new(templates);
-    let mut reserve = Reserve(100);
+    let mut reserve = Reserve {
+        ammo_type: item::AMMO_556,
+        rounds: 100,
+    };
     let serial = 44;
     firearms.on_added(
         serial,
@@ -438,7 +508,7 @@ fn e11_extended_magazine_uses_its_own_reload_animation() {
     );
     firearms.update(serial, &mut reserve, 7.1);
     assert_eq!(firearms.get(serial).unwrap().magazine_ammo(), before + 1);
-    assert_eq!(reserve.0, 99);
+    assert_eq!(reserve.rounds, 99);
     firearms.update(serial, &mut reserve, 7.5);
     assert!(
         firearms.get(serial).unwrap().busy(),

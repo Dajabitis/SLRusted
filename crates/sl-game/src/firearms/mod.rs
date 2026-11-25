@@ -1751,6 +1751,8 @@ mod tests {
             1
         );
         assert_eq!(fa.get(5).unwrap().magazine_ammo(), 27);
+        // Advance the automatic rate limiter before requesting the next action.
+        fa.update(5, &mut bank, 2.0);
         let mut reload = NetworkWriter::new();
         reload.write_u8(2).write_u8(0);
         fa.on_command(5, reload.as_bytes(), &mut bank, 2.0).unwrap();

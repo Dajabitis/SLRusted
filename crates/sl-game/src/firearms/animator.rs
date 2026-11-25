@@ -5,7 +5,7 @@ use std::collections::{HashMap, VecDeque};
 
 use serde::Deserialize;
 
-use super::attachments::{AttachmentTable, param};
+use super::attachments::{AttachmentTable, param, slot};
 use super::types::{OwnerContext, RawEvent, RawFirearm, field};
 
 /// What an animation event does on the server.
@@ -334,17 +334,13 @@ pub(crate) struct DrawInputs<'a> {
 
 impl DrawInputs<'_> {
     pub(crate) fn parameter(&self, name: &str) -> Option<f32> {
-        // `AttachmentSlot` values from the schema.
-        const STOCK: i64 = 5;
-        const STABILITY: i64 = 6;
-        const AMMUNITION: i64 = 4;
         let slot = match name {
             "ChamberedAmmo" => return Some(self.chambered as f32),
             "MagazineAmmo" => return Some(self.magazine as f32),
             "IsCocked" => return Some(f32::from(u8::from(self.cocked))),
-            "AmmunitionId" => AMMUNITION,
-            "StockId" => STOCK,
-            "StabilityId" => STABILITY,
+            "AmmunitionId" => slot::AMMUNITION,
+            "StockId" => slot::STOCK,
+            "StabilityId" => slot::STABILITY,
             _ => return None,
         };
         // `AnimatorStateSetterModule.ExposeAttachments`: the index among all attachments in the slot.

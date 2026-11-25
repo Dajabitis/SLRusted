@@ -601,7 +601,10 @@ impl State {
             };
             let ammo_max = tmpl.ammo_max(table, code);
             let prevent = table.value(code, param::PREVENT_RELOAD, ctx.scp1853_intensity) > 0.0;
+            // `AutomaticActionModule.IsBusy`: queued shots and its rate limiter also block reload.
+            let action_busy = !self.queue.is_empty() || self.cooldown > 0.0;
             let allowed = !self.busy()
+                && !action_busy
                 && !prevent
                 && if reload {
                     self.magazine_ammo() < ammo_max && bank.ammo(tmpl.ammo_type) > 0
@@ -611,6 +614,8 @@ impl State {
             if !allowed {
                 let why = if self.busy() {
                     "busy"
+                } else if action_busy {
+                    "action busy"
                 } else if prevent {
                     "prevented by attachment"
                 } else if !reload {
@@ -836,7 +841,7 @@ impl State {
                 tmpl.action,
                 &req,
                 "timed_out",
-                0,
+                None,
                 now,
                 drawn,
                 inacc_state,
@@ -851,7 +856,7 @@ impl State {
                 tmpl.action,
                 &request,
                 "not_cocked",
-                0,
+                None,
                 now,
                 drawn,
                 inacc_state,
@@ -867,7 +872,7 @@ impl State {
                 tmpl.action,
                 &request,
                 "bolt_locked",
-                0,
+                None,
                 now,
                 drawn,
                 inacc_state,
@@ -883,7 +888,7 @@ impl State {
                 tmpl.action,
                 &request,
                 "module_busy",
-                tmpl.reloader,
+                Some(tmpl.reloader),
                 now,
                 drawn,
                 inacc_state,
@@ -1016,7 +1021,7 @@ impl State {
         action: u8,
         request: &ShotRequest,
         reason: &str,
-        blocked_module: u8,
+        blocked_module: Option<u8>,
         now: f64,
         drawn: bool,
         ads: &inaccuracy::State,
@@ -1025,6 +1030,7 @@ impl State {
         if !enabled {
             return;
         }
+        let blocked_module = blocked_module.map_or_else(|| "none".to_owned(), |id| id.to_string());
         let animation = self.job.as_ref().map(|job| (job.kind, job.elapsed(now)));
         out.push(Effect::Log(format!(
             "shot rejected reason={reason} command_id={} action_sync={action} blocked_sync={blocked_module} \
@@ -1093,7 +1099,7 @@ mod trace_tests {
             TEST_ACTION_SYNC_ID,
             &request,
             "module_busy",
-            TEST_RELOADER_SYNC_ID,
+            Some(TEST_RELOADER_SYNC_ID),
             9.5,
             true,
             &ads,
@@ -1106,7 +1112,7 @@ mod trace_tests {
             TEST_ACTION_SYNC_ID,
             &request,
             "module_busy",
-            TEST_RELOADER_SYNC_ID,
+            Some(TEST_RELOADER_SYNC_ID),
             9.5,
             true,
             &ads,

@@ -140,6 +140,8 @@ player hitboxes are capsules).
 A second reload request during an active automatic or shotgun reload is rejected without
 stopping the existing reload on the client. This sequence still needs verification with a real
 client.
+Automatic reload requests are rejected while shots are queued or the fire-rate cooldown is
+active; a reload no longer preempts a shot already accepted into the queue.
 Logicer unloading follows its extracted magazine-removal event even though its animation has no
 separate chamber-unload event; client verification remains pending.
 Magazine-dependent reloads with a direct, terminal controller transition use the selected
