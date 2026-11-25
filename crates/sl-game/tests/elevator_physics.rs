@@ -13,10 +13,12 @@ use rand::{SeedableRng, rngs::StdRng};
 use sl_game::collision::{ELEVATOR_OWNER, Extras, build_collisions};
 use sl_game::doors::Doors;
 use sl_game::elevators::{ElevatorData, Elevators, Sequence};
+use sl_game::fpc::SyncData;
 use sl_game::geometry::{add, length, rotate, sub, yaw_rotation};
 use sl_game::grenades;
 use sl_game::inventory::{Inventories, ItemData, item};
 use sl_game::map::{apply_spawn_state, map_objects};
+use sl_game::motor::state;
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
 use sl_game::roles::role;
@@ -498,6 +500,109 @@ fn local_of(relative: RelativePosition) -> [f32; 3] {
         f32::from(relative.y) / 256.0,
         f32::from(relative.z) / 256.0,
     ]
+}
+
+/// The player's server motor, not a test teleport, must follow the Gate A cabin.
+#[test]
+fn passenger_rides_surface_elevator_without_position_overrides() {
+    let Some(mut f) = Fixture::new(&[]) else {
+        return;
+    };
+    let dt = 1.0 / 60.0;
+    let mut client = f
+        .session
+        .waypoints
+        .relative(f.session.role(THROWER).unwrap().position);
+    assert_eq!(client.waypoint, f.chamber_waypoint);
+
+    // Let gravity settle the passenger before departure.
+    for _ in 0..120 {
+        f.t += dt;
+        f.session
+            .update_map_with_simulation(&mut f.world, &mut f.doors, f.t, dt as f32);
+        f.session.sync_doors(f.doors.take_changed(&f.world));
+        f.session.update_with_simulation(
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            &[],
+            f.t,
+            f.t,
+            dt,
+        );
+    }
+    client = f
+        .session
+        .waypoints
+        .relative(f.session.role(THROWER).unwrap().position);
+    assert_eq!(client.waypoint, f.chamber_waypoint);
+    // Discard the deliberate initial spawn/teleport overrides.
+    f.server.flush(f.t);
+    while f.server.poll_transmit().is_some() {}
+    let (chamber, _) = f.session.elevators().chamber(0).unwrap();
+    assert!(
+        f.session
+            .elevator_interact(THROWER, chamber, &mut f.world, &f.doors)
+    );
+    let mut departed = false;
+    let mut relocated = false;
+    for _ in 0..1200 {
+        let previous = f.chamber();
+        f.t += dt;
+        f.session
+            .update_map_with_simulation(&mut f.world, &mut f.doors, f.t, dt as f32);
+        f.session.sync_doors(f.doors.take_changed(&f.world));
+        let mut packet = NetworkWriter::new();
+        SyncData {
+            movement_state: state::WALKING,
+            position: Some(client),
+            rotation: None,
+            custom: false,
+        }
+        .write(&mut packet);
+        assert!(f.session.on_fpc_from_client(THROWER, packet.as_bytes()));
+        f.session.update_with_simulation(
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            &[],
+            f.t,
+            f.t,
+            dt,
+        );
+        let passenger = f.session.role(THROWER).unwrap().position;
+        let expected = f.session.waypoints.world(&client);
+        let error = length(sub(passenger, expected));
+        assert!(
+            error < 0.15,
+            "passenger left the cabin: sequence={:?}, server={passenger:?}, expected={expected:?}, error={error:.3}",
+            f.sequence()
+        );
+        f.server.flush(f.t);
+        while let Some(tx) = f.server.poll_transmit() {
+            for packet in unbatch(&tx.data).unwrap().1 {
+                if let Ok((id, _)) = unpack(packet) {
+                    assert_ne!(
+                        id,
+                        message_id(
+                            "PlayerRoles.FirstPersonControl.NetworkMessages.FpcPositionOverrideMessage"
+                        ),
+                        "the server overrode a passenger during {:?}",
+                        f.sequence()
+                    );
+                }
+            }
+        }
+        departed |= f.sequence() == Sequence::MovingAway;
+        relocated |= length(sub(f.chamber(), previous)) > 100.0;
+        if departed && f.sequence() == Sequence::Ready {
+            break;
+        }
+    }
+    assert!(
+        departed && relocated,
+        "the ride did not cross the shaft transfer"
+    );
 }
 
 /// Nine items of nine different masses share a cabin for two rides (up and back down).
