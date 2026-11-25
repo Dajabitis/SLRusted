@@ -110,6 +110,7 @@ impl Template {
         let insert = |o: &Op| matches!(o, Op::InsertMagazine | Op::LoadAmmo(_));
         let cycle = |o: &Op| *o == Op::CycleAction;
         let unload_chambered = |o: &Op| *o == Op::UnloadChambered;
+        let stop = |o: &Op| *o == Op::Stop;
         let equip = |o: &Op| *o == Op::Equip;
 
         // `AutomaticActionModule.OnInit`: the dry-fire clip, then every gunshot sound.
@@ -160,7 +161,10 @@ impl Template {
             inaccuracy: float(field(h, "BaseBulletInaccuracy")).unwrap_or(0.0),
             reload_empty: find(&|s| s.has(remove) && s.has(insert) && s.has(cycle)),
             reload_tactical: find(&|s| s.has(remove) && s.has(insert) && !s.has(cycle)),
-            unload: find(&|s| s.has(remove) && s.has(unload_chambered) && !s.has(insert)),
+            // Open-bolt firearms can unload without an UnloadChambered event.
+            unload: find(&|s| {
+                s.has(remove) && !s.has(insert) && (s.has(unload_chambered) || s.has(stop))
+            }),
             load: find(&|s| s.has(insert) && !s.has(remove) && !s.has(cycle)),
             load_chamber: find(&|s| s.has(insert) && !s.has(remove) && s.has(cycle)),
             chamber: find(&|s| s.has(cycle) && !s.has(insert) && !s.has(remove) && !s.has(equip)),

@@ -140,6 +140,8 @@ player hitboxes are capsules).
 A second reload request during an active automatic or shotgun reload is rejected without
 stopping the existing reload on the client. This sequence still needs verification with a real
 client.
+Logicer unloading follows its extracted magazine-removal event even though its animation has no
+separate chamber-unload event; client verification remains pending.
 Firearms are now split into archetypes (Automatic, Revolver, Shotgun, Particle Disruptor and
 SCP-127) over the shared attachment, inaccuracy and audio-penalty modules, with templates and
 state read from the extracted item data; a weapon's weight is its template `BaseWeight` plus the

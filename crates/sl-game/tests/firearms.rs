@@ -297,6 +297,65 @@ fn repeated_reload_does_not_end_the_clients_active_reload() {
 }
 
 #[test]
+fn logicer_unload_waits_for_the_extracted_magazine_removal_event() {
+    // AnimatorReloaderModuleBase.ReloaderMessageHeader.Unload.
+    const UNLOAD: u8 = 1;
+    struct Reserve(u16);
+    impl AmmoBank for Reserve {
+        fn ammo(&self, ammo: i32) -> u16 {
+            if ammo == item::AMMO_762 { self.0 } else { 0 }
+        }
+        fn add_ammo(&mut self, ammo: i32, delta: i32) {
+            if ammo == item::AMMO_762 {
+                self.0 = (i32::from(self.0) + delta).clamp(0, i32::from(u16::MAX)) as u16;
+            }
+        }
+    }
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
+    if !path.exists() {
+        eprintln!("skipped: extracted items.json missing");
+        return;
+    }
+    let templates = FirearmTemplates::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let reloader = templates
+        .get(item::GUN_LOGICER)
+        .expect("regenerate items.json: Logicer template missing")
+        .reloader_sync_id();
+    let mut firearms = Firearms::new(templates);
+    let mut reserve = Reserve(0);
+    let serial = 43;
+    firearms.on_added(
+        serial,
+        item::GUN_LOGICER,
+        AddReason::AdminCommand,
+        0,
+        &mut reserve,
+    );
+    firearms.on_equipped(serial, 0.0);
+    firearms.update(serial, &mut reserve, 3.0);
+    let original_ammo = firearms.get(serial).unwrap().magazine_ammo();
+    assert!(original_ammo > 0);
+
+    firearms
+        .on_command(serial, &[reloader, UNLOAD], &mut reserve, 4.0)
+        .unwrap();
+    firearms.update(serial, &mut reserve, 5.0);
+    assert!(firearms.get(serial).unwrap().busy());
+    assert_eq!(
+        firearms.get(serial).unwrap().magazine_ammo(),
+        original_ammo,
+        "the magazine must remain until the removal event"
+    );
+    assert_eq!(reserve.0, 0);
+    firearms.update(serial, &mut reserve, 6.0);
+    assert_eq!(firearms.get(serial).unwrap().magazine_ammo(), 0);
+    assert_eq!(i32::from(reserve.0), original_ammo);
+    firearms.update(serial, &mut reserve, 8.0);
+    assert!(!firearms.get(serial).unwrap().busy());
+}
+
+#[test]
 fn guard_shoots_class_d() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let paths = [
