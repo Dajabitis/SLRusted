@@ -282,6 +282,27 @@ fn repeated_reload_does_not_end_the_clients_active_reload() {
     let busy = firearms.update(serial, &mut reserve, 4.2);
     assert!(busy.iter().any(|effect| matches!(effect,
         Effect::Rpc { payload, .. } if payload == &[action, REJECTION, MODULE_BUSY, reloader])));
+    let trace = busy.iter().find_map(|effect| match effect {
+        Effect::Log(line) if line.starts_with("shot rejected ") => Some(line),
+        _ => None,
+    });
+    if std::env::var("SLRUSTED_SHOT_TRACE").as_deref() == Ok("1") {
+        let trace = trace.expect("enabled diagnostics should include the rejected command");
+        for expected in [
+            "reason=module_busy".to_owned(),
+            "command_id=1".to_owned(),
+            format!("blocked_sync={reloader}"),
+            format!("serial={serial}"),
+            "chamber=1".to_owned(),
+        ] {
+            assert!(trace.contains(&expected), "missing {expected}: {trace}");
+        }
+    } else {
+        assert!(
+            trace.is_none(),
+            "shot diagnostics must be disabled by default"
+        );
+    }
 
     firearms.update(serial, &mut reserve, 10.0);
     assert!(!firearms.get(serial).unwrap().busy());

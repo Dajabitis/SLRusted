@@ -142,6 +142,10 @@ stopping the existing reload on the client. This sequence still needs verificati
 client.
 Logicer unloading follows its extracted magazine-removal event even though its animation has no
 separate chamber-unload event; client verification remains pending.
+Set `SLRUSTED_SHOT_TRACE=1` to log rejected automatic-action shots with the reason, serial,
+module IDs, magazine and chamber state, animation and ADS state, and last-shot time. `command_id`
+is a server-generated sequence per weapon instance, not a field from the client protocol. The
+diagnostic is disabled by default and does not record authentication data or shot positions.
 Firearms are now split into archetypes (Automatic, Revolver, Shotgun, Particle Disruptor and
 SCP-127) over the shared attachment, inaccuracy and audio-penalty modules, with templates and
 state read from the extracted item data; a weapon's weight is its template `BaseWeight` plus the
