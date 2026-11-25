@@ -202,6 +202,10 @@ also dump that door's panel collider positions at each progress change) and `SLR
 for the movement module's sweep contacts, divergence and position overrides (both off by default;
 the motor trace only logs when the contact or divergence changes, not every tick). The server logs
 `door panels: N/M door groups animated` at startup.
+Motor trace lines include server time, so `SLRUSTED_MOTOR_TRACE=1` and
+`SLRUSTED_SHOT_TRACE=1` can be compared by connection and time when investigating corrections.
+An extracted-facility test covers walking and firing the FSP-9 without position corrections;
+the reported client teleports have not yet been reproduced or attributed to firing.
 Regenerate `data/world/identities.json` (`extract.py ... identities`) for the door animation data.
 Facility geometry fixes: ProBuilder wall/floor colliders (whose `MeshCollider.m_Mesh` is null in
 the build) are reconstructed from the `ProBuilderMesh` component, so room walls block again;

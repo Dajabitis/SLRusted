@@ -9,7 +9,9 @@ use std::sync::Arc;
 use mirror_proto::{NetworkWriter, message_id, unbatch, unpack};
 use rand::{SeedableRng, rngs::StdRng};
 use sl_game::collision::build_collisions;
+use sl_game::firearms::write_autosync;
 use sl_game::fpc::SyncData;
+use sl_game::fpc::write_player_id;
 use sl_game::inventory::{Inventories, ItemData, item};
 use sl_game::map::map_objects;
 use sl_game::motor::state;
@@ -75,6 +77,11 @@ fn server_motor_on_the_facility() {
     let roles: Vec<HumanRoleData> =
         serde_json::from_str(&std::fs::read_to_string(&paths[3]).unwrap()).unwrap();
     let items = ItemData::parse(&std::fs::read_to_string(&paths[5]).unwrap()).unwrap();
+    let fsp9 = items
+        .firearms
+        .get(item::GUN_FSP9)
+        .expect("regenerate items.json: FSP-9 template missing")
+        .clone();
     assert!(
         roles
             .iter()
@@ -305,6 +312,75 @@ fn server_motor_on_the_facility() {
         let walked = ((end[0] - start[0]).powi(2) + (end[2] - start[2]).powi(2)).sqrt();
         assert_eq!(corrections, 0, "walking in the open was corrected");
         assert!((walked - 1.0).abs() < 0.1, "walked {walked}");
+        assert!(session.teleport(1, spawn, &mut server, now));
+        for _ in 0..90 {
+            step(&mut session, &mut server, &mut world, &mut now, 1.0 / 60.0);
+        }
+
+        // Move through the same open space while firing. Firearm hit registration uses a
+        // backtracked origin but must not itself issue an FPC position correction.
+        const CMD_SHOOT: u8 = 0; // AutomaticActionModule.MessageHeader.CmdShoot
+        let serial = session
+            .inventories_mut()
+            .unwrap()
+            .give(1, item::GUN_FSP9, 1, &players, &mut world, &mut server, now)
+            .unwrap();
+        session.select_inventory_item(1, serial, &players, &mut world, &mut server, now);
+        for _ in 0..100 {
+            step(&mut session, &mut server, &mut world, &mut now, 1.0 / 30.0);
+        }
+        let start = session.role(1).unwrap().position;
+        let ammo_before = session
+            .inventories()
+            .unwrap()
+            .firearms
+            .get(serial)
+            .unwrap()
+            .magazine_ammo();
+        let mut corrections = 0;
+        for i in 1..=18 {
+            let distance = 0.075 * i as f32;
+            let position = [
+                start[0] + d[0] * distance,
+                start[1],
+                start[2] + d[2] * distance,
+            ];
+            send(&mut session, state::WALKING, Some(position));
+            if i % 6 == 1 {
+                let mut command = NetworkWriter::new();
+                command
+                    .write_u8(fsp9.action_sync_id())
+                    .write_u8(CMD_SHOOT)
+                    .write_u8(ammo_before as u8)
+                    .write_u8(0);
+                waypoints.relative(position).write(&mut command);
+                for component in [0.0f32, 0.0, 0.0, 1.0] {
+                    command.write_f32(component);
+                }
+                write_player_id(&mut command, 0);
+                waypoints.relative(position).write(&mut command);
+                let mut payload = NetworkWriter::new();
+                write_autosync(&mut payload, serial, item::GUN_FSP9, command.as_bytes());
+                assert!(session.on_autosync(1, payload.as_bytes(), now));
+            }
+            let out = step(&mut session, &mut server, &mut world, &mut now, 1.0 / 30.0);
+            corrections += ids(&out, OVERRIDE).len();
+        }
+        assert_eq!(
+            corrections, 0,
+            "open-space shooting triggered an FPC correction"
+        );
+        assert_eq!(
+            session
+                .inventories()
+                .unwrap()
+                .firearms
+                .get(serial)
+                .unwrap()
+                .magazine_ammo(),
+            ammo_before - 3
+        );
+        session.select_inventory_item(1, 0, &players, &mut world, &mut server, now);
         assert!(session.teleport(1, spawn, &mut server, now));
         for _ in 0..90 {
             step(&mut session, &mut server, &mut world, &mut now, 1.0 / 60.0);
