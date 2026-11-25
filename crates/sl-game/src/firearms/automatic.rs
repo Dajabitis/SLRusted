@@ -25,6 +25,9 @@ use super::types::{
 
 /// `FullAutoShotsQueue.NetworkShootRequestTimeout`.
 const SHOT_TIMEOUT: f64 = 0.22;
+// `AnimatorReloaderModuleBase.ReloaderMessageHeader`.
+const RELOADER_STOP: u8 = 2;
+const RELOADER_REQUEST_REJECTED: u8 = 3;
 
 #[derive(Clone, Copy, Debug)]
 struct ShotRequest {
@@ -587,8 +590,11 @@ impl State {
                     self.magazine_ammo(),
                     bank.ammo(tmpl.ammo_type)
                 )));
-                out.push(tmpl.reloader_rpc(3, To::Owner));
-                out.push(tmpl.reloader_rpc(2, To::All));
+                out.push(tmpl.reloader_rpc(RELOADER_REQUEST_REJECTED, To::Owner));
+                // A refused second request must not end the ongoing reload on clients.
+                if !self.busy() {
+                    out.push(tmpl.reloader_rpc(RELOADER_STOP, To::All));
+                }
                 return Ok(true);
             }
             out.push(tmpl.reloader_rpc(header, To::All));

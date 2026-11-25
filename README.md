@@ -137,6 +137,8 @@ walls and damage falloff, hitmarkers and damage indicators, and the impact effec
 (`ImpactEffectsModule`): tracers, bullet holes on walls and doors, glass cracks on both sides of
 windows, and blood with the hit reaction on players (on the first hitbox of the hit type, as
 player hitboxes are capsules).
+A second reload request during an active automatic reload is rejected without stopping the
+existing reload on the client. This sequence still needs verification with a real client.
 Firearms are now split into archetypes (Automatic, Revolver, Shotgun, Particle Disruptor and
 SCP-127) over the shared attachment, inaccuracy and audio-penalty modules, with templates and
 state read from the extracted item data; a weapon's weight is its template `BaseWeight` plus the

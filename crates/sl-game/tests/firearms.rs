@@ -200,6 +200,103 @@ fn firearm_draws_gate_aim_with_extracted_animators() {
 }
 
 #[test]
+fn repeated_reload_does_not_end_the_clients_active_reload() {
+    // AnimatorReloaderModuleBase.ReloaderMessageHeader and
+    // AutomaticActionModule.MessageHeader / RejectionReason.
+    const RELOAD: u8 = 0;
+    const STOP: u8 = 2;
+    const REQUEST_REJECTED: u8 = 3;
+    const SHOOT: u8 = 0;
+    const REJECTION: u8 = 6;
+    const MODULE_BUSY: u8 = 2;
+
+    struct Reserve(u16);
+    impl AmmoBank for Reserve {
+        fn ammo(&self, ammo: i32) -> u16 {
+            if ammo == item::AMMO_9 { self.0 } else { 0 }
+        }
+
+        fn add_ammo(&mut self, ammo: i32, delta: i32) {
+            if ammo == item::AMMO_9 {
+                self.0 = (i32::from(self.0) + delta).clamp(0, i32::from(u16::MAX)) as u16;
+            }
+        }
+    }
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
+    if !path.exists() {
+        eprintln!("skipped: extracted items.json missing");
+        return;
+    }
+    let templates = FirearmTemplates::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let template = templates
+        .get(item::GUN_FSP9)
+        .expect("regenerate items.json: FSP-9 template missing");
+    let action = template.action_sync_id();
+    let reloader = template.reloader_sync_id();
+    let mut firearms = Firearms::new(templates.clone());
+    let mut reserve = Reserve(90);
+    let serial = 42;
+    firearms.on_added(
+        serial,
+        item::GUN_FSP9,
+        AddReason::StartingItem,
+        0,
+        &mut reserve,
+    );
+    firearms.on_equipped(serial, 0.0);
+    firearms.update(serial, &mut reserve, 3.0);
+    assert!(firearms.get(serial).unwrap().cocked());
+
+    let reload = [reloader, RELOAD];
+    firearms
+        .on_command(serial, &reload, &mut reserve, 4.0)
+        .unwrap();
+    assert!(firearms.get(serial).unwrap().busy());
+    let duplicate = firearms
+        .on_command(serial, &reload, &mut reserve, 4.1)
+        .unwrap();
+    assert!(duplicate.iter().any(|effect| matches!(effect,
+        Effect::Rpc { payload, .. } if payload == &[reloader, REQUEST_REJECTED])));
+    assert!(
+        duplicate.iter().all(|effect| !matches!(effect,
+        Effect::Rpc { payload, .. } if payload == &[reloader, STOP])),
+        "a rejected request must not stop an already running reload on the client"
+    );
+
+    let mut shoot = NetworkWriter::new();
+    shoot
+        .write_u8(action)
+        .write_u8(SHOOT)
+        .write_u8(0)
+        .write_u8(0);
+    RelativePosition::NONE.write(&mut shoot);
+    for component in [0.0f32, 0.0, 0.0, 1.0] {
+        shoot.write_f32(component);
+    }
+    shoot.write_u8(0);
+    RelativePosition::NONE.write(&mut shoot);
+    firearms
+        .on_command(serial, shoot.as_bytes(), &mut reserve, 4.2)
+        .unwrap();
+    let busy = firearms.update(serial, &mut reserve, 4.2);
+    assert!(busy.iter().any(|effect| matches!(effect,
+        Effect::Rpc { payload, .. } if payload == &[action, REJECTION, MODULE_BUSY, reloader])));
+
+    firearms.update(serial, &mut reserve, 10.0);
+    assert!(!firearms.get(serial).unwrap().busy());
+    firearms
+        .on_command(serial, shoot.as_bytes(), &mut reserve, 10.0)
+        .unwrap();
+    assert!(
+        firearms
+            .update(serial, &mut reserve, 10.0)
+            .iter()
+            .any(|effect| matches!(effect, Effect::Shot(_)))
+    );
+}
+
+#[test]
 fn guard_shoots_class_d() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let paths = [
