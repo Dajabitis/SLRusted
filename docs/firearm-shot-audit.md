@@ -55,6 +55,9 @@ reloader job for this rejection.
 - The original's `ItemPrimaryAction` blocker and all other busy modules need a complete parity
   audit; ownership, current item, and selected existing effect checks do not establish that
   every original blocker is covered.
+- Rust clears queued automatic shots on holster and equip. The checked original action module
+  does not clear its queue in its holster callback. The lifetime of pending requests across
+  switching, dropping and ownership transfer needs an end-to-end check before changing it.
 - Extracted-data tests exercise automatic weapons, revolver, shotgun, disruptor and SCP-127;
   they do not replace client QA for all attachments, rapid inputs, cancellation, weapon switch,
   drop/pickup, reconnect and late join. The opt-in shot trace currently covers the automatic
