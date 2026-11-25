@@ -149,6 +149,8 @@ Set `SLRUSTED_SHOT_TRACE=1` to log rejected automatic-action shots with the reas
 module IDs, magazine and chamber state, animation and ADS state, and last-shot time. `command_id`
 is a server-generated sequence per weapon instance, not a field from the client protocol. The
 diagnostic is disabled by default and does not record authentication data or shot positions.
+See [the shot rejection audit](docs/firearm-shot-audit.md) for the confirmed fixes and remaining
+client and protocol checks.
 Firearms are now split into archetypes (Automatic, Revolver, Shotgun, Particle Disruptor and
 SCP-127) over the shared attachment, inaccuracy and audio-penalty modules, with templates and
 state read from the extracted item data; a weapon's weight is its template `BaseWeight` plus the
