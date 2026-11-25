@@ -1609,6 +1609,7 @@ mod tests {
                     length: 3.0,
                     loop_clip: false,
                 }),
+                reload_selector: None,
                 unload: Some(Sequence {
                     events: vec![ev(0.5, Op::RemoveMagazine), ev(1.0, Op::UnloadChambered)],
                     length: 2.0,

@@ -377,6 +377,78 @@ fn logicer_unload_waits_for_the_extracted_magazine_removal_event() {
 }
 
 #[test]
+fn e11_extended_magazine_uses_its_own_reload_animation() {
+    // AttachmentSlot.Ammunition and AnimatorReloaderModuleBase.ReloaderMessageHeader.Reload.
+    const AMMUNITION_SLOT: i64 = 4;
+    const RELOAD: u8 = 0;
+    struct Reserve(u16);
+    impl AmmoBank for Reserve {
+        fn ammo(&self, ammo: i32) -> u16 {
+            if ammo == item::AMMO_556 { self.0 } else { 0 }
+        }
+        fn add_ammo(&mut self, ammo: i32, delta: i32) {
+            if ammo == item::AMMO_556 {
+                self.0 = (i32::from(self.0) + delta).clamp(0, i32::from(u16::MAX)) as u16;
+            }
+        }
+    }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
+    if !path.exists() {
+        eprintln!("skipped: extracted items.json missing");
+        return;
+    }
+    let templates = FirearmTemplates::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let template = templates
+        .get(item::GUN_E11SR)
+        .expect("regenerate items.json: E-11-SR template missing");
+    let extended = template
+        .attachment_table
+        .attachments
+        .iter()
+        .enumerate()
+        .filter(|(_, attachment)| attachment.slot == AMMUNITION_SLOT)
+        .nth(1)
+        .expect("regenerate items.json: E-11-SR extended magazine missing")
+        .0;
+    let preference = 1u32 << extended;
+    let reloader = template.reloader_sync_id();
+    let mut firearms = Firearms::new(templates);
+    let mut reserve = Reserve(100);
+    let serial = 44;
+    firearms.on_added(
+        serial,
+        item::GUN_E11SR,
+        AddReason::AdminCommand,
+        preference,
+        &mut reserve,
+    );
+    assert_ne!(firearms.get(serial).unwrap().code & preference, 0);
+    firearms.on_equipped(serial, 0.0);
+    firearms.update(serial, &mut reserve, 3.0);
+    assert_eq!(firearms.get(serial).unwrap().chambered(), 1);
+    let before = firearms.get(serial).unwrap().magazine_ammo();
+    firearms
+        .on_command(serial, &[reloader, RELOAD], &mut reserve, 4.0)
+        .unwrap();
+    firearms.update(serial, &mut reserve, 6.5);
+    assert_eq!(
+        firearms.get(serial).unwrap().magazine_ammo(),
+        before,
+        "the extended magazine is filled at its own animation event"
+    );
+    firearms.update(serial, &mut reserve, 7.1);
+    assert_eq!(firearms.get(serial).unwrap().magazine_ammo(), before + 1);
+    assert_eq!(reserve.0, 99);
+    firearms.update(serial, &mut reserve, 7.5);
+    assert!(
+        firearms.get(serial).unwrap().busy(),
+        "the extended-magazine reload is still active at 3.5 seconds"
+    );
+    firearms.update(serial, &mut reserve, 8.5);
+    assert!(!firearms.get(serial).unwrap().busy());
+}
+
+#[test]
 fn guard_shoots_class_d() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let paths = [

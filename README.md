@@ -142,6 +142,9 @@ stopping the existing reload on the client. This sequence still needs verificati
 client.
 Logicer unloading follows its extracted magazine-removal event even though its animation has no
 separate chamber-unload event; client verification remains pending.
+Magazine-dependent reloads with a direct, terminal controller transition use the selected
+attachment's animation and events (including the E-11-SR extended magazine). More complex
+transition paths still use the existing approximation and need client verification.
 Set `SLRUSTED_SHOT_TRACE=1` to log rejected automatic-action shots with the reason, serial,
 module IDs, magazine and chamber state, animation and ADS state, and last-shot time. `command_id`
 is a server-generated sequence per weapon instance, not a field from the client protocol. The

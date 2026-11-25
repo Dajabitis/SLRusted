@@ -14,7 +14,7 @@ use crate::motor::MobilityModifiers;
 
 use super::animator::{
     AnimationRates, DrawAnimation, DrawInputs, DrawPlayback, Job, JobKind, Op, RateParameter,
-    Sequence,
+    Sequence, terminal_magazine_reload_sequence,
 };
 use super::attachments::{AttachmentTable, param};
 use super::audio_penalty;
@@ -64,6 +64,7 @@ pub struct Template {
     pub inaccuracy: f32,
     pub(crate) reload_tactical: Option<Sequence>,
     pub(crate) reload_empty: Option<Sequence>,
+    pub(crate) reload_selector: Option<RawFirearm>,
     pub(crate) unload: Option<Sequence>,
     pub(crate) load: Option<Sequence>,
     pub(crate) load_chamber: Option<Sequence>,
@@ -169,6 +170,23 @@ impl Template {
             inaccuracy: float(field(h, "BaseBulletInaccuracy")).unwrap_or(0.0),
             reload_empty: find(&|s| s.has(remove) && s.has(insert) && s.has(cycle)),
             reload_tactical: find(&|s| s.has(remove) && s.has(insert) && !s.has(cycle)),
+            reload_selector: raw.animator.as_ref().and_then(|animator| {
+                animator
+                    .layers
+                    .iter()
+                    .any(|layer| {
+                        layer.any_state_transitions.iter().any(|tr| {
+                            tr.conditions.iter().any(|c| c.param == "Reload")
+                                && tr.conditions.iter().any(|c| c.param == "AmmunitionId")
+                        })
+                    })
+                    .then(|| RawFirearm {
+                        events: raw.events.clone(),
+                        affected_layers: raw.affected_layers,
+                        animator: Some(animator.clone()),
+                        ..RawFirearm::default()
+                    })
+            }),
             // Open-bolt firearms can unload without an UnloadChambered event.
             unload: find(&|s| {
                 s.has(remove) && !s.has(insert) && (s.has(unload_chambered) || s.has(stop))
@@ -625,8 +643,27 @@ impl State {
             let speed = table
                 .value_for_owner(code, param::RELOAD_SPEED_MULTIPLIER, ctx)
                 .max(0.05);
+            let selected_reload = if reload && self.magazine_inserted() {
+                let inputs = DrawInputs {
+                    table,
+                    code,
+                    chambered: self.chambered,
+                    magazine: self.magazine_ammo(),
+                    cocked: self.cocked,
+                };
+                tmpl.reload_selector.as_ref().and_then(|raw| {
+                    terminal_magazine_reload_sequence(raw, &|name| match name {
+                        "IsMagInserted" => Some(1.0),
+                        _ => inputs.parameter(name),
+                    })
+                })
+            } else {
+                None
+            };
             let (sequence, chamber_after) = if !reload {
                 (tmpl.unload.clone(), false)
+            } else if let Some(sequence) = selected_reload {
+                (Some(sequence), false)
             } else if !self.magazine_inserted() {
                 match &tmpl.load_chamber {
                     Some(seq) if self.chambered == 0 => (Some(seq.clone()), false),
