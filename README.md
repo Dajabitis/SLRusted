@@ -499,7 +499,7 @@ Remote Admin commands: `ban`, `offlineban` (`oban`), `unban`, `mute`, `unmute`, 
 `open`, `close`, `lock`, `unlock`, `doorslist`, `doortp`, `spawntoy`, `destroytoy`,
 `sssimplementationexample` (`sssexample`),
 `addcandy` (`candy`, `trickortreat`),
-`wave spawn`, `help`, `players`, `perm`, `hidetag`, `showtag`, `globaltag`, `nextround`,
+`wave list`, `wave forcepause` (`pauseforce`), `wave spawn`, `help`, `players`, `perm`, `hidetag`, `showtag`, `globaltag`, `nextround`,
 `restartnextround`, `stopnextround` (with a redirect port), `softrestart`, `quit`, `uptime`,
 `tps`, `buildinfo`, `config reload`, `srvcfg`, `contact`, `echo`, `noop`, `hello`,
 `addexperience` (`addexp`, `add079exp`, `addxp`), `setexperience` (`setexp`, `set079exp`, `setxp`, `exp`). Server
@@ -549,7 +549,7 @@ cancelled in `deal_damage` (with `prevent_all` and the protected shooter rule).
 Not yet: dummies, `visualizecolliders` (the original creates networked primitive toys for room
 box colliders), `audiopooldebug` (Unity audio-pool diagnostics), `externallookup` (Central Server),
 `stripdown` (reflection over live Unity objects), the `subscribe`/`unsubscribe` commands,
-immediate forced wave spawns and the `wave list/set/forcepause/debug` subcommands, global
+immediate forced wave spawns and the `wave set/debug` subcommands, global
 badges and bans (the badge token parser and the Central Server
 audit are in `sl-auth` and [docs/central-server-gaps.md](docs/central-server-gaps.md)), and
 public server-list registration (blocked on Northwood's agreement). Effect, door and wave

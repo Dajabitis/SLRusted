@@ -3716,6 +3716,27 @@ impl Session {
         self.summary.as_ref().is_none_or(|s| s.end.playing()) && self.waves.request(wave)
     }
 
+    /// `WaveTimer.IsForcefullyPaused`, including the immediate authenticated-client update.
+    pub fn set_wave_force_paused(
+        &mut self,
+        wave: Wave,
+        paused: bool,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        self.waves.set_force_paused(wave, paused);
+        let packet = self.waves.force_pause_packet(wave);
+        for &conn in &self.order {
+            if conn != HOST_CONNECTION && server.is_ready(conn) {
+                server.send_packed(conn, &packet, RELIABLE, now);
+            }
+        }
+    }
+
+    pub fn wave_force_paused(&self, wave: Wave) -> bool {
+        self.waves.force_paused(wave)
+    }
+
     fn send_wave_state(
         &self,
         conn: ConnectionId,

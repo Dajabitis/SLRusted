@@ -27,6 +27,7 @@ const EXTRA_TOKENS: u8 = 2;
 const MILESTONES: [f32; 4] = [40.0, 80.0, 150.0, 200.0];
 
 // Respawning.UpdateMessageFlags.
+pub const UPDATE_NONE: u8 = 0;
 const TIMER: u8 = 1;
 const PAUSE: u8 = 2;
 const TRIGGER: u8 = 4;
@@ -199,6 +200,7 @@ struct Clock {
     tokens: i32,
     influence: f32,
     milestone: usize,
+    force_paused: bool,
 }
 
 impl Default for Clock {
@@ -209,6 +211,7 @@ impl Default for Clock {
             tokens: INITIAL_TOKENS,
             influence: 0.0,
             milestone: 0,
+            force_paused: false,
         }
     }
 }
@@ -300,6 +303,24 @@ impl Waves {
             .then_some(self.clocks[wave as usize].tokens)
     }
 
+    /// `WaveTimer.IsForcefullyPaused`.
+    pub fn force_paused(&self, wave: Wave) -> bool {
+        self.clocks[wave as usize].force_paused
+    }
+
+    pub fn set_force_paused(&mut self, wave: Wave, paused: bool) {
+        self.clocks[wave as usize].force_paused = paused;
+    }
+
+    /// `WaveUpdateMessage` with `UpdateMessageFlags.None` carries the force-pause flag.
+    pub fn force_pause_packet(&self, wave: Wave) -> Vec<u8> {
+        let mut w = NetworkWriter::new();
+        w.write_i32(wave as i32)
+            .write_u8(UPDATE_NONE)
+            .write_bool(self.force_paused(wave));
+        pack(message_id(WAVE_UPDATE), w.as_bytes())
+    }
+
     /// `WaveManager.OnWarheadDetonate`: all four timers reset to 210 seconds.
     pub fn on_warhead_detonated(&mut self) {
         for clock in &mut self.clocks {
@@ -330,6 +351,9 @@ impl Waves {
             _ => 0.0,
         };
         for clock in &mut self.clocks {
+            if clock.force_paused {
+                continue;
+            }
             let paused = if clock.tokens <= 0 {
                 dt
             } else {
@@ -362,10 +386,12 @@ impl Waves {
                         _ => 0.0,
                     };
                     let clock = &mut self.clocks[counter];
-                    let until_threshold =
-                        (clock.interval - clock.elapsed - COUNTDOWN_PAUSE_THRESHOLD).max(0.0);
-                    clock.elapsed += pause_after_unlock.min(until_threshold)
-                        + (unlocked_dt - pause_after_unlock);
+                    if !clock.force_paused {
+                        let until_threshold =
+                            (clock.interval - clock.elapsed - COUNTDOWN_PAUSE_THRESHOLD).max(0.0);
+                        clock.elapsed += pause_after_unlock.min(until_threshold)
+                            + (unlocked_dt - pause_after_unlock);
+                    }
                     self.dirty = true;
                 }
             }
@@ -451,7 +477,9 @@ impl Waves {
         }
         let wave = wave.primary();
         let clock = &mut self.clocks[wave as usize];
-        clock.elapsed += seconds;
+        if !clock.force_paused {
+            clock.elapsed += seconds;
+        }
         clock.influence += influence;
         while self.extra_tokens > 0
             && MILESTONES
@@ -500,7 +528,7 @@ impl Waves {
                     influence,
                     threshold,
                     time_left: (clock.interval - clock.elapsed).max(0.0) as f32,
-                    paused: false,
+                    paused: clock.force_paused,
                 }
             })
             .collect()
@@ -539,7 +567,7 @@ impl Waves {
         if flags & PAUSE != 0 {
             w.write_f32(pause as f32);
         }
-        w.write_bool(false); // Timer.IsForcefullyPaused
+        w.write_bool(clock.force_paused);
         let timer = pack(message_id(WAVE_UPDATE), w.as_bytes());
         let mut w = NetworkWriter::new();
         w.write_u8(wave.faction_id())
@@ -551,6 +579,33 @@ impl Waves {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forced_pause_stops_the_selected_timer_and_syncs_its_state() {
+        let mut waves = Waves::default();
+        waves.begin(0.0);
+        waves.advance(10.0, false);
+        waves.set_force_paused(Wave::Ntf, true);
+        waves.advance(40.0, false);
+        waves.reward(Wave::Ntf, 10.0, 7.0);
+        assert_eq!(waves.clocks[Wave::Ntf as usize].elapsed, 10.0);
+        assert_eq!(waves.clocks[Wave::Ntf as usize].influence, 7.0);
+        assert_eq!(waves.clocks[Wave::Chaos as usize].elapsed, 40.0);
+        assert!(waves.ra_status()[Wave::Ntf as usize].paused);
+
+        let packet = waves.force_pause_packet(Wave::Ntf);
+        let (id, payload) = mirror_proto::unpack(&packet).unwrap();
+        assert_eq!(id, message_id(WAVE_UPDATE));
+        let mut reader = mirror_proto::NetworkReader::new(payload);
+        assert_eq!(reader.read_i32().unwrap(), Wave::Ntf as i32);
+        assert_eq!(reader.read_u8().unwrap(), UPDATE_NONE);
+        assert!(reader.read_bool().unwrap());
+
+        waves.set_force_paused(Wave::Ntf, false);
+        waves.advance(45.0, false);
+        assert_eq!(waves.clocks[Wave::Ntf as usize].elapsed, 15.0);
+        assert!(!waves.ra_status()[Wave::Ntf as usize].paused);
+    }
 
     #[test]
     fn warhead_resets_every_timer_without_spending_tokens_or_influence() {

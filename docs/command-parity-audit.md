@@ -17,7 +17,7 @@ side effects, message formats and per-interface acceptance still require a compl
 | `externallookup` | Uses the real Central Server. | Not implemented; additional Central Server calls require the agreement described in [the Central Server audit](central-server-gaps.md). |
 | `stripdown` | Inspects live Unity objects and components. | Not implemented; no equivalent Unity runtime exists here. |
 | `dummies` | Uses real networked player entities and a dummy connection. | Not implemented; no stand-in is advertised as compatible. |
-| `wave` | Its children are `debug` (`get`, `gt`, `g`), `forcepause` (`pauseforce`), `list` (`lst`, `ls`, `l`), `set` (`st`, `s`) and `spawn` (`sp`, `fs`, `force`). Each checks `RespawnEvents`. | Only `spawn` is registered, and its immediate force option is not implemented. |
+| `wave` | Its children are `debug` (`get`, `gt`, `g`), `forcepause` (`pauseforce`), `list` (`lst`, `ls`, `l`), `set` (`st`, `s`) and `spawn` (`sp`, `fs`, `force`). Each checks `RespawnEvents`. | `list`, `forcepause` and `spawn` are registered. `forcepause` changes and synchronizes the timer; `set`, `debug` and immediate force spawn remain unimplemented. |
 | Facility commands | Parent and nested commands depend on game state and permissions. | Existing handlers need a complete original-code and integration review. |
 
 The Query feed regression is covered by the bounded-queue unit test and a real-binary test

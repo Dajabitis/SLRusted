@@ -121,7 +121,7 @@ Permission names are `PlayerPermissions` flags (`sl_admin::permissions::perm`). 
 | 75 | RconCommand | remoteconsole | remoteconsole, rcon, sudo | ServerConsoleCommands | RA | Ported (`!` central commands refused) |
 | 76 | ReleaseCommand | release | free | PlayersManagement | RA | Added |
 | 77 | ReloadConfigCommand | reloadconfig | rc | ServerConfigs | RA | Ported |
-| 78 | WaveCommand | wave | wv | RespawnEvents | RA | Partial (`spawn` without immediate force); list/set/forcepause/debug are not registered |
+| 78 | WaveCommand | wave | wv | RespawnEvents | RA | Partial (`list`, `forcepause`, `spawn` without immediate force); `set`/`debug` are not registered |
 | 79 | RoomTPCommand | roomtp | rtp, ridtp | PlayersManagement, in-game | RA | Ported |
 | 80 | RoundLockCommand | roundlock | rl, rlock | RoundEvents | RA | Ported |
 | 81 | RoundTimeCommand | roundtime | rtime, rt | none | RA | Ported |

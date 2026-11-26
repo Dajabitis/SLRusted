@@ -151,6 +151,66 @@ impl Fixture {
 }
 
 #[test]
+fn wave_list_and_forcepause_use_dispatcher_permissions_and_sync() {
+    let Some(mut f) = fixture() else { return };
+    for command in ["wave list", "wave forcepause ntf"] {
+        let response = f.run(&Sender::Player(2), command, 1.0).unwrap();
+        assert!(response.contains("RespawnEvents"), "{response}");
+    }
+    f.roles.get_mut(1).unwrap().permissions |= perm::RESPAWN_EVENTS;
+    assert_eq!(
+        f.run(&Sender::Player(1), "wv ls", 1.0).unwrap(),
+        "These are all the existing waves:\n- NtfSpawnWave\n- ChaosSpawnWave\n- NtfMiniWave\n- ChaosMiniWave"
+    );
+    assert_eq!(
+        f.run(&Sender::Console, "wave unknown", 1.0).unwrap(),
+        "Unknown subcommand.\nUsage: wave [set/get/list/spawn] [<wave>] [[type] [value]] ."
+    );
+    assert_eq!(
+        f.run(&Sender::Console, "wave forcepause unknown", 1.0)
+            .unwrap(),
+        "Specified wave not found"
+    );
+    assert_eq!(
+        f.run(&Sender::Console, "wave forcepause ntf maybe", 1.0)
+            .unwrap(),
+        "Unable to parse boolean value of the pause status"
+    );
+
+    f.server.flush(1.0);
+    while f.server.poll_transmit().is_some() {}
+    assert_eq!(
+        f.run(&Sender::Player(1), "wave pauseforce mtf true", 1.1)
+            .unwrap(),
+        "Wave NtfSpawnWave timer is now paused."
+    );
+    assert!(f.session.wave_force_paused(sl_game::respawn::Wave::Ntf));
+    f.server.flush(1.1);
+    let mut receivers = Vec::new();
+    while let Some(tx) = f.server.poll_transmit() {
+        for message in mirror_proto::unbatch(&tx.data).unwrap().1 {
+            let (id, payload) = mirror_proto::unpack(message).unwrap();
+            if id == mirror_proto::message_id(sl_game::respawn::WAVE_UPDATE) {
+                let mut reader = mirror_proto::NetworkReader::new(payload);
+                if reader.read_i32().unwrap() == sl_game::respawn::Wave::Ntf as i32
+                    && reader.read_u8().unwrap() == sl_game::respawn::UPDATE_NONE
+                    && reader.read_bool().unwrap()
+                {
+                    receivers.push(tx.conn);
+                }
+            }
+        }
+    }
+    receivers.sort_unstable();
+    assert_eq!(receivers, [1, 2]);
+    assert_eq!(
+        f.run(&Sender::Console, "wave forcepause ntf", 2.0).unwrap(),
+        "Wave NtfSpawnWave timer is no longer paused."
+    );
+    assert!(!f.session.wave_force_paused(sl_game::respawn::Wave::Ntf));
+}
+
+#[test]
 fn setconfig_needs_the_server_configs_permission() {
     let Some(mut f) = fixture() else { return };
     let response = f

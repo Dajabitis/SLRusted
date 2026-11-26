@@ -3,10 +3,10 @@
 //! `DecontaminationCommand`, broadcasts, CASSIE (`CassieCommand` and friends, queued through
 //! `cassie::Queue`), doors (`BaseDoorCommand` and its children incl. `DestroyDoorCommand` and
 //! `RepairDoorCommand`, `DoorsListCommand`, `DoorTPCommand`), the elevators (`ElevatorCommand`
-//! and its children) and waves (`WaveCommand spawn`).
+//! and its children) and waves (`WaveCommand` list, forcepause and spawn).
 //!
 //! Not ported yet: `LockdownCommand`, `CleanupCommand`, and the other `wave` subcommands
-//! (`list`, `set`, `pause`, `debug`).
+//! (`set`, `debug`).
 
 use sl_admin::logs::{LogType, Module};
 use sl_admin::permissions::perm;
@@ -14,7 +14,7 @@ use sl_net::server::RELIABLE;
 
 use super::{Entry, affected};
 use crate::admin::command::{CommandDef, Outcome, Registry};
-use crate::admin::text::{format_arguments, format_float_fixed, parse_float};
+use crate::admin::text::{format_arguments, format_float_fixed, parse_bool, parse_float};
 use crate::admin::{Ctx, Sender, broadcast, targets};
 use crate::decontamination::Status;
 use crate::doors::{DoorInfo, lock};
@@ -2427,6 +2427,18 @@ fn door_tp(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
 
 fn wave_subcommands() -> Registry {
     Registry::of([
+        CommandDef::new(
+            "forcepause",
+            "Pauses the wave's timer by force. Preventing it from counting down.",
+            wave_force_pause,
+        )
+        .aliases(&["pauseforce"]),
+        CommandDef::new(
+            "list",
+            "Prints all the currently existing waves.",
+            wave_list,
+        )
+        .aliases(&["lst", "ls", "l"]),
         CommandDef::new("spawn", "Sets the value of the specified flag.", wave_spawn)
             .aliases(&["sp", "fs", "force"]),
     ])
@@ -2444,35 +2456,83 @@ fn wave(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
 }
 
 /// `TargetWaveCommandBase.TranslateWaveName` + the `WaveManager.Waves` class names.
+const WAVES: [(Wave, &str, &[&str]); 4] = [
+    (
+        Wave::Ntf,
+        "NtfSpawnWave",
+        &["NTF", "MTF", "MobileTaskForces", "NineTailedFox"],
+    ),
+    (
+        Wave::Chaos,
+        "ChaosSpawnWave",
+        &["CI", "Chaos", "ChaosInsurgency"],
+    ),
+    (
+        Wave::NtfMini,
+        "NtfMiniWave",
+        &["NTFMini", "MTFMini", "MiniMTF", "MiniNTF"],
+    ),
+    (
+        Wave::ChaosMini,
+        "ChaosMiniWave",
+        &["ChaosMini", "CIMini", "MiniCI", "MiniChaos"],
+    ),
+];
+
 fn parse_wave(text: &str) -> Option<(Wave, &'static str)> {
-    const WAVES: [(Wave, &str, &[&str]); 4] = [
-        (
-            Wave::Ntf,
-            "NtfSpawnWave",
-            &["NTF", "MTF", "MobileTaskForces", "NineTailedFox"],
-        ),
-        (
-            Wave::Chaos,
-            "ChaosSpawnWave",
-            &["CI", "Chaos", "ChaosInsurgency"],
-        ),
-        (
-            Wave::NtfMini,
-            "NtfMiniWave",
-            &["NTFMini", "MTFMini", "MiniMTF", "MiniNTF"],
-        ),
-        (
-            Wave::ChaosMini,
-            "ChaosMiniWave",
-            &["ChaosMini", "CIMini", "MiniCI", "MiniChaos"],
-        ),
-    ];
     WAVES
         .iter()
         .find(|(_, class, aliases)| {
             class.eq_ignore_ascii_case(text) || aliases.iter().any(|a| a.eq_ignore_ascii_case(text))
         })
         .map(|(w, class, _)| (*w, *class))
+}
+
+/// `WaveListCommand`.
+fn wave_list(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::RESPAWN_EVENTS) {
+        return (false, e);
+    }
+    let mut response = "These are all the existing waves:".to_owned();
+    for (_, class, _) in WAVES {
+        response.push_str("\n- ");
+        response.push_str(class);
+    }
+    (true, response)
+}
+
+/// `WaveForcePauseCommand`.
+fn wave_force_pause(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::RESPAWN_EVENTS) {
+        return (false, e);
+    }
+    let Some((wave, class)) = args.first().and_then(|name| parse_wave(name)) else {
+        return (false, "Specified wave not found".to_owned());
+    };
+    let paused = if let Some(value) = args.get(1) {
+        let Some(parsed) = parse_bool(value) else {
+            return (
+                false,
+                "Unable to parse boolean value of the pause status".to_owned(),
+            );
+        };
+        parsed
+    } else {
+        !ctx.session.wave_force_paused(wave)
+    };
+    ctx.session
+        .set_wave_force_paused(wave, paused, ctx.server, ctx.now);
+    let status = if paused {
+        "now paused"
+    } else {
+        "no longer paused"
+    };
+    let text = format!(
+        "{} set {class}'s wave timer to {status}.",
+        ctx.log_name(sender)
+    );
+    game_changing(ctx, &text);
+    (true, format!("Wave {class} timer is {status}."))
 }
 
 fn wave_syntax(context: &str) -> String {
