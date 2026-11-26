@@ -1014,7 +1014,7 @@ fn config_path(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     (true, format!("Configuration file path: <i>{path}</i>"))
 }
 
-/// `ValueCommand`: a raw key of the gameplay config. The query password is never shown.
+/// `ValueCommand`: report selected effective settings or a raw game-config value.
 fn config_value(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     if let Err(e) = ctx.check_permission(sender, perm::SERVER_CONFIGS) {
         return (false, e);
@@ -1022,12 +1022,20 @@ fn config_value(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     let Some(key) = args.first() else {
         return (false, "Please specify the config key!".to_owned());
     };
-    if key.eq_ignore_ascii_case("query_administrator_password")
-        || key.eq_ignore_ascii_case("administrator_query_password")
+    let key_lower = key.to_ascii_lowercase();
+    if ["password", "secret", "token", "private_key", "master_key"]
+        .iter()
+        .any(|part| key_lower.contains(part))
     {
         return (
             false,
             "You can't read value of this config key for security reasons.".to_owned(),
+        );
+    }
+    if let Some(value) = ctx.info.effective_gameplay.get(*key) {
+        return (
+            true,
+            format!("The effective value of <i>'{key}'</i> is: {value}"),
         );
     }
     match ctx
@@ -1036,7 +1044,12 @@ fn config_value(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         .as_ref()
         .and_then(|c| c.try_get_string(key))
     {
-        Some(value) => (true, format!("The value of <i>'{key}'</i> is: {value}")),
+        Some(value) => (
+            true,
+            format!(
+                "The game config value of <i>'{key}'</i> is: {value} (TOML or command-line settings may override it)"
+            ),
+        ),
         None => (
             false,
             format!("Key <i>'{key}'</i> is not present in the config!"),

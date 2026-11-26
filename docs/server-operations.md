@@ -35,6 +35,12 @@ Keys SLRusted has not ported are parsed and reported once per load
 and values a typed getter cannot parse fall back to the default and are reported. Nothing is
 silently accepted. `enable_crypto_debug` is refused outright.
 
+Startup and reload report the effective server name, player-list title, slots, tickrate,
+friendly fire, lobby wait, round-restart wait and map seed, with their source and any ignored
+game-config value. `config value` reports these effective values; other keys show the raw game
+file value with a precedence warning. Names suggesting credentials are refused by that command.
+The configured map seed applies when the next map is generated, not to the current map.
+
 The app folder is selected by `-appdatapath`, then an explicit TOML `admin.app_folder`, then
 `hoster_policy.txt` (`gamedir_for_configs: true` selects the local `AppData` folder), then the
 default. The policy is searched in the working directory first and the default app folder

@@ -233,6 +233,264 @@ fn data_present() -> Option<PathBuf> {
         .then_some(data)
 }
 
+/// Exercise the real binary with an isolated Roaming folder and a first-start TOML.
+#[cfg(windows)]
+#[test]
+fn roaming_config_drives_live_server_and_remote_admin() {
+    let Some(data) = data_present() else {
+        eprintln!("skipped: extracted data missing");
+        return;
+    };
+    let data = std::fs::canonicalize(data).unwrap();
+    let port = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let query_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let root = std::env::temp_dir().join(format!("slrusted-roaming-{}-{port}", std::process::id()));
+    let roaming = root.join("roaming");
+    let config_dir = roaming
+        .join("SCP Secret Laboratory")
+        .join("config")
+        .join(port.to_string());
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let gameplay = config_dir.join("config_gameplay.txt");
+    let remote_admin = config_dir.join("config_remoteadmin.txt");
+    let query_settings = format!(
+        "enable_query: true\nquery_port_shift: {}\nquery_administrator_password: isolated-test-password\nquery_bind_ip1: 127.0.0.1\nquery_bind_ip2: default\n",
+        i32::from(query_port) - i32::from(port)
+    );
+    let game_text = format!(
+        "server_name: Roaming Test\nmax_players: 31\nfriendly_fire: true\nserver_tickrate: 41\nlobby_waiting_time: 17\nauto_round_restart_time: 12\nmap_seed: 12345\n{query_settings}"
+    );
+    // UTF-8 BOM, CRLF and a comment are all handled by the game's file reader.
+    std::fs::write(
+        &gameplay,
+        format!(
+            "\u{feff}# isolated config\r\n{}",
+            game_text.replace('\n', "\r\n")
+        ),
+    )
+    .unwrap();
+    let ra_text = sl_admin::permissions::DEFAULT_REMOTE_ADMIN_CONFIG
+        .replace("Members:\n", "Members:\n - 1@steam: owner\n");
+    std::fs::write(&remote_admin, &ra_text).unwrap();
+
+    let child = Command::new(env!("CARGO_BIN_EXE_slrusted"))
+        .current_dir(&root)
+        .env("APPDATA", &roaming)
+        .args([
+            "--bind",
+            "127.0.0.1",
+            "--offline",
+            "--port",
+            &port.to_string(),
+            "--data",
+        ])
+        .arg(&data)
+        .stdout(Stdio::null())
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut server = Server(child);
+    let query_addr = ([127, 0, 0, 1], query_port).into();
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let mut query = None;
+    while query.is_none() && Instant::now() < deadline {
+        query = QueryClient::connect(query_addr, "isolated-test-password").ok();
+        if query.is_none() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    let mut query = query.expect("the server started with the Roaming gameplay config");
+    query.send_command("/srvcfg").unwrap();
+    let response = query.wait_reply("Extended server configuration:").unwrap();
+    assert!(response.contains("Server name: Roaming Test"), "{response}");
+    assert!(response.contains("Server max players: 31"), "{response}");
+    assert!(response.contains("Friendly fire: True"), "{response}");
+    assert!(response.contains("Map seed: 12345"), "{response}");
+    query.send_command("/config value server_tickrate").unwrap();
+    let response = query.wait_reply("effective value").unwrap();
+    assert!(
+        response.contains("41") && response.contains("config_gameplay.txt"),
+        "{response}"
+    );
+    query.send_command("/pm users").unwrap();
+    assert!(
+        query
+            .wait_reply("Players with assigned groups:")
+            .unwrap()
+            .contains("1@steam - owner")
+    );
+    query.send_command("/pm group info owner").unwrap();
+    let before_permissions = query.wait_reply("Details of group owner").unwrap();
+    assert!(
+        before_permissions.contains("Permissions:"),
+        "{before_permissions}"
+    );
+
+    // A TOML section keeps the documented priority and is reflected by the live server.
+    std::fs::write(root.join("slrusted.toml"), "[network]\nslots = 13\n").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        query.send_command("/srvcfg").unwrap();
+        let response = query.wait_reply("Extended server configuration:").unwrap();
+        if response.contains("Server max players: 13") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "TOML override was not applied: {response}"
+        );
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    query.send_command("/config value max_players").unwrap();
+    let response = query.wait_reply("effective value").unwrap();
+    assert!(
+        response.contains("13") && response.contains("ignored") && response.contains("[network]"),
+        "{response}"
+    );
+
+    // Manual reload restores game precedence and refreshes Remote Admin membership.
+    std::fs::write(root.join("slrusted.toml"), "# use the game config\n").unwrap();
+    std::fs::write(
+        &gameplay,
+        game_text
+            .replace("max_players: 31", "max_players: 22")
+            .replace("friendly_fire: true", "friendly_fire: false"),
+    )
+    .unwrap();
+    std::fs::write(
+        &remote_admin,
+        ra_text.replace("1@steam: owner", "1@steam: moderator"),
+    )
+    .unwrap();
+    query.send_command("/config reload").unwrap();
+    query
+        .wait_reply("Configuration file successfully reloaded")
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        query.send_command("/srvcfg").unwrap();
+        let response = query.wait_reply("Extended server configuration:").unwrap();
+        if response.contains("Server max players: 22") && response.contains("Friendly fire: False")
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "game config reload was not applied: {response}"
+        );
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    query.send_command("/pm users").unwrap();
+    assert!(
+        query
+            .wait_reply("Players with assigned groups:")
+            .unwrap()
+            .contains("1@steam - moderator")
+    );
+    query.send_command("/pm group info owner").unwrap();
+    assert_eq!(
+        query.wait_reply("Details of group owner").unwrap(),
+        before_permissions
+    );
+    query
+        .send_command("/config value query_administrator_password")
+        .unwrap();
+    assert!(query.wait_reply("security reasons").is_ok());
+
+    writeln!(server.0.stdin.as_mut().unwrap(), "quit").unwrap();
+    server.0.stdin.as_mut().unwrap().flush().unwrap();
+    assert!(server.0.wait().unwrap().success());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn configpath_and_cli_overrides_survive_reload() {
+    let Some(data) = data_present() else {
+        eprintln!("skipped: extracted data missing");
+        return;
+    };
+    let query_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let custom = std::env::temp_dir().join(format!(
+        "slrusted-configpath-{}-{query_port}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&custom).unwrap();
+    let ra = sl_admin::permissions::DEFAULT_REMOTE_ADMIN_CONFIG
+        .replace("Members:\n", "Members:\n - 2@steam: owner\n");
+    std::fs::write(custom.join("config_remoteadmin.txt"), ra).unwrap();
+    let extra = vec![
+        "-configpath".to_owned(),
+        custom.display().to_string(),
+        "--slots".to_owned(),
+        "19".to_owned(),
+    ];
+    let (mut server, toml, app, port) = start_with_args(&data, "", None, &extra);
+    let gameplay = custom.join("config_gameplay.txt");
+    std::fs::write(&gameplay, format!(
+        "server_name: Config Path Test\nmax_players: 29\nenable_query: true\nquery_port_shift: {}\nquery_administrator_password: isolated-path-password\nquery_bind_ip1: 127.0.0.1\nquery_bind_ip2: default\n",
+        i32::from(query_port) - i32::from(port)
+    )).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let mut query = None;
+    while query.is_none() && Instant::now() < deadline {
+        query = QueryClient::connect(
+            ([127, 0, 0, 1], query_port).into(),
+            "isolated-path-password",
+        )
+        .ok();
+        if query.is_none() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    let mut query = query.expect("query started from the configpath gameplay file");
+    query.send_command("/config path").unwrap();
+    let response = query.wait_reply("Configuration file path:").unwrap();
+    assert!(
+        response.contains(&custom.display().to_string()),
+        "{response}"
+    );
+    query.send_command("/pm users").unwrap();
+    assert!(
+        query
+            .wait_reply("Players with assigned groups:")
+            .unwrap()
+            .contains("2@steam - owner")
+    );
+    query.send_command("/config value max_players").unwrap();
+    let response = query.wait_reply("effective value").unwrap();
+    assert!(
+        response.contains("19") && response.contains("--slots") && response.contains("ignored"),
+        "{response}"
+    );
+    std::fs::write(&toml, "[network]\nslots = 25\n").unwrap();
+    query.send_command("/config reload").unwrap();
+    query
+        .wait_reply("Configuration file successfully reloaded")
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(1600));
+    query.send_command("/srvcfg").unwrap();
+    let response = query.wait_reply("Extended server configuration:").unwrap();
+    assert!(response.contains("Server max players: 19"), "{response}");
+    writeln!(server.0.stdin.as_mut().unwrap(), "quit").unwrap();
+    server.0.stdin.as_mut().unwrap().flush().unwrap();
+    assert!(server.0.wait().unwrap().success());
+    let _ = std::fs::remove_dir_all(custom);
+    let _ = std::fs::remove_dir_all(app);
+    let _ = std::fs::remove_file(toml);
+}
+
 /// The ServerConfigSynchronizer's ServerName as an EntityState delta reaches the client.
 fn wait_server_name(client: &mut UdpHost, net_id: u32, name: &str) -> bool {
     let deadline = Instant::now() + Duration::from_secs(10);

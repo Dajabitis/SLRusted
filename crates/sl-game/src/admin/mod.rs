@@ -118,6 +118,8 @@ pub struct ServerInfo {
     pub bans: BanSettings,
     /// The loaded `config_gameplay.txt` for `config value` (`None` without the file).
     pub gameplay_config: Option<std::sync::Arc<sl_admin::YamlConfig>>,
+    /// Effective values and their sources for the principal gameplay settings.
+    pub effective_gameplay: std::collections::HashMap<String, String>,
     /// `enable_query` and `query_port_shift` for `srvcfg`.
     pub query_enabled: bool,
     pub query_port_shift: i32,
@@ -187,6 +189,7 @@ impl Default for ServerInfo {
             redirect_port: 0,
             bans: BanSettings::default(),
             gameplay_config: None,
+            effective_gameplay: Default::default(),
             query_enabled: false,
             query_port_shift: 0,
             translations: None,

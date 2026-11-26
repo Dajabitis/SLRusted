@@ -560,6 +560,8 @@ name, slots, tickrate, friendly fire, stamina, waves, idle, warhead, inventory l
 permissions...) apply mid-round without regenerating the map or breaking sessions; bind
 address, port, online mode, data dir and app folder need a restart. `config reload` triggers
 the same path; `config path`/`config value` inspect it (the query password is never shown).
+The principal gameplay values report their effective source and conflicts in the startup/reload
+log and through `config value`; the configured map seed applies to the next map.
 
 The Query server (`enable_query: true` in the game config) runs the encrypted remote console
 on `query_bind_ip1`/`query_bind_ip2`, executes RA and console commands through the same

@@ -337,23 +337,30 @@ fn configure_app_folder(
 
 /// Logs what the game config sets that this server does not apply, and what it does not
 /// know. Never silent: a typo in a key or an unsupported setting is visible in the console.
-fn report_config_diagnostics(settings: &sl_config::gameplay::GameplaySettings) {
+fn report_config_diagnostics(
+    settings: &sl_config::gameplay::GameplaySettings,
+    path: Option<&std::path::Path>,
+) {
+    let file = path.map_or_else(
+        || "config_gameplay.txt".to_owned(),
+        |p| p.display().to_string(),
+    );
     for key in &settings.unknown {
         log_color(
-            format!("config_gameplay.txt: unknown key '{key}' (ignored)"),
+            format!("{file}: unknown key '{key}' (ignored)"),
             ConsoleColor::Yellow,
         );
     }
     for key in &settings.invalid {
         log_color(
-            format!("config_gameplay.txt: invalid value for '{key}', using the default"),
+            format!("{file}: invalid value for '{key}', using the default"),
             ConsoleColor::Yellow,
         );
     }
     if !settings.unsupported_used.is_empty() {
         log_color(
             format!(
-                "config_gameplay.txt: not ported yet, ignored: {}",
+                "{file}: not ported yet, ignored: {}",
                 settings.unsupported_used.join(", ")
             ),
             ConsoleColor::Yellow,
@@ -364,6 +371,106 @@ fn report_config_diagnostics(settings: &sl_config::gameplay::GameplaySettings) {
             "enable_crypto_debug is refused: this server never enables cryptography debug.",
             ConsoleColor::Yellow,
         );
+    }
+}
+
+/// Values safe to show in `config value` and startup/reload diagnostics. Passwords and
+/// arbitrary raw config values never enter this table.
+fn effective_gameplay_values(
+    settings: &sl_config::gameplay::GameplaySettings,
+    sections: &std::collections::HashSet<String>,
+    sources: &sl_config::reload::Sources,
+    overrides: &[(String, String)],
+) -> std::collections::HashMap<String, String> {
+    let c = &settings.config;
+    let yaml = load_gameplay_yaml(sources.gameplay.as_deref());
+    let entries = [
+        ("server_name", settings.server_name.clone(), None, None),
+        (
+            "player_list_title",
+            c.lobby.player_list_title.clone(),
+            Some("lobby"),
+            Some("--title"),
+        ),
+        (
+            "max_players",
+            c.network.slots.to_string(),
+            Some("network"),
+            Some("--slots"),
+        ),
+        (
+            "server_tickrate",
+            c.network.tickrate.to_string(),
+            Some("network"),
+            Some("--tickrate"),
+        ),
+        (
+            "friendly_fire",
+            c.gameplay.friendly_fire.to_string(),
+            Some("gameplay"),
+            None,
+        ),
+        (
+            "lobby_waiting_time",
+            c.lobby.waiting_time.to_string(),
+            Some("lobby"),
+            None,
+        ),
+        (
+            "auto_round_restart_time",
+            c.gameplay.auto_round_restart_time.to_string(),
+            Some("gameplay"),
+            None,
+        ),
+        (
+            "map_seed",
+            c.world.seed.to_string(),
+            Some("world"),
+            Some("--seed"),
+        ),
+    ];
+    entries
+        .into_iter()
+        .map(|(key, value, section, flag)| {
+            let raw = yaml.as_ref().and_then(|y| y.try_get_string(key));
+            let command = flag.filter(|f| overrides.iter().any(|(name, _)| name == f));
+            let toml = section.filter(|s| sections.contains(*s));
+            let invalid = settings.invalid.iter().any(|k| k == key);
+            let game_value = raw.is_some_and(|v| !v.eq_ignore_ascii_case("default"));
+            let source = if let Some(flag) = command {
+                format!("command line {flag}")
+            } else if let Some(section) = toml {
+                format!("{} [{section}]", sources.toml.display())
+            } else if key == "player_list_title" && !game_value {
+                "server_name fallback".to_owned()
+            } else if game_value && !invalid {
+                sources
+                    .gameplay
+                    .as_ref()
+                    .map_or_else(|| "game config".to_owned(), |p| p.display().to_string())
+            } else {
+                "game default".to_owned()
+            };
+            let ignored = if game_value && (command.is_some() || toml.is_some()) {
+                "; game config value ignored because the selected source has higher priority"
+            } else if invalid {
+                "; invalid game config value ignored"
+            } else {
+                ""
+            };
+            (
+                key.to_owned(),
+                format!("{value} (source: {source}{ignored})"),
+            )
+        })
+        .collect()
+}
+
+fn report_effective_gameplay(values: &std::collections::HashMap<String, String>) {
+    let mut entries: Vec<_> = values.iter().collect();
+    entries.sort_unstable_by_key(|(key, _)| *key);
+    for (key, value) in entries {
+        log(format!("config {key}: {value}"));
     }
 }
 
@@ -554,19 +661,13 @@ fn apply_config_reload(
     query_server: &mut Option<sl_console::QueryServer>,
     console: &Console,
     config_sources: &sl_config::reload::Sources,
+    cli_overrides: &[(String, String)],
     join_order: &[ConnectionId],
     schema: &Arc<Schema>,
     templates: &Templates,
     round_reloading: bool,
 ) {
     let change = sl_config::reload::classify(config, &candidate.settings.config);
-    if change.is_empty()
-        && candidate.settings.server_name == game_settings.settings.server_name
-        && candidate.settings.query == game_settings.settings.query
-        && candidate.sharing == *sharing
-    {
-        return;
-    }
     for name in &change.restart_required {
         log_color(
             format!("config reload: {name} changed; it applies after a server restart"),
@@ -694,6 +795,13 @@ fn apply_config_reload(
     server_info.contact_email = next.admin.contact_email.clone();
     server_info.config_seed = next.world.seed;
     server_info.gameplay_config = load_gameplay_yaml(config_sources.gameplay.as_deref());
+    server_info.effective_gameplay = effective_gameplay_values(
+        &candidate.settings,
+        &candidate.toml_sections,
+        config_sources,
+        cli_overrides,
+    );
+    report_effective_gameplay(&server_info.effective_gameplay);
     server_info.query_enabled = candidate.settings.query.enabled;
     server_info.query_port_shift = candidate.settings.query.port_shift;
     server_info.bans = admin::BanSettings {
@@ -1789,7 +1897,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         config_folder.as_deref(),
         validate_configs,
     )?;
-    report_config_diagnostics(&game_settings.settings);
+    report_config_diagnostics(&game_settings.settings, config_sources.gameplay.as_deref());
     let mut config = game_settings.settings.config.clone();
     // The command line wins over both files: re-apply the --flag overrides after the game
     // overlay (an empty TOML has no sections, so the overlay would otherwise reset them).
@@ -1805,6 +1913,20 @@ fn run() -> Result<(), Box<dyn Error>> {
         config.admin.app_folder = PathBuf::from(path);
     }
     game_settings.settings.config = config.clone();
+    let effective_gameplay = effective_gameplay_values(
+        &game_settings.settings,
+        &game_settings.toml_sections,
+        &config_sources,
+        &cli_overrides,
+    );
+    report_effective_gameplay(&effective_gameplay);
+    if !game_settings.toml_sections.is_empty() {
+        let mut sections: Vec<_> = game_settings.toml_sections.iter().collect();
+        sections.sort_unstable();
+        log(format!(
+            "TOML sections {sections:?} take priority over corresponding game config settings"
+        ));
+    }
     let sharing = game_settings.sharing.clone();
     let mut sharing = sharing;
     log(format!(
@@ -1990,6 +2112,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             ..Default::default()
         },
         gameplay_config: load_gameplay_yaml(config_sources.gameplay.as_deref()),
+        effective_gameplay,
         query_enabled: game_settings.settings.query.enabled,
         query_port_shift: game_settings.settings.query.port_shift,
         translations: load_translations(),
@@ -2187,7 +2310,10 @@ fn run() -> Result<(), Box<dyn Error>> {
                 validate_configs,
             ) {
                 Ok(mut candidate) => {
-                    report_config_diagnostics(&candidate.settings);
+                    report_config_diagnostics(
+                        &candidate.settings,
+                        config_sources.gameplay.as_deref(),
+                    );
                     let bad =
                         |flag: &str, e: &dyn std::fmt::Display| format!("{flag}: {e}\n{USAGE}");
                     for (flag, value) in &cli_overrides {
@@ -2233,6 +2359,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 &mut query_server,
                 &console,
                 &config_sources,
+                &cli_overrides,
                 &join_order,
                 &schema,
                 &templates,
