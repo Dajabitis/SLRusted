@@ -24,6 +24,8 @@ enum DummyActionKind {
     Holster,
     Drop(u16),
     Use(u16, bool),
+    CandyEat(u16, usize),
+    CandyDrop(u16, usize),
 }
 
 struct DummyAction {
@@ -142,6 +144,25 @@ impl Session {
                         });
                     }
                 }
+                // `Scp330Bag.PopulateDummyActions`: one eat and one drop action per candy,
+                // listed eat-first when the bag is equipped.
+                if human && equipped && item_type == crate::inventory::item::SCP330 {
+                    let candies = inventory.candies(dummy, serial).unwrap_or_default();
+                    for (index, candy) in candies.iter().enumerate() {
+                        actions.push(DummyAction {
+                            group: group.clone(),
+                            name: format!("Scp330Bag->Eat_{index}_{candy:?}"),
+                            kind: DummyActionKind::CandyEat(serial, index),
+                        });
+                    }
+                    for (index, candy) in candies.iter().enumerate() {
+                        actions.push(DummyAction {
+                            group: group.clone(),
+                            name: format!("Scp330Bag->Drop_{index}_{candy:?}"),
+                            kind: DummyActionKind::CandyDrop(serial, index),
+                        });
+                    }
+                }
             }
         }
         actions
@@ -196,6 +217,14 @@ impl Session {
                     self.on_usable(dummy, payload.as_bytes(), server, now);
                     continue;
                 }
+                DummyActionKind::CandyEat(serial, index) => {
+                    self.dummy_candy(dummy, serial, index, false, players, world, server, now);
+                    continue;
+                }
+                DummyActionKind::CandyDrop(serial, index) => {
+                    self.dummy_candy(dummy, serial, index, true, players, world, server, now);
+                    continue;
+                }
                 _ => {}
             }
             let Some(role) = self.roles.get(&dummy).copied() else {
@@ -241,7 +270,9 @@ impl Session {
                 DummyActionKind::Equip(_)
                 | DummyActionKind::Holster
                 | DummyActionKind::Drop(_)
-                | DummyActionKind::Use(_, _) => {}
+                | DummyActionKind::Use(_, _)
+                | DummyActionKind::CandyEat(_, _)
+                | DummyActionKind::CandyDrop(_, _) => {}
             }
         }
         count
@@ -260,6 +291,29 @@ impl Session {
                 * f32::from(u16::MAX))
             .round_ties_even() as u16;
         }
+    }
+
+    /// `Scp330NetworkHandler.ServerSelectCandy` / `ServerDropCandy` on a dummy's bag.
+    #[allow(clippy::too_many_arguments)]
+    fn dummy_candy(
+        &mut self,
+        dummy: ConnectionId,
+        serial: u16,
+        index: usize,
+        drop: bool,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let Some(value) = i8::try_from(index + 1).ok() else {
+            return;
+        };
+        let mut payload = NetworkWriter::new();
+        payload
+            .write_u16(serial)
+            .write_i8(if drop { -value } else { value });
+        self.on_candy_selection(dummy, payload.as_bytes(), players, world, server, now);
     }
 
     /// Add or remove the follower, as `FollowDummyCommand` does.

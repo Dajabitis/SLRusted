@@ -1271,3 +1271,439 @@ fn friendly_fire_detector_command_status_pause_and_stats() {
     let response = f.run(&Sender::Console, "ffd", 1.0).unwrap();
     assert!(response.starts_with("To execute this command provide at least 1 argument!"));
 }
+
+#[test]
+fn multiple_dummies_share_the_dummy_id_with_distinct_identities() {
+    let Some(mut f) = fixture() else { return };
+    f.run(&Sender::Console, "dummy spawn Alpha", 1.0).unwrap();
+    f.run(&Sender::Console, "dummy spawn Beta", 1.1).unwrap();
+    let dummies = f.players.dummies().to_vec();
+    assert_eq!(dummies.len(), 2);
+    let first = f.players.get(dummies[0]).unwrap();
+    let second = f.players.get(dummies[1]).unwrap();
+    assert_ne!(dummies[0], dummies[1]);
+    assert_ne!(first.net_id, second.net_id);
+    assert_ne!(first.player_id, second.player_id);
+    assert_eq!(
+        f.auth.user_id(dummies[0]),
+        Some(sl_game::auth::DUMMY_USER_ID)
+    );
+    assert_eq!(
+        f.auth.user_id(dummies[1]),
+        Some(sl_game::auth::DUMMY_USER_ID)
+    );
+
+    // Both dummies are addressed by the RA dummy action feed and the player list, while the
+    // shared `ID_Dummy` targets both when a command names either nickname.
+    let panel = f
+        .panel_request(admin::comms::id::DUMMY_ACTIONS, "")
+        .unwrap();
+    assert!(panel.contains(&format!("***{},", first.net_id)), "{panel}");
+    assert!(panel.contains(&format!("***{},", second.net_id)), "{panel}");
+    let list = f
+        .panel_request(admin::comms::id::PLAYER_LIST, "0 0 0")
+        .unwrap();
+    assert!(list.contains("Alpha"), "{list}");
+    assert!(list.contains("Beta"), "{list}");
+    let players = f.run(&Sender::Console, "players", 1.2).unwrap();
+    assert!(players.contains("List of players (4):"), "{players}");
+    assert!(!players.contains("Alpha"), "{players}");
+    assert!(!players.contains("Beta"), "{players}");
+
+    let reply = f.run(&Sender::Console, "dummy destroy Alpha", 1.3).unwrap();
+    assert_eq!(reply, "Done! The request affected 1 dummy!");
+    assert_eq!(f.players.dummies(), [dummies[1]]);
+    assert!(f.world.get(first.net_id).is_none());
+    assert!(f.world.get(second.net_id).is_some());
+}
+
+#[test]
+fn late_joining_observer_receives_the_existing_dummy() {
+    let Some(mut f) = fixture() else { return };
+    f.run(&Sender::Console, "dummy spawn LateBot", 1.0).unwrap();
+    let dummy = f.players.dummies()[0];
+    let net_id = f.players.get(dummy).unwrap().net_id;
+    f.server.flush(1.0);
+    while f.server.poll_transmit().is_some() {}
+
+    let late = 3;
+    f.server.on_connected(late, 2.0);
+    f.server.set_ready(late);
+    f.players
+        .on_add_player(&mut f.world, &mut f.server, late, 2.0)
+        .unwrap();
+    f.session.on_player_added(late);
+    f.roles.on_player_added(late);
+    f.server.flush(2.0);
+    let mut seen = false;
+    while let Some(tx) = f.server.poll_transmit() {
+        if tx.conn != late {
+            continue;
+        }
+        for message in mirror_proto::unbatch(&tx.data).unwrap().1 {
+            if let Ok(Some(mirror_proto::Message::Spawn(spawn))) =
+                mirror_proto::Message::decode(message)
+                && spawn.net_id == net_id
+            {
+                assert!(!spawn.is_owner && !spawn.is_local_player);
+                seen = true;
+            }
+        }
+    }
+    assert!(seen, "the late joiner did not receive the dummy spawn");
+}
+
+#[test]
+fn dummy_takes_damage_and_dies_into_spectator() {
+    let Some(mut f) = fixture() else { return };
+    f.session.config.spawn_protect.enabled = false;
+    f.run(&Sender::Console, "dummy spawn Target", 1.0).unwrap();
+    let dummy = f.players.dummies()[0];
+    f.set_role(dummy, role::CLASS_D);
+    let before = f.session.health(dummy).unwrap().health;
+    let (outcome, dealt) = f.session.deal_damage(
+        dummy,
+        sl_game::damage::DamageHandler::universal(10.0, sl_game::damage::translation::UNKNOWN),
+        None,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.1,
+    );
+    assert!(matches!(outcome, sl_game::damage::Outcome::Damaged { .. }));
+    assert_eq!(dealt, 10.0);
+    assert!((f.session.health(dummy).unwrap().health - (before - 10.0)).abs() < 0.01);
+    assert_eq!(f.session.role(dummy).unwrap().role, role::CLASS_D);
+
+    let (outcome, _) = f.session.deal_damage(
+        dummy,
+        sl_game::damage::DamageHandler::universal(1000.0, sl_game::damage::translation::UNKNOWN),
+        None,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.2,
+    );
+    assert_eq!(outcome, sl_game::damage::Outcome::Death);
+    assert_eq!(f.session.role(dummy).unwrap().role, role::SPECTATOR);
+    assert!(f.players.is_dummy(dummy));
+}
+
+#[test]
+fn dummy_candy_actions_eat_and_drop_confirm_the_bag_contents() {
+    use sl_game::inventory::{Inventories, ItemData, item};
+
+    let Some(mut f) = fixture() else { return };
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let items_path = root.join("world/items.json");
+    if !items_path.exists() {
+        eprintln!("skipped: extracted items.json missing");
+        return;
+    }
+    let identities_path = root.join("world/identities.json");
+    let schema_path = root.join("schema/schema.json");
+    let templates = sl_proto::Templates::load(&f.schema, &identities_path).unwrap();
+    let database = sl_world::ItemDatabase::load(&items_path, &schema_path).unwrap();
+    let items = ItemData::parse(&std::fs::read_to_string(&items_path).unwrap()).unwrap();
+    f.session.set_inventories(Inventories::new(items));
+    for (&id, entry) in &database.available(0) {
+        if let Some(template) = entry
+            .pickup
+            .as_ref()
+            .and_then(|p| p.asset_id)
+            .and_then(|asset| templates.prefabs.get(&asset))
+        {
+            f.session
+                .add_pickup_template(id, template.clone(), Some(entry.weight.kg()));
+        }
+    }
+    f.run(&Sender::Console, "dummy spawn CandyBot", 1.0)
+        .unwrap();
+    let dummy = f.players.dummies()[0];
+    let player_id = f.players.get(dummy).unwrap().player_id;
+    f.set_role(dummy, role::CLASS_D);
+    let reply = f
+        .run(
+            &Sender::Console,
+            &format!("give {player_id} {}", item::SCP330),
+            1.0,
+        )
+        .unwrap();
+    assert!(!reply.contains("Failed"), "{reply}");
+    let serial = f
+        .session
+        .inventory_items(dummy)
+        .into_iter()
+        .find_map(|(serial, kind)| (kind == item::SCP330).then_some(serial))
+        .unwrap();
+    let name = f
+        .schema
+        .enum_name("ItemType", i64::from(item::SCP330))
+        .unwrap()
+        .to_owned();
+    let group = format!("{name}_(#{serial})");
+    let equip = format!("dummy action {player_id} {group} Equip");
+    assert_eq!(
+        f.run(&Sender::Console, &equip, 1.1).unwrap(),
+        "Action requested on 1 dummy!"
+    );
+    let candies = f
+        .session
+        .inventories()
+        .unwrap()
+        .candies(dummy, serial)
+        .unwrap()
+        .to_vec();
+    assert!(!candies.is_empty());
+    let candy = candies[0];
+    let panel = f
+        .panel_request(admin::comms::id::DUMMY_ACTIONS, "")
+        .unwrap();
+    assert!(
+        panel.contains(&format!("Scp330Bag->Eat_0_{candy:?}")),
+        "{panel}"
+    );
+    assert!(
+        panel.contains(&format!("Scp330Bag->Drop_0_{candy:?}")),
+        "{panel}"
+    );
+    assert!(!panel.contains("UsableItem->Start"), "{panel}");
+
+    let before = f.session.pickup_views(&f.world).len();
+    let drop = format!("dummy action {player_id} {group} Scp330Bag->Drop_0_{candy:?}");
+    assert_eq!(
+        f.run(&Sender::Console, &drop, 1.2).unwrap(),
+        "Action requested on 1 dummy!"
+    );
+    assert_eq!(f.session.pickup_views(&f.world).len(), before + 1);
+    let remaining = f
+        .session
+        .inventories()
+        .unwrap()
+        .candies(dummy, serial)
+        .map(<[_]>::len)
+        .unwrap_or(0);
+    assert_eq!(remaining, candies.len() - 1);
+
+    // The eat action only starts the use; the candy disappears after the bag's use time.
+    if remaining > 0 {
+        let second = f
+            .session
+            .inventories()
+            .unwrap()
+            .candies(dummy, serial)
+            .unwrap()[0];
+        let eat = format!("dummy action {player_id} {group} Scp330Bag->Eat_0_{second:?}");
+        assert_eq!(
+            f.run(&Sender::Console, &eat, 1.3).unwrap(),
+            "Action requested on 1 dummy!"
+        );
+        f.session
+            .update(&f.players, &mut f.world, &mut f.server, &[], 10.0);
+        let after = f
+            .session
+            .inventories()
+            .unwrap()
+            .candies(dummy, serial)
+            .map(<[_]>::len)
+            .unwrap_or(0);
+        assert!(after < remaining, "candy was not eaten");
+    }
+}
+
+#[test]
+fn wave_debug_prints_the_original_field_layout() {
+    let Some(mut f) = fixture() else { return };
+    let denied = f.run(&Sender::Player(2), "wave debug ntf", 1.0).unwrap();
+    assert!(denied.contains("RespawnEvents"), "{denied}");
+    assert_eq!(
+        f.run(&Sender::Console, "wave debug", 1.0).unwrap(),
+        "You must specify a wave to get the information from."
+    );
+    let expected = concat!(
+        "<b>Instance:</b> NtfSpawnWave (IAnimatedWave, ILimitedWave, IAnnouncedWave)",
+        "\n<b>Time Passed:</b> 0",
+        "\n<b>Time Left:</b> 330",
+        "\n<b>Spawns after</b> 330 <b>seconds.</b>",
+        "\n<b>Timer is <u>NOT</u> paused.</b>",
+        "\n<b>Wave is <u>NOT</u> ready to spawn.</b>",
+        "\n<b>Wave Size:</b> 2",
+        "\n<b>Wave has</b> 1 <b>tokens.</b>",
+        "\n<b>Wave starts with</b> 1 <b>tokens.</b>",
+        "\nFoundationStaff <b>has</b> 0 <b>points.</b>"
+    );
+    assert_eq!(
+        f.run(&Sender::Console, "wave get NtfSpawnWave", 1.0)
+            .unwrap(),
+        expected
+    );
+
+    let mini = f.run(&Sender::Console, "wave g NtfMiniWave", 1.0).unwrap();
+    assert!(
+        mini.starts_with(
+            "<b>Instance:</b> NtfMiniWave (IMiniWave, ILimitedWave, IAnimatedWave, IAnnouncedWave)"
+        ),
+        "{mini}"
+    );
+    assert!(
+        mini.contains("\n<b>Spawns after</b> 150 <b>seconds.</b>"),
+        "{mini}"
+    );
+    // A miniwave starts without a token, so its timer reads as paused/out of respawns.
+    assert!(
+        mini.contains("\n<b>Timer <u>IS</u> paused for</b> 0<b>.</b>"),
+        "{mini}"
+    );
+    assert!(mini.contains("\n<b>Wave Size:</b> 1"), "{mini}");
+    assert!(
+        mini.contains("\n<b>Wave has</b> 0 <b>tokens.</b>"),
+        "{mini}"
+    );
+    assert!(
+        mini.contains("\n<b>Wave starts with</b> 0 <b>tokens.</b>"),
+        "{mini}"
+    );
+    assert!(!mini.contains("<b>points.</b>"), "{mini}");
+
+    // The class-name substring match can return more than one wave.
+    let both = f.run(&Sender::Console, "wave debug spawn", 1.0).unwrap();
+    let blocks: Vec<_> = both.split("\n\n").collect();
+    assert_eq!(blocks.len(), 2, "{both}");
+    assert!(
+        blocks[0].starts_with("<b>Instance:</b> NtfSpawnWave"),
+        "{both}"
+    );
+    assert!(
+        blocks[1].starts_with("<b>Instance:</b> ChaosSpawnWave"),
+        "{both}"
+    );
+    assert_eq!(f.run(&Sender::Console, "wave debug none", 1.0).unwrap(), "");
+}
+
+#[test]
+fn wave_set_changes_timers_tokens_pause_and_influence() {
+    use sl_game::respawn::Wave;
+
+    let Some(mut f) = fixture() else { return };
+    let denied = f
+        .run(&Sender::Player(2), "wave set ntf timer 5", 1.0)
+        .unwrap();
+    assert!(denied.contains("RespawnEvents"), "{denied}");
+    let syntax = |context: &str| {
+        format!(
+            "{context}. The correct syntax is \"wave set <wave> <flag> <value>\". Available flags:\n- Pause\n- Timer\n- Tokens\n- Trigger\n- None"
+        )
+    };
+    assert_eq!(
+        f.run(&Sender::Console, "wave set ntf timer", 1.0).unwrap(),
+        syntax("Not enough arguments")
+    );
+    assert_eq!(
+        f.run(&Sender::Console, "wave set ntf bogus 1", 1.0)
+            .unwrap(),
+        syntax("Specified flag does not exist")
+    );
+    assert_eq!(
+        f.run(&Sender::Console, "wave set ntf spawn 1", 1.0)
+            .unwrap(),
+        syntax("Specified flag has no specified action")
+    );
+    assert_eq!(
+        f.run(&Sender::Console, "wave set unknown timer 5", 1.0)
+            .unwrap(),
+        syntax("No wave was found")
+    );
+    assert_eq!(
+        f.run(&Sender::Console, "wave set ntf timer abc", 1.0)
+            .unwrap(),
+        syntax("No wave was found")
+    );
+
+    assert_eq!(
+        f.run(&Sender::Console, "wave set ntf timer 100", 1.0)
+            .unwrap(),
+        "Set NtfSpawnWave's Timer to 100."
+    );
+    assert_eq!(f.session.wave_debug(Wave::Ntf, 1.0).elapsed, 100.0);
+    assert_eq!(
+        f.run(&Sender::Console, "wave set ntf timer +50", 1.0)
+            .unwrap(),
+        "Set NtfSpawnWave's Timer to +50."
+    );
+    assert_eq!(f.session.wave_debug(Wave::Ntf, 1.0).elapsed, 150.0);
+    f.run(&Sender::Console, "wave set ntf timer -20", 1.0)
+        .unwrap();
+    assert_eq!(f.session.wave_debug(Wave::Ntf, 1.0).elapsed, 130.0);
+    assert_eq!(
+        f.run(&Sender::Console, "wave set ci tokens 3", 1.0)
+            .unwrap(),
+        "Set ChaosSpawnWave's Tokens to 3."
+    );
+    assert_eq!(f.session.wave_debug(Wave::Chaos, 1.0).tokens, 3);
+    f.run(&Sender::Console, "wave set ci tokens -1", 1.0)
+        .unwrap();
+    assert_eq!(f.session.wave_debug(Wave::Chaos, 1.0).tokens, 2);
+    f.run(&Sender::Console, "wave set ci tokens -99", 1.0)
+        .unwrap();
+    assert_eq!(f.session.wave_debug(Wave::Chaos, 1.0).tokens, 0);
+    // Enum.TryParse also accepts the numeric flag value.
+    assert_eq!(
+        f.run(&Sender::Console, "wave set ntf 8 4", 1.0).unwrap(),
+        "Set NtfSpawnWave's Tokens to 4."
+    );
+    assert_eq!(f.session.wave_debug(Wave::Ntf, 1.0).tokens, 4);
+
+    assert_eq!(
+        f.run(&Sender::Console, "wave set ntf pause 10", 1.0)
+            .unwrap(),
+        "Set NtfSpawnWave's Pause to 10."
+    );
+    let paused = f.session.wave_debug(Wave::Ntf, 1.0);
+    assert_eq!(paused.pause_time_left, 10.0);
+    assert!(paused.paused);
+    assert!(!f.session.wave_debug(Wave::Ntf, 12.0).paused);
+    assert_eq!(f.session.wave_debug(Wave::Ntf, 12.0).pause_time_left, 0.0);
+    assert_eq!(
+        f.run(&Sender::Console, "wave set ntf influence 5", 1.0)
+            .unwrap(),
+        "Set NtfSpawnWave's None to 5."
+    );
+    assert_eq!(f.session.wave_debug(Wave::Ntf, 1.0).influence, 5.0);
+    f.run(&Sender::Console, "wave set ntf influence +2.5", 1.0)
+        .unwrap();
+    assert_eq!(f.session.wave_debug(Wave::Ntf, 1.0).influence, 7.5);
+    assert_eq!(
+        f.run(&Sender::Console, "wave set ntf trigger now", 1.0)
+            .unwrap(),
+        "Set NtfSpawnWave's Trigger to now."
+    );
+    assert_eq!(
+        f.run(&Sender::Console, "wave set minintf tokens 1", 1.0)
+            .unwrap(),
+        "Set NtfMiniWave's Tokens to 1."
+    );
+    assert!(!f.session.wave_debug(Wave::NtfMini, 1.0).paused);
+
+    // Every change is broadcast immediately to the ready clients.
+    f.server.flush(1.0);
+    let mut receivers = Vec::new();
+    while let Some(tx) = f.server.poll_transmit() {
+        for message in mirror_proto::unbatch(&tx.data).unwrap().1 {
+            let Ok((id, payload)) = mirror_proto::unpack(message) else {
+                continue;
+            };
+            if id != mirror_proto::message_id(sl_game::respawn::WAVE_UPDATE) {
+                continue;
+            }
+            let mut reader = mirror_proto::NetworkReader::new(payload);
+            if reader.read_i32().unwrap() == Wave::NtfMini as i32
+                && reader.read_u8().unwrap() == 8
+                && reader.read_i32().unwrap() == 1
+            {
+                receivers.push(tx.conn);
+            }
+        }
+    }
+    receivers.sort_unstable();
+    assert_eq!(receivers, [1, 2]);
+}

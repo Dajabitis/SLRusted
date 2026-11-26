@@ -394,7 +394,9 @@ fn players(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     }
     let mut out = format!(
         "<color=cyan>List of players ({}):</color>\n",
-        ctx.join_order.len()
+        // `PlayersCommand` prints `AllHubs.Count - 1`: the dedicated host is excluded, dummies
+        // are not, even though their own lines are skipped below.
+        ctx.join_order.len() + ctx.players.dummies().len()
     );
     for &conn in ctx.join_order {
         let nickname = ctx.session.nickname(conn).unwrap_or("(no nickname)");
