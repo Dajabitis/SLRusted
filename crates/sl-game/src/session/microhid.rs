@@ -7,7 +7,7 @@ use sl_net::{ConnectionId, MirrorServer, world::World};
 
 use super::{Log, Session};
 use crate::damage::{DamageHandler, Kind, micro_hid_firing_mode};
-use crate::geometry::{dot, normalized, ray_capsule, sub};
+use crate::geometry::{ray_capsule, sub};
 use crate::microhid::{self, HidEvent, mode};
 use crate::players::Players;
 
@@ -67,7 +67,8 @@ impl Session {
                         })
                     });
                     if let Some(holder) = holder {
-                        self.scp079_hid_stopped(holder, readiness, now);
+                        // `CycleController.OnPhaseChanged` checks `_microDamageCooldown`.
+                        self.scp079_hid_stopped(holder, readiness, now, true);
                     }
                 }
             }
@@ -105,8 +106,7 @@ impl Session {
             disintegrate,
         };
         if firing_mode == mode::BROKEN_FIRE {
-            // `BrokenFireModeModule.ServerFire`: OverlapSphere at 4 m, a 30° cone.
-            let cone_dot = (30.0f32 / 2.0).to_radians().cos();
+            // `BrokenFireModeModule.ServerFire`: OverlapSphere at 4 m, a 30° half-angle cone.
             let candidates: Vec<ConnectionId> = self
                 .order
                 .iter()
@@ -115,16 +115,8 @@ impl Session {
                     conn != HOST_CONNECTION
                         && conn != owner
                         && self.roles.get(&conn).is_some_and(|r| {
-                            if !r.is_alive() {
-                                return false;
-                            }
-                            let delta = sub(r.position, cam.position);
-                            let dist_sq =
-                                delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
-                            if dist_sq > params.firing_range * params.firing_range {
-                                return false;
-                            }
-                            dist_sq <= 1.0 || dot(normalized(delta), forward) >= cone_dot
+                            r.is_alive()
+                                && microhid::in_broken_cone(sub(r.position, cam.position), forward)
                         })
                 })
                 .collect();
@@ -222,6 +214,16 @@ impl Session {
     /// `ChargeFireModeModule.ServerExplode`: 350 door damage in 10 m with line of sight,
     /// the room lights flicker for 1 s and the owner takes 125 disintegrating damage.
     #[allow(clippy::too_many_arguments)]
+    /// `MicroHidDamageHandler(float, MicroHIDItem)`: the overcharge constructor sets
+    /// `Disintegrate = true` but never assigns `FiringMode`, so the serialized byte stays
+    /// `PrimaryFire (0)` even though the explosion belongs to the charge mode.
+    fn overcharge_damage_kind() -> Kind {
+        Kind::MicroHid {
+            firing_mode: micro_hid_firing_mode::PRIMARY_FIRE,
+            disintegrate: true,
+        }
+    }
+
     fn microhid_explode(
         &mut self,
         owner: ConnectionId,
@@ -288,10 +290,7 @@ impl Session {
             let handler = DamageHandler {
                 attacker: Some(attacker),
                 damage: microhid::MicroHids::explosion_player_damage(),
-                kind: Kind::MicroHid {
-                    firing_mode: micro_hid_firing_mode::CHARGE_FIRE,
-                    disintegrate: true,
-                },
+                kind: Self::overcharge_damage_kind(),
             };
             let (outcome, _) =
                 self.deal_damage(owner, handler, Some(owner), players, world, server, now);
@@ -302,5 +301,22 @@ impl Session {
             }
         }
         logs
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `MicroHidDamageHandler.WriteAdditionalData` writes `FiringMode` before `Disintegrate`.
+    #[test]
+    fn overcharge_handler_keeps_the_primary_firing_mode_byte() {
+        assert_eq!(
+            Session::overcharge_damage_kind(),
+            Kind::MicroHid {
+                firing_mode: micro_hid_firing_mode::PRIMARY_FIRE,
+                disintegrate: true,
+            }
+        );
     }
 }

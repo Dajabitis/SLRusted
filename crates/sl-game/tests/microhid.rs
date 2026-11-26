@@ -3,9 +3,11 @@
 
 use std::path::Path;
 
+use mirror_proto::NetworkWriter;
 use sl_game::firearms::{AddReason, Effect};
 use sl_game::inventory::{Inventories, ItemData, item};
 use sl_game::microhid::{HidEvent, input, mode, phase};
+use sl_game::waypoints::RelativePosition;
 
 fn inventories() -> Option<Inventories> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
@@ -191,6 +193,103 @@ fn microhid_scp914_state_syncs() {
     let sync = inv.microhids.new_player_sync();
     assert!(!sync.is_empty());
     assert!(sync.iter().all(|(_, t, _)| *t == item::MICRO_HID));
+}
+
+/// `CycleController.UpdateStandby` iterates the controllers in prefab order (Primary, Charge,
+/// Broken) and breaks on the first valid start. A healthy HID with both inputs held therefore
+/// fires Primary, not Charge.
+#[test]
+fn microhid_primary_wins_when_both_inputs_are_held() {
+    let Some(mut inv) = inventories() else {
+        return;
+    };
+    let serial = 21;
+    inv.microhids.on_added(serial, AddReason::AdminCommand);
+    inv.microhids.on_equipped(serial, 0.0);
+    let input_sync = inv.microhids.template.as_ref().unwrap().input_sync;
+    inv.microhids
+        .on_command(
+            serial,
+            &[input_sync, input::PRIMARY | input::SECONDARY],
+            0.0,
+        )
+        .unwrap();
+    let mut fired = Vec::new();
+    let mut t = 0.0;
+    // Primary winds up in 3 s; Charge needs 7 s and must never start here.
+    while t < 5.0 {
+        let (_, events) = inv.microhids.update(serial, 0.05, t);
+        fired.extend(events.into_iter().filter_map(|e| match e {
+            HidEvent::Fire { mode: m, .. } => Some(m),
+            _ => None,
+        }));
+        t += 0.05;
+    }
+    assert!(!fired.is_empty(), "a held input starts the primary beam");
+    assert!(
+        fired.iter().all(|&m| m == mode::PRIMARY_FIRE),
+        "the charge controller must never win while both inputs are held: {fired:?}"
+    );
+}
+
+/// `BacktrackerModule.ServerProcessCmd` parses every remaining target pair; a trailing lone
+/// byte is malformed and must be rejected instead of silently accepted.
+#[test]
+fn microhid_backtrack_rejects_trailing_garbage() {
+    let Some(mut inv) = inventories() else {
+        return;
+    };
+    let serial = 21;
+    inv.microhids.on_added(serial, AddReason::AdminCommand);
+    inv.microhids.on_equipped(serial, 0.0);
+    let template = inv.microhids.template.as_ref().unwrap();
+    let backtracker = template
+        .raw
+        .get("subcomponents")
+        .and_then(|v| v.as_array())
+        .and_then(|components| {
+            components.iter().position(|c| {
+                c.get("script")
+                    .and_then(|s| s.as_str())
+                    .is_some_and(|s| s.ends_with(".BacktrackerModule"))
+            })
+        })
+        .expect("the extracted prefab has a BacktrackerModule") as u8;
+
+    let mut payload = NetworkWriter::new();
+    payload.write_u8(backtracker);
+    RelativePosition::NONE.write(&mut payload);
+    for value in [0.0f32, 0.0, 0.0, 1.0] {
+        payload.write_f32(value);
+    }
+    payload.write_u8(0); // target player id
+    RelativePosition::NONE.write(&mut payload);
+    let valid = payload.as_bytes().to_vec();
+    assert!(inv.microhids.on_command(serial, &valid, 0.0).is_ok());
+
+    let mut malformed = valid;
+    malformed.push(1); // a player id without its RelativePosition
+    assert!(
+        inv.microhids.on_command(serial, &malformed, 0.0).is_err(),
+        "truncated target pairs must disconnect the sender"
+    );
+}
+
+/// `BrokenFireModeModule.FiringConeAngleDeg = 30f` and `FiringConeDot = Cos(PI / 6)`.
+/// A target 20° off the camera axis is inside the cone; 40° is outside. Targets within 1 m²
+/// are always included. Halving the angle to 15° would exclude the 20° case.
+#[test]
+fn microhid_broken_cone_is_thirty_degrees_not_fifteen() {
+    let forward = [0.0f32, 0.0, 1.0];
+    let at = |degrees: f32| {
+        let a = degrees.to_radians();
+        [a.sin() * 2.0, 0.0, a.cos() * 2.0]
+    };
+    assert!(sl_game::microhid::in_broken_cone(at(0.0), forward));
+    assert!(sl_game::microhid::in_broken_cone(at(20.0), forward));
+    assert!(!sl_game::microhid::in_broken_cone(at(40.0), forward));
+    assert!(sl_game::microhid::in_broken_cone([0.9, 0.0, 0.0], forward));
+    assert!(!sl_game::microhid::in_broken_cone([5.0, 0.0, 0.0], forward));
 }
 
 #[test]

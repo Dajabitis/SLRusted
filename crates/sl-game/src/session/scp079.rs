@@ -552,8 +552,16 @@ impl Session {
     /// while an SCP (`includeZombies: false`) stood within √600 m of the holder and an SCP-079
     /// had marked the holder's room within the last 12 s. The grant clears the per-079-life
     /// availability flag and pays 50 experience with the `ExpGainHidStopped` HUD translation.
-    pub(crate) fn scp079_hid_stopped(&mut self, holder: ConnectionId, readiness: f32, now: f64) {
-        if !self.scp079_hid_available || now < self.scp079_hid_damage_cooldown {
+    /// `_microDamageCooldown` is checked only by `OnPhaseChanged` (the wind-down path);
+    /// `OnAnyPlayerDied` calls `TryGrant` unconditionally.
+    pub(crate) fn scp079_hid_stopped(
+        &mut self,
+        holder: ConnectionId,
+        readiness: f32,
+        now: f64,
+        check_cooldown: bool,
+    ) {
+        if !self.scp079_hid_available || (check_cooldown && now < self.scp079_hid_damage_cooldown) {
             return;
         }
         let Some(state) = self
@@ -594,7 +602,11 @@ impl Session {
                 readiness,
                 &teammates,
                 &mut self.scp079_hid_available,
-                self.scp079_hid_damage_cooldown,
+                if check_cooldown {
+                    self.scp079_hid_damage_cooldown
+                } else {
+                    f64::NEG_INFINITY
+                },
                 now,
             );
             self.scp079.insert(owner, s);

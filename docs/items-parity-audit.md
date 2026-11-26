@@ -33,7 +33,7 @@ acceptance: every client-visible behaviour still needs a graphical client pass, 
 | 13 | `GunCom15` | COM-15 | IMPLEMENTED | firearms/, tests/firearms.rs, tests/flashlight.rs | No reflex sight. | CLIENT_QA_REQUIRED |
 | 14 | `Medkit` | Medkit | IMPLEMENTED | tests/medicines.rs |  | CLIENT_QA_REQUIRED |
 | 15 | `Flashlight` | Flashlight | IMPLEMENTED | inventory.rs lights | Held toggle + late-join snapshot. | CLIENT_QA_REQUIRED |
-| 16 | `MicroHID` | Micro HID | PARTIAL | microhid.rs, tests/microhid.rs | Movement/stamina modifiers ported; charge and fire modes pending. | CLIENT_QA_REQUIRED |
+| 16 | `MicroHID` | Micro HID | PARTIAL | microhid.rs, session/microhid.rs, tests/microhid.rs, tests/scp079.rs | Full cycle, both beams, overcharge, SCP-914 and SCP-079 reward ported. Controller order, 30° broken cone, overcharge handler byte, death-path cooldown and backtrack validation now match C#. Remaining: windup/pickup-serial late-join RPCs, destructible beam damage, hitmarker, prefab emission ranges and backtrack victims. | CLIENT_QA_REQUIRED |
 | 17 | `Scp500` | SCP-500 | IMPLEMENTED | tests/medicines.rs |  | CLIENT_QA_REQUIRED |
 | 18 | `Scp207` | SCP-207 | IMPLEMENTED | tests/cola.rs, scp1853.rs |  | CLIENT_QA_REQUIRED |
 | 19 | `Ammo12ga` | 12 gauge ammo | IMPLEMENTED | tests/ammo_armor.rs, tests/ammo_drops.rs, tests/reserve_ammo.rs | Drop splits at the prefab's `MaxAmmo` (28) and uses its 14-round `SavedAmmo` weight. | CLIENT_QA_REQUIRED |
@@ -140,7 +140,9 @@ have no plugin host yet. Neither changes the amount or the wire state.
 
 - Marshmallow Man item (67) and its candy effects; SCP-021-J's `MarshmallowEffect`/`SugarCrave` and the evil process.
 - SCP-330 Halloween candies and the effects the stock server never enables.
-- Micro-HID charge and fire modes.
+- Micro-HID: the cycle and both beams are ported. Still missing are the late-join windup and
+  pickup-serial draw RPCs, beam damage to destructibles/doors, the hitmarker, prefab sound
+  emission ranges and the extra backtrack victims.
 - SCP-244: the door state gate is implemented; extract `_consideredOpenThreshold` from the
   door prefabs and decode Unity's `StreamedClip` to reproduce the exact crossing time. The
   `Scp244Lid` client/pressure effect and the full drop rotation are not ported.

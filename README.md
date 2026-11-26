@@ -169,7 +169,8 @@ blood. All five archetypes act: the automatic guns, the double-action Revolver w
 cylinder and speedloader reload, the pump Shotgun with its two cocked barrels and looping
 reload, the Particle Disruptor with its energy magazine, scheduled beams, discharge confirmation
 and last-charge destruction, and SCP-127 with its regenerating magazine and damage-driven tiers.
-The Micro HID runs its full cycle (wind-up, beam, charge beam and overcharge explosion), the
+The Micro HID runs its full cycle (wind-up, beam, charge beam and overcharge explosion), including
+the 30° broken cone, the controller-order input priority and the SCP-079 reward; the
 Jailbird its swing, charge, wear and broken explosion, and SCP-1509 its melee, Hume Shield and
 spectator resurrection. SCP-018 and SCP-2176 have server-side collision and
 detonation, SCP-1853 applies danger stacks, Poisoned and modifier effects, and the seasonal
@@ -392,8 +393,9 @@ approximates the client-side announcement length).
 Not yet: SCP-079 control of airlock lockdown and door destruction, specialized SCP items, pickup
 physics, the Halloween lantern in lockers, spawns for SCP-079 cameras and pocket dimension
 escapes, workstation behaviour, SCP-3114's abilities, the remaining SCP voice
-abilities, Marshmallow/SCP-021-J, the SCP-079 reward for stopping a Micro HID, and the
-other interactables.
+abilities, Marshmallow/SCP-021-J, and the
+other interactables. The SCP-079 reward for stopping a Micro HID is implemented on both the
+wind-down and death paths.
 See [item implementation status](docs/items.md) for the working and unfinished item mechanics.
 
 `forceclass` also supports all NTF and Chaos human roles (names or numeric IDs):

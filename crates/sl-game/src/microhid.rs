@@ -114,6 +114,22 @@ pub fn mode_params(mode: u8) -> ModeParams {
     }
 }
 
+/// `BrokenFireModeModule.FiringConeDot` = `Mathf.Cos(MathF.PI / 6f)`. The C# field
+/// `FiringConeAngleDeg = 30f` is the full cone angle, so the half-angle used by the dot
+/// product is 30°, not 15°.
+pub const BROKEN_CONE_DOT: f32 = 0.866_025_4; // Mathf.Cos(MathF.PI / 6f)
+
+/// `BrokenFireModeModule.ServerFire`: a target inside 1 m² is always included; otherwise its
+/// direction must be within `BROKEN_CONE_DOT` of the camera forward and within the 4 m range.
+pub fn in_broken_cone(delta: [f32; 3], forward: [f32; 3]) -> bool {
+    let dist_sq = delta.iter().map(|v| v * v).sum::<f32>();
+    if dist_sq > BROKEN.firing_range * BROKEN.firing_range {
+        return false;
+    }
+    dist_sq <= 1.0
+        || crate::geometry::dot(crate::geometry::normalized(delta), forward) >= BROKEN_CONE_DOT
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct MicroHidTemplate {
     pub raw: serde_json::Value,
@@ -232,17 +248,20 @@ impl Instance {
         self.input & input::SECONDARY != 0
     }
 
-    /// `FiringModeControllerModule.ValidateStart` of the mode the inputs select.
+    /// `CycleController.UpdateStandby`: the three controllers are checked in prefab order
+    /// (Primary, Charge, Broken) and the first one whose `ValidateStart` and `ValidateUpdate`
+    /// both pass wins. With both inputs held a healthy HID therefore fires Primary.
     fn start_mode(&self) -> Option<u8> {
-        if self.broken {
-            self.primary().then_some(mode::BROKEN_FIRE)
-        } else if self.secondary() {
-            Some(mode::CHARGE_FIRE)
-        } else if self.primary() {
-            Some(mode::PRIMARY_FIRE)
-        } else {
-            None
+        if self.primary() && !self.broken {
+            return Some(mode::PRIMARY_FIRE);
         }
+        if self.secondary() && !self.broken {
+            return Some(mode::CHARGE_FIRE);
+        }
+        if self.primary() && self.broken {
+            return Some(mode::BROKEN_FIRE);
+        }
+        None
     }
 
     /// `ValidateUpdate`: the inputs still hold and energy remains. The broken mode
@@ -505,10 +524,14 @@ impl MicroHids {
             return Ok(out);
         }
         if sync_id == tmpl.backtracker_sync() {
-            // `BacktrackerModule.ServerProcessCmd`: owner pos/rot, then target pairs.
+            // `BacktrackerModule.ServerProcessCmd`: owner pos/rot, then every detected
+            // target pair (`while (reader.Remaining > 0)`). The beam only needs the first,
+            // but all pairs must still parse or the sender is disconnected.
             let backtrack = Backtrack::read(&mut r, now)?;
-            // The remaining pairs are the client's detected targets; the primary is enough
-            // for the beam (the session re-traces against every player).
+            while r.remaining() > 0 {
+                let _ = crate::fpc::read_player_id(&mut r)?;
+                let _ = crate::waypoints::RelativePosition::read(&mut r)?;
+            }
             if let Some(inst) = self.instances.get_mut(&serial) {
                 inst.backtrack = Some(backtrack);
                 inst.backtrack_at = now;

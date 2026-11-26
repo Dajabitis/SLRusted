@@ -5173,7 +5173,8 @@ impl Session {
             inv.microhids.get(serial).map(|instance| instance.windup)
         });
         if let Some(readiness) = hid_readiness {
-            self.scp079_hid_stopped(victim, readiness, now);
+            // `HidStoppedReward.OnAnyPlayerDied` ignores the Micro-HID damage cooldown.
+            self.scp079_hid_stopped(victim, readiness, now, false);
         }
         let victim_ctx = self.firearm_owner_context(victim, now);
         if let Some(inv) = &mut self.inventories {
