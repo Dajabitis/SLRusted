@@ -288,6 +288,10 @@ and late joining. Use `givecard <player id> <ItemType> <settings.json>` in the s
 for example `givecard 2 KeycardCustomTaskForce examples/custom-card.json`. RGBA colors are
 byte arrays. Rank and wear indices are validated against the selected prefab's variants;
 only details present on that card model are used.
+Keycard and firearm inspect requests use the native Autosync messages. Keycard inspection
+state is cleared on holster and sent to late joiners; firearm inspection uses each prefab's
+inspector component and extracted animation transitions. Client rendering, interruption timing
+and spectator behavior still need graphical client verification.
 Radio enable/range commands and battery drain are synchronized and survive ownership
 changes; ground radio visuals follow its enable/range state. Voice relays the player, SCP,
 spectator, overwatch, lobby, intercom, SCP-939 mimicry and SCP-1576 channels through the game's

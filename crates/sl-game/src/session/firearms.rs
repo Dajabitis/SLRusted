@@ -75,6 +75,7 @@ impl Session {
             .firearms
             .new_player_sync()
             .into_iter()
+            .chain(inv.keycard_inspect_snapshot())
             .chain(inv.microhids.new_player_sync())
             .chain(inv.jailbirds.new_player_sync())
             .chain(inv.scp1509s.new_player_sync())

@@ -38,6 +38,11 @@ tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py <SCPS
 
 Search reservations, distance/role checks and cancellation apply to supported pickups.
 Supported equipment keeps its serial when dropped on death or recovered after escape.
+Keycard inspect start/stop and firearm `SimpleInspectorModule` requests now receive their
+native Autosync responses. The keycard snapshot includes inspection start times for late
+joiners. Firearm inspect completion follows the extracted controller's timed idle transition;
+if a transition cannot be resolved, completion relies on client animation and holstering.
+The Surface Access Pass prefab does not enable inspect. These paths require graphical client QA.
 
 ## Still unfinished
 

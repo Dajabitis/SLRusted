@@ -512,7 +512,7 @@ impl RawAnimatorCondition {
     const EQUALS: i64 = 6;
     const NOT_EQUAL: i64 = 7;
 
-    fn matches(&self, value: f32) -> bool {
+    pub(crate) fn matches(&self, value: f32) -> bool {
         match self.mode {
             Self::IF => value != 0.0,
             Self::IF_NOT => value == 0.0,

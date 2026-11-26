@@ -4,6 +4,13 @@ use serde::Deserialize;
 
 pub const DETAILS: &str = "InventorySystem.Items.Keycards.KeycardDetailSynchronizer+DetailsSyncMsg";
 
+/// `KeycardItem.MsgType` within an `AutosyncMessage`.
+pub mod autosync {
+    pub const ON_KEYCARD_USED: u8 = 1;
+    pub const INSPECT: u8 = 2;
+    pub const NEW_PLAYER_FULL_RESYNC: u8 = 3;
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CardOptions {

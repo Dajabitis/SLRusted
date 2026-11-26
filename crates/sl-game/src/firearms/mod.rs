@@ -10,6 +10,7 @@ pub mod automatic;
 pub mod buckshot;
 pub mod disruptor;
 pub mod inaccuracy;
+mod inspector;
 pub mod revolver;
 pub mod scp127;
 pub mod shotgun;
@@ -74,6 +75,7 @@ pub struct FirearmTemplate {
     pub audio_penalty_tmpl: audio_penalty::Template,
     pub archetype: ArchetypeTemplate,
     limited_draw: Option<DrawAnimation>,
+    inspector: Option<inspector::Template>,
 }
 
 impl FirearmTemplate {
@@ -137,6 +139,7 @@ impl FirearmTemplate {
         let attachment_table = AttachmentTable::parse(raw, item_fields);
         let audio_penalty_tmpl = audio_penalty::Template::parse(raw, &attachment_table);
         let inaccuracy_tmpl = inaccuracy::Template::parse(raw, item_fields, &attachment_table);
+        let inspector = inspector::Template::parse(raw);
         let limited_draw = if matches!(&archetype, ArchetypeTemplate::Automatic(_)) {
             None
         } else {
@@ -155,6 +158,7 @@ impl FirearmTemplate {
             audio_penalty_tmpl,
             archetype,
             limited_draw,
+            inspector,
         })
     }
 
@@ -177,6 +181,11 @@ impl FirearmTemplate {
             ArchetypeTemplate::Disruptor(t) => t.reloader,
             ArchetypeTemplate::Scp127(t) => t.reloader,
         }
+    }
+
+    /// Prefab-assigned `SimpleInspectorModule` subcomponent id, when present.
+    pub fn inspector_sync_id(&self) -> Option<u8> {
+        self.inspector.as_ref().map(|inspector| inspector.sync_id)
     }
 
     /// `ValidateAttachmentsCode`: one attachment per slot, the first of a slot by default.
@@ -257,6 +266,8 @@ pub struct Firearm {
     pub audio_penalty: audio_penalty::State,
     pub state: ArchetypeState,
     limited_draw: Option<DrawPlayback>,
+    inspecting: bool,
+    inspect_deadline: Option<f64>,
 }
 
 impl Firearm {
@@ -602,6 +613,8 @@ impl Firearms {
                 audio_penalty: audio_penalty::State,
                 state,
                 limited_draw: None,
+                inspecting: false,
+                inspect_deadline: None,
             },
         );
         // `ReflexSightAttachment.OnAdded`: a non-personal firearm re-announces its reticle.
@@ -980,6 +993,14 @@ impl Firearms {
         f.equipped = false;
         f.limited_draw = None;
         let mut out = Vec::new();
+        if let Some(inspector) = &tmpl.inspector {
+            f.inspecting = false;
+            f.inspect_deadline = None;
+            out.push(Effect::Rpc {
+                to: To::All,
+                payload: vec![inspector.sync_id, 0],
+            });
+        }
         f.attachments
             .on_holstered(&tmpl.attachment_table, serial, &mut out);
         f.inaccuracy.on_holstered(&tmpl.inaccuracy_tmpl, &mut out);
@@ -1049,6 +1070,42 @@ impl Firearms {
             return Ok(Vec::new());
         }
         let mut out = Vec::new();
+        if let Some(inspector) = &tmpl.inspector
+            && inspector.sync_id == sync_id
+        {
+            if r.remaining() != 0 {
+                return Err(ReadError::InvalidData("trailing firearm inspect"));
+            }
+            if !f.busy() && f.inaccuracy.ads_amount() == 0.0 && !ctx.item_usage_blocked {
+                let inputs = DrawInputs {
+                    table: &tmpl.attachment_table,
+                    code: f.code,
+                    chambered: f.chambered(),
+                    magazine: f.magazine_ammo(),
+                    cocked: f.cocked(),
+                };
+                let magazine_inserted = match &f.state {
+                    ArchetypeState::Automatic(state) => Some(state.magazine > 0),
+                    ArchetypeState::Scp127(state) => Some(state.automatic.magazine > 0),
+                    _ => None,
+                };
+                f.inspect_deadline = inspector
+                    .duration(|name| match name {
+                        "RoleId" => Some(f32::from(ctx.role)),
+                        "IsMagInserted" => {
+                            magazine_inserted.map(|value| f32::from(u8::from(value)))
+                        }
+                        _ => inputs.parameter(name),
+                    })
+                    .map(|duration| now + duration);
+                f.inspecting = true;
+                out.push(Effect::Rpc {
+                    to: To::All,
+                    payload: vec![sync_id, 1],
+                });
+            }
+            return Ok(out);
+        }
         if f.attachments.on_command(
             &tmpl.attachment_table,
             serial,
@@ -1188,6 +1245,20 @@ impl Firearms {
         };
         if !f.equipped {
             return out;
+        }
+        if f.inspecting
+            && (f.busy()
+                || f.inaccuracy.ads_amount() > 0.0
+                || f.inspect_deadline.is_some_and(|deadline| now >= deadline))
+        {
+            f.inspecting = false;
+            f.inspect_deadline = None;
+            if let Some(inspector) = &tmpl.inspector {
+                out.push(Effect::Rpc {
+                    to: To::All,
+                    payload: vec![inspector.sync_id, 0],
+                });
+            }
         }
         let action_busy = f.busy();
         if let Some(animation) = &mut f.limited_draw {
@@ -1492,7 +1563,11 @@ pub fn read_autosync(payload: &[u8]) -> Result<(u16, i32, Vec<u8>), ReadError> {
     if n == 255 {
         n += r.read_u16()? as usize;
     }
-    Ok((serial, item_type, r.read_bytes(n)?.to_vec()))
+    let data = r.read_bytes(n)?.to_vec();
+    if r.remaining() != 0 {
+        return Err(ReadError::InvalidData("trailing autosync message"));
+    }
+    Ok((serial, item_type, data))
 }
 
 #[cfg(test)]
@@ -1579,6 +1654,7 @@ mod tests {
             inaccuracy_tmpl: inaccuracy::Template::default(),
             audio_penalty_tmpl: audio_penalty::Template::default(),
             limited_draw: None,
+            inspector: None,
             archetype: ArchetypeTemplate::Automatic(automatic::Template {
                 action: 0,
                 fire_rate: 10.0,
@@ -1818,6 +1894,9 @@ mod tests {
         write_autosync(&mut w, 7, 23, &[1, 2, 3]);
         assert_eq!(w.as_bytes(), &[7, 0, 23, 3, 1, 2, 3]);
         assert_eq!(read_autosync(w.as_bytes()).unwrap(), (7, 23, vec![1, 2, 3]));
+        let mut trailing = w.into_bytes();
+        trailing.push(0);
+        assert!(read_autosync(&trailing).is_err());
     }
 
     #[test]

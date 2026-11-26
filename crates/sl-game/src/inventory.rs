@@ -405,6 +405,8 @@ pub struct ItemData {
     consumables: HashSet<i32>,
     pub categories: HashMap<i32, i32>,
     pub keycard_details: HashMap<i32, Vec<String>>,
+    /// `KeycardItem._allowInspect` from each item prefab.
+    pub keycard_inspect_allowed: HashSet<i32>,
     /// `NametagDetail` word lists of each keycard.
     pub keycard_nametags: HashMap<i32, crate::keycards::Nametag>,
     pub card_variant_counts: HashMap<i32, (usize, usize)>,
@@ -625,6 +627,13 @@ impl ItemData {
             }
             data.categories.insert(i.item_type, i.category);
             if i.category == category::KEYCARD {
+                if i.fields
+                    .get("_allowInspect")
+                    .and_then(|v| v.as_i64())
+                    .is_some_and(|v| v != 0)
+                {
+                    data.keycard_inspect_allowed.insert(i.item_type);
+                }
                 let mut counts = (1, 1);
                 for d in i.keycard_details.iter().flatten() {
                     if let Some(n) = d.fields.get("variant_count").and_then(|v| v.as_u64()) {
@@ -775,6 +784,8 @@ pub struct Inventories {
     /// The time of the last update.
     last_now: f64,
     card_states: HashMap<u16, (u16, Vec<u8>)>,
+    /// `KeycardItem.StartInspectTimes`, indexed by item serial.
+    card_inspections: HashMap<u16, (i32, f64)>,
     item_messages: Vec<Vec<u8>>,
     radios: HashMap<u16, crate::item_states::RadioState>,
     radio_sent: HashMap<ConnectionId, Vec<u8>>,
@@ -834,6 +845,7 @@ impl Inventories {
             outbox: Vec::new(),
             last_now: 0.0,
             card_states: HashMap::new(),
+            card_inspections: HashMap::new(),
             item_messages: Vec::new(),
             radios: HashMap::new(),
             radio_sent: HashMap::new(),
@@ -1942,6 +1954,20 @@ impl Inventories {
             .collect()
     }
 
+    /// `KeycardItem.ServerOnNewPlayerConnected`: one template RPC holds every active serial
+    /// and its original network start time, so a late spectator can seek the animation.
+    pub fn keycard_inspect_snapshot(&self) -> Option<(u16, i32, Vec<u8>)> {
+        let item_type = self.card_inspections.values().next()?.0;
+        let mut entries: Vec<_> = self.card_inspections.iter().collect();
+        entries.sort_unstable_by_key(|(serial, _)| **serial);
+        let mut w = NetworkWriter::new();
+        w.write_u8(crate::keycards::autosync::NEW_PLAYER_FULL_RESYNC);
+        for (serial, (_, start)) in entries {
+            w.write_u16(*serial).write_f64(*start);
+        }
+        Some((0, item_type, w.into_bytes()))
+    }
+
     pub fn take_item_messages(&mut self) -> Vec<Vec<u8>> {
         std::mem::take(&mut self.item_messages)
     }
@@ -1991,6 +2017,13 @@ impl Inventories {
     }
 
     fn holster_effects(&mut self, conn: ConnectionId, serial: u16, item_type: i32) -> Vec<Effect> {
+        if is_keycard(item_type) {
+            self.card_inspections.remove(&serial);
+            return vec![Effect::Rpc {
+                to: crate::firearms::To::All,
+                payload: vec![crate::keycards::autosync::INSPECT, 0],
+            }];
+        }
         if self.firearms.is_firearm(item_type) {
             let Some(inv) = self.players.get_mut(&conn) else {
                 return self.firearms.on_holstered(serial);
@@ -2029,6 +2062,7 @@ impl Inventories {
     }
 
     pub(crate) fn destroy_item_state(&mut self, serial: u16) {
+        self.card_inspections.remove(&serial);
         self.firearms.on_removed(serial);
         self.microhids.destroy_serial(serial);
         self.jailbirds.destroy_serial(serial);
@@ -2178,6 +2212,49 @@ impl Inventories {
         now: f64,
     ) -> Result<(), mirror_proto::ReadError> {
         let (serial, item_type, data) = crate::firearms::read_autosync(payload)?;
+        if is_keycard(item_type) && data.first() == Some(&crate::keycards::autosync::INSPECT) {
+            let [_, state @ (0 | 1)] = data.as_slice() else {
+                return Err(mirror_proto::ReadError::InvalidData(
+                    "invalid keycard inspect",
+                ));
+            };
+            if self.item_by_serial(conn, serial) != Some(item_type) {
+                return Err(mirror_proto::ReadError::InvalidData(
+                    "unowned keycard inspect",
+                ));
+            }
+            // A delayed request can arrive after a selection command on another channel.
+            if *state == 1 && self.current(conn) != Some((serial, item_type)) {
+                return Ok(());
+            }
+            let changed = if *state == 1 {
+                if !self.data.keycard_inspect_allowed.contains(&item_type) {
+                    // The original echoes the request, but its template ignores inspect for
+                    // this prefab (for example the Surface Access Pass).
+                    true
+                } else if self.card_inspections.contains_key(&serial) {
+                    false
+                } else {
+                    self.card_inspections.insert(serial, (item_type, now));
+                    true
+                }
+            } else {
+                self.card_inspections.remove(&serial);
+                true
+            };
+            if changed {
+                self.push_effects(
+                    conn,
+                    serial,
+                    item_type,
+                    vec![Effect::Rpc {
+                        to: crate::firearms::To::All,
+                        payload: vec![crate::keycards::autosync::INSPECT, *state],
+                    }],
+                );
+            }
+            return Ok(());
+        }
         // TapeItem.ServerProcessCmd: an empty command while the tape is held starts the
         // flamingo spawner (the session decides success and sends the public RPC).
         if item_type == item::SCP1507_TAPE
