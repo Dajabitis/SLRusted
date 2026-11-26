@@ -699,7 +699,7 @@ fn guard_shoots_class_d() {
         &sl_game::doors::PermissionFeedback {
             required: sl_game::doors::permission::CONTAINMENT_LEVEL_ONE,
             success: true,
-            requester: "Door_Test".to_owned(),
+            requester: Some("Door_Test".to_owned()),
         },
     );
     session.update(&players, &mut world, &mut server, &ready, 0.21);

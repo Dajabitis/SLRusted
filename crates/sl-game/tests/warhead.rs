@@ -378,29 +378,46 @@ fn actual_nukesite_and_activation_panels_enforce_range_and_permission() {
     let scan_point = collider_point(activation, warhead::ACTIVATION_PANEL, scanner);
     let activate_point = collider_point(activation, warhead::ACTIVATION_PANEL, activator);
 
-    assert_eq!(
-        panels.interact(
-            activation_id,
-            scanner,
-            player(scan_point, 0),
-            &schema,
-            &mut world,
-            &mut server,
-            2.0,
-        ),
-        PanelAction::None
+    let (action, feedback) = panels.interact_with_feedback(
+        activation_id,
+        scanner,
+        player(scan_point, 0),
+        &schema,
+        &mut world,
+        &mut server,
+        2.0,
     );
-    assert_eq!(
-        panels.interact(
-            activation_id,
-            scanner,
-            player(scan_point, permission::ALPHA_WARHEAD),
-            &schema,
-            &mut world,
-            &mut server,
-            4.0,
-        ),
-        PanelAction::None
+    assert_eq!(action, PanelAction::None);
+    assert!(feedback.is_some_and(
+        |feedback| !feedback.success && feedback.required == permission::ALPHA_WARHEAD
+    ));
+    let (_, feedback) = panels.interact_with_feedback(
+        activation_id,
+        scanner,
+        player(scan_point, 0),
+        &schema,
+        &mut world,
+        &mut server,
+        2.1,
+    );
+    assert!(
+        feedback.is_none(),
+        "the denial cooldown suppresses repeated feedback"
+    );
+    let (action, feedback) = panels.interact_with_feedback(
+        activation_id,
+        scanner,
+        player(scan_point, permission::ALPHA_WARHEAD),
+        &schema,
+        &mut world,
+        &mut server,
+        4.0,
+    );
+    assert_eq!(action, PanelAction::None);
+    assert!(
+        feedback.is_some_and(
+            |feedback| feedback.success && feedback.required == permission::ALPHA_WARHEAD
+        )
     );
     assert_eq!(
         panels.interact(

@@ -443,7 +443,8 @@ pub enum Interaction {
 pub struct PermissionFeedback {
     pub required: u16,
     pub success: bool,
-    pub requester: String,
+    /// The original requester's serialized display signature, when available.
+    pub requester: Option<String>,
 }
 
 pub struct Doors {
@@ -2439,7 +2440,7 @@ impl Doors {
             Some(PermissionFeedback {
                 required,
                 success,
-                requester,
+                requester: Some(requester),
             })
         });
         (result, feedback)

@@ -1840,9 +1840,12 @@ impl Session {
             permissions: self.door_permissions(conn),
             bypass: self.has_admin_flag(conn, crate::session::admin::admin_flag::BYPASS_MODE),
         };
-        let result = self
-            .lockers
-            .interact(world, server, net_id, collider_id, player, now);
+        let (result, feedback) =
+            self.lockers
+                .interact_with_feedback(world, server, net_id, collider_id, player, now);
+        if let Some(feedback) = &feedback {
+            self.on_keycard_permission_used(conn, feedback);
+        }
         if let LockerInteraction::Toggled { unlock, spawn, .. } = &result {
             for &pickup in unlock {
                 self.searches.set_locked(world, pickup, false);

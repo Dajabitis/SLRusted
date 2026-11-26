@@ -9,7 +9,10 @@ use sl_proto::ObjectTemplate;
 use sl_proto::templates::BehaviourTemplate;
 
 use crate::objectives::HubFootprint;
-use crate::{doors::Interactor, geometry};
+use crate::{
+    doors::{Interactor, PermissionFeedback},
+    geometry,
+};
 
 const SCRIPT: &str = "MapGeneration.Distributors.Scp079Generator";
 const FLAGS: &str = "_flags";
@@ -220,6 +223,53 @@ impl Generators {
     }
 
     /// `Scp079Generator.ServerInteract` collider ids.
+    #[allow(clippy::too_many_arguments)]
+    pub fn interact_with_feedback(
+        &mut self,
+        net_id: u32,
+        collider_id: u8,
+        player: Interactor,
+        role_is_scp: bool,
+        conn: ConnectionId,
+        actor: HubFootprint,
+        now: f64,
+        world: &mut World,
+        server: &mut MirrorServer,
+    ) -> (Interaction, Option<PermissionFeedback>) {
+        let required = self.entries.get(&net_id).and_then(|generator| {
+            (collider_id == collider::DOOR
+                && generator.flags & UNLOCKED == 0
+                && !player.bypass
+                && generator.required_permission != 0)
+                .then_some(generator.required_permission)
+        });
+        let result = self.interact(
+            net_id,
+            collider_id,
+            player,
+            role_is_scp,
+            conn,
+            actor,
+            now,
+            world,
+            server,
+        );
+        let feedback = required.and_then(|required| {
+            let success = match result {
+                Interaction::Changed(_) => true,
+                Interaction::Denied(_) => false,
+                Interaction::Ignored => return None,
+            };
+            Some(PermissionFeedback {
+                required,
+                success,
+                requester: None,
+            })
+        });
+        (result, feedback)
+    }
+
+    /// The interaction without the optional permission-provider feedback.
     #[allow(clippy::too_many_arguments)]
     pub fn interact(
         &mut self,

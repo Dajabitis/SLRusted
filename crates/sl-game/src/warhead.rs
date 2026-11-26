@@ -244,6 +244,51 @@ impl Panels {
         }
     }
 
+    /// `AlphaWarheadActivationPanel.ServerInteractKeycard` and its permission callback.
+    #[allow(clippy::too_many_arguments)]
+    pub fn interact_with_feedback(
+        &mut self,
+        id: u32,
+        collider_id: u8,
+        player: crate::doors::Interactor,
+        schema: &Schema,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> (PanelAction, Option<crate::doors::PermissionFeedback>) {
+        let before = self.entries.get(&id).and_then(|panel| {
+            let near = panel.colliders.iter().any(|(collider, point)| {
+                *collider == collider_id
+                    && crate::geometry::sqr_distance(*point, player.position)
+                        <= crate::doors::MAX_DISTANCE.powi(2)
+            });
+            (panel.script == ACTIVATION_PANEL
+                && collider_id == panel.scanner
+                && !panel.unlocked
+                && player.alive
+                && near
+                && !player.bypass)
+                .then_some(panel.denied_at)
+        });
+        let action = self.interact(id, collider_id, player, schema, world, server, now);
+        let feedback = before.and_then(|denied_at| {
+            let panel = self.entries.get(&id)?;
+            let success = if panel.unlocked {
+                true
+            } else if panel.denied_at != denied_at {
+                false
+            } else {
+                return None;
+            };
+            Some(crate::doors::PermissionFeedback {
+                required: crate::doors::permission::ALPHA_WARHEAD,
+                success,
+                requester: None,
+            })
+        });
+        (action, feedback)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn interact(
         &mut self,

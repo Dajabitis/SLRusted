@@ -13,7 +13,7 @@ use sl_net::server::RELIABLE;
 use sl_net::world::World;
 use sl_proto::ObjectTemplate;
 
-use crate::doors::{Interactor, MAX_DISTANCE, check_permissions};
+use crate::doors::{Interactor, MAX_DISTANCE, PermissionFeedback, check_permissions};
 use crate::geometry::{add, rotate};
 
 const RPC_DENIED: &str = "System.Void MapGeneration.Distributors.Locker::RpcPlayDenied(System.Byte,Interactables.Interobjects.DoorUtils.DoorPermissionFlags)";
@@ -220,6 +220,38 @@ impl Lockers {
 
     /// `Locker.ServerInteract` (`CmdServerInteract` with the chamber as the collider id), with
     /// the player's permissions from the held keycard.
+    #[allow(clippy::too_many_arguments)]
+    pub fn interact_with_feedback(
+        &mut self,
+        world: &mut World,
+        server: &mut MirrorServer,
+        net_id: u32,
+        collider_id: u8,
+        player: Interactor,
+        now: f64,
+    ) -> (LockerInteraction, Option<PermissionFeedback>) {
+        let metadata = self.lockers.get(&net_id).and_then(|locker| {
+            let chamber = locker.chambers.get(usize::from(collider_id))?;
+            (locker.toggleable && !player.bypass && chamber.permissions != 0)
+                .then_some((chamber.permissions, now >= locker.denied_until))
+        });
+        let result = self.interact(world, server, net_id, collider_id, player, now);
+        let feedback = metadata.and_then(|(required, denial_ready)| {
+            let success = match &result {
+                LockerInteraction::Toggled { .. } => true,
+                LockerInteraction::Denied if denial_ready => false,
+                _ => return None,
+            };
+            Some(PermissionFeedback {
+                required,
+                success,
+                requester: None,
+            })
+        });
+        (result, feedback)
+    }
+
+    /// The interaction without the optional permission-provider feedback.
     pub fn interact(
         &mut self,
         world: &mut World,

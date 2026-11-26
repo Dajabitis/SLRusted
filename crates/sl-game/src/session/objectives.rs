@@ -77,7 +77,7 @@ impl Session {
         let Some(actor) = self.objective_hub(conn) else {
             return GeneratorInteraction::Ignored;
         };
-        self.generators.interact(
+        let (result, feedback) = self.generators.interact_with_feedback(
             net_id,
             collider_id,
             interactor,
@@ -87,7 +87,11 @@ impl Session {
             now,
             world,
             server,
-        )
+        );
+        if let Some(feedback) = &feedback {
+            self.on_keycard_permission_used(conn, feedback);
+        }
+        result
     }
 
     pub(super) fn update_generators(

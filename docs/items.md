@@ -47,6 +47,9 @@ Doors now emit keycard use feedback after a permission check, including denials 
 door's cooldown. Chaos cards also receive the requester's permission flags and name; unnamed
 connector doors can currently fall back to `Door_UNKNOWN`. Surface Access Pass single-use
 permissions, delayed destruction and the closing restriction are not yet ported.
+Protected locker chambers, generator unlocks and the warhead reader also send the standard
+card-use feedback. Their requester signatures are not in the extracted data, so the Chaos card's
+additional detailed display message is not sent for those interactions yet.
 
 ## Still unfinished
 

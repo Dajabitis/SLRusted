@@ -78,19 +78,54 @@ fn generator_native_collider_sequence_unlocks_opens_and_engages() {
         permissions: required_permission,
         bypass: false,
     };
-    assert_eq!(
-        generators.interact(
-            net_id,
-            sl_game::generators::collider::DOOR,
-            interactor(sl_game::generators::collider::DOOR),
-            false,
-            4,
-            HubFootprint::new("D-9341", role::CLASS_D),
-            1.0,
-            &mut world,
-            &mut server,
-        ),
-        Interaction::Changed(net_id),
+    let denied = Interactor {
+        permissions: 0,
+        ..interactor(sl_game::generators::collider::DOOR)
+    };
+    let (result, feedback) = generators.interact_with_feedback(
+        net_id,
+        sl_game::generators::collider::DOOR,
+        denied,
+        false,
+        4,
+        HubFootprint::new("D-9341", role::CLASS_D),
+        0.1,
+        &mut world,
+        &mut server,
+    );
+    assert_eq!(result, Interaction::Denied(net_id));
+    assert!(
+        feedback
+            .is_some_and(|feedback| !feedback.success && feedback.required == required_permission)
+    );
+    let (result, feedback) = generators.interact_with_feedback(
+        net_id,
+        sl_game::generators::collider::DOOR,
+        denied,
+        false,
+        4,
+        HubFootprint::new("D-9341", role::CLASS_D),
+        0.2,
+        &mut world,
+        &mut server,
+    );
+    assert_eq!(result, Interaction::Ignored);
+    assert!(feedback.is_none());
+    let (result, feedback) = generators.interact_with_feedback(
+        net_id,
+        sl_game::generators::collider::DOOR,
+        interactor(sl_game::generators::collider::DOOR),
+        false,
+        4,
+        HubFootprint::new("D-9341", role::CLASS_D),
+        1.0,
+        &mut world,
+        &mut server,
+    );
+    assert_eq!(result, Interaction::Changed(net_id));
+    assert!(
+        feedback
+            .is_some_and(|feedback| feedback.success && feedback.required == required_permission)
     );
     assert_eq!(
         generators.interact(

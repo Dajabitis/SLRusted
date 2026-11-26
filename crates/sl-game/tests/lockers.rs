@@ -219,11 +219,26 @@ fn lockers_pedestals_and_door_spawns() {
             .give(1, card, 1, &players, &mut world, &mut server, 2.0)
             .unwrap();
         select(&mut session, serial, &players, &mut world);
+        session.inventories_mut().unwrap().take_outbox();
         let result = session.locker_interact(1, pedestal, 0, &mut world, &mut server, 3.0);
         assert_eq!(
             matches!(result, LockerInteraction::Toggled { open: true, .. }),
             opens,
             "card {card}: {result:?}"
+        );
+        assert!(
+            session
+                .inventories_mut()
+                .unwrap()
+                .take_outbox()
+                .iter()
+                .any(|message| {
+                    message.serial == serial
+                        && matches!(&message.effect,
+                sl_game::firearms::Effect::Rpc { payload, .. }
+                    if payload == &[sl_game::keycards::autosync::ON_KEYCARD_USED, u8::from(opens)])
+                }),
+            "the selected keycard receives the locker result"
         );
     }
     assert!(

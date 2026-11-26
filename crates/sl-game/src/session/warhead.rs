@@ -60,9 +60,18 @@ impl Session {
             permissions: self.door_permissions(conn),
             bypass: self.has_admin_flag(conn, crate::session::admin::admin_flag::BYPASS_MODE),
         };
-        let action =
-            self.warhead_panels
-                .interact(id, collider, player, &self.schema, world, server, now);
+        let (action, feedback) = self.warhead_panels.interact_with_feedback(
+            id,
+            collider,
+            player,
+            &self.schema,
+            world,
+            server,
+            now,
+        );
+        if let Some(feedback) = &feedback {
+            self.on_keycard_permission_used(conn, feedback);
+        }
         if let Some(warhead) = &mut self.warhead {
             match action {
                 PanelAction::Start => {

@@ -296,6 +296,9 @@ Permission-protected door interactions send the held card's native success or de
 including the Chaos card's detailed display message. Some unnamed connector doors still report
 an unknown requester name on that display; the Surface Access Pass's single-use rules are not
 yet ported.
+Protected locker chambers, generator unlocks and the warhead reader also send the card-use
+event. Their serialized requester names are not extracted, so the Chaos card's extra requester
+display is still missing for those interactions.
 Radio enable/range commands and battery drain are synchronized and survive ownership
 changes; ground radio visuals follow its enable/range state. Voice relays the player, SCP,
 spectator, overwatch, lobby, intercom, SCP-939 mimicry and SCP-1576 channels through the game's

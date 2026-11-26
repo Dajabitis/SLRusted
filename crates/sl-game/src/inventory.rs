@@ -1985,13 +1985,15 @@ impl Inventories {
                 u8::from(feedback.success),
             ],
         }];
-        if item_type == item::KEYCARD_CHAOS_INSURGENCY {
+        if item_type == item::KEYCARD_CHAOS_INSURGENCY
+            && let Some(requester) = &feedback.requester
+        {
             let mut payload = NetworkWriter::new();
             payload
                 .write_u8(crate::keycards::autosync::CUSTOM)
                 .write_u8(crate::keycards::chaos::USE_DETAILS)
                 .write_u16(feedback.required)
-                .write_string(Some(&feedback.requester));
+                .write_string(Some(requester));
             effects.push(Effect::Rpc {
                 to: crate::firearms::To::All,
                 payload: payload.into_bytes(),
@@ -2996,7 +2998,7 @@ mod tests {
         let mut feedback = PermissionFeedback {
             required: permission::CONTAINMENT_LEVEL_ONE,
             success: true,
-            requester: "Door_Test".into(),
+            requester: Some("Door_Test".into()),
         };
         inv.on_keycard_permission_used(1, &feedback);
         let messages = inv.take_outbox();
@@ -3029,6 +3031,14 @@ mod tests {
         assert_eq!(reader.read_u16().unwrap(), feedback.required);
         assert_eq!(reader.read_string().unwrap().as_deref(), Some("Door_Test"));
         assert_eq!(reader.remaining(), 0);
+        feedback.requester = None;
+        inv.on_keycard_permission_used(1, &feedback);
+        let messages = inv.take_outbox();
+        assert_eq!(
+            messages.len(),
+            1,
+            "do not invent an unavailable Chaos requester signature"
+        );
         inv.players.get_mut(&1).unwrap().current = 103;
         inv.on_keycard_permission_used(1, &feedback);
         assert!(
