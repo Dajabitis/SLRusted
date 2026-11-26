@@ -29,6 +29,24 @@ def _crc(path: str) -> int:
     return zlib.crc32(path.encode("utf-8")) & 0xFFFFFFFF
 
 
+# Curves per binding, by Unity's `EditorCurveBinding` attribute: m_LocalPosition (3),
+# m_LocalRotation quaternion (4), m_LocalScale (3), localEulerAnglesRaw (3), anything else (1).
+# `m_MuscleClip.m_ValueArrayDelta` holds one start/stop pair per *curve*, in binding order, so a
+# binding's first value is the running sum of the previous bindings' curve counts - not `i * 3`.
+_CURVES_PER_ATTRIBUTE = {1: 3, 2: 4, 3: 3, 4: 3}
+
+
+def _curve_start(tree: dict) -> dict[int, int]:
+    """The first `m_ValueArrayDelta` index of every generic binding, by binding index."""
+    bindings = tree.get("m_ClipBindingConstant", {}).get("genericBindings", [])
+    starts = {}
+    curve = 0
+    for i, binding in enumerate(bindings):
+        starts[i] = curve
+        curve += _CURVES_PER_ATTRIBUTE.get(binding.get("attribute"), 1)
+    return starts
+
+
 def _pose_relative(go, root_go):
     """The GameObject's 4x4 pose in the identity root's space (Gauss-Jordan inverse of the root
     pose, so scaled/rotated ancestors are handled)."""
@@ -80,14 +98,16 @@ def _panels(ex, owner, clip_reader, anim_go, root_go) -> list[dict]:
     tree = clip_reader.read_typetree()
     binds = tree.get("m_ClipBindingConstant", {}).get("genericBindings", [])
     deltas = tree.get("m_MuscleClip", {}).get("m_ValueArrayDelta", [])
+    starts = _curve_start(tree)
     panels = []
     for i, b in enumerate(binds):
         # attribute 1 = m_LocalPosition, typeID 4 = Transform, customType 0 (not euler).
         if b.get("attribute") != 1 or b.get("typeID") != 4 or b.get("customType") != 0:
             continue
-        if i * 3 + 2 >= len(deltas):
+        first = starts.get(i, 0)
+        if first + 2 >= len(deltas):
             continue
-        delta = [deltas[i * 3 + k]["m_Stop"] - deltas[i * 3 + k]["m_Start"] for k in range(3)]
+        delta = [deltas[first + k]["m_Stop"] - deltas[first + k]["m_Start"] for k in range(3)]
         if all(abs(v) < 1e-6 for v in delta):
             continue
         # Find the GameObject whose path from the animator hashes to the binding.
@@ -283,16 +303,18 @@ def _clip_keys(clip_reader, anim_go) -> dict[str, list[float]]:
     tree = clip_reader.read_typetree()
     binds = tree.get("m_ClipBindingConstant", {}).get("genericBindings", [])
     deltas = tree.get("m_MuscleClip", {}).get("m_ValueArrayDelta", [])
+    starts = _curve_start(tree)
     out = {}
     for i, b in enumerate(binds):
         if b.get("attribute") != 1 or b.get("typeID") != 4 or b.get("customType") != 0:
             continue
-        if i * 3 + 2 >= len(deltas):
+        first = starts.get(i, 0)
+        if first + 2 >= len(deltas):
             continue
         path = _crc_path(b["path"], anim_go)
         if path is None:
             continue
-        out[path] = [deltas[i * 3 + k]["m_Stop"] for k in range(3)]
+        out[path] = [deltas[first + k]["m_Stop"] for k in range(3)]
     return out
 
 
