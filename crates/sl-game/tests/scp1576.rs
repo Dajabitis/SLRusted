@@ -5,6 +5,7 @@ use sl_game::{
     inventory::{Inventories, ItemData, item},
     player::{PlayerConfig, PlayerFactory},
     players::Players,
+    roles::role,
     session::{Session, SessionConfig},
     spawnpoints::{HumanRoleData, RoleSpawnpoints},
     waypoints::Waypoints,
@@ -15,6 +16,8 @@ use std::{path::Path, sync::Arc};
 
 const STATUS: &str = "InventorySystem.Items.Usables.StatusMessage";
 const COOLDOWN: &str = "InventorySystem.Items.Usables.ItemCooldownMessage";
+const WARNING: &str =
+    "InventorySystem.Items.Usables.Scp1576.Scp1576SpectatorWarningHandler+SpectatorWarningMessage";
 
 fn request(serial: u16, start: bool) -> Vec<u8> {
     let mut w = NetworkWriter::new();
@@ -49,6 +52,17 @@ fn sent(server: &mut MirrorServer, now: f64) -> Vec<(ConnectionId, u16, Vec<u8>)
     out
 }
 
+/// The connections that received a `SpectatorWarningMessage`.
+fn warning_receivers(sent: &[(ConnectionId, u16, Vec<u8>)], is_stop: bool) -> Vec<ConnectionId> {
+    let id = message_id(WARNING);
+    sent.iter()
+        .filter(|(_, mid, payload)| {
+            *mid == id && payload.len() == 1 && payload[0] == u8::from(is_stop)
+        })
+        .map(|(conn, _, _)| *conn)
+        .collect()
+}
+
 fn statuses(sent: &[(ConnectionId, u16, Vec<u8>)], start: bool) -> Vec<u16> {
     let id = message_id(STATUS);
     sent.iter()
@@ -59,11 +73,18 @@ fn statuses(sent: &[(ConnectionId, u16, Vec<u8>)], start: bool) -> Vec<u16> {
         .collect()
 }
 
-#[test]
-fn headset_use_transmission_and_cooldown_run_through_the_session() {
+struct Setup {
+    session: Session,
+    players: Players,
+    world: World,
+    server: MirrorServer,
+}
+
+/// One Class-D with a headset, and optionally a spectator to receive warnings.
+fn setup(with_spectator: bool) -> Option<Setup> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     if !root.join("world/items.json").exists() {
-        return;
+        return None;
     }
     let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());
     let templates =
@@ -93,14 +114,47 @@ fn headset_use_transmission_and_cooldown_run_through_the_session() {
         "salt".into(),
     );
     players.spawn_host(&mut world, &mut server, 0.0).unwrap();
-    server.on_connected(1, 0.0);
-    players
-        .on_add_player(&mut world, &mut server, 1, 0.0)
-        .unwrap()
-        .unwrap();
-    session.on_player_added(1);
+    let conns: &[ConnectionId] = if with_spectator { &[1, 2] } else { &[1] };
+    for &conn in conns {
+        server.on_connected(conn, 0.0);
+        players
+            .on_add_player(&mut world, &mut server, conn, 0.0)
+            .unwrap()
+            .unwrap();
+        session.on_player_added(conn);
+    }
     session.set_role(1, 1, &players, &mut world, &mut server, 0.0, &mut rng);
+    if with_spectator {
+        session.set_role(
+            2,
+            role::SPECTATOR,
+            &players,
+            &mut world,
+            &mut server,
+            0.0,
+            &mut rng,
+        );
+    }
     session.update(&players, &mut world, &mut server, &[], 0.0);
+    Some(Setup {
+        session,
+        players,
+        world,
+        server,
+    })
+}
+
+#[test]
+fn headset_use_transmission_and_cooldown_run_through_the_session() {
+    let Some(Setup {
+        mut session,
+        players,
+        mut world,
+        mut server,
+    }) = setup(false)
+    else {
+        return;
+    };
     session.inventories_mut().unwrap().give(
         1,
         item::SCP1576,
@@ -178,6 +232,48 @@ fn headset_use_transmission_and_cooldown_run_through_the_session() {
     let messages = sent(&mut server, 284.2);
     assert_eq!(statuses(&messages, false), [serial]);
     assert_eq!(intensity(&world), 0);
+}
+
+/// `Scp1576SpectatorWarningHandler`: the start warning goes out in the last two seconds of
+/// the use, the stop warning on the following update, and only to `SpectatorRole` clients.
+#[test]
+fn spectator_warnings_are_sent_to_spectators_only() {
+    let Some(Setup {
+        mut session,
+        players,
+        mut world,
+        mut server,
+    }) = setup(true)
+    else {
+        return;
+    };
+    session.inventories_mut().unwrap().give(
+        1,
+        item::SCP1576,
+        1,
+        &players,
+        &mut world,
+        &mut server,
+        0.0,
+    );
+    let serial = session.inventories().unwrap().items(1)[0].0;
+    select(&mut session, serial, &players, &mut world);
+    assert!(session.on_usable(1, &request(serial, true), &mut server, 0.0));
+    let _ = sent(&mut server, 0.0);
+
+    // UseTime is 4 s; the handler triggers at UseTime - WarningDuration.
+    session.update(&players, &mut world, &mut server, &[], 2.1);
+    assert_eq!(warning_receivers(&sent(&mut server, 2.1), false), [2]);
+    session.update(&players, &mut world, &mut server, &[], 3.0);
+    assert!(warning_receivers(&sent(&mut server, 3.0), false).is_empty());
+    session.update(&players, &mut world, &mut server, &[], 4.1);
+    let _ = sent(&mut server, 4.1);
+
+    // The transmission stops at 34 s; the scheduled stop goes out on the next update.
+    session.update(&players, &mut world, &mut server, &[], 34.1);
+    assert!(warning_receivers(&sent(&mut server, 34.1), true).is_empty());
+    session.update(&players, &mut world, &mut server, &[], 34.2);
+    assert_eq!(warning_receivers(&sent(&mut server, 34.2), true), [2]);
 }
 
 fn cooldowns(sent: &[(ConnectionId, u16, Vec<u8>)]) -> Vec<(u16, f32)> {

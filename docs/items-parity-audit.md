@@ -66,7 +66,7 @@ acceptance: every client-visible behaviour still needs a graphical client pass, 
 | 46 | `Scp1853` | SCP-1853 | IMPLEMENTED | tests/scp1853.rs |  | CLIENT_QA_REQUIRED |
 | 47 | `ParticleDisruptor` | Particle Disruptor | IMPLEMENTED | firearms/disruptor.rs, tests/disruptor.rs | The eight firing clips are registered after `_eventClips` (single 7..10, rapid 11..14); `AllowHolster` follows `DeleteOnDrop` (false while firing and on a spent weapon). Remaining: the pickup-side simulation of shots dropped on holster and `DrawPlayback`'s first-pickup clip. | CLIENT_QA_REQUIRED |
 | 48 | `GunCom45` | COM-45 | IMPLEMENTED | tests/firearms.rs |  | CLIENT_QA_REQUIRED |
-| 49 | `Scp1576` | SCP-1576 | IMPLEMENTED | tests/scp1576.rs, scp1576_drop.rs |  | CLIENT_QA_REQUIRED |
+| 49 | `Scp1576` | SCP-1576 | IMPLEMENTED | tests/scp1576.rs, scp1576_drop.rs | `SpectatorWarningMessage` (id 33967) is sent in the last 2 s of the use and one update after the last serial stops, only to `SpectatorRole` clients; starts are deduplicated by serial across overlapping headsets. | CLIENT_QA_REQUIRED |
 | 50 | `Jailbird` | Jailbird | IMPLEMENTED | jailbird.rs, tests/jailbird.rs |  | CLIENT_QA_REQUIRED |
 | 51 | `AntiScp207` | Anti-SCP-207 | IMPLEMENTED | tests/cola.rs, tests/scp1853.rs |  | CLIENT_QA_REQUIRED |
 | 52 | `GunFRMG0` | FR-MG-0 | IMPLEMENTED | tests/firearms.rs |  | CLIENT_QA_REQUIRED |

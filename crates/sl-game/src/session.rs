@@ -3093,6 +3093,29 @@ impl Session {
                     );
                 }
             }
+            crate::scp1576::Event::WarningStart(_) => {
+                self.send_spectator_warning(false, server, now);
+            }
+            crate::scp1576::Event::WarningStop => {
+                self.send_spectator_warning(true, server, now);
+            }
+        }
+    }
+
+    /// `Scp1576SpectatorWarningHandler.SendMessage`: the warning is only for clients whose
+    /// current role is `SpectatorRole`, not for the headset owner or other living players.
+    fn send_spectator_warning(&self, is_stop: bool, server: &mut MirrorServer, now: f64) {
+        let message = crate::scp1576::spectator_warning_message(is_stop);
+        for &conn in &self.order {
+            if conn != HOST_CONNECTION
+                && server.is_ready(conn)
+                && self
+                    .roles
+                    .get(&conn)
+                    .is_some_and(|r| r.role == role::SPECTATOR)
+            {
+                server.send_packed(conn, &message, RELIABLE, now);
+            }
         }
     }
 
