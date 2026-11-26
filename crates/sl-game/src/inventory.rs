@@ -1321,10 +1321,23 @@ impl Inventories {
                 item_type,
                 item::MICRO_HID
                     | item::JAILBIRD
+                    | item::SCP018
+                    | item::SCP207
+                    | item::ANTI_SCP207
+                    | item::SCP244A
+                    | item::SCP244B
+                    | item::SCP268
+                    | item::SCP500
+                    | item::SCP1853
+                    | item::SCP2176
                     | item::SCP1509
                     | item::SCP1576
                     | item::SCP330
-                    | item::SCP1344
+                    | item::SCP1344 // Every SCP item a pedestal holds: `LockerChamber.SpawnItem` fills the
+                                    // pedestals from `LockerLoot.TargetItem`, and `IInventoryRole.CanPickupItem`
+                                    // only refuses what a role cannot hold. The hand-written list above used to
+                                    // stop at the items with special inventory state, which silently made SCP-268
+                                    // (and the rest of the pedestal loot) uncollectable.
             )
     }
 

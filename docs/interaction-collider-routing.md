@@ -107,7 +107,7 @@ both readers use it. `data/world/identities.json` was regenerated with
 `extract.py <SCPSL_Data> data/world identities`; the diff against the previous file is four values,
 all in `HCZ BulkDoor` (panels 20 -> 14, `drive_delta` Y/Z -> ~0). `roles.json` is unchanged.
 
-## 4. Open: container flaps are solid for the server
+## 4. Container flaps and the SCP-268 pickup
 
 ### 4.1 The original
 
@@ -172,6 +172,24 @@ change.
 * `HCZ_096/Map_HC_096CR/Keycard BreakableDoor` keeps its left leaf's colliders outside the animated
   group (`Frame/Door_Left_Col (1)`, 3.6 m boxes). Whether the official game moves them is unknown;
   `CLIENT_QA_REQUIRED`, see `docs/door-collision-full-audit.md`.
+
+### 4.4 The pickup gate: SCP-268 could be unlocked but never collected (fixed)
+
+`Inventories::is_supported_slot_item` (`crates/sl-game/src/inventory.rs`) decides whether the
+inventory can hold an item, and `can_collect` refuses anything it rejects. Its list of SCP items
+was hand-written: `MICRO_HID`, `JAILBIRD`, `SCP1509`, `SCP1576`, `SCP330`, `SCP1344` - and no
+`SCP268`. The rest of the chain worked: the pedestal opened, `OnFirstTimeOpen` cleared the
+pickup's `Locked` flag, and the client showed the search prompt, but `Searches::valid` called
+`can_collect`, got `false`, and cancelled the search without a message.
+
+SCP-268 is not special here: `SCP500`, `SCP207`, `ANTI_SCP207`, `SCP018`, `SCP2176`, `SCP244A/B`
+and `SCP1853` were missing from the same list, i.e. most of the pedestal loot could not be picked
+up. The list now contains every item the pedestals hold.
+
+Test: `crates/sl-game/tests/lockers.rs` sweeps the loot of every
+`MapGeneration.Distributors.PedestalScpLocker` template in `mapgen.json` (SCP-268 included) and
+asserts `can_collect` for each. Before the fix it failed with
+`SCP item 32 from a pedestal cannot be collected`.
 
 ## 5. Plan for the container flaps (not implemented)
 

@@ -245,6 +245,27 @@ fn lockers_pedestals_and_door_spawns() {
         !locked(&world, &templates, item),
         "opening unlocks the item"
     );
+    // `Inventories::can_collect` is the gate between an unlocked pickup and the inventory. Its
+    // hand-written list of supported SCP items omitted SCP-268 and most other pedestal loot, so a
+    // pedestal opened, its pickup unlocked, and every search was cancelled without a message.
+    let pedestal_loot: Vec<i32> = mapgen
+        .structures
+        .templates
+        .iter()
+        .filter(|t| t.script == "MapGeneration.Distributors.PedestalScpLocker")
+        .filter_map(|t| t.locker.as_ref())
+        .flat_map(|locker| locker.loot.iter().map(|loot| loot.item))
+        .collect();
+    assert!(
+        pedestal_loot.contains(&item::SCP268),
+        "the pedestal templates no longer include SCP-268: {pedestal_loot:?}"
+    );
+    for item_type in pedestal_loot {
+        assert!(
+            session.inventories().unwrap().can_collect(1, item_type),
+            "SCP item {item_type} from a pedestal cannot be collected"
+        );
+    }
     assert_eq!(session.lockers().opened(&world, pedestal), Some(1));
     // The door is still moving; then it closes, and the item stays unlocked.
     let busy = session.locker_interact(1, pedestal, 0, &mut world, &mut server, 3.2);
