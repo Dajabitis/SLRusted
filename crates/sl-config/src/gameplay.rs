@@ -14,9 +14,9 @@
 //! 4. the defaults of the original getters (which SLRusted's own defaults sometimes differ
 //!    from, e.g. `player_list_title`).
 //!
-//! A `slrusted.toml` section counts only when the file exists and the section is present;
-//! the default template SLRusted writes on first start therefore shadows the game file
-//! entirely, keeping old installations working unchanged.
+//! A `slrusted.toml` section counts only when the file exists and the section is present.
+//! Newly generated examples are commented out; the exact untouched legacy template is also
+//! treated as implicit defaults. Edited legacy files retain their existing precedence.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

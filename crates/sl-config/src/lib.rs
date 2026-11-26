@@ -1,7 +1,7 @@
 //! Server configuration: `slrusted.toml` plus the game's `config_gameplay.txt`.
 //!
-//! Every setting has a default; a missing file is created from [`TEMPLATE`], which documents
-//! them. Unknown keys are errors, so typos do not go unnoticed. The game's own config file is
+//! Every setting has a default; a missing file is created with commented examples based on
+//! [`TEMPLATE`]. Unknown keys are errors, so typos do not go unnoticed. The game's own config is
 //! read through [`gameplay`] and layered under the TOML settings (see its module docs for the
 //! precedence).
 
@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-/// The default configuration file, with every setting explained.
+/// The legacy, fully populated configuration template, also used for commented examples.
 pub const TEMPLATE: &str = r#"# SL: Rusted server configuration.
 # Command line flags (see --help) override these settings.
 
@@ -655,7 +655,7 @@ pub struct Admin {
 impl Default for Admin {
     fn default() -> Self {
         Self {
-            app_folder: PathBuf::from("AppData"),
+            app_folder: default_app_folder(),
             enable_whitelist: false,
             ratelimit_commands_threshold: 150,
             ratelimit_commands_window: 3,
@@ -670,6 +670,62 @@ impl Default for Admin {
             contact_email: String::new(),
         }
     }
+}
+
+/// `FileManager.RefreshAppFolder`: the current Windows account's roaming application data.
+/// Non-Windows installations keep the historical local directory.
+pub fn default_app_folder() -> PathBuf {
+    #[cfg(windows)]
+    if let Some(roaming) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+        return PathBuf::from(roaming).join("SCP Secret Laboratory");
+    }
+    PathBuf::from("AppData")
+}
+
+/// The origin of the folder selected for game and Remote Admin configuration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AppFolderSource {
+    CommandLine,
+    Toml,
+    HosterPolicy(PathBuf),
+    Default,
+}
+
+/// Resolve the app folder without modifying the hoster policy file.
+/// `CustomNetworkManager.LoadConfigs` searches the working directory first and the default
+/// app folder second; `FileManager.RefreshAppFolder` honours `gamedir_for_configs`.
+pub fn resolve_app_folder(
+    configured: &Path,
+    explicitly_configured: bool,
+    command_line: Option<&Path>,
+    default: &Path,
+    working_dir: &Path,
+) -> std::io::Result<(PathBuf, AppFolderSource)> {
+    if let Some(path) = command_line {
+        return Ok((path.to_path_buf(), AppFolderSource::CommandLine));
+    }
+    if explicitly_configured {
+        return Ok((configured.to_path_buf(), AppFolderSource::Toml));
+    }
+    let local = working_dir.join("hoster_policy.txt");
+    let roaming = default.join("hoster_policy.txt");
+    let policy = if local.is_file() {
+        Some(local)
+    } else if roaming.is_file() {
+        Some(roaming)
+    } else {
+        None
+    };
+    if let Some(path) = policy {
+        let yaml = sl_admin::YamlConfig::load_with(&path, false)?;
+        if yaml.get_bool("gamedir_for_configs", false) {
+            return Ok((
+                PathBuf::from("AppData"),
+                AppFolderSource::HosterPolicy(path),
+            ));
+        }
+    }
+    Ok((default.to_path_buf(), AppFolderSource::Default))
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -714,6 +770,11 @@ pub enum ConfigError {
 
 impl Config {
     pub fn parse(text: &str, name: &str) -> Result<Self, ConfigError> {
+        // Old versions wrote this exact file on first start, without any user choices. Do not
+        // let that generated file mask the game config forever; edited files remain explicit.
+        if Self::is_legacy_template(text) {
+            return Ok(Self::default());
+        }
         let config: Config =
             toml::from_str(text).map_err(|e| ConfigError::Parse(name.into(), e))?;
         config
@@ -782,23 +843,55 @@ impl Config {
     /// The section names a TOML text actually contains (`[network]`, `[gameplay]`, ...).
     /// [`gameplay::overlay`] lets those sections win over `config_gameplay.txt`.
     pub fn sections(text: &str) -> std::collections::HashSet<String> {
-        text.lines()
-            .filter_map(|l| {
-                let l = l.trim();
-                l.strip_prefix('[')?.strip_suffix(']').map(str::to_owned)
-            })
-            .collect()
+        if Self::is_legacy_template(text) {
+            return Default::default();
+        }
+        text.parse::<toml::Table>()
+            .map(|table| table.into_iter().map(|(key, _)| key).collect())
+            .unwrap_or_default()
     }
 
-    /// Reads the file, or creates it from [`TEMPLATE`] when it does not exist. Returns whether
-    /// it was created.
+    /// Whether this is the untouched file written by older releases (allowing CRLF).
+    pub fn is_legacy_template(text: &str) -> bool {
+        text.replace("\r\n", "\n") == TEMPLATE.replace("\r\n", "\n")
+    }
+
+    /// Whether an edited TOML explicitly chooses an app folder.
+    pub fn sets_app_folder(text: &str) -> bool {
+        if Self::is_legacy_template(text) {
+            return false;
+        }
+        text.parse::<toml::Value>()
+            .ok()
+            .and_then(|v| v.get("admin").and_then(|a| a.get("app_folder")).cloned())
+            .is_some()
+    }
+
+    /// Examples do not override the game's config until a user uncomments a section.
+    pub fn commented_template() -> String {
+        let mut text = String::from(
+            "# Uncomment a section and its settings to override the game config.\n\
+             # Otherwise the game config and original defaults are used.\n\n",
+        );
+        for line in TEMPLATE.lines() {
+            if !line.is_empty() && !line.starts_with('#') {
+                text.push_str("# ");
+            }
+            text.push_str(line);
+            text.push('\n');
+        }
+        text
+    }
+
+    /// Reads the file, or creates commented examples when it does not exist.
     pub fn load_or_create(path: &Path) -> Result<(Self, bool), ConfigError> {
         let name = path.display().to_string();
         match std::fs::read_to_string(path) {
             Ok(text) => Ok((Self::parse(&text, &name)?, false)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                std::fs::write(path, TEMPLATE).map_err(|e| ConfigError::Io(name.clone(), e))?;
-                Ok((Self::parse(TEMPLATE, &name)?, true))
+                let template = Self::commented_template();
+                std::fs::write(path, &template).map_err(|e| ConfigError::Io(name.clone(), e))?;
+                Ok((Self::parse(&template, &name)?, true))
             }
             Err(e) => Err(ConfigError::Io(name, e)),
         }
@@ -862,6 +955,60 @@ mod tests {
             Config::default()
         );
         assert_eq!(Config::parse("", "empty").unwrap(), Config::default());
+    }
+
+    #[test]
+    fn generated_and_untouched_legacy_templates_do_not_override_game_config() {
+        let new_template = Config::commented_template();
+        assert!(Config::sections(&new_template).is_empty());
+        assert_eq!(
+            Config::parse(&new_template, "new").unwrap(),
+            Config::default()
+        );
+        assert!(Config::is_legacy_template(&TEMPLATE.replace('\n', "\r\n")));
+        assert!(Config::sections(TEMPLATE).is_empty());
+        assert!(!Config::sets_app_folder(TEMPLATE));
+
+        let edited = TEMPLATE.replace("slots = 20", "slots = 24");
+        assert!(!Config::is_legacy_template(&edited));
+        assert!(Config::sections(&edited).contains("network"));
+        assert_eq!(Config::parse(&edited, "edited").unwrap().network.slots, 24);
+        assert!(Config::sets_app_folder(&edited));
+        assert!(Config::sections("[network] # comment\nslots = 24\n").contains("network"));
+    }
+
+    #[test]
+    fn hoster_policy_selects_local_folder_but_explicit_paths_take_priority() {
+        let dir = std::env::temp_dir().join(format!("slrusted-policy-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("roaming")).unwrap();
+        let default = dir.join("roaming");
+        let policy = dir.join("hoster_policy.txt");
+        std::fs::write(&policy, "gamedir_for_configs: true\r\n").unwrap();
+        let selected =
+            resolve_app_folder(Path::new("configured"), false, None, &default, &dir).unwrap();
+        assert_eq!(
+            selected,
+            (
+                PathBuf::from("AppData"),
+                AppFolderSource::HosterPolicy(policy)
+            )
+        );
+        assert_eq!(
+            resolve_app_folder(Path::new("configured"), true, None, &default, &dir).unwrap(),
+            (PathBuf::from("configured"), AppFolderSource::Toml)
+        );
+        assert_eq!(
+            resolve_app_folder(
+                Path::new("configured"),
+                true,
+                Some(Path::new("cli")),
+                &default,
+                &dir
+            )
+            .unwrap(),
+            (PathBuf::from("cli"), AppFolderSource::CommandLine)
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

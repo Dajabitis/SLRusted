@@ -7,19 +7,19 @@ This page documents the server-operations infrastructure added on `feat/server-o
 
 ## Configuration sources and precedence
 
-Three sources, highest priority first:
+Four sources, highest priority first:
 
 1. **Command line** — SLRusted flags (`--config`, `--bind`, `--port`, `--slots`,
    `--tickrate`, `--data`, `--seed`, `--title`, `--offline`) and the official server
    arguments LocalAdmin passes (`-port<port>`, `-appdatapath`, `-configpath`,
    `-disableconfigvalidation`, `-console<port>`, `-heartbeat`, ...). The official
-   `-port` and `-appdatapath` stay in force across hot reloads.
+   flags stay in force across hot reloads.
 2. **`slrusted.toml`** — only the sections the file actually contains. A section present
-   in the TOML wins over the same settings in the game file. The default template written
-   on first start contains every section, so an untouched `slrusted.toml` shadows the game
-   file entirely (old installations keep working unchanged).
+   in the TOML wins over the same settings in the game file. New installations receive
+   commented examples. An exact, untouched template from older releases is treated as
+   defaults without rewriting it; edited files keep their existing section precedence.
 3. **`config/<port>/config_gameplay.txt`** — the game's own file, in the app folder
-   (`admin.app_folder`, default `AppData`). Created from the installation's
+   (`admin.app_folder`, default `%APPDATA%/SCP Secret Laboratory` on Windows). Created from the installation's
    `ConfigTemplates/config_gameplay.template.txt` on first start when that directory exists
    next to the binary (`ConfigFile.GetConfigPath`); an existing file is never rewritten.
    Without the template directory the game runs on its getter defaults, exactly like the
@@ -34,6 +34,12 @@ Keys SLRusted has not ported are parsed and reported once per load
 (`config_gameplay.txt: not ported yet, ignored: ...`), unknown keys are reported as unknown,
 and values a typed getter cannot parse fall back to the default and are reported. Nothing is
 silently accepted. `enable_crypto_debug` is refused outright.
+
+The app folder is selected by `-appdatapath`, then an explicit TOML `admin.app_folder`, then
+`hoster_policy.txt` (`gamedir_for_configs: true` selects the local `AppData` folder), then the
+default. The policy is searched in the working directory first and the default app folder
+second. The startup log shows the chosen path and source. `-configpath` also selects the
+Remote Admin and per-port list directory, while shared files follow `config_sharing.txt`.
 
 ### Config sharing
 

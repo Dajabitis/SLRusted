@@ -288,6 +288,38 @@ mod tests {
     }
 
     #[test]
+    fn first_start_and_legacy_template_allow_gameplay_reload() {
+        let dir = temp_dir("generated-template");
+        let sources = sources(&dir);
+        let (_, created) = Config::load_or_create(&sources.toml).unwrap();
+        assert!(created);
+        let game = sources.gameplay.as_ref().unwrap();
+        std::fs::write(game, "server_name: First\r\nmax_players: 31\r\nfriendly_fire: true\r\nserver_tickrate: 40\r\nlobby_waiting_time: 17\r\nauto_round_restart_time: 12\r\nmap_seed: 1234\r\n").unwrap();
+        let first = load_candidate(&sources, &dir, 7777, None, true).unwrap();
+        assert_eq!(first.settings.server_name, "First");
+        assert_eq!(first.settings.config.lobby.player_list_title, "First");
+        assert_eq!(first.settings.config.network.slots, 31);
+        assert_eq!(first.settings.config.network.tickrate, 40);
+        assert!(first.settings.config.gameplay.friendly_fire);
+        assert_eq!(first.settings.config.lobby.waiting_time, 17);
+        assert_eq!(first.settings.config.gameplay.auto_round_restart_time, 12);
+        assert_eq!(first.settings.config.world.seed, 1234);
+
+        // A previous release's untouched generated file must behave the same way.
+        std::fs::write(&sources.toml, crate::TEMPLATE).unwrap();
+        std::fs::write(game, "max_players: 22\nfriendly_fire: false\n").unwrap();
+        let second = load_candidate(&sources, &dir, 7777, None, true).unwrap();
+        assert_eq!(second.settings.config.network.slots, 22);
+        assert!(!second.settings.config.gameplay.friendly_fire);
+        assert!(
+            classify(&first.settings.config, &second.settings.config)
+                .live
+                .contains(&"network.slots")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn invalid_update_is_rejected_and_running_config_survives() {
         let dir = temp_dir("invalid");
         let s = sources(&dir);

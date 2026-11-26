@@ -317,6 +317,24 @@ fn apply_override(
     Ok(())
 }
 
+/// Resolve `FileManager`'s app folder, preserving explicit TOML and command-line paths.
+fn configure_app_folder(
+    config: &mut Config,
+    toml_path: &std::path::Path,
+    app_data_path: Option<&str>,
+) -> Result<sl_config::AppFolderSource, Box<dyn Error>> {
+    let text = std::fs::read_to_string(toml_path).unwrap_or_default();
+    let (path, source) = sl_config::resolve_app_folder(
+        &config.admin.app_folder,
+        Config::sets_app_folder(&text),
+        app_data_path.map(std::path::Path::new),
+        &sl_config::default_app_folder(),
+        std::path::Path::new("."),
+    )?;
+    config.admin.app_folder = path;
+    Ok(source)
+}
+
 /// Logs what the game config sets that this server does not apply, and what it does not
 /// know. Never silent: a typo in a key or an unsupported setting is visible in the console.
 fn report_config_diagnostics(settings: &sl_config::gameplay::GameplaySettings) {
@@ -518,7 +536,7 @@ fn run_query_command(ctx: &mut Ctx, command: sl_console::QueryCommand) {
 /// map is never regenerated and network sessions are never broken by a reload.
 #[allow(clippy::too_many_arguments)]
 fn apply_config_reload(
-    candidate: sl_config::reload::Candidate,
+    mut candidate: sl_config::reload::Candidate,
     config: &mut Config,
     game_settings: &mut sl_config::reload::Candidate,
     sharing: &mut sl_config::sharing::Sharing,
@@ -543,6 +561,7 @@ fn apply_config_reload(
 ) {
     let change = sl_config::reload::classify(config, &candidate.settings.config);
     if change.is_empty()
+        && candidate.settings.server_name == game_settings.settings.server_name
         && candidate.settings.query == game_settings.settings.query
         && candidate.sharing == *sharing
     {
@@ -554,7 +573,14 @@ fn apply_config_reload(
             ConsoleColor::Yellow,
         );
     }
-    let next = candidate.settings.config.clone();
+    let mut next = candidate.settings.config.clone();
+    // Keep the actual live resources consistent with the reported restart requirement.
+    next.network.bind = config.network.bind;
+    next.network.port = config.network.port;
+    next.network.online = config.network.online;
+    next.world.data = config.world.data.clone();
+    next.admin.app_folder = config.admin.app_folder.clone();
+    candidate.settings.config = next.clone();
 
     // The session's live gameplay settings (lobby timer, stamina, waves, DMS, FF...).
     session.reload_gameplay_config(session_config(&next));
@@ -663,7 +689,7 @@ fn apply_config_reload(
     // The Remote Admin view of the server.
     server_info.tickrate = next.network.tickrate;
     server_info.max_players = u32::from(next.network.slots);
-    server_info.server_name = next.lobby.player_list_title.clone();
+    server_info.server_name = candidate.settings.server_name.clone();
     server_info.whitelist = next.admin.enable_whitelist;
     server_info.contact_email = next.admin.contact_email.clone();
     server_info.config_seed = next.world.seed;
@@ -1688,7 +1714,12 @@ fn run() -> Result<(), Box<dyn Error>> {
     let server_args = ServerArgs::parse(std::env::args())?;
     let mut console = Console::from_args(&server_args)?;
     let _ = LOGGER.set(console.logger());
-    let (toml_base, toml_path, toml_sections, cli_overrides) = load_config()?;
+    let (mut toml_base, toml_path, toml_sections, cli_overrides) = load_config()?;
+    let app_folder_source = configure_app_folder(
+        &mut toml_base,
+        &toml_path,
+        server_args.app_data_path.as_deref(),
+    )?;
     let mut config = toml_base.clone();
     if let Some(port) = server_args.port {
         config.network.port = port;
@@ -1697,6 +1728,10 @@ fn run() -> Result<(), Box<dyn Error>> {
         config.admin.app_folder = PathBuf::from(path);
     }
     log(format!("slrusted {}", env!("CARGO_PKG_VERSION")));
+    log(format!(
+        "app folder: {} (source: {app_folder_source:?})",
+        config.admin.app_folder.display()
+    ));
 
     // GameCore.ConfigFile: config/<port>/config_gameplay.txt under the TOML settings, and
     // config_sharing.txt for the administrative files. -configpath overrides the per-port
@@ -1887,10 +1922,11 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut join_order: Vec<ConnectionId> = Vec::new();
 
     // Remote Admin: groups, bans, lists and logs under the app folder, with config sharing.
-    let admin_paths = sharing.admin_paths(&AdminPaths::new(
-        &config.admin.app_folder,
-        config.network.port,
-    ));
+    let mut admin_paths = AdminPaths::new(&config.admin.app_folder, config.network.port);
+    if let Some(path) = &config_folder {
+        admin_paths.config = path.clone();
+    }
+    let admin_paths = sharing.admin_paths(&admin_paths);
     log(format!(
         "Config files loaded from {}",
         admin_paths.config.display()
@@ -1936,7 +1972,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         seed,
         online: config.network.online,
         max_players: u32::from(config.network.slots),
-        server_name: config.lobby.player_list_title.clone(),
+        server_name: game_settings.settings.server_name.clone(),
         whitelist: config.admin.enable_whitelist,
         args: std::env::args().skip(1).collect(),
         ip: config.network.bind.to_string(),
@@ -2152,6 +2188,16 @@ fn run() -> Result<(), Box<dyn Error>> {
             ) {
                 Ok(mut candidate) => {
                     report_config_diagnostics(&candidate.settings);
+                    let bad =
+                        |flag: &str, e: &dyn std::fmt::Display| format!("{flag}: {e}\n{USAGE}");
+                    for (flag, value) in &cli_overrides {
+                        apply_override(&mut candidate.settings.config, flag, value, &bad)?;
+                    }
+                    configure_app_folder(
+                        &mut candidate.settings.config,
+                        &config_sources.toml,
+                        server_args.app_data_path.as_deref(),
+                    )?;
                     // The official -port/-appdatapath stay in force across reloads.
                     if let Some(port) = server_args.port {
                         candidate.settings.config.network.port = port;
