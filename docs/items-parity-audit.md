@@ -61,8 +61,8 @@ acceptance: every client-visible behaviour still needs a graphical client pass, 
 | 41 | `GunShotgun` | Shotgun | IMPLEMENTED | tests/revolver_shotgun.rs |  | CLIENT_QA_REQUIRED |
 | 42 | `Scp330` | SCP-330 | PARTIAL | special_items.rs, tests/special_items.rs | Ordinary outcomes ported; Halloween candies and their effects are not. | CLIENT_QA_REQUIRED |
 | 43 | `Scp2176` | SCP-2176 | IMPLEMENTED | tests/scp_throwables.rs |  | CLIENT_QA_REQUIRED |
-| 44 | `Scp244a` | SCP-244-A | PARTIAL | scp244/, tests/special_items.rs | Door animation thresholds pending. | CLIENT_QA_REQUIRED |
-| 45 | `Scp244b` | SCP-244-B | PARTIAL | scp244/, tests/special_items.rs | Door animation thresholds pending. | CLIENT_QA_REQUIRED |
+| 44 | `Scp244a` | SCP-244-A | PARTIAL | scp244/, doors.rs, tests/special_items.rs, tests/door_physics.rs | Fog waits for `IsConsideredOpen` (`GetExactState() > 0.7`); `Vitality`/`SpawnProtected` suppress exposure. Remaining: the prefab's `_consideredOpenThreshold` is not extracted and the Unity `StreamedClip` curve is approximated by endpoint poses. | CLIENT_QA_REQUIRED |
+| 45 | `Scp244b` | SCP-244-B | PARTIAL | scp244/, doors.rs, tests/special_items.rs, tests/door_physics.rs | Same fog gate and exposure immunity as 44; HCZ spawn and jar lifecycle ported. Same extracted-data limitations. | CLIENT_QA_REQUIRED |
 | 46 | `Scp1853` | SCP-1853 | IMPLEMENTED | tests/scp1853.rs |  | CLIENT_QA_REQUIRED |
 | 47 | `ParticleDisruptor` | Particle Disruptor | IMPLEMENTED | firearms/disruptor.rs, tests/disruptor.rs |  | CLIENT_QA_REQUIRED |
 | 48 | `GunCom45` | COM-45 | IMPLEMENTED | tests/firearms.rs |  | CLIENT_QA_REQUIRED |
@@ -141,6 +141,8 @@ have no plugin host yet. Neither changes the amount or the wire state.
 - Marshmallow Man item (67) and its candy effects; SCP-021-J's `MarshmallowEffect`/`SugarCrave` and the evil process.
 - SCP-330 Halloween candies and the effects the stock server never enables.
 - Micro-HID charge and fire modes.
-- SCP-244 door animation thresholds.
+- SCP-244: the door state gate is implemented; extract `_consideredOpenThreshold` from the
+  door prefabs and decode Unity's `StreamedClip` to reproduce the exact crossing time. The
+  `Scp244Lid` client/pressure effect and the full drop rotation are not ported.
 - Seasonal projectile leftovers (collision mask, fragments, cook settings, Rpc hooks).
 - Graphical client verification of every item above.

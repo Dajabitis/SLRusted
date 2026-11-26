@@ -61,8 +61,11 @@ additional detailed display message is not sent for those interactions yet.
   and particle hooks are not sent; `Snowed` only exists while a holiday that enables it is active
   (the stock server has none, so its effect call is ignored like the original's missing
   component).
-- SCP-244 door animation thresholds (the Hypothermia draw/reload/ADS speed and hip/ADS
-  inaccuracy modifiers are ported).
+- SCP-244: fog respects the door's `IsConsideredOpen()` threshold, and `SpawnProtected`
+  suppresses exposure like `Vitality`. The prefab's `_consideredOpenThreshold` is not
+  extracted (the port uses the C# default `0.7`), and the Unity `StreamedClip` curve is
+  approximated by endpoint poses, so the exact crossing time is still client QA. The
+  `Scp244Lid` pressure effect and the full drop rotation are not ported.
 - The exact ordering of the nested modifier re-application inside `AntiScp207`'s simulation
   (the probe applies the handler once with the other modifiers, not twice).
 - The seasonal candy behaviours (the ordinary outcomes, including black candy's teleport through
