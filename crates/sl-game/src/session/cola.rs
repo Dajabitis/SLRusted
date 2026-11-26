@@ -355,6 +355,15 @@ impl Session {
         if !self.health.contains_key(&conn) {
             return;
         }
+        // `CustomPlayerEffects.Scp207.OnTick`: `Vitality.CheckPlayer(Hub)` cancels the whole
+        // tick, including its damage. Anti-SCP-207's healing is unaffected.
+        if effect == Status::Scp207
+            && self
+                .effects
+                .active(conn, Status::Vitality, self.simulation_now)
+        {
+            return;
+        }
         let Some(amount) = self.cola_amount(conn, effect, players) else {
             return;
         };

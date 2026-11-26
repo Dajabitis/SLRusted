@@ -185,6 +185,9 @@ fn medicine_timers_cancellation_consumption_and_regeneration() {
     assert!(session.inventories().unwrap().items(1).is_empty());
 
     // Adrenaline: no healing, 40 AHP that takes 70% of damage and decays 1.2 per second.
+    // `Adrenaline.OnEffectsActivated` also disables SCP-939's amnestic vision overlay.
+    assert!(session.enable_effect(1, "AmnesiaVision", 30.0, &players, &mut world));
+    assert!(session.effect_intensity(1, "AmnesiaVision") > 0);
     session
         .inventories_mut()
         .unwrap()
@@ -211,6 +214,11 @@ fn medicine_timers_cancellation_consumption_and_regeneration() {
             .items()[invigorated][0]
     };
     assert_eq!(effect_intensity(&world), 1);
+    assert_eq!(
+        session.effect_intensity(1, "AmnesiaVision"),
+        0,
+        "adrenaline clears the amnestic cloud overlay"
+    );
     let h = session.health(1).unwrap();
     assert_eq!(h.health, 20.0);
     assert!((h.ahp.value() - 40.0).abs() < 1e-3, "{}", h.ahp.value());

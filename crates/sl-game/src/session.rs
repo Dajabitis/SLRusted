@@ -1598,6 +1598,25 @@ impl Session {
         crate::effects::by_name(name).map_or(0, |e| self.effects.intensity(conn, e))
     }
 
+    /// `PlayerEffectsController.EnableEffect<T>(duration)` by effect name. A test and admin
+    /// hook: normal gameplay applies effects through the SCP and item handlers below.
+    #[allow(clippy::too_many_arguments)]
+    pub fn enable_effect(
+        &mut self,
+        conn: ConnectionId,
+        name: &str,
+        duration: f32,
+        players: &Players,
+        world: &mut World,
+    ) -> bool {
+        let Some(effect) = crate::effects::by_name(name) else {
+            return false;
+        };
+        self.effects
+            .enable(conn, effect, duration, self.simulation_now, players, world);
+        true
+    }
+
     pub fn on_player_added(&mut self, conn: ConnectionId) {
         self.roles.insert(conn, PlayerRole::default());
         self.friendly_fire
@@ -2967,6 +2986,10 @@ impl Session {
                     if Self::cola_effect(item).is_some() {
                         self.activate_cola(c, item, players, world);
                     } else if item == crate::inventory::item::ADRENALINE {
+                        // `Adrenaline.OnEffectsActivated`: after `UseMedicalItem`, the
+                        // amnestic cloud's vision overlay is disabled.
+                        self.effects
+                            .disable(c, Status::AmnesiaVision, players, world);
                         self.effects.enable(
                             c,
                             Status::Invigorated,

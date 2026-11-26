@@ -35,7 +35,7 @@ acceptance: every client-visible behaviour still needs a graphical client pass, 
 | 15 | `Flashlight` | Flashlight | IMPLEMENTED | inventory.rs lights | Held toggle + late-join snapshot. | CLIENT_QA_REQUIRED |
 | 16 | `MicroHID` | Micro HID | PARTIAL | microhid.rs, session/microhid.rs, tests/microhid.rs, tests/scp079.rs | Full cycle, both beams, overcharge, SCP-914 and SCP-079 reward ported. Controller order, 30° broken cone, overcharge handler byte, death-path cooldown and backtrack validation now match C#. Remaining: windup/pickup-serial late-join RPCs, destructible beam damage, hitmarker, prefab emission ranges and backtrack victims. | CLIENT_QA_REQUIRED |
 | 17 | `Scp500` | SCP-500 | IMPLEMENTED | tests/medicines.rs |  | CLIENT_QA_REQUIRED |
-| 18 | `Scp207` | SCP-207 | IMPLEMENTED | tests/cola.rs, scp1853.rs |  | CLIENT_QA_REQUIRED |
+| 18 | `Scp207` | SCP-207 | IMPLEMENTED | tests/cola.rs, scp1853.rs | `Vitality.CheckPlayer` now suppresses each damage tick; healing, stack growth and speed stay active. Use-speed modifiers are still sampled at request time (see Open gaps). | CLIENT_QA_REQUIRED |
 | 19 | `Ammo12ga` | 12 gauge ammo | IMPLEMENTED | tests/ammo_armor.rs, tests/ammo_drops.rs, tests/reserve_ammo.rs | Drop splits at the prefab's `MaxAmmo` (28) and uses its 14-round `SavedAmmo` weight. | CLIENT_QA_REQUIRED |
 | 20 | `GunE11SR` | E-11-SR | IMPLEMENTED | tests/firearms.rs |  | CLIENT_QA_REQUIRED |
 | 21 | `GunCrossvec` | Crossvec | IMPLEMENTED | tests/firearms.rs |  | CLIENT_QA_REQUIRED |
@@ -50,7 +50,7 @@ acceptance: every client-visible behaviour still needs a graphical client pass, 
 | 30 | `GunCOM18` | COM-18 | IMPLEMENTED | tests/firearms.rs, tests/reflex_sight.rs |  | CLIENT_QA_REQUIRED |
 | 31 | `Scp018` | SCP-018 | IMPLEMENTED | tests/scp_throwables.rs, special_items.rs |  | CLIENT_QA_REQUIRED |
 | 32 | `Scp268` | SCP-268 | IMPLEMENTED | tests/scp268.rs |  | CLIENT_QA_REQUIRED |
-| 33 | `Adrenaline` | Adrenaline | IMPLEMENTED | tests/medicines.rs |  | CLIENT_QA_REQUIRED |
+| 33 | `Adrenaline` | Adrenaline | IMPLEMENTED | tests/medicines.rs | `Adrenaline.OnEffectsActivated` disables `AmnesiaVision` after `UseMedicalItem`. | CLIENT_QA_REQUIRED |
 | 34 | `Painkillers` | Painkillers | IMPLEMENTED | tests/medicines.rs |  | CLIENT_QA_REQUIRED |
 | 35 | `Coin` | Coin | IMPLEMENTED | inventory.rs, tests/inventory.rs | Server flip; client animation pending QA. | CLIENT_QA_REQUIRED |
 | 36 | `ArmorLight` | Light armor | IMPLEMENTED | tests/ammo_armor.rs |  | CLIENT_QA_REQUIRED |
@@ -147,4 +147,8 @@ have no plugin host yet. Neither changes the amount or the wire state.
   door prefabs and decode Unity's `StreamedClip` to reproduce the exact crossing time. The
   `Scp244Lid` client/pressure effect and the full drop rotation are not ported.
 - Seasonal projectile leftovers (collision mask, fragments, cook settings, Rpc hooks).
+- `UsableItemsController.Update` recomputes `GetSpeedMultiplier` every frame; the server here
+  samples SCP-1853's modifier once at request time. `Metal`, `SlowMetabolism` and `AmnesiaItems`
+  are not ported, so their `IUsableItemModifierEffect` multipliers (medical ×0.5, SCP-330 ×3,
+  zero for blocked medical items) are missing. The generic `ItemCooldownMessage` is not sent.
 - Graphical client verification of every item above.

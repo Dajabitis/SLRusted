@@ -270,10 +270,10 @@ once its search ends. Armor collection replaces the old vest, synchronizes its w
 inventory/ammo exceeding the new capacity instead of deleting the excess.
 Medkits heal 65 HP; painkillers and SCP-500 use the extracted regeneration curves (SCP-500 also
 heals 100 HP immediately). Consumable activation, cancellation and removal are timed by the server;
-healing is capped at the role's maximum health. Adrenaline restores stamina, adds 40 AHP and
-grants eight seconds of Invigorated. SCP-207 heals 30 HP, refills the stamina, raises the
-movement speed and stacks up to four intensities, ticking damage over the extracted stack
-values and the movement state; Anti-SCP-207 heals over its own stacks, grows the artificial
+healing is capped at the role's maximum health. Adrenaline restores stamina, adds 40 AHP,
+grants eight seconds of Invigorated and clears `AmnesiaVision`. SCP-207 heals 30 HP, refills
+the stamina, raises the movement speed and stacks up to four intensities, ticking damage over
+the extracted stack values and the movement state, except under `Vitality`; Anti-SCP-207 heals over its own stacks, grows the artificial
 health once the health is full and saves its drinker from a lethal hit (1 HP, 0.75 s of damage
 immunity, 2 s against tesla). Mixing the two colas disables the fresh drink and explodes the
 drinker after 1.05 s. Medicines clear the grenade effects they cure in SCP:SL.
