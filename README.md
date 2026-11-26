@@ -336,6 +336,12 @@ beep RPC. Their items stay locked until the chamber is first opened, and chamber
 first opening spawn their items then. The Micro-HID pedestal never opens; its Micro-HID unlocks
 when the room's keycard door opens. Structures and items waiting for a named door spawn when
 that door first opens.
+Interactions resolve the way the client addresses them: an interact collider belongs to the
+door or locker it targets, not to the object that carries it, so the SCP-330 chamber's control
+desk panel opens the inner door six metres away, and a nested door is reachable through its own
+identity. `SLRUSTED_INTERACT_TRACE=1` logs every refusal with its reason. Container flaps
+(locker chambers, the SCP-268 pedestal's glass, the SCP-127 lid) are still solid on the server
+after they open; see [docs/interaction-collider-routing.md](docs/interaction-collider-routing.md).
 LCZ decontamination: the controller's phases (extracted from the scene) run from the round
 start. Each announcement's subtitles go to players in the zone and their selected spectators, and the final one goes to
 everyone. At the evacuation phase, the zone's doors with a `DoorEventOpenerExtension` open and
@@ -738,6 +744,9 @@ their server inputs still require the remaining event integrations.
 
 Doors synchronize damage, repair and `LOCKDOWN_2176`. Windows synchronize breakage and disable
 their collider group. Blasts damage both, and bullets also damage windows.
+Not yet: the animated flaps of lockers and SCP pedestals (their `LockerChamber` animator rotates
+the flap, which the extracted data does not record yet, so the collision world keeps it at the
+closed pose). See the plan in [docs/interaction-collider-routing.md](docs/interaction-collider-routing.md).
 Warhead detonation now removes SCP-244a/b pickups and cancels their active searches.
 
 SCP-914 has controls, cycle timing, door and sound events, player transport, and inventory
