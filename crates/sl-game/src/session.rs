@@ -4158,6 +4158,7 @@ impl Session {
             .map(|c| (c, self.firearm_owner_context(c, now)))
             .collect();
         if let Some(inv) = &mut self.inventories {
+            inv.expire_single_use_keycards(simulation_dt as f32, players, world, server, now);
             inv.update_with_contexts(now, self.voice.radio_speakers(now), |c| {
                 firearm_contexts.get(&c).copied().unwrap_or_default()
             });

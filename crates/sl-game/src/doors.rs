@@ -1428,6 +1428,24 @@ impl Doors {
             .map(|(_, c)| c.sequence)
     }
 
+    /// The `TargetState` of the door named by a `CmdServerInteract` payload, for card
+    /// providers whose permissions depend on the requester. `None` for an unknown door.
+    pub fn interaction_target_state(&self, world: &World, payload: &[u8]) -> Option<bool> {
+        let mut r = NetworkReader::new(payload);
+        let net_id = r.read_u32().ok()?;
+        let _ = r.read_u8().ok()?;
+        if r.remaining() != 0 {
+            return None;
+        }
+        let component = self
+            .templates
+            .get(&net_id)?
+            .behaviours
+            .iter()
+            .position(|b| b.door.is_some() && !b.path.contains('/'))?;
+        Some(self.target_state(world, (net_id, component)))
+    }
+
     /// `TargetState` of every door component of an object.
     pub fn target_states(&self, world: &World, net_id: u32) -> Vec<bool> {
         let mut keys: Vec<(u32, usize)> = self

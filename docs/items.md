@@ -12,7 +12,7 @@ tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py <SCPS
 
 | Items | Behavior |
 |---|---|
-| Standard/custom keycards, Surface Access Pass | Serial, held permissions, drop/pickup; custom detail payloads, configured text/colors/printed serial/rank/wear and late-join synchronization. `givecard` creates configured cards. `NametagDetail` follows the three write paths: a map pickup draws a `People` fake name (`Names914` inside SCP-914), an inventory card writes the owner `DisplayName`, a custom card writes the configured holder, each with the prefab prefix (`_fallbackPrefix`, or the `_roleBasedPrefixes` override for the owner role). |
+| Standard/custom keycards, Surface Access Pass | Serial, held permissions, drop/pickup; custom detail payloads, configured text/colors/printed serial/rank/wear and late-join synchronization. `givecard` creates configured cards. `NametagDetail` follows the three write paths: a map pickup draws a `People` fake name (`Names914` inside SCP-914), an inventory card writes the owner `DisplayName`, a custom card writes the configured holder, each with the prefab prefix (`_fallbackPrefix`, or the `_roleBasedPrefixes` override for the owner role). The Surface Access Pass grants the extracted ExitGates permission, refuses to close an open door, is consumed by a successful use and removes itself after 2.38 s or on holster; a used pass is destroyed instead of dropped. |
 | COM-15/18/45, FSP-9, Crossvec, E-11-SR, AK, Logicer, FR-MG-0, A7 | Automatic action, attachments, magazine/chamber/action state, reload/unload, ADS state sync and hitscan damage. The held weapon applies its prefab's weight-based sprint and stamina modifiers where present. Magazine, chamber and attachments survive drop, collection by another player and late joining. The weapon flashlight toggles with its 0.5 s cooldown, resets when the firearm is dropped and reaches late joiners; reflex-sight reticles are stored per serial, change only near an online workstation and are re-sent to the owner's spectators. |
 | 9 mm, 5.56, 7.62, .44, 12 gauge ammo | Reserve synchronization, partial pickup, remaining box count, dropping and armor-dependent capacity. |
 | Light/combat/heavy armor | Collection replaces the old vest, damage efficacy, wearable synchronization, ammo and category capacity. Excess items/ammo are dropped on capacity loss. Worn armor applies movement and stamina penalties, with SCP-1853 immunity. |
@@ -46,8 +46,9 @@ if a transition cannot be resolved, completion relies on client animation and ho
 The Surface Access Pass prefab does not enable inspect. These paths require graphical client QA.
 Doors now emit keycard use feedback after a permission check, including denials subject to the
 door's cooldown. Chaos cards also receive the requester's permission flags and name; unnamed
-connector doors can currently fall back to `Door_UNKNOWN`. Surface Access Pass single-use
-permissions, delayed destruction and the closing restriction are not yet ported.
+connector doors can currently fall back to `Door_UNKNOWN`. Surface Access Pass permissions are
+resolved against the interacting door's `TargetState`; non-door requesters have no closing
+restriction.
 Protected locker chambers, generator unlocks and the warhead reader also send the standard
 card-use feedback. Their requester signatures are not in the extracted data, so the Chaos card's
 additional detailed display message is not sent for those interactions yet.

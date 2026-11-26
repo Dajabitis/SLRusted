@@ -301,8 +301,9 @@ inspector component and extracted animation transitions. Client rendering, inter
 and spectator behavior still need graphical client verification.
 Permission-protected door interactions send the held card's native success or denial event,
 including the Chaos card's detailed display message. Some unnamed connector doors still report
-an unknown requester name on that display; the Surface Access Pass's single-use rules are not
-yet ported.
+an unknown requester name on that display. The Surface Access Pass grants ExitGates from its
+prefab, cannot close an open door, is consumed by a successful use and removes itself after
+2.38 s or on holster; a used pass is destroyed instead of dropped.
 Protected locker chambers, generator unlocks and the warhead reader also send the card-use
 event. Their serialized requester names are not extracted, so the Chaos card's extra requester
 display is still missing for those interactions.

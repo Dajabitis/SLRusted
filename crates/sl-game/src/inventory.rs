@@ -421,6 +421,8 @@ pub struct ItemData {
     drop_torques: HashMap<i32, DropTorque>,
     /// `PredefinedPermsDetail` of each keycard.
     pub keycard_permissions: HashMap<i32, u16>,
+    /// `SingleUseKeycardItem` fields of the one-use keycards.
+    pub single_use_keycards: HashMap<i32, SingleUseKeycard>,
     /// `ItemCategory.Ammo` items (they do not take inventory slots).
     pub ammo: Vec<i32>,
     /// `BodyArmor`: helmet and vest efficacy.
@@ -448,6 +450,17 @@ pub struct ItemData {
     /// `Scp1344Item.UseTime` from the item template.
     pub scp1344_use_time: Option<f64>,
     pub(crate) jar_settings: HashMap<i32, std::sync::Arc<crate::scp244::Settings>>,
+}
+
+/// `SingleUseKeycardItem` fields from the item prefab.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SingleUseKeycard {
+    /// `_timeToDestroy`.
+    pub time_to_destroy: f32,
+    /// `_singleUsePermissions`.
+    pub permissions: u16,
+    /// `_allowClosingDoors`.
+    pub allow_closing_doors: bool,
 }
 
 /// What a worn `BodyArmor` does to its wearer's movement.
@@ -738,6 +751,35 @@ impl ItemData {
                     );
                 }
             }
+            if i.script == "InventorySystem.Items.Keycards.SingleUseKeycardItem" {
+                let permissions = i
+                    .fields
+                    .get("_singleUsePermissions")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|v| u16::try_from(v).ok())
+                    .unwrap_or(0);
+                let time_to_destroy = i
+                    .fields
+                    .get("_timeToDestroy")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0) as f32;
+                // Unity serializes bools as 0/1 integers (`as_bool` is false).
+                let allow_closing_doors = i
+                    .fields
+                    .get("_allowClosingDoors")
+                    .and_then(|v| v.as_u64())
+                    .is_some_and(|v| v != 0);
+                if permissions != 0 && time_to_destroy > 0.0 {
+                    data.single_use_keycards.insert(
+                        i.item_type,
+                        SingleUseKeycard {
+                            time_to_destroy,
+                            permissions,
+                            allow_closing_doors,
+                        },
+                    );
+                }
+            }
         }
         data.firearms = FirearmTemplates::parse(items_json)?;
         Ok(data)
@@ -796,6 +838,8 @@ pub struct Inventories {
     /// The time of the last update.
     last_now: f64,
     card_states: HashMap<u16, (u16, Vec<u8>)>,
+    /// `SingleUseKeycardItem._destroyed` serials and their remaining `AlwaysUpdate` time.
+    single_use: HashMap<u16, f32>,
     /// `KeycardItem.StartInspectTimes`, indexed by item serial.
     card_inspections: HashMap<u16, (i32, f64)>,
     item_messages: Vec<Vec<u8>>,
@@ -858,6 +902,7 @@ impl Inventories {
             outbox: Vec::new(),
             last_now: 0.0,
             card_states: HashMap::new(),
+            single_use: HashMap::new(),
             card_inspections: HashMap::new(),
             item_messages: Vec::new(),
             radios: HashMap::new(),
@@ -1018,6 +1063,10 @@ impl Inventories {
         // `RagdollMover.ServerDropItem`: `ServerRemoveItem(ItemSerial, null); return null;`.
         // The client-only debug tool is consumed even on `ServerDropEverything`.
         if item_type == item::DEBUG_RAGDOLL_MOVER {
+            return DropAction::Destroy;
+        }
+        // `SingleUseKeycardItem.ServerDropItem`: a used pass is removed instead of dropped.
+        if self.single_use.contains_key(&serial) {
             return DropAction::Destroy;
         }
         DropAction::SpawnPickup
@@ -2017,6 +2066,12 @@ impl Inventories {
         let Some((serial, item_type)) = self.current(conn).filter(|(_, t)| is_keycard(*t)) else {
             return;
         };
+        // `SingleUseKeycardItem.OnUsed`: only a successful use consumes the card.
+        if feedback.success
+            && let Some(card) = self.data.single_use_keycards.get(&item_type)
+        {
+            self.single_use.insert(serial, card.time_to_destroy);
+        }
         self.card_inspections.remove(&serial);
         let mut effects = vec![Effect::Rpc {
             to: crate::firearms::To::All,
@@ -2137,6 +2192,7 @@ impl Inventories {
 
     pub(crate) fn destroy_item_state(&mut self, serial: u16) {
         self.card_inspections.remove(&serial);
+        self.single_use.remove(&serial);
         self.firearms.on_removed(serial);
         self.microhids.destroy_serial(serial);
         self.jailbirds.destroy_serial(serial);
@@ -2587,6 +2643,13 @@ impl Inventories {
     /// The door permissions the player holds: those of the keycard in hand
     /// (`DoorPermissionsPolicy.CheckPermissions` via `CurInstance`).
     pub fn held_permissions(&self, conn: ConnectionId) -> u16 {
+        self.held_permissions_for(conn, None)
+    }
+
+    /// `KeycardItem.GetPermissions` for the held card. `target_open` is the interacting
+    /// `DoorVariant.TargetState` (`Some(true)` means the player is closing an open door);
+    /// `None` covers requesters that are not doors, such as generators and locker chambers.
+    pub fn held_permissions_for(&self, conn: ConnectionId, target_open: Option<bool>) -> u16 {
         let Some(p) = self.players.get(&conn) else {
             return 0;
         };
@@ -2597,10 +2660,66 @@ impl Inventories {
         else {
             return 0;
         };
+        if let Some(card) = self.data.single_use_keycards.get(&t) {
+            // `SingleUseKeycardItem.GetPermissions`: a used card grants nothing, and with
+            // `_allowClosingDoors == false` it cannot close a door that is currently open.
+            if self.single_use.contains_key(&serial)
+                || (!card.allow_closing_doors && target_open == Some(true))
+            {
+                return 0;
+            }
+            return card.permissions;
+        }
         self.card_states
             .get(&serial)
             .map(|(p, _)| *p)
             .unwrap_or_else(|| self.data.keycard_permissions.get(&t).copied().unwrap_or(0))
+    }
+
+    /// `SingleUseKeycardItem.AlwaysUpdate`: count down a consumed pass and remove it when the
+    /// timer expires or when it leaves the owner's hands.
+    #[allow(clippy::too_many_arguments)]
+    pub fn expire_single_use_keycards(
+        &mut self,
+        dt: f32,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let mut remove = std::collections::HashSet::new();
+        for (&serial, remaining) in &mut self.single_use {
+            *remaining -= dt.max(0.0);
+            if *remaining <= 0.0 {
+                remove.insert(serial);
+            }
+        }
+        for &serial in self.single_use.keys() {
+            let owner = self
+                .players
+                .iter()
+                .find_map(|(&conn, p)| p.items.iter().any(|(s, _)| *s == serial).then_some(conn));
+            match owner {
+                None => {
+                    remove.insert(serial);
+                }
+                Some(conn) if self.players.get(&conn).is_some_and(|p| p.current != serial) => {
+                    remove.insert(serial);
+                }
+                Some(_) => {}
+            }
+        }
+        for serial in remove {
+            let owner = self
+                .players
+                .iter()
+                .find_map(|(&conn, p)| p.items.iter().any(|(s, _)| *s == serial).then_some(conn));
+            let Some(conn) = owner else {
+                self.single_use.remove(&serial);
+                continue;
+            };
+            self.consume(conn, serial, players, world, server, now);
+        }
     }
 
     /// `ServerGrantLoadout` on a role change: the inventory is reset, then the role's ammo and

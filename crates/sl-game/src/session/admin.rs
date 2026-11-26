@@ -111,13 +111,20 @@ impl Session {
     /// otherwise the role's permissions plus the held item's. SCP roles grant ScpOverride
     /// (`FpcStandardScp.GetPermissions`); a disguised SCP-3114 only grants what it holds.
     pub fn door_permissions(&self, conn: ConnectionId) -> u16 {
+        self.door_permissions_for(conn, None)
+    }
+
+    /// `DoorPermissionsPolicyExtensions.GetCombinedPermissions`, with the interacting
+    /// `DoorVariant.TargetState` for requester-specific card permissions (`Some(true)` means
+    /// the player is closing an open door).
+    pub fn door_permissions_for(&self, conn: ConnectionId, target_open: Option<bool>) -> u16 {
         if self.has_admin_flag(conn, admin_flag::BYPASS_MODE) {
             return crate::doors::permission::ALL;
         }
         let held = self
             .inventories
             .as_ref()
-            .map_or(0, |i| i.held_permissions(conn));
+            .map_or(0, |i| i.held_permissions_for(conn, target_open));
         let role_permissions = match self.roles.get(&conn).map(|r| r.role) {
             Some(r) if r == crate::roles::role::SCP_3114 => self.scp3114_door_permissions(conn),
             Some(r) if crate::roles::is_scp(r) => crate::doors::permission::SCP_OVERRIDE,
