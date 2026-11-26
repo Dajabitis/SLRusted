@@ -481,6 +481,125 @@ fn revolver_holster_during_the_reload_decock_sends_stop() {
     );
 }
 
+/// The reload clip's event sounds (`PlayNormal` -> rev_reload) broadcast during the
+/// reload job; the command itself adds no audio when the hammer is not cocked.
+#[test]
+fn revolver_reload_plays_the_clip_event_sounds() {
+    let Some(templates) = templates() else {
+        return;
+    };
+    let tmpl = templates.get(item::GUN_REVOLVER).expect("revolver").clone();
+    let mut fa = Firearms::new(templates);
+    let mut bank = Bank([(item::AMMO_44CAL, 24u16)].into());
+    let serial = 7;
+    fa.on_added(
+        serial,
+        item::GUN_REVOLVER,
+        AddReason::AdminCommand,
+        0,
+        &mut bank,
+    );
+    fa.on_equipped(serial, 0.0);
+    let action = tmpl.action_sync_id();
+    let reloader = tmpl.reloader_sync_id();
+    // One round out, then a plain (uncocked) reload.
+    fa.on_command(serial, &backtrack_cmd(action, Some(6)), &mut bank, 0.5)
+        .unwrap();
+    run(&mut fa, serial, &mut bank, 0.5, 1.0);
+    let out = fa
+        .on_command(serial, &[reloader, 0], &mut bank, 1.0)
+        .unwrap();
+    assert!(
+        out.iter().all(|e| !matches!(e, Effect::Audio(_))),
+        "a plain reload adds no command-level audio"
+    );
+    let out = run(&mut fa, serial, &mut bank, 1.0, 4.5);
+    assert!(
+        out.iter()
+            .filter(|e| matches!(e, Effect::Audio(r) if r.range == 12.0))
+            .count()
+            >= 1,
+        "the reload clip's ratchets broadcast at the normal range"
+    );
+}
+
+/// The shotgun's clip audio: the first-draw pickup clip announces its PumpIn/PumpOut
+/// (`PlayNormal`) while the pickup job runs its animation events.
+#[test]
+fn shotgun_clip_audio_follows_the_animation_events() {
+    let Some(templates) = templates() else {
+        return;
+    };
+    let mut fa = Firearms::new(templates);
+    let mut bank = Bank([(item::AMMO_12GAUGE, 49u16)].into());
+    let serial = 9;
+    fa.on_added(
+        serial,
+        item::GUN_SHOTGUN,
+        AddReason::StartingItem,
+        0,
+        &mut bank,
+    );
+    fa.on_equipped(serial, 0.0);
+    let out = run(&mut fa, serial, &mut bank, 0.0, 2.5);
+    assert!(
+        out.iter()
+            .filter(|e| matches!(e, Effect::Audio(r) if r.range == 12.0))
+            .count()
+            >= 2,
+        "the pickup clip's pump sounds broadcast at the normal range"
+    );
+}
+
+/// `LinearAdsModule.AllowAds` ignores the pump cycle and the shot cooldown: aiming held
+/// through a shot and its scheduled pump keeps the ads target — no flip-off RPC while
+/// they run (only the toggleable reloader's reload/unload blocks aiming).
+#[test]
+fn shotgun_aim_survives_the_pump_and_cooldown() {
+    let Some(templates) = templates() else {
+        return;
+    };
+    let tmpl = templates.get(item::GUN_SHOTGUN).expect("shotgun").clone();
+    let mut fa = Firearms::new(templates);
+    let mut bank = Bank([(item::AMMO_12GAUGE, 49u16)].into());
+    let serial = 9;
+    fa.on_added(
+        serial,
+        item::GUN_SHOTGUN,
+        AddReason::StartingItem,
+        0,
+        &mut bank,
+    );
+    fa.on_equipped(serial, 0.0);
+    run(&mut fa, serial, &mut bank, 0.0, 2.5);
+    assert_eq!(fa.get(serial).unwrap().chambered(), 2);
+    let action = tmpl.action_sync_id();
+    let ads = tmpl
+        .inaccuracy_tmpl
+        .ads_sync_id
+        .expect("shotgun LinearAdsModule");
+    fa.on_command(serial, &[ads, 1], &mut bank, 2.5).unwrap();
+    run(&mut fa, serial, &mut bank, 2.5, 2.6);
+    // Fire both barrels, then hold the aim through the cooldowns and the scheduled pump
+    // cycle (the pump schedules once the hammer is uncocked).
+    fa.on_command(serial, &backtrack_cmd(action, None), &mut bank, 2.6)
+        .unwrap();
+    run(&mut fa, serial, &mut bank, 2.6, 2.8);
+    fa.on_command(serial, &backtrack_cmd(action, None), &mut bank, 2.8)
+        .unwrap();
+    let out = run(&mut fa, serial, &mut bank, 2.8, 4.5);
+    assert_eq!(fa.get(serial).unwrap().chambered(), 2, "the pump cycled");
+    // An ads flip-off RPC is [sync id][negative f32]: the sign bit sits in the last byte.
+    let flip_offs = out
+        .iter()
+        .filter(|e| {
+            matches!(e, Effect::Rpc { payload, .. }
+                if payload.first() == Some(&ads) && payload.len() == 5 && payload[4] & 0x80 != 0)
+        })
+        .count();
+    assert_eq!(flip_offs, 0, "no ads flip while the pump and cooldown run");
+}
+
 #[test]
 fn shotgun_pumps_loads_and_fires_per_barrel() {
     let Some(templates) = templates() else {

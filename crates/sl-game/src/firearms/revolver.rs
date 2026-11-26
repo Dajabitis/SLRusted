@@ -850,6 +850,7 @@ impl State {
                     break;
                 }
                 job.next += 1;
+                let job_speed = job.speed;
                 match op {
                     Op::Stop => {
                         let kind = job.kind;
@@ -892,6 +893,15 @@ impl State {
                     }
                     Op::WithholdAmmo => bank_ops.push(op),
                     Op::InsertAmmoFromClip => bank_ops.push(op),
+                    // `AudioModule.PlayQuiet`/`PlayNormal` from the clip: the players near
+                    // the owner hear it, pitched by the state's speed multiplier.
+                    Op::Audio { path_id, quiet } => {
+                        if let Some(audio) = &tmpl.audio
+                            && let Some(effect) = audio.event_clip(path_id, quiet, job_speed)
+                        {
+                            out.push(effect);
+                        }
+                    }
                     _ => {}
                 }
                 continue;

@@ -104,6 +104,44 @@ The full `AutomaticActionModule` server flow was diffed against the decompiled s
   `AnyModuleBusy`, rejection with `RequestRejected` and the follow-up `Stop`) —
   matches, including the action queue counting as busy.
 
+## Round two: clip audio and the shotgun ADS gate
+
+### 6. Animation-event audio was never broadcast
+
+The official server's `EventManagerModule` fires the clips' `PlayQuiet`/`PlayNormal`
+calls on the `ServerSideAnimator` and `AudioModule.ProcessEvent` broadcasts them
+(`sync: true`, DefaultSfx, 5 m / 12 m, pitched by `EventInvocationDetails.ParamSpeed`
+— the state's speed multiplier). SLRusted dropped those calls, so other players never
+heard the reload ratchets, the Logicer's lid and box sounds or the shotgun's pump.
+The `Op::Audio` variant now carries the clip's asset path id through the parsed
+sequences, and the revolver, automatic (SCP-127 included) and shotgun runners emit
+`Effect::Audio` when the event fires. `PlayClientside` stays local by design and is
+skipped. The prefab audio registries already contained every event clip.
+
+### 7. The shotgun blocked ADS while pumping
+
+`LinearAdsModule.AllowAds` only consults `IEquipperModule.IsEquipped`,
+`IReloaderModule.IsReloadingOrUnloading` and `IAdsPreventerModule`. The shotgun's
+`PumpActionModule` is neither an ads preventer nor a reloader, so the pump cycle and
+the shot cooldown never block aiming; only the toggleable reloader's reload/unload
+does. `shotgun::State::ads_blocking` now reports exactly that.
+
+### Findings that need no code change
+
+- The disruptor's `SetAdsLock`/`ReleaseAdsLock` clip events target methods that do
+  not exist in Assembly-CSharp 14.2.9 — `FirearmEvent.InvokeSafe` swallows them, so
+  they are dead prefab data. `ForceExitAds` (break clips only) sets
+  `DisruptorAdsModule._preventAds`, which the decompile never resets; the Rust
+  disruptor's coarser "no ADS while firing or reload-required" matches the practical
+  outcome. Flag for oracle verification.
+- `Scp127AdsModule` does not override `AllowAds`; the embedded automatic's
+  reloader-busy gating matches.
+- The SCP-127 `Play` clip calls target `Scp127AnimEventVoiceTrigger` (voice lines) —
+  a voice system that is not ported yet.
+- The draw/pickup clip sounds of weapons whose draw is modelled by `DrawPlayback`
+  (no event replay, e.g. the revolver's `rev_draw`) are still silent; the draw model
+  would need event support.
+
 ## Remaining gaps (follow-ups, not regressions)
 
 - Animation-event audio: clips call `PlayQuiet`/`PlayNormal` through animation events
@@ -132,6 +170,17 @@ The full `AutomaticActionModule` server flow was diffed against the decompiled s
   clicks are broadcast at the 5 m quiet range (would fail before cause 5).
 - `revolver_holster_during_the_reload_decock_sends_stop` — the decock click plays and
   holstering during the decock chain sends `Stop` (would fail before cause 5).
+- `revolver_reload_plays_the_clip_event_sounds` — the reload clip's `PlayNormal`
+  ratchets broadcast while a plain (uncocked) reload runs.
+- `shotgun_clip_audio_follows_the_animation_events` — the pickup clip's pump sounds
+  broadcast at the normal range.
+- `shotgun_aim_survives_the_pump_and_cooldown` — aiming held through two shots and
+  the scheduled pump emits no ads flip-off RPC (would fail before cause 7).
+
+`crates/sl-game/tests/firearms.rs`:
+
+- `logicer_reload_plays_the_clip_event_sounds` — the unload and load clips' lid and
+  box sounds broadcast at the normal range (would fail before cause 6).
 
 Baseline before the change: the whole workspace passes except
 `scp079::microhid_wind_down_pays_079_once_with_an_scp_nearby` (a pre-existing

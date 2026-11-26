@@ -313,10 +313,12 @@ impl Firearm {
 
     /// What blocks aiming while the item is drawn (`LinearAdsModule.AllowAds`): for the
     /// revolver only the reload/unload/spin jobs, never the cocking animation or the shot
-    /// cooldown; the other archetypes keep their full busy state.
+    /// cooldown; for the shotgun only the toggleable reloader's reload/unload; the other
+    /// archetypes keep their full busy state.
     pub fn ads_blocking(&self) -> bool {
         match &self.state {
             ArchetypeState::Revolver(s) => s.ads_blocking(),
+            ArchetypeState::Shotgun(s) => s.ads_blocking(),
             _ => self.busy(),
         }
     }

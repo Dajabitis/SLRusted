@@ -36,10 +36,23 @@ pub(crate) enum Op {
     EndSpin,
     /// `PumpActionModule.Pump`.
     Pump,
+    /// `AudioModule.PlayQuiet`/`PlayNormal` fired from a clip event: the clip's asset path
+    /// id and whether the quiet (5 m) or normal (12 m) range applies. `PlayClientside` is
+    /// skipped — it never reaches the network.
+    Audio {
+        path_id: i64,
+        quiet: bool,
+    },
 }
 
 impl Op {
-    pub(crate) fn parse(method: &str, int: i64, mode: i64, bool_arg: bool) -> Option<Op> {
+    pub(crate) fn parse(
+        method: &str,
+        int: i64,
+        mode: i64,
+        bool_arg: bool,
+        object: Option<&serde_json::Value>,
+    ) -> Option<Op> {
         Some(match method {
             "ServerRemoveMagazine" => Op::RemoveMagazine,
             "ServerInsertMagazine" => Op::InsertMagazine,
@@ -61,6 +74,16 @@ impl Op {
             "ServerRandomize" => Op::RandomizeCylinder,
             "EndSpin" => Op::EndSpin,
             "Pump" => Op::Pump,
+            // Clip audio calls (`ProcessEvent` with `sync: true` broadcast to the players
+            // near the owner; `PlayClientside` stays local).
+            "PlayQuiet" | "PlayNormal" => {
+                return object
+                    .and_then(|object| object["path_id"].as_i64())
+                    .map(|path_id| Op::Audio {
+                        path_id,
+                        quiet: method == "PlayQuiet",
+                    });
+            }
             _ => return None,
         })
     }
@@ -90,7 +113,7 @@ impl Sequence {
             seq.length = clip.length;
             let time = e.frame / clip.sample_rate.max(1.0);
             for c in &e.calls {
-                if let Some(op) = Op::parse(&c.method, c.int, c.mode, c.bool) {
+                if let Some(op) = Op::parse(&c.method, c.int, c.mode, c.bool, c.object.as_ref()) {
                     seq.events.push((time, op));
                 }
             }
@@ -117,7 +140,7 @@ impl Sequence {
             seq.length = clip.length;
             let time = e.frame / clip.sample_rate.max(1.0);
             for c in &e.calls {
-                if let Some(op) = Op::parse(&c.method, c.int, c.mode, c.bool) {
+                if let Some(op) = Op::parse(&c.method, c.int, c.mode, c.bool, c.object.as_ref()) {
                     seq.events.push((time, op));
                 }
             }

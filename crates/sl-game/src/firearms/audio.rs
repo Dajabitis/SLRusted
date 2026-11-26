@@ -107,6 +107,14 @@ impl AudioTemplate {
         })
     }
 
+    /// An animation-event audio call (`PlayQuiet`/`PlayNormal` invoked from a clip on the
+    /// server animator): resolves the registered index and applies the invoking state's
+    /// speed multiplier as the pitch (`EventInvocationDetails.ParamSpeed`).
+    pub(crate) fn event_clip(&self, path_id: i64, quiet: bool, speed: f32) -> Option<Effect> {
+        let index = self.by_path.get(&path_id).copied()?;
+        Some(self.clip(index, quiet, speed))
+    }
+
     /// `AutomaticActionModule.PlayFire`: the definition matching the `ShotClipIdOverride`
     /// and the number of chambers fired.
     pub fn automatic_gunshot(
