@@ -46,6 +46,7 @@ from UnityPy.helpers.TypeTreeGenerator import TypeTreeGenerator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # run with -I, which drops the script dir
 from identities import extract_identities  # noqa: E402
+from locker_anim import extract_locker_animations  # noqa: E402
 from items import extract_items  # noqa: E402
 from roles import extract_roles  # noqa: E402
 from mapgen import extract_mapgen  # noqa: E402
@@ -278,7 +279,7 @@ def write_server_roles(ex, out_dir: Path, prefab_files: list[str]) -> None:
 
 
 def main() -> int:
-    targets = ([], ["identities"], ["colliders"], ["items"], ["server_roles"], ["roles"], ["seasonal"], ["cassie"])
+    targets = ([], ["identities"], ["colliders"], ["items"], ["server_roles"], ["roles"], ["seasonal"], ["cassie"], ["lockers"])
     if len(sys.argv) not in (3, 4) or sys.argv[3:] not in targets:
         print(__doc__.strip().splitlines()[-1], file=sys.stderr)
         return 2
@@ -291,6 +292,16 @@ def main() -> int:
         return 0
 
     identity_files = sorted(p.name for p in data_dir.glob("sharedassets*.assets")) + ["resources.assets"]
+    if sys.argv[3:] == ["lockers"]:
+        animations = extract_locker_animations(ex, identity_files)
+        (out_dir / "locker_anim.json").write_text(json.dumps(animations, indent=1), encoding="utf-8")
+        total = sum(len(p["chambers"]) for p in animations["prefabs"])
+        print(
+            f"locker_anim.json   {total} animated chambers in {len(animations['prefabs'])} prefabs"
+        )
+        if animations["conflicts"]:
+            print(f"conflicts          {animations['conflicts']}")
+        return 0
     if sys.argv[3:] == ["server_roles"]:
         write_server_roles(ex, out_dir, identity_files)
         return 0

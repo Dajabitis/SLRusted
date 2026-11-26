@@ -1,0 +1,107 @@
+"""Locker chamber animations for the server's collision world.
+
+`LockerChamber._animator` drives the chamber's flap with an `isOpen` bool, exactly like a door's
+`MainAnimator`, but the chamber is not a `NetworkBehaviour`: its clips never reach
+`identities.json`, and `mapgen.json` keeps only `has_animator` and the interaction cooldown. The
+clips rotate the flap (a hinged leaf) and can also move a `BoxCollider`'s centre, so the server
+needs more than the translation-only door panels.
+
+`locker_anim.json` (written by `extract.py ... lockers`) carries, per locker prefab and chamber
+path, the two state durations and the animated transforms of the clip that runs closed -> open:
+hierarchy path from the locker's identity root, translation delta, rotation delta as a quaternion,
+the pivot those rotations are about, and any `m_Center` shift of a collider under them. All of it
+is in the identity root's space, which is what the collision world places colliders in.
+
+The clips' exact curves live in the compressed `m_StreamedClip`, which this extractor does not
+decode: the server interpolates linearly between the confirmed start and stop poses (the same
+approximation the door panels use, with exact endpoints and timings).
+"""
+
+from __future__ import annotations
+
+from door_anim import _path_to, _transform, door_animation
+
+LOCKER_SCRIPTS = {
+    "MapGeneration.Distributors.Locker",
+    "MapGeneration.Distributors.PedestalScpLocker",
+    "MapGeneration.Distributors.ExperimentalWeaponLocker",
+}
+CHAMBER_SCRIPTS = {
+    "MapGeneration.Distributors.LockerChamber",
+    "MapGeneration.Distributors.PrecisionLockerChamber",
+}
+
+
+def _chambers(ex, root_go) -> list[dict]:
+    """Every `LockerChamber` under a locker's identity that has an animator with panel travel."""
+    out: list[dict] = []
+
+    def walk(go):
+        for comp in go.m_Component:
+            reader = comp.component.deref()
+            if reader.type.name != "MonoBehaviour":
+                continue
+            script = ex.script_name(reader)
+            if script not in CHAMBER_SCRIPTS:
+                continue
+            tree = ex.typetree(reader, script)
+            if not tree or not (tree.get("_animator") or {}).get("m_PathID"):
+                continue
+            path = _path_to(go, root_go)
+            if path is None:
+                continue
+            anim = door_animation(
+                ex, reader, tree, root_go, anim_field="_animator", with_rotation=True
+            )
+            if anim is None or not anim.get("panels"):
+                continue
+            out.append(
+                {
+                    "path": path,
+                    "open_time": anim["open_time"],
+                    "close_time": anim["close_time"],
+                    "panels": anim["panels"],
+                }
+            )
+        transform = _transform(go)
+        for child in transform.m_Children if transform is not None else []:
+            walk(child.read().m_GameObject.read())
+
+    walk(root_go)
+    return out
+
+
+def _same(a, b, tolerance: float = 1e-5) -> bool:
+    """Structural equality with float tolerance (room copies differ only in the last bits)."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_same(a[k], b[k], tolerance) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_same(x, y, tolerance) for x, y in zip(a, b))
+    if isinstance(a, float) and isinstance(b, float):
+        return abs(a - b) <= tolerance
+    return a == b
+
+
+def extract_locker_animations(ex, prefab_files: list[str]) -> dict:
+    """Animated locker chambers, by prefab object name."""
+    prefabs: dict[str, dict] = {}
+    conflicts: list[str] = []
+    for source_file, obj, _ in ex.monobehaviours(ex.load(*prefab_files), LOCKER_SCRIPTS):
+        go = ex.game_object(obj)
+        if go is None:
+            continue
+        chambers = _chambers(ex, go)
+        if not chambers:
+            continue
+        name = go.m_Name
+        current = prefabs.get(name)
+        if current is None:
+            prefabs[name] = {"object": name, "file": source_file.name, "chambers": chambers}
+        elif not _same(current["chambers"], chambers):
+            # Room copies of a prefab normally duplicate it; a different animation under the same
+            # name would mean the placement uses a variant this file cannot describe.
+            conflicts.append(f"{name} ({current['file']} vs {source_file.name})")
+    return {
+        "prefabs": [prefabs[name] for name in sorted(prefabs)],
+        "conflicts": sorted(set(conflicts)),
+    }

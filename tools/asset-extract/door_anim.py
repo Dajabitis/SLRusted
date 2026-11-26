@@ -22,18 +22,35 @@ from __future__ import annotations
 
 import zlib
 
-from identities import _transform, _trs, _mul
+from identities import _transform, _trs, _mul, _qmul
 
 
 def _crc(path: str) -> int:
     return zlib.crc32(path.encode("utf-8")) & 0xFFFFFFFF
 
 
-# Curves per binding, by Unity's `EditorCurveBinding` attribute: m_LocalPosition (3),
-# m_LocalRotation quaternion (4), m_LocalScale (3), localEulerAnglesRaw (3), anything else (1).
-# `m_MuscleClip.m_ValueArrayDelta` holds one start/stop pair per *curve*, in binding order, so a
-# binding's first value is the running sum of the previous bindings' curve counts - not `i * 3`.
-_CURVES_PER_ATTRIBUTE = {1: 3, 2: 4, 3: 3, 4: 3}
+# `EditorCurveBinding.attribute` values for a Transform: m_LocalPosition (3 curves),
+# m_LocalRotation quaternion (4), m_LocalScale (3) and localEulerAnglesRaw (3 when the binding
+# carries all three axes, 1 for a single-axis Euler hint). `m_MuscleClip.m_ValueArrayDelta` holds
+# one start/stop pair per *curve*, in binding order, so a binding's first value is the running sum
+# of the previous bindings' curve counts - not `i * 3`.
+_LOCAL_EULER_ALL = 4
+
+# `m_Center` of a BoxCollider, by component (`typeID` 65 is BoxCollider). `m_Size` is ignored:
+# the only clip that animates it (`StdLockerA`) changes the door box by 2.7%, under a centimetre
+# of the leaf's collision thickness, while `m_Center` moves the whole shape.
+_CENTER_AXES = {_crc("m_Center.x"): 0, _crc("m_Center.y"): 1, _crc("m_Center.z"): 2}
+
+
+def _binding_curves(binding: dict) -> int:
+    attribute = binding.get("attribute")
+    if attribute == 2:
+        return 4
+    if attribute in (1, 3):
+        return 3
+    if attribute == 4:
+        return 3 if binding.get("customType") == _LOCAL_EULER_ALL else 1
+    return 1
 
 
 def _curve_start(tree: dict) -> dict[int, int]:
@@ -43,8 +60,59 @@ def _curve_start(tree: dict) -> dict[int, int]:
     curve = 0
     for i, binding in enumerate(bindings):
         starts[i] = curve
-        curve += _CURVES_PER_ATTRIBUTE.get(binding.get("attribute"), 1)
+        curve += _binding_curves(binding)
     return starts
+
+
+def _qnorm(q: list[float]) -> list[float]:
+    length = sum(v * v for v in q) ** 0.5
+    if length < 1e-12:
+        return [0.0, 0.0, 0.0, 1.0]
+    return [v / length for v in q]
+
+
+def _qconj(q: list[float]) -> list[float]:
+    return [-q[0], -q[1], -q[2], q[3]]
+
+
+def _euler_quat(x: float, y: float, z: float) -> list[float]:
+    """Unity's euler angles (degrees, applied Z then X then Y) as a quaternion."""
+    import math
+
+    hx, hy, hz = (math.radians(v) * 0.5 for v in (x, y, z))
+    cx, sx = math.cos(hx), math.sin(hx)
+    cy, sy = math.cos(hy), math.sin(hy)
+    cz, sz = math.cos(hz), math.sin(hz)
+    qx = [sx, 0.0, 0.0, cx]
+    qy = [0.0, sy, 0.0, cy]
+    qz = [0.0, 0.0, sz, cz]
+    return _qnorm(_qmul(_qmul(qy, qx), qz))
+
+
+def _matrix_quat(m: list[list[float]]) -> list[float]:
+    """The rotation part of a 4x4 matrix as a quaternion (columns are normalised first, so a
+    uniformly scaled parent still yields a rotation)."""
+    import math
+
+    columns = [[m[r][c] for r in range(3)] for c in range(3)]
+    lengths = [max(sum(v * v for v in column) ** 0.5, 1e-12) for column in columns]
+    a, b, c = ([column[k] / lengths[k] for k in range(3)] for column in columns)
+    if a[0] * (b[1] * c[2] - b[2] * c[1]) - b[0] * (a[1] * c[2] - a[2] * c[1]) + c[0] * (a[1] * b[2] - a[2] * b[1]) < 0:
+        a = [-v for v in a]
+    trace = a[0] + b[1] + c[2]
+    if trace > 0.0:
+        s = math.sqrt(trace + 1.0) * 2.0
+        q = [(b[2] - c[1]) / s, (c[0] - a[2]) / s, (a[1] - b[0]) / s, 0.25 * s]
+    elif a[0] > b[1] and a[0] > c[2]:
+        s = math.sqrt(1.0 + a[0] - b[1] - c[2]) * 2.0
+        q = [0.25 * s, (b[0] + a[1]) / s, (c[0] + a[2]) / s, (b[2] - c[1]) / s]
+    elif b[1] > c[2]:
+        s = math.sqrt(1.0 + b[1] - a[0] - c[2]) * 2.0
+        q = [(b[0] + a[1]) / s, 0.25 * s, (c[1] + b[2]) / s, (c[0] - a[2]) / s]
+    else:
+        s = math.sqrt(1.0 + c[2] - a[0] - b[1]) * 2.0
+        q = [(c[0] + a[2]) / s, (c[1] + b[2]) / s, 0.25 * s, (a[1] - b[0]) / s]
+    return _qnorm(q)
 
 
 def _pose_relative(go, root_go):
@@ -91,60 +159,131 @@ def _path_to(go, stop_go) -> str | None:
     return None
 
 
-def _panels(ex, owner, clip_reader, anim_go, root_go) -> list[dict]:
-    """The clip's animated position bindings as panels: hierarchy path from the identity root
-    and the closed -> open translation delta in the identity root's space. The clip is read in
-    its forward direction (start -> stop); callers pass the clip that plays closed -> open."""
+def _panels(ex, owner, clip_reader, anim_go, root_go, with_rotation: bool = False) -> list[dict]:
+    """The clip's animated transforms as panels, in binding order: hierarchy path from the
+    identity root, the closed -> open translation in the identity root's space and, when
+    `with_rotation` is set, the rotation delta as a quaternion in that space, its pivot (the
+    panel's origin) and a BoxCollider `m_Center` shift. The clip is read in its forward direction
+    (start -> stop); callers pass the clip that plays closed -> open."""
     tree = clip_reader.read_typetree()
     binds = tree.get("m_ClipBindingConstant", {}).get("genericBindings", [])
     deltas = tree.get("m_MuscleClip", {}).get("m_ValueArrayDelta", [])
     starts = _curve_start(tree)
-    panels = []
+    resolved: dict[int, tuple | None] = {}
+    found: dict[str, dict] = {}
+    order: list[str] = []
+
+    def resolve(hash_value: int):
+        if hash_value not in resolved:
+            # A path hash of 0 is the animator's own GameObject (the clip writes its local
+            # transform); everything else is a descendant path.
+            if hash_value == 0:
+                match = anim_go
+            else:
+                path = _crc_path(hash_value, anim_go)
+                match = _find_go(anim_go, path) if path else None
+            full_path = _path_to(match, root_go) if match is not None else None
+            rel = _pose_relative(match, root_go) if match is not None else None
+            if not full_path or rel is None:
+                resolved[hash_value] = None
+            else:
+                parent = _transform(match).m_Father
+                parent_go = parent.read().m_GameObject.read() if parent.m_PathID else root_go
+                parent_rel = _pose_relative(parent_go, root_go)
+                # The rotation is about the panel's own origin at the authored pose.
+                pivot = [rel[r][3] for r in range(3)]
+                resolved[hash_value] = (
+                    None if parent_rel is None else (full_path, parent_rel, pivot)
+                )
+        return resolved[hash_value]
+
     for i, b in enumerate(binds):
-        # attribute 1 = m_LocalPosition, typeID 4 = Transform, customType 0 (not euler).
-        if b.get("attribute") != 1 or b.get("typeID") != 4 or b.get("customType") != 0:
-            continue
         first = starts.get(i, 0)
-        if first + 2 >= len(deltas):
+        if with_rotation and b.get("typeID") == 65:
+            axis = _CENTER_AXES.get(b.get("attribute"))
+            if axis is None or first >= len(deltas):
+                continue
+            hit = resolve(b["path"])
+            if hit is None:
+                continue
+            full_path = hit[0]
+            entry = found.get(full_path)
+            if entry is None:
+                entry = {"path": full_path, "center": [0.0, 0.0, 0.0]}
+                found[full_path] = entry
+                order.append(full_path)
+            entry["center"][axis] = deltas[first]["m_Stop"] - deltas[first]["m_Start"]
             continue
-        delta = [deltas[first + k]["m_Stop"] - deltas[first + k]["m_Start"] for k in range(3)]
-        if all(abs(v) < 1e-6 for v in delta):
+        if b.get("typeID") != 4:
             continue
-        # Find the GameObject whose path from the animator hashes to the binding.
-        match = None
+        attribute = b.get("attribute")
+        custom = b.get("customType", 0)
+        is_position = attribute == 1 and custom == 0
+        is_quaternion = with_rotation and attribute == 2
+        is_euler = with_rotation and attribute == 4 and custom == _LOCAL_EULER_ALL
+        if not (is_position or is_quaternion or is_euler):
+            continue
+        hit = resolve(b["path"])
+        if hit is None:
+            continue
+        full_path, parent_rel, pivot = hit
+        entry = found.get(full_path)
+        if entry is None:
+            entry = {"path": full_path, "delta": [0.0, 0.0, 0.0]}
+            found[full_path] = entry
+            order.append(full_path)
+        if is_position:
+            if first + 2 >= len(deltas):
+                continue
+            local = [
+                deltas[first + k]["m_Stop"] - deltas[first + k]["m_Start"] for k in range(3)
+            ]
+            entry["delta"] = [
+                sum(parent_rel[r][k] * local[k] for k in range(3)) for r in range(3)
+            ]
+            continue
+        if is_quaternion:
+            if first + 3 >= len(deltas):
+                continue
+            q0 = _qnorm([deltas[first + k]["m_Start"] for k in range(4)])
+            q1 = _qnorm([deltas[first + k]["m_Stop"] for k in range(4)])
+        else:
+            if first + 2 >= len(deltas):
+                continue
+            q0 = _euler_quat(*[deltas[first + k]["m_Start"] for k in range(3)])
+            q1 = _euler_quat(*[deltas[first + k]["m_Stop"] for k in range(3)])
+        # The clip writes the transform's local rotation: the delta lives in the parent's frame,
+        # while the collision world needs it in the identity root's axes, about the panel origin.
+        parent_q = _matrix_quat(parent_rel)
+        delta_q = _qmul(_qmul(parent_q, _qmul(q1, _qconj(q0))), _qconj(parent_q))
+        entry["rotation"] = delta_q
+        entry["pivot"] = pivot
 
-        def walk(go, path):
-            nonlocal match
-            if match is not None:
-                return
-            t = _transform(go)
-            if t is None:
-                return
-            for child_ptr in t.m_Children:
-                child = child_ptr.read()
-                child_go = child.m_GameObject.read()
-                child_path = f"{path}/{child_go.m_Name}" if path else child_go.m_Name
-                if _crc(child_path) == b["path"]:
-                    match = child_go
-                    return
-                walk(child_go, child_path)
-
-        walk(anim_go, "")
-        if match is None:
+    panels = []
+    for full_path in order:
+        entry = found[full_path]
+        if "center" in entry:
+            if all(abs(v) < 1e-6 for v in entry["center"]):
+                continue
+            panels.append({"path": full_path, "center": entry["center"]})
             continue
-        full_path = _path_to(match, root_go)
-        if full_path is None:
+        delta = entry["delta"]
+        rotation = entry.get("rotation")
+        if rotation is not None and abs(abs(rotation[3]) - 1.0) < 1e-6:
+            rotation = None
+        if all(abs(v) < 1e-6 for v in delta) and (rotation is None or not with_rotation):
             continue
-        # The Animator writes the transform's localPosition; the world displacement is the
-        # parent chain's linear part times the local delta. Express it in the identity root's
-        # space (the collision world places colliders relative to that root).
-        t = _transform(match)
-        parent_go = t.m_Father.read().m_GameObject.read() if t.m_Father.m_PathID else root_go
-        parent_rel = _pose_relative(parent_go, root_go)
-        if parent_rel is None:
-            continue
-        root_delta = [sum(parent_rel[r][k] * delta[k] for k in range(3)) for r in range(3)]
-        panels.append({"path": full_path, "delta": root_delta})
+        if rotation is None:
+            panels.append({"path": full_path, "delta": delta})
+        else:
+            panels.append(
+                {
+                    "path": full_path,
+                    "delta": delta,
+                    "rotation": rotation,
+                    "pivot": entry["pivot"],
+                }
+            )
     return panels
 
 
@@ -176,6 +315,8 @@ def _state_panels(ex, owner, tree, root_go, panels) -> dict | None:
     # progress is the sum of their root-space deltas (translations compose additively).
     drive = [0.0, 0.0, 0.0]
     for p in panels:
+        if not p.get("delta"):
+            continue
         if out["moveable"] == p["path"] or out["moveable"].startswith(p["path"] + "/"):
             drive = [drive[k] + p["delta"][k] for k in range(3)]
     out["drive_delta"] = drive
@@ -362,9 +503,13 @@ def _find_go(anim_go, path):
     return cur
 
 
-def door_animation(ex, owner, tree, root_go) -> dict | None:
-    """The door's animation settings, or None when it has no usable Animator."""
-    ref = tree.get("MainAnimator") or {}
+def door_animation(
+    ex, owner, tree, root_go, anim_field: str = "MainAnimator", with_rotation: bool = False
+) -> dict | None:
+    """The animation settings of a `DoorVariant` (`MainAnimator`) or a `LockerChamber`
+    (`_animator`), or None when it has no usable Animator. `with_rotation` also records the
+    clip's rotation and BoxCollider-centre bindings; the door schema keeps translation only."""
+    ref = tree.get(anim_field) or {}
     if not ref.get("m_PathID"):
         return None
     try:
@@ -464,11 +609,16 @@ def door_animation(ex, owner, tree, root_go) -> dict | None:
     # state's clip when it plays forward, otherwise the closed state's clip (which then plays
     # open -> closed forward, so its start -> stop delta is negated below).
     if not opened["reverse"]:
-        panels = _panels(ex, owner, opened["reader"], anim_go, root_go)
+        panels = _panels(ex, owner, opened["reader"], anim_go, root_go, with_rotation)
     else:
-        panels = _panels(ex, owner, closed["reader"], anim_go, root_go)
+        panels = _panels(ex, owner, closed["reader"], anim_go, root_go, with_rotation)
         for p in panels:
-            p["delta"] = [-v for v in p["delta"]]
+            if "delta" in p:
+                p["delta"] = [-v for v in p["delta"]]
+            if "rotation" in p:
+                p["rotation"] = _qconj(p["rotation"])
+            if "center" in p:
+                p["center"] = [-v for v in p["center"]]
     state = _state_panels(ex, owner, tree, root_go, panels)
     return {
         "open_time": open_time,
