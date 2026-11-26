@@ -219,8 +219,16 @@ fn dropped_ammo_is_split_at_the_pickup_max_and_weighs_the_prefab_default() {
     );
     assert_eq!(ids.len(), 3, "75 + 75 + 10 rounds");
     assert_eq!(pickups(&f, item::AMMO_9), [75, 75, 10]);
-    // `ServerDropAmmo` builds its pickups with `PickupSyncInfo(..., serial: 0)`.
-    assert_eq!(serials(&f, item::AMMO_9), [0, 0, 0]);
+    // `ServerDropAmmo` passes serial 0 to `PickupSyncInfo`, whose constructor replaces it
+    // with `ItemSerialGenerator.GenerateNext()` for every stack.
+    let dropped_serials = serials(&f, item::AMMO_9);
+    assert_eq!(dropped_serials.len(), 3);
+    assert!(
+        dropped_serials.iter().all(|&serial| serial != 0),
+        "each ammo pickup needs a generated serial, got {dropped_serials:?}"
+    );
+    let unique: std::collections::HashSet<_> = dropped_serials.iter().copied().collect();
+    assert_eq!(unique.len(), dropped_serials.len());
     // `AmmoItem.Weight` uses the drop model's SavedAmmo (15), not the dropped amount.
     for weight in weights(&f, item::AMMO_9) {
         assert!(

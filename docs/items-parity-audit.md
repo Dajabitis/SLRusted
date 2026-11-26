@@ -46,7 +46,7 @@ acceptance: every client-visible behaviour still needs a graphical client pass, 
 | 26 | `GrenadeFlash` | Flashbang | IMPLEMENTED | tests/grenades.rs |  | CLIENT_QA_REQUIRED |
 | 27 | `Ammo44cal` | .44 ammo | IMPLEMENTED | tests/ammo_armor.rs, tests/ammo_drops.rs | Drop splits at 24; half-stack minimum 3. | CLIENT_QA_REQUIRED |
 | 28 | `Ammo762x39mm` | 7.62 ammo | IMPLEMENTED | tests/ammo_armor.rs, tests/ammo_drops.rs | Drop splits at 60; half-stack minimum 15. | CLIENT_QA_REQUIRED |
-| 29 | `Ammo9x19mm` | 9 mm ammo | IMPLEMENTED | tests/ammo_armor.rs, tests/ammo_drops.rs, tests/reserve_ammo.rs | Drop splits at 75; half-stack minimum 7; pickups carry serial 0. | CLIENT_QA_REQUIRED |
+| 29 | `Ammo9x19mm` | 9 mm ammo | IMPLEMENTED | tests/ammo_armor.rs, tests/ammo_drops.rs, tests/reserve_ammo.rs | Drop splits at 75; half-stack minimum 7; each pickup gets a generated serial (`PickupSyncInfo` replaces the constructor's 0). | CLIENT_QA_REQUIRED |
 | 30 | `GunCOM18` | COM-18 | IMPLEMENTED | tests/firearms.rs, tests/reflex_sight.rs |  | CLIENT_QA_REQUIRED |
 | 31 | `Scp018` | SCP-018 | IMPLEMENTED | tests/scp_throwables.rs, special_items.rs |  | CLIENT_QA_REQUIRED |
 | 32 | `Scp268` | SCP-268 | IMPLEMENTED | tests/scp268.rs |  | CLIENT_QA_REQUIRED |
@@ -120,7 +120,7 @@ Sources: `InventoryExtensions.ServerSetAmmo/ServerAddAmmo/ServerDropAmmo/ServerD
 | Amount above reserve | Clamped to the reserve, not rejected | Clamped; a stale client HUD still drops what the player has | same test |
 | Pickup stack size | `while (amount > 0)` spawns `min(amount, AmmoPickup.MaxAmmo)` per pickup | Same; `MaxAmmo` is extracted from `_maxDisplayedValue` (75 / 80 / 24 / 60 / 28) | `tests/ammo_drops.rs::dropped_ammo_is_split_at_the_pickup_max_and_weighs_the_prefab_default` |
 | Pickup weight | `AmmoItem.Weight = 0.25 + PickupDropModel.SavedAmmo * 0.01` | Uses the prefab value, not the dropped count | same test |
-| Pickup serial | `PickupSyncInfo(ammoType, weight, 0)` for every dropped stack | Spawns with serial 0 | same test |
+| Pickup serial | `PickupSyncInfo(ammoType, weight, 0)` for every dropped stack; the constructor replaces 0 with `ItemSerialGenerator.GenerateNext()` (`PickupSyncInfo.cs:22`) | Each stack gets the next generated serial | `tests/ammo_drops.rs::dropped_ammo_is_split_at_the_pickup_max_and_weighs_the_prefab_default` |
 | Reserve after drop | `ReserveAmmo[type] = value - min(amount, value)` and `SendAmmoNextFrame` | `remove_ammo` sends `TargetRefreshAmmo` with the new arrays | `inventory.rs::remove_ammo/send` |
 | Zero reserve entry | Kept in `ReserveAmmo` with value 0 | Removed from the Rust vector; the client's `TargetRefreshAmmo` clears and rebuilds its dictionary, so this is not observable | `inventory.rs::add_ammo`, `Inventory.UserCode_TargetRefreshAmmo` |
 | Death / disarm / strip | `ServerDropEverything` calls `ServerDropAmmo(type, ushort.MaxValue)` with `checkMinimals: false` | `drop_ammo_all` does the same; one pickup per `MaxAmmo` | `tests/ammo_drops.rs::whole_inventory_drop_does_not_raise_small_stacks` |

@@ -263,7 +263,7 @@ for all observers. Abort, walking away, role changes and disconnects release the
 Searches use armor-adjusted category limits and server-time durations without latency
 compensation. All five ammo types support partial collection and dropping: any remaining rounds
 stay in the original pickup. A manual drop raises a small stack to half the prefab's `SavedAmmo`,
-splits it at `MaxAmmo` and spawns pickups with the prefab's weight and serial 0; death, disarm and
+splits it at `MaxAmmo` and spawns pickups with the prefab's weight and generated serials; death, disarm and
 capacity drops send the exact reserve without that minimum. An empty ammo pickup is destroyed
 once its search ends. Armor collection replaces the old vest, synchronizes its wearable appearance and drops
 inventory/ammo exceeding the new capacity instead of deleting the excess.

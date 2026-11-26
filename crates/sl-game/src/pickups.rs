@@ -486,9 +486,10 @@ impl Searches {
         let mut ids = Vec::new();
         while to_drop > 0 {
             let chunk = to_drop.min(max_ammo);
-            let Ok(mut object) =
-                // `ServerDropAmmo` passes a `PickupSyncInfo` with serial 0 for every stack.
-                instantiate_pickup(&schema, &template, &pickup, 0, waypoints)
+            // `ServerDropAmmo` passes serial 0 to `PickupSyncInfo`; its constructor replaces
+            // that with `ItemSerialGenerator.GenerateNext()` for each spawned stack.
+            let serial = inventories.next_serial();
+            let Ok(mut object) = instantiate_pickup(&schema, &template, &pickup, serial, waypoints)
             else {
                 to_drop -= 1;
                 continue;
