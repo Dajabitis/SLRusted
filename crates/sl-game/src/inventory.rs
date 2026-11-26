@@ -434,6 +434,8 @@ pub struct ItemData {
     /// `AmmoPickup.SavedAmmo` of each ammo type's `PickupDropModel`: what `AmmoItem.OnAdded`
     /// adds when the item is given without a pickup.
     pub ammo_drop_amounts: HashMap<i32, u16>,
+    /// `AmmoPickup.MaxAmmo` (`_maxDisplayedValue`) of each ammo type's drop model.
+    pub ammo_pickup_max: HashMap<i32, u16>,
     pub ammo_unit_prices: HashMap<i32, i32>,
     /// `Scp1576Item.UseTime` from the item template.
     pub scp1576_use_time: f64,
@@ -693,6 +695,15 @@ impl ItemData {
                     data.ammo_drop_amounts
                         .insert(i.item_type, u16::try_from(n).unwrap_or(u16::MAX));
                 }
+                if let Some(n) = i
+                    .pickup
+                    .as_ref()
+                    .and_then(|p| p.fields.get("_maxDisplayedValue"))
+                    .and_then(|v| v.as_u64())
+                {
+                    data.ammo_pickup_max
+                        .insert(i.item_type, u16::try_from(n).unwrap_or(u16::MAX));
+                }
                 if let Some(n) = i.fields.get("UnitPrice").and_then(|v| v.as_i64()) {
                     data.ammo_unit_prices.insert(i.item_type, n as i32);
                 }
@@ -891,6 +902,14 @@ impl Inventories {
     pub fn ammo_drop_amount(&self, item_type: i32) -> u16 {
         self.data
             .ammo_drop_amounts
+            .get(&item_type)
+            .copied()
+            .unwrap_or(0)
+    }
+    /// `AmmoPickup.MaxAmmo` of an ammo type's drop model (0 when unknown).
+    pub fn ammo_pickup_max(&self, item_type: i32) -> u16 {
+        self.data
+            .ammo_pickup_max
             .get(&item_type)
             .copied()
             .unwrap_or(0)

@@ -124,7 +124,7 @@ impl Session {
             );
             if let Some(inv) = &mut self.inventories {
                 for (item, amount) in inv.ammo_entries(target) {
-                    self.searches.drop_ammo(
+                    self.searches.drop_ammo_all(
                         target,
                         item,
                         amount,

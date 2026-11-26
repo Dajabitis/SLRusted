@@ -361,6 +361,7 @@ impl Searches {
         Some(id)
     }
 
+    /// `Inventory.CmdDropAmmo` → `ServerDropAmmo(type, amount, checkMinimals: true)`.
     #[allow(clippy::too_many_arguments)]
     pub fn drop_ammo(
         &mut self,
@@ -374,51 +375,143 @@ impl Searches {
         server: &mut MirrorServer,
         now: f64,
         waypoints: &Waypoints,
-    ) -> Option<u32> {
-        if amount == 0
-            || !inventories.is_ammo(item_type)
-            || inventories.reserve_ammo(conn, item_type) < amount
-        {
-            return None;
+    ) -> Vec<u32> {
+        self.drop_ammo_inner(
+            conn,
+            item_type,
+            amount,
+            true,
+            position,
+            inventories,
+            players,
+            world,
+            server,
+            now,
+            waypoints,
+        )
+    }
+
+    /// `ServerDropEverything` and the other whole-inventory drops: no `checkMinimals`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn drop_ammo_all(
+        &mut self,
+        conn: ConnectionId,
+        item_type: i32,
+        amount: u16,
+        position: [f32; 3],
+        inventories: &mut Inventories,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+        waypoints: &Waypoints,
+    ) -> Vec<u32> {
+        self.drop_ammo_inner(
+            conn,
+            item_type,
+            amount,
+            false,
+            position,
+            inventories,
+            players,
+            world,
+            server,
+            now,
+            waypoints,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn drop_ammo_inner(
+        &mut self,
+        conn: ConnectionId,
+        item_type: i32,
+        amount: u16,
+        check_minimals: bool,
+        position: [f32; 3],
+        inventories: &mut Inventories,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+        waypoints: &Waypoints,
+    ) -> Vec<u32> {
+        let (Some(schema), Some((template, _)), true) = (
+            self.schema.clone(),
+            self.catalog.get(&item_type).cloned(),
+            inventories.is_ammo(item_type),
+        ) else {
+            return Vec::new();
+        };
+        let reserve = inventories.reserve_ammo(conn, item_type);
+        if reserve == 0 {
+            return Vec::new();
         }
-        let schema = self.schema.as_ref()?;
-        let (template, _) = self.catalog.get(&item_type)?.clone();
+        let mut to_drop = amount.min(reserve);
+        let default_saved = inventories.ammo_drop_amount(item_type);
+        if check_minimals {
+            // `ServerDropAmmo`: only raise a small manual drop when the reserve is above the
+            // half-stack minimum of the pickup drop model.
+            let minimum = default_saved / 2;
+            if to_drop < minimum && reserve > minimum {
+                to_drop = minimum;
+            }
+        }
+        if to_drop == 0
+            || !inventories.remove_ammo(conn, item_type, to_drop, players, world, server, now)
+        {
+            return Vec::new();
+        }
+        // `AmmoPickup.MaxAmmo` limits each spawned pickup; `AmmoItem.Weight` uses the drop
+        // model's `SavedAmmo`, not the amount being dropped.
+        let max_ammo = inventories.ammo_pickup_max(item_type).max(1);
+        let weight = 0.25 + default_saved as f32 * 0.01;
         let pickup = SpawnedPickup {
             item_type,
             position,
             rotation: [0.0, 0.0, 0.0, 1.0],
-            weight: Some((0.25f32 as f64 + amount as f64 * 0.01f32 as f64) as f32),
+            weight: Some(weight),
             locked: false,
             source: sl_mapgen::pickups::PickupSource::Spawnpoint("dropped ammo".into()),
             deferred: None,
         };
-        let mut object = instantiate_pickup(
-            schema,
-            &template,
-            &pickup,
-            inventories.next_serial(),
-            waypoints,
-        )
-        .ok()?;
-        let b = template
+        let Some(component) = template
             .behaviours
             .iter()
-            .find(|b| b.sync_var_index("SavedAmmo").is_some())?;
-        set_sync_var(
-            schema,
-            &template,
-            &mut object,
-            &b.script,
-            "SavedAmmo",
-            json!(amount),
-        )
-        .ok()?;
-        if !inventories.remove_ammo(conn, item_type, amount, players, world, server, now) {
-            return None;
+            .find(|b| b.sync_var_index("SavedAmmo").is_some())
+        else {
+            return Vec::new();
+        };
+        let script = component.script.clone();
+        let mut ids = Vec::new();
+        while to_drop > 0 {
+            let chunk = to_drop.min(max_ammo);
+            let Ok(mut object) =
+                // `ServerDropAmmo` passes a `PickupSyncInfo` with serial 0 for every stack.
+                instantiate_pickup(&schema, &template, &pickup, 0, waypoints)
+            else {
+                to_drop -= 1;
+                continue;
+            };
+            if set_sync_var(
+                &schema,
+                &template,
+                &mut object,
+                &script,
+                "SavedAmmo",
+                json!(chunk),
+            )
+            .is_err()
+            {
+                to_drop -= 1;
+                continue;
+            }
+            let id = world.spawn(server, object, None, now);
+            self.register(world, id, &template);
+            ids.push(id);
+            to_drop -= chunk;
         }
-        let id = world.spawn(server, object, None, now);
-        self.register(world, id, &template);
-        Some(id)
+        ids
     }
     pub fn add_template(&mut self, item_type: i32, template: ObjectTemplate, weight: Option<f32>) {
         self.catalog.insert(item_type, (template, weight));
@@ -1200,6 +1293,14 @@ impl Searches {
                 )
                 .read_u16()
                 .unwrap_or(0);
+                if amount == 0 {
+                    // `AmmoSearchCompletor.Complete`: an empty pickup is destroyed even though
+                    // it transfers no rounds.
+                    self.active.remove(&conn);
+                    self.remove_tracked(s.target);
+                    world.destroy(server, s.target, now);
+                    continue;
+                }
                 let take =
                     inventories.collect_ammo(conn, item, amount, players, world, server, now);
                 if take == 0 {
@@ -1288,7 +1389,7 @@ impl Searches {
                 );
             }
             for (item, amount) in ammo {
-                self.drop_ammo(
+                self.drop_ammo_all(
                     conn,
                     item,
                     amount,

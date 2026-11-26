@@ -5279,7 +5279,7 @@ impl Session {
         {
             let position = add(state.position, [0.0, 0.25, 0.0]);
             for (item, amount) in inv.ammo_entries(victim) {
-                self.searches.drop_ammo(
+                self.searches.drop_ammo_all(
                     victim,
                     item,
                     amount,

@@ -458,7 +458,7 @@ impl Session {
         self.drop_items_at(conn, self.position_of(conn), players, world, server, now);
         if let Some(inv) = &mut self.inventories {
             for (item, amount) in inv.ammo_entries(conn) {
-                self.searches.drop_ammo(
+                self.searches.drop_ammo_all(
                     conn,
                     item,
                     amount,
