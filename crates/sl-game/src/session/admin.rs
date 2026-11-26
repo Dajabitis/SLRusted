@@ -126,6 +126,21 @@ impl Session {
         held | role_permissions
     }
 
+    /// Route a door's `PermissionUsed` callback to the held keycard, if it is the provider.
+    pub fn on_keycard_permission_used(
+        &mut self,
+        conn: ConnectionId,
+        feedback: &crate::doors::PermissionFeedback,
+    ) {
+        let role = self.roles.get(&conn).map(|r| r.role);
+        if role.is_some_and(|r| crate::roles::is_scp(r) && r != crate::roles::role::SCP_3114) {
+            return;
+        }
+        if let Some(inventories) = &mut self.inventories {
+            inventories.on_keycard_permission_used(conn, feedback);
+        }
+    }
+
     /// `RoundStart.RoundLength`: seconds since the round started, `None` in the lobby.
     pub fn round_length(&self, now: f64) -> Option<f64> {
         self.started_at.map(|t| (now - t).max(0.0))

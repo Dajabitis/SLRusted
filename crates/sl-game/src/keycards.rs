@@ -6,9 +6,15 @@ pub const DETAILS: &str = "InventorySystem.Items.Keycards.KeycardDetailSynchroni
 
 /// `KeycardItem.MsgType` within an `AutosyncMessage`.
 pub mod autosync {
+    pub const CUSTOM: u8 = 0;
     pub const ON_KEYCARD_USED: u8 = 1;
     pub const INSPECT: u8 = 2;
     pub const NEW_PLAYER_FULL_RESYNC: u8 = 3;
+}
+
+/// `ChaosKeycardItem.ChaosMsgType` nested under `KeycardItem.MsgType.Custom`.
+pub mod chaos {
+    pub const USE_DETAILS: u8 = 3;
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

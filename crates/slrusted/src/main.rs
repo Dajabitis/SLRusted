@@ -1330,6 +1330,11 @@ fn build_round(
         facility_object_paths.insert(net_id, o.path.clone());
         doors.add(net_id, &o.template, o.world_position, o.world_rotation);
         doors.set_room(net_id, o.instance);
+        if let Some(room) = facility.rooms.get(o.instance)
+            && let Some(name) = schema.enum_name("MapGeneration.RoomName", i64::from(room.name))
+        {
+            doors.set_room_name(net_id, name);
+        }
         doors.set_object_path(net_id, o.path.clone());
         elevators.add_door(net_id, &o.template, o.world_position, o.world_rotation);
         if [
@@ -2928,13 +2933,16 @@ fn run() -> Result<(), Box<dyn Error>> {
                                 sl_game::session::admin::admin_flag::BYPASS_MODE,
                             ),
                         };
-                        let result = doors.interact(
+                        let (result, feedback) = doors.interact_with_feedback(
                             &mut world,
                             &mut driver.mirror,
                             &call.payload,
                             player,
                             now,
                         );
+                        if let Some(feedback) = &feedback {
+                            session.on_keycard_permission_used(conn, feedback);
+                        }
                         log(format!("connection {conn}: door interaction {result:?}"));
                     }
                 }

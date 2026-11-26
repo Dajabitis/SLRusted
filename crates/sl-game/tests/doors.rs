@@ -351,20 +351,41 @@ fn doors_open_close_and_deny() {
     // A keycard door (Containment Level One) denies with a beep.
     let (locked, collider, point) = doors.interaction_points(16)[0];
     while server.poll_transmit().is_some() {}
+    let (denied, feedback) = doors.interact_with_feedback(
+        &mut world,
+        &mut server,
+        &command(locked, collider),
+        Interactor {
+            position: point,
+            alive: true,
+            permissions: 0,
+            bypass: false,
+        },
+        7.0,
+    );
+    assert_eq!(denied, Interaction::Denied(locked));
+    let feedback = feedback.expect("the permission provider gets denial feedback");
     assert_eq!(
-        doors.interact(
-            &mut world,
-            &mut server,
-            &command(locked, collider),
-            Interactor {
-                position: point,
-                alive: true,
-                permissions: 0,
-                bypass: false,
-            },
-            7.0
-        ),
-        Interaction::Denied(locked)
+        feedback.required,
+        sl_game::doors::permission::CONTAINMENT_LEVEL_ONE
+    );
+    assert!(!feedback.success);
+    let (again, feedback) = doors.interact_with_feedback(
+        &mut world,
+        &mut server,
+        &command(locked, collider),
+        Interactor {
+            position: point,
+            alive: true,
+            permissions: 0,
+            bypass: false,
+        },
+        7.1,
+    );
+    assert_eq!(again, Interaction::Denied(locked));
+    assert!(
+        feedback.is_none(),
+        "denial cooldown also suppresses the card callback"
     );
     server.broadcast(7.1, |_| vec![]);
     let mut rpcs = Vec::new();
@@ -385,7 +406,7 @@ fn doors_open_close_and_deny() {
 
     // With the guard's keycard in hand (containment level one) the same door opens.
     let guard = level_permissions(1, 1, 1);
-    let opened = doors.interact(
+    let (opened, feedback) = doors.interact_with_feedback(
         &mut world,
         &mut server,
         &command(locked, collider),
@@ -398,6 +419,8 @@ fn doors_open_close_and_deny() {
         9.0,
     );
     assert_eq!(opened, Interaction::Opened(locked));
+    assert!(feedback.is_some_and(|feedback| feedback.success
+        && feedback.required == sl_game::doors::permission::CONTAINMENT_LEVEL_ONE));
 
     // A checkpoint (Checkpoints | ScpOverride) with the guard's keycard: the gate and its sub
     // doors open, stay open, warn, then close.
@@ -474,24 +497,22 @@ fn doors_open_close_and_deny() {
         },
         bypass,
     };
-    assert_eq!(
-        doors.interact(
-            &mut world,
-            &mut server,
-            &command(admin_locked, collider),
-            player(false),
-            30.0
-        ),
-        Interaction::Locked(admin_locked)
+    let (locked_result, feedback) = doors.interact_with_feedback(
+        &mut world,
+        &mut server,
+        &command(admin_locked, collider),
+        player(false),
+        30.0,
     );
-    assert_eq!(
-        doors.interact(
-            &mut world,
-            &mut server,
-            &command(admin_locked, collider),
-            player(true),
-            31.0
-        ),
-        Interaction::Opened(admin_locked)
+    assert_eq!(locked_result, Interaction::Locked(admin_locked));
+    assert!(feedback.is_some_and(|feedback| !feedback.success));
+    let (opened, feedback) = doors.interact_with_feedback(
+        &mut world,
+        &mut server,
+        &command(admin_locked, collider),
+        player(true),
+        31.0,
     );
+    assert_eq!(opened, Interaction::Opened(admin_locked));
+    assert!(feedback.is_none(), "bypass does not use the held card");
 }

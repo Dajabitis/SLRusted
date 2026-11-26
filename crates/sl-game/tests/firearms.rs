@@ -679,6 +679,54 @@ fn guard_shoots_class_d() {
     received(&mut server, 0.2);
     assert_eq!(session.health(2).unwrap().health, 100.0);
 
+    // A door's permission callback reaches both the holder and the observing player over
+    // the same Autosync envelope used by the real client.
+    let card = session
+        .inventories()
+        .unwrap()
+        .items(1)
+        .into_iter()
+        .find(|(_, item_type)| *item_type == item::KEYCARD_GUARD)
+        .unwrap()
+        .0;
+    session
+        .inventories_mut()
+        .unwrap()
+        .select(1, &card.to_le_bytes(), &players, &mut world)
+        .unwrap();
+    session.on_keycard_permission_used(
+        1,
+        &sl_game::doors::PermissionFeedback {
+            required: sl_game::doors::permission::CONTAINMENT_LEVEL_ONE,
+            success: true,
+            requester: "Door_Test".to_owned(),
+        },
+    );
+    session.update(&players, &mut world, &mut server, &ready, 0.21);
+    let messages = received(&mut server, 0.25);
+    for conn in [1, 2] {
+        assert!(
+            messages
+                .iter()
+                .filter(|(receiver, _)| *receiver == conn)
+                .any(|(_, message)| {
+                    unpack(message)
+                        .ok()
+                        .and_then(|(id, bytes)| {
+                            (id == message_id(AUTOSYNC_MESSAGE))
+                                .then(|| read_autosync(bytes).ok())
+                                .flatten()
+                        })
+                        .is_some_and(|(serial, item_type, payload)| {
+                            serial == card
+                                && item_type == item::KEYCARD_GUARD
+                                && payload == [sl_game::keycards::autosync::ON_KEYCARD_USED, 1]
+                        })
+                }),
+            "connection {conn} received the keycard use event"
+        );
+    }
+
     // The guard faces the Class-D five metres ahead and draws the FSP-9.
     place(&mut session, 1, 0.0, 0);
     place(&mut session, 2, 5.0, 0);

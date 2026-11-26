@@ -1968,6 +1968,38 @@ impl Inventories {
         Some((0, item_type, w.into_bytes()))
     }
 
+    /// `KeycardItem.OnUsed`: notify every client about the currently held card.
+    pub fn on_keycard_permission_used(
+        &mut self,
+        conn: ConnectionId,
+        feedback: &crate::doors::PermissionFeedback,
+    ) {
+        let Some((serial, item_type)) = self.current(conn).filter(|(_, t)| is_keycard(*t)) else {
+            return;
+        };
+        self.card_inspections.remove(&serial);
+        let mut effects = vec![Effect::Rpc {
+            to: crate::firearms::To::All,
+            payload: vec![
+                crate::keycards::autosync::ON_KEYCARD_USED,
+                u8::from(feedback.success),
+            ],
+        }];
+        if item_type == item::KEYCARD_CHAOS_INSURGENCY {
+            let mut payload = NetworkWriter::new();
+            payload
+                .write_u8(crate::keycards::autosync::CUSTOM)
+                .write_u8(crate::keycards::chaos::USE_DETAILS)
+                .write_u16(feedback.required)
+                .write_string(Some(&feedback.requester));
+            effects.push(Effect::Rpc {
+                to: crate::firearms::To::All,
+                payload: payload.into_bytes(),
+            });
+        }
+        self.push_effects(conn, serial, item_type, effects);
+    }
+
     pub fn take_item_messages(&mut self) -> Vec<Vec<u8>> {
         std::mem::take(&mut self.item_messages)
     }
@@ -2939,6 +2971,69 @@ mod tests {
         assert_eq!(
             level_permissions(3, 3, 3),
             16 | 32 | 64 | 128 | 256 | 512 | 1 | 4 | 2 | 8
+        );
+    }
+
+    #[test]
+    fn keycard_permission_feedback_uses_selected_serial_and_chaos_details() {
+        use crate::doors::{PermissionFeedback, permission};
+        use crate::firearms::To;
+        let mut inv = Inventories::new(ItemData::default());
+        inv.players.insert(
+            1,
+            PlayerInventory {
+                items: vec![
+                    (101, item::KEYCARD_SCIENTIST),
+                    (102, item::KEYCARD_CHAOS_INSURGENCY),
+                    (103, item::FLASHLIGHT),
+                ],
+                current: 101,
+                ..Default::default()
+            },
+        );
+        inv.card_inspections
+            .insert(101, (item::KEYCARD_SCIENTIST, 1.0));
+        let mut feedback = PermissionFeedback {
+            required: permission::CONTAINMENT_LEVEL_ONE,
+            success: true,
+            requester: "Door_Test".into(),
+        };
+        inv.on_keycard_permission_used(1, &feedback);
+        let messages = inv.take_outbox();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].serial, 101);
+        assert!(
+            matches!(&messages[0].effect, Effect::Rpc { to: To::All, payload } if payload == &[crate::keycards::autosync::ON_KEYCARD_USED, 1])
+        );
+        assert!(inv.keycard_inspect_snapshot().is_none());
+
+        // A change of held item before another interaction selects the new card's serial.
+        inv.players.get_mut(&1).unwrap().current = 102;
+        feedback.success = false;
+        inv.on_keycard_permission_used(1, &feedback);
+        let messages = inv.take_outbox();
+        assert_eq!(messages.len(), 2);
+        assert!(messages.iter().all(|message| message.serial == 102));
+        assert!(
+            matches!(&messages[0].effect, Effect::Rpc { to: To::All, payload } if payload == &[crate::keycards::autosync::ON_KEYCARD_USED, 0])
+        );
+        let Effect::Rpc { payload, .. } = &messages[1].effect else {
+            panic!("missing Chaos keycard detail RPC")
+        };
+        let mut reader = NetworkReader::new(payload);
+        assert_eq!(reader.read_u8().unwrap(), crate::keycards::autosync::CUSTOM);
+        assert_eq!(
+            reader.read_u8().unwrap(),
+            crate::keycards::chaos::USE_DETAILS
+        );
+        assert_eq!(reader.read_u16().unwrap(), feedback.required);
+        assert_eq!(reader.read_string().unwrap().as_deref(), Some("Door_Test"));
+        assert_eq!(reader.remaining(), 0);
+        inv.players.get_mut(&1).unwrap().current = 103;
+        inv.on_keycard_permission_used(1, &feedback);
+        assert!(
+            inv.take_outbox().is_empty(),
+            "an unselected inventory card is not a provider"
         );
     }
 }

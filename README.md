@@ -292,6 +292,10 @@ Keycard and firearm inspect requests use the native Autosync messages. Keycard i
 state is cleared on holster and sent to late joiners; firearm inspection uses each prefab's
 inspector component and extracted animation transitions. Client rendering, interruption timing
 and spectator behavior still need graphical client verification.
+Permission-protected door interactions send the held card's native success or denial event,
+including the Chaos card's detailed display message. Some unnamed connector doors still report
+an unknown requester name on that display; the Surface Access Pass's single-use rules are not
+yet ported.
 Radio enable/range commands and battery drain are synchronized and survive ownership
 changes; ground radio visuals follow its enable/range state. Voice relays the player, SCP,
 spectator, overwatch, lobby, intercom, SCP-939 mimicry and SCP-1576 channels through the game's

@@ -43,6 +43,10 @@ native Autosync responses. The keycard snapshot includes inspection start times 
 joiners. Firearm inspect completion follows the extracted controller's timed idle transition;
 if a transition cannot be resolved, completion relies on client animation and holstering.
 The Surface Access Pass prefab does not enable inspect. These paths require graphical client QA.
+Doors now emit keycard use feedback after a permission check, including denials subject to the
+door's cooldown. Chaos cards also receive the requester's permission flags and name; unnamed
+connector doors can currently fall back to `Door_UNKNOWN`. Surface Access Pass single-use
+permissions, delayed destruction and the closing restriction are not yet ported.
 
 ## Still unfinished
 

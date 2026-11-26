@@ -438,6 +438,14 @@ pub enum Interaction {
     Ignored,
 }
 
+/// `DoorPermissionsPolicy`'s callback, emitted only when the door actually invokes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PermissionFeedback {
+    pub required: u16,
+    pub success: bool,
+    pub requester: String,
+}
+
 pub struct Doors {
     schema: std::sync::Arc<Schema>,
     /// By (net id, component index).
@@ -453,6 +461,7 @@ pub struct Doors {
     names: HashMap<u32, String>,
     /// The room (prefab instance index) of a door's object.
     rooms: HashMap<u32, usize>,
+    room_names: HashMap<u32, String>,
     /// The object's hierarchy path from its prefab instance root (`MapObject::path`). Door
     /// panel paths are emitted relative to this so they match the collision world's collider
     /// paths (which are relative to the room/connector root, not the door's identity root).
@@ -646,6 +655,7 @@ impl Doors {
             airlocks: Vec::new(),
             names: HashMap::new(),
             rooms: HashMap::new(),
+            room_names: HashMap::new(),
             object_paths: HashMap::new(),
             remaining_health: HashMap::new(),
             mirrors: HashMap::new(),
@@ -948,6 +958,11 @@ impl Doors {
     /// The room (prefab instance index) of a door object, for `RoomTPCommand`.
     pub fn set_room(&mut self, net_id: u32, room: usize) {
         self.rooms.insert(net_id, room);
+    }
+
+    /// `DoorVariant.RequesterLogSignature` uses the registered room enum when unnamed.
+    pub fn set_room_name(&mut self, net_id: u32, name: &str) {
+        self.room_names.insert(net_id, name.to_owned());
     }
 
     /// The object's hierarchy path from its prefab instance root (`MapObject::path`), so door
@@ -2382,6 +2397,52 @@ impl Doors {
             payload,
         };
         world.send_rpc(server, call, true, RELIABLE, now);
+    }
+
+    /// `CmdServerInteract(target, colliderId)`, including the permission-provider callback.
+    pub fn interact_with_feedback(
+        &mut self,
+        world: &mut World,
+        server: &mut MirrorServer,
+        payload: &[u8],
+        player: Interactor,
+        now: f64,
+    ) -> (Interaction, Option<PermissionFeedback>) {
+        let metadata = if payload.len() == 5 && !player.bypass {
+            let net_id = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
+            self.templates.get(&net_id).and_then(|template| {
+                let component = template
+                    .behaviours
+                    .iter()
+                    .position(|b| b.door.is_some() && !b.path.contains('/'))?;
+                let door = self.doors.get(&(net_id, component))?;
+                let requester = self
+                    .names
+                    .get(&net_id)
+                    .or_else(|| self.room_names.get(&net_id))
+                    .map_or_else(|| "Door_UNKNOWN".to_owned(), |name| format!("Door_{name}"));
+                Some((door.permissions, door.denied_cooldown <= 0.0, requester))
+            })
+        } else {
+            None
+        };
+        let result = self.interact(world, server, payload, player, now);
+        let feedback = metadata.and_then(|(required, denial_ready, requester)| {
+            if required == 0 {
+                return None;
+            }
+            let success = match result {
+                Interaction::Opened(_) | Interaction::Closed(_) => true,
+                Interaction::Denied(_) | Interaction::Locked(_) if denial_ready => false,
+                _ => return None,
+            };
+            Some(PermissionFeedback {
+                required,
+                success,
+                requester,
+            })
+        });
+        (result, feedback)
     }
 
     /// `CmdServerInteract(target, colliderId)` from a player.
