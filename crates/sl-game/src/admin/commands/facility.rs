@@ -2428,6 +2428,12 @@ fn door_tp(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
 fn wave_subcommands() -> Registry {
     Registry::of([
         CommandDef::new(
+            "debug",
+            "Prints all the possible information about a wave.",
+            wave_debug,
+        )
+        .aliases(&["get", "gt", "g"]),
+        CommandDef::new(
             "forcepause",
             "Pauses the wave's timer by force. Preventing it from counting down.",
             wave_force_pause,
@@ -2439,6 +2445,8 @@ fn wave_subcommands() -> Registry {
             wave_list,
         )
         .aliases(&["lst", "ls", "l"]),
+        CommandDef::new("set", "Sets the value of the specified flag.", wave_set)
+            .aliases(&["st", "s"]),
         CommandDef::new("spawn", "Sets the value of the specified flag.", wave_spawn)
             .aliases(&["sp", "fs", "force"]),
     ])
@@ -2564,6 +2572,298 @@ fn wave_spawn(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     (true, format!("Action completed, {class} was spawned."))
 }
 
+/// `WaveDebugCommand` matches the class name as a case-insensitive substring.
+fn wave_debug(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::RESPAWN_EVENTS) {
+        return (false, e);
+    }
+    let Some(text) = args.first() else {
+        return (
+            false,
+            "You must specify a wave to get the information from.".to_owned(),
+        );
+    };
+    let needle = text.to_ascii_lowercase();
+    let mut response = String::new();
+    for (wave, class, _) in WAVES {
+        if !class.to_ascii_lowercase().contains(&needle) {
+            continue;
+        }
+        if !response.is_empty() {
+            response.push_str("\n\n");
+        }
+        response.push_str(&wave_debug_string(ctx, wave, class));
+    }
+    let log = format!(
+        "{} requested information about {text}.",
+        ctx.log_name(sender)
+    );
+    game_changing(ctx, &log);
+    (true, response)
+}
+
+/// `SpawnableWaveBase.CreateDebugString`, including its missing closing tag on the ready line.
+fn wave_debug_string(ctx: &Ctx, wave: Wave, class: &str) -> String {
+    // `Type.GetInterfaces` lists the base class interfaces first, then the declared ones.
+    let interfaces: &[&str] = if wave.is_mini() {
+        &[
+            "IMiniWave",
+            "ILimitedWave",
+            "IAnimatedWave",
+            "IAnnouncedWave",
+        ]
+    } else {
+        &["IAnimatedWave", "ILimitedWave", "IAnnouncedWave"]
+    };
+    let d = ctx.session.wave_debug(wave, ctx.now);
+    let mut out = format!("<b>Instance:</b> {class}");
+    if !interfaces.is_empty() {
+        out.push_str(" (");
+        out.push_str(&interfaces.join(", "));
+        out.push(')');
+    }
+    out.push_str(&format!(
+        "\n<b>Time Passed:</b> {}",
+        csharp_float(d.elapsed as f32)
+    ));
+    out.push_str(&format!(
+        "\n<b>Time Left:</b> {}",
+        csharp_float(d.time_left as f32)
+    ));
+    out.push_str(&format!(
+        "\n<b>Spawns after</b> {} <b>seconds.</b>",
+        csharp_float(d.interval as f32)
+    ));
+    out.push_str("\n<b>Timer ");
+    if d.paused {
+        out.push_str(&format!(
+            "<u>IS</u> paused for</b> {}<b>.</b>",
+            d.pause_time_left.round_ties_even() as i64
+        ));
+    } else {
+        out.push_str("is <u>NOT</u> paused.</b>");
+    }
+    out.push_str("\n<b>Wave ");
+    if d.enabled {
+        if d.ready {
+            out.push_str("<u>IS</u> ready to spawn.");
+        } else {
+            out.push_str("is <u>NOT</u> ready to spawn.</b>");
+        }
+    } else {
+        out.push_str("is <color=red>disabled</color>.");
+    }
+    out.push_str(&format!("\n<b>Wave Size:</b> {}", d.max_size));
+    out.push_str(&format!("\n<b>Wave has</b> {} <b>tokens.</b>", d.tokens));
+    out.push_str(&format!(
+        "\n<b>Wave starts with</b> {} <b>tokens.</b>",
+        d.initial_tokens
+    ));
+    if !d.mini {
+        let faction = if wave.primary() == Wave::Ntf {
+            "FoundationStaff"
+        } else {
+            "FoundationEnemy"
+        };
+        out.push_str(&format!(
+            "\n{faction} <b>has</b> {} <b>points.</b>",
+            csharp_float(d.influence)
+        ));
+    }
+    out
+}
+
+/// `Single.ToString()` with the default general format ("G7") used by the game's runtime.
+fn csharp_float(value: f32) -> String {
+    if value.is_nan() {
+        return "NaN".to_owned();
+    }
+    if value.is_infinite() {
+        return if value.is_sign_negative() {
+            "-Infinity".to_owned()
+        } else {
+            "Infinity".to_owned()
+        };
+    }
+    if value == 0.0 {
+        return "0".to_owned();
+    }
+    let scientific = format!("{value:.6e}");
+    let (mantissa, exponent) = scientific.split_once('e').unwrap();
+    let exponent: i32 = exponent.parse().unwrap();
+    let sign = if mantissa.starts_with('-') { "-" } else { "" };
+    let digits: String = mantissa.chars().filter(|c| c.is_ascii_digit()).collect();
+    if !(-4..7).contains(&exponent) {
+        let mut fraction = digits[1..].trim_end_matches('0').to_owned();
+        if !fraction.is_empty() {
+            fraction.insert(0, '.');
+        }
+        return format!("{sign}{}{fraction}E{exponent:+03}", &digits[..1]);
+    }
+    let number = if exponent >= 0 {
+        let split = exponent as usize + 1;
+        let mut whole = digits[..split.min(digits.len())].to_owned();
+        if split > digits.len() {
+            whole.push_str(&"0".repeat(split - digits.len()));
+        }
+        let fraction = if split < digits.len() {
+            digits[split..].trim_end_matches('0')
+        } else {
+            ""
+        };
+        if fraction.is_empty() {
+            whole
+        } else {
+            format!("{whole}.{fraction}")
+        }
+    } else {
+        format!(
+            "0.{}",
+            format!("{}{}", "0".repeat((-exponent - 1) as usize), digits).trim_end_matches('0')
+        )
+    };
+    format!("{sign}{number}")
+}
+
+/// `UpdateMessageFlags` parsed the way `Enum.TryParse` accepts it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WaveFlag {
+    None,
+    Timer,
+    Pause,
+    Trigger,
+    Tokens,
+    Spawn,
+    Max,
+    All,
+    Other(u8),
+}
+
+impl WaveFlag {
+    fn parse(text: &str) -> Option<Self> {
+        if text.eq_ignore_ascii_case("influence") {
+            return Some(Self::None);
+        }
+        for (name, flag) in [
+            ("None", Self::None),
+            ("Timer", Self::Timer),
+            ("Pause", Self::Pause),
+            ("Trigger", Self::Trigger),
+            ("Tokens", Self::Tokens),
+            ("Spawn", Self::Spawn),
+            ("Max", Self::Max),
+            ("All", Self::All),
+        ] {
+            if text.eq_ignore_ascii_case(name) {
+                return Some(flag);
+            }
+        }
+        let value = text.parse::<u8>().ok()?;
+        Some(match value {
+            0 => Self::None,
+            1 => Self::Timer,
+            2 => Self::Pause,
+            4 => Self::Trigger,
+            8 => Self::Tokens,
+            11 => Self::All,
+            16 => Self::Spawn,
+            32 => Self::Max,
+            other => Self::Other(other),
+        })
+    }
+
+    fn name(self) -> String {
+        match self {
+            Self::None => "None".to_owned(),
+            Self::Timer => "Timer".to_owned(),
+            Self::Pause => "Pause".to_owned(),
+            Self::Trigger => "Trigger".to_owned(),
+            Self::Tokens => "Tokens".to_owned(),
+            Self::Spawn => "Spawn".to_owned(),
+            Self::Max => "Max".to_owned(),
+            Self::All => "All".to_owned(),
+            Self::Other(value) => value.to_string(),
+        }
+    }
+
+    fn has_action(self) -> bool {
+        matches!(
+            self,
+            Self::None | Self::Timer | Self::Pause | Self::Trigger | Self::Tokens
+        )
+    }
+}
+
+fn wave_set_syntax(context: &str) -> String {
+    let mut out = format!(
+        "{context}. The correct syntax is \"wave set <wave> <flag> <value>\". Available flags:"
+    );
+    for flag in ["Pause", "Timer", "Tokens", "Trigger", "None"] {
+        out.push_str("\n- ");
+        out.push_str(flag);
+    }
+    out
+}
+
+/// `WaveSetCommand`: pause, timer, tokens, animation trigger and faction influence.
+fn wave_set(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::RESPAWN_EVENTS) {
+        return (false, e);
+    }
+    if args.len() <= 2 {
+        return (false, wave_set_syntax("Not enough arguments"));
+    }
+    let Some(flag) = WaveFlag::parse(args[1]) else {
+        return (false, wave_set_syntax("Specified flag does not exist"));
+    };
+    if !flag.has_action() {
+        return (
+            false,
+            wave_set_syntax("Specified flag has no specified action"),
+        );
+    }
+    let Some((wave, class)) = parse_wave(args[0]) else {
+        return (false, wave_set_syntax("No wave was found"));
+    };
+    let value = args[2];
+    let relative = value.starts_with('+') || value.starts_with('-');
+    let applied = match flag {
+        WaveFlag::Timer => value.parse::<f32>().ok().is_some_and(|seconds| {
+            ctx.session
+                .set_wave_timer(wave, f64::from(seconds), relative, ctx.server, ctx.now);
+            true
+        }),
+        WaveFlag::Pause => value.parse::<f32>().ok().is_some_and(|seconds| {
+            ctx.session
+                .set_wave_pause(wave, f64::from(seconds), ctx.server, ctx.now);
+            true
+        }),
+        WaveFlag::Tokens => value.parse::<i32>().ok().is_some_and(|tokens| {
+            ctx.session
+                .set_wave_tokens(wave, tokens, relative, ctx.server, ctx.now);
+            true
+        }),
+        WaveFlag::Trigger => {
+            ctx.session
+                .trigger_wave_animation(wave, ctx.server, ctx.now);
+            true
+        }
+        WaveFlag::None => value.parse::<f32>().ok().is_some_and(|influence| {
+            ctx.session
+                .set_wave_influence(wave, influence, relative, ctx.server, ctx.now);
+            true
+        }),
+        WaveFlag::Spawn | WaveFlag::Max | WaveFlag::All | WaveFlag::Other(_) => false,
+    };
+    if !applied {
+        return (false, wave_set_syntax("No wave was found"));
+    }
+    let flag = flag.name();
+    let log = format!("{} set {class}'s {flag} to {value}.", ctx.log_name(sender));
+    game_changing(ctx, &log);
+    (true, format!("Set {class}'s {flag} to {value}."))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2649,5 +2949,29 @@ mod tests {
             Some(Wave::ChaosMini)
         );
         assert!(parse_wave("nope").is_none());
+    }
+
+    #[test]
+    fn wave_debug_floats_follow_the_runtime_general_format() {
+        assert_eq!(csharp_float(330.0), "330");
+        assert_eq!(csharp_float(0.65), "0.65");
+        assert_eq!(csharp_float(-12.5), "-12.5");
+        assert_eq!(csharp_float(1.0 / 3.0), "0.3333333");
+        assert_eq!(csharp_float(12345678.0), "1.234568E+07");
+        assert_eq!(csharp_float(0.0001234567), "0.0001234567");
+        assert_eq!(csharp_float(f32::INFINITY), "Infinity");
+        assert_eq!(csharp_float(f32::NAN), "NaN");
+    }
+
+    #[test]
+    fn wave_flags_follow_enum_try_parse() {
+        assert_eq!(WaveFlag::parse("influence"), Some(WaveFlag::None));
+        assert_eq!(WaveFlag::parse("tImEr"), Some(WaveFlag::Timer));
+        assert_eq!(WaveFlag::parse("8"), Some(WaveFlag::Tokens));
+        assert_eq!(WaveFlag::parse("16"), Some(WaveFlag::Spawn));
+        assert_eq!(WaveFlag::parse("3"), Some(WaveFlag::Other(3)));
+        assert_eq!(WaveFlag::parse("bogus"), None);
+        assert!(!WaveFlag::Spawn.has_action());
+        assert!(WaveFlag::Tokens.has_action());
     }
 }

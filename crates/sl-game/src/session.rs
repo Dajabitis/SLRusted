@@ -3754,6 +3754,100 @@ impl Session {
         self.waves.force_paused(wave)
     }
 
+    /// `NetworkServer.SendToReady` for a wave or influence update.
+    fn broadcast_wave_update(&self, server: &mut MirrorServer, now: f64, packet: &[u8]) {
+        for &conn in &self.order {
+            if conn != HOST_CONNECTION && server.is_ready(conn) {
+                server.send_packed(conn, packet, RELIABLE, now);
+            }
+        }
+    }
+
+    /// `WaveSetCommand.SetTimer`: `WaveTimer.AddTime` for signed input, `SetTime` otherwise.
+    pub fn set_wave_timer(
+        &mut self,
+        wave: Wave,
+        seconds: f64,
+        relative: bool,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        if relative {
+            self.waves.add_time(wave, seconds);
+        } else {
+            self.waves.set_timer(wave, seconds);
+        }
+        let packet = self.waves.timer_update(wave);
+        self.broadcast_wave_update(server, now, &packet);
+    }
+
+    /// `WaveSetCommand.SetTokens`, including the relative form and the 0..=int.MaxValue clamp.
+    pub fn set_wave_tokens(
+        &mut self,
+        wave: Wave,
+        tokens: i32,
+        relative: bool,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let value = if relative {
+            self.waves.tokens(wave).saturating_add(tokens)
+        } else {
+            tokens
+        };
+        self.waves.set_tokens(wave, value);
+        let packet = self.waves.tokens_update(wave);
+        self.broadcast_wave_update(server, now, &packet);
+    }
+
+    /// `WaveSetCommand.SetPause`: `WaveTimer.Pause(duration)` on the selected wave only.
+    pub fn set_wave_pause(
+        &mut self,
+        wave: Wave,
+        seconds: f64,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        self.waves.pause(wave, now, seconds);
+        let packet = self.waves.pause_update(wave, now);
+        self.broadcast_wave_update(server, now, &packet);
+    }
+
+    /// `WaveSetCommand.PlayAnimation`: the trigger update without a server-side animation.
+    pub fn trigger_wave_animation(&mut self, wave: Wave, server: &mut MirrorServer, now: f64) {
+        let packet = self.waves.trigger_update(wave);
+        self.broadcast_wave_update(server, now, &packet);
+    }
+
+    /// `WaveSetCommand.SetInfluence`: `FactionInfluenceManager.Set` for the target faction.
+    pub fn set_wave_influence(
+        &mut self,
+        wave: Wave,
+        influence: f32,
+        relative: bool,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let value = if relative {
+            self.waves.influence(wave) + influence
+        } else {
+            influence
+        };
+        self.waves.set_influence(wave, value.clamp(0.0, f32::MAX));
+        let packet = self.waves.influence_update(wave);
+        self.broadcast_wave_update(server, now, &packet);
+    }
+
+    /// `SpawnableWaveBase.CreateDebugString`, with `WaveTimer.IsPaused`'s deadman branch.
+    pub fn wave_debug(&self, wave: Wave, now: f64) -> respawn::WaveDebug {
+        let base_paused =
+            self.waves.pause_time_left(wave, now) > 0.0 || self.waves.tokens(wave) <= 0;
+        let deadman_paused =
+            self.deadman.sequence_active() && !self.warhead.as_ref().is_some_and(|w| w.detonated());
+        self.waves
+            .debug(wave, self.order.len(), now, base_paused || deadman_paused)
+    }
+
     fn send_wave_state(
         &self,
         conn: ConnectionId,
