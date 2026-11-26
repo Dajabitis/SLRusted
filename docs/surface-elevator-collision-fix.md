@@ -80,7 +80,18 @@ root cause of this fix.
 - The round test constructs a fresh session; it does not exercise the full network fast-restart
   handshake. The history unit test checks a shaft transfer preserves local sample distances and
   leaves samples in other frames untouched. Existing pickup and grenade tests remain in place.
-- The workspace checks and release build are recorded below after execution.
+- Validation on 26 November 2026, using the local extracted 14.2.9 data:
+
+  | Check | Result |
+  |---|---|
+  | `cargo fmt --all --check` | Passed. |
+  | `cargo clippy --workspace --all-targets -- -D warnings` | Passed with no warnings. |
+  | `cargo test -p sl-game --no-fail-fast` | 740 passed. |
+  | `cargo test -p sl-physics --no-fail-fast` | 28 passed. |
+  | `cargo test -p sl-mapgen --no-fail-fast` | 14 passed. |
+  | `cargo test --workspace --no-fail-fast` | 1,038 passed, none failed, one ignored (`live_central_server_token_key`, which contacts the real Central Server). No Query-port failure occurred in this run. |
+  | `cargo build --release -p slrusted` | Passed. |
+  | Gate wall and door scenario with elevator, motor and door tracing enabled | Passed; the intentionally requested wall contact was logged. |
 
 Set `SLRUSTED_ELEVATOR_TRACE=1` to log chamber id, group, waypoint, sequence, destination,
 old/new poses, platform displacement and passenger displacement. `SLRUSTED_MOTOR_TRACE=1`
@@ -96,6 +107,8 @@ traces around departure and arrival before attributing the reported push to a co
 - `crates/sl-game/tests/elevator_physics.rs`: regression and generated-geometry scenarios.
 - `README.md`, `PLAN.md`, and this report: behavior, limitations and validation status.
 - `c0d5c04`: regression test, verified to fail before the fix.
+- `30702d9`: passenger frame fix, broader tests and initial report. The validation results are
+  recorded by the subsequent documentation commit.
 
 No extractor changed and no local game-derived data needs regeneration for this change. Game
 assets, decompiled files, logs and cached keys must remain outside Git.
