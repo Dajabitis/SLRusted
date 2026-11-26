@@ -10,9 +10,9 @@ use mirror_proto::{
     Message, NetworkReader, NetworkWriter, function_hash, message_id, unbatch, unpack,
 };
 use rand::{SeedableRng, rngs::StdRng};
-use sl_game::collision::{ELEVATOR_OWNER, Extras, build_collisions};
+use sl_game::collision::{DuplicateOwners, ELEVATOR_OWNER, Extras, build_collisions};
 use sl_game::doors::Doors;
-use sl_game::elevators::{ElevatorData, Elevators, Sequence};
+use sl_game::elevators::{ElevatorData, Elevators, Sequence, group};
 use sl_game::fpc::SyncData;
 use sl_game::geometry::{add, length, rotate, sub, yaw_rotation};
 use sl_game::grenades;
@@ -45,6 +45,7 @@ struct Fixture {
     doors: Doors,
     players: Players,
     session: Session,
+    chamber_index: usize,
     /// Height of the cabin floor above the chamber origin.
     floor_height: f32,
     /// The `ElevatorWaypoint` id of cabin 0.
@@ -64,6 +65,10 @@ struct Fixture {
 
 impl Fixture {
     fn new(kinds: &[i32]) -> Option<Self> {
+        Self::new_for_group(kinds, group::GATE_A01)
+    }
+
+    fn new_for_group(kinds: &[i32], group: i32) -> Option<Self> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let paths = [
             root.join("schema/schema.json"),
@@ -92,11 +97,17 @@ impl Fixture {
         let mut elevators = Elevators::new(ElevatorData::load(&paths[3]).unwrap());
         let mut anchors = Vec::new();
         let mut owners = std::collections::HashMap::new();
+        let mut duplicate_owners = DuplicateOwners::new();
         for o in map {
             let (t, p, r) = (o.template.clone(), o.world_position, o.world_rotation);
             let net_id = world.spawn(&mut server, o.object, None, 0.0);
-            owners.insert((o.instance, o.path), net_id);
+            duplicate_owners
+                .entry((o.instance, o.path.clone()))
+                .or_default()
+                .push((net_id, p));
+            owners.insert((o.instance, o.path.clone()), net_id);
             doors.add(net_id, &t, p, r);
+            doors.set_object_path(net_id, o.path);
             elevators.add_door(net_id, &t, p, r);
             if t.net_id_waypoint {
                 anchors.push((net_id, p));
@@ -109,14 +120,20 @@ impl Fixture {
         assert!(warnings.is_empty(), "{warnings:?}");
         elevators.update(&mut world, &mut doors, &mut waypoints, 0.0);
         doors.take_changed(&world);
+        let chamber_index = elevators
+            .chamber_index(group)
+            .expect("missing elevator group");
 
         let collider_data = ColliderFile::load(&paths[4]).unwrap();
+        let panels = doors.panel_motions();
         let (physics, missing) = build_collisions(
             &collider_data,
             &facility,
             &owners,
             Extras {
                 chambers: &elevators.chamber_prefabs(),
+                door_panels: Some(&panels),
+                duplicate_owners: Some(&duplicate_owners),
                 ..Extras::default()
             },
         )
@@ -148,7 +165,7 @@ impl Fixture {
         }
         session.set_elevators(elevators);
         session.set_physics(physics, &world);
-        session.sync_doors(doors.open_states(&world));
+        session.sync_door_physics(&world, &doors);
         let mut players = Players::new(
             PlayerFactory::new(schema, &templates, PlayerConfig::default(), 0).unwrap(),
             "salt".into(),
@@ -178,7 +195,7 @@ impl Fixture {
             .unwrap()
             .asset_id;
         let heg_template = templates.prefabs[&heg_asset].clone();
-        let (_, at) = session.elevators().chamber(0).unwrap();
+        let (_, at) = session.elevators().chamber(chamber_index).unwrap();
         let inside = add(at, [0.0, 1.0, 0.0]);
         let chamber_waypoint = session.waypoints.relative(inside).waypoint;
         assert_ne!(chamber_waypoint, 0);
@@ -198,6 +215,7 @@ impl Fixture {
             doors,
             players,
             session,
+            chamber_index,
             floor_height,
             chamber_waypoint,
             heg_template,
@@ -211,15 +229,92 @@ impl Fixture {
     }
 
     fn chamber(&self) -> [f32; 3] {
-        self.session.elevators().chamber(0).unwrap().1
+        self.session
+            .elevators()
+            .chamber(self.chamber_index)
+            .unwrap()
+            .1
+    }
+
+    fn chamber_rotation(&self) -> [f32; 4] {
+        self.session
+            .elevators()
+            .chamber_poses()
+            .nth(self.chamber_index)
+            .unwrap()
+            .2
+    }
+
+    fn chamber_point(&self, local: [f32; 3]) -> [f32; 3] {
+        add(self.chamber(), rotate(self.chamber_rotation(), local))
+    }
+
+    fn door_blocks(&self, door: u32, chamber_position: [f32; 3], rotation: [f32; 4]) -> bool {
+        let physics = self.session.physics().unwrap();
+        let mask = physics
+            .layers
+            .colliding_with(physics.layers.index("Player").unwrap());
+        let origin = add(chamber_position, rotate(rotation, [0.0, 1.0, 0.0]));
+        let direction = rotate(rotation, [0.0, 0.0, 1.0]);
+        physics
+            .raycast_all(origin, direction, 4.0, Filter::solid(mask))
+            .iter()
+            .any(|hit| hit.group == door)
     }
 
     fn sequence(&self) -> Sequence {
-        self.session.elevators().states()[0].1
+        self.session.elevators().states()[self.chamber_index].1
     }
 
     fn level(&self) -> usize {
-        self.session.elevators().states()[0].2
+        self.session.elevators().states()[self.chamber_index].2
+    }
+
+    /// Advance the real map, animated door physics and player motors without teleporting.
+    fn passenger_step(
+        &mut self,
+        dt: f64,
+        inputs: &[(ConnectionId, RelativePosition, bool)],
+    ) -> Vec<(ConnectionId, u16)> {
+        self.t += dt;
+        self.doors.update(&mut self.world, dt as f32);
+        self.session.update_map_with_simulation(
+            &mut self.world,
+            &mut self.doors,
+            self.t,
+            dt as f32,
+        );
+        for &(conn, position, jump) in inputs {
+            let mut packet = NetworkWriter::new();
+            SyncData {
+                movement_state: state::WALKING,
+                position: Some(position),
+                rotation: None,
+                custom: jump,
+            }
+            .write(&mut packet);
+            assert!(self.session.on_fpc_from_client(conn, packet.as_bytes()));
+        }
+        self.session.update_with_doors(
+            &self.players,
+            &mut self.world,
+            &mut self.server,
+            &[],
+            Some(&self.doors),
+            self.t,
+            self.t,
+            dt,
+        );
+        self.server.flush(self.t);
+        let mut messages = Vec::new();
+        while let Some(tx) = self.server.poll_transmit() {
+            for packet in unbatch(&tx.data).unwrap().1 {
+                if let Ok((id, _)) = unpack(packet) {
+                    messages.push((tx.conn, id));
+                }
+            }
+        }
+        messages
     }
 
     /// One game update: the map and the doors, the player, then the physics and the replication.
@@ -509,37 +604,22 @@ fn passenger_rides_surface_elevator_without_position_overrides() {
         return;
     };
     let dt = 1.0 / 60.0;
-    let mut client = f
+    let initial_client = f
         .session
         .waypoints
         .relative(f.session.role(THROWER).unwrap().position);
-    assert_eq!(client.waypoint, f.chamber_waypoint);
+    assert_eq!(initial_client.waypoint, f.chamber_waypoint);
 
     // Let gravity settle the passenger before departure.
     for _ in 0..120 {
-        f.t += dt;
-        f.session
-            .update_map_with_simulation(&mut f.world, &mut f.doors, f.t, dt as f32);
-        f.session.sync_doors(f.doors.take_changed(&f.world));
-        f.session.update_with_simulation(
-            &f.players,
-            &mut f.world,
-            &mut f.server,
-            &[],
-            f.t,
-            f.t,
-            dt,
-        );
+        f.passenger_step(dt, &[]);
     }
-    client = f
+    let client = f
         .session
         .waypoints
         .relative(f.session.role(THROWER).unwrap().position);
     assert_eq!(client.waypoint, f.chamber_waypoint);
-    // Discard the deliberate initial spawn/teleport overrides.
-    f.server.flush(f.t);
-    while f.server.poll_transmit().is_some() {}
-    let (chamber, _) = f.session.elevators().chamber(0).unwrap();
+    let (chamber, _) = f.session.elevators().chamber(f.chamber_index).unwrap();
     assert!(
         f.session
             .elevator_interact(THROWER, chamber, &mut f.world, &f.doors)
@@ -548,28 +628,7 @@ fn passenger_rides_surface_elevator_without_position_overrides() {
     let mut relocated = false;
     for _ in 0..1200 {
         let previous = f.chamber();
-        f.t += dt;
-        f.session
-            .update_map_with_simulation(&mut f.world, &mut f.doors, f.t, dt as f32);
-        f.session.sync_doors(f.doors.take_changed(&f.world));
-        let mut packet = NetworkWriter::new();
-        SyncData {
-            movement_state: state::WALKING,
-            position: Some(client),
-            rotation: None,
-            custom: false,
-        }
-        .write(&mut packet);
-        assert!(f.session.on_fpc_from_client(THROWER, packet.as_bytes()));
-        f.session.update_with_simulation(
-            &f.players,
-            &mut f.world,
-            &mut f.server,
-            &[],
-            f.t,
-            f.t,
-            dt,
-        );
+        let messages = f.passenger_step(dt, &[(THROWER, client, false)]);
         let passenger = f.session.role(THROWER).unwrap().position;
         let expected = f.session.waypoints.world(&client);
         let error = length(sub(passenger, expected));
@@ -578,21 +637,15 @@ fn passenger_rides_surface_elevator_without_position_overrides() {
             "passenger left the cabin: sequence={:?}, server={passenger:?}, expected={expected:?}, error={error:.3}",
             f.sequence()
         );
-        f.server.flush(f.t);
-        while let Some(tx) = f.server.poll_transmit() {
-            for packet in unbatch(&tx.data).unwrap().1 {
-                if let Ok((id, _)) = unpack(packet) {
-                    assert_ne!(
-                        id,
-                        message_id(
-                            "PlayerRoles.FirstPersonControl.NetworkMessages.FpcPositionOverrideMessage"
-                        ),
-                        "the server overrode a passenger during {:?}",
-                        f.sequence()
-                    );
-                }
-            }
-        }
+        assert!(
+            !messages.iter().any(|&(conn, id)| conn == THROWER
+                && id
+                    == message_id(
+                        "PlayerRoles.FirstPersonControl.NetworkMessages.FpcPositionOverrideMessage"
+                    )),
+            "the server overrode a passenger during {:?}",
+            f.sequence()
+        );
         departed |= f.sequence() == Sequence::MovingAway;
         relocated |= length(sub(f.chamber(), previous)) > 100.0;
         if departed && f.sequence() == Sequence::Ready {
@@ -602,6 +655,463 @@ fn passenger_rides_surface_elevator_without_position_overrides() {
     assert!(
         departed && relocated,
         "the ride did not cross the shaft transfer"
+    );
+}
+
+/// Check the real Gate A geometry and the two independently animated floor doors.
+#[test]
+fn surface_elevator_door_and_cabin_colliders_follow_the_trip() {
+    let Some(mut f) = Fixture::new(&[]) else {
+        return;
+    };
+    let dt = 1.0 / 60.0;
+    for _ in 0..180 {
+        f.passenger_step(dt, &[]);
+    }
+    let (starting_door, start) = f.session.elevators().chamber(f.chamber_index).unwrap();
+    let rotation = f.chamber_rotation();
+    let physics = f.session.physics().unwrap();
+    assert!(
+        physics.group_panel_count(starting_door) > 0,
+        "regenerate identities.json with elevator door animation metadata"
+    );
+    let mask = physics
+        .layers
+        .colliding_with(physics.layers.index("Player").unwrap());
+    for direction in [
+        [-1.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, -1.0],
+        [0.0, -1.0, 0.0],
+    ] {
+        let hit = physics
+            .raycast(
+                f.chamber_point([0.0, 1.0, 0.0]),
+                rotate(rotation, direction),
+                4.0,
+                Filter::solid(mask),
+            )
+            .expect("missing cabin wall or floor");
+        assert_eq!(
+            hit.owner, ELEVATOR_OWNER,
+            "wrong collider for {direction:?}: {hit:?}"
+        );
+    }
+    assert!(
+        !f.door_blocks(starting_door, start, rotation),
+        "the open floor door obstructs the cabin"
+    );
+    // Ask the motor for a reachable point just beyond its current position. Without the cabin
+    // wall this would advance on every frame; a distant rejected target would prove nothing.
+    for _ in 0..100 {
+        let position = f.session.role(THROWER).unwrap().position;
+        let mut local = rotate(sl_game::geometry::conjugate(rotation), sub(position, start));
+        local[0] += 0.4;
+        let target = f
+            .session
+            .waypoints
+            .relative(add(start, rotate(rotation, local)));
+        f.passenger_step(dt, &[(THROWER, target, false)]);
+    }
+    let position = f.session.role(THROWER).unwrap().position;
+    let local = rotate(sl_game::geometry::conjugate(rotation), sub(position, start));
+    assert!(
+        (0.5..1.9).contains(&local[0]),
+        "the cabin wall did not stop the motor: {local:?}"
+    );
+    let center = f.chamber_point([0.0, 1.0, 0.0]);
+    assert!(f.session.teleport(THROWER, center, &mut f.server, f.t));
+    assert!(
+        f.session
+            .elevator_interact(THROWER, starting_door, &mut f.world, &f.doors)
+    );
+    let mut closed = false;
+    let mut arrived = false;
+    for _ in 0..1200 {
+        f.passenger_step(dt, &[]);
+        if f.sequence() == Sequence::MovingAway && !closed {
+            assert!(
+                f.door_blocks(starting_door, start, rotation),
+                "the departure floor door is not solid"
+            );
+            closed = true;
+        }
+        if closed && f.sequence() == Sequence::Ready {
+            let (destination_door, destination) =
+                f.session.elevators().chamber(f.chamber_index).unwrap();
+            assert_ne!(starting_door, destination_door);
+            assert!(
+                !f.door_blocks(destination_door, destination, f.chamber_rotation()),
+                "the arrival floor door is not open"
+            );
+            arrived = true;
+            break;
+        }
+    }
+    assert!(closed && arrived, "the full door sequence did not finish");
+}
+
+/// Two passengers, movement and jumping; a disconnect must not disturb the remaining rider.
+#[test]
+fn multiple_passengers_make_repeated_trips_and_one_disconnects() {
+    const OTHER: ConnectionId = 2;
+    let Some(mut f) = Fixture::new(&[]) else {
+        return;
+    };
+    f.server.on_connected(OTHER, f.t);
+    f.world.on_ready(&mut f.server, OTHER, f.t);
+    f.players
+        .on_add_player(&mut f.world, &mut f.server, OTHER, f.t)
+        .unwrap()
+        .unwrap();
+    f.session.on_player_added(OTHER);
+    let mut rng = StdRng::seed_from_u64(11);
+    f.session.set_role(
+        OTHER,
+        role::CLASS_D,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        f.t,
+        &mut rng,
+    );
+    let near_door = f.chamber_point([0.4, 1.0, 1.0]);
+    assert!(f.session.teleport(OTHER, near_door, &mut f.server, f.t));
+    for _ in 0..180 {
+        f.passenger_step(1.0 / 60.0, &[]);
+    }
+    let fixed = f
+        .session
+        .waypoints
+        .relative(f.session.role(THROWER).unwrap().position);
+    let start_other = f
+        .session
+        .waypoints
+        .relative(f.session.role(OTHER).unwrap().position);
+    assert_eq!(fixed.waypoint, f.chamber_waypoint);
+    assert_eq!(start_other.waypoint, f.chamber_waypoint);
+    let mut jumped = false;
+    let mut highest = 0.0f32;
+    let mut disconnected = false;
+    for (ride, dt) in [1.0 / 24.0, 1.0 / 60.0, 1.0 / 120.0]
+        .into_iter()
+        .enumerate()
+    {
+        let start_level = f.level();
+        let start_height = f.chamber()[1];
+        let door = f.session.elevators().chamber(f.chamber_index).unwrap().0;
+        assert!(
+            f.session
+                .elevator_interact(THROWER, door, &mut f.world, &f.doors)
+        );
+        let mut departed = false;
+        let mut relocated = false;
+        let mut finished = false;
+        for _ in 0..3000 {
+            let previous = f.chamber();
+            let mut inputs = vec![(THROWER, fixed, false)];
+            if !disconnected {
+                let mut other = f
+                    .session
+                    .waypoints
+                    .relative(f.session.role(OTHER).unwrap().position);
+                assert_eq!(
+                    other.waypoint, f.chamber_waypoint,
+                    "second passenger left the cabin"
+                );
+                let jump = f.sequence() == Sequence::MovingAway && !jumped;
+                jumped |= jump;
+                if f.sequence() == Sequence::MovingAway && other.x < start_other.x + 60 {
+                    other.x += 2;
+                }
+                inputs.push((OTHER, other, jump));
+            }
+            let messages = f.passenger_step(dt, &inputs);
+            let expected = f.session.waypoints.world(&fixed);
+            let actual = f.session.role(THROWER).unwrap().position;
+            assert!(
+                length(sub(actual, expected)) < 0.15,
+                "ride {ride}: {actual:?} vs {expected:?}"
+            );
+            assert!(!messages.iter().any(|&(conn, id)| conn == THROWER
+                && id
+                    == message_id(
+                        "PlayerRoles.FirstPersonControl.NetworkMessages.FpcPositionOverrideMessage"
+                    )));
+            if !disconnected {
+                let other = f
+                    .session
+                    .waypoints
+                    .relative(f.session.role(OTHER).unwrap().position);
+                highest = highest.max(f32::from(other.y - start_other.y) / 256.0);
+            }
+            departed |= f.sequence() == Sequence::MovingAway;
+            relocated |= length(sub(f.chamber(), previous)) > 100.0;
+            if relocated && !disconnected {
+                let id = f.players.get(OTHER).unwrap().net_id;
+                f.session.on_disconnected(OTHER, Some(id));
+                f.players
+                    .on_disconnected(&mut f.world, &mut f.server, OTHER, f.t);
+                assert!(f.session.role(OTHER).is_none());
+                disconnected = true;
+            }
+            if departed && f.sequence() == Sequence::Ready {
+                finished = true;
+                break;
+            }
+        }
+        assert!(
+            departed && relocated && finished,
+            "ride {ride} did not finish"
+        );
+        assert_ne!(f.level(), start_level);
+        assert_eq!(f.chamber()[1] > start_height, ride % 2 == 0);
+    }
+    assert!(
+        jumped && highest > 0.2,
+        "second passenger did not jump: {highest}"
+    );
+    assert!(disconnected);
+}
+
+#[test]
+fn passenger_also_rides_lcz_elevator_in_both_directions() {
+    let Some(mut f) = Fixture::new_for_group(&[], group::LCZ_A01) else {
+        return;
+    };
+    let dt = 1.0 / 60.0;
+    for _ in 0..120 {
+        f.passenger_step(dt, &[]);
+    }
+    let client = f
+        .session
+        .waypoints
+        .relative(f.session.role(THROWER).unwrap().position);
+    assert_eq!(client.waypoint, f.chamber_waypoint);
+    for ride in 0..2 {
+        let start = f.level();
+        let door = f.session.elevators().chamber(f.chamber_index).unwrap().0;
+        assert!(
+            f.session
+                .elevator_interact(THROWER, door, &mut f.world, &f.doors)
+        );
+        let mut moving = false;
+        let mut finished = false;
+        for _ in 0..1200 {
+            f.passenger_step(dt, &[(THROWER, client, false)]);
+            let actual = f.session.role(THROWER).unwrap().position;
+            let expected = f.session.waypoints.world(&client);
+            assert!(
+                length(sub(actual, expected)) < 0.15,
+                "LCZ ride {ride}: {actual:?} vs {expected:?}"
+            );
+            moving |= f.sequence() == Sequence::MovingAway;
+            if moving && f.sequence() == Sequence::Ready {
+                finished = true;
+                break;
+            }
+        }
+        assert!(
+            finished && f.level() != start,
+            "LCZ ride {ride} did not finish"
+        );
+    }
+}
+
+/// Exercise the player motor against the real floor door instead of only raycasting it.
+#[test]
+fn passenger_enters_after_the_door_opens_and_exits_at_surface() {
+    let Some(mut f) = Fixture::new(&[]) else {
+        return;
+    };
+    let dt = 1.0 / 60.0;
+    for _ in 0..180 {
+        f.passenger_step(dt, &[]);
+    }
+    let door = f.session.elevators().chamber(f.chamber_index).unwrap().0;
+    f.doors.set_open(&mut f.world, door, false);
+    for _ in 0..180 {
+        f.passenger_step(dt, &[]);
+    }
+    assert!(f.door_blocks(door, f.chamber(), f.chamber_rotation()));
+    let outside = f.chamber_point([0.0, 1.0, 2.7]);
+    assert!(f.session.teleport(THROWER, outside, &mut f.server, f.t));
+    for _ in 0..30 {
+        f.passenger_step(dt, &[]);
+    }
+    let inside = f
+        .session
+        .waypoints
+        .relative(f.chamber_point([0.0, 1.0, 0.0]));
+    for _ in 0..90 {
+        f.passenger_step(dt, &[(THROWER, inside, false)]);
+    }
+    let blocked = f.session.role(THROWER).unwrap().position;
+    let local = rotate(
+        sl_game::geometry::conjugate(f.chamber_rotation()),
+        sub(blocked, f.chamber()),
+    );
+    assert!(
+        local[2] > 1.95,
+        "the closed floor door let the passenger through: {local:?}"
+    );
+    f.doors.set_open(&mut f.world, door, true);
+    for _ in 0..180 {
+        f.passenger_step(dt, &[]);
+    }
+    for _ in 0..90 {
+        f.passenger_step(dt, &[(THROWER, inside, false)]);
+    }
+    let passenger = f.session.role(THROWER).unwrap().position;
+    assert_eq!(
+        f.session.waypoints.relative(passenger).waypoint,
+        f.chamber_waypoint,
+        "failed to enter: {passenger:?}"
+    );
+    let client = f.session.waypoints.relative(passenger);
+    assert!(
+        f.session
+            .elevator_interact(THROWER, door, &mut f.world, &f.doors)
+    );
+    let mut moving = false;
+    let mut arrived = false;
+    for _ in 0..1200 {
+        f.passenger_step(dt, &[(THROWER, client, false)]);
+        moving |= f.sequence() == Sequence::MovingAway;
+        if moving && f.sequence() == Sequence::Ready {
+            arrived = true;
+            break;
+        }
+    }
+    assert!(arrived, "the cabin never arrived");
+    let outside = f
+        .session
+        .waypoints
+        .relative(f.chamber_point([0.0, 1.0, 2.7]));
+    for _ in 0..100 {
+        f.passenger_step(dt, &[(THROWER, outside, false)]);
+    }
+    let passenger = f.session.role(THROWER).unwrap().position;
+    let local = rotate(
+        sl_game::geometry::conjugate(f.chamber_rotation()),
+        sub(passenger, f.chamber()),
+    );
+    assert!(
+        local[2] > 2.2,
+        "failed to exit at the destination: {local:?}"
+    );
+    assert_ne!(
+        f.session.waypoints.relative(passenger).waypoint,
+        f.chamber_waypoint
+    );
+}
+
+/// A client cannot make itself a passenger by sending the chamber's waypoint id.
+#[test]
+fn untrusted_waypoint_does_not_attach_a_remote_player_to_the_cabin() {
+    const OTHER: ConnectionId = 2;
+    let Some(mut f) = Fixture::new(&[]) else {
+        return;
+    };
+    f.server.on_connected(OTHER, f.t);
+    f.world.on_ready(&mut f.server, OTHER, f.t);
+    f.players
+        .on_add_player(&mut f.world, &mut f.server, OTHER, f.t)
+        .unwrap()
+        .unwrap();
+    f.session.on_player_added(OTHER);
+    let mut rng = StdRng::seed_from_u64(23);
+    f.session.set_role(
+        OTHER,
+        role::CLASS_D,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        f.t,
+        &mut rng,
+    );
+    let dt = 1.0 / 60.0;
+    for _ in 0..120 {
+        f.passenger_step(dt, &[]);
+    }
+    let start = f.session.role(OTHER).unwrap().position;
+    assert_ne!(
+        f.session.waypoints.relative(start).waypoint,
+        f.chamber_waypoint
+    );
+    let forged = f
+        .session
+        .waypoints
+        .relative(f.chamber_point([0.0, 1.0, 0.0]));
+    let door = f.session.elevators().chamber(f.chamber_index).unwrap().0;
+    assert!(
+        f.session
+            .elevator_interact(THROWER, door, &mut f.world, &f.doors)
+    );
+    let mut overrides = 0;
+    let mut relocated = false;
+    for _ in 0..1200 {
+        let before = f.chamber();
+        let messages = f.passenger_step(dt, &[(OTHER, forged, false)]);
+        overrides += messages.iter().filter(|&&(conn, id)| conn == OTHER && id == message_id("PlayerRoles.FirstPersonControl.NetworkMessages.FpcPositionOverrideMessage")).count();
+        let current = f.session.role(OTHER).unwrap().position;
+        assert!(
+            (current[0] - start[0]).hypot(current[2] - start[2]) < 5.0,
+            "remote player was carried: {start:?} -> {current:?}"
+        );
+        if length(sub(f.chamber(), before)) > 100.0 {
+            relocated = true;
+            break;
+        }
+    }
+    assert!(
+        relocated && overrides > 0,
+        "forged position was not rejected during the trip"
+    );
+}
+
+/// A fresh round builds a new Session after discarding the previous moving chamber.
+#[test]
+fn fresh_session_after_a_moving_round_has_no_stale_passenger_state() {
+    let Some(mut old) = Fixture::new(&[]) else {
+        return;
+    };
+    let dt = 1.0 / 60.0;
+    for _ in 0..120 {
+        old.passenger_step(dt, &[]);
+    }
+    let door = old
+        .session
+        .elevators()
+        .chamber(old.chamber_index)
+        .unwrap()
+        .0;
+    assert!(
+        old.session
+            .elevator_interact(THROWER, door, &mut old.world, &old.doors)
+    );
+    for _ in 0..600 {
+        old.passenger_step(dt, &[]);
+        if old.sequence() == Sequence::MovingAway {
+            break;
+        }
+    }
+    assert_eq!(old.sequence(), Sequence::MovingAway);
+    drop(old);
+    let Some(mut fresh) = Fixture::new(&[]) else {
+        return;
+    };
+    assert_eq!(fresh.sequence(), Sequence::Ready);
+    let initial = fresh.chamber();
+    for _ in 0..120 {
+        fresh.passenger_step(dt, &[]);
+    }
+    assert_eq!(fresh.sequence(), Sequence::Ready);
+    assert!(length(sub(fresh.chamber(), initial)) < 0.001);
+    let passenger = fresh.session.role(THROWER).unwrap().position;
+    assert_eq!(
+        fresh.session.waypoints.relative(passenger).waypoint,
+        fresh.chamber_waypoint
     );
 }
 

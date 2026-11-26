@@ -24,7 +24,7 @@ use crate::damage::{
 };
 use crate::doors::{Doors, lock};
 use crate::effects::{Effect as Status, Effects};
-use crate::elevators::Elevators;
+use crate::elevators::{ChamberFrame, Elevators};
 use crate::escape::Scenario;
 use crate::firearms::{
     ATTACHMENT_CODE, ATTACHMENT_CODE_PACK, ATTACHMENTS_PREFERENCE, AUTOSYNC_MESSAGE,
@@ -76,6 +76,70 @@ const SCALE_MESSAGE: &str = "PlayerRoles.FirstPersonControl.SyncedScaleMessages+
 /// How long positions are kept for backtracking (`FpcBacktracker`).
 const HISTORY_SECONDS: f64 = 1.0;
 
+/// A world position and the moving frame it was recorded in, if any.
+#[derive(Clone, Copy)]
+struct PositionSample {
+    time: f64,
+    position: Vec3,
+    waypoint: Option<u8>,
+}
+
+/// `MovementTracer` stores positions relative to a waypoint, including positions from before
+/// the player left that waypoint. Carry those samples with the chamber's current frame.
+fn rebase_chamber_history(
+    history: &mut HashMap<ConnectionId, VecDeque<PositionSample>>,
+    waypoint: u8,
+    transform: impl Fn(Vec3) -> Vec3,
+) {
+    for sample in history.values_mut().flatten() {
+        if sample.waypoint == Some(waypoint) {
+            sample.position = transform(sample.position);
+        }
+    }
+}
+
+#[cfg(test)]
+mod elevator_history_tests {
+    use super::*;
+
+    #[test]
+    fn chamber_motion_preserves_local_history_across_a_shaft_transfer() {
+        let passenger = VecDeque::from([
+            PositionSample {
+                time: 1.0,
+                position: [1.0, 0.0, 0.0],
+                waypoint: Some(4),
+            },
+            PositionSample {
+                time: 1.1,
+                position: [1.1, 0.0, 0.0],
+                waypoint: Some(4),
+            },
+            PositionSample {
+                time: 1.2,
+                position: [8.0, 0.0, 0.0],
+                waypoint: None,
+            },
+        ]);
+        let other = VecDeque::from([PositionSample {
+            time: 1.0,
+            position: [2.0, 0.0, 0.0],
+            waypoint: Some(5),
+        }]);
+        let mut history = HashMap::from([(1, passenger), (2, other)]);
+        let rotation = crate::geometry::yaw_rotation(90.0);
+        rebase_chamber_history(&mut history, 4, |p| {
+            add([500.0, 30.0, -200.0], crate::geometry::rotate(rotation, p))
+        });
+        let samples = &history[&1];
+        assert!(crate::geometry::length(sub(samples[1].position, samples[0].position)) < 0.101);
+        assert_eq!(samples[2].position, [8.0, 0.0, 0.0]);
+        assert_eq!(history[&2][0].position, [2.0, 0.0, 0.0]);
+        assert!((samples[0].position[0] - 500.0).abs() < 0.001);
+        assert!((samples[0].position[2] + 201.0).abs() < 0.001);
+    }
+}
+
 /// `SLRUSTED_SCP_TRACE=1`: log every SCP subroutine command (connection, role, net id, sync
 /// index, payload size) and every read failure that disconnects its sender. Off by default;
 /// the path is event-driven, so this never logs per game tick.
@@ -92,6 +156,12 @@ fn door_trace() -> bool {
     *TRACE.get_or_init(|| {
         std::env::var("SLRUSTED_DOOR_TRACE").is_ok_and(|v| !v.is_empty() && v != "0")
     })
+}
+
+/// `SLRUSTED_ELEVATOR_TRACE=1`: log chamber and passenger motion (off by default).
+fn elevator_trace() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var("SLRUSTED_ELEVATOR_TRACE").as_deref() == Ok("1"))
 }
 
 /// The specific door net id to dump panel detail for (`SLRUSTED_DOOR_TRACE=<net-id>`), if any.
@@ -443,8 +513,8 @@ pub struct Session {
     pub(crate) scp3114_history: crate::scp3114_history::Scp3114History,
     /// Actions of SCP-173s waiting for the next update (a player left while observing).
     pending_actions: Vec<(ConnectionId, Action)>,
-    /// Recent world positions of first person players: (time, position).
-    pub(crate) history: HashMap<ConnectionId, VecDeque<(f64, Vec3)>>,
+    /// Recent first-person positions and the movable frame of each sample.
+    history: HashMap<ConnectionId, VecDeque<PositionSample>>,
     locomotion_poses: crate::hitboxes::locomotion::LocomotionPoses,
     hitbox_motion: HashMap<ConnectionId, hitreg::HitboxMotion>,
     /// `AspectRatioSync.XScreenEdge`.
@@ -853,6 +923,67 @@ impl Session {
         }
         if let Some(dynamics) = physics.dynamics() {
             Self::sample_chambers(&self.elevators, dynamics, &mut self.waypoints);
+        }
+    }
+
+    /// `FirstPersonMovementModule.OnWaypointMoved`: carry the continuous server position in
+    /// the chamber's frame before running the motor and its collision sweeps. Membership is
+    /// the server's last accepted waypoint, never the untrusted client target.
+    fn move_elevator_passengers(&mut self, before: &[ChamberFrame]) {
+        for (old, new) in before.iter().zip(self.elevators.chamber_frames()) {
+            let changed = old.position != new.position || old.rotation != new.rotation;
+            if elevator_trace() && (changed || old.sequence != new.sequence) {
+                eprintln!(
+                    "elevator trace group={} chamber={} waypoint={} sequence={:?}->{:?} \
+                     destination={} from={:?} to={:?} delta={:?}",
+                    new.group,
+                    new.net_id,
+                    new.waypoint,
+                    old.sequence,
+                    new.sequence,
+                    new.destination,
+                    old.position,
+                    new.position,
+                    sub(new.position, old.position),
+                );
+            }
+            if !changed {
+                continue;
+            }
+            let delta_rotation =
+                crate::geometry::multiply(new.rotation, crate::geometry::conjugate(old.rotation));
+            let transform = |position| {
+                add(
+                    new.position,
+                    crate::geometry::rotate(delta_rotation, sub(position, old.position)),
+                )
+            };
+            // The original MovementTracer stores RelativePosition. Its samples inside a
+            // movable waypoint follow that waypoint even after the player has stepped out.
+            // Rebase only those samples: the shaft transfer must not become player velocity
+            // or a facility-wide lag-compensation bounding box.
+            rebase_chamber_history(&mut self.history, old.waypoint, transform);
+            for (&conn, fpc) in &self.fpc {
+                if fpc.position.waypoint != old.waypoint {
+                    continue;
+                }
+                let Some(role) = self.roles.get_mut(&conn) else {
+                    continue;
+                };
+                let previous = role.position;
+                let position = transform(previous);
+                role.position = position;
+                if elevator_trace() {
+                    eprintln!(
+                        "elevator trace group={} chamber={} passenger={} from={previous:?} \
+                         to={position:?} delta={:?}",
+                        new.group,
+                        new.net_id,
+                        conn,
+                        sub(position, previous),
+                    );
+                }
+            }
         }
     }
 
@@ -1270,8 +1401,10 @@ impl Session {
             self.searches.sync_bodies(dynamics, world, &self.waypoints);
         }
         self.elevators.apply_queued(&self.schema, world);
+        let chamber_frames: Vec<_> = self.elevators.chamber_frames().collect();
         self.elevators
             .update(world, doors, &mut self.waypoints, now);
+        self.move_elevator_passengers(&chamber_frames);
         self.pose_chambers();
         self.update_decontamination_map(world, doors, now, dt);
         self.update_warhead_map(world, doors, now);
@@ -3112,9 +3245,19 @@ impl Session {
     }
 
     pub(crate) fn record_position(&mut self, conn: ConnectionId, position: Vec3, now: f64) {
+        let waypoint = self.waypoints.relative(position).waypoint;
+        let movable = self.waypoints.is_movable(waypoint).then_some(waypoint);
         let h = self.history.entry(conn).or_default();
-        h.push_back((now, position));
-        while h.front().is_some_and(|(t, _)| *t < now - HISTORY_SECONDS) && h.len() > 2 {
+        h.push_back(PositionSample {
+            time: now,
+            position,
+            waypoint: movable,
+        });
+        while h
+            .front()
+            .is_some_and(|sample| sample.time < now - HISTORY_SECONDS)
+            && h.len() > 2
+        {
             h.pop_front();
         }
     }
@@ -3129,9 +3272,9 @@ impl Session {
     ) -> Bounds {
         let mut b = Bounds::point(position);
         if let Some(h) = self.history.get(&conn) {
-            for (t, p) in h {
-                if *t >= now - seconds {
-                    b.encapsulate(*p);
+            for sample in h {
+                if sample.time >= now - seconds {
+                    b.encapsulate(sample.position);
                 }
             }
         }
@@ -3147,12 +3290,12 @@ impl Session {
         if n < 2 {
             return [0.0; 3];
         }
-        let ((t0, p0), (t1, p1)) = (h[n - 2], h[n - 1]);
-        let dt = (t1 - t0) as f32;
+        let (first, last) = (h[n - 2], h[n - 1]);
+        let dt = (last.time - first.time) as f32;
         if dt <= 0.0 || dt > 0.5 {
             return [0.0; 3];
         }
-        scale(sub(p1, p0), 1.0 / dt)
+        scale(sub(last.position, first.position), 1.0 / dt)
     }
 
     fn sampled_velocity(&self, conn: ConnectionId, now: f64) -> Vec3 {
@@ -3161,23 +3304,23 @@ impl Session {
         let Some(history) = self.history.get(&conn) else {
             return [0.0; 3];
         };
-        let Some(&(last_time, last_pos)) = history.back() else {
+        let Some(&last) = history.back() else {
             return [0.0; 3];
         };
-        if now - last_time > SAMPLE_WINDOW {
+        if now - last.time > SAMPLE_WINDOW {
             return [0.0; 3];
         }
-        let Some(&(first_time, first_pos)) = history
+        let Some(&first) = history
             .iter()
             .rev()
-            .take_while(|(time, _)| last_time - time <= SAMPLE_WINDOW)
+            .take_while(|sample| last.time - sample.time <= SAMPLE_WINDOW)
             .last()
         else {
             return [0.0; 3];
         };
-        let dt = (last_time - first_time) as f32;
+        let dt = (last.time - first.time) as f32;
         if dt > 0.0 {
-            scale(sub(last_pos, first_pos), 1.0 / dt)
+            scale(sub(last.position, first.position), 1.0 / dt)
         } else {
             [0.0; 3]
         }

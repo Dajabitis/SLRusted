@@ -202,7 +202,13 @@ beside the door frame, and their colliders block players and pickups. See
 [map geometry findings](docs/map-geometry-findings.md). Regenerate `data/world/colliders.json` and
 `mapgen.json` with `extract.py ... colliders` for these fixes.
 Elevators: a chamber per group, called from the floors and inside, closing and opening their
-floor doors while travelling, with positions inside the chamber relative to it. SCP-173's gate
+floor doors while travelling. The server carries each passenger's continuous position with its
+chamber's waypoint, including rotation and the transfer between shafts, before movement sweeps;
+waypoint-relative movement history follows the chamber as well. The generated-map tests cover
+passengers, floor doors and repeated trips, but official-client acceptance is still pending.
+The animated internal doors of the other chamber types are not yet simulated as moving colliders;
+whether the official client prevents leaving a Gate chamber in transit still needs verification.
+See the [surface elevator investigation](docs/surface-elevator-collision-fix.md). SCP-173's gate
 unlocks (and opens) 25 s into the round.
 LCZ airlocks initialize with one leaf open and switch both leaves when either door is used.
 Floor pickups are network-spawned from the item distributor with their type, serial and pose.
@@ -213,8 +219,9 @@ Sleeping pickups stay in the world and wake on contact or impulse. The initial p
 SyncList, active physics RPC and sleeping SyncList use the game's waypoint-relative pose and
 velocity encoding. Search, inventory and despawn continue to use the pickup's existing net id.
 Elevator pickups follow the cabin waypoint's frame at each fixed step, including the transfer
-between shafts. Set `SLRUSTED_PHYSICS_TRACE=<net-id>` and `SLRUSTED_ELEVATOR_TRACE=1` for
-per-step elevator contacts and the matching network trace.
+between shafts. Set `SLRUSTED_ELEVATOR_TRACE=1` for chamber sequence and passenger movement;
+combine it with `SLRUSTED_MOTOR_TRACE=1` for movement rejections and sweep contacts, or with
+`SLRUSTED_PHYSICS_TRACE=<net-id>` for per-step pickup contacts and the matching network trace.
 Regenerate `data/world/colliders.json` with `extract.py ... colliders` to enable this backend.
 The command also refreshes its matching `mapgen.json`. The [physics benchmark](docs/physics-benchmark.md)
 covers the cost of map loading, contact solving and replication. The [physics tuning report](docs/physics-tuning.md)
@@ -608,6 +615,8 @@ Tests that need locally generated data are skipped when it is absent:
 - `sl-game` repeats a generated surface elevator ride in both directions at 24, 60 and 120 Hz.
   It checks two weapons, medkits dropped in transit, and the HE fuse and effect packet after a
   wall impact and shaft transfer.
+- `sl-game` drives player motors through Gate A and LCZ elevator rides, animated floor doors,
+  cabin walls and floors, a jump, two passengers, disconnect, repeated trips and a forged waypoint.
 - `sl-game` builds the collision world of a generated facility: floors under the spawnpoints,
   walls around them, door panels, and SCP-173 finding teleport destinations.
 - `sl-game` puts the distributor's structures and an elevator chamber body in the collision

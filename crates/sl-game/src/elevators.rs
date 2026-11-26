@@ -214,6 +214,18 @@ pub(crate) struct ChamberRelocation {
     pub offset: Vec3,
 }
 
+/// A chamber's gameplay pose and the waypoint followed by its passengers.
+#[derive(Clone, Copy)]
+pub(crate) struct ChamberFrame {
+    pub group: i32,
+    pub net_id: u32,
+    pub waypoint: u8,
+    pub position: Vec3,
+    pub rotation: [f32; 4],
+    pub sequence: Sequence,
+    pub destination: usize,
+}
+
 impl Elevators {
     pub fn new(data: ElevatorData) -> Self {
         Self {
@@ -661,6 +673,18 @@ impl Elevators {
         self.chambers
             .iter()
             .map(|c| (c.net_id, c.position, c.rotation))
+    }
+
+    pub(crate) fn chamber_frames(&self) -> impl Iterator<Item = ChamberFrame> + '_ {
+        self.chambers.iter().map(|c| ChamberFrame {
+            group: c.group,
+            net_id: c.net_id,
+            waypoint: c.waypoint,
+            position: c.position,
+            rotation: c.rotation,
+            sequence: c.sequence,
+            destination: c.destination,
+        })
     }
 
     pub(crate) fn take_relocations(&mut self) -> impl Iterator<Item = ChamberRelocation> + '_ {
