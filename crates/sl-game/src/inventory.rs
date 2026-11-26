@@ -808,6 +808,7 @@ pub struct Inventories {
     use_locks: HashMap<u16, bool>,
     candy_bags: HashMap<u16, Vec<Candy>>,
     scp1344_wearers: HashSet<ConnectionId>,
+    scp268_wearers: HashSet<ConnectionId>,
     blocked_equips: HashSet<u16>,
     /// `IAcquisitionConfirmationTrigger.AcquisitionAlreadyReceived`: serials whose acquisition
     /// the owner already confirmed (`CmdConfirmAcquisition` acts at most once per item).
@@ -868,6 +869,7 @@ impl Inventories {
             use_locks: Default::default(),
             candy_bags: HashMap::new(),
             scp1344_wearers: HashSet::new(),
+            scp268_wearers: HashSet::new(),
             blocked_equips: HashSet::new(),
             acquisition_confirmed: HashSet::new(),
             update_serials: Vec::new(),
@@ -1504,6 +1506,15 @@ impl Inventories {
         }
     }
 
+    /// `Scp268.IsWorn`: `Owner.EnableWearables(WearableElements.Scp268Hat)` / `DisableWearables`.
+    pub(crate) fn set_scp268_wearable(&mut self, conn: ConnectionId, worn: bool) {
+        if worn {
+            self.scp268_wearers.insert(conn);
+        } else {
+            self.scp268_wearers.remove(&conn);
+        }
+    }
+
     pub(crate) fn block_equip(&mut self, serial: u16, blocked: bool) {
         if blocked {
             self.blocked_equips.insert(serial);
@@ -1770,13 +1781,17 @@ impl Inventories {
 
     pub fn armor_snapshots(&self, players: &Players) -> Vec<(ConnectionId, Vec<u8>)> {
         self.players.keys().filter_map(|&conn| {
-            const ARMOR: u8 = 4; // WearableElements.Armor
+            const SCP268: u8 = 1; // WearableElements.Scp268Hat
             const SCP1344: u8 = 2; // WearableElements.Scp1344Goggles
+            const ARMOR: u8 = 4; // WearableElements.Armor
             const MESSAGE: &str = "PlayerRoles.FirstPersonControl.Thirdperson.Subcontrollers.Wearables.WearableSyncMessage";
             let net_id = players.get(conn)?.net_id;
             let armor = self.worn_armor(conn).map(|(_, t)| t);
             let mut flags = if armor.is_some() { ARMOR } else { 0 };
             if self.scp1344_wearers.contains(&conn) { flags |= SCP1344; }
+            if self.scp268_wearers.contains(&conn) { flags |= SCP268; }
+            // The hat and goggles have no wearable syncvars; only the armor writes one
+            // byte (`BodyArmorItemType`) into the message payload.
             let mut w = NetworkWriter::new();
             w.write_u32(net_id).write_u8(flags).write_u8(u8::from(armor.is_some()));
             if let Some(t) = armor { w.write_i8(t as i8); }
@@ -2565,6 +2580,7 @@ impl Inventories {
         self.radio_sent.remove(&conn);
         self.armor_sent.remove(&conn);
         self.scp1344_wearers.remove(&conn);
+        self.scp268_wearers.remove(&conn);
         self.dirty_capacity.remove(&conn);
     }
 

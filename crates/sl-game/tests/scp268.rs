@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use mirror_proto::NetworkWriter;
+use mirror_proto::{NetworkWriter, unpack};
 use sl_game::damage::{Attacker, DamageHandler, Kind};
 use sl_game::inventory::{Inventories, ItemData, item};
 use sl_game::player::{PlayerConfig, PlayerFactory};
@@ -192,6 +192,33 @@ fn scp268_turns_the_owner_invisible_and_holsters_the_hat() {
     assert!(s.use_item(item::SCP268, 137.0));
     s.step(138.5);
     assert_eq!(s.intensity("CustomPlayerEffects.Invisible"), 1);
+}
+
+/// `Scp268.IsWorn` calls `EnableWearables(WearableElements.Scp268Hat)` on the server, so the
+/// `WearableSyncMessage` flags carry bit 1 while the hat is worn and lose it afterwards.
+#[test]
+fn worn_hat_sets_the_scp268_wearable_bit() {
+    let Some(mut s) = setup() else {
+        return;
+    };
+    let wearable = |s: &Setup| {
+        let snapshots = s.session.inventories().unwrap().armor_snapshots(&s.players);
+        let msg = &snapshots.iter().find(|(conn, _)| *conn == 1).unwrap().1;
+        let (_, bytes) = unpack(msg).unwrap();
+        bytes[4] // WearableSyncMessage.Flags after the packed message id
+    };
+
+    assert_eq!(wearable(&s) & 1, 0);
+    assert!(s.use_item(item::SCP268, 0.0));
+    s.step(1.5);
+    assert_eq!(wearable(&s) & 1, 1, "the hat is on the head");
+
+    s.step(16.6);
+    assert_eq!(
+        wearable(&s) & 1,
+        0,
+        "the effect and the wearable end together"
+    );
 }
 
 #[test]

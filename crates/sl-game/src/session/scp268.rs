@@ -29,6 +29,10 @@ impl Session {
             world,
         );
         self.scp268.start_cooldown(conn, now);
+        // `Scp268.IsWorn = true` enables `WearableElements.Scp268Hat` on the server.
+        if let Some(inv) = &mut self.inventories {
+            inv.set_scp268_wearable(conn, true);
+        }
     }
 
     /// `Scp268.SetState(false)`: the effect goes and a still held hat is holstered
@@ -42,10 +46,12 @@ impl Session {
     ) {
         self.effects
             .disable(conn, Effect::Invisible, players, world);
-        if let Some(inv) = &mut self.inventories
-            && inv.current(conn).is_some_and(|(held, _)| held == serial)
-        {
-            inv.select_serial(conn, 0, players, world);
+        // `Scp268.SetState(false)` clears `IsWorn` and disables the hat wearable bit.
+        if let Some(inv) = &mut self.inventories {
+            inv.set_scp268_wearable(conn, false);
+            if inv.current(conn).is_some_and(|(held, _)| held == serial) {
+                inv.select_serial(conn, 0, players, world);
+            }
         }
     }
 
