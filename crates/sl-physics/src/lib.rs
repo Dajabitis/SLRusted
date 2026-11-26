@@ -22,8 +22,8 @@ use std::collections::{HashMap, HashSet};
 use bvh::Bvh;
 use dynamics::{Dynamics, Material};
 use math::{
-    Aabb, Affine, Vec3, add, closest_on_triangle, cross, dot, length, normalized, ray_triangle,
-    scale, sub,
+    Aabb, Affine, Vec3, add, closest_on_triangle, cross, dot, length, normalized, q_from_affine,
+    q_slerp_identity, ray_triangle, scale, sub,
 };
 
 /// A triangle mesh in its own space.
@@ -89,6 +89,69 @@ pub enum Shape {
     },
 }
 
+/// How many samples the swept bounds of an animated panel take. A rotating leaf traces an arc,
+/// so its closed and open boxes alone would leave the hierarchy blind between them.
+const PANEL_BOUNDS_SAMPLES: usize = 8;
+
+/// The motion of one animated Unity transform. Vectors are in world space; `progress` runs from 0
+/// (closed) to 1 (open). A collider composes every motion of its ancestors, outermost first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PanelMotion {
+    /// Translation at full open.
+    pub delta: Vec3,
+    /// The authored pose's offset from the closed pose: doors that spawn open (SCP-914) carry
+    /// `-delta` so that progress 0 places their colliders closed.
+    pub base: Vec3,
+    /// Rotation at full open, about `pivot`; the identity when the transform only moves.
+    pub rotation: [f32; 4],
+    /// The point the rotation turns about - the panel's origin at the closed pose.
+    pub pivot: Vec3,
+}
+
+impl PanelMotion {
+    /// A panel that only slides (every door panel today).
+    pub fn sliding(delta: Vec3, base: Vec3) -> Self {
+        Self {
+            delta,
+            base,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            pivot: [0.0; 3],
+        }
+    }
+
+    /// Whether the motion leaves the collider where it is.
+    pub fn is_static(&self) -> bool {
+        self.delta == [0.0; 3] && (self.rotation[3].abs() - 1.0).abs() < 1e-6
+    }
+}
+
+/// The affine an animated panel applies to a collider's closed pose at `progress`, with the
+/// collider's own `m_Center` shift applied innermost.
+fn panel_motion_affine(motions: &[PanelMotion], center_world: Vec3, progress: f32) -> Affine {
+    let mut out = Affine::IDENTITY;
+    for motion in motions {
+        let step = Affine::translation(add(motion.base, scale(motion.delta, progress)));
+        let step = if (motion.rotation[3].abs() - 1.0).abs() < 1e-6 {
+            step
+        } else {
+            let rotation = Affine::from_pose([0.0; 3], q_slerp_identity(motion.rotation, progress));
+            let about = Affine::translation(motion.pivot)
+                .then(&rotation)
+                .then(&Affine::translation(scale(motion.pivot, -1.0)));
+            step.then(&about)
+        };
+        out = out.then(&step);
+    }
+    out.then(&Affine::translation(scale(center_world, progress)))
+}
+
+/// The transform an animated panel applies at `progress` (translation, rotation about its pivot
+/// and the collider's own centre shift). Public for the callers that verify against the live
+/// flap: a locker's interactable collider rides the same motion.
+pub fn panel_pose(motions: &[PanelMotion], center_world: Vec3, progress: f32) -> Affine {
+    panel_motion_affine(motions, center_world, progress)
+}
+
 /// A placed collider.
 #[derive(Clone, Debug)]
 pub struct Instance {
@@ -106,14 +169,14 @@ pub struct Instance {
     pub bounds: Aabb,
     material: Material,
     convex: bool,
-    /// Closed -> open world translation of an animated door panel's collider (zero = static).
-    /// `bounds` covers the whole sweep, so moving the panel never rebuilds the hierarchy;
-    /// `PhysicsWorld::set_group_progress` shifts `transform`/`inverse` along it.
-    pub(crate) panel_delta: Vec3,
-    /// The authored pose's offset from the closed pose (nonzero for doors that spawn open, e.g.
-    /// SCP-914): the closed pose sits at `transform + panel_base`, the open pose at
-    /// `transform + panel_base + panel_delta`.
-    pub(crate) panel_base: Vec3,
+    /// The animated transforms this collider rides, outermost first (empty = static). `bounds`
+    /// covers the whole sweep, so `PhysicsWorld::set_group_progress` re-poses the collider from
+    /// `panel_closed` without touching the hierarchy.
+    pub(crate) panel_motions: Vec<PanelMotion>,
+    /// The pose the motions are applied to (the closed pose).
+    pub(crate) panel_closed: Affine,
+    /// `BoxCollider.m_Center` animation, in the collider's own space.
+    pub(crate) panel_center: Vec3,
     /// Hierarchy path of the collider's GameObject in its prefab (diagnostics).
     pub path: String,
 }
@@ -129,10 +192,10 @@ pub struct ColliderPlacement {
     pub(crate) material: Material,
     pub(crate) convex: bool,
     pub(crate) attachments: Vec<u32>,
-    /// Closed -> open world translation of an animated door panel (zero = static).
-    pub(crate) panel_delta: Vec3,
-    /// The authored pose's offset from the closed pose (doors that spawn open).
-    pub(crate) panel_base: Vec3,
+    /// The animated transforms this collider rides (empty = static), outermost first.
+    pub(crate) panel_motions: Vec<PanelMotion>,
+    /// `BoxCollider.m_Center` animation, in the collider's own space.
+    pub(crate) panel_center: Vec3,
     /// Hierarchy path of the collider's GameObject in its prefab (diagnostics).
     pub(crate) path: String,
 }
@@ -144,8 +207,8 @@ impl From<Placement> for ColliderPlacement {
             material: Material::default(),
             convex: false,
             attachments: Vec::new(),
-            panel_delta: [0.0; 3],
-            panel_base: [0.0; 3],
+            panel_motions: Vec::new(),
+            panel_center: [0.0; 3],
             path: String::new(),
         }
     }
@@ -411,12 +474,15 @@ pub struct PhysicsWorld {
     dynamics: Option<Box<Dynamics>>,
 }
 
-/// One collider of an animated door panel: its index and closed-pose geometry.
+/// One collider of an animated panel group: its index, closed-pose geometry and the motions it
+/// rides (outermost first).
 #[derive(Clone, Debug)]
 struct PanelEntry {
     index: usize,
-    transform: Affine,
+    closed: Affine,
     shape: Shape,
+    motions: Vec<PanelMotion>,
+    center_world: Vec3,
 }
 
 /// The animated panels of one door group, sliding between the closed and open poses.
@@ -447,21 +513,19 @@ fn make_instance(meshes: &[TriangleMesh], placement: &ColliderPlacement) -> Opti
             max: std::array::from_fn(|i| a[i].max(b[i]) + radius),
         },
     };
-    let d = placement.panel_delta;
-    let base = placement.panel_base;
-    let bounds = if d != [0.0; 3] || base != [0.0; 3] {
-        // Union the closed and open poses: the sweep of the panel's translation.
-        let closed = Aabb {
-            min: add(bounds.min, base),
-            max: add(bounds.max, base),
-        };
-        let open = Aabb {
-            min: add(closed.min, d),
-            max: add(closed.max, d),
-        };
-        bounds.union(&closed).union(&open)
-    } else {
+    let bounds = if placement.panel_motions.is_empty() && placement.panel_center == [0.0; 3] {
         bounds
+    } else {
+        // Union the whole sweep of the panel motion: a rotating leaf traces an arc, so its closed
+        // and open boxes alone would leave the hierarchy blind between them.
+        let center_world = transform.vector(placement.panel_center);
+        let mut swept = Aabb::EMPTY;
+        for step in 0..=PANEL_BOUNDS_SAMPLES {
+            let progress = step as f32 / PANEL_BOUNDS_SAMPLES as f32;
+            let motion = panel_motion_affine(&placement.panel_motions, center_world, progress);
+            swept = swept.union(&bounds.transformed(&motion));
+        }
+        swept
     };
     Some(Instance {
         shape,
@@ -475,8 +539,9 @@ fn make_instance(meshes: &[TriangleMesh], placement: &ColliderPlacement) -> Opti
         bounds,
         material: placement.material,
         convex: placement.convex,
-        panel_delta: d,
-        panel_base: base,
+        panel_motions: placement.panel_motions.clone(),
+        panel_closed: transform,
+        panel_center: placement.panel_center,
         path: placement.path.clone(),
     })
 }
@@ -543,8 +608,8 @@ fn posed(pose: &Affine, p: &ColliderPlacement) -> ColliderPlacement {
     };
     ColliderPlacement {
         geometry: (shape, transform, layer, trigger, group, owner),
-        panel_delta: p.panel_delta,
-        panel_base: p.panel_base,
+        panel_motions: p.panel_motions.clone(),
+        panel_center: p.panel_center,
         ..p.clone()
     }
 }
@@ -595,6 +660,28 @@ impl PhysicsWorld {
             None => self.instances.get(index),
             Some(i) => self.dynamic.get(i),
         }
+    }
+
+    /// A point inside a collider's current shape: the box's origin, the sphere's or capsule's
+    /// centre, or the mesh's transformed bounds centre. For diagnostics and tests that probe a
+    /// moving flap where it is now (a mesh's transform origin can sit outside its geometry).
+    pub fn instance_interior_point(&self, index: usize) -> Option<Vec3> {
+        let inst = self.instance(index)?;
+        Some(match inst.shape {
+            Shape::Mesh(mesh) => self
+                .meshes
+                .get(mesh as usize)?
+                .bounds
+                .transformed(&inst.transform)
+                .center(),
+            Shape::Box => inst.transform.point([0.0; 3]),
+            Shape::Sphere { center, .. } => center,
+            Shape::Capsule { a, b, .. } => [
+                (a[0] + b[0]) * 0.5,
+                (a[1] + b[1]) * 0.5,
+                (a[2] + b[2]) * 0.5,
+            ],
+        })
     }
 
     /// Adds a body (replacing one with the same id): colliders in its own space, at the origin
@@ -775,19 +862,23 @@ impl PhysicsWorld {
         }
     }
 
-    /// Registers the animated door panels of a group: every static collider of the group whose
-    /// placement carries a closed -> open `panel_delta`. Their bounds already cover the sweep,
-    /// so `set_group_progress` slides them without touching the hierarchy.
+    /// Registers the animated panels of a group: every static collider of the group that rides an
+    /// animated transform (a door leaf, a locker flap). Their bounds already cover the sweep, so
+    /// `set_group_progress` re-poses them without touching the hierarchy.
     pub fn register_group_panels(&mut self, group: u32) {
         let entries: Vec<PanelEntry> = self
             .instances
             .iter()
             .enumerate()
-            .filter(|(_, i)| i.group == group && i.panel_delta != [0.0; 3])
+            .filter(|(_, i)| {
+                i.group == group && (!i.panel_motions.is_empty() || i.panel_center != [0.0; 3])
+            })
             .map(|(index, i)| PanelEntry {
                 index,
-                transform: i.transform,
+                closed: i.panel_closed,
                 shape: i.shape,
+                motions: i.panel_motions.clone(),
+                center_world: i.panel_closed.vector(i.panel_center),
             })
             .collect();
         if entries.is_empty() {
@@ -803,10 +894,10 @@ impl PhysicsWorld {
         }
     }
 
-    /// Slides a door group's panels to `progress` (0 = closed pose, 1 = open pose). Only the
-    /// moving group's few colliders are re-posed; settled groups are skipped entirely. The
-    /// rigid-body world's matching colliders slide with them, so pickups collide with the
-    /// panel where it is now, not where it was closed.
+    /// Moves a group's animated panels to `progress` (0 = closed pose, 1 = open pose), translating
+    /// and rotating each collider about its pivot. Only the moving group's few colliders are
+    /// re-posed; settled groups are skipped entirely. The rigid-body world's matching colliders
+    /// take the same pose, so pickups collide with the flap where it is now.
     pub fn set_group_progress(&mut self, group: u32, progress: f32) {
         let Some(panel) = self.panels.get_mut(&group) else {
             return;
@@ -816,12 +907,14 @@ impl PhysicsWorld {
             return;
         }
         panel.progress = progress;
-        let mut moved: Vec<(usize, Vec3)> = Vec::new();
+        let mut moved: Vec<(usize, Vec3, [f32; 4])> = Vec::new();
         for entry in &panel.entries {
-            let inst = &mut self.instances[entry.index];
-            let offset = add(inst.panel_base, scale(inst.panel_delta, progress));
-            let transform = Affine::translation(offset).then(&entry.transform);
+            let motion = panel_motion_affine(&entry.motions, entry.center_world, progress);
+            let transform = motion.then(&entry.closed);
             let Some(inverse) = transform.inverse() else {
+                continue;
+            };
+            let Some(inst) = self.instances.get_mut(entry.index) else {
                 continue;
             };
             inst.transform = transform;
@@ -829,21 +922,33 @@ impl PhysicsWorld {
             inst.mirrored = transform.determinant() < 0.0;
             inst.shape = match entry.shape {
                 Shape::Sphere { center, radius } => Shape::Sphere {
-                    center: add(center, offset),
+                    center: motion.point(center),
                     radius,
                 },
                 Shape::Capsule { a, b, radius } => Shape::Capsule {
-                    a: add(a, offset),
-                    b: add(b, offset),
+                    a: motion.point(a),
+                    b: motion.point(b),
                     radius,
                 },
                 other => other,
             };
             // `bounds` keeps the full sweep: the hierarchy stays valid at every progress.
-            moved.push((entry.index, offset));
+            // Spheres and capsules carry their centre in the shape (their transform stays at the
+            // origin), so the rigid-body pose comes from the shape, not the transform column.
+            let rotation = q_from_affine(&transform);
+            let translation = match inst.shape {
+                Shape::Sphere { center, .. } => center,
+                Shape::Capsule { a, b, .. } => [
+                    (a[0] + b[0]) * 0.5,
+                    (a[1] + b[1]) * 0.5,
+                    (a[2] + b[2]) * 0.5,
+                ],
+                _ => [transform.0[0][3], transform.0[1][3], transform.0[2][3]],
+            };
+            moved.push((entry.index, translation, rotation));
         }
         if let Some(dynamics) = self.dynamics.as_deref_mut() {
-            dynamics.set_group_panel_offsets(group, &moved);
+            dynamics.set_group_panel_poses(group, &moved);
         }
     }
 
@@ -860,6 +965,29 @@ impl PhysicsWorld {
     /// The number of animated panel colliders registered for a group.
     pub fn group_panel_count(&self, group: u32) -> usize {
         self.panels.get(&group).map_or(0, |p| p.entries.len())
+    }
+
+    /// Each of a group's panel colliders' current world pose: translation, rotation and prefab
+    /// path, for diagnostics (`SLRUSTED_PHYSICS_TRACE=<group>`).
+    pub fn group_panel_poses(&self, group: u32) -> Vec<(usize, Vec3, [f32; 4], &str)> {
+        self.panels
+            .get(&group)
+            .map(|p| {
+                p.entries
+                    .iter()
+                    .map(|e| {
+                        let inst = &self.instances[e.index];
+                        let t = &inst.transform.0;
+                        (
+                            e.index,
+                            [t[0][3], t[1][3], t[2][3]],
+                            q_from_affine(&inst.transform),
+                            inst.path.as_str(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// The current world-space translation column of each of a group's panel colliders, with

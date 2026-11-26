@@ -399,7 +399,7 @@ impl<'a> WorldBuilder<'a> {
         group: impl FnMut(&ColliderData) -> u32,
     ) -> Result<bool, DataError> {
         self.add_prefab_with_panels(key, position, rotation, owner, group, |_| {
-            ([0.0; 3], [0.0; 3])
+            (Vec::new(), [0.0; 3])
         })
     }
 
@@ -412,7 +412,7 @@ impl<'a> WorldBuilder<'a> {
         rotation: [f32; 4],
         owner: u32,
         group: impl FnMut(&ColliderData) -> u32,
-        panel: impl FnMut(&ColliderData) -> (Vec3, Vec3),
+        panel: impl FnMut(&ColliderData) -> (Vec<crate::PanelMotion>, Vec3),
     ) -> Result<bool, DataError> {
         let root = Affine::from_pose(position, rotation);
         let Some(placed) = self.place(key, &root, owner, group, |_| true, panel)? else {
@@ -437,7 +437,7 @@ impl<'a> WorldBuilder<'a> {
             owner,
             |_| 0,
             keep,
-            |_| ([0.0; 3], [0.0; 3]),
+            |_| (Vec::new(), [0.0; 3]),
         )?
         else {
             return Ok(false);
@@ -454,7 +454,7 @@ impl<'a> WorldBuilder<'a> {
         owner: u32,
         mut group: impl FnMut(&ColliderData) -> u32,
         mut keep: impl FnMut(&ColliderData) -> bool,
-        mut panel: impl FnMut(&ColliderData) -> (Vec3, Vec3),
+        mut panel: impl FnMut(&ColliderData) -> (Vec<crate::PanelMotion>, Vec3),
     ) -> Result<Option<Vec<ColliderPlacement>>, DataError> {
         let Some(colliders) = self.data.prefabs.get(key) else {
             return Ok(None);
@@ -498,14 +498,14 @@ impl<'a> WorldBuilder<'a> {
                 primitive => primitive_geometry(primitive, &transform)
                     .ok_or_else(|| DataError::Invalid("unsupported collider primitive".into()))?,
             };
-            let (panel_delta, panel_base) = panel(c);
+            let (panel_motions, panel_center) = panel(c);
             out.push(ColliderPlacement {
                 geometry: (shape, placed, c.layer, c.trigger, group(c), owner),
                 material: c.material,
                 convex: matches!(c.shape, ShapeData::Mesh { convex: true, .. }),
                 attachments: c.attachments.clone(),
-                panel_delta,
-                panel_base,
+                panel_motions,
+                panel_center,
                 path: c.path.clone(),
             });
         }
@@ -535,7 +535,7 @@ impl<'a> WorldBuilder<'a> {
                 0,
                 |_| 0,
                 |_| true,
-                |_| ([0.0; 3], [0.0; 3]),
+                |_| (Vec::new(), [0.0; 3]),
             )? {
                 pickups.push(((asset, None), body, parts));
             }
@@ -549,7 +549,7 @@ impl<'a> WorldBuilder<'a> {
                     0,
                     |_| 0,
                     |_| true,
-                    |_| ([0.0; 3], [0.0; 3]),
+                    |_| (Vec::new(), [0.0; 3]),
                 )?
             {
                 pickups.push(((asset, Some(item)), body, parts));

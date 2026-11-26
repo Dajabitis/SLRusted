@@ -165,8 +165,9 @@ pub struct Dynamics {
     /// Map collider handle → its index in `PhysicsWorld::instances`, so animated door panels
     /// slide the rigid-body collider with the query-world one.
     collider_instance: HashMap<r::ColliderHandle, usize>,
-    /// Each panel collider's authored (closed) pose, to re-pose it at any progress.
-    panel_closed: HashMap<r::ColliderHandle, r::Pose>,
+    /// The map colliders that belong to an animated panel group, so diagnostics can tell them
+    /// apart from the group's static furniture.
+    panel_colliders: HashSet<r::ColliderHandle>,
     chambers: HashMap<u32, Chamber>,
     contacts: contacts::Contacts,
     trace_step: u64,
@@ -212,7 +213,7 @@ impl Clone for Dynamics {
             items: self.items.clone(),
             groups: self.groups.clone(),
             collider_instance: self.collider_instance.clone(),
-            panel_closed: self.panel_closed.clone(),
+            panel_colliders: self.panel_colliders.clone(),
             chambers: self.chambers.clone(),
             contacts: self.contacts,
             trace_step: self.trace_step,
@@ -258,7 +259,7 @@ impl Dynamics {
             items: HashMap::new(),
             groups: HashMap::new(),
             collider_instance: HashMap::new(),
-            panel_closed: HashMap::new(),
+            panel_colliders: HashSet::new(),
             chambers: HashMap::new(),
             contacts: contacts::Contacts {
                 gravity: data.gravity.into(),
@@ -337,9 +338,8 @@ impl Dynamics {
                 .insert_collider(builder.enabled(!map.disabled.contains(&inst.group)), None);
             if inst.group != 0 {
                 sim.groups.entry(inst.group).or_default().push(handle);
-                if inst.panel_delta != [0.0; 3] {
-                    sim.panel_closed
-                        .insert(handle, *sim.world.colliders[handle].position());
+                if !inst.panel_motions.is_empty() || inst.panel_center != [0.0; 3] {
+                    sim.panel_colliders.insert(handle);
                 }
             }
             sim.collider_instance.insert(handle, index);
@@ -631,11 +631,11 @@ impl Dynamics {
         }
     }
 
-    /// Slides the group's animated panel colliders to the same world offsets the query world
-    /// applied (`PhysicsWorld::set_group_progress`), so a pickup collides with the leaf where
-    /// it is now. Only the moving group's few colliders are re-posed; the static map and the
-    /// broad-phase hierarchy are untouched.
-    pub(super) fn set_group_panel_offsets(&mut self, group: u32, moved: &[(usize, Vec3)]) {
+    /// Poses the group's animated panel colliders where the query world put them
+    /// (`PhysicsWorld::set_group_progress`), translation and rotation, so a pickup collides with
+    /// the flap where it is now. Only the moving group's few colliders are re-posed; the static
+    /// map and the broad-phase hierarchy are untouched.
+    pub(super) fn set_group_panel_poses(&mut self, group: u32, moved: &[(usize, Vec3, [f32; 4])]) {
         let Some(handles) = self.groups.get(&group) else {
             return;
         };
@@ -644,15 +644,12 @@ impl Dynamics {
             let Some(&index) = self.collider_instance.get(&handle) else {
                 continue;
             };
-            let Some(&(_, offset)) = moved.iter().find(|(i, _)| *i == index) else {
-                continue;
-            };
-            let Some(&closed) = self.panel_closed.get(&handle) else {
+            let Some(&(_, translation, rotation)) = moved.iter().find(|(i, ..)| *i == index) else {
                 continue;
             };
             let position = r::Pose::from_parts(
-                closed.translation + r::Vector::from_array(offset),
-                closed.rotation,
+                r::Vector::from_array(translation),
+                r::Rotation::from_array(rotation),
             );
             let collider = &mut self.world.colliders[handle];
             if *collider.position() != position {
@@ -869,7 +866,7 @@ impl Dynamics {
             .map(|handles| {
                 handles
                     .iter()
-                    .filter(|h| self.panel_closed.contains_key(h))
+                    .filter(|h| self.panel_colliders.contains(h))
                     .filter_map(|&h| self.world.colliders.get(h))
                     .map(|c| c.position().translation.to_array())
                     .collect()

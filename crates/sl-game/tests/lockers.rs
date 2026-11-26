@@ -11,7 +11,7 @@ use mirror_proto::NetworkWriter;
 use sl_game::distribution::{Distribution, door_names};
 use sl_game::doors::{Doors, permission};
 use sl_game::inventory::{Inventories, ItemData, item};
-use sl_game::lockers::LockerInteraction;
+use sl_game::lockers::{LockerAnimations, LockerInteraction, LockerPanelSet};
 use sl_game::map::{apply_spawn_state, map_objects};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
@@ -53,6 +53,7 @@ fn lockers_pedestals_and_door_spawns() {
         "schema/schema.json",
         "world/identities.json",
         "world/mapgen.json",
+        "world/locker_anim.json",
     ];
     if needed.iter().any(|p| !root.join(p).exists()) {
         eprintln!("skipped: extracted data missing");
@@ -122,6 +123,14 @@ fn lockers_pedestals_and_door_spawns() {
         &mut dist_rng,
     );
     let floor = sl_mapgen::distribute_items(&mapgen, &facility, &available, &mut dist_rng);
+    // The extracted chamber clips, and the collision groups they need this round.
+    let animations = LockerAnimations::load(&root.join("world/locker_anim.json")).unwrap();
+    session.set_locker_panels(LockerPanelSet::build(
+        &mapgen,
+        &facility,
+        &structures,
+        &animations,
+    ));
     let names = door_names(&mapgen, &facility, &owners);
     assert!(
         names.values().any(|n| n.starts_with("CHECKPOINT")),
@@ -245,6 +254,45 @@ fn lockers_pedestals_and_door_spawns() {
         !locked(&world, &templates, item),
         "opening unlocks the item"
     );
+    // The flap animates: its collision group advances with the clip and the chamber's interact
+    // point rides the moving collider instead of staying at the authored closed pose.
+    let group = session
+        .lockers()
+        .panel_group(pedestal, 0)
+        .expect("the pedestal chamber is animated");
+    let closed_point = session.lockers().chamber_point(pedestal, 0).unwrap();
+    session.lockers_mut().update(0.4);
+    let progress = session
+        .lockers()
+        .physics_states()
+        .into_iter()
+        .find(|(g, _)| *g == group)
+        .map(|(_, p)| p)
+        .expect("the chamber's progress");
+    assert!(
+        (0.0..1.0).contains(&progress),
+        "half-way progress {progress}"
+    );
+    let moving = session.lockers().chamber_point(pedestal, 0).unwrap();
+    assert!(
+        (0..3)
+            .map(|k| (moving[k] - closed_point[k]).powi(2))
+            .sum::<f32>()
+            > 1e-4,
+        "the interact point must ride the opening flap: {closed_point:?} -> {moving:?}"
+    );
+    session.lockers_mut().update(2.0);
+    let progress = session
+        .lockers()
+        .physics_states()
+        .into_iter()
+        .find(|(g, _)| *g == group)
+        .map(|(_, p)| p)
+        .expect("the chamber's progress");
+    assert!(
+        (progress - 1.0).abs() < 1e-6,
+        "fully open progress {progress}"
+    );
     // `Inventories::can_collect` is the gate between an unlocked pickup and the inventory. Its
     // hand-written list of supported SCP items omitted SCP-268 and most other pedestal loot, so a
     // pedestal opened, its pickup unlocked, and every search was cancelled without a message.
@@ -277,6 +325,23 @@ fn lockers_pedestals_and_door_spawns() {
     ));
     assert_eq!(session.lockers().opened(&world, pedestal), Some(0));
     assert!(!locked(&world, &templates, item));
+    // Closing runs the clip back: the flap and its interact point return to the closed pose.
+    session.lockers_mut().update(2.0);
+    let progress = session
+        .lockers()
+        .physics_states()
+        .into_iter()
+        .find(|(g, _)| *g == group)
+        .map(|(_, p)| p)
+        .expect("the chamber's progress");
+    assert!(progress.abs() < 1e-6, "closed progress {progress}");
+    let back = session.lockers().chamber_point(pedestal, 0).unwrap();
+    assert!(
+        (0..3)
+            .map(|k| (back[k] - closed_point[k]).abs())
+            .all(|d| d < 1e-4),
+        "the interact point returned to {back:?}, closed pose {closed_point:?}"
+    );
 
     // A chamber without permissions (a wall medkit's door) opens with an empty hand.
     let (medkit, chamber) = lockers

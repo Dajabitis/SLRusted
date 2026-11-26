@@ -148,6 +148,14 @@ fn scp_trace() -> bool {
     *TRACE.get_or_init(|| std::env::var("SLRUSTED_SCP_TRACE").as_deref() == Ok("1"))
 }
 
+/// `SLRUSTED_PHYSICS_TRACE=<group>`: dump a locker chamber's flap pose at every progress step
+/// (a chamber group starts at `0x8000_0000`, so it never collides with a pickup net id, which the
+/// same variable traces in `dynamics`).
+fn locker_trace(group: u32) -> bool {
+    static TRACE: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var("SLRUSTED_PHYSICS_TRACE").ok()?.parse().ok()) == Some(group)
+}
+
 /// `SLRUSTED_DOOR_TRACE=1`: log door collision state changes (off by default).
 /// `SLRUSTED_DOOR_TRACE=<net-id>`: also dump that door's panel registration and per-progress
 /// collider poses once, for diagnosing a specific door.
@@ -550,6 +558,8 @@ pub struct Session {
     pub(crate) physics: Option<PhysicsWorld>,
     /// Door collision states last applied to the physics world.
     door_states: HashMap<u32, crate::doors::DoorPhysics>,
+    /// The flap progress last applied to each locker chamber's collision group.
+    locker_states: HashMap<u32, f32>,
     /// Queued door operations from firearm/throwable/special-weapon ticks.
     pub(crate) pending_door_ops: Vec<crate::doors::DoorOp>,
     /// Damageable doors by net id, with the world position of their object (`ExplodeDoor`
@@ -773,6 +783,7 @@ impl Session {
             ragdoll_records: HashMap::new(),
             physics: None,
             door_states: HashMap::new(),
+            locker_states: HashMap::new(),
             pending_door_ops: Vec::new(),
             door_targets: HashMap::new(),
             death_screens: HashMap::new(),
@@ -1039,6 +1050,36 @@ impl Session {
                 physics.set_group_progress(net_id, state.progress);
             }
         }
+    }
+
+    /// Applies every locker chamber's flap animation to the collision world: both the query
+    /// world's colliders and the rigid-body map (pickups collide with the flap where it is now).
+    /// Called on the same ticks as `sync_door_physics`.
+    pub fn sync_locker_physics(&mut self) {
+        let Some(physics) = &mut self.physics else {
+            return;
+        };
+        for (group, progress) in self.lockers.physics_states() {
+            if self.locker_states.insert(group, progress) == Some(progress) {
+                continue;
+            }
+            physics.set_group_progress(group, progress);
+            if locker_trace(group) {
+                for (index, position, rotation, path) in physics.group_panel_poses(group) {
+                    eprintln!(
+                        "physics trace locker group={group} progress={progress:.3} collider={index} pos={position:?} rotation={rotation:?} path={path}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Installs the map's animated locker chambers; they are built before the collision world and
+    /// need no net id (a chamber's colliders are grouped by `LockerPanelSet`). A new map resets
+    /// any applied flap state.
+    pub fn set_locker_panels(&mut self, panels: crate::lockers::LockerPanelSet) {
+        self.lockers.set_panels(panels);
+        self.locker_states.clear();
     }
 
     /// Applies the doors' animation state to the collision world: panel progress, the closing
@@ -4143,6 +4184,9 @@ impl Session {
         if let Some(doors) = doors {
             self.sync_door_physics(world, doors);
         }
+        // Locker flaps use the same clock and must be solid where they are before the sweeps.
+        self.lockers.update(simulation_dt as f32);
+        self.sync_locker_physics();
         let dt = self.last_update.map_or(0.0, |t| (now - t).max(0.0)) as f32;
         self.update_movement(players, world, server, dt, now);
         self.update_hitbox_motion(now);
