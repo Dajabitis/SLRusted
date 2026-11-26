@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use mirror_proto::{NetworkWriter, message_id, unbatch, unpack};
 use sl_game::damage::{DAMAGE_INDICATOR, HITMARKER, Ragdolls};
+use sl_game::firearms::attachments::slot;
 use sl_game::firearms::param::ADS_SPEED_MULTIPLIER;
 use sl_game::firearms::{
     AUTOSYNC_MESSAGE, AddReason, AmmoBank, Effect, FirearmTemplates, Firearms, read_autosync,
@@ -25,6 +26,45 @@ use sl_game::waypoints::{RelativePosition, Waypoints};
 use sl_mapgen::{MapGenData, MapGenerator};
 use sl_net::world::World;
 use sl_net::{ConnectionId, MirrorServer, ServerConfig};
+
+struct Reserve {
+    ammo_type: i32,
+    rounds: u16,
+}
+
+impl AmmoBank for Reserve {
+    fn ammo(&self, ammo: i32) -> u16 {
+        if ammo == self.ammo_type {
+            self.rounds
+        } else {
+            0
+        }
+    }
+
+    fn add_ammo(&mut self, ammo: i32, delta: i32) {
+        if ammo == self.ammo_type {
+            self.rounds = (i32::from(self.rounds) + delta).clamp(0, i32::from(u16::MAX)) as u16;
+        }
+    }
+}
+
+fn automatic_shot(action: u8) -> Vec<u8> {
+    // AutomaticActionModule.MessageHeader.CmdShoot.
+    const SHOOT: u8 = 0;
+    let mut command = NetworkWriter::new();
+    command
+        .write_u8(action)
+        .write_u8(SHOOT)
+        .write_u8(0)
+        .write_u8(0);
+    RelativePosition::NONE.write(&mut command);
+    for component in [0.0f32, 0.0, 0.0, 1.0] {
+        command.write_f32(component);
+    }
+    write_player_id(&mut command, 0);
+    RelativePosition::NONE.write(&mut command);
+    command.into_bytes()
+}
 
 fn received(server: &mut MirrorServer, now: f64) -> Vec<(ConnectionId, Vec<u8>)> {
     server.broadcast(now, |_| vec![]);
@@ -197,6 +237,365 @@ fn firearm_draws_gate_aim_with_extracted_animators() {
             firearms.on_holstered(serial);
         }
     }
+}
+
+#[test]
+fn repeated_reload_does_not_end_the_clients_active_reload() {
+    // AnimatorReloaderModuleBase.ReloaderMessageHeader and
+    // AutomaticActionModule.MessageHeader / RejectionReason.
+    const RELOAD: u8 = 0;
+    const STOP: u8 = 2;
+    const REQUEST_REJECTED: u8 = 3;
+    const REJECTION: u8 = 6;
+    const MODULE_BUSY: u8 = 2;
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
+    if !path.exists() {
+        eprintln!("skipped: extracted items.json missing");
+        return;
+    }
+    let templates = FirearmTemplates::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let template = templates
+        .get(item::GUN_FSP9)
+        .expect("regenerate items.json: FSP-9 template missing");
+    let action = template.action_sync_id();
+    let reloader = template.reloader_sync_id();
+    let mut firearms = Firearms::new(templates.clone());
+    let mut reserve = Reserve {
+        ammo_type: item::AMMO_9,
+        rounds: 90,
+    };
+    let serial = 42;
+    firearms.on_added(
+        serial,
+        item::GUN_FSP9,
+        AddReason::StartingItem,
+        0,
+        &mut reserve,
+    );
+    firearms.on_equipped(serial, 0.0);
+    firearms.update(serial, &mut reserve, 3.0);
+    assert!(firearms.get(serial).unwrap().cocked());
+
+    let reload = [reloader, RELOAD];
+    firearms
+        .on_command(serial, &reload, &mut reserve, 4.0)
+        .unwrap();
+    assert!(firearms.get(serial).unwrap().busy());
+    let duplicate = firearms
+        .on_command(serial, &reload, &mut reserve, 4.1)
+        .unwrap();
+    assert!(duplicate.iter().any(|effect| matches!(effect,
+        Effect::Rpc { payload, .. } if payload == &[reloader, REQUEST_REJECTED])));
+    assert!(
+        duplicate.iter().all(|effect| !matches!(effect,
+        Effect::Rpc { payload, .. } if payload == &[reloader, STOP])),
+        "a rejected request must not stop an already running reload on the client"
+    );
+
+    let shoot = automatic_shot(action);
+    firearms
+        .on_command(serial, &shoot, &mut reserve, 4.2)
+        .unwrap();
+    let busy = firearms.update(serial, &mut reserve, 4.2);
+    assert!(busy.iter().any(|effect| matches!(effect,
+        Effect::Rpc { payload, .. } if payload == &[action, REJECTION, MODULE_BUSY, reloader])));
+    let trace = busy.iter().find_map(|effect| match effect {
+        Effect::Log(line) if line.starts_with("shot rejected ") => Some(line),
+        _ => None,
+    });
+    if std::env::var("SLRUSTED_SHOT_TRACE").as_deref() == Ok("1") {
+        let trace = trace.expect("enabled diagnostics should include the rejected command");
+        for expected in [
+            "reason=module_busy".to_owned(),
+            "command_id=1".to_owned(),
+            format!("blocked_sync={reloader}"),
+            format!("serial={serial}"),
+            "chamber=1".to_owned(),
+        ] {
+            assert!(trace.contains(&expected), "missing {expected}: {trace}");
+        }
+    } else {
+        assert!(
+            trace.is_none(),
+            "shot diagnostics must be disabled by default"
+        );
+    }
+
+    firearms.update(serial, &mut reserve, 10.0);
+    assert!(!firearms.get(serial).unwrap().busy());
+    firearms
+        .on_command(serial, &shoot, &mut reserve, 10.0)
+        .unwrap();
+    assert!(
+        firearms
+            .update(serial, &mut reserve, 10.0)
+            .iter()
+            .any(|effect| matches!(effect, Effect::Shot(_)))
+    );
+}
+
+#[test]
+fn queued_or_cooling_shots_prevent_reload_from_preempting_them() {
+    // AnimatorReloaderModuleBase.ReloaderMessageHeader.
+    const RELOAD: u8 = 0;
+    const REQUEST_REJECTED: u8 = 3;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
+    if !path.exists() {
+        eprintln!("skipped: extracted items.json missing");
+        return;
+    }
+    let templates = FirearmTemplates::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let template = templates
+        .get(item::GUN_FSP9)
+        .expect("regenerate items.json: FSP-9 template missing");
+    let action = template.action_sync_id();
+    let reloader = template.reloader_sync_id();
+    let mut firearms = Firearms::new(templates);
+    let mut reserve = Reserve {
+        ammo_type: item::AMMO_9,
+        rounds: 90,
+    };
+    let serial = 45;
+    firearms.on_added(
+        serial,
+        item::GUN_FSP9,
+        AddReason::StartingItem,
+        0,
+        &mut reserve,
+    );
+    firearms.on_equipped(serial, 0.0);
+    firearms.update(serial, &mut reserve, 3.0);
+
+    firearms
+        .on_command(serial, &automatic_shot(action), &mut reserve, 4.0)
+        .unwrap();
+    let reload = [reloader, RELOAD];
+    let refused = firearms
+        .on_command(serial, &reload, &mut reserve, 4.0)
+        .unwrap();
+    assert!(
+        refused.iter().any(|effect| matches!(effect,
+        Effect::Rpc { payload, .. } if payload == &[reloader, REQUEST_REJECTED])),
+        "a queued shot must block the reload request"
+    );
+    assert!(
+        firearms
+            .update(serial, &mut reserve, 4.0)
+            .iter()
+            .any(|effect| matches!(effect, Effect::Shot(_))),
+        "the queued shot must fire instead of being rejected by the new reload"
+    );
+
+    let refused = firearms
+        .on_command(serial, &reload, &mut reserve, 4.01)
+        .unwrap();
+    assert!(
+        refused.iter().any(|effect| matches!(effect,
+        Effect::Rpc { payload, .. } if payload == &[reloader, REQUEST_REJECTED])),
+        "the action remains busy during its shot cooldown"
+    );
+    firearms.update(serial, &mut reserve, 4.2);
+    firearms
+        .on_command(serial, &reload, &mut reserve, 4.2)
+        .unwrap();
+    assert!(
+        firearms.get(serial).unwrap().busy(),
+        "reload starts once the action is idle"
+    );
+}
+
+#[test]
+fn queued_shots_survive_holster_but_not_drop() {
+    // AutomaticActionModule.MessageHeader.RpcRejectionReason / RejectionReason.TimedOut.
+    const REJECTION: u8 = 6;
+    const TIMED_OUT: u8 = 1;
+    const NO_BUSY_MODULE: u8 = 0;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
+    if !path.exists() {
+        eprintln!("skipped: extracted items.json missing");
+        return;
+    }
+    let templates = FirearmTemplates::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let action = templates
+        .get(item::GUN_FSP9)
+        .expect("regenerate items.json: FSP-9 template missing")
+        .action_sync_id();
+    let mut firearms = Firearms::new(templates);
+    let mut reserve = Reserve {
+        ammo_type: item::AMMO_9,
+        rounds: 90,
+    };
+    let serial = 46;
+    firearms.on_added(
+        serial,
+        item::GUN_FSP9,
+        AddReason::StartingItem,
+        0,
+        &mut reserve,
+    );
+    firearms.on_equipped(serial, 0.0);
+    firearms.update(serial, &mut reserve, 3.0);
+    let shoot = automatic_shot(action);
+
+    firearms
+        .on_command(serial, &shoot, &mut reserve, 4.0)
+        .unwrap();
+    firearms.on_holstered(serial);
+    firearms.on_equipped(serial, 4.1);
+    assert!(
+        firearms
+            .update(serial, &mut reserve, 4.1)
+            .iter()
+            .any(|effect| matches!(effect, Effect::Shot(_))),
+        "a queued shot remains on the same inventory instance after a quick switch"
+    );
+
+    firearms.update(serial, &mut reserve, 4.5);
+    firearms
+        .on_command(serial, &shoot, &mut reserve, 4.5)
+        .unwrap();
+    firearms.on_holstered(serial);
+    firearms.on_equipped(serial, 5.0);
+    let timed_out = firearms.update(serial, &mut reserve, 5.0);
+    assert!(
+        timed_out.iter().any(|effect| matches!(effect,
+        Effect::Rpc { payload, .. } if payload == &[action, REJECTION, TIMED_OUT, NO_BUSY_MODULE])),
+        "a pending request that ages out while holstered gets a timeout response"
+    );
+    assert!(
+        timed_out
+            .iter()
+            .all(|effect| !matches!(effect, Effect::Shot(_)))
+    );
+
+    firearms
+        .on_command(serial, &shoot, &mut reserve, 6.0)
+        .unwrap();
+    firearms.on_holstered(serial);
+    firearms.on_pickup_removed(serial);
+    firearms.on_picked_up(serial, 6.05);
+    firearms.on_equipped(serial, 6.1);
+    assert!(
+        firearms
+            .update(serial, &mut reserve, 6.1)
+            .iter()
+            .all(|effect| !matches!(effect, Effect::Shot(_))),
+        "a dropped weapon must not transfer its previous owner's pending shot"
+    );
+}
+
+#[test]
+fn logicer_unload_waits_for_the_extracted_magazine_removal_event() {
+    // AnimatorReloaderModuleBase.ReloaderMessageHeader.Unload.
+    const UNLOAD: u8 = 1;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
+    if !path.exists() {
+        eprintln!("skipped: extracted items.json missing");
+        return;
+    }
+    let templates = FirearmTemplates::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let reloader = templates
+        .get(item::GUN_LOGICER)
+        .expect("regenerate items.json: Logicer template missing")
+        .reloader_sync_id();
+    let mut firearms = Firearms::new(templates);
+    let mut reserve = Reserve {
+        ammo_type: item::AMMO_762,
+        rounds: 0,
+    };
+    let serial = 43;
+    firearms.on_added(
+        serial,
+        item::GUN_LOGICER,
+        AddReason::AdminCommand,
+        0,
+        &mut reserve,
+    );
+    firearms.on_equipped(serial, 0.0);
+    firearms.update(serial, &mut reserve, 3.0);
+    let original_ammo = firearms.get(serial).unwrap().magazine_ammo();
+    assert!(original_ammo > 0);
+
+    firearms
+        .on_command(serial, &[reloader, UNLOAD], &mut reserve, 4.0)
+        .unwrap();
+    firearms.update(serial, &mut reserve, 5.0);
+    assert!(firearms.get(serial).unwrap().busy());
+    assert_eq!(
+        firearms.get(serial).unwrap().magazine_ammo(),
+        original_ammo,
+        "the magazine must remain until the removal event"
+    );
+    assert_eq!(reserve.rounds, 0);
+    firearms.update(serial, &mut reserve, 6.0);
+    assert_eq!(firearms.get(serial).unwrap().magazine_ammo(), 0);
+    assert_eq!(i32::from(reserve.rounds), original_ammo);
+    firearms.update(serial, &mut reserve, 8.0);
+    assert!(!firearms.get(serial).unwrap().busy());
+}
+
+#[test]
+fn e11_extended_magazine_uses_its_own_reload_animation() {
+    // AnimatorReloaderModuleBase.ReloaderMessageHeader.Reload.
+    const RELOAD: u8 = 0;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
+    if !path.exists() {
+        eprintln!("skipped: extracted items.json missing");
+        return;
+    }
+    let templates = FirearmTemplates::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let template = templates
+        .get(item::GUN_E11SR)
+        .expect("regenerate items.json: E-11-SR template missing");
+    let extended = template
+        .attachment_table
+        .attachments
+        .iter()
+        .enumerate()
+        .filter(|(_, attachment)| attachment.slot == slot::AMMUNITION)
+        .nth(1)
+        .expect("regenerate items.json: E-11-SR extended magazine missing")
+        .0;
+    let preference = 1u32 << extended;
+    let reloader = template.reloader_sync_id();
+    let mut firearms = Firearms::new(templates);
+    let mut reserve = Reserve {
+        ammo_type: item::AMMO_556,
+        rounds: 100,
+    };
+    let serial = 44;
+    firearms.on_added(
+        serial,
+        item::GUN_E11SR,
+        AddReason::AdminCommand,
+        preference,
+        &mut reserve,
+    );
+    assert_ne!(firearms.get(serial).unwrap().code & preference, 0);
+    firearms.on_equipped(serial, 0.0);
+    firearms.update(serial, &mut reserve, 3.0);
+    assert_eq!(firearms.get(serial).unwrap().chambered(), 1);
+    let before = firearms.get(serial).unwrap().magazine_ammo();
+    firearms
+        .on_command(serial, &[reloader, RELOAD], &mut reserve, 4.0)
+        .unwrap();
+    firearms.update(serial, &mut reserve, 6.5);
+    assert_eq!(
+        firearms.get(serial).unwrap().magazine_ammo(),
+        before,
+        "the extended magazine is filled at its own animation event"
+    );
+    firearms.update(serial, &mut reserve, 7.1);
+    assert_eq!(firearms.get(serial).unwrap().magazine_ammo(), before + 1);
+    assert_eq!(reserve.rounds, 99);
+    firearms.update(serial, &mut reserve, 7.5);
+    assert!(
+        firearms.get(serial).unwrap().busy(),
+        "the extended-magazine reload is still active at 3.5 seconds"
+    );
+    firearms.update(serial, &mut reserve, 8.5);
+    assert!(!firearms.get(serial).unwrap().busy());
 }
 
 #[test]

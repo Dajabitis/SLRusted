@@ -708,6 +708,11 @@ impl Firearms {
         };
         f.attachments
             .on_removed(&tmpl.attachment_table, serial, &mut out);
+        match &mut f.state {
+            ArchetypeState::Automatic(state) => state.reset_on_drop(),
+            ArchetypeState::Scp127(state) => state.automatic.reset_on_drop(),
+            _ => {}
+        }
         out
     }
 
@@ -1609,6 +1614,7 @@ mod tests {
                     length: 3.0,
                     loop_clip: false,
                 }),
+                reload_selector: None,
                 unload: Some(Sequence {
                     events: vec![ev(0.5, Op::RemoveMagazine), ev(1.0, Op::UnloadChambered)],
                     length: 2.0,
@@ -1750,6 +1756,8 @@ mod tests {
             1
         );
         assert_eq!(fa.get(5).unwrap().magazine_ammo(), 27);
+        // Advance the automatic rate limiter before requesting the next action.
+        fa.update(5, &mut bank, 2.0);
         let mut reload = NetworkWriter::new();
         reload.write_u8(2).write_u8(0);
         fa.on_command(5, reload.as_bytes(), &mut bank, 2.0).unwrap();

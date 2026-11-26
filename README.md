@@ -137,6 +137,24 @@ walls and damage falloff, hitmarkers and damage indicators, and the impact effec
 (`ImpactEffectsModule`): tracers, bullet holes on walls and doors, glass cracks on both sides of
 windows, and blood with the hit reaction on players (on the first hitbox of the hit type, as
 player hitboxes are capsules).
+A second reload request during an active automatic or shotgun reload is rejected without
+stopping the existing reload on the client. This sequence still needs verification with a real
+client.
+Automatic reload requests are rejected while shots are queued or the fire-rate cooldown is
+active; a reload no longer preempts a shot already accepted into the queue.
+Queued shots survive a brief holster on the same inventory item and time out after a longer
+switch. Dropping the weapon clears pending requests before its serial can change owners.
+Logicer unloading follows its extracted magazine-removal event even though its animation has no
+separate chamber-unload event; client verification remains pending.
+Magazine-dependent reloads with a direct, terminal controller transition use the selected
+attachment's animation and events (including the E-11-SR extended magazine). More complex
+transition paths still use the existing approximation and need client verification.
+Set `SLRUSTED_SHOT_TRACE=1` to log rejected automatic-action shots with the reason, serial,
+module IDs, magazine and chamber state, animation and ADS state, and last-shot time. `command_id`
+is a server-generated sequence per weapon instance, not a field from the client protocol. The
+diagnostic is disabled by default and does not record authentication data or shot positions.
+See [the shot rejection audit](docs/firearm-shot-audit.md) for the confirmed fixes and remaining
+client and protocol checks.
 Firearms are now split into archetypes (Automatic, Revolver, Shotgun, Particle Disruptor and
 SCP-127) over the shared attachment, inaccuracy and audio-penalty modules, with templates and
 state read from the extracted item data; a weapon's weight is its template `BaseWeight` plus the
@@ -190,6 +208,10 @@ also dump that door's panel collider positions at each progress change) and `SLR
 for the movement module's sweep contacts, divergence and position overrides (both off by default;
 the motor trace only logs when the contact or divergence changes, not every tick). The server logs
 `door panels: N/M door groups animated` at startup.
+Motor trace lines include server time, so `SLRUSTED_MOTOR_TRACE=1` and
+`SLRUSTED_SHOT_TRACE=1` can be compared by connection and time when investigating corrections.
+An extracted-facility test covers walking and firing the FSP-9 without position corrections;
+the reported client teleports have not yet been reproduced or attributed to firing.
 Regenerate `data/world/identities.json` (`extract.py ... identities`) for the door animation data.
 Facility geometry fixes: ProBuilder wall/floor colliders (whose `MeshCollider.m_Mesh` is null in
 the build) are reconstructed from the `ProBuilderMesh` component, so room walls block again;

@@ -5,7 +5,7 @@ use std::collections::{HashMap, VecDeque};
 
 use serde::Deserialize;
 
-use super::attachments::{AttachmentTable, param};
+use super::attachments::{AttachmentTable, param, slot};
 use super::types::{OwnerContext, RawEvent, RawFirearm, field};
 
 /// What an animation event does on the server.
@@ -137,8 +137,24 @@ pub(crate) fn triggered_sequence(
     trigger: &str,
     param: &impl Fn(&str) -> Option<f32>,
 ) -> Option<Sequence> {
-    let animator = raw.animator.as_ref()?;
     let by_hash = Sequence::by_state(&raw.events);
+    let (_, _, state) = triggered_state(raw, trigger, param, &by_hash)?;
+    let mut seq = by_hash.get(&state.hash)?.clone();
+    seq.loop_clip = state.loop_clip;
+    Some(seq)
+}
+
+fn triggered_state<'a>(
+    raw: &'a RawFirearm,
+    trigger: &str,
+    param: &impl Fn(&str) -> Option<f32>,
+    by_hash: &HashMap<i64, Sequence>,
+) -> Option<(
+    &'a RawAnimatorLayer,
+    &'a RawAnimatorTransition,
+    &'a RawAnimatorState,
+)> {
+    let animator = raw.animator.as_ref()?;
     for layer in &animator.layers {
         for tr in &layer.any_state_transitions {
             let fires = tr
@@ -163,14 +179,52 @@ pub(crate) fn triggered_sequence(
             let Some(state) = layer.states.iter().find(|s| s.index == dest) else {
                 continue;
             };
-            if let Some(seq) = by_hash.get(&state.hash) {
-                let mut seq = seq.clone();
-                seq.loop_clip = state.loop_clip;
-                return Some(seq);
+            if by_hash.contains_key(&state.hash) {
+                return Some((layer, tr, state));
             }
         }
     }
     None
+}
+
+/// Select a direct magazine-dependent reload branch only when its state has a simple terminal
+/// transition. More complex transitions continue to use the existing animation handling.
+pub(crate) fn terminal_magazine_reload_sequence(
+    raw: &RawFirearm,
+    param: &impl Fn(&str) -> Option<f32>,
+) -> Option<Sequence> {
+    let by_hash = Sequence::by_state(&raw.events);
+    let (layer, entry, state) = triggered_state(raw, "Reload", param, &by_hash)?;
+    let layer_enabled = u32::try_from(layer.index)
+        .ok()
+        .and_then(|index| 1i64.checked_shl(index))
+        .is_some_and(|mask| raw.affected_layers & mask != 0);
+    if !layer_enabled
+        || !entry.conditions.iter().any(|c| c.param == "AmmunitionId")
+        || state.tag != "Reload"
+        || state.loop_clip
+        || state.speed != 1.0
+        || state.speed_param.as_deref() != Some("ReloadSpeedMultiplier")
+    {
+        return None;
+    }
+    let [exit] = state.transitions.as_slice() else {
+        return None;
+    };
+    let next = layer
+        .states
+        .iter()
+        .find(|s| Some(s.index) == exit.destination_state)?;
+    if !exit.has_exit_time
+        || exit.is_exit
+        || exit.exit_time < 1.0
+        || exit.duration != 0.0
+        || !exit.conditions.is_empty()
+        || next.tag == "Reload"
+    {
+        return None;
+    }
+    by_hash.get(&state.hash).cloned()
 }
 
 /// The named state's server event sequence on the first layer that has it (used for the
@@ -280,15 +334,13 @@ pub(crate) struct DrawInputs<'a> {
 
 impl DrawInputs<'_> {
     pub(crate) fn parameter(&self, name: &str) -> Option<f32> {
-        // `AttachmentSlot` values from the schema.
-        const STOCK: i64 = 5;
-        const STABILITY: i64 = 6;
         let slot = match name {
             "ChamberedAmmo" => return Some(self.chambered as f32),
             "MagazineAmmo" => return Some(self.magazine as f32),
             "IsCocked" => return Some(f32::from(u8::from(self.cocked))),
-            "StockId" => STOCK,
-            "StabilityId" => STABILITY,
+            "AmmunitionId" => slot::AMMUNITION,
+            "StockId" => slot::STOCK,
+            "StabilityId" => slot::STABILITY,
             _ => return None,
         };
         // `AnimatorStateSetterModule.ExposeAttachments`: the index among all attachments in the slot.

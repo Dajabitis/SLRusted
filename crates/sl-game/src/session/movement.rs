@@ -674,7 +674,7 @@ impl Session {
                             let dx = target[0] - position[0];
                             let dz = target[2] - position[2];
                             eprintln!(
-                                "motor trace conn={conn} reject client={target:?} server={position:?} \
+                                "motor trace conn={conn} now={now:.3} reject client={target:?} server={position:?} \
                                  horiz={:.3} rise={rise:.3} speed_limit={max_horiz_speed:.3} \
                                  vertical_limit={limit:.3} waypoint={}",
                                 (dx * dx + dz * dz).sqrt(),
@@ -746,7 +746,9 @@ impl Session {
         }
         if rejected {
             if trace {
-                eprintln!("motor trace conn={conn} override at {relative:?} yaw={trace_yaw:.2}");
+                eprintln!(
+                    "motor trace conn={conn} now={now:.3} override at {relative:?} yaw={trace_yaw:.2}"
+                );
             }
             self.send_position_override(conn, relative, server, now);
         }
@@ -769,7 +771,7 @@ impl Session {
             if significant && last != Some(signature) {
                 self.motor_trace_last.insert(conn, signature);
                 eprintln!(
-                    "motor trace conn={conn} server={position:?} client={client_world:?} \
+                    "motor trace conn={conn} now={now:.3} server={position:?} client={client_world:?} \
                      divergence={divergence:?} grounded={grounded} contact={contact:?}"
                 );
             }

@@ -10,6 +10,13 @@ use super::types::{
     Effect, ImpactSettings, OwnerContext, RawFirearm, field, float, impact_settings,
 };
 
+/// `InventorySystem.Items.Firearms.Attachments.AttachmentSlot` from the schema.
+pub mod slot {
+    pub const AMMUNITION: i64 = 4;
+    pub const STOCK: i64 = 5;
+    pub const STABILITY: i64 = 6;
+}
+
 /// `InventorySystem.Items.Firearms.Attachments.AttachmentParam` (verified from `schema.json`).
 pub mod param {
     pub const ADS_ZOOM_MULTIPLIER: usize = 0;

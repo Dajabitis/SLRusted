@@ -550,7 +550,9 @@ impl State {
                 };
             if !allowed {
                 out.push(tmpl.reloader_rpc(reloader::REQUEST_REJECTED, To::Owner));
-                out.push(tmpl.reloader_rpc(reloader::STOP, To::All));
+                if self.reload.is_none() {
+                    out.push(tmpl.reloader_rpc(reloader::STOP, To::All));
+                }
                 return Ok(true);
             }
             out.push(tmpl.reloader_rpc(header, To::All));

@@ -357,6 +357,48 @@ fn shotgun_shell_reload_is_staged_and_cancellable() {
 }
 
 #[test]
+fn shotgun_rejects_duplicate_reload_without_stopping_active_reload() {
+    // AnimatorReloaderModuleBase.ReloaderMessageHeader.
+    const RELOAD: u8 = 0;
+    const STOP: u8 = 2;
+    const REQUEST_REJECTED: u8 = 3;
+
+    let Some(templates) = templates() else {
+        return;
+    };
+    let reloader = templates
+        .get(item::GUN_SHOTGUN)
+        .expect("regenerate items.json: shotgun template missing")
+        .reloader_sync_id();
+    let mut fa = Firearms::new(templates);
+    let mut bank = Bank([(item::AMMO_12GAUGE, 20u16)].into());
+    let serial = 9;
+    fa.on_added(
+        serial,
+        item::GUN_SHOTGUN,
+        AddReason::AdminCommand,
+        0,
+        &mut bank,
+    );
+    fa.on_equipped(serial, 0.0);
+    run(&mut fa, serial, &mut bank, 0.0, 2.5);
+
+    let reload = [reloader, RELOAD];
+    fa.on_command(serial, &reload, &mut bank, 2.5).unwrap();
+    assert!(fa.get(serial).unwrap().busy());
+    let duplicate = fa.on_command(serial, &reload, &mut bank, 2.6).unwrap();
+    assert!(duplicate.iter().any(|effect| matches!(effect,
+        Effect::Rpc { payload, .. } if payload == &[reloader, REQUEST_REJECTED])));
+    assert!(
+        duplicate.iter().all(|effect| !matches!(effect,
+        Effect::Rpc { payload, .. } if payload == &[reloader, STOP])),
+        "a rejected request must not cancel the existing shotgun reload"
+    );
+    run(&mut fa, serial, &mut bank, 2.6, 12.0);
+    assert!(!fa.get(serial).unwrap().busy());
+}
+
+#[test]
 fn shotgun_ammo_survives_drop_and_late_join() {
     let Some(templates) = templates() else {
         return;

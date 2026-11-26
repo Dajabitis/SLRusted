@@ -5,6 +5,7 @@
 //! Wave 2 owner: Slice 4a (`author-auto-parity`).
 
 use std::collections::VecDeque;
+use std::sync::OnceLock;
 
 use mirror_proto::{NetworkReader, NetworkWriter, ReadError};
 
@@ -13,7 +14,7 @@ use crate::motor::MobilityModifiers;
 
 use super::animator::{
     AnimationRates, DrawAnimation, DrawInputs, DrawPlayback, Job, JobKind, Op, RateParameter,
-    Sequence,
+    Sequence, terminal_magazine_reload_sequence,
 };
 use super::attachments::{AttachmentTable, param};
 use super::audio_penalty;
@@ -25,9 +26,19 @@ use super::types::{
 
 /// `FullAutoShotsQueue.NetworkShootRequestTimeout`.
 const SHOT_TIMEOUT: f64 = 0.22;
+// `AnimatorReloaderModuleBase.ReloaderMessageHeader`.
+const RELOADER_STOP: u8 = 2;
+const RELOADER_REQUEST_REJECTED: u8 = 3;
+
+/// `SLRUSTED_SHOT_TRACE=1`: record rejected automatic shot requests, off by default.
+fn shot_trace_enabled() -> bool {
+    static TRACE: OnceLock<bool> = OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var("SLRUSTED_SHOT_TRACE").as_deref() == Ok("1"))
+}
 
 #[derive(Clone, Copy, Debug)]
 struct ShotRequest {
+    command_id: u64,
     predicted_reserve: u8,
     correction_version: u8,
     backtrack: Backtrack,
@@ -53,6 +64,7 @@ pub struct Template {
     pub inaccuracy: f32,
     pub(crate) reload_tactical: Option<Sequence>,
     pub(crate) reload_empty: Option<Sequence>,
+    pub(crate) reload_selector: Option<RawFirearm>,
     pub(crate) unload: Option<Sequence>,
     pub(crate) load: Option<Sequence>,
     pub(crate) load_chamber: Option<Sequence>,
@@ -107,6 +119,7 @@ impl Template {
         let insert = |o: &Op| matches!(o, Op::InsertMagazine | Op::LoadAmmo(_));
         let cycle = |o: &Op| *o == Op::CycleAction;
         let unload_chambered = |o: &Op| *o == Op::UnloadChambered;
+        let stop = |o: &Op| *o == Op::Stop;
         let equip = |o: &Op| *o == Op::Equip;
 
         // `AutomaticActionModule.OnInit`: the dry-fire clip, then every gunshot sound.
@@ -157,7 +170,27 @@ impl Template {
             inaccuracy: float(field(h, "BaseBulletInaccuracy")).unwrap_or(0.0),
             reload_empty: find(&|s| s.has(remove) && s.has(insert) && s.has(cycle)),
             reload_tactical: find(&|s| s.has(remove) && s.has(insert) && !s.has(cycle)),
-            unload: find(&|s| s.has(remove) && s.has(unload_chambered) && !s.has(insert)),
+            reload_selector: raw.animator.as_ref().and_then(|animator| {
+                animator
+                    .layers
+                    .iter()
+                    .any(|layer| {
+                        layer.any_state_transitions.iter().any(|tr| {
+                            tr.conditions.iter().any(|c| c.param == "Reload")
+                                && tr.conditions.iter().any(|c| c.param == "AmmunitionId")
+                        })
+                    })
+                    .then(|| RawFirearm {
+                        events: raw.events.clone(),
+                        affected_layers: raw.affected_layers,
+                        animator: Some(animator.clone()),
+                        ..RawFirearm::default()
+                    })
+            }),
+            // Open-bolt firearms can unload without an UnloadChambered event.
+            unload: find(&|s| {
+                s.has(remove) && !s.has(insert) && (s.has(unload_chambered) || s.has(stop))
+            }),
             load: find(&|s| s.has(insert) && !s.has(remove) && !s.has(cycle)),
             load_chamber: find(&|s| s.has(insert) && !s.has(remove) && s.has(cycle)),
             chamber: find(&|s| s.has(cycle) && !s.has(insert) && !s.has(remove) && !s.has(equip)),
@@ -305,6 +338,8 @@ pub struct State {
     cooldown: f32,
     last_was_ready: bool,
     last_update: Option<f64>,
+    last_shot_at: Option<f64>,
+    next_command_id: u64,
     draw: Option<DrawPlayback>,
 }
 
@@ -330,6 +365,8 @@ impl State {
             cooldown: 0.0,
             last_was_ready: true,
             last_update: None,
+            last_shot_at: None,
+            next_command_id: 0,
             draw: None,
         };
         if tmpl.fixed_magazine {
@@ -440,7 +477,6 @@ impl State {
         now: f64,
         out: &mut Vec<Effect>,
     ) {
-        self.queue.clear();
         self.last_update = Some(now);
         let rates = AnimationRates::for_owner(table, code, ctx);
         let inputs = DrawInputs {
@@ -481,7 +517,6 @@ impl State {
     }
 
     pub fn on_holstered(&mut self, tmpl: &Template, _serial: u16, out: &mut Vec<Effect>) {
-        self.queue.clear();
         self.draw = None;
         if let Some(job) = self.job.take()
             && matches!(
@@ -495,6 +530,16 @@ impl State {
             self.bolt_locked = false;
             out.push(tmpl.action_sync(self));
         }
+    }
+
+    /// A dropped item destroys the inventory instance; its pickup keeps only synced state.
+    pub(crate) fn reset_on_drop(&mut self) {
+        self.queue.clear();
+        self.cooldown = 0.0;
+        self.last_was_ready = true;
+        self.last_update = None;
+        self.last_shot_at = None;
+        self.next_command_id = 0;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -546,7 +591,9 @@ impl State {
             let predicted_reserve = r.read_u8()?;
             let correction_version = r.read_u8()?;
             let backtrack = Backtrack::read(r, now)?;
+            self.next_command_id = self.next_command_id.wrapping_add(1);
             self.queue.push_back(ShotRequest {
+                command_id: self.next_command_id,
                 predicted_reserve,
                 correction_version,
                 backtrack,
@@ -562,7 +609,10 @@ impl State {
             };
             let ammo_max = tmpl.ammo_max(table, code);
             let prevent = table.value(code, param::PREVENT_RELOAD, ctx.scp1853_intensity) > 0.0;
+            // `AutomaticActionModule.IsBusy`: queued shots and its rate limiter also block reload.
+            let action_busy = !self.queue.is_empty() || self.cooldown > 0.0;
             let allowed = !self.busy()
+                && !action_busy
                 && !prevent
                 && if reload {
                     self.magazine_ammo() < ammo_max && bank.ammo(tmpl.ammo_type) > 0
@@ -572,6 +622,8 @@ impl State {
             if !allowed {
                 let why = if self.busy() {
                     "busy"
+                } else if action_busy {
+                    "action busy"
                 } else if prevent {
                     "prevented by attachment"
                 } else if !reload {
@@ -587,8 +639,11 @@ impl State {
                     self.magazine_ammo(),
                     bank.ammo(tmpl.ammo_type)
                 )));
-                out.push(tmpl.reloader_rpc(3, To::Owner));
-                out.push(tmpl.reloader_rpc(2, To::All));
+                out.push(tmpl.reloader_rpc(RELOADER_REQUEST_REJECTED, To::Owner));
+                // A refused second request must not end the ongoing reload on clients.
+                if !self.busy() {
+                    out.push(tmpl.reloader_rpc(RELOADER_STOP, To::All));
+                }
                 return Ok(true);
             }
             out.push(tmpl.reloader_rpc(header, To::All));
@@ -601,8 +656,27 @@ impl State {
             let speed = table
                 .value_for_owner(code, param::RELOAD_SPEED_MULTIPLIER, ctx)
                 .max(0.05);
+            let selected_reload = if reload && self.magazine_inserted() {
+                let inputs = DrawInputs {
+                    table,
+                    code,
+                    chambered: self.chambered,
+                    magazine: self.magazine_ammo(),
+                    cocked: self.cocked,
+                };
+                tmpl.reload_selector.as_ref().and_then(|raw| {
+                    terminal_magazine_reload_sequence(raw, &|name| match name {
+                        "IsMagInserted" => Some(1.0),
+                        _ => inputs.parameter(name),
+                    })
+                })
+            } else {
+                None
+            };
             let (sequence, chamber_after) = if !reload {
                 (tmpl.unload.clone(), false)
+            } else if let Some(sequence) = selected_reload {
+                (Some(sequence), false)
             } else if !self.magazine_inserted() {
                 match &tmpl.load_chamber {
                     Some(seq) if self.chambered == 0 => (Some(seq.clone()), false),
@@ -769,17 +843,65 @@ impl State {
             }
             out.push(Self::response(tmpl, self, &req));
             out.push(Self::rejection(tmpl, 1, 0));
+            self.trace_rejection(
+                shot_trace_enabled(),
+                serial,
+                tmpl.action,
+                &req,
+                "timed_out",
+                None,
+                now,
+                drawn,
+                inacc_state,
+                out,
+            );
         };
         if !self.cocked {
             out.push(Self::rejection(tmpl, 3, 0));
+            self.trace_rejection(
+                shot_trace_enabled(),
+                serial,
+                tmpl.action,
+                &request,
+                "not_cocked",
+                None,
+                now,
+                drawn,
+                inacc_state,
+                out,
+            );
             return;
         }
         if self.bolt_locked {
             out.push(Self::rejection(tmpl, 4, 0));
+            self.trace_rejection(
+                shot_trace_enabled(),
+                serial,
+                tmpl.action,
+                &request,
+                "bolt_locked",
+                None,
+                now,
+                drawn,
+                inacc_state,
+                out,
+            );
             return;
         }
         if self.busy() {
             out.push(Self::rejection(tmpl, 2, tmpl.reloader));
+            self.trace_rejection(
+                shot_trace_enabled(),
+                serial,
+                tmpl.action,
+                &request,
+                "module_busy",
+                Some(tmpl.reloader),
+                now,
+                drawn,
+                inacc_state,
+                out,
+            );
             return;
         }
         if self.chambered > 0 || (tmpl.open_bolt && self.magazine_ammo() > 0) {
@@ -790,6 +912,7 @@ impl State {
             } else {
                 std::mem::take(&mut self.chambered)
             };
+            self.last_shot_at = Some(now);
             let rate = tmpl.fire_rate
                 * table.value(code, param::FIRE_RATE_MULTIPLIER, ctx.scp1853_intensity);
             let between = 1.0 / rate.max(0.01);
@@ -895,6 +1018,132 @@ impl State {
         Effect::Rpc {
             to: To::Owner,
             payload: w.into_bytes(),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn trace_rejection(
+        &self,
+        enabled: bool,
+        serial: u16,
+        action: u8,
+        request: &ShotRequest,
+        reason: &str,
+        blocked_module: Option<u8>,
+        now: f64,
+        drawn: bool,
+        ads: &inaccuracy::State,
+        out: &mut Vec<Effect>,
+    ) {
+        if !enabled {
+            return;
+        }
+        let blocked_module = blocked_module.map_or_else(|| "none".to_owned(), |id| id.to_string());
+        let animation = self.job.as_ref().map(|job| (job.kind, job.elapsed(now)));
+        out.push(Effect::Log(format!(
+            "shot rejected reason={reason} command_id={} action_sync={action} blocked_sync={blocked_module} \
+             serial={serial} now={now:.3} received_at={:.3} correction_version={} \
+             magazine={} magazine_inserted={} chamber={} cocked={} bolt_locked={} \
+             last_shot_at={:?} cooldown={:.3} queued={} draw_ready={drawn} \
+             animation={animation:?} ads_target={} ads_amount={:.3}",
+            request.command_id,
+            request.backtrack.created,
+            request.correction_version,
+            self.magazine_ammo(),
+            self.magazine_inserted(),
+            self.chambered,
+            self.cocked,
+            self.bolt_locked,
+            self.last_shot_at,
+            self.cooldown,
+            self.queue.len(),
+            ads.ads_target(),
+            ads.ads_amount(),
+        )));
+    }
+}
+
+#[cfg(test)]
+mod trace_tests {
+    use super::*;
+    use crate::waypoints::RelativePosition;
+
+    #[test]
+    fn shot_rejection_trace_is_opt_in_and_correlates_the_request() {
+        const TEST_SERIAL: u16 = 42;
+        const TEST_ACTION_SYNC_ID: u8 = 0;
+        const TEST_RELOADER_SYNC_ID: u8 = 1;
+        let state = State {
+            magazine: 12,
+            chambered: 1,
+            cocked: true,
+            bolt_locked: false,
+            job: None,
+            queue: VecDeque::new(),
+            cooldown: 0.25,
+            last_was_ready: false,
+            last_update: None,
+            last_shot_at: Some(8.5),
+            next_command_id: 7,
+            draw: None,
+        };
+        let request = ShotRequest {
+            command_id: 7,
+            predicted_reserve: 10,
+            correction_version: 3,
+            backtrack: Backtrack {
+                owner_position: RelativePosition::NONE,
+                owner_rotation: [0.0, 0.0, 0.0, 1.0],
+                target: 0,
+                target_position: RelativePosition::NONE,
+                created: 9.0,
+            },
+        };
+        let ads = inaccuracy::State::default();
+        let mut out = Vec::new();
+        state.trace_rejection(
+            false,
+            TEST_SERIAL,
+            TEST_ACTION_SYNC_ID,
+            &request,
+            "module_busy",
+            Some(TEST_RELOADER_SYNC_ID),
+            9.5,
+            true,
+            &ads,
+            &mut out,
+        );
+        assert!(out.is_empty());
+        state.trace_rejection(
+            true,
+            TEST_SERIAL,
+            TEST_ACTION_SYNC_ID,
+            &request,
+            "module_busy",
+            Some(TEST_RELOADER_SYNC_ID),
+            9.5,
+            true,
+            &ads,
+            &mut out,
+        );
+        let [Effect::Log(line)] = out.as_slice() else {
+            panic!("expected one diagnostic log");
+        };
+        for expected in [
+            "reason=module_busy",
+            "command_id=7",
+            "action_sync=0",
+            "blocked_sync=1",
+            "serial=42",
+            "received_at=9.000",
+            "correction_version=3",
+            "magazine=11",
+            "chamber=1",
+            "last_shot_at=Some(8.5)",
+            "draw_ready=true",
+            "ads_target=false",
+        ] {
+            assert!(line.contains(expected), "missing {expected}: {line}");
         }
     }
 }
