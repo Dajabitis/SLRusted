@@ -310,6 +310,16 @@ impl Firearm {
             ArchetypeState::Scp127(s) => s.busy(),
         }
     }
+
+    /// What blocks aiming while the item is drawn (`LinearAdsModule.AllowAds`): for the
+    /// revolver only the reload/unload/spin jobs, never the cocking animation or the shot
+    /// cooldown; the other archetypes keep their full busy state.
+    pub fn ads_blocking(&self) -> bool {
+        match &self.state {
+            ArchetypeState::Revolver(s) => s.ads_blocking(),
+            _ => self.busy(),
+        }
+    }
 }
 
 /// Every firearm on the server.
@@ -1260,10 +1270,12 @@ impl Firearms {
                 });
             }
         }
-        let action_busy = f.busy();
+        // `LinearAdsModule.AllowAds`: only the reloader/roulette jobs block aiming, not
+        // the shot cooldown or the cocking animation.
+        let ads_blocking = f.ads_blocking();
         if let Some(animation) = &mut f.limited_draw {
             let rates = AnimationRates::for_owner(&tmpl.attachment_table, f.code, ctx);
-            let ready = animation.advance(now, rates) && !action_busy;
+            let ready = animation.advance(now, rates) && !ads_blocking;
             f.inaccuracy.equip_update(
                 &tmpl.inaccuracy_tmpl,
                 tmpl.attachment_table

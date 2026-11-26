@@ -110,6 +110,10 @@ pub struct Template {
     /// Registered gunshot indices (`_fireClips`), indexed by `ShotClipIdOverride`.
     fire_clips: Vec<u8>,
     dry_fire_clip: Option<u8>,
+    /// `DoubleActionModule` quiet clips: the double-action pull, cocking and decocking.
+    double_action_clip: Option<u8>,
+    cocking_clip: Option<u8>,
+    decocking_clip: Option<u8>,
 }
 
 impl Template {
@@ -166,6 +170,9 @@ impl Template {
             .map(|clips| clips.iter().filter_map(clip_index).collect())
             .unwrap_or_default();
         let dry_fire_clip = clip_index(&a["_dryFireClip"]);
+        let double_action_clip = clip_index(&a["_doubleActionClip"]);
+        let cocking_clip = clip_index(&a["_cockingClip"]);
+        let decocking_clip = clip_index(&a["_decockingClip"]);
         // The stock/rare/marauder clip variants carry identical server events; the first
         // matching AnyState branch of each trigger is representative. `IsUnloaded` selects
         // ReloadFromUnload (all chambers empty) vs the full reload.
@@ -214,6 +221,9 @@ impl Template {
             audio,
             fire_clips,
             dry_fire_clip,
+            double_action_clip,
+            cocking_clip,
+            decocking_clip,
         })
     }
 
@@ -256,9 +266,7 @@ impl Template {
     }
 
     /// `CylinderAmmoModule.ServerWriteChambers`: two bits per chamber, trailing empties cut.
-    fn chambers_payload(&self, serial: u16, chambers: &[Chamber]) -> Vec<u8> {
-        let mut w = NetworkWriter::new();
-        w.write_u8(self.cylinder).write_u16(serial);
+    fn write_chambers(w: &mut NetworkWriter, chambers: &[Chamber]) {
         let last = chambers
             .iter()
             .rposition(|c| *c != Chamber::Empty)
@@ -274,14 +282,28 @@ impl Template {
         if byte != 0 {
             w.write_u8(byte);
         }
-        w.into_bytes()
     }
 
-    fn chambers_sync(&self, serial: u16, chambers: &[Chamber]) -> Effect {
+    /// `CylinderAmmoModule.ServerResync`: an instance RPC. The AutosyncMessage envelope
+    /// carries the serial, and the client only reads a serial from the payload when the
+    /// envelope's is zero, so the body is the packed chambers alone.
+    fn chambers_sync(&self, chambers: &[Chamber]) -> Effect {
+        let mut w = NetworkWriter::new();
+        w.write_u8(self.cylinder);
+        Self::write_chambers(&mut w, chambers);
         Effect::Rpc {
             to: To::All,
-            payload: self.chambers_payload(serial, chambers),
+            payload: w.into_bytes(),
         }
+    }
+
+    /// `CylinderAmmoModule.ServerOnPlayerConnected`: one serial-0 message per serial,
+    /// `[sync id][serial][chambers]`.
+    fn chambers_new_player(&self, serial: u16, chambers: &[Chamber]) -> Vec<u8> {
+        let mut w = NetworkWriter::new();
+        w.write_u8(self.cylinder).write_u16(serial);
+        Self::write_chambers(&mut w, chambers);
+        w.into_bytes()
     }
 
     fn cocked_rpc(&self, cocked: bool) -> Effect {
@@ -345,7 +367,7 @@ impl State {
     pub fn new_added(
         tmpl: &Template,
         table: &AttachmentTable,
-        serial: u16,
+        _serial: u16,
         _item_type: i32,
         code: u32,
         reason: AddReason,
@@ -370,7 +392,7 @@ impl State {
             }
             AddReason::Scp914 => {}
         }
-        out.push(tmpl.chambers_sync(serial, &s.chambers));
+        out.push(tmpl.chambers_sync(&s.chambers));
         s
     }
 
@@ -395,10 +417,19 @@ impl State {
         self.cocked
     }
 
-    /// `DoubleActionModule.IsBusy` plus the reloader and roulette busy states. A cocking
-    /// animation does not block aiming (`DoubleActionModule` is not an `IAdsPreventerModule`).
+    /// `DoubleActionModule.IsBusy`: `OnCooldown || IsCocking || TriggerPull.IsPulling`. The
+    /// pull is client-side, so the server sees the cooldown and every action job — the
+    /// cocking and decocking animations set `_cockingBusy`.
     pub fn busy(&self) -> bool {
-        self.job.as_ref().is_some_and(|j| j.kind != JobKind::Cock) || self.cooldown > 0.0
+        self.job.is_some() || self.cooldown > 0.0
+    }
+
+    /// `LinearAdsModule.AllowAds`: a cocking animation and the shot cooldown do not block
+    /// aiming (the action module is neither an `IAdsPreventerModule` nor a reloader); only
+    /// the reload/unload/spin jobs do — the reloader's `IsReloadingOrUnloading` and the
+    /// roulette's `_busy`.
+    pub fn ads_blocking(&self) -> bool {
+        self.job.as_ref().is_some_and(|j| j.kind != JobKind::Cock)
     }
 
     fn reloading(&self) -> bool {
@@ -458,8 +489,8 @@ impl State {
         }
     }
 
-    pub fn resync(&self, tmpl: &Template, serial: u16, out: &mut Vec<Effect>) {
-        out.push(tmpl.chambers_sync(serial, &self.chambers));
+    pub fn resync(&self, tmpl: &Template, _serial: u16, out: &mut Vec<Effect>) {
+        out.push(tmpl.chambers_sync(&self.chambers));
         out.push(tmpl.cocked_rpc(self.cocked));
         if self.withheld > 0 {
             out.push(tmpl.withheld_rpc(self.withheld));
@@ -474,7 +505,7 @@ impl State {
     ) {
         // `CylinderAmmoModule.ServerOnPlayerConnected`: one message per serial.
         for (serial, s) in list {
-            out.push((0, item_type, tmpl.chambers_payload(*serial, &s.chambers)));
+            out.push((0, item_type, tmpl.chambers_new_player(*serial, &s.chambers)));
         }
         // `DoubleActionModule.ServerOnPlayerConnected`: the cocked serials.
         let mut w = NetworkWriter::new();
@@ -492,7 +523,7 @@ impl State {
         &mut self,
         tmpl: &Template,
         _table: &AttachmentTable,
-        serial: u16,
+        _serial: u16,
         _code: u32,
         _scp1853: u8,
         now: f64,
@@ -500,7 +531,7 @@ impl State {
     ) {
         self.last_update = Some(now);
         out.push(tmpl.cocked_rpc(self.cocked));
-        out.push(tmpl.chambers_sync(serial, &self.chambers));
+        out.push(tmpl.chambers_sync(&self.chambers));
     }
 
     pub fn on_holstered(&mut self, tmpl: &Template, _serial: u16, out: &mut Vec<Effect>) {
@@ -508,7 +539,13 @@ impl State {
         // the pull token resets; a running reload stops. The withheld-round refund goes
         // through `refund_withheld` (the caller owns the reserve).
         self.pull_token_used = false;
-        if self.reloading() {
+        // The reload was accepted (the reloader is `IsReloading`) even while the decock
+        // animation is still chaining into it.
+        let reload_pending = self.reloading()
+            || self
+                .after_decock
+                .is_some_and(|kind| matches!(kind, JobKind::Reload | JobKind::Unload));
+        if reload_pending {
             out.push(tmpl.reloader_rpc(reloader::STOP, To::All));
         }
         self.job = None;
@@ -535,7 +572,7 @@ impl State {
         &mut self,
         tmpl: &Template,
         table: &AttachmentTable,
-        serial: u16,
+        _serial: u16,
         _old_code: u32,
         new_code: u32,
         bank: &mut dyn AmmoBank,
@@ -556,7 +593,7 @@ impl State {
             out.push(Effect::AmmoChanged);
         }
         self.modify_ammo(tmpl, live);
-        out.push(tmpl.chambers_sync(serial, &self.chambers));
+        out.push(tmpl.chambers_sync(&self.chambers));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -585,14 +622,20 @@ impl State {
                     if r.remaining() != 0 {
                         return Err(ReadError::InvalidData("trailing cocking command"));
                     }
-                    // `!AnyModuleBusy(this) && !Cocked && !_cockingBusy`.
-                    if !self.busy() && !self.cocked {
+                    // `!AnyModuleBusy(this) && !Cocked && !_cockingBusy`: other modules'
+                    // busy states and the cocking animation itself, but not this module's
+                    // shot cooldown (`AnyModuleBusy` excludes the sender module).
+                    if self.job.is_none() && !self.cocked {
                         let mut w = NetworkWriter::new();
                         sub(&mut w, tmpl.action, msg::START_COCKING);
                         out.push(Effect::Rpc {
                             to: To::All,
                             payload: w.into_bytes(),
                         });
+                        // `TriggerCocking`: the quiet cocking click for nearby players.
+                        if let (Some(audio), Some(index)) = (&tmpl.audio, tmpl.cocking_clip) {
+                            out.push(audio.clip(index, true, 1.0));
+                        }
                         self.start_job(tmpl, table, code, ctx, JobKind::Cock, now);
                     }
                 }
@@ -602,6 +645,10 @@ impl State {
                     }
                     if !self.pull_token_used {
                         self.pull_token_used = true;
+                        // `PlayQuiet(_doubleActionClip)`: the trigger ratchet.
+                        if let (Some(audio), Some(index)) = (&tmpl.audio, tmpl.double_action_clip) {
+                            out.push(audio.clip(index, true, 1.0));
+                        }
                         let target = now + f64::from(tmpl.double_action_time(table, code, ctx));
                         let mut w = NetworkWriter::new();
                         sub(&mut w, tmpl.action, msg::START_PULLING);
@@ -627,7 +674,7 @@ impl State {
                         out,
                     );
                     // `ServerProcessCmd`: `_cylinderModule.ServerResync()` after every shot.
-                    out.push(tmpl.chambers_sync(serial, &self.chambers));
+                    out.push(tmpl.chambers_sync(&self.chambers));
                 }
                 _ => return Ok(true),
             }
@@ -668,9 +715,9 @@ impl State {
             };
             if self.cocked {
                 self.after_decock = Some(kind);
-                self.start_job(tmpl, table, code, ctx, JobKind::Decock, now);
+                self.begin_decock(tmpl, table, code, ctx, now, out);
             } else {
-                self.start_reload_job(tmpl, table, code, ctx, kind, serial, bank, now, out);
+                self.start_reload_job(tmpl, table, code, ctx, kind, bank, now, out);
             }
             return Ok(true);
         }
@@ -686,7 +733,7 @@ impl State {
                 });
                 if self.cocked {
                     self.after_decock = Some(JobKind::Spin);
-                    self.start_job(tmpl, table, code, ctx, JobKind::Decock, now);
+                    self.begin_decock(tmpl, table, code, ctx, now, out);
                 } else {
                     self.start_job(tmpl, table, code, ctx, JobKind::Spin, now);
                 }
@@ -725,6 +772,24 @@ impl State {
         });
     }
 
+    /// `DoubleActionModule.TriggerDecocking`: the quiet decock click, then the animation
+    /// that chains into `after_decock`.
+    #[allow(clippy::too_many_arguments)]
+    fn begin_decock(
+        &mut self,
+        tmpl: &Template,
+        table: &AttachmentTable,
+        code: u32,
+        ctx: &OwnerContext,
+        now: f64,
+        out: &mut Vec<Effect>,
+    ) {
+        if let (Some(audio), Some(index)) = (&tmpl.audio, tmpl.decocking_clip) {
+            out.push(audio.clip(index, true, 1.0));
+        }
+        self.start_job(tmpl, table, code, ctx, JobKind::Decock, now);
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn start_reload_job(
         &mut self,
@@ -733,7 +798,6 @@ impl State {
         code: u32,
         ctx: &OwnerContext,
         kind: JobKind,
-        serial: u16,
         bank: &mut dyn AmmoBank,
         now: f64,
         out: &mut Vec<Effect>,
@@ -757,7 +821,7 @@ impl State {
             next: 0,
             chamber_after: false,
         });
-        self.advance(tmpl, table, code, serial, ctx, bank, now, out);
+        self.advance(tmpl, table, code, ctx, bank, now, out);
     }
 
     /// Runs the animation event sequence, applying bank operations as their events fire.
@@ -767,7 +831,6 @@ impl State {
         tmpl: &Template,
         table: &AttachmentTable,
         code: u32,
-        serial: u16,
         ctx: &OwnerContext,
         bank: &mut dyn AmmoBank,
         now: f64,
@@ -804,7 +867,7 @@ impl State {
                     }
                     Op::RotateCylinder(n) => {
                         self.rotate(n);
-                        out.push(tmpl.chambers_sync(serial, &self.chambers));
+                        out.push(tmpl.chambers_sync(&self.chambers));
                     }
                     Op::RandomizeCylinder => {
                         let n = if self.chambers.is_empty() {
@@ -813,7 +876,7 @@ impl State {
                             rand::random::<u32>() as i32 % self.chambers.len() as i32
                         };
                         self.rotate(n);
-                        out.push(tmpl.chambers_sync(serial, &self.chambers));
+                        out.push(tmpl.chambers_sync(&self.chambers));
                     }
                     Op::EndSpin => {
                         self.job = None;
@@ -825,7 +888,7 @@ impl State {
                         self.chambers.fill(Chamber::Empty);
                         bank.add_ammo(tmpl.ammo_type, stored);
                         out.push(Effect::AmmoChanged);
-                        out.push(tmpl.chambers_sync(serial, &self.chambers));
+                        out.push(tmpl.chambers_sync(&self.chambers));
                     }
                     Op::WithholdAmmo => bank_ops.push(op),
                     Op::InsertAmmoFromClip => bank_ops.push(op),
@@ -844,9 +907,7 @@ impl State {
                         // `OnDecockingAnimComplete`: chain into the queued trigger.
                         if let Some(next) = self.after_decock.take() {
                             if matches!(next, JobKind::Reload | JobKind::Unload) {
-                                self.start_reload_job(
-                                    tmpl, table, code, ctx, next, serial, bank, now, out,
-                                );
+                                self.start_reload_job(tmpl, table, code, ctx, next, bank, now, out);
                             } else {
                                 self.start_job(tmpl, table, code, ctx, next, now);
                             }
@@ -873,7 +934,7 @@ impl State {
                     let n = self.withheld.min(self.chambers.len() as i32);
                     self.modify_ammo(tmpl, n);
                     self.withheld -= n;
-                    out.push(tmpl.chambers_sync(serial, &self.chambers));
+                    out.push(tmpl.chambers_sync(&self.chambers));
                     // `ServerResetWithheldAmmo` right after insertion.
                     self.refund_withheld(tmpl, bank, out);
                 }
@@ -993,7 +1054,7 @@ impl State {
         _inacc_state: &mut inaccuracy::State,
         _audio_tmpl: &audio_penalty::Template,
         _audio_state: &mut audio_penalty::State,
-        serial: u16,
+        _serial: u16,
         _item_type: i32,
         code: u32,
         bank: &mut dyn AmmoBank,
@@ -1010,7 +1071,7 @@ impl State {
                 .max(0.05);
             job.change_speed(now, speed);
         }
-        self.advance(tmpl, table, code, serial, ctx, bank, now, out);
+        self.advance(tmpl, table, code, ctx, bank, now, out);
     }
 
     #[allow(clippy::too_many_arguments)]

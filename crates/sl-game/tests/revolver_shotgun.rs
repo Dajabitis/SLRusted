@@ -248,6 +248,239 @@ fn revolver_roulette_spins_and_blocks_until_done() {
     assert_eq!(fa.get(serial).unwrap().magazine_ammo(), 6);
 }
 
+/// `CylinderAmmoModule.ClientProcessRpcTemplate` reads a serial from the payload only
+/// when the AutosyncMessage envelope carries serial zero; an instance resync (the envelope
+/// holds the real serial) must therefore pack the chambers right after the sync id, while
+/// the new-player batch entry starts with its serial.
+#[test]
+fn revolver_chamber_sync_payload_matches_the_client_parser() {
+    let Some(templates) = templates() else {
+        return;
+    };
+    let tmpl = templates.get(item::GUN_REVOLVER).expect("revolver").clone();
+    let cylinder = match &tmpl.archetype {
+        sl_game::firearms::ArchetypeTemplate::Revolver(t) => t.cylinder,
+        _ => unreachable!(),
+    };
+    let mut fa = Firearms::new(templates);
+    let mut bank = Bank(HashMap::new());
+    let serial = 7;
+    fa.on_added(
+        serial,
+        item::GUN_REVOLVER,
+        AddReason::AdminCommand,
+        0,
+        &mut bank,
+    );
+    fa.on_equipped(serial, 0.0);
+    let action = tmpl.action_sync_id();
+    // One double-action shot: chamber 0 discharges, the other five stay live.
+    let out = fa
+        .on_command(serial, &backtrack_cmd(action, Some(6)), &mut bank, 0.5)
+        .unwrap();
+    let syncs: Vec<&Vec<u8>> = out
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Rpc { payload, .. } if payload.first() == Some(&cylinder) => Some(payload),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(syncs.len(), 1, "ServerResync after every shot");
+    let payload = syncs[0];
+    // Six chambers pack into two bytes (trailing empties cut); an embedded serial would
+    // make the client read four bogus chambers.
+    assert_eq!(payload.len(), 3, "sync id + two packed chamber bytes");
+    assert_eq!(payload[1] & 0x03, 2, "chamber 0 discharged");
+    assert_eq!((payload[1] >> 2) & 0x03, 1, "chamber 1 live");
+    assert_eq!(payload[2] & 0x03, 1, "chamber 4 live");
+    assert_eq!((payload[2] >> 2) & 0x03, 1, "chamber 5 live");
+
+    // The new-player batch entry goes out under a zero envelope serial and DOES carry it.
+    let batch = fa.new_player_sync();
+    let entry = batch
+        .iter()
+        .find(|(_, t, p)| *t == item::GUN_REVOLVER && p.first() == Some(&cylinder))
+        .expect("cylinder entry");
+    assert_eq!(entry.0, 0, "zero envelope serial");
+    assert_eq!(&entry.2[1..3], &serial.to_le_bytes(), "per-entry serial");
+}
+
+/// `DoubleActionModule.IsBusy` counts the cocking animation (`IsCocking`): a second
+/// `StartCocking` is silently ignored and a reload request is rejected until it ends —
+/// while `StartCocking` during the post-shot cooldown is still accepted, because
+/// `AnyModuleBusy(this)` excludes the action module's own cooldown.
+#[test]
+fn revolver_cocking_blocks_other_actions_but_not_the_cooldown() {
+    let Some(templates) = templates() else {
+        return;
+    };
+    let tmpl = templates.get(item::GUN_REVOLVER).expect("revolver").clone();
+    let mut fa = Firearms::new(templates);
+    let mut bank = Bank([(item::AMMO_44CAL, 24u16)].into());
+    let serial = 7;
+    fa.on_added(
+        serial,
+        item::GUN_REVOLVER,
+        AddReason::AdminCommand,
+        0,
+        &mut bank,
+    );
+    fa.on_equipped(serial, 0.0);
+    let action = tmpl.action_sync_id();
+    let reloader = tmpl.reloader_sync_id();
+    // One round out first, so the later reload has room in the cylinder.
+    fa.on_command(serial, &backtrack_cmd(action, Some(6)), &mut bank, 0.4)
+        .unwrap();
+    // A lagging client's cocking that races the post-shot cooldown still goes through.
+    let out = fa
+        .on_command(serial, &[action, 8], &mut bank, 0.45)
+        .unwrap();
+    assert!(
+        out.iter().any(|e| matches!(e, Effect::Rpc { payload, .. } if payload.first() == Some(&action) && payload.get(1) == Some(&8))),
+        "StartCocking accepted during the shot cooldown"
+    );
+    assert!(
+        fa.get(serial).unwrap().busy(),
+        "the cock job itself is busy"
+    );
+    // While the cock animation runs.
+    let out = fa.on_command(serial, &[action, 8], &mut bank, 0.6).unwrap();
+    assert!(out.is_empty(), "a second StartCocking is silently ignored");
+    let out = fa
+        .on_command(serial, &[reloader, 0], &mut bank, 0.7)
+        .unwrap();
+    assert!(
+        out.iter().any(|e| matches!(e, Effect::Rpc { payload, .. } if payload.first() == Some(&reloader) && payload.get(1) == Some(&3))),
+        "reload rejected while cocking"
+    );
+    run(&mut fa, serial, &mut bank, 0.7, 2.5);
+    assert!(!fa.get(serial).unwrap().busy(), "the cock animation ended");
+    let out = fa
+        .on_command(serial, &[reloader, 0], &mut bank, 2.5)
+        .unwrap();
+    assert!(
+        out.iter().any(|e| matches!(e, Effect::Rpc { payload, .. } if payload.first() == Some(&reloader) && payload.get(1) == Some(&0))),
+        "reload accepted once idle"
+    );
+}
+
+/// `LinearAdsModule.AllowAds` never consults `AnyModuleBusy`: aiming held through the
+/// post-shot cooldown keeps the ads target, so no flip RPC goes out while cooling.
+#[test]
+fn revolver_aim_survives_the_shot_cooldown() {
+    let Some(templates) = templates() else {
+        return;
+    };
+    let tmpl = templates.get(item::GUN_REVOLVER).expect("revolver").clone();
+    let mut fa = Firearms::new(templates);
+    let mut bank = Bank(HashMap::new());
+    let serial = 7;
+    fa.on_added(
+        serial,
+        item::GUN_REVOLVER,
+        AddReason::AdminCommand,
+        0,
+        &mut bank,
+    );
+    fa.on_equipped(serial, 0.0);
+    let action = tmpl.action_sync_id();
+    let ads = tmpl
+        .inaccuracy_tmpl
+        .ads_sync_id
+        .expect("revolver LinearAdsModule");
+    fa.on_command(serial, &[ads, 1], &mut bank, 0.4).unwrap();
+    run(&mut fa, serial, &mut bank, 0.4, 0.5);
+    // Fire, then hold the aim through the whole 0.28 s post-shot cooldown.
+    fa.on_command(serial, &backtrack_cmd(action, Some(6)), &mut bank, 0.5)
+        .unwrap();
+    let out = run(&mut fa, serial, &mut bank, 0.5, 1.0);
+    assert!(
+        out.iter().all(|e| !matches!(e, Effect::Rpc { .. })),
+        "no ads flip while the cooldown runs"
+    );
+}
+
+/// `DoubleActionModule` broadcasts its quiet clips: the trigger ratchet on `StartPulling`
+/// and the cocking click on `StartCocking` (`AudioModule.PlayQuiet`, 5 m range).
+#[test]
+fn revolver_double_action_and_cocking_play_quiet_clips() {
+    let Some(templates) = templates() else {
+        return;
+    };
+    let tmpl = templates.get(item::GUN_REVOLVER).expect("revolver").clone();
+    let mut fa = Firearms::new(templates);
+    let mut bank = Bank(HashMap::new());
+    let serial = 7;
+    fa.on_added(
+        serial,
+        item::GUN_REVOLVER,
+        AddReason::AdminCommand,
+        0,
+        &mut bank,
+    );
+    fa.on_equipped(serial, 0.0);
+    let action = tmpl.action_sync_id();
+    let out = fa.on_command(serial, &[action, 7], &mut bank, 0.5).unwrap();
+    assert!(
+        out.iter()
+            .any(|e| matches!(e, Effect::Audio(r) if r.range == 5.0)),
+        "the double-action trigger ratchet"
+    );
+    let out = fa.on_command(serial, &[action, 8], &mut bank, 0.6).unwrap();
+    assert!(
+        out.iter()
+            .any(|e| matches!(e, Effect::Audio(r) if r.range == 5.0)),
+        "the cocking click"
+    );
+}
+
+/// A reload accepted while the hammer is cocked first plays the decock chain (with its
+/// quiet click); holstering during that chain still tells the clients to stop, because the
+/// reloader has been `IsReloading` since the request was accepted.
+#[test]
+fn revolver_holster_during_the_reload_decock_sends_stop() {
+    let Some(templates) = templates() else {
+        return;
+    };
+    let tmpl = templates.get(item::GUN_REVOLVER).expect("revolver").clone();
+    let mut fa = Firearms::new(templates);
+    let mut bank = Bank([(item::AMMO_44CAL, 24u16)].into());
+    let serial = 7;
+    fa.on_added(
+        serial,
+        item::GUN_REVOLVER,
+        AddReason::AdminCommand,
+        0,
+        &mut bank,
+    );
+    fa.on_equipped(serial, 0.0);
+    let action = tmpl.action_sync_id();
+    let reloader = tmpl.reloader_sync_id();
+    // One round out, so a reload has room and the decock chain has a hammer to lower.
+    fa.on_command(serial, &backtrack_cmd(action, Some(6)), &mut bank, 0.5)
+        .unwrap();
+    fa.on_command(serial, &[action, 8], &mut bank, 0.6).unwrap();
+    run(&mut fa, serial, &mut bank, 0.6, 3.0);
+    assert!(!fa.get(serial).unwrap().busy());
+    assert!(fa.get(serial).unwrap().cocked());
+    // Accepted while cocked: the decock click plays and the reload chains after it.
+    let out = fa
+        .on_command(serial, &[reloader, 0], &mut bank, 3.0)
+        .unwrap();
+    assert!(
+        out.iter()
+            .any(|e| matches!(e, Effect::Audio(r) if r.range == 5.0)),
+        "the decock click"
+    );
+    let effects = fa.on_holstered_with_bank(serial, &mut bank);
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Rpc { payload, .. } if payload.first() == Some(&reloader) && payload.get(1) == Some(&2))),
+        "Stop during the decock chain"
+    );
+}
+
 #[test]
 fn shotgun_pumps_loads_and_fires_per_barrel() {
     let Some(templates) = templates() else {
