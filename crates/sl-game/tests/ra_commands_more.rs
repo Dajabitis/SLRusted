@@ -132,7 +132,7 @@ impl Fixture {
             handler: HandlerKind::RemoteAdmin,
             info: &self.info,
             session: &mut self.session,
-            players: &self.players,
+            players: &mut self.players,
             world: &mut self.world,
             server: &mut self.server,
             doors: &mut self.doors,
@@ -147,6 +147,31 @@ impl Fixture {
             query: None,
         };
         admin::execute_command(&mut ctx, sender, query)
+    }
+
+    fn panel_request(&mut self, id: i32, data: &str) -> Option<String> {
+        self.requests.logs.clear();
+        let mut ctx = Ctx {
+            handlers: &self.handlers,
+            handler: HandlerKind::RemoteAdmin,
+            info: &self.info,
+            session: &mut self.session,
+            players: &mut self.players,
+            world: &mut self.world,
+            server: &mut self.server,
+            doors: &mut self.doors,
+            auth: &mut self.auth,
+            roles: &mut self.roles,
+            data: &mut self.data,
+            join_order: &self.join_order,
+            schema: &self.schema,
+            now: 1.0,
+            utc: chrono::Utc::now(),
+            requests: &mut self.requests,
+            query: None,
+        };
+        admin::comms::receive(&mut ctx, &Sender::Console, id, data);
+        self.requests.logs.last().map(|(text, _)| text.clone())
     }
 }
 
@@ -208,6 +233,483 @@ fn wave_list_and_forcepause_use_dispatcher_permissions_and_sync() {
         "Wave NtfSpawnWave timer is no longer paused."
     );
     assert!(!f.session.wave_force_paused(sl_game::respawn::Wave::Ntf));
+}
+
+#[test]
+fn dummies_use_real_player_identities_and_can_be_targeted_and_destroyed() {
+    let Some(mut f) = fixture() else { return };
+    let refused = f
+        .run(&Sender::Player(2), "dummy spawn forbidden", 1.0)
+        .unwrap();
+    assert!(refused.contains("FacilityManagement"));
+    assert!(f.players.dummies().is_empty());
+
+    f.server.flush(1.0);
+    while f.server.poll_transmit().is_some() {}
+    assert_eq!(
+        f.run(&Sender::Console, "dummy create Тест манекен", 1.1)
+            .unwrap(),
+        "A dummy has been spawned."
+    );
+    let dummy = f.players.dummies()[0];
+    let handle = f.players.get(dummy).unwrap();
+    assert!(!f.server.is_ready(dummy));
+    assert_eq!(f.world.player(dummy), Some(handle.net_id));
+    assert_eq!(f.auth.user_id(dummy), Some(sl_game::auth::DUMMY_USER_ID));
+    assert_eq!(f.session.nickname(dummy), Some("Тест манекен"));
+    let panel = f
+        .panel_request(admin::comms::id::PLAYER_LIST, "0 0 0")
+        .unwrap();
+    assert!(panel.contains("Тест манекен"), "{panel}");
+    assert!(panel.contains("<color=#fcba03>💻</color>"), "{panel}");
+    assert_eq!(
+        f.roles
+            .get(dummy)
+            .unwrap()
+            .group
+            .as_ref()
+            .unwrap()
+            .required_kick_power,
+        u8::MAX
+    );
+    let host = f.players.host().unwrap();
+    assert_eq!(
+        f.world.get(handle.net_id).unwrap().asset_id,
+        f.world.get(host.net_id).unwrap().asset_id
+    );
+    f.players.update(&mut f.world, 1.2).unwrap();
+    let object = f.world.get(handle.net_id).unwrap();
+    let id = f
+        .players
+        .factory
+        .get(
+            object,
+            "CentralAuth.PlayerAuthenticationManager",
+            "SyncedUserId",
+        )
+        .unwrap();
+    assert_eq!(
+        mirror_proto::NetworkReader::new(id)
+            .read_string()
+            .unwrap()
+            .as_deref(),
+        Some(sl_game::auth::DUMMY_USER_ID)
+    );
+
+    f.server.flush(1.2);
+    let mut seen = Vec::new();
+    while let Some(tx) = f.server.poll_transmit() {
+        for message in mirror_proto::unbatch(&tx.data).unwrap().1 {
+            if let Ok(Some(mirror_proto::Message::Spawn(spawn))) =
+                mirror_proto::Message::decode(message)
+                && spawn.net_id == handle.net_id
+            {
+                assert!(!spawn.is_owner && !spawn.is_local_player);
+                seen.push(tx.conn);
+            }
+        }
+    }
+    seen.sort_unstable();
+    assert_eq!(seen, [1, 2]);
+    let list = f.run(&Sender::Console, "players", 1.3).unwrap();
+    assert!(!list.contains("Тест манекен"));
+
+    let force = format!("forcerole {} Scientist", handle.player_id);
+    let response = f.run(&Sender::Console, &force, 1.4).unwrap();
+    assert!(response.contains("Changed role of 1 player"), "{response}");
+    assert_eq!(f.session.role(dummy).unwrap().role, role::SCIENTIST);
+    assert_eq!(
+        f.run(&Sender::Console, "dummy destroy @\"Тест манекен\".", 1.5)
+            .unwrap(),
+        "Done! The request affected 1 dummy!"
+    );
+    assert!(f.players.get(dummy).is_none());
+    assert!(f.session.role(dummy).is_none());
+    assert!(f.world.get(handle.net_id).is_none());
+    assert!(f.players.get(1).is_some());
+}
+
+#[test]
+fn dummy_destroy_all_preserves_real_players_and_default_name() {
+    let Some(mut f) = fixture() else { return };
+    assert_eq!(
+        f.run(&Sender::Console, "dummies spawn", 1.0).unwrap(),
+        "A dummy has been spawned."
+    );
+    let dummy = f.players.dummies()[0];
+    assert_eq!(f.session.nickname(dummy), Some("Dummy"));
+    let real_id = f.players.get(1).unwrap().player_id;
+    assert_eq!(
+        f.run(&Sender::Console, &format!("dummy destroy {real_id}"), 1.1)
+            .unwrap(),
+        "Done! The request affected 0 dummies!"
+    );
+    assert!(f.players.get(1).is_some());
+    assert_eq!(f.players.dummies(), [dummy]);
+    assert_eq!(
+        f.run(&Sender::Console, "dummy s Another", 1.2).unwrap(),
+        "A dummy has been spawned."
+    );
+    assert_eq!(
+        f.run(&Sender::Console, "dummy remove all", 1.3).unwrap(),
+        "All dummies have been destroyed."
+    );
+    assert!(f.players.dummies().is_empty());
+    assert!(f.players.get(1).is_some());
+    assert!(f.players.get(2).is_some());
+}
+
+#[test]
+fn dummy_subcommands_validate_permissions_and_arguments() {
+    let Some(mut f) = fixture() else { return };
+    for command in [
+        "dummy spawn Unauthorized",
+        "dummy destroy all",
+        "dummy follow 999",
+        "dummy action 999 MouseLook CurrentHorizontal+1",
+    ] {
+        let reply = f.run(&Sender::Player(2), command, 1.0).unwrap();
+        assert!(reply.contains("FacilityManagement"), "{command}: {reply}");
+    }
+    assert!(f.players.dummies().is_empty());
+    assert_eq!(
+        f.run(&Sender::Console, "dummy unknown", 1.0).unwrap(),
+        "Please specify a valid subcommand (spawn/destroy/follow)."
+    );
+    assert_eq!(
+        f.run(&Sender::Console, "dummy destroy", 1.0).unwrap(),
+        "You must specify a dummy to destroy."
+    );
+    assert_eq!(
+        f.run(&Sender::Console, "dummy action 999 MouseLook", 1.0)
+            .unwrap(),
+        "You must specify all arguments! (target, module, action)"
+    );
+    assert_eq!(
+        f.run(&Sender::Console, "dummy destroy 999", 1.0).unwrap(),
+        "Done! The request affected 0 dummies!"
+    );
+    assert_eq!(
+        f.run(
+            &Sender::Console,
+            "dummy action 999 MouseLook CurrentHorizontal+1",
+            1.0
+        )
+        .unwrap(),
+        "Action requested on 0 dummies!"
+    );
+    f.roles.get_mut(1).unwrap().permissions |= perm::FACILITY_MANAGEMENT;
+    assert_eq!(
+        f.run(&Sender::Player(1), "dummy follow", 1.0).unwrap(),
+        "You must specify a dummy to follow."
+    );
+}
+
+#[test]
+fn dummy_preserves_player_join_order() {
+    let Some(mut f) = fixture() else { return };
+    f.auth.settings.online_mode = false;
+    f.run(&Sender::Console, "dummy spawn Between", 1.0).unwrap();
+    let dummy = f.players.dummies()[0];
+    f.server.on_connected(3, 1.0);
+    f.server.set_ready(3);
+    f.players
+        .on_add_player(&mut f.world, &mut f.server, 3, 1.0)
+        .unwrap();
+    f.session.on_player_added(3);
+    f.session.set_nickname(3, "Third".to_owned());
+    f.roles.on_player_added(3);
+    f.join_order.push(3);
+    assert_eq!(f.session.player_order(), &[1, 2, dummy, 3]);
+    let panel = f
+        .panel_request(admin::comms::id::PLAYER_LIST, "0 0 0")
+        .unwrap();
+    assert!(panel.find("Between").unwrap() < panel.find("Third").unwrap());
+}
+
+#[test]
+fn dummy_follow_toggles_moves_and_cleans_up() {
+    let Some(mut f) = fixture() else { return };
+    f.session.waypoints = Waypoints::from_net_ids(vec![(1, [0.0; 3])]);
+    f.run(&Sender::Console, "dummy spawn Follower", 1.0)
+        .unwrap();
+    let dummy = f.players.dummies()[0];
+    let player_id = f.players.get(dummy).unwrap().player_id;
+    f.set_role(dummy, role::SCIENTIST);
+    f.roles.get_mut(1).unwrap().permissions |= perm::FACILITY_MANAGEMENT;
+    let command = format!("dummy follow {player_id}");
+    assert_eq!(
+        f.run(&Sender::Console, &command, 1.1).unwrap(),
+        "This command can only be executed by a physical player."
+    );
+    assert!(
+        f.run(&Sender::Player(2), &command, 1.1)
+            .unwrap()
+            .contains("FacilityManagement")
+    );
+    assert!(
+        f.session
+            .teleport(dummy, [0.0, 2.0, 0.0], &mut f.server, 1.1)
+    );
+    assert!(f.session.teleport(1, [5.0, 2.0, 0.0], &mut f.server, 1.1));
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &[], 1.1);
+    assert_eq!(
+        f.run(&Sender::Player(1), &command, 1.1).unwrap(),
+        "Done! The request affected 1 dummy!"
+    );
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &[], 1.11);
+    assert!(
+        f.session.role(dummy).unwrap().position[0] > 0.0,
+        "dummy={:?}, target={:?}, follower={:?}, fpc={:?}",
+        f.session.role(dummy),
+        f.session.role(1),
+        f.session.dummy_follow_target(dummy),
+        f.session.fpc_state(dummy)
+    );
+    assert_eq!(f.session.dummy_follow_target(dummy), Some(1));
+
+    assert!(f.session.teleport(1, [30.0, 2.0, 0.0], &mut f.server, 1.2));
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &[], 1.2);
+    assert_eq!(f.session.role(dummy).unwrap().position, [30.0, 2.0, 0.0]);
+    f.run(&Sender::Player(1), &command, 1.3).unwrap();
+    assert_eq!(f.session.dummy_follow_target(dummy), None);
+    f.run(&Sender::Player(1), &command, 1.4).unwrap();
+    f.session
+        .on_disconnected(1, f.players.get(1).map(|p| p.net_id));
+    assert_eq!(f.session.dummy_follow_target(dummy), None);
+}
+
+#[test]
+fn dummy_actions_change_movement_and_are_advertised_to_remote_admin() {
+    let Some(mut f) = fixture() else { return };
+    f.session.waypoints = Waypoints::from_net_ids(vec![(1, [0.0; 3])]);
+    f.run(&Sender::Console, "dummy spawn Bot", 1.0).unwrap();
+    let dummy = f.players.dummies()[0];
+    let handle = f.players.get(dummy).unwrap();
+    let no_role = f
+        .panel_request(admin::comms::id::DUMMY_ACTIONS, "")
+        .unwrap();
+    assert_eq!(no_role, format!("$9 $9 ***{},", handle.net_id));
+    f.set_role(dummy, role::SCIENTIST);
+    let panel = f
+        .panel_request(admin::comms::id::DUMMY_ACTIONS, "")
+        .unwrap();
+    assert!(
+        panel.contains("___MouseLook,CurrentHorizontal-1,"),
+        "{panel}"
+    );
+    assert!(panel.contains("___Motor,Walk left 0.05m,"), "{panel}");
+    assert!(panel.contains("___FpcJumpController,Jump,"), "{panel}");
+    let command = format!(
+        "dummy action {} MouseLook CurrentHorizontal+45",
+        handle.player_id
+    );
+    let old_yaw = f.session.role(dummy).unwrap().yaw;
+    assert_eq!(
+        f.run(&Sender::Console, &command, 1.1).unwrap(),
+        "Action requested on 1 dummy!"
+    );
+    let new_yaw = f.session.role(dummy).unwrap().yaw;
+    assert!(((new_yaw - old_yaw).rem_euclid(360.0) - 45.0).abs() < 0.001);
+    assert!(
+        f.session
+            .teleport(dummy, [0.0, 2.0, 0.0], &mut f.server, 1.1)
+    );
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &[], 1.1);
+    let walk = format!("dummy action {} Motor Walk_forward_0.5m", handle.player_id);
+    assert_eq!(
+        f.run(&Sender::Console, &walk, 1.11).unwrap(),
+        "Action requested on 1 dummy!"
+    );
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &[], 1.12);
+    let position = f.session.role(dummy).unwrap().position;
+    assert!(position[0].hypot(position[2]) > 0.1, "{position:?}");
+    let bad = format!("dummy action {} MouseLook Unknown", handle.player_id);
+    assert_eq!(
+        f.run(&Sender::Console, &bad, 1.2).unwrap(),
+        "Action requested on 0 dummies!"
+    );
+    let jump = format!("dummy action {} FpcJumpController Jump", handle.player_id);
+    assert_eq!(
+        f.run(&Sender::Console, &jump, 1.3).unwrap(),
+        "Action requested on 1 dummy!"
+    );
+    assert!(!f.session.fpc_state(dummy).unwrap().grounded);
+}
+
+#[test]
+fn dummy_item_actions_equip_holster_and_drop_every_matching_item() {
+    use sl_game::inventory::{Inventories, ItemData, item};
+
+    let Some(mut f) = fixture() else { return };
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let items_path = root.join("world/items.json");
+    if !items_path.exists() {
+        eprintln!("skipped: extracted items.json missing");
+        return;
+    }
+    let identities_path = root.join("world/identities.json");
+    let schema_path = root.join("schema/schema.json");
+    let templates = sl_proto::Templates::load(&f.schema, &identities_path).unwrap();
+    let database = sl_world::ItemDatabase::load(&items_path, &schema_path).unwrap();
+    let items = ItemData::parse(&std::fs::read_to_string(&items_path).unwrap()).unwrap();
+    f.session.set_inventories(Inventories::new(items));
+    for (&id, entry) in &database.available(0) {
+        if let Some(template) = entry
+            .pickup
+            .as_ref()
+            .and_then(|p| p.asset_id)
+            .and_then(|asset| templates.prefabs.get(&asset))
+        {
+            f.session
+                .add_pickup_template(id, template.clone(), Some(entry.weight.kg()));
+        }
+    }
+    f.run(&Sender::Console, "dummy spawn InventoryBot", 1.0)
+        .unwrap();
+    let dummy = f.players.dummies()[0];
+    let player_id = f.players.get(dummy).unwrap().player_id;
+    f.set_role(dummy, role::CLASS_D);
+    for _ in 0..2 {
+        let reply = f
+            .run(
+                &Sender::Console,
+                &format!("give {player_id} {}", item::MEDKIT),
+                1.0,
+            )
+            .unwrap();
+        assert!(!reply.contains("Failed"), "{reply}");
+    }
+    let medkits: Vec<_> = f
+        .session
+        .inventory_items(dummy)
+        .into_iter()
+        .filter_map(|(serial, kind)| (kind == item::MEDKIT).then_some(serial))
+        .collect();
+    assert_eq!(medkits.len(), 2);
+    let name = f
+        .schema
+        .enum_name("ItemType", i64::from(item::MEDKIT))
+        .unwrap()
+        .to_owned();
+    let panel = f
+        .panel_request(admin::comms::id::DUMMY_ACTIONS, "")
+        .unwrap();
+    assert!(
+        panel.contains(&format!("___{name} (#{}),Equip,Drop,", medkits[0])),
+        "{panel}"
+    );
+    let group = format!("{name}_(#{})", medkits[0]);
+    let equip = format!("dummy action {player_id} {group} Equip");
+    assert_eq!(
+        f.run(&Sender::Console, &equip, 1.1).unwrap(),
+        "Action requested on 1 dummy!"
+    );
+    assert_eq!(f.session.inventory_current(dummy), medkits[0]);
+    let panel = f
+        .panel_request(admin::comms::id::DUMMY_ACTIONS, "")
+        .unwrap();
+    assert!(
+        panel.contains(&format!("___{name} (#{}),Holster,Drop,", medkits[0])),
+        "{panel}"
+    );
+    assert!(
+        panel.contains("UsableItem->Start,UsableItem->Cancel,"),
+        "{panel}"
+    );
+    let use_item = format!("dummy action {player_id} {group} UsableItem->Start");
+    assert_eq!(
+        f.run(&Sender::Console, &use_item, 1.11).unwrap(),
+        "Action requested on 1 dummy!"
+    );
+    assert!(!f.session.inventories().unwrap().allow_holster(medkits[0]));
+    let cancel_use = format!("dummy action {player_id} {group} UsableItem->Cancel");
+    assert_eq!(
+        f.run(&Sender::Console, &cancel_use, 1.12).unwrap(),
+        "Action requested on 1 dummy!"
+    );
+    assert!(f.session.inventories().unwrap().allow_holster(medkits[0]));
+    let holster = format!("dummy action {player_id} {group} Holster");
+    assert_eq!(
+        f.run(&Sender::Console, &holster, 1.2).unwrap(),
+        "Action requested on 1 dummy!"
+    );
+    assert_eq!(f.session.inventory_current(dummy), 0);
+
+    let equip_any = format!("dummy action {player_id} {name}_(ANY) Equip");
+    assert_eq!(
+        f.run(&Sender::Console, &equip_any, 1.3).unwrap(),
+        "Action requested on 2 dummies!"
+    );
+    assert_eq!(f.session.inventory_current(dummy), medkits[1]);
+    let before = f.session.pickup_views(&f.world).len();
+    let drop_any = format!("dummy action {player_id} {name}_(ANY) Drop");
+    assert_eq!(
+        f.run(&Sender::Console, &drop_any, 1.4).unwrap(),
+        "Action requested on 2 dummies!"
+    );
+    assert!(
+        !f.session
+            .inventory_items(dummy)
+            .iter()
+            .any(|(_, kind)| *kind == item::MEDKIT)
+    );
+    assert_eq!(f.session.pickup_views(&f.world).len(), before + 2);
+}
+
+#[test]
+fn dummy_late_join_uses_shared_user_id_after_round_start() {
+    let Some(mut f) = fixture() else { return };
+    f.session.config.late_join_time = 100.0;
+    f.session.config.team_queue = "1".to_owned();
+    assert!(f.session.force_start(&mut f.world));
+    let ready: Vec<_> = f
+        .join_order
+        .iter()
+        .map(|&conn| (conn, format!("ID_{conn}")))
+        .collect();
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &ready, 1.0);
+    assert!(f.session.round_started());
+    f.run(&Sender::Console, "dummy spawn First", 2.0).unwrap();
+    let first = f.players.dummies()[0];
+    assert_eq!(f.session.role(first).unwrap().role, role::CLASS_D);
+    f.run(&Sender::Console, "dummy spawn Second", 3.0).unwrap();
+    let second = f.players.dummies()[1];
+    assert_eq!(f.session.role(second).unwrap().role, role::SPECTATOR);
+    f.run(&Sender::Console, "dummy destroy all", 4.0).unwrap();
+    f.run(&Sender::Console, "dummy spawn Third", 5.0).unwrap();
+    assert_eq!(
+        f.session.role(f.players.dummies()[0]).unwrap().role,
+        role::SPECTATOR
+    );
+}
+
+#[test]
+fn dummy_present_at_round_start_counts_as_previously_spawned() {
+    let Some(mut f) = fixture() else { return };
+    f.session.config.late_join_time = 100.0;
+    f.session.config.team_queue = "1".to_owned();
+    f.run(&Sender::Console, "dummy spawn Original", 0.5)
+        .unwrap();
+    let original = f.players.dummies()[0];
+    assert!(f.session.force_start(&mut f.world));
+    let ready = vec![(original, sl_game::auth::DUMMY_USER_ID.to_owned())];
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &ready, 1.0);
+    assert!(sl_game::roles::is_human(
+        f.session.role(original).unwrap().role
+    ));
+    f.run(&Sender::Console, "dummy spawn Late", 2.0).unwrap();
+    assert_eq!(
+        f.session.role(f.players.dummies()[1]).unwrap().role,
+        role::SPECTATOR
+    );
 }
 
 #[test]

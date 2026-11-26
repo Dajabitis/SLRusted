@@ -154,7 +154,7 @@ Permission names are `PlayerPermissions` flags (`sl_admin::permissions::perm`). 
 | 108 | ForceEquipCommand | forceequip | fequip, forceeq | GivingItems | RA | Ported |
 | 109 | GiveCommand | give | – | GivingItems | RA | Ported |
 | 110 | RemoveItemCommand | removeitem | – | GivingItems | RA | Ported |
-| 111 | DummiesCommand | dummies | dummy | FacilityManagement | RA | Blocked (needs `DummyNetworkConnection` player prefabs) |
+| 111 | DummiesCommand | dummies | dummy | FacilityManagement | RA | Partial (`spawn`/`destroy`/`follow` and selected movement and item actions; see [dummy audit](dummies-audit.md)) |
 | 112 | CloseDoorCommand | close | closedoor, c | FacilityManagement | RA | Ported; IgnoreRemoteAdmin filter added |
 | 113 | DestroyDoorCommand | destroy | destroydoor | FacilityManagement | RA | Ported; filter added |
 | 114 | DoorsListCommand | doorslist | doors, dl | FacilityManagement | RA | Ported |
@@ -229,8 +229,8 @@ Permission names are `PlayerPermissions` flags (`sl_admin::permissions::perm`). 
   each refreshes `ServerConfigSynchronizer` where the original does.
 - **Dummies** (`DummyUtils`): a dummy is a real player prefab on a `DummyNetworkConnection`
   (id from 65535 downwards, address 127.0.0.1, no transport). It gets the `Dummy` group
-  (pumpkin badge, no permissions, required kick power 255). `players` and the RA player list skip
-  dummies; the RA dummy-actions feed (`$9`) lists them. `follow` adds a `PlayerFollower`
+  (pumpkin badge, no permissions, required kick power 255). `players` skips dummies, while the
+  RA player list marks them with a dummy icon; the RA dummy-actions feed (`$9`) lists their actions. `follow` adds a `PlayerFollower`
   (max 20 m, min 1.75 m, speed 30). `action` runs a named module action on selected dummies.
 - **Scale** (`ScaleCommand`): no permission check in the original; sets
   `FpcScaleController.Scale`, broadcast as `SyncedScaleMessages.ScaleMessage` and replayed on join.
@@ -282,7 +282,7 @@ Still not ported, documented instead of faked:
 
 - `visualizecolliders` creates networked primitive toys for the current room's box colliders;
   it is not ported. `audiopooldebug` depends on the Unity audio pool.
-- `dummies` needs the `DummyNetworkConnection` player prefabs; `externallookup` asks the Central
+- Some dummy item actions and SCP ability actions are not yet ported; `externallookup` asks the Central
   Server; `stripdown` reflects over live Unity objects; `subscribe`/`unsubscribe` need the
   server-log live feed. All of these are listed as blocked/unsupported in the audit table rather
   than returning fake data. `friendlyfiredetector` is ported, but its optional webhook report

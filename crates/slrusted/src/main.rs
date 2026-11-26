@@ -2214,7 +2214,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 handler: admin::HandlerKind::RemoteAdmin,
                 info: &server_info,
                 session: &mut session,
-                players: &players,
+                players: &mut players,
                 world: &mut world,
                 server: &mut driver.mirror,
                 doors: &mut doors,
@@ -3107,9 +3107,11 @@ fn run() -> Result<(), Box<dyn Error>> {
                     ));
                     let idle_now = Instant::now();
                     if had_player
-                        && join_order.len() <= 1
-                        && let Some(transition) =
-                            idle.player_removed(join_order.len() + 1, idle_now)
+                        && join_order.len() + players.dummies().len() <= 1
+                        && let Some(transition) = idle.player_removed(
+                            join_order.len() + players.dummies().len() + 1,
+                            idle_now,
+                        )
                     {
                         log_idle_transition(transition);
                     } else if addresses.is_empty()
@@ -3126,7 +3128,23 @@ fn run() -> Result<(), Box<dyn Error>> {
         driver.poll_send(&mut SendFrame { world: &mut world })?;
         metrics.record(Probe::NetSend, phase_start.elapsed());
 
-        if let Some(transition) = idle.update(Instant::now(), join_order.len() + 1) {
+        if std::mem::take(&mut requests.dummy_hub_added)
+            && let Some(transition) = idle.player_added(Instant::now())
+        {
+            log_idle_transition(transition);
+        }
+        if std::mem::take(&mut requests.dummy_hub_removed)
+            && let Some(transition) = idle.player_removed(
+                join_order.len() + players.dummies().len() + 1,
+                Instant::now(),
+            )
+        {
+            log_idle_transition(transition);
+        }
+        if let Some(transition) = idle.update(
+            Instant::now(),
+            join_order.len() + players.dummies().len() + 1,
+        ) {
             log_idle_transition(transition);
         }
         let simulation_now = idle.simulation_time(Instant::now());
@@ -3300,7 +3318,8 @@ fn run() -> Result<(), Box<dyn Error>> {
                     session.sync_doors(changed);
                 }
                 if pass == 0 {
-                    let ready_clients: Vec<(ConnectionId, String)> = join_order
+                    let ready_clients: Vec<(ConnectionId, String)> = session
+                        .player_order()
                         .iter()
                         .filter_map(|c| match auth.user_id(*c) {
                             Some(u) => Some((*c, u.to_owned())),

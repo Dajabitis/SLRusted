@@ -1348,7 +1348,7 @@ fn give_card(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         Ok(o) => o,
         Err(e) => return (false, format!("{settings}: {e}")),
     };
-    let (players, world, server, now) = (ctx.players, &mut *ctx.world, &mut *ctx.server, ctx.now);
+    let (players, world, server, now) = (&*ctx.players, &mut *ctx.world, &mut *ctx.server, ctx.now);
     let Some(inv) = ctx.session.inventories_mut() else {
         return (false, "Inventories are not loaded.".to_owned());
     };

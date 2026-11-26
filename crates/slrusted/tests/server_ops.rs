@@ -720,6 +720,17 @@ fn query_server_executes_commands_with_permissions() {
     let reply = client.wait_reply("FORCECLASS#").unwrap();
     assert!(reply.contains("Done!"), "{reply}");
 
+    // Dummy commands execute in the running server without creating a transport peer.
+    client.send_command("/dummy spawn QueryBot").unwrap();
+    client.wait_reply("A dummy has been spawned.").unwrap();
+    client.send_command("players").unwrap();
+    let reply = client.wait_reply("List of players").unwrap();
+    assert!(!reply.contains("QueryBot"), "{reply}");
+    client.send_command("/dummy destroy all").unwrap();
+    client
+        .wait_reply("All dummies have been destroyed.")
+        .unwrap();
+
     // config value reads the game file but refuses the query password.
     client.send_command("/config value enable_query").unwrap();
     let reply = client.wait_reply("CONFIG#").unwrap();

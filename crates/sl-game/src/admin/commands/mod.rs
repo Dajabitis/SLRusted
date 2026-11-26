@@ -6,6 +6,7 @@
 //! handlers register them in the order the game's `LoadGeneratedCommands` does. Classes that
 //! are not ported are simply absent.
 
+pub mod dummies;
 pub mod facility;
 pub mod gameplay;
 pub mod players;
@@ -242,6 +243,7 @@ pub(super) fn affected(n: usize) -> String {
 pub fn all() -> Vec<Entry> {
     let mut out = Vec::new();
     out.extend(shared::commands());
+    out.extend(dummies::commands());
     out.extend(players::commands());
     out.extend(gameplay::commands());
     out.extend(facility::commands());

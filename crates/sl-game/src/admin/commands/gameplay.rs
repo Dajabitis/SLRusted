@@ -1486,7 +1486,7 @@ fn heal(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         .unwrap_or(1.0);
     let mut names = Vec::new();
     for target in t.players {
-        let (players, server, now) = (ctx.players, &mut *ctx.server, ctx.now);
+        let (players, server, now) = (&*ctx.players, &mut *ctx.server, ctx.now);
         if amount > 0 {
             ctx.session.add_health(
                 target,

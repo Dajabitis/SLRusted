@@ -82,9 +82,8 @@ pub fn process(ctx: &Ctx, args: &[&str], start: usize, keep_empty: bool) -> Targ
             }
             let name = value[1..].replace(['"', '.'], "");
             let found: Vec<ConnectionId> = ctx
-                .join_order
-                .iter()
-                .copied()
+                .target_connections()
+                .into_iter()
                 .filter(|c| ctx.player_nickname(*c) == name)
                 .collect();
             if let [only] = found[..]
@@ -111,7 +110,7 @@ pub fn process(ctx: &Ctx, args: &[&str], start: usize, keep_empty: bool) -> Targ
             }
         } else if c.is_alphabetic() {
             for part in first.split('.') {
-                for &conn in ctx.join_order {
+                for conn in ctx.target_connections() {
                     if ctx.player_nickname(conn) == part && !players.contains(&conn) {
                         players.push(conn);
                     }

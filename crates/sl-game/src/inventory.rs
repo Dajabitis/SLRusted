@@ -986,6 +986,23 @@ impl Inventories {
             && self.jailbirds.allow_holster(serial)
     }
 
+    /// The item's `AllowEquip` as represented by the implemented inventory states.
+    pub(crate) fn dummy_can_equip(&self, serial: u16, item_type: i32) -> bool {
+        !self.is_armor(item_type)
+            && !self.is_ammo(item_type)
+            && !self.blocked_equips.contains(&serial)
+    }
+
+    /// Whether the existing pickup path can release this item in its current state.
+    pub(crate) fn dummy_can_drop(&self, serial: u16, item_type: i32) -> bool {
+        let Some(category) = self.data.categories.get(&item_type).copied() else {
+            return false;
+        };
+        !self.use_locks.contains_key(&serial)
+            && self.allow_holster(serial)
+            && (category == category::ARMOR || self.is_supported_slot_item(item_type, category))
+    }
+
     pub fn on_before_drop(&self, serial: u16, item_type: i32) -> DropAction {
         if self.firearms.is_firearm(item_type) {
             return self.firearms.on_before_drop(serial);

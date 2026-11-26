@@ -187,6 +187,7 @@ pub mod cola;
 mod deadman;
 mod decontamination;
 mod disarming;
+mod dummies;
 mod facility;
 mod firearms;
 mod flyby;
@@ -342,6 +343,10 @@ pub struct Session {
     previous_wave: HashMap<ConnectionId, Wave>,
     scp_damage_steps: HashMap<ConnectionId, i32>,
     pub(crate) roles: HashMap<ConnectionId, PlayerRole>,
+    /// `PlayerFollower` components on dummy players.
+    dummy_followers: HashMap<ConnectionId, ConnectionId>,
+    /// `RoleAssigner.AlreadySpawnedPlayers` contains the shared `ID_Dummy` for this round.
+    dummy_spawned_this_round: bool,
     role_started_at: HashMap<ConnectionId, f64>,
     /// `ReferenceHub.AllHubs` order: the host, then players in join order.
     pub(crate) order: Vec<ConnectionId>,
@@ -645,6 +650,8 @@ impl Session {
             previous_wave: HashMap::new(),
             scp_damage_steps: HashMap::new(),
             roles,
+            dummy_followers: HashMap::new(),
+            dummy_spawned_this_round: false,
             role_started_at: HashMap::new(),
             order: vec![HOST_CONNECTION],
             pending_pack: Vec::new(),
@@ -1605,6 +1612,11 @@ impl Session {
         self.order.push(conn);
         self.pending_pack.push(conn);
         self.pending_firearm_sync.push(conn);
+    }
+
+    /// `ReferenceHub.AllHubs` in insertion order, excluding the dedicated host.
+    pub fn player_order(&self) -> &[ConnectionId] {
+        &self.order[1..]
     }
 
     /// Caches the player's ids for the SCP-079 reward hooks (the session does not own the
@@ -3330,6 +3342,8 @@ impl Session {
     }
 
     pub fn on_disconnected(&mut self, conn: ConnectionId, net_id: Option<u32>) {
+        self.dummy_followers
+            .retain(|dummy, target| *dummy != conn && *target != conn);
         self.facility.forget(conn);
         // `ReferenceHub.OnPlayerRemoved` of the hidden set and the obfuscation permission.
         self.spectating.forget_hidden(conn);
@@ -3509,8 +3523,11 @@ impl Session {
             return None;
         }
         let started = self.started_at?;
+        let duplicate_dummy =
+            players.is_dummy(conn) && std::mem::replace(&mut self.dummy_spawned_this_round, true);
         // Late joiners within late_join_time get the next human role; nobody does by default.
-        let r = if self.summary.as_ref().is_none_or(|s| s.end.playing())
+        let r = if !duplicate_dummy
+            && self.summary.as_ref().is_none_or(|s| s.end.playing())
             && now - started <= self.config.late_join_time
         {
             role::CLASS_D
@@ -4165,6 +4182,7 @@ impl Session {
             self.sync_door_physics(world, doors);
         }
         let dt = self.last_update.map_or(0.0, |t| (now - t).max(0.0)) as f32;
+        self.update_dummy_followers(server, dt, now);
         self.update_movement(players, world, server, dt, now);
         self.update_hitbox_motion(now);
         // SCP-3114's subroutines run every frame (the strangle damage is per-frame).
@@ -4321,6 +4339,10 @@ impl Session {
             self.record_round_spawn(conn);
             logs.push(format!("connection {conn} spawned as role {r}"));
         }
+        self.dummy_spawned_this_round = players
+            .dummies()
+            .iter()
+            .any(|conn| self.roles.get(conn).is_some_and(PlayerRole::is_alive));
         logs
     }
 

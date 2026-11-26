@@ -16,7 +16,7 @@ side effects, message formats and per-interface acceptance still require a compl
 | `audiopooldebug` (`audiopoolingdebug`) | Registered in RA, server and client handlers; invokes Unity audio-pool diagnostics in the process executing it. | Not implemented on the Rust server; there is no Unity audio pool. Client-only execution and server responses still need acceptance checks. |
 | `externallookup` | Uses the real Central Server. | Not implemented; additional Central Server calls require the agreement described in [the Central Server audit](central-server-gaps.md). |
 | `stripdown` | Inspects live Unity objects and components. | Not implemented; no equivalent Unity runtime exists here. |
-| `dummies` | Uses real networked player entities and a dummy connection. | Not implemented; no stand-in is advertised as compatible. |
+| `dummies` | Uses real networked player entities and a dummy connection. | `spawn`, `destroy`, `follow` and a subset of `action` use the player prefab, distinct virtual connections and `ID_Dummy`; the action panel exposes the supported movement and item actions. Item-specific and SCP ability actions remain incomplete. See [the dummy audit](dummies-audit.md). |
 | `wave` | Its children are `debug` (`get`, `gt`, `g`), `forcepause` (`pauseforce`), `list` (`lst`, `ls`, `l`), `set` (`st`, `s`) and `spawn` (`sp`, `fs`, `force`). Each checks `RespawnEvents`. | `list`, `forcepause` and `spawn` are registered. `forcepause` changes and synchronizes the timer; `set`, `debug` and immediate force spawn remain unimplemented. |
 | Facility commands | Parent and nested commands depend on game state and permissions. | Existing handlers need a complete original-code and integration review. |
 

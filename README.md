@@ -498,7 +498,7 @@ Remote Admin commands: `ban`, `offlineban` (`oban`), `unban`, `mute`, `unmute`, 
 `removeitem`, `pocketdimension` (`pd`), `broadcast`, `playerbroadcast`, `clearbroadcasts`,
 `open`, `close`, `lock`, `unlock`, `doorslist`, `doortp`, `spawntoy`, `destroytoy`,
 `sssimplementationexample` (`sssexample`),
-`addcandy` (`candy`, `trickortreat`),
+`addcandy` (`candy`, `trickortreat`), `dummies` (`spawn`, `destroy`, `follow`, partial `action`),
 `wave list`, `wave forcepause` (`pauseforce`), `wave spawn`, `help`, `players`, `perm`, `hidetag`, `showtag`, `globaltag`, `nextround`,
 `restartnextround`, `stopnextround` (with a redirect port), `softrestart`, `quit`, `uptime`,
 `tps`, `buildinfo`, `config reload`, `srvcfg`, `contact`, `echo`, `noop`, `hello`,
@@ -507,6 +507,14 @@ console only: `seed`, `itemlist`, `rolelist`, `idle`, `args`, `roundrestart`, `g
 SLRusted's `tp <player id> <x> <y> <z>` and `decontime <offset seconds>` (the LCZ countdown offset).
 Game console (`.` in the client): `help`, `groups`, `hidetag`, `showtag`, `globaltag`,
 `srvcfg`, `contact`, `overwatch`.
+
+`dummies spawn [nickname]` creates a networked player dummy; use its player ID from Remote
+Admin with `forcerole <id> Scientist`, `dummies follow <id>` or `dummies destroy <id>`.
+`dummies destroy all` removes every dummy. Follow requires an in-game administrator; all four
+subcommands require Facility Management. The Remote Admin action panel and `dummies action`
+support movement, look, jump, item equip/holster/drop, and starting or cancelling supported
+usable items. Item and SCP ability actions are still incomplete. Manual testing with the official
+client is pending; see [the dummy audit](docs/dummies-audit.md) for details.
 
 `spawntoy list` lists the available toys. Use `spawntoy <type> [args]` in the Remote Admin
 panel to place one and `destroytoy <netId>` to remove it. Both commands require Facility
@@ -546,7 +554,7 @@ explosion-after-disconnection report and the kill/kick/ban actions). Spawn prote
 port: `spawn_protect_*` in the game config, the effect granted on a role change, and damage
 cancelled in `deal_damage` (with `prevent_all` and the protected shooter rule).
 
-Not yet: dummies, `visualizecolliders` (the original creates networked primitive toys for room
+Not yet: the remaining dummy item and SCP actions, `visualizecolliders` (the original creates networked primitive toys for room
 box colliders), `audiopooldebug` (Unity audio-pool diagnostics), `externallookup` (Central Server),
 `stripdown` (reflection over live Unity objects), the `subscribe`/`unsubscribe` commands,
 immediate forced wave spawns and the `wave set/debug` subcommands, global

@@ -67,6 +67,10 @@ pub struct Requests {
     pub query_disconnect: Option<sl_console::QueryClientId>,
     /// `TranslationReader.Refresh` (`reloadtranslations`).
     pub reload_translations: bool,
+    /// `ReferenceHub.OnPlayerAdded` for dummy hubs wakes `IdleMode`.
+    pub dummy_hub_added: bool,
+    /// `ReferenceHub.OnPlayerRemoved` for dummy hubs can enter `IdleMode`.
+    pub dummy_hub_removed: bool,
 }
 
 /// Which `CommandHandler` runs the command (`HelpCommand` and `RefreshCommandsCommand` take
@@ -215,7 +219,7 @@ pub struct Ctx<'a> {
     pub handler: HandlerKind,
     pub info: &'a ServerInfo,
     pub session: &'a mut Session,
-    pub players: &'a Players,
+    pub players: &'a mut Players,
     pub world: &'a mut World,
     pub server: &'a mut MirrorServer,
     pub doors: &'a mut Doors,
@@ -404,10 +408,19 @@ impl Ctx<'_> {
 
     /// `ReferenceHub.TryGetHub(playerId)` among connected players.
     pub fn by_player_id(&self, id: i32) -> Option<ConnectionId> {
-        self.join_order
+        self.target_connections()
+            .into_iter()
+            .find(|c| self.player_id(*c) == Some(id))
+    }
+
+    /// `ReferenceHub.AllHubs` targets other than the dedicated-server host.
+    pub fn target_connections(&self) -> Vec<ConnectionId> {
+        self.session
+            .player_order()
             .iter()
             .copied()
-            .find(|c| self.player_id(*c) == Some(id))
+            .filter(|conn| self.players.get(*conn).is_some())
+            .collect()
     }
 
     /// `ServerLogs.AddLog`.
