@@ -36,7 +36,14 @@ fn inspect_effects(inventories: &mut Inventories) -> Vec<(u16, i32, Vec<u8>)> {
 #[test]
 fn keycard_inspection_tracks_selection_transfer_and_late_join() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
-    if !root.join("world/items.json").exists() || !root.join("schema/schema.json").exists() {
+    if [
+        "world/items.json",
+        "world/identities.json",
+        "schema/schema.json",
+    ]
+    .iter()
+    .any(|path| !root.join(path).exists())
+    {
         return;
     }
     let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());
@@ -196,7 +203,14 @@ fn keycard_inspection_tracks_selection_transfer_and_late_join() {
 #[test]
 fn firearm_inspection_starts_finishes_repeats_and_holsters() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
-    if !root.join("world/items.json").exists() || !root.join("schema/schema.json").exists() {
+    if [
+        "world/items.json",
+        "world/identities.json",
+        "schema/schema.json",
+    ]
+    .iter()
+    .any(|path| !root.join(path).exists())
+    {
         return;
     }
     let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());

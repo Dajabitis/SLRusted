@@ -2266,11 +2266,13 @@ impl Inventories {
                     // The original echoes the request, but its template ignores inspect for
                     // this prefab (for example the Surface Access Pass).
                     true
-                } else if self.card_inspections.contains_key(&serial) {
-                    false
-                } else {
-                    self.card_inspections.insert(serial, (item_type, now));
+                } else if let std::collections::hash_map::Entry::Vacant(entry) =
+                    self.card_inspections.entry(serial)
+                {
+                    entry.insert((item_type, now));
                     true
+                } else {
+                    false
                 }
             } else {
                 self.card_inspections.remove(&serial);
