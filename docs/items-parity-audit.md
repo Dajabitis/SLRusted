@@ -36,17 +36,17 @@ acceptance: every client-visible behaviour still needs a graphical client pass, 
 | 16 | `MicroHID` | Micro HID | PARTIAL | microhid.rs, tests/microhid.rs | Movement/stamina modifiers ported; charge and fire modes pending. | CLIENT_QA_REQUIRED |
 | 17 | `Scp500` | SCP-500 | IMPLEMENTED | tests/medicines.rs |  | CLIENT_QA_REQUIRED |
 | 18 | `Scp207` | SCP-207 | IMPLEMENTED | tests/cola.rs, scp1853.rs |  | CLIENT_QA_REQUIRED |
-| 19 | `Ammo12ga` | 12 gauge ammo | IMPLEMENTED | tests/ammo_armor.rs, tests/reserve_ammo.rs |  | CLIENT_QA_REQUIRED |
+| 19 | `Ammo12ga` | 12 gauge ammo | IMPLEMENTED | tests/ammo_armor.rs, tests/ammo_drops.rs, tests/reserve_ammo.rs | Drop splits at the prefab's `MaxAmmo` (28) and uses its 14-round `SavedAmmo` weight. | CLIENT_QA_REQUIRED |
 | 20 | `GunE11SR` | E-11-SR | IMPLEMENTED | tests/firearms.rs |  | CLIENT_QA_REQUIRED |
 | 21 | `GunCrossvec` | Crossvec | IMPLEMENTED | tests/firearms.rs |  | CLIENT_QA_REQUIRED |
-| 22 | `Ammo556x45mm` | 5.56 ammo | IMPLEMENTED | tests/ammo_armor.rs |  | CLIENT_QA_REQUIRED |
+| 22 | `Ammo556x45mm` | 5.56 ammo | IMPLEMENTED | tests/ammo_armor.rs, tests/ammo_drops.rs | Drop splits at 80; half-stack minimum 20. | CLIENT_QA_REQUIRED |
 | 23 | `GunFSP9` | FSP-9 | IMPLEMENTED | tests/firearms.rs |  | CLIENT_QA_REQUIRED |
 | 24 | `GunLogicer` | Logicer | IMPLEMENTED | tests/firearms.rs |  | CLIENT_QA_REQUIRED |
 | 25 | `GrenadeHE` | HE grenade | IMPLEMENTED | tests/grenades.rs, grenade_chain.rs |  | CLIENT_QA_REQUIRED |
 | 26 | `GrenadeFlash` | Flashbang | IMPLEMENTED | tests/grenades.rs |  | CLIENT_QA_REQUIRED |
-| 27 | `Ammo44cal` | .44 ammo | IMPLEMENTED | tests/ammo_armor.rs |  | CLIENT_QA_REQUIRED |
-| 28 | `Ammo762x39mm` | 7.62 ammo | IMPLEMENTED | tests/ammo_armor.rs |  | CLIENT_QA_REQUIRED |
-| 29 | `Ammo9x19mm` | 9 mm ammo | IMPLEMENTED | tests/ammo_armor.rs, tests/reserve_ammo.rs |  | CLIENT_QA_REQUIRED |
+| 27 | `Ammo44cal` | .44 ammo | IMPLEMENTED | tests/ammo_armor.rs, tests/ammo_drops.rs | Drop splits at 24; half-stack minimum 3. | CLIENT_QA_REQUIRED |
+| 28 | `Ammo762x39mm` | 7.62 ammo | IMPLEMENTED | tests/ammo_armor.rs, tests/ammo_drops.rs | Drop splits at 60; half-stack minimum 15. | CLIENT_QA_REQUIRED |
+| 29 | `Ammo9x19mm` | 9 mm ammo | IMPLEMENTED | tests/ammo_armor.rs, tests/ammo_drops.rs, tests/reserve_ammo.rs | Drop splits at 75; half-stack minimum 7; pickups carry serial 0. | CLIENT_QA_REQUIRED |
 | 30 | `GunCOM18` | COM-18 | IMPLEMENTED | tests/firearms.rs, tests/reflex_sight.rs |  | CLIENT_QA_REQUIRED |
 | 31 | `Scp018` | SCP-018 | IMPLEMENTED | tests/scp_throwables.rs, special_items.rs |  | CLIENT_QA_REQUIRED |
 | 32 | `Scp268` | SCP-268 | IMPLEMENTED | tests/scp268.rs |  | CLIENT_QA_REQUIRED |
@@ -95,7 +95,7 @@ acceptance: every client-visible behaviour still needs a graphical client pass, 
 | Spawn (`give`, loadout, map pickup, SCP-914, gifts) | IMPLEMENTED | `inventory.rs`, `tests/inventory.rs`, `tests/scp914/` |
 | Pickup/search reservation, distance and role checks | IMPLEMENTED | `searches.rs`, `tests/searches.rs` |
 | Item serialization (detail payloads, custom cards) | IMPLEMENTED | `keycards.rs`, `tests/keycard_nametag.rs` |
-| Inventory capacity, transfers, partial ammo pickups | IMPLEMENTED | `tests/ammo_armor.rs`, `tests/inventory.rs` |
+| Inventory capacity, transfers, partial ammo pickups | IMPLEMENTED | `tests/ammo_armor.rs`, `tests/ammo_drops.rs`, `tests/inventory.rs` |
 | Use timers, cancellation and consumption | IMPLEMENTED | `tests/medicines.rs`, `tests/special_items.rs` |
 | Owner data (card owner/role, reticles, flashlight, radio, jailbird wear) | IMPLEMENTED | `inventory.rs`, `firearms/attachments.rs`, `jailbird.rs` |
 | Transfer, drop and death | IMPLEMENTED | `tests/inventory.rs`, `tests/item_states.rs` |
@@ -104,6 +104,37 @@ acceptance: every client-visible behaviour still needs a graphical client pass, 
 | Server restart / round restart | IMPLEMENTED | `tests/round_lifecycle.rs` |
 | Effect cleanup | IMPLEMENTED | `effects.rs`, `tests/cola.rs` |
 | Wire sync (Autosync RPCs, AttachmentCode, reserve ammo, spectator HUD) | IMPLEMENTED | `firearms/`, `tests/firearms.rs`, `tests/flashlight.rs`, `tests/reflex_sight.rs`, `tests/reserve_ammo.rs` |
+| Reserve ammo lifecycle (set/add/clamp, drop minimum and split, death/disarm, capacity overflow, spectator HUD) | IMPLEMENTED | `inventory.rs`, `pickups.rs`, `tests/ammo_armor.rs`, `tests/ammo_drops.rs`, `tests/reserve_ammo.rs` |
+
+## Ammunition lifecycle audit
+
+Sources: `InventoryExtensions.ServerSetAmmo/ServerAddAmmo/ServerDropAmmo/ServerDropEverything`,
+`Inventory.CmdDropAmmo`, `AmmoSearchCompletor`, `ReserveAmmoSync`, `AmmoPickup`,
+`InventoryLimits`, `BodyArmorUtils` and the five `AmmoPickup` prefab fields in `items.json`.
+`tests/ammo_drops.rs` covers the cases that previously diverged.
+
+| Scenario | Official server | SLRusted | Evidence |
+|---|---|---|---|
+| `CmdDropAmmo` wire input | `byte ammoType`, `ushort amount`, no extra payload | Reads both with `NetworkReader` and rejects trailing bytes | `inventory.rs::CMD_DROP_AMMO`, `session.rs::on_drop_ammo` |
+| Small manual drop | `checkMinimals: true` raises `amount` to `floor(PickupDropModel.SavedAmmo / 2)` when the reserve is larger | Same, from `data/world/items.json` (7 / 3 / 20 / 15 / 7) | `tests/ammo_drops.rs::command_drop_applies_check_minimals_and_clamps_to_the_reserve` |
+| Amount above reserve | Clamped to the reserve, not rejected | Clamped; a stale client HUD still drops what the player has | same test |
+| Pickup stack size | `while (amount > 0)` spawns `min(amount, AmmoPickup.MaxAmmo)` per pickup | Same; `MaxAmmo` is extracted from `_maxDisplayedValue` (75 / 80 / 24 / 60 / 28) | `tests/ammo_drops.rs::dropped_ammo_is_split_at_the_pickup_max_and_weighs_the_prefab_default` |
+| Pickup weight | `AmmoItem.Weight = 0.25 + PickupDropModel.SavedAmmo * 0.01` | Uses the prefab value, not the dropped count | same test |
+| Pickup serial | `PickupSyncInfo(ammoType, weight, 0)` for every dropped stack | Spawns with serial 0 | same test |
+| Reserve after drop | `ReserveAmmo[type] = value - min(amount, value)` and `SendAmmoNextFrame` | `remove_ammo` sends `TargetRefreshAmmo` with the new arrays | `inventory.rs::remove_ammo/send` |
+| Zero reserve entry | Kept in `ReserveAmmo` with value 0 | Removed from the Rust vector; the client's `TargetRefreshAmmo` clears and rebuilds its dictionary, so this is not observable | `inventory.rs::add_ammo`, `Inventory.UserCode_TargetRefreshAmmo` |
+| Death / disarm / strip | `ServerDropEverything` calls `ServerDropAmmo(type, ushort.MaxValue)` with `checkMinimals: false` | `drop_ammo_all` does the same; one pickup per `MaxAmmo` | `tests/ammo_drops.rs::whole_inventory_drop_does_not_raise_small_stacks` |
+| Armor capacity shrink | `BodyArmorUtils` drops only the excess with `checkMinimals: false` | `take_capacity_overflow` feeds `drop_ammo_all` with the exact excess | `tests/ammo_armor.rs` |
+| Search start with a full reserve | `AmmoSearchCompletor.ValidateAny` rejects at `CurrentAmmo >= MaxAmmo` | `can_collect` rejects ammo at the same limit | `inventory.rs::can_collect` |
+| Partial pickup | `min(current + SavedAmmo, limit) - current`; unsampled rounds stay on the ground | Same; the remaining `SavedAmmo` SyncVar is rewritten and the pickup stays on the floor unreserved | `tests/ammo_armor.rs` |
+| Empty pickup | `SavedAmmo == 0` is destroyed even though it gives no rounds | Destroyed on completion instead of leaving a floor pickup | `tests/ammo_drops.rs::an_empty_ammo_pickup_is_destroyed_on_collection` |
+| `ServerSetAmmo` | Clamps to `[0, 65535]` | `add_ammo` clamps to the same range | `inventory.rs::add_ammo` |
+| Spectator HUD delta | `(sbyte type, byte min(reserve, 255), RecyclablePlayerId)`, one cached `LastSent` per owner | Same format; cached per `(owner, type, amount)`; spectators only | `tests/reserve_ammo.rs`, `session/firearms.rs` |
+| New spectator / disconnect | `SendAllToNewSpectator` on a non-alive role; `OnPlayerRemoved` clears `LastSent` | Snapshot on role change; cache cleared on disconnect | `session.rs::set_role/on_disconnected` |
+
+Known differences left open: the native `MaxAmmoAlreadyReached` / `MaxAmmoReached` hints are not
+sent (the hint subsystem is not ported), and LabApi's `OnDroppingAmmo` / `OnDroppedAmmo` events
+have no plugin host yet. Neither changes the amount or the wire state.
 
 ## Open gaps
 

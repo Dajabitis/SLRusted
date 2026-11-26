@@ -156,7 +156,9 @@ module IDs, magazine and chamber state, animation and ADS state, and last-shot t
 is a server-generated sequence per weapon instance, not a field from the client protocol. The
 diagnostic is disabled by default and does not record authentication data or shot positions.
 See [the shot rejection audit](docs/firearm-shot-audit.md) for the confirmed fixes and remaining
-client and protocol checks.
+client and protocol checks. The per-`ItemType` status and the ammunition lifecycle are in
+[the item parity audit](docs/items-parity-audit.md); the Revolver and Logicer findings are in
+[their own audit](docs/revolver-logicer-audit.md).
 Firearms are now split into archetypes (Automatic, Revolver, Shotgun, Particle Disruptor and
 SCP-127) over the shared attachment, inaccuracy and audio-penalty modules, with templates and
 state read from the extracted item data; a weapon's weight is its template `BaseWeight` plus the
@@ -260,8 +262,11 @@ the pickup for one player, waits for the search timer, preserves its serial, and
 for all observers. Abort, walking away, role changes and disconnects release the reservation.
 Searches use armor-adjusted category limits and server-time durations without latency
 compensation. All five ammo types support partial collection and dropping: any remaining rounds
-stay in the original pickup. Armor collection replaces the old vest, synchronizes its wearable
-appearance and drops inventory/ammo exceeding the new capacity instead of deleting the excess.
+stay in the original pickup. A manual drop raises a small stack to half the prefab's `SavedAmmo`,
+splits it at `MaxAmmo` and spawns pickups with the prefab's weight and serial 0; death, disarm and
+capacity drops send the exact reserve without that minimum. An empty ammo pickup is destroyed
+once its search ends. Armor collection replaces the old vest, synchronizes its wearable appearance and drops
+inventory/ammo exceeding the new capacity instead of deleting the excess.
 Medkits heal 65 HP; painkillers and SCP-500 use the extracted regeneration curves (SCP-500 also
 heals 100 HP immediately). Consumable activation, cancellation and removal are timed by the server;
 healing is capped at the role's maximum health. Adrenaline restores stamina, adds 40 AHP and

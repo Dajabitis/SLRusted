@@ -144,13 +144,6 @@ does. `shotgun::State::ads_blocking` now reports exactly that.
 
 ## Remaining gaps (follow-ups, not regressions)
 
-- Animation-event audio: clips call `PlayQuiet`/`PlayNormal` through animation events
-  (reload ratchets, spin clicks) on the server animator; SLRusted does not emit them,
-  so other players miss those nearby sounds. `AudioTemplate.by_path` already resolves
-  the clip indices; the animator `Op` set needs an audio variant.
-- Shotgun ADS: `PumpActionModule` is busy through the pump cycle, but
-  `LinearAdsModule.AllowAds` does not consult `AnyModuleBusy` — SLRusted still blocks
-  ADS while pumping (same family as fixed cause 4, left for the shotgun pass).
 - The `RpcFire`-before-`ServerCycleAction` ordering on the wire (cosmetic; the client
   applies both in the same frame).
 
