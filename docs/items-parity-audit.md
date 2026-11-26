@@ -77,7 +77,7 @@ acceptance: every client-visible behaviour still needs a graphical client pass, 
 | 57 | `Coal` | Coal | PARTIAL | tests/flyby.rs | Same seasonal projectile leftovers. | CLIENT_QA_REQUIRED |
 | 58 | `Scp2536_2` | SCP-2536 special coal | PARTIAL | scp2536.rs, tests/flyby.rs | Same seasonal projectile leftovers. | CLIENT_QA_REQUIRED |
 | 59 | `TapePlayer` | Tape player | IMPLEMENTED | tests/scp1507.rs |  | CLIENT_QA_REQUIRED |
-| 60 | `DebugRagdollMover` | Debug ragdoll mover | MISSING | - | Debug-only prefab; never spawned by the stock server. | - |
+| 60 | `DebugRagdollMover` | Debug ragdoll mover | IMPLEMENTED | inventory.rs::on_before_drop, tests/debug_ragdoll_mover.rs | Client-only `RagdollMover`: no server effects; RA `give 60` is accepted, and `ServerDropItem`/`ServerDropEverything` destroy it without a pickup. Stock gameplay never spawns it. | CLIENT_QA_REQUIRED |
 | 61 | `SurfaceAccessPass` | Surface Access Pass | IMPLEMENTED | keycards.rs | Keycard without a nametag detail. | CLIENT_QA_REQUIRED |
 | 62 | `GunSCP127` | SCP-127 | IMPLEMENTED | scp127.rs, tests/scp127.rs |  | CLIENT_QA_REQUIRED |
 | 63 | `KeycardCustomTaskForce` | Custom Task Force keycard | IMPLEMENTED | keycards.rs, tests/keycard_nametag.rs | `_customNametag` writes the holder. | CLIENT_QA_REQUIRED |

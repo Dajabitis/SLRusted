@@ -102,6 +102,7 @@ pub mod item {
     pub const COAL: i32 = 57;
     pub const SPECIAL_COAL: i32 = 58;
     pub const SCP1507_TAPE: i32 = 59;
+    pub const DEBUG_RAGDOLL_MOVER: i32 = 60;
     pub const SURFACE_ACCESS_PASS: i32 = 61;
     pub const GUN_SCP127: i32 = 62;
     pub const KEYCARD_CUSTOM_TASK_FORCE: i32 = 63;
@@ -1011,6 +1012,11 @@ impl Inventories {
         }
         if item_type == item::JAILBIRD {
             return self.jailbirds.on_before_drop(serial);
+        }
+        // `RagdollMover.ServerDropItem`: `ServerRemoveItem(ItemSerial, null); return null;`.
+        // The client-only debug tool is consumed even on `ServerDropEverything`.
+        if item_type == item::DEBUG_RAGDOLL_MOVER {
+            return DropAction::Destroy;
         }
         DropAction::SpawnPickup
     }

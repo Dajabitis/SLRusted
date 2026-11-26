@@ -20,6 +20,7 @@ tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py <SCPS
 | Radio | Enable/range, idle and transmit battery drain, voice relay, transmitter position, state across owner changes, ground visuals and late-join snapshot. |
 | Flashlight, lantern | Authorized held-item toggle and late-join synchronization. |
 | Coin | Server-generated flip result and cooldown. |
+| Debug ragdoll mover | Client-only `RagdollMover`: its movement is never simulated by the server. Remote Admin can `give <player> 60`; the drop path consumes it without spawning a pickup, as `RagdollMover.ServerDropItem` does. |
 | Medkit | Server-timed use/cancel, 65 HP healing capped at role maximum, single consumption, cures Burned. |
 | Painkillers | Server-timed activation/cancel/consumption and asset-curve regeneration (50 HP over approximately 15 s), cures Concussed. |
 | SCP-500 | Pickup/drop, server-timed activation/cancel/consumption, immediate 100 HP healing and asset-curve regeneration (100 HP over approximately 10 s), cures Burned, Concussed and Deafened. |
