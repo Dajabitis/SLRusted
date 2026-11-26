@@ -245,7 +245,8 @@ velocity encoding. Search, inventory and despawn continue to use the pickup's ex
 Elevator pickups follow the cabin waypoint's frame at each fixed step, including the transfer
 between shafts. Set `SLRUSTED_ELEVATOR_TRACE=1` for chamber sequence and passenger movement;
 combine it with `SLRUSTED_MOTOR_TRACE=1` for movement rejections and sweep contacts, or with
-`SLRUSTED_PHYSICS_TRACE=<net-id>` for per-step pickup contacts and the matching network trace.
+`SLRUSTED_PHYSICS_TRACE=<net-id>` for per-step pickup contacts and the matching network trace
+(`=<locker group>`, starting at `0x8000_0000`, dumps a container flap's panel poses).
 Regenerate `data/world/colliders.json` with `extract.py ... colliders` to enable this backend.
 The command also refreshes its matching `mapgen.json`. The [physics benchmark](docs/physics-benchmark.md)
 covers the cost of map loading, contact solving and replication. The [physics tuning report](docs/physics-tuning.md)
@@ -340,8 +341,11 @@ Interactions resolve the way the client addresses them: an interact collider bel
 door or locker it targets, not to the object that carries it, so the SCP-330 chamber's control
 desk panel opens the inner door six metres away, and a nested door is reachable through its own
 identity. `SLRUSTED_INTERACT_TRACE=1` logs every refusal with its reason. Container flaps
-(locker chambers, the SCP-268 pedestal's glass, the SCP-127 lid) are still solid on the server
-after they open; see [docs/interaction-collider-routing.md](docs/interaction-collider-routing.md).
+(locker chambers, the SCP-268 pedestal's glass, the SCP-127 lid) swing solid with the animation:
+`tools/asset-extract ... lockers` writes `data/world/locker_anim.json`, `LockerPanelSet` turns it
+into per-placement collision groups, `sync_locker_physics` drives `set_group_progress` in both the
+BVH query world and the Rapier map, and the chamber's interact point rides the moving collider; see
+[docs/interaction-collider-routing.md](docs/interaction-collider-routing.md).
 LCZ decontamination: the controller's phases (extracted from the scene) run from the round
 start. Each announcement's subtitles go to players in the zone and their selected spectators, and the final one goes to
 everyone. At the evacuation phase, the zone's doors with a `DoorEventOpenerExtension` open and
@@ -744,9 +748,9 @@ their server inputs still require the remaining event integrations.
 
 Doors synchronize damage, repair and `LOCKDOWN_2176`. Windows synchronize breakage and disable
 their collider group. Blasts damage both, and bullets also damage windows.
-Not yet: the animated flaps of lockers and SCP pedestals (their `LockerChamber` animator rotates
-the flap, which the extracted data does not record yet, so the collision world keeps it at the
-closed pose). See the plan in [docs/interaction-collider-routing.md](docs/interaction-collider-routing.md).
+Not yet: a locker clip is interpolated linearly between its extracted start and stop poses (not
+Unity's `m_StreamedClip` curves); `m_Size` animation of a `BoxCollider` is not applied (`m_Center`
+is); see [docs/interaction-collider-routing.md](docs/interaction-collider-routing.md).
 Warhead detonation now removes SCP-244a/b pickups and cancels their active searches.
 
 SCP-914 has controls, cycle timing, door and sound events, player transport, and inventory

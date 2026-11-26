@@ -129,29 +129,57 @@ section 6) on `SCPSL_Data`:
 | `Experimental Weapon Locker` `GFX` | - | 3.1 s `_animationTime` | `EWL_CenterDoor` mesh, `EWL_Innter_Glass_Door` boxes, `EWL_OuterDoor_Left/Right` convex meshes, all solid |
 | `SCP_127_Container` `Container_Transform/Container` | - | 3 s | 12 colliders including `Colliders/Bottom`, `Colliders/Lid`, `Lifter`, `Pistons` |
 
-### 4.2 What the port does
+### 4.2 What the port does (fixed)
 
-* `tools/asset-extract/door_anim.py` records **only** `attribute == 1` (m_LocalPosition) bindings and
-  drops rotation and euler curves. `LockerChamber` is not a `NetworkBehaviour`, so neither
-  `identities.json` nor `mapgen.json` records its animated transform, its clips or their durations;
-  `mapgen.json` keeps only `has_animator` and `animation_time`.
-* `Lockers` (`crates/sl-game/src/lockers.rs`) flips `open` and the `OpenedChambers` SyncVar, and
-  unblocks the chamber's pickups - but the collision world never learns that the flap moved.
-  `crates/sl-game/src/collision.rs` groups colliders by door net id, wall panels or breakable
-  windows; a locker's colliders stay in the room/structure group, static.
-* Both physics worlds (`sl_physics::PhysicsWorld` and the Rapier map in
-  `sl_physics::dynamics`) apply a panel motion as `translation(offset) . closed_pose`
-  (`lib.rs::set_group_progress`, `dynamics.rs::set_group_panel_offsets`): translation only, no
-  rotation, and only for groups registered before the first tick.
+* `tools/asset-extract/locker_anim.py`, a `lockers` target of `extract.py`, writes the new additive
+  `data/world/locker_anim.json` (32 animated chambers in 21 prefabs on 14.2.9; nothing shared is
+  rewritten; old checkouts keep working - missing data means the flap stays closed). Per locker
+  prefab and chamber path it records `open_time`, `close_time` and, for the clip that runs
+  closed -> open, every animated `m_LocalPosition`, `m_LocalRotation` (quaternion) /
+  `localEulerAnglesRaw`, `m_Center` curve bound to a `Transform` or `BoxCollider`; `m_Size` curves are counted for binding order but not applied; the
+  curve indexing follows Unity's per-binding curve counts (`door_anim._curve_start`, including a
+  clip-root binding `path == 0`); reverse-playing open states are negated. Paths and motions are in
+  identity-root space. See "remaining limits".
+  `LockerChamber` is not a `NetworkBehaviour`, so `identities.json`/`mapgen.json` still do not
+  carry it.
+* `Lockers` keeps per-chamber `progress`, target and durations (`LockerChamber.SetDoor`; the
+  animator's `isOpen`; `LockerAnim` reverses at the end). `Lockers::update` advances it and
+  `chamber_point` returns the interact point at the current progress on the moving flap.
+* `sl-physics` (`PanelMotion`): a panel carries `(delta, base, rotation, pivot)` in world space;
+  `set_group_progress` composes `closed * m_Center-shift * motions`, outermost first, with
+  `rotate_about(pivot, slerp(identity, rotation, progress))`, re-poses both the BVH instance and
+  the matching Rapier map colliders (translation + rotation), and a `BoxCollider.m_Center`
+  animation is applied. Bounds cover the swept arc (8 samples per panel), so a rotating leaf never
+  escapes the hierarchy and is never rebuilt. The collider is never disabled while open - it is
+  solid where the flap is.
+* `sl-game::collision::build_collisions` groups each flap collider with its chamber; a locker has
+  no net id when the world is built, so `LockerPanelSet` numbers chamber groups from `0x8000_0000`
+  (cannot collide with net ids or `wall_panel_group`s) and `Extras::locker_panels` hands them in.
+* `Session::sync_locker_physics`, called next to `sync_door_physics`, drives `set_group_progress`
+  per chamber, only for groups whose progress changed; `set_locker_panels` clears applied state on
+  a new round.
 
-Effect: on the client the flap swings open, on the server the closed flap stays solid. The player is
-stopped in front of an "open" locker, bullets and thrown items hit it, and the interaction point is
-measured where the flap used to be (`Lockers::chamber_point`). SCP-268 is the worst case: its
-`Glass`-layer glass door stays shut around the pedestal while the client shows it swung 120 degrees
-away.
+### 4.2.1 Container instance identity (the bug that stopped the previous change)
 
-This is **not fixed yet**. Section 5 is the plan; it needs new extracted data, so it is a separate
-change.
+A map can hold several copies of one locker prefab, several lockers in one room, several chambers
+in one locker, duplicate room prefabs and identically placed structures. A chamber is **not** keyed
+by `(prefab, chamber)`. `LockerPanelSet` keys every animated chamber by a unique locker **instance**
+string, matching `Distribution` exactly:
+
+* room locker: `room:<room key>/<path inside prefab>#<room index in Facility::rooms>`;
+* structure: `structure:<prefab>#<structure index in the round's structure list>`;
+
+and numbers each chamber's own group from `0x8000_0000`. `collision::build_collisions` filters
+panels by `(prefab key, placement)`, where `placement` is the room instance index or
+`STRUCTURE_PLACEMENT_BASE + structure index` (`usize::MAX` for connectors). Opening one flap
+re-poses only its own group's colliders. The instance strings are rebuilt from scratch every round
+(`LockerPanelSet::build`); no global constant, no reliance on a not-yet-spawned net id.
+Tests: `lockers::tests::room_lockers_keep_a_chamber_each`,
+`lockers::tests::identical_structure_prefabs_get_independent_groups`, and
+`locker_physics::two_pedestals_of_one_prefab_keep_their_own_flaps`,
+`locker_physics::chambers_of_one_locker_have_separate_flaps`,
+`locker_physics::room_lockers_in_one_room_have_separate_flaps` (two identical SCP-268 pedestals, a
+ten-chamber gun locker, two medkits in one room: opening one group never clears another's collider).
 
 ### 4.3 What is not the cause
 
@@ -191,29 +219,22 @@ Test: `crates/sl-game/tests/lockers.rs` sweeps the loot of every
 asserts `can_collect` for each. Before the fix it failed with
 `SCP item 32 from a pedestal cannot be collected`.
 
-## 5. Plan for the container flaps (not implemented)
+## 5. Implementation notes (this change)
 
-1. Extractor: a new `lockers` target writing `data/world/locker_anim.json` (additive; no shared file
-   is rewritten): per prefab identity and chamber path, `open_time`, `close_time` and the panels of
-   the chamber's `_animator` - each with hierarchy `path`, translation `delta`, rotation delta (as a
-   quaternion) and pivot, both in identity-root space. The clip reader must decode euler/quaternion
-   bindings (attribute 2 and 4) instead of dropping them, and index with `_curve_start`.
-2. `sl-physics`: a panel motion gains an optional `(pivot, rotation)`; `Instance`/`ColliderPlacement`
-   compose `translation(offset) . rotate_about(pivot, slerp(identity, delta, progress)) . closed`
-   in `set_group_progress`, with bounds covering the swept rotation. Add a runtime registration
-   (`add_group_panels(group, motions)`) so the asynchronous collision build does not need locker
-   placements: `Session::set_physics` registers each locker's chamber groups once the world arrives.
-3. `sl-game`: `Lockers` keeps per-chamber animation state (`progress`, target, durations) and a
-   `physics_state`-like accessor; a **chamber group id** derived from the locker net id and the
-   chamber index (e.g. `0x8000_0000 | net_id << 8 | chamber`, which cannot collide with door net ids
-   or `wall_panel_group`); `chamber_point` returns the point at the current animation progress.
-4. `Session::sync_locker_physics`, called next to `sync_door_physics` in `slrusted/src/main.rs`,
-   drives `set_group_progress` per chamber; `Lockers::update` advances the progress and reverses at
-   the end of the duration like `LockerChamber.SetDoor`.
-5. Tests: a closed chamber blocks the doorway, an open one clears it (point probe and ray), the flap
-   collider is at the interpolated pose mid-animation, the SCP-268 pedestal's glass no longer blocks
-   after opening (Rapier overlap too), interactions close/open repeatedly, and the existing door
-   suites stay green.
+The original plan in this section is obsolete; the shipped design is in section 4.2/4.2.1. What
+changed from that plan:
+
+* Group ids come from `LockerPanelSet` (`0x8000_0000 + n`), **not** from a net id. The collision
+  world is built from the same facility/structure list as the distributor, so locker placements
+  are known before spawn; no runtime registration or net-id-derived id is needed.
+* An instance key (`room:<room>/<path>#<room index>` or `structure:<prefab>#<index>`) identifies
+  each locker, and its `placement` matches `collision.rs` exactly. This was the identity hole that
+  made two copies of one prefab share one flap.
+* The server interpolates linearly between the extracted start and stop poses; Unity's
+  `m_StreamedClip` keyframes are not decoded, and `BoxCollider.m_Size` animation is not applied
+  (see section 9).
+* Tests cover both physics worlds, per-instance independence, SCP-268 and the existing
+  door/elevator suites.
 
 ## 6. Diagnostics
 
@@ -224,7 +245,7 @@ All off by default, documented in `docs/observability.md`:
 | `SLRUSTED_INTERACT_TRACE=1` | every refused interaction: no template, no door of its own, no collider with that id, out of reach (with the measured distance, the point and the player), door busy (kind, destroyed, cooldown, locks), or the airlock members' locks/cooldowns |
 | `SLRUSTED_DOOR_TRACE=1` / `=<net-id>` | door collision state changes; with a net id, every panel collider's world pose per progress |
 | `SLRUSTED_MOTOR_TRACE=1` | movement decisions and the sweep contact that stopped a player |
-| `SLRUSTED_PHYSICS_TRACE=<item>` | one physical item's spawn inputs, solver motion and wire snapshots |
+| `SLRUSTED_PHYSICS_TRACE=<item>` | one physical item's spawn inputs, solver motion and wire snapshots; `=<locker group>` dumps a flap's panel collider poses |
 
 The UnityPy probe used for section 4.1 is `D:\Temp\slrusted-lockers\scratch\probe_anim.py`; it reads
 any `MainAnimator` (`MainAnimator`) or chamber animator (`_animator`) and prints the controller's
@@ -244,7 +265,7 @@ it is a local investigation tool, not part of the build.
 4. SCP-268: open the pedestal, pick the hat up; the client must show the search prompt the whole
    time the glass is open, and the server must not push the player away from the pedestal.
 5. Weapon lockers and wall medkits: open, take an item, close; the flap must not block the player
-   after it opens (currently `CLIENT_QA_REQUIRED` and expected to fail until section 5 lands).
+   after it opens, and closing must make it solid again (`CLIENT_QA_REQUIRED`).
 6. Checkpoint gates (`LCZ_ChkpA`, `LCZ_ChkpB`, `HCZ_EZ_Checkpoint`, `HCZ_106_Rework`): the gate
    opens from its keycard screens, the gate leaves part, the sequence closes it after the open loop
    and the warning.
@@ -263,5 +284,27 @@ tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py \
     "<SCPSL_Data>" data/world identities
 ```
 
-Nothing else in `data/world/` changed. `colliders.json` and `mapgen.json` are untouched by this
-change; section 5 will add `locker_anim.json` as a new file rather than rewriting them.
+Add `locker_anim.json` as a new file; `colliders.json`, `mapgen.json`, `identities.json` and door
+animation are untouched by this change:
+
+```
+tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py \
+    "<SCPSL_Data>" data/world lockers
+```
+
+`locker_anim.json` lives in `data/` (a junction in this checkout) and is git-ignored; it is never
+committed. Missing or old data degrades to closed, solid flaps.
+
+
+## 9. Remaining limits
+
+* A locker clip is interpolated **linearly** between its extracted start and stop poses; Unity's
+  `m_StreamedClip` keyframes are not decoded. Endpoints and durations match; mid-animation samples
+  can differ slightly.
+* `BoxCollider.m_Center` animation is applied; `m_Size` animation is observed in `StdLockerA`
+  (2.7%, under a centimetre) and counted for binding order, but **not applied** to collision size.
+* Locker `animation_time` (1 s) bounds re-interaction; the flap's own `open_time`/`close_time` may
+  differ slightly from it.
+* Flap geometry follows the server's animation clock, not a byte-for-byte copy of the client's
+  Unity Animator blending (`CLIENT_QA_REQUIRED`).
+* Official-client QA is required (section 7); the game client was not run.
