@@ -64,7 +64,7 @@ acceptance: every client-visible behaviour still needs a graphical client pass, 
 | 44 | `Scp244a` | SCP-244-A | PARTIAL | scp244/, doors.rs, tests/special_items.rs, tests/door_physics.rs | Fog waits for `IsConsideredOpen` (`GetExactState() > 0.7`); `Vitality`/`SpawnProtected` suppress exposure. Remaining: the prefab's `_consideredOpenThreshold` is not extracted and the Unity `StreamedClip` curve is approximated by endpoint poses. | CLIENT_QA_REQUIRED |
 | 45 | `Scp244b` | SCP-244-B | PARTIAL | scp244/, doors.rs, tests/special_items.rs, tests/door_physics.rs | Same fog gate and exposure immunity as 44; HCZ spawn and jar lifecycle ported. Same extracted-data limitations. | CLIENT_QA_REQUIRED |
 | 46 | `Scp1853` | SCP-1853 | IMPLEMENTED | tests/scp1853.rs |  | CLIENT_QA_REQUIRED |
-| 47 | `ParticleDisruptor` | Particle Disruptor | IMPLEMENTED | firearms/disruptor.rs, tests/disruptor.rs |  | CLIENT_QA_REQUIRED |
+| 47 | `ParticleDisruptor` | Particle Disruptor | IMPLEMENTED | firearms/disruptor.rs, tests/disruptor.rs | The eight firing clips are registered after `_eventClips` (single 7..10, rapid 11..14); `AllowHolster` follows `DeleteOnDrop` (false while firing and on a spent weapon). Remaining: the pickup-side simulation of shots dropped on holster and `DrawPlayback`'s first-pickup clip. | CLIENT_QA_REQUIRED |
 | 48 | `GunCom45` | COM-45 | IMPLEMENTED | tests/firearms.rs |  | CLIENT_QA_REQUIRED |
 | 49 | `Scp1576` | SCP-1576 | IMPLEMENTED | tests/scp1576.rs, scp1576_drop.rs |  | CLIENT_QA_REQUIRED |
 | 50 | `Jailbird` | Jailbird | IMPLEMENTED | jailbird.rs, tests/jailbird.rs |  | CLIENT_QA_REQUIRED |

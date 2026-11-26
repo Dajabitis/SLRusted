@@ -167,8 +167,9 @@ active attachments, and human Hume Shield providers (SCP-127, SCP-1509) sync `Hu
 stops at walls, doors and windows; impact effects cover tracers, bullet holes, glass cracks and
 blood. All five archetypes act: the automatic guns, the double-action Revolver with its per-chamber
 cylinder and speedloader reload, the pump Shotgun with its two cocked barrels and looping
-reload, the Particle Disruptor with its energy magazine, scheduled beams, discharge confirmation
-and last-charge destruction, and SCP-127 with its regenerating magazine and damage-driven tiers.
+reload, the Particle Disruptor with its energy magazine, scheduled beams, discharge confirmation,
+last-charge destruction and registered firing-clip indices, and SCP-127 with its regenerating
+magazine and damage-driven tiers.
 The Micro HID runs its full cycle (wind-up, beam, charge beam and overcharge explosion), including
 the 30° broken cone, the controller-order input priority and the SCP-079 reward; the
 Jailbird its swing, charge, wear and broken explosion, and SCP-1509 its melee, Hume Shield and
