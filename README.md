@@ -499,7 +499,7 @@ Remote Admin commands: `ban`, `offlineban` (`oban`), `unban`, `mute`, `unmute`, 
 `open`, `close`, `lock`, `unlock`, `doorslist`, `doortp`, `spawntoy`, `destroytoy`,
 `sssimplementationexample` (`sssexample`),
 `addcandy` (`candy`, `trickortreat`), `dummies` (`spawn`, `destroy`, `follow`, partial `action`),
-`wave list`, `wave forcepause` (`pauseforce`), `wave spawn`, `help`, `players`, `perm`, `hidetag`, `showtag`, `globaltag`, `nextround`,
+`wave list`, `wave forcepause` (`pauseforce`), `wave debug` (`get`/`gt`/`g`), `wave set` (`st`/`s`), `wave spawn`, `help`, `players`, `perm`, `hidetag`, `showtag`, `globaltag`, `nextround`,
 `restartnextround`, `stopnextround` (with a redirect port), `softrestart`, `quit`, `uptime`,
 `tps`, `buildinfo`, `config reload`, `srvcfg`, `contact`, `echo`, `noop`, `hello`,
 `addexperience` (`addexp`, `add079exp`, `addxp`), `setexperience` (`setexp`, `set079exp`, `setxp`, `exp`). Server
@@ -512,9 +512,12 @@ Game console (`.` in the client): `help`, `groups`, `hidetag`, `showtag`, `globa
 Admin with `forcerole <id> Scientist`, `dummies follow <id>` or `dummies destroy <id>`.
 `dummies destroy all` removes every dummy. Follow requires an in-game administrator; all four
 subcommands require Facility Management. The Remote Admin action panel and `dummies action`
-support movement, look, jump, item equip/holster/drop, and starting or cancelling supported
-usable items. Item and SCP ability actions are still incomplete. Manual testing with the official
-client is pending; see [the dummy audit](docs/dummies-audit.md) for details.
+support movement, look, jump, item equip/holster/drop, starting or cancelling supported
+usable items, and eating or dropping individual SCP-330 candies. `players` still prints the
+original header count (dummies included) while listing only real clients. Firearm and SCP
+ability key actions and prefab-defined item actions are still incomplete; the panel advertises
+only what the server can execute. Manual testing with the official client is pending; see
+[the dummy audit](docs/dummies-audit.md) for details.
 
 `spawntoy list` lists the available toys. Use `spawntoy <type> [args]` in the Remote Admin
 panel to place one and `destroytoy <netId>` to remove it. Both commands require Facility
@@ -554,10 +557,11 @@ explosion-after-disconnection report and the kill/kick/ban actions). Spawn prote
 port: `spawn_protect_*` in the game config, the effect granted on a role change, and damage
 cancelled in `deal_damage` (with `prevent_all` and the protected shooter rule).
 
-Not yet: the remaining dummy item and SCP actions, `visualizecolliders` (the original creates networked primitive toys for room
+Not yet: firearm and SCP ability key actions for dummies, prefab-defined dummy item actions,
+`visualizecolliders` (the original creates networked primitive toys for room
 box colliders), `audiopooldebug` (Unity audio-pool diagnostics), `externallookup` (Central Server),
 `stripdown` (reflection over live Unity objects), the `subscribe`/`unsubscribe` commands,
-immediate forced wave spawns and the `wave set/debug` subcommands, global
+immediate forced wave spawns (`wave spawn <wave> true`), global
 badges and bans (the badge token parser and the Central Server
 audit are in `sl-auth` and [docs/central-server-gaps.md](docs/central-server-gaps.md)), and
 public server-list registration (blocked on Northwood's agreement). Effect, door and wave
