@@ -24,6 +24,7 @@
 
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -55,6 +56,10 @@ const WRITE_TIMEOUT: Duration = Duration::from_millis(150);
 /// The most commands and log lines kept queued for the game loop. A stalled loop must not
 /// grow the queue without bound; over the limit the client is told and disconnected.
 const MAX_PENDING_EVENTS: usize = 1024;
+/// Feed output must not accumulate indefinitely behind a slow query client.
+const MAX_PENDING_FEEDS: usize = 1024;
+/// Keep console input and socket reads responsive during a log burst.
+const MAX_FEEDS_PER_PASS: usize = 64;
 /// `RemoteAdminResponse.HeaderSize`.
 const RA_RESPONSE_HEADER_SIZE: usize = 5;
 
@@ -381,8 +386,6 @@ enum Control {
         log_to_console: bool,
         override_display: String,
     },
-    Console(String),
-    LiveLog(String),
     DisconnectAll,
     DisconnectOne(QueryClientId),
     /// The game loop drained this many events (the bounded queue's accounting).
@@ -398,9 +401,43 @@ enum Control {
     Stop,
 }
 
+#[derive(Clone, Copy)]
+enum FeedKind {
+    Console,
+    LiveLog,
+}
+
+struct FeedMessage {
+    kind: FeedKind,
+    text: String,
+    created: Instant,
+}
+
+impl FeedMessage {
+    fn new(kind: FeedKind, text: &str) -> Self {
+        Self {
+            kind,
+            text: text.to_owned(),
+            created: Instant::now(),
+        }
+    }
+}
+
+fn enqueue_feed(
+    sender: &mpsc::SyncSender<FeedMessage>,
+    dropped: &AtomicUsize,
+    message: FeedMessage,
+) {
+    if let Err(mpsc::TrySendError::Full(_)) = sender.try_send(message) {
+        dropped.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 /// A running query server.
 pub struct QueryServer {
     control: mpsc::Sender<Control>,
+    feed: mpsc::SyncSender<FeedMessage>,
+    dropped_feeds: Arc<AtomicUsize>,
     events: mpsc::Receiver<QueryEvent>,
     clients: Arc<Mutex<Vec<String>>>,
     port: u16,
@@ -504,6 +541,8 @@ impl QueryServer {
             .collect();
 
         let (control_tx, control_rx) = mpsc::channel();
+        let (feed_tx, feed_rx) = mpsc::sync_channel(MAX_PENDING_FEEDS);
+        let dropped_feeds = Arc::new(AtomicUsize::new(0));
         let (event_tx, event_rx) = mpsc::channel();
         let clients = Arc::new(Mutex::new(Vec::new()));
         let mut worker = Worker {
@@ -521,10 +560,11 @@ impl QueryServer {
             events: event_tx,
             pending_events: 0,
             clients: clients.clone(),
+            dropped_feeds: dropped_feeds.clone(),
         };
         let thread = std::thread::Builder::new()
             .name("Query server".into())
-            .spawn(move || worker.run(control_rx));
+            .spawn(move || worker.run(control_rx, feed_rx));
         let thread = match thread {
             Ok(thread) => thread,
             Err(e) => {
@@ -534,6 +574,8 @@ impl QueryServer {
         };
         Some(Self {
             control: control_tx,
+            feed: feed_tx,
+            dropped_feeds,
             events: event_rx,
             clients,
             port,
@@ -605,17 +647,20 @@ impl QueryServer {
 
     /// `ServerLogs` live feed: the line goes to clients subscribed to server logs.
     pub fn live_log(&self, text: &str) {
-        let _ = self.control.send(Control::LiveLog(text.to_owned()));
+        enqueue_feed(
+            &self.feed,
+            &self.dropped_feeds,
+            FeedMessage::new(FeedKind::LiveLog, text),
+        );
     }
 
     /// An output for [`Logger::add_output`] that forwards the server console to subscribed
     /// clients (`ServerConsole.ConsoleOutputs`).
     pub fn console_output(&self) -> ConsoleOutput {
-        let control = Mutex::new(self.control.clone());
+        let feed = self.feed.clone();
+        let dropped = self.dropped_feeds.clone();
         Box::new(move |text, _color| {
-            if let Ok(control) = control.lock() {
-                let _ = control.send(Control::Console(text.to_owned()));
-            }
+            enqueue_feed(&feed, &dropped, FeedMessage::new(FeedKind::Console, text));
         })
     }
 
@@ -770,8 +815,8 @@ struct User {
     permissions: u64,
     kick_power: u8,
     sender_id: String,
-    console_subscribed: bool,
-    logs_subscribed: bool,
+    console_subscribed: Option<Instant>,
+    logs_subscribed: Option<Instant>,
 }
 
 impl User {
@@ -801,11 +846,12 @@ struct Worker {
     /// Events handed to the game loop but not yet drained (bounded queue).
     pending_events: usize,
     clients: Arc<Mutex<Vec<String>>>,
+    dropped_feeds: Arc<AtomicUsize>,
 }
 
 impl Worker {
     /// `QueryServer.HandleUsers`.
-    fn run(&mut self, control: mpsc::Receiver<Control>) {
+    fn run(&mut self, control: mpsc::Receiver<Control>, feed: mpsc::Receiver<FeedMessage>) {
         'serve: loop {
             loop {
                 match control.try_recv() {
@@ -813,6 +859,16 @@ impl Worker {
                     Ok(message) => self.handle_control(message),
                     Err(mpsc::TryRecvError::Empty) => break,
                 }
+            }
+            for message in feed.try_iter().take(MAX_FEEDS_PER_PASS) {
+                self.handle_feed(message);
+            }
+            let dropped = self.dropped_feeds.swap(0, Ordering::Relaxed);
+            if dropped != 0 {
+                self.logger.log_hidden(
+                    &format!("Query feed dropped {dropped} lines because its queue was full."),
+                    ConsoleColor::Yellow,
+                );
             }
             for i in (0..self.users.len()).rev() {
                 self.receive(i);
@@ -888,20 +944,6 @@ impl Worker {
                     );
                 }
             }
-            Control::Console(text) => {
-                for i in 0..self.users.len() {
-                    if self.users[i].console_subscribed && !self.users[i].closed {
-                        self.send_text(i, &text, ClientContentType::ConsoleString);
-                    }
-                }
-            }
-            Control::LiveLog(text) => {
-                for i in 0..self.users.len() {
-                    if self.users[i].logs_subscribed && !self.users[i].closed {
-                        self.send_text(i, &text, ClientContentType::ConsoleString);
-                    }
-                }
-            }
             Control::DisconnectAll => {
                 for user in &mut self.users {
                     user.disconnect = true;
@@ -929,6 +971,18 @@ impl Worker {
                 self.clients_limit = clients_limit;
             }
             Control::Stop => {}
+        }
+    }
+
+    fn handle_feed(&mut self, message: FeedMessage) {
+        for i in 0..self.users.len() {
+            let subscribed = match message.kind {
+                FeedKind::Console => self.users[i].console_subscribed,
+                FeedKind::LiveLog => self.users[i].logs_subscribed,
+            };
+            if !self.users[i].closed && subscribed.is_some_and(|since| since <= message.created) {
+                self.send_text(i, &message.text, ClientContentType::ConsoleString);
+            }
         }
     }
 
@@ -973,8 +1027,8 @@ impl Worker {
             permissions: 0,
             kick_power: 0,
             sender_id: format!("Query ({remote})"),
-            console_subscribed: false,
-            logs_subscribed: false,
+            console_subscribed: None,
+            logs_subscribed: None,
         });
         let i = self.users.len() - 1;
         let yellow = ConsoleColor::Yellow;
@@ -1285,7 +1339,7 @@ impl Worker {
             if permitted(permissions::SERVER_LOG_LIVE_FEED)
                 && permitted(permissions::SERVER_CONSOLE_COMMANDS)
             {
-                self.users[i].console_subscribed = true;
+                self.users[i].console_subscribed = Some(Instant::now());
                 self.send_text(
                     i,
                     "You have been subscribed to server console output.",
@@ -1301,7 +1355,7 @@ impl Worker {
         }
         if handshake.flags.contains(ClientFlags::SUBSCRIBE_SERVER_LOGS) {
             if permitted(permissions::SERVER_LOG_LIVE_FEED) {
-                self.users[i].logs_subscribed = true;
+                self.users[i].logs_subscribed = Some(Instant::now());
                 self.send_text(
                     i,
                     "You have been subscribed to live server logs.",
@@ -1371,6 +1425,7 @@ impl Worker {
         if !self.send_raw(i, &packet) {
             let user = &mut self.users[i];
             user.tx_counter = user.tx_counter.wrapping_sub(1);
+            user.disconnect = true;
         }
     }
 
@@ -1411,8 +1466,8 @@ impl Worker {
         let user = &mut self.users[i];
         let _ = user.stream.shutdown(std::net::Shutdown::Both);
         user.closed = true;
-        user.console_subscribed = false;
-        user.logs_subscribed = false;
+        user.console_subscribed = None;
+        user.logs_subscribed = None;
     }
 }
 
@@ -1542,6 +1597,25 @@ mod tests {
     use super::*;
 
     const PASSWORD: &str = "correct horse";
+
+    #[test]
+    fn feed_queue_drops_new_lines_when_full() {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let dropped = AtomicUsize::new(0);
+        enqueue_feed(
+            &sender,
+            &dropped,
+            FeedMessage::new(FeedKind::LiveLog, "first"),
+        );
+        enqueue_feed(
+            &sender,
+            &dropped,
+            FeedMessage::new(FeedKind::LiveLog, "second"),
+        );
+        assert_eq!(dropped.load(Ordering::Relaxed), 1);
+        assert!(matches!(receiver.try_recv(), Ok(message) if message.text == "first"));
+        assert!(receiver.try_recv().is_err());
+    }
 
     #[test]
     fn handshake_to_client_bytes() {
@@ -1684,6 +1758,30 @@ mod tests {
 
     fn start() -> QueryServer {
         start_on_free_port(&settings(0))
+    }
+
+    #[test]
+    fn delayed_feed_entry_is_not_delivered_to_a_later_subscriber() {
+        let server = start();
+        let old_entry = FeedMessage::new(FeedKind::LiveLog, "before subscription");
+        let mut client = QueryClient::connect(
+            server.local_addrs()[0],
+            PASSWORD,
+            ClientFlags::SUBSCRIBE_SERVER_LOGS,
+            None,
+            None,
+        )
+        .unwrap();
+        client.read_message().unwrap(); // authentication
+        client.read_message().unwrap(); // subscription
+
+        enqueue_feed(&server.feed, &server.dropped_feeds, old_entry);
+        server.live_log("after subscription");
+        assert_eq!(
+            text_of(&client.read_message().unwrap()).1,
+            "after subscription"
+        );
+        server.stop();
     }
 
     fn wait_command(server: &QueryServer) -> QueryCommand {

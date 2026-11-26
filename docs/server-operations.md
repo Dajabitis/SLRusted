@@ -103,6 +103,8 @@ SHA-256(password), challenge handshake, sequence numbers, timestamps). The binar
   (`query_kick_power` min the client's);
 - forwards console output to subscribed clients and query server-log lines to `ServerLogs`
   and the live feed;
+- forwards formatted `ServerLogs` entries from every module to handshake log subscribers;
+  feed output has a bounded queue, and overflow drops new lines with a local diagnostic;
 - bounds the command queue (1024; a stalled loop disconnects the client), the packet size
   (`query_rx_buffer_size`, ≥ 3072), the client count (`query_clients_limit`, ≥ 1) and the
   silence timeout (`query_timeout_time`, ≥ 500 ms);

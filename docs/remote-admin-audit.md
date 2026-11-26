@@ -121,7 +121,7 @@ Permission names are `PlayerPermissions` flags (`sl_admin::permissions::perm`). 
 | 75 | RconCommand | remoteconsole | remoteconsole, rcon, sudo | ServerConsoleCommands | RA | Ported (`!` central commands refused) |
 | 76 | ReleaseCommand | release | free | PlayersManagement | RA | Added |
 | 77 | ReloadConfigCommand | reloadconfig | rc | ServerConfigs | RA | Ported |
-| 78 | WaveCommand | wave | wv | RespawnEvents | RA | Ported (spawn); list/set/forcepause/debug added |
+| 78 | WaveCommand | wave | wv | RespawnEvents | RA | Partial (`spawn` without immediate force); list/set/forcepause/debug are not registered |
 | 79 | RoomTPCommand | roomtp | rtp, ridtp | PlayersManagement, in-game | RA | Ported |
 | 80 | RoundLockCommand | roundlock | rl, rlock | RoundEvents | RA | Ported |
 | 81 | RoundTimeCommand | roundtime | rtime, rt | none | RA | Ported |
@@ -140,7 +140,7 @@ Permission names are `PlayerPermissions` flags (`sl_admin::permissions::perm`). 
 | 94 | StareCommand | stare | – | any of ForceclassSelf, ForceclassWithoutRestrictions, in-game | RA | Ported |
 | 95 | StateCommand | 096state | state096, state | any of ForceclassSelf, ForceclassWithoutRestrictions, in-game | RA | Ported |
 | 96 | VersionCommand | version | – | none | RA | Skipped (shadowed by `buildinfo` alias `version`) |
-| 97 | VisualizeCollidersCommand | visualizecolliders | visualisecolliders, viscols | FacilityManagement, in-game alive | RA | Skipped (collider gizmos are client-side) |
+| 97 | VisualizeCollidersCommand | visualizecolliders | visualisecolliders, viscols | FacilityManagement, in-game alive | RA | Not ported (the original spawns networked primitive toys for room box colliders) |
 | 98 | WikiCommand | wiki | – | none | RA | Ported |
 | 99 | WarheadCommand | warhead | wh | WarheadEvents | RA | Ported |
 | 100 | StripdownCommand | stripdown | – | PermissionsManagement | RA+console | Blocked (reflection over live Unity objects) |
@@ -280,8 +280,8 @@ Ported in this pass, all with integration tests (`crates/sl-game/tests/ra_comman
 
 Still not ported, documented instead of faked:
 
-- `visualizecolliders` and `audiopooldebug` are client-side (collider gizmos and the Unity audio
-  pool); a dedicated server has nothing to draw or pool.
+- `visualizecolliders` creates networked primitive toys for the current room's box colliders;
+  it is not ported. `audiopooldebug` depends on the Unity audio pool.
 - `dummies` needs the `DummyNetworkConnection` player prefabs; `externallookup` asks the Central
   Server; `stripdown` reflects over live Unity objects; `subscribe`/`unsubscribe` need the
   server-log live feed. All of these are listed as blocked/unsupported in the audit table rather

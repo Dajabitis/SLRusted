@@ -324,6 +324,7 @@ slrusted/
 - `ServerLogs` (тот же формат/файлы), `ServerConsole.AddLog` цвета.
 - **LocalAdmin**: протокол `TcpConsole` (длина-префикс фреймов, `OutputCodes`: heartbeat, idle enter/exit, round restart, exit actions) → наш сервер запускается под оригинальным `LocalAdmin.exe` (замена `SCPSL.exe`) **или** собственный супервизор.
 - **Query**: `QueryServer` (handshake, HMAC/пароль, флаги клиента, исполнение команд). **Готово**: подключён к бинарнику, команды через диспетчер с правами клиента, лимиты и остановка вместе с сервером.
+- **Аудит команд 26.11.2026:** подписка Query при handshake получает форматированные записи всех модулей `ServerLogs`, очередь выдачи ограничена; отдельные команды `subscribe`/`unsubscribe` пока не перенесены. `visualizecolliders` в оригинале создаёт сетевые примитивы для боксовых коллайдеров комнаты и не является чисто клиентской командой. Подробности и незавершённые проверки — `docs/command-parity-audit.md`.
 - Переводы (`Translations/*` — только то, что сервер отдаёт текстом). **Готово**: `TranslationReader` для серверной сборки (всегда `en`), fallback и плейсхолдеры; сетевые payload с translation id не переводятся сервером.
 - Аргументы командной строки, совместимые с `ServerStatic.ProcessServerArgs`.
 

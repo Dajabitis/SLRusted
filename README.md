@@ -546,13 +546,15 @@ explosion-after-disconnection report and the kill/kick/ban actions). Spawn prote
 port: `spawn_protect_*` in the game config, the effect granted on a role change, and damage
 cancelled in `deal_damage` (with `prevent_all` and the protected shooter rule).
 
-Not yet: effects, destroying and repairing doors, lockdown, dummies,
-`visualizecolliders`, `audiopooldebug` (both client-side), `externallookup` (Central Server),
-`stripdown` (reflection over live Unity objects), live log
-subscriptions, `wave list/set/pause/debug` and
-forced wave spawns, global badges and bans (the badge token parser and the Central Server
+Not yet: dummies, `visualizecolliders` (the original creates networked primitive toys for room
+box colliders), `audiopooldebug` (Unity audio-pool diagnostics), `externallookup` (Central Server),
+`stripdown` (reflection over live Unity objects), the `subscribe`/`unsubscribe` commands,
+immediate forced wave spawns and the `wave list/set/forcepause/debug` subcommands, global
+badges and bans (the badge token parser and the Central Server
 audit are in `sl-auth` and [docs/central-server-gaps.md](docs/central-server-gaps.md)), and
-public server-list registration (blocked on Northwood's agreement).
+public server-list registration (blocked on Northwood's agreement). Effect, door and wave
+handlers exist but still need a complete compatibility audit; see
+[the command audit](docs/command-parity-audit.md).
 
 ## Server operations
 

@@ -536,6 +536,15 @@ fn start_query_server(
     sl_console::QueryServer::start(game_port, settings, logger)
 }
 
+/// Forward the same formatted entries that `ServerLogs` wrote to disk.
+fn forward_query_logs(query: Option<&sl_console::QueryServer>, lines: &[String]) {
+    if let Some(query) = query {
+        for line in lines {
+            query.live_log(line);
+        }
+    }
+}
+
 /// The raw `config_gameplay.txt` for `config value` (`None` without the file).
 fn load_gameplay_yaml(path: Option<&std::path::Path>) -> Option<Arc<sl_admin::YamlConfig>> {
     let path = path?;
@@ -2259,10 +2268,12 @@ fn run() -> Result<(), Box<dyn Error>> {
             // ServerStatic.OnConsoleExited.
             log("LocalAdmin closed the console connection; shutting down.");
             shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Ok(lines) = admin_data.logs.flush() {
+                forward_query_logs(query_server.as_ref(), &lines);
+            }
             if let Some(query) = query_server.take() {
                 query.stop();
             }
-            let _ = admin_data.logs.flush();
             return Ok(());
         }
 
@@ -2287,7 +2298,6 @@ fn run() -> Result<(), Box<dyn Error>> {
                             sl_admin::logs::LogType::Query,
                             Utc::now(),
                         );
-                        query.live_log(&text);
                     }
                 }
             }
@@ -3174,11 +3184,12 @@ fn run() -> Result<(), Box<dyn Error>> {
                 idle.facility_loaded(Instant::now());
                 last_gameplay_simulation_time = idle.simulation_time(Instant::now());
                 // CharacterClassManager.Start on the new host.
-                if let Err(e) = admin_data
+                match admin_data
                     .logs
                     .start_logging(chrono::Local::now().fixed_offset(), &log_start)
                 {
-                    log(format!("server logs: {e}"));
+                    Ok(lines) => forward_query_logs(query_server.as_ref(), &lines),
+                    Err(e) => log(format!("server logs: {e}")),
                 }
                 send_code(OutputCode::RoundRestart);
                 server_info.rounds += 1;
@@ -3398,7 +3409,9 @@ fn run() -> Result<(), Box<dyn Error>> {
                 driver.mirror.send_packed(conn, &msg, RELIABLE, now);
             }
             let _ = driver.flush();
-            let _ = admin_data.logs.flush();
+            if let Ok(lines) = admin_data.logs.flush() {
+                forward_query_logs(query_server.as_ref(), &lines);
+            }
             shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
             if let Some(query) = query_server.take() {
                 query.stop();
@@ -3411,8 +3424,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         if last_logs_flush.elapsed() >= SERVER_LOGS_FLUSH_INTERVAL {
             last_logs_flush = Instant::now();
-            if let Err(e) = admin_data.logs.flush() {
-                log(format!("server logs: {e}"));
+            match admin_data.logs.flush() {
+                Ok(lines) => forward_query_logs(query_server.as_ref(), &lines),
+                Err(e) => log(format!("server logs: {e}")),
             }
         }
 
@@ -3458,7 +3472,9 @@ fn run() -> Result<(), Box<dyn Error>> {
                     driver.mirror.send_packed(conn, &msg, RELIABLE, now);
                 }
                 let _ = driver.flush();
-                let _ = admin_data.logs.flush();
+                if let Ok(lines) = admin_data.logs.flush() {
+                    forward_query_logs(query_server.as_ref(), &lines);
+                }
                 shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
                 if let Some(query) = query_server.take() {
                     query.stop();
