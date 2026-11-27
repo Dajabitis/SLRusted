@@ -14,7 +14,7 @@ Examples:
   python tools/protocol-audit/audit.py report --coverage data/audit/coverage.json \
       --markdown docs/protocol-coverage.md --csv data/audit/coverage.csv
   python tools/protocol-audit/audit.py check --coverage data/audit/coverage.json \
-      --baseline tools/protocol-audit/baseline.json
+      --baseline target/private/coverage-before.json
 """
 
 from __future__ import annotations

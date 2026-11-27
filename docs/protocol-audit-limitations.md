@@ -63,11 +63,14 @@ lists what they cannot prove, so nobody reads more into the numbers than is ther
 - Compares **extracted data**, not binaries. A change confined to method bodies (same fields,
   same writers, same hashes) is invisible; only a schema/asset re-extraction after a game
   update reveals protocol changes, and gameplay-logic changes need decompilation diffs.
-- Room keys in `mapgen.json`/`colliders.json` are path ids from the extraction run; they are
-  matched by prefab name and reported as NOISE. Two different prefabs with the same name
-  would be conflated (none exist today).
+- Room keys in `mapgen.json`/`colliders.json` are path ids from the extraction run. Unique
+  prefab names are matched across exports; ambiguous names retain their path ids and can
+  produce additions/removals when an extraction changes those ids. Review these manually.
 - Collider comparison rounds floats to 4 decimal places; sub-millimeter geometry drift is
-  ignored on purpose.
+  ignored on purpose. All collider fields are compared, including potentially unstable
+  metadata, which can produce false positives across extraction runs.
+- Animation checks cover only data present in both exports. The default asset extractor does
+  not produce `locker_anim.json`, and arbitrary Unity animation data is not covered.
 - `world_manifest.json` typetree failure counters and atlas exports are not compared (NOISE).
 - The diff cannot know which Rust module *actually* breaks; `rust_modules` is an impact hint
   per area, not a call-graph analysis.
@@ -75,6 +78,6 @@ lists what they cannot prove, so nobody reads more into the numbers than is ther
 ## Legal
 
 Both tools read game-derived data locally and never copy it into the repository. The coverage
-JSON, CSV, exports and reports under `data/` are git-ignored. Only aggregate counts
-(`baseline.json`) and invented synthetic fixtures are committed. The Central Server master
-key is stripped from the schema before any report is built.
+JSON, CSV, exports and reports must remain private. The historical aggregate baseline is
+obsolete; use a local baseline from the current scanner. Invented synthetic fixtures can be
+committed. The Central Server master key is stripped from the schema before any report is built.

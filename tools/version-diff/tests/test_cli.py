@@ -6,6 +6,7 @@ Run: python -I tools/version-diff/tests/test_cli.py
 from __future__ import annotations
 
 import json
+import importlib.util
 import subprocess
 import sys
 import tempfile
@@ -48,6 +49,36 @@ class CliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             r = run_cli(TOOLS / "version-diff" / "diff.py", tmp, tmp)
             self.assertEqual(r.returncode, 2)
+
+    def test_diff_one_missing_schema_also_exits_two(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = run_cli(TOOLS / "version-diff" / "diff.py", str(FIXTURES / "old"), tmp)
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+
+    def test_require_complete_rejects_missing_world_data(self):
+        r = run_cli(TOOLS / "version-diff" / "diff.py", str(FIXTURES / "old"), str(FIXTURES / "old"), "--require-complete")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("locker_anim.json", r.stderr)
+
+    def test_update_report_rejects_one_missing_schema(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = run_cli(TOOLS / "version-diff" / "update.py", "--report-only", tmp,
+                        "--previous", str(FIXTURES / "old"))
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+
+    def test_update_rejects_labels_that_escape_or_overwrite_world(self):
+        spec = importlib.util.spec_from_file_location("version_update", TOOLS / "version-diff" / "update.py")
+        update = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(update)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "data"
+            (root / "world").mkdir(parents=True)
+            (root / "schema").mkdir()
+            for label in ("../world", "..\\world", "world"):
+                with self.subTest(label=label):
+                    with self.assertRaises(ValueError):
+                        update.export_path(root, label, root)
+            self.assertEqual(update.export_path(root / "exports", "next", root), (root / "exports" / "next").resolve())
 
     def test_update_missing_game_clear_error(self):
         r = run_cli(TOOLS / "version-diff" / "update.py", "--game", "Z:/definitely/not/a/game")

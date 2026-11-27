@@ -11,13 +11,13 @@ From a locally installed game build this script:
   7. optionally runs the test suites the diff recommends.
 
 It never modifies gameplay code, never overwrites an existing export without --force,
-and never touches data/ itself: the new export lands in data/exports/<version>-<n>/ and
-promoting it to data/ stays a manual, explicit step. Extracted output is git-ignored.
+and never touches the current schema/world: the new export lands in a separate directory.
+Extracted output is private and must not be committed.
 
 Usage:
-  python tools/version-diff/update.py --game "C:/Program Files (x86)/Steam/steamapps/common/SCP Secret Laboratory Dedicated Server"
-  python tools/version-diff/update.py --game <dir> --previous data --run-tests
-  python tools/version-diff/update.py --self-test   # synthetic fixtures, no game needed
+  python -I tools/version-diff/update.py --game "C:/Program Files (x86)/Steam/steamapps/common/SCP Secret Laboratory Dedicated Server"
+  python -I tools/version-diff/update.py --game <dir> --previous data --run-tests
+  python -I tools/version-diff/update.py --self-test   # synthetic fixtures, no game needed
 
 Requires: dotnet (schema-extract), the asset-extract venv (see README.md).
 """
@@ -116,8 +116,14 @@ def extract(game: Path, export: Path, force: bool) -> int:
 
 
 def report(export: Path, previous: Path, run_tests: bool) -> int:
+    if export.resolve() == previous.resolve():
+        print("error: the new export and previous export must be different directories", file=sys.stderr)
+        return 2
     old = load_export(previous, "previous")
     new = load_export(export, "new")
+    if old.schema is None or new.schema is None:
+        print("error: both exports need a readable schema/schema.json", file=sys.stderr)
+        return 2
     changes = diff_exports(old, new)
     summary = summarize(changes)
     doc = {
@@ -147,14 +153,16 @@ def report(export: Path, previous: Path, run_tests: bool) -> int:
 
     # coverage audit against the new export (read-only; the workspace code is unchanged)
     audit = TOOLS / "protocol-audit" / "audit.py"
+    audit_failed = False
     if audit.is_file():
         r = run([sys.executable, "-I", audit, "scan", "--data", export,
                  "--workspace", WORKSPACE, "--out", export / "audit" / "coverage.json"])
         print(r.stdout)
         if r.returncode != 0:
+            audit_failed = True
             print(r.stderr, file=sys.stderr)
 
-    rc = 1 if summary["breaking"] else 0
+    rc = 2 if audit_failed else (1 if summary["breaking"] else 0)
     if run_tests:
         suites: list[str] = []
         for c in summary["breaking"] + summary["behavior"]:
@@ -164,7 +172,7 @@ def report(export: Path, previous: Path, run_tests: bool) -> int:
         if not suites:
             suites = ["cargo test --workspace --no-fail-fast"]
         print("\nRunning recommended test suites (against the CURRENT data/, not the new export):")
-        print("Note: promote the export to data/ first if you want the tests to use the new data.")
+        print("Use a separate workspace with the intended local data to test a new export.")
         failed = []
         for t in suites:
             r = run(t.split(), cwd=WORKSPACE)
@@ -174,7 +182,7 @@ def report(export: Path, previous: Path, run_tests: bool) -> int:
                 failed.append(t)
         if failed:
             print("FAILED suites: " + ", ".join(failed))
-            rc = 1
+            rc = max(rc, 1)
         else:
             print("all recommended suites passed")
     return rc
@@ -197,6 +205,27 @@ def self_test() -> int:
 
         shutil.copytree(new, export, dirs_exist_ok=True)
         return report(export, old, run_tests=False)
+
+
+def export_path(exports: Path, label: str, previous: Path) -> Path:
+    """Keep extraction in a named child and away from the previous schema/world."""
+    if label in ("", ".", "..") or "/" in label or "\\" in label or Path(label).name != label:
+        raise ValueError("export label must be a single directory name")
+    root = exports.resolve()
+    output = (root / label).resolve()
+    if output.parent != root:
+        raise ValueError("export directory escapes the exports root")
+    prior = previous.resolve()
+    if output == prior or output in prior.parents:
+        raise ValueError("export must not overwrite the previous data directory")
+    for protected in (prior / "world", prior / "schema"):
+        if output == protected or protected in output.parents:
+            raise ValueError("export must not overwrite the previous schema or world")
+    # Also protect a conventional data root even when --previous names another export.
+    for part in (output, *output.parents):
+        if part.name in ("world", "schema") and (part.parent / "schema").exists() and (part.parent / "world").exists():
+            raise ValueError("export must not overwrite a data schema or world directory")
+    return output
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -229,7 +258,11 @@ def main(argv: list[str] | None = None) -> int:
               "or run --self-test to exercise the workflow on synthetic fixtures.", file=sys.stderr)
         return 2
     label = args.label or time.strftime("%Y%m%d-%H%M%S")
-    export = Path(args.exports) / label
+    try:
+        export = export_path(Path(args.exports), label, Path(args.previous))
+    except ValueError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
     rc = extract(game, export, args.force)
     if rc != 0:
         return rc

@@ -4,8 +4,8 @@
 Compares two locally extracted data exports (each a directory with schema/schema.json and
 world/*.json, as produced by tools/schema-extract and tools/asset-extract).
 
-  python tools/version-diff/diff.py <old-export> <new-export> [--json out.json] [--markdown out.md]
-      [--include-noise] [--breaking-only]
+  python -I tools/version-diff/diff.py <old-export> <new-export> [--json out.json] [--markdown out.md]
+      [--include-noise] [--breaking-only] [--require-complete]
 
 Exit codes: 0 = no breaking changes, 1 = breaking changes found, 2 = input error.
 Nothing is written into the exports; both are read-only.
@@ -77,13 +77,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--markdown", help="write a Markdown report")
     parser.add_argument("--include-noise", action="store_true", help="include unstable-metadata differences")
     parser.add_argument("--breaking-only", action="store_true", help="print only breaking changes")
+    parser.add_argument("--require-complete", action="store_true", help="fail if any supported input file is missing")
     args = parser.parse_args(argv)
 
     old = load_export(Path(args.old), "old")
     new = load_export(Path(args.new), "new")
     warnings = [f"[{e.label}] {w}" for e in (old, new) for w in e.warnings]
-    if old.schema is None and new.schema is None:
-        print("error: neither export has a readable schema/schema.json", file=sys.stderr)
+    if old.schema is None or new.schema is None:
+        print("error: both exports need a readable schema/schema.json", file=sys.stderr)
+        return 2
+    if args.require_complete and any(e.missing for e in (old, new)):
+        for e in (old, new):
+            for missing in e.missing:
+                print(f"error: [{e.label}] missing {missing}", file=sys.stderr)
         return 2
     for e in (old, new):
         for m in e.missing:
@@ -96,6 +102,7 @@ def main(argv: list[str] | None = None) -> int:
         "old_version": old.game_version,
         "new_version": new.game_version,
         "warnings": warnings,
+        "missing_inputs": {e.label: e.missing for e in (old, new)},
         **summary,
     }
     if args.json:
