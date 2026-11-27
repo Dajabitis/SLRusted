@@ -17,6 +17,7 @@ sl-bot load   --data DIR --profile smoke|stress [--report DIR]
 - **run** starts a private offline server per scenario (fixed seed, temp config and app folder),
   executes the steps, writes a JSON report, and asks the private server to quit. If it does
   not exit, the process and its temporary directory are left for the owner to inspect.
+  When waiting for one bot or a server-log entry, it continues polling the other bots.
 - **join** connects one bot and prints its state; useful for manual probing.
 - **load** joins N clients, starts the round, then holds a steady-state window with optional
   reconnect churn (`--churn`), role cycling and round restarts (`--restart`).
@@ -122,6 +123,16 @@ With the local 14.2.9 extraction on 2026-11-27, `join-and-role`, `multi-client-j
 against a freshly built private offline server. `target-rpc-recipient` also passed with two
 bots in a separate local run. This does not establish Unity-client behavior.
 Scenario deadlines use wall-clock time and the OS scheduler; they are not a virtual clock.
+The null plaintext response check fails if the bot disconnects during the observation window.
+A data-dependent regression test exercises long role/log waits with two clients and checks this
+disconnect handling. It skips unless `SLRUSTED_TEST_DATA` points to a private extraction:
+
+```powershell
+cargo build --release -p slrusted
+$env:SLRUSTED_TEST_DATA = "D:/path/to/private/data"
+cargo test -p sl-bot --lib waiting_for_one_bot_keeps_other_clients_alive_with_local_data
+Remove-Item Env:SLRUSTED_TEST_DATA
+```
 
 ## Reports
 

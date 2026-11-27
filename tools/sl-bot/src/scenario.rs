@@ -232,11 +232,15 @@ impl Runner {
             }
             "wait_log" => {
                 let needle = step.str("contains")?;
-                if self.server.wait_log(&needle, t(30.0)) {
-                    Ok(())
-                } else {
-                    Err(format!("log never contained {needle:?}"))
+                let until = Instant::now() + t(30.0);
+                while Instant::now() < until {
+                    self.poll_bots()?;
+                    if self.server.log_text().contains(&needle) {
+                        return Ok(());
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
                 }
+                Err(format!("log never contained {needle:?}"))
             }
             "sleep" => {
                 let seconds = step.num("seconds")?;
@@ -253,8 +257,7 @@ impl Runner {
                 let role_id = parse_role(&role_name).ok_or(format!("unknown role {role_name}"))?;
                 self.server
                     .console(&format!("/forceclass {id} {role_name}"))?;
-                let bot = self.bot(step.bot)?;
-                let ok = bot.wait_until(t(30.0), |b| {
+                let ok = self.wait_for_bot(step.bot, t(30.0), |b| {
                     b.role.as_ref().is_some_and(|r| r.role == role_id)
                 })?;
                 if ok {
@@ -266,8 +269,7 @@ impl Runner {
             "wait_role" => {
                 let role_name = step.str("role")?;
                 let role_id = parse_role(&role_name).ok_or(format!("unknown role {role_name}"))?;
-                let bot = self.bot(step.bot)?;
-                let ok = bot.wait_until(t(30.0), |b| {
+                let ok = self.wait_for_bot(step.bot, t(30.0), |b| {
                     b.role.as_ref().is_some_and(|r| r.role == role_id)
                 })?;
                 if ok {
@@ -280,8 +282,7 @@ impl Runner {
                 let id = self.player_id(step.bot)?;
                 let (x, y, z) = (step.num("x")?, step.num("y")?, step.num("z")?);
                 self.server.console(&format!("tp {id} {x} {y} {z}"))?;
-                let bot = self.bot(step.bot)?;
-                let ok = bot.wait_until(t(10.0), |b| {
+                let ok = self.wait_for_bot(step.bot, t(10.0), |b| {
                     b.events
                         .iter()
                         .any(|(_, e)| matches!(e, NetEvent::PositionOverride(_)))
@@ -309,8 +310,7 @@ impl Runner {
                     position[1] + 0.2,
                     position[2]
                 ))?;
-                let bot = self.bot(step.bot)?;
-                let ok = bot.wait_until(t(10.0), |b| {
+                let ok = self.wait_for_bot(step.bot, t(10.0), |b| {
                     b.events
                         .iter()
                         .any(|(_, e)| matches!(e, NetEvent::PositionOverride(_)))
@@ -338,8 +338,7 @@ impl Runner {
                 // GiveCommand.ParseItems accepts numeric ItemType ids only.
                 self.server.console(&format!("/give {id} {item_type}"))?;
                 let timeout = self.capped(step.step_timeout(10.0));
-                let bot = self.bot(step.bot)?;
-                let ok = bot.wait_until(timeout, |b| {
+                let ok = self.wait_for_bot(step.bot, timeout, |b| {
                     b.inventory.iter().any(|(t, _)| *t == item_type)
                 })?;
                 if ok {
@@ -372,7 +371,7 @@ impl Runner {
                     .map(|(_, s)| *s)
                     .ok_or(format!("item {item} not in inventory"))?;
                 bot.drop_item(serial, throw)?;
-                let ok = bot.wait_until(t(10.0), |b| {
+                let ok = self.wait_for_bot(step.bot, t(10.0), |b| {
                     !b.inventory
                         .iter()
                         .any(|(t, s)| *t == item_type && *s == serial)
@@ -398,8 +397,7 @@ impl Runner {
             "kill" => {
                 let id = self.player_id(step.bot)?;
                 self.server.console(&format!("/kill {id}"))?;
-                let bot = self.bot(step.bot)?;
-                let ok = bot.wait_until(t(15.0), |b| {
+                let ok = self.wait_for_bot(step.bot, t(15.0), |b| {
                     b.role.as_ref().is_some_and(|r| r.role == role::SPECTATOR)
                 })?;
                 if ok {
@@ -426,9 +424,8 @@ impl Runner {
             "wait_restarted" => {
                 // A fast restart: NotReady, RoundRestartMessage, a new Scene + Seed, then the
                 // bot re-readies and gets a fresh player object.
-                let bot = self.bot(step.bot)?;
-                let old_net_id = bot.net_id;
-                let ok = bot.wait_until(t(60.0), |b| {
+                let old_net_id = self.bot(step.bot)?.net_id;
+                let ok = self.wait_for_bot(step.bot, t(60.0), |b| {
                     b.world.restart.is_some()
                         && b.net_id != 0
                         && b.net_id != old_net_id
@@ -479,7 +476,8 @@ impl Runner {
                 bot.password_login(&password)?;
                 // The override group arrives as a ServerRoles delta (the badge text).
                 let timeout = t(10.0);
-                let granted = bot.wait_until(timeout, |b| b.ra_granted)?;
+                let granted = self.wait_for_bot(step.bot, timeout, |b| b.ra_granted)?;
+                let bot = self.bot(step.bot)?;
                 if bot.disconnected.is_some() {
                     Err(format!(
                         "password login disconnected: {:?}",
@@ -510,8 +508,9 @@ impl Runner {
                 w.write_string(None);
                 bot.sss_respond(entry.type_code, entry.id, w.as_bytes());
                 // The server must not disconnect over a legal null value.
-                let ok = bot.wait_until(t(3.0), |b| b.disconnected.is_some())?;
-                if ok {
+                let _ = self.wait_for_bot(step.bot, t(3.0), |_| false)?;
+                let bot = self.bot(step.bot)?;
+                if bot.disconnected.is_some() {
                     Err(format!(
                         "null plaintext disconnected: {:?}",
                         bot.disconnected
@@ -546,6 +545,29 @@ impl Runner {
             bot.poll()?;
         }
         Ok(())
+    }
+
+    /// Wait for one bot while continuing to service every other connected bot.
+    fn wait_for_bot(
+        &mut self,
+        index: usize,
+        timeout: Duration,
+        predicate: impl FnMut(&Bot) -> bool,
+    ) -> Result<bool, String> {
+        if index >= self.bots.len() {
+            return Err(format!("bot {index} is not connected"));
+        }
+        let (before, remaining) = self.bots.split_at_mut(index);
+        let (target, after) = remaining.split_first_mut().ok_or("missing target bot")?;
+        let target = target
+            .as_mut()
+            .ok_or_else(|| format!("bot {index} is not connected"))?;
+        target.wait_until_with(timeout, predicate, || {
+            for bot in before.iter_mut().chain(after.iter_mut()).flatten() {
+                bot.poll()?;
+            }
+            Ok(())
+        })
     }
 
     fn open_door(&mut self, step: &Step) -> Result<(), String> {
@@ -591,14 +613,13 @@ impl Runner {
         let id = self.player_id(step.bot)?;
         self.server
             .console(&format!("tp {id} {} {} {}", point[0], point[1], point[2]))?;
-        let bot = self.bot(step.bot)?;
-        bot.wait_until(t, |b| {
+        self.wait_for_bot(step.bot, t, |b| {
             b.events
                 .iter()
                 .any(|(_, e)| matches!(e, NetEvent::PositionOverride(_)))
         })?;
-        bot.interact(net_id, collider)?;
-        let ok = bot.wait_until(t, |b| {
+        self.bot(step.bot)?.interact(net_id, collider)?;
+        let ok = self.wait_for_bot(step.bot, t, |b| {
             b.world
                 .objects
                 .get(&net_id)
@@ -653,21 +674,21 @@ impl Runner {
         for (net_id, point, _) in candidates.into_iter().take(5) {
             self.server
                 .console(&format!("tp {id} {} {} {}", point[0], point[1], point[2]))?;
-            let bot = self.bot(step.bot)?;
-            bot.wait_until(t, |b| {
+            self.wait_for_bot(step.bot, t, |b| {
                 b.events
                     .iter()
                     .any(|(_, e)| matches!(e, NetEvent::PositionOverride(_)))
             })?;
             // Let the motor settle at the teleported position before searching.
-            bot.wait_until(Duration::from_millis(300).min(t), |_| false)
-                .ok();
+            let _ = self.wait_for_bot(step.bot, Duration::from_millis(300).min(t), |_| false)?;
+            let bot = self.bot(step.bot)?;
             let before = bot.inventory.len();
             bot.search(42, net_id);
-            let ok = bot.wait_until(Duration::from_secs(5).min(t), |b| {
+            let ok = self.wait_for_bot(step.bot, Duration::from_secs(5).min(t), |b| {
                 b.inventory.len() > before && !b.world.objects.contains_key(&net_id)
             })?;
             if ok {
+                let bot = self.bot(step.bot)?;
                 let serials: Vec<u16> = bot.inventory.iter().map(|(_, s)| *s).collect();
                 bot.confirm_acquisition(&serials)?;
                 return Ok(());
@@ -759,8 +780,8 @@ impl Runner {
                     _ => (4, false),
                 };
                 let timeout = self.capped(step.step_timeout(10.0));
+                self.wait_for_bot(step.bot, timeout, |b| b.stats.contains_key(&(sync_id, max)))?;
                 let bot = self.bot(step.bot)?;
-                bot.wait_until(timeout, |b| b.stats.contains_key(&(sync_id, max)))?;
                 let actual = bot
                     .stats
                     .get(&(sync_id, max))
@@ -899,10 +920,10 @@ impl Runner {
             "event_seen" => {
                 let kind = step.str("kind")?;
                 let timeout = self.capped(step.step_timeout(10.0));
-                let bot = self.bot(step.bot)?;
-                bot.wait_until(timeout, |b| {
+                self.wait_for_bot(step.bot, timeout, |b| {
                     b.events.iter().any(|(_, e)| event_kind(e) == kind)
                 })?;
+                let bot = self.bot(step.bot)?;
                 let seen = bot.events.iter().any(|(_, e)| event_kind(e) == kind);
                 if seen {
                     Ok(())
@@ -1281,6 +1302,91 @@ pub fn run(scenario: &Scenario, data: &Path, binary: Option<PathBuf>) -> Report 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waiting_for_one_bot_keeps_other_clients_alive_with_local_data() {
+        let Some(data) = std::env::var_os("SLRUSTED_TEST_DATA").map(PathBuf::from) else {
+            eprintln!("skipped: set SLRUSTED_TEST_DATA to a private local extraction");
+            return;
+        };
+        if !data.join("schema/schema.json").exists() || !data.join("world/identities.json").exists()
+        {
+            eprintln!("skipped: extracted data missing");
+            return;
+        }
+        let schema = sl_proto::Schema::load(&data.join("schema/schema.json")).unwrap();
+        let templates =
+            sl_proto::Templates::load(&schema, &data.join("world/identities.json")).unwrap();
+        let mut options = ServerOptions::new(&data);
+        options.settings =
+            "[idle]\nidle_mode_enabled = false\n\n[roles]\nlate_join_time = 3600\n".into();
+        let server = TestServer::start(options).unwrap();
+        let mut runner = Runner {
+            server,
+            bots: Vec::new(),
+            schema,
+            templates,
+            data,
+            deadline: Instant::now() + Duration::from_secs(120),
+            ra_password: None,
+            last_opened_door: None,
+        };
+        for index in 0..2 {
+            let join: Step = toml::from_str(&format!("do = 'join'\nbot = {index}\n")).unwrap();
+            runner.run_step(&join).unwrap();
+        }
+        let wait: Step =
+            toml::from_str("do = 'wait_role'\nbot = 0\nrole = 'Scp939'\ntimeout = 8\n").unwrap();
+        assert!(
+            runner.run_step(&wait).is_err(),
+            "the role should not arrive before round start"
+        );
+        for _ in 0..30 {
+            runner.poll_bots().unwrap();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            runner.bot(1).unwrap().disconnected.is_none(),
+            "the other bot timed out while waiting"
+        );
+        let wait_log: Step = toml::from_str(
+            "do = 'wait_log'\ncontains = 'synthetic-log-never-produced'\ntimeout = 8\n",
+        )
+        .unwrap();
+        assert!(runner.run_step(&wait_log).is_err());
+        for _ in 0..30 {
+            runner.poll_bots().unwrap();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            runner.bot(0).unwrap().disconnected.is_none(),
+            "the bot timed out while waiting for the log"
+        );
+        assert!(
+            runner.bot(1).unwrap().disconnected.is_none(),
+            "the other bot timed out while waiting for the log"
+        );
+        let plaintext = sl_game::sss::Kind::Plaintext {
+            default_text: None,
+            placeholder: String::new(),
+            char_limit: 0,
+            content_type: 0,
+        };
+        let bot = runner.bot(0).unwrap();
+        bot.sss_entries.push(crate::decode::SssEntry {
+            type_code: plaintext.type_code(),
+            id: 0,
+            label: "synthetic".into(),
+            server_only: false,
+        });
+        bot.disconnected = Some("synthetic disconnect".into());
+        let null: Step = toml::from_str("do = 'sss_respond_null'\nlabel = 'synthetic'\n").unwrap();
+        assert!(
+            runner.run_step(&null).is_err(),
+            "disconnect must fail the null-response check"
+        );
+        runner.server.stop().unwrap();
+    }
 
     #[test]
     fn rpc_recipient_check_requires_target_and_rejects_other_recipients() {

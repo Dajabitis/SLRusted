@@ -77,7 +77,8 @@ no new official-server differential result is claimed.
   client physics, animations or production authentication. It accepts loopback addresses only,
   requests graceful server shutdown, and records duplicate active-id spawns. The
   `multi-client-join.toml` scenario checks 1, 2, 5 and 10 connected clients and unique player
-  identifiers. Scenario reports omit parameters, event contents and server logs.
+  identifiers. Scenario waits continue polling all clients, and a null plaintext response
+  fails its check if the target disconnects. Scenario reports omit parameters, event contents and server logs.
   On 2026-11-27 the local offline run passed the join, 10-client, late-join/reconnect,
   three-restart, door/damage/death, pickup/drop and one inventory TargetRPC recipient
   scenario. The RPC check covers a bounded observation window, not every RPC. Reports are local under

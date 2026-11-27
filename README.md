@@ -22,6 +22,7 @@ its recorder saves only sanitized control messages. See [protocol replay](docs/p
 The offline `sl-bot` scenarios include multi-client joins and checks for duplicate active
 network IDs; a bot is not a substitute for the official graphical client.
 One two-client scenario checks the recipient of an inventory TargetRPC in a bounded window.
+Scenario waits continue servicing the other connected bots.
 The explicit `sl-bot load --profile smoke` and `--profile stress` profiles collect optional
 local metrics; details and limits are in [sl-bot scenarios](docs/sl-bot-scenarios.md).
 Isolated version exports and comparisons are described in the
