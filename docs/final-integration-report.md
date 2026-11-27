@@ -171,7 +171,9 @@ Coverage relevant to this integration, all green
   players does not.
 - SCP-330 seasonal candy variants, the seasonal projectiles' client-only pieces (the
   destroyed-projectile fragments, `RpcStopProjectile`/`RpcBonk` and the holiday-gated `Snowed`
-  effect), SCP-244 target state during door movement, coffee/other interactive object audit.
+  effect; the extractor now exports the prefab data, but `data/world/items.json` still needs
+  regeneration and runtime wiring), SCP-244 target state during door movement,
+  coffee/other interactive object audit.
 - Full damage/effect matrix between roles, remaining `IInventoryRole` restrictions (including
   SCP-3114 item locks), window/glass destruction from all damage sources, and the remaining
   death-screen/ragdoll handlers.

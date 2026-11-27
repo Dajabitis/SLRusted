@@ -177,7 +177,9 @@ spectator resurrection. SCP-018 and SCP-2176 have server-side collision and
 detonation, SCP-1853 applies danger stacks, Poisoned and modifier effects, and the seasonal
 throwables (snowball, coal and SCP-2536's special coal) precompute their flight, sweep it for
 player hitboxes, deal the snowball's direct damage and push, and teleport a coal-struck human onto
-the nearest SCP.
+the nearest SCP. The extractor now records their collision mask, destroyed-object fragments and
+cooked snowball settings; regenerate `data/world/items.json` (`extract.py ... items`) before those
+fields are used by the runtime.
 
 SCP-330 supports the bowl, individual candy selection, transfers, eating, common candy
 effects and the black candy's teleport out of the Pocket Dimension. `addcandy <player> <color>` grants a specific candy. SCP-1344 supports wearing,

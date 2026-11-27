@@ -55,13 +55,14 @@ additional detailed display message is not sent for those interactions yet.
 
 ## Still unfinished
 
-- The seasonal projectiles' leftovers: the extracted prefabs omit the collision mask and the
-  destroyed-object fragment, so the flight casts against the `Grenade` layer's collision mask and
-  no fragments spawn; `_cookedSettings` was not extracted, so a cooked snowball only doubles its
-  damage and keeps the base throw velocity; the client-only `RpcStopProjectile`/`RpcBonk` audio
-  and particle hooks are not sent; `Snowed` only exists while a holiday that enables it is active
-  (the stock server has none, so its effect call is ignored like the original's missing
-  component).
+- The seasonal projectiles' leftovers: the extractor now records `_collisionMask`,
+  `_destroyedObject` with rigidbody fragments, `SnowballItem._cookedSettings` and the `_bonk`
+  clip, but `data/world/items.json` must be regenerated and the fields wired into the runtime.
+  Until then the flight casts against the `Grenade` layer's collision mask, no fragments spawn and
+  a cooked snowball only doubles its damage while keeping the base throw velocity. The client-only
+  `RpcStopProjectile`/`RpcBonk` audio and particle hooks are not sent; `Snowed` only exists while a
+  holiday that enables it is active (the stock server has none, so its effect call is ignored like
+  the original's missing component).
 - SCP-244: fog respects the door's `IsConsideredOpen()` threshold, and `SpawnProtected`
   suppresses exposure like `Vitality`. The prefab's `_consideredOpenThreshold` is not
   extracted (the port uses the C# default `0.7`), and the Unity `StreamedClip` curve is

@@ -73,9 +73,9 @@ acceptance: every client-visible behaviour still needs a graphical client pass, 
 | 53 | `GunA7` | A7 | IMPLEMENTED | tests/firearms.rs |  | CLIENT_QA_REQUIRED |
 | 54 | `Lantern` | Lantern | IMPLEMENTED | inventory.rs lights |  | CLIENT_QA_REQUIRED |
 | 55 | `Scp1344` | SCP-1344 | IMPLEMENTED | tests/client_messages.rs, tests/inventory.rs |  | CLIENT_QA_REQUIRED |
-| 56 | `Snowball` | Snowball | PARTIAL | tests/flyby.rs | Collision mask fallback, no fragments/Rpc hooks, `_cookedSettings` missing. | CLIENT_QA_REQUIRED |
-| 57 | `Coal` | Coal | PARTIAL | tests/flyby.rs | Same seasonal projectile leftovers. | CLIENT_QA_REQUIRED |
-| 58 | `Scp2536_2` | SCP-2536 special coal | PARTIAL | scp2536.rs, tests/flyby.rs | Same seasonal projectile leftovers. | CLIENT_QA_REQUIRED |
+| 56 | `Snowball` | Snowball | PARTIAL | tests/flyby.rs, tests/seasonal_projectile_data.rs | The extractor now records the collision mask, destroyed object/fragments, `_cookedSettings` and `_bonk`; regenerate `data/world/items.json` and wire them into the runtime. Client `RpcStopProjectile`/`RpcBonk` hooks are not sent. | CLIENT_QA_REQUIRED |
+| 57 | `Coal` | Coal | PARTIAL | tests/flyby.rs, tests/seasonal_projectile_data.rs | Same extractor output and regeneration pending; runtime still uses the `Grenade` mask and no fragments. | CLIENT_QA_REQUIRED |
+| 58 | `Scp2536_2` | SCP-2536 special coal | PARTIAL | scp2536.rs, tests/flyby.rs, tests/seasonal_projectile_data.rs | Same extractor output and regeneration pending; runtime still uses the `Grenade` mask and no fragments. | CLIENT_QA_REQUIRED |
 | 59 | `TapePlayer` | Tape player | IMPLEMENTED | tests/scp1507.rs |  | CLIENT_QA_REQUIRED |
 | 60 | `DebugRagdollMover` | Debug ragdoll mover | IMPLEMENTED | inventory.rs::on_before_drop, tests/debug_ragdoll_mover.rs | Client-only `RagdollMover`: no server effects; RA `give 60` is accepted, and `ServerDropItem`/`ServerDropEverything` destroy it without a pickup. Stock gameplay never spawns it. | CLIENT_QA_REQUIRED |
 | 61 | `SurfaceAccessPass` | Surface Access Pass | IMPLEMENTED | inventory.rs, doors.rs, session/admin.rs, tests/surface_access_pass.rs | `SingleUseKeycardItem` from the extracted prefab: ExitGates only, no closing of an open door, consumed on a successful use, removed after `_timeToDestroy` (2.38 s) or on holster, and no pickup after a used pass is dropped. | CLIENT_QA_REQUIRED |
@@ -148,7 +148,9 @@ have no plugin host yet. Neither changes the amount or the wire state.
   `Scp244Lid` client/pressure effect is not ported. Drops already use the owner's rotation:
   `FpcMouseLook.TargetHubRotation` is yaw-only and pitch lives in `PlayerCameraReference`,
   so the server's yaw quaternion is correct (`session/scp244.rs`).
-- Seasonal projectile leftovers (collision mask, fragments, cook settings, Rpc hooks).
+- Seasonal projectile leftovers: regenerate `data/world/items.json` with the updated extractor,
+  then use the exported collision mask and cooked settings in the runtime. Fragments and the
+  `RpcStopProjectile`/`RpcBonk` client hooks are still not produced by the server.
 - `UsableItemsController.Update` recomputes `GetSpeedMultiplier` every frame; the server here
   samples SCP-1853's modifier once at request time. `Metal`, `SlowMetabolism` and `AmnesiaItems`
   are not ported, so their `IUsableItemModifierEffect` multipliers (medical ×0.5, SCP-330 ×3,
