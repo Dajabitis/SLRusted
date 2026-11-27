@@ -132,7 +132,7 @@ impl Fixture {
             handler: HandlerKind::RemoteAdmin,
             info: &self.info,
             session: &mut self.session,
-            players: &self.players,
+            players: &mut self.players,
             world: &mut self.world,
             server: &mut self.server,
             doors: &mut self.doors,

@@ -69,6 +69,10 @@ pub enum PlayerError {
     NoPrefab,
     #[error("the player prefab has no {0}")]
     MissingComponent(String),
+    #[error("no virtual dummy connection id is available")]
+    DummyConnectionExhausted,
+    #[error("could not attach a dummy player identity")]
+    DummyIdentityUnavailable,
     #[error(transparent)]
     Object(#[from] ObjectError),
 }
@@ -331,6 +335,27 @@ impl PlayerFactory {
     pub fn set_server_time(&self, host: &mut NetObject, seconds: i32) -> Result<(), PlayerError> {
         self.set(host, SERVER_TIME, "timeFromStartup", json!(seconds))
             .map(|_| ())
+    }
+
+    /// `PlayerAuthenticationManager.Start` on a `DummyNetworkConnection`.
+    pub fn start_dummy(&self, object: &mut NetObject) -> Result<(), PlayerError> {
+        self.set(
+            object,
+            AUTH,
+            "SyncedUserId",
+            json!(crate::auth::DUMMY_USER_ID),
+        )?;
+        Ok(())
+    }
+
+    /// `NicknameSync.MyNick`, set by `DummyUtils.SpawnDummy` before network spawning.
+    pub fn set_dummy_nickname(
+        &self,
+        object: &mut NetObject,
+        nickname: &str,
+    ) -> Result<(), PlayerError> {
+        self.set(object, NICKNAME, "_myNickSync", json!(nickname))?;
+        Ok(())
     }
 }
 

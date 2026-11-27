@@ -14,6 +14,7 @@ use sl_net::server::RELIABLE;
 use sl_net::world::World;
 use sl_net::{ConnectionId, MirrorServer};
 
+use crate::dummy_keys::{self, Descriptor};
 use crate::firearms::{
     AddReason, AmmoBank, DropAction, Effect, FirearmTemplates, Firearms, OwnerContext,
 };
@@ -402,10 +403,14 @@ pub fn level_permissions(containment: i64, armory: i64, admin: i64) -> u16 {
 }
 
 /// Item facts the server needs: categories and keycard permissions (`items.json`).
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ItemData {
     tiers: HashMap<i32, u8>,
     consumables: HashSet<i32>,
+    /// Items whose prefab has a `UsableItem` component (`items.json` scripts).
+    usable_items: HashSet<i32>,
+    /// Keys whose emulated input has a server-side effect, from the prefab's components.
+    key_actions: HashMap<i32, Vec<Descriptor>>,
     pub categories: HashMap<i32, i32>,
     pub keycard_details: HashMap<i32, Vec<String>>,
     /// `KeycardItem._allowInspect` from each item prefab.
@@ -500,6 +505,17 @@ impl ItemData {
         self.consumables.contains(&item_type)
     }
 
+    /// `UsableItem.PopulateDummyActions`: every equipped usable exposes Start and Cancel,
+    /// except `Scp330Bag`, which overrides the provider with its candy actions.
+    pub fn is_usable(&self, item_type: i32) -> bool {
+        self.usable_items.contains(&item_type)
+    }
+
+    /// `AutosyncItem`/`SubroutineBase` key listeners of an item prefab, in component order.
+    pub fn dummy_key_actions(&self, item_type: i32) -> &[Descriptor] {
+        self.key_actions.get(&item_type).map_or(&[], Vec::as_slice)
+    }
+
     pub fn parse(items_json: &str) -> serde_json::Result<Self> {
         let raw: RawItems = serde_json::from_str(items_json)?;
         let raw_doc: serde_json::Value = serde_json::from_str(items_json)?;
@@ -526,6 +542,32 @@ impl ItemData {
                     _ => {}
                 }
             }
+            // `UsableItem` subclasses from the extracted prefabs. `Scp330Bag` overrides
+            // `PopulateDummyActions`, so it is listed separately in the dummy catalogue.
+            if i.script.starts_with("InventorySystem.Items.Usables.")
+                && i.script != "InventorySystem.Items.Usables.Scp330.Scp330Bag"
+            {
+                data.usable_items.insert(i.item_type);
+            }
+            // `Inventory.PopulateDummyActions` walks `GetComponentsInChildren`: the root item
+            // first, then its subcomponents, with a firearm's modules under `firearm`.
+            let mut scripts = vec![i.script.clone()];
+            if let Some(value) = raw_by_type.get(&i.item_type) {
+                for field in ["subcomponents", "firearm"] {
+                    let components = if field == "firearm" {
+                        value["firearm"]["subcomponents"].as_array()
+                    } else {
+                        value[field].as_array()
+                    };
+                    if let Some(components) = components {
+                        scripts.extend(components.iter().filter_map(|c| {
+                            c.get("script").and_then(|s| s.as_str()).map(str::to_owned)
+                        }));
+                    }
+                }
+            }
+            data.key_actions
+                .insert(i.item_type, dummy_keys::for_item_scripts(&scripts));
             // These installed SCP-item classes directly derive from Consumable in Assembly-CSharp.
             if matches!(
                 i.script.as_str(),
@@ -1125,6 +1167,23 @@ impl Inventories {
             .unwrap_or_default()
     }
 
+    /// The item's `AllowEquip` as represented by the implemented inventory states.
+    pub(crate) fn dummy_can_equip(&self, serial: u16, item_type: i32) -> bool {
+        !self.is_armor(item_type)
+            && !self.is_ammo(item_type)
+            && !self.blocked_equips.contains(&serial)
+    }
+
+    /// Whether the existing pickup path can release this item in its current state.
+    pub(crate) fn dummy_can_drop(&self, serial: u16, item_type: i32) -> bool {
+        let Some(category) = self.data.categories.get(&item_type).copied() else {
+            return false;
+        };
+        !self.use_locks.contains_key(&serial)
+            && self.allow_holster(serial)
+            && (category == category::ARMOR || self.is_supported_slot_item(item_type, category))
+    }
+
     pub fn on_before_drop(&self, serial: u16, item_type: i32) -> DropAction {
         if self.firearms.is_firearm(item_type) {
             return self.firearms.on_before_drop(serial);
@@ -1226,6 +1285,16 @@ impl Inventories {
 
     pub fn medicine_configs(&self) -> HashMap<i32, crate::medicines::Config> {
         self.data.medicines.clone()
+    }
+
+    /// Whether the item's prefab has a `UsableItem` component.
+    pub fn is_usable(&self, item_type: i32) -> bool {
+        self.data.is_usable(item_type)
+    }
+
+    /// Keys whose listeners are driven by a dummy's `DummyKeyEmulator`.
+    pub fn dummy_key_actions(&self, item_type: i32) -> &[Descriptor] {
+        self.data.dummy_key_actions(item_type)
     }
 
     /// `Scp1576Item.UseTime` of the headset.
@@ -1889,6 +1958,11 @@ impl Inventories {
             .is_some_and(|r| r.enabled && r.battery > 0.0)
     }
 
+    /// `FlashlightNetworkHandler` state of a held light; used by emulated dummy keys.
+    pub fn light_enabled(&self, serial: u16) -> bool {
+        self.lights.get(&serial).copied().unwrap_or(true)
+    }
+
     pub fn on_light(&mut self, conn: ConnectionId, payload: &[u8]) -> bool {
         let mut r = NetworkReader::new(payload);
         let (Ok(serial), Ok(enabled)) = (r.read_u16(), r.read_bool()) else {
@@ -2143,6 +2217,11 @@ impl Inventories {
                     .map(|(s, e)| crate::item_states::light_message(*s, *e)),
             )
             .collect()
+    }
+
+    /// Whether a keycard's inspection animation is running (`KeycardItem.StartInspectTimes`).
+    pub fn keycard_inspecting(&self, serial: u16) -> bool {
+        self.card_inspections.contains_key(&serial)
     }
 
     /// `KeycardItem.ServerOnNewPlayerConnected`: one template RPC holds every active serial
@@ -3355,5 +3434,22 @@ mod tests {
             inv.take_outbox().is_empty(),
             "an unselected inventory card is not a provider"
         );
+    }
+
+    #[test]
+    fn dummy_usable_actions_follow_the_prefab_scripts() {
+        // `UsableItem.PopulateDummyActions` is attached per prefab, not per medical config.
+        let data = ItemData::parse(
+            r#"{"items":[
+                {"item_type":100,"script":"InventorySystem.Items.Usables.Scp207","category":8},
+                {"item_type":101,"script":"InventorySystem.Items.Usables.Scp330.Scp330Bag","category":8},
+                {"item_type":102,"script":"InventorySystem.Items.Firearms.Firearm","category":0}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(data.is_usable(100));
+        // The bag overrides the provider with its candy actions.
+        assert!(!data.is_usable(101));
+        assert!(!data.is_usable(102));
     }
 }

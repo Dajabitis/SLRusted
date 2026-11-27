@@ -27,6 +27,7 @@ const EXTRA_TOKENS: u8 = 2;
 const MILESTONES: [f32; 4] = [40.0, 80.0, 150.0, 200.0];
 
 // Respawning.UpdateMessageFlags.
+pub const UPDATE_NONE: u8 = 0;
 const TIMER: u8 = 1;
 const PAUSE: u8 = 2;
 const TRIGGER: u8 = 4;
@@ -199,6 +200,9 @@ struct Clock {
     tokens: i32,
     influence: f32,
     milestone: usize,
+    force_paused: bool,
+    /// `WaveTimer._pauseTimer`: animation pauses and `WaveTimer.Pause` both move it.
+    pause_until: f64,
 }
 
 impl Default for Clock {
@@ -209,6 +213,8 @@ impl Default for Clock {
             tokens: INITIAL_TOKENS,
             influence: 0.0,
             milestone: 0,
+            force_paused: false,
+            pause_until: 0.0,
         }
     }
 }
@@ -256,6 +262,23 @@ impl Default for Waves {
     }
 }
 
+/// The values `SpawnableWaveBase.CreateDebugString` prints for one wave.
+#[derive(Debug, Clone, Copy)]
+pub struct WaveDebug {
+    pub elapsed: f64,
+    pub time_left: f64,
+    pub interval: f64,
+    pub tokens: i32,
+    pub initial_tokens: i32,
+    pub pause_time_left: f64,
+    pub paused: bool,
+    pub ready: bool,
+    pub enabled: bool,
+    pub max_size: usize,
+    pub mini: bool,
+    pub influence: f32,
+}
+
 impl Waves {
     pub fn configure(&mut self, enabled: [bool; 4], primary_size: [f32; 2]) {
         self.enabled = enabled;
@@ -300,6 +323,151 @@ impl Waves {
             .then_some(self.clocks[wave as usize].tokens)
     }
 
+    /// `WaveTimer.IsForcefullyPaused`.
+    pub fn force_paused(&self, wave: Wave) -> bool {
+        self.clocks[wave as usize].force_paused
+    }
+
+    pub fn set_force_paused(&mut self, wave: Wave, paused: bool) {
+        self.clocks[wave as usize].force_paused = paused;
+    }
+
+    /// `WaveTimer.TimePassed`.
+    pub fn elapsed(&self, wave: Wave) -> f64 {
+        self.clocks[wave as usize].elapsed
+    }
+
+    /// `WaveTimer.SpawnIntervalSeconds`.
+    pub fn interval(&self, wave: Wave) -> f64 {
+        self.clocks[wave as usize].interval
+    }
+
+    /// `ILimitedWave.RespawnTokens`.
+    pub fn tokens(&self, wave: Wave) -> i32 {
+        self.clocks[wave as usize].tokens
+    }
+
+    /// `WaveTimer.PauseTimeLeft`.
+    pub fn pause_time_left(&self, wave: Wave, now: f64) -> f64 {
+        (self.clocks[wave as usize].pause_until - now).max(0.0)
+    }
+
+    /// `TimeBasedWave.Configuration.IsEnabled`.
+    pub fn enabled(&self, wave: Wave) -> bool {
+        self.enabled[wave as usize]
+    }
+
+    /// `WaveTimer.SetTime`.
+    pub fn set_timer(&mut self, wave: Wave, seconds: f64) {
+        self.clocks[wave as usize].elapsed = seconds;
+    }
+
+    /// `WaveTimer.AddTime`.
+    pub fn add_time(&mut self, wave: Wave, seconds: f64) {
+        self.clocks[wave as usize].elapsed += seconds;
+    }
+
+    /// `ILimitedWave.RespawnTokens` after `WaveSetCommand.SetTokens` clamped it.
+    pub fn set_tokens(&mut self, wave: Wave, tokens: i32) {
+        self.clocks[wave as usize].tokens = tokens.clamp(0, i32::MAX);
+    }
+
+    /// `WaveTimer.Pause`.
+    pub fn pause(&mut self, wave: Wave, now: f64, seconds: f64) {
+        self.clocks[wave as usize].pause_until = now + seconds;
+    }
+
+    /// `FactionInfluenceManager.Set` for the wave's target faction.
+    pub fn set_influence(&mut self, wave: Wave, influence: f32) {
+        self.clocks[wave.primary() as usize].influence = influence;
+    }
+
+    /// `FactionInfluenceManager.Get` for the wave's target faction.
+    pub fn influence(&self, wave: Wave) -> f32 {
+        self.clocks[wave.primary() as usize].influence
+    }
+
+    /// `SpawnableWaveBase.CreateDebugString`'s data. `paused` includes the deadman switch.
+    pub fn debug(&self, wave: Wave, hubs: usize, now: f64, paused: bool) -> WaveDebug {
+        let clock = &self.clocks[wave as usize];
+        let primary = &self.clocks[wave.primary() as usize];
+        let influence = if wave.is_mini() {
+            primary.influence - self.minis[wave.primary() as usize].cached_influence
+        } else {
+            clock.influence
+        };
+        WaveDebug {
+            elapsed: clock.elapsed,
+            time_left: clock.interval - clock.elapsed,
+            interval: clock.interval,
+            tokens: clock.tokens,
+            initial_tokens: if wave.is_mini() { 0 } else { INITIAL_TOKENS },
+            pause_time_left: self.pause_time_left(wave, now),
+            paused,
+            ready: clock.elapsed >= clock.interval,
+            enabled: self.enabled[wave as usize],
+            max_size: self.capacity(wave, hubs),
+            mini: wave.is_mini(),
+            influence,
+        }
+    }
+
+    /// `WaveUpdateMessage` with `UpdateMessageFlags.None` carries the force-pause flag.
+    pub fn force_pause_packet(&self, wave: Wave) -> Vec<u8> {
+        let mut w = NetworkWriter::new();
+        w.write_i32(wave as i32)
+            .write_u8(UPDATE_NONE)
+            .write_bool(self.force_paused(wave));
+        pack(message_id(WAVE_UPDATE), w.as_bytes())
+    }
+
+    /// `WaveUpdateMessage` for one explicit `UpdateMessageFlags` value.
+    fn update_packet(&self, wave: Wave, flags: u8, now: f64) -> Vec<u8> {
+        let clock = &self.clocks[wave as usize];
+        let mut w = NetworkWriter::new();
+        w.write_i32(wave as i32).write_u8(flags);
+        if flags & TOKENS != 0 {
+            w.write_i32(clock.tokens);
+        }
+        if flags & TIMER != 0 {
+            w.write_f32(clock.interval as f32)
+                .write_f32(clock.elapsed as f32);
+        }
+        if flags & PAUSE != 0 {
+            w.write_f32(self.pause_time_left(wave, now) as f32);
+        }
+        w.write_bool(clock.force_paused);
+        pack(message_id(WAVE_UPDATE), w.as_bytes())
+    }
+
+    /// `WaveUpdateMessage.ServerSendUpdate(wave, UpdateMessageFlags.Tokens)`.
+    pub fn tokens_update(&self, wave: Wave) -> Vec<u8> {
+        self.update_packet(wave, TOKENS, 0.0)
+    }
+
+    /// `WaveUpdateMessage.ServerSendUpdate(wave, UpdateMessageFlags.Timer)`.
+    pub fn timer_update(&self, wave: Wave) -> Vec<u8> {
+        self.update_packet(wave, TIMER, 0.0)
+    }
+
+    /// `WaveUpdateMessage.ServerSendUpdate(wave, UpdateMessageFlags.Pause)`.
+    pub fn pause_update(&self, wave: Wave, now: f64) -> Vec<u8> {
+        self.update_packet(wave, PAUSE, now)
+    }
+
+    /// `WaveUpdateMessage.ServerSendUpdate(wave, UpdateMessageFlags.Trigger)`.
+    pub fn trigger_update(&self, wave: Wave) -> Vec<u8> {
+        self.update_packet(wave, TRIGGER, 0.0)
+    }
+
+    /// `InfluenceUpdateMessage` after `FactionInfluenceManager.Set`.
+    pub fn influence_update(&self, wave: Wave) -> Vec<u8> {
+        let mut w = NetworkWriter::new();
+        w.write_u8(wave.faction_id())
+            .write_f32(self.clocks[wave.primary() as usize].influence);
+        pack(message_id(INFLUENCE_UPDATE), w.as_bytes())
+    }
+
     /// `WaveManager.OnWarheadDetonate`: all four timers reset to 210 seconds.
     pub fn on_warhead_detonated(&mut self) {
         for clock in &mut self.clocks {
@@ -325,15 +493,16 @@ impl Waves {
         let last = self.last_update?;
         self.last_update = Some(now);
         let dt = (now - last).max(0.0);
-        let animation_pause = match self.phase {
-            Phase::Animating { ends_at, .. } => (ends_at - last).clamp(0.0, dt),
-            _ => 0.0,
-        };
         for clock in &mut self.clocks {
+            if clock.force_paused {
+                continue;
+            }
             let paused = if clock.tokens <= 0 {
                 dt
+            } else if clock.pause_until > last {
+                (clock.pause_until - last).min(dt)
             } else {
-                animation_pause
+                0.0
             };
             let until_threshold =
                 (clock.interval - clock.elapsed - COUNTDOWN_PAUSE_THRESHOLD).max(0.0);
@@ -355,17 +524,15 @@ impl Waves {
                     self.clocks[counter].tokens = 1;
                     let unlocked_at = objective.deadline.max(last).min(now);
                     let unlocked_dt = (now - unlocked_at).max(0.0);
-                    let pause_after_unlock = match self.phase {
-                        Phase::Animating { ends_at, .. } => {
-                            (ends_at.min(now) - unlocked_at).max(0.0)
-                        }
-                        _ => 0.0,
-                    };
+                    let pause_after_unlock =
+                        (self.clocks[counter].pause_until.min(now) - unlocked_at).max(0.0);
                     let clock = &mut self.clocks[counter];
-                    let until_threshold =
-                        (clock.interval - clock.elapsed - COUNTDOWN_PAUSE_THRESHOLD).max(0.0);
-                    clock.elapsed += pause_after_unlock.min(until_threshold)
-                        + (unlocked_dt - pause_after_unlock);
+                    if !clock.force_paused {
+                        let until_threshold =
+                            (clock.interval - clock.elapsed - COUNTDOWN_PAUSE_THRESHOLD).max(0.0);
+                        clock.elapsed += pause_after_unlock.min(until_threshold)
+                            + (unlocked_dt - pause_after_unlock);
+                    }
                     self.dirty = true;
                 }
             }
@@ -383,10 +550,12 @@ impl Waves {
         }
         match self.phase {
             Phase::Waiting(wave) => {
-                self.phase = Phase::Animating {
-                    wave,
-                    ends_at: now + wave.animation_duration(),
-                };
+                // `WaveManager.OnWaveTrigger`: every timer pauses for the animation duration.
+                let ends_at = now + wave.animation_duration();
+                for clock in &mut self.clocks {
+                    clock.pause_until = ends_at;
+                }
+                self.phase = Phase::Animating { wave, ends_at };
                 Some(Event::Trigger(wave))
             }
             Phase::Animating { wave, ends_at } if now >= ends_at => Some(Event::Spawn(wave)),
@@ -400,7 +569,14 @@ impl Waves {
 
     pub fn complete_spawn_with_spectators(&mut self, wave: Wave, count: usize, remaining: usize) {
         let now = self.last_update.unwrap_or(0.0);
-        self.clocks[wave as usize].tokens -= 1;
+        if wave.is_mini() {
+            // `MiniWaveBase.OnAnyWaveSpawned` calls `Unlock` (token = 1) before
+            // `RespawnTokensManager.OnWaveSpawned` spends it, so a forced spawn of a locked
+            // miniwave still ends at zero rather than going negative.
+            self.clocks[wave as usize].tokens = 0;
+        } else {
+            self.clocks[wave as usize].tokens -= 1;
+        }
         if !wave.is_mini() {
             for clock in &mut self.clocks {
                 clock.elapsed = 0.0;
@@ -451,7 +627,9 @@ impl Waves {
         }
         let wave = wave.primary();
         let clock = &mut self.clocks[wave as usize];
-        clock.elapsed += seconds;
+        if !clock.force_paused {
+            clock.elapsed += seconds;
+        }
         clock.influence += influence;
         while self.extra_tokens > 0
             && MILESTONES
@@ -500,7 +678,7 @@ impl Waves {
                     influence,
                     threshold,
                     time_left: (clock.interval - clock.elapsed).max(0.0) as f32,
-                    paused: false,
+                    paused: clock.force_paused,
                 }
             })
             .collect()
@@ -513,10 +691,7 @@ impl Waves {
     /// `WaveUpdateMessage` writes index, flags, tokens, interval, elapsed, pause and force pause.
     pub fn packets(&self, wave: Wave, event: Option<Event>, now: f64) -> [Vec<u8>; 2] {
         let clock = &self.clocks[wave as usize];
-        let pause = match self.phase {
-            Phase::Animating { ends_at, .. } => (ends_at - now).max(0.0),
-            _ => 0.0,
-        };
+        let pause = self.pause_time_left(wave, now);
         let mut flags = TIMER | TOKENS;
         if pause > 0.0 || clock.tokens <= 0 {
             flags |= PAUSE;
@@ -539,7 +714,7 @@ impl Waves {
         if flags & PAUSE != 0 {
             w.write_f32(pause as f32);
         }
-        w.write_bool(false); // Timer.IsForcefullyPaused
+        w.write_bool(clock.force_paused);
         let timer = pack(message_id(WAVE_UPDATE), w.as_bytes());
         let mut w = NetworkWriter::new();
         w.write_u8(wave.faction_id())
@@ -551,6 +726,33 @@ impl Waves {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forced_pause_stops_the_selected_timer_and_syncs_its_state() {
+        let mut waves = Waves::default();
+        waves.begin(0.0);
+        waves.advance(10.0, false);
+        waves.set_force_paused(Wave::Ntf, true);
+        waves.advance(40.0, false);
+        waves.reward(Wave::Ntf, 10.0, 7.0);
+        assert_eq!(waves.clocks[Wave::Ntf as usize].elapsed, 10.0);
+        assert_eq!(waves.clocks[Wave::Ntf as usize].influence, 7.0);
+        assert_eq!(waves.clocks[Wave::Chaos as usize].elapsed, 40.0);
+        assert!(waves.ra_status()[Wave::Ntf as usize].paused);
+
+        let packet = waves.force_pause_packet(Wave::Ntf);
+        let (id, payload) = mirror_proto::unpack(&packet).unwrap();
+        assert_eq!(id, message_id(WAVE_UPDATE));
+        let mut reader = mirror_proto::NetworkReader::new(payload);
+        assert_eq!(reader.read_i32().unwrap(), Wave::Ntf as i32);
+        assert_eq!(reader.read_u8().unwrap(), UPDATE_NONE);
+        assert!(reader.read_bool().unwrap());
+
+        waves.set_force_paused(Wave::Ntf, false);
+        waves.advance(45.0, false);
+        assert_eq!(waves.clocks[Wave::Ntf as usize].elapsed, 15.0);
+        assert!(!waves.ra_status()[Wave::Ntf as usize].paused);
+    }
 
     #[test]
     fn warhead_resets_every_timer_without_spending_tokens_or_influence() {

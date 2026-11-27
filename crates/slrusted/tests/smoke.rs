@@ -326,8 +326,10 @@ fn client_reloads_the_facility_three_times_on_the_same_connection() {
         while let Some(event) = client.host.poll_event() {
             let data = match event {
                 Event::Receive { data, .. } => data,
-                Event::Disconnected { peer, reason, .. } => {
-                    panic!("scene reload disconnected client {peer}: {reason:?}")
+                Event::Disconnected {
+                    peer, reason, data, ..
+                } => {
+                    panic!("scene reload disconnected client {peer}: {reason:?} {data:?}")
                 }
                 _ => continue,
             };

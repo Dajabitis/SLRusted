@@ -11,7 +11,7 @@ use std::error::Error;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
@@ -539,6 +539,38 @@ fn start_query_server(
     sl_console::QueryServer::start(game_port, settings, logger)
 }
 
+/// Forward the same formatted entries that `ServerLogs` wrote to disk.
+fn forward_query_logs(query: Option<&sl_console::QueryServer>, lines: &[String]) {
+    if let Some(query) = query {
+        for line in lines {
+            query.live_log(line);
+        }
+    }
+}
+
+/// Forwards flushed `ServerLogs` lines to query clients and `subscribe log` feeds.
+fn deliver_log_lines(
+    lines: &[String],
+    requests: &sl_game::admin::Requests,
+    auth: &mut sl_game::auth::Authentication,
+    now: f64,
+    mirror: &mut sl_net::MirrorServer,
+    query: Option<&sl_console::QueryServer>,
+) {
+    forward_query_logs(query, lines);
+    if lines.is_empty() {
+        return;
+    }
+    if requests.log_feed_console {
+        for line in lines {
+            log(line);
+        }
+    }
+    for line in lines {
+        admin::send_feed_line(true, line, requests, auth, mirror, query, now);
+    }
+}
+
 /// The raw `config_gameplay.txt` for `config value` (`None` without the file).
 fn load_gameplay_yaml(path: Option<&std::path::Path>) -> Option<Arc<sl_admin::YamlConfig>> {
     let path = path?;
@@ -1015,6 +1047,8 @@ fn session_config(config: &Config) -> sl_game::session::SessionConfig {
 
 /// The server console's output (`ServerConsole.AddLog`): LocalAdmin or stdout.
 static LOGGER: OnceLock<Logger> = OnceLock::new();
+/// `ServerConsole.ConsoleOutputs` lines, sent to the subscribed live feeds each frame.
+static CONSOLE_FEED: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
 
 fn log(text: impl AsRef<str>) {
     log_color(text, ConsoleColor::Gray);
@@ -1259,6 +1293,58 @@ fn main() {
     }
 }
 
+/// Data that does not change between rounds. Parsing it on every fast restart blocks the
+/// network thread long enough for clients to time out, so it is loaded once and cloned.
+struct RoundAssets {
+    data: PathBuf,
+    items: ItemData,
+    recipes: serde_json::Value,
+    database: sl_world::ItemDatabase,
+    poses: Option<sl_game::hitboxes::locomotion::LocomotionPoses>,
+}
+
+impl RoundAssets {
+    fn load(data: &Path) -> Result<Self, Box<dyn Error>> {
+        let items_json = std::fs::read_to_string(data.join("world/items.json"))?;
+        let items = ItemData::parse(&items_json)?;
+        let recipes = serde_json::from_str(&items_json)?;
+        let database = sl_world::ItemDatabase::load(
+            data.join("world/items.json"),
+            data.join("schema/schema.json"),
+        )?;
+        let poses_path = data.join("world/hitbox_poses.json");
+        let poses = match std::fs::read(&poses_path) {
+            Ok(bytes) => match sl_game::hitboxes::locomotion::LocomotionPoses::parse(&bytes) {
+                Ok(poses) => Some(poses),
+                Err(error) => {
+                    log(format!("WARNING: {}: {error}", poses_path.display()));
+                    None
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                log(format!("WARNING: {}: {error}", poses_path.display()));
+                None
+            }
+        };
+        Ok(Self {
+            data: data.to_owned(),
+            items,
+            recipes,
+            database,
+            poses,
+        })
+    }
+
+    /// A config reload can point at a different data directory; rebuild the cache then.
+    fn ensure(&mut self, data: &Path) -> Result<(), Box<dyn Error>> {
+        if self.data != data {
+            *self = Self::load(data)?;
+        }
+        Ok(())
+    }
+}
+
 struct RoundScene {
     players: Players,
     session: Session,
@@ -1273,6 +1359,7 @@ fn build_round(
     schema: &Arc<Schema>,
     templates: &Templates,
     mapgen: &MapGenData,
+    assets: &RoundAssets,
     world: &mut World,
     server: &mut MirrorServer,
     seed: i32,
@@ -1481,19 +1568,11 @@ fn build_round(
         let spawned = session.spawn_holiday_objects(seed, templates, world, server, now);
         log(format!("holiday objects spawned: {spawned:?}"));
     }
-    let poses = config.world.data.join("world/hitbox_poses.json");
-    match std::fs::read(&poses) {
-        Ok(bytes) => match sl_game::hitboxes::locomotion::LocomotionPoses::parse(&bytes) {
-            Ok(poses) => {
-                let roles = session.set_locomotion_poses(poses);
-                log(format!(
-                    "hitbox locomotion captures for {roles} human roles"
-                ));
-            }
-            Err(error) => log(format!("WARNING: {}: {error}", poses.display())),
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => log(format!("WARNING: {}: {error}", poses.display())),
+    if let Some(poses) = assets.poses.clone() {
+        let roles = session.set_locomotion_poses(poses);
+        log(format!(
+            "hitbox locomotion captures for {roles} human roles"
+        ));
     }
     for (template, &id) in templates.scene.iter().zip(&scene) {
         session.register_facility_object(
@@ -1598,8 +1677,7 @@ fn build_round(
         });
     }
 
-    let items_json = std::fs::read_to_string(config.world.data.join("world/items.json"))?;
-    let item_data = ItemData::parse(&items_json)?;
+    let item_data = assets.items.clone();
     log(format!(
         "{} keycards, {} firearms",
         item_data.keycard_permissions.len(),
@@ -1607,13 +1685,8 @@ fn build_round(
     ));
     let mut inventories = Inventories::new(item_data);
     inventories.set_config_limits(config_limits(config));
-    let recipe_data: serde_json::Value = serde_json::from_str(&items_json)?;
-    session.set_scp914_recipes(sl_game::scp914::Recipes::from_items_value(&recipe_data)?);
-    let db = sl_world::ItemDatabase::load(
-        config.world.data.join("world/items.json"),
-        config.world.data.join("schema/schema.json"),
-    )?;
-    let available = db.available(0);
+    session.set_scp914_recipes(sl_game::scp914::Recipes::from_items_value(&assets.recipes)?);
+    let available = assets.database.available(0);
     for (&item_type, item) in &available {
         if let Some(t) = item
             .pickup
@@ -1854,6 +1927,16 @@ fn run() -> Result<(), Box<dyn Error>> {
     let server_args = ServerArgs::parse(std::env::args())?;
     let mut console = Console::from_args(&server_args)?;
     let _ = LOGGER.set(console.logger());
+    let _ = CONSOLE_FEED.set(Mutex::new(Vec::new()));
+    if let Some(logger) = LOGGER.get() {
+        logger.add_output(Box::new(|text, _| {
+            if let Some(feed) = CONSOLE_FEED.get() {
+                feed.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(text.to_owned());
+            }
+        }));
+    }
     let (mut toml_base, toml_path, toml_sections, cli_overrides) = load_config()?;
     let app_folder_source = configure_app_folder(
         &mut toml_base,
@@ -2044,6 +2127,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     let mapgen = MapGenData::load(config.world.data.join("world/mapgen.json"))?;
     let mut world = World::new();
+    let mut assets = RoundAssets::load(&config.world.data)?;
     let now = driver.now();
     let RoundScene {
         mut players,
@@ -2056,6 +2140,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         &schema,
         &templates,
         &mapgen,
+        &assets,
         &mut world,
         &mut driver.mirror,
         seed,
@@ -2232,7 +2317,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 handler: admin::HandlerKind::RemoteAdmin,
                 info: &server_info,
                 session: &mut session,
-                players: &players,
+                players: &mut players,
                 world: &mut world,
                 server: &mut driver.mirror,
                 doors: &mut doors,
@@ -2286,10 +2371,12 @@ fn run() -> Result<(), Box<dyn Error>> {
             // ServerStatic.OnConsoleExited.
             log("LocalAdmin closed the console connection; shutting down.");
             shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Ok(lines) = admin_data.logs.flush() {
+                forward_query_logs(query_server.as_ref(), &lines);
+            }
             if let Some(query) = query_server.take() {
                 query.stop();
             }
-            let _ = admin_data.logs.flush();
             return Ok(());
         }
 
@@ -2314,7 +2401,6 @@ fn run() -> Result<(), Box<dyn Error>> {
                             sl_admin::logs::LogType::Query,
                             Utc::now(),
                         );
-                        query.live_log(&text);
                     }
                 }
             }
@@ -3114,6 +3200,8 @@ fn run() -> Result<(), Box<dyn Error>> {
                     auth.on_disconnected(conn);
                     roles.on_disconnected(conn);
                     join_order.retain(|c| *c != conn);
+                    requests.log_feed_players.remove(&conn);
+                    requests.console_feed_players.remove(&conn);
                     connection_info.remove(&conn);
                     // The "logged once" set must not accumulate entries for gone connections
                     // across a long session with many reconnects.
@@ -3125,9 +3213,11 @@ fn run() -> Result<(), Box<dyn Error>> {
                     ));
                     let idle_now = Instant::now();
                     if had_player
-                        && join_order.len() <= 1
-                        && let Some(transition) =
-                            idle.player_removed(join_order.len() + 1, idle_now)
+                        && join_order.len() + players.dummies().len() <= 1
+                        && let Some(transition) = idle.player_removed(
+                            join_order.len() + players.dummies().len() + 1,
+                            idle_now,
+                        )
                     {
                         log_idle_transition(transition);
                     } else if addresses.is_empty()
@@ -3144,7 +3234,23 @@ fn run() -> Result<(), Box<dyn Error>> {
         driver.poll_send(&mut SendFrame { world: &mut world })?;
         metrics.record(Probe::NetSend, phase_start.elapsed());
 
-        if let Some(transition) = idle.update(Instant::now(), join_order.len() + 1) {
+        if std::mem::take(&mut requests.dummy_hub_added)
+            && let Some(transition) = idle.player_added(Instant::now())
+        {
+            log_idle_transition(transition);
+        }
+        if std::mem::take(&mut requests.dummy_hub_removed)
+            && let Some(transition) = idle.player_removed(
+                join_order.len() + players.dummies().len() + 1,
+                Instant::now(),
+            )
+        {
+            log_idle_transition(transition);
+        }
+        if let Some(transition) = idle.update(
+            Instant::now(),
+            join_order.len() + players.dummies().len() + 1,
+        ) {
             log_idle_transition(transition);
         }
         let simulation_now = idle.simulation_time(Instant::now());
@@ -3165,11 +3271,13 @@ fn run() -> Result<(), Box<dyn Error>> {
                 join_order.clear();
                 seen.clear();
                 let build_start = Instant::now();
+                assets.ensure(&config.world.data)?;
                 let mut next = build_round(
                     &config,
                     &schema,
                     &templates,
                     &mapgen,
+                    &assets,
                     &mut world,
                     &mut driver.mirror,
                     seed,
@@ -3202,11 +3310,19 @@ fn run() -> Result<(), Box<dyn Error>> {
                 idle.facility_loaded(Instant::now());
                 last_gameplay_simulation_time = idle.simulation_time(Instant::now());
                 // CharacterClassManager.Start on the new host.
-                if let Err(e) = admin_data
+                match admin_data
                     .logs
                     .start_logging(chrono::Local::now().fixed_offset(), &log_start)
                 {
-                    log(format!("server logs: {e}"));
+                    Ok(lines) => deliver_log_lines(
+                        &lines,
+                        &requests,
+                        &mut auth,
+                        driver.now(),
+                        &mut driver.mirror,
+                        query_server.as_ref(),
+                    ),
+                    Err(e) => log(format!("server logs: {e}")),
                 }
                 send_code(OutputCode::RoundRestart);
                 server_info.rounds += 1;
@@ -3318,7 +3434,8 @@ fn run() -> Result<(), Box<dyn Error>> {
                     session.sync_doors(changed);
                 }
                 if pass == 0 {
-                    let ready_clients: Vec<(ConnectionId, String)> = join_order
+                    let ready_clients: Vec<(ConnectionId, String)> = session
+                        .player_order()
                         .iter()
                         .filter_map(|c| match auth.user_id(*c) {
                             Some(u) => Some((*c, u.to_owned())),
@@ -3369,6 +3486,25 @@ fn run() -> Result<(), Box<dyn Error>> {
         // What the commands asked for.
         for (text, color) in std::mem::take(&mut requests.logs) {
             log_color(text, color);
+        }
+        // `ServerConsole.PrintOnOutputs`: every console line goes to the console feeds.
+        let console_lines: Vec<String> = CONSOLE_FEED
+            .get()
+            .map(|feed| std::mem::take(&mut *feed.lock().unwrap_or_else(|e| e.into_inner())))
+            .unwrap_or_default();
+        if !console_lines.is_empty() {
+            let feed_now = driver.now();
+            for line in &console_lines {
+                admin::send_feed_line(
+                    false,
+                    line,
+                    &requests,
+                    &mut auth,
+                    &mut driver.mirror,
+                    query_server.as_ref(),
+                    feed_now,
+                );
+            }
         }
         if std::mem::take(&mut requests.reload_admin_data) {
             for e in admin_data.reload(config.admin.enable_whitelist, Utc::now()) {
@@ -3427,7 +3563,9 @@ fn run() -> Result<(), Box<dyn Error>> {
                 driver.mirror.send_packed(conn, &msg, RELIABLE, now);
             }
             let _ = driver.flush();
-            let _ = admin_data.logs.flush();
+            if let Ok(lines) = admin_data.logs.flush() {
+                forward_query_logs(query_server.as_ref(), &lines);
+            }
             shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
             if let Some(query) = query_server.take() {
                 query.stop();
@@ -3440,8 +3578,16 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         if last_logs_flush.elapsed() >= SERVER_LOGS_FLUSH_INTERVAL {
             last_logs_flush = Instant::now();
-            if let Err(e) = admin_data.logs.flush() {
-                log(format!("server logs: {e}"));
+            match admin_data.logs.flush() {
+                Ok(lines) => deliver_log_lines(
+                    &lines,
+                    &requests,
+                    &mut auth,
+                    driver.now(),
+                    &mut driver.mirror,
+                    query_server.as_ref(),
+                ),
+                Err(e) => log(format!("server logs: {e}")),
             }
         }
 
@@ -3487,7 +3633,9 @@ fn run() -> Result<(), Box<dyn Error>> {
                     driver.mirror.send_packed(conn, &msg, RELIABLE, now);
                 }
                 let _ = driver.flush();
-                let _ = admin_data.logs.flush();
+                if let Ok(lines) = admin_data.logs.flush() {
+                    forward_query_logs(query_server.as_ref(), &lines);
+                }
                 shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
                 if let Some(query) = query_server.take() {
                     query.stop();

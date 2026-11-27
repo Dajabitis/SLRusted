@@ -163,6 +163,10 @@ struct QueryClient {
 
 impl QueryClient {
     fn connect(addr: SocketAddr, password: &str) -> std::io::Result<Self> {
+        Self::connect_with_flags(addr, password, 0)
+    }
+
+    fn connect_with_flags(addr: SocketAddr, password: &str, flags: u8) -> std::io::Result<Self> {
         let mut stream = TcpStream::connect(addr)?;
         stream.set_read_timeout(Some(Duration::from_secs(10)))?;
         let mut length = [0u8; 2];
@@ -175,7 +179,7 @@ impl QueryClient {
         handshake.extend_from_slice(&u16::MAX.to_be_bytes());
         handshake.extend_from_slice(&unix_now().to_be_bytes());
         handshake.extend_from_slice(&challenge);
-        handshake.push(0); // no flags
+        handshake.push(flags);
         stream.write_all(&encrypt_packet(&handshake, &key))?;
         let mut client = Self { stream, key, tx: 0 };
         // "Authentication successful!"
@@ -683,6 +687,29 @@ fn query_server_executes_commands_with_permissions() {
     }
     let mut client = client.expect("query server started after the config reload");
 
+    // Handshake subscriptions must receive formatted ServerLogs entries from all modules,
+    // not just unformatted Query connection events.
+    let mut subscriber = QueryClient::connect_with_flags(
+        query_addr,
+        "correct horse",
+        sl_console::query::ClientFlags::SUBSCRIBE_SERVER_LOGS.0,
+    )
+    .unwrap();
+    assert!(
+        subscriber
+            .wait_reply("subscribed to live server logs")
+            .is_ok()
+    );
+    client
+        .send_command("/setconfig FRIENDLY_FIRE true")
+        .unwrap();
+    client.wait_reply("SETCONFIG#").unwrap();
+    let entry = subscriber
+        .wait_reply("changed server configuration: FRIENDLY_FIRE: true")
+        .unwrap();
+    assert!(entry.contains("| Remote Admin"), "{entry}");
+    assert!(entry.contains("| Administrative |"), "{entry}");
+
     // A console command: players lists the connected players (none yet).
     client.send_command("players").unwrap();
     let reply = client.wait_reply("List of players").unwrap();
@@ -692,6 +719,17 @@ fn query_server_executes_commands_with_permissions() {
     client.send_command("/forceclass 1 Scientist").unwrap();
     let reply = client.wait_reply("FORCECLASS#").unwrap();
     assert!(reply.contains("Done!"), "{reply}");
+
+    // Dummy commands execute in the running server without creating a transport peer.
+    client.send_command("/dummy spawn QueryBot").unwrap();
+    client.wait_reply("A dummy has been spawned.").unwrap();
+    client.send_command("players").unwrap();
+    let reply = client.wait_reply("List of players").unwrap();
+    assert!(!reply.contains("QueryBot"), "{reply}");
+    client.send_command("/dummy destroy all").unwrap();
+    client
+        .wait_reply("All dummies have been destroyed.")
+        .unwrap();
 
     // config value reads the game file but refuses the query password.
     client.send_command("/config value enable_query").unwrap();

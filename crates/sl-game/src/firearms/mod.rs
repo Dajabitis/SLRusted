@@ -20,8 +20,10 @@ use std::collections::HashMap;
 
 use mirror_proto::{NetworkReader, NetworkWriter, ReadError};
 
+use crate::fpc::write_player_id;
 use crate::hume_shield::HumeProvider;
 use crate::motor::MobilityModifiers;
+use crate::waypoints::RelativePosition;
 
 pub use attachments::param;
 pub use types::{
@@ -183,9 +185,62 @@ impl FirearmTemplate {
         }
     }
 
+    /// `ShotBacktrackData` of a server-driven shot: no waypoint, identity rotation, no target.
+    fn dummy_backtrack(w: &mut NetworkWriter) {
+        RelativePosition::NONE.write(w);
+        for component in [0.0f32, 0.0, 0.0, 1.0] {
+            w.write_f32(component);
+        }
+        write_player_id(w, 0);
+        RelativePosition::NONE.write(w);
+    }
+
+    /// The trigger command a server-side dummy sends when its `Shoot` key is held.
+    pub fn trigger_command(&self) -> Vec<u8> {
+        // `AutomaticActionModule.MessageType.StartFiring` (the only command it accepts).
+        const AUTOMATIC_SHOOT: u8 = 0;
+        let mut w = NetworkWriter::new();
+        w.write_u8(self.action_sync_id());
+        match &self.archetype {
+            ArchetypeTemplate::Automatic(_) | ArchetypeTemplate::Scp127(_) => {
+                w.write_u8(AUTOMATIC_SHOOT).write_u8(0).write_u8(0)
+            }
+            ArchetypeTemplate::Revolver(_) => w.write_u8(revolver::msg::CMD_SHOOT),
+            ArchetypeTemplate::Shotgun(_) => &mut w,
+            ArchetypeTemplate::Disruptor(_) => w
+                .write_u8(disruptor::msg::CMD_REQUEST_START_FIRING)
+                .write_bool(false),
+        };
+        Self::dummy_backtrack(&mut w);
+        w.into_bytes()
+    }
+
+    /// The `WeaponAlt` command: the revolver's roulette or the disruptor's mode selector.
+    pub fn alt_command(&self, single_selected: bool) -> Option<Vec<u8>> {
+        let mut w = NetworkWriter::new();
+        match &self.archetype {
+            ArchetypeTemplate::Revolver(t) => w.write_u8(t.roulette),
+            ArchetypeTemplate::Disruptor(t) => {
+                w.write_u8(t.mode_selector).write_bool(!single_selected)
+            }
+            _ => return None,
+        };
+        Some(w.into_bytes())
+    }
+
     /// Prefab-assigned `SimpleInspectorModule` subcomponent id, when present.
     pub fn inspector_sync_id(&self) -> Option<u8> {
         self.inspector.as_ref().map(|inspector| inspector.sync_id)
+    }
+
+    /// `LinearAdsModule`/`DisruptorAdsModule` sync id, when the prefab has one.
+    pub fn ads_sync_id(&self) -> Option<u8> {
+        self.inaccuracy_tmpl.ads_sync_id
+    }
+
+    /// `FlashlightAttachment` sync id, when the attachment is present in the prefab.
+    pub fn flashlight_sync_id(&self) -> Option<u8> {
+        self.attachment_table.flashlight_sync_id
     }
 
     /// `ValidateAttachmentsCode`: one attachment per slot, the first of a slot by default.

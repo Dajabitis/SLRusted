@@ -547,8 +547,8 @@ Remote Admin commands: `ban`, `offlineban` (`oban`), `unban`, `mute`, `unmute`, 
 `removeitem`, `pocketdimension` (`pd`), `broadcast`, `playerbroadcast`, `clearbroadcasts`,
 `open`, `close`, `lock`, `unlock`, `doorslist`, `doortp`, `spawntoy`, `destroytoy`,
 `sssimplementationexample` (`sssexample`),
-`addcandy` (`candy`, `trickortreat`),
-`wave spawn`, `help`, `players`, `perm`, `hidetag`, `showtag`, `globaltag`, `nextround`,
+`addcandy` (`candy`, `trickortreat`), `dummies` (`spawn`, `destroy`, `follow`, `action`),
+`subscribe` (`sub`), `unsubscribe` (`unsub`), `wave list`, `wave forcepause` (`pauseforce`), `wave debug` (`get`/`gt`/`g`), `wave set` (`st`/`s`), `wave spawn`, `help`, `players`, `perm`, `hidetag`, `showtag`, `globaltag`, `nextround`,
 `restartnextround`, `stopnextround` (with a redirect port), `softrestart`, `quit`, `uptime`,
 `tps`, `buildinfo`, `config reload`, `srvcfg`, `contact`, `echo`, `noop`, `hello`,
 `addexperience` (`addexp`, `add079exp`, `addxp`), `setexperience` (`setexp`, `set079exp`, `setxp`, `exp`). Server
@@ -556,6 +556,20 @@ console only: `seed`, `itemlist`, `rolelist`, `idle`, `args`, `roundrestart`, `g
 SLRusted's `tp <player id> <x> <y> <z>` and `decontime <offset seconds>` (the LCZ countdown offset).
 Game console (`.` in the client): `help`, `groups`, `hidetag`, `showtag`, `globaltag`,
 `srvcfg`, `contact`, `overwatch`.
+
+`dummies spawn [nickname]` creates a networked player dummy; use its player ID from Remote
+Admin with `forcerole <id> Scientist`, `dummies follow <id>` or `dummies destroy <id>`.
+`dummies destroy all` removes every dummy. Follow requires an in-game administrator; all four
+subcommands require Facility Management. The Remote Admin action panel and `dummies action`
+support movement, look, jump, item equip/holster/drop, starting or cancelling supported
+usable items, eating or dropping individual SCP-330 candies, and the `DummyKeyEmulator`
+`InspectItem`/`Shoot`/`Zoom`/`Reload`/`WeaponAlt`/`ToggleFlashlight` actions of firearms,
+the Micro-HID, Jailbird, SCP-1509, coins, keycards and the tape player. `Click`, `Hold` and
+`Release` follow the original one-frame state machine, and key commands go through the same
+autosync handlers as client packets. `players` still prints the original header count
+(dummies included) while listing only real clients. SCP role abilities and prefab-defined
+item actions are still not ported; the panel advertises only what the server can execute.
+Manual testing with the official client is pending; see [the dummy audit](docs/dummies-audit.md).
 
 `spawntoy list` lists the available toys. Use `spawntoy <type> [args]` in the Remote Admin
 panel to place one and `destroytoy <netId>` to remove it. Both commands require Facility
@@ -595,13 +609,15 @@ explosion-after-disconnection report and the kill/kick/ban actions). Spawn prote
 port: `spawn_protect_*` in the game config, the effect granted on a role change, and damage
 cancelled in `deal_damage` (with `prevent_all` and the protected shooter rule).
 
-Not yet: effects, destroying and repairing doors, lockdown, dummies,
-`visualizecolliders`, `audiopooldebug` (both client-side), `externallookup` (Central Server),
-`stripdown` (reflection over live Unity objects), live log
-subscriptions, `wave list/set/pause/debug` and
-forced wave spawns, global badges and bans (the badge token parser and the Central Server
+Not yet: SCP role ability key actions for dummies, prefab-defined dummy item actions,
+`visualizecolliders` (the original creates networked primitive toys for room
+box colliders), `audiopooldebug` (Unity audio-pool diagnostics), `externallookup` (Central Server),
+`stripdown` (reflection over live Unity objects), global
+badges and bans (the badge token parser and the Central Server
 audit are in `sl-auth` and [docs/central-server-gaps.md](docs/central-server-gaps.md)), and
-public server-list registration (blocked on Northwood's agreement).
+public server-list registration (blocked on Northwood's agreement). Effect, door and wave
+handlers exist but still need a complete compatibility audit; see
+[the command audit](docs/command-parity-audit.md).
 
 ## Server operations
 

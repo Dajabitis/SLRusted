@@ -37,6 +37,7 @@ const OVERWATCH_BADGE: &str = "<link=RA_OverwatchEnabled><color=white>[</color><
 const MUTED_BADGE: &str =
     "<link=RA_Muted><color=white>[</color>\u{1f507}<color=white>]</color></link> ";
 const ADMIN_BADGE: &str = "<link=RA_Admin><color=white>[\u{f406}]</color></link> ";
+const DUMMY_BADGE: &str = "[<color=#fcba03>\u{1f4bb}</color>] ";
 const COPY_ICON: &str = "\u{f0c5}";
 
 /// `CommunicationProcessor`: a panel request by id. Unknown ids are ignored.
@@ -49,9 +50,34 @@ pub fn receive(ctx: &mut Ctx, sender: &Sender, id: i32, data: &str) {
         id::GLOBAL_BAN => {}
         id::SERVER_STATUS => server_status(ctx, sender),
         id::TEAM_STATUS => team_status(ctx, sender),
-        // RaDummyActions: dummies are not ported.
+        id::DUMMY_ACTIONS => dummy_actions(ctx, sender),
         _ => {}
     }
+}
+
+/// `RaDummyActions`: groups and action names for each networked dummy.
+fn dummy_actions(ctx: &mut Ctx, sender: &Sender) {
+    if ctx.players.dummies().is_empty() && matches!(sender, Sender::Player(_)) {
+        return;
+    }
+    let mut data = format!("${} ${} ", id::DUMMY_ACTIONS, id::DUMMY_ACTIONS);
+    for &conn in ctx.players.dummies() {
+        let Some(handle) = ctx.players.get(conn) else {
+            continue;
+        };
+        data.push_str(&format!("***{},", handle.net_id));
+        // `RaDummyActions.AppendDummy` writes one word per catalogue entry: category
+        // headers keep their `___` prefix; every word, including the last, is comma-terminated.
+        for (group, action, category) in ctx.session.dummy_actions(conn) {
+            if category {
+                data.push_str(&format!("___{group},"));
+            } else {
+                data.push_str(&action);
+                data.push(',');
+            }
+        }
+    }
+    ctx.reply(sender, &data, true, false, "");
 }
 
 /// `RaClipboard.Send`.
@@ -87,6 +113,9 @@ enum Sorting {
 
 /// `RaPlayerList.GetPrefix`: hidden badges hide the admin icon from those who may not see them.
 fn prefix(ctx: &Ctx, conn: ConnectionId, view_local: bool, view_global: bool) -> &'static str {
+    if ctx.players.is_dummy(conn) {
+        return DUMMY_BADGE;
+    }
     let Some(p) = ctx.roles.get(conn) else {
         return "";
     };
@@ -118,7 +147,7 @@ fn player_list(ctx: &mut Ctx, sender: &Sender, data: &str) {
     let descending = descending == "1";
     let view_local = ctx.has_permission(sender, perm::VIEW_HIDDEN_BADGES);
     let view_global = ctx.has_permission(sender, perm::VIEW_HIDDEN_GLOBAL_BADGES);
-    let mut order: Vec<ConnectionId> = ctx.join_order.to_vec();
+    let mut order = ctx.target_connections();
     let id_of = |c: &ConnectionId| ctx.player_id(*c).unwrap_or(0);
     // OrderBy is a stable sort over AllHubs, which is in join order.
     match sorting {

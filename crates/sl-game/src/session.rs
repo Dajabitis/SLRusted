@@ -197,6 +197,7 @@ pub mod cola;
 mod deadman;
 mod decontamination;
 mod disarming;
+mod dummies;
 mod facility;
 mod firearms;
 mod flyby;
@@ -353,6 +354,12 @@ pub struct Session {
     previous_wave: HashMap<ConnectionId, Wave>,
     scp_damage_steps: HashMap<ConnectionId, i32>,
     pub(crate) roles: HashMap<ConnectionId, PlayerRole>,
+    /// `PlayerFollower` components on dummy players.
+    dummy_followers: HashMap<ConnectionId, ConnectionId>,
+    /// `DummyKeyEmulator` entries of each dummy's equipped items: (owner, serial, key).
+    dummy_keys: HashMap<(ConnectionId, u16, crate::dummy_keys::Key), dummies::DummyKeyState>,
+    /// `RoleAssigner.AlreadySpawnedPlayers` contains the shared `ID_Dummy` for this round.
+    dummy_spawned_this_round: bool,
     role_started_at: HashMap<ConnectionId, f64>,
     /// `ReferenceHub.AllHubs` order: the host, then players in join order.
     pub(crate) order: Vec<ConnectionId>,
@@ -658,6 +665,9 @@ impl Session {
             previous_wave: HashMap::new(),
             scp_damage_steps: HashMap::new(),
             roles,
+            dummy_followers: HashMap::new(),
+            dummy_keys: HashMap::new(),
+            dummy_spawned_this_round: false,
             role_started_at: HashMap::new(),
             order: vec![HOST_CONNECTION],
             pending_pack: Vec::new(),
@@ -1715,6 +1725,11 @@ impl Session {
         self.order.push(conn);
         self.pending_pack.push(conn);
         self.pending_firearm_sync.push(conn);
+    }
+
+    /// `ReferenceHub.AllHubs` in insertion order, excluding the dedicated host.
+    pub fn player_order(&self) -> &[ConnectionId] {
+        &self.order[1..]
     }
 
     /// Caches the player's ids for the SCP-079 reward hooks (the session does not own the
@@ -3508,6 +3523,9 @@ impl Session {
     }
 
     pub fn on_disconnected(&mut self, conn: ConnectionId, net_id: Option<u32>) {
+        self.dummy_followers
+            .retain(|dummy, target| *dummy != conn && *target != conn);
+        self.dummy_keys.retain(|&(owner, _, _), _| owner != conn);
         self.facility.forget(conn);
         // `ReferenceHub.OnPlayerRemoved` of the hidden set and the obfuscation permission.
         self.spectating.forget_hidden(conn);
@@ -3687,8 +3705,11 @@ impl Session {
             return None;
         }
         let started = self.started_at?;
+        let duplicate_dummy =
+            players.is_dummy(conn) && std::mem::replace(&mut self.dummy_spawned_this_round, true);
         // Late joiners within late_join_time get the next human role; nobody does by default.
-        let r = if self.summary.as_ref().is_none_or(|s| s.end.playing())
+        let r = if !duplicate_dummy
+            && self.summary.as_ref().is_none_or(|s| s.end.playing())
             && now - started <= self.config.late_join_time
         {
             role::CLASS_D
@@ -3894,6 +3915,121 @@ impl Session {
         self.summary.as_ref().is_none_or(|s| s.end.playing()) && self.waves.request(wave)
     }
 
+    /// `WaveTimer.IsForcefullyPaused`, including the immediate authenticated-client update.
+    pub fn set_wave_force_paused(
+        &mut self,
+        wave: Wave,
+        paused: bool,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        self.waves.set_force_paused(wave, paused);
+        let packet = self.waves.force_pause_packet(wave);
+        for &conn in &self.order {
+            if conn != HOST_CONNECTION && server.is_ready(conn) {
+                server.send_packed(conn, &packet, RELIABLE, now);
+            }
+        }
+    }
+
+    pub fn wave_force_paused(&self, wave: Wave) -> bool {
+        self.waves.force_paused(wave)
+    }
+
+    /// `NetworkServer.SendToReady` for a wave or influence update.
+    fn broadcast_wave_update(&self, server: &mut MirrorServer, now: f64, packet: &[u8]) {
+        for &conn in &self.order {
+            if conn != HOST_CONNECTION && server.is_ready(conn) {
+                server.send_packed(conn, packet, RELIABLE, now);
+            }
+        }
+    }
+
+    /// `WaveSetCommand.SetTimer`: `WaveTimer.AddTime` for signed input, `SetTime` otherwise.
+    pub fn set_wave_timer(
+        &mut self,
+        wave: Wave,
+        seconds: f64,
+        relative: bool,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        if relative {
+            self.waves.add_time(wave, seconds);
+        } else {
+            self.waves.set_timer(wave, seconds);
+        }
+        let packet = self.waves.timer_update(wave);
+        self.broadcast_wave_update(server, now, &packet);
+    }
+
+    /// `WaveSetCommand.SetTokens`, including the relative form and the 0..=int.MaxValue clamp.
+    pub fn set_wave_tokens(
+        &mut self,
+        wave: Wave,
+        tokens: i32,
+        relative: bool,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let value = if relative {
+            self.waves.tokens(wave).saturating_add(tokens)
+        } else {
+            tokens
+        };
+        self.waves.set_tokens(wave, value);
+        let packet = self.waves.tokens_update(wave);
+        self.broadcast_wave_update(server, now, &packet);
+    }
+
+    /// `WaveSetCommand.SetPause`: `WaveTimer.Pause(duration)` on the selected wave only.
+    pub fn set_wave_pause(
+        &mut self,
+        wave: Wave,
+        seconds: f64,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        self.waves.pause(wave, now, seconds);
+        let packet = self.waves.pause_update(wave, now);
+        self.broadcast_wave_update(server, now, &packet);
+    }
+
+    /// `WaveSetCommand.PlayAnimation`: the trigger update without a server-side animation.
+    pub fn trigger_wave_animation(&mut self, wave: Wave, server: &mut MirrorServer, now: f64) {
+        let packet = self.waves.trigger_update(wave);
+        self.broadcast_wave_update(server, now, &packet);
+    }
+
+    /// `WaveSetCommand.SetInfluence`: `FactionInfluenceManager.Set` for the target faction.
+    pub fn set_wave_influence(
+        &mut self,
+        wave: Wave,
+        influence: f32,
+        relative: bool,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let value = if relative {
+            self.waves.influence(wave) + influence
+        } else {
+            influence
+        };
+        self.waves.set_influence(wave, value.clamp(0.0, f32::MAX));
+        let packet = self.waves.influence_update(wave);
+        self.broadcast_wave_update(server, now, &packet);
+    }
+
+    /// `SpawnableWaveBase.CreateDebugString`, with `WaveTimer.IsPaused`'s deadman branch.
+    pub fn wave_debug(&self, wave: Wave, now: f64) -> respawn::WaveDebug {
+        let base_paused =
+            self.waves.pause_time_left(wave, now) > 0.0 || self.waves.tokens(wave) <= 0;
+        let deadman_paused =
+            self.deadman.sequence_active() && !self.warhead.as_ref().is_some_and(|w| w.detonated());
+        self.waves
+            .debug(wave, self.order.len(), now, base_paused || deadman_paused)
+    }
+
     fn send_wave_state(
         &self,
         conn: ConnectionId,
@@ -3906,6 +4042,101 @@ impl Session {
                 server.send_packed(conn, &packet, RELIABLE, now);
             }
         }
+    }
+
+    /// `WaveSpawner.SpawnWave` and its post-spawn bookkeeping, shared by timed and forced
+    /// spawns. The caller sends the wave updates.
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_wave_now(
+        &mut self,
+        wave: Wave,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        ready_clients: &[(ConnectionId, String)],
+        now: f64,
+    ) -> usize {
+        let mut rng = rand::thread_rng();
+        let mut ranked: Vec<_> = ready_clients
+            .iter()
+            .filter_map(|(c, _)| {
+                self.roles
+                    .get(c)
+                    .is_some_and(|r| r.role == role::SPECTATOR)
+                    .then_some(*c)
+            })
+            .map(|c| {
+                // WaveSpawner.CalculatePriority: 15 seconds per point, 3 for prior faction.
+                let active = self.role_started_at.get(&c).map_or(0.0, |t| now - t);
+                let same_team = if self.previous_wave.get(&c) == Some(&wave.primary()) {
+                    3.0
+                } else {
+                    0.0
+                };
+                (c, active / 15.0 + same_team + rng.gen_range(0.0..0.25))
+            })
+            .collect();
+        ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+        ranked.truncate(self.waves.capacity(wave, self.order.len()));
+        ranked.shuffle(&mut rng);
+        let count = ranked.len();
+        if count > 0
+            && wave.primary() == Wave::Ntf
+            && let Some(packet) = self.unit_names.add(&mut rng)
+        {
+            for &conn in &self.order {
+                if server.is_ready(conn) {
+                    server.send_packed(conn, &packet, RELIABLE, now);
+                }
+            }
+        }
+        for ((conn, _), role) in ranked.into_iter().zip(wave.roles(count)) {
+            self.set_role(conn, role, players, world, server, now, &mut rng);
+        }
+        if count > 0 {
+            let scps = self
+                .roles
+                .values()
+                .filter(|r| {
+                    self.spawnpoints.team(r.role as i32) == Some(team::SCPS as i32)
+                        && r.role != role::SCP_049_2
+                })
+                .count();
+            let callsign = self.unit_names.current_name();
+            // WaveAnnouncementBase.PlayAnnouncement: the wave announcement is queued
+            // (default priority 0, glitch scale 1), not sent at once.
+            let payload =
+                crate::announcements::wave_payload(wave, callsign.as_deref(), scps, count);
+            self.cassie_enqueue(crate::cassie::Announcement::new(payload, 0.0, 1.0));
+        }
+        let remaining = ready_clients
+            .iter()
+            .filter(|(c, _)| self.roles.get(c).is_some_and(|r| r.role == role::SPECTATOR))
+            .count();
+        self.waves
+            .complete_spawn_with_spectators(wave, count, remaining);
+        count
+    }
+
+    /// `WaveManager.Spawn`: immediate spawn without animation, token or enable checks.
+    #[allow(clippy::too_many_arguments)]
+    pub fn force_spawn_wave(
+        &mut self,
+        wave: Wave,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        ready_clients: &[(ConnectionId, String)],
+        now: f64,
+    ) -> usize {
+        let count = self.spawn_wave_now(wave, players, world, server, ready_clients, now);
+        let event = Some(respawn::Event::Spawn(wave));
+        for &(conn, _) in ready_clients {
+            if server.is_ready(conn) {
+                self.send_wave_state(conn, server, event, now);
+            }
+        }
+        count
     }
 
     fn update_waves(
@@ -3935,63 +4166,7 @@ impl Session {
                 Some(format!("{wave:?} reinforcement wave incoming"))
             }
             Some(respawn::Event::Spawn(wave)) => {
-                let mut rng = rand::thread_rng();
-                let mut ranked: Vec<_> = spectators
-                    .into_iter()
-                    .map(|c| {
-                        // WaveSpawner.CalculatePriority: 15 seconds per point, 3 for prior faction.
-                        let active = self.role_started_at.get(&c).map_or(0.0, |t| now - t);
-                        let same_team = if self.previous_wave.get(&c) == Some(&wave.primary()) {
-                            3.0
-                        } else {
-                            0.0
-                        };
-                        (c, active / 15.0 + same_team + rng.gen_range(0.0..0.25))
-                    })
-                    .collect();
-                ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
-                ranked.truncate(self.waves.capacity(wave, self.order.len()));
-                ranked.shuffle(&mut rng);
-                let count = ranked.len();
-                if count > 0
-                    && wave.primary() == Wave::Ntf
-                    && let Some(packet) = self.unit_names.add(&mut rng)
-                {
-                    for &conn in &self.order {
-                        if server.is_ready(conn) {
-                            server.send_packed(conn, &packet, RELIABLE, now);
-                        }
-                    }
-                }
-                for ((conn, _), role) in ranked.into_iter().zip(wave.roles(count)) {
-                    self.set_role(conn, role, players, world, server, now, &mut rng);
-                }
-                if count > 0 {
-                    let scps = self
-                        .roles
-                        .values()
-                        .filter(|r| {
-                            self.spawnpoints.team(r.role as i32) == Some(team::SCPS as i32)
-                                && r.role != role::SCP_049_2
-                        })
-                        .count();
-                    let callsign = self.unit_names.current_name();
-                    // WaveAnnouncementBase.PlayAnnouncement: the wave announcement is queued
-                    // (default priority 0, glitch scale 1), not sent at once.
-                    let payload =
-                        crate::announcements::wave_payload(wave, callsign.as_deref(), scps, count);
-                    self.cassie_enqueue(crate::cassie::Announcement::new(payload, 0.0, 1.0));
-                }
-                self.waves.complete_spawn_with_spectators(
-                    wave,
-                    count,
-                    ready_clients
-                        .iter()
-                        .filter(|(c, _)| {
-                            self.roles.get(c).is_some_and(|r| r.role == role::SPECTATOR)
-                        })
-                        .count(),
-                );
+                let count = self.spawn_wave_now(wave, players, world, server, ready_clients, now);
                 Some(format!(
                     "{wave:?} reinforcement wave spawned {count} players"
                 ))
@@ -4290,6 +4465,7 @@ impl Session {
         self.update_candy(players, world, server, now, doors);
         self.update_visor(players, world, server, now);
         self.update_cold(players, world, server, doors, now, simulation_dt as f32);
+        self.update_dummy_keys(players, now);
         let firearm_contexts: HashMap<ConnectionId, crate::firearms::OwnerContext> = self
             .order
             .iter()
@@ -4339,6 +4515,8 @@ impl Session {
         // to 0.01x, so wall time here would run the motor, gravity and stamina 100x too fast
         // and let the server fall behind (or ahead of) the client after an idle period.
         let motor_dt = simulation_dt.max(0.0) as f32;
+        // `PlayerFollower.Update` uses the same scaled `Time.deltaTime` as the motor.
+        self.update_dummy_followers(server, motor_dt, now);
         self.update_movement(players, world, server, motor_dt, now);
         self.update_hitbox_motion(now);
         // SCP-3114's subroutines run every frame (the strangle damage is per-frame).
@@ -4495,6 +4673,10 @@ impl Session {
             self.record_round_spawn(conn);
             logs.push(format!("connection {conn} spawned as role {r}"));
         }
+        self.dummy_spawned_this_round = players
+            .dummies()
+            .iter()
+            .any(|conn| self.roles.get(conn).is_some_and(PlayerRole::is_alive));
         logs
     }
 
@@ -4583,6 +4765,7 @@ impl Session {
         assign_inventory: bool,
     ) {
         self.facility.forget(conn);
+        self.dummy_keys.retain(|&(owner, _, _), _| owner != conn);
         self.disarming.release(conn);
         self.searches.cancel(conn, world, server, now);
         self.admin_toys.cancel(conn, world, server, now);

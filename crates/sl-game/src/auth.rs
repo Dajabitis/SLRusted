@@ -22,6 +22,8 @@ use crate::players::Players;
 
 pub const AUTHENTICATION_RESPONSE: &str = "CentralAuth.AuthenticationResponse";
 pub const ENCRYPTED_MESSAGE: &str = "EncryptedChannelManager+EncryptedMessageOutside";
+/// `PlayerAuthenticationManager.DummyId`.
+pub const DUMMY_USER_ID: &str = "ID_Dummy";
 const RPC_REQUEST_AUTHENTICATION: &str = "System.Void CentralAuth.PlayerAuthenticationManager::RpcRequestAuthentication(System.String,System.String)";
 const TARGET_SET_DISCONNECT_ERROR: &str = "System.Void CharacterClassManager::TargetSetDisconnectError(Mirror.NetworkConnection,System.String)";
 const TARGET_SET_REAL_ID: &str = "System.Void CentralAuth.PlayerAuthenticationManager::TargetSetRealId(Mirror.NetworkConnection,System.String)";
@@ -159,6 +161,22 @@ impl Authentication {
             conn,
             PlayerAuth {
                 info,
+                ..Default::default()
+            },
+        );
+    }
+
+    /// A dummy is already identified and has no transport authentication exchange.
+    pub fn on_dummy_added(&mut self, conn: ConnectionId) {
+        self.players.insert(
+            conn,
+            PlayerAuth {
+                info: ConnectionInfo {
+                    address: "127.0.0.1".to_owned(),
+                    ..Default::default()
+                },
+                user_id: Some(DUMMY_USER_ID.to_owned()),
+                synced_user_id: Some(DUMMY_USER_ID.to_owned()),
                 ..Default::default()
             },
         );

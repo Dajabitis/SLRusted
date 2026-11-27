@@ -143,7 +143,7 @@ fn clean(units: &[u16]) -> (Vec<u16>, bool) {
 
 /// The `MyNick` setter: rich text brackets become full-width, and the result is cut to 48
 /// units when the original is longer than that.
-fn my_nick(value: &str) -> String {
+pub(crate) fn my_nick(value: &str) -> String {
     let text = sanitize(value);
     if value.encode_utf16().count() > MAX_LENGTH {
         let units: Vec<u16> = text.encode_utf16().take(MAX_LENGTH).collect();

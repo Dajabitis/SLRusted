@@ -23,7 +23,7 @@ use super::types::{
 };
 
 /// `DoubleActionModule.MessageType`.
-mod msg {
+pub(crate) mod msg {
     pub const RPC_NEW_PLAYER_RESYNC: u8 = 0;
     pub const RPC_SET_COCKED_TRUE: u8 = 1;
     pub const RPC_SET_COCKED_FALSE: u8 = 2;

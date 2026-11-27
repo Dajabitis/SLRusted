@@ -92,6 +92,18 @@ impl Motor {
         self.received
     }
 
+    /// `PlayerFollower` and dummy motor actions assign `FpcMotor.ReceivedPosition` directly.
+    pub(super) fn set_dummy_received(&mut self, position: RelativePosition) {
+        self.received = Some(position);
+    }
+
+    /// `FpcJumpController.ForceJump` for a server-controlled dummy.
+    pub(super) fn force_dummy_jump(&mut self, speed: f32) {
+        self.vertical.grounded = false;
+        self.vertical.velocity = speed;
+        self.vertical.wants_jump = false;
+    }
+
     /// `CharacterController.isGrounded` after a spawn teleport: a spawn point rests on the floor,
     /// sometimes a few millimetres *inside* it (Unity tolerates that penetration and reports
     /// grounded). Starting `grounded = false` makes the first frame free-fall with

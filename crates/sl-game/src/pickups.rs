@@ -518,6 +518,10 @@ impl Searches {
         self.catalog.insert(item_type, (template, weight));
     }
 
+    pub(crate) fn has_drop_template(&self, item_type: i32) -> bool {
+        self.catalog.contains_key(&item_type)
+    }
+
     /// `InventoryItemProvider.SpawnPreviousInventoryPickups`: armor stays on the ground.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn reclaim_after_escape(

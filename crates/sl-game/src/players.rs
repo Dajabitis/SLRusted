@@ -18,6 +18,9 @@ pub struct Players {
     pub factory: PlayerFactory,
     ids: PlayerIds,
     by_connection: HashMap<ConnectionId, PlayerHandle>,
+    /// Virtual connections have no transport peer; real connections are positive and the host is 0.
+    dummies: Vec<ConnectionId>,
+    next_dummy_connection: ConnectionId,
     /// Players instantiated this frame; their `Start` runs on the next one.
     pending_start: Vec<ConnectionId>,
     /// `EncryptedChannelManager.ServerRandom`, generated once for the host.
@@ -36,6 +39,8 @@ impl Players {
             factory,
             ids: PlayerIds::default(),
             by_connection: HashMap::new(),
+            dummies: Vec::new(),
+            next_dummy_connection: -1,
             pending_start: Vec::new(),
             server_random,
             host_started: None,
@@ -62,6 +67,50 @@ impl Players {
 
     pub fn host(&self) -> Option<PlayerHandle> {
         self.get(HOST_CONNECTION)
+    }
+
+    pub fn is_dummy(&self, conn: ConnectionId) -> bool {
+        self.dummies.contains(&conn)
+    }
+
+    pub fn dummies(&self) -> &[ConnectionId] {
+        &self.dummies
+    }
+
+    /// `DummyUtils.SpawnDummy`: instantiate the real player prefab without a transport peer.
+    pub fn spawn_dummy(
+        &mut self,
+        world: &mut World,
+        server: &mut MirrorServer,
+        nickname: &str,
+        now: f64,
+    ) -> Result<(ConnectionId, PlayerHandle), PlayerError> {
+        let conn = self.next_dummy_connection;
+        let next = conn
+            .checked_sub(1)
+            .ok_or(PlayerError::DummyConnectionExhausted)?;
+        let player_id = self.ids.allocate();
+        let object = self.factory.instantiate(player_id).and_then(|mut object| {
+            self.factory.set_dummy_nickname(&mut object, nickname)?;
+            Ok(object)
+        });
+        let object = match object {
+            Ok(object) => object,
+            Err(error) => {
+                self.ids.release(player_id);
+                return Err(error);
+            }
+        };
+        let Some(net_id) = world.add_player(server, conn, object, now) else {
+            self.ids.release(player_id);
+            return Err(PlayerError::DummyIdentityUnavailable);
+        };
+        self.next_dummy_connection = next;
+        let handle = PlayerHandle { net_id, player_id };
+        self.by_connection.insert(conn, handle);
+        self.dummies.push(conn);
+        self.pending_start.push(conn);
+        Ok((conn, handle))
     }
 
     /// `StartHost`: the dedicated server's own player.
@@ -115,6 +164,7 @@ impl Players {
     ) {
         world.on_disconnected(server, conn, now);
         self.pending_start.retain(|c| *c != conn);
+        self.dummies.retain(|c| *c != conn);
         if let Some(handle) = self.by_connection.remove(&conn) {
             self.ids.release(handle.player_id);
         }
@@ -136,6 +186,9 @@ impl Players {
                 &self.server_random,
                 self.override_password_enabled,
             )?;
+            if self.is_dummy(conn) {
+                self.factory.start_dummy(object)?;
+            }
             if is_host {
                 self.host_started = Some(now);
             }

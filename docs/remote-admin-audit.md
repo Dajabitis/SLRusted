@@ -69,9 +69,9 @@ Permission names are `PlayerPermissions` flags (`sl_admin::permissions::perm`). 
 | 23 | SoftRestartCommand | softrestart | srestart, sr | ServerConsoleCommands | RA+console | Ported |
 | 24 | Shared.SrvCfgCommand | srvcfg | – | none (extended view needs ServerConsoleCommands/ServerConfigs) | RA+client | Ported |
 | 25 | StopNextRoundCommand | stopnextround | snr | ServerConsoleCommands | RA+console | Ported |
-| 26 | SubscribeCommand | subscribe | sub | ServerLogLiveFeed (+ServerConsoleCommands for console feed) | RA+console | Blocked (live log feed not ported) |
+| 26 | SubscribeCommand | subscribe | sub | ServerLogLiveFeed (+ServerConsoleCommands for console feed) | RA+console | Ported (RA players and Query clients receive live console/log feeds) |
 | 27 | TpsCommand | tps | – | none | RA+console | Ported |
-| 28 | UnsubscribeCommand | unsubscribe | unsub | none | RA+console | Blocked (live log feed not ported) |
+| 28 | UnsubscribeCommand | unsubscribe | unsub | none | RA+console | Ported (live feed subscriptions are dropped on disconnect) |
 | 29 | UptimeRoundsCommand | uptime | rounds | none | RA+console | Ported |
 | 30 | BanCommand | ban | – | any banning (kick) / length permission | RA+console | Ported |
 | 31 | GbanKickCommand | gban-kick | – | RemoteAdminGlobalAccess (staff) | RA | Skipped (Central Server staff) |
@@ -121,7 +121,7 @@ Permission names are `PlayerPermissions` flags (`sl_admin::permissions::perm`). 
 | 75 | RconCommand | remoteconsole | remoteconsole, rcon, sudo | ServerConsoleCommands | RA | Ported (`!` central commands refused) |
 | 76 | ReleaseCommand | release | free | PlayersManagement | RA | Added |
 | 77 | ReloadConfigCommand | reloadconfig | rc | ServerConfigs | RA | Ported |
-| 78 | WaveCommand | wave | wv | RespawnEvents | RA | Ported (spawn); list/set/forcepause/debug added |
+| 78 | WaveCommand | wave | wv | RespawnEvents | RA | Ported (`debug`, `forcepause`, `list`, `set`, `spawn <wave> true` uses the immediate spawn path) |
 | 79 | RoomTPCommand | roomtp | rtp, ridtp | PlayersManagement, in-game | RA | Ported |
 | 80 | RoundLockCommand | roundlock | rl, rlock | RoundEvents | RA | Ported |
 | 81 | RoundTimeCommand | roundtime | rtime, rt | none | RA | Ported |
@@ -140,7 +140,7 @@ Permission names are `PlayerPermissions` flags (`sl_admin::permissions::perm`). 
 | 94 | StareCommand | stare | – | any of ForceclassSelf, ForceclassWithoutRestrictions, in-game | RA | Ported |
 | 95 | StateCommand | 096state | state096, state | any of ForceclassSelf, ForceclassWithoutRestrictions, in-game | RA | Ported |
 | 96 | VersionCommand | version | – | none | RA | Skipped (shadowed by `buildinfo` alias `version`) |
-| 97 | VisualizeCollidersCommand | visualizecolliders | visualisecolliders, viscols | FacilityManagement, in-game alive | RA | Skipped (collider gizmos are client-side) |
+| 97 | VisualizeCollidersCommand | visualizecolliders | visualisecolliders, viscols | FacilityManagement, in-game alive | RA | Not ported (the original spawns networked primitive toys for room box colliders) |
 | 98 | WikiCommand | wiki | – | none | RA | Ported |
 | 99 | WarheadCommand | warhead | wh | WarheadEvents | RA | Ported |
 | 100 | StripdownCommand | stripdown | – | PermissionsManagement | RA+console | Blocked (reflection over live Unity objects) |
@@ -154,7 +154,7 @@ Permission names are `PlayerPermissions` flags (`sl_admin::permissions::perm`). 
 | 108 | ForceEquipCommand | forceequip | fequip, forceeq | GivingItems | RA | Ported |
 | 109 | GiveCommand | give | – | GivingItems | RA | Ported |
 | 110 | RemoveItemCommand | removeitem | – | GivingItems | RA | Ported |
-| 111 | DummiesCommand | dummies | dummy | FacilityManagement | RA | Blocked (needs `DummyNetworkConnection` player prefabs) |
+| 111 | DummiesCommand | dummies | dummy | FacilityManagement | RA | Partial (`spawn`/`destroy`/`follow`, movement, usable-item and SCP-330 candy actions, item prefab key actions; SCP role ability keys remain; see [dummy audit](dummies-audit.md)) |
 | 112 | CloseDoorCommand | close | closedoor, c | FacilityManagement | RA | Ported; IgnoreRemoteAdmin filter added |
 | 113 | DestroyDoorCommand | destroy | destroydoor | FacilityManagement | RA | Ported; filter added |
 | 114 | DoorsListCommand | doorslist | doors, dl | FacilityManagement | RA | Ported |
@@ -229,8 +229,8 @@ Permission names are `PlayerPermissions` flags (`sl_admin::permissions::perm`). 
   each refreshes `ServerConfigSynchronizer` where the original does.
 - **Dummies** (`DummyUtils`): a dummy is a real player prefab on a `DummyNetworkConnection`
   (id from 65535 downwards, address 127.0.0.1, no transport). It gets the `Dummy` group
-  (pumpkin badge, no permissions, required kick power 255). `players` and the RA player list skip
-  dummies; the RA dummy-actions feed (`$9`) lists them. `follow` adds a `PlayerFollower`
+  (pumpkin badge, no permissions, required kick power 255). `players` skips dummies, while the
+  RA player list marks them with a dummy icon; the RA dummy-actions feed (`$9`) lists their actions. `follow` adds a `PlayerFollower`
   (max 20 m, min 1.75 m, speed 30). `action` runs a named module action on selected dummies.
 - **Scale** (`ScaleCommand`): no permission check in the original; sets
   `FpcScaleController.Scale`, broadcast as `SyncedScaleMessages.ScaleMessage` and replayed on join.
@@ -280,11 +280,12 @@ Ported in this pass, all with integration tests (`crates/sl-game/tests/ra_comman
 
 Still not ported, documented instead of faked:
 
-- `visualizecolliders` and `audiopooldebug` are client-side (collider gizmos and the Unity audio
-  pool); a dedicated server has nothing to draw or pool.
-- `dummies` needs the `DummyNetworkConnection` player prefabs; `externallookup` asks the Central
-  Server; `stripdown` reflects over live Unity objects; `subscribe`/`unsubscribe` need the
-  server-log live feed. All of these are listed as blocked/unsupported in the audit table rather
-  than returning fake data. `friendlyfiredetector` is ported, but its optional webhook report
+- `visualizecolliders` creates networked primitive toys for the current room's box colliders;
+  it is not ported. `audiopooldebug` depends on the Unity audio pool.
+- Some dummy item actions, firearm key actions and SCP ability actions are not yet ported;
+  `externallookup` asks the Central Server; `stripdown` reflects over live Unity objects.
+  These are listed as blocked/unsupported in the audit table rather than returning fake data.
+  `subscribe`/`unsubscribe` are now ported for RA players, Query clients and the server console.
+  `friendlyfiredetector` is ported, but its optional webhook report
   (`ff_detector_*_webhook_report`, `CheaterReport`) goes to the Central Server and is not sent;
   the kill, kick, ban, admin-chat, broadcast and server-log actions all run.
