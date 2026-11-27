@@ -15,6 +15,7 @@ The oracle comparator checks fields strictly by default; exclusions and floating
 tolerances must be chosen explicitly for comparable local reference captures.
 Stable-Rust decoder properties use a reproducible seed and support local schema-aware runs;
 see [fuzz results and limitations](docs/fuzz-results.md).
+Fragmented LiteNetLib messages also have seeded two-peer loss and reordering property tests.
 Existing network resource guards and unverified compatibility boundaries are documented in
 [resource limits](docs/resource-limits.md).
 Protocol replay supports seeded simulated delay, loss and jitter for local test messages;

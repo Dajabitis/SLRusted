@@ -87,7 +87,9 @@ no new official-server differential result is claimed.
   comparisons; coverage depends on which reference captures are actually available.
 - `fuzz`: reproducible stable-Rust property tests; decoder, rejection and local schema-aware
   runs and their limits are recorded in [fuzz-results.md](fuzz-results.md). The tests do not
-  yet cover every Command handler or prove bounded memory and execution time.
+  yet cover every Command handler or prove bounded memory and execution time. A separate
+  property runs fragmented reliable messages between connected synthetic LiteNetLib peers
+  under seeded loss/reordering/duplication; 512 local cases passed.
 - `protocol-replay`: offline decoder/server replay with explicit framing and seeded
   application-level delay/loss/jitter. Recording keeps only sanitized control messages; it is
   not a full session capture or transport simulation. On 2026-11-27 a private offline run
