@@ -14,7 +14,8 @@ sl-bot load   --data DIR [--clients N] [--seconds N] [--seed N] [--churn] [--res
 ```
 
 - **run** starts a private offline server per scenario (fixed seed, temp config and app folder),
-  executes the steps, writes a JSON report, and always cleans up (quit, then kill as a backstop).
+  executes the steps, writes a JSON report, and asks the private server to quit. If it does
+  not exit, the process and its temporary directory are left for the owner to inspect.
 - **join** connects one bot and prints its state; useful for manual probing.
 - **load** joins N clients, starts the round, then holds a steady-state window with optional
   reconnect churn (`--churn`), role cycling and round restarts (`--restart`).
@@ -80,8 +81,14 @@ action parameters.
 
 `connected`, `role` (`role`), `health`/`hume_shield`/`hume_shield_max`/`stamina`
 (`op` = eq/lt/le/gt/ge, `value`), `seed` (`value`), `inventory_has`/`inventory_lacks` (`item`),
-`door_open` (`net_id`, `open`), `object_exists`/`object_gone` (`net_id`), `objects_min` (`value`),
-`no_undecodable`, `event_seen` (`kind`), `no_stale_objects`.
+`door_open` (`net_id`, `open`), `last_opened_door_state_matches` (`reference_bot`, default 0),
+`object_exists`/`object_gone` (`net_id`), `objects_min` (`value`),
+`no_undecodable`, `event_seen` (`kind`), `no_stale_objects`, `no_duplicate_spawns`,
+`no_duplicate_spawns_all`, `all_connected_unique` (`value` = expected client count).
+The duplicate check records a repeated spawn for an id still present in the same bot's view;
+reuse after a despawn is allowed. A repeated spawn is a diagnostic observation that may need
+protocol review. The stale-object check uses local scene generations, not numeric net-id order;
+it cannot identify a delayed old packet that arrives after the next scene starts.
 
 Item names are the game's `ItemType` members (`Medkit`, `KeycardGuard`, `GunFSP9`, ...) or numbers.
 Role names use `sl_game::roles::parse_role` (`ClassD`, `Scp939`, `NtfPrivate`, ...).
@@ -96,14 +103,20 @@ Role names use `sl_game::roles::parse_role` (`ClassD`, `Scp939`, `NtfPrivate`, .
 | `scp-roles-door-damage.toml` | 049-2/939/106 role changes, door interaction, damage |
 | `pickup-drop.toml` | Floor pickup via search, give/drop inventory consistency |
 | `late-join-reconnect.toml` | Late join mid-round, reconnect, world snapshot |
+| `multi-client-join.toml` | 1, 2, 5, and 10 active clients; polling during later joins; duplicate-spawn checks |
+| `repeated-restart.toml` | Three consecutive scene restarts and generation checks |
 
-All six pass against a local offline server with the extracted data.
+With the local 14.2.9 extraction on 2026-11-27, `join-and-role`, `multi-client-join`,
+`late-join-reconnect`, `repeated-restart`, `door-damage-restart` and `pickup-drop` passed
+against a freshly built private offline server. This does not establish Unity-client behavior.
+Scenario deadlines use wall-clock time and the OS scheduler; they are not a virtual clock.
 
 ## Reports
 
 `--report DIR` writes `<scenario>.json`: per-step ok/attempts/duration, and on failure the failing
-step, the executed step sequence (minimal reproducer), the bot's last network events and the
-server log tail. Load runs write `load-<N>.json` with joins/reconnects/restarts/role changes,
+step, executed action names and recent event kinds. Step parameters, event contents and server
+logs are omitted to avoid recording passwords and personal data; keep scenario names synthetic.
+Load runs write `load-<N>.json` with joins/reconnects/restarts/role changes,
 alive count, object growth and any unexpected disconnects.
 
 ## Environment

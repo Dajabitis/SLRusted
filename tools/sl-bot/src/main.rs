@@ -222,14 +222,25 @@ fn main() {
                     failures += args.clients - i;
                     break;
                 }
-                match Bot::connect(
+                match Bot::connect_with(
                     server.addr,
                     schema.clone(),
                     templates.clone(),
                     Duration::from_secs(15),
+                    || {
+                        for bot in &mut bots {
+                            bot.poll()?;
+                        }
+                        Ok(())
+                    },
                 )
                 .and_then(|mut b| {
-                    b.wait_joined(Duration::from_secs(20))?;
+                    b.wait_joined_with(Duration::from_secs(20), || {
+                        for bot in &mut bots {
+                            bot.poll()?;
+                        }
+                        Ok(())
+                    })?;
                     let _ = b.set_nick(&format!("LoadBot{i}"));
                     Ok(b)
                 }) {
@@ -311,11 +322,17 @@ fn main() {
                     old.disconnect();
                     let reconnect_deadline =
                         (Instant::now() + Duration::from_secs(20)).min(deadline);
-                    match Bot::connect(
+                    match Bot::connect_with(
                         server.addr,
                         schema.clone(),
                         templates.clone(),
                         Duration::from_secs(10),
+                        || {
+                            for bot in &mut bots {
+                                bot.poll()?;
+                            }
+                            Ok(())
+                        },
                     ) {
                         Ok(mut b) => {
                             // Poll the joined bots while the new one handshakes.

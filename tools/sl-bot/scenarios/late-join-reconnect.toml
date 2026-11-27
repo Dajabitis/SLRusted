@@ -50,7 +50,17 @@ value = 300
 [[steps]]
 do = "assert"
 bot = 1
+check = "last_opened_door_state_matches"
+
+[[steps]]
+do = "assert"
+bot = 1
 check = "no_undecodable"
+
+[[steps]]
+do = "assert"
+bot = 1
+check = "no_duplicate_spawns"
 
 # The late joiner gets a role (late join assigns Class-D during the round).
 [[steps]]

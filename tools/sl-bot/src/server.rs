@@ -1,5 +1,5 @@
 //! Launching and driving a private SLRusted server for tests: a temporary config and app
-//! folder, console commands over stdin, log capture, and guaranteed cleanup.
+//! folder, console commands over stdin, log capture, and graceful cleanup.
 
 use std::io::Write;
 use std::net::SocketAddr;
@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// A running server binary. Killed on drop unless [`TestServer::stop`] was called.
+/// A running private server. Drop requests a graceful shutdown; it never kills the process.
 pub struct TestServer {
     child: Child,
     pub port: u16,
@@ -198,10 +198,76 @@ impl TestServer {
 
 impl Drop for TestServer {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        if std::env::var("SLBOT_KEEP_SERVER_DIR").is_err() {
+        let mut exited = matches!(self.child.try_wait(), Ok(Some(_)));
+        if !exited {
+            let _ = self.console("quit");
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while Instant::now() < deadline {
+                if matches!(self.child.try_wait(), Ok(Some(_))) {
+                    exited = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        if !exited {
+            eprintln!(
+                "test server {} did not exit after quit; its files remain at {}",
+                self.child.id(),
+                self.dir.display()
+            );
+        } else if std::env::var("SLBOT_KEEP_SERVER_DIR").is_err() {
             let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::BufRead;
+
+    #[test]
+    fn graceful_shutdown_helper() {
+        let Some(marker) = std::env::var_os("SLBOT_TEST_QUIT_MARKER") else {
+            return;
+        };
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            if line == "quit" {
+                std::fs::write(marker, "quit received").unwrap();
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn dropping_server_requests_quit() {
+        let root = std::env::temp_dir().join(format!("sl-bot-drop-test-{}", std::process::id()));
+        let dir = root.join("server");
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = root.join("quit-marker");
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "server::tests::graceful_shutdown_helper",
+                "--nocapture",
+            ])
+            .env("SLBOT_TEST_QUIT_MARKER", &marker)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        drop(TestServer {
+            child,
+            port: 0,
+            addr: ([127, 0, 0, 1], 0).into(),
+            log_path: dir.join("server.log"),
+            dir,
+        });
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "quit received");
+        std::fs::remove_file(marker).unwrap();
+        if std::env::var("SLBOT_KEEP_SERVER_DIR").is_err() {
+            std::fs::remove_dir(root).unwrap();
         }
     }
 }

@@ -11,6 +11,8 @@ Target game version: **14.2.9** (Unity 6000.0.43f1).
 Verification tools, local coverage generation and their limitations are documented in
 [verification infrastructure](docs/verification-infrastructure.md). The coverage scanner
 reports static evidence; it does not establish complete or client-verified behaviour.
+The offline `sl-bot` scenarios include multi-client joins and checks for duplicate active
+network IDs; a bot is not a substitute for the official graphical client.
 
 ## Legal
 

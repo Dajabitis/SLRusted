@@ -66,8 +66,9 @@ cargo test --workspace --no-fail-fast
 ## Reports
 
 Scenario and load runs write structured JSON to `--report DIR` (default: none). A failing
-scenario includes the failing step, the executed step sequence (minimal reproducer), the bot's
-last network events and the server log tail. Reports are local artifacts under `target/`.
+scenario includes the failing step, action sequence and recent event kinds. Parameters, event
+contents and logs are excluded because they can contain sensitive values. Reports are local
+artifacts under `target/`; use synthetic names and consult the original scenario for parameters.
 
 ## Findings handed to other agents
 

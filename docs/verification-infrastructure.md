@@ -42,7 +42,13 @@ and test references even when the legacy status is unchanged.
 
 - `sl-bot`: offline protocol client, scenario runner and bounded load driver. See
   [sl-bot-scenarios.md](sl-bot-scenarios.md); a protocol bot does not model Unity rendering,
-  client physics, animations or production authentication.
+  client physics, animations or production authentication. It accepts loopback addresses only,
+  requests graceful server shutdown, and records duplicate active-id spawns. The
+  `multi-client-join.toml` scenario checks 1, 2, 5 and 10 connected clients and unique player
+  identifiers. Scenario reports omit parameters, event contents and server logs.
+  On 2026-11-27 the local offline run passed the join, 10-client, late-join/reconnect,
+  three-restart, door/damage/death and pickup/drop scenarios. Reports are local under
+  `target/verification/bot/`; these runs do not validate the official client.
 - `oracle-plugin` and `oracle-normalize`: locally generated references and normalization;
   coverage depends on which reference captures are actually available.
 - `fuzz`: reproducible stable-Rust property tests; see [fuzz-results.md](fuzz-results.md).
