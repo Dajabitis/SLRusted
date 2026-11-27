@@ -5,8 +5,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use mirror_proto::{NetworkWriter, unpack};
+use mirror_proto::{NetworkWriter, message_id, unbatch, unpack};
 use sl_game::damage::{Attacker, DamageHandler, Kind};
+use sl_game::firearms::{AUTOSYNC_MESSAGE, read_autosync};
 use sl_game::inventory::{Inventories, ItemData, item};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
@@ -260,4 +261,102 @@ fn scp021j_replaces_the_artificial_health_with_the_evil_process() {
     let health = s.session.health(1).unwrap();
     assert_eq!(health.health, 60.0);
     assert_eq!(health.ahp.value(), 150.0);
+}
+
+/// `Scp021J.OnEffectsActivated` walks `AllEffects`: twelve effects are switched off, the
+/// Marshmallow Man effect is raised to intensity 1 instead, and every held marshmallow is given
+/// the evil process (`ReleaseEvil`, public RPC byte 3).
+#[test]
+fn scp021j_disables_every_conditional_effect_and_releases_the_marshmallow_evil() {
+    let Some(mut s) = setup() else {
+        return;
+    };
+    const DISABLED: [&str; 12] = [
+        "BodyshotReduction",
+        "Invigorated",
+        "MovementBoost",
+        "RainbowTaste",
+        "Vitality",
+        "Blurred",
+        "Burned",
+        "Concussed",
+        "Deafened",
+        "CardiacArrest",
+        "Scp207",
+        "AntiScp207",
+    ];
+
+    // Give the player a marshmallow, then put every effect from the C# whitelist on.
+    s.session.inventories_mut().unwrap().give(
+        1,
+        item::MARSHMALLOW,
+        1,
+        &s.players,
+        &mut s.world,
+        &mut s.server,
+        2.2,
+    );
+    let marshmallow = s
+        .session
+        .inventories()
+        .unwrap()
+        .items(1)
+        .iter()
+        .rev()
+        .find(|(_, held)| *held == item::MARSHMALLOW)
+        .unwrap()
+        .0;
+    for name in DISABLED
+        .into_iter()
+        .chain(std::iter::once("MarshmallowEffect"))
+    {
+        assert!(
+            s.session
+                .enable_effect(1, name, 100.0, &s.players, &mut s.world),
+            "{name} is a known effect"
+        );
+        assert_ne!(
+            s.session.effect_intensity(1, name),
+            0,
+            "{name} is on before SCP-021-J"
+        );
+    }
+
+    assert!(s.use_item(item::SCP021J, 2.3));
+    s.step(5.3);
+
+    for name in DISABLED {
+        assert_eq!(
+            s.session.effect_intensity(1, name),
+            0,
+            "SCP-021-J disables {name}"
+        );
+    }
+    assert_eq!(
+        s.session.effect_intensity(1, "MarshmallowEffect"),
+        1,
+        "the marshmallow effect is escalated, not disabled"
+    );
+
+    s.server.broadcast(5.3, |_| vec![]);
+    let messages: Vec<Vec<u8>> = std::iter::from_fn(|| s.server.poll_transmit())
+        .flat_map(|t| {
+            unbatch(&t.data)
+                .unwrap()
+                .1
+                .into_iter()
+                .map(|m| m.to_vec())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let evil = messages
+        .iter()
+        .filter_map(|m| {
+            let (id, body) = unpack(m).ok()?;
+            (id == message_id(AUTOSYNC_MESSAGE)).then(|| read_autosync(body).ok())?
+        })
+        .any(|(serial, item_type, data)| {
+            serial == marshmallow && item_type == item::MARSHMALLOW && data == [3]
+        });
+    assert!(evil, "the held marshmallow receives the evil public RPC");
 }

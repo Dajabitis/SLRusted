@@ -84,9 +84,9 @@ acceptance: every client-visible behaviour still needs a graphical client pass, 
 | 64 | `KeycardCustomSite02` | Custom Site-02 keycard | IMPLEMENTED | keycards.rs |  | CLIENT_QA_REQUIRED |
 | 65 | `KeycardCustomManagement` | Custom Management keycard | IMPLEMENTED | keycards.rs |  | CLIENT_QA_REQUIRED |
 | 66 | `KeycardCustomMetalCase` | Custom Metal Case keycard | IMPLEMENTED | keycards.rs |  | CLIENT_QA_REQUIRED |
-| 67 | `MarshmallowItem` | Marshmallow Man item | MISSING | - | `MarshmallowItem`, `MarshmallowMan`, `MarshmallowEffect` and the candy effects are not ported. | CLIENT_QA_REQUIRED |
+| 67 | `MarshmallowItem` | Marshmallow Man item | MISSING | effects.rs, session/scp021_j.rs | The item's swing/hit, evil damage, holster, door override and AHP-on-kill are not ported; SCP-021-J now raises the `MarshmallowEffect` state and sends the public evil RPC (byte 3) but does not create the item. | CLIENT_QA_REQUIRED |
 | 68 | `Scp1509` | SCP-1509 | IMPLEMENTED | scp1509.rs, session/scp1509.rs, tests/scp1509.rs |  | CLIENT_QA_REQUIRED |
-| 69 | `Scp021J` | SCP-021-J | PARTIAL | session/scp021_j.rs, scp2536.rs | Clears artificial health; `MarshmallowEffect`, `SugarCrave` and the evil process are not ported. | CLIENT_QA_REQUIRED |
+| 69 | `Scp021J` | SCP-021-J | PARTIAL | session/scp021_j.rs, tests/scp268.rs | The 12-effect whitelist, `MarshmallowEffect` state 1, persistent 450/450 AHP process and `ReleaseEvil` RPC match C#. `SugarCrave`, the evil item behaviour and the Christmas holiday gate are not ported. | CLIENT_QA_REQUIRED |
 
 ## Cross-cutting mechanics
 
@@ -138,7 +138,9 @@ have no plugin host yet. Neither changes the amount or the wire state.
 
 ## Open gaps
 
-- Marshmallow Man item (67) and its candy effects; SCP-021-J's `MarshmallowEffect`/`SugarCrave` and the evil process.
+- Marshmallow Man item (67) itself: swing/hit, evil damage, holster, door override and the
+  `EvilAHPOnKill` process; its candy effects and SCP-021-J's `SugarCrave`/holiday gate. The
+  effect state and the evil RPC are already sent.
 - SCP-330 Halloween candies and the effects the stock server never enables.
 - Micro-HID: the cycle and both beams are ported. Still missing are the late-join windup and
   pickup-serial draw RPCs, beam damage to destructibles/doors, the hitmarker, prefab sound

@@ -72,7 +72,9 @@ additional detailed display message is not sent for those interactions yet.
 - The exact ordering of the nested modifier re-application inside `AntiScp207`'s simulation
   (the probe applies the handler once with the other modifiers, not twice).
 - The seasonal candy behaviours (the ordinary outcomes, including black candy's teleport through
-  `Scp106PocketExitFinder`/`SafeLocationFinder`, are ported).
+  `Scp106PocketExitFinder`/`SafeLocationFinder`, are ported). SCP-021-J now disables the full
+  12-effect whitelist, raises `MarshmallowEffect` to state 1 and sends the public evil RPC to held
+  marshmallows; the Marshmallow Man item itself is still not implemented.
 - The effects the stock server never enables (`Asphyxiated`, `Ensnared`, `Exhausted`,
   `SilentWalk`), `PitDeath` (its `PitKiller` scene triggers are not extracted), the Halloween
   SCP-330 candies and the Marshmallow Man item with their effects (`Metal`, `SugarHigh`,

@@ -156,7 +156,8 @@ Coverage relevant to this integration, all green
 
 ## Not implemented / still open
 
-- Marshmallow and SCP-021-J (`MarshmallowMan`, `MarshmallowEffect`, `SugarCrave`) are not ported.
+- The Marshmallow Man item (`MarshmallowMan`, `SugarCrave`) is not ported. SCP-021-J syncs the
+  `MarshmallowEffect` state and the public evil RPC, but does not create or drive the item.
 - SCP-939 mimicry (voice recording/playback) and the ripples/audio-visibility layer; SCP-096 pry
   gate.
 - CASSIE death-of-SCP announcements, Halloween content, Hubert Moon and the remaining seasonal

@@ -97,10 +97,13 @@ pub(crate) enum Effect {
     /// `Snowed`: the snowball's five-second marker (`IHolidayEffect`, Christmas/AprilFools). It
     /// has no modifiers of its own and only exists while the holiday is active.
     Snowed,
+    /// `MarshmallowEffect`, the holiday disguise SCP-021-J escalates to intensity 1. Its
+    /// movement, damage and friendly-fire modifiers are not ported with the item itself.
+    MarshmallowEffect,
 }
 
 /// `PlayerEffectsController.AllEffects`, the order `TryGetEffect` searches.
-pub(crate) const ALL: [Effect; 44] = [
+pub(crate) const ALL: [Effect; 45] = [
     Effect::Invigorated,
     Effect::Burned,
     Effect::Concussed,
@@ -145,6 +148,7 @@ pub(crate) const ALL: [Effect; 44] = [
     Effect::AnomalousTarget,
     Effect::SpawnProtected,
     Effect::Snowed,
+    Effect::MarshmallowEffect,
 ];
 
 /// `Bleeding.maxDamage`, the `damagePerTick` a freshly enabled effect starts from.
@@ -200,6 +204,7 @@ impl Effect {
             Self::AnomalousTarget => "AnomalousTarget",
             Self::SpawnProtected => "SpawnProtected",
             Self::Snowed => "Snowed",
+            Self::MarshmallowEffect => "MarshmallowEffect",
         }
     }
 
@@ -249,6 +254,7 @@ impl Effect {
             Self::AnomalousTarget => "CustomPlayerEffects.AnomalousTarget",
             Self::SpawnProtected => "CustomPlayerEffects.SpawnProtected",
             Self::Snowed => "Snowed",
+            Self::MarshmallowEffect => "InventorySystem.Items.MarshmallowMan.MarshmallowEffect",
         }
     }
 

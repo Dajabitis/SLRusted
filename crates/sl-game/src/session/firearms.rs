@@ -289,7 +289,7 @@ impl Session {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn send_autosync_to(
+    pub(crate) fn send_autosync_to(
         &self,
         owner: ConnectionId,
         serial: u16,

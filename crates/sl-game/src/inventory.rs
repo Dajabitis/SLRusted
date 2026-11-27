@@ -109,6 +109,7 @@ pub mod item {
     pub const KEYCARD_CUSTOM_SITE02: i32 = 64;
     pub const KEYCARD_CUSTOM_MANAGEMENT: i32 = 65;
     pub const KEYCARD_CUSTOM_METAL_CASE: i32 = 66;
+    pub const MARSHMALLOW: i32 = 67;
     pub const SCP1509: i32 = 68;
     pub const SCP021J: i32 = 69;
 }
