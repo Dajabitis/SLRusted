@@ -66,7 +66,8 @@ additional detailed display message is not sent for those interactions yet.
   suppresses exposure like `Vitality`. The prefab's `_consideredOpenThreshold` is not
   extracted (the port uses the C# default `0.7`), and the Unity `StreamedClip` curve is
   approximated by endpoint poses, so the exact crossing time is still client QA. The
-  `Scp244Lid` pressure effect and the full drop rotation are not ported.
+  `Scp244Lid` pressure effect is not ported. Drops use the owner's yaw only:
+  `FpcMouseLook.TargetHubRotation` is yaw-only and pitch lives in `PlayerCameraReference`.
 - The exact ordering of the nested modifier re-application inside `AntiScp207`'s simulation
   (the probe applies the handler once with the other modifiers, not twice).
 - The seasonal candy behaviours (the ordinary outcomes, including black candy's teleport through

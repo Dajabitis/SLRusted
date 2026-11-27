@@ -145,7 +145,9 @@ have no plugin host yet. Neither changes the amount or the wire state.
   emission ranges and the extra backtrack victims.
 - SCP-244: the door state gate is implemented; extract `_consideredOpenThreshold` from the
   door prefabs and decode Unity's `StreamedClip` to reproduce the exact crossing time. The
-  `Scp244Lid` client/pressure effect and the full drop rotation are not ported.
+  `Scp244Lid` client/pressure effect is not ported. Drops already use the owner's rotation:
+  `FpcMouseLook.TargetHubRotation` is yaw-only and pitch lives in `PlayerCameraReference`,
+  so the server's yaw quaternion is correct (`session/scp244.rs`).
 - Seasonal projectile leftovers (collision mask, fragments, cook settings, Rpc hooks).
 - `UsableItemsController.Update` recomputes `GetSpeedMultiplier` every frame; the server here
   samples SCP-1853's modifier once at request time. `Metal`, `SlowMetabolism` and `AmnesiaItems`
