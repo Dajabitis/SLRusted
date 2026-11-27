@@ -308,7 +308,9 @@ Protected locker chambers, generator unlocks and the warhead reader also send th
 event. Their serialized requester names are not extracted, so the Chaos card's extra requester
 display is still missing for those interactions.
 Radio enable/range commands and battery drain are synchronized and survive ownership
-changes; ground radio visuals follow its enable/range state. Voice relays the player, SCP,
+changes; ground radio visuals follow its enable/range state. In SCP-914, OneToOne and Fine
+refill the battery to 100% on the same serial without changing enabled/range mode: a held radio
+sends the native status diff, a ground radio moves with no status message. Voice relays the player, SCP,
 spectator, overwatch, lobby, intercom, SCP-939 mimicry and SCP-1576 channels through the game's
 own module chain. Proximity is heard within 36 m indoors and 70 m on the surface (the listener's
 zone picks the range) and only between roles with a first-person body. SCP-268's `Invisible`

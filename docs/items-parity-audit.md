@@ -29,7 +29,7 @@ acceptance: every client-visible behaviour still needs a graphical client pass, 
 | 9 | `KeycardFacilityManager` | Facility Manager keycard | IMPLEMENTED | keycards.rs | No `NametagDetail` in the prefab. | CLIENT_QA_REQUIRED |
 | 10 | `KeycardChaos` | Chaos Insurgency keycard | IMPLEMENTED | keycards.rs | No `NametagDetail` in the prefab. | CLIENT_QA_REQUIRED |
 | 11 | `KeycardO5` | O5 keycard | IMPLEMENTED | keycards.rs | No `NametagDetail` in the prefab. | CLIENT_QA_REQUIRED |
-| 12 | `Radio` | Radio | IMPLEMENTED | inventory.rs radios, tests/voice.rs | Battery, range, relay, late join. | CLIENT_QA_REQUIRED |
+| 12 | `Radio` | Radio | IMPLEMENTED | inventory.rs radios, scp914.rs, session/scp914.rs, tests/scp914/session.rs, tests/voice.rs | Battery, range, relay and late join. SCP-914 OneToOne/Fine runs `RadioItem.ServerOnUpgraded`: battery to 100%, enabled/range/loudspeaker unchanged, serial kept and status diff sent; a ground radio refills without a status message. `_fireUpgradeTrigger` now reads Unity's integer 1. | CLIENT_QA_REQUIRED |
 | 13 | `GunCom15` | COM-15 | IMPLEMENTED | firearms/, tests/firearms.rs, tests/flashlight.rs | No reflex sight. | CLIENT_QA_REQUIRED |
 | 14 | `Medkit` | Medkit | IMPLEMENTED | tests/medicines.rs |  | CLIENT_QA_REQUIRED |
 | 15 | `Flashlight` | Flashlight | IMPLEMENTED | inventory.rs lights | Held toggle + late-join snapshot. | CLIENT_QA_REQUIRED |

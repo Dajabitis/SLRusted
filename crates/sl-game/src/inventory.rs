@@ -1862,6 +1862,15 @@ impl Inventories {
         self.radios.get(&serial).copied()
     }
 
+    /// `RadioItem.ServerOnUpgraded`: `BatteryPercent = 100` and `SendStatusMessage()`. Enabled,
+    /// range and loudspeaker mode are untouched; the status message comes from the normal
+    /// change-diff in `take_radio_updates`.
+    pub fn on_scp914_upgraded_radio(&mut self, serial: u16) {
+        if let Some(radio) = self.radios.get_mut(&serial) {
+            radio.battery = 1.0;
+        }
+    }
+
     pub fn take_radio_updates(&mut self, players: &Players) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
         for (&conn, inv) in &self.players {
