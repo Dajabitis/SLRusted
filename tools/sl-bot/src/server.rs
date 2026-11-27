@@ -42,14 +42,16 @@ impl ServerOptions {
     }
 }
 
-fn default_binary() -> PathBuf {
+fn binary_path(root: &Path, suffix: &str) -> PathBuf {
+    root.join("target/release")
+        .join(format!("slrusted{suffix}"))
+}
+
+/// Default server binary for the current platform.
+pub fn default_binary() -> PathBuf {
     // tools/sl-bot -> workspace root -> target/release/slrusted(.exe)
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let release = root.join("target/release/slrusted");
-    if release.with_extension("exe").exists() {
-        return release.with_extension("exe");
-    }
-    release
+    binary_path(&root, std::env::consts::EXE_SUFFIX)
 }
 
 impl TestServer {
@@ -226,6 +228,16 @@ impl Drop for TestServer {
 mod tests {
     use super::*;
     use std::io::BufRead;
+
+    #[test]
+    fn server_binary_uses_platform_suffix() {
+        let root = Path::new("workspace");
+        assert_eq!(binary_path(root, ""), root.join("target/release/slrusted"));
+        assert_eq!(
+            binary_path(root, ".exe"),
+            root.join("target/release/slrusted.exe")
+        );
+    }
 
     #[test]
     fn graceful_shutdown_helper() {

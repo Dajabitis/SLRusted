@@ -105,8 +105,20 @@ no new official-server differential result is claimed.
   maps and colliders. Missing sections are reported, and `--require-complete` rejects missing
   supported inputs. A local export compared with itself had no differences; no new cross-version
   game comparison was run. See [version-upgrade-workflow.md](version-upgrade-workflow.md).
-- CI has Windows/Linux builds, formatting, Clippy and workspace tests. Data-dependent
-  checks cannot run without the private local assets.
+- The existing opt-in metrics expose tick and send-phase histograms, transport queue sizes,
+  message/error/auth counters, objects and resident memory when available. An active Mirror
+  connection gauge excludes the host, and a separate counter records message events delivered
+  to the consumer. The fragment-assembly gauge is not populated, and queue-wait latency and
+  gameplay handler completion are not measured; see
+  [observability.md](observability.md). A two-bot local smoke run on 2026-11-27 observed
+  active connections go 0 → 2 → 0 and successfully scraped the delivery counter.
+- CI configures Windows and Linux release builds, formatting, strict Clippy, workspace tests,
+  a bounded seeded fuzz smoke, data-free bot unit tests, synthetic Python suites and a
+  synthetic coverage scan/report/gate. It uploads the synthetic report, check outcomes and
+  toolchain version; detailed test output is in the job log. The coverage gate checks invented
+  fixtures, not game-protocol coverage. A full bot join and asset-dependent oracle tests need
+  private local assets and skip in CI. The Windows commands were exercised locally; Linux and
+  GitHub-hosted jobs have not been run in this worktree.
 
 Complete client verification, exhaustive scenario coverage, oracle captures for all mechanics,
 all-command fuzzing, production-like load measurements and long-duration soak remain open.

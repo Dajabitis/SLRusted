@@ -17,7 +17,7 @@ fn data() -> Option<std::path::PathBuf> {
         eprintln!("skipped: extracted data missing");
         return None;
     }
-    let binary = root.join("target/release/slrusted.exe");
+    let binary = sl_bot::server::default_binary();
     if !binary.exists() {
         eprintln!("skipped: build the server first (cargo build --release -p slrusted)");
         return None;

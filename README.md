@@ -25,6 +25,8 @@ The explicit `sl-bot load --profile smoke` and `--profile stress` profiles colle
 local metrics; details and limits are in [sl-bot scenarios](docs/sl-bot-scenarios.md).
 Isolated version exports and comparisons are described in the
 [version upgrade workflow](docs/version-upgrade-workflow.md).
+The opt-in metrics include current Mirror connections separately from the player count;
+see [observability](docs/observability.md) for supported measurements and gaps.
 
 ## Legal
 

@@ -165,6 +165,9 @@ impl MirrorServer {
 
     /// Attaches the metric registry (message/batch counters).
     pub fn set_metrics(&mut self, metrics: std::sync::Arc<Metrics>) {
+        metrics
+            .active_connections
+            .set(self.connections.len() as u64);
         self.metrics = Some(metrics);
     }
 
@@ -203,7 +206,15 @@ impl MirrorServer {
     }
 
     pub fn poll_event(&mut self) -> Option<ServerEvent> {
-        self.events.pop_front()
+        let event = self.events.pop_front()?;
+        if !matches!(
+            event,
+            ServerEvent::Connected(_) | ServerEvent::Disconnected(_)
+        ) && let Some(metrics) = &self.metrics
+        {
+            metrics.message_events_delivered.inc();
+        }
+        Some(event)
     }
 
     pub fn poll_transmit(&mut self) -> Option<Transmit> {
@@ -237,6 +248,11 @@ impl MirrorServer {
                 rate_refill: now,
             },
         );
+        if let Some(metrics) = &self.metrics {
+            metrics
+                .active_connections
+                .set(self.connections.len() as u64);
+        }
         self.events.push_back(ServerEvent::Connected(conn));
         if !self.scene_loading {
             self.send_scene(conn, now);
@@ -275,6 +291,11 @@ impl MirrorServer {
     /// `OnTransportDisconnected`.
     pub fn on_disconnected(&mut self, conn: ConnectionId) {
         if self.connections.remove(&conn).is_some() {
+            if let Some(metrics) = &self.metrics {
+                metrics
+                    .active_connections
+                    .set(self.connections.len() as u64);
+            }
             self.events.push_back(ServerEvent::Disconnected(conn));
         }
     }
@@ -535,6 +556,51 @@ impl MirrorServer {
 mod tests {
     use super::*;
     use mirror_proto::{Batcher, unbatch};
+
+    #[test]
+    fn active_connections_gauge_follows_accepted_peers() {
+        let metrics = std::sync::Arc::new(Metrics::default());
+        let mut server = MirrorServer::new(ServerConfig::default());
+        server.on_connected(1, 0.0);
+        server.set_metrics(metrics.clone());
+        assert_eq!(metrics.active_connections.get(), 1);
+        server.on_connected(0, 0.0);
+        server.on_connected(1, 0.0);
+        assert_eq!(metrics.active_connections.get(), 1);
+        server.on_connected(2, 0.0);
+        assert_eq!(metrics.active_connections.get(), 2);
+        server.on_disconnected(1);
+        server.on_disconnected(99);
+        assert_eq!(metrics.active_connections.get(), 1);
+        server.on_disconnected(2);
+        assert_eq!(metrics.active_connections.get(), 0);
+    }
+
+    #[test]
+    fn message_event_counter_counts_delivery_not_connection_events_or_pings() {
+        let metrics = std::sync::Arc::new(Metrics::default());
+        let mut server = MirrorServer::new(ServerConfig::default());
+        server.set_metrics(metrics.clone());
+        server.on_connected(1, 0.0);
+        assert_eq!(server.poll_event(), Some(ServerEvent::Connected(1)));
+        server.on_data(
+            1,
+            &batch(&[
+                Message::Ready,
+                Message::AddPlayer,
+                Message::Ping { local_time: 1.0 },
+            ]),
+            1.0,
+        );
+        assert_eq!(metrics.messages_in.get(), 3);
+        assert_eq!(metrics.message_events_delivered.get(), 0);
+        assert_eq!(server.poll_event(), Some(ServerEvent::Ready(1)));
+        assert_eq!(server.poll_event(), Some(ServerEvent::AddPlayer(1)));
+        assert_eq!(server.poll_event(), None);
+        server.on_disconnected(1);
+        assert_eq!(server.poll_event(), Some(ServerEvent::Disconnected(1)));
+        assert_eq!(metrics.message_events_delivered.get(), 2);
+    }
 
     fn batch(messages: &[Message]) -> Vec<u8> {
         let mut b = Batcher::new(usize::MAX);

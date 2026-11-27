@@ -37,7 +37,7 @@ pub fn prometheus(m: &Metrics) -> String {
             v = snap.max_ns as f64 / 1e9
         );
     }
-    let counters: [(&str, u64); 22] = [
+    let counters: [(&str, u64); 23] = [
         ("slrusted_datagrams_received_total", m.datagrams_in.get()),
         ("slrusted_datagrams_sent_total", m.datagrams_out.get()),
         ("slrusted_bytes_received_total", m.bytes_in.get()),
@@ -46,6 +46,10 @@ pub fn prometheus(m: &Metrics) -> String {
         ("slrusted_batches_sent_total", m.batches_out.get()),
         ("slrusted_messages_received_total", m.messages_in.get()),
         ("slrusted_messages_sent_total", m.messages_out.get()),
+        (
+            "slrusted_message_events_delivered_total",
+            m.message_events_delivered.get(),
+        ),
         (
             "slrusted_malformed_disconnects_total",
             m.malformed_disconnects.get(),
@@ -81,7 +85,8 @@ pub fn prometheus(m: &Metrics) -> String {
         };
         let _ = writeln!(out, "# TYPE {name} {kind}\n{name} {value}");
     }
-    let gauges: [(&str, u64); 6] = [
+    let gauges: [(&str, u64); 7] = [
+        ("slrusted_active_connections", m.active_connections.get()),
         ("slrusted_physics_bodies", m.physics_bodies.get()),
         (
             "slrusted_send_queue_datagrams",
@@ -110,13 +115,21 @@ mod tests {
         m.set_enabled(true);
         m.record(Probe::Frame, Duration::from_micros(500));
         m.connections.add(3);
+        m.message_events_delivered.add(4);
         m.players.set(2);
+        m.active_connections.set(1);
         let text = prometheus(&m);
         assert!(text.contains("# TYPE slrusted_frame_seconds histogram"));
         assert!(text.contains("slrusted_frame_seconds_bucket{le=\"+Inf\"} 1"));
         assert!(text.contains("slrusted_frame_seconds_count 1"));
         assert!(text.contains("slrusted_connections_total 3"));
+        assert!(text.contains("slrusted_message_events_delivered_total 4"));
         assert!(text.contains("slrusted_players 2"));
+        assert!(
+            text.contains(
+                "# TYPE slrusted_active_connections gauge\nslrusted_active_connections 1"
+            )
+        );
         // No dynamic label values: every label is the constant `le`.
         for line in text.lines().filter(|l| l.contains('{')) {
             assert!(line.contains("{le=\""), "{line}");
