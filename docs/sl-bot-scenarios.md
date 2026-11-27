@@ -62,6 +62,7 @@ action parameters.
 | `console` | `line` | Send a console line (`/...` = Remote Admin) |
 | `wait_log` | `contains` | Wait for a server log substring |
 | `sleep` | `seconds` | Wait, polling bots |
+| `clear_events` | | Clear connected bots' event rings before an observation window |
 | `forceclass` | `role` | `/forceclass` and wait for the role sync |
 | `wait_role` | `role` | Wait until the bot's role matches |
 | `tp` | `x,y,z` | Console teleport, wait for the position override |
@@ -88,7 +89,12 @@ action parameters.
 `door_open` (`net_id`, `open`), `last_opened_door_state_matches` (`reference_bot`, default 0),
 `object_exists`/`object_gone` (`net_id`), `objects_min` (`value`),
 `no_undecodable`, `event_seen` (`kind`), `no_stale_objects`, `no_duplicate_spawns`,
-`no_duplicate_spawns_all`, `all_connected_unique` (`value` = expected client count).
+`no_duplicate_spawns_all`, `all_connected_unique` (`value` = expected client count),
+`rpc_only_to` (`bot` = expected recipient, `component` = script name, `signature` = RPC
+signature). The RPC assertion matches the recipient's player net ID, component index and
+function hash; it requires at least two connected bots and fails when an event ring may have
+overflowed. Use `clear_events`, trigger the RPC, then poll all bots for a defined interval
+before asserting. This observes that interval only and does not establish privacy of every RPC.
 The duplicate check records a repeated spawn for an id still present in the same bot's view;
 reuse after a despawn is allowed. A repeated spawn is a diagnostic observation that may need
 protocol review. The stale-object check uses local scene generations, not numeric net-id order;
@@ -109,10 +115,12 @@ Role names use `sl_game::roles::parse_role` (`ClassD`, `Scp939`, `NtfPrivate`, .
 | `late-join-reconnect.toml` | Late join mid-round, reconnect, world snapshot |
 | `multi-client-join.toml` | 1, 2, 5, and 10 active clients; polling during later joins; duplicate-spawn checks |
 | `repeated-restart.toml` | Three consecutive scene restarts and generation checks |
+| `target-rpc-recipient.toml` | One inventory TargetRPC reaches its owner and no other connected bot in the observation window |
 
 With the local 14.2.9 extraction on 2026-11-27, `join-and-role`, `multi-client-join`,
 `late-join-reconnect`, `repeated-restart`, `door-damage-restart` and `pickup-drop` passed
-against a freshly built private offline server. This does not establish Unity-client behavior.
+against a freshly built private offline server. `target-rpc-recipient` also passed with two
+bots in a separate local run. This does not establish Unity-client behavior.
 Scenario deadlines use wall-clock time and the OS scheduler; they are not a virtual clock.
 
 ## Reports

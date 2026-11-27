@@ -21,6 +21,7 @@ Protocol replay supports seeded simulated delay, loss and jitter for local test 
 its recorder saves only sanitized control messages. See [protocol replay](docs/protocol-replay.md).
 The offline `sl-bot` scenarios include multi-client joins and checks for duplicate active
 network IDs; a bot is not a substitute for the official graphical client.
+One two-client scenario checks the recipient of an inventory TargetRPC in a bounded window.
 The explicit `sl-bot load --profile smoke` and `--profile stress` profiles collect optional
 local metrics; details and limits are in [sl-bot scenarios](docs/sl-bot-scenarios.md).
 Isolated version exports and comparisons are described in the

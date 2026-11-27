@@ -224,6 +224,12 @@ impl Runner {
                 Ok(())
             }
             "console" => self.server.console(&step.str("line")?),
+            "clear_events" => {
+                for bot in self.bots.iter_mut().flatten() {
+                    bot.events.clear();
+                }
+                Ok(())
+            }
             "wait_log" => {
                 let needle = step.str("contains")?;
                 if self.server.wait_log(&needle, t(30.0)) {
@@ -673,6 +679,32 @@ impl Runner {
     fn assert(&mut self, step: &Step) -> Result<(), String> {
         let check = step.str("check")?;
         match check.as_str() {
+            "rpc_only_to" => {
+                let signature = step.str("signature")?;
+                let script = step.str("component")?;
+                let target = self.bot(step.bot)?;
+                let net_id = target.net_id;
+                let component = target
+                    .component_index(&script)
+                    .ok_or("target component not found")?;
+                let hash = mirror_proto::function_hash(&signature);
+                let mut observations = Vec::new();
+                for (index, bot) in self.bots.iter().enumerate() {
+                    let Some(bot) = bot else { continue };
+                    if bot.disconnected.is_some() {
+                        return Err(format!("bot {index} disconnected during RPC observation"));
+                    }
+                    if bot.events.len() >= bot.event_limit {
+                        return Err(format!("bot {index} event ring may have overflowed"));
+                    }
+                    let seen = bot
+                        .events
+                        .iter()
+                        .any(|(_, event)| matches_rpc(event, net_id, component, hash));
+                    observations.push((index, seen));
+                }
+                check_rpc_recipients(step.bot, &observations)
+            }
             "all_connected_unique" => {
                 let expected = step
                     .params
@@ -905,6 +937,30 @@ impl Runner {
             other => Err(format!("unknown assertion {other:?}")),
         }
     }
+}
+
+fn matches_rpc(event: &NetEvent, net_id: u32, component: u8, hash: u16) -> bool {
+    matches!(event, NetEvent::Rpc { net_id: id, component: c, hash: h, .. }
+        if *id == net_id && *c == component && *h == hash)
+}
+
+fn check_rpc_recipients(target: usize, observations: &[(usize, bool)]) -> Result<(), String> {
+    if observations.len() < 2 {
+        return Err("RPC recipient check requires at least two connected bots".into());
+    }
+    if !observations
+        .iter()
+        .any(|&(index, seen)| index == target && seen)
+    {
+        return Err("target bot did not observe the RPC".into());
+    }
+    if observations
+        .iter()
+        .any(|&(index, seen)| index != target && seen)
+    {
+        return Err("another bot observed the target RPC".into());
+    }
+    Ok(())
 }
 
 fn check_clients(clients: &[(u32, Option<i32>, bool)], expected: usize) -> Result<(), String> {
@@ -1225,6 +1281,29 @@ pub fn run(scenario: &Scenario, data: &Path, binary: Option<PathBuf>) -> Report 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rpc_recipient_check_requires_target_and_rejects_other_recipients() {
+        assert!(check_rpc_recipients(0, &[(0, true), (1, false)]).is_ok());
+        assert!(check_rpc_recipients(0, &[(0, false), (1, false)]).is_err());
+        assert!(check_rpc_recipients(0, &[(0, true), (1, true)]).is_err());
+        assert!(check_rpc_recipients(0, &[(0, true)]).is_err());
+    }
+
+    #[test]
+    fn rpc_observation_matches_object_component_and_hash() {
+        let event = NetEvent::Rpc {
+            net_id: 7,
+            component: 2,
+            hash: 9,
+            len: 0,
+        };
+        assert!(matches_rpc(&event, 7, 2, 9));
+        assert!(!matches_rpc(&event, 8, 2, 9));
+        assert!(!matches_rpc(&event, 7, 3, 9));
+        assert!(!matches_rpc(&event, 7, 2, 10));
+        assert!(!matches_rpc(&NetEvent::Despawn(7), 7, 2, 9));
+    }
 
     #[test]
     fn failure_report_does_not_persist_scenario_secrets_or_event_contents() {

@@ -398,7 +398,7 @@ impl Bot {
         self.send_messages(&[Message::Command(call).encode()]);
     }
 
-    fn component_index(&self, script: &str) -> Option<u8> {
+    pub(crate) fn component_index(&self, script: &str) -> Option<u8> {
         let template = self.world.objects.get(&self.net_id)?.template.as_ref()?;
         template.behaviour_index(script).map(|i| i as u8)
     }
