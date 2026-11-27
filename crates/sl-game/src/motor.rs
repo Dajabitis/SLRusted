@@ -892,6 +892,57 @@ mod tests {
         );
     }
 
+    /// A concave room corner (solid x >= 0 and z >= 0) with both planes in contact: a legal
+    /// client turn must never turn into `Follow::Rejected`. The two normals must each be used
+    /// once — re-projecting the already projected vector drops the component along the second
+    /// wall and makes the server fall behind.
+    #[test]
+    fn a_two_plane_corner_turn_never_rejects_a_legal_client() {
+        let wall_x = wall_at(0.0);
+        let wall_z = |o: Vec3, dir: Vec3, max: f32| {
+            if dir[2] <= 0.0 {
+                return None;
+            }
+            let t = (0.0 - CAPSULE.radius - o[2]) / dir[2];
+            (t >= 0.0 && t <= max).then_some((t, [0.0, 0.0, -1.0]))
+        };
+        let cast = |o: Vec3, dir: Vec3, max: f32| match (wall_x(o, dir, max), wall_z(o, dir, max)) {
+            (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
+            (hit, None) => hit,
+            (None, hit) => hit,
+        };
+        let mut client = [-1.0, 0.0, -CAPSULE.radius - CAPSULE.skin_width];
+        let mut server = client;
+        let dt = 1.0 / 30.0;
+        let speed = 5.4;
+        for step in 0..90 {
+            let heading = if step < 30 {
+                [1.0, 0.0, 0.0]
+            } else if step < 60 {
+                [0.0, 0.0, 1.0]
+            } else {
+                [-1.0, 0.0, 0.0]
+            };
+            let target = [
+                client[0] + heading[0] * speed * dt,
+                client[1],
+                client[2] + heading[2] * speed * dt,
+            ];
+            client = sweep(client, target, &CAPSULE, CAPSULE.step_offset, 45.0, cast);
+            match follow(server, client, speed, 4.9, dt, |from, to| {
+                sweep(from, to, &CAPSULE, CAPSULE.step_offset, 45.0, cast)
+            }) {
+                Follow::Moved(p) => server = p,
+                Follow::Rejected => panic!("step {step}: legal corner turn rejected"),
+            }
+            let lag = ((client[0] - server[0]).powi(2) + (client[2] - server[2]).powi(2)).sqrt();
+            assert!(
+                lag < 0.5,
+                "step {step}: server fell {lag:.3} m behind at {client:?}"
+            );
+        }
+    }
+
     const CAPSULE: Capsule = Capsule {
         radius: 0.36,
         height: 1.8,

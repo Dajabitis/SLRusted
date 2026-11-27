@@ -214,6 +214,12 @@ Motor trace lines include server time, so `SLRUSTED_MOTOR_TRACE=1` and
 `SLRUSTED_SHOT_TRACE=1` can be compared by connection and time when investigating corrections.
 An extracted-facility test covers walking and firing the FSP-9 without position corrections;
 the reported client teleports have not yet been reproduced or attributed to firing.
+The FPC motor uses scaled Unity time: in idle mode it advances at 0.01x wall speed, like the
+original, instead of running gravity, stamina and the speed cap 100x too fast. Deterministic
+tests on extracted Facilities cover packet rate, delay, jitter, loss, duplicates, tickrate,
+sharp corners, an idle tick, and negative teleport/speed-hack controls. A real client with a
+captured `SLRUSTED_MOTOR_TRACE=1` is still required to close the original corner report;
+see [the movement/physics parity audit](docs/movement-physics-parity-audit.md) for the checklist.
 Regenerate `data/world/identities.json` (`extract.py ... identities`) for the door animation data.
 Facility geometry fixes: ProBuilder wall/floor colliders (whose `MeshCollider.m_Mesh` is null in
 the build) are reconstructed from the `ProBuilderMesh` component, so room walls block again;

@@ -4188,7 +4188,11 @@ impl Session {
         self.lockers.update(simulation_dt as f32);
         self.sync_locker_physics();
         let dt = self.last_update.map_or(0.0, |t| (now - t).max(0.0)) as f32;
-        self.update_movement(players, world, server, dt, now);
+        // `FpcMotor` moves with `Time.deltaTime`, not wall time. `IdleMode` scales Unity time
+        // to 0.01x, so wall time here would run the motor, gravity and stamina 100x too fast
+        // and let the server fall behind (or ahead of) the client after an idle period.
+        let motor_dt = simulation_dt.max(0.0) as f32;
+        self.update_movement(players, world, server, motor_dt, now);
         self.update_hitbox_motion(now);
         // SCP-3114's subroutines run every frame (the strangle damage is per-frame).
         logs.extend(self.update_scp3114(players, world, server, now, dt));
