@@ -1,7 +1,7 @@
 //! `NetManager` / `NetPeer` as a sans-IO state machine: feed it datagrams and time, take
 //! datagrams to send and events back out.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -150,8 +150,9 @@ fn utc_ticks() -> i64 {
 }
 
 struct IncomingFragments {
-    parts: Vec<Option<Packet>>,
-    received: usize,
+    /// Allocate storage only for fragments actually received, in part order.
+    parts: BTreeMap<u16, Packet>,
+    total: u16,
     total_size: usize,
     channel_id: u8,
     /// When the first part arrived, for the assembly timeout.
@@ -1162,9 +1163,12 @@ fn add_reliable_packet(
         return None;
     }
     let fragment_id = packet.fragment_id();
-    let part = packet.fragment_part() as usize;
+    let part = packet.fragment_part();
     let channel_id = packet.channel_id();
     if !peer.fragments.contains_key(&fragment_id) {
+        if total == 0 || part >= total {
+            return None;
+        }
         if peer.fragments.len() >= 32 * channels as usize * 2 {
             *dropped += 1;
             return None;
@@ -1172,16 +1176,16 @@ fn add_reliable_packet(
         peer.fragments.insert(
             fragment_id,
             IncomingFragments {
-                parts: vec![None; total as usize],
-                received: 0,
+                parts: BTreeMap::new(),
+                total,
                 total_size: 0,
                 channel_id,
                 started: now,
             },
         );
     }
-    let entry = peer.fragments.get_mut(&fragment_id).unwrap();
-    if part >= entry.parts.len() || entry.parts[part].is_some() || channel_id != entry.channel_id {
+    let entry = peer.fragments.get_mut(&fragment_id)?;
+    if part >= entry.total || entry.parts.contains_key(&part) || channel_id != entry.channel_id {
         return None;
     }
     let part_size = packet.len() - CHANNELED_HEADER_SIZE - FRAGMENT_HEADER_SIZE;
@@ -1191,14 +1195,13 @@ fn add_reliable_packet(
         return None;
     }
     entry.total_size += part_size;
-    entry.parts[part] = Some(packet);
-    entry.received += 1;
-    if entry.received != entry.parts.len() {
+    entry.parts.insert(part, packet);
+    if entry.parts.len() != usize::from(entry.total) {
         return None;
     }
-    let entry = peer.fragments.remove(&fragment_id).unwrap();
+    let entry = peer.fragments.remove(&fragment_id)?;
     let mut data = Vec::with_capacity(entry.total_size);
-    for p in entry.parts.into_iter().flatten() {
+    for p in entry.parts.into_values() {
         data.extend_from_slice(&p.0[CHANNELED_HEADER_SIZE + FRAGMENT_HEADER_SIZE..]);
     }
     Some((channel_id / 4, data))
@@ -1253,5 +1256,97 @@ mod merged_tests {
             assert_eq!(packet.connection_number(), number);
             assert!(out.is_empty());
         }
+    }
+}
+
+#[cfg(test)]
+mod fragment_tests {
+    use super::*;
+
+    fn fragment(id: u16, part: u16, total: u16, payload: &[u8]) -> Packet {
+        let mut packet = Packet::new(Property::Channeled, FRAGMENT_HEADER_SIZE + payload.len());
+        packet.set_fragment(id, part, total);
+        packet.0[CHANNELED_HEADER_SIZE + FRAGMENT_HEADER_SIZE..].copy_from_slice(payload);
+        packet
+    }
+
+    fn peer() -> Peer {
+        Peer::new(
+            0,
+            "127.0.0.1:7777".parse().unwrap(),
+            ConnectionState::Connected,
+            1,
+        )
+    }
+
+    #[test]
+    fn first_fragment_does_not_allocate_every_declared_slot() {
+        let mut peer = peer();
+        let mut dropped = 0;
+        let packet = fragment(1, 0, u16::MAX, b"x");
+        assert!(
+            add_reliable_packet(
+                &mut peer,
+                packet,
+                1,
+                u16::MAX,
+                &Limits::default(),
+                Instant::now(),
+                &mut dropped
+            )
+            .is_none()
+        );
+        assert_eq!(
+            peer.fragments[&1].parts.len(),
+            1,
+            "store only received fragments"
+        );
+        assert_eq!(dropped, 0);
+    }
+
+    #[test]
+    fn fragments_reassemble_in_order_and_ignore_duplicates() {
+        let mut peer = peer();
+        let mut dropped = 0;
+        let now = Instant::now();
+        let mut add = |part: u16, payload: &[u8]| {
+            add_reliable_packet(
+                &mut peer,
+                fragment(1, part, 3, payload),
+                1,
+                u16::MAX,
+                &Limits::default(),
+                now,
+                &mut dropped,
+            )
+        };
+        assert!(add(2, b"c").is_none());
+        assert!(add(2, b"duplicate").is_none());
+        assert!(add(0, b"a").is_none());
+        assert_eq!(add(1, b"b"), Some((0, b"abc".to_vec())));
+        assert!(peer.fragments.is_empty());
+        assert_eq!(dropped, 0);
+    }
+
+    #[test]
+    fn invalid_first_fragment_does_not_retain_an_assembly() {
+        let mut peer = peer();
+        let mut dropped = 0;
+        let now = Instant::now();
+        for packet in [fragment(1, 0, 0, b"x"), fragment(2, 2, 2, b"x")] {
+            assert!(
+                add_reliable_packet(
+                    &mut peer,
+                    packet,
+                    1,
+                    u16::MAX,
+                    &Limits::default(),
+                    now,
+                    &mut dropped
+                )
+                .is_none()
+            );
+        }
+        assert!(peer.fragments.is_empty());
     }
 }

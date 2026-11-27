@@ -106,7 +106,9 @@ no new official-server differential result is claimed.
   distinguish retained allocation from a leak.
 - Network resource guards and their unproven compatibility boundaries are described in
   [resource-limits.md](resource-limits.md). Receive-generated transport replies now use the
-  same transmit queue cap and byte accounting as other datagrams.
+  same transmit queue cap and byte accounting as other datagrams. Fragment reassembly stores
+  received parts sparsely instead of allocating all declared slots on the first packet; its
+  finite per-peer limits do not establish a global memory bound.
 - `version-diff`: comparisons of messages, serialization, prefabs, available animation data,
   maps and colliders. Missing sections are reported, and `--require-complete` rejects missing
   supported inputs. A local export compared with itself had no differences; no new cross-version

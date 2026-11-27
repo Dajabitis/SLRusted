@@ -42,6 +42,10 @@ Checked against `LiteNetLib.LiteNetPeer`, `LiteNetLib.LiteNetManager`,
 | `max_unreliable_queue` | 4096 per peer | none | Unreliable data (movement, voice) is superseded by the next packet. Over the bound the oldest backlog is dropped. |
 
 The fragment-assembly count cap (`32 * channels * 2`) is kept exactly as the original.
+Incomplete assemblies now allocate entries only for fragments actually received, rather than
+reserving one slot for every declared part on the first packet. This leaves the existing wire
+and size limits unchanged. Metadata can still grow with the number of fragments and peers;
+the change is not a proof of a global memory bound.
 
 ### `sl_net::ServerConfig::message_rate_limit`
 
@@ -77,6 +81,9 @@ The fragment-assembly count cap (`32 * channels * 2`) is kept exactly as the ori
   stays connected, and the gauge follows concurrent, completed and timed-out assemblies; pending
   requests, the transmit queue and the unreliable queue are bounded. Receive-generated
   protocol responses also obey the existing transmit cap and byte accounting.
+- `crates/litenet/src/host.rs`: a first fragment declaring the maximum part count stores only
+  the part actually received; out-of-order parts and duplicates still reconstruct the payload,
+  and an invalid first part does not retain an empty assembly.
 - `crates/sl-net/tests/rate_limit.rs`: a normal command rate passes; a flood is dropped
   without disconnect and the connection recovers; Mirror protocol is exempt; `0` disables
   the guard; game messages are guarded too.
