@@ -7,8 +7,8 @@ use sl_net::{ConnectionId, MirrorServer, world::World};
 
 use super::{Log, Session};
 use crate::damage::{DamageHandler, Kind, micro_hid_firing_mode};
-use crate::geometry::{ray_capsule, sub};
-use crate::microhid::{self, HidEvent, mode};
+use crate::geometry::{add, normalize_quaternion, ray_capsule, scale, sub};
+use crate::microhid::{self, HidEvent, OWNER_BACKTRACK, OWNER_FORECAST, VICTIM_BACKTRACK, mode};
 use crate::players::Players;
 
 impl Session {
@@ -21,21 +21,82 @@ impl Session {
         dt: f32,
     ) -> Vec<Log> {
         let mut logs = Vec::new();
-        let Some(inv) = &mut self.inventories else {
-            return logs;
+        let instances = {
+            let Some(inv) = &mut self.inventories else {
+                return logs;
+            };
+            let serials: Vec<u16> = inv.microhids.instances.keys().copied().collect();
+            let mut instances = Vec::new();
+            for serial in serials {
+                // `BacktrackerModule.BacktrackAll` restores the claimed poses around the beam
+                // and every death that happens in that callback.
+                let backtrack = inv.microhids.get(serial).and_then(|inst| {
+                    inst.fresh_backtrack(now)
+                        .filter(|bt| self.waypoints.has(bt.owner_position.waypoint))
+                        .cloned()
+                });
+                let (effects, hid_events) = inv.microhids.update(serial, dt, now);
+                // The owner is whoever holds the serial (the beam needs their camera).
+                let owner = inv.owner_of(serial).unwrap_or(HOST_CONNECTION);
+                inv.push_effects(owner, serial, crate::inventory::item::MICRO_HID, effects);
+                instances.push((owner, backtrack, hid_events));
+            }
+            instances
         };
-        let serials: Vec<u16> = inv.microhids.instances.keys().copied().collect();
         let mut events = Vec::new();
-        for serial in serials {
-            let (effects, hid_events) = inv.microhids.update(serial, dt, now);
-            // The owner is whoever holds the serial (the beam needs their camera).
-            let owner = inv.owner_of(serial).unwrap_or(HOST_CONNECTION);
-            inv.push_effects(owner, serial, crate::inventory::item::MICRO_HID, effects);
+        for (owner, backtrack, hid_events) in instances {
+            let restored: Vec<(ConnectionId, [f32; 3])> = backtrack
+                .as_ref()
+                .map(|bt| {
+                    bt.targets
+                        .iter()
+                        .filter_map(|(id, rel)| {
+                            let conn = self.order.iter().copied().find(|&conn| {
+                                conn != HOST_CONNECTION
+                                    && players.get(conn).is_some_and(|p| p.player_id == *id)
+                            })?;
+                            let claimed = self.waypoints.world(rel);
+                            let position = self
+                                .recent_bounds(
+                                    conn,
+                                    self.roles.get(&conn)?.position,
+                                    VICTIM_BACKTRACK,
+                                    now,
+                                )
+                                .closest_point(claimed);
+                            Some((conn, position))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let originals: Vec<(ConnectionId, [f32; 3])> = restored
+                .iter()
+                .filter_map(|(conn, position)| {
+                    let r = self.roles.get_mut(conn)?;
+                    let original = r.position;
+                    r.position = *position;
+                    Some((*conn, original))
+                })
+                .collect();
+            let camera = backtrack.as_ref().and_then(|bt| {
+                let state = self.roles.get(&owner)?;
+                let claimed = self.waypoints.world(&bt.owner_position);
+                let mut bounds = self.recent_bounds(owner, state.position, OWNER_BACKTRACK, now);
+                let velocity = self.velocity(owner);
+                bounds.encapsulate(add(state.position, scale(velocity, OWNER_FORECAST)));
+                let position = bounds.closest_point(claimed);
+                let rotation = normalize_quaternion(bt.owner_rotation);
+                Some(crate::geometry::Camera {
+                    position: add(position, [0.0, self.camera_height(owner, state.role), 0.0]),
+                    yaw: crate::geometry::yaw_of(rotation),
+                    pitch: crate::geometry::pitch_of(rotation),
+                })
+            });
             for event in hid_events {
-                events.push((owner, event));
+                events.push((owner, event, camera, originals.clone()));
             }
         }
-        for (owner, event) in events {
+        for (owner, event, camera, originals) in events {
             match event {
                 HidEvent::Fire {
                     serial,
@@ -51,6 +112,7 @@ impl Session {
                         world,
                         server,
                         now,
+                        camera,
                     ));
                 }
                 HidEvent::Explode { serial } => {
@@ -72,6 +134,12 @@ impl Session {
                     }
                 }
             }
+            // `BacktrackAll` restores every temporarily moved hub after the callback.
+            for (conn, position) in originals {
+                if let Some(r) = self.roles.get_mut(&conn) {
+                    r.position = position;
+                }
+            }
         }
         logs
     }
@@ -90,6 +158,7 @@ impl Session {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        camera: Option<crate::geometry::Camera>,
     ) -> Vec<Log> {
         let mut logs = Vec::new();
         let Some(state) = self.roles.get(&owner).copied().filter(|r| r.is_alive()) else {
@@ -99,7 +168,7 @@ impl Session {
             return logs;
         };
         let params = microhid::mode_params(firing_mode);
-        let cam = self.camera(owner, &state);
+        let cam = camera.unwrap_or_else(|| self.camera(owner, &state));
         let forward = cam.forward();
         let handler_kind = |disintegrate: bool| Kind::MicroHid {
             firing_mode,
@@ -153,7 +222,7 @@ impl Session {
                 .map_or(params.firing_range, |h| h.distance),
             _ => params.firing_range,
         };
-        let mut best: Option<(f32, ConnectionId)> = None;
+        let mut hits: Vec<(f32, ConnectionId)> = Vec::new();
         for &conn in &self.order {
             if conn == HOST_CONNECTION || conn == owner {
                 continue;
@@ -170,12 +239,17 @@ impl Session {
                 r.position,
                 height / 2.0,
                 radius + params.thickness,
-            ) && best.is_none_or(|b| d < b.0)
-            {
-                best = Some((d, conn));
+            ) {
+                hits.push((d, conn));
             }
         }
-        if let Some((_, victim)) = best {
+        // `PrimaryFireModeModule.ServerFire` damages only the nearest hit; the charge beam
+        // calls `ServerDealDamage` on every detected destructible.
+        if firing_mode != mode::CHARGE_FIRE {
+            hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+            hits.truncate(1);
+        }
+        for (_, victim) in hits {
             let handler = DamageHandler {
                 attacker: Some(attacker.clone()),
                 damage,

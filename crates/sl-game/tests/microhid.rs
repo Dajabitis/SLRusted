@@ -6,7 +6,7 @@ use std::path::Path;
 use mirror_proto::NetworkWriter;
 use sl_game::firearms::{AddReason, Effect};
 use sl_game::inventory::{Inventories, ItemData, item};
-use sl_game::microhid::{HidEvent, input, mode, phase};
+use sl_game::microhid::{HidBacktrack, HidEvent, input, mode, phase};
 use sl_game::waypoints::RelativePosition;
 
 fn inventories() -> Option<Inventories> {
@@ -262,8 +262,6 @@ fn microhid_backtrack_rejects_trailing_garbage() {
     for value in [0.0f32, 0.0, 0.0, 1.0] {
         payload.write_f32(value);
     }
-    payload.write_u8(0); // target player id
-    RelativePosition::NONE.write(&mut payload);
     let valid = payload.as_bytes().to_vec();
     assert!(inv.microhids.on_command(serial, &valid, 0.0).is_ok());
 
@@ -273,6 +271,179 @@ fn microhid_backtrack_rejects_trailing_garbage() {
         inv.microhids.on_command(serial, &malformed, 0.0).is_err(),
         "truncated target pairs must disconnect the sender"
     );
+}
+
+/// `BacktrackerModule.ServerProcessCmd`: after the owner's pose, every remaining pair
+/// (`ReferenceHub`, `RelativePosition`) is kept for `BacktrackAll`; there is no count byte.
+#[test]
+fn microhid_backtrack_keeps_every_victim_pair() {
+    let Some(mut inv) = inventories() else {
+        return;
+    };
+    let serial = 21;
+    inv.microhids.on_added(serial, AddReason::AdminCommand);
+    inv.microhids.on_equipped(serial, 0.0);
+    let backtracker = inv
+        .microhids
+        .template
+        .as_ref()
+        .unwrap()
+        .raw
+        .get("subcomponents")
+        .and_then(|v| v.as_array())
+        .and_then(|components| {
+            components.iter().position(|c| {
+                c.get("script")
+                    .and_then(|s| s.as_str())
+                    .is_some_and(|s| s.ends_with(".BacktrackerModule"))
+            })
+        })
+        .expect("the extracted prefab has a BacktrackerModule") as u8;
+
+    let owner = RelativePosition {
+        waypoint: 1,
+        x: 256,
+        y: 512,
+        z: 768,
+        out_of_range: false,
+    };
+    let first = RelativePosition {
+        waypoint: 1,
+        x: 100,
+        y: 0,
+        z: 0,
+        out_of_range: false,
+    };
+    let second = RelativePosition {
+        waypoint: 1,
+        x: 200,
+        y: 0,
+        z: 0,
+        out_of_range: false,
+    };
+    let mut payload = NetworkWriter::new();
+    payload.write_u8(backtracker);
+    owner.write(&mut payload);
+    for value in [0.0f32, 0.0, 0.0, 1.0] {
+        payload.write_f32(value);
+    }
+    payload.write_u8(7);
+    first.write(&mut payload);
+    payload.write_u8(9);
+    second.write(&mut payload);
+
+    inv.microhids
+        .on_command(serial, payload.as_bytes(), 0.0)
+        .unwrap();
+    let backtrack = inv
+        .microhids
+        .get(serial)
+        .unwrap()
+        .backtrack
+        .as_ref()
+        .unwrap();
+    assert_eq!(backtrack.owner_position, owner);
+    assert_eq!(backtrack.owner_rotation, [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(backtrack.targets, vec![(7, first), (9, second)]);
+
+    // A client that sees nobody still sends a valid message with zero pairs.
+    let mut empty = NetworkWriter::new();
+    empty.write_u8(backtracker);
+    owner.write(&mut empty);
+    for value in [0.0f32, 0.0, 0.0, 1.0] {
+        empty.write_f32(value);
+    }
+    inv.microhids
+        .on_command(serial, empty.as_bytes(), 0.1)
+        .unwrap();
+    let backtrack = inv
+        .microhids
+        .get(serial)
+        .unwrap()
+        .backtrack
+        .as_ref()
+        .unwrap();
+    assert!(backtrack.targets.is_empty());
+}
+
+/// `BacktrackerModule.BacktrackAll` ignores a message older than 0.5 s.
+#[test]
+fn microhid_backtrack_expires_after_half_a_second() {
+    let Some(mut inv) = inventories() else {
+        return;
+    };
+    let serial = 21;
+    inv.microhids.on_added(serial, AddReason::AdminCommand);
+    inv.microhids.on_equipped(serial, 0.0);
+    let template = inv.microhids.template.as_ref().unwrap();
+    let backtracker = template
+        .raw
+        .get("subcomponents")
+        .and_then(|v| v.as_array())
+        .and_then(|components| {
+            components.iter().position(|c| {
+                c.get("script")
+                    .and_then(|s| s.as_str())
+                    .is_some_and(|s| s.ends_with(".BacktrackerModule"))
+            })
+        })
+        .unwrap() as u8;
+    let mut payload = NetworkWriter::new();
+    payload.write_u8(backtracker);
+    RelativePosition::NONE.write(&mut payload);
+    for value in [0.0f32, 0.0, 0.0, 1.0] {
+        payload.write_f32(value);
+    }
+    inv.microhids
+        .on_command(serial, payload.as_bytes(), 1.0)
+        .unwrap();
+    let inst = inv.microhids.get(serial).unwrap();
+    assert!(inst.fresh_backtrack(1.49).is_some());
+    assert!(inst.fresh_backtrack(1.51).is_none());
+}
+
+/// `BacktrackerModule.ServerProcessCmd` reads the quaternion before looking up hubs, so a
+/// non-finite rotation is rejected even with no victim pairs.
+#[test]
+fn microhid_backtrack_rejects_non_finite_rotation() {
+    let mut payload = NetworkWriter::new();
+    RelativePosition::NONE.write(&mut payload);
+    for value in [f32::NAN, 0.0, 0.0, 1.0] {
+        payload.write_f32(value);
+    }
+    assert!(HidBacktrack::read(&mut mirror_proto::NetworkReader::new(payload.as_bytes())).is_err());
+}
+
+/// `TryReadReferenceHub` can return null: its `RelativePosition` is still consumed but the
+/// pair is never added to `_receivedBacktracks`.
+#[test]
+fn microhid_backtrack_discards_null_hub_pairs() {
+    let first = RelativePosition {
+        waypoint: 1,
+        x: 100,
+        y: 0,
+        z: 0,
+        out_of_range: false,
+    };
+    let second = RelativePosition {
+        waypoint: 1,
+        x: 200,
+        y: 0,
+        z: 0,
+        out_of_range: false,
+    };
+    let mut payload = NetworkWriter::new();
+    RelativePosition::NONE.write(&mut payload);
+    for value in [0.0f32, 0.0, 0.0, 1.0] {
+        payload.write_f32(value);
+    }
+    payload.write_u8(0);
+    first.write(&mut payload);
+    payload.write_u8(9);
+    second.write(&mut payload);
+    let parsed =
+        HidBacktrack::read(&mut mirror_proto::NetworkReader::new(payload.as_bytes())).unwrap();
+    assert_eq!(parsed.targets, vec![(9, second)]);
 }
 
 /// `BrokenFireModeModule.FiringConeAngleDeg = 30f` and `FiringConeDot = Cos(PI / 6)`.

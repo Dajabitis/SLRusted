@@ -13,9 +13,10 @@ use std::collections::HashMap;
 use mirror_proto::{NetworkReader, NetworkWriter, ReadError};
 
 use crate::firearms::audio_penalty::{MOVEMENT_PENALTY_MODULE, Penalty};
-use crate::firearms::types::{Backtrack, float};
+use crate::firearms::types::float;
 use crate::firearms::{AddReason, Effect, To};
 use crate::motor::MobilityModifiers;
+use crate::waypoints::RelativePosition;
 
 /// `MicroHidPhase`.
 pub mod phase {
@@ -130,6 +131,60 @@ pub fn in_broken_cone(delta: [f32; 3], forward: [f32; 3]) -> bool {
         || crate::geometry::dot(crate::geometry::normalized(delta), forward) >= BROKEN_CONE_DOT
 }
 
+/// `BacktrackerModule.ServerProcessCmd`: the owner's claimed pose plus every detected
+/// `(ReferenceHub, RelativePosition)` pair. Unlike `ShotBacktrackData` there is no target
+/// count and no single primary target: `BacktrackAll` moves all of the listed victims.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HidBacktrack {
+    pub owner_position: RelativePosition,
+    pub owner_rotation: [f32; 4],
+    pub targets: Vec<(i32, RelativePosition)>,
+}
+
+impl Instance {
+    /// `BacktrackerModule.BacktrackAll` drops any message older than 0.5 s.
+    pub fn fresh_backtrack(&self, now: f64) -> Option<&HidBacktrack> {
+        (now - self.backtrack_at <= BACKTRACK_EXPIRATION)
+            .then_some(self.backtrack.as_ref())
+            .flatten()
+    }
+}
+
+impl HidBacktrack {
+    /// `BacktrackerModule.ServerProcessCmd`: `ReadRelativePosition`, `ReadQuaternion`, then
+    /// pairs until the payload ends. `TryReadReferenceHub` still consumes the position of a
+    /// null hub, but that pair is discarded. Zero pairs are valid.
+    pub fn read(r: &mut NetworkReader) -> Result<Self, ReadError> {
+        let owner_position = RelativePosition::read(r)?;
+        let owner_rotation = [r.read_f32()?, r.read_f32()?, r.read_f32()?, r.read_f32()?];
+        if !owner_rotation.iter().all(|v| v.is_finite()) {
+            return Err(ReadError::InvalidData(
+                "non-finite Micro-HID backtrack rotation",
+            ));
+        }
+        let mut targets = Vec::new();
+        while r.remaining() > 0 {
+            let player_id = crate::fpc::read_player_id(r)?;
+            let position = RelativePosition::read(r)?;
+            if player_id != 0 {
+                targets.push((player_id, position));
+            }
+        }
+        Ok(Self {
+            owner_position,
+            owner_rotation,
+            targets,
+        })
+    }
+}
+
+/// `FpcBacktracker` defaults for the owner (`backtrack = 0.1`, `forecast = 0.15`) and a
+/// victim (`backtrack = 0.4`) in `BacktrackerModule.BacktrackAll`.
+pub const BACKTRACK_EXPIRATION: f64 = 0.5;
+pub const OWNER_BACKTRACK: f64 = 0.1;
+pub const OWNER_FORECAST: f32 = 0.15;
+pub const VICTIM_BACKTRACK: f64 = 0.4;
+
 #[derive(Clone, Debug, Default)]
 pub struct MicroHidTemplate {
     pub raw: serde_json::Value,
@@ -210,7 +265,7 @@ pub struct Instance {
     /// The last phase sent (`CycleSyncModule.LastSentPhase`).
     phase_sent: Option<u8>,
     /// The most recent client backtrack (`BacktrackerModule`), with its arrival time.
-    pub backtrack: Option<Backtrack>,
+    pub backtrack: Option<HidBacktrack>,
     pub backtrack_at: f64,
     last_update: Option<f64>,
 }
@@ -525,13 +580,8 @@ impl MicroHids {
         }
         if sync_id == tmpl.backtracker_sync() {
             // `BacktrackerModule.ServerProcessCmd`: owner pos/rot, then every detected
-            // target pair (`while (reader.Remaining > 0)`). The beam only needs the first,
-            // but all pairs must still parse or the sender is disconnected.
-            let backtrack = Backtrack::read(&mut r, now)?;
-            while r.remaining() > 0 {
-                let _ = crate::fpc::read_player_id(&mut r)?;
-                let _ = crate::waypoints::RelativePosition::read(&mut r)?;
-            }
+            // `(hub, position)` pair until the payload ends. The beam backtracks all of them.
+            let backtrack = HidBacktrack::read(&mut r)?;
             if let Some(inst) = self.instances.get_mut(&serial) {
                 inst.backtrack = Some(backtrack);
                 inst.backtrack_at = now;
