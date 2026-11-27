@@ -9,6 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use mirror_proto::{NetworkReader, NetworkWriter, message_id, unbatch, unpack};
+use rand::SeedableRng;
 use sl_game::doors::{Doors, lock};
 use sl_game::elevators::{ElevatorData, Elevators};
 use sl_game::inventory::{Inventories, ItemData, item};
@@ -39,7 +40,7 @@ struct Fixture {
     door: u32,
     /// The recontainer's glass net id.
     glass: Option<u32>,
-    rng: rand::rngs::ThreadRng,
+    rng: rand::rngs::StdRng,
 }
 
 fn fixture(seed: i32) -> Option<Fixture> {
@@ -99,16 +100,10 @@ fn fixture(seed: i32) -> Option<Fixture> {
         facility_objects.push((net_id, t, p, r, Some(o.instance)));
     }
     doors.initialize_airlocks(&mut world, &owners);
-    elevators.spawn_chambers(
-        &schema,
-        &templates,
-        &mut world,
-        &mut server,
-        &mut rand::thread_rng(),
-        0.0,
-    );
+    // Same seed for the map, elevator chambers and spawn points: no flaky role placement.
+    let mut rng = rand::rngs::StdRng::seed_from_u64(seed as u64);
+    elevators.spawn_chambers(&schema, &templates, &mut world, &mut server, &mut rng, 0.0);
 
-    let mut rng = rand::thread_rng();
     let mut session = Session::new(
         SessionConfig::default(),
         schema.clone(),
