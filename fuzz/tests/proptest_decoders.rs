@@ -7,8 +7,10 @@
 use proptest::prelude::*;
 use sl_fuzz::*;
 
+mod support;
+
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(2048))]
+    #![proptest_config(support::config(2048))]
 
     #[test]
     fn mirror_reader_never_panics(data in proptest::collection::vec(any::<u8>(), 0..256)) {
@@ -38,6 +40,11 @@ proptest! {
     #[test]
     fn litenet_host_receive_never_panics(data in proptest::collection::vec(any::<u8>(), 0..128)) {
         fuzz_litenet_host_receive(&data);
+    }
+
+    #[test]
+    fn litenet_host_sequence_never_panics(packets in proptest::collection::vec(proptest::collection::vec(any::<u8>(), 0..128), 0..12)) {
+        fuzz_litenet_host_sequence(&packets);
     }
 
     #[test]
@@ -88,5 +95,45 @@ proptest! {
     #[test]
     fn string_length_never_panics(data in proptest::collection::vec(any::<u8>(), 0..64)) {
         fuzz_string_length(&data);
+    }
+
+    #[test]
+    fn truncated_strings_are_rejected(payload in proptest::collection::vec(any::<u8>(), 0..128)) {
+        let mut data = ((payload.len() + 2) as u16).to_le_bytes().to_vec();
+        data.extend_from_slice(&payload);
+        prop_assert!(mirror_proto::NetworkReader::new(&data).read_string().is_err());
+    }
+
+    #[test]
+    fn truncated_batches_disconnect(data in proptest::collection::vec(any::<u8>(), 0..8)) {
+        let mut server = sl_net::MirrorServer::new(sl_net::ServerConfig::default());
+        server.on_connected(1, 0.0);
+        server.on_data(1, &data, 0.0);
+        prop_assert!(server.poll_disconnect().is_some());
+    }
+
+    #[test]
+    fn unregistered_message_ids_disconnect(id in any::<u16>(), payload in proptest::collection::vec(any::<u8>(), 0..128)) {
+        let message = mirror_proto::pack(id, &payload);
+        prop_assume!(matches!(mirror_proto::Message::decode(&message), Ok(None)));
+        let mut batch = mirror_proto::Batcher::new(usize::MAX);
+        batch.add_message(&message, 0.0);
+        let mut server = sl_net::MirrorServer::new(sl_net::ServerConfig::default());
+        server.on_connected(1, 0.0);
+        server.on_data(1, &batch.take_batch().expect("one message"), 0.0);
+        prop_assert!(server.poll_disconnect().is_some());
+    }
+
+    #[test]
+    fn command_envelope_round_trips_and_rejects_truncation(
+        net_id in any::<u32>(), component in any::<u8>(), hash in any::<u16>(),
+        payload in proptest::collection::vec(any::<u8>(), 0..256)
+    ) {
+        let command = mirror_proto::Message::Command(mirror_proto::RemoteCall {
+            net_id, component_index: component, function_hash: hash, payload,
+        });
+        let encoded = command.encode();
+        prop_assert_eq!(mirror_proto::Message::decode(&encoded).unwrap(), Some(command));
+        prop_assert!(mirror_proto::Message::decode(&encoded[..encoded.len() - 1]).is_err());
     }
 }

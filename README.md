@@ -13,6 +13,8 @@ Verification tools, local coverage generation and their limitations are document
 reports static evidence; it does not establish complete or client-verified behaviour.
 The oracle comparator checks fields strictly by default; exclusions and floating-point
 tolerances must be chosen explicitly for comparable local reference captures.
+Stable-Rust decoder properties use a reproducible seed and support local schema-aware runs;
+see [fuzz results and limitations](docs/fuzz-results.md).
 The offline `sl-bot` scenarios include multi-client joins and checks for duplicate active
 network IDs; a bot is not a substitute for the official graphical client.
 

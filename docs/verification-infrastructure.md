@@ -83,7 +83,9 @@ no new official-server differential result is claimed.
   `target/verification/bot/`; these runs do not validate the official client.
 - `oracle-plugin` and `oracle-normalize`: locally generated references and strict structural
   comparisons; coverage depends on which reference captures are actually available.
-- `fuzz`: reproducible stable-Rust property tests; see [fuzz-results.md](fuzz-results.md).
+- `fuzz`: reproducible stable-Rust property tests; decoder, rejection and local schema-aware
+  runs and their limits are recorded in [fuzz-results.md](fuzz-results.md). The tests do not
+  yet cover every Command handler or prove bounded memory and execution time.
 - `protocol-replay`: offline decoder/server replay; see [protocol-replay.md](protocol-replay.md).
 - `version-diff`: comparisons of local extracted versions; see
   [version-upgrade-workflow.md](version-upgrade-workflow.md).
