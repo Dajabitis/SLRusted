@@ -100,6 +100,10 @@ no new official-server differential result is claimed.
   rose from about 171 to 185 MiB during the short window; the player gauge returned to its
   pre-join level after about 0.2 s. This single run is not a leak test or a Unity-client
   performance claim. See [sl-bot-scenarios.md](sl-bot-scenarios.md) for the methodology.
+  A separate five-minute run with five bots completed 35 reconnects and 20 restarts; its
+  tick p50/p95/p99 upper bounds were 2.048/8.192/46.336 ms over 11,756 samples. Resident
+  memory rose from about 171 to 210 MiB during that window. Longer measurement is needed to
+  distinguish retained allocation from a leak.
 - Network resource guards and their unproven compatibility boundaries are described in
   [resource-limits.md](resource-limits.md). Receive-generated transport replies now use the
   same transmit queue cap and byte accounting as other datagrams.

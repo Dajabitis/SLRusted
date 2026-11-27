@@ -47,6 +47,8 @@ the Git commit timestamp when that variable is absent. Given identical staged fi
 binary, source metadata, Python and compression library, repeated runs produce the same ZIP
 and checksum in separate output directories. This is archive reproducibility; it does not
 establish that independently compiled Rust binaries or different OS checkouts are identical.
+On 2026-11-27, two local runs using the same reused binary produced byte-identical archives;
+that binary's source provenance and independent compilation reproducibility were not verified.
 
 ## Cross-platform builds
 

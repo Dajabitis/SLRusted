@@ -155,6 +155,13 @@ bounded to the most recent 4096; the report counts discarded samples. `role_chan
 counts console requests, not confirmed role changes. The report does not prove memory is leak
 free or measure Unity clients.
 
+On 2026-11-27 a five-minute local run with five bots completed 35 reconnects and 20 round
+restarts without bot poll/decode errors. Among 11,756 game-tick samples, the p50/p95/p99
+bucket upper bounds were 2.048/8.192/46.336 ms. Resident memory rose from about 171 MiB at
+load start to 210 MiB at load end; the player gauge recovered in 241 ms. This one run is not
+long enough to establish a leak or prove its absence, and it does not isolate the cause of
+latency during the window with frequent restarts.
+
 The requested duration covers the active window after all joins. A reconnect or restart begun
 within it gets up to 20 or 30 seconds respectively to finish; startup, joins, recovery and
 graceful shutdown add bounded time. Keep reports under `target/`, and avoid running long soak

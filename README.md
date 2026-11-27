@@ -31,6 +31,7 @@ The opt-in metrics include current Mirror connections separately from the player
 see [observability](docs/observability.md) for supported measurements and gaps.
 Incomplete transport fragment assemblies are sampled when metrics are enabled.
 Local release archives use deterministic ZIP metadata; see [release process](docs/release-process.md).
+The local bot load guide records short stress and five-minute runs, with their measurement limits.
 
 ## Legal
 
