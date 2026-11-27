@@ -112,6 +112,30 @@ pub struct BotWorld {
     pub restart: Option<u8>,
 }
 
+/// A sanitized control message observed on the local test transport.
+#[derive(Clone, Debug)]
+pub struct CapturedMessage {
+    pub channel: u8,
+    pub timestamp: f64,
+    pub bytes: Vec<u8>,
+}
+
+fn capture_control_message(message: &[u8]) -> Option<Vec<u8>> {
+    let decoded = Message::decode(message).ok()??;
+    let safe = match decoded {
+        Message::Ping { .. } => Message::Ping { local_time: 0.0 },
+        Message::Pong { .. } => Message::Pong { local_time: 0.0 },
+        Message::Ready
+        | Message::NotReady
+        | Message::AddPlayer
+        | Message::TimeSnapshot
+        | Message::ObjectSpawnStarted
+        | Message::ObjectSpawnFinished => decoded,
+        _ => return None,
+    };
+    Some(safe.encode())
+}
+
 impl BotWorld {
     fn insert_object(&mut self, object: BotObject) -> bool {
         let net_id = object.spawn.net_id;
@@ -197,8 +221,8 @@ pub struct Bot {
     ready_sent: bool,
     /// The disconnect payload, when the server dropped the connection.
     pub disconnected: Option<String>,
-    /// Raw received batches, kept when `capture` is on (protocol replay fixtures).
-    pub capture: Option<Vec<Vec<u8>>>,
+    /// Allowlisted, re-encoded control messages only; no raw or protected payloads.
+    pub capture: Option<Vec<CapturedMessage>>,
 }
 
 /// `CustomLiteNetLib4MirrorTransport`'s connection request.
@@ -354,10 +378,7 @@ impl Bot {
         let mut to_send = Vec::new();
         while let Some(event) = self.host.host.poll_event() {
             match event {
-                Event::Receive { data, .. } => {
-                    if let Some(capture) = &mut self.capture {
-                        capture.push(data.clone());
-                    }
+                Event::Receive { channel, data, .. } => {
                     let Ok((_, messages)) = unbatch(&data) else {
                         self.record(NetEvent::Undecodable {
                             id: 0,
@@ -367,6 +388,18 @@ impl Bot {
                     };
                     for message in messages {
                         count += 1;
+                        if self.capture.is_some()
+                            && let Some(bytes) = capture_control_message(message)
+                        {
+                            let timestamp = self.now();
+                            if let Some(capture) = &mut self.capture {
+                                capture.push(CapturedMessage {
+                                    channel,
+                                    timestamp,
+                                    bytes,
+                                });
+                            }
+                        }
                         self.on_message(message, &mut to_send);
                     }
                 }
@@ -1074,5 +1107,27 @@ mod tests {
         world.insert_object(object(1, world.generation));
         world.insert_object(object(500, world.generation - 1));
         assert_eq!(world.stale_object_count(), 1);
+    }
+
+    #[test]
+    fn capture_allows_only_sanitized_control_messages() {
+        let ping = Message::Ping { local_time: 123.0 }.encode();
+        let captured = capture_control_message(&ping).unwrap();
+        assert_eq!(
+            Message::decode(&captured).unwrap(),
+            Some(Message::Ping { local_time: 0.0 })
+        );
+        let mut with_trailing_data = Message::Ready.encode();
+        with_trailing_data.extend_from_slice(b"synthetic-secret");
+        assert_eq!(
+            capture_control_message(&with_trailing_data),
+            Some(Message::Ready.encode())
+        );
+        let encrypted = pack(
+            message_id(sl_game::auth::ENCRYPTED_MESSAGE),
+            b"synthetic-secret",
+        );
+        assert!(capture_control_message(&encrypted).is_none());
+        assert!(capture_control_message(&pack(0xffff, b"synthetic-private-data")).is_none());
     }
 }

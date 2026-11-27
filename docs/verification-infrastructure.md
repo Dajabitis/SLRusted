@@ -86,7 +86,11 @@ no new official-server differential result is claimed.
 - `fuzz`: reproducible stable-Rust property tests; decoder, rejection and local schema-aware
   runs and their limits are recorded in [fuzz-results.md](fuzz-results.md). The tests do not
   yet cover every Command handler or prove bounded memory and execution time.
-- `protocol-replay`: offline decoder/server replay; see [protocol-replay.md](protocol-replay.md).
+- `protocol-replay`: offline decoder/server replay with explicit framing and seeded
+  application-level delay/loss/jitter. Recording keeps only sanitized control messages; it is
+  not a full session capture or transport simulation. On 2026-11-27 a private offline run
+  recorded and replayed 126 allowlisted control messages without violations; repeated
+  synthetic runs with the same seed produced identical reports. See [protocol-replay.md](protocol-replay.md).
 - Network resource guards and their unproven compatibility boundaries are described in
   [resource-limits.md](resource-limits.md). Receive-generated transport replies now use the
   same transmit queue cap and byte accounting as other datagrams.

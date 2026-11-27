@@ -1,65 +1,54 @@
 # Protocol replay
 
-`tools/protocol-replay` reproduces allowed reference messages against the local decoders and a
-sans-IO Mirror server, and compares outgoing messages with references. It never sends packets to
-a live server: replay runs entirely in-process.
+`tools/protocol-replay` feeds local test messages into Mirror decoders and a sans-I/O
+`MirrorServer`. Replay never sends traffic to a live server and its acceptance result does
+not prove that gameplay handlers or the official client accept the same sequence.
 
-## Modes
-
-```sh
-protocol-replay replay --data DIR FIXTURE.json...   # run fixtures
-protocol-replay compare HEX_A HEX_B                 # classify two messages
-protocol-replay record --data DIR [--seed N] [--seconds N] [--out FIXTURE.json]
-```
-
-- **replay** feeds each record through `Message::decode` / `unbatch` / `unpack`; client-to-server
-  records also go through `MirrorServer::on_data` (a malformed or unknown message must disconnect,
-  not panic). Server-to-client records are decoded with the client decoder.
-- **compare** classifies two hex messages (see verdicts below).
-- **record** starts a private offline server, joins a bot with `capture` on, and writes the
-  received batches as a fixture. The recording is a **local artifact** — keep it under `target/`,
-  never commit it (it contains game-derived data).
-
-## Verdicts (kept separate on purpose)
-
-| Verdict | Meaning |
-|---|---|
-| `exact` | Byte-for-byte match / clean round-trip |
-| `semantic` | Same decoded value, different bytes (e.g. reordered batch, equivalent encoding) |
-| `nondeterministic` | A field the protocol allows to vary (timestamps, runtime net ids); compared after normalization, never a mismatch by itself |
-| `violation` | Malformed payload, truncated read, unknown id, or an unexpected disconnect |
-
-`normalize()` drops the volatile fields (ping/pong times, runtime net ids, transforms) so two
-runs of the same session compare semantically. `check_fully_read()` asserts a payload reads to
-its exact end — a leftover or short read is a length violation.
-
-## Fixtures
-
-JSON: `{ "name", "description", "records": [ { "dir": "c2s"|"s2c", "hex", "label" } ] }`.
-A record may be a single packed message or a whole batch. Synthetic fixtures live in
-`tools/protocol-replay/fixtures/`:
-
-- `join-handshake.json` — Ready + AddPlayer (passes).
-- `malformed-lengths.json` — truncated id and unknown game id (2 expected violations) plus a
-  valid control record.
-
-## What is covered
-
-- Incoming Mirror message sets and Spawn/Despawn sequences (via recorded sessions).
-- SyncVar initialization and role changes (decoded against the schema by the bot decoder).
-- NetworkTime (ping/pong treated as nondeterministic).
-- Fragmentation and packet boundaries (a recorded session includes the transport's batches;
-  the LiteNetLib fragment path is fuzzed separately in `fuzz`).
-- Length checks and fully-read payload checks.
-- Outgoing-vs-reference comparison with the four verdicts.
-- Unexpected disconnect detection (the sans-IO server's `poll_disconnect`).
-
-## Tests
-
-```sh
+```powershell
+# The committed synthetic schema is sufficient for the synthetic Mirror fixtures.
+cargo run -p protocol-replay -- replay --data tools/version-diff/tests/fixtures/old tools/protocol-replay/fixtures/join-handshake.json
+cargo run -p protocol-replay -- replay --data tools/version-diff/tests/fixtures/old --seed 12345 --loss 0.1 --jitter-ms 20 --out target/replay-report.json tools/protocol-replay/fixtures/join-handshake.json
+cargo run -p protocol-replay -- compare HEX_A HEX_B
 cargo test -p protocol-replay
 ```
 
-8 unit tests + 2 integration tests. The integration test replays a locally recorded session
-(`target/sl-bot-reports/local-session.json`) when present; a 438-batch session replayed with zero
-violations. Recordings and oracle dumps stay local.
+## Trace format and timing
+
+A JSON fixture contains `name`, optional `description`, and `records`. Each record contains
+`dir` (`c2s` or `s2c`), `hex`, optional `format` (`message` by default, or `batch`), optional
+`timestamp` in seconds, `channel`, `message_type`, `delay_ms`, `label` and `reconnect`.
+Timestamp defaults to the original record index times 16 ms. Delivery occurs at timestamp
+plus delay and seeded jitter; records are processed in delivery-time order, with original
+order breaking ties. `--loss` is a probability from 0 to 1 and `--jitter-ms` is the maximum
+absolute simulated jitter. Results include delivery time, channel, seed, options and dropped
+records. `reconnect: true` starts a new logical connection before that record; after a
+rejected client message, later records fail until a reconnect.
+
+This is application-message scheduling, not a transport emulator: channel is metadata and
+LiteNetLib retransmission, packet fragmentation, congestion and real network timing are not
+modeled. The tool does not decode game-specific SyncVars, verify RPC recipients or validate
+all Commands. Older locally captured *batches* without a `format` field must be marked
+`"format": "batch"`; automatic framing guesses are deliberately avoided.
+
+## Comparisons
+
+Replay uses `accepted`, `dropped` and `violation`; acceptance means the selected local
+decoder/server accepted the input, not that bytes matched a reference. Message comparison
+uses `exact`, `nondeterministic` for differing canonical Ping/Pong times, `different`, and
+`violation` for inputs that cannot be decoded. The `semantic` value is reserved for a proven
+equivalent encoding. Unknown payloads, Commands, object IDs and transforms are not discarded
+to manufacture equivalence. `check_fully_read` is available to callers with an appropriate
+typed reader; replay does not claim it validates every game payload.
+
+## Sanitized recording
+
+`protocol-replay record --data DIR [--seed N] [--seconds N] [--out FILE]` starts a private
+offline server and records only re-encoded allowlisted Mirror control messages. Ping/Pong
+times are zeroed. Authentication, encrypted messages, player data, arbitrary game messages,
+spawn and state payloads are never saved by the recorder; this deliberately does not capture
+a complete session. It is not a Unity client and does not access the Central Server. Trace
+names and labels supplied manually can still contain sensitive data, so use synthetic names
+and keep all recordings and reports local. Never commit game-derived dumps or real traffic.
+
+The committed fixtures are synthetic. `malformed-lengths.json` uses separate logical
+connections for its two expected rejections and its valid control message.

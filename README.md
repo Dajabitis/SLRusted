@@ -17,6 +17,8 @@ Stable-Rust decoder properties use a reproducible seed and support local schema-
 see [fuzz results and limitations](docs/fuzz-results.md).
 Existing network resource guards and unverified compatibility boundaries are documented in
 [resource limits](docs/resource-limits.md).
+Protocol replay supports seeded simulated delay, loss and jitter for local test messages;
+its recorder saves only sanitized control messages. See [protocol replay](docs/protocol-replay.md).
 The offline `sl-bot` scenarios include multi-client joins and checks for duplicate active
 network IDs; a bot is not a substitute for the official graphical client.
 

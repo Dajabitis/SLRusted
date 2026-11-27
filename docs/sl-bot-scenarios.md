@@ -30,8 +30,8 @@ sl-bot load   --data DIR [--clients N] [--seconds N] [--seed N] [--churn] [--res
 - Sends the supported client messages: nickname, FPC movement, select/drop/confirm-acquisition,
   door/locker/elevator interaction (`CmdServerInteract`), search requests, SSS responses,
   spectate target, and the offline RA password login (sets up the encrypted channel).
-- Records a ring of the last network events for failure snapshots; `capture` can record raw
-  batches for protocol-replay.
+- Records a ring of the last network events for failure snapshots; `capture` retains only
+  sanitized allowlisted control messages for protocol-replay, never raw batches.
 
 ## Authentication note
 
