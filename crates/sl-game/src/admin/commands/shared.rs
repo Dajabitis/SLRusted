@@ -1,8 +1,7 @@
 //! `CommandSystem.Commands.Shared` and `CommandSystem.Commands.Console`: the commands the
 //! Remote Admin, the server console and the game console share, and the console-only ones.
 //!
-//! Not ported: `IpCommand` (asks the Central Server), `Subscribe`/`Unsubscribe` (server log
-//! live feed), `HttpInfoCommand`, `AudioPoolDebug` (the Unity audio pool is client-side) and
+//! Not ported: `IpCommand` (asks the Central Server), `HttpInfoCommand`, `AudioPoolDebug` (the Unity audio pool is client-side) and
 //! the client-only debug commands.
 
 use sl_admin::PermissionsHandler;
@@ -302,7 +301,164 @@ pub fn commands() -> Vec<Entry> {
             CommandDef::new("roundrestart", "Restarts the round.", round_restart)
                 .aliases(&["rr", "restart"]),
         ),
+        Entry::new(
+            "SubscribeCommand",
+            CommandDef::new("subscribe", "Subscribes you to a data feed.", subscribe)
+                .aliases(&["sub"])
+                .usage(&["console/log/all"]),
+        ),
+        Entry::new(
+            "UnsubscribeCommand",
+            CommandDef::new("unsubscribe", "Unsubscribes you from a data feed.", unsubscribe)
+                .aliases(&["unsub"])
+                .usage(&["console/log/all"]),
+        ),
     ]
+}
+
+fn log_subscribed(ctx: &Ctx, sender: &Sender) -> bool {
+    match sender {
+        Sender::Console => ctx.requests.log_feed_console,
+        Sender::Player(conn) => ctx.requests.log_feed_players.contains(conn),
+        Sender::Query(q) => ctx.requests.log_feed_queries.contains(&q.client),
+    }
+}
+
+fn console_subscribed(ctx: &Ctx, sender: &Sender) -> bool {
+    match sender {
+        Sender::Console => false,
+        Sender::Player(conn) => ctx.requests.console_feed_players.contains(conn),
+        Sender::Query(q) => ctx.requests.console_feed_queries.contains(&q.client),
+    }
+}
+
+fn set_log_subscription(ctx: &mut Ctx, sender: &Sender, on: bool) -> bool {
+    match sender {
+        Sender::Console => {
+            let was = ctx.requests.log_feed_console;
+            ctx.requests.log_feed_console = on;
+            was
+        }
+        Sender::Player(conn) => {
+            if on {
+                ctx.requests.log_feed_players.insert(*conn)
+            } else {
+                ctx.requests.log_feed_players.remove(conn)
+            }
+        }
+        Sender::Query(q) => {
+            if on {
+                ctx.requests.log_feed_queries.insert(q.client)
+            } else {
+                ctx.requests.log_feed_queries.remove(&q.client)
+            }
+        }
+    }
+}
+
+fn set_console_subscription(ctx: &mut Ctx, sender: &Sender, on: bool) -> bool {
+    match sender {
+        Sender::Console => false,
+        Sender::Player(conn) => {
+            if on {
+                ctx.requests.console_feed_players.insert(*conn)
+            } else {
+                ctx.requests.console_feed_players.remove(conn)
+            }
+        }
+        Sender::Query(q) => {
+            if on {
+                ctx.requests.console_feed_queries.insert(q.client)
+            } else {
+                ctx.requests.console_feed_queries.remove(&q.client)
+            }
+        }
+    }
+}
+
+/// `SubscribeCommand`: the `ServerLogs.LiveLogOutput` and `ServerConsole.ConsoleOutputs` feeds.
+fn subscribe(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if args.len() != 1 {
+        return (
+            false,
+            "Usage: subscribe <feed>\nAvailable feeds: console/log/all".to_owned(),
+        );
+    }
+    if let Err(e) = ctx.check_permission(sender, perm::SERVER_LOG_LIVE_FEED) {
+        return (false, e);
+    }
+    match args[0].to_ascii_lowercase().as_str() {
+        "console" => {
+            if console_subscribed(ctx, sender) {
+                return (false, "You are already subscribed to this feed.".to_owned());
+            }
+            if matches!(sender, Sender::Console) {
+                return (
+                    false,
+                    "Console feed is not available for server or client console.".to_owned(),
+                );
+            }
+            if let Err(e) = ctx.check_permission(sender, perm::SERVER_CONSOLE_COMMANDS) {
+                return (false, e);
+            }
+            set_console_subscription(ctx, sender, true);
+            (true, "Subscribed to console feed.".to_owned())
+        }
+        "log" => {
+            if log_subscribed(ctx, sender) {
+                return (false, "You are already subscribed to this feed.".to_owned());
+            }
+            set_log_subscription(ctx, sender, true);
+            (true, "Subscribed to log feed.".to_owned())
+        }
+        "all" => {
+            if matches!(sender, Sender::Console) {
+                return (
+                    false,
+                    "Console feed is not available for server or client console.".to_owned(),
+                );
+            }
+            if let Err(e) = ctx.check_permission(sender, perm::SERVER_CONSOLE_COMMANDS) {
+                return (false, e);
+            }
+            set_console_subscription(ctx, sender, true);
+            set_log_subscription(ctx, sender, true);
+            (true, "Subscribed to all feeds.".to_owned())
+        }
+        _ => (false, "Invalid feed name.".to_owned()),
+    }
+}
+
+/// `UnsubscribeCommand`: no permission check, like the original.
+fn unsubscribe(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if args.len() != 1 {
+        return (
+            false,
+            "Usage: unsubscribe <feed>\nAvailable feeds: console/log/all".to_owned(),
+        );
+    }
+    match args[0].to_ascii_lowercase().as_str() {
+        "console" => {
+            if set_console_subscription(ctx, sender, false) {
+                (true, "Unsubscribed from console feed.".to_owned())
+            } else {
+                (false, "You are not subscribed to that feed.".to_owned())
+            }
+        }
+        "log" => {
+            if set_log_subscription(ctx, sender, false) {
+                (true, "Unsubscribed from log feed.".to_owned())
+            } else {
+                (false, "You are not subscribed to that feed.".to_owned())
+            }
+        }
+        "all" => {
+            set_console_subscription(ctx, sender, false);
+            set_log_subscription(ctx, sender, false);
+            (true, "Unsubscribed from all feeds.".to_owned())
+        }
+        _ => (false, "Invalid feed name.".to_owned()),
+    }
 }
 
 /// `HelloCommand`.

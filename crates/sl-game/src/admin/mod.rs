@@ -19,6 +19,8 @@ pub mod sender;
 pub mod targets;
 pub mod text;
 
+use std::collections::HashSet;
+
 use chrono::{DateTime, Utc};
 use sl_admin::AdminData;
 use sl_auth::channel::Channel;
@@ -71,6 +73,16 @@ pub struct Requests {
     pub dummy_hub_added: bool,
     /// `ReferenceHub.OnPlayerRemoved` for dummy hubs can enter `IdleMode`.
     pub dummy_hub_removed: bool,
+    /// `ServerLogs.LiveLogOutput` for `RemoteAdmin.PlayerCommandSender` outputs.
+    pub log_feed_players: HashSet<ConnectionId>,
+    /// `ServerLogs.LiveLogOutput` for `Query.QueryCommandSender` outputs.
+    pub log_feed_queries: HashSet<sl_console::QueryClientId>,
+    /// `ServerLogs.LiveLogOutput` contains the server console sender.
+    pub log_feed_console: bool,
+    /// `ServerConsole.ConsoleOutputs` for Remote Admin player outputs.
+    pub console_feed_players: HashSet<ConnectionId>,
+    /// `ServerConsole.ConsoleOutputs` for query outputs.
+    pub console_feed_queries: HashSet<sl_console::QueryClientId>,
 }
 
 /// Which `CommandHandler` runs the command (`HelpCommand` and `RefreshCommandsCommand` take
@@ -431,6 +443,37 @@ impl Ctx<'_> {
         kind: sl_admin::logs::LogType,
     ) {
         self.data.logs.add(module, text, kind, self.utc);
+    }
+}
+
+/// `IOutput.Print` on a subscribed live feed: one plain Remote Admin response per line.
+pub fn send_feed_line(
+    log: bool,
+    line: &str,
+    requests: &Requests,
+    auth: &mut Authentication,
+    server: &mut MirrorServer,
+    query: Option<&sl_console::QueryServer>,
+    now: f64,
+) {
+    let (players, queries) = if log {
+        (&requests.log_feed_players, &requests.log_feed_queries)
+    } else {
+        (
+            &requests.console_feed_players,
+            &requests.console_feed_queries,
+        )
+    };
+    let response = text::serialize_response(line, true, true, "");
+    for &conn in players {
+        if server.is_ready(conn) {
+            auth.send_channel(server, conn, Channel::RemoteAdmin, &response, now);
+        }
+    }
+    if let Some(query) = query {
+        for &client in queries {
+            query.print(client, line);
+        }
     }
 }
 

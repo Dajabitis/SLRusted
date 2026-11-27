@@ -11,7 +11,7 @@ use std::error::Error;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
@@ -545,6 +545,29 @@ fn forward_query_logs(query: Option<&sl_console::QueryServer>, lines: &[String])
     }
 }
 
+/// Forwards flushed `ServerLogs` lines to query clients and `subscribe log` feeds.
+fn deliver_log_lines(
+    lines: &[String],
+    requests: &sl_game::admin::Requests,
+    auth: &mut sl_game::auth::Authentication,
+    now: f64,
+    mirror: &mut sl_net::MirrorServer,
+    query: Option<&sl_console::QueryServer>,
+) {
+    forward_query_logs(query, lines);
+    if lines.is_empty() {
+        return;
+    }
+    if requests.log_feed_console {
+        for line in lines {
+            log(line);
+        }
+    }
+    for line in lines {
+        admin::send_feed_line(true, line, requests, auth, mirror, query, now);
+    }
+}
+
 /// The raw `config_gameplay.txt` for `config value` (`None` without the file).
 fn load_gameplay_yaml(path: Option<&std::path::Path>) -> Option<Arc<sl_admin::YamlConfig>> {
     let path = path?;
@@ -1021,6 +1044,8 @@ fn session_config(config: &Config) -> sl_game::session::SessionConfig {
 
 /// The server console's output (`ServerConsole.AddLog`): LocalAdmin or stdout.
 static LOGGER: OnceLock<Logger> = OnceLock::new();
+/// `ServerConsole.ConsoleOutputs` lines, sent to the subscribed live feeds each frame.
+static CONSOLE_FEED: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
 
 fn log(text: impl AsRef<str>) {
     log_color(text, ConsoleColor::Gray);
@@ -1836,6 +1861,16 @@ fn run() -> Result<(), Box<dyn Error>> {
     let server_args = ServerArgs::parse(std::env::args())?;
     let mut console = Console::from_args(&server_args)?;
     let _ = LOGGER.set(console.logger());
+    let _ = CONSOLE_FEED.set(Mutex::new(Vec::new()));
+    if let Some(logger) = LOGGER.get() {
+        logger.add_output(Box::new(|text, _| {
+            if let Some(feed) = CONSOLE_FEED.get() {
+                feed.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(text.to_owned());
+            }
+        }));
+    }
     let (mut toml_base, toml_path, toml_sections, cli_overrides) = load_config()?;
     let app_folder_source = configure_app_folder(
         &mut toml_base,
@@ -3096,6 +3131,8 @@ fn run() -> Result<(), Box<dyn Error>> {
                     auth.on_disconnected(conn);
                     roles.on_disconnected(conn);
                     join_order.retain(|c| *c != conn);
+                    requests.log_feed_players.remove(&conn);
+                    requests.console_feed_players.remove(&conn);
                     connection_info.remove(&conn);
                     // The "logged once" set must not accumulate entries for gone connections
                     // across a long session with many reconnects.
@@ -3206,7 +3243,14 @@ fn run() -> Result<(), Box<dyn Error>> {
                     .logs
                     .start_logging(chrono::Local::now().fixed_offset(), &log_start)
                 {
-                    Ok(lines) => forward_query_logs(query_server.as_ref(), &lines),
+                    Ok(lines) => deliver_log_lines(
+                        &lines,
+                        &requests,
+                        &mut auth,
+                        driver.now(),
+                        &mut driver.mirror,
+                        query_server.as_ref(),
+                    ),
                     Err(e) => log(format!("server logs: {e}")),
                 }
                 send_code(OutputCode::RoundRestart);
@@ -3371,6 +3415,25 @@ fn run() -> Result<(), Box<dyn Error>> {
         for (text, color) in std::mem::take(&mut requests.logs) {
             log_color(text, color);
         }
+        // `ServerConsole.PrintOnOutputs`: every console line goes to the console feeds.
+        let console_lines: Vec<String> = CONSOLE_FEED
+            .get()
+            .map(|feed| std::mem::take(&mut *feed.lock().unwrap_or_else(|e| e.into_inner())))
+            .unwrap_or_default();
+        if !console_lines.is_empty() {
+            let feed_now = driver.now();
+            for line in &console_lines {
+                admin::send_feed_line(
+                    false,
+                    line,
+                    &requests,
+                    &mut auth,
+                    &mut driver.mirror,
+                    query_server.as_ref(),
+                    feed_now,
+                );
+            }
+        }
         if std::mem::take(&mut requests.reload_admin_data) {
             for e in admin_data.reload(config.admin.enable_whitelist, Utc::now()) {
                 log_color(e, ConsoleColor::Red);
@@ -3444,7 +3507,14 @@ fn run() -> Result<(), Box<dyn Error>> {
         if last_logs_flush.elapsed() >= SERVER_LOGS_FLUSH_INTERVAL {
             last_logs_flush = Instant::now();
             match admin_data.logs.flush() {
-                Ok(lines) => forward_query_logs(query_server.as_ref(), &lines),
+                Ok(lines) => deliver_log_lines(
+                    &lines,
+                    &requests,
+                    &mut auth,
+                    driver.now(),
+                    &mut driver.mirror,
+                    query_server.as_ref(),
+                ),
                 Err(e) => log(format!("server logs: {e}")),
             }
         }

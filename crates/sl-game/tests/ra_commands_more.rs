@@ -1707,3 +1707,155 @@ fn wave_set_changes_timers_tokens_pause_and_influence() {
     receivers.sort_unstable();
     assert_eq!(receivers, [1, 2]);
 }
+
+#[test]
+fn wave_spawn_true_force_spawns_and_updates_the_timer_bookkeeping() {
+    use sl_game::respawn::Wave;
+
+    let Some(mut f) = fixture() else { return };
+    f.server.flush(1.0);
+    while f.server.poll_transmit().is_some() {}
+    assert_eq!(
+        f.run(&Sender::Console, "wave spawn ntf true", 1.1).unwrap(),
+        "Action completed, NtfSpawnWave was force spawned."
+    );
+    // Player 2 was the only spectator and becomes an NTF private immediately.
+    assert_eq!(f.session.role(2).unwrap().role, role::NTF_PRIVATE);
+    let ntf = f.session.wave_debug(Wave::Ntf, 1.1);
+    assert_eq!(ntf.tokens, 0);
+    assert_eq!(ntf.elapsed, 0.0);
+    // TimeBasedWave.OnAnyWaveSpawned adds 10 seconds per spawned player.
+    assert_eq!(ntf.interval, 340.0);
+    // SpawnableWaveBase.OnWaveSpawned resets every primary timer.
+    assert_eq!(f.session.wave_debug(Wave::Chaos, 1.1).elapsed, 0.0);
+
+    f.server.flush(1.1);
+    let mut receivers = Vec::new();
+    while let Some(tx) = f.server.poll_transmit() {
+        for message in mirror_proto::unbatch(&tx.data).unwrap().1 {
+            let Ok((id, payload)) = mirror_proto::unpack(message) else {
+                continue;
+            };
+            if id != mirror_proto::message_id(sl_game::respawn::WAVE_UPDATE) {
+                continue;
+            }
+            let mut reader = mirror_proto::NetworkReader::new(payload);
+            if reader.read_i32().unwrap() == Wave::Ntf as i32 && reader.read_u8().unwrap() & 16 != 0
+            {
+                receivers.push(tx.conn);
+            }
+        }
+    }
+    receivers.sort_unstable();
+    assert_eq!(receivers, [1, 2]);
+
+    // A forced spawn has no spectator/token guard, as WaveManager.Spawn has none.
+    assert_eq!(
+        f.run(&Sender::Console, "wave spawn chaos true", 1.2)
+            .unwrap(),
+        "Action completed, ChaosSpawnWave was force spawned."
+    );
+    assert_eq!(f.session.wave_debug(Wave::Chaos, 1.2).tokens, 0);
+    // A forced miniwave spawn unlocks and immediately spends its token, so it stays at zero.
+    assert_eq!(
+        f.run(&Sender::Console, "wave spawn minintf true", 1.3)
+            .unwrap(),
+        "Action completed, NtfMiniWave was force spawned."
+    );
+    let mini = f.session.wave_debug(Wave::NtfMini, 1.3);
+    assert_eq!(mini.tokens, 0);
+    // MiniWaveBase.OnAnyWaveSpawned subtracts the 60-second penalty from the main wave.
+    assert_eq!(f.session.wave_debug(Wave::Ntf, 1.3).elapsed, -60.0);
+    assert_eq!(
+        f.run(&Sender::Console, "wave spawn chaos false", 1.4)
+            .unwrap(),
+        "Action completed, ChaosSpawnWave was spawned."
+    );
+}
+
+#[test]
+fn subscribe_and_unsubscribe_manage_live_feeds() {
+    let Some(mut f) = fixture() else { return };
+    for command in ["subscribe", "unsubscribe"] {
+        assert_eq!(
+            f.run(&Sender::Console, command, 1.0).unwrap(),
+            format!("Usage: {command} <feed>\nAvailable feeds: console/log/all")
+        );
+    }
+    let denied = f.run(&Sender::Player(2), "subscribe log", 1.0).unwrap();
+    assert!(denied.contains("ServerLogLiveFeed"), "{denied}");
+    assert_eq!(
+        f.run(&Sender::Console, "subscribe nope", 1.0).unwrap(),
+        "Invalid feed name."
+    );
+    assert_eq!(
+        f.run(&Sender::Console, "unsubscribe nope", 1.0).unwrap(),
+        "Invalid feed name."
+    );
+
+    // The server console cannot receive its own console feed but can hold the log feed.
+    assert_eq!(
+        f.run(&Sender::Console, "subscribe console", 1.0).unwrap(),
+        "Console feed is not available for server or client console."
+    );
+    assert_eq!(
+        f.run(&Sender::Console, "subscribe all", 1.0).unwrap(),
+        "Console feed is not available for server or client console."
+    );
+    assert_eq!(
+        f.run(&Sender::Console, "subscribe log", 1.0).unwrap(),
+        "Subscribed to log feed."
+    );
+    assert!(f.requests.log_feed_console);
+    assert_eq!(
+        f.run(&Sender::Console, "sub log", 1.0).unwrap(),
+        "You are already subscribed to this feed."
+    );
+    assert_eq!(
+        f.run(&Sender::Console, "unsub log", 1.0).unwrap(),
+        "Unsubscribed from log feed."
+    );
+    assert!(!f.requests.log_feed_console);
+    assert_eq!(
+        f.run(&Sender::Console, "unsubscribe log", 1.0).unwrap(),
+        "You are not subscribed to that feed."
+    );
+
+    f.roles.get_mut(1).unwrap().permissions |=
+        perm::SERVER_LOG_LIVE_FEED | perm::SERVER_CONSOLE_COMMANDS;
+    assert_eq!(
+        f.run(&Sender::Player(1), "subscribe console", 1.0).unwrap(),
+        "Subscribed to console feed."
+    );
+    assert!(f.requests.console_feed_players.contains(&1));
+    assert_eq!(
+        f.run(&Sender::Player(1), "subscribe console", 1.0).unwrap(),
+        "You are already subscribed to this feed."
+    );
+    assert_eq!(
+        f.run(&Sender::Player(1), "subscribe log", 1.0).unwrap(),
+        "Subscribed to log feed."
+    );
+    assert_eq!(
+        f.run(&Sender::Player(1), "subscribe all", 1.0).unwrap(),
+        "Subscribed to all feeds."
+    );
+    assert!(f.requests.console_feed_players.contains(&1));
+    assert!(f.requests.log_feed_players.contains(&1));
+    assert_eq!(
+        f.run(&Sender::Player(1), "unsubscribe all", 1.0).unwrap(),
+        "Unsubscribed from all feeds."
+    );
+    assert!(!f.requests.console_feed_players.contains(&1));
+    assert!(!f.requests.log_feed_players.contains(&1));
+
+    // The console feed needs ServerConsoleCommands in addition to ServerLogLiveFeed.
+    f.roles.get_mut(1).unwrap().permissions = perm::SERVER_LOG_LIVE_FEED;
+    let response = f.run(&Sender::Player(1), "subscribe console", 1.0).unwrap();
+    assert!(response.contains("ServerConsoleCommands"), "{response}");
+    // Unsubscribe has no permission check in the original.
+    assert_eq!(
+        f.run(&Sender::Player(2), "unsubscribe all", 1.0).unwrap(),
+        "Unsubscribed from all feeds."
+    );
+}

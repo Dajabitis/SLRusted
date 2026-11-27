@@ -569,7 +569,14 @@ impl Waves {
 
     pub fn complete_spawn_with_spectators(&mut self, wave: Wave, count: usize, remaining: usize) {
         let now = self.last_update.unwrap_or(0.0);
-        self.clocks[wave as usize].tokens -= 1;
+        if wave.is_mini() {
+            // `MiniWaveBase.OnAnyWaveSpawned` calls `Unlock` (token = 1) before
+            // `RespawnTokensManager.OnWaveSpawned` spends it, so a forced spawn of a locked
+            // miniwave still ends at zero rather than going negative.
+            self.clocks[wave as usize].tokens = 0;
+        } else {
+            self.clocks[wave as usize].tokens -= 1;
+        }
         if !wave.is_mini() {
             for clock in &mut self.clocks {
                 clock.elapsed = 0.0;

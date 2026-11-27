@@ -300,6 +300,12 @@ impl ServerLogs {
         if !self.pending_write || self.file_name.is_none() {
             return Ok(Vec::new());
         }
+        let target = self.current_file();
+        if let Some(path) = &target
+            && let Some(dir) = path.parent()
+        {
+            fs::create_dir_all(dir)?;
+        }
         let mut lines: Vec<String> = self.queue.iter().map(ServerLog::line).collect();
         if self.dropped > 0 {
             lines.push(format!(
@@ -310,16 +316,13 @@ impl ServerLogs {
                 self.dropped
             ));
         }
-        if let Some(path) = self.current_file() {
-            if let Some(dir) = path.parent() {
-                fs::create_dir_all(dir)?;
-            }
+        if let Some(path) = &target {
             let mut text = String::new();
             for line in &lines {
                 text.push_str(line);
                 text.push_str(NEWLINE);
             }
-            fileio::append_string(&path, &text)?;
+            fileio::append_string(path, &text)?;
         }
         self.queue.clear();
         self.dropped = 0;

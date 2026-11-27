@@ -2561,9 +2561,18 @@ fn wave_spawn(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         return (false, wave_syntax("No wave was found"));
     };
     if force {
+        let ready: Vec<_> = ctx
+            .target_connections()
+            .into_iter()
+            .map(|c| (c, ctx.auth.user_id(c).unwrap_or_default().to_owned()))
+            .collect();
+        ctx.session
+            .force_spawn_wave(wave, ctx.players, ctx.world, ctx.server, &ready, ctx.now);
+        let text = format!("{} force spawned {class}.", ctx.log_name(sender));
+        game_changing(ctx, &text);
         return (
-            false,
-            "Force spawning a wave is not ported yet; use \"wave spawn <wave>\".".to_owned(),
+            true,
+            format!("Action completed, {class} was force spawned."),
         );
     }
     ctx.session.force_wave(wave);

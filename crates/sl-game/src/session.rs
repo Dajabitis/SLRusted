@@ -3862,6 +3862,101 @@ impl Session {
         }
     }
 
+    /// `WaveSpawner.SpawnWave` and its post-spawn bookkeeping, shared by timed and forced
+    /// spawns. The caller sends the wave updates.
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_wave_now(
+        &mut self,
+        wave: Wave,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        ready_clients: &[(ConnectionId, String)],
+        now: f64,
+    ) -> usize {
+        let mut rng = rand::thread_rng();
+        let mut ranked: Vec<_> = ready_clients
+            .iter()
+            .filter_map(|(c, _)| {
+                self.roles
+                    .get(c)
+                    .is_some_and(|r| r.role == role::SPECTATOR)
+                    .then_some(*c)
+            })
+            .map(|c| {
+                // WaveSpawner.CalculatePriority: 15 seconds per point, 3 for prior faction.
+                let active = self.role_started_at.get(&c).map_or(0.0, |t| now - t);
+                let same_team = if self.previous_wave.get(&c) == Some(&wave.primary()) {
+                    3.0
+                } else {
+                    0.0
+                };
+                (c, active / 15.0 + same_team + rng.gen_range(0.0..0.25))
+            })
+            .collect();
+        ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+        ranked.truncate(self.waves.capacity(wave, self.order.len()));
+        ranked.shuffle(&mut rng);
+        let count = ranked.len();
+        if count > 0
+            && wave.primary() == Wave::Ntf
+            && let Some(packet) = self.unit_names.add(&mut rng)
+        {
+            for &conn in &self.order {
+                if server.is_ready(conn) {
+                    server.send_packed(conn, &packet, RELIABLE, now);
+                }
+            }
+        }
+        for ((conn, _), role) in ranked.into_iter().zip(wave.roles(count)) {
+            self.set_role(conn, role, players, world, server, now, &mut rng);
+        }
+        if count > 0 {
+            let scps = self
+                .roles
+                .values()
+                .filter(|r| {
+                    self.spawnpoints.team(r.role as i32) == Some(team::SCPS as i32)
+                        && r.role != role::SCP_049_2
+                })
+                .count();
+            let callsign = self.unit_names.current_name();
+            // WaveAnnouncementBase.PlayAnnouncement: the wave announcement is queued
+            // (default priority 0, glitch scale 1), not sent at once.
+            let payload =
+                crate::announcements::wave_payload(wave, callsign.as_deref(), scps, count);
+            self.cassie_enqueue(crate::cassie::Announcement::new(payload, 0.0, 1.0));
+        }
+        let remaining = ready_clients
+            .iter()
+            .filter(|(c, _)| self.roles.get(c).is_some_and(|r| r.role == role::SPECTATOR))
+            .count();
+        self.waves
+            .complete_spawn_with_spectators(wave, count, remaining);
+        count
+    }
+
+    /// `WaveManager.Spawn`: immediate spawn without animation, token or enable checks.
+    #[allow(clippy::too_many_arguments)]
+    pub fn force_spawn_wave(
+        &mut self,
+        wave: Wave,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        ready_clients: &[(ConnectionId, String)],
+        now: f64,
+    ) -> usize {
+        let count = self.spawn_wave_now(wave, players, world, server, ready_clients, now);
+        let event = Some(respawn::Event::Spawn(wave));
+        for &(conn, _) in ready_clients {
+            if server.is_ready(conn) {
+                self.send_wave_state(conn, server, event, now);
+            }
+        }
+        count
+    }
+
     fn update_waves(
         &mut self,
         players: &Players,
@@ -3889,63 +3984,7 @@ impl Session {
                 Some(format!("{wave:?} reinforcement wave incoming"))
             }
             Some(respawn::Event::Spawn(wave)) => {
-                let mut rng = rand::thread_rng();
-                let mut ranked: Vec<_> = spectators
-                    .into_iter()
-                    .map(|c| {
-                        // WaveSpawner.CalculatePriority: 15 seconds per point, 3 for prior faction.
-                        let active = self.role_started_at.get(&c).map_or(0.0, |t| now - t);
-                        let same_team = if self.previous_wave.get(&c) == Some(&wave.primary()) {
-                            3.0
-                        } else {
-                            0.0
-                        };
-                        (c, active / 15.0 + same_team + rng.gen_range(0.0..0.25))
-                    })
-                    .collect();
-                ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
-                ranked.truncate(self.waves.capacity(wave, self.order.len()));
-                ranked.shuffle(&mut rng);
-                let count = ranked.len();
-                if count > 0
-                    && wave.primary() == Wave::Ntf
-                    && let Some(packet) = self.unit_names.add(&mut rng)
-                {
-                    for &conn in &self.order {
-                        if server.is_ready(conn) {
-                            server.send_packed(conn, &packet, RELIABLE, now);
-                        }
-                    }
-                }
-                for ((conn, _), role) in ranked.into_iter().zip(wave.roles(count)) {
-                    self.set_role(conn, role, players, world, server, now, &mut rng);
-                }
-                if count > 0 {
-                    let scps = self
-                        .roles
-                        .values()
-                        .filter(|r| {
-                            self.spawnpoints.team(r.role as i32) == Some(team::SCPS as i32)
-                                && r.role != role::SCP_049_2
-                        })
-                        .count();
-                    let callsign = self.unit_names.current_name();
-                    // WaveAnnouncementBase.PlayAnnouncement: the wave announcement is queued
-                    // (default priority 0, glitch scale 1), not sent at once.
-                    let payload =
-                        crate::announcements::wave_payload(wave, callsign.as_deref(), scps, count);
-                    self.cassie_enqueue(crate::cassie::Announcement::new(payload, 0.0, 1.0));
-                }
-                self.waves.complete_spawn_with_spectators(
-                    wave,
-                    count,
-                    ready_clients
-                        .iter()
-                        .filter(|(c, _)| {
-                            self.roles.get(c).is_some_and(|r| r.role == role::SPECTATOR)
-                        })
-                        .count(),
-                );
+                let count = self.spawn_wave_now(wave, players, world, server, ready_clients, now);
                 Some(format!(
                     "{wave:?} reinforcement wave spawned {count} players"
                 ))
