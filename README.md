@@ -179,7 +179,9 @@ phase, and the SCP-079 reward; as in 14.2.9, windup itself is not replayed to la
 Jailbird has its swing, charge, wear and broken explosion, and SCP-1509 its melee, Hume Shield and
 spectator resurrection. The Marshmallow Man swing is server-authoritative with the prefab's
 0.91 m sphere, 90 damage, tolerant 0.7 s cooldown, a strictly client-claimed backtracked target and public hit/swing RPCs;
-an SCP killed by it gets the native CASSIE termination line with translated subtitles.
+an SCP killed by it gets the native CASSIE termination line with translated subtitles. An evil
+marshmallow's empty autosync cackles: a public RPC with the native 7 s cooldown doubles and
+`TraumatizedByEvil` for nearby players on Halloween.
 SCP-021-J marks held marshmallows evil. SCP-018 and SCP-2176 have server-side collision and detonation, SCP-1853
 applies danger stacks, Poisoned and modifier effects, and the seasonal
 throwables (snowball, coal and SCP-2536's special coal) precompute their flight, sweep it for

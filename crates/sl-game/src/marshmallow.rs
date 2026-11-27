@@ -4,12 +4,12 @@
 //! The client sends an attack as a non-empty `AutosyncMessage` carrying its claimed camera pose
 //! and an optional backtracked target; an empty message is the cackle. The server checks the
 //! 0.7 s tolerant cooldown, runs the small sphere at `camera + forward * 0.5`, and damages the
-//! first valid destructible with 90 damage. Evil mode and the holiday effect's damage are
-//! deliberately outside this module.
+//! first valid destructible with 90 damage. An evil marshmallow's cackle is a public RPC with
+//! the non-tolerant cooldown and applies `TraumatizedByEvil` to nearby players.
 
 use std::collections::HashMap;
 
-use mirror_proto::{NetworkReader, ReadError};
+use mirror_proto::{NetworkReader, NetworkWriter, ReadError};
 
 use crate::firearms::AddReason;
 use crate::firearms::types::float;
@@ -28,6 +28,12 @@ pub mod msg {
 
 /// `TolerantAbilityCooldown`'s default tolerance.
 const ATTACK_TOLERANCE: f64 = 0.2;
+/// `MarshmallowItem.ServerProcessCackle`: `_cackleCooldown.Trigger(7.0)`.
+pub const CACKLE_COOLDOWN: f64 = 7.0;
+/// `MarshmallowItem.ServerProcessCackle`: `EnableEffect<TraumatizedByEvil>(5f)`.
+pub const CACKLE_EFFECT_DURATION: f32 = 5.0;
+/// `MarshmallowItem.ServerProcessCackle`: players further than `5f` are skipped.
+pub const CACKLE_RADIUS: f32 = 5.0;
 
 /// `MarshmallowItem` fields from the prefab (`data/world/items.json`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -81,6 +87,47 @@ impl Attack {
     }
 }
 
+/// `AbilityCooldown` (not tolerant): `NetworkTime.time >= NextUse`, with the two doubles of
+/// `WriteCooldown` sent in the cackle RPC.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AbilityCooldown {
+    next_use: f64,
+    initial_time: f64,
+}
+
+impl AbilityCooldown {
+    pub fn is_ready(self, now: f64) -> bool {
+        now >= self.next_use
+    }
+
+    /// `AbilityCooldown.Trigger`: `InitialTime = NetworkTime.time`, `NextUse = time + cooldown`.
+    pub fn trigger(&mut self, now: f64, cooldown: f64) {
+        self.initial_time = now;
+        self.next_use = now + cooldown;
+    }
+
+    pub fn values(self) -> (f64, f64) {
+        (self.next_use, self.initial_time)
+    }
+
+    /// `AbilityCooldown.WriteCooldown`: `NextUse`, then `InitialTime`.
+    pub fn write(self, w: &mut NetworkWriter) {
+        w.write_f64(self.next_use).write_f64(self.initial_time);
+    }
+}
+
+/// `ServerSendPublicRpc` payload of `MarshmallowItem.RpcType.Cackle`.
+pub(crate) fn cackle_rpc_payload(next_use: f64, initial_time: f64) -> Vec<u8> {
+    let mut w = NetworkWriter::new();
+    w.write_u8(msg::CACKLE);
+    AbilityCooldown {
+        next_use,
+        initial_time,
+    }
+    .write(&mut w);
+    w.into_bytes()
+}
+
 /// The per-serial state of a held marshmallow.
 #[derive(Clone, Debug, Default)]
 pub struct Instance {
@@ -88,8 +135,17 @@ pub struct Instance {
     pub evil: bool,
     /// `MarshmallowItem._cooldown`.
     cooldown: TolerantCooldown,
+    /// `MarshmallowItem._cackleCooldown`.
+    cackle_cooldown: AbilityCooldown,
     /// The swing the session must resolve on its next update.
     pub pending_attack: Option<Attack>,
+}
+
+impl Instance {
+    /// The cackle's `WriteCooldown` values, in wire order.
+    pub(crate) fn cackle_cooldown(&self) -> (f64, f64) {
+        self.cackle_cooldown.values()
+    }
 }
 
 /// `InventoryItemLoader.AvailableItems`' marshmallow states.
@@ -99,6 +155,8 @@ pub struct Marshmallows {
     pub instances: HashMap<u16, Instance>,
     /// Serials with a swing waiting for hitreg, in arrival order.
     attacks: Vec<u16>,
+    /// Serials whose cackle the session must broadcast on its next update.
+    cackles: Vec<u16>,
 }
 
 impl Marshmallows {
@@ -107,6 +165,7 @@ impl Marshmallows {
             template,
             instances: HashMap::new(),
             attacks: Vec::new(),
+            cackles: Vec::new(),
         }
     }
 
@@ -131,6 +190,7 @@ impl Marshmallows {
     pub(crate) fn destroy_serial(&mut self, serial: u16) {
         self.instances.remove(&serial);
         self.attacks.retain(|s| *s != serial);
+        self.cackles.retain(|s| *s != serial);
     }
 
     /// `MarshmallowItem.ReleaseEvil`: mark the instance so its swings hit every team.
@@ -144,10 +204,22 @@ impl Marshmallows {
         std::mem::take(&mut self.attacks)
     }
 
-    /// `MarshmallowItem.ServerProcessCmd`: an empty message is the cackle (not ported); a
-    /// non-empty one is a swing. The tolerant cooldown is checked only for remote clients.
+    pub(crate) fn take_cackles(&mut self) -> Vec<u16> {
+        std::mem::take(&mut self.cackles)
+    }
+
+    /// `MarshmallowItem.ServerProcessCmd`: an empty message is the cackle; a non-empty one is a
+    /// swing. The tolerant cooldown is checked only for remote clients.
     pub fn on_command(&mut self, serial: u16, payload: &[u8], now: f64) -> Result<(), ReadError> {
         if payload.is_empty() {
+            let Some(instance) = self.instances.get_mut(&serial) else {
+                return Ok(());
+            };
+            if !instance.evil || !instance.cackle_cooldown.is_ready(now) {
+                return Ok(());
+            }
+            instance.cackle_cooldown.trigger(now, CACKLE_COOLDOWN);
+            self.cackles.push(serial);
             return Ok(());
         }
         let template = self
@@ -189,6 +261,24 @@ mod tests {
 
         w.write_u8(0xff);
         assert!(Attack::read(&mut NetworkReader::new(w.as_bytes())).is_err());
+    }
+
+    #[test]
+    fn cackle_needs_evil_mode_and_the_native_seven_second_cooldown() {
+        let mut marshmallows = Marshmallows::new(None);
+        marshmallows.on_added(7, AddReason::AdminCommand);
+        assert!(marshmallows.on_command(7, &[], 1.0).is_ok());
+        assert!(marshmallows.take_cackles().is_empty());
+
+        marshmallows.mark_evil(7);
+        marshmallows.on_command(7, &[], 1.0).unwrap();
+        assert_eq!(marshmallows.take_cackles(), vec![7]);
+        assert_eq!(marshmallows.get(7).unwrap().cackle_cooldown(), (8.0, 1.0));
+
+        marshmallows.on_command(7, &[], 1.2).unwrap();
+        assert!(marshmallows.take_cackles().is_empty());
+        marshmallows.on_command(7, &[], 8.0).unwrap();
+        assert_eq!(marshmallows.take_cackles(), vec![7]);
     }
 
     #[test]

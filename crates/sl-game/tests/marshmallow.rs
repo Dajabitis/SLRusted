@@ -3,7 +3,7 @@
 
 use std::{path::Path, sync::Arc};
 
-use mirror_proto::{NetworkWriter, message_id, unbatch, unpack};
+use mirror_proto::{NetworkReader, NetworkWriter, message_id, unbatch, unpack};
 use sl_game::damage::{Attacker, DamageHandler, HITMARKER, Kind, Ragdolls};
 use sl_game::firearms::AUTOSYNC_MESSAGE;
 use sl_game::fpc::write_player_id;
@@ -11,6 +11,7 @@ use sl_game::inventory::{Inventories, ItemData, item};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
 use sl_game::roles::role;
+use sl_game::seasonal::holiday;
 use sl_game::session::{Session, SessionConfig};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
 use sl_game::waypoints::{RelativePosition, Waypoints};
@@ -26,6 +27,10 @@ struct Fixture {
 }
 
 fn fixture(victim_role: i8) -> Option<Fixture> {
+    fixture_with_holiday(victim_role, holiday::NONE)
+}
+
+fn fixture_with_holiday(victim_role: i8, active_holiday: i32) -> Option<Fixture> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let [schema, identities, items, roles] = [
         "schema/schema.json",
@@ -46,10 +51,18 @@ fn fixture(victim_role: i8) -> Option<Fixture> {
     let items = ItemData::parse(&std::fs::read_to_string(items).unwrap()).unwrap();
     let roles: Vec<HumanRoleData> =
         serde_json::from_str(&std::fs::read_to_string(roles).unwrap()).unwrap();
-    let factory =
-        PlayerFactory::new(schema.clone(), &templates, PlayerConfig::default(), 0).unwrap();
+    let factory = PlayerFactory::new(
+        schema.clone(),
+        &templates,
+        PlayerConfig::default(),
+        active_holiday,
+    )
+    .unwrap();
     let mut session = Session::new(
-        SessionConfig::default(),
+        SessionConfig {
+            active_holiday,
+            ..SessionConfig::default()
+        },
         schema,
         RoleSpawnpoints::new(&roles, &Facility::default(), &mut rand::thread_rng()),
         Waypoints::from_net_ids(vec![(100, [0.0; 3])]),
@@ -165,28 +178,52 @@ fn rpc_payloads(
 }
 
 fn give_marshmallow(f: &mut Fixture) -> u16 {
+    give_marshmallow_to(f, 1, 0.4)
+}
+
+fn give_marshmallow_to(f: &mut Fixture, conn: sl_net::ConnectionId, now: f64) -> u16 {
     let serial = f
         .session
         .inventories_mut()
         .unwrap()
         .give(
-            1,
+            conn,
             item::MARSHMALLOW,
             1,
             &f.players,
             &mut f.world,
             &mut f.server,
-            0.4,
+            now,
         )
         .unwrap();
     assert!(
         f.session
             .inventories_mut()
             .unwrap()
-            .select_serial(1, serial, &f.players, &mut f.world)
+            .select_serial(conn, serial, &f.players, &mut f.world)
             .is_some()
     );
     serial
+}
+
+fn mark_evil(f: &mut Fixture, serial: u16) {
+    f.session
+        .inventories_mut()
+        .unwrap()
+        .marshmallows
+        .mark_evil(serial);
+}
+
+fn cackle(f: &mut Fixture, serial: u16, now: f64) -> bool {
+    f.session
+        .on_autosync(1, &autosync(serial, item::MARSHMALLOW, &[]), now)
+}
+
+fn cackle_payloads(messages: &[(sl_net::ConnectionId, Vec<u8>)], serial: u16) -> Vec<Vec<u8>> {
+    rpc_payloads(messages, serial)
+        .into_iter()
+        .filter_map(|(_, data)| (data.first() == Some(&4)).then_some(data))
+        .collect()
 }
 
 #[test]
@@ -363,4 +400,128 @@ fn marshmallow_death_of_a_human_does_not_queue_a_termination_announcement() {
             .kill(2, &handler, &f.players, &mut f.world, &mut f.server, 0.7)
     );
     assert_eq!(f.session.cassie_pending(), 0);
+}
+
+#[test]
+fn marshmallow_cackle_requires_evil_mode_and_waits_seven_seconds() {
+    let Some(mut f) = fixture(role::CLASS_D) else {
+        return;
+    };
+    let serial = give_marshmallow(&mut f);
+    assert!(cackle(&mut f, serial, 0.5));
+    step(&mut f.session, &f.players, &mut f.world, &mut f.server, 0.6);
+    assert!(
+        cackle_payloads(&received(&mut f.server, 0.7), serial).is_empty(),
+        "a non-evil marshmallow cannot cackle"
+    );
+
+    mark_evil(&mut f, serial);
+    assert!(cackle(&mut f, serial, 1.0));
+    step(&mut f.session, &f.players, &mut f.world, &mut f.server, 1.1);
+    let messages = received(&mut f.server, 1.2);
+    let payloads = cackle_payloads(&messages, serial);
+    assert!(!payloads.is_empty(), "the cackle RPC must be public");
+    let payload = &payloads[0];
+    let mut r = NetworkReader::new(&payload[1..]);
+    assert_eq!(
+        r.read_f64().expect("NextUse"),
+        8.0,
+        "NextUse = now + 7 seconds"
+    );
+    assert_eq!(r.read_f64().expect("InitialTime"), 1.0, "InitialTime = now");
+    assert!(
+        r.read_f64().is_err(),
+        "only the two cooldown doubles follow"
+    );
+
+    assert!(cackle(&mut f, serial, 1.3));
+    step(&mut f.session, &f.players, &mut f.world, &mut f.server, 1.4);
+    assert!(
+        cackle_payloads(&received(&mut f.server, 1.5), serial).is_empty(),
+        "a second cackle inside seven seconds is ignored"
+    );
+
+    assert!(cackle(&mut f, serial, 8.01));
+    step(
+        &mut f.session,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        8.11,
+    );
+    assert!(
+        !cackle_payloads(&received(&mut f.server, 8.21), serial).is_empty(),
+        "the cackle is ready again after seven seconds"
+    );
+}
+
+#[test]
+fn marshmallow_cackle_traumatizes_players_within_five_meters_on_halloween() {
+    let Some(mut f) = fixture_with_holiday(role::CLASS_D, holiday::HALLOWEEN) else {
+        return;
+    };
+    let serial = give_marshmallow(&mut f);
+    mark_evil(&mut f, serial);
+    assert_eq!(f.session.effect_intensity(2, "TraumatizedByEvil"), 0);
+    assert!(cackle(&mut f, serial, 0.5));
+    step(&mut f.session, &f.players, &mut f.world, &mut f.server, 0.6);
+    assert_eq!(
+        f.session.effect_intensity(2, "TraumatizedByEvil"),
+        1,
+        "`EnableEffect<TraumatizedByEvil>(5f)` reaches nearby players"
+    );
+    // Five seconds from the cackle (enabled at 0.6 s) the effect expires.
+    step(&mut f.session, &f.players, &mut f.world, &mut f.server, 5.5);
+    assert_eq!(f.session.effect_intensity(2, "TraumatizedByEvil"), 1);
+    step(&mut f.session, &f.players, &mut f.world, &mut f.server, 5.7);
+    assert_eq!(f.session.effect_intensity(2, "TraumatizedByEvil"), 0);
+}
+
+#[test]
+fn marshmallow_cackle_spares_a_player_holding_an_evil_marshmallow() {
+    let Some(mut f) = fixture_with_holiday(role::CLASS_D, holiday::HALLOWEEN) else {
+        return;
+    };
+    let serial = give_marshmallow(&mut f);
+    mark_evil(&mut f, serial);
+    let victim_serial = give_marshmallow_to(&mut f, 2, 0.45);
+    mark_evil(&mut f, victim_serial);
+    assert!(cackle(&mut f, serial, 0.5));
+    step(&mut f.session, &f.players, &mut f.world, &mut f.server, 0.6);
+    assert_eq!(
+        f.session.effect_intensity(2, "TraumatizedByEvil"),
+        0,
+        "a player holding an evil marshmallow is not traumatized"
+    );
+}
+
+#[test]
+fn marshmallow_cackle_only_reaches_players_within_five_meters() {
+    let Some(mut f) = fixture_with_holiday(role::CLASS_D, holiday::HALLOWEEN) else {
+        return;
+    };
+    let serial = give_marshmallow(&mut f);
+    mark_evil(&mut f, serial);
+    assert!(f.session.teleport(2, [0.0, 0.0, 5.1], &mut f.server, 0.45));
+    assert!(cackle(&mut f, serial, 0.5));
+    step(&mut f.session, &f.players, &mut f.world, &mut f.server, 0.6);
+    assert_eq!(
+        f.session.effect_intensity(2, "TraumatizedByEvil"),
+        0,
+        "the cackle radius is five metres"
+    );
+    assert!(f.session.teleport(2, [0.0, 0.0, 4.9], &mut f.server, 7.5));
+    assert!(cackle(&mut f, serial, 7.51));
+    step(
+        &mut f.session,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        7.61,
+    );
+    assert_eq!(
+        f.session.effect_intensity(2, "TraumatizedByEvil"),
+        1,
+        "a nearby player without an evil marshmallow is traumatized"
+    );
 }

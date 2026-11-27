@@ -88,6 +88,9 @@ pub(crate) enum Effect {
     /// `CustomPlayerEffects.FocusedVision`: SCP-939's temporary focus (a marker here;
     /// the vision itself is client-side).
     FocusedVision,
+    /// `CustomPlayerEffects.TraumatizedByEvil`: the evil marshmallow's cackle marker
+    /// (Halloween). SCP-500 heals it.
+    TraumatizedByEvil,
     /// `CustomPlayerEffects.AnomalousTarget`: marks non-SCP players for the SCPs
     /// (TargetFinder gift); the highlight is client-side.
     AnomalousTarget,
@@ -103,7 +106,7 @@ pub(crate) enum Effect {
 }
 
 /// `PlayerEffectsController.AllEffects`, the order `TryGetEffect` searches.
-pub(crate) const ALL: [Effect; 45] = [
+pub(crate) const ALL: [Effect; 46] = [
     Effect::Invigorated,
     Effect::Burned,
     Effect::Concussed,
@@ -145,6 +148,7 @@ pub(crate) const ALL: [Effect; 45] = [
     Effect::Scp559Effect,
     Effect::AnomalousRegeneration,
     Effect::FocusedVision,
+    Effect::TraumatizedByEvil,
     Effect::AnomalousTarget,
     Effect::SpawnProtected,
     Effect::Snowed,
@@ -201,6 +205,7 @@ impl Effect {
             Self::Scp559Effect => "Scp559Effect",
             Self::AnomalousRegeneration => "AnomalousRegeneration",
             Self::FocusedVision => "FocusedVision",
+            Self::TraumatizedByEvil => "TraumatizedByEvil",
             Self::AnomalousTarget => "AnomalousTarget",
             Self::SpawnProtected => "SpawnProtected",
             Self::Snowed => "Snowed",
@@ -251,6 +256,7 @@ impl Effect {
             Self::Scp559Effect => "Scp559Effect",
             Self::AnomalousRegeneration => "CustomPlayerEffects.AnomalousRegeneration",
             Self::FocusedVision => "CustomPlayerEffects.FocusedVision",
+            Self::TraumatizedByEvil => "CustomPlayerEffects.TraumatizedByEvil",
             Self::AnomalousTarget => "CustomPlayerEffects.AnomalousTarget",
             Self::SpawnProtected => "CustomPlayerEffects.SpawnProtected",
             Self::Snowed => "Snowed",
@@ -352,8 +358,8 @@ impl Effect {
             // CokeBase.IsHealable: SCP-500's UseMedicalItem disables both colas.
             Self::Scp207 | Self::AntiScp207 => item == item::SCP500,
             Self::Bleeding => item == item::MEDKIT,
-            // Scp559Effect.IsHealable.
-            Self::Scp559Effect => item == item::SCP500,
+            // Scp559Effect.IsHealable and TraumatizedByEvil.IsHealable.
+            Self::Scp559Effect | Self::TraumatizedByEvil => item == item::SCP500,
             _ => false,
         }
     }
@@ -882,6 +888,21 @@ impl Effects {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn traumatized_by_evil_is_a_distinct_effect_healed_by_scp500() {
+        assert_eq!(
+            by_name("TraumatizedByEvil"),
+            Some(Effect::TraumatizedByEvil)
+        );
+        assert_eq!(by_name("Traumatized"), Some(Effect::Traumatized));
+        assert_eq!(
+            Effect::TraumatizedByEvil.script(),
+            "CustomPlayerEffects.TraumatizedByEvil"
+        );
+        assert!(Effect::TraumatizedByEvil.heals_with(item::SCP500));
+        assert!(!Effect::TraumatizedByEvil.heals_with(item::MEDKIT));
+    }
 
     #[test]
     fn effect_names_match_as_prefixes() {

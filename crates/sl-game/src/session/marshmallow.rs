@@ -9,11 +9,13 @@ use sl_net::{ConnectionId, MirrorServer, world::World};
 use super::{Log, Session};
 use crate::damage::{DamageHandler, Kind, Outcome, write_hitmarker};
 use crate::effects::Effect as StatusEffect;
+use crate::firearms::{Effect as ItemEffect, To};
 use crate::geometry::{Vec3, add, length, scale, sub};
 use crate::inventory::item;
+use crate::marshmallow::{CACKLE_EFFECT_DURATION, CACKLE_RADIUS};
 use crate::melee::{OWNER_BACKTRACK_SECONDS, TARGET_BACKTRACK_SECONDS, camera_forward};
 use crate::players::Players;
-use crate::roles::is_enemy;
+use crate::roles::{is_enemy, is_fpc};
 
 impl Session {
     /// Resolve every swing queued by `MarshmallowItem.ServerProcessCmd` this frame.
@@ -43,7 +45,97 @@ impl Session {
                 self.marshmallow_attack(owner, serial, &attack, players, world, server, now),
             );
         }
+        let cackles = self
+            .inventories
+            .as_mut()
+            .map_or_else(Vec::new, |inv| inv.marshmallows.take_cackles());
+        for serial in cackles {
+            logs.extend(self.marshmallow_cackle(serial, players, world, now));
+        }
         logs
+    }
+
+    /// `MarshmallowItem.ServerProcessCackle`: the cooldown doubles are public, then every
+    /// nearby first-person player holding a non-evil marshmallow (or no marshmallow) gets
+    /// `TraumatizedByEvil` for five seconds. A missing holiday effect component is a no-op.
+    fn marshmallow_cackle(
+        &mut self,
+        serial: u16,
+        players: &Players,
+        world: &mut World,
+        now: f64,
+    ) -> Vec<Log> {
+        let Some(inv) = &mut self.inventories else {
+            return Vec::new();
+        };
+        let Some(owner) = inv.owner_of(serial) else {
+            return Vec::new();
+        };
+        let Some((next_use, initial_time)) =
+            inv.marshmallows.get(serial).map(|i| i.cackle_cooldown())
+        else {
+            return Vec::new();
+        };
+        let payload = crate::marshmallow::cackle_rpc_payload(next_use, initial_time);
+        inv.push_effects(
+            owner,
+            serial,
+            item::MARSHMALLOW,
+            vec![ItemEffect::SerialRpc {
+                serial,
+                item_type: item::MARSHMALLOW,
+                to: To::All,
+                payload,
+            }],
+        );
+        let Some(owner_role) = self.roles.get(&owner).copied().filter(|r| is_fpc(r.role)) else {
+            return Vec::new();
+        };
+        let effect_present = players
+            .factory
+            .effect_index(StatusEffect::TraumatizedByEvil.script())
+            .is_some();
+        let mut victims = Vec::new();
+        for &conn in &self.order {
+            if conn == owner || conn == sl_net::world::HOST_CONNECTION {
+                continue;
+            }
+            let Some(r) = self
+                .roles
+                .get(&conn)
+                .copied()
+                .filter(|r| is_fpc(r.role) && r.is_alive())
+            else {
+                continue;
+            };
+            if length(sub(r.position, owner_role.position)) > CACKLE_RADIUS {
+                continue;
+            }
+            let holds_evil = inv.current(conn).is_some_and(|(held, item_type)| {
+                item_type == item::MARSHMALLOW
+                    && inv
+                        .marshmallows
+                        .get(held)
+                        .is_some_and(|instance| instance.evil)
+            });
+            if holds_evil {
+                continue;
+            }
+            victims.push(conn);
+        }
+        if effect_present {
+            for conn in victims {
+                self.effects.enable(
+                    conn,
+                    StatusEffect::TraumatizedByEvil,
+                    CACKLE_EFFECT_DURATION,
+                    now,
+                    players,
+                    world,
+                );
+            }
+        }
+        vec![format!("connection {owner} cackled (serial {serial})")]
     }
 
     /// `MarshmallowItem.ServerAttack`: damage the first valid destructible, then send the hit
