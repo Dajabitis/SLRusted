@@ -8,7 +8,7 @@
 //! A broken HID fires a 30° cone at 4 m. Energy drains per phase; the overcharge explosion
 //! breaks the weapon, damages the owner and flickers the room lights.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use mirror_proto::{NetworkReader, NetworkWriter, ReadError};
 
@@ -350,6 +350,8 @@ pub enum HidEvent {
 pub struct MicroHids {
     pub template: Option<MicroHidTemplate>,
     pub instances: HashMap<u16, Instance>,
+    /// `DrawAndInspectorModule.PickupAnimSerials`, registered by Micro-HID pedestals.
+    pickup_serials: BTreeSet<u16>,
 }
 
 impl MicroHids {
@@ -357,6 +359,7 @@ impl MicroHids {
         Self {
             template,
             instances: HashMap::new(),
+            pickup_serials: BTreeSet::new(),
         }
     }
 
@@ -450,7 +453,31 @@ impl MicroHids {
         })
     }
 
-    /// `ServerOnPlayerConnected`: energy, active cycles, broken serials, windup.
+    /// `DrawAndInspectorModule` RPC type 0: the serials whose next equip plays the pickup sound.
+    fn pickup_serials_payload(tmpl: &MicroHidTemplate, serials: &[u16]) -> Vec<u8> {
+        let mut w = NetworkWriter::new();
+        w.write_u8(tmpl.draw_sync).write_u8(0);
+        for serial in serials {
+            w.write_u16(*serial);
+        }
+        w.into_bytes()
+    }
+
+    /// `MicroHIDPedestal.ServerFillChambers` -> `DrawAndInspectorModule.ServerRegisterSerial`.
+    pub fn register_pickup_serial(&mut self, serial: u16) -> Vec<Effect> {
+        let Some(tmpl) = &self.template else {
+            return Vec::new();
+        };
+        self.pickup_serials.insert(serial);
+        vec![Effect::SerialRpc {
+            serial,
+            item_type: crate::inventory::item::MICRO_HID,
+            to: To::All,
+            payload: Self::pickup_serials_payload(tmpl, &[serial]),
+        }]
+    }
+
+    /// `ServerOnPlayerConnected`: energy, active cycles, broken serials, pickup animations.
     pub fn new_player_sync(&self) -> Vec<(u16, i32, Vec<u8>)> {
         let Some(tmpl) = &self.template else {
             return Vec::new();
@@ -488,6 +515,15 @@ impl MicroHids {
             }
         }
         out.push((0, item, w.into_bytes()));
+        // `DrawAndInspectorModule.ServerOnPlayerConnected`: all pedestal pickup animations.
+        // `WindupSyncModule` has no such override; its server-side `ReceivedData` dedups per
+        // serial, so a late joiner only receives future windup changes.
+        if let Some(tmpl) = &self.template
+            && !self.pickup_serials.is_empty()
+        {
+            let serials: Vec<u16> = self.pickup_serials.iter().copied().collect();
+            out.push((0, item, Self::pickup_serials_payload(tmpl, &serials)));
+        }
         out
     }
 
@@ -783,5 +819,48 @@ impl MicroHidTemplate {
                 })
             })
             .unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hids() -> MicroHids {
+        let template = MicroHidTemplate {
+            raw: serde_json::Value::Null,
+            mobility: MobilityModifiers::default(),
+            energy_sync: 1,
+            cycle_sync: 2,
+            broken_sync: 3,
+            input_sync: 4,
+            draw_sync: 5,
+            windup_sync: 6,
+        };
+        MicroHids::new(Some(template))
+    }
+
+    #[test]
+    fn pedestal_serials_reach_late_joiners_but_windup_does_not() {
+        let mut hids = hids();
+        let effects = hids.register_pickup_serial(42);
+        assert_eq!(effects.len(), 1);
+        assert!(matches!(
+            &effects[0],
+            Effect::SerialRpc { serial, payload, .. }
+                if *serial == 42 && payload == &vec![5, 0, 42, 0]
+        ));
+
+        let sync = hids.new_player_sync();
+        assert!(
+            sync.iter()
+                .any(|(_, _, payload)| payload == &vec![5, 0, 42, 0]),
+            "DrawAndInspectorModule.ServerOnPlayerConnected sends the pickup serials"
+        );
+        assert!(
+            sync.iter()
+                .all(|(_, _, payload)| payload.first() != Some(&6)),
+            "WindupSyncModule has no ServerOnPlayerConnected override"
+        );
     }
 }
