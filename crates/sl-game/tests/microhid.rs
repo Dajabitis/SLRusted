@@ -6,7 +6,7 @@ use std::path::Path;
 use mirror_proto::NetworkWriter;
 use sl_game::firearms::{AddReason, Effect};
 use sl_game::inventory::{Inventories, ItemData, item};
-use sl_game::microhid::{HidBacktrack, HidEvent, input, mode, phase};
+use sl_game::microhid::{HidBacktrack, HidEvent, SoundEmissionRanges, input, mode, phase};
 use sl_game::waypoints::RelativePosition;
 
 fn inventories() -> Option<Inventories> {
@@ -489,4 +489,31 @@ fn microhid_broken_mode_fires_cone() {
         t += 0.05;
     }
     assert!(fired_broken);
+}
+
+/// `AudioController.TryGetSoundEmissionRange` chooses the prefab's `AudioSource.maxDistance`
+/// by phase; SCP-939 uses it as the held item's base detection range.
+#[test]
+fn microhid_sound_emission_ranges_come_from_the_prefab() {
+    let Some(inv) = inventories() else {
+        return;
+    };
+    let tmpl = inv.microhids.template.as_ref().unwrap();
+    assert_eq!(
+        tmpl.sound_ranges,
+        Some(SoundEmissionRanges {
+            windup: 30.0,
+            winddown: 30.0,
+            firing: 45.0,
+        }),
+        "regenerate items.json: the AudioManagerModule ranges are missing"
+    );
+    assert_eq!(tmpl.sound_emission_range(phase::WINDING_UP), Some(30.0));
+    assert_eq!(
+        tmpl.sound_emission_range(phase::WOUND_UP_SUSTAIN),
+        Some(30.0)
+    );
+    assert_eq!(tmpl.sound_emission_range(phase::WINDING_DOWN), Some(30.0));
+    assert_eq!(tmpl.sound_emission_range(phase::FIRING), Some(45.0));
+    assert_eq!(tmpl.sound_emission_range(phase::STANDBY), None);
 }

@@ -174,10 +174,11 @@ The Micro HID runs its full cycle (wind-up, beam, charge beam and overcharge exp
 the 30° broken cone, the controller-order input priority, the client backtrack of the shooter
 and every victim (including multi-target charge damage), the player-hit hitmarker, the
 charge-handler `Disintegrate = false` byte, glass damage with a direct hitmarker along the beam,
-pedestal pickup-serial registration with a late-join snapshot, and the SCP-079 reward; as in 14.2.9,
-windup itself is not replayed to late joiners. The Jailbird has its swing, charge, wear and broken
-explosion, and SCP-1509 its melee, Hume Shield and spectator resurrection. SCP-018 and SCP-2176 have server-side collision and
-detonation, SCP-1853 applies danger stacks, Poisoned and modifier effects, and the seasonal
+pedestal pickup-serial registration with a late-join snapshot, prefab sound emission ranges by
+phase, and the SCP-079 reward; as in 14.2.9, windup itself is not replayed to late joiners. The
+Jailbird has its swing, charge, wear and broken explosion, and SCP-1509 its melee, Hume Shield and
+spectator resurrection. SCP-018 and SCP-2176 have server-side collision and detonation, SCP-1853
+applies danger stacks, Poisoned and modifier effects, and the seasonal
 throwables (snowball, coal and SCP-2536's special coal) precompute their flight, sweep it for
 player hitboxes, deal the snowball's direct damage and push, and teleport a coal-struck human onto
 the nearest SCP. The extractor now records their collision mask, destroyed-object fragments and

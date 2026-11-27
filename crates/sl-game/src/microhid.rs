@@ -185,6 +185,15 @@ pub const OWNER_BACKTRACK: f64 = 0.1;
 pub const OWNER_FORECAST: f32 = 0.15;
 pub const VICTIM_BACKTRACK: f64 = 0.4;
 
+/// `AudioController`'s three `AudioSource.maxDistance` values, exported by the extractor from
+/// the prefab's `_audioControllerPrefab`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SoundEmissionRanges {
+    pub windup: f32,
+    pub winddown: f32,
+    pub firing: f32,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct MicroHidTemplate {
     pub raw: serde_json::Value,
@@ -196,11 +205,15 @@ pub struct MicroHidTemplate {
     pub input_sync: u8,
     pub draw_sync: u8,
     pub windup_sync: u8,
+    /// `AudioManagerModule._audioControllerPrefab` source ranges, read by SCP-939's visibility
+    /// controller when the Micro-HID is the held item.
+    pub sound_ranges: Option<SoundEmissionRanges>,
 }
 
 impl MicroHidTemplate {
     pub fn parse(item: &serde_json::Value) -> Option<Self> {
         let mut mobility = MobilityModifiers::default();
+        let mut sound_ranges = None;
         let mut ids = HashMap::new();
         if let Some(components) = item["subcomponents"].as_array() {
             for (i, component) in components.iter().enumerate() {
@@ -215,6 +228,14 @@ impl MicroHidTemplate {
                     MOVEMENT_PENALTY_MODULE => {
                         // `WeightPercentage` is zero when the item isn't a `Firearm`.
                         mobility.combine(Penalty::parse(fields, (0.0, 0.0)).modifiers(0.0));
+                    }
+                    "InventorySystem.Items.MicroHID.Modules.AudioManagerModule" => {
+                        let ranges = &fields["emission_ranges"];
+                        sound_ranges = Some(SoundEmissionRanges {
+                            windup: float(&ranges["windup_range"])?,
+                            winddown: float(&ranges["winddown_range"])?,
+                            firing: float(&ranges["firing_range"])?,
+                        });
                     }
                     _ => {}
                 }
@@ -234,7 +255,20 @@ impl MicroHidTemplate {
             input_sync: id(".InputSyncModule"),
             draw_sync: id(".DrawAndInspectorModule"),
             windup_sync: id(".WindupSyncModule"),
+            sound_ranges,
         })
+    }
+
+    /// `AudioController.TryGetSoundEmissionRange`: SCP-939 hears the held Micro-HID at the
+    /// source's `maxDistance` for the current phase, and not at all in Standby.
+    pub fn sound_emission_range(&self, phase: u8) -> Option<f32> {
+        let ranges = self.sound_ranges?;
+        match phase {
+            phase::WINDING_UP | phase::WOUND_UP_SUSTAIN => Some(ranges.windup),
+            phase::WINDING_DOWN => Some(ranges.winddown),
+            phase::FIRING => Some(ranges.firing),
+            _ => None,
+        }
     }
 }
 
@@ -836,6 +870,7 @@ mod tests {
             input_sync: 4,
             draw_sync: 5,
             windup_sync: 6,
+            sound_ranges: None,
         };
         MicroHids::new(Some(template))
     }
@@ -862,5 +897,23 @@ mod tests {
                 .all(|(_, _, payload)| payload.first() != Some(&6)),
             "WindupSyncModule has no ServerOnPlayerConnected override"
         );
+    }
+
+    #[test]
+    fn sound_emission_ranges_follow_the_audio_controller_phase() {
+        let mut tmpl = hids().template.unwrap();
+        tmpl.sound_ranges = Some(SoundEmissionRanges {
+            windup: 30.0,
+            winddown: 25.0,
+            firing: 45.0,
+        });
+        assert_eq!(tmpl.sound_emission_range(phase::WINDING_UP), Some(30.0));
+        assert_eq!(
+            tmpl.sound_emission_range(phase::WOUND_UP_SUSTAIN),
+            Some(30.0)
+        );
+        assert_eq!(tmpl.sound_emission_range(phase::WINDING_DOWN), Some(25.0));
+        assert_eq!(tmpl.sound_emission_range(phase::FIRING), Some(45.0));
+        assert_eq!(tmpl.sound_emission_range(phase::STANDBY), None);
     }
 }
