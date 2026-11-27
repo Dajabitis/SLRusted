@@ -73,7 +73,8 @@ The fragment-assembly count cap (`32 * channels * 2`) is kept exactly as the ori
 ## Tests
 
 - `crates/litenet/tests/limits.rs`: a 400 KB legitimate message reassembles; an oversized
-  message is dropped and the connection survives; an incomplete assembly times out; pending
+  message is dropped and the connection survives; incomplete assemblies expire while the peer
+  stays connected, and the gauge follows concurrent, completed and timed-out assemblies; pending
   requests, the transmit queue and the unreliable queue are bounded. Receive-generated
   protocol responses also obey the existing transmit cap and byte accounting.
 - `crates/sl-net/tests/rate_limit.rs`: a normal command rate passes; a flood is dropped

@@ -109,8 +109,8 @@ no new official-server differential result is claimed.
 - The existing opt-in metrics expose tick and send-phase histograms, transport queue sizes,
   message/error/auth counters, objects and resident memory when available. An active Mirror
   connection gauge excludes the host, and a separate counter records message events delivered
-  to the consumer. The fragment-assembly gauge is not populated, and queue-wait latency and
-  gameplay handler completion are not measured; see
+  to the consumer. The fragment-assembly gauge is sampled after transport updates; queue-wait
+  latency and gameplay handler completion are not measured; see
   [observability.md](observability.md). A two-bot local smoke run on 2026-11-27 observed
   active connections go 0 → 2 → 0 and successfully scraped the delivery counter.
 - CI configures Windows and Linux release builds, formatting, strict Clippy, workspace tests,

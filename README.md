@@ -28,6 +28,7 @@ Isolated version exports and comparisons are described in the
 [version upgrade workflow](docs/version-upgrade-workflow.md).
 The opt-in metrics include current Mirror connections separately from the player count;
 see [observability](docs/observability.md) for supported measurements and gaps.
+Incomplete transport fragment assemblies are sampled when metrics are enabled.
 
 ## Legal
 

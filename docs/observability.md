@@ -60,13 +60,15 @@ queue by its consumer; it excludes connect/disconnect events and protocol pings/
 
 `active_connections` counts current Mirror connections, excluding the local server host;
 `players` includes the host. Other gauges are `net_objects`, `physics_bodies` (collider
-instances), `send_queue_datagrams`, `send_queue_bytes`, `pending_requests` and
+instances), `send_queue_datagrams`, `send_queue_bytes`, `pending_requests`, `fragment_assemblies` and
 `resident_bytes`. The send queue covers transport datagrams, not every reliable or RPC queue;
 resident memory is an OS process measurement, not allocator usage.
 
-The exported `fragment_assemblies` gauge is not currently populated and must not be treated
-as a measured zero; the bot omits it from load reports. The `net_send` histogram measures the
-duration of the send phase, not the time each message spends waiting in a queue. Message
+When metrics are enabled, `fragment_assemblies` is refreshed after each transport update and
+counts all incomplete assemblies still retained by the host. It may include a disconnected peer
+until its state is removed or expires; it is a sampled count, not a per-packet event counter.
+The bot includes it in load reports. The `net_send` histogram measures the duration of the send
+phase, not the time each message spends waiting in a queue. Message
 counters record received and sent messages, not successful completion of every handler.
 
 ## Security

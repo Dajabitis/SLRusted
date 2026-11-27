@@ -17,6 +17,7 @@ const GAUGES_AND_COUNTERS: &[&str] = &[
     "slrusted_send_queue_datagrams",
     "slrusted_send_queue_bytes",
     "slrusted_pending_requests",
+    "slrusted_fragment_assemblies",
     "slrusted_messages_received_total",
     "slrusted_messages_sent_total",
     "slrusted_message_events_delivered_total",
@@ -222,12 +223,12 @@ mod tests {
 
     #[test]
     fn invalid_or_inconsistent_histograms_do_not_produce_percentiles() {
-        let valid = "slrusted_players 3\nslrusted_active_connections 2\nslrusted_message_events_delivered_total 7\nslrusted_fragment_assemblies 0\nslrusted_game_tick_seconds_bucket{le=\"0.001\"} 1\nslrusted_game_tick_seconds_bucket{le=\"+Inf\"} 2\nslrusted_game_tick_seconds_count 2\n";
+        let valid = "slrusted_players 3\nslrusted_active_connections 2\nslrusted_message_events_delivered_total 7\nslrusted_fragment_assemblies 4\nslrusted_game_tick_seconds_bucket{le=\"0.001\"} 1\nslrusted_game_tick_seconds_bucket{le=\"+Inf\"} 2\nslrusted_game_tick_seconds_count 2\n";
         let snap = parse(valid, 10);
         assert_eq!(snap.values["slrusted_players"], 3);
         assert_eq!(snap.values["slrusted_active_connections"], 2);
         assert_eq!(snap.values["slrusted_message_events_delivered_total"], 7);
-        assert!(!snap.values.contains_key("slrusted_fragment_assemblies"));
+        assert_eq!(snap.values["slrusted_fragment_assemblies"], 4);
         assert_eq!(snap.histograms["game_tick"].count, 2);
         assert!(
             parse(&valid.replace("seconds_count 2", "seconds_count 3"), 10)

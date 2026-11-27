@@ -134,7 +134,7 @@ alive count, object growth and any unexpected disconnects.
 `--metrics` enables the private server's built-in loopback-only metrics endpoint for that run.
 The report records samples of active Mirror connections (excluding the host), player count
 (including the server host), object count, resident
-memory when available, transport queue, connection and error counters, plus counts of spawn,
+memory when available, transport queue, incomplete fragment assemblies, connection and error counters, plus counts of spawn,
 destroy, RPC and undecodable messages observed by the bots. It records the time until the
 player gauge returns to the pre-join baseline after disconnection, up to 10 seconds; a null
 value means recovery was not observed. The game tick and frame p50/p95/p99 are **upper bounds

@@ -1116,6 +1116,17 @@ impl Host {
         for id in remove {
             self.remove_peer(id);
         }
+        if let Some(metrics) = &self.metrics
+            && metrics.enabled()
+        {
+            let assemblies = self
+                .peers
+                .iter()
+                .flatten()
+                .map(|peer| peer.fragments.len() as u64)
+                .sum();
+            metrics.fragment_assemblies.set(assemblies);
+        }
     }
 }
 
