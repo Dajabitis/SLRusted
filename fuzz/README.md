@@ -1,73 +1,41 @@
-# Fuzz targets
+# Property-based decoder tests
 
-Decoder fuzzing for SLRusted's wire formats. cargo-fuzz/libFuzzer requires a nightly
-toolchain with a sanitizer-capable target; this Windows environment has only stable MSVC,
-so the targets are **portable property-based tests (proptest)** plus **reproducible offline
-corpus cases**. The same decoder entry points are exposed as `fuzz_*` functions in
-`fuzz/src/lib.rs` so a cargo-fuzz harness can call them unchanged when nightly is available.
+`sl-fuzz` uses stable Rust and proptest, plus a small synthetic regression corpus. Each
+`NetworkReader` and LiteNetLib `DataReader` operation receives the input from offset zero.
+The suite also checks truncated strings/batches, unregistered message IDs, Command envelope
+round trips, and bounded sequences sent to one sans-I/O LiteNetLib host.
 
-## Targets
-
-| Function | Decoder | Checks |
-|---|---|---|
-| `fuzz_mirror_reader` | `mirror_proto::NetworkReader` primitives | no panic, bounded reads |
-| `fuzz_mirror_message` | `Message::decode` | no panic on any id/payload |
-| `fuzz_unbatch` | `unbatch` | malformed batches rejected |
-| `fuzz_unpack` | `unpack` | short messages rejected |
-| `fuzz_litenet_packet` | `litenet::packet::verify` | header bounds |
-| `fuzz_litenet_data_reader` | `litenet::DataReader` | preauth format reads |
-| `fuzz_litenet_host_receive` | sans-IO `Host::receive` | no panic/hang on datagrams |
-| `fuzz_bot_identity` | bot component/identity decoder (real schema) | safety byte, list mask, SyncVars |
-| `fuzz_role_sync` | `RoleSyncInfo` | no panic |
-| `fuzz_stat` | `StatMessage` | width per sync id |
-| `fuzz_sss_pack` | `SSSEntriesPack` | type codes, trailing bytes |
-| `fuzz_subroutine` | `SubroutineMessage` | length prefix bounds |
-| `fuzz_fpc_sync` | `FpcSyncData` | flag bits |
-| `fuzz_relative_position` | `RelativePosition` | waypoint 0 short form |
-| `fuzz_sss_response` | `SSSClientResponse` | envelope length |
-| `fuzz_mirror_server_on_data` | sans-IO `MirrorServer::on_data` | malformed → disconnect, not panic |
-| `fuzz_varint_roundtrip` | varuint encode/decode | round-trip equality |
-| `fuzz_string_length` | `read_string` | declared length vs payload |
-
-## Running
-
-```sh
-# Property-based targets (2048 cases each by default):
+```powershell
 cargo test -p sl-fuzz
 
-# More cases:
-PROPTEST_CASES=10000 cargo test -p sl-fuzz --test proptest_decoders
+# Established LiteNetLib peers, fragmented messages, loss and reordering.
+cargo test -p litenet --test loopback fragmented_messages_survive_loss_reorder_and_duplicates
 
-# Schema-aware targets (need data/schema + data/world; skip when absent):
-cargo test -p sl-fuzz --test schema_decoders
+# Override the fixed default seed and case count for a reproducible alternative run.
+$env:PROPTEST_CASES = '10000'
+$env:PROPTEST_RNG_SEED = '12345'
+cargo test -p sl-fuzz --test proptest_decoders
+
+# Optional local schema-aware checks; no data is written to this directory.
+$env:SLRUSTED_TEST_DATA = 'D:/path/to/private/data'
+$env:PROPTEST_CASES = '128'
+cargo test -p sl-fuzz --test schema_decoders -- --nocapture
 ```
 
-## What is checked
+Without `PROPTEST_CASES`, the decoder properties use 2048 cases each, and the schema
+property uses 512. Without `PROPTEST_RNG_SEED`, a fixed seed is used. Proptest persists
+minimized failures beside the test source as `.proptest-regressions` files; inspect each
+failure before committing and keep only synthetic inputs without game-derived or sensitive
+data. Missing default data skips schema-aware tests; an explicitly specified invalid data
+path fails rather than silently skipping.
 
-- **Panic**: every target asserts the decoder returns instead of panicking.
-- **Infinite loop / hang**: proptest's per-case timeout and the bounded readers catch these.
-- **Integer overflow / excessive allocation / OOM**: `read_bytes_and_size` and `read_array_len`
-  enforce `ALLOCATION_LIMIT`; over-long declared lengths are rejected (see the corpus tests).
-- **Uncontrolled buffer growth**: the host/server targets drain events and transmits.
-- **Accepting a corrupted message as valid**: length and trailing-byte checks; the regression
-  corpus replays the exact payloads that exposed earlier decoder bugs.
-- **Valid null misread**: `read_string(None)` and nullable reads are exercised.
-- **Fragmentation**: `fuzz_litenet_host_receive` feeds fragment-flagged datagrams.
-
-## Offline corpus
-
-`fuzz/src/lib.rs` `CORPUS` holds hand-picked edge cases (empty, all-0xFF, varint boundaries,
-fragment headers, truncated strings). These are the reproducible seeds a coverage-guided
-fuzzer would start from; they contain no game data and are safe to commit.
-
-## cargo-fuzz (when nightly is available)
-
-```sh
-rustup toolchain install nightly
-cargo install cargo-fuzz
-# Each fuzz_* function maps to a fuzz_target! that calls it with the libFuzzer bytes.
-cargo fuzz run mirror_reader
-```
-
-All fuzzing runs against the local libraries only — never against public game servers or the
-Central Server.
+The tests cover the inputs generated in that run, not all inputs. They do not prove the
+absence of hangs, OOM or excessive allocation; proptest cannot interrupt a stuck decoder in
+the same process. Use a bounded external process timeout for fuzz jobs. The raw datagram
+sequences do not guarantee an established peer or valid fragmented message. The separate
+LiteNetLib property establishes two synthetic peers and checks fragmented reliable messages
+in both directions under reproducible simulated loss, reordering and duplicates; it uses 64
+cases by default and honors the same case-count and seed environment variables. The Command
+property tests only the Mirror envelope, not every gameplay handler, ownership check or RPC.
+There are currently no `cargo-fuzz`/libFuzzer targets in this repository; the exported
+functions can serve as building blocks for them.

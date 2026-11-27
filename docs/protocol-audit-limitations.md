@@ -1,5 +1,10 @@
 # Protocol audit: limitations of the automatic analysis
 
+The historical `docs/protocol-coverage.md` and 0.1.0 aggregate baseline predate scanner
+0.2.0. Regenerate local reports and baselines with the current scanner before comparing them.
+The `IMPLEMENTED` label remains only for compatibility: it is a heuristic, not a proof of
+complete behaviour. See [verification-infrastructure.md](verification-infrastructure.md).
+
 `tools/protocol-audit` and `tools/version-diff` are static, read-only analyzers. This page
 lists what they cannot prove, so nobody reads more into the numbers than is there.
 
@@ -22,8 +27,8 @@ lists what they cannot prove, so nobody reads more into the numbers than is ther
 1. **Textual matching, not type checking.** The scanner resolves string constants and
    `message_id`/`function_hash` call sites with regular expressions. Indirection it cannot
    follow (a name built at runtime, a constant passed through several layers, macro-generated
-   dispatch) degrades to UNKNOWN/PARTIAL, never to a false IMPLEMENTED — but it can also
-   *miss* real coverage (false NOT_IMPLEMENTED). Grep before trusting a "missing" verdict.
+   dispatch) can be missed, and coincidental nearby strings can also falsely indicate a
+   codec, handler or logic. Inspect the references before trusting any verdict.
 2. **Message direction is not in the schema.** `schema-extract` records every
    `NetworkMessage` struct, not who sends it. The report separates "no dispatch and no send
    path" from "server-sent" heuristically; a client-to-server message whose handler lives
@@ -58,11 +63,14 @@ lists what they cannot prove, so nobody reads more into the numbers than is ther
 - Compares **extracted data**, not binaries. A change confined to method bodies (same fields,
   same writers, same hashes) is invisible; only a schema/asset re-extraction after a game
   update reveals protocol changes, and gameplay-logic changes need decompilation diffs.
-- Room keys in `mapgen.json`/`colliders.json` are path ids from the extraction run; they are
-  matched by prefab name and reported as NOISE. Two different prefabs with the same name
-  would be conflated (none exist today).
+- Room keys in `mapgen.json`/`colliders.json` are path ids from the extraction run. Unique
+  prefab names are matched across exports; ambiguous names retain their path ids and can
+  produce additions/removals when an extraction changes those ids. Review these manually.
 - Collider comparison rounds floats to 4 decimal places; sub-millimeter geometry drift is
-  ignored on purpose.
+  ignored on purpose. All collider fields are compared, including potentially unstable
+  metadata, which can produce false positives across extraction runs.
+- Animation checks cover only data present in both exports. The default asset extractor does
+  not produce `locker_anim.json`, and arbitrary Unity animation data is not covered.
 - `world_manifest.json` typetree failure counters and atlas exports are not compared (NOISE).
 - The diff cannot know which Rust module *actually* breaks; `rust_modules` is an impact hint
   per area, not a call-graph analysis.
@@ -70,6 +78,6 @@ lists what they cannot prove, so nobody reads more into the numbers than is ther
 ## Legal
 
 Both tools read game-derived data locally and never copy it into the repository. The coverage
-JSON, CSV, exports and reports under `data/` are git-ignored. Only aggregate counts
-(`baseline.json`) and invented synthetic fixtures are committed. The Central Server master
-key is stripped from the schema before any report is built.
+JSON, CSV, exports and reports must remain private. The historical aggregate baseline is
+obsolete; use a local baseline from the current scanner. Invented synthetic fixtures can be
+committed. The Central Server master key is stripped from the schema before any report is built.

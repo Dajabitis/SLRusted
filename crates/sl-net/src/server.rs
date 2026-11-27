@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use litenet::DeliveryMethod;
 use mirror_proto::{Batcher, Message, RemoteCall, unbatch, unpack};
 use sl_metrics::Metrics;
+use sl_plugin_api::{Cancellable, ConnectionClosed, ConnectionOpened, ConnectionOpening, EventBus};
 
 /// Mirror connection id: the LiteNetLib peer id plus one (0 is the host's local connection).
 pub type ConnectionId = i32;
@@ -41,10 +42,8 @@ pub struct ServerConfig {
     /// `disconnectInactiveConnections` / `disconnectInactiveTimeout`.
     pub inactive_timeout: Option<f64>,
     /// Per-connection game-message rate guard (messages per second, sustained). The game
-    /// has no such limit; legitimate traffic is a few hundred per second at most (60 Hz
-    /// movement + 50 Hz voice + interaction bursts), so the default only trips on a flood.
-    /// Over the limit, messages are dropped (counted), never disconnected: a lagging client
-    /// catching up must not be kicked. 0 disables the guard.
+    /// has no such limit. Its compatibility with every legitimate burst is not proven.
+    /// Over the limit, messages are dropped (counted), never disconnected. 0 disables it.
     pub message_rate_limit: u32,
 }
 
@@ -148,6 +147,7 @@ pub struct MirrorServer {
     transmits: VecDeque<Transmit>,
     disconnects: VecDeque<ConnectionId>,
     metrics: Option<std::sync::Arc<Metrics>>,
+    plugin_events: EventBus,
 }
 
 impl MirrorServer {
@@ -162,16 +162,34 @@ impl MirrorServer {
             transmits: VecDeque::new(),
             disconnects: VecDeque::new(),
             metrics: None,
+            plugin_events: EventBus::default(),
         }
     }
 
     /// Attaches the metric registry (message/batch counters).
     pub fn set_metrics(&mut self, metrics: std::sync::Arc<Metrics>) {
+        metrics
+            .active_connections
+            .set(self.connections.len() as u64);
         self.metrics = Some(metrics);
     }
 
     pub fn config(&self) -> &ServerConfig {
         &self.config
+    }
+
+    /// Registers trusted, statically linked Rust event handlers for this server instance.
+    ///
+    /// ```
+    /// use sl_net::{MirrorServer, ServerConfig};
+    /// use sl_plugin_api::{Cancellable, ConnectionOpening};
+    /// let mut server = MirrorServer::new(ServerConfig::default());
+    /// server.plugin_events().subscribe::<ConnectionOpening>(|event| event.cancel()).unwrap();
+    /// server.on_connected(1, 0.0);
+    /// assert_eq!(server.poll_disconnect(), Some(1));
+    /// ```
+    pub fn plugin_events(&mut self) -> &mut EventBus {
+        &mut self.plugin_events
     }
 
     /// A config reload changed the send rate or the slot count. Existing connections are
@@ -205,7 +223,15 @@ impl MirrorServer {
     }
 
     pub fn poll_event(&mut self) -> Option<ServerEvent> {
-        self.events.pop_front()
+        let event = self.events.pop_front()?;
+        if !matches!(
+            event,
+            ServerEvent::Connected(_) | ServerEvent::Disconnected(_)
+        ) && let Some(metrics) = &self.metrics
+        {
+            metrics.message_events_delivered.inc();
+        }
+        Some(event)
     }
 
     pub fn poll_transmit(&mut self) -> Option<Transmit> {
@@ -226,6 +252,12 @@ impl MirrorServer {
             self.disconnects.push_back(conn);
             return;
         }
+        let mut opening = ConnectionOpening::new(conn);
+        self.plugin_events.dispatch(&mut opening);
+        if opening.is_cancelled() {
+            self.disconnects.push_back(conn);
+            return;
+        }
         self.connections.insert(
             conn,
             Connection {
@@ -239,7 +271,15 @@ impl MirrorServer {
                 rate_refill: now,
             },
         );
+        if let Some(metrics) = &self.metrics {
+            metrics
+                .active_connections
+                .set(self.connections.len() as u64);
+        }
         self.events.push_back(ServerEvent::Connected(conn));
+        self.plugin_events.dispatch(&mut ConnectionOpened {
+            connection_id: conn,
+        });
         if !self.scene_loading {
             self.send_scene(conn, now);
         }
@@ -277,7 +317,15 @@ impl MirrorServer {
     /// `OnTransportDisconnected`.
     pub fn on_disconnected(&mut self, conn: ConnectionId) {
         if self.connections.remove(&conn).is_some() {
+            if let Some(metrics) = &self.metrics {
+                metrics
+                    .active_connections
+                    .set(self.connections.len() as u64);
+            }
             self.events.push_back(ServerEvent::Disconnected(conn));
+            self.plugin_events.dispatch(&mut ConnectionClosed {
+                connection_id: conn,
+            });
         }
     }
 
@@ -537,6 +585,99 @@ impl MirrorServer {
 mod tests {
     use super::*;
     use mirror_proto::{Batcher, unbatch};
+
+    #[test]
+    fn mirror_server_remains_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<MirrorServer>();
+    }
+
+    #[test]
+    fn connection_events_can_cancel_without_registering_a_peer() {
+        use sl_plugin_api::{Cancellable, ConnectionClosed, ConnectionOpened, ConnectionOpening};
+        use std::sync::{Arc, Mutex};
+
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        server
+            .plugin_events()
+            .subscribe::<ConnectionOpening>(|event| {
+                if event.connection_id() == 2 {
+                    event.cancel();
+                }
+            })
+            .unwrap();
+        let opened = Arc::clone(&seen);
+        server
+            .plugin_events()
+            .subscribe::<ConnectionOpened>(move |event| {
+                opened.lock().unwrap().push(("open", event.connection_id));
+            })
+            .unwrap();
+        let closed = Arc::clone(&seen);
+        server
+            .plugin_events()
+            .subscribe::<ConnectionClosed>(move |event| {
+                closed.lock().unwrap().push(("close", event.connection_id));
+            })
+            .unwrap();
+
+        server.on_connected(1, 0.0);
+        server.on_connected(2, 0.0);
+        assert_eq!(server.connections().collect::<Vec<_>>(), vec![1]);
+        assert_eq!(server.poll_disconnect(), Some(2));
+        assert_eq!(server.poll_event(), Some(ServerEvent::Connected(1)));
+        assert_eq!(server.poll_event(), None);
+        server.on_disconnected(2);
+        server.on_disconnected(1);
+        assert_eq!(server.poll_event(), Some(ServerEvent::Disconnected(1)));
+        assert_eq!(*seen.lock().unwrap(), [("open", 1), ("close", 1)]);
+    }
+
+    #[test]
+    fn active_connections_gauge_follows_accepted_peers() {
+        let metrics = std::sync::Arc::new(Metrics::default());
+        let mut server = MirrorServer::new(ServerConfig::default());
+        server.on_connected(1, 0.0);
+        server.set_metrics(metrics.clone());
+        assert_eq!(metrics.active_connections.get(), 1);
+        server.on_connected(0, 0.0);
+        server.on_connected(1, 0.0);
+        assert_eq!(metrics.active_connections.get(), 1);
+        server.on_connected(2, 0.0);
+        assert_eq!(metrics.active_connections.get(), 2);
+        server.on_disconnected(1);
+        server.on_disconnected(99);
+        assert_eq!(metrics.active_connections.get(), 1);
+        server.on_disconnected(2);
+        assert_eq!(metrics.active_connections.get(), 0);
+    }
+
+    #[test]
+    fn message_event_counter_counts_delivery_not_connection_events_or_pings() {
+        let metrics = std::sync::Arc::new(Metrics::default());
+        let mut server = MirrorServer::new(ServerConfig::default());
+        server.set_metrics(metrics.clone());
+        server.on_connected(1, 0.0);
+        assert_eq!(server.poll_event(), Some(ServerEvent::Connected(1)));
+        server.on_data(
+            1,
+            &batch(&[
+                Message::Ready,
+                Message::AddPlayer,
+                Message::Ping { local_time: 1.0 },
+            ]),
+            1.0,
+        );
+        assert_eq!(metrics.messages_in.get(), 3);
+        assert_eq!(metrics.message_events_delivered.get(), 0);
+        assert_eq!(server.poll_event(), Some(ServerEvent::Ready(1)));
+        assert_eq!(server.poll_event(), Some(ServerEvent::AddPlayer(1)));
+        assert_eq!(server.poll_event(), None);
+        server.on_disconnected(1);
+        assert_eq!(server.poll_event(), Some(ServerEvent::Disconnected(1)));
+        assert_eq!(metrics.message_events_delivered.get(), 2);
+    }
 
     fn batch(messages: &[Message]) -> Vec<u8> {
         let mut b = Batcher::new(usize::MAX);

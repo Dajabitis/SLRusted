@@ -68,6 +68,10 @@ impl Step {
     fn step_timeout(&self, default: f64) -> Duration {
         Duration::from_secs_f64(self.timeout.unwrap_or(default))
     }
+
+    fn nickname_settle_delay(&self) -> Duration {
+        self.step_timeout(0.2).min(Duration::from_millis(200))
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -161,6 +165,7 @@ pub struct Runner {
     data: PathBuf,
     deadline: Instant,
     ra_password: Option<String>,
+    last_opened_door: Option<u32>,
 }
 
 impl Runner {
@@ -197,16 +202,21 @@ impl Runner {
                 let nick = step
                     .opt_str("nick")
                     .unwrap_or_else(|| format!("Bot{}", step.bot));
-                let mut bot = Bot::connect(
+                let mut bot = Bot::connect_with(
                     self.server.addr,
                     self.schema.clone(),
                     self.templates.clone(),
                     t(40.0),
+                    || self.poll_bots(),
                 )?;
-                bot.wait_joined(t(60.0))?;
+                bot.wait_joined_with(t(60.0), || self.poll_bots())?;
                 let _ = bot.set_nick(&nick);
                 // Give the nickname command a moment to reach the server.
-                bot.wait_until(t(5.0), |_| false).ok();
+                bot.wait_until_with(
+                    self.capped(step.nickname_settle_delay()),
+                    |_| false,
+                    || self.poll_bots(),
+                )?;
                 if self.bots.len() <= step.bot {
                     self.bots.resize_with(step.bot + 1, || None);
                 }
@@ -214,13 +224,23 @@ impl Runner {
                 Ok(())
             }
             "console" => self.server.console(&step.str("line")?),
+            "clear_events" => {
+                for bot in self.bots.iter_mut().flatten() {
+                    bot.events.clear();
+                }
+                Ok(())
+            }
             "wait_log" => {
                 let needle = step.str("contains")?;
-                if self.server.wait_log(&needle, t(30.0)) {
-                    Ok(())
-                } else {
-                    Err(format!("log never contained {needle:?}"))
+                let until = Instant::now() + t(30.0);
+                while Instant::now() < until {
+                    self.poll_bots()?;
+                    if self.server.log_text().contains(&needle) {
+                        return Ok(());
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
                 }
+                Err(format!("log never contained {needle:?}"))
             }
             "sleep" => {
                 let seconds = step.num("seconds")?;
@@ -237,8 +257,7 @@ impl Runner {
                 let role_id = parse_role(&role_name).ok_or(format!("unknown role {role_name}"))?;
                 self.server
                     .console(&format!("/forceclass {id} {role_name}"))?;
-                let bot = self.bot(step.bot)?;
-                let ok = bot.wait_until(t(30.0), |b| {
+                let ok = self.wait_for_bot(step.bot, t(30.0), |b| {
                     b.role.as_ref().is_some_and(|r| r.role == role_id)
                 })?;
                 if ok {
@@ -250,8 +269,7 @@ impl Runner {
             "wait_role" => {
                 let role_name = step.str("role")?;
                 let role_id = parse_role(&role_name).ok_or(format!("unknown role {role_name}"))?;
-                let bot = self.bot(step.bot)?;
-                let ok = bot.wait_until(t(30.0), |b| {
+                let ok = self.wait_for_bot(step.bot, t(30.0), |b| {
                     b.role.as_ref().is_some_and(|r| r.role == role_id)
                 })?;
                 if ok {
@@ -264,8 +282,7 @@ impl Runner {
                 let id = self.player_id(step.bot)?;
                 let (x, y, z) = (step.num("x")?, step.num("y")?, step.num("z")?);
                 self.server.console(&format!("tp {id} {x} {y} {z}"))?;
-                let bot = self.bot(step.bot)?;
-                let ok = bot.wait_until(t(10.0), |b| {
+                let ok = self.wait_for_bot(step.bot, t(10.0), |b| {
                     b.events
                         .iter()
                         .any(|(_, e)| matches!(e, NetEvent::PositionOverride(_)))
@@ -293,8 +310,7 @@ impl Runner {
                     position[1] + 0.2,
                     position[2]
                 ))?;
-                let bot = self.bot(step.bot)?;
-                let ok = bot.wait_until(t(10.0), |b| {
+                let ok = self.wait_for_bot(step.bot, t(10.0), |b| {
                     b.events
                         .iter()
                         .any(|(_, e)| matches!(e, NetEvent::PositionOverride(_)))
@@ -322,8 +338,7 @@ impl Runner {
                 // GiveCommand.ParseItems accepts numeric ItemType ids only.
                 self.server.console(&format!("/give {id} {item_type}"))?;
                 let timeout = self.capped(step.step_timeout(10.0));
-                let bot = self.bot(step.bot)?;
-                let ok = bot.wait_until(timeout, |b| {
+                let ok = self.wait_for_bot(step.bot, timeout, |b| {
                     b.inventory.iter().any(|(t, _)| *t == item_type)
                 })?;
                 if ok {
@@ -356,7 +371,7 @@ impl Runner {
                     .map(|(_, s)| *s)
                     .ok_or(format!("item {item} not in inventory"))?;
                 bot.drop_item(serial, throw)?;
-                let ok = bot.wait_until(t(10.0), |b| {
+                let ok = self.wait_for_bot(step.bot, t(10.0), |b| {
                     !b.inventory
                         .iter()
                         .any(|(t, s)| *t == item_type && *s == serial)
@@ -382,8 +397,7 @@ impl Runner {
             "kill" => {
                 let id = self.player_id(step.bot)?;
                 self.server.console(&format!("/kill {id}"))?;
-                let bot = self.bot(step.bot)?;
-                let ok = bot.wait_until(t(15.0), |b| {
+                let ok = self.wait_for_bot(step.bot, t(15.0), |b| {
                     b.role.as_ref().is_some_and(|r| r.role == role::SPECTATOR)
                 })?;
                 if ok {
@@ -410,9 +424,8 @@ impl Runner {
             "wait_restarted" => {
                 // A fast restart: NotReady, RoundRestartMessage, a new Scene + Seed, then the
                 // bot re-readies and gets a fresh player object.
-                let bot = self.bot(step.bot)?;
-                let old_net_id = bot.net_id;
-                let ok = bot.wait_until(t(60.0), |b| {
+                let old_net_id = self.bot(step.bot)?.net_id;
+                let ok = self.wait_for_bot(step.bot, t(60.0), |b| {
                     b.world.restart.is_some()
                         && b.net_id != 0
                         && b.net_id != old_net_id
@@ -433,14 +446,18 @@ impl Runner {
                     // Let the server process the disconnect.
                     std::thread::sleep(Duration::from_millis(300));
                 }
-                let mut bot = Bot::connect(
+                let mut bot = Bot::connect_with(
                     self.server.addr,
                     self.schema.clone(),
                     self.templates.clone(),
                     t(40.0),
+                    || self.poll_bots(),
                 )?;
-                bot.wait_joined(t(60.0))?;
+                bot.wait_joined_with(t(60.0), || self.poll_bots())?;
                 let _ = bot.set_nick(&nick);
+                if self.bots.len() <= step.bot {
+                    self.bots.resize_with(step.bot + 1, || None);
+                }
                 self.bots[step.bot] = Some(bot);
                 Ok(())
             }
@@ -459,7 +476,8 @@ impl Runner {
                 bot.password_login(&password)?;
                 // The override group arrives as a ServerRoles delta (the badge text).
                 let timeout = t(10.0);
-                let granted = bot.wait_until(timeout, |b| b.ra_granted)?;
+                let granted = self.wait_for_bot(step.bot, timeout, |b| b.ra_granted)?;
+                let bot = self.bot(step.bot)?;
                 if bot.disconnected.is_some() {
                     Err(format!(
                         "password login disconnected: {:?}",
@@ -490,8 +508,9 @@ impl Runner {
                 w.write_string(None);
                 bot.sss_respond(entry.type_code, entry.id, w.as_bytes());
                 // The server must not disconnect over a legal null value.
-                let ok = bot.wait_until(t(3.0), |b| b.disconnected.is_some())?;
-                if ok {
+                let _ = self.wait_for_bot(step.bot, t(3.0), |_| false)?;
+                let bot = self.bot(step.bot)?;
+                if bot.disconnected.is_some() {
                     Err(format!(
                         "null plaintext disconnected: {:?}",
                         bot.disconnected
@@ -526,6 +545,29 @@ impl Runner {
             bot.poll()?;
         }
         Ok(())
+    }
+
+    /// Wait for one bot while continuing to service every other connected bot.
+    fn wait_for_bot(
+        &mut self,
+        index: usize,
+        timeout: Duration,
+        predicate: impl FnMut(&Bot) -> bool,
+    ) -> Result<bool, String> {
+        if index >= self.bots.len() {
+            return Err(format!("bot {index} is not connected"));
+        }
+        let (before, remaining) = self.bots.split_at_mut(index);
+        let (target, after) = remaining.split_first_mut().ok_or("missing target bot")?;
+        let target = target
+            .as_mut()
+            .ok_or_else(|| format!("bot {index} is not connected"))?;
+        target.wait_until_with(timeout, predicate, || {
+            for bot in before.iter_mut().chain(after.iter_mut()).flatten() {
+                bot.poll()?;
+            }
+            Ok(())
+        })
     }
 
     fn open_door(&mut self, step: &Step) -> Result<(), String> {
@@ -571,14 +613,13 @@ impl Runner {
         let id = self.player_id(step.bot)?;
         self.server
             .console(&format!("tp {id} {} {} {}", point[0], point[1], point[2]))?;
-        let bot = self.bot(step.bot)?;
-        bot.wait_until(t, |b| {
+        self.wait_for_bot(step.bot, t, |b| {
             b.events
                 .iter()
                 .any(|(_, e)| matches!(e, NetEvent::PositionOverride(_)))
         })?;
-        bot.interact(net_id, collider)?;
-        let ok = bot.wait_until(t, |b| {
+        self.bot(step.bot)?.interact(net_id, collider)?;
+        let ok = self.wait_for_bot(step.bot, t, |b| {
             b.world
                 .objects
                 .get(&net_id)
@@ -596,6 +637,7 @@ impl Runner {
                     .unwrap_or(false)
         })?;
         if ok {
+            self.last_opened_door = Some(net_id);
             Ok(())
         } else {
             Err(format!(
@@ -632,21 +674,21 @@ impl Runner {
         for (net_id, point, _) in candidates.into_iter().take(5) {
             self.server
                 .console(&format!("tp {id} {} {} {}", point[0], point[1], point[2]))?;
-            let bot = self.bot(step.bot)?;
-            bot.wait_until(t, |b| {
+            self.wait_for_bot(step.bot, t, |b| {
                 b.events
                     .iter()
                     .any(|(_, e)| matches!(e, NetEvent::PositionOverride(_)))
             })?;
             // Let the motor settle at the teleported position before searching.
-            bot.wait_until(Duration::from_millis(300).min(t), |_| false)
-                .ok();
+            let _ = self.wait_for_bot(step.bot, Duration::from_millis(300).min(t), |_| false)?;
+            let bot = self.bot(step.bot)?;
             let before = bot.inventory.len();
             bot.search(42, net_id);
-            let ok = bot.wait_until(Duration::from_secs(5).min(t), |b| {
+            let ok = self.wait_for_bot(step.bot, Duration::from_secs(5).min(t), |b| {
                 b.inventory.len() > before && !b.world.objects.contains_key(&net_id)
             })?;
             if ok {
+                let bot = self.bot(step.bot)?;
                 let serials: Vec<u16> = bot.inventory.iter().map(|(_, s)| *s).collect();
                 bot.confirm_acquisition(&serials)?;
                 return Ok(());
@@ -658,6 +700,60 @@ impl Runner {
     fn assert(&mut self, step: &Step) -> Result<(), String> {
         let check = step.str("check")?;
         match check.as_str() {
+            "rpc_only_to" => {
+                let signature = step.str("signature")?;
+                let script = step.str("component")?;
+                let target = self.bot(step.bot)?;
+                let net_id = target.net_id;
+                let component = target
+                    .component_index(&script)
+                    .ok_or("target component not found")?;
+                let hash = mirror_proto::function_hash(&signature);
+                let mut observations = Vec::new();
+                for (index, bot) in self.bots.iter().enumerate() {
+                    let Some(bot) = bot else { continue };
+                    if bot.disconnected.is_some() {
+                        return Err(format!("bot {index} disconnected during RPC observation"));
+                    }
+                    if bot.events.len() >= bot.event_limit {
+                        return Err(format!("bot {index} event ring may have overflowed"));
+                    }
+                    let seen = bot
+                        .events
+                        .iter()
+                        .any(|(_, event)| matches_rpc(event, net_id, component, hash));
+                    observations.push((index, seen));
+                }
+                check_rpc_recipients(step.bot, &observations)
+            }
+            "all_connected_unique" => {
+                let expected = step
+                    .params
+                    .get("value")
+                    .and_then(|v| v.as_integer())
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or("all_connected_unique needs a non-negative integer value")?;
+                let clients: Vec<_> = self
+                    .bots
+                    .iter()
+                    .flatten()
+                    .map(|b| (b.net_id, b.player_id, b.disconnected.is_none()))
+                    .collect();
+                check_clients(&clients, expected)
+            }
+            "no_duplicate_spawns_all" => {
+                let duplicates: u64 = self
+                    .bots
+                    .iter()
+                    .flatten()
+                    .map(|b| b.world.duplicate_spawns)
+                    .sum();
+                if duplicates == 0 {
+                    Ok(())
+                } else {
+                    Err(format!("{duplicates} repeated active-id spawns"))
+                }
+            }
             "connected" => {
                 let bot = self.bot(step.bot)?;
                 if bot.disconnected.is_some() {
@@ -684,8 +780,8 @@ impl Runner {
                     _ => (4, false),
                 };
                 let timeout = self.capped(step.step_timeout(10.0));
+                self.wait_for_bot(step.bot, timeout, |b| b.stats.contains_key(&(sync_id, max)))?;
                 let bot = self.bot(step.bot)?;
-                bot.wait_until(timeout, |b| b.stats.contains_key(&(sync_id, max)))?;
                 let actual = bot
                     .stats
                     .get(&(sync_id, max))
@@ -749,6 +845,31 @@ impl Runner {
                     ))
                 }
             }
+            "last_opened_door_state_matches" => {
+                let net_id = self
+                    .last_opened_door
+                    .ok_or("no door was opened by this scenario")?;
+                let reference = step
+                    .params
+                    .get("reference_bot")
+                    .and_then(|v| v.as_integer())
+                    .map(usize::try_from)
+                    .transpose()
+                    .map_err(|_| "invalid reference bot")?
+                    .unwrap_or(0);
+                self.poll_bots()?;
+                let state = |bot: &Bot| {
+                    bot.world.objects.get(&net_id).and_then(|object| {
+                        object.components.values().find_map(|component| {
+                            component.var("TargetState").and_then(|v| v.as_bool())
+                        })
+                    })
+                };
+                let reference_state = self.bot(reference).map(|b| state(b))?;
+                let actual_state = self.bot(step.bot).map(|b| state(b))?;
+                eprintln!("door state: reference={reference_state:?}, joining={actual_state:?}");
+                compare_door_states(reference_state, actual_state)
+            }
             "object_exists" => {
                 let net_id = step.num("net_id")? as u32;
                 let bot = self.bot(step.bot)?;
@@ -792,17 +913,17 @@ impl Runner {
                         .collect();
                     Err(format!(
                         "{} undecodable messages: {sample:?}",
-                        bot.undecodable.len()
+                        bot.traffic.undecodable
                     ))
                 }
             }
             "event_seen" => {
                 let kind = step.str("kind")?;
                 let timeout = self.capped(step.step_timeout(10.0));
-                let bot = self.bot(step.bot)?;
-                bot.wait_until(timeout, |b| {
+                self.wait_for_bot(step.bot, timeout, |b| {
                     b.events.iter().any(|(_, e)| event_kind(e) == kind)
                 })?;
+                let bot = self.bot(step.bot)?;
                 let seen = bot.events.iter().any(|(_, e)| event_kind(e) == kind);
                 if seen {
                     Ok(())
@@ -811,26 +932,86 @@ impl Runner {
                 }
             }
             "no_stale_objects" => {
-                // After a restart every object must belong to the new scene generation: the
-                // bot's net id changed and no object predates the restart marker.
+                // A net id is not a timestamp: compare the generation assigned on receipt.
                 let bot = self.bot(step.bot)?;
                 if bot.world.restart.is_none() {
                     return Err("no restart happened".into());
                 }
-                let stale = bot
-                    .world
-                    .objects
-                    .values()
-                    .filter(|o| o.spawn.net_id < bot.net_id && o.spawn.is_local_player)
-                    .count();
+                let stale = bot.world.stale_object_count();
                 if stale == 0 {
                     Ok(())
                 } else {
-                    Err(format!("{stale} stale local player objects"))
+                    Err(format!("{stale} objects retained from an earlier scene"))
+                }
+            }
+            "no_duplicate_spawns" => {
+                let bot = self.bot(step.bot)?;
+                if bot.world.duplicate_spawns == 0 {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "{} repeated spawns for active ids (last {:?})",
+                        bot.world.duplicate_spawns, bot.world.last_duplicate_spawn
+                    ))
                 }
             }
             other => Err(format!("unknown assertion {other:?}")),
         }
+    }
+}
+
+fn matches_rpc(event: &NetEvent, net_id: u32, component: u8, hash: u16) -> bool {
+    matches!(event, NetEvent::Rpc { net_id: id, component: c, hash: h, .. }
+        if *id == net_id && *c == component && *h == hash)
+}
+
+fn check_rpc_recipients(target: usize, observations: &[(usize, bool)]) -> Result<(), String> {
+    if observations.len() < 2 {
+        return Err("RPC recipient check requires at least two connected bots".into());
+    }
+    if !observations
+        .iter()
+        .any(|&(index, seen)| index == target && seen)
+    {
+        return Err("target bot did not observe the RPC".into());
+    }
+    if observations
+        .iter()
+        .any(|&(index, seen)| index != target && seen)
+    {
+        return Err("another bot observed the target RPC".into());
+    }
+    Ok(())
+}
+
+fn check_clients(clients: &[(u32, Option<i32>, bool)], expected: usize) -> Result<(), String> {
+    use std::collections::BTreeSet;
+    if clients.len() != expected {
+        return Err(format!(
+            "expected {expected} clients, found {}",
+            clients.len()
+        ));
+    }
+    let mut net_ids = BTreeSet::new();
+    let mut player_ids = BTreeSet::new();
+    for &(net_id, player_id, connected) in clients {
+        if !connected || net_id == 0 || !net_ids.insert(net_id) {
+            return Err("disconnected client or duplicate/missing player net id".into());
+        }
+        if !player_id.is_some_and(|id| player_ids.insert(id)) {
+            return Err("duplicate or missing player id".into());
+        }
+    }
+    Ok(())
+}
+
+fn compare_door_states(reference: Option<bool>, actual: Option<bool>) -> Result<(), String> {
+    match (reference, actual) {
+        (Some(a), Some(b)) if a == b => Ok(()),
+        (Some(_), Some(_)) => Err("door states differ between clients".into()),
+        (None, Some(_)) => Err("door state missing from reference client".into()),
+        (Some(_), None) => Err("door state missing from joining client".into()),
+        (None, None) => Err("door state missing from both clients".into()),
     }
 }
 
@@ -839,6 +1020,7 @@ fn event_kind(event: &NetEvent) -> &'static str {
         NetEvent::Scene(_) => "scene",
         NetEvent::Seed(_) => "seed",
         NetEvent::Spawn { .. } => "spawn",
+        NetEvent::DuplicateSpawn(_) => "duplicate_spawn",
         NetEvent::Despawn(_) => "despawn",
         NetEvent::EntityState { .. } => "entity_state",
         NetEvent::Rpc { .. } => "rpc",
@@ -854,6 +1036,44 @@ fn event_kind(event: &NetEvent) -> &'static str {
         NetEvent::Undecodable { .. } => "undecodable",
         NetEvent::Disconnected(_) => "disconnected",
     }
+}
+
+// Errors and payloads can contain passwords, nicknames or server-generated data. Persist
+// only an allowlisted summary; the scenario file remains the source of step parameters.
+fn error_summary(error: &str) -> &'static str {
+    match error {
+        "door states differ between clients" => return "door states differ between clients",
+        "door state missing from reference client" => {
+            return "door state missing from reference client";
+        }
+        "door state missing from joining client" => return "door state missing from joining client",
+        "door state missing from both clients" => return "door state missing from both clients",
+        _ => {}
+    }
+    let lower = error.to_ascii_lowercase();
+    if lower.contains("timeout") || lower.contains("timed out") || lower.contains("deadline") {
+        "timeout or deadline exceeded"
+    } else if lower.contains("disconnect") {
+        "connection was disconnected"
+    } else {
+        "step failed"
+    }
+}
+
+fn failure_snapshot(
+    index: usize,
+    step: &Step,
+    error: &str,
+    steps: &[Step],
+    events: &[(f64, NetEvent)],
+) -> serde_json::Value {
+    json!({
+        "step": index,
+        "action": step.action,
+        "error": error_summary(error),
+        "repro": steps.iter().map(|s| json!({"do": s.action, "bot": s.bot})).collect::<Vec<_>>(),
+        "last_events": events.iter().map(|(t, e)| json!({"t": t, "kind": event_kind(e)})).collect::<Vec<_>>(),
+    })
 }
 
 fn compare(actual: f64, op: &str, expected: f64) -> Result<(), String> {
@@ -979,25 +1199,25 @@ pub fn run(scenario: &Scenario, data: &Path, binary: Option<PathBuf>) -> Report 
     options.binary = binary;
     let server = match TestServer::start(options) {
         Ok(server) => server,
-        Err(e) => {
+        Err(_) => {
             report.millis = started.elapsed().as_millis();
-            report.failure = Some(json!({"error": e}));
+            report.failure = Some(json!({"error": "test server failed to start"}));
             return report;
         }
     };
     let schema = match sl_proto::Schema::load(&data.join("schema/schema.json")) {
         Ok(schema) => schema,
-        Err(e) => {
+        Err(_) => {
             report.millis = started.elapsed().as_millis();
-            report.failure = Some(json!({"error": e.to_string()}));
+            report.failure = Some(json!({"error": "schema could not be loaded"}));
             return report;
         }
     };
     let templates = match sl_proto::Templates::load(&schema, &data.join("world/identities.json")) {
         Ok(templates) => templates,
-        Err(e) => {
+        Err(_) => {
             report.millis = started.elapsed().as_millis();
-            report.failure = Some(json!({"error": e.to_string()}));
+            report.failure = Some(json!({"error": "templates could not be loaded"}));
             return report;
         }
     };
@@ -1009,6 +1229,7 @@ pub fn run(scenario: &Scenario, data: &Path, binary: Option<PathBuf>) -> Report 
         data: data.to_path_buf(),
         deadline: started + Duration::from_secs_f64(scenario.timeout),
         ra_password: scenario.server.ra_password.clone(),
+        last_opened_door: None,
     };
     let _ = &runner.data;
 
@@ -1038,33 +1259,23 @@ pub fn run(scenario: &Scenario, data: &Path, binary: Option<PathBuf>) -> Report 
             ok: last_error.is_none(),
             attempts,
             millis: step_started.elapsed().as_millis(),
-            error: last_error.clone(),
+            error: last_error.as_deref().map(|e| error_summary(e).to_owned()),
         };
         report.steps.push(result);
         if let Some(error) = last_error {
-            let events: Vec<serde_json::Value> = runner
+            let events = runner
                 .bots
                 .get(step.bot)
                 .and_then(|b| b.as_ref())
-                .map(|b| {
-                    b.event_snapshot()
-                        .into_iter()
-                        .map(|(t, e)| json!({"t": t, "kind": event_kind(&e), "event": format!("{e:?}")}))
-                        .collect()
-                })
+                .map(|b| b.event_snapshot())
                 .unwrap_or_default();
-            report.failure = Some(json!({
-                "step": index,
-                "action": step.action,
-                "error": error,
-                "repro": scenario.steps[..=index].iter().map(|s| json!({
-                    "do": s.action,
-                    "bot": s.bot,
-                    "params": serde_json::to_value(&s.params).unwrap_or_default(),
-                })).collect::<Vec<_>>(),
-                "last_events": events,
-                "server_log_tail": runner.server.log_tail(30),
-            }));
+            report.failure = Some(failure_snapshot(
+                index,
+                step,
+                &error,
+                &scenario.steps[..=index],
+                &events,
+            ));
             break;
         }
         if Instant::now() > runner.deadline {
@@ -1074,13 +1285,172 @@ pub fn run(scenario: &Scenario, data: &Path, binary: Option<PathBuf>) -> Report 
     }
     report.ok = report.failure.is_none() && report.steps.iter().all(|s| s.ok);
     report.millis = started.elapsed().as_millis();
-    // Safe cleanup: disconnect the bots, then quit the server (kill on drop as a backstop).
+    // Disconnect the bots and ask the private server to exit gracefully.
     for bot in runner.bots.iter_mut().flatten() {
         bot.disconnect();
     }
     let server = runner.server;
-    if let Err(e) = server.stop() {
-        eprintln!("warning: server cleanup: {e}");
+    if server.stop().is_err() {
+        report.ok = false;
+        if report.failure.is_none() {
+            report.failure = Some(json!({"error": "test server did not exit cleanly"}));
+        }
     }
     report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waiting_for_one_bot_keeps_other_clients_alive_with_local_data() {
+        let Some(data) = std::env::var_os("SLRUSTED_TEST_DATA").map(PathBuf::from) else {
+            eprintln!("skipped: set SLRUSTED_TEST_DATA to a private local extraction");
+            return;
+        };
+        if !data.join("schema/schema.json").exists() || !data.join("world/identities.json").exists()
+        {
+            eprintln!("skipped: extracted data missing");
+            return;
+        }
+        let schema = sl_proto::Schema::load(&data.join("schema/schema.json")).unwrap();
+        let templates =
+            sl_proto::Templates::load(&schema, &data.join("world/identities.json")).unwrap();
+        let mut options = ServerOptions::new(&data);
+        options.settings =
+            "[idle]\nidle_mode_enabled = false\n\n[roles]\nlate_join_time = 3600\n".into();
+        let server = TestServer::start(options).unwrap();
+        let mut runner = Runner {
+            server,
+            bots: Vec::new(),
+            schema,
+            templates,
+            data,
+            deadline: Instant::now() + Duration::from_secs(120),
+            ra_password: None,
+            last_opened_door: None,
+        };
+        for index in 0..2 {
+            let join: Step = toml::from_str(&format!("do = 'join'\nbot = {index}\n")).unwrap();
+            runner.run_step(&join).unwrap();
+        }
+        let wait: Step =
+            toml::from_str("do = 'wait_role'\nbot = 0\nrole = 'Scp939'\ntimeout = 8\n").unwrap();
+        assert!(
+            runner.run_step(&wait).is_err(),
+            "the role should not arrive before round start"
+        );
+        for _ in 0..30 {
+            runner.poll_bots().unwrap();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            runner.bot(1).unwrap().disconnected.is_none(),
+            "the other bot timed out while waiting"
+        );
+        let wait_log: Step = toml::from_str(
+            "do = 'wait_log'\ncontains = 'synthetic-log-never-produced'\ntimeout = 8\n",
+        )
+        .unwrap();
+        assert!(runner.run_step(&wait_log).is_err());
+        for _ in 0..30 {
+            runner.poll_bots().unwrap();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            runner.bot(0).unwrap().disconnected.is_none(),
+            "the bot timed out while waiting for the log"
+        );
+        assert!(
+            runner.bot(1).unwrap().disconnected.is_none(),
+            "the other bot timed out while waiting for the log"
+        );
+        let plaintext = sl_game::sss::Kind::Plaintext {
+            default_text: None,
+            placeholder: String::new(),
+            char_limit: 0,
+            content_type: 0,
+        };
+        let bot = runner.bot(0).unwrap();
+        bot.sss_entries.push(crate::decode::SssEntry {
+            type_code: plaintext.type_code(),
+            id: 0,
+            label: "synthetic".into(),
+            server_only: false,
+        });
+        bot.disconnected = Some("synthetic disconnect".into());
+        let null: Step = toml::from_str("do = 'sss_respond_null'\nlabel = 'synthetic'\n").unwrap();
+        assert!(
+            runner.run_step(&null).is_err(),
+            "disconnect must fail the null-response check"
+        );
+        runner.server.stop().unwrap();
+    }
+
+    #[test]
+    fn rpc_recipient_check_requires_target_and_rejects_other_recipients() {
+        assert!(check_rpc_recipients(0, &[(0, true), (1, false)]).is_ok());
+        assert!(check_rpc_recipients(0, &[(0, false), (1, false)]).is_err());
+        assert!(check_rpc_recipients(0, &[(0, true), (1, true)]).is_err());
+        assert!(check_rpc_recipients(0, &[(0, true)]).is_err());
+    }
+
+    #[test]
+    fn rpc_observation_matches_object_component_and_hash() {
+        let event = NetEvent::Rpc {
+            net_id: 7,
+            component: 2,
+            hash: 9,
+            len: 0,
+        };
+        assert!(matches_rpc(&event, 7, 2, 9));
+        assert!(!matches_rpc(&event, 8, 2, 9));
+        assert!(!matches_rpc(&event, 7, 3, 9));
+        assert!(!matches_rpc(&event, 7, 2, 10));
+        assert!(!matches_rpc(&NetEvent::Despawn(7), 7, 2, 9));
+    }
+
+    #[test]
+    fn failure_report_does_not_persist_scenario_secrets_or_event_contents() {
+        let step: Step =
+            toml::from_str("do = 'ra_login'\npassword = 'synthetic-secret'\n").unwrap();
+        let events = vec![(1.0, NetEvent::Scene("synthetic-private-name".into()))];
+        let snapshot = failure_snapshot(
+            0,
+            &step,
+            "synthetic-secret was rejected",
+            std::slice::from_ref(&step),
+            &events,
+        );
+        let encoded = snapshot.to_string();
+        assert!(!encoded.contains("synthetic-secret"));
+        assert!(!encoded.contains("synthetic-private-name"));
+        assert_eq!(snapshot["last_events"][0]["kind"], "scene");
+        assert_eq!(snapshot["error"], "step failed");
+    }
+
+    #[test]
+    fn client_check_rejects_missing_disconnected_and_duplicate_ids() {
+        assert!(check_clients(&[(1, Some(10), true), (2, Some(11), true)], 2).is_ok());
+        assert!(check_clients(&[(1, Some(10), true)], 2).is_err());
+        assert!(check_clients(&[(1, Some(10), false)], 1).is_err());
+        assert!(check_clients(&[(1, Some(10), true), (1, Some(11), true)], 2).is_err());
+        assert!(check_clients(&[(1, Some(10), true), (2, Some(10), true)], 2).is_err());
+        assert!(check_clients(&[(1, None, true)], 1).is_err());
+    }
+
+    #[test]
+    fn late_join_door_comparison_requires_matching_known_state() {
+        assert!(compare_door_states(Some(true), Some(true)).is_ok());
+        assert!(compare_door_states(Some(false), Some(false)).is_ok());
+        assert!(compare_door_states(Some(true), Some(false)).is_err());
+        assert!(compare_door_states(None, None).is_err());
+    }
+
+    #[test]
+    fn long_join_timeout_does_not_extend_nickname_settle_delay() {
+        let step: Step = toml::from_str("do = 'late_join'\ntimeout = 60\n").unwrap();
+        assert_eq!(step.nickname_settle_delay(), Duration::from_millis(200));
+    }
 }

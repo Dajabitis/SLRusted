@@ -164,21 +164,79 @@ fn incomplete_fragment_assembly_times_out() {
         fragment_timeout_ms: 200,
         ..Limits::default()
     });
+    let metrics = std::sync::Arc::new(sl_metrics::Metrics::default());
+    metrics.set_enabled(true);
+    net.server.set_metrics(metrics.clone());
     let peer = net.connect();
     // Send a large message but drop most of its datagrams so it never completes.
     let payload = vec![0xEFu8; 100 * 1024];
     net.client
         .send(peer, 0, DeliveryMethod::ReliableOrdered, &payload)
         .unwrap();
-    // Let the first fragments arrive, then discard everything in flight.
+    // Deliver only the first window of fragments and sample the server on its next update.
     net.run(30);
-    net.wire.clear();
-    // Stop the client from resending by disconnecting it abruptly (no shutdown handshake).
-    net.client.disconnect(peer, b"");
-    net.wire.clear();
-    net.run(1000);
-    // The server's fragment state for that peer is gone (the peer timed out and was removed).
-    assert_eq!(net.server.pending_requests(), 0);
+    net.server.update(net.now());
+    assert_eq!(
+        metrics.fragment_assemblies.get(),
+        1,
+        "incomplete assembly is measured"
+    );
+    // Advance only the server: the still-connected client cannot retransmit during this step.
+    net.server.update(net.now() + Duration::from_millis(201));
+    assert_eq!(
+        metrics.fragment_assemblies.get(),
+        0,
+        "expired assembly is removed"
+    );
+    assert_eq!(metrics.fragment_timeouts.get(), 1, "one assembly timed out");
+    assert!(
+        received(&net.server_events).is_empty(),
+        "incomplete payload was not delivered"
+    );
+}
+
+#[test]
+fn completed_fragment_assembly_leaves_no_gauge_entry() {
+    let mut net = Net::new(Limits::default());
+    let metrics = std::sync::Arc::new(sl_metrics::Metrics::default());
+    metrics.set_enabled(true);
+    net.server.set_metrics(metrics.clone());
+    let peer = net.connect();
+    let payload = vec![0xA5; 100 * 1024];
+    net.client
+        .send(peer, 0, DeliveryMethod::ReliableOrdered, &payload)
+        .unwrap();
+    net.run(30);
+    net.server.update(net.now());
+    assert_eq!(metrics.fragment_assemblies.get(), 1);
+    net.run(3000);
+    assert!(received(&net.server_events).iter().any(|m| m == &payload));
+    assert_eq!(metrics.fragment_assemblies.get(), 0);
+    assert_eq!(metrics.fragment_timeouts.get(), 0);
+}
+
+#[test]
+fn fragment_gauge_counts_concurrent_assemblies() {
+    let mut net = Net::new(Limits {
+        fragment_timeout_ms: 200,
+        ..Limits::default()
+    });
+    let metrics = std::sync::Arc::new(sl_metrics::Metrics::default());
+    metrics.set_enabled(true);
+    net.server.set_metrics(metrics.clone());
+    let peer = net.connect();
+    let payload = vec![0x42; 100 * 1024];
+    for channel in [0, 1] {
+        net.client
+            .send(peer, channel, DeliveryMethod::ReliableOrdered, &payload)
+            .unwrap();
+    }
+    net.run(30);
+    net.server.update(net.now());
+    assert_eq!(metrics.fragment_assemblies.get(), 2);
+    net.server.update(net.now() + Duration::from_millis(201));
+    assert_eq!(metrics.fragment_assemblies.get(), 0);
+    assert_eq!(metrics.fragment_timeouts.get(), 2);
 }
 
 /// Pending connection requests are bounded; a request storm beyond the cap is refused while
@@ -220,6 +278,38 @@ fn transmit_queue_is_bounded() {
     net.server.update(net.now());
     let (count, _bytes) = net.server.transmit_queue();
     assert!(count <= 64, "transmit queue bounded, got {count}");
+}
+
+#[test]
+fn receive_generated_replies_obey_transmit_limit_and_byte_accounting() {
+    use litenet::packet::{Packet, Property};
+
+    let cases = [
+        (Property::ConnectRequest, 0, 1), // invalid protocol response
+        (Property::PeerNotFound, 1, 2),   // unknown-peer response
+        (Property::Disconnect, 0, 1),     // shutdown acknowledgement
+        (Property::Empty, 0, 1),          // unknown-peer response
+    ];
+    for (property, payload_size, reply_size) in cases {
+        let mut host = Host::new(Config {
+            limits: Limits {
+                max_transmit_queue: 2,
+                ..Limits::default()
+            },
+            ..Config::default()
+        });
+        let metrics = std::sync::Arc::new(sl_metrics::Metrics::default());
+        host.set_metrics(metrics.clone());
+        let addr: SocketAddr = "127.0.0.1:9999".parse().unwrap();
+        let packet = Packet::new(property, payload_size);
+        for _ in 0..5 {
+            host.receive(addr, &packet.0, Instant::now());
+        }
+        assert_eq!(host.transmit_queue(), (2, 2 * reply_size), "{property:?}");
+        assert_eq!(metrics.send_queue_drops.get(), 3, "{property:?}");
+        while host.poll_transmit().is_some() {}
+        assert_eq!(host.transmit_queue(), (0, 0), "{property:?}");
+    }
 }
 
 /// The unreliable queue drops its oldest backlog over the bound instead of growing.

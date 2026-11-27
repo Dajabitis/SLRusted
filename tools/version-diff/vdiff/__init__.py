@@ -8,4 +8,4 @@ values, asset ids, subroutine order, custom serializers) are separated from unst
 (extraction-run path-id keys, record order, typetree failure counters).
 """
 
-TOOL_VERSION = "0.1.0"
+TOOL_VERSION = "0.2.0"

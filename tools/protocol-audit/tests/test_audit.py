@@ -5,7 +5,9 @@ Run: python -I tools/protocol-audit/tests/test_audit.py
 
 from __future__ import annotations
 
+import copy
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -152,6 +154,101 @@ class ScannerTests(unittest.TestCase):
         doc3 = scan(self.data, self.ws, verified2)
         by_key3 = {e["key"]: e for e in doc3["elements"]}
         self.assertEqual(by_key3["message:Synthetic.PongMessage"]["status"], "UNKNOWN")
+
+    def test_matrix_distinguishes_evidence_from_completeness(self):
+        doc = scan(self.data, self.ws)
+        by_key = {e["key"]: e for e in doc["elements"]}
+        ping = by_key["message:Synthetic.PingMessage"]
+        self.assertEqual(ping["original_class"], "Synthetic.PingMessage")
+        self.assertEqual(ping["schema_presence"], "present")
+        self.assertEqual(ping["implementation_completeness"], "unverified")
+        self.assertTrue(ping["client_verification_required"])
+        self.assertEqual(by_key["prefab:222"]["schema_presence"], "unknown")
+
+    def test_enum_value_in_other_module_is_not_item_or_role_evidence(self):
+        src = self.ws / "crates" / "fake-game" / "src"
+        (src / "inventory.rs").write_text(
+            "pub mod category { pub const ARMOR: i32 = 1; }\n", encoding="utf-8")
+        (src / "roles.rs").write_text(
+            "pub mod team { pub const OTHER: i8 = 2; }\n", encoding="utf-8")
+        doc = scan(self.data, self.ws)
+        by_key = {e["key"]: e for e in doc["elements"]}
+        self.assertEqual(by_key["item_type:Beta"]["status"], "NOT_IMPLEMENTED")
+        self.assertEqual(by_key["role_type:HumanB"]["status"], "NOT_IMPLEMENTED")
+
+    def test_effect_enum_mapping_alone_does_not_prove_behavior(self):
+        schema = syn.make_schema()
+        schema["status_effects"] = {"CustomPlayerEffects.Happy": None}
+        syn.write_export(self.data, schema=schema)
+        (self.ws / "crates" / "fake-game" / "src" / "effects.rs").write_text(
+            'fn name() { Self::Happy => "CustomPlayerEffects.Happy" }\n', encoding="utf-8")
+        doc = scan(self.data, self.ws)
+        effect = next(e for e in doc["elements"] if e["key"] == "status_effect:CustomPlayerEffects.Happy")
+        self.assertFalse(effect["evidence"]["logic"])
+        self.assertNotEqual(effect["status"], "IMPLEMENTED")
+
+    def test_mirror_literal_does_not_invent_a_handler_or_test(self):
+        schema = syn.make_schema()
+        schema["messages"].append({"name": "Mirror.SyntheticMessage", "id": 123, "fields": []})
+        syn.write_export(self.data, schema=schema)
+        (self.ws / "crates" / "fake-game" / "src" / "mirror.rs").write_text(
+            'const NAME: &str = "Mirror.SyntheticMessage";\n', encoding="utf-8")
+        doc = scan(self.data, self.ws)
+        message = next(e for e in doc["elements"] if e["key"] == "message:Mirror.SyntheticMessage")
+        self.assertFalse(message["evidence"]["handler"])
+        self.assertFalse(message["evidence"]["wire_test"])
+        self.assertNotEqual(message["status"], "IMPLEMENTED")
+
+    def test_scp_and_interactable_facets_are_explicit(self):
+        schema = syn.make_schema()
+        schema["behaviours"].append({
+            "name": "Interactables.Interobjects.SyntheticDoor", "base": "Mirror.NetworkBehaviour",
+            "sync_vars": [], "sync_objects": [], "remote_calls": [],
+        })
+        roles = syn.make_roles()
+        roles[0]["subroutines"].append({"script": "PlayerRoles.PlayableScps.Synthetic.Ability"})
+        syn.write_export(self.data, schema=schema, roles=roles)
+        doc = scan(self.data, self.ws)
+        by_key = {e["key"]: e for e in doc["elements"]}
+        self.assertIn("interactable_object", by_key["behaviour:Interactables.Interobjects.SyntheticDoor"]["facets"])
+        self.assertIn("scp_ability", by_key["subroutine:0:PlayerRoles.PlayableScps.Synthetic.Ability"]["facets"])
+
+    def test_compare_reports_evidence_changes_without_status_change(self):
+        old = scan(self.data, self.ws)
+        new = copy.deepcopy(old)
+        element = next(e for e in new["elements"] if e["key"] == "message:Synthetic.PingMessage")
+        element["evidence"]["handler"] = False
+        element["evidence"]["wire_test"] = False
+        changes = {c["key"]: c["changes"] for c in compare_coverage(old, new)["changed"]}
+        self.assertEqual(changes[element["key"]]["evidence"]["handler"], [True, False])
+        self.assertEqual(changes[element["key"]]["evidence"]["wire_test"], [True, False])
+
+    def test_check_rejects_a_report_missing_the_schema(self):
+        (self.data / "schema" / "schema.json").unlink()
+        doc = scan(self.data, self.ws)
+        coverage = self.root / "coverage.json"
+        coverage.write_text(json.dumps(doc), encoding="utf-8")
+        result = subprocess.run(
+            [sys.executable, "-I", str(HERE.parent / "audit.py"), "check", "--coverage", str(coverage)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("schema/schema.json", result.stdout)
+
+    def test_check_rejects_baselines_from_another_scanner_version(self):
+        doc = scan(self.data, self.ws)
+        baseline = copy.deepcopy(doc)
+        baseline["tool_version"] = "old"
+        coverage_file = self.root / "coverage.json"
+        baseline_file = self.root / "baseline.json"
+        coverage_file.write_text(json.dumps(doc), encoding="utf-8")
+        baseline_file.write_text(json.dumps(baseline), encoding="utf-8")
+        result = subprocess.run(
+            [sys.executable, "-I", str(HERE.parent / "audit.py"), "check", "--coverage", str(coverage_file),
+             "--baseline", str(baseline_file)], capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("scanner version", result.stdout)
 
     def test_verified_file_never_written_by_scan(self):
         vf = self.root / "client_verified.json"

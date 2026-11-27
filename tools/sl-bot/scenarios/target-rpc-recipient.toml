@@ -1,0 +1,62 @@
+# TargetRefreshItems must reach the inventory owner, not another connected client.
+name = "target-rpc-recipient"
+seed = 12345
+timeout = 180
+
+[[steps]]
+do = "join"
+bot = 0
+nick = "TargetBot"
+
+[[steps]]
+do = "join"
+bot = 1
+nick = "ObserverBot"
+
+[[steps]]
+do = "console"
+line = "forcestart"
+
+[[steps]]
+do = "forceclass"
+bot = 0
+role = "ClassD"
+
+[[steps]]
+do = "forceclass"
+bot = 1
+role = "ClassD"
+
+[[steps]]
+do = "sleep"
+seconds = 1.0
+
+[[steps]]
+do = "assert"
+bot = 0
+check = "inventory_lacks"
+item = "Medkit"
+
+[[steps]]
+do = "clear_events"
+
+[[steps]]
+do = "give"
+bot = 0
+item = "Medkit"
+
+[[steps]]
+do = "sleep"
+seconds = 1.0
+
+[[steps]]
+do = "assert"
+bot = 0
+check = "rpc_only_to"
+component = "InventorySystem.Inventory"
+signature = "System.Void InventorySystem.Inventory::TargetRefreshItems(InventorySystem.Items.ItemIdentifier[])"
+
+[[steps]]
+do = "assert"
+check = "all_connected_unique"
+value = 2

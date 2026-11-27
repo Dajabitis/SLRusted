@@ -14,7 +14,7 @@ Examples:
   python tools/protocol-audit/audit.py report --coverage data/audit/coverage.json \
       --markdown docs/protocol-coverage.md --csv data/audit/coverage.csv
   python tools/protocol-audit/audit.py check --coverage data/audit/coverage.json \
-      --baseline tools/protocol-audit/baseline.json
+      --baseline target/private/coverage-before.json
 """
 
 from __future__ import annotations
@@ -111,12 +111,20 @@ def cmd_check(args: argparse.Namespace) -> int:
     doc = json.loads(Path(args.coverage).read_text(encoding="utf-8-sig"))
     failures: list[str] = []
     problems = doc.get("problems") or {}
+    if "schema/schema.json" in doc.get("data_missing", []):
+        failures.append("schema/schema.json is missing; protocol coverage cannot be checked")
     if problems.get("syncvar_dirty_mismatches"):
         failures.append(f"{len(problems['syncvar_dirty_mismatches'])} SyncVar dirty-bit mismatches")
     if args.max_orphaned is not None and len(problems.get("orphaned_tests", [])) > args.max_orphaned:
         failures.append(f"orphaned tests {len(problems['orphaned_tests'])} > {args.max_orphaned}")
     if args.baseline:
         base = json.loads(Path(args.baseline).read_text(encoding="utf-8-sig"))
+        baseline_version = base.get("tool_version")
+        if baseline_version and baseline_version != doc.get("tool_version"):
+            failures.append("scanner version differs from baseline; regenerate the baseline locally")
+        missing_inputs = sorted(set(base.get("data_loaded", [])) & set(doc.get("data_missing", [])))
+        if missing_inputs:
+            failures.append("baseline inputs missing: " + ", ".join(missing_inputs))
         if "elements" in base:
             diff = compare_coverage(base, doc)
             if diff["removed"] and not args.allow_removed:

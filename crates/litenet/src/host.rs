@@ -1,7 +1,7 @@
 //! `NetManager` / `NetPeer` as a sans-IO state machine: feed it datagrams and time, take
 //! datagrams to send and events back out.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -68,8 +68,8 @@ pub struct Config {
     pub reconnect_delay_ms: u32,
     pub max_connect_attempts: u32,
     pub max_fragments: u16,
-    /// Resource guards (see [`Limits`]); the game's transport has none of these, so they
-    /// default to generous values that never touch legitimate traffic.
+    /// Resource guards (see [`Limits`]); compatibility of every default under all legitimate
+    /// client workloads has not been established.
     pub limits: Limits,
 }
 
@@ -94,11 +94,11 @@ impl Default for Config {
 #[derive(Clone, Debug)]
 pub struct Limits {
     /// Largest reassembled reliable message accepted, bytes. The wire allows
-    /// `max_fragments * (MTU - 10)` (~66 MB); the largest legitimate payload (a full spawn
-    /// snapshot batch) is a few hundred KB. 8 MiB leaves ample headroom.
+    /// `max_fragments * (MTU - 10)` (~66 MB). The 8 MiB default is below that wire maximum;
+    /// the largest legitimate message has not been established exhaustively.
     pub max_reassembled_size: usize,
     /// How long an incomplete fragment assembly may live before it is dropped. A reliable
-    /// sender resends missing parts within ~`resend_delay` (tens of ms); 10 s is generous.
+    /// sender retries missing parts, but severe loss may delay assembly past this timeout.
     pub fragment_timeout_ms: u32,
     /// Most pending (unanswered) connection requests kept at once. Preauth answers each in
     /// well under a millisecond; 4096 covers a join storm far beyond the slot count.
@@ -150,8 +150,9 @@ fn utc_ticks() -> i64 {
 }
 
 struct IncomingFragments {
-    parts: Vec<Option<Packet>>,
-    received: usize,
+    /// Allocate storage only for fragments actually received, in part order.
+    parts: BTreeMap<u16, Packet>,
+    total: u16,
     total_size: usize,
     channel_id: u8,
     /// When the first part arrived, for the assembly timeout.
@@ -637,8 +638,7 @@ impl Host {
         match property {
             Property::ConnectRequest => {
                 if read_i32(data, 1) != PROTOCOL_ID {
-                    self.transmit
-                        .push_back((from, vec![Property::InvalidProtocol as u8]));
+                    self.queue_transmit(from, vec![Property::InvalidProtocol as u8]);
                     return;
                 }
             }
@@ -664,8 +664,7 @@ impl Host {
                         );
                     }
                 } else if packet.len() > 1 {
-                    self.transmit
-                        .push_back((from, vec![Property::PeerNotFound as u8, 1]));
+                    self.queue_transmit(from, vec![Property::PeerNotFound as u8, 1]);
                 }
             }
             Property::InvalidProtocol => {
@@ -699,8 +698,7 @@ impl Host {
                         self.disconnect_peer(id, reason, true, &[], data[9..].to_vec());
                     }
                 }
-                self.transmit
-                    .push_back((from, vec![Property::ShutdownOk as u8]));
+                self.queue_transmit(from, vec![Property::ShutdownOk as u8]);
             }
             Property::ConnectAccept => {
                 let Some(id) = peer_id else { return };
@@ -726,9 +724,7 @@ impl Host {
             }
             _ => match peer_id {
                 Some(id) => self.process_packet(id, packet, now),
-                None => self
-                    .transmit
-                    .push_back((from, vec![Property::PeerNotFound as u8])),
+                None => self.queue_transmit(from, vec![Property::PeerNotFound as u8]),
             },
         }
     }
@@ -1121,6 +1117,17 @@ impl Host {
         for id in remove {
             self.remove_peer(id);
         }
+        if let Some(metrics) = &self.metrics
+            && metrics.enabled()
+        {
+            let assemblies = self
+                .peers
+                .iter()
+                .flatten()
+                .map(|peer| peer.fragments.len() as u64)
+                .sum();
+            metrics.fragment_assemblies.set(assemblies);
+        }
     }
 }
 
@@ -1156,9 +1163,12 @@ fn add_reliable_packet(
         return None;
     }
     let fragment_id = packet.fragment_id();
-    let part = packet.fragment_part() as usize;
+    let part = packet.fragment_part();
     let channel_id = packet.channel_id();
     if !peer.fragments.contains_key(&fragment_id) {
+        if total == 0 || part >= total {
+            return None;
+        }
         if peer.fragments.len() >= 32 * channels as usize * 2 {
             *dropped += 1;
             return None;
@@ -1166,16 +1176,16 @@ fn add_reliable_packet(
         peer.fragments.insert(
             fragment_id,
             IncomingFragments {
-                parts: vec![None; total as usize],
-                received: 0,
+                parts: BTreeMap::new(),
+                total,
                 total_size: 0,
                 channel_id,
                 started: now,
             },
         );
     }
-    let entry = peer.fragments.get_mut(&fragment_id).unwrap();
-    if part >= entry.parts.len() || entry.parts[part].is_some() || channel_id != entry.channel_id {
+    let entry = peer.fragments.get_mut(&fragment_id)?;
+    if part >= entry.total || entry.parts.contains_key(&part) || channel_id != entry.channel_id {
         return None;
     }
     let part_size = packet.len() - CHANNELED_HEADER_SIZE - FRAGMENT_HEADER_SIZE;
@@ -1185,14 +1195,13 @@ fn add_reliable_packet(
         return None;
     }
     entry.total_size += part_size;
-    entry.parts[part] = Some(packet);
-    entry.received += 1;
-    if entry.received != entry.parts.len() {
+    entry.parts.insert(part, packet);
+    if entry.parts.len() != usize::from(entry.total) {
         return None;
     }
-    let entry = peer.fragments.remove(&fragment_id).unwrap();
+    let entry = peer.fragments.remove(&fragment_id)?;
     let mut data = Vec::with_capacity(entry.total_size);
-    for p in entry.parts.into_iter().flatten() {
+    for p in entry.parts.into_values() {
         data.extend_from_slice(&p.0[CHANNELED_HEADER_SIZE + FRAGMENT_HEADER_SIZE..]);
     }
     Some((channel_id / 4, data))
@@ -1247,5 +1256,97 @@ mod merged_tests {
             assert_eq!(packet.connection_number(), number);
             assert!(out.is_empty());
         }
+    }
+}
+
+#[cfg(test)]
+mod fragment_tests {
+    use super::*;
+
+    fn fragment(id: u16, part: u16, total: u16, payload: &[u8]) -> Packet {
+        let mut packet = Packet::new(Property::Channeled, FRAGMENT_HEADER_SIZE + payload.len());
+        packet.set_fragment(id, part, total);
+        packet.0[CHANNELED_HEADER_SIZE + FRAGMENT_HEADER_SIZE..].copy_from_slice(payload);
+        packet
+    }
+
+    fn peer() -> Peer {
+        Peer::new(
+            0,
+            "127.0.0.1:7777".parse().unwrap(),
+            ConnectionState::Connected,
+            1,
+        )
+    }
+
+    #[test]
+    fn first_fragment_does_not_allocate_every_declared_slot() {
+        let mut peer = peer();
+        let mut dropped = 0;
+        let packet = fragment(1, 0, u16::MAX, b"x");
+        assert!(
+            add_reliable_packet(
+                &mut peer,
+                packet,
+                1,
+                u16::MAX,
+                &Limits::default(),
+                Instant::now(),
+                &mut dropped
+            )
+            .is_none()
+        );
+        assert_eq!(
+            peer.fragments[&1].parts.len(),
+            1,
+            "store only received fragments"
+        );
+        assert_eq!(dropped, 0);
+    }
+
+    #[test]
+    fn fragments_reassemble_in_order_and_ignore_duplicates() {
+        let mut peer = peer();
+        let mut dropped = 0;
+        let now = Instant::now();
+        let mut add = |part: u16, payload: &[u8]| {
+            add_reliable_packet(
+                &mut peer,
+                fragment(1, part, 3, payload),
+                1,
+                u16::MAX,
+                &Limits::default(),
+                now,
+                &mut dropped,
+            )
+        };
+        assert!(add(2, b"c").is_none());
+        assert!(add(2, b"duplicate").is_none());
+        assert!(add(0, b"a").is_none());
+        assert_eq!(add(1, b"b"), Some((0, b"abc".to_vec())));
+        assert!(peer.fragments.is_empty());
+        assert_eq!(dropped, 0);
+    }
+
+    #[test]
+    fn invalid_first_fragment_does_not_retain_an_assembly() {
+        let mut peer = peer();
+        let mut dropped = 0;
+        let now = Instant::now();
+        for packet in [fragment(1, 0, 0, b"x"), fragment(2, 2, 2, b"x")] {
+            assert!(
+                add_reliable_packet(
+                    &mut peer,
+                    packet,
+                    1,
+                    u16::MAX,
+                    &Limits::default(),
+                    now,
+                    &mut dropped
+                )
+                .is_none()
+            );
+        }
+        assert!(peer.fragments.is_empty());
     }
 }

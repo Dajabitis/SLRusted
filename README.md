@@ -8,6 +8,35 @@ See the [implementation status and remaining work](STATUS.md) for the current fe
 
 Target game version: **14.2.9** (Unity 6000.0.43f1).
 
+Verification tools, local coverage generation and their limitations are documented in
+[verification infrastructure](docs/verification-infrastructure.md). The coverage scanner
+reports static evidence; it does not establish complete or client-verified behaviour.
+The oracle comparator checks fields strictly by default; exclusions and floating-point
+tolerances must be chosen explicitly for comparable local reference captures.
+Stable-Rust decoder properties use a reproducible seed and support local schema-aware runs;
+see [fuzz results and limitations](docs/fuzz-results.md).
+Fragmented LiteNetLib messages also have seeded two-peer loss and reordering property tests.
+Existing network resource guards and unverified compatibility boundaries are documented in
+[resource limits](docs/resource-limits.md).
+Protocol replay supports seeded simulated delay, loss and jitter for local test messages;
+its recorder saves only sanitized control messages. See [protocol replay](docs/protocol-replay.md).
+The offline `sl-bot` scenarios include multi-client joins and checks for duplicate active
+network IDs; a bot is not a substitute for the official graphical client.
+One two-client scenario checks the recipient of an inventory TargetRPC in a bounded window.
+Scenario waits continue servicing the other connected bots.
+The explicit `sl-bot load --profile smoke` and `--profile stress` profiles collect optional
+local metrics; details and limits are in [sl-bot scenarios](docs/sl-bot-scenarios.md).
+Isolated version exports and comparisons are described in the
+[version upgrade workflow](docs/version-upgrade-workflow.md).
+The opt-in metrics include current Mirror connections separately from the player count;
+see [observability](docs/observability.md) for supported measurements and gaps.
+Incomplete transport fragment assemblies are sampled when metrics are enabled.
+Reassembly stores received fragment parts without eagerly reserving all declared slots.
+Local release archives use deterministic ZIP metadata; see [release process](docs/release-process.md).
+The local bot load guide records short stress and five-minute runs, with their measurement limits.
+A first [Rust event API](docs/plugin-api.md) supports trusted statically linked handlers for
+Mirror connection events; the server binary does not yet load external plugins.
+
 ## Legal
 
 The game's code and assets are owned by Northwood Studios and are not covered by CC-BY-SA

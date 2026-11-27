@@ -849,6 +849,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 name = "litenet"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "sl-metrics",
  "socket2",
  "thiserror",
@@ -1223,6 +1224,7 @@ version = "0.1.0"
 dependencies = [
  "litenet",
  "mirror-proto",
+ "rand 0.8.8",
  "serde",
  "serde_json",
  "sl-bot",
@@ -1746,6 +1748,7 @@ dependencies = [
  "litenet",
  "mirror-proto",
  "sl-metrics",
+ "sl-plugin-api",
 ]
 
 [[package]]

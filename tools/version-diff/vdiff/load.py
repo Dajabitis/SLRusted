@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ class Export:
     roles: list | None = None
     mapgen: dict | None = None
     colliders: dict | None = None
+    locker_anim: dict | None = None
     manifest: dict | None = None
     warnings: list[str] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
@@ -54,6 +56,7 @@ def load_export(root: Path, label: str) -> Export:
         ("roles", "world/roles.json", list),
         ("mapgen", "world/mapgen.json", dict),
         ("colliders", "world/colliders.json", dict),
+        ("locker_anim", "world/locker_anim.json", dict),
         ("manifest", "world/world_manifest.json", dict),
     ):
         v = _load(root / name, e.warnings)
@@ -87,13 +90,17 @@ def hierarchy(schema: dict, name: str) -> list[dict]:
     return chain
 
 
-def room_key_index(mapgen: dict) -> dict[str, tuple[str, dict]]:
-    """Rooms keyed by prefab name (path-id keys are extraction-run specific)."""
-    out: dict[str, tuple[str, dict]] = {}
-    for key, room in (mapgen.get("rooms") or {}).items():
+def room_key_index(mapgen: dict) -> dict[tuple[str, str], tuple[str, dict]]:
+    """Match unique prefab names; retain every path when names are ambiguous."""
+    out: dict[tuple[str, str], tuple[str, dict]] = {}
+    rooms = mapgen.get("rooms") or {}
+    names = Counter(room.get("prefab") for room in rooms.values()
+                    if isinstance(room, dict) and room.get("prefab"))
+    for key, room in rooms.items():
         if isinstance(room, dict):
-            name = room.get("prefab") or key
-            out[name] = (key, room)
+            name = room.get("prefab")
+            index = ("prefab", name) if name and names[name] == 1 else ("path", key)
+            out[index] = (key, room)
     return out
 
 

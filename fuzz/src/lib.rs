@@ -2,37 +2,42 @@
 //!
 //! cargo-fuzz/libFuzzer needs a nightly toolchain that is not available on this Windows
 //! environment, so these are portable property-based targets (proptest) plus reproducible
-//! offline corpus cases. Each target feeds arbitrary bytes to a decoder and asserts it never
-//! panics, loops forever, over-allocates, or accepts a malformed message as valid.
+//! offline corpus cases. Property tests exercise the targets with bounded inputs; they cannot
+//! by themselves prove the absence of hangs, excessive allocation, or incorrect acceptance.
 //!
 //! The same functions are exposed as `fuzz_*` so a cargo-fuzz harness can call them directly
 //! when a nightly toolchain is present (see fuzz/README.md).
 
-/// Feeds bytes to a decoder, returning whether it produced a value. The contract: no panic,
-/// no hang, bounded allocation. A `false` return is a clean rejection, not a failure.
+/// Feeds bytes to a decoder. A `false` return is a clean rejection, not a failure.
 pub fn fuzz_mirror_reader(data: &[u8]) -> bool {
-    let mut r = mirror_proto::NetworkReader::new(data);
-    // Exercise every primitive read; each must either succeed or return a ReadError.
-    let _ = r.read_u8();
-    let _ = r.read_i8();
-    let _ = r.read_bool();
-    let _ = r.read_u16();
-    let _ = r.read_i16();
-    let _ = r.read_u32();
-    let _ = r.read_i32();
-    let _ = r.read_u64();
-    let _ = r.read_i64();
-    let _ = r.read_f32();
-    let _ = r.read_f64();
-    let _ = r.read_var_u64();
-    let _ = r.read_var_i64();
-    let _ = r.read_string();
-    let _ = r.read_bytes_and_size();
-    let _ = r.read_array_len();
-    let _ = r.read_vector2();
-    let _ = r.read_vector3();
-    let _ = r.read_quaternion();
-    let _ = r.read_color32();
+    // Each decoder starts at offset zero, so earlier reads cannot consume its input.
+    macro_rules! read {
+        ($($method:ident),+ $(,)?) => {$({
+            let _ = mirror_proto::NetworkReader::new(data).$method();
+        })+};
+    }
+    read!(
+        read_u8,
+        read_i8,
+        read_bool,
+        read_u16,
+        read_i16,
+        read_u32,
+        read_i32,
+        read_u64,
+        read_i64,
+        read_f32,
+        read_f64,
+        read_var_u64,
+        read_var_i64,
+        read_string,
+        read_bytes_and_size,
+        read_array_len,
+        read_vector2,
+        read_vector3,
+        read_quaternion,
+        read_color32
+    );
     true
 }
 
@@ -58,15 +63,35 @@ pub fn fuzz_litenet_packet(data: &[u8]) -> bool {
 
 /// LiteNetLib DataReader (the preauth/connection-request format).
 pub fn fuzz_litenet_data_reader(data: &[u8]) -> bool {
-    let mut r = litenet::DataReader::new(data);
-    let _ = r.get_u8();
-    let _ = r.get_bool();
-    let _ = r.get_u16();
-    let _ = r.get_i32();
-    let _ = r.get_i64();
-    let _ = r.get_string();
-    let _ = r.get_bytes_with_length();
+    macro_rules! read {
+        ($($method:ident),+ $(,)?) => {$({
+            let _ = litenet::DataReader::new(data).$method();
+        })+};
+    }
+    read!(
+        get_u8,
+        get_bool,
+        get_u16,
+        get_i32,
+        get_i64,
+        get_string,
+        get_bytes_with_length
+    );
     true
+}
+
+/// Feed a bounded sequence into one host so later datagrams see earlier state.
+pub fn fuzz_litenet_host_sequence(packets: &[Vec<u8>]) {
+    let mut host = litenet::Host::new(litenet::Config::default());
+    let addr = "127.0.0.1:9999".parse().expect("constant loopback address");
+    let start = std::time::Instant::now();
+    for (index, packet) in packets.iter().enumerate() {
+        let now = start + std::time::Duration::from_millis(index as u64);
+        host.receive(addr, packet, now);
+        host.update(now);
+        while host.poll_event().is_some() {}
+        while host.poll_transmit().is_some() {}
+    }
 }
 
 /// Feeds a datagram to a sans-IO LiteNetLib host; it must not panic or hang.

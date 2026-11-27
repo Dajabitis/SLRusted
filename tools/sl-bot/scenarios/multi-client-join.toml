@@ -1,0 +1,100 @@
+# The existing bots remain connected and are polled while later bots join.
+name = "multi-client-join"
+seed = 12345
+timeout = 300
+
+[server]
+slots = 12
+
+[[steps]]
+do = "join"
+bot = 0
+
+[[steps]]
+do = "assert"
+bot = 0
+check = "all_connected_unique"
+value = 1
+
+[[steps]]
+do = "join"
+bot = 1
+
+[[steps]]
+do = "assert"
+bot = 1
+check = "all_connected_unique"
+value = 2
+
+[[steps]]
+do = "join"
+bot = 2
+
+[[steps]]
+do = "join"
+bot = 3
+
+[[steps]]
+do = "join"
+bot = 4
+
+[[steps]]
+do = "assert"
+bot = 4
+check = "all_connected_unique"
+value = 5
+
+[[steps]]
+do = "join"
+bot = 5
+
+[[steps]]
+do = "join"
+bot = 6
+
+[[steps]]
+do = "join"
+bot = 7
+
+[[steps]]
+do = "join"
+bot = 8
+
+[[steps]]
+do = "join"
+bot = 9
+
+[[steps]]
+do = "sleep"
+seconds = 1
+
+[[steps]]
+do = "assert"
+bot = 0
+check = "all_connected_unique"
+value = 10
+
+[[steps]]
+do = "assert"
+bot = 1
+check = "connected"
+
+[[steps]]
+do = "assert"
+bot = 4
+check = "connected"
+
+[[steps]]
+do = "assert"
+bot = 9
+check = "connected"
+
+[[steps]]
+do = "assert"
+bot = 0
+check = "no_duplicate_spawns_all"
+
+[[steps]]
+do = "assert"
+bot = 9
+check = "no_duplicate_spawns"

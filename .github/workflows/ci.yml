@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, "feat/**"]
+    branches: [main, "feat/**", "fix/**", "integration/**"]
   pull_request:
 
 env:
@@ -21,6 +21,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: |
           rustup show
@@ -37,27 +41,94 @@ jobs:
           key: ${{ matrix.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Format check
+        id: fmt
         run: cargo fmt --all --check
 
       - name: Clippy (no warnings)
+        id: clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Build release
+        id: build
         run: cargo build --release -p slrusted
 
+      - name: Fuzz smoke (seeded decoder properties)
+        id: fuzz
+        env:
+          PROPTEST_CASES: 256
+        run: cargo test -p sl-fuzz --test proptest_decoders
+
+      - name: Transport fuzz smoke (fragmented sessions)
+        id: fuzz_transport
+        env:
+          PROPTEST_CASES: 64
+        run: cargo test -p litenet --test loopback fragmented_messages_survive_loss_reorder_and_duplicates -- --exact
+
+      - name: Bot smoke (data-free unit tests)
+        id: bot
+        run: cargo test -p sl-bot --lib
+
       - name: Test (asset-dependent tests skip without data/)
+        id: tests
         run: cargo test --workspace --no-fail-fast
+
+      - name: Protocol audit tests (synthetic fixtures)
+        id: audit_tests
+        run: python -I tools/protocol-audit/tests/test_audit.py
+
+      - name: Version comparison tests (synthetic fixtures)
+        id: diff_tests
+        run: python -I tools/version-diff/tests/test_diff.py
+
+      - name: Tool CLI tests (synthetic fixtures)
+        id: cli_tests
+        run: python -I tools/version-diff/tests/test_cli.py
+
+      - name: Release packaging tests (synthetic files)
+        id: release_tests
+        run: python -I tools/release/tests/test_package.py
+
+      - name: Generate synthetic coverage
+        id: coverage_scan
+        run: python -I tools/protocol-audit/audit.py scan --data tools/version-diff/tests/fixtures/old --workspace . --verified target/ci/no-client-verification.json --out target/ci/coverage.json
+
+      - name: Render synthetic coverage
+        id: coverage_report
+        run: python -I tools/protocol-audit/audit.py report --coverage target/ci/coverage.json --markdown target/ci/coverage.md
+
+      - name: Check synthetic coverage
+        id: coverage_gate
+        run: python -I tools/protocol-audit/audit.py check --coverage target/ci/coverage.json
+
+      - name: Record check results
+        if: always()
+        env:
+          FMT: ${{ steps.fmt.outcome }}
+          CLIPPY: ${{ steps.clippy.outcome }}
+          BUILD: ${{ steps.build.outcome }}
+          FUZZ: ${{ steps.fuzz.outcome }}
+          FUZZ_TRANSPORT: ${{ steps.fuzz_transport.outcome }}
+          BOT: ${{ steps.bot.outcome }}
+          TESTS: ${{ steps.tests.outcome }}
+          AUDIT_TESTS: ${{ steps.audit_tests.outcome }}
+          DIFF_TESTS: ${{ steps.diff_tests.outcome }}
+          CLI_TESTS: ${{ steps.cli_tests.outcome }}
+          RELEASE_TESTS: ${{ steps.release_tests.outcome }}
+          COVERAGE_SCAN: ${{ steps.coverage_scan.outcome }}
+          COVERAGE_REPORT: ${{ steps.coverage_report.outcome }}
+          COVERAGE_GATE: ${{ steps.coverage_gate.outcome }}
+        run: python -I -c "import json,os,pathlib; p=pathlib.Path('target/ci'); p.mkdir(parents=True,exist_ok=True); (p/'checks.json').write_text(json.dumps({k:os.environ.get(k,'') for k in ('FMT','CLIPPY','BUILD','FUZZ','FUZZ_TRANSPORT','BOT','TESTS','AUDIT_TESTS','DIFF_TESTS','CLI_TESTS','RELEASE_TESTS','COVERAGE_SCAN','COVERAGE_REPORT','COVERAGE_GATE')},indent=2),encoding='utf-8')"
 
       - name: Record toolchain version
         if: always()
-        run: rustc --version > toolchain-${{ matrix.os }}.txt
+        run: rustc --version > target/ci/toolchain.txt
 
       - name: Upload test artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: results-${{ matrix.os }}
-          path: toolchain-${{ matrix.os }}.txt
+          path: target/ci/
 
   # The closed Northwood assets are never downloaded or committed. This job documents how to
   # run the asset-dependent suites locally; it does not pretend to run them in CI.

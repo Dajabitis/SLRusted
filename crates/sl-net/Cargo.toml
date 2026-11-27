@@ -10,3 +10,4 @@ publish.workspace = true
 litenet = { path = "../litenet" }
 mirror-proto = { path = "../mirror-proto" }
 sl-metrics = { path = "../sl-metrics" }
+sl-plugin-api = { path = "../sl-plugin-api" }

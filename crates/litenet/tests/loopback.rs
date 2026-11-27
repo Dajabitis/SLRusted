@@ -5,6 +5,8 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use litenet::{Config, ConnectionState, DeliveryMethod, DisconnectReason, Event, Host, PeerId};
+use proptest::prelude::*;
+use proptest::test_runner::{Config as ProptestConfig, RngSeed};
 
 /// Tiny deterministic PRNG (xorshift) for the network simulation.
 struct Rng(u64);
@@ -142,6 +144,66 @@ fn message(i: u32, len: usize) -> Vec<u8> {
     let mut m = i.to_le_bytes().to_vec();
     m.extend((0..len).map(|k| (k as u32 ^ i) as u8));
     m
+}
+
+fn fragmented_property_config() -> ProptestConfig {
+    let mut config = ProptestConfig::default();
+    if std::env::var_os("PROPTEST_CASES").is_none() {
+        config.cases = 64;
+    }
+    if std::env::var_os("PROPTEST_RNG_SEED").is_none() {
+        config.rng_seed = RngSeed::Fixed(0x534c_4652_4147_4d54);
+    }
+    config
+}
+
+proptest! {
+    #![proptest_config(fragmented_property_config())]
+
+    #[test]
+    fn fragmented_messages_survive_loss_reorder_and_duplicates(
+        seed in 1u64..=u64::MAX,
+        loss in 0u64..=25,
+        channel in 0u8..Config::default().channels,
+        ordered in any::<bool>(),
+        client_to_server in any::<bool>(),
+        payload in proptest::collection::vec(any::<u8>(), (litenet::packet::MTU + 1)..(32 * 1024 + 1)),
+    ) {
+        // Establish a real transport peer before impairing the simulated wire.
+        let mut net = Net::new(0, seed);
+        let peer = net.connect(b"accept");
+        net.run(1000);
+        prop_assert_eq!(net.client.peer_state(peer), Some(ConnectionState::Connected));
+        let server_peer = net.server_events.iter().find_map(|event| match event {
+            Event::Connected { peer, .. } => Some(*peer),
+            _ => None,
+        }).expect("server accepted connection");
+        let delivery = if ordered { DeliveryMethod::ReliableOrdered } else { DeliveryMethod::ReliableUnordered };
+        let mut second = payload.clone();
+        second.push(1);
+        let mut first = payload;
+        first.push(0);
+        if client_to_server {
+            net.client.send(peer, channel, delivery, &first).unwrap();
+            net.client.send(peer, channel, delivery, &second).unwrap();
+        } else {
+            net.server.send(server_peer, channel, delivery, &first).unwrap();
+            net.server.send(server_peer, channel, delivery, &second).unwrap();
+        }
+        net.loss = loss;
+        net.run(4000);
+        // A recovery window makes the result deterministic even after losses near the end.
+        net.loss = 0;
+        net.run(3000);
+        let events = if client_to_server { &net.server_events } else { &net.client_events };
+        let mut got = received(events, channel, delivery);
+        let mut expected = vec![first, second];
+        if !ordered {
+            got.sort();
+            expected.sort();
+        }
+        prop_assert!(got == expected, "seed {seed}, loss {loss}%, channel {channel}, ordered {ordered}, client_to_server {client_to_server}");
+    }
 }
 
 #[test]

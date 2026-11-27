@@ -17,7 +17,7 @@ fn data() -> Option<std::path::PathBuf> {
         eprintln!("skipped: extracted data missing");
         return None;
     }
-    let binary = root.join("target/release/slrusted.exe");
+    let binary = sl_bot::server::default_binary();
     if !binary.exists() {
         eprintln!("skipped: build the server first (cargo build --release -p slrusted)");
         return None;
@@ -38,14 +38,25 @@ fn load(data: &Path, clients: usize, seconds: f64, churn: bool) -> (usize, usize
     let mut bots: Vec<Bot> = Vec::new();
     let mut failures = 0;
     for i in 0..clients {
-        match Bot::connect(
+        match Bot::connect_with(
             server.addr,
             schema.clone(),
             templates.clone(),
             Duration::from_secs(20),
+            || {
+                for bot in &mut bots {
+                    bot.poll()?;
+                }
+                Ok(())
+            },
         )
         .and_then(|mut b| {
-            b.wait_joined(Duration::from_secs(30))?;
+            b.wait_joined_with(Duration::from_secs(30), || {
+                for bot in &mut bots {
+                    bot.poll()?;
+                }
+                Ok(())
+            })?;
             let _ = b.set_nick(&format!("LoadBot{i}"));
             Ok(b)
         }) {
@@ -72,11 +83,17 @@ fn load(data: &Path, clients: usize, seconds: f64, churn: bool) -> (usize, usize
             churn_at = Instant::now() + Duration::from_secs(4);
             let mut old = bots.pop().unwrap();
             old.disconnect();
-            if let Ok(mut b) = Bot::connect(
+            if let Ok(mut b) = Bot::connect_with(
                 server.addr,
                 schema.clone(),
                 templates.clone(),
                 Duration::from_secs(15),
+                || {
+                    for bot in &mut bots {
+                        bot.poll()?;
+                    }
+                    Ok(())
+                },
             ) {
                 let until = (Instant::now() + Duration::from_secs(15)).min(deadline);
                 let mut joined = false;

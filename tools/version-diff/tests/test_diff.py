@@ -6,6 +6,7 @@ Run: python -I tools/version-diff/tests/test_diff.py
 from __future__ import annotations
 
 import json
+import copy
 import sys
 import tempfile
 import unittest
@@ -19,10 +20,12 @@ sys.path.insert(0, str(HERE.parent.parent / "protocol-audit" / "tests"))
 import synthetic as syn  # noqa: E402
 from vdiff.engine import (  # noqa: E402
     diff_behaviours,
+    diff_colliders,
     diff_enums,
     diff_exports,
     diff_identities,
     diff_items,
+    diff_mapgen,
     diff_messages,
     diff_remote_calls,
     diff_roles,
@@ -71,6 +74,95 @@ class DiffTests(unittest.TestCase):
         rows = [c for c in changes if c.area == "syncvars"]
         self.assertTrue(rows)
         self.assertTrue(all(c.severity == "BREAKING" for c in rows))
+
+    def test_syncvar_type_change_is_breaking(self):
+        old = syn.make_schema()
+        new = copy.deepcopy(old)
+        new["behaviours"][2]["sync_vars"][0]["type"] = "System.UInt64"
+        changes = diff_behaviours(old, new)
+        self.assertTrue(any(c.area == "syncvars" and c.severity == "BREAKING" for c in changes))
+
+    def test_reader_and_message_writer_changes_are_detected(self):
+        old = syn.make_schema()
+        old["readers"] = {"Synthetic.Custom": "Synthetic.Reader::ReadA"}
+        new = copy.deepcopy(old)
+        new["readers"]["Synthetic.Custom"] = "Synthetic.Reader::ReadB"
+        new["messages"][0]["writer"] = "Synthetic.Writer::WriteB"
+        self.assertTrue(any(c.area == "serializers" and c.severity == "BREAKING" for c in diff_serializers(old, new)))
+        self.assertTrue(any(c.name == old["messages"][0]["name"] and c.severity == "BREAKING" for c in diff_messages(old, new)))
+
+    def test_collider_radius_and_mesh_binding_are_compared(self):
+        old = syn.make_colliders()
+        old["prefabs"]["room:synthetic.assets:1001"][0].update({"shape": "sphere", "radius": 1.0, "mesh": 2})
+        new = copy.deepcopy(old)
+        new["prefabs"]["room:synthetic.assets:1001"][0]["radius"] = 1.5
+        self.assertTrue(any(c.area == "colliders" and c.kind == "changed" for c in diff_colliders(old, new)))
+        new = copy.deepcopy(old)
+        new["prefabs"]["room:synthetic.assets:1001"][0]["mesh"] = 3
+        self.assertTrue(any(c.area == "colliders" and c.kind == "changed" for c in diff_colliders(old, new)))
+
+    def test_door_and_firearm_animations_are_reported(self):
+        old = syn.make_identities()
+        old["prefabs"][0]["behaviours"][0]["door"] = {"animation": {"open_time": 1.0}}
+        new = copy.deepcopy(old)
+        new["prefabs"][0]["behaviours"][0]["door"]["animation"]["open_time"] = 2.0
+        self.assertTrue(any(c.area == "animations" for c in diff_identities(old, new)))
+        old_items = syn.make_items()
+        old_items["items"][0]["firearm"] = {"animator": {"layers": []}, "events": []}
+        new_items = copy.deepcopy(old_items)
+        new_items["items"][0]["firearm"]["events"].append({"time": 0.25, "function": "Synthetic"})
+        self.assertTrue(any(c.area == "animations" for c in diff_items(old_items, new_items)))
+
+    def test_prefab_sync_configuration_and_enum_storage_are_checked(self):
+        old = syn.make_identities()
+        old["prefabs"][0]["behaviours"][0]["sync_direction"] = 0
+        new = copy.deepcopy(old)
+        new["prefabs"][0]["behaviours"][0]["sync_direction"] = 1
+        self.assertTrue(any(c.area == "prefabs" and c.severity == "BREAKING" for c in diff_identities(old, new)))
+        old_schema = syn.make_schema()
+        new_schema = copy.deepcopy(old_schema)
+        new_schema["enums"][0]["underlying"] = "System.Int64"
+        self.assertTrue(any(c.area == "enums" and c.severity == "BREAKING" for c in diff_enums(old_schema, new_schema)))
+
+    def test_locker_animation_data_is_loaded_and_compared(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old_dir, new_dir = Path(tmp) / "old", Path(tmp) / "new"
+            syn.write_export(old_dir)
+            syn.write_export(new_dir)
+            old = {"prefabs": [{"file": "synthetic", "object": "Locker", "chambers": [{"duration": 1.0}]}], "conflicts": []}
+            new = copy.deepcopy(old)
+            new["prefabs"][0]["chambers"][0]["duration"] = 2.0
+            for path, data in ((old_dir, old), (new_dir, new)):
+                (path / "world" / "locker_anim.json").write_text(json.dumps(data), encoding="utf-8")
+            changes = diff_exports(load_export(old_dir, "old"), load_export(new_dir, "new"))
+            self.assertTrue(any(c.area == "animations" for c in changes))
+
+    def test_room_collider_keys_follow_prefab_names(self):
+        old_map, new_map = syn.make_mapgen(), syn.make_mapgen()
+        new_map["rooms"]["synthetic.assets:2002"] = new_map["rooms"].pop("synthetic.assets:1001")
+        old, new = syn.make_colliders(), syn.make_colliders()
+        new["prefabs"]["room:synthetic.assets:2002"] = new["prefabs"].pop("room:synthetic.assets:1001")
+        self.assertEqual(diff_colliders(old, new, old_map, new_map), [])
+
+    def test_duplicate_room_names_do_not_hide_changes(self):
+        old = syn.make_mapgen()
+        room = next(iter(old["rooms"].values()))
+        old["rooms"]["synthetic.assets:1002"] = copy.deepcopy(room)
+        new = copy.deepcopy(old)
+        new["rooms"]["synthetic.assets:1001"]["shape"] = "changed"
+        self.assertTrue(any(c.area == "mapgen" for c in diff_mapgen(old, new)))
+
+    def test_changed_and_reordered_meshes_with_array_geometry(self):
+        old = syn.make_colliders()
+        old["meshes"] = [
+            {"vertices": [[0.0, 0.0, 0.0]], "indices": [0]},
+            {"vertices": [[1.0, 0.0, 0.0]], "indices": [0]},
+        ]
+        new = copy.deepcopy(old)
+        new["meshes"].reverse()
+        self.assertTrue(any(c.name == "meshes" and c.kind == "reordered" for c in diff_colliders(old, new)))
+        new["meshes"][0]["vertices"][0][0] = 2.0
+        self.assertTrue(any(c.name == "meshes" and c.kind == "changed" for c in diff_colliders(old, new)))
 
     def test_enum_numeric_value_breaking(self):
         changes = diff_enums(syn.make_schema(), syn.mutated("enum_value"))
@@ -146,8 +238,10 @@ class DiffTests(unittest.TestCase):
             new_mapgen = syn.make_mapgen()
             room = new_mapgen["rooms"].pop("synthetic.assets:1001")
             new_mapgen["rooms"]["synthetic.assets:2002"] = room
+            new_colliders = syn.make_colliders()
+            new_colliders["prefabs"]["room:synthetic.assets:2002"] = new_colliders["prefabs"].pop("room:synthetic.assets:1001")
             syn.write_export(old_dir)
-            syn.write_export(new_dir, mapgen=new_mapgen)
+            syn.write_export(new_dir, mapgen=new_mapgen, colliders=new_colliders)
             old, new = load_export(old_dir, "old"), load_export(new_dir, "new")
             changes = diff_exports(old, new)
             significant = [c for c in changes if c.severity != "NOISE"]

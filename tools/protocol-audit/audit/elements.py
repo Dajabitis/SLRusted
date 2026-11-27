@@ -1,8 +1,8 @@
 """Builds the coverage elements from the extracted data plus the Rust index.
 
 Every element carries its original name, category, id/hash, serialization format and a source
-reference. Rust evidence is matched conservatively (see rustscan); what cannot be matched stays
-UNKNOWN or NOT_IMPLEMENTED, never IMPLEMENTED.
+reference. Rust evidence is matched heuristically (see rustscan), so both false positives and
+missed implementations are possible.
 """
 
 from __future__ import annotations
@@ -217,18 +217,8 @@ class Builder:
             )
             ev, refs, tests, mapped = self._message_evidence(name)
             e.evidence, e.rust_refs, e.tests = ev, refs, tests
-            if name.startswith("Mirror."):
-                # mirror-proto implements Mirror's own messages natively (messages.rs names).
-                if rs.literal_occurrences(self.idx, f'"{name}"', tests=False):
-                    e.evidence.serializer = True
-                    e.evidence.handler = True
-                    e.evidence.logic = True
-                    e.rust_refs.append(_ref("crates/mirror-proto/src/messages.rs", 100, "Message::encode/decode"))
-                    e.tests.extend(rs.wire_test_hits(self.idx, ["mirror_vectors"]))
-                    e.evidence.wire_test = True
-                    mapped = True
             if not mapped:
-                e.notes.append("registered to keep clients connected; payload not processed")
+                e.notes.append("no recognized Rust reference; indirect implementations may be missed")
             self._finalize(e, mapped)
 
     def remote_calls(self) -> None:
@@ -691,10 +681,10 @@ class Builder:
             self._finalize(e, mapped)
 
     def item_types(self) -> None:
-        self._named_values("ItemType", "item_type", [("inventory.rs", "item"), ("inventory.rs", "category")])
+        self._named_values("ItemType", "item_type", [("inventory.rs", "item")])
 
     def role_types(self) -> None:
-        self._named_values("RoleTypeId", "role_type", [("roles.rs", "role"), ("roles.rs", "team")])
+        self._named_values("RoleTypeId", "role_type", [("roles.rs", "role")])
 
     def status_effects(self) -> None:
         schema = self.data.schema
@@ -733,7 +723,7 @@ class Builder:
             mapped = variant is not None
             if variant:
                 ev.serializer = True  # intensity SyncList entry via the effects module
-                ev.logic = True
+                e.limitations.append("effect enum mapping does not establish gameplay behavior")
                 refs.append(_ref("crates/sl-game/src/effects.rs", 20, f"Effect::{variant}"))
                 tests.extend(rs.wire_test_hits(idx, [name, short]))
                 ev.unit_test = bool(rs.unit_test_hits(idx, variant))

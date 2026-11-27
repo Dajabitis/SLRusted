@@ -12,9 +12,9 @@ is the entry point; the per-tool guides are:
 | Tool | Path | Purpose |
 |---|---|---|
 | sl-bot | `tools/sl-bot` | Protocol-level test client + TOML scenario runner + bounded load driver |
-| protocol-replay | `tools/protocol-replay` | Replay recorded/synthetic messages, classify exact/semantic/nondeterministic/violation |
+| protocol-replay | `tools/protocol-replay` | Replay synthetic/sanitized messages with seeded application-level loss and jitter |
 | oracle-plugin (extended) | `tools/oracle-plugin` | `SLORACLE_EXTENDED=1` captures spawnpoints, rooms, doors, raycasts, role stats |
-| oracle-normalize | `tools/oracle-normalize` | Normalize oracle dumps so comparisons ignore nondeterministic fields |
+| oracle-normalize | `tools/oracle-normalize` | Strict local JSON comparison with explicit field exclusions and float tolerance |
 | fuzz | `fuzz` | Property-based decoder fuzzing + offline corpus (proptest; cargo-fuzz when nightly exists) |
 
 ## Legal and safety boundaries
@@ -66,8 +66,9 @@ cargo test --workspace --no-fail-fast
 ## Reports
 
 Scenario and load runs write structured JSON to `--report DIR` (default: none). A failing
-scenario includes the failing step, the executed step sequence (minimal reproducer), the bot's
-last network events and the server log tail. Reports are local artifacts under `target/`.
+scenario includes the failing step, action sequence and recent event kinds. Parameters, event
+contents and logs are excluded because they can contain sensitive values. Reports are local
+artifacts under `target/`; use synthetic names and consult the original scenario for parameters.
 
 ## Findings handed to other agents
 

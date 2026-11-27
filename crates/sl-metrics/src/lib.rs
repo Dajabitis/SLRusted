@@ -226,6 +226,8 @@ pub struct Metrics {
     pub batches_out: Counter,
     pub messages_in: Counter,
     pub messages_out: Counter,
+    /// Message events delivered from Mirror to its consumer, not completed gameplay handlers.
+    pub message_events_delivered: Counter,
     pub malformed_disconnects: Counter,
     pub fragments_dropped: Counter,
     pub fragment_timeouts: Counter,
@@ -240,6 +242,8 @@ pub struct Metrics {
     pub rate_limited: Counter,
     // Gauges, refreshed by the owner.
     pub players: Gauge,
+    /// Current Mirror connections, excluding the local server host.
+    pub active_connections: Gauge,
     pub net_objects: Gauge,
     pub physics_bodies: Gauge,
     pub send_queue_datagrams: Gauge,
@@ -262,6 +266,7 @@ impl Default for Metrics {
             batches_out: Counter::default(),
             messages_in: Counter::default(),
             messages_out: Counter::default(),
+            message_events_delivered: Counter::default(),
             malformed_disconnects: Counter::default(),
             fragments_dropped: Counter::default(),
             fragment_timeouts: Counter::default(),
@@ -275,6 +280,7 @@ impl Default for Metrics {
             round_restarts: Counter::default(),
             rate_limited: Counter::default(),
             players: Gauge::default(),
+            active_connections: Gauge::default(),
             net_objects: Gauge::default(),
             physics_bodies: Gauge::default(),
             send_queue_datagrams: Gauge::default(),

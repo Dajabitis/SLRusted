@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, asdict
 from typing import Any
+import json
 
 SEVERITIES = ("BREAKING", "BEHAVIOR", "INFO", "NOISE")
 
@@ -97,6 +98,10 @@ IMPACT = {
         ["crates/sl-physics", "crates/sl-game/src/collision.rs"],
         ["cargo test -p sl-physics", "cargo test -p sl-game --test collision --test door_physics"],
     ),
+    "animations": (
+        ["crates/sl-game/src/firearms", "crates/sl-game/src/doors.rs", "crates/sl-game/src/lockers.rs"],
+        ["cargo test -p sl-game"],
+    ),
     "balance": (
         ["crates/sl-game (the affected mechanic)"],
         ["cargo test -p sl-game"],
@@ -150,6 +155,9 @@ def diff_messages(old: dict, new: dict) -> list[Change]:
         if os_ != ns_:
             out.append(_mk("changed", "messages", name, os_, ns_, "BREAKING",
                            "serialization steps changed"))
+        if o.get("writer") != n.get("writer"):
+            out.append(_mk("changed", "messages", name, o.get("writer"), n.get("writer"), "BREAKING",
+                           "message writer changed"))
     return out
 
 
@@ -214,9 +222,9 @@ def diff_behaviours(old: dict, new: dict) -> list[Change]:
             out.append(_mk("changed", "behaviours", name, o.get("overrides_on_serialize"),
                            n.get("overrides_on_serialize"), "BREAKING", "custom OnSerialize appeared/disappeared"))
         # SyncVar layout through the whole hierarchy (order matters, not just membership)
-        def layout(schema: dict) -> list[tuple[str, str, int]]:
+        def layout(schema: dict) -> list[tuple[str, str, int, str | None]]:
             return [
-                (cls["name"], sv["name"], sv.get("dirty_bit", 0))
+                (cls["name"], sv["name"], sv.get("dirty_bit", 0), sv.get("type"))
                 for cls in hierarchy(schema, name)
                 for sv in cls.get("sync_vars", [])
             ]
@@ -224,15 +232,20 @@ def diff_behaviours(old: dict, new: dict) -> list[Change]:
         ol, nl = layout(old), layout(new)
         if ol != nl:
             # only report on the owning behaviour to avoid duplicate rows per subclass
-            own_o = [(sv["name"], sv.get("dirty_bit")) for sv in o.get("sync_vars", [])]
-            own_n = [(sv["name"], sv.get("dirty_bit")) for sv in n.get("sync_vars", [])]
+            own_o = [(sv["name"], sv.get("dirty_bit"), sv.get("type")) for sv in o.get("sync_vars", [])]
+            own_n = [(sv["name"], sv.get("dirty_bit"), sv.get("type")) for sv in n.get("sync_vars", [])]
             if own_o != own_n:
                 out.append(_mk("changed", "syncvars", name, own_o, own_n, "BREAKING",
-                               "SyncVar set/order/dirty bits changed"))
-            elif [(a, b) for a, b, _ in ol] != [(a, b) for a, b, _ in nl]:
+                               "SyncVar set/order/type/dirty bits changed"))
+            elif [(a, b) for a, b, _, _ in ol] != [(a, b) for a, b, _, _ in nl]:
                 out.append(_mk("reordered", "syncvars", name,
-                               [f"{a}.{b}" for a, b, _ in ol], [f"{a}.{b}" for a, b, _ in nl],
+                               [f"{a}.{b}" for a, b, _, _ in ol], [f"{a}.{b}" for a, b, _, _ in nl],
                                "BREAKING", "inherited SyncVar order changed"))
+        old_hooks = [(sv["name"], sv.get("hook")) for sv in o.get("sync_vars", [])]
+        new_hooks = [(sv["name"], sv.get("hook")) for sv in n.get("sync_vars", [])]
+        if old_hooks != new_hooks and [x[0] for x in old_hooks] == [x[0] for x in new_hooks]:
+            out.append(_mk("changed", "syncvars", name + " hooks", old_hooks, new_hooks, "BEHAVIOR",
+                           "SyncVar hook changed"))
         o_so = [(s["name"], s.get("type")) for s in o.get("sync_objects", [])]
         n_so = [(s["name"], s.get("type")) for s in n.get("sync_objects", [])]
         if o_so != n_so:
@@ -262,6 +275,14 @@ def diff_serializers(old: dict, new: dict) -> list[Change]:
                        "generated writer removed"))
     for ty in sorted(set(ng) - set(og)):
         out.append(_mk("added", "serializers", ty, None, "generated", "INFO"))
+    old_readers, new_readers = old.get("readers", {}), new.get("readers", {})
+    for ty in sorted(set(old_readers) - set(new_readers)):
+        out.append(_mk("removed", "serializers", ty + " reader", old_readers[ty], None, "BREAKING", "reader removed"))
+    for ty in sorted(set(new_readers) - set(old_readers)):
+        out.append(_mk("added", "serializers", ty + " reader", None, new_readers[ty], "INFO", "new reader"))
+    for ty in sorted(set(old_readers) & set(new_readers)):
+        if old_readers[ty] != new_readers[ty]:
+            out.append(_mk("changed", "serializers", ty + " reader", old_readers[ty], new_readers[ty], "BREAKING", "reader changed"))
     return out
 
 
@@ -274,6 +295,8 @@ def diff_enums(old: dict, new: dict) -> list[Change]:
     for name in sorted(set(ne) - set(oe)):
         out.append(_mk("added", "enums", name, None, None, "INFO"))
     for name in sorted(set(oe) & set(ne)):
+        if oe[name].get("underlying") != ne[name].get("underlying"):
+            out.append(_mk("changed", "enums", name + " underlying", oe[name].get("underlying"), ne[name].get("underlying"), "BREAKING", "enum underlying type changed"))
         ov = {v["name"]: v["value"] for v in oe[name].get("values", [])}
         nv = {v["name"]: v["value"] for v in ne[name].get("values", [])}
         for vn in sorted(set(ov) - set(nv)):
@@ -335,10 +358,17 @@ def diff_items(old: dict | None, new: dict | None) -> list[Change]:
             if o.get(f) != n.get(f):
                 out.append(_mk("changed", "balance", f"{label}.{f}", o.get(f), n.get(f), "BEHAVIOR",
                                "item balance field changed"))
-        for f in ("firearm", "throwable", "scp914", "subcomponents", "keycard_details", "tier_flags"):
+        for f in ("throwable", "scp914", "subcomponents", "keycard_details", "tier_flags"):
             if o.get(f) != n.get(f):
                 out.append(_mk("changed", "balance", f"{label}.{f}", "<changed>", "<changed>", "BEHAVIOR",
                                f"{f} settings changed"))
+        old_firearm, new_firearm = o.get("firearm") or {}, n.get("firearm") or {}
+        for f in ("animator", "events", "affected_layers"):
+            if old_firearm.get(f) != new_firearm.get(f):
+                out.append(_mk("changed", "animations", f"{label}.firearm.{f}", "<changed>", "<changed>", "BEHAVIOR", f"firearm {f} changed"))
+        for f in sorted((set(old_firearm) | set(new_firearm)) - {"animator", "events", "affected_layers"}):
+            if old_firearm.get(f) != new_firearm.get(f):
+                out.append(_mk("changed", "balance", f"{label}.firearm.{f}", "<changed>", "<changed>", "BEHAVIOR", "firearm setting changed"))
     return out
 
 
@@ -422,6 +452,17 @@ def diff_identities(old: dict | None, new: dict | None) -> list[Change]:
                         out.append(_mk("changed", "balance", f"{label} {bo.get('script')} initial SyncVars",
                                        "<changed>", "<changed>", "BEHAVIOR",
                                        "serialized initial state changed"))
+                    for field in ("sync_direction", "sync_mode", "sync_interval", "enabled", "settings"):
+                        if bo.get(field) != bn.get(field):
+                            severity = "BREAKING" if field in ("sync_direction", "sync_mode") else "BEHAVIOR"
+                            out.append(_mk("changed", area if severity == "BREAKING" else "balance",
+                                           f"{label} {bo.get('script')} {field}", "<changed>", "<changed>",
+                                           severity, "component synchronization/settings changed"))
+                    for field in ("door", "blast"):
+                        old_setting, new_setting = bo.get(field) or {}, bn.get(field) or {}
+                        if old_setting.get("animation") != new_setting.get("animation"):
+                            out.append(_mk("changed", "animations", f"{label} {bo.get('script')} {field}.animation",
+                                           "<changed>", "<changed>", "BEHAVIOR", "door animation changed"))
             for f in ("local_scale", "local_position", "local_rotation"):
                 if o.get(f) != n.get(f):
                     out.append(_mk("changed", "balance", f"{label}.{f}", o.get(f), n.get(f), "BEHAVIOR",
@@ -446,17 +487,23 @@ def diff_mapgen(old: dict | None, new: dict | None) -> list[Change]:
     from .load import room_key_index
 
     orooms, nrooms = room_key_index(old or {}), room_key_index(new or {})
-    for name in sorted(set(orooms) - set(nrooms)):
+    def label(index: tuple[str, str]) -> str:
+        return index[1] if index[0] == "prefab" else "path:" + index[1]
+
+    for index in sorted(set(orooms) - set(nrooms)):
+        name = label(index)
         out.append(_mk("removed", "mapgen", f"room {name}", None, None, "BREAKING", "room prefab removed"))
-    for name in sorted(set(nrooms) - set(orooms)):
+    for index in sorted(set(nrooms) - set(orooms)):
+        name = label(index)
         out.append(_mk("added", "mapgen", f"room {name}", None, None, "INFO", "new room prefab"))
     metadata = ("name", "shape", "zone", "min_amount", "max_amount", "chance_multiplier",
                 "adjacent_chance_multiplier", "first_chance_multiplier", "special_room", "holiday_variants")
     spawnpoints = ("connector_spawnpoints", "structure_spawnpoints", "item_spawnpoints",
                    "hazard_spawnpoints", "door_nametags", "lockers")
-    for name in sorted(set(orooms) & set(nrooms)):
-        ok, o = orooms[name]
-        nk, n = nrooms[name]
+    for index in sorted(set(orooms) & set(nrooms)):
+        name = label(index)
+        ok, o = orooms[index]
+        nk, n = nrooms[index]
         if ok != nk:
             out.append(_mk("changed", "metadata", f"room {name} path-id key", ok, nk, "NOISE",
                            "extraction-run specific key; matched by prefab name"))
@@ -497,7 +544,8 @@ def _round_floats(v: Any, digits: int = 4) -> Any:
     return v
 
 
-def diff_colliders(old: dict | None, new: dict | None) -> list[Change]:
+def diff_colliders(old: dict | None, new: dict | None, old_mapgen: dict | None = None,
+                   new_mapgen: dict | None = None) -> list[Change]:
     out: list[Change] = []
     o, n = old or {}, new or {}
     if o.get("layers") != n.get("layers"):
@@ -507,35 +555,37 @@ def diff_colliders(old: dict | None, new: dict | None) -> list[Change]:
         out.append(_mk("changed", "colliders", "collision_matrix", "<changed>", "<changed>", "BREAKING",
                        "layer collision matrix changed"))
     # prefab collider sets, keyed by prefab name where possible (room: keys are unstable)
-    def by_prefab(colliders: dict) -> dict[str, list]:
+    def by_prefab(colliders: dict, mapgen: dict | None) -> dict[str, list]:
         outd: dict[str, list] = {}
+        rooms = (mapgen or {}).get("rooms") or {}
+        names = [v.get("prefab") for v in rooms.values() if isinstance(v, dict) and v.get("prefab")]
         for key, cols in (colliders.get("prefabs") or {}).items():
-            name = key.split(":")[-1] if key.startswith("room:") else key
+            name = key
+            if key.startswith("room:"):
+                room = rooms.get(key[len("room:"):]) or {}
+                prefab = room.get("prefab") if isinstance(room, dict) else None
+                if prefab and names.count(prefab) == 1:
+                    name = "room-prefab:" + prefab
             outd.setdefault(name, []).extend(cols or [])
         return outd
 
-    op, np_ = by_prefab(o), by_prefab(n)
+    op, np_ = by_prefab(o, old_mapgen), by_prefab(n, new_mapgen)
     for name in sorted(set(op) - set(np_)):
         out.append(_mk("removed", "colliders", name, len(op[name]), None, "BEHAVIOR", "colliders removed"))
     for name in sorted(set(np_) - set(op)):
         out.append(_mk("added", "colliders", name, None, len(np_[name]), "INFO"))
     for name in sorted(set(op) & set(np_)):
         def sig(cols: list) -> list:
-            return sorted(
-                (c.get("path"), c.get("layer"), c.get("trigger"),
-                 tuple(_round_floats(c.get("matrix") or [])), c.get("shape"),
-                 tuple(_round_floats(c.get("size") or [])) if c.get("size") else None,
-                 tuple(_round_floats(c.get("center") or [])) if c.get("center") else None)
-                for c in cols
-            )
+            # Preserve every extracted shape field (including radius, height, mesh and terrain).
+            return sorted(json.dumps(_round_floats(c), sort_keys=True, ensure_ascii=False) for c in cols)
 
         if sig(op[name]) != sig(np_[name]):
             out.append(_mk("changed", "colliders", name, len(op[name]), len(np_[name]), "BEHAVIOR",
                            "collider geometry changed"))
     # Shared meshes are a list indexed by collider `mesh` fields: order changes shift every
     # referencing collider, so compare both the content set and the order.
-    def mesh_sig(m: dict) -> tuple:
-        return (m.get("vertices"), m.get("indices"))
+    def mesh_sig(m: dict) -> str:
+        return json.dumps((m.get("vertices"), m.get("indices")), sort_keys=True, ensure_ascii=False)
 
     om = [mesh_sig(m) for m in o.get("meshes") or [] if isinstance(m, dict)]
     nm = [mesh_sig(m) for m in n.get("meshes") or [] if isinstance(m, dict)]
@@ -544,8 +594,10 @@ def diff_colliders(old: dict | None, new: dict | None) -> list[Change]:
             out.append(_mk("reordered", "colliders", "meshes", len(om), len(nm), "BREAKING",
                            "shared mesh order changed: collider mesh indexes shift"))
         else:
-            added = len(set(nm) - set(om))
-            removed = len(set(om) - set(nm))
+            from collections import Counter
+
+            added = sum((Counter(nm) - Counter(om)).values())
+            removed = sum((Counter(om) - Counter(nm)).values())
             out.append(_mk("changed", "colliders", "meshes", len(om), len(nm), "BEHAVIOR",
                            f"shared mesh content changed ({added} added, {removed} removed)"))
     ot = [_round_floats(t) for t in o.get("terrains") or []]
@@ -557,6 +609,24 @@ def diff_colliders(old: dict | None, new: dict | None) -> list[Change]:
         if od.get(f) != nd.get(f):
             out.append(_mk("changed", "balance", f"dynamics.{f}", od.get(f), nd.get(f), "BEHAVIOR",
                            "physics simulation setting changed"))
+    return out
+
+
+def diff_locker_animations(old: dict, new: dict) -> list[Change]:
+    def grouped(data: dict) -> dict[tuple, list]:
+        result: dict[tuple, list] = {}
+        for entry in data.get("prefabs", []) or []:
+            if isinstance(entry, dict):
+                result.setdefault((entry.get("file"), entry.get("object")), []).append(entry)
+        return {key: sorted((json.dumps(x, sort_keys=True, ensure_ascii=False) for x in entries))
+                for key, entries in result.items()}
+    old_entries, new_entries = grouped(old), grouped(new)
+    out = []
+    for key in sorted(set(old_entries) | set(new_entries), key=str):
+        if old_entries.get(key) != new_entries.get(key):
+            out.append(_mk("changed", "animations", f"locker {key}", "<changed>", "<changed>", "BEHAVIOR", "locker animation data changed"))
+    if old.get("conflicts") != new.get("conflicts"):
+        out.append(_mk("changed", "animations", "locker animation conflicts", "<changed>", "<changed>", "BEHAVIOR", "extractor conflicts changed"))
     return out
 
 
@@ -594,7 +664,9 @@ def diff_exports(old, new) -> list[Change]:
     if old.mapgen is not None and new.mapgen is not None:
         out += diff_mapgen(old.mapgen, new.mapgen)
     if old.colliders is not None and new.colliders is not None:
-        out += diff_colliders(old.colliders, new.colliders)
+        out += diff_colliders(old.colliders, new.colliders, old.mapgen, new.mapgen)
+    if old.locker_anim is not None and new.locker_anim is not None:
+        out += diff_locker_animations(old.locker_anim, new.locker_anim)
     if old.manifest is not None and new.manifest is not None:
         out += diff_manifest(old.manifest, new.manifest)
     return out

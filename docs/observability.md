@@ -1,8 +1,8 @@
 # Observability
 
 SLRusted measures itself with the `sl-metrics` crate: fixed-bucket latency histograms,
-monotonic counters and named gauges, plus a Prometheus text exposition. Everything is
-**off by default** and local-only; nothing is sent anywhere by the server.
+monotonic counters and named gauges, plus a Prometheus text exposition. Histograms and
+the endpoint are **off by default** and local-only; nothing is sent anywhere by the server.
 
 ## Enabling
 
@@ -15,8 +15,9 @@ report_interval = 30      # log a one-line summary every 30 s (0 disables)
 prometheus_bind = "127.0.0.1:9100"   # optional HTTP endpoint (loopback only)
 ```
 
-- `enabled = false` (the default) makes every probe a single relaxed atomic load — no
-  allocation, no clock formatting, no locks.
+- `enabled = false` (the default) disables histogram recording and periodic gauge refresh.
+  Counters and the active-connection gauge still update when their registry is attached;
+  they do not contain per-client information.
 - `prometheus_bind` accepts only a loopback address (`127.0.0.1` / `::1`) with a nonzero
   port; any other bind is rejected at config load. The endpoint serves `GET /metrics`
   (and `/`) and refuses everything else. It runs on its own thread with a 2 s per-connection
@@ -66,11 +67,23 @@ of the bucket containing the rank.
 `fragment_timeouts_total`, `send_queue_drops_total`, `preauth_rejected_total`,
 `preauth_challenges_total`, `auth_failed_total`, `auth_ok_total`, `connections_total`,
 `disconnections_total`, `round_restarts_total`, `rate_limited_total`.
+`message_events_delivered_total` counts message-derived events removed from the Mirror event
+queue by its consumer; it excludes connect/disconnect events and protocol pings/pongs.
 
 ### Gauges
 
-`players`, `net_objects`, `physics_bodies` (collider instances), `send_queue_datagrams`,
-`send_queue_bytes`, `pending_requests`, `fragment_assemblies`, `resident_bytes`.
+`active_connections` counts current Mirror connections, excluding the local server host;
+`players` includes the host. Other gauges are `net_objects`, `physics_bodies` (collider
+instances), `send_queue_datagrams`, `send_queue_bytes`, `pending_requests`, `fragment_assemblies` and
+`resident_bytes`. The send queue covers transport datagrams, not every reliable or RPC queue;
+resident memory is an OS process measurement, not allocator usage.
+
+When metrics are enabled, `fragment_assemblies` is refreshed after each transport update and
+counts all incomplete assemblies still retained by the host. It may include a disconnected peer
+until its state is removed or expires; it is a sampled count, not a per-packet event counter.
+The bot includes it in load reports. The `net_send` histogram measures the duration of the send
+phase, not the time each message spends waiting in a queue. Message
+counters record received and sent messages, not successful completion of every handler.
 
 ## Security
 

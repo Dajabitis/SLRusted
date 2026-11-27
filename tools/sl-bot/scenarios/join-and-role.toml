@@ -28,6 +28,10 @@ do = "assert"
 check = "no_undecodable"
 
 [[steps]]
+do = "assert"
+check = "no_duplicate_spawns"
+
+[[steps]]
 do = "console"
 line = "forcestart"
 

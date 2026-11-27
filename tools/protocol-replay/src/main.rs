@@ -9,7 +9,7 @@ use protocol_replay::{Fixture, Record, Verdict, hex_encode};
 fn usage() -> ! {
     eprintln!(
         "usage:
-  protocol-replay replay --data DIR FIXTURE.json...
+  protocol-replay replay --data DIR [--seed N] [--loss P] [--jitter-ms N] [--out REPORT.json] FIXTURE.json...
   protocol-replay compare HEX_A HEX_B
   protocol-replay record --data DIR [--seed N] [--seconds N] [--out FIXTURE.json]
 
@@ -27,6 +27,8 @@ fn main() {
     let mut data = PathBuf::from("data");
     let mut seed = 12345i32;
     let mut seconds = 8.0f64;
+    let mut loss_probability = 0.0f64;
+    let mut jitter_ms = 0.0f64;
     let mut out: Option<PathBuf> = None;
     let mut positional: Vec<String> = Vec::new();
     let mut it = args[1..].iter();
@@ -45,6 +47,18 @@ fn main() {
                     .and_then(|v| v.parse().ok())
                     .unwrap_or_else(|| usage())
             }
+            "--loss" => {
+                loss_probability = it
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or_else(|| usage());
+            }
+            "--jitter-ms" => {
+                jitter_ms = it
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or_else(|| usage());
+            }
             "--out" => out = Some(it.next().map(PathBuf::from).unwrap_or_else(|| usage())),
             "--help" | "-h" => usage(),
             other if other.starts_with('-') => usage(),
@@ -56,17 +70,46 @@ fn main() {
             if positional.is_empty() {
                 usage();
             }
+            if out.is_some() && positional.len() != 1 {
+                eprintln!("--out requires exactly one fixture");
+                std::process::exit(2);
+            }
             let schema = sl_proto::Schema::load(&data.join("schema/schema.json"))
                 .unwrap_or_else(|e| panic!("schema: {e}"));
             let mut failed = 0;
             for file in &positional {
                 let fixture = Fixture::load(&PathBuf::from(file)).unwrap_or_else(|e| panic!("{e}"));
-                let report = protocol_replay::replay(&fixture, &schema);
+                let options = protocol_replay::ReplayOptions {
+                    seed: seed as u64,
+                    loss_probability,
+                    jitter_ms,
+                };
+                let report = protocol_replay::replay_with_options(&fixture, &schema, options)
+                    .unwrap_or_else(|e| {
+                        eprintln!("replay: {e}");
+                        std::process::exit(2)
+                    });
+                if let Some(path) = &out {
+                    if path.canonicalize().ok() == PathBuf::from(file).canonicalize().ok() {
+                        eprintln!("report must not overwrite the fixture");
+                        std::process::exit(2);
+                    }
+                    let contents = serde_json::to_string_pretty(&report).unwrap_or_else(|_| {
+                        eprintln!("report serialization failed");
+                        std::process::exit(2)
+                    });
+                    std::fs::write(path, contents).unwrap_or_else(|e| {
+                        eprintln!("report write failed: {e}");
+                        std::process::exit(2)
+                    });
+                }
                 eprintln!("=== {} ===", fixture.name);
                 for r in &report.records {
                     eprintln!(
-                        "  [{}] {} {} {:?}: {}",
+                        "  [{}] t={:.3}s channel={:?} {} {} {:?}: {}",
                         r.index,
+                        r.delivery_time,
+                        r.channel,
                         r.dir,
                         r.label.as_deref().unwrap_or("-"),
                         r.verdict,
@@ -74,7 +117,12 @@ fn main() {
                     );
                 }
                 if report.ok() {
-                    eprintln!("PASS {} ({} records)", fixture.name, report.records.len());
+                    eprintln!(
+                        "PASS {} ({} records, {} simulated drops)",
+                        fixture.name,
+                        report.records.len(),
+                        report.dropped
+                    );
                 } else {
                     eprintln!("FAIL {} ({} violations)", fixture.name, report.violations);
                     failed += 1;
@@ -92,7 +140,13 @@ fn main() {
                 protocol_replay::hex_decode(&positional[1]).unwrap_or_else(|| panic!("bad hex B"));
             let verdict = protocol_replay::compare(&a, &b);
             println!("{verdict:?}");
-            std::process::exit(if verdict == Verdict::Violation { 1 } else { 0 });
+            std::process::exit(
+                if matches!(verdict, Verdict::Violation | Verdict::Different) {
+                    1
+                } else {
+                    0
+                },
+            );
         }
         "record" => {
             // Capture a local offline session's server-to-client batches as a fixture.
@@ -120,16 +174,23 @@ fn main() {
                 .unwrap_or_default()
                 .into_iter()
                 .enumerate()
-                .map(|(i, batch)| Record {
+                .map(|(i, message)| Record {
                     dir: "s2c".into(),
-                    hex: hex_encode(&batch),
-                    timestamp: None,
-                    label: Some(format!("batch {i}")),
+                    hex: hex_encode(&message.bytes),
+                    timestamp: Some(message.timestamp),
+                    label: Some(format!("control {i}")),
+                    channel: Some(message.channel),
+                    message_type: mirror_proto::Message::decode(&message.bytes)
+                        .ok()
+                        .flatten()
+                        .map(|m| m.type_name().to_owned()),
+                    ..Default::default()
                 })
                 .collect();
             let fixture = Fixture {
                 name: format!("local-session-seed-{seed}"),
-                description: "Captured from a local offline test server (no personal data).".into(),
+                description: "Allowlisted control messages from a local offline test server."
+                    .into(),
                 records,
             };
             let json = serde_json::to_string_pretty(&fixture).unwrap();
@@ -137,7 +198,7 @@ fn main() {
                 Some(path) => {
                     std::fs::write(&path, json).unwrap();
                     eprintln!(
-                        "wrote {} ({} batches)",
+                        "wrote {} ({} sanitized control messages)",
                         path.display(),
                         fixture.records.len()
                     );

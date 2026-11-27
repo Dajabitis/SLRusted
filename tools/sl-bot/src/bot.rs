@@ -36,6 +36,8 @@ pub enum NetEvent {
         is_local_player: bool,
         position: [f32; 3],
     },
+    /// A spawn arrived for an id that was already present in the current scene.
+    DuplicateSpawn(u32),
     Despawn(u32),
     EntityState {
         net_id: u32,
@@ -72,10 +74,40 @@ pub enum NetEvent {
     Disconnected(String),
 }
 
+/// Events observed by this bot; scene clears are not counted as destroy messages.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub struct TrafficCounts {
+    pub spawns: u64,
+    pub destroys: u64,
+    pub rpcs: u64,
+    pub undecodable: u64,
+}
+
+impl TrafficCounts {
+    fn observe(&mut self, event: &NetEvent) {
+        match event {
+            NetEvent::Spawn { .. } => self.spawns = self.spawns.saturating_add(1),
+            NetEvent::Despawn(_) => self.destroys = self.destroys.saturating_add(1),
+            NetEvent::Rpc { .. } => self.rpcs = self.rpcs.saturating_add(1),
+            NetEvent::Undecodable { .. } => self.undecodable = self.undecodable.saturating_add(1),
+            _ => {}
+        }
+    }
+
+    pub fn add(&mut self, other: Self) {
+        self.spawns = self.spawns.saturating_add(other.spawns);
+        self.destroys = self.destroys.saturating_add(other.destroys);
+        self.rpcs = self.rpcs.saturating_add(other.rpcs);
+        self.undecodable = self.undecodable.saturating_add(other.undecodable);
+    }
+}
+
 /// A spawned object as the bot sees it.
 #[derive(Clone, Debug)]
 pub struct BotObject {
     pub spawn: Spawn,
+    /// Local scene generation in which this object was received.
+    pub generation: u64,
     /// The template matched by asset id (prefab) or scene id, when known.
     pub template: Option<ObjectTemplate>,
     /// Decoded component states, by component index. Deltas merge into the initial state.
@@ -98,13 +130,59 @@ pub struct BotWorld {
     pub seed: Option<i32>,
     pub scene: Option<String>,
     pub spawn_finished: bool,
+    pub generation: u64,
+    /// Repeated spawns before a corresponding despawn, across the whole connection.
+    pub duplicate_spawns: u64,
+    pub last_duplicate_spawn: Option<u32>,
     /// Net-id waypoints in the server's order: objects with `net_id_waypoint`, ids from 32.
     pub waypoints: sl_game::waypoints::Waypoints,
     /// The last restart type received (`RoundRestartMessage`), if any.
     pub restart: Option<u8>,
 }
 
+/// A sanitized control message observed on the local test transport.
+#[derive(Clone, Debug)]
+pub struct CapturedMessage {
+    pub channel: u8,
+    pub timestamp: f64,
+    pub bytes: Vec<u8>,
+}
+
+fn capture_control_message(message: &[u8]) -> Option<Vec<u8>> {
+    let decoded = Message::decode(message).ok()??;
+    let safe = match decoded {
+        Message::Ping { .. } => Message::Ping { local_time: 0.0 },
+        Message::Pong { .. } => Message::Pong { local_time: 0.0 },
+        Message::Ready
+        | Message::NotReady
+        | Message::AddPlayer
+        | Message::TimeSnapshot
+        | Message::ObjectSpawnStarted
+        | Message::ObjectSpawnFinished => decoded,
+        _ => return None,
+    };
+    Some(safe.encode())
+}
+
 impl BotWorld {
+    fn insert_object(&mut self, object: BotObject) -> bool {
+        let net_id = object.spawn.net_id;
+        let duplicate = self.objects.insert(net_id, object).is_some();
+        if duplicate {
+            self.duplicate_spawns = self.duplicate_spawns.saturating_add(1);
+            self.last_duplicate_spawn = Some(net_id);
+        }
+        duplicate
+    }
+
+    /// Count entries retained from a previous scene generation.
+    pub fn stale_object_count(&self) -> usize {
+        self.objects
+            .values()
+            .filter(|o| o.generation != self.generation)
+            .count()
+    }
+
     /// The world position of a `RelativePosition` through the bot's waypoint table.
     pub fn world(&self, rel: &sl_game::waypoints::RelativePosition) -> [f32; 3] {
         self.waypoints.world(rel)
@@ -123,6 +201,8 @@ impl BotWorld {
     /// Clears the scene state on a fast restart, keeping nothing (`World.clear_scene`).
     fn clear_scene(&mut self) {
         self.objects.clear();
+        self.generation = self.generation.saturating_add(1);
+        self.seed = None;
         self.spawn_finished = false;
         self.waypoints = sl_game::waypoints::Waypoints::default();
     }
@@ -157,8 +237,9 @@ pub struct Bot {
     /// Ring of the last network events (for failure snapshots).
     pub events: VecDeque<(f64, NetEvent)>,
     pub event_limit: usize,
-    /// Decoding problems seen so far (not bounded by the event ring).
+    /// A bounded sample of decoding problems; `traffic.undecodable` is the total.
     pub undecodable: Vec<(u16, String)>,
+    pub traffic: TrafficCounts,
     schema: Schema,
     templates: Templates,
     /// Local clock for batch timestamps (`NetworkTime.localTime`).
@@ -169,8 +250,8 @@ pub struct Bot {
     ready_sent: bool,
     /// The disconnect payload, when the server dropped the connection.
     pub disconnected: Option<String>,
-    /// Raw received batches, kept when `capture` is on (protocol replay fixtures).
-    pub capture: Option<Vec<Vec<u8>>>,
+    /// Allowlisted, re-encoded control messages only; no raw or protected payloads.
+    pub capture: Option<Vec<CapturedMessage>>,
 }
 
 /// `CustomLiteNetLib4MirrorTransport`'s connection request.
@@ -196,11 +277,26 @@ impl Bot {
         templates: Templates,
         timeout: Duration,
     ) -> Result<Self, String> {
+        Self::connect_with(server_addr, schema, templates, timeout, || Ok(()))
+    }
+
+    /// Connect while allowing already-connected clients to service their transports.
+    pub fn connect_with(
+        server_addr: SocketAddr,
+        schema: Schema,
+        templates: Templates,
+        timeout: Duration,
+        mut service_others: impl FnMut() -> Result<(), String>,
+    ) -> Result<Self, String> {
+        if !server_addr.ip().is_loopback() {
+            return Err("sl-bot only connects to loopback test servers".into());
+        }
         let mut host = UdpHost::bind("127.0.0.1:0".parse().unwrap(), Config::default())
             .map_err(|e| e.to_string())?;
         let deadline = Instant::now() + timeout;
         let mut challenge = None;
         while challenge.is_none() && Instant::now() < deadline {
+            service_others()?;
             host.host.connect(server_addr, &request(None));
             challenge = host
                 .run_until(
@@ -243,6 +339,7 @@ impl Bot {
             events: VecDeque::new(),
             event_limit: 512,
             undecodable: Vec::new(),
+            traffic: TrafficCounts::default(),
             schema,
             templates,
             started: Instant::now(),
@@ -259,7 +356,10 @@ impl Bot {
     }
 
     fn record(&mut self, event: NetEvent) {
-        if let NetEvent::Undecodable { id, error } = &event {
+        self.traffic.observe(&event);
+        if let NetEvent::Undecodable { id, error } = &event
+            && self.undecodable.len() < 256
+        {
             self.undecodable.push((*id, error.clone()));
         }
         let now = self.now();
@@ -298,7 +398,7 @@ impl Bot {
         self.send_messages(&[Message::Command(call).encode()]);
     }
 
-    fn component_index(&self, script: &str) -> Option<u8> {
+    pub(crate) fn component_index(&self, script: &str) -> Option<u8> {
         let template = self.world.objects.get(&self.net_id)?.template.as_ref()?;
         template.behaviour_index(script).map(|i| i as u8)
     }
@@ -311,10 +411,7 @@ impl Bot {
         let mut to_send = Vec::new();
         while let Some(event) = self.host.host.poll_event() {
             match event {
-                Event::Receive { data, .. } => {
-                    if let Some(capture) = &mut self.capture {
-                        capture.push(data.clone());
-                    }
+                Event::Receive { channel, data, .. } => {
                     let Ok((_, messages)) = unbatch(&data) else {
                         self.record(NetEvent::Undecodable {
                             id: 0,
@@ -324,6 +421,18 @@ impl Bot {
                     };
                     for message in messages {
                         count += 1;
+                        if self.capture.is_some()
+                            && let Some(bytes) = capture_control_message(message)
+                        {
+                            let timestamp = self.now();
+                            if let Some(capture) = &mut self.capture {
+                                capture.push(CapturedMessage {
+                                    channel,
+                                    timestamp,
+                                    bytes,
+                                });
+                            }
+                        }
                         self.on_message(message, &mut to_send);
                     }
                 }
@@ -421,9 +530,7 @@ impl Bot {
                 && let Ok((channel, content)) = self.channel.unpack(level, &data)
             {
                 let text = String::from_utf8_lossy(&content).into_owned();
-                if std::env::var("SLBOT_DECODE_TRACE").is_ok() {
-                    eprintln!("encrypted channel {channel:?}: {text}");
-                }
+                let _ = channel;
                 self.console_lines.push(text);
             }
             return;
@@ -450,8 +557,11 @@ impl Bot {
                 self.seed_seen = false;
                 self.ready_sent = false;
                 self.net_id = 0;
+                self.player_id = None;
                 self.role = None;
+                self.stats.clear();
                 self.inventory.clear();
+                self.sss_entries.clear();
                 self.record(NetEvent::Scene(name));
                 self.maybe_ready(to_send);
             }
@@ -540,12 +650,9 @@ impl Bot {
                 Err(e) => {
                     if std::env::var("SLBOT_DECODE_TRACE").is_ok() {
                         eprintln!(
-                            "initial spawn decode error net id {}: {e}; payload {}",
+                            "initial spawn decode error net id {}: {e}; payload length {}",
                             spawn.net_id,
-                            payload
-                                .iter()
-                                .map(|b| format!("{b:02X}"))
-                                .collect::<String>()
+                            payload.len()
                         );
                     }
                     self.record(NetEvent::Undecodable {
@@ -595,14 +702,15 @@ impl Bot {
             is_local_player: spawn.is_local_player,
             position: spawn.position,
         });
-        self.world.objects.insert(
-            spawn.net_id,
-            BotObject {
-                spawn,
-                template,
-                components,
-            },
-        );
+        let net_id = spawn.net_id;
+        if self.world.insert_object(BotObject {
+            spawn,
+            generation: self.world.generation,
+            template,
+            components,
+        }) {
+            self.record(NetEvent::DuplicateSpawn(net_id));
+        }
         self.world.rebuild_waypoints();
     }
 
@@ -667,12 +775,9 @@ impl Bot {
             Err(e) => {
                 if std::env::var("SLBOT_DECODE_TRACE").is_ok() {
                     eprintln!(
-                        "decode trace: net id {net_id} object {:?} error {e} payload {}",
+                        "decode trace: net id {net_id} object {:?} error {e} payload length {}",
                         object.template.as_ref().map(|t| t.object.clone()),
-                        payload
-                            .iter()
-                            .map(|b| format!("{b:02X}"))
-                            .collect::<String>()
+                        payload.len()
                     );
                     for (i, b) in template.behaviours.iter().enumerate() {
                         let lists = b.state.lists.len();
@@ -739,11 +844,22 @@ impl Bot {
     pub fn wait_until(
         &mut self,
         timeout: Duration,
+        f: impl FnMut(&Self) -> bool,
+    ) -> Result<bool, String> {
+        self.wait_until_with(timeout, f, || Ok(()))
+    }
+
+    /// Waits while giving the caller an opportunity to service other clients.
+    pub fn wait_until_with(
+        &mut self,
+        timeout: Duration,
         mut f: impl FnMut(&Self) -> bool,
+        mut service_others: impl FnMut() -> Result<(), String>,
     ) -> Result<bool, String> {
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
             self.poll()?;
+            service_others()?;
             if self.disconnected.is_some() {
                 return Ok(false);
             }
@@ -758,9 +874,19 @@ impl Bot {
     /// Waits for the local player to spawn (the join handshake completes) and its player id
     /// to arrive (the first EntityState delta after `Players::update` runs `Start`).
     pub fn wait_joined(&mut self, timeout: Duration) -> Result<(), String> {
-        let ok = self.wait_until(timeout, |b| {
-            b.net_id != 0 && b.world.spawn_finished && b.player_id.is_some()
-        })?;
+        self.wait_joined_with(timeout, || Ok(()))
+    }
+
+    pub fn wait_joined_with(
+        &mut self,
+        timeout: Duration,
+        service_others: impl FnMut() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let ok = self.wait_until_with(
+            timeout,
+            |b| b.net_id != 0 && b.world.spawn_finished && b.player_id.is_some(),
+            service_others,
+        )?;
         if !ok {
             return Err(format!(
                 "join timed out (net id {}, disconnected: {:?})",
@@ -902,9 +1028,6 @@ impl Bot {
             .server_random
             .clone()
             .ok_or("ServerRandom not synced yet")?;
-        if std::env::var("SLBOT_DECODE_TRACE").is_ok() {
-            eprintln!("password login: server_random={server_random:?}");
-        }
         let keys = sl_crypto::ecdh::EcdhKeys::generate();
         let pem = keys.public_key_pem();
         self.ecdh = Some(keys);
@@ -966,5 +1089,112 @@ impl Bot {
     /// A snapshot of the last events for a failure report.
     pub fn event_snapshot(&self) -> Vec<(f64, NetEvent)> {
         self.events.iter().cloned().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn object(net_id: u32, generation: u64) -> BotObject {
+        BotObject {
+            spawn: Spawn {
+                net_id,
+                is_local_player: false,
+                is_owner: false,
+                scene_id: 0,
+                asset_id: 0,
+                position: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: [1.0; 3],
+                payload: None,
+            },
+            generation,
+            template: None,
+            components: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn repeated_active_id_is_recorded_but_reuse_after_despawn_is_not() {
+        let mut world = BotWorld::default();
+        assert!(!world.insert_object(object(7, world.generation)));
+        assert!(world.insert_object(object(7, world.generation)));
+        assert_eq!(world.duplicate_spawns, 1);
+        assert_eq!(world.last_duplicate_spawn, Some(7));
+        world.objects.remove(&7);
+        assert!(!world.insert_object(object(7, world.generation)));
+        assert_eq!(world.duplicate_spawns, 1);
+    }
+
+    #[test]
+    fn scene_generation_detects_all_stale_objects() {
+        let mut world = BotWorld {
+            seed: Some(42),
+            ..BotWorld::default()
+        };
+        world.insert_object(object(100, world.generation));
+        world.clear_scene();
+        assert!(world.objects.is_empty());
+        assert!(world.seed.is_none());
+        world.insert_object(object(1, world.generation));
+        world.insert_object(object(500, world.generation - 1));
+        assert_eq!(world.stale_object_count(), 1);
+    }
+
+    #[test]
+    fn capture_allows_only_sanitized_control_messages() {
+        let ping = Message::Ping { local_time: 123.0 }.encode();
+        let captured = capture_control_message(&ping).unwrap();
+        assert_eq!(
+            Message::decode(&captured).unwrap(),
+            Some(Message::Ping { local_time: 0.0 })
+        );
+        let mut with_trailing_data = Message::Ready.encode();
+        with_trailing_data.extend_from_slice(b"synthetic-secret");
+        assert_eq!(
+            capture_control_message(&with_trailing_data),
+            Some(Message::Ready.encode())
+        );
+        let encrypted = pack(
+            message_id(sl_game::auth::ENCRYPTED_MESSAGE),
+            b"synthetic-secret",
+        );
+        assert!(capture_control_message(&encrypted).is_none());
+        assert!(capture_control_message(&pack(0xffff, b"synthetic-private-data")).is_none());
+    }
+
+    #[test]
+    fn observed_events_accumulate_across_reconnects() {
+        let mut before = TrafficCounts::default();
+        before.observe(&NetEvent::Spawn {
+            net_id: 1,
+            asset_id: 0,
+            scene_id: 0,
+            is_local_player: false,
+            position: [0.0; 3],
+        });
+        before.observe(&NetEvent::Despawn(1));
+        let mut after = TrafficCounts::default();
+        after.observe(&NetEvent::Rpc {
+            net_id: 1,
+            component: 0,
+            hash: 1,
+            len: 0,
+        });
+        after.observe(&NetEvent::Undecodable {
+            id: 0,
+            error: "bad".into(),
+        });
+        before.add(after);
+        assert_eq!(
+            (
+                before.spawns,
+                before.destroys,
+                before.rpcs,
+                before.undecodable
+            ),
+            (1, 1, 1, 1)
+        );
     }
 }

@@ -30,17 +30,32 @@ fn recorded_local_session_replays_without_violations() {
 
 #[test]
 fn synthetic_join_fixture_replays() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let schema_path = root.join("data/schema/schema.json");
-    if !schema_path.exists() {
-        eprintln!("skipped: extracted data missing");
-        return;
-    }
-    let schema = sl_proto::Schema::load(&schema_path).unwrap();
+    let schema = synthetic_schema();
     let fixture = protocol_replay::Fixture::load(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/join-handshake.json"),
     )
     .unwrap();
     let report = protocol_replay::replay(&fixture, &schema);
     assert!(report.ok(), "{report:?}");
+}
+
+#[test]
+fn synthetic_malformed_fixture_reconnects_between_rejections() {
+    let fixture = protocol_replay::Fixture::load(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/malformed-lengths.json"),
+    )
+    .unwrap();
+    let report = protocol_replay::replay(&fixture, &synthetic_schema());
+    assert_eq!(report.violations, 2);
+    assert_eq!(
+        report.records.last().unwrap().verdict,
+        protocol_replay::Verdict::Accepted
+    );
+}
+
+fn synthetic_schema() -> sl_proto::Schema {
+    serde_json::from_value(serde_json::json!({
+        "messages": [], "behaviours": [], "writers": {}, "generated_writers": {}, "enums": []
+    }))
+    .unwrap()
 }
