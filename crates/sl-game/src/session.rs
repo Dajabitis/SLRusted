@@ -1175,6 +1175,34 @@ impl Session {
         self.health.get(&conn)?.ahp.process_amount_for_test(0)
     }
 
+    /// Test hook: `StatusEffectBase.ServerSetState` by the effect's script name. Not used by the
+    /// game.
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_effect_state_for_test(
+        &mut self,
+        conn: ConnectionId,
+        script: &str,
+        intensity: u8,
+        duration: f32,
+        now: f64,
+        players: &Players,
+        world: &mut World,
+    ) -> bool {
+        let Some(effect) = Status::from_script(script) else {
+            return false;
+        };
+        self.effects
+            .set_state(conn, effect, intensity, duration, now, players, world);
+        true
+    }
+
+    /// Test hook: the `StatusEffectBase.Intensity` of an effect, 0 when it is off.
+    #[doc(hidden)]
+    pub fn effect_intensity_for_test(&self, conn: ConnectionId, script: &str) -> u8 {
+        Status::from_script(script).map_or(0, |effect| self.effects.intensity(conn, effect))
+    }
+
     /// `NicknameSync.DisplayName` of a player, once known.
     pub fn set_nickname(&mut self, conn: ConnectionId, nickname: String) {
         self.nicknames.insert(conn, nickname);
@@ -4195,6 +4223,14 @@ impl Session {
         }
         for (conn, item_type) in self.searches.take_objective_pickups() {
             self.record_scp_pickup_objective(conn, item_type, server, now);
+        }
+        // `MarshmallowEffect.OnEffectUpdate` runs before `StatusEffectBase.Update` disables the
+        // effect at `TimeLeft == 0`. `IntensityChanged(1, 255)` requests the current item's
+        // holster only while a marshmallow is equipped.
+        self.effects
+            .update_marshmallow_turnbacks(simulation_now, players, world);
+        for conn in self.effects.take_marshmallow_holsters() {
+            self.request_marshmallow_holster(conn);
         }
         self.effects.advance(simulation_now, players, world);
         logs.extend(self.update_decontamination(players, world, server, now, simulation_now));

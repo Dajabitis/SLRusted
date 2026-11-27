@@ -185,7 +185,11 @@ marshmallow's empty autosync cackles: a public RPC with the native 7 s cooldown 
 owner's evil process and holding one heals 3 HP/s. A marshmallow selects itself when added and
 every frame, blocks inventory selection, disarming and pickup search, cannot be client-dropped
 while equipped, and an evil one grants `ScpOverride` door access. `ServerRequestHolster` sends
-the public byte-2 RPC; the 1.1 s turn-back animation itself remains client-side.
+the public byte-2 RPC; the 1.1 s turn-back animation itself remains client-side. An active
+`MarshmallowEffect` multiplies incoming damage by 0.75, blocks sprinting and raises movement to
+1.55x; at 1.1 s left its intensity becomes 255 and the equipped marshmallow requests the holster
+(`0 -> 255` does not). The effect's 0.5 speed limit is local-player only and is not copied to the
+dedicated server.
 SCP-021-J marks held marshmallows evil. SCP-018 and SCP-2176 have server-side collision and detonation, SCP-1853
 applies danger stacks, Poisoned and modifier effects, and the seasonal
 throwables (snowball, coal and SCP-2536's special coal) precompute their flight, sweep it for
@@ -415,7 +419,7 @@ approximates the client-side announcement length).
 Not yet: SCP-079 control of airlock lockdown and door destruction, specialized SCP items, pickup
 physics, the Halloween lantern in lockers, spawns for SCP-079 cameras and pocket dimension
 escapes, workstation behaviour, SCP-3114's abilities, the remaining SCP voice
-abilities, the remaining Marshmallow/SCP-021-J effects, and the
+abilities, the remaining Marshmallow effect/removal and friendly-fire rules, and the
 other interactables. The SCP-079 reward for stopping a Micro HID is implemented on both the
 wind-down and death paths.
 See [item implementation status](docs/items.md) for the working and unfinished item mechanics.

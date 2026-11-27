@@ -249,7 +249,9 @@ fn scp021j_replaces_the_artificial_health_with_the_evil_process() {
     assert_eq!(health.health, 60.0);
     assert_eq!(health.ahp.value(), 450.0);
 
-    // Efficacy 1 and no decay: a 300 health hit is taken by the process alone.
+    // `MarshmallowEffect.GetDamageModifier` runs before AHP absorption (`StandardDamageHandler
+    // .ApplyDamage` calls `ProcessDamage` first), so the 300 hit becomes 225; with efficacy 1
+    // and no decay the persistent process takes all of it.
     hurt(
         &mut s.session,
         &s.players,
@@ -260,7 +262,7 @@ fn scp021j_replaces_the_artificial_health_with_the_evil_process() {
     );
     let health = s.session.health(1).unwrap();
     assert_eq!(health.health, 60.0);
-    assert_eq!(health.ahp.value(), 150.0);
+    assert_eq!(health.ahp.value(), 225.0);
 }
 
 /// `Scp021J.OnEffectsActivated` walks `AllEffects`: twelve effects are switched off, the

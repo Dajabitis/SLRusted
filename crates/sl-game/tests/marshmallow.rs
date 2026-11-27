@@ -4,12 +4,13 @@
 use std::{path::Path, sync::Arc};
 
 use mirror_proto::{NetworkReader, NetworkWriter, message_id, unbatch, unpack};
-use sl_game::damage::{Attacker, DamageHandler, HITMARKER, Kind, Ragdolls};
+use sl_game::damage::{Attacker, DamageHandler, HITMARKER, Kind, Ragdolls, translation};
 use sl_game::doors::permission;
 use sl_game::firearms::AUTOSYNC_MESSAGE;
-use sl_game::fpc::write_player_id;
+use sl_game::fpc::{SyncData, write_player_id};
 use sl_game::inventory::{Inventories, ItemData, item};
 use sl_game::marshmallow::{interaction, msg};
+use sl_game::motor::state;
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
 use sl_game::roles::role;
@@ -20,6 +21,8 @@ use sl_game::waypoints::{RelativePosition, Waypoints};
 use sl_mapgen::Facility;
 use sl_net::world::World;
 use sl_net::{MirrorServer, ServerConfig};
+
+const MARSHMALLOW_EFFECT_SCRIPT: &str = "InventorySystem.Items.MarshmallowMan.MarshmallowEffect";
 
 struct Fixture {
     session: Session,
@@ -254,6 +257,49 @@ fn cackle_payloads(messages: &[(sl_net::ConnectionId, Vec<u8>)], serial: u16) ->
         .into_iter()
         .filter_map(|(_, data)| (data.first() == Some(&4)).then_some(data))
         .collect()
+}
+
+fn set_marshmallow_effect(
+    f: &mut Fixture,
+    conn: sl_net::ConnectionId,
+    intensity: u8,
+    duration: f32,
+    now: f64,
+) -> bool {
+    f.session.set_effect_state_for_test(
+        conn,
+        MARSHMALLOW_EFFECT_SCRIPT,
+        intensity,
+        duration,
+        now,
+        &f.players,
+        &mut f.world,
+    )
+}
+
+fn marshmallow_effect_intensity(f: &Fixture, conn: sl_net::ConnectionId) -> u8 {
+    f.session
+        .effect_intensity_for_test(conn, MARSHMALLOW_EFFECT_SCRIPT)
+}
+
+fn holster_payloads(messages: &[(sl_net::ConnectionId, Vec<u8>)], serial: u16) -> Vec<Vec<u8>> {
+    rpc_payloads(messages, serial)
+        .into_iter()
+        .map(|(_, data)| data)
+        .filter(|data| data == &vec![msg::HOLSTER])
+        .collect()
+}
+
+fn sprint_request() -> Vec<u8> {
+    let mut w = NetworkWriter::new();
+    SyncData {
+        movement_state: state::SPRINTING,
+        position: None,
+        rotation: None,
+        custom: false,
+    }
+    .write(&mut w);
+    w.into_bytes()
 }
 
 #[test]
@@ -840,5 +886,119 @@ fn marshmallow_blocks_disarming_and_pickup_search() {
     assert!(
         invalidated,
         "`PickupSearchCompletor` is blocked by `BlockedInteraction.GrabItems`"
+    );
+}
+
+#[test]
+fn marshmallow_effect_reduces_damage_and_disables_sprinting() {
+    let Some(mut f) = fixture_with_holiday(role::CLASS_D, holiday::CHRISTMAS) else {
+        return;
+    };
+    let hit = || DamageHandler::universal(40.0, translation::UNKNOWN);
+    assert_eq!(
+        f.session
+            .deal_damage(2, hit(), None, &f.players, &mut f.world, &mut f.server, 0.4)
+            .1,
+        40.0
+    );
+    assert!(set_marshmallow_effect(&mut f, 2, 1, 0.0, 0.4));
+    assert_eq!(
+        f.session
+            .deal_damage(2, hit(), None, &f.players, &mut f.world, &mut f.server, 0.5)
+            .1,
+        30.0,
+        "`MarshmallowEffect.GetDamageModifier` returns 0.75 for every hitbox"
+    );
+
+    assert!(f.session.on_fpc_from_client(2, &sprint_request()));
+    step(&mut f.session, &f.players, &mut f.world, &mut f.server, 0.6);
+    assert_eq!(
+        f.session.fpc_state(2).expect("fpc").movement_state,
+        state::WALKING,
+        "`IStaminaModifier.SprintingDisabled` turns a sprint request into walking"
+    );
+}
+
+#[test]
+fn marshmallow_effect_turns_back_and_requests_holster_before_expiry() {
+    let Some(mut f) = fixture_with_holiday(role::CLASS_D, holiday::CHRISTMAS) else {
+        return;
+    };
+    let serial = give_marshmallow(&mut f);
+    received(&mut f.server, 0.4);
+    // `ServerSetState(1, 1.6)` expires at 2.0, so the 1.1 s threshold is crossed at 0.9 s
+    // remaining.
+    assert!(set_marshmallow_effect(&mut f, 1, 1, 1.6, 0.4));
+    step(&mut f.session, &f.players, &mut f.world, &mut f.server, 0.8);
+    assert_eq!(marshmallow_effect_intensity(&f, 1), 1);
+    assert!(
+        holster_payloads(&received(&mut f.server, 0.8), serial).is_empty(),
+        "the holster must wait until `TimeLeft <= TurnBackTime`"
+    );
+
+    step(&mut f.session, &f.players, &mut f.world, &mut f.server, 1.0);
+    assert_eq!(
+        marshmallow_effect_intensity(&f, 1),
+        u8::MAX,
+        "`MarshmallowEffect.OnEffectUpdate` sets intensity 255 near the end"
+    );
+    let payloads = holster_payloads(&received(&mut f.server, 1.1), serial);
+    assert_eq!(
+        payloads.len(),
+        2,
+        "`IntensityChanged(1, 255)` sends the public holster RPC to every client"
+    );
+}
+
+#[test]
+fn marshmallow_effect_zero_to_turn_back_does_not_request_holster() {
+    let Some(mut f) = fixture_with_holiday(role::CLASS_D, holiday::CHRISTMAS) else {
+        return;
+    };
+    let serial = give_marshmallow(&mut f);
+    received(&mut f.server, 0.4);
+    assert!(set_marshmallow_effect(&mut f, 1, 0, 0.0, 0.4));
+    assert!(set_marshmallow_effect(&mut f, 1, u8::MAX, 0.0, 0.4));
+    step(&mut f.session, &f.players, &mut f.world, &mut f.server, 0.6);
+    assert!(
+        holster_payloads(&received(&mut f.server, 0.7), serial).is_empty(),
+        "`IntensityChanged(0, 255)` is ignored by `MarshmallowEffect`"
+    );
+}
+
+#[test]
+fn marshmallow_turn_back_holster_requires_an_equipped_marshmallow() {
+    let Some(mut f) = fixture_with_holiday(role::CLASS_D, holiday::CHRISTMAS) else {
+        return;
+    };
+    let serial = give_marshmallow(&mut f);
+    let other = f
+        .session
+        .inventories_mut()
+        .unwrap()
+        .give(
+            1,
+            item::ADRENALINE,
+            1,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            0.4,
+        )
+        .unwrap();
+    assert!(
+        f.session
+            .inventories_mut()
+            .unwrap()
+            .force_select_for_test(1, other, &f.players, &mut f.world)
+            .is_some()
+    );
+    received(&mut f.server, 0.4);
+    assert!(set_marshmallow_effect(&mut f, 1, 1, 0.0, 0.4));
+    assert!(set_marshmallow_effect(&mut f, 1, u8::MAX, 0.0, 0.4));
+    step(&mut f.session, &f.players, &mut f.world, &mut f.server, 0.6);
+    assert!(
+        holster_payloads(&received(&mut f.server, 0.7), serial).is_empty(),
+        "a marshmallow that is not the current item cannot request its holster"
     );
 }

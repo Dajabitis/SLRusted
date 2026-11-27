@@ -78,8 +78,10 @@ additional detailed display message is not sent for those interactions yet.
   cackle (public RPC with native cooldown doubles and `TraumatizedByEvil` within 5 m on Halloween),
   direct AHP-on-kill (+100, unclamped), 3 HP/s evil regeneration, auto-select, interaction
   blockers, the `AllowDropping` gate, the public holster RPC and the evil `ScpOverride` door
-  permission are ported; the effect-driven holster/removal lifecycle, cackle audio, effect
-  modifiers and exact collider order are still open.
+  permission are ported. An active `MarshmallowEffect` applies 0.75 damage, 1.55 movement and no
+  sprint, and its `1 -> 255` transition at `TimeLeft <= 1.1` requests the equipped item's holster;
+  the effect-driven item removal lifecycle, friendly-fire modifier, cackle audio and exact collider
+  order are still open.
 - The effects the stock server never enables (`Asphyxiated`, `Ensnared`, `Exhausted`,
   `SilentWalk`), `PitDeath` (its `PitKiller` scene triggers are not extracted), the Halloween
   SCP-330 candies and the remaining Marshmallow Man effects (`Metal`, `SugarHigh`,
