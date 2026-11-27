@@ -399,7 +399,7 @@ pub fn level_permissions(containment: i64, armory: i64, admin: i64) -> u16 {
 }
 
 /// Item facts the server needs: categories and keycard permissions (`items.json`).
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ItemData {
     tiers: HashMap<i32, u8>,
     consumables: HashSet<i32>,

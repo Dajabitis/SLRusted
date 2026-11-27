@@ -107,6 +107,7 @@ struct CaptureFrame {
     matrices: Vec<Matrix>,
 }
 
+#[derive(Clone)]
 struct Cycle {
     duration: f64,
     frames: Vec<Vec<Matrix>>,
@@ -138,12 +139,14 @@ impl Cycle {
     }
 }
 
+#[derive(Clone)]
 struct RolePoses {
     prefab: String,
     tracks: HashMap<Mode, Track>,
     hitboxes: usize,
 }
 
+#[derive(Clone)]
 enum Track {
     Standing(Vec<Matrix>),
     Loop(Cycle),
@@ -183,7 +186,7 @@ impl Track {
 }
 
 /// Optional per-role data. Matrix indices agree with the native model's `Hardpoints` order.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct LocomotionPoses {
     roles: HashMap<i8, RolePoses>,
     sample_rate: f64,

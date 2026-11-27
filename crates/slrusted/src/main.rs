@@ -1290,6 +1290,58 @@ fn main() {
     }
 }
 
+/// Data that does not change between rounds. Parsing it on every fast restart blocks the
+/// network thread long enough for clients to time out, so it is loaded once and cloned.
+struct RoundAssets {
+    data: PathBuf,
+    items: ItemData,
+    recipes: serde_json::Value,
+    database: sl_world::ItemDatabase,
+    poses: Option<sl_game::hitboxes::locomotion::LocomotionPoses>,
+}
+
+impl RoundAssets {
+    fn load(data: &Path) -> Result<Self, Box<dyn Error>> {
+        let items_json = std::fs::read_to_string(data.join("world/items.json"))?;
+        let items = ItemData::parse(&items_json)?;
+        let recipes = serde_json::from_str(&items_json)?;
+        let database = sl_world::ItemDatabase::load(
+            data.join("world/items.json"),
+            data.join("schema/schema.json"),
+        )?;
+        let poses_path = data.join("world/hitbox_poses.json");
+        let poses = match std::fs::read(&poses_path) {
+            Ok(bytes) => match sl_game::hitboxes::locomotion::LocomotionPoses::parse(&bytes) {
+                Ok(poses) => Some(poses),
+                Err(error) => {
+                    log(format!("WARNING: {}: {error}", poses_path.display()));
+                    None
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                log(format!("WARNING: {}: {error}", poses_path.display()));
+                None
+            }
+        };
+        Ok(Self {
+            data: data.to_owned(),
+            items,
+            recipes,
+            database,
+            poses,
+        })
+    }
+
+    /// A config reload can point at a different data directory; rebuild the cache then.
+    fn ensure(&mut self, data: &Path) -> Result<(), Box<dyn Error>> {
+        if self.data != data {
+            *self = Self::load(data)?;
+        }
+        Ok(())
+    }
+}
+
 struct RoundScene {
     players: Players,
     session: Session,
@@ -1304,6 +1356,7 @@ fn build_round(
     schema: &Arc<Schema>,
     templates: &Templates,
     mapgen: &MapGenData,
+    assets: &RoundAssets,
     world: &mut World,
     server: &mut MirrorServer,
     seed: i32,
@@ -1512,19 +1565,11 @@ fn build_round(
         let spawned = session.spawn_holiday_objects(seed, templates, world, server, now);
         log(format!("holiday objects spawned: {spawned:?}"));
     }
-    let poses = config.world.data.join("world/hitbox_poses.json");
-    match std::fs::read(&poses) {
-        Ok(bytes) => match sl_game::hitboxes::locomotion::LocomotionPoses::parse(&bytes) {
-            Ok(poses) => {
-                let roles = session.set_locomotion_poses(poses);
-                log(format!(
-                    "hitbox locomotion captures for {roles} human roles"
-                ));
-            }
-            Err(error) => log(format!("WARNING: {}: {error}", poses.display())),
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => log(format!("WARNING: {}: {error}", poses.display())),
+    if let Some(poses) = assets.poses.clone() {
+        let roles = session.set_locomotion_poses(poses);
+        log(format!(
+            "hitbox locomotion captures for {roles} human roles"
+        ));
     }
     for (template, &id) in templates.scene.iter().zip(&scene) {
         session.register_facility_object(
@@ -1629,8 +1674,7 @@ fn build_round(
         });
     }
 
-    let items_json = std::fs::read_to_string(config.world.data.join("world/items.json"))?;
-    let item_data = ItemData::parse(&items_json)?;
+    let item_data = assets.items.clone();
     log(format!(
         "{} keycards, {} firearms",
         item_data.keycard_permissions.len(),
@@ -1638,13 +1682,8 @@ fn build_round(
     ));
     let mut inventories = Inventories::new(item_data);
     inventories.set_config_limits(config_limits(config));
-    let recipe_data: serde_json::Value = serde_json::from_str(&items_json)?;
-    session.set_scp914_recipes(sl_game::scp914::Recipes::from_items_value(&recipe_data)?);
-    let db = sl_world::ItemDatabase::load(
-        config.world.data.join("world/items.json"),
-        config.world.data.join("schema/schema.json"),
-    )?;
-    let available = db.available(0);
+    session.set_scp914_recipes(sl_game::scp914::Recipes::from_items_value(&assets.recipes)?);
+    let available = assets.database.available(0);
     for (&item_type, item) in &available {
         if let Some(t) = item
             .pickup
@@ -2061,6 +2100,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     let mapgen = MapGenData::load(config.world.data.join("world/mapgen.json"))?;
     let mut world = World::new();
+    let mut assets = RoundAssets::load(&config.world.data)?;
     let now = driver.now();
     let RoundScene {
         mut players,
@@ -2073,6 +2113,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         &schema,
         &templates,
         &mapgen,
+        &assets,
         &mut world,
         &mut driver.mirror,
         seed,
@@ -3202,11 +3243,13 @@ fn run() -> Result<(), Box<dyn Error>> {
                 join_order.clear();
                 seen.clear();
                 let build_start = Instant::now();
+                assets.ensure(&config.world.data)?;
                 let mut next = build_round(
                     &config,
                     &schema,
                     &templates,
                     &mapgen,
+                    &assets,
                     &mut world,
                     &mut driver.mirror,
                     seed,
