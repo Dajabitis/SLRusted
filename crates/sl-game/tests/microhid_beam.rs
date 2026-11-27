@@ -4,7 +4,7 @@
 use std::{path::Path, sync::Arc};
 
 use mirror_proto::{NetworkWriter, message_id, unbatch, unpack};
-use sl_game::damage::HITMARKER;
+use sl_game::damage::{HITMARKER, Kind, Ragdolls, micro_hid_firing_mode};
 use sl_game::fpc::SyncData;
 use sl_game::inventory::{Inventories, ItemData, item};
 use sl_game::player::{PlayerConfig, PlayerFactory};
@@ -86,6 +86,7 @@ fn microhid_beam_uses_backtracked_camera_and_all_victims() {
         None,
         20,
     );
+    session.set_ragdolls(Ragdolls::new(&roles, &templates));
     session.set_inventories(Inventories::new(items));
     let mut players = Players::new(factory, "salt".into());
     let mut world = World::new();
@@ -346,5 +347,22 @@ fn microhid_beam_uses_backtracked_camera_and_all_victims() {
     assert!(
         session.health(3).unwrap().health < before_far,
         "the charge beam must damage every victim on its path"
+    );
+    // One 0.05 s tick deals 50 damage; the second frame kills a full-health victim.
+    step(&mut session, &players, &mut world, &mut server, 15.90);
+    // `MicroHidDamageHandler(FiringModeControllerModule, damage)` never assigns
+    // `Disintegrate`: only the overcharge constructor sets it. The charge beam's kills must
+    // therefore carry a normal ragdoll handler with the charge firing-mode byte.
+    let handler = session
+        .ragdoll_infos()
+        .find(|(_, info)| info.owner_player_id == victim_id)
+        .map(|(_, info)| info.handler.kind.clone())
+        .expect("the charge beam killed the first victim");
+    assert_eq!(
+        handler,
+        Kind::MicroHid {
+            firing_mode: micro_hid_firing_mode::CHARGE_FIRE,
+            disintegrate: false,
+        }
     );
 }

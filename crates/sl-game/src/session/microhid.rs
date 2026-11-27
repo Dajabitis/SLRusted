@@ -172,9 +172,11 @@ impl Session {
         let params = microhid::mode_params(firing_mode);
         let cam = camera.unwrap_or_else(|| self.camera(owner, &state));
         let forward = cam.forward();
-        let handler_kind = |disintegrate: bool| Kind::MicroHid {
+        // `MicroHidDamageHandler(FiringModeControllerModule, damage)` does not set
+        // `Disintegrate`; only the overcharge constructor with a `MicroHIDItem` does.
+        let handler_kind = Kind::MicroHid {
             firing_mode,
-            disintegrate,
+            disintegrate: false,
         };
         if firing_mode == mode::BROKEN_FIRE {
             // `BrokenFireModeModule.ServerFire`: OverlapSphere at 4 m, a 30° half-angle cone.
@@ -195,7 +197,7 @@ impl Session {
                 let handler = DamageHandler {
                     attacker: Some(attacker.clone()),
                     damage,
-                    kind: handler_kind(false),
+                    kind: handler_kind.clone(),
                 };
                 let (outcome, applied) =
                     self.deal_damage(conn, handler, Some(owner), players, world, server, now);
@@ -255,7 +257,7 @@ impl Session {
             let handler = DamageHandler {
                 attacker: Some(attacker.clone()),
                 damage,
-                kind: handler_kind(firing_mode == mode::CHARGE_FIRE),
+                kind: handler_kind.clone(),
             };
             let (outcome, applied) =
                 self.deal_damage(victim, handler, Some(owner), players, world, server, now);
