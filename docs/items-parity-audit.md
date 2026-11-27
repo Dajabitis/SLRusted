@@ -105,6 +105,7 @@ acceptance: every client-visible behaviour still needs a graphical client pass, 
 | Effect cleanup | IMPLEMENTED | `effects.rs`, `tests/cola.rs` |
 | Wire sync (Autosync RPCs, AttachmentCode, reserve ammo, spectator HUD) | IMPLEMENTED | `firearms/`, `tests/firearms.rs`, `tests/flashlight.rs`, `tests/reflex_sight.rs`, `tests/reserve_ammo.rs` |
 | Reserve ammo lifecycle (set/add/clamp, drop minimum and split, death/disarm, capacity overflow, spectator HUD) | IMPLEMENTED | `inventory.rs`, `pickups.rs`, `tests/ammo_armor.rs`, `tests/ammo_drops.rs`, `tests/reserve_ammo.rs` |
+| Christmas SCP-2536 `CandyBagGift` roll | IMPLEMENTED | `scp330.rs::bag_gift_roll`, `session/seasonal_objects.rs` |
 
 ## Ammunition lifecycle audit
 
