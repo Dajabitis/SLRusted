@@ -170,6 +170,7 @@ type CollisionWorld = (sl_physics::PhysicsWorld, Vec<(u32, u8)>, Arc<ColliderFil
 
 /// Builds the collision world in the background (it takes a moment); it arrives on the channel
 /// together with the `WallableSmallNodeRoomConnector` wall bitmasks detected against it.
+#[allow(clippy::too_many_arguments)]
 fn load_collisions(
     path: PathBuf,
     facility: sl_mapgen::Facility,
@@ -178,6 +179,7 @@ fn load_collisions(
     structures: Vec<sl_mapgen::SpawnedStructure>,
     chambers: Vec<(u32, String)>,
     door_panels: sl_game::collision::DoorPanelMap,
+    locker_panels: Vec<sl_game::lockers::LockerPanel>,
 ) -> Option<mpsc::Receiver<CollisionWorld>> {
     if !path.exists() {
         log("no world/colliders.json: walls do not block sight (re-run tools/asset-extract)");
@@ -193,6 +195,7 @@ fn load_collisions(
             chambers: &chambers,
             door_panels: Some(&door_panels),
             duplicate_owners: Some(&duplicate_owners),
+            locker_panels: Some(&locker_panels),
         };
         let built = ColliderFile::load(&path).and_then(|data| {
             let (mut physics, missing) = build_collisions(&data, &facility, &owners, extras)?;
@@ -1636,6 +1639,29 @@ fn build_round(
     let mut rng = sl_mapgen::DotNetRandom::new(rand::random());
     let structures = sl_mapgen::distribute_structures(mapgen, &facility, &mut rng)?;
     let structure_colliders = structures.clone();
+    // The locker flaps: `locker_anim.json` holds the extracted chamber clips, and the panel set
+    // turns them into this round's collision groups and world-space motions. Both the collision
+    // world and the lockers need it before the distributor spawns any structure.
+    let locker_animations = match sl_game::lockers::LockerAnimations::load(
+        &config.world.data.join("world/locker_anim.json"),
+    ) {
+        Ok(animations) => animations,
+        Err(e) => {
+            log(format!(
+                "no world/locker_anim.json ({e}): locker flaps stay at their closed pose \
+                 (re-run tools/asset-extract lockers)"
+            ));
+            sl_game::lockers::LockerAnimations::default()
+        }
+    };
+    let locker_panels = sl_game::lockers::LockerPanelSet::build(
+        mapgen,
+        &facility,
+        &structure_colliders,
+        &locker_animations,
+    );
+    let locker_panel_list = locker_panels.panels().to_vec();
+    session.set_locker_panels(locker_panels);
     let contents = sl_mapgen::fill_lockers(
         &sl_mapgen::locker_instances(mapgen, &facility, &structures),
         &available,
@@ -1780,6 +1806,7 @@ fn build_round(
         structure_colliders,
         session.elevators().chamber_prefabs(),
         doors.panel_motions(),
+        locker_panel_list,
     );
     Ok(RoundScene {
         players,
@@ -3238,6 +3265,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             // The doors' own states (including the blast doors that spawn open) are more precise
             // than `sync_doors`' on/off approximation; apply them before the first gameplay tick.
             session.sync_door_physics(&world, &doors);
+            session.sync_locker_physics();
             for (net_id, bitmask) in walls {
                 doors.set_wall_bitmask(&mut world, net_id, bitmask);
             }

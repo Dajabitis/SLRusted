@@ -138,10 +138,15 @@ impl Distribution {
                     crate::geometry::rotate(room.rotation, l.local_position),
                 );
                 let rotation = crate::geometry::multiply(room.rotation, l.local_rotation);
-                if !session
-                    .lockers_mut()
-                    .add(net_id, reference, &l.locker, template, position, rotation)
-                {
+                if !session.lockers_mut().add(
+                    net_id,
+                    reference,
+                    &l.locker,
+                    template,
+                    position,
+                    rotation,
+                    &crate::lockers::LockerPanelSet::room_instance(&room.room, &l.path, i),
+                ) {
                     self.warnings
                         .push(format!("locker {} has no Locker component", l.path));
                     continue;
@@ -277,10 +282,15 @@ impl Distribution {
         spawned.structures += 1;
         if let Some(locker) = &data.structures.templates[s.template].locker {
             let reference = LockerRef::Structure(index);
-            if session
-                .lockers_mut()
-                .add(net_id, reference, locker, template, position, rotation)
-            {
+            if session.lockers_mut().add(
+                net_id,
+                reference,
+                locker,
+                template,
+                position,
+                rotation,
+                &crate::lockers::LockerPanelSet::structure_instance(&s.prefab, index),
+            ) {
                 spawned.lockers += 1;
                 spawned.pickups += self.fill(reference, session, world, server, now);
             }

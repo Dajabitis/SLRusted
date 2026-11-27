@@ -84,6 +84,15 @@ pub enum OpenerEvent {
 
 /// `StandardDistanceVerification`: 2.42 m, with lag compensation.
 pub(crate) const MAX_DISTANCE: f32 = 2.42 * 1.4;
+
+/// `SLRUSTED_INTERACT_TRACE=1`: log why a door or locker interaction was accepted or rejected
+/// (off by default), for reproducing a client report without a debugger.
+fn interact_trace() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| {
+        std::env::var("SLRUSTED_INTERACT_TRACE").is_ok_and(|v| !v.is_empty() && v != "0")
+    })
+}
 /// `DoorVariant.DeniedCooldown`.
 const DENIED_COOLDOWN: f32 = 1.0;
 
@@ -406,6 +415,16 @@ struct Airlock {
     disabled: bool,
 }
 
+/// An `InteractableCollider` of a spawned identity: the verification point in world space and
+/// the interactable it names.
+#[derive(Clone, Debug)]
+struct InteractCollider {
+    id: u8,
+    script: String,
+    object: String,
+    point: [f32; 3],
+}
+
 /// An interactable collider in the world.
 struct Collider {
     id: u8,
@@ -475,6 +494,16 @@ pub struct Doors {
     scheduled_unlocks: HashMap<(u32, usize), (f32, u16)>,
     /// The surface gates' `BlastDoor`s by net id.
     blast: HashMap<u32, BlastDoor>,
+    /// `InteractableCollider.AllInstances` keyed by the door it targets: a collider belongs to
+    /// the interactive object, not to the identity that contains it. A panel can therefore sit
+    /// on a sibling object (the SCP-330 chamber's panel is on the control desk) and a nested
+    /// door's colliders stay reachable through the child identity the client sends. Filled by
+    /// `initialize_links`, which needs every spawn's net id.
+    colliders_by_door: HashMap<(u32, u8), [f32; 3]>,
+    /// Every interact collider of every spawned identity, in world space: its id, the
+    /// `InteractableCollider.Target` script and object name, and the verification point.
+    /// `rebuild_collider_owners` resolves these onto the door they belong to.
+    interact_colliders: HashMap<u32, Vec<InteractCollider>>,
 }
 
 /// Result of applying the game's `BreakableDoor.ServerDamage` rules.
@@ -662,6 +691,8 @@ impl Doors {
             mirrors: HashMap::new(),
             scheduled_unlocks: HashMap::new(),
             blast: HashMap::new(),
+            colliders_by_door: HashMap::new(),
+            interact_colliders: HashMap::new(),
         }
     }
 
@@ -935,6 +966,17 @@ impl Doors {
         if !any {
             return;
         }
+        // `InteractableCollider.transform.position`: the extracted point is in identity-root
+        // space with the root's scale ignored, so the local scale applies before the rotation.
+        let world_point = |p: [f32; 3]| -> [f32; 3] {
+            let scaled = [
+                p[0] * t.local_scale[0],
+                p[1] * t.local_scale[1],
+                p[2] * t.local_scale[2],
+            ];
+            let offset = rotate(world_rotation, scaled);
+            std::array::from_fn(|k| world_position[k] + offset[k])
+        };
         let colliders = t
             .colliders
             .iter()
@@ -944,15 +986,28 @@ impl Doors {
                     b.script == target.script
                         && b.path.rsplit('/').next() == Some(target.object.as_str())
                 })?;
-                let offset = rotate(world_rotation, c.point);
                 Some(Collider {
                     id: c.collider_id,
                     component,
-                    point: std::array::from_fn(|k| world_position[k] + offset[k]),
+                    point: world_point(c.point),
                 })
             })
             .collect();
         self.colliders.insert(net_id, colliders);
+        let interact: Vec<InteractCollider> = t
+            .colliders
+            .iter()
+            .filter_map(|c| {
+                let target = c.target.as_ref()?;
+                Some(InteractCollider {
+                    id: c.collider_id,
+                    script: target.script.clone(),
+                    object: target.object.clone(),
+                    point: world_point(c.point),
+                })
+            })
+            .collect();
+        self.interact_colliders.insert(net_id, interact);
         self.templates.insert(net_id, t.clone());
     }
 
@@ -1307,6 +1362,53 @@ impl Doors {
                 }
             }
         }
+        self.rebuild_collider_owners();
+    }
+
+    /// `InteractableCollider.AllInstances`: every interact collider is reachable through the door
+    /// it targets. A collider on a nested door that sits outside that door's own identity (the
+    /// SCP-330 chamber's control-desk panel) is re-keyed onto the child identity, which is the
+    /// net id the client sends (`InteractionCoordinator.ClientInteract` addresses
+    /// `component.Target.netIdentity`, not the object that carries the collider).
+    fn rebuild_collider_owners(&mut self) {
+        self.colliders_by_door.clear();
+        let mut own: Vec<((u32, u8), [f32; 3])> = Vec::new();
+        let mut mirrored: Vec<((u32, u8), [f32; 3])> = Vec::new();
+        let mut ids: Vec<u32> = self.interact_colliders.keys().copied().collect();
+        ids.sort_unstable();
+        for net_id in ids {
+            // The template and its colliders are read together: the registry must not borrow
+            // `self` mutably while walking them.
+            let Some(t) = self.templates.get(&net_id) else {
+                continue;
+            };
+            let behaviours = t.behaviours.clone();
+            for c in self.interact_colliders.get(&net_id).into_iter().flatten() {
+                let Some(component) = behaviours.iter().position(|b| {
+                    b.door.is_some()
+                        && b.script == c.script
+                        && b.path.rsplit('/').next() == Some(c.object.as_str())
+                }) else {
+                    continue;
+                };
+                // The authoritative object is the nested identity's own spawn when the door is
+                // listed below another identity's root; the parent's copy only fills gaps, so a
+                // nested door keeps its own recorded point.
+                if behaviours[component].path.contains('/') {
+                    if let Some(&leaf) = self.mirrors.get(&(net_id, component)) {
+                        mirrored.push(((leaf.0, c.id), c.point));
+                    }
+                } else {
+                    own.push(((net_id, c.id), c.point));
+                }
+            }
+        }
+        // `AllInstances[key][id] = this`: a later collider wins for the same id. The door's own
+        // copy is inserted last, so a collider listed under both the door's identity and an
+        // ancestor keeps the point recorded on the door itself.
+        for (key, point) in mirrored.into_iter().chain(own) {
+            self.colliders_by_door.insert(key, point);
+        }
     }
 
     /// Connect each controller to its leaf identities and initialize complementary states.
@@ -1375,6 +1477,12 @@ impl Doors {
                 }
             }
         }
+    }
+
+    /// The world point the server verifies an interact collider against, when the collider is
+    /// registered by the door it targets (diagnostics and tests).
+    pub fn interaction_point(&self, net_id: u32, collider_id: u8) -> Option<[f32; 3]> {
+        self.colliders_by_door.get(&(net_id, collider_id)).copied()
     }
 
     /// Doors with these permissions: net id, collider id, and verification point.
@@ -2463,14 +2571,23 @@ impl Doors {
         } = player;
         let mut r = NetworkReader::new(payload);
         let (Ok(net_id), Ok(collider_id)) = (r.read_u32(), r.read_u8()) else {
+            if interact_trace() {
+                eprintln!("interact trace: malformed {payload:?}");
+            }
             return Interaction::Ignored;
         };
+        let deny = |reason: &str| -> Interaction {
+            if interact_trace() {
+                eprintln!("interact trace: refused net={net_id} collider={collider_id} ({reason})");
+            }
+            Interaction::Ignored
+        };
         if !alive {
-            return Interaction::Ignored;
+            return deny("the player is not alive");
         }
         // The IServerInteractable on the identity's own GameObject.
         let Some(t) = self.templates.get(&net_id) else {
-            return Interaction::Ignored;
+            return deny("no template for the identity");
         };
         let airlock_controller = t.behaviours.iter().position(|b| {
             b.script == "Interactables.Interobjects.AirlockController" && !b.path.contains('/')
@@ -2480,36 +2597,53 @@ impl Doors {
                 cs.iter()
                     .find(|c| c.component == component && c.id == collider_id)
             }) else {
-                return Interaction::Ignored;
+                return deny("the airlock controller has no such collider");
             };
             let distance = (0..3)
                 .map(|k| (position[k] - c.point[k]).powi(2))
                 .sum::<f32>()
                 .sqrt();
             if distance > MAX_DISTANCE {
-                return Interaction::Ignored;
+                return deny("the player is out of reach of the airlock button");
             }
             return self.trigger_airlock_lockdown(world, server, net_id, now);
         }
+        // The IServerInteractable the client addressed: the door on this identity, or the nested
+        // door identity whose collider the player actually used.
         let Some(component) = t
             .behaviours
             .iter()
             .position(|b| b.door.is_some() && !b.path.contains('/'))
         else {
-            return Interaction::Ignored;
+            return deny("the identity has no door of its own");
         };
-        // InteractableCollider.TryGetCollider + StandardDistanceVerification.
-        let Some(c) = self.colliders.get(&net_id).and_then(|cs| {
-            cs.iter()
-                .find(|c| c.component == component && c.id == collider_id)
-        }) else {
-            return Interaction::Ignored;
+        // InteractableCollider.TryGetCollider + StandardDistanceVerification. The collider is
+        // looked up by the door it belongs to (see `colliders_by_door`); an identity without
+        // such an entry falls back to its own colliders.
+        let point = self
+            .colliders_by_door
+            .get(&(net_id, collider_id))
+            .copied()
+            .or_else(|| {
+                self.colliders.get(&net_id).and_then(|cs| {
+                    cs.iter()
+                        .find(|c| c.component == component && c.id == collider_id)
+                        .map(|c| c.point)
+                })
+            });
+        let Some(point) = point else {
+            return deny("the door has no collider with that id");
         };
         let distance = (0..3)
-            .map(|k| (position[k] - c.point[k]).powi(2))
+            .map(|k| (position[k] - point[k]).powi(2))
             .sum::<f32>()
             .sqrt();
         if distance > MAX_DISTANCE {
+            if interact_trace() {
+                eprintln!(
+                    "interact trace: out of reach net={net_id} collider={collider_id} distance={distance:.3} point={point:?} player={position:?}"
+                );
+            }
             return Interaction::Ignored;
         }
         self.server_interact(world, server, (net_id, component), permissions, bypass, now)
@@ -2606,6 +2740,14 @@ impl Doors {
             Kind::NoInteraction => false,
         };
         if !allowed {
+            if interact_trace() {
+                eprintln!(
+                    "interact trace: door busy net={net_id} component={component} kind={kind:?} destroyed={destroyed} cooldown={:?} locks={locks}",
+                    self.doors
+                        .get(&(net_id, component))
+                        .map(|d| d.anim_cooldown)
+                );
+            }
             return Interaction::Ignored;
         }
         if can_open {
@@ -2627,6 +2769,22 @@ impl Doors {
                 if pair.iter().flatten().any(|key| {
                     self.doors[key].anim_cooldown > 0.0 || self.locks_of(world, *key) != 0
                 }) {
+                    if interact_trace() {
+                        let busy: Vec<_> = pair
+                            .iter()
+                            .flatten()
+                            .map(|key| {
+                                (
+                                    *key,
+                                    self.locks_of(world, *key),
+                                    self.doors[key].anim_cooldown,
+                                )
+                            })
+                            .collect();
+                        eprintln!(
+                            "interact trace: airlock busy net={net_id} component={component} members={busy:?}"
+                        );
+                    }
                     return Interaction::Ignored;
                 }
                 let a_open = self.target_state(world, pair[0][0]);

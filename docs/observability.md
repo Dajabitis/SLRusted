@@ -22,6 +22,20 @@ prometheus_bind = "127.0.0.1:9100"   # optional HTTP endpoint (loopback only)
   (and `/`) and refuses everything else. It runs on its own thread with a 2 s per-connection
   timeout and a 4 KB request budget.
 
+## Environment traces
+
+Per-subsystem diagnostics on stderr, all off by default and only meant for reproducing a report.
+Each one logs decisions and state changes, never every quiet frame.
+
+| Variable | What it logs |
+|---|---|
+| `SLRUSTED_INTERACT_TRACE=1` | refused door/locker interactions and why: no template, no door on the identity, no collider with that id, out of reach (measured distance, the point and the player), door busy (kind, destroyed, cooldown, locks), airlock members' locks and cooldowns |
+| `SLRUSTED_DOOR_TRACE=1` | a door's collision state whenever it changes (enabled, trigger, progress, panel count) |
+| `SLRUSTED_DOOR_TRACE=<net id>` | the above for that door only, plus every panel collider's world pose at each progress change |
+| `SLRUSTED_ELEVATOR_TRACE=1` | chamber and passenger motion |
+| `SLRUSTED_MOTOR_TRACE=1` | movement module decisions, rejections and the sweep contact that stopped a player |
+| `SLRUSTED_PHYSICS_TRACE=<net id>` | one physical item: spawn inputs, solver motion and the wire snapshots it publishes |
+
 ## Console
 
 - `metrics` — prints the histograms (mean/p50/p95/p99/max, µs) and the live gauges/counters.

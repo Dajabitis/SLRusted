@@ -188,6 +188,10 @@ pub struct ColliderData {
     pub target: Option<ColliderTarget>,
     /// The point distance checks measure to, relative to the object's own transform.
     pub point: [f32; 3],
+    /// Hierarchy path of the collider's GameObject in its prefab: which animated panel it rides
+    /// (a locker flap carries its own button).
+    #[serde(default)]
+    pub path: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]

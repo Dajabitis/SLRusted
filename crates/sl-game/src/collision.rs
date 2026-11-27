@@ -10,7 +10,9 @@ use std::collections::HashMap;
 
 use sl_mapgen::{Facility, SpawnedStructure};
 use sl_physics::data::{ColliderFile, DataError, WorldBuilder};
-use sl_physics::{Filter, PhysicsWorld};
+use sl_physics::{Filter, PanelMotion, PhysicsWorld};
+
+use crate::lockers::{LockerPanel, STRUCTURE_PLACEMENT_BASE, matching_motions};
 
 use crate::geometry::{Vec3, add, rotate, scale};
 use crate::zones::coords;
@@ -52,6 +54,11 @@ pub struct Extras<'a> {
     /// colliders are grouped by the placement they were authored at instead of the last spawn
     /// winning the (instance, path) key.
     pub duplicate_owners: Option<&'a DuplicateOwners>,
+    /// The animated flaps of locker chambers and SCP pedestals, keyed by the prefab they belong
+    /// to (see `LockerPanel`). A locker has no net id when the world is built - structures spawn
+    /// afterwards - so its chamber groups are numbered by `LockerPanelSet` and the collision
+    /// world registers their panels, bounds and rigid-body colliders in one pass.
+    pub locker_panels: Option<&'a [LockerPanel]>,
 }
 
 /// The index of the room a position is in: the room registered at its grid cell, else the
@@ -92,107 +99,135 @@ pub fn build_collisions(
     let mut builder = WorldBuilder::new(data);
     let mut missing = Vec::new();
     let mut panel_groups: Vec<u32> = Vec::new();
-    let mut place =
-        |key: String, instance: usize, owner: u32, position, rotation| -> Result<(), DataError> {
-            // The net id of the object a collider belongs to. A prefab can hold two siblings
-            // with the same name (both `GateA/BlastDoor`s of the surface, two `LCZ_173` doors):
-            // the (instance, path) key is then ambiguous, so the collider is attributed to the
-            // placement whose pose it was authored at.
-            let owner_of = |c: &sl_physics::data::ColliderData| -> u32 {
-                let Some(identity) = &c.identity else {
-                    return 0;
-                };
-                let key = (instance, identity.clone());
-                if let Some(candidates) = extras
-                    .duplicate_owners
-                    .and_then(|owners| owners.get(&key))
-                    .filter(|candidates| candidates.len() > 1)
-                {
-                    let m = &c.matrix;
-                    let local = [m[3], m[7], m[11]];
-                    let world = add(position, rotate(rotation, local));
-                    let nearest = candidates
-                        .iter()
-                        .min_by(|a, b| {
-                            let da: f32 = (0..3).map(|k| (a.1[k] - world[k]).powi(2)).sum();
-                            let db: f32 = (0..3).map(|k| (b.1[k] - world[k]).powi(2)).sum();
-                            da.total_cmp(&db)
-                        })
-                        .map(|owner| owner.0);
-                    if let Some(net_id) = nearest {
-                        return net_id;
-                    }
-                }
-                owners.get(&key).copied().unwrap_or(0)
+    let mut place = |key: String,
+                     instance: usize,
+                     placement: usize,
+                     owner: u32,
+                     position,
+                     rotation|
+     -> Result<(), DataError> {
+        // The net id of the object a collider belongs to. A prefab can hold two siblings
+        // with the same name (both `GateA/BlastDoor`s of the surface, two `LCZ_173` doors):
+        // the (instance, path) key is then ambiguous, so the collider is attributed to the
+        // placement whose pose it was authored at.
+        let owner_of = |c: &sl_physics::data::ColliderData| -> u32 {
+            let Some(identity) = &c.identity else {
+                return 0;
             };
-            // Door panels and breakable windows are grouped by the net id of the object they
-            // belong to, so opening a door or breaking a window disables exactly its colliders.
-            let group_of = |c: &sl_physics::data::ColliderData| -> u32 {
-                // Wallable connector wall panels: their own group, enabled by wall detection.
-                if let Some(panel) = &c.wall_panel {
-                    let net_id = owner_of(c);
-                    return if net_id == 0 {
-                        0
-                    } else {
-                        wall_panel_group(net_id, panel == "forward")
-                    };
+            let key = (instance, identity.clone());
+            if let Some(candidates) = extras
+                .duplicate_owners
+                .and_then(|owners| owners.get(&key))
+                .filter(|candidates| candidates.len() > 1)
+            {
+                let m = &c.matrix;
+                let local = [m[3], m[7], m[11]];
+                let world = add(position, rotate(rotation, local));
+                let nearest = candidates
+                    .iter()
+                    .min_by(|a, b| {
+                        let da: f32 = (0..3).map(|k| (a.1[k] - world[k]).powi(2)).sum();
+                        let db: f32 = (0..3).map(|k| (b.1[k] - world[k]).powi(2)).sum();
+                        da.total_cmp(&db)
+                    })
+                    .map(|owner| owner.0);
+                if let Some(net_id) = nearest {
+                    return net_id;
                 }
-                if c.layer != door_layer.unwrap_or(u8::MAX)
-                    && c.layer != glass_layer.unwrap_or(u8::MAX)
-                {
-                    // `BlastDoor` is not a `DoorVariant` and its leaves are on the Default
-                    // layer. An identity with extracted panel travel still gets its own group
-                    // so its colliders can slide instead of staying at the authored pose.
-                    let net_id = owner_of(c);
-                    return if extras
-                        .door_panels
-                        .is_some_and(|panels| panels.contains_key(&net_id))
-                    {
-                        net_id
-                    } else {
-                        0
-                    };
-                }
-                owner_of(c)
-            };
-            // Animated door panels: a collider below a panel's hierarchy path rides that
-            // panel's closed -> open translation (the longest matching path wins).
-            let panel_of = |c: &sl_physics::data::ColliderData| -> (Vec3, Vec3) {
-                let group = group_of(c);
-                if group == 0 {
-                    return ([0.0; 3], [0.0; 3]);
-                }
-                let Some(panels) = extras.door_panels.and_then(|m| m.get(&group)) else {
-                    return ([0.0; 3], [0.0; 3]);
-                };
-                let mut best: Option<(&str, Vec3, Vec3)> = None;
-                for (path, delta, base) in panels {
-                    if (c.path == *path || c.path.starts_with(&format!("{path}/")))
-                        && best.is_none_or(|(p, _, _)| path.len() > p.len())
-                    {
-                        best = Some((path, *delta, *base));
-                    }
-                }
-                match best {
-                    Some((_, delta, base)) => {
-                        if !panel_groups.contains(&group) {
-                            panel_groups.push(group);
-                        }
-                        (delta, base)
-                    }
-                    None => ([0.0; 3], [0.0; 3]),
-                }
-            };
-            let found = builder
-                .add_prefab_with_panels(&key, position, rotation, owner, group_of, panel_of)?;
-            if !found {
-                missing.push(key);
             }
-            Ok(())
+            owners.get(&key).copied().unwrap_or(0)
         };
+        // The animated flaps of this prefab's lockers, if any (see `Extras::locker_panels`).
+        // Panels are matched to this exact placement: a room prefab can be spawned twice and
+        // several lockers of one prefab can stand in one room; `p.placement` picks the copy.
+        let lockers: Vec<&LockerPanel> = extras
+            .locker_panels
+            .map(|panels| {
+                panels
+                    .iter()
+                    .filter(|p| p.key == key && p.placement == placement)
+                    .collect()
+            })
+            .unwrap_or_default();
+        // Door panels and breakable windows are grouped by the net id of the object they
+        // belong to, so opening a door or breaking a window disables exactly its colliders.
+        let group_of = |c: &sl_physics::data::ColliderData| -> u32 {
+            // A locker chamber's flap: the chamber's own group (numbered by `LockerPanelSet`).
+            if let Some((panel, ..)) = matching_motions(&lockers, &c.path) {
+                return panel.group;
+            }
+            // Wallable connector wall panels: their own group, enabled by wall detection.
+            if let Some(panel) = &c.wall_panel {
+                let net_id = owner_of(c);
+                return if net_id == 0 {
+                    0
+                } else {
+                    wall_panel_group(net_id, panel == "forward")
+                };
+            }
+            if c.layer != door_layer.unwrap_or(u8::MAX) && c.layer != glass_layer.unwrap_or(u8::MAX)
+            {
+                // `BlastDoor` is not a `DoorVariant` and its leaves are on the Default
+                // layer. An identity with extracted panel travel still gets its own group
+                // so its colliders can slide instead of staying at the authored pose.
+                let net_id = owner_of(c);
+                return if extras
+                    .door_panels
+                    .is_some_and(|panels| panels.contains_key(&net_id))
+                {
+                    net_id
+                } else {
+                    0
+                };
+            }
+            owner_of(c)
+        };
+        // Animated panels: a collider below a panel's hierarchy path rides that panel's
+        // motion, composed outermost first (a locker flap's rotation about its pivot, a door
+        // leaf's slide). The longest matching path names its group.
+        let panel_of = |c: &sl_physics::data::ColliderData| -> (Vec<PanelMotion>, Vec3) {
+            if let Some((panel, motions, center)) = matching_motions(&lockers, &c.path) {
+                if !panel_groups.contains(&panel.group) {
+                    panel_groups.push(panel.group);
+                }
+                return (motions, center);
+            }
+            // The group decides: a door's leaves are grouped by its net id (the glass layer
+            // for windows, the Default layer for `BlastDoor`s, which is not a
+            // `DoorVariant`).
+            let group = group_of(c);
+            let Some(panels) = extras.door_panels.and_then(|m| m.get(&group)) else {
+                return (Vec::new(), [0.0; 3]);
+            };
+            let mut best: Option<(&str, Vec3, Vec3)> = None;
+            for (path, delta, base) in panels {
+                if (c.path == *path || c.path.starts_with(&format!("{path}/")))
+                    && best.is_none_or(|(p, _, _)| path.len() > p.len())
+                {
+                    best = Some((path, *delta, *base));
+                }
+            }
+            match best {
+                Some((_, delta, base)) => {
+                    if !panel_groups.contains(&group) {
+                        panel_groups.push(group);
+                    }
+                    (vec![PanelMotion::sliding(delta, base)], [0.0; 3])
+                }
+                None => (Vec::new(), [0.0; 3]),
+            }
+        };
+        let found =
+            builder.add_prefab_with_panels(&key, position, rotation, owner, group_of, panel_of)?;
+        if !found {
+            missing.push(key);
+        }
+        Ok(())
+    };
     for (index, room) in facility.rooms.iter().enumerate() {
         place(
             format!("room:{}", room.room),
+            index,
             index,
             index as u32 + 1,
             room.position,
@@ -203,16 +238,19 @@ pub fn build_collisions(
         place(
             format!("connector:{}", connector.prefab),
             facility.rooms.len() + index,
+            usize::MAX,
             room_owner(connector.position),
             connector.position,
             connector.rotation,
         )?;
     }
-    for s in extras.structures {
-        // Structures have no prefab instance of the map: no door panels to group.
+    for (index, s) in extras.structures.iter().enumerate() {
+        // A structure has no net id yet, so its placement id is its index; its colliders keep the
+        // authored pose while the locker's flaps are grouped per chamber.
         place(
             format!("structure:{}", s.prefab),
             usize::MAX,
+            STRUCTURE_PLACEMENT_BASE + index,
             room_owner(s.position),
             s.position,
             s.rotation,

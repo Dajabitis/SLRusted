@@ -257,6 +257,125 @@ impl Aabb {
     }
 }
 
+/// A quaternion product (x, y, z, w), Unity's convention.
+pub fn q_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let [ax, ay, az, aw] = a;
+    let [bx, by, bz, bw] = b;
+    [
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+        aw * bw - ax * bx - ay * by - az * bz,
+    ]
+}
+
+pub fn q_conj(q: [f32; 4]) -> [f32; 4] {
+    [-q[0], -q[1], -q[2], q[3]]
+}
+
+pub fn q_normalized(q: [f32; 4]) -> [f32; 4] {
+    let length = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    if length > 1e-12 {
+        q.map(|v| v / length)
+    } else {
+        [0.0, 0.0, 0.0, 1.0]
+    }
+}
+
+/// `rotate(q, v)`: the vector turned by a unit quaternion.
+pub fn q_rotate(q: [f32; 4], v: Vec3) -> Vec3 {
+    let [x, y, z, w] = q;
+    let (tx, ty, tz) = (
+        2.0 * (y * v[2] - z * v[1]),
+        2.0 * (z * v[0] - x * v[2]),
+        2.0 * (x * v[1] - y * v[0]),
+    );
+    [
+        v[0] + w * tx + (y * tz - z * ty),
+        v[1] + w * ty + (z * tx - x * tz),
+        v[2] + w * tz + (x * ty - y * tx),
+    ]
+}
+
+/// `q` conjugated into another frame: `frame * q * frame⁻¹`.
+pub fn q_rebased(q: [f32; 4], frame: [f32; 4]) -> [f32; 4] {
+    q_mul(q_mul(frame, q), q_conj(frame))
+}
+
+/// `slerp(identity, q, t)`; a negative `t` extrapolates through the inverse rotation, which is
+/// how a reversing animation reads.
+pub fn q_slerp_identity(q: [f32; 4], t: f32) -> [f32; 4] {
+    let q = q_normalized(q);
+    let dot = q[3].clamp(-1.0, 1.0);
+    let angle = dot.acos();
+    let sin = angle.sin();
+    let q = if dot < 0.0 {
+        [-q[0], -q[1], -q[2], -q[3]]
+    } else {
+        q
+    };
+    let dot = dot.abs();
+    if sin.abs() < 1e-6 {
+        // Near identity: the linear part is exact enough and avoids a 0/0.
+        let v = [q[0] * t, q[1] * t, q[2] * t, 1.0];
+        return q_normalized(v);
+    }
+    let angle = dot.acos();
+    let (s0, s1) = ((1.0 - t) * angle, t * angle);
+    let (w0, w1) = (s0.sin() / sin, s1.sin() / sin);
+    q_normalized([q[0] * w1, q[1] * w1, q[2] * w1, w0 + q[3] * w1])
+}
+
+/// The rotation part of a transform as a quaternion (columns normalised first, so a uniformly
+/// scaled parent still yields a rotation).
+pub fn q_from_affine(m: &Affine) -> [f32; 4] {
+    let columns: [Vec3; 3] = std::array::from_fn(|c| [m.0[0][c], m.0[1][c], m.0[2][c]]);
+    let lengths = columns.map(|column| length(column).max(1e-12));
+    let a = scale(columns[0], 1.0 / lengths[0]);
+    let b = scale(columns[1], 1.0 / lengths[1]);
+    let c = scale(columns[2], 1.0 / lengths[2]);
+    let (a, b, c) = if dot(a, cross(b, c)) < 0.0 {
+        (scale(a, -1.0), b, c)
+    } else {
+        (a, b, c)
+    };
+    let trace = a[0] + b[1] + c[2];
+    let q = if trace > 0.0 {
+        let s = (trace + 1.0).sqrt() * 2.0;
+        [
+            (b[2] - c[1]) / s,
+            (c[0] - a[2]) / s,
+            (a[1] - b[0]) / s,
+            0.25 * s,
+        ]
+    } else if a[0] > b[1] && a[0] > c[2] {
+        let s = (1.0 + a[0] - b[1] - c[2]).sqrt() * 2.0;
+        [
+            0.25 * s,
+            (b[0] + a[1]) / s,
+            (c[0] + a[2]) / s,
+            (b[2] - c[1]) / s,
+        ]
+    } else if b[1] > c[2] {
+        let s = (1.0 + b[1] - a[0] - c[2]).sqrt() * 2.0;
+        [
+            (b[0] + a[1]) / s,
+            0.25 * s,
+            (c[1] + b[2]) / s,
+            (c[0] - a[2]) / s,
+        ]
+    } else {
+        let s = (1.0 + c[2] - a[0] - b[1]).sqrt() * 2.0;
+        [
+            (c[0] + a[2]) / s,
+            (c[1] + b[2]) / s,
+            0.25 * s,
+            (a[1] - b[0]) / s,
+        ]
+    };
+    q_normalized(q)
+}
+
 /// The point of triangle `a b c` closest to `p` (Ericson, Real-Time Collision Detection 5.1.5).
 pub fn closest_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
     let ab = sub(b, a);

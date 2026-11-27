@@ -214,6 +214,12 @@ Motor trace lines include server time, so `SLRUSTED_MOTOR_TRACE=1` and
 `SLRUSTED_SHOT_TRACE=1` can be compared by connection and time when investigating corrections.
 An extracted-facility test covers walking and firing the FSP-9 without position corrections;
 the reported client teleports have not yet been reproduced or attributed to firing.
+The FPC motor uses scaled Unity time: in idle mode it advances at 0.01x wall speed, like the
+original, instead of running gravity, stamina and the speed cap 100x too fast. Deterministic
+tests on extracted Facilities cover packet rate, delay, jitter, loss, duplicates, tickrate,
+sharp corners, an idle tick, and negative teleport/speed-hack controls. A real client with a
+captured `SLRUSTED_MOTOR_TRACE=1` is still required to close the original corner report;
+see [the movement/physics parity audit](docs/movement-physics-parity-audit.md) for the checklist.
 Regenerate `data/world/identities.json` (`extract.py ... identities`) for the door animation data.
 Facility geometry fixes: ProBuilder wall/floor colliders (whose `MeshCollider.m_Mesh` is null in
 the build) are reconstructed from the `ProBuilderMesh` component, so room walls block again;
@@ -245,7 +251,8 @@ velocity encoding. Search, inventory and despawn continue to use the pickup's ex
 Elevator pickups follow the cabin waypoint's frame at each fixed step, including the transfer
 between shafts. Set `SLRUSTED_ELEVATOR_TRACE=1` for chamber sequence and passenger movement;
 combine it with `SLRUSTED_MOTOR_TRACE=1` for movement rejections and sweep contacts, or with
-`SLRUSTED_PHYSICS_TRACE=<net-id>` for per-step pickup contacts and the matching network trace.
+`SLRUSTED_PHYSICS_TRACE=<net-id>` for per-step pickup contacts and the matching network trace
+(`=<locker group>`, starting at `0x8000_0000`, dumps a container flap's panel poses).
 Regenerate `data/world/colliders.json` with `extract.py ... colliders` to enable this backend.
 The command also refreshes its matching `mapgen.json`. The [physics benchmark](docs/physics-benchmark.md)
 covers the cost of map loading, contact solving and replication. The [physics tuning report](docs/physics-tuning.md)
@@ -336,6 +343,15 @@ beep RPC. Their items stay locked until the chamber is first opened, and chamber
 first opening spawn their items then. The Micro-HID pedestal never opens; its Micro-HID unlocks
 when the room's keycard door opens. Structures and items waiting for a named door spawn when
 that door first opens.
+Interactions resolve the way the client addresses them: an interact collider belongs to the
+door or locker it targets, not to the object that carries it, so the SCP-330 chamber's control
+desk panel opens the inner door six metres away, and a nested door is reachable through its own
+identity. `SLRUSTED_INTERACT_TRACE=1` logs every refusal with its reason. Container flaps
+(locker chambers, the SCP-268 pedestal's glass, the SCP-127 lid) swing solid with the animation:
+`tools/asset-extract ... lockers` writes `data/world/locker_anim.json`, `LockerPanelSet` turns it
+into per-placement collision groups, `sync_locker_physics` drives `set_group_progress` in both the
+BVH query world and the Rapier map, and the chamber's interact point rides the moving collider; see
+[docs/interaction-collider-routing.md](docs/interaction-collider-routing.md).
 LCZ decontamination: the controller's phases (extracted from the scene) run from the round
 start. Each announcement's subtitles go to players in the zone and their selected spectators, and the final one goes to
 everyone. At the evacuation phase, the zone's doors with a `DoorEventOpenerExtension` open and
@@ -738,6 +754,9 @@ their server inputs still require the remaining event integrations.
 
 Doors synchronize damage, repair and `LOCKDOWN_2176`. Windows synchronize breakage and disable
 their collider group. Blasts damage both, and bullets also damage windows.
+Not yet: a locker clip is interpolated linearly between its extracted start and stop poses (not
+Unity's `m_StreamedClip` curves); `m_Size` animation of a `BoxCollider` is not applied (`m_Center`
+is); see [docs/interaction-collider-routing.md](docs/interaction-collider-routing.md).
 Warhead detonation now removes SCP-244a/b pickups and cancels their active searches.
 
 SCP-914 has controls, cycle timing, door and sound events, player transport, and inventory
