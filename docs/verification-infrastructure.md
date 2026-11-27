@@ -135,7 +135,5 @@ no new official-server differential result is claimed.
 
 Complete client verification, exhaustive scenario coverage, oracle captures for all mechanics,
 all-command fuzzing, production-like load measurements and long-duration soak remain open.
-The [Rust event API](plugin-api.md) currently covers only Mirror connection events and has no
-runtime plugin loader or full LabAPI compatibility.
 The checked-in historical protocol report predates the corrected scanner and is not a current
 coverage measurement. No full-coverage or performance claim follows from these tools alone.
