@@ -2,11 +2,13 @@
 //! (`PrimaryFireModeModule.ServerFire` / `ChargeFireModeModule.ServerFire`), forced door
 //! opening and the overcharge explosion (`ChargeFireModeModule.ServerExplode`).
 
+use mirror_proto::{NetworkWriter, pack};
+use sl_net::server::RELIABLE;
 use sl_net::world::HOST_CONNECTION;
 use sl_net::{ConnectionId, MirrorServer, world::World};
 
 use super::{Log, Session};
-use crate::damage::{DamageHandler, Kind, micro_hid_firing_mode};
+use crate::damage::{DamageHandler, Kind, micro_hid_firing_mode, write_hitmarker};
 use crate::geometry::{add, normalize_quaternion, ray_capsule, scale, sub};
 use crate::microhid::{self, HidEvent, OWNER_BACKTRACK, OWNER_FORECAST, VICTIM_BACKTRACK, mode};
 use crate::players::Players;
@@ -258,6 +260,11 @@ impl Session {
             let (outcome, applied) =
                 self.deal_damage(victim, handler, Some(owner), players, world, server, now);
             if outcome != crate::damage::Outcome::Nothing {
+                // `HitregUtils.ServerDealDamage`: `SendHitmarkerConditionally(1f, ...)` for a
+                // `HitboxIdentity` (the player hit here).
+                let mut w = NetworkWriter::new();
+                write_hitmarker(&mut w, 1.0);
+                server.send_packed(owner, &pack(self.hitmarker_id, w.as_bytes()), RELIABLE, now);
                 logs.push(format!(
                     "connection {owner} fried connection {victim} with the Micro-HID ({applied:.1} damage)"
                 ));

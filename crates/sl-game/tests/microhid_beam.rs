@@ -3,7 +3,8 @@
 
 use std::{path::Path, sync::Arc};
 
-use mirror_proto::NetworkWriter;
+use mirror_proto::{NetworkWriter, message_id, unbatch, unpack};
+use sl_game::damage::HITMARKER;
 use sl_game::fpc::SyncData;
 use sl_game::inventory::{Inventories, ItemData, item};
 use sl_game::player::{PlayerConfig, PlayerFactory};
@@ -15,6 +16,21 @@ use sl_game::waypoints::{RelativePosition, Waypoints};
 use sl_mapgen::Facility;
 use sl_net::world::World;
 use sl_net::{MirrorServer, ServerConfig};
+
+fn received(server: &mut MirrorServer, now: f64) -> Vec<(sl_net::ConnectionId, Vec<u8>)> {
+    server.broadcast(now, |_| vec![]);
+    let mut out = Vec::new();
+    while let Some(t) = server.poll_transmit() {
+        out.extend(
+            unbatch(&t.data)
+                .unwrap()
+                .1
+                .into_iter()
+                .map(|m| (t.conn, m.to_vec())),
+        );
+    }
+    out
+}
 
 fn autosync(serial: u16, item_type: i32, data: &[u8]) -> Vec<u8> {
     let mut w = NetworkWriter::new();
@@ -213,6 +229,13 @@ fn microhid_beam_uses_backtracked_camera_and_all_victims() {
     assert!(
         after < before,
         "the beam must use the claimed camera and victim pose ({before} -> {after})"
+    );
+    let messages = received(&mut server, 5.4);
+    assert!(
+        messages
+            .iter()
+            .any(|(conn, m)| *conn == 1 && unpack(m).unwrap().0 == message_id(HITMARKER)),
+        "a Micro-HID player hit sends a hitmarker to the shooter"
     );
 
     // `BacktrackerModule.BacktrackAll` calls `TryGetWaypoint` first: a message whose owner
