@@ -107,6 +107,9 @@ no new official-server differential result is claimed.
   maps and colliders. Missing sections are reported, and `--require-complete` rejects missing
   supported inputs. A local export compared with itself had no differences; no new cross-version
   game comparison was run. See [version-upgrade-workflow.md](version-upgrade-workflow.md).
+- Release packaging normalizes ZIP timestamps, order and permissions, rejects dirty source and
+  existing output, and marks a reused binary as unverified. Reproducible ZIP bytes do not prove
+  that separate Rust builds are reproducible; see [release-process.md](release-process.md).
 - The existing opt-in metrics expose tick and send-phase histograms, transport queue sizes,
   message/error/auth counters, objects and resident memory when available. An active Mirror
   connection gauge excludes the host, and a separate counter records message events delivered
