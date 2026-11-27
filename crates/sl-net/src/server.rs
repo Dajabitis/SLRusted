@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use litenet::DeliveryMethod;
 use mirror_proto::{Batcher, Message, RemoteCall, unbatch, unpack};
 use sl_metrics::Metrics;
+use sl_plugin_api::{Cancellable, ConnectionClosed, ConnectionOpened, ConnectionOpening, EventBus};
 
 /// Mirror connection id: the LiteNetLib peer id plus one (0 is the host's local connection).
 pub type ConnectionId = i32;
@@ -146,6 +147,7 @@ pub struct MirrorServer {
     transmits: VecDeque<Transmit>,
     disconnects: VecDeque<ConnectionId>,
     metrics: Option<std::sync::Arc<Metrics>>,
+    plugin_events: EventBus,
 }
 
 impl MirrorServer {
@@ -160,6 +162,7 @@ impl MirrorServer {
             transmits: VecDeque::new(),
             disconnects: VecDeque::new(),
             metrics: None,
+            plugin_events: EventBus::default(),
         }
     }
 
@@ -173,6 +176,20 @@ impl MirrorServer {
 
     pub fn config(&self) -> &ServerConfig {
         &self.config
+    }
+
+    /// Registers trusted, statically linked Rust event handlers for this server instance.
+    ///
+    /// ```
+    /// use sl_net::{MirrorServer, ServerConfig};
+    /// use sl_plugin_api::{Cancellable, ConnectionOpening};
+    /// let mut server = MirrorServer::new(ServerConfig::default());
+    /// server.plugin_events().subscribe::<ConnectionOpening>(|event| event.cancel()).unwrap();
+    /// server.on_connected(1, 0.0);
+    /// assert_eq!(server.poll_disconnect(), Some(1));
+    /// ```
+    pub fn plugin_events(&mut self) -> &mut EventBus {
+        &mut self.plugin_events
     }
 
     /// A config reload changed the send rate or the slot count. Existing connections are
@@ -235,6 +252,12 @@ impl MirrorServer {
             self.disconnects.push_back(conn);
             return;
         }
+        let mut opening = ConnectionOpening::new(conn);
+        self.plugin_events.dispatch(&mut opening);
+        if opening.is_cancelled() {
+            self.disconnects.push_back(conn);
+            return;
+        }
         self.connections.insert(
             conn,
             Connection {
@@ -254,6 +277,9 @@ impl MirrorServer {
                 .set(self.connections.len() as u64);
         }
         self.events.push_back(ServerEvent::Connected(conn));
+        self.plugin_events.dispatch(&mut ConnectionOpened {
+            connection_id: conn,
+        });
         if !self.scene_loading {
             self.send_scene(conn, now);
         }
@@ -297,6 +323,9 @@ impl MirrorServer {
                     .set(self.connections.len() as u64);
             }
             self.events.push_back(ServerEvent::Disconnected(conn));
+            self.plugin_events.dispatch(&mut ConnectionClosed {
+                connection_id: conn,
+            });
         }
     }
 
@@ -556,6 +585,54 @@ impl MirrorServer {
 mod tests {
     use super::*;
     use mirror_proto::{Batcher, unbatch};
+
+    #[test]
+    fn mirror_server_remains_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<MirrorServer>();
+    }
+
+    #[test]
+    fn connection_events_can_cancel_without_registering_a_peer() {
+        use sl_plugin_api::{Cancellable, ConnectionClosed, ConnectionOpened, ConnectionOpening};
+        use std::sync::{Arc, Mutex};
+
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        server
+            .plugin_events()
+            .subscribe::<ConnectionOpening>(|event| {
+                if event.connection_id() == 2 {
+                    event.cancel();
+                }
+            })
+            .unwrap();
+        let opened = Arc::clone(&seen);
+        server
+            .plugin_events()
+            .subscribe::<ConnectionOpened>(move |event| {
+                opened.lock().unwrap().push(("open", event.connection_id));
+            })
+            .unwrap();
+        let closed = Arc::clone(&seen);
+        server
+            .plugin_events()
+            .subscribe::<ConnectionClosed>(move |event| {
+                closed.lock().unwrap().push(("close", event.connection_id));
+            })
+            .unwrap();
+
+        server.on_connected(1, 0.0);
+        server.on_connected(2, 0.0);
+        assert_eq!(server.connections().collect::<Vec<_>>(), vec![1]);
+        assert_eq!(server.poll_disconnect(), Some(2));
+        assert_eq!(server.poll_event(), Some(ServerEvent::Connected(1)));
+        assert_eq!(server.poll_event(), None);
+        server.on_disconnected(2);
+        server.on_disconnected(1);
+        assert_eq!(server.poll_event(), Some(ServerEvent::Disconnected(1)));
+        assert_eq!(*seen.lock().unwrap(), [("open", 1), ("close", 1)]);
+    }
 
     #[test]
     fn active_connections_gauge_follows_accepted_peers() {
