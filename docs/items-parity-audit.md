@@ -33,7 +33,7 @@ acceptance: every client-visible behaviour still needs a graphical client pass, 
 | 13 | `GunCom15` | COM-15 | IMPLEMENTED | firearms/, tests/firearms.rs, tests/flashlight.rs | No reflex sight. | CLIENT_QA_REQUIRED |
 | 14 | `Medkit` | Medkit | IMPLEMENTED | tests/medicines.rs |  | CLIENT_QA_REQUIRED |
 | 15 | `Flashlight` | Flashlight | IMPLEMENTED | inventory.rs lights | Held toggle + late-join snapshot. | CLIENT_QA_REQUIRED |
-| 16 | `MicroHID` | Micro HID | PARTIAL | microhid.rs, session/microhid.rs, tests/microhid.rs, tests/scp079.rs | Full cycle, both beams, overcharge, SCP-914 and SCP-079 reward ported. Controller order, 30° broken cone, overcharge handler byte, death-path cooldown and backtrack validation now match C#. `BacktrackerModule` now parses every victim pair, expires after 0.5 s, rejects unknown owner waypoints, clamps the owner with 0.1 s backtrack/0.15 s forecast and each victim with 0.4 s backtrack, and the charge beam damages every detected victim. Remaining: windup/pickup-serial late-join RPCs, the destructible hitmarker and prefab emission ranges. The beam now damages breakable windows on the `Glass` mask with an `AttackMask` line-of-sight check, like `HitregUtils.Raycast`/`ServerDealDamage`. Beam kills now serialize `Disintegrate = false` (`MicroHidDamageHandler(FiringModeControllerModule, ...)`), as in C#. | CLIENT_QA_REQUIRED |
+| 16 | `MicroHID` | Micro HID | PARTIAL | microhid.rs, session/microhid.rs, tests/microhid.rs, tests/scp079.rs | Full cycle, both beams, overcharge, SCP-914 and SCP-079 reward ported. Controller order, 30° broken cone, overcharge handler byte, death-path cooldown and backtrack validation now match C#. `BacktrackerModule` now parses every victim pair, expires after 0.5 s, rejects unknown owner waypoints, clamps the owner with 0.1 s backtrack/0.15 s forecast and each victim with 0.4 s backtrack, and the charge beam damages every detected victim. Remaining: windup/pickup-serial late-join RPCs and prefab emission ranges. The beam now damages breakable windows on the `Glass` mask with an `AttackMask` line-of-sight check and sends the direct hitmarker from `HitregUtils.ServerDealDamage`. Beam kills now serialize `Disintegrate = false` (`MicroHidDamageHandler(FiringModeControllerModule, ...)`), as in C#. | CLIENT_QA_REQUIRED |
 | 17 | `Scp500` | SCP-500 | IMPLEMENTED | tests/medicines.rs |  | CLIENT_QA_REQUIRED |
 | 18 | `Scp207` | SCP-207 | IMPLEMENTED | tests/cola.rs, scp1853.rs | `Vitality.CheckPlayer` now suppresses each damage tick; healing, stack growth and speed stay active. Use-speed modifiers are still sampled at request time (see Open gaps). | CLIENT_QA_REQUIRED |
 | 19 | `Ammo12ga` | 12 gauge ammo | IMPLEMENTED | tests/ammo_armor.rs, tests/ammo_drops.rs, tests/reserve_ammo.rs | Drop splits at the prefab's `MaxAmmo` (28) and uses its 14-round `SavedAmmo` weight. | CLIENT_QA_REQUIRED |
@@ -143,9 +143,9 @@ have no plugin host yet. Neither changes the amount or the wire state.
   `EvilAHPOnKill` process; its candy effects and SCP-021-J's `SugarCrave`/holiday gate. The
   effect state and the evil RPC are already sent.
 - SCP-330 Halloween candies and the effects the stock server never enables.
-- Micro-HID: the cycle, both beams, the player-hit hitmarker and breakable-window beam damage
-  are ported. Still missing are the late-join windup and pickup-serial draw RPCs, the
-  destructible hitmarker, door beam damage beyond forced opening and prefab sound emission ranges.
+- Micro-HID: the cycle, both beams, the player and destructible hitmarkers and breakable-window
+  beam damage are ported. Still missing are the late-join windup and pickup-serial draw RPCs,
+  door beam damage beyond forced opening and prefab sound emission ranges.
 - SCP-244: the door state gate is implemented; extract `_consideredOpenThreshold` from the
   door prefabs and decode Unity's `StreamedClip` to reproduce the exact crossing time. The
   `Scp244Lid` client/pressure effect is not ported. Drops already use the owner's rotation:

@@ -13,6 +13,14 @@ use crate::geometry::{add, normalize_quaternion, ray_capsule, scale, sub};
 use crate::microhid::{self, HidEvent, OWNER_BACKTRACK, OWNER_FORECAST, VICTIM_BACKTRACK, mode};
 use crate::players::Players;
 
+/// `Hitmarker.SendHitmarkerDirectly`: both the player and destructible paths send the same
+/// unconditional message to the shooter.
+fn send_hitmarker(server: &mut MirrorServer, owner: ConnectionId, id: u16, now: f64) {
+    let mut w = NetworkWriter::new();
+    write_hitmarker(&mut w, 1.0);
+    server.send_packed(owner, &pack(id, w.as_bytes()), RELIABLE, now);
+}
+
 impl Session {
     pub(crate) fn update_microhid(
         &mut self,
@@ -245,8 +253,9 @@ impl Session {
             Vec::new()
         };
         for net_id in destructibles {
-            // `ServerDealDamage` uses the same frame damage for every detected destructible.
-            self.windows.apply_damage_by(
+            // `ServerDealDamage` uses the same frame damage for every detected destructible and
+            // sends a direct hitmarker for every non-`HitboxIdentity` that accepts the damage.
+            if self.windows.apply_damage_by(
                 net_id,
                 damage,
                 false,
@@ -254,7 +263,9 @@ impl Session {
                 &self.schema,
                 world,
                 self.physics.as_mut(),
-            );
+            ) {
+                send_hitmarker(server, owner, self.hitmarker_id, now);
+            }
         }
         // The beam: a sphere cast along the camera; the nearest player hit takes the damage.
         let walls = self
@@ -311,9 +322,7 @@ impl Session {
             if outcome != crate::damage::Outcome::Nothing {
                 // `HitregUtils.ServerDealDamage`: `SendHitmarkerConditionally(1f, ...)` for a
                 // `HitboxIdentity` (the player hit here).
-                let mut w = NetworkWriter::new();
-                write_hitmarker(&mut w, 1.0);
-                server.send_packed(owner, &pack(self.hitmarker_id, w.as_bytes()), RELIABLE, now);
+                send_hitmarker(server, owner, self.hitmarker_id, now);
                 logs.push(format!(
                     "connection {owner} fried connection {victim} with the Micro-HID ({applied:.1} damage)"
                 ));

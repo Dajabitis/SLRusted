@@ -290,11 +290,13 @@ fn microhid_beam_uses_backtracked_camera_and_all_victims() {
         "the primary beam must damage non-player destructibles on its path"
     );
     let messages = received(&mut server, 5.4);
-    assert!(
-        messages
-            .iter()
-            .any(|(conn, m)| *conn == 1 && unpack(m).unwrap().0 == message_id(HITMARKER)),
-        "a Micro-HID player hit sends a hitmarker to the shooter"
+    let hitmarkers = messages
+        .iter()
+        .filter(|(conn, m)| *conn == 1 && unpack(m).unwrap().0 == message_id(HITMARKER))
+        .count();
+    assert_eq!(
+        hitmarkers, 4,
+        "two window hits and two player hits must each send a hitmarker"
     );
 
     // `BacktrackerModule.BacktrackAll` calls `TryGetWaypoint` first: a message whose owner

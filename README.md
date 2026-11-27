@@ -173,7 +173,8 @@ magazine and damage-driven tiers.
 The Micro HID runs its full cycle (wind-up, beam, charge beam and overcharge explosion), including
 the 30° broken cone, the controller-order input priority, the client backtrack of the shooter
 and every victim (including multi-target charge damage), the player-hit hitmarker, the
-charge-handler `Disintegrate = false` byte, glass damage along the beam and the SCP-079 reward; the
+charge-handler `Disintegrate = false` byte, glass damage with a direct hitmarker along the beam
+and the SCP-079 reward; the
 Jailbird its swing, charge, wear and broken explosion, and SCP-1509 its melee, Hume Shield and
 spectator resurrection. SCP-018 and SCP-2176 have server-side collision and
 detonation, SCP-1853 applies danger stacks, Poisoned and modifier effects, and the seasonal
