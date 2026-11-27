@@ -274,6 +274,12 @@ pub struct DamageHandler {
     pub kind: Kind,
 }
 
+/// `CassieAnnouncement` overrides of the death handlers (`DamageHandlerBase.CassieDeathAnnouncement`).
+pub mod cassie_death {
+    /// `MarshmallowDamageHandler.CassieDeathAnnouncement.Announcement`.
+    pub const MARSHMALLOW_ANNOUNCEMENT: &str = "TERMINATED BY MARSHMALLOW MAN";
+}
+
 impl DamageHandler {
     /// `AttackerDamageHandler.IgnoreFriendlyFireDetector`: the SCP-1509, Marshmallow and
     /// SCP-018 handlers never count towards the detector.

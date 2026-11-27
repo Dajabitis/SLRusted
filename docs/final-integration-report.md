@@ -156,13 +156,13 @@ Coverage relevant to this integration, all green
 
 ## Not implemented / still open
 
-- The Marshmallow Man item's swing/RPC/hitreg/damage core is ported and SCP-021-J marks held
-  instances evil. Its cackle (`SugarCrave`/`TraumatizedByEvil`), door override, effect modifiers,
-  AHP-on-kill and item creation remain open.
+- The Marshmallow Man item's swing/RPC/hitreg/damage core and SCP death CASSIE are ported, and
+  SCP-021-J marks held instances evil. Its cackle (`SugarCrave`/`TraumatizedByEvil`), door
+  override, effect modifiers, AHP-on-kill and item creation remain open.
 - SCP-939 mimicry (voice recording/playback) and the ripples/audio-visibility layer; SCP-096 pry
   gate.
-- CASSIE death-of-SCP announcements, Halloween content, Hubert Moon and the remaining seasonal
-  CASSIE lines.
+- CASSIE death-of-SCP announcements for handlers other than Marshmallow Man, Halloween content,
+  Hubert Moon and the remaining seasonal CASSIE lines.
 - Remaining Remote Admin commands: `dummies`, `visualizecolliders`, `audiopooldebug` (the last
   two are client-side), `externallookup` (Central Server), `stripdown`, `subscribe`/`unsubscribe`
   (see `docs/remote-admin-audit.md`). The admin commands added after this report (`elevator`,

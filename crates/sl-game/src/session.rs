@@ -18,9 +18,10 @@ use sl_physics::PhysicsWorld;
 use sl_physics::dynamics::Motion;
 use sl_proto::{ObjectTemplate, Schema};
 
+use crate::announcements::Part;
 use crate::damage::{
     Attacker, DAMAGE_INDICATOR, DamageHandler, DeadPlayer, HITMARKER, Health, Hitbox, Kind,
-    Outcome, Ragdolls, Victim, apply_damage, translation, write_hitmarker,
+    Outcome, Ragdolls, Victim, apply_damage, cassie_death, translation, write_hitmarker,
 };
 use crate::doors::{Doors, lock};
 use crate::effects::{Effect as Status, Effects};
@@ -42,7 +43,7 @@ use crate::roles::{
     PlayerRole, ROLE_SYNC_INFO, ROLE_SYNC_INFO_PACK, RoleAssigner, role, write_role_pack,
     write_role_sync,
 };
-use crate::roles::{is_enemy, is_scp, role_name, team};
+use crate::roles::{is_enemy, is_flamingo, is_scp, role_name, team};
 use crate::round::{Round, RoundEvent};
 use crate::round_end::{self, ClassList, RoundEnd};
 use crate::scp_spawner::Preferences;
@@ -55,6 +56,7 @@ use crate::stats::{
     STAT_MESSAGE, StatValues, SyncMode, can_receive_for_target, class_changed, write_stat,
 };
 use crate::subroutines::{SUBROUTINE_MESSAGE, SubroutineMessage};
+use crate::subtitles::ty;
 use crate::voice::{self, Voice, VoiceRole};
 use crate::waypoints::Waypoints;
 
@@ -3217,6 +3219,11 @@ impl Session {
         self.cassie.enqueue(announcement);
     }
 
+    /// The number of announcements waiting in `CassieAnnouncementDispatcher`'s queue.
+    pub fn cassie_pending(&self) -> usize {
+        self.cassie.pending()
+    }
+
     /// `CassieAnnouncementDispatcher.ClearAll`: the empty payload silences the clients; the
     /// caller broadcasts the returned packet to every ready connection.
     pub fn cassie_clear(&mut self) -> Vec<u8> {
@@ -5186,6 +5193,36 @@ impl Session {
         self.kill_with_drops(victim, kill, players, world, server, now, true)
     }
 
+    /// `CassieScpTerminationAnnouncement.AnnounceScpTermination`: only an SCP (zombies excluded)
+    /// or the last remaining flamingo makes a termination announcement, and only when the death
+    /// handler overrides `CassieDeathAnnouncement` with a non-empty line.
+    fn announce_scp_termination(&mut self, role: i8, kill: &DamageHandler) {
+        let scp = crate::roles::team_of(role) == team::SCPS && role != role::SCP_049_2;
+        let flamingo =
+            is_flamingo(role) && self.roles.values().filter(|r| is_flamingo(r.role)).count() == 1;
+        if !scp && !flamingo {
+            return;
+        }
+        let Some((announcement, subtitle)) = (match &kill.kind {
+            Kind::Marshmallow => Some((
+                cassie_death::MARSHMALLOW_ANNOUNCEMENT,
+                ty::TERMINATED_BY_MARSHMALLOW_MAN,
+            )),
+            _ => None,
+        }) else {
+            return;
+        };
+        self.cassie
+            .enqueue(crate::cassie::Announcement::scp_termination(
+                role,
+                announcement,
+                vec![Part {
+                    kind: subtitle,
+                    data: None,
+                }],
+            ));
+    }
+
     /// `IDeathRagdollModifier` and `IDeathInventoryModifier` can suppress drops.
     #[allow(clippy::too_many_arguments)]
     fn kill_with_drops(
@@ -5205,6 +5242,9 @@ impl Session {
         if !state.is_alive() {
             return false;
         }
+        // `PlayerStats.OnAnyPlayerDied` fires before the ragdoll, the drops and the role reset;
+        // the role must still be the victim's SCP role when CASSIE reads it.
+        self.announce_scp_termination(state.role, kill);
         let attacker_conn = kill.attacker.as_ref().and_then(|att| {
             self.order
                 .iter()

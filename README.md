@@ -179,6 +179,7 @@ phase, and the SCP-079 reward; as in 14.2.9, windup itself is not replayed to la
 Jailbird has its swing, charge, wear and broken explosion, and SCP-1509 its melee, Hume Shield and
 spectator resurrection. The Marshmallow Man swing is server-authoritative with the prefab's
 0.91 m sphere, 90 damage, tolerant 0.7 s cooldown, a strictly client-claimed backtracked target and public hit/swing RPCs;
+an SCP killed by it gets the native CASSIE termination line with translated subtitles.
 SCP-021-J marks held marshmallows evil. SCP-018 and SCP-2176 have server-side collision and detonation, SCP-1853
 applies danger stacks, Poisoned and modifier effects, and the seasonal
 throwables (snowball, coal and SCP-2536's special coal) precompute their flight, sweep it for
@@ -773,7 +774,8 @@ in the room prefab; the identities extractor now collects them from the parent, 
 reaches the server and the client plays its Refining sound and chamber door animations.
 Pocket Dimension has state/API groundwork and tests, but SCP-106 attack dispatch, exact exit
 trigger registration, item tracking/return synchronization and native exit selection are still
-pending. SCP termination CASSIE announcements are not implemented.
+pending. SCP termination CASSIE is implemented for Marshmallow Man deaths; other death handlers
+still need their own announcement overrides.
 
 Regenerate both `data/world/identities.json` (`extract.py ... identities`) and
 `data/world/items.json` (`extract.py ... items`) for the new settings/recipes. Generated game

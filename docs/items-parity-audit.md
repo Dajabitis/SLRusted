@@ -84,7 +84,7 @@ acceptance: every client-visible behaviour still needs a graphical client pass, 
 | 64 | `KeycardCustomSite02` | Custom Site-02 keycard | IMPLEMENTED | keycards.rs |  | CLIENT_QA_REQUIRED |
 | 65 | `KeycardCustomManagement` | Custom Management keycard | IMPLEMENTED | keycards.rs |  | CLIENT_QA_REQUIRED |
 | 66 | `KeycardCustomMetalCase` | Custom Metal Case keycard | IMPLEMENTED | keycards.rs |  | CLIENT_QA_REQUIRED |
-| 67 | `MarshmallowItem` | Marshmallow Man item | PARTIAL | marshmallow.rs, session/marshmallow.rs, damage.rs, tests/marshmallow.rs | Swing command parsing, 0.7 s tolerant cooldown, backtracked sphere, strict client-claimed hitbox, 90 damage with handler 22 (full friendly fire, no detector report), hit/swing RPCs, direct hitmarker, hold/drop cleanup and evil serial sync (including late join) are ported. Deferred: cackle/`TraumatizedByEvil`, `ServerRequestHolster` removal, door override, `MarshmallowEffect` modifiers, `EvilAHPOnKill`, auto-select/interaction blocker, cackle audio, death/C.A.S.S.I.E. text and exact Unity collider order. | CLIENT_QA_REQUIRED |
+| 67 | `MarshmallowItem` | Marshmallow Man item | PARTIAL | marshmallow.rs, session/marshmallow.rs, damage.rs, cassie.rs, announcements.rs, tests/marshmallow.rs | Swing command parsing, 0.7 s tolerant cooldown, backtracked sphere, strict client-claimed hitbox, 90 damage with handler 22 (full friendly fire, no detector report), hit/swing RPCs, direct hitmarker, hold/drop cleanup and evil serial sync (including late join) are ported. SCP deaths now queue `CassieScpTerminationAnnouncement` with the handler's `TERMINATED BY MARSHMALLOW MAN` line, `SCP` + `TerminatedByMarshmallowMan` subtitle parts, priority -1 and the one-second wait; victims dying within that second merge into one announcement. Deferred: cackle/`TraumatizedByEvil`, `ServerRequestHolster` removal, door override, `MarshmallowEffect` modifiers, `EvilAHPOnKill`, auto-select/interaction blocker, cackle audio, exact Unity collider order and flamingo/death-handler CASSIE for other handlers. | CLIENT_QA_REQUIRED |
 | 68 | `Scp1509` | SCP-1509 | IMPLEMENTED | scp1509.rs, session/scp1509.rs, tests/scp1509.rs |  | CLIENT_QA_REQUIRED |
 | 69 | `Scp021J` | SCP-021-J | PARTIAL | session/scp021_j.rs, tests/scp268.rs, tests/marshmallow.rs | The 12-effect whitelist, `MarshmallowEffect` state 1, persistent 450/450 AHP process, `ReleaseEvil` RPC and marking of held marshmallows as evil match C#. `SugarCrave`, item creation, `EvilAHPOnKill` and the Christmas holiday gate are not ported. | CLIENT_QA_REQUIRED |
 
@@ -142,8 +142,8 @@ have no plugin host yet. Neither changes the amount or the wire state.
 - Marshmallow Man item (67): the swing/RPC/hitreg/damage core is ported with extracted prefab
   values, but cackle (`TraumatizedByEvil` is absent from `server_roles.json`), the 1.1 s holster
   removal, `ScpOverride` door permissions, `MarshmallowEffect` movement/damage/stamina modifiers,
-  `EvilAHPOnKill`, auto-select and interaction blocking, cackle audio, death/C.A.S.S.I.E. text and
-  exact Unity collider order remain open. SCP-021-J still lacks `SugarCrave`, item creation and
+  `EvilAHPOnKill`, auto-select and interaction blocking, cackle audio and the exact Unity collider
+  order remain open; death/C.A.S.S.I.E. text is now ported. SCP-021-J still lacks `SugarCrave`, item creation and
   the Christmas holiday gate; the effect state and evil RPC are already sent.
 - SCP-330 Halloween candies and the effects the stock server never enables.
 - Micro-HID: the cycle, both beams, the player and destructible hitmarkers, breakable-window beam

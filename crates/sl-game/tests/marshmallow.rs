@@ -4,7 +4,7 @@
 use std::{path::Path, sync::Arc};
 
 use mirror_proto::{NetworkWriter, message_id, unbatch, unpack};
-use sl_game::damage::{HITMARKER, Ragdolls};
+use sl_game::damage::{Attacker, DamageHandler, HITMARKER, Kind, Ragdolls};
 use sl_game::firearms::AUTOSYNC_MESSAGE;
 use sl_game::fpc::write_player_id;
 use sl_game::inventory::{Inventories, ItemData, item};
@@ -319,4 +319,48 @@ fn marshmallow_spares_same_team_without_the_effect_but_hits_a_disguised_player()
         f.session.health(2).unwrap().health < before,
         "a player wearing the disguise is damageable"
     );
+}
+
+fn marshmallow_kill(f: &Fixture) -> DamageHandler {
+    let owner = f.players.get(1).expect("owner");
+    DamageHandler {
+        attacker: Some(Attacker {
+            net_id: owner.net_id,
+            player_id: owner.player_id,
+            nickname: "owner".to_owned(),
+            role: role::CLASS_D,
+        }),
+        damage: 90.0,
+        kind: Kind::Marshmallow,
+    }
+}
+
+#[test]
+fn marshmallow_death_of_an_scp_queues_the_termination_announcement() {
+    let Some(mut f) = fixture(role::SCP_173) else {
+        return;
+    };
+    let handler = marshmallow_kill(&f);
+    assert!(
+        f.session
+            .kill(2, &handler, &f.players, &mut f.world, &mut f.server, 0.7)
+    );
+    assert_eq!(
+        f.session.cassie_pending(),
+        1,
+        "`CassieScpTerminationAnnouncement.AnnounceScpTermination` queues a line for SCP deaths"
+    );
+}
+
+#[test]
+fn marshmallow_death_of_a_human_does_not_queue_a_termination_announcement() {
+    let Some(mut f) = fixture(role::SCIENTIST) else {
+        return;
+    };
+    let handler = marshmallow_kill(&f);
+    assert!(
+        f.session
+            .kill(2, &handler, &f.players, &mut f.world, &mut f.server, 0.7)
+    );
+    assert_eq!(f.session.cassie_pending(), 0);
 }

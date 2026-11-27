@@ -3,6 +3,8 @@
 use mirror_proto::{NetworkWriter, message_id, pack};
 
 use crate::respawn::Wave;
+use crate::roles;
+use crate::subtitles::ty;
 
 const CASSIE_TTS_PAYLOAD: &str = "Cassie.CassieTtsPayload";
 
@@ -18,14 +20,14 @@ mod subtitle {
 }
 
 /// One `Subtitles.SubtitlePart`: its type and optional data strings.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Part {
     pub kind: u8,
     pub data: Option<String>,
 }
 
 /// `CassieTtsPayload.SubtitleMode` and the data it carries.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Subtitles {
     None,
     Automatic,
@@ -142,6 +144,35 @@ pub fn wave_payload(
     }
 }
 
+/// `CassieScpTerminationAnnouncement.OnStartedPlaying`: the "SCP <number>" prefix and its
+/// `SubtitleType.SCP` parts are built from every victim when the queued announcement starts.
+/// The handler supplies the trailing TTS and subtitle parts (`CassieDeathAnnouncement`).
+pub fn scp_termination_payload(victims: &[i8], announcement: &str, subtitles: &[Part]) -> Payload {
+    let mut content = String::new();
+    let mut parts = Vec::with_capacity(victims.len() + subtitles.len());
+    for (index, &victim) in victims.iter().enumerate() {
+        let (without_space, with_space) = roles::cassie_scp_number(victim);
+        if index == 0 {
+            content.push_str("SCP ");
+        } else {
+            content.push_str(". SCP ");
+        }
+        // `ConvertSCP` leaves a trailing space after the last digit.
+        content.push_str(with_space);
+        parts.push(Part {
+            kind: ty::SCP,
+            data: Some(without_space.to_owned()),
+        });
+    }
+    content.push_str(announcement);
+    parts.extend_from_slice(subtitles);
+    Payload {
+        content,
+        background: false,
+        subtitles: Subtitles::Translation(parts),
+    }
+}
+
 /// The serialized wave announcement (tests and callers that send it directly).
 pub fn wave_packet(
     wave: Wave,
@@ -231,4 +262,64 @@ fn translate_ntf_callsign(callsign: &str) -> String {
         return "ERROR".to_owned();
     }
     format!("NATO_{first} {number}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::damage::cassie_death;
+    use crate::roles::role;
+
+    #[test]
+    fn marshmallow_termination_builds_the_spaced_scp_prefix_and_subtitle_parts() {
+        let payload = scp_termination_payload(
+            &[role::SCP_173],
+            cassie_death::MARSHMALLOW_ANNOUNCEMENT,
+            &[Part {
+                kind: ty::TERMINATED_BY_MARSHMALLOW_MAN,
+                data: None,
+            }],
+        );
+        assert_eq!(payload.content, "SCP 1 7 3 TERMINATED BY MARSHMALLOW MAN");
+        assert!(!payload.background);
+        assert_eq!(
+            payload.subtitles,
+            Subtitles::Translation(vec![
+                Part {
+                    kind: ty::SCP,
+                    data: Some("173".to_owned()),
+                },
+                Part {
+                    kind: ty::TERMINATED_BY_MARSHMALLOW_MAN,
+                    data: None,
+                },
+            ])
+        );
+    }
+
+    #[test]
+    fn merged_termination_victims_keep_the_native_dot_separator() {
+        let payload = scp_termination_payload(
+            &[role::SCP_173, role::SCP_106],
+            cassie_death::MARSHMALLOW_ANNOUNCEMENT,
+            &[],
+        );
+        assert_eq!(
+            payload.content,
+            "SCP 1 7 3 . SCP 1 0 6 TERMINATED BY MARSHMALLOW MAN"
+        );
+        assert_eq!(
+            payload.subtitles,
+            Subtitles::Translation(vec![
+                Part {
+                    kind: ty::SCP,
+                    data: Some("173".to_owned()),
+                },
+                Part {
+                    kind: ty::SCP,
+                    data: Some("106".to_owned()),
+                },
+            ])
+        );
+    }
 }
