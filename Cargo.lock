@@ -1748,6 +1748,7 @@ dependencies = [
  "litenet",
  "mirror-proto",
  "sl-metrics",
+ "sl-plugin-api",
 ]
 
 [[package]]
