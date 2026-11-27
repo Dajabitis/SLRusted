@@ -41,10 +41,8 @@ pub struct ServerConfig {
     /// `disconnectInactiveConnections` / `disconnectInactiveTimeout`.
     pub inactive_timeout: Option<f64>,
     /// Per-connection game-message rate guard (messages per second, sustained). The game
-    /// has no such limit; legitimate traffic is a few hundred per second at most (60 Hz
-    /// movement + 50 Hz voice + interaction bursts), so the default only trips on a flood.
-    /// Over the limit, messages are dropped (counted), never disconnected: a lagging client
-    /// catching up must not be kicked. 0 disables the guard.
+    /// has no such limit. Its compatibility with every legitimate burst is not proven.
+    /// Over the limit, messages are dropped (counted), never disconnected. 0 disables it.
     pub message_rate_limit: u32,
 }
 

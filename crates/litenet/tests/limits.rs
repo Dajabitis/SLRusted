@@ -222,6 +222,38 @@ fn transmit_queue_is_bounded() {
     assert!(count <= 64, "transmit queue bounded, got {count}");
 }
 
+#[test]
+fn receive_generated_replies_obey_transmit_limit_and_byte_accounting() {
+    use litenet::packet::{Packet, Property};
+
+    let cases = [
+        (Property::ConnectRequest, 0, 1), // invalid protocol response
+        (Property::PeerNotFound, 1, 2),   // unknown-peer response
+        (Property::Disconnect, 0, 1),     // shutdown acknowledgement
+        (Property::Empty, 0, 1),          // unknown-peer response
+    ];
+    for (property, payload_size, reply_size) in cases {
+        let mut host = Host::new(Config {
+            limits: Limits {
+                max_transmit_queue: 2,
+                ..Limits::default()
+            },
+            ..Config::default()
+        });
+        let metrics = std::sync::Arc::new(sl_metrics::Metrics::default());
+        host.set_metrics(metrics.clone());
+        let addr: SocketAddr = "127.0.0.1:9999".parse().unwrap();
+        let packet = Packet::new(property, payload_size);
+        for _ in 0..5 {
+            host.receive(addr, &packet.0, Instant::now());
+        }
+        assert_eq!(host.transmit_queue(), (2, 2 * reply_size), "{property:?}");
+        assert_eq!(metrics.send_queue_drops.get(), 3, "{property:?}");
+        while host.poll_transmit().is_some() {}
+        assert_eq!(host.transmit_queue(), (0, 0), "{property:?}");
+    }
+}
+
 /// The unreliable queue drops its oldest backlog over the bound instead of growing.
 #[test]
 fn unreliable_queue_is_bounded() {

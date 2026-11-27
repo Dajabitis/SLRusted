@@ -15,6 +15,8 @@ The oracle comparator checks fields strictly by default; exclusions and floating
 tolerances must be chosen explicitly for comparable local reference captures.
 Stable-Rust decoder properties use a reproducible seed and support local schema-aware runs;
 see [fuzz results and limitations](docs/fuzz-results.md).
+Existing network resource guards and unverified compatibility boundaries are documented in
+[resource limits](docs/resource-limits.md).
 The offline `sl-bot` scenarios include multi-client joins and checks for duplicate active
 network IDs; a bot is not a substitute for the official graphical client.
 

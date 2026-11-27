@@ -87,6 +87,9 @@ no new official-server differential result is claimed.
   runs and their limits are recorded in [fuzz-results.md](fuzz-results.md). The tests do not
   yet cover every Command handler or prove bounded memory and execution time.
 - `protocol-replay`: offline decoder/server replay; see [protocol-replay.md](protocol-replay.md).
+- Network resource guards and their unproven compatibility boundaries are described in
+  [resource-limits.md](resource-limits.md). Receive-generated transport replies now use the
+  same transmit queue cap and byte accounting as other datagrams.
 - `version-diff`: comparisons of local extracted versions; see
   [version-upgrade-workflow.md](version-upgrade-workflow.md).
 - CI has Windows/Linux builds, formatting, Clippy and workspace tests. Data-dependent

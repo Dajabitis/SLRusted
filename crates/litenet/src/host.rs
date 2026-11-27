@@ -68,8 +68,8 @@ pub struct Config {
     pub reconnect_delay_ms: u32,
     pub max_connect_attempts: u32,
     pub max_fragments: u16,
-    /// Resource guards (see [`Limits`]); the game's transport has none of these, so they
-    /// default to generous values that never touch legitimate traffic.
+    /// Resource guards (see [`Limits`]); compatibility of every default under all legitimate
+    /// client workloads has not been established.
     pub limits: Limits,
 }
 
@@ -94,11 +94,11 @@ impl Default for Config {
 #[derive(Clone, Debug)]
 pub struct Limits {
     /// Largest reassembled reliable message accepted, bytes. The wire allows
-    /// `max_fragments * (MTU - 10)` (~66 MB); the largest legitimate payload (a full spawn
-    /// snapshot batch) is a few hundred KB. 8 MiB leaves ample headroom.
+    /// `max_fragments * (MTU - 10)` (~66 MB). The 8 MiB default is below that wire maximum;
+    /// the largest legitimate message has not been established exhaustively.
     pub max_reassembled_size: usize,
     /// How long an incomplete fragment assembly may live before it is dropped. A reliable
-    /// sender resends missing parts within ~`resend_delay` (tens of ms); 10 s is generous.
+    /// sender retries missing parts, but severe loss may delay assembly past this timeout.
     pub fragment_timeout_ms: u32,
     /// Most pending (unanswered) connection requests kept at once. Preauth answers each in
     /// well under a millisecond; 4096 covers a join storm far beyond the slot count.
@@ -637,8 +637,7 @@ impl Host {
         match property {
             Property::ConnectRequest => {
                 if read_i32(data, 1) != PROTOCOL_ID {
-                    self.transmit
-                        .push_back((from, vec![Property::InvalidProtocol as u8]));
+                    self.queue_transmit(from, vec![Property::InvalidProtocol as u8]);
                     return;
                 }
             }
@@ -664,8 +663,7 @@ impl Host {
                         );
                     }
                 } else if packet.len() > 1 {
-                    self.transmit
-                        .push_back((from, vec![Property::PeerNotFound as u8, 1]));
+                    self.queue_transmit(from, vec![Property::PeerNotFound as u8, 1]);
                 }
             }
             Property::InvalidProtocol => {
@@ -699,8 +697,7 @@ impl Host {
                         self.disconnect_peer(id, reason, true, &[], data[9..].to_vec());
                     }
                 }
-                self.transmit
-                    .push_back((from, vec![Property::ShutdownOk as u8]));
+                self.queue_transmit(from, vec![Property::ShutdownOk as u8]);
             }
             Property::ConnectAccept => {
                 let Some(id) = peer_id else { return };
@@ -726,9 +723,7 @@ impl Host {
             }
             _ => match peer_id {
                 Some(id) => self.process_packet(id, packet, now),
-                None => self
-                    .transmit
-                    .push_back((from, vec![Property::PeerNotFound as u8])),
+                None => self.queue_transmit(from, vec![Property::PeerNotFound as u8]),
             },
         }
     }
