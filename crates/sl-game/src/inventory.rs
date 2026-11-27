@@ -19,7 +19,7 @@ use crate::firearms::{
 };
 use crate::hume_shield::HumeProvider;
 use crate::jailbird::{JailbirdTemplate, Jailbirds};
-use crate::marshmallow::{MarshmallowTemplate, Marshmallows};
+use crate::marshmallow::{BLOCKED_INTERACTIONS, MarshmallowTemplate, Marshmallows};
 use crate::microhid::{MicroHidTemplate, MicroHids};
 use crate::motor::MobilityModifiers;
 use crate::players::Players;
@@ -862,6 +862,9 @@ pub struct Inventories {
     /// `IAcquisitionConfirmationTrigger.AcquisitionAlreadyReceived`: serials whose acquisition
     /// the owner already confirmed (`CmdConfirmAcquisition` acts at most once per item).
     acquisition_confirmed: HashSet<u16>,
+    /// Marshmallow serials whose `OnAdded` must call `ServerSelectItem` on the next update, when
+    /// the players and world needed to sync the selection are available.
+    pending_auto_select: Vec<(ConnectionId, u16)>,
     /// Reused scratch for `update_with_contexts`: the sorted firearm serials and the held
     /// firearm list, so the per-tick update does not allocate them fresh each call.
     update_serials: Vec<u16>,
@@ -924,6 +927,7 @@ impl Inventories {
             scp268_wearers: HashSet::new(),
             blocked_equips: HashSet::new(),
             acquisition_confirmed: HashSet::new(),
+            pending_auto_select: Vec::new(),
             update_serials: Vec::new(),
             update_held: Vec::new(),
             config_limits: ConfigLimits::default(),
@@ -990,6 +994,11 @@ impl Inventories {
         std::mem::take(&mut self.outbox)
     }
 
+    /// The marshmallow selections queued by `MarshmallowItem.OnAdded`.
+    pub(crate) fn take_auto_selects(&mut self) -> Vec<(ConnectionId, u16)> {
+        std::mem::take(&mut self.pending_auto_select)
+    }
+
     pub(crate) fn push_effects(
         &mut self,
         owner: ConnectionId,
@@ -1020,6 +1029,25 @@ impl Inventories {
             .iter()
             .copied()
             .find(|(s, _)| *s == p.current && p.current != 0)
+    }
+
+    /// Test hook: change the held item without running holster/equip rules. Not used by the game.
+    #[doc(hidden)]
+    pub fn force_select_for_test(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        players: &Players,
+        world: &mut World,
+    ) -> Option<(u16, i32)> {
+        let (_, item_type) = *self
+            .players
+            .get(&conn)?
+            .items
+            .iter()
+            .find(|(s, _)| *s == serial)?;
+        self.set_current(conn, serial, item_type, players, world);
+        Some((serial, item_type))
     }
 
     /// `AttachmentsServerHandler.ServerReceiveChangeRequest`: the held firearm only.
@@ -1059,6 +1087,42 @@ impl Inventories {
             && self.microhids.allow_holster(serial)
             && self.jailbirds.allow_holster(serial)
             && self.marshmallows.allow_holster(serial)
+    }
+
+    /// `ItemBase.AllowDropping`: an item that cannot be holstered can only be dropped when it is
+    /// not equipped. Marshmallow's `ServerDropItem` still destroys it on role death/admin clears.
+    pub fn allow_dropping(&self, serial: u16) -> bool {
+        if self.allow_holster(serial) {
+            return true;
+        }
+        self.owner_of(serial)
+            .and_then(|conn| self.current(conn))
+            .is_none_or(|(current, _)| current != serial)
+    }
+
+    /// `InteractionCoordinator.AnyBlocker` for a held marshmallow's `BlockedInteractions`. The
+    /// blocker is added in `OnAdded` and removed in `OnRemoved`, so it applies to every held
+    /// marshmallow, not only the equipped one.
+    pub(crate) fn marshmallow_blocks(&self, conn: ConnectionId, flag: u8) -> bool {
+        self.marshmallow_serials(conn)
+            .iter()
+            .any(|serial| self.marshmallows.get(*serial).is_some())
+            && BLOCKED_INTERACTIONS & flag != 0
+    }
+
+    /// Every held marshmallow serial, because `Inventory.UpdateObserverItems` calls `AlwaysUpdate`
+    /// on all owned items, not only on the equipped one.
+    pub(crate) fn marshmallow_serials(&self, conn: ConnectionId) -> Vec<u16> {
+        self.players
+            .get(&conn)
+            .map(|p| {
+                p.items
+                    .iter()
+                    .filter(|(_, t)| *t == item::MARSHMALLOW)
+                    .map(|(s, _)| *s)
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     pub fn on_before_drop(&self, serial: u16, item_type: i32) -> DropAction {
@@ -2291,6 +2355,7 @@ impl Inventories {
                 item::JAILBIRD => self.jailbirds.on_added(serial, reason),
                 item::MARSHMALLOW => {
                     self.marshmallows.on_added(serial, reason);
+                    self.pending_auto_select.push((conn, serial));
                     Vec::new()
                 }
                 item::SCP1509 => self.scp1509s.on_added(serial, reason),
@@ -2695,6 +2760,19 @@ impl Inventories {
         else {
             return 0;
         };
+        if t == item::MARSHMALLOW {
+            // `MarshmallowItem.GetPermissions`: only an evil marshmallow is an
+            // `IDoorPermissionProvider`, and it grants exactly `ScpOverride`.
+            return if self
+                .marshmallows
+                .get(serial)
+                .is_some_and(|instance| instance.evil)
+            {
+                crate::doors::permission::SCP_OVERRIDE
+            } else {
+                0
+            };
+        }
         if let Some(card) = self.data.single_use_keycards.get(&t) {
             // `SingleUseKeycardItem.GetPermissions`: a used card grants nothing, and with
             // `_allowClosingDoors == false` it cannot close a door that is currently open.

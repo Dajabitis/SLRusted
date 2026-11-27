@@ -182,7 +182,10 @@ spectator resurrection. The Marshmallow Man swing is server-authoritative with t
 an SCP killed by it gets the native CASSIE termination line with translated subtitles. An evil
 marshmallow's empty autosync cackles: a public RPC with the native 7 s cooldown doubles and
 `TraumatizedByEvil` for nearby players on Halloween; an evil kill adds 100 AHP directly to the
-owner's evil process and holding one heals 3 HP/s.
+owner's evil process and holding one heals 3 HP/s. A marshmallow selects itself when added and
+every frame, blocks inventory selection, disarming and pickup search, cannot be client-dropped
+while equipped, and an evil one grants `ScpOverride` door access. `ServerRequestHolster` sends
+the public byte-2 RPC; the 1.1 s turn-back animation itself remains client-side.
 SCP-021-J marks held marshmallows evil. SCP-018 and SCP-2176 have server-side collision and detonation, SCP-1853
 applies danger stacks, Poisoned and modifier effects, and the seasonal
 throwables (snowball, coal and SCP-2536's special coal) precompute their flight, sweep it for

@@ -33,7 +33,7 @@ use crate::firearms::{
 use crate::fpc::{FPC_FROM_CLIENT, FPC_POSITION, FpcState, SyncData, write_positions};
 use crate::geometry::{Bounds, Camera, Vec3, add, euler, scale, sqr_distance, sub};
 use crate::grenades::Grenades;
-use crate::inventory::Inventories;
+use crate::inventory::{Inventories, item};
 use crate::lockers::{LockerInteraction, Lockers};
 use crate::nickname::{Nickname, clean_nick_command};
 use crate::objects::set_sync_var;
@@ -1941,6 +1941,13 @@ impl Session {
         if !crate::roles::is_human(role.role) || !role.position.iter().all(|v| v.is_finite()) {
             return true;
         }
+        // `Inventory.UserCode_CmdDropItem`: an unknown serial or `AllowDropping == false` is
+        // ignored. An equipped marshmallow has `AllowHolster == false`, so it cannot be dropped.
+        if !self.inventories.as_ref().is_some_and(|inv| {
+            inv.item_by_serial(conn, serial).is_some() && inv.allow_dropping(serial)
+        }) {
+            return true;
+        }
         if self.start_visor_drop(conn, serial, players, world, server, now) {
             return true;
         }
@@ -2095,6 +2102,7 @@ impl Session {
             || self.has_severed_hands(conn)
             || self.scp3114_blocks_grab(conn)
             || self.scp3114_strangle_victim(conn)
+            || self.marshmallow_blocks(conn, crate::marshmallow::interaction::GRAB_ITEMS)
         {
             self.searches.cancel(conn, world, server, now);
             self.admin_toys.cancel(conn, world, server, now);
@@ -2623,6 +2631,29 @@ impl Session {
         true
     }
 
+    /// `MarshmallowItem.ServerRequestHolster`: the turn-back animation request sent when the
+    /// holiday effect reaches intensity 255. Only the equipped marshmallow can request it.
+    pub fn request_marshmallow_holster(&mut self, conn: ConnectionId) -> bool {
+        let Some(inv) = &mut self.inventories else {
+            return false;
+        };
+        let Some((serial, item_type)) = inv.current(conn) else {
+            return false;
+        };
+        if item_type != item::MARSHMALLOW || inv.marshmallows.get(serial).is_none() {
+            return false;
+        }
+        inv.marshmallows.request_holster(serial);
+        true
+    }
+
+    /// `InteractionCoordinator.AnyBlocker` for held marshmallows.
+    pub fn marshmallow_blocks(&self, conn: ConnectionId, flag: u8) -> bool {
+        self.inventories
+            .as_ref()
+            .is_some_and(|inv| inv.marshmallow_blocks(conn, flag))
+    }
+
     /// `Inventory.CmdSelectItem` → `ServerSelectItem`: the held item's `OnHolstered` runs on the
     /// server when the selection changes, so a transmitting headset stops before it is deselected.
     /// Returns the newly held `(serial, item)`, or `None` when the selection did not change.
@@ -2638,6 +2669,11 @@ impl Session {
         let mut r = NetworkReader::new(payload);
         let serial = r.read_u16().ok()?;
         if r.remaining() != 0 {
+            return None;
+        }
+        // `Inventory.UserCode_CmdSelectItem`: `CmdSelectItem` is ignored while
+        // `BlockedInteraction.OpenInventory` is active.
+        if self.marshmallow_blocks(conn, crate::marshmallow::interaction::OPEN_INVENTORY) {
             return None;
         }
         if let Some((held, _)) = self.inventories.as_ref().and_then(|inv| inv.current(conn))

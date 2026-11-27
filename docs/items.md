@@ -76,8 +76,10 @@ additional detailed display message is not sent for those interactions yet.
   12-effect whitelist, raises `MarshmallowEffect` to state 1 and sends the public evil RPC to held
   marshmallows. The Marshmallow Man swing/RPC/hitreg/damage core, SCP death CASSIE and the evil
   cackle (public RPC with native cooldown doubles and `TraumatizedByEvil` within 5 m on Halloween),
-  direct AHP-on-kill (+100, unclamped) and 3 HP/s evil regeneration are ported; cackle audio,
-  door override and effect modifiers are still open.
+  direct AHP-on-kill (+100, unclamped), 3 HP/s evil regeneration, auto-select, interaction
+  blockers, the `AllowDropping` gate, the public holster RPC and the evil `ScpOverride` door
+  permission are ported; the effect-driven holster/removal lifecycle, cackle audio, effect
+  modifiers and exact collider order are still open.
 - The effects the stock server never enables (`Asphyxiated`, `Ensnared`, `Exhausted`,
   `SilentWalk`), `PitDeath` (its `PitKiller` scene triggers are not extracted), the Halloween
   SCP-330 candies and the remaining Marshmallow Man effects (`Metal`, `SugarHigh`,

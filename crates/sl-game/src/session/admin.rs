@@ -461,6 +461,11 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) {
+        // `HumanRole.AllowDisarming` refuses a target whose blockers contain `BeDisarmed`; keep
+        // the admin command from disarming a marshmallow holder too.
+        if self.marshmallow_blocks(conn, crate::marshmallow::interaction::BE_DISARMED) {
+            return;
+        }
         self.disarming.release(conn);
         self.drop_items_at(conn, self.position_of(conn), players, world, server, now);
         if let Some(inv) = &mut self.inventories {

@@ -87,6 +87,22 @@ impl Attack {
     }
 }
 
+/// `InventorySystem.Items.BlockedInteraction` values from `data/schema/schema.json`.
+pub mod interaction {
+    pub const OPEN_INVENTORY: u8 = 2;
+    pub const BE_DISARMED: u8 = 4;
+    pub const GRAB_ITEMS: u8 = 8;
+}
+
+/// `MarshmallowItem.BlockedInteractions`: the flags a held marshmallow adds to
+/// `InteractionCoordinator`. `CanBeCleared` is false, so the block lasts until it is removed.
+pub(crate) const BLOCKED_INTERACTIONS: u8 =
+    interaction::OPEN_INVENTORY | interaction::BE_DISARMED | interaction::GRAB_ITEMS;
+
+/// `MarshmallowItem.HolsterAnimTime`: the client's turn-back animation, not a server delay. The
+/// server sends the holster RPC when the effect reaches 255 and removes the item when it ends.
+pub const HOLSTER_ANIM_TIME: f32 = 1.1;
+
 /// `AbilityCooldown` (not tolerant): `NetworkTime.time >= NextUse`, with the two doubles of
 /// `WriteCooldown` sent in the cackle RPC.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -114,6 +130,11 @@ impl AbilityCooldown {
     pub fn write(self, w: &mut NetworkWriter) {
         w.write_f64(self.next_use).write_f64(self.initial_time);
     }
+}
+
+/// `ServerSendPublicRpc` payload of `MarshmallowItem.RpcType.Holster`.
+pub(crate) fn holster_rpc_payload() -> Vec<u8> {
+    vec![msg::HOLSTER]
 }
 
 /// `ServerSendPublicRpc` payload of `MarshmallowItem.RpcType.Cackle`.
@@ -163,6 +184,8 @@ pub struct Marshmallows {
     attacks: Vec<u16>,
     /// Serials whose cackle the session must broadcast on its next update.
     cackles: Vec<u16>,
+    /// Serials whose holster RPC the session must broadcast on its next update.
+    holsters: Vec<u16>,
 }
 
 impl Marshmallows {
@@ -172,6 +195,7 @@ impl Marshmallows {
             instances: HashMap::new(),
             attacks: Vec::new(),
             cackles: Vec::new(),
+            holsters: Vec::new(),
         }
     }
 
@@ -197,6 +221,7 @@ impl Marshmallows {
         self.instances.remove(&serial);
         self.attacks.retain(|s| *s != serial);
         self.cackles.retain(|s| *s != serial);
+        self.holsters.retain(|s| *s != serial);
     }
 
     /// `MarshmallowItem.ReleaseEvil`: mark the instance so its swings hit every team.
@@ -220,6 +245,18 @@ impl Marshmallows {
 
     pub(crate) fn take_cackles(&mut self) -> Vec<u16> {
         std::mem::take(&mut self.cackles)
+    }
+
+    /// `MarshmallowItem.ServerRequestHolster`: queue the public holster RPC for next update.
+    pub fn request_holster(&mut self, serial: u16) {
+        if self.instances.contains_key(&serial) && !self.holsters.contains(&serial) {
+            self.holsters.push(serial);
+        }
+    }
+
+    /// The holster requests queued since the last update.
+    pub(crate) fn take_holsters(&mut self) -> Vec<u16> {
+        std::mem::take(&mut self.holsters)
     }
 
     /// `MarshmallowItem.ServerProcessCmd`: an empty message is the cackle; a non-empty one is a

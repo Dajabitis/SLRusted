@@ -5,9 +5,11 @@ use std::{path::Path, sync::Arc};
 
 use mirror_proto::{NetworkReader, NetworkWriter, message_id, unbatch, unpack};
 use sl_game::damage::{Attacker, DamageHandler, HITMARKER, Kind, Ragdolls};
+use sl_game::doors::permission;
 use sl_game::firearms::AUTOSYNC_MESSAGE;
 use sl_game::fpc::write_player_id;
 use sl_game::inventory::{Inventories, ItemData, item};
+use sl_game::marshmallow::{interaction, msg};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
 use sl_game::roles::role;
@@ -179,6 +181,34 @@ fn rpc_payloads(
 
 fn give_marshmallow(f: &mut Fixture) -> u16 {
     give_marshmallow_to(f, 1, 0.4)
+}
+
+fn give_marshmallow_unselected(f: &mut Fixture) -> u16 {
+    f.session
+        .inventories_mut()
+        .unwrap()
+        .give(
+            1,
+            item::MARSHMALLOW,
+            1,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            0.4,
+        )
+        .unwrap()
+}
+
+fn select_payload(serial: u16) -> Vec<u8> {
+    let mut w = NetworkWriter::new();
+    w.write_u16(serial);
+    w.into_bytes()
+}
+
+fn drop_payload(serial: u16) -> Vec<u8> {
+    let mut w = NetworkWriter::new();
+    w.write_u16(serial).write_bool(false);
+    w.into_bytes()
 }
 
 fn give_marshmallow_to(f: &mut Fixture, conn: sl_net::ConnectionId, now: f64) -> u16 {
@@ -599,5 +629,216 @@ fn marshmallow_cackle_only_reaches_players_within_five_meters() {
         f.session.effect_intensity(2, "TraumatizedByEvil"),
         1,
         "a nearby player without an evil marshmallow is traumatized"
+    );
+}
+
+#[test]
+fn evil_marshmallow_grants_scp_override_door_permissions() {
+    let Some(mut f) = fixture(role::CLASS_D) else {
+        return;
+    };
+    let serial = give_marshmallow(&mut f);
+    assert_eq!(
+        f.session.door_permissions(1) & permission::SCP_OVERRIDE,
+        0,
+        "a normal marshmallow is not a door permission provider"
+    );
+    mark_evil(&mut f, serial);
+    assert_ne!(
+        f.session.door_permissions(1) & permission::SCP_OVERRIDE,
+        0,
+        "`MarshmallowItem.GetPermissions` grants ScpOverride in evil mode"
+    );
+}
+
+#[test]
+fn marshmallow_holster_request_sends_public_rpc_two() {
+    let Some(mut f) = fixture(role::CLASS_D) else {
+        return;
+    };
+    let serial = give_marshmallow(&mut f);
+    received(&mut f.server, 0.4);
+    assert!(f.session.request_marshmallow_holster(1));
+    step(&mut f.session, &f.players, &mut f.world, &mut f.server, 0.6);
+    let payloads: Vec<Vec<u8>> = rpc_payloads(&received(&mut f.server, 0.7), serial)
+        .into_iter()
+        .map(|(_, data)| data)
+        .collect();
+    assert_eq!(
+        payloads.len(),
+        2,
+        "a public RPC reaches every connected client"
+    );
+    assert!(
+        payloads.iter().all(|data| data == &vec![msg::HOLSTER]),
+        "`ServerRequestHolster` sends RpcType.Holster with no arguments"
+    );
+}
+
+#[test]
+fn marshmallow_is_selected_on_add_and_reselected_every_frame() {
+    let Some(mut f) = fixture(role::CLASS_D) else {
+        return;
+    };
+    let other = f
+        .session
+        .inventories_mut()
+        .unwrap()
+        .give(
+            1,
+            item::ADRENALINE,
+            1,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            0.4,
+        )
+        .unwrap();
+    assert!(
+        f.session
+            .inventories_mut()
+            .unwrap()
+            .select_serial(1, other, &f.players, &mut f.world)
+            .is_some()
+    );
+    let serial = give_marshmallow_unselected(&mut f);
+    step(&mut f.session, &f.players, &mut f.world, &mut f.server, 0.5);
+    assert_eq!(
+        f.session.inventories_mut().unwrap().current(1),
+        Some((serial, item::MARSHMALLOW)),
+        "`MarshmallowItem.OnAdded` calls `ServerSelectItem(ItemSerial)`"
+    );
+
+    assert!(
+        f.session
+            .inventories_mut()
+            .unwrap()
+            .force_select_for_test(1, other, &f.players, &mut f.world)
+            .is_some()
+    );
+    step(&mut f.session, &f.players, &mut f.world, &mut f.server, 0.6);
+    assert_eq!(
+        f.session.inventories_mut().unwrap().current(1),
+        Some((serial, item::MARSHMALLOW)),
+        "`MarshmallowItem.AlwaysUpdate` reselects the item every frame"
+    );
+}
+
+#[test]
+fn equipped_marshmallow_cannot_be_dropped_by_a_client() {
+    let Some(mut f) = fixture(role::CLASS_D) else {
+        return;
+    };
+    let serial = give_marshmallow(&mut f);
+    assert!(
+        !f.session.inventories_mut().unwrap().allow_dropping(serial),
+        "`ItemBase.AllowDropping` is false while an `AllowHolster = false` item is equipped"
+    );
+    assert!(f.session.on_drop(
+        1,
+        &drop_payload(serial),
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        0.5
+    ));
+    assert_eq!(
+        f.session.inventories_mut().unwrap().current(1),
+        Some((serial, item::MARSHMALLOW)),
+        "`ItemBase.AllowDropping` is false for an equipped item with `AllowHolster = false`"
+    );
+}
+
+#[test]
+fn marshmallow_blocks_client_item_selection() {
+    let Some(mut f) = fixture(role::CLASS_D) else {
+        return;
+    };
+    let other = f
+        .session
+        .inventories_mut()
+        .unwrap()
+        .give(
+            1,
+            item::ADRENALINE,
+            1,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            0.4,
+        )
+        .unwrap();
+    let serial = give_marshmallow_unselected(&mut f);
+    step(&mut f.session, &f.players, &mut f.world, &mut f.server, 0.5);
+    assert!(
+        f.session
+            .inventories_mut()
+            .unwrap()
+            .force_select_for_test(1, other, &f.players, &mut f.world)
+            .is_some()
+    );
+    assert!(
+        f.session
+            .on_select_item(
+                1,
+                &select_payload(serial),
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                0.6
+            )
+            .is_none(),
+        "`CmdSelectItem` is ignored while `BlockedInteraction.OpenInventory` is active"
+    );
+    assert_eq!(
+        f.session.inventories_mut().unwrap().current(1),
+        Some((other, item::ADRENALINE))
+    );
+}
+
+#[test]
+fn marshmallow_blocks_disarming_and_pickup_search() {
+    let Some(mut f) = fixture(role::CLASS_D) else {
+        return;
+    };
+    let serial = give_marshmallow(&mut f);
+    assert!(f.session.marshmallow_blocks(1, interaction::BE_DISARMED));
+    assert!(f.session.marshmallow_blocks(1, interaction::GRAB_ITEMS));
+
+    f.session
+        .admin_disarm(1, &f.players, &mut f.world, &mut f.server, 0.5);
+    assert!(
+        !f.session.is_disarmed(1),
+        "`HumanRole.AllowDisarming` refuses the target because of `BlockedInteraction.BeDisarmed`"
+    );
+    assert_eq!(
+        f.session.inventories_mut().unwrap().current(1),
+        Some((serial, item::MARSHMALLOW))
+    );
+
+    let mut search = NetworkWriter::new();
+    search
+        .write_u8(7)
+        .write_u32(999)
+        .write_f64(0.5)
+        .write_f64(1.5);
+    assert!(f.session.on_search(
+        1,
+        message_id(sl_game::pickups::SEARCH_REQUEST),
+        &search.into_bytes(),
+        &mut f.world,
+        &mut f.server,
+        0.5
+    ));
+    let invalidated = received(&mut f.server, 0.6).iter().any(|(_, message)| {
+        unpack(message).is_ok_and(|(id, payload)| {
+            id == message_id(sl_game::pickups::SEARCH_INVALIDATION)
+                && payload.len() == 1
+                && payload[0] == 7
+        })
+    });
+    assert!(
+        invalidated,
+        "`PickupSearchCompletor` is blocked by `BlockedInteraction.GrabItems`"
     );
 }

@@ -12,7 +12,9 @@ use crate::effects::Effect as StatusEffect;
 use crate::firearms::{Effect as ItemEffect, To};
 use crate::geometry::{Vec3, add, length, scale, sub};
 use crate::inventory::item;
-use crate::marshmallow::{CACKLE_EFFECT_DURATION, CACKLE_RADIUS, EVIL_AHP_ON_KILL};
+use crate::marshmallow::{
+    CACKLE_EFFECT_DURATION, CACKLE_RADIUS, EVIL_AHP_ON_KILL, holster_rpc_payload,
+};
 use crate::melee::{OWNER_BACKTRACK_SECONDS, TARGET_BACKTRACK_SECONDS, camera_forward};
 use crate::players::Players;
 use crate::roles::{is_enemy, is_fpc};
@@ -28,7 +30,9 @@ impl Session {
         dt: f32,
     ) -> Vec<Log> {
         let mut logs = Vec::new();
-        // `MarshmallowItem.AlwaysUpdate` heals the owner of an evil instance by 3 HP/s.
+        let dt = dt.max(0.0);
+        // `Inventory.UpdateObserverItems` calls `AlwaysUpdate()` on every owned item, so every
+        // held evil marshmallow heals its owner by 3 HP/s, not just the equipped one.
         let healing: Vec<(ConnectionId, f32)> = self
             .inventories
             .as_ref()
@@ -36,13 +40,15 @@ impl Session {
                 self.order
                     .iter()
                     .copied()
-                    .filter_map(|conn| {
-                        let (serial, item_type) = inv.current(conn)?;
-                        (item_type == item::MARSHMALLOW)
-                            .then(|| inv.marshmallows.heal_rate(serial))
-                            .flatten()
-                            .map(|rate| (conn, rate * dt.max(0.0)))
+                    .map(|conn| {
+                        let rate: f32 = inv
+                            .marshmallow_serials(conn)
+                            .iter()
+                            .filter_map(|serial| inv.marshmallows.heal_rate(*serial))
+                            .sum();
+                        (conn, rate * dt)
                     })
+                    .filter(|(_, heal)| *heal > 0.0)
                     .collect()
             })
             .unwrap_or_default();
@@ -59,6 +65,27 @@ impl Session {
                 self.send_health(owner, players, server, now);
             }
         }
+        // `MarshmallowItem.OnAdded` and `AlwaysUpdate` call `ServerSelectItem(ItemSerial)` on the
+        // server. `AlwaysUpdate` runs for every held marshmallow, so each one reselects itself;
+        // `ServerSelectItem` is a no-op when it is already the current item.
+        let mut selections = self
+            .inventories
+            .as_mut()
+            .map_or_else(Vec::new, |inv| inv.take_auto_selects());
+        if let Some(inv) = &self.inventories {
+            selections.extend(self.order.iter().copied().flat_map(|conn| {
+                inv.marshmallow_serials(conn)
+                    .into_iter()
+                    .map(move |serial| (conn, serial))
+            }));
+        }
+        for (conn, serial) in selections {
+            let Some(inv) = &mut self.inventories else {
+                break;
+            };
+            inv.select_serial(conn, serial, players, world);
+        }
+
         let mut pending = Vec::new();
         if let Some(inv) = &mut self.inventories {
             for serial in inv.marshmallows.take_attacks() {
@@ -83,6 +110,32 @@ impl Session {
             .map_or_else(Vec::new, |inv| inv.marshmallows.take_cackles());
         for serial in cackles {
             logs.extend(self.marshmallow_cackle(serial, players, world, now));
+        }
+        // `MarshmallowItem.ServerRequestHolster`: `ServerSendPublicRpc` with `RpcType.Holster`
+        // and no arguments. The client plays the 1.1 s turn-back animation; the server does not
+        // invent a removal delay.
+        let holsters = self
+            .inventories
+            .as_mut()
+            .map_or_else(Vec::new, |inv| inv.marshmallows.take_holsters());
+        for serial in holsters {
+            let Some(inv) = &mut self.inventories else {
+                break;
+            };
+            let Some(owner) = inv.owner_of(serial) else {
+                continue;
+            };
+            inv.push_effects(
+                owner,
+                serial,
+                item::MARSHMALLOW,
+                vec![ItemEffect::SerialRpc {
+                    serial,
+                    item_type: item::MARSHMALLOW,
+                    to: To::All,
+                    payload: holster_rpc_payload(),
+                }],
+            );
         }
         logs
     }
