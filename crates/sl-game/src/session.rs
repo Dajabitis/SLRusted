@@ -1156,6 +1156,25 @@ impl Session {
         }
     }
 
+    /// Test hook: give a player the persistent 450/450 process left by SCP-021-J without
+    /// consuming an item. Not used by the game.
+    #[doc(hidden)]
+    pub fn grant_evil_ahp_for_test(&mut self, conn: ConnectionId) -> bool {
+        let Some(health) = self.health.get_mut(&conn) else {
+            return false;
+        };
+        health.ahp.kill_all_processes();
+        health.ahp.add_process(450.0, 450.0, 0.0, 1.0, 0.0, true);
+        true
+    }
+
+    /// Test hook: the raw `CurrentAmount` of a player's first AHP process, before the synced
+    /// `CurValue` is clamped to the process limit by `ServerUpdateProcesses`. Not used by the game.
+    #[doc(hidden)]
+    pub fn ahp_process_amount_for_test(&self, conn: ConnectionId) -> Option<f32> {
+        self.health.get(&conn)?.ahp.process_amount_for_test(0)
+    }
+
     /// `NicknameSync.DisplayName` of a player, once known.
     pub fn set_nickname(&mut self, conn: ConnectionId, nickname: String) {
         self.nicknames.insert(conn, nickname);
@@ -4175,7 +4194,7 @@ impl Session {
         self.update_scp1853(players, world, simulation_now, simulation_dt as f32);
         logs.extend(self.update_microhid(players, world, server, now, simulation_dt as f32));
         logs.extend(self.update_jailbird(players, world, server, now, simulation_dt as f32));
-        logs.extend(self.update_marshmallow(players, world, server, now));
+        logs.extend(self.update_marshmallow(players, world, server, now, simulation_dt as f32));
         logs.extend(self.update_scp1509(players, world, server, now, simulation_dt as f32));
         self.update_human_hume_shields(players, server, simulation_now, now, simulation_dt as f32);
         self.update_scp_hume_shields(players, server, now, simulation_dt as f32);

@@ -181,7 +181,8 @@ spectator resurrection. The Marshmallow Man swing is server-authoritative with t
 0.91 m sphere, 90 damage, tolerant 0.7 s cooldown, a strictly client-claimed backtracked target and public hit/swing RPCs;
 an SCP killed by it gets the native CASSIE termination line with translated subtitles. An evil
 marshmallow's empty autosync cackles: a public RPC with the native 7 s cooldown doubles and
-`TraumatizedByEvil` for nearby players on Halloween.
+`TraumatizedByEvil` for nearby players on Halloween; an evil kill adds 100 AHP directly to the
+owner's evil process and holding one heals 3 HP/s.
 SCP-021-J marks held marshmallows evil. SCP-018 and SCP-2176 have server-side collision and detonation, SCP-1853
 applies danger stacks, Poisoned and modifier effects, and the seasonal
 throwables (snowball, coal and SCP-2536's special coal) precompute their flight, sweep it for

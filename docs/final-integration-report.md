@@ -158,8 +158,8 @@ Coverage relevant to this integration, all green
 
 - The Marshmallow Man item's swing/RPC/hitreg/damage core, SCP death CASSIE and evil cackle
   (`TraumatizedByEvil`, 5 m, public cooldown RPC) are ported, and SCP-021-J marks held instances
-  evil. Its cackle audio, `SugarCrave`, door override, effect modifiers, AHP-on-kill and item
-  creation remain open.
+  evil. Its direct AHP-on-kill and 3 HP/s evil regeneration are ported. Its cackle audio,
+  `SugarCrave`, door override, effect modifiers and item creation remain open.
 - SCP-939 mimicry (voice recording/playback) and the ripples/audio-visibility layer; SCP-096 pry
   gate.
 - CASSIE death-of-SCP announcements for handlers other than Marshmallow Man, Halloween content,

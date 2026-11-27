@@ -128,6 +128,12 @@ pub(crate) fn cackle_rpc_payload(next_use: f64, initial_time: f64) -> Vec<u8> {
     w.into_bytes()
 }
 
+/// `MarshmallowItem.EvilAHPOnKill`, added directly to the 450/450 process after an evil kill.
+pub const EVIL_AHP_ON_KILL: f32 = 100.0;
+
+/// `MarshmallowItem.AlwaysUpdate`: health healed per second while an evil marshmallow is held.
+pub const EVIL_HEAL_PER_SECOND: f32 = 3.0;
+
 /// The per-serial state of a held marshmallow.
 #[derive(Clone, Debug, Default)]
 pub struct Instance {
@@ -198,6 +204,14 @@ impl Marshmallows {
         if let Some(instance) = self.instances.get_mut(&serial) {
             instance.evil = true;
         }
+    }
+
+    /// `MarshmallowItem.AlwaysUpdate`: an evil instance heals its owner by `3 * deltaTime`.
+    pub fn heal_rate(&self, serial: u16) -> Option<f32> {
+        self.instances
+            .get(&serial)
+            .filter(|instance| instance.evil)
+            .map(|_| EVIL_HEAL_PER_SECOND)
     }
 
     pub fn take_attacks(&mut self) -> Vec<u16> {

@@ -12,7 +12,7 @@ use crate::effects::Effect as StatusEffect;
 use crate::firearms::{Effect as ItemEffect, To};
 use crate::geometry::{Vec3, add, length, scale, sub};
 use crate::inventory::item;
-use crate::marshmallow::{CACKLE_EFFECT_DURATION, CACKLE_RADIUS};
+use crate::marshmallow::{CACKLE_EFFECT_DURATION, CACKLE_RADIUS, EVIL_AHP_ON_KILL};
 use crate::melee::{OWNER_BACKTRACK_SECONDS, TARGET_BACKTRACK_SECONDS, camera_forward};
 use crate::players::Players;
 use crate::roles::{is_enemy, is_fpc};
@@ -25,8 +25,40 @@ impl Session {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        dt: f32,
     ) -> Vec<Log> {
         let mut logs = Vec::new();
+        // `MarshmallowItem.AlwaysUpdate` heals the owner of an evil instance by 3 HP/s.
+        let healing: Vec<(ConnectionId, f32)> = self
+            .inventories
+            .as_ref()
+            .map(|inv| {
+                self.order
+                    .iter()
+                    .copied()
+                    .filter_map(|conn| {
+                        let (serial, item_type) = inv.current(conn)?;
+                        (item_type == item::MARSHMALLOW)
+                            .then(|| inv.marshmallows.heal_rate(serial))
+                            .flatten()
+                            .map(|rate| (conn, rate * dt.max(0.0)))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (owner, heal) in healing {
+            let healed = {
+                let Some(health) = self.health.get_mut(&owner) else {
+                    continue;
+                };
+                let prior = health.health;
+                health.health = (health.health + heal.abs()).min(health.max_health);
+                health.health - prior
+            };
+            if healed > 0.0 {
+                self.send_health(owner, players, server, now);
+            }
+        }
         let mut pending = Vec::new();
         if let Some(inv) = &mut self.inventories {
             for serial in inv.marshmallows.take_attacks() {
@@ -309,6 +341,26 @@ impl Session {
                 now,
             );
             if outcome != Outcome::Nothing {
+                // `ServerAttack`: after a kill, SugarCrave fires and the evil AHP process grows
+                // directly by `EvilAHPOnKill`, unclamped.
+                if outcome == Outcome::Death && evil {
+                    let owner = self
+                        .inventories
+                        .as_ref()
+                        .and_then(|inv| inv.owner_of(serial));
+                    if let Some(owner) = owner
+                        && let Some(health) = self.health.get_mut(&owner)
+                    {
+                        // SCP-021-J leaves exactly one process at index 0 (450/450, efficacy 1,
+                        // not decaying) and `ReleaseEvil` binds that process to the item.
+                        let before = health.ahp.synced();
+                        health.ahp.add_direct(0, EVIL_AHP_ON_KILL);
+                        let changed = health.ahp.synced() != before;
+                        if changed {
+                            self.send_health(owner, players, server, now);
+                        }
+                    }
+                }
                 return true;
             }
         }

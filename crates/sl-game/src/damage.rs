@@ -753,6 +753,19 @@ impl Ahp {
         self.add_process(amount, Self::DEFAULT_MAX, 1.2, 0.7, 0.0, false);
     }
 
+    /// `AhpProcess.CurrentAmount += amount` as `MarshmallowItem.ServerAttack` does on an evil
+    /// kill: a plain property write with no clamp to the process limit.
+    pub(crate) fn add_direct(&mut self, index: usize, amount: f32) {
+        if let Some(process) = self.processes.get_mut(index) {
+            process.amount += amount;
+        }
+    }
+
+    /// Test hook exposing the raw `CurrentAmount` before `ServerUpdateProcesses` clamps it.
+    pub(crate) fn process_amount_for_test(&self, index: usize) -> Option<f32> {
+        self.processes.get(index).map(|p| p.amount)
+    }
+
     /// `AntiScp207.OnTick`: the persistent cola process grows at the heal rate only while
     /// the health is full (`grow`); the game holds its decay at 0 while healing the health.
     pub(crate) fn update_cola(&mut self, heal_rate: f32, grow: bool) {

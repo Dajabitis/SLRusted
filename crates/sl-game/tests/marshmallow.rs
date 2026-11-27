@@ -403,6 +403,82 @@ fn marshmallow_death_of_a_human_does_not_queue_a_termination_announcement() {
 }
 
 #[test]
+fn evil_marshmallow_kill_adds_one_hundred_ahp_to_the_owner() {
+    let Some(mut f) = fixture(role::SCIENTIST) else {
+        return;
+    };
+    let serial = give_marshmallow(&mut f);
+    mark_evil(&mut f, serial);
+
+    // `Scp021J.OnEffectsActivated` leaves one persistent 450/450 process on the owner.
+    assert!(f.session.grant_evil_ahp_for_test(1));
+    assert_eq!(f.session.health(1).unwrap().ahp.value(), 450.0);
+    // The victim must actually die for `ServerAttack` to grant the AHP; 90 damage kills a
+    // 10 HP scientist regardless of friendly-fire rules.
+    assert!(
+        f.session
+            .set_health(2, 10.0, &f.players, &mut f.server, 1.4)
+    );
+
+    // `ServerAttack`: the victim is dead, the owner is evil and `EvilAHPProcess.CurrentAmount`
+    // is incremented by `EvilAHPOnKill`, with no clamp.
+    let Some(victim_id) = f.players.get(2).map(|hub| hub.player_id) else {
+        return;
+    };
+    assert!(f.session.on_autosync(
+        1,
+        &autosync(
+            serial,
+            item::MARSHMALLOW,
+            &swing_with_target(Some(victim_id))
+        ),
+        1.5
+    ));
+    step(&mut f.session, &f.players, &mut f.world, &mut f.server, 1.6);
+    assert!(
+        f.session.health(2).is_none() || f.session.health(2).unwrap().health <= 0.0,
+        "the victim must die from the 90 damage marshmallow hit"
+    );
+    assert_eq!(
+        f.session.ahp_process_amount_for_test(1),
+        Some(550.0),
+        "`EvilAHPProcess.CurrentAmount += EvilAHPOnKill` is direct and not clamped"
+    );
+}
+
+#[test]
+fn evil_marshmallow_regenerates_three_health_per_second() {
+    let Some(mut f) = fixture(role::CLASS_D) else {
+        return;
+    };
+    let serial = give_marshmallow(&mut f);
+    assert!(
+        f.session
+            .set_health(1, 70.0, &f.players, &mut f.server, 0.4)
+    );
+    step(&mut f.session, &f.players, &mut f.world, &mut f.server, 0.5);
+    assert_eq!(
+        f.session.health(1).unwrap().health,
+        70.0,
+        "a normal marshmallow does not heal its owner"
+    );
+
+    mark_evil(&mut f, serial);
+    step(&mut f.session, &f.players, &mut f.world, &mut f.server, 0.7);
+    let after = f.session.health(1).unwrap().health;
+    assert!(
+        (after - 70.15).abs() < 1e-4,
+        "`AlwaysUpdate` heals 3 HP/s while the evil marshmallow is held: {after}"
+    );
+    step(&mut f.session, &f.players, &mut f.world, &mut f.server, 1.1);
+    let after = f.session.health(1).unwrap().health;
+    assert!(
+        (after - 70.3).abs() < 1e-4,
+        "the heal is proportional to the simulation delta: {after}"
+    );
+}
+
+#[test]
 fn marshmallow_cackle_requires_evil_mode_and_waits_seven_seconds() {
     let Some(mut f) = fixture(role::CLASS_D) else {
         return;
