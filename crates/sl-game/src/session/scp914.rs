@@ -290,6 +290,12 @@ impl Session {
                     }
                     continue;
                 }
+                SpecialAction::RechargeRadio => {
+                    if let Some(inv) = self.inventories.as_mut() {
+                        inv.on_scp914_upgraded_radio(serial);
+                    }
+                    continue;
+                }
                 _ => continue,
             };
             if outputs.as_slice() == [item_type] {
@@ -486,6 +492,15 @@ impl Session {
                         serde_json::json!(inv.jailbirds.pickup_wear(serial)),
                     );
                 }
+                self.scp914_move_pickup(id, output_pos, rotation, world);
+            }
+            Some(crate::scp914::SpecialAction::RechargeRadio) => {
+                if let Some(inv) = self.inventories.as_mut() {
+                    inv.on_scp914_upgraded_radio(serial);
+                }
+                // `RadioPickup.ServerOnUpgraded` does not send a status message and does not
+                // change the networked SavedEnabled/SavedRange; only the server-side battery is
+                // refilled, then the same pickup is moved to the output.
                 self.scp914_move_pickup(id, output_pos, rotation, world);
             }
             Some(crate::scp914::SpecialAction::ShatterProjectile) => {

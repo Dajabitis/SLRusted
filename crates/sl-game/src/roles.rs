@@ -113,6 +113,24 @@ pub fn role_display_name(r: i8) -> &'static str {
     }
 }
 
+/// `CassieScpTerminationAnnouncement.ConvertSCP`: splits `PlayerRoleBase.RoleName` on '-' and
+/// takes its second part, then spaces every character for TTS. The translations are not
+/// extracted, so the SCP number comes from the `RoleTypeId` name (`Scp173` → `SCP-173`).
+/// Zombies use `SCP-049-2`, which the native split shortens to `049`.
+pub fn cassie_scp_number(r: i8) -> (&'static str, &'static str) {
+    match r {
+        role::SCP_173 => ("173", "1 7 3 "),
+        role::SCP_106 => ("106", "1 0 6 "),
+        role::SCP_049 | role::SCP_049_2 => ("049", "0 4 9 "),
+        role::SCP_096 => ("096", "0 9 6 "),
+        role::SCP_079 => ("079", "0 7 9 "),
+        role::SCP_939 => ("939", "9 3 9 "),
+        role::SCP_3114 => ("3114", "3 1 1 4 "),
+        // `ConvertSCP` logs the missing translation and falls back to 404.
+        _ => ("404", "4 0 4 "),
+    }
+}
+
 /// `IObfuscatedRole.GetRoleForUser`: the role a receiver is told `target` has.
 ///
 /// `OverwatchRole` is the only obfuscated role: the player itself and the holders of

@@ -8,14 +8,15 @@
 //! A broken HID fires a 30° cone at 4 m. Energy drains per phase; the overcharge explosion
 //! breaks the weapon, damages the owner and flickers the room lights.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use mirror_proto::{NetworkReader, NetworkWriter, ReadError};
 
 use crate::firearms::audio_penalty::{MOVEMENT_PENALTY_MODULE, Penalty};
-use crate::firearms::types::{Backtrack, float};
+use crate::firearms::types::float;
 use crate::firearms::{AddReason, Effect, To};
 use crate::motor::MobilityModifiers;
+use crate::waypoints::RelativePosition;
 
 /// `MicroHidPhase`.
 pub mod phase {
@@ -114,6 +115,85 @@ pub fn mode_params(mode: u8) -> ModeParams {
     }
 }
 
+/// `BrokenFireModeModule.FiringConeDot` = `Mathf.Cos(MathF.PI / 6f)`. The C# field
+/// `FiringConeAngleDeg = 30f` is the full cone angle, so the half-angle used by the dot
+/// product is 30°, not 15°.
+pub const BROKEN_CONE_DOT: f32 = 0.866_025_4; // Mathf.Cos(MathF.PI / 6f)
+
+/// `BrokenFireModeModule.ServerFire`: a target inside 1 m² is always included; otherwise its
+/// direction must be within `BROKEN_CONE_DOT` of the camera forward and within the 4 m range.
+pub fn in_broken_cone(delta: [f32; 3], forward: [f32; 3]) -> bool {
+    let dist_sq = delta.iter().map(|v| v * v).sum::<f32>();
+    if dist_sq > BROKEN.firing_range * BROKEN.firing_range {
+        return false;
+    }
+    dist_sq <= 1.0
+        || crate::geometry::dot(crate::geometry::normalized(delta), forward) >= BROKEN_CONE_DOT
+}
+
+/// `BacktrackerModule.ServerProcessCmd`: the owner's claimed pose plus every detected
+/// `(ReferenceHub, RelativePosition)` pair. Unlike `ShotBacktrackData` there is no target
+/// count and no single primary target: `BacktrackAll` moves all of the listed victims.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HidBacktrack {
+    pub owner_position: RelativePosition,
+    pub owner_rotation: [f32; 4],
+    pub targets: Vec<(i32, RelativePosition)>,
+}
+
+impl Instance {
+    /// `BacktrackerModule.BacktrackAll` drops any message older than 0.5 s.
+    pub fn fresh_backtrack(&self, now: f64) -> Option<&HidBacktrack> {
+        (now - self.backtrack_at <= BACKTRACK_EXPIRATION)
+            .then_some(self.backtrack.as_ref())
+            .flatten()
+    }
+}
+
+impl HidBacktrack {
+    /// `BacktrackerModule.ServerProcessCmd`: `ReadRelativePosition`, `ReadQuaternion`, then
+    /// pairs until the payload ends. `TryReadReferenceHub` still consumes the position of a
+    /// null hub, but that pair is discarded. Zero pairs are valid.
+    pub fn read(r: &mut NetworkReader) -> Result<Self, ReadError> {
+        let owner_position = RelativePosition::read(r)?;
+        let owner_rotation = [r.read_f32()?, r.read_f32()?, r.read_f32()?, r.read_f32()?];
+        if !owner_rotation.iter().all(|v| v.is_finite()) {
+            return Err(ReadError::InvalidData(
+                "non-finite Micro-HID backtrack rotation",
+            ));
+        }
+        let mut targets = Vec::new();
+        while r.remaining() > 0 {
+            let player_id = crate::fpc::read_player_id(r)?;
+            let position = RelativePosition::read(r)?;
+            if player_id != 0 {
+                targets.push((player_id, position));
+            }
+        }
+        Ok(Self {
+            owner_position,
+            owner_rotation,
+            targets,
+        })
+    }
+}
+
+/// `FpcBacktracker` defaults for the owner (`backtrack = 0.1`, `forecast = 0.15`) and a
+/// victim (`backtrack = 0.4`) in `BacktrackerModule.BacktrackAll`.
+pub const BACKTRACK_EXPIRATION: f64 = 0.5;
+pub const OWNER_BACKTRACK: f64 = 0.1;
+pub const OWNER_FORECAST: f32 = 0.15;
+pub const VICTIM_BACKTRACK: f64 = 0.4;
+
+/// `AudioController`'s three `AudioSource.maxDistance` values, exported by the extractor from
+/// the prefab's `_audioControllerPrefab`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SoundEmissionRanges {
+    pub windup: f32,
+    pub winddown: f32,
+    pub firing: f32,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct MicroHidTemplate {
     pub raw: serde_json::Value,
@@ -125,11 +205,15 @@ pub struct MicroHidTemplate {
     pub input_sync: u8,
     pub draw_sync: u8,
     pub windup_sync: u8,
+    /// `AudioManagerModule._audioControllerPrefab` source ranges, read by SCP-939's visibility
+    /// controller when the Micro-HID is the held item.
+    pub sound_ranges: Option<SoundEmissionRanges>,
 }
 
 impl MicroHidTemplate {
     pub fn parse(item: &serde_json::Value) -> Option<Self> {
         let mut mobility = MobilityModifiers::default();
+        let mut sound_ranges = None;
         let mut ids = HashMap::new();
         if let Some(components) = item["subcomponents"].as_array() {
             for (i, component) in components.iter().enumerate() {
@@ -144,6 +228,14 @@ impl MicroHidTemplate {
                     MOVEMENT_PENALTY_MODULE => {
                         // `WeightPercentage` is zero when the item isn't a `Firearm`.
                         mobility.combine(Penalty::parse(fields, (0.0, 0.0)).modifiers(0.0));
+                    }
+                    "InventorySystem.Items.MicroHID.Modules.AudioManagerModule" => {
+                        let ranges = &fields["emission_ranges"];
+                        sound_ranges = Some(SoundEmissionRanges {
+                            windup: float(&ranges["windup_range"])?,
+                            winddown: float(&ranges["winddown_range"])?,
+                            firing: float(&ranges["firing_range"])?,
+                        });
                     }
                     _ => {}
                 }
@@ -163,7 +255,20 @@ impl MicroHidTemplate {
             input_sync: id(".InputSyncModule"),
             draw_sync: id(".DrawAndInspectorModule"),
             windup_sync: id(".WindupSyncModule"),
+            sound_ranges,
         })
+    }
+
+    /// `AudioController.TryGetSoundEmissionRange`: SCP-939 hears the held Micro-HID at the
+    /// source's `maxDistance` for the current phase, and not at all in Standby.
+    pub fn sound_emission_range(&self, phase: u8) -> Option<f32> {
+        let ranges = self.sound_ranges?;
+        match phase {
+            phase::WINDING_UP | phase::WOUND_UP_SUSTAIN => Some(ranges.windup),
+            phase::WINDING_DOWN => Some(ranges.winddown),
+            phase::FIRING => Some(ranges.firing),
+            _ => None,
+        }
     }
 }
 
@@ -194,7 +299,7 @@ pub struct Instance {
     /// The last phase sent (`CycleSyncModule.LastSentPhase`).
     phase_sent: Option<u8>,
     /// The most recent client backtrack (`BacktrackerModule`), with its arrival time.
-    pub backtrack: Option<Backtrack>,
+    pub backtrack: Option<HidBacktrack>,
     pub backtrack_at: f64,
     last_update: Option<f64>,
 }
@@ -232,17 +337,20 @@ impl Instance {
         self.input & input::SECONDARY != 0
     }
 
-    /// `FiringModeControllerModule.ValidateStart` of the mode the inputs select.
+    /// `CycleController.UpdateStandby`: the three controllers are checked in prefab order
+    /// (Primary, Charge, Broken) and the first one whose `ValidateStart` and `ValidateUpdate`
+    /// both pass wins. With both inputs held a healthy HID therefore fires Primary.
     fn start_mode(&self) -> Option<u8> {
-        if self.broken {
-            self.primary().then_some(mode::BROKEN_FIRE)
-        } else if self.secondary() {
-            Some(mode::CHARGE_FIRE)
-        } else if self.primary() {
-            Some(mode::PRIMARY_FIRE)
-        } else {
-            None
+        if self.primary() && !self.broken {
+            return Some(mode::PRIMARY_FIRE);
         }
+        if self.secondary() && !self.broken {
+            return Some(mode::CHARGE_FIRE);
+        }
+        if self.primary() && self.broken {
+            return Some(mode::BROKEN_FIRE);
+        }
+        None
     }
 
     /// `ValidateUpdate`: the inputs still hold and energy remains. The broken mode
@@ -276,6 +384,8 @@ pub enum HidEvent {
 pub struct MicroHids {
     pub template: Option<MicroHidTemplate>,
     pub instances: HashMap<u16, Instance>,
+    /// `DrawAndInspectorModule.PickupAnimSerials`, registered by Micro-HID pedestals.
+    pickup_serials: BTreeSet<u16>,
 }
 
 impl MicroHids {
@@ -283,6 +393,7 @@ impl MicroHids {
         Self {
             template,
             instances: HashMap::new(),
+            pickup_serials: BTreeSet::new(),
         }
     }
 
@@ -376,7 +487,31 @@ impl MicroHids {
         })
     }
 
-    /// `ServerOnPlayerConnected`: energy, active cycles, broken serials, windup.
+    /// `DrawAndInspectorModule` RPC type 0: the serials whose next equip plays the pickup sound.
+    fn pickup_serials_payload(tmpl: &MicroHidTemplate, serials: &[u16]) -> Vec<u8> {
+        let mut w = NetworkWriter::new();
+        w.write_u8(tmpl.draw_sync).write_u8(0);
+        for serial in serials {
+            w.write_u16(*serial);
+        }
+        w.into_bytes()
+    }
+
+    /// `MicroHIDPedestal.ServerFillChambers` -> `DrawAndInspectorModule.ServerRegisterSerial`.
+    pub fn register_pickup_serial(&mut self, serial: u16) -> Vec<Effect> {
+        let Some(tmpl) = &self.template else {
+            return Vec::new();
+        };
+        self.pickup_serials.insert(serial);
+        vec![Effect::SerialRpc {
+            serial,
+            item_type: crate::inventory::item::MICRO_HID,
+            to: To::All,
+            payload: Self::pickup_serials_payload(tmpl, &[serial]),
+        }]
+    }
+
+    /// `ServerOnPlayerConnected`: energy, active cycles, broken serials, pickup animations.
     pub fn new_player_sync(&self) -> Vec<(u16, i32, Vec<u8>)> {
         let Some(tmpl) = &self.template else {
             return Vec::new();
@@ -414,6 +549,15 @@ impl MicroHids {
             }
         }
         out.push((0, item, w.into_bytes()));
+        // `DrawAndInspectorModule.ServerOnPlayerConnected`: all pedestal pickup animations.
+        // `WindupSyncModule` has no such override; its server-side `ReceivedData` dedups per
+        // serial, so a late joiner only receives future windup changes.
+        if let Some(tmpl) = &self.template
+            && !self.pickup_serials.is_empty()
+        {
+            let serials: Vec<u16> = self.pickup_serials.iter().copied().collect();
+            out.push((0, item, Self::pickup_serials_payload(tmpl, &serials)));
+        }
         out
     }
 
@@ -505,10 +649,9 @@ impl MicroHids {
             return Ok(out);
         }
         if sync_id == tmpl.backtracker_sync() {
-            // `BacktrackerModule.ServerProcessCmd`: owner pos/rot, then target pairs.
-            let backtrack = Backtrack::read(&mut r, now)?;
-            // The remaining pairs are the client's detected targets; the primary is enough
-            // for the beam (the session re-traces against every player).
+            // `BacktrackerModule.ServerProcessCmd`: owner pos/rot, then every detected
+            // `(hub, position)` pair until the payload ends. The beam backtracks all of them.
+            let backtrack = HidBacktrack::read(&mut r)?;
             if let Some(inst) = self.instances.get_mut(&serial) {
                 inst.backtrack = Some(backtrack);
                 inst.backtrack_at = now;
@@ -710,5 +853,67 @@ impl MicroHidTemplate {
                 })
             })
             .unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hids() -> MicroHids {
+        let template = MicroHidTemplate {
+            raw: serde_json::Value::Null,
+            mobility: MobilityModifiers::default(),
+            energy_sync: 1,
+            cycle_sync: 2,
+            broken_sync: 3,
+            input_sync: 4,
+            draw_sync: 5,
+            windup_sync: 6,
+            sound_ranges: None,
+        };
+        MicroHids::new(Some(template))
+    }
+
+    #[test]
+    fn pedestal_serials_reach_late_joiners_but_windup_does_not() {
+        let mut hids = hids();
+        let effects = hids.register_pickup_serial(42);
+        assert_eq!(effects.len(), 1);
+        assert!(matches!(
+            &effects[0],
+            Effect::SerialRpc { serial, payload, .. }
+                if *serial == 42 && payload == &vec![5, 0, 42, 0]
+        ));
+
+        let sync = hids.new_player_sync();
+        assert!(
+            sync.iter()
+                .any(|(_, _, payload)| payload == &vec![5, 0, 42, 0]),
+            "DrawAndInspectorModule.ServerOnPlayerConnected sends the pickup serials"
+        );
+        assert!(
+            sync.iter()
+                .all(|(_, _, payload)| payload.first() != Some(&6)),
+            "WindupSyncModule has no ServerOnPlayerConnected override"
+        );
+    }
+
+    #[test]
+    fn sound_emission_ranges_follow_the_audio_controller_phase() {
+        let mut tmpl = hids().template.unwrap();
+        tmpl.sound_ranges = Some(SoundEmissionRanges {
+            windup: 30.0,
+            winddown: 25.0,
+            firing: 45.0,
+        });
+        assert_eq!(tmpl.sound_emission_range(phase::WINDING_UP), Some(30.0));
+        assert_eq!(
+            tmpl.sound_emission_range(phase::WOUND_UP_SUSTAIN),
+            Some(30.0)
+        );
+        assert_eq!(tmpl.sound_emission_range(phase::WINDING_DOWN), Some(25.0));
+        assert_eq!(tmpl.sound_emission_range(phase::FIRING), Some(45.0));
+        assert_eq!(tmpl.sound_emission_range(phase::STANDBY), None);
     }
 }

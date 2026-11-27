@@ -373,6 +373,15 @@ impl State {
             || self.reload.is_some()
     }
 
+    /// `LinearAdsModule.AllowAds`: only the toggleable reloader's `IsReloadingOrUnloading`
+    /// blocks aiming; the pump cycle and the shot cooldown do not (`PumpActionModule` is
+    /// neither an `IAdsPreventerModule` nor a reloader), and the prefab's `SetAdsLock`/
+    /// `ReleaseAdsLock` clip events call methods that no longer exist and are swallowed
+    /// by `FirearmEvent.InvokeSafe`.
+    pub fn ads_blocking(&self) -> bool {
+        self.reload.is_some()
+    }
+
     pub fn allow_holster(&self, _tmpl: &Template) -> bool {
         true
     }
@@ -793,8 +802,16 @@ impl State {
                     break;
                 }
                 job.next += 1;
-                if op == Op::Pump {
-                    pumps += 1;
+                match op {
+                    Op::Pump => pumps += 1,
+                    Op::Audio { path_id, quiet } => {
+                        if let Some(audio) = &tmpl.audio
+                            && let Some(effect) = audio.event_clip(path_id, quiet, job.speed)
+                        {
+                            out.push(effect);
+                        }
+                    }
+                    _ => {}
                 }
             }
             if elapsed >= job.sequence.length {
@@ -872,6 +889,13 @@ impl State {
                     Op::LoadAmmo(limit) => insertions.push(limit),
                     Op::Pump => pumps += 1,
                     Op::Stop => stopped = true,
+                    Op::Audio { path_id, quiet } => {
+                        if let Some(audio) = &tmpl.audio
+                            && let Some(effect) = audio.event_clip(path_id, quiet, job.speed)
+                        {
+                            out.push(effect);
+                        }
+                    }
                     _ => {}
                 }
             }

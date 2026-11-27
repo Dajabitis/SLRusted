@@ -18,9 +18,10 @@ use sl_physics::PhysicsWorld;
 use sl_physics::dynamics::Motion;
 use sl_proto::{ObjectTemplate, Schema};
 
+use crate::announcements::Part;
 use crate::damage::{
     Attacker, DAMAGE_INDICATOR, DamageHandler, DeadPlayer, HITMARKER, Health, Hitbox, Kind,
-    Outcome, Ragdolls, Victim, apply_damage, translation, write_hitmarker,
+    Outcome, Ragdolls, Victim, apply_damage, cassie_death, translation, write_hitmarker,
 };
 use crate::doors::{Doors, lock};
 use crate::effects::{Effect as Status, Effects};
@@ -32,7 +33,7 @@ use crate::firearms::{
 use crate::fpc::{FPC_FROM_CLIENT, FPC_POSITION, FpcState, SyncData, write_positions};
 use crate::geometry::{Bounds, Camera, Vec3, add, euler, scale, sqr_distance, sub};
 use crate::grenades::Grenades;
-use crate::inventory::Inventories;
+use crate::inventory::{Inventories, item};
 use crate::lockers::{LockerInteraction, Lockers};
 use crate::nickname::{Nickname, clean_nick_command};
 use crate::objects::set_sync_var;
@@ -42,7 +43,7 @@ use crate::roles::{
     PlayerRole, ROLE_SYNC_INFO, ROLE_SYNC_INFO_PACK, RoleAssigner, role, write_role_pack,
     write_role_sync,
 };
-use crate::roles::{is_enemy, is_scp, role_name, team};
+use crate::roles::{is_enemy, is_flamingo, is_scp, role_name, team};
 use crate::round::{Round, RoundEvent};
 use crate::round_end::{self, ClassList, RoundEnd};
 use crate::scp_spawner::Preferences;
@@ -55,6 +56,7 @@ use crate::stats::{
     STAT_MESSAGE, StatValues, SyncMode, can_receive_for_target, class_changed, write_stat,
 };
 use crate::subroutines::{SUBROUTINE_MESSAGE, SubroutineMessage};
+use crate::subtitles::ty;
 use crate::voice::{self, Voice, VoiceRole};
 use crate::waypoints::Waypoints;
 
@@ -202,6 +204,7 @@ mod grenade_actions;
 mod hitreg;
 pub mod intercom;
 mod jailbird;
+mod marshmallow;
 mod microhid;
 mod movement;
 mod objectives;
@@ -1194,6 +1197,53 @@ impl Session {
         }
     }
 
+    /// Test hook: give a player the persistent 450/450 process left by SCP-021-J without
+    /// consuming an item. Not used by the game.
+    #[doc(hidden)]
+    pub fn grant_evil_ahp_for_test(&mut self, conn: ConnectionId) -> bool {
+        let Some(health) = self.health.get_mut(&conn) else {
+            return false;
+        };
+        health.ahp.kill_all_processes();
+        health.ahp.add_process(450.0, 450.0, 0.0, 1.0, 0.0, true);
+        true
+    }
+
+    /// Test hook: the raw `CurrentAmount` of a player's first AHP process, before the synced
+    /// `CurValue` is clamped to the process limit by `ServerUpdateProcesses`. Not used by the game.
+    #[doc(hidden)]
+    pub fn ahp_process_amount_for_test(&self, conn: ConnectionId) -> Option<f32> {
+        self.health.get(&conn)?.ahp.process_amount_for_test(0)
+    }
+
+    /// Test hook: `StatusEffectBase.ServerSetState` by the effect's script name. Not used by the
+    /// game.
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_effect_state_for_test(
+        &mut self,
+        conn: ConnectionId,
+        script: &str,
+        intensity: u8,
+        duration: f32,
+        now: f64,
+        players: &Players,
+        world: &mut World,
+    ) -> bool {
+        let Some(effect) = Status::from_script(script) else {
+            return false;
+        };
+        self.effects
+            .set_state(conn, effect, intensity, duration, now, players, world);
+        true
+    }
+
+    /// Test hook: the `StatusEffectBase.Intensity` of an effect, 0 when it is off.
+    #[doc(hidden)]
+    pub fn effect_intensity_for_test(&self, conn: ConnectionId, script: &str) -> u8 {
+        Status::from_script(script).map_or(0, |effect| self.effects.intensity(conn, effect))
+    }
+
     /// `NicknameSync.DisplayName` of a player, once known.
     pub fn set_nickname(&mut self, conn: ConnectionId, nickname: String) {
         self.nicknames.insert(conn, nickname);
@@ -1639,6 +1689,25 @@ impl Session {
         crate::effects::by_name(name).map_or(0, |e| self.effects.intensity(conn, e))
     }
 
+    /// `PlayerEffectsController.EnableEffect<T>(duration)` by effect name. A test and admin
+    /// hook: normal gameplay applies effects through the SCP and item handlers below.
+    #[allow(clippy::too_many_arguments)]
+    pub fn enable_effect(
+        &mut self,
+        conn: ConnectionId,
+        name: &str,
+        duration: f32,
+        players: &Players,
+        world: &mut World,
+    ) -> bool {
+        let Some(effect) = crate::effects::by_name(name) else {
+            return false;
+        };
+        self.effects
+            .enable(conn, effect, duration, self.simulation_now, players, world);
+        true
+    }
+
     pub fn on_player_added(&mut self, conn: ConnectionId) {
         self.roles.insert(conn, PlayerRole::default());
         self.friendly_fire
@@ -1941,6 +2010,13 @@ impl Session {
         if !crate::roles::is_human(role.role) || !role.position.iter().all(|v| v.is_finite()) {
             return true;
         }
+        // `Inventory.UserCode_CmdDropItem`: an unknown serial or `AllowDropping == false` is
+        // ignored. An equipped marshmallow has `AllowHolster == false`, so it cannot be dropped.
+        if !self.inventories.as_ref().is_some_and(|inv| {
+            inv.item_by_serial(conn, serial).is_some() && inv.allow_dropping(serial)
+        }) {
+            return true;
+        }
         if self.start_visor_drop(conn, serial, players, world, server, now) {
             return true;
         }
@@ -2095,6 +2171,7 @@ impl Session {
             || self.has_severed_hands(conn)
             || self.scp3114_blocks_grab(conn)
             || self.scp3114_strangle_victim(conn)
+            || self.marshmallow_blocks(conn, crate::marshmallow::interaction::GRAB_ITEMS)
         {
             self.searches.cancel(conn, world, server, now);
             self.admin_toys.cancel(conn, world, server, now);
@@ -2623,6 +2700,29 @@ impl Session {
         true
     }
 
+    /// `MarshmallowItem.ServerRequestHolster`: the turn-back animation request sent when the
+    /// holiday effect reaches intensity 255. Only the equipped marshmallow can request it.
+    pub fn request_marshmallow_holster(&mut self, conn: ConnectionId) -> bool {
+        let Some(inv) = &mut self.inventories else {
+            return false;
+        };
+        let Some((serial, item_type)) = inv.current(conn) else {
+            return false;
+        };
+        if item_type != item::MARSHMALLOW || inv.marshmallows.get(serial).is_none() {
+            return false;
+        }
+        inv.marshmallows.request_holster(serial);
+        true
+    }
+
+    /// `InteractionCoordinator.AnyBlocker` for held marshmallows.
+    pub fn marshmallow_blocks(&self, conn: ConnectionId, flag: u8) -> bool {
+        self.inventories
+            .as_ref()
+            .is_some_and(|inv| inv.marshmallow_blocks(conn, flag))
+    }
+
     /// `Inventory.CmdSelectItem` → `ServerSelectItem`: the held item's `OnHolstered` runs on the
     /// server when the selection changes, so a transmitting headset stops before it is deselected.
     /// Returns the newly held `(serial, item)`, or `None` when the selection did not change.
@@ -2638,6 +2738,11 @@ impl Session {
         let mut r = NetworkReader::new(payload);
         let serial = r.read_u16().ok()?;
         if r.remaining() != 0 {
+            return None;
+        }
+        // `Inventory.UserCode_CmdSelectItem`: `CmdSelectItem` is ignored while
+        // `BlockedInteraction.OpenInventory` is active.
+        if self.marshmallow_blocks(conn, crate::marshmallow::interaction::OPEN_INVENTORY) {
             return None;
         }
         if let Some((held, _)) = self.inventories.as_ref().and_then(|inv| inv.current(conn))
@@ -3008,6 +3113,10 @@ impl Session {
                     if Self::cola_effect(item).is_some() {
                         self.activate_cola(c, item, players, world);
                     } else if item == crate::inventory::item::ADRENALINE {
+                        // `Adrenaline.OnEffectsActivated`: after `UseMedicalItem`, the
+                        // amnestic cloud's vision overlay is disabled.
+                        self.effects
+                            .disable(c, Status::AmnesiaVision, players, world);
                         self.effects.enable(
                             c,
                             Status::Invigorated,
@@ -3111,6 +3220,29 @@ impl Session {
                     );
                 }
             }
+            crate::scp1576::Event::WarningStart(_) => {
+                self.send_spectator_warning(false, server, now);
+            }
+            crate::scp1576::Event::WarningStop => {
+                self.send_spectator_warning(true, server, now);
+            }
+        }
+    }
+
+    /// `Scp1576SpectatorWarningHandler.SendMessage`: the warning is only for clients whose
+    /// current role is `SpectatorRole`, not for the headset owner or other living players.
+    fn send_spectator_warning(&self, is_stop: bool, server: &mut MirrorServer, now: f64) {
+        let message = crate::scp1576::spectator_warning_message(is_stop);
+        for &conn in &self.order {
+            if conn != HOST_CONNECTION
+                && server.is_ready(conn)
+                && self
+                    .roles
+                    .get(&conn)
+                    .is_some_and(|r| r.role == role::SPECTATOR)
+            {
+                server.send_packed(conn, &message, RELIABLE, now);
+            }
         }
     }
 
@@ -3209,6 +3341,11 @@ impl Session {
     /// `CassieAnnouncement.AddToQueue`.
     pub fn cassie_enqueue(&mut self, announcement: crate::cassie::Announcement) {
         self.cassie.enqueue(announcement);
+    }
+
+    /// The number of announcements waiting in `CassieAnnouncementDispatcher`'s queue.
+    pub fn cassie_pending(&self) -> usize {
+        self.cassie.pending()
     }
 
     /// `CassieAnnouncementDispatcher.ClearAll`: the empty payload silences the clients; the
@@ -4128,6 +4265,14 @@ impl Session {
         for (conn, item_type) in self.searches.take_objective_pickups() {
             self.record_scp_pickup_objective(conn, item_type, server, now);
         }
+        // `MarshmallowEffect.OnEffectUpdate` runs before `StatusEffectBase.Update` disables the
+        // effect at `TimeLeft == 0`. `IntensityChanged(1, 255)` requests the current item's
+        // holster only while a marshmallow is equipped.
+        self.effects
+            .update_marshmallow_turnbacks(simulation_now, players, world);
+        for conn in self.effects.take_marshmallow_holsters() {
+            self.request_marshmallow_holster(conn);
+        }
         self.effects.advance(simulation_now, players, world);
         logs.extend(self.update_decontamination(players, world, server, now, simulation_now));
         self.update_effect_ticks(players, world, server, now, simulation_now);
@@ -4153,6 +4298,7 @@ impl Session {
             .map(|c| (c, self.firearm_owner_context(c, now)))
             .collect();
         if let Some(inv) = &mut self.inventories {
+            inv.expire_single_use_keycards(simulation_dt as f32, players, world, server, now);
             inv.update_with_contexts(now, self.voice.radio_speakers(now), |c| {
                 firearm_contexts.get(&c).copied().unwrap_or_default()
             });
@@ -4161,6 +4307,7 @@ impl Session {
         self.update_scp1853(players, world, simulation_now, simulation_dt as f32);
         logs.extend(self.update_microhid(players, world, server, now, simulation_dt as f32));
         logs.extend(self.update_jailbird(players, world, server, now, simulation_dt as f32));
+        logs.extend(self.update_marshmallow(players, world, server, now, simulation_dt as f32));
         logs.extend(self.update_scp1509(players, world, server, now, simulation_dt as f32));
         self.update_human_hume_shields(players, server, simulation_now, now, simulation_dt as f32);
         self.update_scp_hume_shields(players, server, now, simulation_dt as f32);
@@ -5185,6 +5332,36 @@ impl Session {
         self.kill_with_drops(victim, kill, players, world, server, now, true)
     }
 
+    /// `CassieScpTerminationAnnouncement.AnnounceScpTermination`: only an SCP (zombies excluded)
+    /// or the last remaining flamingo makes a termination announcement, and only when the death
+    /// handler overrides `CassieDeathAnnouncement` with a non-empty line.
+    fn announce_scp_termination(&mut self, role: i8, kill: &DamageHandler) {
+        let scp = crate::roles::team_of(role) == team::SCPS && role != role::SCP_049_2;
+        let flamingo =
+            is_flamingo(role) && self.roles.values().filter(|r| is_flamingo(r.role)).count() == 1;
+        if !scp && !flamingo {
+            return;
+        }
+        let Some((announcement, subtitle)) = (match &kill.kind {
+            Kind::Marshmallow => Some((
+                cassie_death::MARSHMALLOW_ANNOUNCEMENT,
+                ty::TERMINATED_BY_MARSHMALLOW_MAN,
+            )),
+            _ => None,
+        }) else {
+            return;
+        };
+        self.cassie
+            .enqueue(crate::cassie::Announcement::scp_termination(
+                role,
+                announcement,
+                vec![Part {
+                    kind: subtitle,
+                    data: None,
+                }],
+            ));
+    }
+
     /// `IDeathRagdollModifier` and `IDeathInventoryModifier` can suppress drops.
     #[allow(clippy::too_many_arguments)]
     fn kill_with_drops(
@@ -5204,6 +5381,9 @@ impl Session {
         if !state.is_alive() {
             return false;
         }
+        // `PlayerStats.OnAnyPlayerDied` fires before the ragdoll, the drops and the role reset;
+        // the role must still be the victim's SCP role when CASSIE reads it.
+        self.announce_scp_termination(state.role, kill);
         let attacker_conn = kill.attacker.as_ref().and_then(|att| {
             self.order
                 .iter()
@@ -5221,7 +5401,8 @@ impl Session {
             inv.microhids.get(serial).map(|instance| instance.windup)
         });
         if let Some(readiness) = hid_readiness {
-            self.scp079_hid_stopped(victim, readiness, now);
+            // `HidStoppedReward.OnAnyPlayerDied` ignores the Micro-HID damage cooldown.
+            self.scp079_hid_stopped(victim, readiness, now, false);
         }
         let victim_ctx = self.firearm_owner_context(victim, now);
         if let Some(inv) = &mut self.inventories {
@@ -5327,7 +5508,7 @@ impl Session {
         {
             let position = add(state.position, [0.0, 0.25, 0.0]);
             for (item, amount) in inv.ammo_entries(victim) {
-                self.searches.drop_ammo(
+                self.searches.drop_ammo_all(
                     victim,
                     item,
                     amount,

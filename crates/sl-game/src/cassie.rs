@@ -13,7 +13,7 @@ use std::path::Path;
 use rand::Rng;
 use serde::Deserialize;
 
-use crate::announcements::Payload;
+use crate::announcements::{self, Part, Payload};
 
 /// `CassieClipCategory`.
 pub mod category {
@@ -147,12 +147,24 @@ pub fn total_duration(db: &Database, payload: &Payload) -> f64 {
     schedule(db, &payload.content).duration + if payload.background { 2.5 } else { 0.0 }
 }
 
+/// `CassieScpTerminationAnnouncement`: the victims and the handler's trailing announcement are
+/// remembered until playback, so victims dying within the same second merge into one line.
+#[derive(Clone, Debug, PartialEq)]
+struct Termination {
+    victims: Vec<i8>,
+    tts: String,
+    subtitles: Vec<Part>,
+}
+
 /// `CassieAnnouncement`: one queued payload.
 #[derive(Clone, Debug)]
 pub struct Announcement {
     pub payload: Payload,
     pub priority: f32,
     glitch_scale: f32,
+    /// `CassieScpTerminationAnnouncement.UpdateQueued`'s `_remainingWait` (one second).
+    wait: f64,
+    termination: Option<Termination>,
 }
 
 impl Announcement {
@@ -163,6 +175,24 @@ impl Announcement {
             payload,
             priority,
             glitch_scale,
+            wait: 0.0,
+            termination: None,
+        }
+    }
+
+    /// `new CassieScpTerminationAnnouncement(victim, announcement, subtitleParts)`: priority -1,
+    /// the default glitch scale 1, no background and a one-second wait before playback.
+    pub fn scp_termination(victim: i8, announcement: &str, subtitles: Vec<Part>) -> Self {
+        Self {
+            payload: Payload::tts(String::new(), false, false),
+            priority: -1.0,
+            glitch_scale: 1.0,
+            wait: 1.0,
+            termination: Some(Termination {
+                victims: vec![victim],
+                tts: announcement.to_owned(),
+                subtitles,
+            }),
         }
     }
 
@@ -181,6 +211,8 @@ pub struct Queue {
     /// `AnnouncementFinishTime` / `NextAnnouncementTime`, `None` while nothing plays.
     finish_time: Option<f64>,
     next_time: f64,
+    /// The time of the previous `UpdateQueue`, for the termination announcements' wait.
+    last_update: Option<f64>,
 }
 
 impl Queue {
@@ -197,6 +229,21 @@ impl Queue {
     /// `AddToQueue`. `AddIfNotContains` compares references, and every caller constructs a
     /// fresh announcement, so this always appends.
     pub fn enqueue(&mut self, announcement: Announcement) {
+        if let Some(incoming) = announcement.termination.as_ref()
+            && let Some(existing) = self.announcements.iter_mut().find(|a| {
+                a.termination
+                    .as_ref()
+                    .is_some_and(|t| t.tts == incoming.tts && t.subtitles == incoming.subtitles)
+            })
+        {
+            // `AnnounceScpTermination` appends the new footprint and restarts the one-second
+            // wait instead of queuing a second announcement.
+            if let Some(termination) = existing.termination.as_mut() {
+                termination.victims.extend_from_slice(&incoming.victims);
+            }
+            existing.wait = 1.0;
+            return;
+        }
         self.announcements.push(announcement);
     }
 
@@ -206,6 +253,7 @@ impl Queue {
         self.announcements.clear();
         self.finish_time = None;
         self.next_time = 0.0;
+        self.last_update = None;
         crate::announcements::clear_packet()
     }
 
@@ -221,6 +269,12 @@ impl Queue {
         warhead_detonated: bool,
         rng: &mut impl Rng,
     ) -> Option<Payload> {
+        // UpdateQueued runs every frame, even while a previous announcement is playing.
+        let dt = self.last_update.map_or(0.0, |last| (now - last).max(0.0));
+        self.last_update = Some(now);
+        for a in &mut self.announcements {
+            a.wait = (a.wait - dt).max(0.0);
+        }
         if now < self.next_time {
             // UpdateCurrentAnnouncement: the playback window closes at AnnouncementFinishTime.
             if self.finish_time.is_some_and(|finish| now >= finish) {
@@ -228,17 +282,29 @@ impl Queue {
             }
             return None;
         }
-        // The highest priority wins; ties keep queue order (the C# `>` keeps the first).
-        if self.announcements.is_empty() {
-            return None;
-        }
-        let mut best = 0;
+        // The highest ready announcement wins; ties keep queue order (the C# `>` keeps the
+        // first). A fresh SCP termination waits one second before it can play.
+        let mut best = None;
         for (i, a) in self.announcements.iter().enumerate() {
-            if a.priority > self.announcements[best].priority {
-                best = i;
+            if a.wait > 0.0 {
+                continue;
+            }
+            match best {
+                None => best = Some((a.priority, i)),
+                Some((priority, _)) if a.priority > priority => best = Some((a.priority, i)),
+                _ => {}
             }
         }
+        let (_, best) = best?;
         let mut announcement = self.announcements.remove(best);
+        // OnStartedPlaying builds the victims' "SCP <number>" parts first, then glitchifies.
+        if let Some(termination) = announcement.termination.take() {
+            announcement.payload = announcements::scp_termination_payload(
+                &termination.victims,
+                &termination.tts,
+                &termination.subtitles,
+            );
+        }
         // OnStartedPlaying: glitchify, then ToUpperInvariant, keeping the subtitle settings.
         let scale = announcement.glitch_scale * if warhead_detonated { 2.0 } else { 1.0 };
         announcement.payload.content =
@@ -970,6 +1036,59 @@ mod tests {
         let mut modifiers = Modifiers::default();
         assert!(parse_modifier("$STUTTER_0.5_0.13_3", &mut modifiers));
         assert!((modifiers.stutter_cost.unwrap() - 0.39).abs() < 1e-6);
+    }
+
+    #[test]
+    fn scp_terminations_merge_and_wait_one_second_before_playing() {
+        use crate::damage::cassie_death;
+        use crate::roles::role;
+        use crate::subtitles::ty;
+
+        let mut q = queue();
+        let mut rng = rand::thread_rng();
+        let parts = vec![Part {
+            kind: ty::TERMINATED_BY_MARSHMALLOW_MAN,
+            data: None,
+        }];
+        q.enqueue(Announcement::scp_termination(
+            role::SCP_173,
+            cassie_death::MARSHMALLOW_ANNOUNCEMENT,
+            parts.clone(),
+        ));
+        q.enqueue(Announcement::scp_termination(
+            role::SCP_106,
+            cassie_death::MARSHMALLOW_ANNOUNCEMENT,
+            parts,
+        ));
+        assert_eq!(q.pending(), 1, "identical death lines merge their victims");
+        // Remove glitches from this assertions' path; the queue still applies the real scale.
+        q.announcements[0].glitch_scale = 0.0;
+        assert!(q.update(0.0, false, &mut rng).is_none());
+        let played = q
+            .update(1.0, false, &mut rng)
+            .expect("after the one-second wait");
+        assert_eq!(
+            played.content,
+            "SCP 1 7 3 . SCP 1 0 6 TERMINATED BY MARSHMALLOW MAN"
+        );
+        assert_eq!(
+            played.subtitles,
+            announcements::Subtitles::Translation(vec![
+                Part {
+                    kind: ty::SCP,
+                    data: Some("173".to_owned()),
+                },
+                Part {
+                    kind: ty::SCP,
+                    data: Some("106".to_owned()),
+                },
+                Part {
+                    kind: ty::TERMINATED_BY_MARSHMALLOW_MAN,
+                    data: None,
+                },
+            ])
+        );
+        assert_eq!(q.pending(), 0);
     }
 
     #[test]

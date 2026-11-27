@@ -9,6 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use mirror_proto::{NetworkReader, NetworkWriter, message_id, unbatch, unpack};
+use rand::SeedableRng;
 use sl_game::doors::{Doors, lock};
 use sl_game::elevators::{ElevatorData, Elevators};
 use sl_game::inventory::{Inventories, ItemData, item};
@@ -39,7 +40,7 @@ struct Fixture {
     door: u32,
     /// The recontainer's glass net id.
     glass: Option<u32>,
-    rng: rand::rngs::ThreadRng,
+    rng: rand::rngs::StdRng,
 }
 
 fn fixture(seed: i32) -> Option<Fixture> {
@@ -99,16 +100,10 @@ fn fixture(seed: i32) -> Option<Fixture> {
         facility_objects.push((net_id, t, p, r, Some(o.instance)));
     }
     doors.initialize_airlocks(&mut world, &owners);
-    elevators.spawn_chambers(
-        &schema,
-        &templates,
-        &mut world,
-        &mut server,
-        &mut rand::thread_rng(),
-        0.0,
-    );
+    // Same seed for the map, elevator chambers and spawn points: no flaky role placement.
+    let mut rng = rand::rngs::StdRng::seed_from_u64(seed as u64);
+    elevators.spawn_chambers(&schema, &templates, &mut world, &mut server, &mut rng, 0.0);
 
-    let mut rng = rand::thread_rng();
     let mut session = Session::new(
         SessionConfig::default(),
         schema.clone(),
@@ -970,6 +965,231 @@ fn microhid_holder_death_pays_079_once_with_an_scp_nearby() {
         .next_back()
         .expect("the tier rpc after the reward");
     assert_eq!(&tier[..2], &50u16.to_le_bytes(), "50 exp for the HID");
+}
+
+/// `CycleController.OnPhaseChanged` checks `_microDamageCooldown` before paying the reward.
+/// A recent Micro-HID hit suppresses the wind-down grant even though the death path ignores it.
+#[test]
+fn microhid_wind_down_respects_the_damage_cooldown() {
+    let Some(mut f) = fixture(12345) else { return };
+    let items = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
+    if !items.exists() {
+        eprintln!("skipped: extracted items.json missing");
+        return;
+    }
+    f.session.set_inventories(Inventories::new(
+        ItemData::parse(&std::fs::read_to_string(items).unwrap()).unwrap(),
+    ));
+    f.set_role(1, role::SCP_079, 1.0);
+    f.set_role(2, role::SCIENTIST, 1.0);
+    f.set_role(3, role::SCP_173, 1.0);
+    f.rpcs(1.0);
+    let room = f.door_rooms(f.door)[0];
+    let center = f.session.rooms_ref().room_position(room).unwrap();
+    assert!(f.session.teleport(2, center, &mut f.server, 1.1));
+    assert!(f.session.teleport(
+        3,
+        [center[0] + 2.0, center[1], center[2]],
+        &mut f.server,
+        1.1
+    ));
+    let p = f.params.clone();
+    let camera = f
+        .cameras
+        .cameras()
+        .iter()
+        .find(|c| f.door_rooms(f.door).contains(&c.room))
+        .unwrap()
+        .id;
+    let mut payload = NetworkWriter::new();
+    payload.write_u8(0).write_u16(camera);
+    f.command(1, p.camera, payload.into_bytes(), 1.2);
+    f.step(1.3);
+    let mut payload = NetworkWriter::new();
+    payload.write_u32(f.door);
+    f.command(1, p.door_state, payload.into_bytes(), 1.4);
+    f.step(1.5);
+    let serial = {
+        let inv = f.session.inventories_mut().unwrap();
+        let serial = inv
+            .give(
+                2,
+                item::MICRO_HID,
+                1,
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                2.0,
+            )
+            .expect("the Micro-HID is given");
+        assert!(
+            inv.select(2, &serial.to_le_bytes(), &f.players, &mut f.world)
+                .is_some()
+        );
+        let sync = inv.microhids.template.as_ref().unwrap().input_sync;
+        inv.microhids
+            .on_command(serial, &[sync, sl_game::microhid::input::PRIMARY], 2.0)
+            .unwrap();
+        serial
+    };
+    for t in 0..310 {
+        f.step(2.1 + f64::from(t) / 60.0);
+    }
+    let hid_damage = sl_game::damage::DamageHandler {
+        attacker: None,
+        damage: 1.0,
+        kind: sl_game::damage::Kind::MicroHid {
+            firing_mode: sl_game::damage::micro_hid_firing_mode::PRIMARY_FIRE,
+            disintegrate: false,
+        },
+    };
+    let _ = f.session.deal_damage(
+        3,
+        hid_damage,
+        None,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        7.2,
+    );
+    {
+        let inv = f.session.inventories_mut().unwrap();
+        let sync = inv.microhids.template.as_ref().unwrap().input_sync;
+        inv.microhids.on_command(serial, &[sync, 0], 7.3).unwrap();
+    }
+    for t in 0..5 {
+        f.step(7.4 + f64::from(t) / 60.0);
+    }
+    let rpcs = f.rpcs(7.5);
+    let hid_exp = rpcs.iter().any(|(_, index, payload)| {
+        *index == p.tier && payload.len() >= 2 && payload[0..2] == 50u16.to_le_bytes()
+    });
+    assert!(
+        !hid_exp,
+        "the wind-down path must honour the damage cooldown"
+    );
+}
+
+/// `HidStoppedReward.OnAnyPlayerDied` calls `TryGrant` without checking `_microDamageCooldown`.
+/// Only the `OnPhaseChanged` (wind-down) path checks it. Dying under the 10 s cooldown must
+/// still pay the reward.
+#[test]
+fn microhid_holder_death_ignores_the_damage_cooldown() {
+    let Some(mut f) = fixture(12345) else { return };
+    let items = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
+    if !items.exists() {
+        eprintln!("skipped: extracted items.json missing");
+        return;
+    }
+    f.session.set_inventories(Inventories::new(
+        ItemData::parse(&std::fs::read_to_string(items).unwrap()).unwrap(),
+    ));
+    f.set_role(1, role::SCP_079, 1.0);
+    f.set_role(2, role::SCIENTIST, 1.0);
+    f.set_role(3, role::SCP_173, 1.0);
+    f.rpcs(1.0);
+    let room = f.door_rooms(f.door)[0];
+    let center = f.session.rooms_ref().room_position(room).unwrap();
+    assert!(f.session.teleport(2, center, &mut f.server, 1.1));
+    assert!(f.session.teleport(
+        3,
+        [center[0] + 2.0, center[1], center[2]],
+        &mut f.server,
+        1.1
+    ));
+    let p = f.params.clone();
+    let camera = f
+        .cameras
+        .cameras()
+        .iter()
+        .find(|c| f.door_rooms(f.door).contains(&c.room))
+        .unwrap()
+        .id;
+    let mut payload = NetworkWriter::new();
+    payload.write_u8(0).write_u16(camera);
+    f.command(1, p.camera, payload.into_bytes(), 1.2);
+    f.step(1.3);
+    let mut payload = NetworkWriter::new();
+    payload.write_u32(f.door);
+    f.command(1, p.door_state, payload.into_bytes(), 1.4);
+    f.step(1.5);
+    let serial = {
+        let inv = f.session.inventories_mut().unwrap();
+        let serial = inv
+            .give(
+                2,
+                item::MICRO_HID,
+                1,
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                2.0,
+            )
+            .expect("the Micro-HID is given");
+        assert!(
+            inv.select(2, &serial.to_le_bytes(), &f.players, &mut f.world)
+                .is_some()
+        );
+        let sync = inv.microhids.template.as_ref().unwrap().input_sync;
+        inv.microhids
+            .on_command(serial, &[sync, sl_game::microhid::input::PRIMARY], 2.0)
+            .unwrap();
+        serial
+    };
+    for t in 0..310 {
+        f.step(2.1 + f64::from(t) / 60.0);
+    }
+    assert_eq!(
+        f.session
+            .inventories()
+            .unwrap()
+            .microhids
+            .get(serial)
+            .unwrap()
+            .phase,
+        sl_game::microhid::phase::FIRING
+    );
+    // Any Micro-HID damage starts the 10 s cooldown (`OnAnyPlayerDamaged`).
+    let hid_damage = sl_game::damage::DamageHandler {
+        attacker: None,
+        damage: 1.0,
+        kind: sl_game::damage::Kind::MicroHid {
+            firing_mode: sl_game::damage::micro_hid_firing_mode::PRIMARY_FIRE,
+            disintegrate: false,
+        },
+    };
+    let _ = f.session.deal_damage(
+        3,
+        hid_damage,
+        None,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        7.2,
+    );
+    let kill = sl_game::damage::DamageHandler {
+        attacker: Some(sl_game::damage::Attacker {
+            net_id: f.players.get(3).unwrap().net_id,
+            player_id: f.players.get(3).unwrap().player_id,
+            nickname: "Guard".into(),
+            role: role::FACILITY_GUARD,
+        }),
+        damage: sl_game::damage::KILL,
+        kind: sl_game::damage::Kind::Scp { translation: 0 },
+    };
+    assert!(
+        f.session
+            .kill(2, &kill, &f.players, &mut f.world, &mut f.server, 7.4)
+    );
+    f.step(7.5);
+    let rpcs = f.rpcs(7.5);
+    let tier = rpcs
+        .iter()
+        .filter(|(_, index, _)| *index == p.tier)
+        .map(|(_, _, payload)| payload.clone())
+        .next_back()
+        .expect("the death-path reward must pay despite the cooldown");
+    assert_eq!(&tier[..2], &50u16.to_le_bytes());
 }
 
 #[test]

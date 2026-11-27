@@ -156,7 +156,9 @@ module IDs, magazine and chamber state, animation and ADS state, and last-shot t
 is a server-generated sequence per weapon instance, not a field from the client protocol. The
 diagnostic is disabled by default and does not record authentication data or shot positions.
 See [the shot rejection audit](docs/firearm-shot-audit.md) for the confirmed fixes and remaining
-client and protocol checks.
+client and protocol checks. The per-`ItemType` status and the ammunition lifecycle are in
+[the item parity audit](docs/items-parity-audit.md); the Revolver and Logicer findings are in
+[their own audit](docs/revolver-logicer-audit.md).
 Firearms are now split into archetypes (Automatic, Revolver, Shotgun, Particle Disruptor and
 SCP-127) over the shared attachment, inaccuracy and audio-penalty modules, with templates and
 state read from the extracted item data; a weapon's weight is its template `BaseWeight` plus the
@@ -165,15 +167,36 @@ active attachments, and human Hume Shield providers (SCP-127, SCP-1509) sync `Hu
 stops at walls, doors and windows; impact effects cover tracers, bullet holes, glass cracks and
 blood. All five archetypes act: the automatic guns, the double-action Revolver with its per-chamber
 cylinder and speedloader reload, the pump Shotgun with its two cocked barrels and looping
-reload, the Particle Disruptor with its energy magazine, scheduled beams, discharge confirmation
-and last-charge destruction, and SCP-127 with its regenerating magazine and damage-driven tiers.
-The Micro HID runs its full cycle (wind-up, beam, charge beam and overcharge explosion), the
-Jailbird its swing, charge, wear and broken explosion, and SCP-1509 its melee, Hume Shield and
-spectator resurrection. SCP-018 and SCP-2176 have server-side collision and
-detonation, SCP-1853 applies danger stacks, Poisoned and modifier effects, and the seasonal
+reload, the Particle Disruptor with its energy magazine, scheduled beams, discharge confirmation,
+last-charge destruction and registered firing-clip indices, and SCP-127 with its regenerating
+magazine and damage-driven tiers.
+The Micro HID runs its full cycle (wind-up, beam, charge beam and overcharge explosion), including
+the 30° broken cone, the controller-order input priority, the client backtrack of the shooter
+and every victim (including multi-target charge damage), the player-hit hitmarker, the
+charge-handler `Disintegrate = false` byte, glass damage with a direct hitmarker along the beam,
+pedestal pickup-serial registration with a late-join snapshot, prefab sound emission ranges by
+phase, and the SCP-079 reward; as in 14.2.9, windup itself is not replayed to late joiners. The
+Jailbird has its swing, charge, wear and broken explosion, and SCP-1509 its melee, Hume Shield and
+spectator resurrection. The Marshmallow Man swing is server-authoritative with the prefab's
+0.91 m sphere, 90 damage, tolerant 0.7 s cooldown, a strictly client-claimed backtracked target and public hit/swing RPCs;
+an SCP killed by it gets the native CASSIE termination line with translated subtitles. An evil
+marshmallow's empty autosync cackles: a public RPC with the native 7 s cooldown doubles and
+`TraumatizedByEvil` for nearby players on Halloween; an evil kill adds 100 AHP directly to the
+owner's evil process and holding one heals 3 HP/s. A marshmallow selects itself when added and
+every frame, blocks inventory selection, disarming and pickup search, cannot be client-dropped
+while equipped, and an evil one grants `ScpOverride` door access. `ServerRequestHolster` sends
+the public byte-2 RPC; the 1.1 s turn-back animation itself remains client-side. An active
+`MarshmallowEffect` multiplies incoming damage by 0.75, blocks sprinting and raises movement to
+1.55x; at 1.1 s left its intensity becomes 255 and the equipped marshmallow requests the holster
+(`0 -> 255` does not). The effect's 0.5 speed limit is local-player only and is not copied to the
+dedicated server.
+SCP-021-J marks held marshmallows evil. SCP-018 and SCP-2176 have server-side collision and detonation, SCP-1853
+applies danger stacks, Poisoned and modifier effects, and the seasonal
 throwables (snowball, coal and SCP-2536's special coal) precompute their flight, sweep it for
 player hitboxes, deal the snowball's direct damage and push, and teleport a coal-struck human onto
-the nearest SCP.
+the nearest SCP. The extractor now records their collision mask, destroyed-object fragments and
+cooked snowball settings; regenerate `data/world/items.json` (`extract.py ... items`) before those
+fields are used by the runtime.
 
 SCP-330 supports the bowl, individual candy selection, transfers, eating, common candy
 effects and the black candy's teleport out of the Pocket Dimension. `addcandy <player> <color>` grants a specific candy. SCP-1344 supports wearing,
@@ -267,14 +290,17 @@ the pickup for one player, waits for the search timer, preserves its serial, and
 for all observers. Abort, walking away, role changes and disconnects release the reservation.
 Searches use armor-adjusted category limits and server-time durations without latency
 compensation. All five ammo types support partial collection and dropping: any remaining rounds
-stay in the original pickup. Armor collection replaces the old vest, synchronizes its wearable
-appearance and drops inventory/ammo exceeding the new capacity instead of deleting the excess.
+stay in the original pickup. A manual drop raises a small stack to half the prefab's `SavedAmmo`,
+splits it at `MaxAmmo` and spawns pickups with the prefab's weight and generated serials; death, disarm and
+capacity drops send the exact reserve without that minimum. An empty ammo pickup is destroyed
+once its search ends. Armor collection replaces the old vest, synchronizes its wearable appearance and drops
+inventory/ammo exceeding the new capacity instead of deleting the excess.
 Medkits heal 65 HP; painkillers and SCP-500 use the extracted regeneration curves (SCP-500 also
 heals 100 HP immediately). Consumable activation, cancellation and removal are timed by the server;
-healing is capped at the role's maximum health. Adrenaline restores stamina, adds 40 AHP and
-grants eight seconds of Invigorated. SCP-207 heals 30 HP, refills the stamina, raises the
-movement speed and stacks up to four intensities, ticking damage over the extracted stack
-values and the movement state; Anti-SCP-207 heals over its own stacks, grows the artificial
+healing is capped at the role's maximum health. Adrenaline restores stamina, adds 40 AHP,
+grants eight seconds of Invigorated and clears `AmnesiaVision`. SCP-207 heals 30 HP, refills
+the stamina, raises the movement speed and stacks up to four intensities, ticking damage over
+the extracted stack values and the movement state, except under `Vitality`; Anti-SCP-207 heals over its own stacks, grows the artificial
 health once the health is full and saves its drinker from a lethal hit (1 HP, 0.75 s of damage
 immunity, 2 s against tesla). Mixing the two colas disables the fresh drink and explodes the
 drinker after 1.05 s. Medicines clear the grenade effects they cure in SCP:SL.
@@ -282,9 +308,10 @@ HE and flashbangs use the server-timed pin, weak/full throw and cancel protocol.
 Rapier world handles their contacts, bounce and rotation, with CCD enabled for fast throws.
 The server replicates the projectile pose and fuse. HE damage checks cover, breaks windows,
 damages doors and applies impulses to exposed rigid bodies in the extracted detection mask.
-Older collider exports keep the legacy grenade flight path. SCP-018's client physics-module
-switch remains open. Per-item PhysX trajectories and pickup/throw behavior in the graphical
-client still need acceptance testing.
+Older collider exports keep the legacy grenade flight path. SCP-018 plays the pre-activation
+bounce RPC and switches the client to its `Scp018Physics` module with the 14.2.9 prediction
+RPC format; the exact predicted trajectory and pickup/throw behavior in the graphical client
+still need acceptance testing.
 Supported firearms keep one state by serial on the ground and in inventories: attachment code,
 magazine, chambered rounds and action flags. Pickup does not refill or recreate the weapon;
 late joiners receive the same state for ground and owned firearms. Map firearms start with a
@@ -301,13 +328,16 @@ inspector component and extracted animation transitions. Client rendering, inter
 and spectator behavior still need graphical client verification.
 Permission-protected door interactions send the held card's native success or denial event,
 including the Chaos card's detailed display message. Some unnamed connector doors still report
-an unknown requester name on that display; the Surface Access Pass's single-use rules are not
-yet ported.
+an unknown requester name on that display. The Surface Access Pass grants ExitGates from its
+prefab, cannot close an open door, is consumed by a successful use and removes itself after
+2.38 s or on holster; a used pass is destroyed instead of dropped.
 Protected locker chambers, generator unlocks and the warhead reader also send the card-use
 event. Their serialized requester names are not extracted, so the Chaos card's extra requester
 display is still missing for those interactions.
 Radio enable/range commands and battery drain are synchronized and survive ownership
-changes; ground radio visuals follow its enable/range state. Voice relays the player, SCP,
+changes; ground radio visuals follow its enable/range state. In SCP-914, OneToOne and Fine
+refill the battery to 100% on the same serial without changing enabled/range mode: a held radio
+sends the native status diff, a ground radio moves with no status message. Voice relays the player, SCP,
 spectator, overwatch, lobby, intercom, SCP-939 mimicry and SCP-1576 channels through the game's
 own module chain. Proximity is heard within 36 m indoors and 70 m on the surface (the listener's
 zone picks the range) and only between roles with a first-person body. SCP-268's `Invisible`
@@ -316,6 +346,8 @@ that invisibility and the range. Intercom routing uses its own distance and stat
 honours the admin override (`icom`, `intercomtext`) and follows the `Intercom.State` lifecycle.
 Overwatch's per-channel mutes and spatial audio setting are kept per connection. Transmitting drains the radio and provides the talker's position. The SCP-1576
 headset transmits for 30 s after its four-second use and then rests for two minutes per serial.
+Spectators get a `SpectatorWarningMessage` in the last two seconds of the use and one update after
+the last headset stops; overlapping uses are deduplicated by serial.
 Dropping, holstering, removing, dying or changing role with a transmitting headset runs the
 server-side `OnHolstered`/`ServerStopTransmitting` first (broadcast cancel plus the owner cooldown
 and a cleared `CurItem`), so the inventory refresh that removes the instance never reaches the
@@ -403,8 +435,9 @@ approximates the client-side announcement length).
 Not yet: SCP-079 control of airlock lockdown and door destruction, specialized SCP items, pickup
 physics, the Halloween lantern in lockers, spawns for SCP-079 cameras and pocket dimension
 escapes, workstation behaviour, SCP-3114's abilities, the remaining SCP voice
-abilities, Marshmallow/SCP-021-J, the SCP-079 reward for stopping a Micro HID, and the
-other interactables.
+abilities, the remaining Marshmallow effect/removal and friendly-fire rules, and the
+other interactables. The SCP-079 reward for stopping a Micro HID is implemented on both the
+wind-down and death paths.
 See [item implementation status](docs/items.md) for the working and unfinished item mechanics.
 
 `forceclass` also supports all NTF and Chaos human roles (names or numeric IDs):
@@ -770,7 +803,8 @@ in the room prefab; the identities extractor now collects them from the parent, 
 reaches the server and the client plays its Refining sound and chamber door animations.
 Pocket Dimension has state/API groundwork and tests, but SCP-106 attack dispatch, exact exit
 trigger registration, item tracking/return synchronization and native exit selection are still
-pending. SCP termination CASSIE announcements are not implemented.
+pending. SCP termination CASSIE is implemented for Marshmallow Man deaths; other death handlers
+still need their own announcement overrides.
 
 Regenerate both `data/world/identities.json` (`extract.py ... identities`) and
 `data/world/items.json` (`extract.py ... items`) for the new settings/recipes. Generated game

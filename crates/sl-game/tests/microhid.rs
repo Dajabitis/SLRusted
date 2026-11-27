@@ -3,9 +3,11 @@
 
 use std::path::Path;
 
+use mirror_proto::NetworkWriter;
 use sl_game::firearms::{AddReason, Effect};
 use sl_game::inventory::{Inventories, ItemData, item};
-use sl_game::microhid::{HidEvent, input, mode, phase};
+use sl_game::microhid::{HidBacktrack, HidEvent, SoundEmissionRanges, input, mode, phase};
+use sl_game::waypoints::RelativePosition;
 
 fn inventories() -> Option<Inventories> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
@@ -193,6 +195,274 @@ fn microhid_scp914_state_syncs() {
     assert!(sync.iter().all(|(_, t, _)| *t == item::MICRO_HID));
 }
 
+/// `CycleController.UpdateStandby` iterates the controllers in prefab order (Primary, Charge,
+/// Broken) and breaks on the first valid start. A healthy HID with both inputs held therefore
+/// fires Primary, not Charge.
+#[test]
+fn microhid_primary_wins_when_both_inputs_are_held() {
+    let Some(mut inv) = inventories() else {
+        return;
+    };
+    let serial = 21;
+    inv.microhids.on_added(serial, AddReason::AdminCommand);
+    inv.microhids.on_equipped(serial, 0.0);
+    let input_sync = inv.microhids.template.as_ref().unwrap().input_sync;
+    inv.microhids
+        .on_command(
+            serial,
+            &[input_sync, input::PRIMARY | input::SECONDARY],
+            0.0,
+        )
+        .unwrap();
+    let mut fired = Vec::new();
+    let mut t = 0.0;
+    // Primary winds up in 3 s; Charge needs 7 s and must never start here.
+    while t < 5.0 {
+        let (_, events) = inv.microhids.update(serial, 0.05, t);
+        fired.extend(events.into_iter().filter_map(|e| match e {
+            HidEvent::Fire { mode: m, .. } => Some(m),
+            _ => None,
+        }));
+        t += 0.05;
+    }
+    assert!(!fired.is_empty(), "a held input starts the primary beam");
+    assert!(
+        fired.iter().all(|&m| m == mode::PRIMARY_FIRE),
+        "the charge controller must never win while both inputs are held: {fired:?}"
+    );
+}
+
+/// `BacktrackerModule.ServerProcessCmd` parses every remaining target pair; a trailing lone
+/// byte is malformed and must be rejected instead of silently accepted.
+#[test]
+fn microhid_backtrack_rejects_trailing_garbage() {
+    let Some(mut inv) = inventories() else {
+        return;
+    };
+    let serial = 21;
+    inv.microhids.on_added(serial, AddReason::AdminCommand);
+    inv.microhids.on_equipped(serial, 0.0);
+    let template = inv.microhids.template.as_ref().unwrap();
+    let backtracker = template
+        .raw
+        .get("subcomponents")
+        .and_then(|v| v.as_array())
+        .and_then(|components| {
+            components.iter().position(|c| {
+                c.get("script")
+                    .and_then(|s| s.as_str())
+                    .is_some_and(|s| s.ends_with(".BacktrackerModule"))
+            })
+        })
+        .expect("the extracted prefab has a BacktrackerModule") as u8;
+
+    let mut payload = NetworkWriter::new();
+    payload.write_u8(backtracker);
+    RelativePosition::NONE.write(&mut payload);
+    for value in [0.0f32, 0.0, 0.0, 1.0] {
+        payload.write_f32(value);
+    }
+    let valid = payload.as_bytes().to_vec();
+    assert!(inv.microhids.on_command(serial, &valid, 0.0).is_ok());
+
+    let mut malformed = valid;
+    malformed.push(1); // a player id without its RelativePosition
+    assert!(
+        inv.microhids.on_command(serial, &malformed, 0.0).is_err(),
+        "truncated target pairs must disconnect the sender"
+    );
+}
+
+/// `BacktrackerModule.ServerProcessCmd`: after the owner's pose, every remaining pair
+/// (`ReferenceHub`, `RelativePosition`) is kept for `BacktrackAll`; there is no count byte.
+#[test]
+fn microhid_backtrack_keeps_every_victim_pair() {
+    let Some(mut inv) = inventories() else {
+        return;
+    };
+    let serial = 21;
+    inv.microhids.on_added(serial, AddReason::AdminCommand);
+    inv.microhids.on_equipped(serial, 0.0);
+    let backtracker = inv
+        .microhids
+        .template
+        .as_ref()
+        .unwrap()
+        .raw
+        .get("subcomponents")
+        .and_then(|v| v.as_array())
+        .and_then(|components| {
+            components.iter().position(|c| {
+                c.get("script")
+                    .and_then(|s| s.as_str())
+                    .is_some_and(|s| s.ends_with(".BacktrackerModule"))
+            })
+        })
+        .expect("the extracted prefab has a BacktrackerModule") as u8;
+
+    let owner = RelativePosition {
+        waypoint: 1,
+        x: 256,
+        y: 512,
+        z: 768,
+        out_of_range: false,
+    };
+    let first = RelativePosition {
+        waypoint: 1,
+        x: 100,
+        y: 0,
+        z: 0,
+        out_of_range: false,
+    };
+    let second = RelativePosition {
+        waypoint: 1,
+        x: 200,
+        y: 0,
+        z: 0,
+        out_of_range: false,
+    };
+    let mut payload = NetworkWriter::new();
+    payload.write_u8(backtracker);
+    owner.write(&mut payload);
+    for value in [0.0f32, 0.0, 0.0, 1.0] {
+        payload.write_f32(value);
+    }
+    payload.write_u8(7);
+    first.write(&mut payload);
+    payload.write_u8(9);
+    second.write(&mut payload);
+
+    inv.microhids
+        .on_command(serial, payload.as_bytes(), 0.0)
+        .unwrap();
+    let backtrack = inv
+        .microhids
+        .get(serial)
+        .unwrap()
+        .backtrack
+        .as_ref()
+        .unwrap();
+    assert_eq!(backtrack.owner_position, owner);
+    assert_eq!(backtrack.owner_rotation, [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(backtrack.targets, vec![(7, first), (9, second)]);
+
+    // A client that sees nobody still sends a valid message with zero pairs.
+    let mut empty = NetworkWriter::new();
+    empty.write_u8(backtracker);
+    owner.write(&mut empty);
+    for value in [0.0f32, 0.0, 0.0, 1.0] {
+        empty.write_f32(value);
+    }
+    inv.microhids
+        .on_command(serial, empty.as_bytes(), 0.1)
+        .unwrap();
+    let backtrack = inv
+        .microhids
+        .get(serial)
+        .unwrap()
+        .backtrack
+        .as_ref()
+        .unwrap();
+    assert!(backtrack.targets.is_empty());
+}
+
+/// `BacktrackerModule.BacktrackAll` ignores a message older than 0.5 s.
+#[test]
+fn microhid_backtrack_expires_after_half_a_second() {
+    let Some(mut inv) = inventories() else {
+        return;
+    };
+    let serial = 21;
+    inv.microhids.on_added(serial, AddReason::AdminCommand);
+    inv.microhids.on_equipped(serial, 0.0);
+    let template = inv.microhids.template.as_ref().unwrap();
+    let backtracker = template
+        .raw
+        .get("subcomponents")
+        .and_then(|v| v.as_array())
+        .and_then(|components| {
+            components.iter().position(|c| {
+                c.get("script")
+                    .and_then(|s| s.as_str())
+                    .is_some_and(|s| s.ends_with(".BacktrackerModule"))
+            })
+        })
+        .unwrap() as u8;
+    let mut payload = NetworkWriter::new();
+    payload.write_u8(backtracker);
+    RelativePosition::NONE.write(&mut payload);
+    for value in [0.0f32, 0.0, 0.0, 1.0] {
+        payload.write_f32(value);
+    }
+    inv.microhids
+        .on_command(serial, payload.as_bytes(), 1.0)
+        .unwrap();
+    let inst = inv.microhids.get(serial).unwrap();
+    assert!(inst.fresh_backtrack(1.49).is_some());
+    assert!(inst.fresh_backtrack(1.51).is_none());
+}
+
+/// `BacktrackerModule.ServerProcessCmd` reads the quaternion before looking up hubs, so a
+/// non-finite rotation is rejected even with no victim pairs.
+#[test]
+fn microhid_backtrack_rejects_non_finite_rotation() {
+    let mut payload = NetworkWriter::new();
+    RelativePosition::NONE.write(&mut payload);
+    for value in [f32::NAN, 0.0, 0.0, 1.0] {
+        payload.write_f32(value);
+    }
+    assert!(HidBacktrack::read(&mut mirror_proto::NetworkReader::new(payload.as_bytes())).is_err());
+}
+
+/// `TryReadReferenceHub` can return null: its `RelativePosition` is still consumed but the
+/// pair is never added to `_receivedBacktracks`.
+#[test]
+fn microhid_backtrack_discards_null_hub_pairs() {
+    let first = RelativePosition {
+        waypoint: 1,
+        x: 100,
+        y: 0,
+        z: 0,
+        out_of_range: false,
+    };
+    let second = RelativePosition {
+        waypoint: 1,
+        x: 200,
+        y: 0,
+        z: 0,
+        out_of_range: false,
+    };
+    let mut payload = NetworkWriter::new();
+    RelativePosition::NONE.write(&mut payload);
+    for value in [0.0f32, 0.0, 0.0, 1.0] {
+        payload.write_f32(value);
+    }
+    payload.write_u8(0);
+    first.write(&mut payload);
+    payload.write_u8(9);
+    second.write(&mut payload);
+    let parsed =
+        HidBacktrack::read(&mut mirror_proto::NetworkReader::new(payload.as_bytes())).unwrap();
+    assert_eq!(parsed.targets, vec![(9, second)]);
+}
+
+/// `BrokenFireModeModule.FiringConeAngleDeg = 30f` and `FiringConeDot = Cos(PI / 6)`.
+/// A target 20° off the camera axis is inside the cone; 40° is outside. Targets within 1 m²
+/// are always included. Halving the angle to 15° would exclude the 20° case.
+#[test]
+fn microhid_broken_cone_is_thirty_degrees_not_fifteen() {
+    let forward = [0.0f32, 0.0, 1.0];
+    let at = |degrees: f32| {
+        let a = degrees.to_radians();
+        [a.sin() * 2.0, 0.0, a.cos() * 2.0]
+    };
+    assert!(sl_game::microhid::in_broken_cone(at(0.0), forward));
+    assert!(sl_game::microhid::in_broken_cone(at(20.0), forward));
+    assert!(!sl_game::microhid::in_broken_cone(at(40.0), forward));
+    assert!(sl_game::microhid::in_broken_cone([0.9, 0.0, 0.0], forward));
+    assert!(!sl_game::microhid::in_broken_cone([5.0, 0.0, 0.0], forward));
+}
+
 #[test]
 fn microhid_broken_mode_fires_cone() {
     let Some(mut inv) = inventories() else {
@@ -219,4 +489,31 @@ fn microhid_broken_mode_fires_cone() {
         t += 0.05;
     }
     assert!(fired_broken);
+}
+
+/// `AudioController.TryGetSoundEmissionRange` chooses the prefab's `AudioSource.maxDistance`
+/// by phase; SCP-939 uses it as the held item's base detection range.
+#[test]
+fn microhid_sound_emission_ranges_come_from_the_prefab() {
+    let Some(inv) = inventories() else {
+        return;
+    };
+    let tmpl = inv.microhids.template.as_ref().unwrap();
+    assert_eq!(
+        tmpl.sound_ranges,
+        Some(SoundEmissionRanges {
+            windup: 30.0,
+            winddown: 30.0,
+            firing: 45.0,
+        }),
+        "regenerate items.json: the AudioManagerModule ranges are missing"
+    );
+    assert_eq!(tmpl.sound_emission_range(phase::WINDING_UP), Some(30.0));
+    assert_eq!(
+        tmpl.sound_emission_range(phase::WOUND_UP_SUSTAIN),
+        Some(30.0)
+    );
+    assert_eq!(tmpl.sound_emission_range(phase::WINDING_DOWN), Some(30.0));
+    assert_eq!(tmpl.sound_emission_range(phase::FIRING), Some(45.0));
+    assert_eq!(tmpl.sound_emission_range(phase::STANDBY), None);
 }

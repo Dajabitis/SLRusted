@@ -899,6 +899,134 @@ fn scp914_rerolls_the_same_weapon_without_unloading_or_replacing_it() {
 }
 
 #[test]
+fn scp914_recharges_an_upgraded_radio_without_changing_its_settings() {
+    let Some(mut f) = Fixture::new(false) else {
+        return;
+    };
+    let intake = f.station().intake_position;
+    assert!(f.session.teleport(OWNER, intake, &mut f.server, 0.0));
+    let serial = f.give(item::RADIO);
+    {
+        let inv = f.session.inventories_mut().unwrap();
+        assert!(inv.on_radio_command(OWNER, &[2])); // MR -> LR
+        inv.update(600.0);
+        let state = inv.radio_state(serial).unwrap();
+        assert_eq!(state.range, 2);
+        assert!(
+            state.battery < 0.9,
+            "the radio must start partially drained"
+        );
+        // Prime the change cache with the drained status, as the normal frame update would.
+        assert_eq!(inv.take_radio_updates(&f.players).len(), 1);
+    }
+
+    f.cycle(knob::ONE_TO_ONE, mode::DROPPED_AND_INVENTORY);
+
+    {
+        let inv = f.session.inventories.as_ref().unwrap();
+        assert!(
+            inv.items(OWNER)
+                .iter()
+                .any(|&(s, t)| s == serial && t == item::RADIO)
+        );
+        let state = inv.radio_state(serial).unwrap();
+        assert!(state.enabled);
+        assert_eq!(state.range, 2);
+        assert_eq!(state.battery, 1.0);
+    }
+    let messages = f
+        .session
+        .inventories
+        .as_mut()
+        .unwrap()
+        .take_radio_updates(&f.players);
+    assert_eq!(messages.len(), 1);
+    let (id, bytes) = mirror_proto::unpack(&messages[0]).unwrap();
+    assert_eq!(
+        id,
+        mirror_proto::message_id(crate::item_states::RADIO_STATUS)
+    );
+    let mut r = NetworkReader::new(bytes);
+    assert_eq!(r.read_i8().unwrap(), 2);
+    assert_eq!(r.read_u8().unwrap(), 100);
+    assert_eq!(r.read_u32().unwrap(), f.players.get(OWNER).unwrap().net_id);
+}
+
+#[test]
+fn scp914_recharges_a_dropped_radio_without_sending_a_status_message() {
+    let Some(mut f) = Fixture::new(false) else {
+        return;
+    };
+    let intake = f.station().intake_position;
+    assert!(f.session.teleport(OWNER, intake, &mut f.server, 0.0));
+    let serial = f.give(item::RADIO);
+    f.session.inventories_mut().unwrap().update(600.0);
+    let id = f
+        .session
+        .searches
+        .drop_item(
+            OWNER,
+            serial,
+            intake,
+            f.session.inventories.as_mut().unwrap(),
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            0.0,
+            &Waypoints::default(),
+        )
+        .unwrap();
+    assert_eq!(f.session.searches.pickup_serial(id), Some(serial));
+    let before = f
+        .session
+        .inventories
+        .as_ref()
+        .unwrap()
+        .radio_state(serial)
+        .unwrap();
+    assert!(
+        before.battery < 1.0,
+        "the radio must start partially drained"
+    );
+    // No held radio remains, so priming the cache here also covers the pickup-only path.
+    assert_eq!(
+        f.session
+            .inventories
+            .as_mut()
+            .unwrap()
+            .take_radio_updates(&f.players)
+            .len(),
+        1
+    );
+
+    f.cycle(knob::ONE_TO_ONE, mode::DROPPED);
+
+    assert_eq!(f.session.searches.pickup_serial(id), Some(serial));
+    assert_output_position(
+        f.world.get(id).unwrap().position,
+        f.station().output_position,
+    );
+    let after = f
+        .session
+        .inventories
+        .as_ref()
+        .unwrap()
+        .radio_state(serial)
+        .unwrap();
+    assert_eq!(after.battery, 1.0);
+    assert_eq!(after.enabled, before.enabled);
+    assert_eq!(after.range, before.range);
+    assert!(
+        f.session
+            .inventories
+            .as_mut()
+            .unwrap()
+            .take_radio_updates(&f.players)
+            .is_empty()
+    );
+}
+
+#[test]
 fn scp914_adds_armor_results_even_when_another_armor_is_carried() {
     let Some(mut f) = Fixture::new(false) else {
         return;

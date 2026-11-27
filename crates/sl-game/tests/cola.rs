@@ -222,6 +222,32 @@ fn cola_heals_stacks_and_ticks_damage() {
     );
 }
 
+/// `CustomPlayerEffects.Scp207.OnTick`: `Vitality.CheckPlayer` suppresses every damage tick.
+/// The cola still heals, stacks and keeps its speed; only its damage must stop.
+#[test]
+fn vitality_suppresses_scp207_tick_damage() {
+    let Some(mut s) = setup() else {
+        return;
+    };
+    assert!(
+        s.session
+            .enable_effect(1, "Vitality", 30.0, &s.players, &mut s.world)
+    );
+    assert!(s.session.effect_intensity(1, "Vitality") > 0);
+    s.drink(item::SCP207);
+    let after_activation = s.session.health(1).unwrap().health;
+    assert!(
+        (after_activation - 90.0).abs() < 0.5,
+        "health after activation: {after_activation}"
+    );
+    let drops = tick_drops(&mut s, 100);
+    assert!(
+        drops.is_empty(),
+        "Vitality must stop every SCP-207 tick: {drops:?}"
+    );
+    assert_eq!(s.session.effect_intensity(1, "Scp207"), 1);
+}
+
 #[test]
 fn mixing_the_colas_explodes_the_drinker() {
     let Some(mut s) = setup() else {

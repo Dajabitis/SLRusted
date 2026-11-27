@@ -156,11 +156,18 @@ Coverage relevant to this integration, all green
 
 ## Not implemented / still open
 
-- Marshmallow and SCP-021-J (`MarshmallowMan`, `MarshmallowEffect`, `SugarCrave`) are not ported.
+- The Marshmallow Man item's swing/RPC/hitreg/damage core, SCP death CASSIE and evil cackle
+  (`TraumatizedByEvil`, 5 m, public cooldown RPC) are ported, and SCP-021-J marks held instances
+  evil. Its direct AHP-on-kill, 3 HP/s evil regeneration, auto-select, interaction blockers,
+  `AllowDropping` gate, public holster RPC and `ScpOverride` door permission are ported. An
+  active `MarshmallowEffect` applies 0.75 damage, 1.55 movement and no sprint, and its
+  `1 -> 255` transition at `TimeLeft <= 1.1` requests the equipped item's holster (`0 -> 255`
+  does not). Its cackle audio, effect-driven item removal lifecycle, friendly-fire modifier,
+  `SugarCrave` and item creation remain open.
 - SCP-939 mimicry (voice recording/playback) and the ripples/audio-visibility layer; SCP-096 pry
   gate.
-- CASSIE death-of-SCP announcements, Halloween content, Hubert Moon and the remaining seasonal
-  CASSIE lines.
+- CASSIE death-of-SCP announcements for handlers other than Marshmallow Man, Halloween content,
+  Hubert Moon and the remaining seasonal CASSIE lines.
 - Remaining Remote Admin commands: `dummies`, `visualizecolliders`, `audiopooldebug` (the last
   two are client-side), `externallookup` (Central Server), `stripdown`, `subscribe`/`unsubscribe`
   (see `docs/remote-admin-audit.md`). The admin commands added after this report (`elevator`,
@@ -171,7 +178,9 @@ Coverage relevant to this integration, all green
   players does not.
 - SCP-330 seasonal candy variants, the seasonal projectiles' client-only pieces (the
   destroyed-projectile fragments, `RpcStopProjectile`/`RpcBonk` and the holiday-gated `Snowed`
-  effect), SCP-244 target state during door movement, coffee/other interactive object audit.
+  effect; the extractor now exports the prefab data, but `data/world/items.json` still needs
+  regeneration and runtime wiring), SCP-244 target state during door movement,
+  coffee/other interactive object audit.
 - Full damage/effect matrix between roles, remaining `IInventoryRole` restrictions (including
   SCP-3114 item locks), window/glass destruction from all damage sources, and the remaining
   death-screen/ragdoll handlers.

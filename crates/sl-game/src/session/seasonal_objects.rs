@@ -575,12 +575,7 @@ impl Session {
                 }
             }
             CandyBag => {
-                for _ in 0..6 {
-                    let candy = if rng.r#gen::<f32>() < 0.05 {
-                        crate::scp330::Candy::Pink
-                    } else {
-                        crate::scp330::Candy::random(rng)
-                    };
+                for candy in crate::scp330::bag_gift_roll(rng) {
                     self.inventories
                         .as_mut()?
                         .grant_candy(conn, candy, players, world, server, now);

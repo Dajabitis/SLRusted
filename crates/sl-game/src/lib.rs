@@ -34,6 +34,7 @@ pub mod jailbird;
 pub mod keycards;
 pub mod lockers;
 pub mod map;
+pub mod marshmallow;
 pub mod medicines;
 pub mod melee;
 pub mod microhid;

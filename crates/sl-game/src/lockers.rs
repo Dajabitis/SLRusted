@@ -198,6 +198,14 @@ impl Lockers {
         }
     }
 
+    /// Whether this is a `MicroHIDPedestal` (its chamber never toggles).
+    pub fn is_micro_hid_pedestal(&self, reference: LockerRef) -> bool {
+        self.by_ref
+            .get(&reference)
+            .and_then(|net_id| self.lockers.get(net_id))
+            .is_some_and(|l| !l.toggleable)
+    }
+
     /// A pickup held back until the chamber first opens (`SpawnOnFirstChamberOpening`).
     pub fn hold_back(&mut self, reference: LockerRef, chamber: usize, pickup: SpawnedPickup) {
         if let Some(c) = self.chamber_mut(reference, chamber) {

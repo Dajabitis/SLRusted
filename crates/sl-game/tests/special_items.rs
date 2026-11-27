@@ -648,6 +648,42 @@ fn scp244_spreads_through_each_open_door_and_leaves_cold_to_decay() {
     assert_eq!(intensity(&s, 2), 0);
 }
 
+/// `Hypothermia.Update` skips `UpdateExposure` when `Vitality` or `SpawnProtected` is on.
+/// The protected player must stay cold-free while an unprotected player in the same fog
+/// still accumulates exposure.
+#[test]
+fn scp244_spawn_protection_suppresses_exposure() {
+    let Some(mut s) = setup() else { return };
+    s.session.config.spawn_protect.enabled = true;
+    s.session.config.spawn_protect.duration = 60.0;
+    s.session.config.spawn_protect.teams = vec![sl_game::roles::team::CLASS_D as i32];
+    s.session.set_role(
+        1,
+        role::CLASS_D,
+        &s.players,
+        &mut s.world,
+        &mut s.server,
+        0.0,
+        &mut rand::thread_rng(),
+    );
+    assert!(s.session.effect_intensity(1, "SpawnProtected") > 0);
+    assert!(s.session.teleport(1, [0.0, 0.0, 0.0], &mut s.server, 0.0));
+    assert!(s.session.teleport(2, [0.0, 0.0, 0.0], &mut s.server, 0.0));
+    s.deploy_jar([0.0, 0.0, 1.0]);
+    for frame in 0..200 {
+        s.step(f64::from(frame) * 0.05);
+    }
+    assert!(
+        s.effect_intensity(2) > 1,
+        "the unprotected fixture player stands inside the fog"
+    );
+    assert_eq!(
+        s.effect_intensity(1),
+        0,
+        "SpawnProtected.CheckPlayer suppresses Hypothermia.UpdateExposure"
+    );
+}
+
 #[test]
 fn scp244_drains_dynamic_shield_and_regeneration_resumes_outside_fog() {
     let waypoints = Waypoints::from_net_ids(vec![(1, [0.0; 3])]);

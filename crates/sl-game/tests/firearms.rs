@@ -535,6 +535,66 @@ fn logicer_unload_waits_for_the_extracted_magazine_removal_event() {
     assert!(!firearms.get(serial).unwrap().busy());
 }
 
+/// The Logicer's reload and load clips carry their lid and box sounds as `PlayNormal`
+/// clip events; the server animator fires them, so they broadcast at the normal range.
+#[test]
+fn logicer_reload_plays_the_clip_event_sounds() {
+    // AnimatorReloaderModuleBase.ReloaderMessageHeader.Reload / Unload.
+    const RELOAD: u8 = 0;
+    const UNLOAD: u8 = 1;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
+    if !path.exists() {
+        eprintln!("skipped: extracted items.json missing");
+        return;
+    }
+    let templates = FirearmTemplates::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let reloader = templates
+        .get(item::GUN_LOGICER)
+        .expect("regenerate items.json: Logicer template missing")
+        .reloader_sync_id();
+    let mut firearms = Firearms::new(templates);
+    let mut reserve = Reserve {
+        ammo_type: item::AMMO_762,
+        rounds: 100,
+    };
+    let serial = 43;
+    firearms.on_added(
+        serial,
+        item::GUN_LOGICER,
+        AddReason::AdminCommand,
+        0,
+        &mut reserve,
+    );
+    firearms.on_equipped(serial, 0.0);
+    firearms.update(serial, &mut reserve, 3.0);
+
+    let mut audio_events = Vec::new();
+    firearms
+        .on_command(serial, &[reloader, UNLOAD], &mut reserve, 4.0)
+        .unwrap();
+    let mut t = 4.0;
+    while t < 8.0 {
+        audio_events.extend(firearms.update(serial, &mut reserve, t));
+        t += 0.05;
+    }
+    firearms
+        .on_command(serial, &[reloader, RELOAD], &mut reserve, 8.0)
+        .unwrap();
+    let mut t = 8.0;
+    while t < 13.0 {
+        audio_events.extend(firearms.update(serial, &mut reserve, t));
+        t += 0.05;
+    }
+    let normal = audio_events
+        .iter()
+        .filter(|e| matches!(e, Effect::Audio(req) if req.range == 12.0))
+        .count();
+    assert!(
+        normal >= 6,
+        "the unload and load lid/box sounds broadcast at the normal range, got {normal}"
+    );
+}
+
 #[test]
 fn e11_extended_magazine_uses_its_own_reload_animation() {
     // AnimatorReloaderModuleBase.ReloaderMessageHeader.Reload.

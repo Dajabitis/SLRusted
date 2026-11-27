@@ -36,6 +36,8 @@ pub struct AudioTemplate {
     pub gunshot_range: f32,
     /// Registered clip index by asset path id (for animation event audio calls).
     pub by_path: HashMap<i64, u8>,
+    /// The next free index in the `AudioModule` registry.
+    next_index: u8,
     pub gunshots: Vec<GunshotDef>,
 }
 
@@ -52,13 +54,13 @@ impl AudioTemplate {
             .or_else(|| raw.subcomponent_index(".DisruptorAudioModule"))?;
         let fields = &raw.subcomponents[index].fields;
         let mut by_path = HashMap::new();
-        let mut next = 0u8;
+        let mut next_index = 0u8;
         let mut register = |clip: &serde_json::Value| {
             if let Some(path) = clip["path_id"].as_i64()
                 && !by_path.contains_key(&path)
             {
-                by_path.insert(path, next);
-                next = next.saturating_add(1);
+                by_path.insert(path, next_index);
+                next_index = next_index.saturating_add(1);
             }
         };
         for clip in action_clips {
@@ -73,8 +75,30 @@ impl AudioTemplate {
             sync_id: index as u8,
             gunshot_range: float(field(fields, "BaseGunshotRange")).unwrap_or(0.0),
             by_path,
+            next_index,
             gunshots,
         })
+    }
+
+    /// Register clips a submodule adds *after* `AudioModule.OnInit`, in the order it
+    /// registers them (`DisruptorAudioModule.OnInit` registers its eight firing clips there).
+    /// Duplicate assets keep the index they already had (`AudioModule.RegisterClip`).
+    pub(crate) fn register_late(&mut self, clips: &[&serde_json::Value]) -> Option<Vec<u8>> {
+        let mut indices = Vec::with_capacity(clips.len());
+        for clip in clips {
+            let path = clip["path_id"].as_i64()?;
+            let index = match self.by_path.get(&path) {
+                Some(&index) => index,
+                None => {
+                    let index = self.next_index;
+                    self.next_index = self.next_index.checked_add(1)?;
+                    self.by_path.insert(path, index);
+                    index
+                }
+            };
+            indices.push(index);
+        }
+        Some(indices)
     }
 
     /// The registered index of an animation event's audio clip argument.
@@ -105,6 +129,14 @@ impl AudioTemplate {
             range: if quiet { 5.0 } else { 12.0 },
             pitch,
         })
+    }
+
+    /// An animation-event audio call (`PlayQuiet`/`PlayNormal` invoked from a clip on the
+    /// server animator): resolves the registered index and applies the invoking state's
+    /// speed multiplier as the pitch (`EventInvocationDetails.ParamSpeed`).
+    pub(crate) fn event_clip(&self, path_id: i64, quiet: bool, speed: f32) -> Option<Effect> {
+        let index = self.by_path.get(&path_id).copied()?;
+        Some(self.clip(index, quiet, speed))
     }
 
     /// `AutomaticActionModule.PlayFire`: the definition matching the `ShotClipIdOverride`

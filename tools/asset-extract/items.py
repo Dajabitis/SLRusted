@@ -11,7 +11,8 @@ Layout of items.json (consumed by crates/sl-world and crates/sl-game):
                           EventManagerModule animation events (with full UnityEvent arguments and target),
                           and the root ServerSideAnimator's AnimatorController layers/states/transitions
            throwable      for ThrowableItems (and SnowballItem): thrown projectile prefab, fuse, throw
-                          settings, physics and effect/damage curves
+                          settings, cooked settings (Snowball), physics, collision mask and
+          effect/damage curves
 
 Weights that are computed in code (constants, firearms, ammo, keycards) are resolved elsewhere;
 see tools/schema-extract (item_weights) and the oracle item dump.
@@ -722,6 +723,85 @@ def _rigidbody(ex, go) -> dict:
     return out
 
 
+def _game_object(ex, owner, ref: dict | None):
+    """Dereference a PPtr<GameObject> while tolerating pointers into unloaded files."""
+    reader = _deref_safe(ex, owner, ref)
+    if reader is None or reader.type.name != "GameObject":
+        return None
+    try:
+        return reader.read()
+    except Exception:  # noqa: BLE001 - broken cross-file pointers are skipped
+        return None
+
+
+def _transform(ex, go):
+    for comp in go.m_Component:
+        try:
+            reader = comp.component.deref()
+        except Exception:  # noqa: BLE001 - broken component pointers are skipped
+            continue
+        if reader.type.name in ("Transform", "RectTransform"):
+            try:
+                return reader.read()
+            except Exception:  # noqa: BLE001 - broken transform pointers are skipped
+                return None
+    return None
+
+
+def _rigidbody_mass(ex, go) -> float | None:
+    for comp in go.m_Component:
+        try:
+            reader = comp.component.deref()
+        except Exception:  # noqa: BLE001 - broken component pointers are skipped
+            continue
+        if reader.type.name == "Rigidbody":
+            return reader.read_typetree().get("m_Mass", 1.0)
+    return None
+
+
+def _destroyed_object(ex, owner, ref: dict | None) -> dict | None:
+    """`SingleTrajectoryProjectile._destroyedObject`: the replacement object and the rigidbody
+    children the client flings with `TrajPhysics.LastVelocity` after an impact."""
+    go = _game_object(ex, owner, ref)
+    if go is None:
+        return None
+    fragments = []
+    seen = set()
+
+    def walk(parent):
+        transform = _transform(ex, parent)
+        if transform is None:
+            return
+        for child_ref in transform.m_Children:
+            path_id = getattr(child_ref, "path_id", None) or id(child_ref)
+            if path_id in seen:
+                continue
+            seen.add(path_id)
+            try:
+                child = child_ref.read().m_GameObject.read()
+            except Exception:  # noqa: BLE001 - broken child pointers are skipped
+                continue
+            mass = _rigidbody_mass(ex, child)
+            if mass is not None:
+                fragments.append({"name": child.m_Name, "layer": child.m_Layer, "mass": mass})
+            walk(child)
+
+    walk(go)
+    return {"name": go.m_Name, "layer": go.m_Layer, "fragments": fragments}
+
+
+def _sound_clip(ex, owner, ref: dict | None) -> dict | None:
+    """The AudioClip referenced by a prefab's AudioSource (for example Snowball's `_bonk`)."""
+    reader = _deref_safe(ex, owner, ref)
+    if reader is None:
+        return None
+    try:
+        source = reader.read_typetree()
+    except Exception:  # noqa: BLE001 - broken component pointers are skipped
+        return None
+    return _audio_clip(ex, reader, source.get("m_audioClip"))
+
+
 def _throwable(ex, owner, tree: dict) -> dict | None:
     ref = tree.get("Projectile")
     projectile = _pickup(ex, owner, ref)
@@ -729,9 +809,11 @@ def _throwable(ex, owner, tree: dict) -> dict | None:
         return None
     reader = ex.pptr(owner, ref).deref()
     fields = ex.typetree(reader, projectile["script"])
-    for key in ("BlindingMask", "DetectionMask"):
-        if key in fields:
-            projectile["fields"][key] = fields[key]["m_Bits"]
+    for key, value in fields.items():
+        if isinstance(value, dict) and set(value) == {"m_Bits"}:
+            projectile["fields"][key] = value["m_Bits"]
+    projectile["destroyed_object"] = _destroyed_object(ex, reader, fields.get("_destroyedObject"))
+    projectile["bonk_clip"] = _sound_clip(ex, reader, fields.get("_bonk"))
     projectile["curves"] = {
         key: _curve(value)
         for key, value in fields.items()
@@ -746,6 +828,7 @@ def _throwable(ex, owner, tree: dict) -> dict | None:
         "projectile": projectile,
         "weak": _plain(tree["WeakThrowSettings"]),
         "full": _plain(tree["FullThrowSettings"]),
+        "cooked": _plain(tree.get("_cookedSettings")),
         "throw_time": tree["ThrowingAnimTime"],
         "cancel_time": tree["CancelAnimTime"],
         "pin_time": tree["_pinPullTime"],

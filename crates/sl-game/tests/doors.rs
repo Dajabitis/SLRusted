@@ -115,6 +115,46 @@ fn breakable_door_damage_honors_ignored_sources_and_repairs() {
 }
 
 #[test]
+fn interaction_target_state_reads_the_door_for_requester_specific_permissions() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    if !root.join("world/identities.json").exists() {
+        return;
+    }
+    let schema = Arc::new(sl_proto::Schema::load(&root.join("schema/schema.json")).unwrap());
+    let templates =
+        sl_proto::Templates::load(&schema, &root.join("world/identities.json")).unwrap();
+    let template = templates
+        .nested
+        .values()
+        .find(|t| {
+            t.behaviours
+                .iter()
+                .any(|b| b.door.is_some() && !b.path.contains('/'))
+        })
+        .expect("no extracted door; regenerate data/world/identities.json");
+    let mut server = MirrorServer::new(ServerConfig::default());
+    let mut world = World::new();
+    let id = world.spawn(
+        &mut server,
+        sl_game::objects::instantiate(template),
+        None,
+        0.0,
+    );
+    let mut doors = Doors::new(schema);
+    doors.add(id, template, [0.0; 3], [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(
+        doors.interaction_target_state(&world, &command(id, 0)),
+        Some(false)
+    );
+    doors.set_open(&mut world, id, true);
+    assert_eq!(
+        doors.interaction_target_state(&world, &command(id, 0)),
+        Some(true)
+    );
+    assert_eq!(doors.interaction_target_state(&world, &[1, 2, 3]), None);
+}
+
+#[test]
 fn airlock_switches_both_leaf_identities_and_parent_copies() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     if !root.join("world/identities.json").exists() {

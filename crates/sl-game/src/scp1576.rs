@@ -19,6 +19,21 @@ pub const USE_COOLDOWN: f32 = 120.0;
 pub const SQR_AUDIBLE_RANGE: f32 = 110.0;
 /// `Scp1576Item.ServerOnUsingCompleted`: `Effect.ServerSetState(1, 32f)`.
 pub const EFFECT_DURATION: f32 = 32.0;
+/// `Scp1576Item.EquipUpdate` ignores the first 1.1 s of a use (`HornReturnDelay`).
+pub const WARNING_GATE: f64 = 1.1;
+/// `Scp1576Item.WarningDuration`: the spectator warning starts this long before the use ends.
+pub const WARNING_DURATION: f64 = 2.0;
+
+/// `Scp1576SpectatorWarningHandler.SpectatorWarningMessage`.
+pub const WARNING: &str =
+    "InventorySystem.Items.Usables.Scp1576.Scp1576SpectatorWarningHandler+SpectatorWarningMessage";
+
+/// `SpectatorWarningMessage`: a one-byte `IsStop` flag.
+pub fn spectator_warning_message(is_stop: bool) -> Vec<u8> {
+    let mut w = NetworkWriter::new();
+    w.write_bool(is_stop);
+    pack(message_id(WARNING), w.as_bytes())
+}
 
 /// `ItemCooldownMessage`: how long the item stays on cooldown in the owner's drawer.
 pub fn cooldown_message(serial: u16, remaining: f32) -> Vec<u8> {
@@ -35,6 +50,10 @@ pub enum Event {
     /// `ServerStopTransmitting`: disable the effect, broadcast the cancel and start the
     /// cooldown.
     Stop(ConnectionId, u16),
+    /// `Scp1576SpectatorWarningHandler.TriggerStart` sent a start warning to spectators.
+    WarningStart(u16),
+    /// The scheduled `SpectatorWarningMessage` with `IsStop = true`.
+    WarningStop,
 }
 
 /// What the sender has to do with a `StatusMessage` it sent for the headset.
@@ -55,6 +74,8 @@ struct Use {
     transmitting: bool,
     /// A cancel request arrived after the use completed (`ServerValidateCancelRequest`).
     stopping: bool,
+    /// `Scp1576Item._startWarningTriggered`.
+    warning_triggered: bool,
 }
 
 /// One `ReferenceHub` as `Scp1576Item.RevalidateReceivers` sees it.
@@ -79,6 +100,10 @@ pub struct Scp1576 {
     cooldowns: HashMap<u16, f64>,
     /// `Scp1576Item.ValidatedReceivers`.
     receivers: HashSet<ConnectionId>,
+    /// `Scp1576SpectatorWarningHandler.CurrentlyUsed`: one entry per warned serial.
+    warning_serials: HashSet<u16>,
+    /// `Scp1576SpectatorWarningHandler._stopSoundScheduled`.
+    warning_stop_pending: bool,
 }
 
 impl Scp1576 {
@@ -140,6 +165,7 @@ impl Scp1576 {
                         start: now,
                         transmitting: false,
                         stopping: false,
+                        warning_triggered: false,
                     },
                 );
                 Ok(Some(Request::Start(serial)))
@@ -159,19 +185,64 @@ impl Scp1576 {
         }
     }
 
+    /// `Scp1576SpectatorWarningHandler.TriggerStart`: the warning sound starts only when the
+    /// first serial enters the window; overlapping uses are still tracked for the stop.
+    fn trigger_start(
+        warning_serials: &mut HashSet<u16>,
+        stop_pending: &mut bool,
+        serial: u16,
+    ) -> Option<Event> {
+        *stop_pending = false;
+        let first = warning_serials.is_empty();
+        warning_serials.insert(serial);
+        first.then_some(Event::WarningStart(serial))
+    }
+
+    /// `Scp1576SpectatorWarningHandler.TriggerStop`: schedule the stop sound once the last
+    /// serial leaves the set. The sound itself is sent from the next update.
+    fn trigger_stop(warning_serials: &mut HashSet<u16>, stop_pending: &mut bool, serial: u16) {
+        if warning_serials.remove(&serial) {
+            *stop_pending = warning_serials.is_empty();
+        }
+    }
+
     /// `Scp1576Item.EquipUpdate` / `OnHolstered`: the use completes into the effect, and the
     /// transmission ends after `TransmissionDuration` or when the item leaves the hands.
     pub fn advance(&mut self, held: &HashMap<ConnectionId, (u16, i32)>, now: f64) -> Vec<Event> {
         let mut out = Vec::new();
+        // StaticUnityMethods.OnUpdate sends a scheduled stop on the following frame.
+        if std::mem::take(&mut self.warning_stop_pending) {
+            out.push(Event::WarningStop);
+        }
         for (&conn, u) in &mut self.uses {
             let stop = u.stopping
                 || held.get(&conn) != Some(&(u.serial, item::SCP1576))
                 || (u.transmitting && now >= u.start + self.use_time + TRANSMISSION_DURATION);
             if stop {
+                Self::trigger_stop(
+                    &mut self.warning_serials,
+                    &mut self.warning_stop_pending,
+                    u.serial,
+                );
                 out.push(Event::Stop(conn, u.serial));
                 continue;
             }
-            if !u.transmitting && now >= u.start + self.use_time {
+            let elapsed = now - u.start;
+            if !u.warning_triggered
+                && elapsed >= WARNING_GATE
+                && elapsed < self.use_time
+                && self.use_time - elapsed < WARNING_DURATION
+            {
+                u.warning_triggered = true;
+                if let Some(event) = Self::trigger_start(
+                    &mut self.warning_serials,
+                    &mut self.warning_stop_pending,
+                    u.serial,
+                ) {
+                    out.push(event);
+                }
+            }
+            if !u.transmitting && elapsed >= self.use_time {
                 u.transmitting = true;
                 out.push(Event::Transmitting(conn));
             }
@@ -187,9 +258,14 @@ impl Scp1576 {
     /// `OnHolstered` on a role change or a disconnect: the running stopwatch stops the
     /// transmission, so the use comes back as a `Stop` for the caller to apply.
     pub fn reset(&mut self, conn: ConnectionId) -> Option<Event> {
-        self.uses
-            .remove(&conn)
-            .map(|use_| Event::Stop(conn, use_.serial))
+        self.uses.remove(&conn).map(|use_| {
+            Self::trigger_stop(
+                &mut self.warning_serials,
+                &mut self.warning_stop_pending,
+                use_.serial,
+            );
+            Event::Stop(conn, use_.serial)
+        })
     }
 
     /// `Scp1576Item.RevalidateReceivers`, run every frame by `StaticUnityMethods.OnUpdate`.
@@ -353,6 +429,61 @@ mod tests {
         assert_eq!(
             module.advance(&HashMap::new(), 201.0),
             vec![Event::Stop(1, 9)]
+        );
+    }
+
+    #[test]
+    fn spectator_warning_opens_before_the_use_ends_and_stops_on_the_next_update() {
+        let mut module = Scp1576::default();
+        module.configure(4.0);
+        let held = HashMap::from([(1, (7, item::SCP1576))]);
+        module
+            .request(1, &request(7, true), held.get(&1).copied(), 0.0)
+            .unwrap();
+        // Before the 1.1 s gate and before UseTime - WarningDuration nothing is sent.
+        assert_eq!(module.advance(&held, 1.0), vec![]);
+        assert_eq!(module.advance(&held, 2.0), vec![]);
+        assert_eq!(module.advance(&held, 2.1), vec![Event::WarningStart(7)]);
+        assert_eq!(module.advance(&held, 3.0), vec![]);
+        assert_eq!(module.advance(&held, 4.1), vec![Event::Transmitting(1)]);
+        assert_eq!(module.advance(&held, 34.0), vec![Event::Stop(1, 7)]);
+        assert_eq!(module.advance(&held, 34.1), vec![Event::WarningStop]);
+    }
+
+    #[test]
+    fn overlapping_headsets_start_once_and_stop_with_the_last_serial() {
+        let mut module = Scp1576::default();
+        module.configure(4.0);
+        let held = HashMap::from([(1, (7, item::SCP1576)), (2, (8, item::SCP1576))]);
+        for conn in [1, 2] {
+            module
+                .request(
+                    conn,
+                    &request(held.get(&conn).unwrap().0, true),
+                    held.get(&conn).copied(),
+                    0.0,
+                )
+                .unwrap();
+        }
+        // TriggerStart only broadcasts when the set was empty; both serials are tracked.
+        let events = module.advance(&held, 2.1);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::WarningStart(_)))
+                .count(),
+            1
+        );
+        let one = HashMap::from([(2, (8, item::SCP1576))]);
+        let events = module.advance(&one, 34.0);
+        assert!(events.contains(&Event::Stop(1, 7)));
+        assert!(!events.contains(&Event::WarningStop));
+        let events = module.advance(&HashMap::new(), 34.1);
+        assert!(events.contains(&Event::Stop(2, 8)));
+        assert!(!events.contains(&Event::WarningStop));
+        assert_eq!(
+            module.advance(&HashMap::new(), 34.2),
+            vec![Event::WarningStop]
         );
     }
 }

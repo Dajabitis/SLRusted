@@ -169,7 +169,8 @@ fn ammo_partial_collection_and_armor_changes_conserve_items_and_ammunition() {
                     now + 1.1,
                     &sl_game::waypoints::Waypoints::default()
                 )
-                .is_some()
+                .len()
+                == 1
         );
         assert_eq!(inv.reserve_ammo(1, item), 0);
         now += 3.0;
@@ -279,7 +280,7 @@ fn ammo_partial_collection_and_armor_changes_conserve_items_and_ammunition() {
     assert_eq!(inv.items(1).iter().filter(|(_, t)| *t == 23).count(), 2);
     let mut dropped_heavy = false;
     let mut dropped_gun = false;
-    let mut dropped_excess = false;
+    let mut dropped_excess = [false; 2];
     for (_, object) in world.objects() {
         let Some(t) = templates.prefabs.get(&object.asset_id) else {
             continue;
@@ -300,14 +301,19 @@ fn ammo_partial_collection_and_armor_changes_conserve_items_and_ammunition() {
         if item == 29
             && let Some(i) = t.behaviours[c].sync_var_index("SavedAmmo")
         {
-            dropped_excess |= NetworkReader::new(object.components[c].state().sync_vars.get(i))
+            let saved = NetworkReader::new(object.components[c].state().sync_vars.get(i))
                 .read_u16()
-                .unwrap()
-                == 140;
+                .unwrap();
+            // `Ammo9mmPickup.MaxAmmo` is 75, so the 140 excess rounds split into 75 + 65.
+            if saved == 75 {
+                dropped_excess[0] = true;
+            } else if saved == 65 {
+                dropped_excess[1] = true;
+            }
         }
     }
     assert!(
-        dropped_heavy && dropped_gun && dropped_excess,
+        dropped_heavy && dropped_gun && dropped_excess.iter().all(|v| *v),
         "overflow becomes world pickups"
     );
     searches

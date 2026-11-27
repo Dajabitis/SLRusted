@@ -166,6 +166,32 @@ fn lockers_pedestals_and_door_spawns() {
     assert!(placed.structures > 10 && placed.lockers > 5, "{placed:?}");
     assert!(placed.pickups > 50 && placed.waiting > 0, "{placed:?}");
 
+    // `MicroHIDPedestal.ServerFillChambers` calls `ServerRegisterSerial`: the client needs the
+    // serial before the pickup is taken so the equip RPC plays the pickup animation.
+    let draw_sync = session
+        .inventories()
+        .unwrap()
+        .microhids
+        .template
+        .as_ref()
+        .unwrap()
+        .draw_sync;
+    let registered = session
+        .inventories_mut()
+        .unwrap()
+        .take_outbox()
+        .into_iter()
+        .any(|o| {
+            o.item_type == item::MICRO_HID
+                && matches!(&o.effect,
+                    sl_game::firearms::Effect::SerialRpc { payload, .. }
+                        if payload.len() == 4 && payload[0] == draw_sync && payload[1] == 0)
+        });
+    assert!(
+        registered,
+        "the Micro-HID pedestal must register its serial for the pickup animation"
+    );
+
     // A player with nothing in hand.
     let mut players = Players::new(
         PlayerFactory::new(schema.clone(), &templates, PlayerConfig::default(), 0).unwrap(),

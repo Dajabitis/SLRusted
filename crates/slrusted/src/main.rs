@@ -2951,10 +2951,11 @@ fn run() -> Result<(), Box<dyn Error>> {
                             );
                             continue;
                         }
+                        let target_open = doors.interaction_target_state(&world, &call.payload);
                         let player = Interactor {
                             position: role.position,
                             alive: session.can_interact(conn),
-                            permissions: session.door_permissions(conn),
+                            permissions: session.door_permissions_for(conn, target_open),
                             bypass: session.has_admin_flag(
                                 conn,
                                 sl_game::session::admin::admin_flag::BYPASS_MODE,

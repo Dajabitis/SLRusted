@@ -88,6 +88,9 @@ pub(crate) enum Effect {
     /// `CustomPlayerEffects.FocusedVision`: SCP-939's temporary focus (a marker here;
     /// the vision itself is client-side).
     FocusedVision,
+    /// `CustomPlayerEffects.TraumatizedByEvil`: the evil marshmallow's cackle marker
+    /// (Halloween). SCP-500 heals it.
+    TraumatizedByEvil,
     /// `CustomPlayerEffects.AnomalousTarget`: marks non-SCP players for the SCPs
     /// (TargetFinder gift); the highlight is client-side.
     AnomalousTarget,
@@ -97,10 +100,14 @@ pub(crate) enum Effect {
     /// `Snowed`: the snowball's five-second marker (`IHolidayEffect`, Christmas/AprilFools). It
     /// has no modifiers of its own and only exists while the holiday is active.
     Snowed,
+    /// `MarshmallowEffect`, the holiday disguise SCP-021-J escalates to intensity 1. Its
+    /// damage, movement and sprint modifiers are active while it is enabled; friendly fire and
+    /// the effect's item lifecycle are handled in the session.
+    MarshmallowEffect,
 }
 
 /// `PlayerEffectsController.AllEffects`, the order `TryGetEffect` searches.
-pub(crate) const ALL: [Effect; 44] = [
+pub(crate) const ALL: [Effect; 46] = [
     Effect::Invigorated,
     Effect::Burned,
     Effect::Concussed,
@@ -142,17 +149,28 @@ pub(crate) const ALL: [Effect; 44] = [
     Effect::Scp559Effect,
     Effect::AnomalousRegeneration,
     Effect::FocusedVision,
+    Effect::TraumatizedByEvil,
     Effect::AnomalousTarget,
     Effect::SpawnProtected,
     Effect::Snowed,
+    Effect::MarshmallowEffect,
 ];
 
 /// `Bleeding.maxDamage`, the `damagePerTick` a freshly enabled effect starts from.
 const BLEED_MAX_DAMAGE: f32 = 20.0;
 /// `Bleeding.minDamage`.
 pub(crate) const BLEED_MIN_DAMAGE: f32 = 2.0;
+/// `MarshmallowEffect.TurnBackIntensityCode`.
+const MARSHMALLOW_TURN_BACK_INTENSITY: u8 = u8::MAX;
+/// `MarshmallowEffect.TurnBackTime`: the server's `TimeLeft` threshold for the turn-back.
+const MARSHMALLOW_TURN_BACK_TIME: f32 = 1.1;
 
 impl Effect {
+    /// `PlayerEffectsController.TryGetEffect` by the component's script name.
+    pub(crate) fn from_script(script: &str) -> Option<Self> {
+        ALL.into_iter().find(|effect| effect.script() == script)
+    }
+
     /// The effect's GameObject name, which `TryGetEffect` matches as a prefix.
     pub(crate) fn name(self) -> &'static str {
         match self {
@@ -197,9 +215,11 @@ impl Effect {
             Self::Scp559Effect => "Scp559Effect",
             Self::AnomalousRegeneration => "AnomalousRegeneration",
             Self::FocusedVision => "FocusedVision",
+            Self::TraumatizedByEvil => "TraumatizedByEvil",
             Self::AnomalousTarget => "AnomalousTarget",
             Self::SpawnProtected => "SpawnProtected",
             Self::Snowed => "Snowed",
+            Self::MarshmallowEffect => "MarshmallowEffect",
         }
     }
 
@@ -246,9 +266,11 @@ impl Effect {
             Self::Scp559Effect => "Scp559Effect",
             Self::AnomalousRegeneration => "CustomPlayerEffects.AnomalousRegeneration",
             Self::FocusedVision => "CustomPlayerEffects.FocusedVision",
+            Self::TraumatizedByEvil => "CustomPlayerEffects.TraumatizedByEvil",
             Self::AnomalousTarget => "CustomPlayerEffects.AnomalousTarget",
             Self::SpawnProtected => "CustomPlayerEffects.SpawnProtected",
             Self::Snowed => "Snowed",
+            Self::MarshmallowEffect => "InventorySystem.Items.MarshmallowMan.MarshmallowEffect",
         }
     }
 
@@ -300,6 +322,13 @@ impl Effect {
                 modifiers.movement_speed_multiplier = 1.05;
                 modifiers.stamina_usage_multiplier = 0.5;
             }
+            Self::MarshmallowEffect => {
+                // `MarshmallowEffect.MovementSpeedMultiplier = 1.55f` and `SprintingDisabled`.
+                // Its 0.5 speed limit is gated on `IsLocalPlayer`, so a dedicated server keeps
+                // the default limit.
+                modifiers.movement_speed_multiplier = 1.55;
+                modifiers.sprinting_disabled = true;
+            }
             Self::Scp956Target => {
                 // `Scp956Target.IsAffected` gates the lock (2.2 s candy / 10 s child); the
                 // session applies it via `scp956_target_locked` once the effect aged enough.
@@ -326,6 +355,8 @@ impl Effect {
                 MULTIPLIERS[(intensity as usize).min(MULTIPLIERS.len() - 1)]
             }
             Self::DamageReduction => 1.0 - f32::from(intensity) * 0.005,
+            // `MarshmallowEffect.GetDamageModifier` returns a constant 0.75 while enabled.
+            Self::MarshmallowEffect => 0.75,
             _ => 1.0,
         }
     }
@@ -346,8 +377,8 @@ impl Effect {
             // CokeBase.IsHealable: SCP-500's UseMedicalItem disables both colas.
             Self::Scp207 | Self::AntiScp207 => item == item::SCP500,
             Self::Bleeding => item == item::MEDKIT,
-            // Scp559Effect.IsHealable.
-            Self::Scp559Effect => item == item::SCP500,
+            // Scp559Effect.IsHealable and TraumatizedByEvil.IsHealable.
+            Self::Scp559Effect | Self::TraumatizedByEvil => item == item::SCP500,
             _ => false,
         }
     }
@@ -378,6 +409,9 @@ pub(crate) struct Effects {
     bleed_damage: HashMap<ConnectionId, f32>,
     /// `Scp956Target._activeTime`: when the effect was last enabled (0 when disabled).
     scp956_enabled_at: HashMap<ConnectionId, f64>,
+    /// Connections whose `MarshmallowEffect` changed from a nonzero intensity to 255, drained
+    /// by `Session` to call `MarshmallowItem.ServerRequestHolster` while the item is equipped.
+    marshmallow_holsters: Vec<ConnectionId>,
 }
 
 impl Effects {
@@ -448,8 +482,7 @@ impl Effects {
         if effect == Effect::Scp956Target {
             self.scp956_enabled_at.entry(conn).or_insert(now);
         }
-        self.intensities.insert((conn, effect), 1);
-        Self::sync(conn, effect, 1, players, world);
+        self.set_intensity(conn, effect, 1, players, world);
     }
 
     /// `EnableEffect(duration: 0)`: on until disabled. A ticking effect ticks every
@@ -484,8 +517,7 @@ impl Effects {
         if effect == Effect::Scp956Target {
             self.scp956_enabled_at.insert(conn, now);
         }
-        self.intensities.insert((conn, effect), 1);
-        Self::sync(conn, effect, 1, players, world);
+        self.set_intensity(conn, effect, 1, players, world);
     }
 
     /// `PlayerEffectsController.ChangeState(intensity)` with the default duration: intensity
@@ -524,8 +556,7 @@ impl Effects {
                 self.scp956_enabled_at.insert(conn, now);
             }
         }
-        self.intensities.insert((conn, effect), intensity);
-        Self::sync(conn, effect, intensity, players, world);
+        self.set_intensity(conn, effect, intensity, players, world);
         None
     }
 
@@ -563,8 +594,7 @@ impl Effects {
                 self.scp956_enabled_at.insert(conn, now);
             }
         }
-        self.intensities.insert((conn, effect), intensity);
-        Self::sync(conn, effect, intensity, players, world);
+        self.set_intensity(conn, effect, intensity, players, world);
     }
 
     /// `TickingEffectBase.Enabled` restarts the ticks.
@@ -600,6 +630,69 @@ impl Effects {
         self.intensities.get(&(conn, effect)).copied().unwrap_or(0)
     }
 
+    /// `ForceIntensity` plus `ServerSyncEffect`, recording the one `MarshmallowEffect` transition
+    /// whose `IntensityChanged` requests the item's holster.
+    fn set_intensity(
+        &mut self,
+        conn: ConnectionId,
+        effect: Effect,
+        intensity: u8,
+        players: &Players,
+        world: &mut World,
+    ) {
+        let previous = self.intensity(conn, effect);
+        self.intensities.insert((conn, effect), intensity);
+        Self::sync(conn, effect, intensity, players, world);
+        if effect == Effect::MarshmallowEffect
+            && previous != 0
+            && previous != intensity
+            && intensity == MARSHMALLOW_TURN_BACK_INTENSITY
+        {
+            self.marshmallow_holsters.push(conn);
+        }
+    }
+
+    /// `MarshmallowEffect.OnEffectUpdate`: a timed, still-enabled effect sets intensity 255
+    /// once `TimeLeft <= TurnBackTime`. The expiry itself is handled by `advance`, which runs
+    /// after this update like `StatusEffectBase.Update` (`RefreshTime` before `OnEffectUpdate`).
+    pub(crate) fn update_marshmallow_turnbacks(
+        &mut self,
+        now: f64,
+        players: &Players,
+        world: &mut World,
+    ) {
+        let conns: Vec<ConnectionId> = self
+            .expires
+            .keys()
+            .filter_map(|&(conn, effect)| {
+                (effect == Effect::MarshmallowEffect && self.active(conn, effect, now))
+                    .then_some(conn)
+            })
+            .collect();
+        for conn in conns {
+            if self.intensity(conn, Effect::MarshmallowEffect) == MARSHMALLOW_TURN_BACK_INTENSITY {
+                continue;
+            }
+            if self
+                .time_left(conn, Effect::MarshmallowEffect, now)
+                .is_some_and(|left| left <= MARSHMALLOW_TURN_BACK_TIME)
+            {
+                self.set_intensity(
+                    conn,
+                    Effect::MarshmallowEffect,
+                    MARSHMALLOW_TURN_BACK_INTENSITY,
+                    players,
+                    world,
+                );
+            }
+        }
+    }
+
+    /// The holster requests recorded by `MarshmallowEffect.IntensityChanged`.
+    pub(crate) fn take_marshmallow_holsters(&mut self) -> Vec<ConnectionId> {
+        std::mem::take(&mut self.marshmallow_holsters)
+    }
+
     /// `FirstPersonMovementModule.VelocityForState` and `FpcStateProcessor` combine active effects.
     pub(crate) fn mobility(
         &self,
@@ -619,6 +712,7 @@ impl Effects {
             Effect::Stained,
             Effect::Strangled,
             Effect::Scp559Effect,
+            Effect::MarshmallowEffect,
         ] {
             if self.active(conn, effect, now) {
                 let rainbow =
@@ -740,8 +834,7 @@ impl Effects {
             if self.intensity(conn, effect) == intensity {
                 continue;
             }
-            self.intensities.insert((conn, effect), intensity);
-            Self::sync(conn, effect, intensity, players, world);
+            self.set_intensity(conn, effect, intensity, players, world);
         }
     }
 
@@ -795,6 +888,7 @@ impl Effects {
     }
 
     pub(crate) fn reset(&mut self, conn: ConnectionId, players: &Players, world: &mut World) {
+        self.marshmallow_holsters.retain(|&owner| owner != conn);
         self.ticks.retain(|&(owner, _), _| owner != conn);
         self.bleed_damage.remove(&conn);
         self.scp956_enabled_at.remove(&conn);
@@ -809,6 +903,7 @@ impl Effects {
     }
 
     pub(crate) fn forget(&mut self, conn: ConnectionId) {
+        self.marshmallow_holsters.retain(|&owner| owner != conn);
         self.expires.retain(|&(owner, _), _| owner != conn);
         self.intensities.retain(|&(owner, _), _| owner != conn);
         self.ticks.retain(|&(owner, _), _| owner != conn);
@@ -878,6 +973,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn traumatized_by_evil_is_a_distinct_effect_healed_by_scp500() {
+        assert_eq!(
+            by_name("TraumatizedByEvil"),
+            Some(Effect::TraumatizedByEvil)
+        );
+        assert_eq!(by_name("Traumatized"), Some(Effect::Traumatized));
+        assert_eq!(
+            Effect::TraumatizedByEvil.script(),
+            "CustomPlayerEffects.TraumatizedByEvil"
+        );
+        assert!(Effect::TraumatizedByEvil.heals_with(item::SCP500));
+        assert!(!Effect::TraumatizedByEvil.heals_with(item::MEDKIT));
+    }
+
+    #[test]
     fn effect_names_match_as_prefixes() {
         assert_eq!(by_name("invig"), Some(Effect::Invigorated));
         assert_eq!(by_name("SCP207"), Some(Effect::Scp207));
@@ -931,6 +1041,36 @@ mod tests {
         assert!(close(Effect::rainbow_multiplier(200), 0.35));
         assert!(mobility(Effect::Slowness, 100).sprinting_disabled);
         assert!(!mobility(Effect::Slowness, 99).sprinting_disabled);
+    }
+
+    #[test]
+    fn marshmallow_effect_scales_damage_and_movement_and_blocks_sprinting() {
+        let marshmallow = Effect::MarshmallowEffect.mobility(1, 0.8, 1.0);
+        assert!((marshmallow.movement_speed_multiplier - 1.55).abs() < 1e-6);
+        // `MovementSpeedLimit = 0.5` only applies to the local player at intensity 255; a
+        // dedicated server must keep the unlimited movement modifier.
+        assert_eq!(marshmallow.movement_speed_limit, f32::MAX);
+        assert!(marshmallow.sprinting_disabled);
+        assert_eq!(marshmallow.stamina_usage_multiplier, 1.0);
+        assert_eq!(marshmallow.stamina_regen_multiplier, 1.0);
+        assert_eq!(Effect::MarshmallowEffect.damage_multiplier(1, true), 0.75);
+        assert_eq!(
+            Effect::MarshmallowEffect.damage_multiplier(255, false),
+            0.75
+        );
+    }
+
+    #[test]
+    fn enabled_marshmallow_effect_is_included_in_the_aggregated_modifiers() {
+        let mut effects = Effects::default();
+        effects.expires.insert((1, Effect::MarshmallowEffect), 3.0);
+        effects
+            .intensities
+            .insert((1, Effect::MarshmallowEffect), 1);
+        let modifiers = effects.mobility(1, 2.0, 1.0);
+        assert!((modifiers.movement_speed_multiplier - 1.55).abs() < 1e-6);
+        assert!(modifiers.sprinting_disabled);
+        assert_eq!(modifiers.movement_speed_limit, f32::MAX);
     }
 
     #[test]

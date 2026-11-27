@@ -19,6 +19,7 @@ use crate::firearms::{
 };
 use crate::hume_shield::HumeProvider;
 use crate::jailbird::{JailbirdTemplate, Jailbirds};
+use crate::marshmallow::{BLOCKED_INTERACTIONS, MarshmallowTemplate, Marshmallows};
 use crate::microhid::{MicroHidTemplate, MicroHids};
 use crate::motor::MobilityModifiers;
 use crate::players::Players;
@@ -102,12 +103,14 @@ pub mod item {
     pub const COAL: i32 = 57;
     pub const SPECIAL_COAL: i32 = 58;
     pub const SCP1507_TAPE: i32 = 59;
+    pub const DEBUG_RAGDOLL_MOVER: i32 = 60;
     pub const SURFACE_ACCESS_PASS: i32 = 61;
     pub const GUN_SCP127: i32 = 62;
     pub const KEYCARD_CUSTOM_TASK_FORCE: i32 = 63;
     pub const KEYCARD_CUSTOM_SITE02: i32 = 64;
     pub const KEYCARD_CUSTOM_MANAGEMENT: i32 = 65;
     pub const KEYCARD_CUSTOM_METAL_CASE: i32 = 66;
+    pub const MARSHMALLOW: i32 = 67;
     pub const SCP1509: i32 = 68;
     pub const SCP021J: i32 = 69;
 }
@@ -420,6 +423,8 @@ pub struct ItemData {
     drop_torques: HashMap<i32, DropTorque>,
     /// `PredefinedPermsDetail` of each keycard.
     pub keycard_permissions: HashMap<i32, u16>,
+    /// `SingleUseKeycardItem` fields of the one-use keycards.
+    pub single_use_keycards: HashMap<i32, SingleUseKeycard>,
     /// `ItemCategory.Ammo` items (they do not take inventory slots).
     pub ammo: Vec<i32>,
     /// `BodyArmor`: helmet and vest efficacy.
@@ -430,10 +435,13 @@ pub struct ItemData {
     pub firearms: FirearmTemplates,
     pub microhid: Option<MicroHidTemplate>,
     pub jailbird: Option<JailbirdTemplate>,
+    pub marshmallow: Option<MarshmallowTemplate>,
     pub scp1509: Option<Scp1509Template>,
     /// `AmmoPickup.SavedAmmo` of each ammo type's `PickupDropModel`: what `AmmoItem.OnAdded`
     /// adds when the item is given without a pickup.
     pub ammo_drop_amounts: HashMap<i32, u16>,
+    /// `AmmoPickup.MaxAmmo` (`_maxDisplayedValue`) of each ammo type's drop model.
+    pub ammo_pickup_max: HashMap<i32, u16>,
     pub ammo_unit_prices: HashMap<i32, i32>,
     /// `Scp1576Item.UseTime` from the item template.
     pub scp1576_use_time: f64,
@@ -445,6 +453,17 @@ pub struct ItemData {
     /// `Scp1344Item.UseTime` from the item template.
     pub scp1344_use_time: Option<f64>,
     pub(crate) jar_settings: HashMap<i32, std::sync::Arc<crate::scp244::Settings>>,
+}
+
+/// `SingleUseKeycardItem` fields from the item prefab.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SingleUseKeycard {
+    /// `_timeToDestroy`.
+    pub time_to_destroy: f32,
+    /// `_singleUsePermissions`.
+    pub permissions: u16,
+    /// `_allowClosingDoors`.
+    pub allow_closing_doors: bool,
 }
 
 /// What a worn `BodyArmor` does to its wearer's movement.
@@ -502,6 +521,7 @@ impl ItemData {
                 match i.item_type {
                     item::MICRO_HID => data.microhid = MicroHidTemplate::parse(full),
                     item::JAILBIRD => data.jailbird = JailbirdTemplate::parse(full),
+                    item::MARSHMALLOW => data.marshmallow = MarshmallowTemplate::parse(full),
                     item::SCP1509 => data.scp1509 = Scp1509Template::parse(full),
                     _ => {}
                 }
@@ -693,6 +713,15 @@ impl ItemData {
                     data.ammo_drop_amounts
                         .insert(i.item_type, u16::try_from(n).unwrap_or(u16::MAX));
                 }
+                if let Some(n) = i
+                    .pickup
+                    .as_ref()
+                    .and_then(|p| p.fields.get("_maxDisplayedValue"))
+                    .and_then(|v| v.as_u64())
+                {
+                    data.ammo_pickup_max
+                        .insert(i.item_type, u16::try_from(n).unwrap_or(u16::MAX));
+                }
                 if let Some(n) = i.fields.get("UnitPrice").and_then(|v| v.as_i64()) {
                     data.ammo_unit_prices.insert(i.item_type, n as i32);
                 }
@@ -723,6 +752,35 @@ impl ItemData {
                             level("_armoryLevel"),
                             level("_adminLevel"),
                         ),
+                    );
+                }
+            }
+            if i.script == "InventorySystem.Items.Keycards.SingleUseKeycardItem" {
+                let permissions = i
+                    .fields
+                    .get("_singleUsePermissions")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|v| u16::try_from(v).ok())
+                    .unwrap_or(0);
+                let time_to_destroy = i
+                    .fields
+                    .get("_timeToDestroy")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0) as f32;
+                // Unity serializes bools as 0/1 integers (`as_bool` is false).
+                let allow_closing_doors = i
+                    .fields
+                    .get("_allowClosingDoors")
+                    .and_then(|v| v.as_u64())
+                    .is_some_and(|v| v != 0);
+                if permissions != 0 && time_to_destroy > 0.0 {
+                    data.single_use_keycards.insert(
+                        i.item_type,
+                        SingleUseKeycard {
+                            time_to_destroy,
+                            permissions,
+                            allow_closing_doors,
+                        },
                     );
                 }
             }
@@ -776,6 +834,7 @@ pub struct Inventories {
     pub firearms: Firearms,
     pub microhids: MicroHids,
     pub jailbirds: Jailbirds,
+    pub marshmallows: Marshmallows,
     pub scp1509s: Scp1509s,
     /// `AttachmentsServerHandler.PlayerPreferences`: attachment codes by weapon.
     preferences: HashMap<ConnectionId, HashMap<i32, u32>>,
@@ -784,6 +843,8 @@ pub struct Inventories {
     /// The time of the last update.
     last_now: f64,
     card_states: HashMap<u16, (u16, Vec<u8>)>,
+    /// `SingleUseKeycardItem._destroyed` serials and their remaining `AlwaysUpdate` time.
+    single_use: HashMap<u16, f32>,
     /// `KeycardItem.StartInspectTimes`, indexed by item serial.
     card_inspections: HashMap<u16, (i32, f64)>,
     item_messages: Vec<Vec<u8>>,
@@ -796,10 +857,14 @@ pub struct Inventories {
     use_locks: HashMap<u16, bool>,
     candy_bags: HashMap<u16, Vec<Candy>>,
     scp1344_wearers: HashSet<ConnectionId>,
+    scp268_wearers: HashSet<ConnectionId>,
     blocked_equips: HashSet<u16>,
     /// `IAcquisitionConfirmationTrigger.AcquisitionAlreadyReceived`: serials whose acquisition
     /// the owner already confirmed (`CmdConfirmAcquisition` acts at most once per item).
     acquisition_confirmed: HashSet<u16>,
+    /// Marshmallow serials whose `OnAdded` must call `ServerSelectItem` on the next update, when
+    /// the players and world needed to sync the selection are available.
+    pending_auto_select: Vec<(ConnectionId, u16)>,
     /// Reused scratch for `update_with_contexts`: the sorted firearm serials and the held
     /// firearm list, so the per-tick update does not allocate them fresh each call.
     update_serials: Vec<u16>,
@@ -832,6 +897,7 @@ impl Inventories {
         let firearms = Firearms::new(data.firearms.clone());
         let microhids = MicroHids::new(data.microhid.clone());
         let jailbirds = Jailbirds::new(data.jailbird.clone());
+        let marshmallows = Marshmallows::new(data.marshmallow);
         let scp1509s = Scp1509s::new(data.scp1509.clone());
         Self {
             data,
@@ -840,11 +906,13 @@ impl Inventories {
             firearms,
             microhids,
             jailbirds,
+            marshmallows,
             scp1509s,
             preferences: HashMap::new(),
             outbox: Vec::new(),
             last_now: 0.0,
             card_states: HashMap::new(),
+            single_use: HashMap::new(),
             card_inspections: HashMap::new(),
             item_messages: Vec::new(),
             radios: HashMap::new(),
@@ -856,8 +924,10 @@ impl Inventories {
             use_locks: Default::default(),
             candy_bags: HashMap::new(),
             scp1344_wearers: HashSet::new(),
+            scp268_wearers: HashSet::new(),
             blocked_equips: HashSet::new(),
             acquisition_confirmed: HashSet::new(),
+            pending_auto_select: Vec::new(),
             update_serials: Vec::new(),
             update_held: Vec::new(),
             config_limits: ConfigLimits::default(),
@@ -895,6 +965,14 @@ impl Inventories {
             .copied()
             .unwrap_or(0)
     }
+    /// `AmmoPickup.MaxAmmo` of an ammo type's drop model (0 when unknown).
+    pub fn ammo_pickup_max(&self, item_type: i32) -> u16 {
+        self.data
+            .ammo_pickup_max
+            .get(&item_type)
+            .copied()
+            .unwrap_or(0)
+    }
     pub fn ammo_unit_price(&self, item_type: i32) -> i32 {
         self.data
             .ammo_unit_prices
@@ -914,6 +992,11 @@ impl Inventories {
     /// Firearm effects since the last call.
     pub fn take_outbox(&mut self) -> Vec<Outgoing> {
         std::mem::take(&mut self.outbox)
+    }
+
+    /// The marshmallow selections queued by `MarshmallowItem.OnAdded`.
+    pub(crate) fn take_auto_selects(&mut self) -> Vec<(ConnectionId, u16)> {
+        std::mem::take(&mut self.pending_auto_select)
     }
 
     pub(crate) fn push_effects(
@@ -946,6 +1029,25 @@ impl Inventories {
             .iter()
             .copied()
             .find(|(s, _)| *s == p.current && p.current != 0)
+    }
+
+    /// Test hook: change the held item without running holster/equip rules. Not used by the game.
+    #[doc(hidden)]
+    pub fn force_select_for_test(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        players: &Players,
+        world: &mut World,
+    ) -> Option<(u16, i32)> {
+        let (_, item_type) = *self
+            .players
+            .get(&conn)?
+            .items
+            .iter()
+            .find(|(s, _)| *s == serial)?;
+        self.set_current(conn, serial, item_type, players, world);
+        Some((serial, item_type))
     }
 
     /// `AttachmentsServerHandler.ServerReceiveChangeRequest`: the held firearm only.
@@ -984,6 +1086,43 @@ impl Inventories {
             && self.firearms.allow_holster(serial)
             && self.microhids.allow_holster(serial)
             && self.jailbirds.allow_holster(serial)
+            && self.marshmallows.allow_holster(serial)
+    }
+
+    /// `ItemBase.AllowDropping`: an item that cannot be holstered can only be dropped when it is
+    /// not equipped. Marshmallow's `ServerDropItem` still destroys it on role death/admin clears.
+    pub fn allow_dropping(&self, serial: u16) -> bool {
+        if self.allow_holster(serial) {
+            return true;
+        }
+        self.owner_of(serial)
+            .and_then(|conn| self.current(conn))
+            .is_none_or(|(current, _)| current != serial)
+    }
+
+    /// `InteractionCoordinator.AnyBlocker` for a held marshmallow's `BlockedInteractions`. The
+    /// blocker is added in `OnAdded` and removed in `OnRemoved`, so it applies to every held
+    /// marshmallow, not only the equipped one.
+    pub(crate) fn marshmallow_blocks(&self, conn: ConnectionId, flag: u8) -> bool {
+        self.marshmallow_serials(conn)
+            .iter()
+            .any(|serial| self.marshmallows.get(*serial).is_some())
+            && BLOCKED_INTERACTIONS & flag != 0
+    }
+
+    /// Every held marshmallow serial, because `Inventory.UpdateObserverItems` calls `AlwaysUpdate`
+    /// on all owned items, not only on the equipped one.
+    pub(crate) fn marshmallow_serials(&self, conn: ConnectionId) -> Vec<u16> {
+        self.players
+            .get(&conn)
+            .map(|p| {
+                p.items
+                    .iter()
+                    .filter(|(_, t)| *t == item::MARSHMALLOW)
+                    .map(|(s, _)| *s)
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     pub fn on_before_drop(&self, serial: u16, item_type: i32) -> DropAction {
@@ -992,6 +1131,19 @@ impl Inventories {
         }
         if item_type == item::JAILBIRD {
             return self.jailbirds.on_before_drop(serial);
+        }
+        // `MarshmallowItem.ServerDropItem`: always removed, never spawned as a pickup.
+        if item_type == item::MARSHMALLOW {
+            return DropAction::Destroy;
+        }
+        // `RagdollMover.ServerDropItem`: `ServerRemoveItem(ItemSerial, null); return null;`.
+        // The client-only debug tool is consumed even on `ServerDropEverything`.
+        if item_type == item::DEBUG_RAGDOLL_MOVER {
+            return DropAction::Destroy;
+        }
+        // `SingleUseKeycardItem.ServerDropItem`: a used pass is removed instead of dropped.
+        if self.single_use.contains_key(&serial) {
+            return DropAction::Destroy;
         }
         DropAction::SpawnPickup
     }
@@ -1492,6 +1644,15 @@ impl Inventories {
         }
     }
 
+    /// `Scp268.IsWorn`: `Owner.EnableWearables(WearableElements.Scp268Hat)` / `DisableWearables`.
+    pub(crate) fn set_scp268_wearable(&mut self, conn: ConnectionId, worn: bool) {
+        if worn {
+            self.scp268_wearers.insert(conn);
+        } else {
+            self.scp268_wearers.remove(&conn);
+        }
+    }
+
     pub(crate) fn block_equip(&mut self, serial: u16, blocked: bool) {
         if blocked {
             self.blocked_equips.insert(serial);
@@ -1653,6 +1814,10 @@ impl Inventories {
             let effects = match item_type {
                 item::MICRO_HID => self.microhids.on_added(serial, reason),
                 item::JAILBIRD => self.jailbirds.on_added(serial, reason),
+                item::MARSHMALLOW => {
+                    self.marshmallows.on_added(serial, reason);
+                    Vec::new()
+                }
                 item::SCP1509 => self.scp1509s.on_added(serial, reason),
                 _ => Vec::new(),
             };
@@ -1758,13 +1923,17 @@ impl Inventories {
 
     pub fn armor_snapshots(&self, players: &Players) -> Vec<(ConnectionId, Vec<u8>)> {
         self.players.keys().filter_map(|&conn| {
-            const ARMOR: u8 = 4; // WearableElements.Armor
+            const SCP268: u8 = 1; // WearableElements.Scp268Hat
             const SCP1344: u8 = 2; // WearableElements.Scp1344Goggles
+            const ARMOR: u8 = 4; // WearableElements.Armor
             const MESSAGE: &str = "PlayerRoles.FirstPersonControl.Thirdperson.Subcontrollers.Wearables.WearableSyncMessage";
             let net_id = players.get(conn)?.net_id;
             let armor = self.worn_armor(conn).map(|(_, t)| t);
             let mut flags = if armor.is_some() { ARMOR } else { 0 };
             if self.scp1344_wearers.contains(&conn) { flags |= SCP1344; }
+            if self.scp268_wearers.contains(&conn) { flags |= SCP268; }
+            // The hat and goggles have no wearable syncvars; only the armor writes one
+            // byte (`BodyArmorItemType`) into the message payload.
             let mut w = NetworkWriter::new();
             w.write_u32(net_id).write_u8(flags).write_u8(u8::from(armor.is_some()));
             if let Some(t) = armor { w.write_i8(t as i8); }
@@ -1784,6 +1953,15 @@ impl Inventories {
 
     pub fn radio_state(&self, serial: u16) -> Option<crate::item_states::RadioState> {
         self.radios.get(&serial).copied()
+    }
+
+    /// `RadioItem.ServerOnUpgraded`: `BatteryPercent = 100` and `SendStatusMessage()`. Enabled,
+    /// range and loudspeaker mode are untouched; the status message comes from the normal
+    /// change-diff in `take_radio_updates`.
+    pub fn on_scp914_upgraded_radio(&mut self, serial: u16) {
+        if let Some(radio) = self.radios.get_mut(&serial) {
+            radio.battery = 1.0;
+        }
     }
 
     pub fn take_radio_updates(&mut self, players: &Players) -> Vec<Vec<u8>> {
@@ -1990,6 +2168,12 @@ impl Inventories {
         let Some((serial, item_type)) = self.current(conn).filter(|(_, t)| is_keycard(*t)) else {
             return;
         };
+        // `SingleUseKeycardItem.OnUsed`: only a successful use consumes the card.
+        if feedback.success
+            && let Some(card) = self.data.single_use_keycards.get(&item_type)
+        {
+            self.single_use.insert(serial, card.time_to_destroy);
+        }
         self.card_inspections.remove(&serial);
         let mut effects = vec![Effect::Rpc {
             to: crate::firearms::To::All,
@@ -2058,7 +2242,8 @@ impl Inventories {
         if category == category::ARMOR {
             self.dirty_capacity.insert(conn);
         }
-        // Firearms, Micro-HIDs, Jailbirds and SCP-1509 stay in their serial-indexed registries while on the ground.
+        // Firearms, Micro-HIDs, Jailbirds, Marshmallows and SCP-1509 stay in their
+        // serial-indexed registries while on the ground.
         self.send(conn, players, world, server, now);
         Some(item_type)
     }
@@ -2110,9 +2295,11 @@ impl Inventories {
 
     pub(crate) fn destroy_item_state(&mut self, serial: u16) {
         self.card_inspections.remove(&serial);
+        self.single_use.remove(&serial);
         self.firearms.on_removed(serial);
         self.microhids.destroy_serial(serial);
         self.jailbirds.destroy_serial(serial);
+        self.marshmallows.destroy_serial(serial);
         self.scp1509s.destroy_serial(serial);
         self.radios.remove(&serial);
         self.candy_bags.remove(&serial);
@@ -2179,6 +2366,11 @@ impl Inventories {
             let effects = match item_type {
                 item::MICRO_HID => self.microhids.on_added(serial, reason),
                 item::JAILBIRD => self.jailbirds.on_added(serial, reason),
+                item::MARSHMALLOW => {
+                    self.marshmallows.on_added(serial, reason);
+                    self.pending_auto_select.push((conn, serial));
+                    Vec::new()
+                }
                 item::SCP1509 => self.scp1509s.on_added(serial, reason),
                 _ => Vec::new(),
             };
@@ -2348,6 +2540,10 @@ impl Inventories {
             match item_type {
                 item::MICRO_HID => self.microhids.on_command(serial, &data, now)?,
                 item::JAILBIRD => self.jailbirds.on_command(serial, &data, now)?,
+                item::MARSHMALLOW => {
+                    self.marshmallows.on_command(serial, &data, now)?;
+                    Vec::new()
+                }
                 item::SCP1509 => self.scp1509s.on_command(serial, &data, now)?,
                 _ => Vec::new(),
             }
@@ -2553,12 +2749,20 @@ impl Inventories {
         self.radio_sent.remove(&conn);
         self.armor_sent.remove(&conn);
         self.scp1344_wearers.remove(&conn);
+        self.scp268_wearers.remove(&conn);
         self.dirty_capacity.remove(&conn);
     }
 
     /// The door permissions the player holds: those of the keycard in hand
     /// (`DoorPermissionsPolicy.CheckPermissions` via `CurInstance`).
     pub fn held_permissions(&self, conn: ConnectionId) -> u16 {
+        self.held_permissions_for(conn, None)
+    }
+
+    /// `KeycardItem.GetPermissions` for the held card. `target_open` is the interacting
+    /// `DoorVariant.TargetState` (`Some(true)` means the player is closing an open door);
+    /// `None` covers requesters that are not doors, such as generators and locker chambers.
+    pub fn held_permissions_for(&self, conn: ConnectionId, target_open: Option<bool>) -> u16 {
         let Some(p) = self.players.get(&conn) else {
             return 0;
         };
@@ -2569,10 +2773,79 @@ impl Inventories {
         else {
             return 0;
         };
+        if t == item::MARSHMALLOW {
+            // `MarshmallowItem.GetPermissions`: only an evil marshmallow is an
+            // `IDoorPermissionProvider`, and it grants exactly `ScpOverride`.
+            return if self
+                .marshmallows
+                .get(serial)
+                .is_some_and(|instance| instance.evil)
+            {
+                crate::doors::permission::SCP_OVERRIDE
+            } else {
+                0
+            };
+        }
+        if let Some(card) = self.data.single_use_keycards.get(&t) {
+            // `SingleUseKeycardItem.GetPermissions`: a used card grants nothing, and with
+            // `_allowClosingDoors == false` it cannot close a door that is currently open.
+            if self.single_use.contains_key(&serial)
+                || (!card.allow_closing_doors && target_open == Some(true))
+            {
+                return 0;
+            }
+            return card.permissions;
+        }
         self.card_states
             .get(&serial)
             .map(|(p, _)| *p)
             .unwrap_or_else(|| self.data.keycard_permissions.get(&t).copied().unwrap_or(0))
+    }
+
+    /// `SingleUseKeycardItem.AlwaysUpdate`: count down a consumed pass and remove it when the
+    /// timer expires or when it leaves the owner's hands.
+    #[allow(clippy::too_many_arguments)]
+    pub fn expire_single_use_keycards(
+        &mut self,
+        dt: f32,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let mut remove = std::collections::HashSet::new();
+        for (&serial, remaining) in &mut self.single_use {
+            *remaining -= dt.max(0.0);
+            if *remaining <= 0.0 {
+                remove.insert(serial);
+            }
+        }
+        for &serial in self.single_use.keys() {
+            let owner = self
+                .players
+                .iter()
+                .find_map(|(&conn, p)| p.items.iter().any(|(s, _)| *s == serial).then_some(conn));
+            match owner {
+                None => {
+                    remove.insert(serial);
+                }
+                Some(conn) if self.players.get(&conn).is_some_and(|p| p.current != serial) => {
+                    remove.insert(serial);
+                }
+                Some(_) => {}
+            }
+        }
+        for serial in remove {
+            let owner = self
+                .players
+                .iter()
+                .find_map(|(&conn, p)| p.items.iter().any(|(s, _)| *s == serial).then_some(conn));
+            let Some(conn) = owner else {
+                self.single_use.remove(&serial);
+                continue;
+            };
+            self.consume(conn, serial, players, world, server, now);
+        }
     }
 
     /// `ServerGrantLoadout` on a role change: the inventory is reset, then the role's ammo and
@@ -2836,11 +3109,12 @@ impl Inventories {
     /// `CmdConfirmAcquisition(ushort[] itemSerials)`: the client created the item instances from
     /// `TargetRefreshItems` and asks the server to run each item's
     /// `IAcquisitionConfirmationTrigger.ServerConfirmAcqusition` once
-    /// (`AcquisitionAlreadyReceived` guards repeats). Of the ported items only three do anything:
-    /// `RadioItem` sends its `RadioStatusMessage`, `Scp330Bag` refreshes the bag contents, and
-    /// `Firearm` resends its attachment code (`AttachmentCodeSync.ServerResendAttachmentCode`);
-    /// the other autosync items' confirmation is a no-op. A serial the sender does not own is
-    /// skipped, like `UserInventory.Items.TryGetValue` failing. A malformed payload disconnects.
+    /// (`AcquisitionAlreadyReceived` guards repeats). Of the ported items four do anything:
+    /// `RadioItem` sends its `RadioStatusMessage`, `Scp330Bag` refreshes the bag contents,
+    /// `Firearm` resends its attachment code (`AttachmentCodeSync.ServerResendAttachmentCode`),
+    /// and an evil Marshmallow re-sends its evil RPC. The other autosync items' confirmation is
+    /// a no-op. A serial the sender does not own is skipped, like
+    /// `UserInventory.Items.TryGetValue` failing. A malformed payload disconnects.
     pub fn confirm_acquisition(
         &mut self,
         conn: ConnectionId,
@@ -2892,6 +3166,27 @@ impl Inventories {
                             self.send_candies(conn, serial, server, now);
                         }
                         _ => self.consume(conn, serial, players, world, server, now),
+                    }
+                }
+                item::MARSHMALLOW => {
+                    // MarshmallowItem.ServerConfirmAcqusition: evil is a client-only flag, so
+                    // a late instance of an evil marshmallow is told about it here.
+                    if self
+                        .marshmallows
+                        .get(serial)
+                        .is_some_and(|instance| instance.evil)
+                    {
+                        self.push_effects(
+                            conn,
+                            serial,
+                            item_type,
+                            vec![Effect::SerialRpc {
+                                serial,
+                                item_type,
+                                to: crate::firearms::To::All,
+                                payload: vec![crate::marshmallow::msg::EVIL],
+                            }],
+                        );
                     }
                 }
                 _ if self.firearms.is_firearm(item_type) => {

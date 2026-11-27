@@ -267,6 +267,7 @@ impl Template {
         serial: u16,
         s: &mut State,
         op: Op,
+        speed: f32,
         bank: &mut dyn AmmoBank,
         out: &mut Vec<Effect>,
     ) {
@@ -298,6 +299,15 @@ impl Template {
                 out.push(self.action_sync(s));
             }
             Op::Stop | Op::Equip => {}
+            // `AudioModule.PlayQuiet`/`PlayNormal` fired from the clip: the players near
+            // the owner hear it, pitched by the state's speed multiplier.
+            Op::Audio { path_id, quiet } => {
+                if let Some(audio) = &self.audio
+                    && let Some(effect) = audio.event_clip(path_id, quiet, speed)
+                {
+                    out.push(effect);
+                }
+            }
             // Revolver/shotgun-only events never appear in an automatic firearm's clips.
             _ => {}
         }
@@ -378,7 +388,16 @@ impl State {
                 out.push(tmpl.magazine_sync(serial, &s));
             }
             AddReason::StartingItem => {
-                tmpl.run(table, code, serial, &mut s, Op::InsertMagazine, bank, out);
+                tmpl.run(
+                    table,
+                    code,
+                    serial,
+                    &mut s,
+                    Op::InsertMagazine,
+                    1.0,
+                    bank,
+                    out,
+                );
             }
             AddReason::Scp914 => out.push(tmpl.magazine_sync(serial, &s)),
         }
@@ -737,6 +756,7 @@ impl State {
                 }
                 job.next += 1;
                 let kind = job.kind;
+                let speed = job.speed;
                 if op == Op::Stop {
                     self.finish(tmpl, table, code, serial, bank, now, out);
                     if kind != JobKind::Pickup {
@@ -744,7 +764,7 @@ impl State {
                     }
                     return;
                 }
-                tmpl.run(table, code, serial, self, op, bank, out);
+                tmpl.run(table, code, serial, self, op, speed, bank, out);
                 continue;
             }
             if elapsed >= job.sequence.length {

@@ -38,7 +38,7 @@ pub use crate::pickups::PHYSICS_RPC;
 
 const TIMING_TOLERANCE: f64 = 0.8;
 pub(crate) const PHYSICS_STEP: f64 = 0.02;
-const GRAVITY: Vec3 = [0.0, -9.81, 0.0];
+pub(crate) const GRAVITY: Vec3 = [0.0, -9.81, 0.0];
 const CONTACT_MARGIN: f32 = 0.003;
 
 #[derive(Clone, Copy)]
@@ -716,6 +716,43 @@ impl Grenades {
                     simulation_scale,
                 )
             };
+            if let Blast::Scp018(cfg) = &config.blast
+                && let Some(state) = p.scp018.as_mut()
+            {
+                // `SetupModule` creates `Scp018Physics`, whose constructor precomputes the first
+                // bounce and whose server update keeps sending the following ones.
+                if state.prediction.is_none()
+                    && let Some(activation) = state.activation.take()
+                    && let Some(physics) = physics.as_deref()
+                {
+                    state.prediction = Some(scp018::Prediction::new(
+                        cfg,
+                        config.raw.projectile.radius,
+                        activation,
+                        now,
+                        waypoints,
+                        physics,
+                        flight_mask,
+                    ));
+                }
+                if let Some(prediction) = state.prediction.as_mut()
+                    && let Some(physics) = physics.as_deref()
+                {
+                    prediction.advance(
+                        cfg,
+                        config.raw.projectile.radius,
+                        physics,
+                        flight_mask,
+                        waypoints,
+                        world,
+                        server,
+                        p.net_id,
+                        config.component,
+                        now,
+                    );
+                }
+            }
+            let custom_physics = p.scp018.as_ref().is_some_and(|s| s.prediction.is_some());
             if let (Blast::Scp2176(cfg), Some(st)) = (&config.blast, &mut p.scp2176) {
                 scp2176::sync_after_step(
                     cfg,
@@ -809,6 +846,13 @@ impl Grenades {
                         delivery.snapshot_only,
                         now,
                     );
+                }
+            } else if custom_physics {
+                // The overridden RPC carries `Scp018Physics.BounceData`, not the rigidbody
+                // snapshot the base `ItemPickupBase` RPC expects.
+                if let Some(object) = world.get_mut(p.net_id) {
+                    object.position = p.position;
+                    object.rotation = p.rotation;
                 }
             } else if now >= p.next_sync {
                 p.next_sync = now + PHYSICS_SYNC_INTERVAL;

@@ -49,6 +49,27 @@ const SHOT_TICKET_TIMEOUT: f64 = 0.07;
 /// `DisruptorModeSelector.SwitchCooldown`.
 const MODE_SWITCH_COOLDOWN: f64 = 0.4;
 
+/// `DisruptorAudioModule.FiringModeAudio`: the four clips registered in `Cache` order
+/// (action normal/last, then firing normal/last).
+#[derive(Clone, Copy, Debug, Default)]
+struct FiringModeAudio {
+    action_normal: u8,
+    action_last: u8,
+    firing_normal: u8,
+    firing_last: u8,
+}
+
+impl FiringModeAudio {
+    /// `FiringModeAudio.Play`: `(firing clip, action clip)` for the current charge.
+    fn clip_indices(self, last: bool) -> (u8, u8) {
+        if last {
+            (self.firing_last, self.action_last)
+        } else {
+            (self.firing_normal, self.action_normal)
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Template {
     pub action: u8,
@@ -79,6 +100,8 @@ pub struct Template {
     break_rapid_destroy: f32,
     reload_finish: f32,
     audio: Option<AudioTemplate>,
+    single_audio: FiringModeAudio,
+    rapid_audio: FiringModeAudio,
 }
 
 impl Template {
@@ -139,7 +162,52 @@ impl Template {
             }
             None
         };
-        let audio = AudioTemplate::parse(raw, &[], Vec::new());
+        let mut audio = AudioTemplate::parse(raw, &[], Vec::new());
+        // `DisruptorAudioModule.OnInit`: base registers `_eventClips`, then this module
+        // registers the single-shot and rapid-fire clips in `AllClips` order.
+        let (single_audio, rapid_audio) = if let Some(registry) = audio.as_mut() {
+            let index = raw.subcomponent_index(".DisruptorAudioModule")?;
+            let clips = &raw.subcomponents[index].fields;
+            let registered = registry.register_late(&[
+                &clips["_singleShotAudio"]["ClipActionNormal"],
+                &clips["_singleShotAudio"]["ClipActionLast"],
+                &clips["_singleShotAudio"]["ClipFiringNormal"],
+                &clips["_singleShotAudio"]["ClipFiringLast"],
+                &clips["_rapidFireAudio"]["ClipActionNormal"],
+                &clips["_rapidFireAudio"]["ClipActionLast"],
+                &clips["_rapidFireAudio"]["ClipFiringNormal"],
+                &clips["_rapidFireAudio"]["ClipFiringLast"],
+            ])?;
+            let [
+                single_action_normal,
+                single_action_last,
+                single_firing_normal,
+                single_firing_last,
+                rapid_action_normal,
+                rapid_action_last,
+                rapid_firing_normal,
+                rapid_firing_last,
+            ] = registered.as_slice()
+            else {
+                return None;
+            };
+            (
+                FiringModeAudio {
+                    action_normal: *single_action_normal,
+                    action_last: *single_action_last,
+                    firing_normal: *single_firing_normal,
+                    firing_last: *single_firing_last,
+                },
+                FiringModeAudio {
+                    action_normal: *rapid_action_normal,
+                    action_last: *rapid_action_last,
+                    firing_normal: *rapid_firing_normal,
+                    firing_last: *rapid_firing_last,
+                },
+            )
+        } else {
+            (FiringModeAudio::default(), FiringModeAudio::default())
+        };
         Some(Self {
             action: action as u8,
             reloader: action as u8,
@@ -167,6 +235,8 @@ impl Template {
             break_rapid_destroy: event_time("ServerDestroyItem", "break_rapid")?,
             reload_finish: event_time("FinishReloading", "reload")?,
             audio,
+            single_audio,
+            rapid_audio,
         })
     }
 
@@ -266,10 +336,14 @@ impl State {
         self.firing != firing_state::NONE || self.reload_required
     }
 
-    /// `ParticleDisruptor.AllowHolster`: firing blocks holstering unless it is the break
-    /// clip (DeleteOnDrop); a spent weapon can always be dropped (it is destroyed).
+    /// `ParticleDisruptor.AllowHolster`: while firing it returns `DeleteOnDrop`, which is
+    /// false for every firing clip; when not firing that same flag is `AmmoStored == 0`.
     pub fn allow_holster(&self, _tmpl: &Template) -> bool {
-        self.firing == firing_state::NONE || self.breaking || self.magazine_ammo() == 0
+        if self.firing != firing_state::NONE {
+            false
+        } else {
+            self.magazine_ammo() > 0
+        }
     }
 
     /// `ParticleDisruptor.ServerDropItem`: DeleteOnDrop destroys the item instead.
@@ -484,9 +558,12 @@ impl State {
         // `DisruptorAudioModule.PlayDisruptorShot`: the firing clip on the Weapons channel
         // and the action clip on NoDucking at 15 m.
         if let Some(audio) = &tmpl.audio {
-            let base = if single { 0 } else { 4 };
-            let firing = base + if last { 3 } else { 2 };
-            let action = base + if last { 1 } else { 0 };
+            let mode = if single {
+                tmpl.single_audio
+            } else {
+                tmpl.rapid_audio
+            };
+            let (firing, action) = mode.clip_indices(last);
             out.push(audio.gunshot(
                 firing,
                 table.value(

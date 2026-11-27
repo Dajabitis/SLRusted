@@ -37,6 +37,7 @@ pub mod item_type {
     pub const GRENADE_FLASH: i32 = crate::inventory::item::GRENADE_FLASH;
     pub const ADRENALINE: i32 = crate::inventory::item::ADRENALINE;
     pub const COIN: i32 = crate::inventory::item::COIN;
+    pub const RADIO: i32 = crate::inventory::item::RADIO;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -412,6 +413,10 @@ pub enum SpecialAction {
     SetJailbird {
         coarse: bool,
     },
+    /// `RadioItem.ServerOnUpgraded` / `RadioPickup.ServerOnUpgraded` (`_fireUpgradeTrigger`):
+    /// restore the battery to 100%, keeping enabled, range and loudspeaker mode. The serial is
+    /// kept, so inventory radios emit a status diff and ground radios move in place.
+    RechargeRadio,
     ShatterProjectile,
     SetScp244Destroyed,
     SetScp244PickedUp,
@@ -546,10 +551,10 @@ impl Recipes {
             let processor = match script.rsplit('.').next().unwrap_or(script) {
                 "StandardItemProcessor" | "UsableItemProcessor" => Processor::Standard {
                     outputs: read_standard(&fields)?,
-                    fire_upgrade_trigger: fields
-                        .get("_fireUpgradeTrigger")
-                        .and_then(serde_json::Value::as_bool)
-                        .unwrap_or(false),
+                    // Unity serializes bools as 0/1 integers (`as_bool` is false for a number).
+                    fire_upgrade_trigger: fields.get("_fireUpgradeTrigger").is_some_and(|v| {
+                        v.as_bool().unwrap_or(false) || v.as_i64().is_some_and(|n| n != 0)
+                    }),
                 },
                 "FirearmItemProcessor" => Processor::Firearm(read_firearm(&fields)?),
                 "AmmoItemProcessor" => Processor::Ammo {
@@ -646,6 +651,19 @@ impl Recipes {
                 SpecialAction::SetJailbird {
                     coarse: setting == knob::COARSE,
                 }
+            }
+            // The radio's standard processor keeps the same item on OneToOne and Fine. Its
+            // upgrade trigger only refills the battery; Rough/Coarse destroy it and VeryFine
+            // replaces it, so no trigger fires there.
+            Processor::Standard {
+                fire_upgrade_trigger: true,
+                ..
+            } if item_type == item_type::RADIO
+                && self
+                    .upgrade(item_type, setting, random)
+                    .is_some_and(|r| r.preserve_source) =>
+            {
+                SpecialAction::RechargeRadio
             }
             Processor::Custom { source, .. } => SpecialAction::Unsupported(source.clone()),
             _ => SpecialAction::Items(self.upgrade(item_type, setting, random)?.item_types),
@@ -849,6 +867,44 @@ mod tests {
         assert_eq!(c.update(3.0), vec![Event::OpenDoors]);
         assert_eq!(c.update(2.0), vec![Event::CycleFinished]);
     }
+    #[test]
+    fn standard_processor_reads_unity_integer_upgrade_trigger() {
+        let value = serde_json::json!({
+            "items": [{
+                "item_type": crate::inventory::item::RADIO,
+                "scp914": {
+                    "script": "StandardItemProcessor",
+                    "fields": {
+                        "_roughOutputs": [-1],
+                        "_coarseOutputs": [-1],
+                        "_oneToOneOutputs": [crate::inventory::item::RADIO],
+                        "_fineOutputs": [crate::inventory::item::RADIO],
+                        "_veryFineOutputs": [crate::inventory::item::FLASHLIGHT],
+                        "_fireUpgradeTrigger": 1
+                    }
+                }
+            }]
+        });
+        let recipes = Recipes::from_items_value(&value).unwrap();
+        assert!(matches!(
+            recipes.processor(crate::inventory::item::RADIO),
+            Some(Processor::Standard {
+                fire_upgrade_trigger: true,
+                ..
+            })
+        ));
+        for setting in [knob::ONE_TO_ONE, knob::FINE] {
+            assert_eq!(
+                recipes.action(crate::inventory::item::RADIO, setting, 0.0),
+                Some(SpecialAction::RechargeRadio)
+            );
+        }
+        assert_eq!(
+            recipes.action(crate::inventory::item::RADIO, knob::COARSE, 0.0),
+            Some(SpecialAction::Items(vec![item_type::NONE]))
+        );
+    }
+
     #[test]
     fn processor_missing_is_explicit_and_standard_uses_extracted_choices() {
         let mut recipes = Recipes::default();

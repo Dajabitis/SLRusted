@@ -294,7 +294,11 @@ impl Session {
             let vitality = self
                 .effects
                 .active(conn, Effect::Vitality, self.simulation_now);
-            let exposure = if vitality {
+            // `Hypothermia.Update`: `if (!Vitality.CheckPlayer(Hub) &&
+            // !SpawnProtected.CheckPlayer(Hub)) UpdateExposure();`. Both effects keep the
+            // current exposure at zero, so every sub-effect resets as well.
+            let immune = vitality || self.spawn_protected(conn);
+            let exposure = if immune {
                 0.0
             } else {
                 self.searches
@@ -334,13 +338,13 @@ impl Session {
                 shield.is_none() || health.hume_shield <= 0.0
             });
             let damage = settings.step(&mut cold.exposure, exposure, rainbow, can_damage, dt);
-            cold.speed = if vitality {
+            cold.speed = if immune {
                 1.0
             } else {
                 settings.movement_multiplier(&cold.exposure, rainbow)
             };
             cold.search = settings.search_modifiers(&cold.exposure, rainbow);
-            cold.weapon_modifiers = if vitality {
+            cold.weapon_modifiers = if immune {
                 ColdWeaponModifiers::default()
             } else {
                 settings.weapon_modifiers(&cold.exposure, rainbow)

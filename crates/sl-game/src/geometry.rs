@@ -98,6 +98,12 @@ pub fn yaw_of(rotation: [f32; 4]) -> f32 {
     if yaw < 0.0 { yaw + 360.0 } else { yaw }
 }
 
+/// `Quaternion.eulerAngles.x`: the pitch of the rotated forward axis, positive up.
+pub fn pitch_of(rotation: [f32; 4]) -> f32 {
+    let forward = rotate(rotation, [0.0, 0.0, 1.0]);
+    forward[1].asin().to_degrees()
+}
+
 /// `a * b`.
 pub fn multiply(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     let [ax, ay, az, aw] = a;

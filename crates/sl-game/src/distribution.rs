@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use sl_mapgen::pickups::{Deferral, LockerRef, PickupSource, SpawnedPickup};
 use sl_mapgen::{Facility, MapGenData, SpawnedStructure};
 use sl_net::MirrorServer;
-use sl_net::world::World;
+use sl_net::world::{HOST_CONNECTION, World};
 use sl_proto::{Schema, Templates};
 
 use crate::map::set_structure_pose;
@@ -320,6 +320,21 @@ impl Distribution {
             match session.place_pickup(&p, world, server, now) {
                 Ok(id) => {
                     session.lockers_mut().add_content(reference, chamber, id);
+                    // `MicroHIDPedestal.ServerFillChambers`: the client must know this serial
+                    // before the pickup is taken so its first equip plays the pickup sound.
+                    if p.item_type == crate::inventory::item::MICRO_HID
+                        && session.lockers().is_micro_hid_pedestal(reference)
+                        && let Some(serial) = session.searches.pickup_serial(id)
+                    {
+                        let inv = session.inventories_mut().expect("inventories are set");
+                        let effects = inv.microhids.register_pickup_serial(serial);
+                        inv.push_effects(
+                            HOST_CONNECTION,
+                            serial,
+                            crate::inventory::item::MICRO_HID,
+                            effects,
+                        );
+                    }
                     count += 1;
                 }
                 Err(e) => self.warnings.push(e),

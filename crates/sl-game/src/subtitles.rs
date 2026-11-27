@@ -25,6 +25,8 @@ pub mod ty {
     pub const ALPHA_WARHEAD_ENGAGE: u8 = 24;
     pub const ALPHA_WARHEAD_CANCELLED: u8 = 25;
     pub const ALPHA_WARHEAD_RESUMED: u8 = 26;
+    pub const TERMINATED_BY_MARSHMALLOW_MAN: u8 = 27;
+    pub const SCP: u8 = 11;
 }
 
 /// `SubtitleMessageExtensions.WriteSubtitleMessage`: a `SubtitlePart` is the optional string

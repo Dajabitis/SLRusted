@@ -179,6 +179,13 @@ impl Waypoints {
         }
     }
 
+    /// `WaypointBase.TryGetWaypoint`: whether the id resolves to a static, movable or toy anchor.
+    pub fn has(&self, id: u8) -> bool {
+        self.list.iter().any(|(i, _)| *i == id)
+            || self.movable.iter().any(|m| m.id == id)
+            || self.toy.iter().any(|t| t.id == id)
+    }
+
     /// `WaypointBase.FindFreeId`: the first id in 1..=254 no waypoint holds. `AssignSelfToList`
     /// limits the table to 254 waypoints, so one is always free.
     pub fn claim_id(&self) -> Option<u8> {
