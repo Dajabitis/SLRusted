@@ -1,6 +1,6 @@
 [package]
 name = "oracle-normalize"
-description = "Normalizes oracle dumps so differential comparisons ignore nondeterministic fields."
+description = "Compares local oracle captures without silently discarding fields."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

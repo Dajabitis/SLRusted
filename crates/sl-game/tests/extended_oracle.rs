@@ -1,8 +1,8 @@
 //! Extended oracle differential tests: role spawnpoints, rooms, doors and physics raycasts
 //! against the official server's extended.json (SLORACLE_EXTENDED=1). Skipped when absent.
 //!
-//! Comparisons go through oracle-normalize so runtime net ids and float noise never drive a
-//! mismatch; a physics difference is only reported when the query conditions match.
+//! Room names and raycasts are compared directly with the tolerances stated below; this test
+//! does not call oracle-normalize. It needs matching locally captured query conditions.
 
 use std::path::Path;
 

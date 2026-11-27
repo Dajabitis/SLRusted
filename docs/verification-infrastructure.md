@@ -38,6 +38,38 @@ corrected heuristics. Generate both baseline and current coverage locally with 0
 using `check --baseline`; keep both files private. The diff includes changed evidence flags
 and test references even when the legacy status is unchanged.
 
+## Oracle comparisons
+
+The existing `oracle-plugin` can capture Facility seed, rooms, doors, network identities,
+pickups and initial component serialization. `SLORACLE_EXTENDED=1` additionally captures
+spawnpoints, role stats and raycasts. Existing data-dependent Rust tests compare generated
+maps, network-object spawns and selected extended data; their own matching and tolerance
+rules apply. Missing captures are skipped. Runtime door/lift behavior, inventory, health,
+respawn and event sequences do not yet have a complete reference suite; do not infer them
+from a generic JSON comparison.
+
+Run the plugin only on an isolated official dedicated server installed by the owner, with
+`SLORACLE_OUT` set to a private local directory. Keep its dumps and any Rust snapshots under
+`data/` or `target/`, never in Git. For already available, semantically comparable captures:
+
+```powershell
+cargo run -p oracle-normalize -- diff target/private/oracle.json target/private/rust.json --json target/private/diff.json
+# If the capture contract justifies these exclusions, opt in explicitly:
+cargo run -p oracle-normalize -- diff target/private/oracle.json target/private/rust.json --ignore-path /metadata/timestamp --float-tolerance 0.001 --json target/private/diff.json
+cargo test -p oracle-normalize
+```
+
+The comparator checks every field, integer and array position by default. Only explicitly
+named JSON Pointer paths are ignored; an unknown path is rejected. An optional absolute
+tolerance applies only when both numbers are floats. It does not automatically remap runtime
+IDs, match reordered objects, export SLRusted state, verify game version/seed compatibility,
+or prove that two dumps describe the same test conditions. A diff is evidence to investigate,
+not by itself proof of a game bug. The JSON report records comparison options and paths, not
+values; paths can themselves contain sensitive dictionary keys, so reports remain private.
+The `normalize` command prints its input to stdout and must also be treated as sensitive.
+The local Facility oracle paths were unavailable in this worktree during this verification;
+no new official-server differential result is claimed.
+
 ## Existing tools and open work
 
 - `sl-bot`: offline protocol client, scenario runner and bounded load driver. See
@@ -49,8 +81,8 @@ and test references even when the legacy status is unchanged.
   On 2026-11-27 the local offline run passed the join, 10-client, late-join/reconnect,
   three-restart, door/damage/death and pickup/drop scenarios. Reports are local under
   `target/verification/bot/`; these runs do not validate the official client.
-- `oracle-plugin` and `oracle-normalize`: locally generated references and normalization;
-  coverage depends on which reference captures are actually available.
+- `oracle-plugin` and `oracle-normalize`: locally generated references and strict structural
+  comparisons; coverage depends on which reference captures are actually available.
 - `fuzz`: reproducible stable-Rust property tests; see [fuzz-results.md](fuzz-results.md).
 - `protocol-replay`: offline decoder/server replay; see [protocol-replay.md](protocol-replay.md).
 - `version-diff`: comparisons of local extracted versions; see

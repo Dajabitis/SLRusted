@@ -14,7 +14,7 @@ is the entry point; the per-tool guides are:
 | sl-bot | `tools/sl-bot` | Protocol-level test client + TOML scenario runner + bounded load driver |
 | protocol-replay | `tools/protocol-replay` | Replay recorded/synthetic messages, classify exact/semantic/nondeterministic/violation |
 | oracle-plugin (extended) | `tools/oracle-plugin` | `SLORACLE_EXTENDED=1` captures spawnpoints, rooms, doors, raycasts, role stats |
-| oracle-normalize | `tools/oracle-normalize` | Normalize oracle dumps so comparisons ignore nondeterministic fields |
+| oracle-normalize | `tools/oracle-normalize` | Strict local JSON comparison with explicit field exclusions and float tolerance |
 | fuzz | `fuzz` | Property-based decoder fuzzing + offline corpus (proptest; cargo-fuzz when nightly exists) |
 
 ## Legal and safety boundaries
