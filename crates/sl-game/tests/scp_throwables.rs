@@ -2,9 +2,11 @@
 
 use std::{path::Path, sync::Arc};
 
-use mirror_proto::{NetworkReader, NetworkWriter, message_id, unbatch, unpack};
+use mirror_proto::{
+    Message, NetworkReader, NetworkWriter, function_hash, message_id, unbatch, unpack,
+};
 use sl_game::{
-    grenades,
+    grenades::{self, scp018},
     inventory::{Inventories, ItemData, item},
     player::{PlayerConfig, PlayerFactory},
     players::Players,
@@ -213,6 +215,19 @@ impl Rig {
         NetworkReader::new(bytes).read_f64().ok()
     }
 
+    fn rpcs(&mut self, now: f64) -> Vec<mirror_proto::RemoteCall> {
+        self.server.broadcast(now, |_| Vec::new());
+        let mut calls = Vec::new();
+        while let Some(tx) = self.server.poll_transmit() {
+            for message in unbatch(&tx.data).unwrap().1 {
+                if let Ok(Some(Message::Rpc(call))) = Message::decode(message) {
+                    calls.push(call);
+                }
+            }
+        }
+        calls
+    }
+
     fn explosion_types(&mut self, now: f64) -> Vec<u8> {
         self.server.broadcast(now, |_| Vec::new());
         let mut types = Vec::new();
@@ -266,6 +281,64 @@ fn scp018_activates_on_a_hard_bounce_and_detonates_after_its_fuse() {
         rig.explosion_types(target + 0.1)
             .contains(&(item::GRENADE_HE as u8)),
         "`ExplosionUtils.ServerSpawnEffect` uses the HE item id"
+    );
+}
+
+#[test]
+fn scp018_sends_the_bounce_sound_and_the_predicted_physics_rpcs() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let serial = rig.give_and_select(item::SCP018, 0.1);
+    rig.throw(serial, 0, 0.2);
+    rig.throw(serial, 1, 1.0);
+    let id = rig
+        .projectile("Scp018Projectile")
+        .expect("the superball was spawned");
+
+    let bounce_hash = function_hash(scp018::RPC_BOUNCE);
+    let physics_hash = function_hash(scp018::RPC_PHYSICS);
+    let base_hash = function_hash(grenades::PHYSICS_RPC);
+    let mut heard_bounce = false;
+    let mut predicted = false;
+    let mut base_after_custom = false;
+    for step in 1..=360 {
+        let now = 1.0 + step as f64 * 0.25;
+        rig.update(now);
+        for call in rig.rpcs(now) {
+            if call.net_id != id {
+                continue;
+            }
+            match call.function_hash {
+                hash if hash == bounce_hash => {
+                    assert_eq!(call.payload.len(), 4, "RpcPlayBounce(float)");
+                    heard_bounce = true;
+                }
+                hash if hash == physics_hash => {
+                    let mut reader = NetworkReader::new(&call.payload);
+                    assert_eq!(reader.read_u32().unwrap(), 20, "RpcSize = 19 + size prefix");
+                    assert_eq!(reader.remaining(), 19);
+                    predicted = true;
+                }
+                hash if hash == base_hash && predicted => base_after_custom = true,
+                _ => {}
+            }
+        }
+        if predicted && heard_bounce {
+            break;
+        }
+    }
+    assert!(
+        heard_bounce,
+        "the pre-activation collision plays a bounce sound"
+    );
+    assert!(
+        predicted,
+        "the custom module sends Scp018Physics bounce data"
+    );
+    assert!(
+        !base_after_custom,
+        "PickupStandardPhysics RPCs stop once SetupModule replaces the module"
     );
 }
 

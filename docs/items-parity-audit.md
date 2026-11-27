@@ -48,7 +48,7 @@ acceptance: every client-visible behaviour still needs a graphical client pass, 
 | 28 | `Ammo762x39mm` | 7.62 ammo | IMPLEMENTED | tests/ammo_armor.rs, tests/ammo_drops.rs | Drop splits at 60; half-stack minimum 15. | CLIENT_QA_REQUIRED |
 | 29 | `Ammo9x19mm` | 9 mm ammo | IMPLEMENTED | tests/ammo_armor.rs, tests/ammo_drops.rs, tests/reserve_ammo.rs | Drop splits at 75; half-stack minimum 7; each pickup gets a generated serial (`PickupSyncInfo` replaces the constructor's 0). | CLIENT_QA_REQUIRED |
 | 30 | `GunCOM18` | COM-18 | IMPLEMENTED | tests/firearms.rs, tests/reflex_sight.rs |  | CLIENT_QA_REQUIRED |
-| 31 | `Scp018` | SCP-018 | IMPLEMENTED | tests/scp_throwables.rs, special_items.rs |  | CLIENT_QA_REQUIRED |
+| 31 | `Scp018` | SCP-018 | IMPLEMENTED | grenades/scp018.rs, session/scp_throwables.rs, tests/scp_throwables.rs | `ProcessCollision` sends `RpcPlayBounce` (57336, 4-byte speed squared) before the activation check. After activation the overridden `SendPhysicsModuleRpc` (25953) carries 19-byte `Scp018Physics.BounceData` and replaces the standard pickup physics RPC. Exact prediction around colliders is still client QA. | CLIENT_QA_REQUIRED |
 | 32 | `Scp268` | SCP-268 | IMPLEMENTED | tests/scp268.rs | `IsWorn` sets `WearableElements.Scp268Hat` (bit 1) in the `WearableSyncMessage` flags for the duration of the invisibility; the hat has no wearable syncvars of its own. | CLIENT_QA_REQUIRED |
 | 33 | `Adrenaline` | Adrenaline | IMPLEMENTED | tests/medicines.rs | `Adrenaline.OnEffectsActivated` disables `AmnesiaVision` after `UseMedicalItem`. | CLIENT_QA_REQUIRED |
 | 34 | `Painkillers` | Painkillers | IMPLEMENTED | tests/medicines.rs |  | CLIENT_QA_REQUIRED |

@@ -282,9 +282,10 @@ HE and flashbangs use the server-timed pin, weak/full throw and cancel protocol.
 Rapier world handles their contacts, bounce and rotation, with CCD enabled for fast throws.
 The server replicates the projectile pose and fuse. HE damage checks cover, breaks windows,
 damages doors and applies impulses to exposed rigid bodies in the extracted detection mask.
-Older collider exports keep the legacy grenade flight path. SCP-018's client physics-module
-switch remains open. Per-item PhysX trajectories and pickup/throw behavior in the graphical
-client still need acceptance testing.
+Older collider exports keep the legacy grenade flight path. SCP-018 plays the pre-activation
+bounce RPC and switches the client to its `Scp018Physics` module with the 14.2.9 prediction
+RPC format; the exact predicted trajectory and pickup/throw behavior in the graphical client
+still need acceptance testing.
 Supported firearms keep one state by serial on the ground and in inventories: attachment code,
 magazine, chambered rounds and action flags. Pickup does not refill or recreate the weapon;
 late joiners receive the same state for ground and owned firearms. Map firearms start with a
