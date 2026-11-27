@@ -16,6 +16,7 @@ use sl_game::waypoints::{RelativePosition, Waypoints};
 use sl_mapgen::Facility;
 use sl_net::world::World;
 use sl_net::{MirrorServer, ServerConfig};
+use sl_physics::{Layers, PhysicsWorld, Shape, math::Affine};
 
 fn received(server: &mut MirrorServer, now: f64) -> Vec<(sl_net::ConnectionId, Vec<u8>)> {
     server.broadcast(now, |_| vec![]);
@@ -91,6 +92,52 @@ fn microhid_beam_uses_backtracked_camera_and_all_victims() {
     let mut players = Players::new(factory, "salt".into());
     let mut world = World::new();
     let mut server = MirrorServer::new(ServerConfig::default());
+    // A breakable window behind the victim, within the primary beam's 6 m range. The C#
+    // `HitregUtils.DetectionMask` includes `Glass`, so a non-player destructible on the beam
+    // must take the frame damage too.
+    let window_template = templates
+        .nested
+        .values()
+        .find(|t| t.behaviour_index("BreakableWindow").is_some())
+        .unwrap()
+        .clone();
+    let window_id = world.spawn(
+        &mut server,
+        sl_game::objects::instantiate(&window_template),
+        None,
+        0.1,
+    );
+    session.register_facility_object(
+        window_id,
+        &window_template,
+        [0.0, height, 4.5],
+        [0.0, 0.0, 0.0, 1.0],
+        None,
+        &mut world,
+    );
+    let glass_layer = 1;
+    session.set_physics(
+        PhysicsWorld::new(
+            Layers {
+                names: vec!["Default".into(), "Glass".into(), "Door".into()],
+                collision_matrix: vec![7, 7, 7],
+            },
+            vec![],
+            vec![(
+                Shape::Box,
+                Affine([
+                    [1.0, 0.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0, height],
+                    [0.0, 0.0, 0.1, 4.5],
+                ]),
+                glass_layer,
+                false,
+                window_id,
+                0,
+            )],
+        ),
+        &world,
+    );
     players.spawn_host(&mut world, &mut server, 0.0).unwrap();
     for conn in [1, 2, 3] {
         server.on_connected(conn, 0.0);
@@ -213,8 +260,10 @@ fn microhid_beam_uses_backtracked_camera_and_all_victims() {
         now + 0.05
     ));
     let before = session.health(2).unwrap().health;
+    // The winding-up phase ends on the first frame here; the next two 0.05 s frames deal 40
+    // damage, enough to break the window (30 HP) and wound the victim without killing them.
     let mut after = before;
-    for frame in 1..=4 {
+    for frame in 1..=3 {
         step(
             &mut session,
             &players,
@@ -223,13 +272,22 @@ fn microhid_beam_uses_backtracked_camera_and_all_victims() {
             now + 0.05 * f64::from(frame),
         );
         after = session.health(2).unwrap().health;
-        if after < before {
-            break;
-        }
     }
     assert!(
         after < before,
         "the beam must use the claimed camera and victim pose ({before} -> {after})"
+    );
+    let component = window_template.behaviour_index("BreakableWindow").unwrap();
+    let is_broken = window_template.behaviours[component]
+        .sync_var_index("IsBroken")
+        .unwrap();
+    assert_eq!(
+        world.get(window_id).unwrap().components[component]
+            .state()
+            .sync_vars
+            .get(is_broken),
+        &[1],
+        "the primary beam must damage non-player destructibles on its path"
     );
     let messages = received(&mut server, 5.4);
     assert!(

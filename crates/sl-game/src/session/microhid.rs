@@ -209,6 +209,53 @@ impl Session {
             }
             return logs;
         }
+        // `HitregUtils.Raycast`: `DetectionMask` is Hitbox, Glass and Door. Windows are the
+        // `IDestructible` on that mask; doors are handled separately by
+        // `HandlePotentialDoor`, and hitboxes by the player loop below.
+        let destructibles: Vec<u32> = if let Some(p) = &self.physics {
+            let detection = p.layers.mask(&["Glass"]);
+            let attack = p.layers.mask(&["Default", "Door", "Glass"]);
+            p.sphere_cast_all(
+                cam.position,
+                params.thickness,
+                forward,
+                params.firing_range,
+                detection,
+            )
+            .into_iter()
+            .filter_map(|h| {
+                if h.group == 0 || !self.windows.handles(h.group) {
+                    return None;
+                }
+                let center = self.windows.windows.get(&h.group)?.position;
+                let delta = sub(center, cam.position);
+                let distance = crate::geometry::length(delta);
+                let blocked = distance > f32::EPSILON
+                    && p.raycast(
+                        cam.position,
+                        crate::geometry::normalized(delta),
+                        distance,
+                        attack,
+                    )
+                    .is_some_and(|blocker| blocker.group != h.group);
+                (!blocked).then_some(h.group)
+            })
+            .collect()
+        } else {
+            Vec::new()
+        };
+        for net_id in destructibles {
+            // `ServerDealDamage` uses the same frame damage for every detected destructible.
+            self.windows.apply_damage_by(
+                net_id,
+                damage,
+                false,
+                Some(owner),
+                &self.schema,
+                world,
+                self.physics.as_mut(),
+            );
+        }
         // The beam: a sphere cast along the camera; the nearest player hit takes the damage.
         let walls = self
             .physics
