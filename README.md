@@ -68,13 +68,18 @@ SL="D:/SteamLibrary/steamapps/common/SCP Secret Laboratory Dedicated Server"
 dotnet run -c Release --project tools/schema-extract -- "$SL/SCPSL_Data/Managed" data/schema/schema.json
 
 # world data
-python -m venv tools/asset-extract/.venv
-tools/asset-extract/.venv/Scripts/python -m pip install UnityPy TypeTreeGeneratorAPI
+python -I -m venv tools/asset-extract/.venv
+tools/asset-extract/.venv/Scripts/python -I -m pip install UnityPy TypeTreeGeneratorAPI
 tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/SCPSL_Data" data/world
+# Animated locker panels and seasonal objects use separate extraction targets.
+tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/SCPSL_Data" data/world lockers
+tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/SCPSL_Data" data/world seasonal
 ```
 
 `data/world/server_roles.json` (the badge colours of `ServerRoles`) is written with the rest;
 `extract.py ... server_roles` writes only it. Without it badges fall back to the default colour.
+On 14.2.9 the full extraction can report 31 typetree failures for
+`KeycardWordsCollection`; the item extractor reads those collections through its raw-data fallback.
 
 ## Running the server
 
@@ -158,7 +163,7 @@ preferences, spawnpoints, health and hume shield). SCP-173's abilities: observer
 teleport kill, breakneck speeds; a kill turns the victim into a spectator with the death screen and
 leaves a ragdoll. Walls and closed doors hide SCP-173 and the teleport finds its landing like the
 game (the collision world, built in the background at start); player hitboxes are capsules and
-the tantrum is missing. Damage: health and hume shield per player synced as stats, hitbox
+SCP-173 can spawn a tantrum. Damage: health and hume shield per player synced as stats, hitbox
 multipliers, body armor and SCP armor, friendly fire (`[gameplay]` in the config), death
 screens and ragdolls. Firearms with an automatic action (COM-15/18/45, FSP-9, Crossvec, E-11-SR,
 AK, Logicer, FR-MG-0, A7): attachments (the player's preferred setup, their parameters), the
@@ -461,12 +466,11 @@ recontainer. See [the SCP-079 implementation report](docs/scp079-implementation.
 confirmed wire formats, the extracted data and the remaining limitations (the overcharge timing
 approximates the client-side announcement length).
 
-Not yet: SCP-079 control of airlock lockdown and door destruction, specialized SCP items, pickup
-physics, the Halloween lantern in lockers, spawns for SCP-079 cameras and pocket dimension
-escapes, workstation behaviour, SCP-3114's abilities, the remaining SCP voice
-abilities, the remaining Marshmallow effect/removal and friendly-fire rules, and the
-other interactables. The SCP-079 reward for stopping a Micro HID is implemented on both the
-wind-down and death paths.
+Not yet: the remaining specialized item and SCP voice mechanics, the Halloween lantern in
+lockers, exact Pocket Dimension exit triggers and item return, and the remaining Marshmallow
+effect removal, friendly-fire and audio rules. Pickup physics and workstations are implemented,
+but still need broader official-client verification. The SCP-079 reward for stopping a Micro HID
+is implemented on both the wind-down and death paths.
 See [item implementation status](docs/items.md) for the working and unfinished item mechanics.
 
 `forceclass` also supports all NTF and Chaos human roles (names or numeric IDs):
@@ -816,7 +820,8 @@ announcement by one simulation second. Native phase audio is played by the clien
 
 Airlocks react to warhead start/cancel and decontamination completion. Their server lockdown
 API sends the alarm RPC, locks both leaves temporarily and restores their complementary state.
-The stock LCZ airlock has no separate human alarm button; SCP-079 control is still pending.
+The stock LCZ airlock has no separate human alarm button, and SCP-079 has no separate airlock
+lockdown ability in 14.2.9; see [the SCP-079 audit](docs/scp079-implementation.md).
 
 
 ## Facility object port: current limits

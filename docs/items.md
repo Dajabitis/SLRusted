@@ -88,8 +88,9 @@ additional detailed display message is not sent for those interactions yet.
   `SugarRush`, `Spicy`, `OrangeCandy`, `WhiteCandy`, `SlowMetabolism`, `Prismatic` and
   `SugarCrave`), the cackle audio/visual playback, remaining cures, and wearable combinations
   beyond armor.
-- Ordinary pickup physics, dynamic item spawns (SCP-079 cameras, pocket escapes), search latency
-  compensation and final verification in the official graphical client with multiple players.
+- Exact PhysX parity for the existing Rapier pickup simulation, dynamic item spawns (SCP-079
+  cameras, pocket escapes), search latency compensation and final verification in the official
+  graphical client with multiple players.
 
 ## Verification
 
