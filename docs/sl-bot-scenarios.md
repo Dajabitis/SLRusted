@@ -10,7 +10,8 @@ client does — without rendering, client physics or animation.
 ```sh
 sl-bot run    --data DIR [--binary PATH] [--report DIR] SCENARIO.toml...
 sl-bot join   --data DIR [--seed N] [--nick NAME] [--seconds N] [--server ADDR]
-sl-bot load   --data DIR [--clients N] [--seconds N] [--seed N] [--churn] [--restart] [--report DIR]
+sl-bot load   --data DIR [--clients N] [--seconds N] [--seed N] [--churn] [--restart] [--metrics] [--report DIR]
+sl-bot load   --data DIR --profile smoke|stress [--report DIR]
 ```
 
 - **run** starts a private offline server per scenario (fixed seed, temp config and app folder),
@@ -19,6 +20,9 @@ sl-bot load   --data DIR [--clients N] [--seconds N] [--seed N] [--churn] [--res
 - **join** connects one bot and prints its state; useful for manual probing.
 - **load** joins N clients, starts the round, then holds a steady-state window with optional
   reconnect churn (`--churn`), role cycling and round restarts (`--restart`).
+- `--profile smoke` selects 2 bots and 6 seconds; `--profile stress` selects 10 bots,
+  45 seconds, reconnects and restarts. Both enable metrics. `--clients` and `--seconds`
+  can override the profile defaults. These profiles are explicit commands, not normal tests.
 
 ## What the bot does
 
@@ -118,6 +122,23 @@ step, executed action names and recent event kinds. Step parameters, event conte
 logs are omitted to avoid recording passwords and personal data; keep scenario names synthetic.
 Load runs write `load-<N>.json` with joins/reconnects/restarts/role changes,
 alive count, object growth and any unexpected disconnects.
+
+`--metrics` enables the private server's built-in loopback-only metrics endpoint for that run.
+The report records samples of player count (including the server host), object count, resident
+memory when available, transport queue, connection and error counters, plus counts of spawn,
+destroy, RPC and undecodable messages observed by the bots. It records the time until the
+player gauge returns to the pre-join baseline after disconnection, up to 10 seconds; a null
+value means recovery was not observed. The game tick and frame p50/p95/p99 are **upper bounds
+of histogram buckets**, calculated from snapshots at the beginning and end of the load window.
+They are omitted when snapshots are inconsistent or no samples were recorded. Samples are
+bounded to the most recent 4096; the report counts discarded samples. `role_change_requests`
+counts console requests, not confirmed role changes. The report does not prove memory is leak
+free or measure Unity clients.
+
+The requested duration covers the active window after all joins. A reconnect or restart begun
+within it gets up to 20 or 30 seconds respectively to finish; startup, joins, recovery and
+graceful shutdown add bounded time. Keep reports under `target/`, and avoid running long soak
+profiles during normal `cargo test`.
 
 ## Environment
 

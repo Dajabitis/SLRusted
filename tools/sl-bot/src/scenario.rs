@@ -860,7 +860,7 @@ impl Runner {
                         .collect();
                     Err(format!(
                         "{} undecodable messages: {sample:?}",
-                        bot.undecodable.len()
+                        bot.traffic.undecodable
                     ))
                 }
             }

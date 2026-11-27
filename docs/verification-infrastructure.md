@@ -91,6 +91,13 @@ no new official-server differential result is claimed.
   not a full session capture or transport simulation. On 2026-11-27 a private offline run
   recorded and replayed 126 allowlisted control messages without violations; repeated
   synthetic runs with the same seed produced identical reports. See [protocol-replay.md](protocol-replay.md).
+- `sl-bot load --profile smoke|stress` runs an explicit bounded local workload and samples
+  opt-in server metrics. On 2026-11-27, the stress profile completed with 10/10 clients,
+  five reconnects and three restarts, with no bot decode or poll errors. For 1,959 game-tick
+  samples the p50/p95/p99 bucket upper bounds were 2.048/4.096/8.192 ms. Resident memory
+  rose from about 171 to 185 MiB during the short window; the player gauge returned to its
+  pre-join level after about 0.2 s. This single run is not a leak test or a Unity-client
+  performance claim. See [sl-bot-scenarios.md](sl-bot-scenarios.md) for the methodology.
 - Network resource guards and their unproven compatibility boundaries are described in
   [resource-limits.md](resource-limits.md). Receive-generated transport replies now use the
   same transmit queue cap and byte accounting as other datagrams.

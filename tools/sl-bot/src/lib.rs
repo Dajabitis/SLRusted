@@ -6,6 +6,7 @@
 
 pub mod bot;
 pub mod decode;
+pub mod metrics;
 pub mod scenario;
 pub mod server;
 

@@ -74,6 +74,34 @@ pub enum NetEvent {
     Disconnected(String),
 }
 
+/// Events observed by this bot; scene clears are not counted as destroy messages.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub struct TrafficCounts {
+    pub spawns: u64,
+    pub destroys: u64,
+    pub rpcs: u64,
+    pub undecodable: u64,
+}
+
+impl TrafficCounts {
+    fn observe(&mut self, event: &NetEvent) {
+        match event {
+            NetEvent::Spawn { .. } => self.spawns = self.spawns.saturating_add(1),
+            NetEvent::Despawn(_) => self.destroys = self.destroys.saturating_add(1),
+            NetEvent::Rpc { .. } => self.rpcs = self.rpcs.saturating_add(1),
+            NetEvent::Undecodable { .. } => self.undecodable = self.undecodable.saturating_add(1),
+            _ => {}
+        }
+    }
+
+    pub fn add(&mut self, other: Self) {
+        self.spawns = self.spawns.saturating_add(other.spawns);
+        self.destroys = self.destroys.saturating_add(other.destroys);
+        self.rpcs = self.rpcs.saturating_add(other.rpcs);
+        self.undecodable = self.undecodable.saturating_add(other.undecodable);
+    }
+}
+
 /// A spawned object as the bot sees it.
 #[derive(Clone, Debug)]
 pub struct BotObject {
@@ -209,8 +237,9 @@ pub struct Bot {
     /// Ring of the last network events (for failure snapshots).
     pub events: VecDeque<(f64, NetEvent)>,
     pub event_limit: usize,
-    /// Decoding problems seen so far (not bounded by the event ring).
+    /// A bounded sample of decoding problems; `traffic.undecodable` is the total.
     pub undecodable: Vec<(u16, String)>,
+    pub traffic: TrafficCounts,
     schema: Schema,
     templates: Templates,
     /// Local clock for batch timestamps (`NetworkTime.localTime`).
@@ -310,6 +339,7 @@ impl Bot {
             events: VecDeque::new(),
             event_limit: 512,
             undecodable: Vec::new(),
+            traffic: TrafficCounts::default(),
             schema,
             templates,
             started: Instant::now(),
@@ -326,7 +356,10 @@ impl Bot {
     }
 
     fn record(&mut self, event: NetEvent) {
-        if let NetEvent::Undecodable { id, error } = &event {
+        self.traffic.observe(&event);
+        if let NetEvent::Undecodable { id, error } = &event
+            && self.undecodable.len() < 256
+        {
             self.undecodable.push((*id, error.clone()));
         }
         let now = self.now();
@@ -1129,5 +1162,39 @@ mod tests {
         );
         assert!(capture_control_message(&encrypted).is_none());
         assert!(capture_control_message(&pack(0xffff, b"synthetic-private-data")).is_none());
+    }
+
+    #[test]
+    fn observed_events_accumulate_across_reconnects() {
+        let mut before = TrafficCounts::default();
+        before.observe(&NetEvent::Spawn {
+            net_id: 1,
+            asset_id: 0,
+            scene_id: 0,
+            is_local_player: false,
+            position: [0.0; 3],
+        });
+        before.observe(&NetEvent::Despawn(1));
+        let mut after = TrafficCounts::default();
+        after.observe(&NetEvent::Rpc {
+            net_id: 1,
+            component: 0,
+            hash: 1,
+            len: 0,
+        });
+        after.observe(&NetEvent::Undecodable {
+            id: 0,
+            error: "bad".into(),
+        });
+        before.add(after);
+        assert_eq!(
+            (
+                before.spawns,
+                before.destroys,
+                before.rpcs,
+                before.undecodable
+            ),
+            (1, 1, 1, 1)
+        );
     }
 }
