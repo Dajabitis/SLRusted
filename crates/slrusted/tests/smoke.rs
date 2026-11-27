@@ -5,7 +5,18 @@
 use std::net::SocketAddr;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+// Each test spawns a server and loads the extracted map. Running them at once can starve the
+// 5-second LiteNetLib inactivity timeout, which looks like a protocol failure in the reload test.
+static SERVER_TEST: Mutex<()> = Mutex::new(());
+
+fn server_test_guard() -> std::sync::MutexGuard<'static, ()> {
+    SERVER_TEST
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 use litenet::{Config, DataReader, DataWriter, DeliveryMethod, Event, UdpHost};
 use mirror_proto::{
@@ -183,6 +194,7 @@ fn voice_and_transmitter_position_are_relayed_over_udp() {
         voice::{self, Channel},
     };
 
+    let _guard = server_test_guard();
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     if !data.join("schema/schema.json").exists() || !data.join("world/identities.json").exists() {
         return;
@@ -282,6 +294,7 @@ fn client_reloads_the_facility_three_times_on_the_same_connection() {
     use mirror_proto::function_hash;
     use sl_game::{roles::role, round_end};
 
+    let _guard = server_test_guard();
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     if !data.join("schema/schema.json").exists() || !data.join("world/identities.json").exists() {
         return;
@@ -313,7 +326,9 @@ fn client_reloads_the_facility_three_times_on_the_same_connection() {
         while let Some(event) = client.host.poll_event() {
             let data = match event {
                 Event::Receive { data, .. } => data,
-                Event::Disconnected { .. } => panic!("scene reload disconnected the client"),
+                Event::Disconnected { peer, reason, .. } => {
+                    panic!("scene reload disconnected client {peer}: {reason:?}")
+                }
                 _ => continue,
             };
             for msg in unbatch(&data).unwrap().1 {
@@ -401,6 +416,7 @@ fn client_reloads_the_facility_three_times_on_the_same_connection() {
 
 #[test]
 fn client_joins_the_server_binary() {
+    let _guard = server_test_guard();
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     if !data.join("schema/schema.json").exists() || !data.join("world/identities.json").exists() {
         eprintln!("skipped: extracted data missing");
@@ -786,6 +802,7 @@ fn client_joins_the_server_binary() {
 fn client_messages_are_handled_without_log_lines() {
     use std::io::Write;
 
+    let _guard = server_test_guard();
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     if !data.join("schema/schema.json").exists() || !data.join("world/identities.json").exists() {
         eprintln!("skipped: extracted data missing");
