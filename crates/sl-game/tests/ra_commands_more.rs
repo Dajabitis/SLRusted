@@ -693,6 +693,204 @@ fn dummy_item_actions_equip_holster_and_drop_every_matching_item() {
 }
 
 #[test]
+fn dummy_key_actions_follow_the_original_state_machine_and_drive_items() {
+    use sl_game::inventory::item;
+
+    let Some(mut f) = fixture() else { return };
+    if !install_inventory_data(&mut f) {
+        return;
+    }
+    f.run(&Sender::Console, "dummy spawn KeyBot", 1.0).unwrap();
+    let dummy = f.players.dummies()[0];
+    let player_id = f.players.get(dummy).unwrap().player_id;
+    f.set_role(dummy, role::SCIENTIST);
+    let reply = f
+        .run(
+            &Sender::Console,
+            &format!("give {player_id} {}", item::COIN),
+            1.0,
+        )
+        .unwrap();
+    assert!(!reply.contains("Failed"), "{reply}");
+    let serial = f
+        .session
+        .inventory_items(dummy)
+        .into_iter()
+        .find(|(_, kind)| *kind == item::COIN)
+        .unwrap()
+        .0;
+    let name = f
+        .schema
+        .enum_name("ItemType", i64::from(item::COIN))
+        .unwrap()
+        .to_owned();
+    let group = format!("{name}_(#{serial})");
+    assert_eq!(
+        f.run(
+            &Sender::Console,
+            &format!("dummy action {player_id} {group} Equip"),
+            1.02,
+        )
+        .unwrap(),
+        "Action requested on 1 dummy!"
+    );
+    let panel = f
+        .panel_request(admin::comms::id::DUMMY_ACTIONS, "")
+        .unwrap();
+    assert!(panel.contains("InspectItem->Hold,"), "{panel}");
+    assert!(panel.contains("Shoot->Hold,"), "{panel}");
+    assert!(panel.contains("Zoom->Hold,"), "{panel}");
+
+    let click = format!("dummy action {player_id} {group} InspectItem->Click");
+    assert_eq!(
+        f.run(&Sender::Console, &click, 1.1).unwrap(),
+        "Action requested on 1 dummy!"
+    );
+    f.session.update_dummy_keys(&f.players, 1.11);
+    let panel = f
+        .panel_request(admin::comms::id::DUMMY_ACTIONS, "")
+        .unwrap();
+    assert!(panel.contains("InspectItem->Release,"), "{panel}");
+    let outbox = f.session.inventories_mut().unwrap().take_outbox();
+    assert!(
+        outbox.iter().any(|message| matches!(
+            &message.effect,
+            sl_game::firearms::Effect::Rpc { payload, .. } if payload.len() == 1 && payload[0] <= 1
+        )),
+        "the coin's empty autosync must produce a flip RPC: {outbox:?}"
+    );
+    f.session.update_dummy_keys(&f.players, 1.12);
+    let panel = f
+        .panel_request(admin::comms::id::DUMMY_ACTIONS, "")
+        .unwrap();
+    assert!(panel.contains("InspectItem->Hold,"), "{panel}");
+    assert!(
+        f.session
+            .inventories_mut()
+            .unwrap()
+            .take_outbox()
+            .is_empty(),
+        "a one-frame key must not fire twice"
+    );
+
+    let hold = format!("dummy action {player_id} {group} Zoom->Hold");
+    assert_eq!(
+        f.run(&Sender::Console, &hold, 1.2).unwrap(),
+        "Action requested on 1 dummy!"
+    );
+    f.session.update_dummy_keys(&f.players, 1.21);
+    let panel = f
+        .panel_request(admin::comms::id::DUMMY_ACTIONS, "")
+        .unwrap();
+    assert!(panel.contains("Zoom->Release,"), "{panel}");
+    let release = format!("dummy action {player_id} {group} Zoom->Release");
+    assert_eq!(
+        f.run(&Sender::Console, &release, 1.3).unwrap(),
+        "Action requested on 1 dummy!"
+    );
+    f.session.update_dummy_keys(&f.players, 1.31);
+    let panel = f
+        .panel_request(admin::comms::id::DUMMY_ACTIONS, "")
+        .unwrap();
+    assert!(panel.contains("Zoom->Hold,"), "{panel}");
+
+    assert_eq!(
+        f.run(&Sender::Console, &format!("dummy destroy {player_id}"), 1.4)
+            .unwrap(),
+        "Done! The request affected 1 dummy!"
+    );
+    f.session.update_dummy_keys(&f.players, 1.41);
+    assert!(f.players.dummies().is_empty());
+}
+
+#[test]
+fn dummy_firearm_key_click_fires_through_the_normal_command_handler() {
+    use sl_game::inventory::item;
+
+    let Some(mut f) = fixture() else { return };
+    if !install_inventory_data(&mut f) {
+        return;
+    }
+    f.run(&Sender::Console, "dummy spawn GunBot", 1.0).unwrap();
+    let dummy = f.players.dummies()[0];
+    let player_id = f.players.get(dummy).unwrap().player_id;
+    f.set_role(dummy, role::CLASS_D);
+    let reply = f
+        .run(
+            &Sender::Console,
+            &format!("give {player_id} {}", item::GUN_COM15),
+            1.0,
+        )
+        .unwrap();
+    assert!(!reply.contains("Failed"), "{reply}");
+    let serial = f
+        .session
+        .inventory_items(dummy)
+        .into_iter()
+        .find(|(_, kind)| *kind == item::GUN_COM15)
+        .unwrap()
+        .0;
+    let name = f
+        .schema
+        .enum_name("ItemType", i64::from(item::GUN_COM15))
+        .unwrap()
+        .to_owned();
+    let group = format!("{name}_(#{serial})");
+    assert_eq!(
+        f.run(
+            &Sender::Console,
+            &format!("dummy action {player_id} {group} Equip"),
+            1.02,
+        )
+        .unwrap(),
+        "Action requested on 1 dummy!"
+    );
+    let panel = f
+        .panel_request(admin::comms::id::DUMMY_ACTIONS, "")
+        .unwrap();
+    assert!(panel.contains("Shoot->Hold,"), "{panel}");
+    assert!(panel.contains("Reload->Click,"), "{panel}");
+    // Let the draw animation finish; the original chambers at the end of the draw.
+    f.session.inventories_mut().unwrap().update(1.8);
+    f.session.inventories_mut().unwrap().take_outbox();
+    let click = format!("dummy action {player_id} {group} Shoot->Click");
+    assert_eq!(
+        f.run(&Sender::Console, &click, 1.9).unwrap(),
+        "Action requested on 1 dummy!"
+    );
+    f.session.update_dummy_keys(&f.players, 1.91);
+    f.session.inventories_mut().unwrap().update(1.91);
+    let outbox = f.session.inventories_mut().unwrap().take_outbox();
+    assert!(
+        outbox.iter().any(|message| matches!(
+            message.effect,
+            sl_game::firearms::Effect::Shot(_)
+                | sl_game::firearms::Effect::Audio(_)
+                | sl_game::firearms::Effect::AmmoChanged
+        )),
+        "the first trigger pull must chamber and fire: {outbox:?}"
+    );
+    // The rate limiter needs the original's inter-shot delay before another pull.
+    f.session.inventories_mut().unwrap().update(2.5);
+    assert_eq!(
+        f.run(&Sender::Console, &click, 2.6).unwrap(),
+        "Action requested on 1 dummy!"
+    );
+    f.session.update_dummy_keys(&f.players, 2.61);
+    f.session.inventories_mut().unwrap().update(2.61);
+    let outbox = f.session.inventories_mut().unwrap().take_outbox();
+    assert!(
+        outbox.iter().any(|message| matches!(
+            message.effect,
+            sl_game::firearms::Effect::Shot(_)
+                | sl_game::firearms::Effect::Audio(_)
+                | sl_game::firearms::Effect::AmmoChanged
+        )),
+        "a dummy's Shoot key must reach the firearm handler: {outbox:?}"
+    );
+}
+
+#[test]
 fn dummy_late_join_uses_shared_user_id_after_round_start() {
     let Some(mut f) = fixture() else { return };
     f.session.config.late_join_time = 100.0;

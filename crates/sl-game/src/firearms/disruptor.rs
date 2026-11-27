@@ -25,7 +25,7 @@ use super::types::{
 };
 
 /// `DisruptorActionModule.MessageType`.
-mod msg {
+pub(crate) mod msg {
     pub const RPC_REQUIRE_RELOAD_TRUE: u8 = 0;
     pub const RPC_REQUIRE_RELOAD_FALSE: u8 = 1;
     pub const RPC_REQUIRE_RELOAD_FULL_RESYNC: u8 = 2;
@@ -225,6 +225,13 @@ pub struct State {
     received: VecDeque<Backtrack>,
     destroy_pending: bool,
     last_update: Option<f64>,
+}
+
+impl State {
+    /// The server's mirror of `DisruptorModeSelector.SingleShotSelected`.
+    pub fn single_selected(&self) -> bool {
+        self.single_selected
+    }
 }
 
 impl State {

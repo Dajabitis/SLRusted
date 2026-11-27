@@ -1,10 +1,13 @@
-//! Server-side movement for `PlayerFollower` dummy components.
+//! Server-side movement and emulated item input for `PlayerFollower` dummy components.
 
 use mirror_proto::NetworkWriter;
 use sl_net::{ConnectionId, MirrorServer, world::World};
 
 use super::Session;
+use crate::dummy_keys::{Descriptor, Key, Trigger};
+use crate::firearms::{ArchetypeState, write_autosync};
 use crate::geometry::{add, length, scale, sub};
+use crate::inventory::{Inventories, item};
 use crate::players::Players;
 
 // `PlayerFollower.Init` defaults in the dedicated server.
@@ -13,6 +16,14 @@ const MIN_DISTANCE: f32 = 1.75;
 const FOLLOW_SPEED: f32 = 30.0;
 // `FpcMouseLook.GetSyncValues` maps vertical look to this range.
 const MAX_LOOK_ANGLE: f32 = 88.0;
+
+fn item_type_at(
+    inventories: &Option<Inventories>,
+    dummy: ConnectionId,
+    serial: u16,
+) -> Option<i32> {
+    inventories.as_ref()?.item_by_serial(dummy, serial)
+}
 
 #[derive(Clone, Copy)]
 enum DummyActionKind {
@@ -28,6 +39,39 @@ enum DummyActionKind {
     Use(u16, bool),
     CandyEat(u16, usize),
     CandyDrop(u16, usize),
+    /// `DummyKeyEmulator`'s Click / Hold / Release entries for one item serial.
+    Key(u16, Key, KeyCommand),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum KeyCommand {
+    Click,
+    Hold,
+    Release,
+}
+
+impl KeyCommand {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Click => "Click",
+            Self::Hold => "Hold",
+            Self::Release => "Release",
+        }
+    }
+}
+
+/// The state of one `DummyKeyEmulator` entry. A command is scheduled, promoted on the next
+/// frame (`LateUpdate`), and a Click stays active for exactly one frame after that.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct DummyKeyState {
+    active: bool,
+    one_frame: bool,
+    first_frame: bool,
+    scheduled: Option<bool>,
+    /// The frame the entry became active; used by the Jailbird's charge hold.
+    started_at: Option<f64>,
+    /// A Release was requested since the last key poll; the item sees it on the next frame.
+    released: bool,
 }
 
 struct DummyAction {
@@ -92,6 +136,310 @@ fn movement_actions() -> Vec<DummyAction> {
 }
 
 impl Session {
+    fn dummy_key_state(&self, dummy: ConnectionId, serial: u16, key: Key) -> DummyKeyState {
+        self.dummy_keys
+            .get(&(dummy, serial, key))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Whether another emulated key is held: the Micro-HID packs both into one flags byte.
+    fn dummy_key_held(&self, dummy: ConnectionId, serial: u16, key: Key) -> bool {
+        self.dummy_keys
+            .get(&(dummy, serial, key))
+            .is_some_and(|state| state.active)
+    }
+
+    fn dummy_input_flags(&self, dummy: ConnectionId, serial: u16) -> u8 {
+        let mut flags = 0;
+        if self.dummy_key_held(dummy, serial, Key::Shoot) {
+            flags |= crate::microhid::input::PRIMARY;
+        }
+        if self.dummy_key_held(dummy, serial, Key::Zoom) {
+            flags |= crate::microhid::input::SECONDARY;
+        }
+        flags
+    }
+
+    /// `DummyKeyEmulator.AddEntry`/`RemoveEntry`. A scheduled entry becomes active on the next
+    /// `LateUpdate`, exactly as in the original state machine.
+    fn dummy_key_command(
+        &mut self,
+        dummy: ConnectionId,
+        serial: u16,
+        key: Key,
+        command: KeyCommand,
+    ) {
+        let state = self.dummy_keys.entry((dummy, serial, key)).or_default();
+        match command {
+            KeyCommand::Click => {
+                state.scheduled = Some(true);
+                state.released = false;
+            }
+            KeyCommand::Hold => {
+                state.scheduled = Some(false);
+                state.released = false;
+            }
+            KeyCommand::Release => {
+                let was_active = state.active || state.scheduled.is_some();
+                state.active = false;
+                state.one_frame = false;
+                state.scheduled = None;
+                state.first_frame = false;
+                state.released = was_active;
+            }
+        }
+    }
+
+    /// `DummyKeyEmulator.LateUpdate` followed by the item's `EquipUpdate`: promote scheduled
+    /// entries, drop one-frame entries after their frame and feed the item listeners.
+    pub fn update_dummy_keys(&mut self, players: &Players, now: f64) {
+        let keys: Vec<_> = self.dummy_keys.keys().copied().collect();
+        for (dummy, serial, key) in keys {
+            let Some(mut state) = self.dummy_keys.get(&(dummy, serial, key)).copied() else {
+                continue;
+            };
+            state.first_frame = false;
+            if state.active && state.one_frame {
+                state.active = false;
+                state.one_frame = false;
+            }
+            if let Some(one_frame) = state.scheduled.take() {
+                state.active = true;
+                state.one_frame = one_frame;
+                state.first_frame = true;
+                state.started_at = Some(now);
+            }
+            let trigger = self
+                .inventories
+                .as_ref()
+                .and_then(|inv| {
+                    let item_type = inv.item_by_serial(dummy, serial)?;
+                    inv.dummy_key_actions(item_type)
+                        .iter()
+                        .find(|descriptor| descriptor.key == key)
+                        .map(|descriptor| descriptor.trigger)
+                })
+                .unwrap_or(Trigger::Down);
+            let released = state.released;
+            state.released = false;
+            let emit = state.active && (trigger == Trigger::Hold || state.first_frame);
+            self.dummy_keys.insert((dummy, serial, key), state);
+            if released {
+                self.dummy_key_release(dummy, serial, key, now);
+            }
+            if emit {
+                self.dummy_key_effect(dummy, serial, key, state, now);
+            }
+        }
+        self.dummy_keys.retain(|&(dummy, serial, _), _| {
+            players.is_dummy(dummy)
+                && self
+                    .inventories
+                    .as_ref()
+                    .is_some_and(|inv| inv.item_by_serial(dummy, serial).is_some())
+        });
+    }
+
+    /// Send a synthesized `AutosyncMessage` through the normal handler, so a dummy's key uses
+    /// exactly the same validation, state changes and effects as a client's packet.
+    fn dummy_key_send(
+        &mut self,
+        dummy: ConnectionId,
+        serial: u16,
+        item_type: i32,
+        data: &[u8],
+        now: f64,
+    ) {
+        let ctx = self.firearm_owner_context(dummy, now);
+        let Some(inv) = &mut self.inventories else {
+            return;
+        };
+        let mut payload = NetworkWriter::new();
+        write_autosync(&mut payload, serial, item_type, data);
+        let _ = inv.on_autosync_with_context(dummy, payload.as_bytes(), &ctx, now);
+    }
+
+    /// The command a listener sends on the frame the emulated key is read.
+    fn dummy_key_effect(
+        &mut self,
+        dummy: ConnectionId,
+        serial: u16,
+        key: Key,
+        state: DummyKeyState,
+        now: f64,
+    ) {
+        let Some(item_type) = item_type_at(&self.inventories, dummy, serial) else {
+            return;
+        };
+        let hid_flags = if item_type == item::MICRO_HID {
+            self.dummy_input_flags(dummy, serial)
+        } else {
+            0
+        };
+        let Some(data) = self.dummy_key_payload(dummy, serial, key, state, hid_flags, now) else {
+            return;
+        };
+        self.dummy_key_send(dummy, serial, item_type, &data, now);
+    }
+
+    fn dummy_key_payload(
+        &self,
+        dummy: ConnectionId,
+        serial: u16,
+        key: Key,
+        state: DummyKeyState,
+        hid_flags: u8,
+        now: f64,
+    ) -> Option<Vec<u8>> {
+        let inv = self.inventories.as_ref()?;
+        let item_type = inv.item_by_serial(dummy, serial)?;
+        if inv.current(dummy) != Some((serial, item_type)) {
+            return None;
+        }
+        if inv.firearms.is_firearm(item_type) {
+            let tmpl = inv.firearms.templates.get(item_type)?;
+            return match key {
+                Key::Shoot => Some(tmpl.trigger_command()),
+                Key::Zoom => tmpl.ads_sync_id().map(|id| vec![id, 1]),
+                Key::Reload => Some(vec![tmpl.reloader_sync_id(), 0]),
+                Key::InspectItem => tmpl.inspector_sync_id().map(|id| vec![id]),
+                Key::ToggleFlashlight => tmpl.flashlight_sync_id().map(|id| vec![id]),
+                Key::WeaponAlt => {
+                    let single = inv
+                        .firearms
+                        .get(serial)
+                        .and_then(|firearm| match &firearm.state {
+                            ArchetypeState::Disruptor(state) => Some(state.single_selected()),
+                            _ => None,
+                        })
+                        .unwrap_or(true);
+                    tmpl.alt_command(single)
+                }
+            };
+        }
+        match item_type {
+            item::MICRO_HID => {
+                let tmpl = inv.microhids.template.as_ref()?;
+                match key {
+                    Key::Shoot | Key::Zoom => Some(vec![tmpl.input_sync, hid_flags]),
+                    Key::InspectItem => Some(vec![tmpl.draw_sync]),
+                    _ => None,
+                }
+            }
+            item::JAILBIRD => {
+                let tmpl = inv.jailbirds.template.as_ref()?;
+                match key {
+                    Key::Shoot if state.first_frame => {
+                        Some(vec![crate::jailbird::msg::ATTACK_TRIGGERED])
+                    }
+                    Key::Zoom if state.first_frame => {
+                        Some(vec![crate::jailbird::msg::CHARGE_LOAD_TRIGGERED])
+                    }
+                    Key::Zoom
+                        if state.started_at.is_some_and(|start| {
+                            now - start >= f64::from(tmpl.charge_ready_time)
+                        }) =>
+                    {
+                        Some(vec![crate::jailbird::msg::CHARGE_STARTED])
+                    }
+                    Key::InspectItem if state.first_frame => {
+                        Some(vec![crate::jailbird::msg::INSPECT])
+                    }
+                    _ => None,
+                }
+            }
+            item::SCP1509 => match key {
+                Key::Shoot if state.first_frame => {
+                    Some(vec![crate::scp1509::msg::ATTACK_TRIGGERED])
+                }
+                Key::InspectItem if state.first_frame => Some(vec![crate::scp1509::msg::INSPECT]),
+                _ => None,
+            },
+            item::COIN => Some(Vec::new()),
+            item::SCP1507_TAPE if key == Key::Shoot && state.first_frame => Some(Vec::new()),
+            _ if crate::inventory::is_keycard(item_type) => match key {
+                Key::InspectItem if state.first_frame => {
+                    Some(vec![crate::keycards::autosync::INSPECT, 1])
+                }
+                Key::Shoot | Key::Zoom if state.first_frame => {
+                    Some(vec![crate::keycards::autosync::INSPECT, 0])
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// What a held item sees on release: ADS returns, the Micro-HID flags change and an
+    /// unfinished Jailbird charge fails.
+    fn dummy_key_release(&mut self, dummy: ConnectionId, serial: u16, key: Key, now: f64) {
+        let Some(item_type) = item_type_at(&self.inventories, dummy, serial) else {
+            return;
+        };
+        let hid_flags = self.dummy_input_flags(dummy, serial);
+        let release_state = self.dummy_keys.get(&(dummy, serial, key)).copied();
+        let data = {
+            let Some(inv) = self.inventories.as_ref() else {
+                return;
+            };
+            if inv.current(dummy) != Some((serial, item_type)) {
+                return;
+            }
+            if inv.firearms.is_firearm(item_type) {
+                if key != Key::Zoom {
+                    return;
+                }
+                let Some(tmpl) = inv.firearms.templates.get(item_type) else {
+                    return;
+                };
+                tmpl.ads_sync_id().map(|id| vec![id, 0])
+            } else {
+                match item_type {
+                    item::MICRO_HID if matches!(key, Key::Shoot | Key::Zoom) => inv
+                        .microhids
+                        .template
+                        .as_ref()
+                        .map(|tmpl| vec![tmpl.input_sync, hid_flags]),
+                    item::JAILBIRD if key == Key::Zoom => {
+                        let Some(tmpl) = inv.jailbirds.template.as_ref() else {
+                            return;
+                        };
+                        let held = release_state
+                            .and_then(|state| state.started_at)
+                            .map_or(0.0, |start| now - start);
+                        Some(vec![if held >= f64::from(tmpl.charge_duration) {
+                            crate::jailbird::msg::CHARGE_STARTED
+                        } else {
+                            crate::jailbird::msg::CHARGE_FAILED
+                        }])
+                    }
+                    _ => None,
+                }
+            }
+        };
+        if let Some(data) = data {
+            self.dummy_key_send(dummy, serial, item_type, &data, now);
+        }
+    }
+
+    /// `KeycardItem.EquipUpdate` only listens for the cancel keys while inspecting.
+    fn dummy_key_advertised(
+        &self,
+        inventory: &Inventories,
+        item_type: i32,
+        serial: u16,
+        descriptor: &Descriptor,
+    ) -> bool {
+        if crate::inventory::is_keycard(item_type)
+            && descriptor.key != Key::InspectItem
+            && !inventory.keycard_inspecting(serial)
+        {
+            return false;
+        }
+        true
+    }
+
     /// The implemented entries of `DummyActionCollector.ServerGetActions` for this dummy.
     /// The root providers are attached in the prefab's order: `Inventory` first, then
     /// `PlayerRoleManager`.
@@ -159,6 +507,29 @@ impl Session {
                                 group: group.to_owned(),
                                 name: format!("Scp330Bag->Drop_{index}_{candy:?}"),
                                 kind: DummyActionKind::CandyDrop(serial, index),
+                            });
+                        }
+                    }
+                    // `DummyKeyEmulator.PopulateDummyActions`: each registered key gets Click
+                    // and either Hold (not active yet) or Release (already held).
+                    for descriptor in inventory.dummy_key_actions(item_type) {
+                        if !self.dummy_key_advertised(inventory, item_type, serial, descriptor) {
+                            continue;
+                        }
+                        let state = self.dummy_key_state(dummy, serial, descriptor.key);
+                        let commands = [
+                            KeyCommand::Click,
+                            if state.active {
+                                KeyCommand::Release
+                            } else {
+                                KeyCommand::Hold
+                            },
+                        ];
+                        for command in commands {
+                            actions.push(DummyAction {
+                                group: group.to_owned(),
+                                name: format!("{}->{}", descriptor.key.name(), command.name()),
+                                kind: DummyActionKind::Key(serial, descriptor.key, command),
                             });
                         }
                     }
@@ -248,6 +619,10 @@ impl Session {
                     self.dummy_candy(dummy, serial, index, true, players, world, server, now);
                     continue;
                 }
+                DummyActionKind::Key(serial, key, command) => {
+                    self.dummy_key_command(dummy, serial, key, command);
+                    continue;
+                }
                 DummyActionKind::Category => continue,
                 _ => {}
             }
@@ -297,7 +672,8 @@ impl Session {
                 | DummyActionKind::Drop(_)
                 | DummyActionKind::Use(_, _)
                 | DummyActionKind::CandyEat(_, _)
-                | DummyActionKind::CandyDrop(_, _) => {}
+                | DummyActionKind::CandyDrop(_, _)
+                | DummyActionKind::Key(_, _, _) => {}
             }
         }
         count

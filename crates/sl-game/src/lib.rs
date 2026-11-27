@@ -14,6 +14,7 @@ pub mod disarming;
 pub mod distribution;
 pub mod doors;
 pub mod drawable_lines;
+pub mod dummy_keys;
 mod effects;
 pub mod elevators;
 pub mod escape;

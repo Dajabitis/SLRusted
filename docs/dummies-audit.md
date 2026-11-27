@@ -27,21 +27,34 @@ against the installed 14.2.9 Release dedicated server. The relevant types includ
   every candy in an equipped bag. Item groups use both serial and `(ANY)` forms. Drop is exposed
   only when the existing pickup path and its template can perform it. A matching `(ANY)` group
   can invoke more than one action, as in the original.
+- The emulated key actions follow `DummyKeyEmulator`: `Click` schedules a one-frame hold,
+  `Hold` stays active until `Release`, and the catalogue switches `Hold` to `Release` while a
+  key is active. The advertised keys come from the prefab scripts in `items.json`: firearm
+  trigger/ADS/reload/inspect/flashlight/roulette/mode-selector, Micro-HID primary/secondary/
+  inspect, Jailbird attack/charge/inspect, SCP-1509 attack/inspect, coin/keycard/tape autosync
+  keys. `FlashlightItem`/`LanternItem` are excluded because the original reads `Input` directly
+  for them. Every key builds an `AutosyncMessage` and goes through the same handler as a client
+  packet, so the normal validation, cooldowns, RPCs, shots and item state apply. State is
+  discarded when the item is removed, the dummy disconnects or its role changes.
 - `players` prints the original `AllHubs.Count - 1` header count (dummies included) while still
   listing only non-dummy clients, matching `PlayersCommand`.
 - Tests exercise command permissions and replies, spawn packets to two observers, late-join
   spawning, distinct identities for several dummies sharing `ID_Dummy`, identity and badge
   state, normal role targeting, deletion, follow, movement, damage and death, item use, drops,
-  candy actions, and role assignment before and after round start. Data-dependent tests skip
-  when extracted data is missing.
+  candy actions, key state transitions, key-driven firearm shots and coin flips, and role
+  assignment before and after round start. Data-dependent tests skip when extracted data is
+  missing.
 
 ## Remaining work
 
-- The original discovers more actions from item components and role subroutines. Firearm key
-  actions (`DummyKeyEmulator`), SCP ability key actions (`SubroutineBase`), SCP-079 key
-  abilities and prefab-defined `ItemSerializedDummyAction` entries are not yet ported or
-  advertised. Item-state restrictions currently follow the existing Rust inventory
-  implementation and may differ for special items.
+- The original discovers more actions from item components and role subroutines. SCP ability
+  key actions (`SubroutineBase`), SCP-079 key abilities and prefab-defined
+  `ItemSerializedDummyAction` entries are not yet ported or advertised. The extractor stores
+  no UnityEvent targets, so those names cannot be recovered from the installed data.
+  Item-state restrictions currently follow the existing Rust inventory implementation and may
+  differ for special items. The key catalogue is data-driven from prefab scripts; unlike the
+  original's lazily registered listeners, it advertises keys for an item that has never been
+  equipped by that dummy.
 - `$9` returns the implemented catalogue on each request instead of replicating the original
   per-receiver dirty-cache optimization. The existing first-person movement implementation
   determines actual collisions and jump physics; movement without a loaded physics world uses

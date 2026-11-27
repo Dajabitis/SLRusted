@@ -498,7 +498,7 @@ Remote Admin commands: `ban`, `offlineban` (`oban`), `unban`, `mute`, `unmute`, 
 `removeitem`, `pocketdimension` (`pd`), `broadcast`, `playerbroadcast`, `clearbroadcasts`,
 `open`, `close`, `lock`, `unlock`, `doorslist`, `doortp`, `spawntoy`, `destroytoy`,
 `sssimplementationexample` (`sssexample`),
-`addcandy` (`candy`, `trickortreat`), `dummies` (`spawn`, `destroy`, `follow`, partial `action`),
+`addcandy` (`candy`, `trickortreat`), `dummies` (`spawn`, `destroy`, `follow`, `action`),
 `subscribe` (`sub`), `unsubscribe` (`unsub`), `wave list`, `wave forcepause` (`pauseforce`), `wave debug` (`get`/`gt`/`g`), `wave set` (`st`/`s`), `wave spawn`, `help`, `players`, `perm`, `hidetag`, `showtag`, `globaltag`, `nextround`,
 `restartnextround`, `stopnextround` (with a redirect port), `softrestart`, `quit`, `uptime`,
 `tps`, `buildinfo`, `config reload`, `srvcfg`, `contact`, `echo`, `noop`, `hello`,
@@ -513,11 +513,14 @@ Admin with `forcerole <id> Scientist`, `dummies follow <id>` or `dummies destroy
 `dummies destroy all` removes every dummy. Follow requires an in-game administrator; all four
 subcommands require Facility Management. The Remote Admin action panel and `dummies action`
 support movement, look, jump, item equip/holster/drop, starting or cancelling supported
-usable items, and eating or dropping individual SCP-330 candies. `players` still prints the
-original header count (dummies included) while listing only real clients. Firearm and SCP
-ability key actions and prefab-defined item actions are still incomplete; the panel advertises
-only what the server can execute. Manual testing with the official client is pending; see
-[the dummy audit](docs/dummies-audit.md) for details.
+usable items, eating or dropping individual SCP-330 candies, and the `DummyKeyEmulator`
+`InspectItem`/`Shoot`/`Zoom`/`Reload`/`WeaponAlt`/`ToggleFlashlight` actions of firearms,
+the Micro-HID, Jailbird, SCP-1509, coins, keycards and the tape player. `Click`, `Hold` and
+`Release` follow the original one-frame state machine, and key commands go through the same
+autosync handlers as client packets. `players` still prints the original header count
+(dummies included) while listing only real clients. SCP role abilities and prefab-defined
+item actions are still not ported; the panel advertises only what the server can execute.
+Manual testing with the official client is pending; see [the dummy audit](docs/dummies-audit.md).
 
 `spawntoy list` lists the available toys. Use `spawntoy <type> [args]` in the Remote Admin
 panel to place one and `destroytoy <netId>` to remove it. Both commands require Facility
@@ -557,7 +560,7 @@ explosion-after-disconnection report and the kill/kick/ban actions). Spawn prote
 port: `spawn_protect_*` in the game config, the effect granted on a role change, and damage
 cancelled in `deal_damage` (with `prevent_all` and the protected shooter rule).
 
-Not yet: firearm and SCP ability key actions for dummies, prefab-defined dummy item actions,
+Not yet: SCP role ability key actions for dummies, prefab-defined dummy item actions,
 `visualizecolliders` (the original creates networked primitive toys for room
 box colliders), `audiopooldebug` (Unity audio-pool diagnostics), `externallookup` (Central Server),
 `stripdown` (reflection over live Unity objects), global

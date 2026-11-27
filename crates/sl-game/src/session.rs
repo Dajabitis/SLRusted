@@ -345,6 +345,8 @@ pub struct Session {
     pub(crate) roles: HashMap<ConnectionId, PlayerRole>,
     /// `PlayerFollower` components on dummy players.
     dummy_followers: HashMap<ConnectionId, ConnectionId>,
+    /// `DummyKeyEmulator` entries of each dummy's equipped items: (owner, serial, key).
+    dummy_keys: HashMap<(ConnectionId, u16, crate::dummy_keys::Key), dummies::DummyKeyState>,
     /// `RoleAssigner.AlreadySpawnedPlayers` contains the shared `ID_Dummy` for this round.
     dummy_spawned_this_round: bool,
     role_started_at: HashMap<ConnectionId, f64>,
@@ -651,6 +653,7 @@ impl Session {
             scp_damage_steps: HashMap::new(),
             roles,
             dummy_followers: HashMap::new(),
+            dummy_keys: HashMap::new(),
             dummy_spawned_this_round: false,
             role_started_at: HashMap::new(),
             order: vec![HOST_CONNECTION],
@@ -3344,6 +3347,7 @@ impl Session {
     pub fn on_disconnected(&mut self, conn: ConnectionId, net_id: Option<u32>) {
         self.dummy_followers
             .retain(|dummy, target| *dummy != conn && *target != conn);
+        self.dummy_keys.retain(|&(owner, _, _), _| owner != conn);
         self.facility.forget(conn);
         // `ReferenceHub.OnPlayerRemoved` of the hidden set and the obfuscation permission.
         self.spectating.forget_hidden(conn);
@@ -4275,6 +4279,7 @@ impl Session {
         self.update_candy(players, world, server, now, doors);
         self.update_visor(players, world, server, now);
         self.update_cold(players, world, server, doors, now, simulation_dt as f32);
+        self.update_dummy_keys(players, now);
         let firearm_contexts: HashMap<ConnectionId, crate::firearms::OwnerContext> = self
             .order
             .iter()
@@ -4564,6 +4569,7 @@ impl Session {
         assign_inventory: bool,
     ) {
         self.facility.forget(conn);
+        self.dummy_keys.retain(|&(owner, _, _), _| owner != conn);
         self.disarming.release(conn);
         self.searches.cancel(conn, world, server, now);
         self.admin_toys.cancel(conn, world, server, now);

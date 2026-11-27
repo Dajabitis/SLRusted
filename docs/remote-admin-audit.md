@@ -154,7 +154,7 @@ Permission names are `PlayerPermissions` flags (`sl_admin::permissions::perm`). 
 | 108 | ForceEquipCommand | forceequip | fequip, forceeq | GivingItems | RA | Ported |
 | 109 | GiveCommand | give | – | GivingItems | RA | Ported |
 | 110 | RemoveItemCommand | removeitem | – | GivingItems | RA | Ported |
-| 111 | DummiesCommand | dummies | dummy | FacilityManagement | RA | Partial (`spawn`/`destroy`/`follow`, movement, usable-item and SCP-330 candy actions; firearm/SCP key actions remain; see [dummy audit](dummies-audit.md)) |
+| 111 | DummiesCommand | dummies | dummy | FacilityManagement | RA | Partial (`spawn`/`destroy`/`follow`, movement, usable-item and SCP-330 candy actions, item prefab key actions; SCP role ability keys remain; see [dummy audit](dummies-audit.md)) |
 | 112 | CloseDoorCommand | close | closedoor, c | FacilityManagement | RA | Ported; IgnoreRemoteAdmin filter added |
 | 113 | DestroyDoorCommand | destroy | destroydoor | FacilityManagement | RA | Ported; filter added |
 | 114 | DoorsListCommand | doorslist | doors, dl | FacilityManagement | RA | Ported |
