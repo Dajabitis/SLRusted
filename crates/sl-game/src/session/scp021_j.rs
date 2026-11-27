@@ -58,7 +58,7 @@ impl Session {
         }
 
         // `ReleaseEvil(evilProcess)` marks every held marshmallow and sends its public RPC.
-        // The item's own evil damage, holster and AHP-on-kill behaviour is not ported yet.
+        // The AHP-on-kill, cackle and holster behaviour is documented in the parity audit.
         let marshmallows = self
             .inventories
             .as_ref()
@@ -72,6 +72,9 @@ impl Session {
             })
             .unwrap_or_default();
         for serial in marshmallows {
+            if let Some(inv) = &mut self.inventories {
+                inv.marshmallows.mark_evil(serial);
+            }
             self.send_autosync_to(
                 conn,
                 serial,

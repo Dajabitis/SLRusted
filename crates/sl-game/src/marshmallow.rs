@@ -1,0 +1,214 @@
+//! Marshmallow Man (`MarshmallowItem`, `ScpAttackAbilityBase.DetectDestructibles`,
+//! `MarshmallowDamageHandler`).
+//!
+//! The client sends an attack as a non-empty `AutosyncMessage` carrying its claimed camera pose
+//! and an optional backtracked target; an empty message is the cackle. The server checks the
+//! 0.7 s tolerant cooldown, runs the small sphere at `camera + forward * 0.5`, and damages the
+//! first valid destructible with 90 damage. Evil mode and the holiday effect's damage are
+//! deliberately outside this module.
+
+use std::collections::HashMap;
+
+use mirror_proto::{NetworkReader, ReadError};
+
+use crate::firearms::AddReason;
+use crate::firearms::types::float;
+use crate::fpc::read_player_id;
+use crate::melee::{TolerantCooldown, read_finite_quaternion};
+use crate::waypoints::RelativePosition;
+
+/// `MarshmallowItem.RpcType` for the RPCs the server sends (the command has no header).
+pub mod msg {
+    pub const ATTACK_START: u8 = 0;
+    pub const HIT: u8 = 1;
+    pub const HOLSTER: u8 = 2;
+    pub const EVIL: u8 = 3;
+    pub const CACKLE: u8 = 4;
+}
+
+/// `TolerantAbilityCooldown`'s default tolerance.
+const ATTACK_TOLERANCE: f64 = 0.2;
+
+/// `MarshmallowItem` fields from the prefab (`data/world/items.json`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MarshmallowTemplate {
+    pub detection_radius: f32,
+    pub detection_offset: f32,
+    pub attack_cooldown: f32,
+    pub attack_damage: f32,
+}
+
+impl MarshmallowTemplate {
+    pub fn parse(item: &serde_json::Value) -> Option<Self> {
+        let f = &item["fields"];
+        Some(Self {
+            detection_radius: float(&f["_detectionRadius"])?,
+            detection_offset: float(&f["_detectionOffset"])?,
+            attack_cooldown: float(&f["_attackCooldown"])?,
+            attack_damage: float(&f["_attackDamage"])?,
+        })
+    }
+}
+
+/// The non-empty `ServerProcessCmd` payload: owner position, claimed camera rotation and
+/// optionally one `(ReferenceHub, RelativePosition)` pair for the victim the client backtracked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Attack {
+    pub owner_position: RelativePosition,
+    pub claimed_rotation: [f32; 4],
+    pub sync_target: Option<(i32, RelativePosition)>,
+}
+
+impl Attack {
+    pub fn read(r: &mut NetworkReader) -> Result<Self, ReadError> {
+        let owner_position = RelativePosition::read(r)?;
+        let claimed_rotation = read_finite_quaternion(r)?;
+        let sync_target = if r.remaining() == 0 {
+            None
+        } else {
+            let id = read_player_id(r)?;
+            let position = RelativePosition::read(r)?;
+            if r.remaining() != 0 {
+                return Err(ReadError::InvalidData("trailing marshmallow attack"));
+            }
+            Some((id, position))
+        };
+        Ok(Self {
+            owner_position,
+            claimed_rotation,
+            sync_target,
+        })
+    }
+}
+
+/// The per-serial state of a held marshmallow.
+#[derive(Clone, Debug, Default)]
+pub struct Instance {
+    /// `MarshmallowItem.EvilMode`, set by `ReleaseEvil` when SCP-021-J is consumed.
+    pub evil: bool,
+    /// `MarshmallowItem._cooldown`.
+    cooldown: TolerantCooldown,
+    /// The swing the session must resolve on its next update.
+    pub pending_attack: Option<Attack>,
+}
+
+/// `InventoryItemLoader.AvailableItems`' marshmallow states.
+#[derive(Clone, Debug, Default)]
+pub struct Marshmallows {
+    pub template: Option<MarshmallowTemplate>,
+    pub instances: HashMap<u16, Instance>,
+    /// Serials with a swing waiting for hitreg, in arrival order.
+    attacks: Vec<u16>,
+}
+
+impl Marshmallows {
+    pub fn new(template: Option<MarshmallowTemplate>) -> Self {
+        Self {
+            template,
+            instances: HashMap::new(),
+            attacks: Vec::new(),
+        }
+    }
+
+    pub fn get(&self, serial: u16) -> Option<&Instance> {
+        self.instances.get(&serial)
+    }
+
+    pub fn get_mut(&mut self, serial: u16) -> Option<&mut Instance> {
+        self.instances.get_mut(&serial)
+    }
+
+    /// `MarshmallowItem.AllowHolster`: the item cannot be switched away from. The separate
+    /// `ServerRequestHolster` animation path is not part of this rule.
+    pub fn allow_holster(&self, serial: u16) -> bool {
+        !self.instances.contains_key(&serial)
+    }
+
+    pub(crate) fn on_added(&mut self, serial: u16, _reason: AddReason) {
+        self.instances.entry(serial).or_default();
+    }
+
+    pub(crate) fn destroy_serial(&mut self, serial: u16) {
+        self.instances.remove(&serial);
+        self.attacks.retain(|s| *s != serial);
+    }
+
+    /// `MarshmallowItem.ReleaseEvil`: mark the instance so its swings hit every team.
+    pub fn mark_evil(&mut self, serial: u16) {
+        if let Some(instance) = self.instances.get_mut(&serial) {
+            instance.evil = true;
+        }
+    }
+
+    pub fn take_attacks(&mut self) -> Vec<u16> {
+        std::mem::take(&mut self.attacks)
+    }
+
+    /// `MarshmallowItem.ServerProcessCmd`: an empty message is the cackle (not ported); a
+    /// non-empty one is a swing. The tolerant cooldown is checked only for remote clients.
+    pub fn on_command(&mut self, serial: u16, payload: &[u8], now: f64) -> Result<(), ReadError> {
+        if payload.is_empty() {
+            return Ok(());
+        }
+        let template = self
+            .template
+            .ok_or(ReadError::InvalidData("no marshmallow template"))?;
+        let attack = Attack::read(&mut NetworkReader::new(payload))?;
+        let Some(instance) = self.instances.get_mut(&serial) else {
+            return Ok(());
+        };
+        if !instance.cooldown.is_ready(now, ATTACK_TOLERANCE) {
+            return Ok(());
+        }
+        instance
+            .cooldown
+            .trigger_tolerant(now, f64::from(template.attack_cooldown));
+        instance.pending_attack = Some(attack);
+        self.attacks.push(serial);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fpc::write_player_id;
+    use mirror_proto::NetworkWriter;
+
+    #[test]
+    fn attack_reads_an_optional_backtracked_target_and_rejects_junk() {
+        let mut w = NetworkWriter::new();
+        RelativePosition::NONE.write(&mut w);
+        for v in [0.0f32, 0.0, 0.0, 1.0] {
+            w.write_f32(v);
+        }
+        write_player_id(&mut w, 7);
+        RelativePosition::NONE.write(&mut w);
+        let parsed = Attack::read(&mut NetworkReader::new(w.as_bytes())).unwrap();
+        assert_eq!(parsed.sync_target, Some((7, RelativePosition::NONE)));
+
+        w.write_u8(0xff);
+        assert!(Attack::read(&mut NetworkReader::new(w.as_bytes())).is_err());
+    }
+
+    #[test]
+    fn prefab_fields_are_parsed() {
+        let raw = serde_json::json!({
+            "fields": {
+                "_detectionRadius": 0.9100000262260437,
+                "_detectionOffset": 0.5,
+                "_attackCooldown": 0.699999988079071,
+                "_attackDamage": 90.0
+            }
+        });
+        assert_eq!(
+            MarshmallowTemplate::parse(&raw),
+            Some(MarshmallowTemplate {
+                detection_radius: 0.91,
+                detection_offset: 0.5,
+                attack_cooldown: 0.7,
+                attack_damage: 90.0,
+            })
+        );
+    }
+}

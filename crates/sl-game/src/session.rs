@@ -194,6 +194,7 @@ mod grenade_actions;
 mod hitreg;
 pub mod intercom;
 mod jailbird;
+mod marshmallow;
 mod microhid;
 mod movement;
 mod objectives;
@@ -4167,6 +4168,7 @@ impl Session {
         self.update_scp1853(players, world, simulation_now, simulation_dt as f32);
         logs.extend(self.update_microhid(players, world, server, now, simulation_dt as f32));
         logs.extend(self.update_jailbird(players, world, server, now, simulation_dt as f32));
+        logs.extend(self.update_marshmallow(players, world, server, now));
         logs.extend(self.update_scp1509(players, world, server, now, simulation_dt as f32));
         self.update_human_hume_shields(players, server, simulation_now, now, simulation_dt as f32);
         self.update_scp_hume_shields(players, server, now, simulation_dt as f32);

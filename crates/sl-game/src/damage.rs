@@ -40,6 +40,7 @@ const SCP1507_DAMAGE_HANDLER: u8 = 15;
 const SCP956_DAMAGE_HANDLER: u8 = 16;
 const CUSTOM_REASON_FIREARM_DAMAGE_HANDLER: u8 = 18;
 const SCP1509_DAMAGE_HANDLER: u8 = 20;
+const MARSHMALLOW_DAMAGE_HANDLER: u8 = 22;
 /// `SpectatorSpawnReason.KilledByPlayer`.
 const KILLED_BY_PLAYER: u8 = 1;
 /// `SpectatorSpawnReason.Other`.
@@ -237,6 +238,9 @@ pub enum Kind {
     Scp1509 { move_direction: [f32; 3] },
     /// `Scp1507DamageHandler` (the flamingo peck): no additional data beyond the attacker.
     Scp1507,
+    /// `MarshmallowDamageHandler`: full friendly fire, no detector report, death text from
+    /// `DeathTranslations.MarshmallowMan` (not serialized by this handler).
+    Marshmallow,
     /// `Scp956DamageHandler`: an instant kill whose `StartVelocity` is `(direction * 3 + up) * 9`;
     /// the death scatters 20 candy pickups (one pink at 10%).
     Scp956 { direction: [f32; 3] },
@@ -271,10 +275,13 @@ pub struct DamageHandler {
 }
 
 impl DamageHandler {
-    /// `AttackerDamageHandler.IgnoreFriendlyFireDetector`: the SCP-1509 (Marshmallow) and
+    /// `AttackerDamageHandler.IgnoreFriendlyFireDetector`: the SCP-1509, Marshmallow and
     /// SCP-018 handlers never count towards the detector.
     pub fn ignores_friendly_fire_detector(&self) -> bool {
-        matches!(self.kind, Kind::Scp1509 { .. } | Kind::Scp018 { .. })
+        matches!(
+            self.kind,
+            Kind::Scp1509 { .. } | Kind::Scp018 { .. } | Kind::Marshmallow
+        )
     }
 
     /// `new ScpDamageHandler(hub, translation)`: an instant kill.
@@ -533,6 +540,7 @@ impl DamageHandler {
             Kind::Scp1509 { .. } => SCP1509_DAMAGE_HANDLER,
             Kind::Scp3114 { .. } => SCP3114_DAMAGE_HANDLER,
             Kind::Scp1507 => SCP1507_DAMAGE_HANDLER,
+            Kind::Marshmallow => MARSHMALLOW_DAMAGE_HANDLER,
             Kind::Scp956 { .. } => SCP956_DAMAGE_HANDLER,
         });
         if let Kind::CustomReasonFirearm { translation, .. } = self.kind {
@@ -602,6 +610,7 @@ impl DamageHandler {
             | Kind::Snowball { .. }
             | Kind::Scp1509 { .. }
             | Kind::Scp1507
+            | Kind::Marshmallow
             | Kind::Scp956 { .. } => {}
             Kind::Scp { translation } | Kind::Universal { translation } => {
                 w.write_u8(*translation);
@@ -1144,6 +1153,9 @@ pub fn apply_damage(
         Kind::Explosion { .. } => (true, false),
         Kind::MicroHid { disintegrate, .. } => (disintegrate, false),
         Kind::Scp018 { ignore_ff, .. } => (true, ignore_ff),
+        // MarshmallowDamageHandler.ForceFullFriendlyFire: every hit is treated as a fully
+        // friendly one, including self-hits. The sphere still filters the targets.
+        Kind::Marshmallow => (true, true),
         _ => (false, false),
     };
     attacker_process_damage(
@@ -1618,6 +1630,28 @@ mod tests {
         let mut w = NetworkWriter::new();
         write_hitmarker(&mut w, 1.0);
         assert_eq!(w.as_bytes(), &[100, 1, 1, 0, 0, 0]);
+    }
+
+    #[test]
+    fn marshmallow_handler_uses_constructor_22_and_writes_no_extra_data() {
+        let handler = DamageHandler {
+            attacker: Some(Attacker {
+                net_id: 9,
+                player_id: 2,
+                nickname: "m".into(),
+                role: role::CLASS_D,
+            }),
+            damage: 90.0,
+            kind: Kind::Marshmallow,
+        };
+        assert!(handler.ignores_friendly_fire_detector());
+        let mut w = NetworkWriter::new();
+        handler.write_handler(&mut w, [0.0; 3]);
+        // Id 22, three i16 velocity bytes, RecyclablePlayerId 2; no handler-specific bytes.
+        assert_eq!(
+            w.as_bytes(),
+            &[MARSHMALLOW_DAMAGE_HANDLER, 0, 0, 0, 0, 0, 0, 2]
+        );
     }
 
     #[test]

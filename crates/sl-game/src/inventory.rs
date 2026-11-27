@@ -19,6 +19,7 @@ use crate::firearms::{
 };
 use crate::hume_shield::HumeProvider;
 use crate::jailbird::{JailbirdTemplate, Jailbirds};
+use crate::marshmallow::{MarshmallowTemplate, Marshmallows};
 use crate::microhid::{MicroHidTemplate, MicroHids};
 use crate::motor::MobilityModifiers;
 use crate::players::Players;
@@ -434,6 +435,7 @@ pub struct ItemData {
     pub firearms: FirearmTemplates,
     pub microhid: Option<MicroHidTemplate>,
     pub jailbird: Option<JailbirdTemplate>,
+    pub marshmallow: Option<MarshmallowTemplate>,
     pub scp1509: Option<Scp1509Template>,
     /// `AmmoPickup.SavedAmmo` of each ammo type's `PickupDropModel`: what `AmmoItem.OnAdded`
     /// adds when the item is given without a pickup.
@@ -519,6 +521,7 @@ impl ItemData {
                 match i.item_type {
                     item::MICRO_HID => data.microhid = MicroHidTemplate::parse(full),
                     item::JAILBIRD => data.jailbird = JailbirdTemplate::parse(full),
+                    item::MARSHMALLOW => data.marshmallow = MarshmallowTemplate::parse(full),
                     item::SCP1509 => data.scp1509 = Scp1509Template::parse(full),
                     _ => {}
                 }
@@ -831,6 +834,7 @@ pub struct Inventories {
     pub firearms: Firearms,
     pub microhids: MicroHids,
     pub jailbirds: Jailbirds,
+    pub marshmallows: Marshmallows,
     pub scp1509s: Scp1509s,
     /// `AttachmentsServerHandler.PlayerPreferences`: attachment codes by weapon.
     preferences: HashMap<ConnectionId, HashMap<i32, u32>>,
@@ -890,6 +894,7 @@ impl Inventories {
         let firearms = Firearms::new(data.firearms.clone());
         let microhids = MicroHids::new(data.microhid.clone());
         let jailbirds = Jailbirds::new(data.jailbird.clone());
+        let marshmallows = Marshmallows::new(data.marshmallow);
         let scp1509s = Scp1509s::new(data.scp1509.clone());
         Self {
             data,
@@ -898,6 +903,7 @@ impl Inventories {
             firearms,
             microhids,
             jailbirds,
+            marshmallows,
             scp1509s,
             preferences: HashMap::new(),
             outbox: Vec::new(),
@@ -1052,6 +1058,7 @@ impl Inventories {
             && self.firearms.allow_holster(serial)
             && self.microhids.allow_holster(serial)
             && self.jailbirds.allow_holster(serial)
+            && self.marshmallows.allow_holster(serial)
     }
 
     pub fn on_before_drop(&self, serial: u16, item_type: i32) -> DropAction {
@@ -1060,6 +1067,10 @@ impl Inventories {
         }
         if item_type == item::JAILBIRD {
             return self.jailbirds.on_before_drop(serial);
+        }
+        // `MarshmallowItem.ServerDropItem`: always removed, never spawned as a pickup.
+        if item_type == item::MARSHMALLOW {
+            return DropAction::Destroy;
         }
         // `RagdollMover.ServerDropItem`: `ServerRemoveItem(ItemSerial, null); return null;`.
         // The client-only debug tool is consumed even on `ServerDropEverything`.
@@ -1726,6 +1737,10 @@ impl Inventories {
             let effects = match item_type {
                 item::MICRO_HID => self.microhids.on_added(serial, reason),
                 item::JAILBIRD => self.jailbirds.on_added(serial, reason),
+                item::MARSHMALLOW => {
+                    self.marshmallows.on_added(serial, reason);
+                    Vec::new()
+                }
                 item::SCP1509 => self.scp1509s.on_added(serial, reason),
                 _ => Vec::new(),
             };
@@ -2150,7 +2165,8 @@ impl Inventories {
         if category == category::ARMOR {
             self.dirty_capacity.insert(conn);
         }
-        // Firearms, Micro-HIDs, Jailbirds and SCP-1509 stay in their serial-indexed registries while on the ground.
+        // Firearms, Micro-HIDs, Jailbirds, Marshmallows and SCP-1509 stay in their
+        // serial-indexed registries while on the ground.
         self.send(conn, players, world, server, now);
         Some(item_type)
     }
@@ -2206,6 +2222,7 @@ impl Inventories {
         self.firearms.on_removed(serial);
         self.microhids.destroy_serial(serial);
         self.jailbirds.destroy_serial(serial);
+        self.marshmallows.destroy_serial(serial);
         self.scp1509s.destroy_serial(serial);
         self.radios.remove(&serial);
         self.candy_bags.remove(&serial);
@@ -2272,6 +2289,10 @@ impl Inventories {
             let effects = match item_type {
                 item::MICRO_HID => self.microhids.on_added(serial, reason),
                 item::JAILBIRD => self.jailbirds.on_added(serial, reason),
+                item::MARSHMALLOW => {
+                    self.marshmallows.on_added(serial, reason);
+                    Vec::new()
+                }
                 item::SCP1509 => self.scp1509s.on_added(serial, reason),
                 _ => Vec::new(),
             };
@@ -2441,6 +2462,10 @@ impl Inventories {
             match item_type {
                 item::MICRO_HID => self.microhids.on_command(serial, &data, now)?,
                 item::JAILBIRD => self.jailbirds.on_command(serial, &data, now)?,
+                item::MARSHMALLOW => {
+                    self.marshmallows.on_command(serial, &data, now)?;
+                    Vec::new()
+                }
                 item::SCP1509 => self.scp1509s.on_command(serial, &data, now)?,
                 _ => Vec::new(),
             }
@@ -2993,11 +3018,12 @@ impl Inventories {
     /// `CmdConfirmAcquisition(ushort[] itemSerials)`: the client created the item instances from
     /// `TargetRefreshItems` and asks the server to run each item's
     /// `IAcquisitionConfirmationTrigger.ServerConfirmAcqusition` once
-    /// (`AcquisitionAlreadyReceived` guards repeats). Of the ported items only three do anything:
-    /// `RadioItem` sends its `RadioStatusMessage`, `Scp330Bag` refreshes the bag contents, and
-    /// `Firearm` resends its attachment code (`AttachmentCodeSync.ServerResendAttachmentCode`);
-    /// the other autosync items' confirmation is a no-op. A serial the sender does not own is
-    /// skipped, like `UserInventory.Items.TryGetValue` failing. A malformed payload disconnects.
+    /// (`AcquisitionAlreadyReceived` guards repeats). Of the ported items four do anything:
+    /// `RadioItem` sends its `RadioStatusMessage`, `Scp330Bag` refreshes the bag contents,
+    /// `Firearm` resends its attachment code (`AttachmentCodeSync.ServerResendAttachmentCode`),
+    /// and an evil Marshmallow re-sends its evil RPC. The other autosync items' confirmation is
+    /// a no-op. A serial the sender does not own is skipped, like
+    /// `UserInventory.Items.TryGetValue` failing. A malformed payload disconnects.
     pub fn confirm_acquisition(
         &mut self,
         conn: ConnectionId,
@@ -3049,6 +3075,27 @@ impl Inventories {
                             self.send_candies(conn, serial, server, now);
                         }
                         _ => self.consume(conn, serial, players, world, server, now),
+                    }
+                }
+                item::MARSHMALLOW => {
+                    // MarshmallowItem.ServerConfirmAcqusition: evil is a client-only flag, so
+                    // a late instance of an evil marshmallow is told about it here.
+                    if self
+                        .marshmallows
+                        .get(serial)
+                        .is_some_and(|instance| instance.evil)
+                    {
+                        self.push_effects(
+                            conn,
+                            serial,
+                            item_type,
+                            vec![Effect::SerialRpc {
+                                serial,
+                                item_type,
+                                to: crate::firearms::To::All,
+                                payload: vec![crate::marshmallow::msg::EVIL],
+                            }],
+                        );
                     }
                 }
                 _ if self.firearms.is_firearm(item_type) => {

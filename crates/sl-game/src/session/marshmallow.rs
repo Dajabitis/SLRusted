@@ -1,0 +1,238 @@
+//! `Session` integration for `MarshmallowItem`: the backtracked `ServerAttack` sphere, the
+//! `MarshmallowDamageHandler` hit, the public swing/hit RPCs and the owner's direct hitmarker.
+
+use mirror_proto::{NetworkWriter, pack};
+use sl_net::server::RELIABLE;
+use sl_net::world::HOST_CONNECTION;
+use sl_net::{ConnectionId, MirrorServer, world::World};
+
+use super::{Log, Session};
+use crate::damage::{DamageHandler, Kind, Outcome, write_hitmarker};
+use crate::effects::Effect as StatusEffect;
+use crate::geometry::{Vec3, add, length, scale, sub};
+use crate::inventory::item;
+use crate::melee::{OWNER_BACKTRACK_SECONDS, TARGET_BACKTRACK_SECONDS, camera_forward};
+use crate::players::Players;
+use crate::roles::is_enemy;
+
+impl Session {
+    /// Resolve every swing queued by `MarshmallowItem.ServerProcessCmd` this frame.
+    pub(crate) fn update_marshmallow(
+        &mut self,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Vec<Log> {
+        let mut logs = Vec::new();
+        let mut pending = Vec::new();
+        if let Some(inv) = &mut self.inventories {
+            for serial in inv.marshmallows.take_attacks() {
+                let owner = inv.owner_of(serial).unwrap_or(HOST_CONNECTION);
+                let attack = inv
+                    .marshmallows
+                    .get_mut(serial)
+                    .and_then(|instance| instance.pending_attack.take());
+                if let Some(attack) = attack {
+                    pending.push((owner, serial, attack));
+                }
+            }
+        }
+        for (owner, serial, attack) in pending {
+            logs.extend(
+                self.marshmallow_attack(owner, serial, &attack, players, world, server, now),
+            );
+        }
+        logs
+    }
+
+    /// `MarshmallowItem.ServerAttack`: damage the first valid destructible, then send the hit
+    /// RPC, the owner's hitmarker and the conditional swing RPC in that order.
+    #[allow(clippy::too_many_arguments)]
+    fn marshmallow_attack(
+        &mut self,
+        owner: ConnectionId,
+        serial: u16,
+        attack: &crate::marshmallow::Attack,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Vec<Log> {
+        let mut logs = Vec::new();
+        let hit = self.marshmallow_swing(owner, serial, attack, players, world, server, now);
+        let mut effects = Vec::new();
+        if hit {
+            effects.push(crate::firearms::Effect::SerialRpc {
+                serial,
+                item_type: item::MARSHMALLOW,
+                to: crate::firearms::To::All,
+                payload: vec![crate::marshmallow::msg::HIT],
+            });
+        }
+        // `ServerSendConditionalRpc(hub => hub != owner)`: the swing is sent even on a miss.
+        effects.push(crate::firearms::Effect::SerialRpc {
+            serial,
+            item_type: item::MARSHMALLOW,
+            to: crate::firearms::To::AllButOwner,
+            payload: vec![crate::marshmallow::msg::ATTACK_START],
+        });
+        if let Some(inv) = &mut self.inventories {
+            inv.push_effects(owner, serial, item::MARSHMALLOW, effects);
+        }
+        if hit {
+            // `Hitmarker.SendHitmarkerDirectly(base.Owner, 1f)`.
+            let mut w = NetworkWriter::new();
+            write_hitmarker(&mut w, 1.0);
+            server.send_packed(owner, &pack(self.hitmarker_id, w.as_bytes()), RELIABLE, now);
+            logs.push(format!(
+                "connection {owner} hit with the marshmallow (serial {serial})"
+            ));
+        }
+        logs
+    }
+
+    /// `ScpAttackAbilityBase.DetectDestructibles` at `camera + forward * offset` with the
+    /// `Hitbox`/`Glass` mask and `PlayerRolesUtils.AttackMask` line of sight. The closest valid
+    /// player consumes the swing, then destructible glass in the same sphere is tried.
+    #[allow(clippy::too_many_arguments)]
+    fn marshmallow_swing(
+        &mut self,
+        owner: ConnectionId,
+        serial: u16,
+        attack: &crate::marshmallow::Attack,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let Some(state) = self.roles.get(&owner).copied().filter(|r| r.is_alive()) else {
+            return false;
+        };
+        let Some(attacker) = self.attacker(owner, players) else {
+            return false;
+        };
+        let (template, evil) = match self.inventories.as_ref() {
+            Some(inv) => match (inv.marshmallows.template, inv.marshmallows.get(serial)) {
+                (Some(template), Some(instance)) => (template, instance.evil),
+                _ => return false,
+            },
+            None => return false,
+        };
+        // `FpcBacktracker(base.Owner, relativePosition, claimedRot)`: the claim is clamped to
+        // positions the server has actually seen in the last 0.1 s.
+        let position = if attack.owner_position.waypoint != 0
+            && self.waypoints.has(attack.owner_position.waypoint)
+        {
+            let claim = self.waypoints.world(&attack.owner_position);
+            self.recent_bounds(owner, state.position, OWNER_BACKTRACK_SECONDS, now)
+                .closest_point(claim)
+        } else {
+            state.position
+        };
+        let camera = add(position, [0.0, self.camera_height(owner, state.role), 0.0]);
+        let forward = camera_forward(attack.claimed_rotation);
+        let center = add(camera, scale(forward, template.detection_offset));
+        let los_mask = self
+            .physics
+            .as_ref()
+            .map(|p| p.layers.mask(&["Default", "Door", "Glass"]));
+        // `reader.TryReadReferenceHub(out syncTarget)`: an unresolvable id is treated as no
+        // target at all. `ServerAttack` only damages the claimed hub's hitbox; without one the
+        // swing can still break glass, but no player is hit.
+        let sync_target = attack.sync_target.and_then(|(id, _)| {
+            self.order
+                .iter()
+                .copied()
+                .find(|&conn| players.get(conn).is_some_and(|hub| hub.player_id == id))
+        });
+        let mut candidates: Vec<(f32, ConnectionId)> = Vec::new();
+        for &conn in &self.order {
+            if Some(conn) != sync_target || conn == HOST_CONNECTION || conn == owner {
+                continue;
+            }
+            let Some(r) = self.roles.get(&conn).filter(|r| r.is_alive()) else {
+                continue;
+            };
+            let stats = self.spawnpoints.stats(r.role as i32);
+            let (pradius, height) = stats.map_or((0.36, 1.8), |s| (s.radius, s.height));
+            let mut target_center = r.position;
+            if let Some((_, rel)) = &attack.sync_target
+                && self.waypoints.has(rel.waypoint)
+            {
+                let claim = self.waypoints.world(rel);
+                target_center = self
+                    .recent_bounds(conn, r.position, TARGET_BACKTRACK_SECONDS, now)
+                    .closest_point(claim);
+            }
+            // Sphere (Hitbox colliders) vs the target's capsule.
+            let half_segment = (height / 2.0 - pradius).max(0.0);
+            let dy = (center[1] - target_center[1]).clamp(-half_segment, half_segment);
+            let closest = [target_center[0], target_center[1] + dy, target_center[2]];
+            let distance = length(sub(center, closest));
+            if distance > template.detection_radius + pradius {
+                continue;
+            }
+            // `!EvilMode && !MarshmallowEffect.IsEnabled && !HitboxIdentity.IsDamageable`.
+            let disguised =
+                self.effects
+                    .active(conn, StatusEffect::MarshmallowEffect, self.simulation_now);
+            if !evil
+                && !disguised
+                && !self.config.friendly_fire
+                && !is_enemy(self.team_of(owner), self.team_of(conn))
+            {
+                continue;
+            }
+            if let (Some(p), Some(mask)) = (&self.physics, los_mask)
+                && p.linecast(camera, target_center, mask)
+            {
+                continue;
+            }
+            candidates.push((distance, conn));
+        }
+        // `Glass` is in the detection mask: breakable windows in the same sphere are also
+        // `IDestructible`s and take the swing's damage.
+        let windows: Vec<(u32, Vec3)> = self
+            .windows
+            .windows
+            .values()
+            .filter(|w| !w.broken && length(sub(w.position, center)) <= template.detection_radius)
+            .map(|w| (w.net_id, w.position))
+            .collect();
+        candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let handler = DamageHandler {
+            attacker: Some(attacker),
+            damage: template.attack_damage,
+            kind: Kind::Marshmallow,
+        };
+        for (_, conn) in candidates {
+            let (outcome, _) = self.deal_damage(
+                conn,
+                handler.clone(),
+                Some(owner),
+                players,
+                world,
+                server,
+                now,
+            );
+            if outcome != Outcome::Nothing {
+                return true;
+            }
+        }
+        let attacker_is_scp = crate::roles::is_scp(state.role);
+        for (net_id, _) in windows {
+            if self.windows.apply_damage(
+                net_id,
+                handler.damage,
+                attacker_is_scp,
+                &self.schema,
+                world,
+                self.physics.as_mut(),
+            ) {
+                return true;
+            }
+        }
+        false
+    }
+}
