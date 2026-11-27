@@ -8,6 +8,10 @@ See the [implementation status and remaining work](STATUS.md) for the current fe
 
 Target game version: **14.2.9** (Unity 6000.0.43f1).
 
+Verification tools, local coverage generation and their limitations are documented in
+[verification infrastructure](docs/verification-infrastructure.md). The coverage scanner
+reports static evidence; it does not establish complete or client-verified behaviour.
+
 ## Legal
 
 The game's code and assets are owned by Northwood Studios and are not covered by CC-BY-SA

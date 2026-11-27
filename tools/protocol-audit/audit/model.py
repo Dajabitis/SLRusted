@@ -39,7 +39,7 @@ class Status(str, enum.Enum):
 
 @dataclass
 class Evidence:
-    """What the scanner could actually prove, kept apart on purpose.
+    """Textual evidence candidates, kept apart on purpose.
 
     serializer   a Rust codec exists (encode/decode or a schema-driven writer)
     handler      an incoming message/command has a dispatch site
@@ -83,15 +83,40 @@ class Element:
     def to_dict(self) -> dict:
         d = asdict(self)
         d["status"] = self.status.value
+        # These fields describe what the scanner can establish, separately from the
+        # historical status, which is only a textual-matching heuristic.
+        if self.category in ("command", "client_rpc", "target_rpc"):
+            original_class = self.fmt.get("behaviour")
+        elif self.category in ("syncvar", "syncobject", "item_type", "role_type"):
+            original_class = self.name.rpartition(".")[0] or None
+        elif self.category in ("prefab", "scene_object", "room"):
+            original_class = None
+        else:
+            original_class = self.name
+        client_verified = self.status == Status.CLIENT_VERIFIED
+        facets = []
+        if self.category == "behaviour" and self.name.startswith("Interactables.Interobjects."):
+            facets.append("interactable_object")
+        if self.category == "subroutine" and self.name.startswith("PlayerRoles.PlayableScps."):
+            facets.append("scp_ability")
+        d.update({
+            "original_class": original_class,
+            "facets": facets,
+            "schema_presence": "present" if self.source.startswith("schema.json ") else "unknown",
+            "implementation_completeness": "client_verified" if client_verified else "unverified",
+            "implementation_absence": "not_detected" if self.status == Status.NOT_IMPLEMENTED else "unknown",
+            "client_verification_required": not client_verified,
+            "evidence_basis": "static_text_matching",
+        })
         return d
 
 
 def decide_status(ev: Evidence, mapped: bool, category: str) -> tuple[Status, list[str]]:
-    """The single status rule set. `mapped` means the scanner found a Rust counterpart at all.
+    """The historical heuristic status. `mapped` means a possible Rust reference was found.
 
     CLIENT_VERIFIED requires the owner record *and* at least logic evidence; it is never set
     from tests. Elements needing no game logic of their own (passive serializers, enums) count
-    as IMPLEMENTED on serializer evidence alone.
+    as IMPLEMENTED on serializer evidence alone. None of these labels proves completeness.
     """
     limitations: list[str] = []
     if ev.verified and (ev.logic or ev.serializer):

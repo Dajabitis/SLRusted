@@ -1,5 +1,10 @@
 # Protocol audit: limitations of the automatic analysis
 
+The historical `docs/protocol-coverage.md` and 0.1.0 aggregate baseline predate scanner
+0.2.0. Regenerate local reports and baselines with the current scanner before comparing them.
+The `IMPLEMENTED` label remains only for compatibility: it is a heuristic, not a proof of
+complete behaviour. See [verification-infrastructure.md](verification-infrastructure.md).
+
 `tools/protocol-audit` and `tools/version-diff` are static, read-only analyzers. This page
 lists what they cannot prove, so nobody reads more into the numbers than is there.
 
@@ -22,8 +27,8 @@ lists what they cannot prove, so nobody reads more into the numbers than is ther
 1. **Textual matching, not type checking.** The scanner resolves string constants and
    `message_id`/`function_hash` call sites with regular expressions. Indirection it cannot
    follow (a name built at runtime, a constant passed through several layers, macro-generated
-   dispatch) degrades to UNKNOWN/PARTIAL, never to a false IMPLEMENTED — but it can also
-   *miss* real coverage (false NOT_IMPLEMENTED). Grep before trusting a "missing" verdict.
+   dispatch) can be missed, and coincidental nearby strings can also falsely indicate a
+   codec, handler or logic. Inspect the references before trusting any verdict.
 2. **Message direction is not in the schema.** `schema-extract` records every
    `NetworkMessage` struct, not who sends it. The report separates "no dispatch and no send
    path" from "server-sent" heuristically; a client-to-server message whose handler lives
