@@ -66,14 +66,15 @@ fn dummy_actions(ctx: &mut Ctx, sender: &Sender) {
             continue;
         };
         data.push_str(&format!("***{},", handle.net_id));
-        let mut previous = String::new();
-        for (group, action) in ctx.session.dummy_actions(conn) {
-            if group != previous {
+        // `RaDummyActions.AppendDummy` writes one word per catalogue entry: category
+        // headers keep their `___` prefix; every word, including the last, is comma-terminated.
+        for (group, action, category) in ctx.session.dummy_actions(conn) {
+            if category {
                 data.push_str(&format!("___{group},"));
-                previous = group;
+            } else {
+                data.push_str(&action);
+                data.push(',');
             }
-            data.push_str(&action);
-            data.push(',');
         }
     }
     ctx.reply(sender, &data, true, false, "");

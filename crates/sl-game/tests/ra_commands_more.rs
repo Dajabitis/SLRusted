@@ -175,6 +175,35 @@ impl Fixture {
     }
 }
 
+/// Load the extracted item prefabs needed by inventory-dependent dummy tests.
+fn install_inventory_data(f: &mut Fixture) -> bool {
+    use sl_game::inventory::{Inventories, ItemData};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let items_path = root.join("world/items.json");
+    if !items_path.exists() {
+        eprintln!("skipped: extracted items.json missing");
+        return false;
+    }
+    let identities_path = root.join("world/identities.json");
+    let schema_path = root.join("schema/schema.json");
+    let templates = sl_proto::Templates::load(&f.schema, &identities_path).unwrap();
+    let database = sl_world::ItemDatabase::load(&items_path, &schema_path).unwrap();
+    let items = ItemData::parse(&std::fs::read_to_string(&items_path).unwrap()).unwrap();
+    f.session.set_inventories(Inventories::new(items));
+    for (&id, entry) in &database.available(0) {
+        if let Some(template) = entry
+            .pickup
+            .as_ref()
+            .and_then(|p| p.asset_id)
+            .and_then(|asset| templates.prefabs.get(&asset))
+        {
+            f.session
+                .add_pickup_template(id, template.clone(), Some(entry.weight.kg()));
+        }
+    }
+    true
+}
+
 #[test]
 fn wave_list_and_forcepause_use_dispatcher_permissions_and_sync() {
     let Some(mut f) = fixture() else { return };
@@ -503,6 +532,11 @@ fn dummy_actions_change_movement_and_are_advertised_to_remote_admin() {
     );
     assert!(panel.contains("___Motor,Walk left 0.05m,"), "{panel}");
     assert!(panel.contains("___FpcJumpController,Jump,"), "{panel}");
+    let category = format!("dummy action {} MouseLook MouseLook", handle.player_id);
+    assert_eq!(
+        f.run(&Sender::Console, &category, 1.05).unwrap(),
+        "Action requested on 0 dummies!"
+    );
     let command = format!(
         "dummy action {} MouseLook CurrentHorizontal+45",
         handle.player_id
@@ -544,31 +578,11 @@ fn dummy_actions_change_movement_and_are_advertised_to_remote_admin() {
 
 #[test]
 fn dummy_item_actions_equip_holster_and_drop_every_matching_item() {
-    use sl_game::inventory::{Inventories, ItemData, item};
+    use sl_game::inventory::item;
 
     let Some(mut f) = fixture() else { return };
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
-    let items_path = root.join("world/items.json");
-    if !items_path.exists() {
-        eprintln!("skipped: extracted items.json missing");
+    if !install_inventory_data(&mut f) {
         return;
-    }
-    let identities_path = root.join("world/identities.json");
-    let schema_path = root.join("schema/schema.json");
-    let templates = sl_proto::Templates::load(&f.schema, &identities_path).unwrap();
-    let database = sl_world::ItemDatabase::load(&items_path, &schema_path).unwrap();
-    let items = ItemData::parse(&std::fs::read_to_string(&items_path).unwrap()).unwrap();
-    f.session.set_inventories(Inventories::new(items));
-    for (&id, entry) in &database.available(0) {
-        if let Some(template) = entry
-            .pickup
-            .as_ref()
-            .and_then(|p| p.asset_id)
-            .and_then(|asset| templates.prefabs.get(&asset))
-        {
-            f.session
-                .add_pickup_template(id, template.clone(), Some(entry.weight.kg()));
-        }
     }
     f.run(&Sender::Console, "dummy spawn InventoryBot", 1.0)
         .unwrap();
@@ -604,7 +618,23 @@ fn dummy_item_actions_equip_holster_and_drop_every_matching_item() {
         panel.contains(&format!("___{name} (#{}),Equip,Drop,", medkits[0])),
         "{panel}"
     );
+    assert!(
+        panel.contains(&format!("___{name} (ANY),Equip,Drop,")),
+        "{panel}"
+    );
+    let item_category = panel.find(&format!("___{name} (#{})", medkits[0])).unwrap();
+    let movement_category = panel.find("___MouseLook,").unwrap();
+    assert!(
+        item_category < movement_category,
+        "Inventory must be populated before PlayerRoleManager: {panel}"
+    );
     let group = format!("{name}_(#{})", medkits[0]);
+    // A category header selects the following actions; it is not itself callable.
+    let category_only = format!("dummy action {player_id} {group} {group}");
+    assert_eq!(
+        f.run(&Sender::Console, &category_only, 1.09).unwrap(),
+        "Action requested on 0 dummies!"
+    );
     let equip = format!("dummy action {player_id} {group} Equip");
     assert_eq!(
         f.run(&Sender::Console, &equip, 1.1).unwrap(),
@@ -1391,31 +1421,11 @@ fn dummy_takes_damage_and_dies_into_spectator() {
 
 #[test]
 fn dummy_candy_actions_eat_and_drop_confirm_the_bag_contents() {
-    use sl_game::inventory::{Inventories, ItemData, item};
+    use sl_game::inventory::item;
 
     let Some(mut f) = fixture() else { return };
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
-    let items_path = root.join("world/items.json");
-    if !items_path.exists() {
-        eprintln!("skipped: extracted items.json missing");
+    if !install_inventory_data(&mut f) {
         return;
-    }
-    let identities_path = root.join("world/identities.json");
-    let schema_path = root.join("schema/schema.json");
-    let templates = sl_proto::Templates::load(&f.schema, &identities_path).unwrap();
-    let database = sl_world::ItemDatabase::load(&items_path, &schema_path).unwrap();
-    let items = ItemData::parse(&std::fs::read_to_string(&items_path).unwrap()).unwrap();
-    f.session.set_inventories(Inventories::new(items));
-    for (&id, entry) in &database.available(0) {
-        if let Some(template) = entry
-            .pickup
-            .as_ref()
-            .and_then(|p| p.asset_id)
-            .and_then(|asset| templates.prefabs.get(&asset))
-        {
-            f.session
-                .add_pickup_template(id, template.clone(), Some(entry.weight.kg()));
-        }
     }
     f.run(&Sender::Console, "dummy spawn CandyBot", 1.0)
         .unwrap();

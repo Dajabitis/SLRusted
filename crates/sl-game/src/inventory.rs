@@ -403,6 +403,8 @@ pub fn level_permissions(containment: i64, armory: i64, admin: i64) -> u16 {
 pub struct ItemData {
     tiers: HashMap<i32, u8>,
     consumables: HashSet<i32>,
+    /// Items whose prefab has a `UsableItem` component (`items.json` scripts).
+    usable_items: HashSet<i32>,
     pub categories: HashMap<i32, i32>,
     pub keycard_details: HashMap<i32, Vec<String>>,
     /// `KeycardItem._allowInspect` from each item prefab.
@@ -481,6 +483,12 @@ impl ItemData {
         self.consumables.contains(&item_type)
     }
 
+    /// `UsableItem.PopulateDummyActions`: every equipped usable exposes Start and Cancel,
+    /// except `Scp330Bag`, which overrides the provider with its candy actions.
+    pub fn is_usable(&self, item_type: i32) -> bool {
+        self.usable_items.contains(&item_type)
+    }
+
     pub fn parse(items_json: &str) -> serde_json::Result<Self> {
         let raw: RawItems = serde_json::from_str(items_json)?;
         let raw_doc: serde_json::Value = serde_json::from_str(items_json)?;
@@ -505,6 +513,13 @@ impl ItemData {
                     item::SCP1509 => data.scp1509 = Scp1509Template::parse(full),
                     _ => {}
                 }
+            }
+            // `UsableItem` subclasses from the extracted prefabs. `Scp330Bag` overrides
+            // `PopulateDummyActions`, so it is listed separately in the dummy catalogue.
+            if i.script.starts_with("InventorySystem.Items.Usables.")
+                && i.script != "InventorySystem.Items.Usables.Scp330.Scp330Bag"
+            {
+                data.usable_items.insert(i.item_type);
             }
             // These installed SCP-item classes directly derive from Consumable in Assembly-CSharp.
             if matches!(
@@ -1091,6 +1106,11 @@ impl Inventories {
 
     pub fn medicine_configs(&self) -> HashMap<i32, crate::medicines::Config> {
         self.data.medicines.clone()
+    }
+
+    /// Whether the item's prefab has a `UsableItem` component.
+    pub fn is_usable(&self, item_type: i32) -> bool {
+        self.data.is_usable(item_type)
     }
 
     /// `Scp1576Item.UseTime` of the headset.
@@ -3064,5 +3084,22 @@ mod tests {
             inv.take_outbox().is_empty(),
             "an unselected inventory card is not a provider"
         );
+    }
+
+    #[test]
+    fn dummy_usable_actions_follow_the_prefab_scripts() {
+        // `UsableItem.PopulateDummyActions` is attached per prefab, not per medical config.
+        let data = ItemData::parse(
+            r#"{"items":[
+                {"item_type":100,"script":"InventorySystem.Items.Usables.Scp207","category":8},
+                {"item_type":101,"script":"InventorySystem.Items.Usables.Scp330.Scp330Bag","category":8},
+                {"item_type":102,"script":"InventorySystem.Items.Firearms.Firearm","category":0}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(data.is_usable(100));
+        // The bag overrides the provider with its candy actions.
+        assert!(!data.is_usable(101));
+        assert!(!data.is_usable(102));
     }
 }

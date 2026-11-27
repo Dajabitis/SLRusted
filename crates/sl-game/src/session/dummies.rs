@@ -16,6 +16,8 @@ const MAX_LOOK_ANGLE: f32 = 88.0;
 
 #[derive(Clone, Copy)]
 enum DummyActionKind {
+    /// A `DummyAction` with a `null` callback: a category header, not a callable action.
+    Category,
     Horizontal(f32),
     Vertical(f32),
     Move([f32; 2], f32),
@@ -34,9 +36,19 @@ struct DummyAction {
     kind: DummyActionKind,
 }
 
-/// The actions exposed by `FpcMouseLook`, `FpcMotor` and `FpcJumpController`.
+/// `DummyActionCollector.AddCategory`: the panel gets a real catalogue entry with a
+/// `null` callback, and `ActionDummyCommand` treats it as the current module.
+fn category(name: &str) -> DummyAction {
+    DummyAction {
+        group: name.to_owned(),
+        name: name.to_owned(),
+        kind: DummyActionKind::Category,
+    }
+}
+
+/// The actions exposed by `FirstPersonMovementModule.PopulateDummyActions`.
 fn movement_actions() -> Vec<DummyAction> {
-    let mut actions = Vec::new();
+    let mut actions = vec![category("MouseLook")];
     for angle in [1, 10, 45, 180] {
         for (axis, sign, delta) in [
             ("CurrentHorizontal", '-', -(angle as f32)),
@@ -55,6 +67,7 @@ fn movement_actions() -> Vec<DummyAction> {
             });
         }
     }
+    actions.push(category("Motor"));
     for (distance, label) in [(0.05, "0.05"), (0.2, "0.2"), (0.5, "0.5"), (1.5, "1.5")] {
         for (direction, vector) in [
             ("left", [-1.0, 0.0]),
@@ -69,6 +82,7 @@ fn movement_actions() -> Vec<DummyAction> {
             });
         }
     }
+    actions.push(category("FpcJumpController"));
     actions.push(DummyAction {
         group: "FpcJumpController".to_owned(),
         name: "Jump".to_owned(),
@@ -79,103 +93,107 @@ fn movement_actions() -> Vec<DummyAction> {
 
 impl Session {
     /// The implemented entries of `DummyActionCollector.ServerGetActions` for this dummy.
+    /// The root providers are attached in the prefab's order: `Inventory` first, then
+    /// `PlayerRoleManager`.
     fn collect_dummy_actions(&self, dummy: ConnectionId) -> Vec<DummyAction> {
-        let mut actions = if self.fpc.contains_key(&dummy) && self.motors.contains_key(&dummy) {
-            movement_actions()
-        } else {
-            Vec::new()
-        };
-        let Some(inventory) = &self.inventories else {
-            return actions;
-        };
-        let current = self.inventory_current(dummy);
-        let human = self
-            .roles
-            .get(&dummy)
-            .is_some_and(|r| crate::roles::is_human(r.role));
-        for (serial, item_type) in inventory.items(dummy) {
-            let Some(name) = self.schema.enum_name("ItemType", i64::from(item_type)) else {
-                continue;
-            };
-            let equipped = current == serial;
-            for group in [format!("{name} (#{serial})"), format!("{name} (ANY)")] {
-                if !equipped && inventory.dummy_can_equip(serial, item_type) {
-                    actions.push(DummyAction {
-                        group: group.clone(),
-                        name: "Equip".to_owned(),
-                        kind: DummyActionKind::Equip(serial),
-                    });
-                }
-                if equipped && inventory.allow_holster(serial) {
-                    actions.push(DummyAction {
-                        group: group.clone(),
-                        name: "Holster".to_owned(),
-                        kind: DummyActionKind::Holster,
-                    });
-                }
-                if human
-                    && inventory.dummy_can_drop(serial, item_type)
-                    && self.searches.has_drop_template(item_type)
-                {
-                    actions.push(DummyAction {
-                        group: group.clone(),
-                        name: "Drop".to_owned(),
-                        kind: DummyActionKind::Drop(serial),
-                    });
-                }
-                if human
-                    && equipped
-                    && item_type != crate::inventory::item::SCP330
-                    && (self.medicines.configs.contains_key(&item_type)
-                        || matches!(
-                            item_type,
-                            crate::inventory::item::SCP268
-                                | crate::inventory::item::SCP1576
-                                | crate::inventory::item::SCP1344
-                        ))
-                {
-                    for (name, start) in
-                        [("UsableItem->Start", true), ("UsableItem->Cancel", false)]
+        let mut actions = Vec::new();
+        if let Some(inventory) = &self.inventories {
+            let current = self.inventory_current(dummy);
+            let human = self
+                .roles
+                .get(&dummy)
+                .is_some_and(|r| crate::roles::is_human(r.role));
+            // `Inventory.PopulateDummyActions` calls the same provider twice per item:
+            // once under the serial category and once under the `(ANY)` category.
+            let add_item_actions =
+                |group: &str, serial: u16, item_type: i32, actions: &mut Vec<DummyAction>| {
+                    let equipped = current == serial;
+                    if !equipped && inventory.dummy_can_equip(serial, item_type) {
+                        actions.push(DummyAction {
+                            group: group.to_owned(),
+                            name: "Equip".to_owned(),
+                            kind: DummyActionKind::Equip(serial),
+                        });
+                    }
+                    if equipped && inventory.allow_holster(serial) {
+                        actions.push(DummyAction {
+                            group: group.to_owned(),
+                            name: "Holster".to_owned(),
+                            kind: DummyActionKind::Holster,
+                        });
+                    }
+                    if human
+                        && inventory.dummy_can_drop(serial, item_type)
+                        && self.searches.has_drop_template(item_type)
                     {
                         actions.push(DummyAction {
-                            group: group.clone(),
-                            name: name.to_owned(),
-                            kind: DummyActionKind::Use(serial, start),
+                            group: group.to_owned(),
+                            name: "Drop".to_owned(),
+                            kind: DummyActionKind::Drop(serial),
                         });
                     }
-                }
-                // `Scp330Bag.PopulateDummyActions`: one eat and one drop action per candy,
-                // listed eat-first when the bag is equipped.
-                if human && equipped && item_type == crate::inventory::item::SCP330 {
-                    let candies = inventory.candies(dummy, serial).unwrap_or_default();
-                    for (index, candy) in candies.iter().enumerate() {
-                        actions.push(DummyAction {
-                            group: group.clone(),
-                            name: format!("Scp330Bag->Eat_{index}_{candy:?}"),
-                            kind: DummyActionKind::CandyEat(serial, index),
-                        });
+                    if human && equipped && inventory.is_usable(item_type) {
+                        for (name, start) in
+                            [("UsableItem->Start", true), ("UsableItem->Cancel", false)]
+                        {
+                            actions.push(DummyAction {
+                                group: group.to_owned(),
+                                name: name.to_owned(),
+                                kind: DummyActionKind::Use(serial, start),
+                            });
+                        }
                     }
-                    for (index, candy) in candies.iter().enumerate() {
-                        actions.push(DummyAction {
-                            group: group.clone(),
-                            name: format!("Scp330Bag->Drop_{index}_{candy:?}"),
-                            kind: DummyActionKind::CandyDrop(serial, index),
-                        });
+                    // `Scp330Bag.PopulateDummyActions`: one eat and one drop action per candy,
+                    // listed eat-first when the bag is equipped.
+                    if human && equipped && item_type == crate::inventory::item::SCP330 {
+                        let candies = inventory.candies(dummy, serial).unwrap_or_default();
+                        for (index, candy) in candies.iter().enumerate() {
+                            actions.push(DummyAction {
+                                group: group.to_owned(),
+                                name: format!("Scp330Bag->Eat_{index}_{candy:?}"),
+                                kind: DummyActionKind::CandyEat(serial, index),
+                            });
+                        }
+                        for (index, candy) in candies.iter().enumerate() {
+                            actions.push(DummyAction {
+                                group: group.to_owned(),
+                                name: format!("Scp330Bag->Drop_{index}_{candy:?}"),
+                                kind: DummyActionKind::CandyDrop(serial, index),
+                            });
+                        }
                     }
-                }
+                };
+            for (serial, item_type) in inventory.items(dummy) {
+                let Some(name) = self.schema.enum_name("ItemType", i64::from(item_type)) else {
+                    continue;
+                };
+                let serial_group = format!("{name} (#{serial})");
+                actions.push(category(&serial_group));
+                add_item_actions(&serial_group, serial, item_type, &mut actions);
+                let any_group = format!("{name} (ANY)");
+                actions.push(category(&any_group));
+                add_item_actions(&any_group, serial, item_type, &mut actions);
             }
+        }
+        if self.fpc.contains_key(&dummy) && self.motors.contains_key(&dummy) {
+            actions.extend(movement_actions());
         }
         actions
     }
 
-    pub fn dummy_actions(&self, dummy: ConnectionId) -> Vec<(String, String)> {
+    pub fn dummy_actions(&self, dummy: ConnectionId) -> Vec<(String, String, bool)> {
         self.collect_dummy_actions(dummy)
             .into_iter()
-            .map(|action| (action.group, action.name))
+            .map(|action| {
+                let category = matches!(action.kind, DummyActionKind::Category);
+                (action.group, action.name, category)
+            })
             .collect()
     }
 
-    /// Execute every matching `DummyAction`, including repeated item `(ANY)` categories.
+    /// `ActionDummyCommand`: a category header selects the following actions, and only
+    /// entries under that header with the requested name are invoked. Repeated `(ANY)`
+    /// categories are therefore executed once per item, not as one merged action.
     #[allow(clippy::too_many_arguments)]
     pub fn execute_dummy_action(
         &mut self,
@@ -187,15 +205,20 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> usize {
-        let actions: Vec<_> = self
-            .collect_dummy_actions(dummy)
-            .into_iter()
-            .filter(|action| {
-                action.group.replace(' ', "_") == group && action.name.replace(' ', "_") == name
-            })
-            .collect();
-        let count = actions.len();
-        for action in actions {
+        let module = group.replace(' ', "_");
+        let wanted = name.replace(' ', "_");
+        let mut selected = false;
+        let mut count = 0;
+        for action in self.collect_dummy_actions(dummy) {
+            let action_name = action.name.replace(' ', "_");
+            if matches!(action.kind, DummyActionKind::Category) {
+                selected = action_name == module;
+                continue;
+            }
+            if !selected || action_name != wanted {
+                continue;
+            }
+            count += 1;
             match action.kind {
                 DummyActionKind::Equip(serial) => {
                     self.select_inventory_item(dummy, serial, players, world, server, now);
@@ -225,6 +248,7 @@ impl Session {
                     self.dummy_candy(dummy, serial, index, true, players, world, server, now);
                     continue;
                 }
+                DummyActionKind::Category => continue,
                 _ => {}
             }
             let Some(role) = self.roles.get(&dummy).copied() else {
@@ -267,7 +291,8 @@ impl Session {
                         }
                     }
                 }
-                DummyActionKind::Equip(_)
+                DummyActionKind::Category
+                | DummyActionKind::Equip(_)
                 | DummyActionKind::Holster
                 | DummyActionKind::Drop(_)
                 | DummyActionKind::Use(_, _)
