@@ -82,9 +82,12 @@ dotnet run -c Release --project tools/schema-extract -- "$SL/SCPSL_Data/Managed"
 python -I -m venv tools/asset-extract/.venv
 tools/asset-extract/.venv/Scripts/python -I -m pip install UnityPy TypeTreeGeneratorAPI
 tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/SCPSL_Data" data/world
-# Animated locker panels and seasonal objects use separate extraction targets.
+# Animated locker panels, seasonal objects and the OH-58D use separate extraction targets.
 tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/SCPSL_Data" data/world lockers
 tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/SCPSL_Data" data/world seasonal
+tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/SCPSL_Data" data/world chopper
+# Re-run the collider extraction too: it marks the animated OH-58D capsules.
+tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/SCPSL_Data" data/world colliders
 ```
 
 `data/world/server_roles.json` (the badge colours of `ServerRoles`) is written with the rest;
@@ -295,8 +298,20 @@ sharp corners, yaw-only turns at a wall and in a corner, an idle tick, and negat
 teleport/speed-hack controls. A real client with a captured `SLRUSTED_MOTOR_TRACE=1` is still
 required to close the original corner report; see [the movement/physics parity
 audit](docs/movement-physics-parity-audit.md) and [the physics QA report](docs/qa-physics-round1.md)
-for the checklist.
+for the checklist. Synced yaw is resolved in `Motor.ReceivedPosition.WaypointId`, as in
+`FpcMouseLook.UpdateRotation`, so a turn against a wall or inside a rotated elevator chamber does
+not put the camera or damage hitboxes into the stale accepted-pose frame. The motor trace now
+carries `yaw`, `rotH`, `rotV`, the received/accepted waypoints and the per-axis server-minus-client
+`delta`; no teleport threshold, correction delay or smoothing was added. See
+[the second physics QA report](docs/qa-physics-round2.md).
 Regenerate `data/world/identities.json` (`extract.py ... identities`) for the door animation data.
+The Outside OH-58D's capsules are one moving collision body driven by the extracted
+`Startup`/`Landing`/`Landed` root curves and `OH-58D.controller` transitions; their `Colliders` node
+follows `m_IsActive`, so parked colliders are solid and the flight phase is not an invisible wall. Set
+`SLRUSTED_CHOPPER_TRACE=1` to log its state, activation and first body pose. Client acceptance of
+the animation remains open; see [the second physics QA report](docs/qa-physics-round2.md).
+Regenerate `data/world/chopper.json` (`extract.py ... chopper`) and `data/world/colliders.json`
+(`extract.py ... colliders`) for this fix.
 Facility geometry fixes: ProBuilder wall/floor colliders (whose `MeshCollider.m_Mesh` is null in
 the build) are reconstructed from the `ProBuilderMesh` component, so room walls block again;
 objects `StaticBaker` extracts from a room (every breakable window, doors, lockers...) spawn with
@@ -496,8 +511,9 @@ approximates the client-side announcement length).
 Not yet: the remaining specialized item and SCP voice mechanics, the Halloween lantern in
 lockers, exact Pocket Dimension exit triggers and item return, and the remaining Marshmallow
 effect removal, friendly-fire and audio rules. Pickup physics and workstations are implemented,
-but still need broader official-client verification. The small-radius `sl_physics::sphere_cast`
-still differs from Unity (raycast fallback, no `_lastSafeOrigin` recovery), so exact SCP-018
+but still need broader official-client verification. `sl_physics::sphere_cast` now sweeps even
+radii below 0.05 m (SCP-173's 0.025 m pilot and SCP-018's 0.0467 m), matching `SphereCastAll`, but
+SCP-018 still rounds its radius up to 0.05 m and has no `_lastSafeOrigin` recovery, so exact
 bounce geometry remains an open item. The SCP-079 reward for stopping a Micro HID is implemented
 on both the wind-down and death paths.
 See [item implementation status](docs/items.md) for the working and unfinished item mechanics.
