@@ -435,6 +435,33 @@ pub struct Config {
     pub inventory: Inventory,
     pub ff_detector: FriendlyFire,
     pub metrics: MetricsSettings,
+    pub slforge: SlForgeSettings,
+}
+
+/// Startup-only settings for the optional in-process managed plugin host.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct SlForgeSettings {
+    pub enabled: bool,
+    pub host: PathBuf,
+    pub nethost: PathBuf,
+    pub plugins: PathBuf,
+}
+
+impl Default for SlForgeSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            host: "slforge/SLForge.InProcess/bin/Release/net8.0/SLForge.InProcess.dll".into(),
+            nethost: if cfg!(windows) {
+                "nethost.dll"
+            } else {
+                "libnethost.so"
+            }
+            .into(),
+            plugins: "plugins".into(),
+        }
+    }
 }
 
 /// Local performance measurement and metrics export. Off by default; no external telemetry.
@@ -880,6 +907,7 @@ impl Config {
             text.push_str(line);
             text.push('\n');
         }
+        text.push_str("\n# [slforge]\n# enabled = false\n# host = \"slforge/SLForge.InProcess/bin/Release/net8.0/SLForge.InProcess.dll\"\n# nethost = \"nethost.dll\"\n# plugins = \"plugins\"\n");
         text
     }
 
@@ -910,6 +938,25 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slforge_is_opt_in_and_configures_native_host() {
+        assert!(!Config::parse("", "test").unwrap().slforge.enabled);
+        let configured = Config::parse(
+            "[slforge]\nenabled = true\nnethost = 'native-library'\n",
+            "test",
+        )
+        .unwrap();
+        assert!(configured.slforge.enabled);
+        assert_eq!(configured.slforge.nethost, PathBuf::from("native-library"));
+        assert!(Config::parse("[slforge]\nevent_timeout_ms = 50\n", "test").is_err());
+        assert!(Config::is_legacy_template(TEMPLATE));
+        assert!(
+            reload::classify(&Config::default(), &configured)
+                .restart_required
+                .contains(&"slforge")
+        );
+    }
 
     #[test]
     fn facility_options_load_defaults_overrides_and_reject_invalid_deadman_time() {

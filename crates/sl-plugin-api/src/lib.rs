@@ -24,6 +24,10 @@ pub struct SubscriptionId {
     id: u64,
 }
 
+/// An opaque lifetime group for removing all of one owner's subscriptions together.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SubscriptionGroup(u64);
+
 /// No further listener identifiers can be assigned by this bus.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RegistrationExhausted;
@@ -38,6 +42,7 @@ impl std::error::Error for RegistrationExhausted {}
 
 type Callback = Box<dyn FnMut(&mut dyn Any) + Send + Sync>;
 static NEXT_SUBSCRIPTION: AtomicU64 = AtomicU64::new(0);
+static NEXT_GROUP: AtomicU64 = AtomicU64::new(0);
 
 fn next_subscription(counter: &AtomicU64) -> Result<u64, RegistrationExhausted> {
     counter
@@ -50,6 +55,8 @@ fn next_subscription(counter: &AtomicU64) -> Result<u64, RegistrationExhausted> 
 
 struct Subscription {
     id: u64,
+    group: Option<SubscriptionGroup>,
+    priority: i32,
     callback: Callback,
 }
 
@@ -72,25 +79,56 @@ impl fmt::Debug for EventBus {
 }
 
 impl EventBus {
+    /// Create an independent group for an owner's subscriptions.
+    pub fn new_group(&self) -> Result<SubscriptionGroup, RegistrationExhausted> {
+        next_subscription(&NEXT_GROUP).map(SubscriptionGroup)
+    }
+
     /// Subscribe to an event type. A handler must be removed explicitly when no longer needed.
     pub fn subscribe<E: Any + Send>(
         &mut self,
+        handler: impl FnMut(&mut E) + Send + Sync + 'static,
+    ) -> Result<SubscriptionId, RegistrationExhausted> {
+        self.subscribe_with_priority(None, 0, handler)
+    }
+
+    /// Higher priorities run first; registrations at the same priority keep their order.
+    pub fn subscribe_with_priority<E: Any + Send>(
+        &mut self,
+        group: Option<SubscriptionGroup>,
+        priority: i32,
         mut handler: impl FnMut(&mut E) + Send + Sync + 'static,
     ) -> Result<SubscriptionId, RegistrationExhausted> {
         let id = next_subscription(&NEXT_SUBSCRIPTION)?;
         let event_type = TypeId::of::<E>();
-        self.handlers
-            .entry(event_type)
-            .or_default()
-            .push(Subscription {
+        let handlers = self.handlers.entry(event_type).or_default();
+        let index = handlers.partition_point(|existing| existing.priority >= priority);
+        handlers.insert(
+            index,
+            Subscription {
                 id,
+                group,
+                priority,
                 callback: Box::new(move |value| {
                     if let Some(event) = value.downcast_mut::<E>() {
                         handler(event);
                     }
                 }),
-            });
+            },
+        );
         Ok(SubscriptionId { event_type, id })
+    }
+
+    /// Remove all subscriptions associated with a group, across event types.
+    pub fn unsubscribe_group(&mut self, group: SubscriptionGroup) -> usize {
+        let mut removed = 0;
+        self.handlers.retain(|_, handlers| {
+            let before = handlers.len();
+            handlers.retain(|handler| handler.group != Some(group));
+            removed += before - handlers.len();
+            !handlers.is_empty()
+        });
+        removed
     }
 
     /// Remove a subscription previously created by this bus.
@@ -164,6 +202,86 @@ pub struct ConnectionClosed {
     pub connection_id: i32,
 }
 
+/// A real player was added to the session (not necessarily authenticated yet).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PlayerAdded {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+}
+
+/// A player is ready: after authentication online, or after creation in offline mode.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PlayerJoined {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+}
+
+/// A previously added real player is about to be removed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PlayerLeaving {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+}
+
+/// Maximum replacement accepted from a plugin. This is an API safety bound, not a game constant.
+pub const MAX_PLUGIN_DAMAGE: f32 = 1_000_000.0;
+
+/// A damage attempt after server-side protection and initial modifiers, before application.
+/// Connection IDs are local identifiers and must not be retained as player handles.
+#[derive(Debug)]
+pub struct BeforeDamage {
+    victim: i32,
+    attacker: Option<i32>,
+    damage: f32,
+    cancelled: bool,
+}
+
+impl BeforeDamage {
+    pub fn new(victim: i32, attacker: Option<i32>, damage: f32) -> Self {
+        Self {
+            victim,
+            attacker,
+            damage,
+            cancelled: false,
+        }
+    }
+
+    pub fn victim(&self) -> i32 {
+        self.victim
+    }
+
+    pub fn attacker(&self) -> Option<i32> {
+        self.attacker
+    }
+
+    /// The incoming amount may be a special server sentinel; only ordinary finite,
+    /// nonnegative damage can be substituted by handlers.
+    pub fn damage(&self) -> f32 {
+        self.damage
+    }
+
+    /// Reject invalid replacements without changing the current amount.
+    pub fn set_damage(&mut self, damage: f32) -> bool {
+        if !damage.is_finite() || !(0.0..=MAX_PLUGIN_DAMAGE).contains(&damage) {
+            return false;
+        }
+        self.damage = damage;
+        true
+    }
+}
+
+impl Cancellable for BeforeDamage {
+    fn cancel(&mut self) {
+        self.cancelled = true;
+    }
+    fn is_cancelled(&self) -> bool {
+        self.cancelled
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,5 +347,32 @@ mod tests {
             second.dispatch(&mut ConnectionOpened { connection_id: 1 }),
             1
         );
+    }
+
+    #[test]
+    fn priorities_are_stable_and_group_cleanup_spans_event_types() {
+        let mut bus = EventBus::default();
+        let group = bus.new_group().unwrap();
+        let other = bus.new_group().unwrap();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        for (priority, value, owner) in
+            [(0, 1, group), (5, 2, other), (5, 3, group), (-1, 4, other)]
+        {
+            let calls = Arc::clone(&calls);
+            bus.subscribe_with_priority::<ConnectionOpened>(Some(owner), priority, move |_| {
+                calls.lock().unwrap().push(value);
+            })
+            .unwrap();
+        }
+        bus.subscribe_with_priority::<ConnectionClosed>(Some(group), 0, |_| {})
+            .unwrap();
+        assert_eq!(bus.dispatch(&mut ConnectionOpened { connection_id: 1 }), 4);
+        assert_eq!(*calls.lock().unwrap(), [2, 3, 1, 4]);
+        assert_eq!(bus.unsubscribe_group(group), 3);
+        assert_eq!(bus.unsubscribe_group(group), 0);
+        calls.lock().unwrap().clear();
+        assert_eq!(bus.dispatch(&mut ConnectionOpened { connection_id: 1 }), 2);
+        assert_eq!(*calls.lock().unwrap(), [2, 4]);
+        assert_eq!(bus.dispatch(&mut ConnectionClosed { connection_id: 1 }), 0);
     }
 }

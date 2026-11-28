@@ -25,7 +25,11 @@ Ok(())
 }
 ```
 
-Handlers run synchronously, in registration order, on the calling server thread. Cancellation
+Handlers run synchronously on the calling server thread. Higher priorities run first; handlers
+with equal priority run in registration order. `subscribe` uses priority zero. A caller can
+create a group using `new_group`, pass it to `subscribe_with_priority`, and remove all of its
+handlers across event types with `unsubscribe_group`. A group is an explicit cleanup mechanism,
+not a plugin manager or an automatic lifetime guard. Cancellation
 is monotonic and does not stop later handlers from observing the event. Subscriptions remain
 active until explicitly removed or the bus is dropped; tokens cannot remove a subscription on
 another bus. Handlers must be `Send + Sync`, and can hold shared state using `Arc` and
@@ -40,13 +44,22 @@ The integrated events are:
 - `ConnectionOpened`: after Mirror registration and queueing the game connection event.
 - `ConnectionClosed`: after a registered Mirror connection is removed. A cancelled opening
   does not produce an opened or closed notification.
+- `PlayerAdded`: after creation of a real player in the session, possibly before online
+  authentication. `PlayerJoined` follows authentication online or creation offline;
+  `PlayerLeaving` precedes removal on disconnect or scene reload. These events do not cover
+  dummies, and their numeric identifiers must not be retained as durable handles.
+- `BeforeDamage`: in `Session::deal_damage`, after god mode and spawn protection checks and
+  initial damage adjustments, before the anti-SCP-207 modifier and damage application.
+  Cancellation prevents the damage path from committing. `set_damage` accepts finite,
+  nonnegative replacements up to the API safety bound `MAX_PLUGIN_DAMAGE`; an unchanged
+  original can be the game's instant-kill sentinel.
+  This hook does not cover every possible health change or promise LabAPI ordering.
 
-These events carry a local connection ID, not a verified player identity. A network driver
+These events carry a local connection ID, not a durable player identity. A network driver
 must continue polling its send phase to perform queued disconnects. The standalone
-`slrusted` binary does not discover, load or configure external plugins; registering a
-handler currently requires embedding `sl-net` or modifying the server's Rust integration
-and rebuilding. There is no stable dynamic-library ABI, plugin lifecycle manager, hot reload,
-WASM/Lua host, player/item wrappers or full LabAPI event compatibility. Gameplay events
+`slrusted` can optionally load managed SDK plugins through the experimental
+[SLForge bridge](slforge-architecture.md). It does not offer a stable dynamic Rust ABI,
+WASM/Lua host, player/item wrappers or LabAPI event compatibility. Other gameplay events
 and their cancellation rules remain to be implemented and validated separately.
 
 ```powershell

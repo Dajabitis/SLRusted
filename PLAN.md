@@ -437,7 +437,9 @@ slrusted/
 ### Фаза 15 — Плагины (4–8 нед., после стабилизации ядра)
 - Начальный Rust event bus подключён к событиям подключения Mirror, включая отмену до входа в
   игровую очередь. Обработчики регистрируются кодом; загрузчика плагинов и игровых событий пока нет.
-- `sl-plugin-api`: нативное Rust-API, повторяющее структуру LabApi (377 событий: Player/Server/Warhead/Scp*/Objective…, cancellable-аргументы, обёртки Player/Item/Door/Room).
+- `sl-plugin-api`: нативные события соединения, добавления/готовности/удаления игрока и `BeforeDamage`, приоритеты и групповое удаление подписок. Экспериментальный мост запускает отдельный .NET host, загружает C# SDK-плагины и передаёт события игрока и урона с ограниченным ожиданием. После тайм-аута мост отключается; зависший host автоматически принудительно не завершается. Игровые API, остальные события и совместимость LabAPI/EXILED/Harmony ещё не реализованы.
+- Частично: C#-модули регистрируют managed-сервисы, встроенные Rust-модули — сервисы с явными контрактами и генерацией C# DLL. Проверяется пример взаимодействия C# → C# → Rust. Это пока не API игровых объектов: фасады сущностей, managed-компоненты, команды, роли, инвентарь, безопасные handle и независимая загрузка Rust DLL не реализованы. Новую ECS или копию игрового мира не создаём.
+- Начат отдельный прототип запуска CLR в процессе Rust через `nethost`/`hostfxr` и прямой двусторонний ABI. К серверу и плагинам он ещё не подключён; старый мост пока остаётся в работе, его замена не завершена. Подробности и непроверенный Linux — в `docs/slforge-inprocess-prototype.md`.
 - Скриптовый слой для сообщества: **WASM (wasmtime + WIT-интерфейсы)** — изоляция и горячая перезагрузка; альтернатива — Lua (mlua).
 - Опционально (исследование): хостинг CoreCLR (`netcorehost`) с C#-фасадом «LabApi-like» — полной бинарной совместимости не будет (LabApi завязан на UnityEngine/Mirror-типы), только порт исходников плагинов на фасад.
 
@@ -531,3 +533,10 @@ Dimension остаются атака SCP-106 и точные триггеры. 
 ещё не подключён. Полный список ограничений — STATUS.md §5; раздел целиком не закрыт.
 Для новых настроек перегенерировать identities.json и items.json; эти файлы не публикуются.
 - *26.11.2026: второй этап створок контейнеров. `tools/asset-extract` `lockers` пишет дополнительный `data/world/locker_anim.json` (32 анимированные камеры в 21 префабе; корневой `path == 0`, Euler/quaternion, `m_Center`; `m_Size` считается в индексации кривых, но не применяется; точные `m_StreamedClip` не декодируются, интерполяция линейная между концами; данные в `data/` не коммитятся). `sl-physics` `PanelMotion` получил `(pivot, rotation)`; `set_group_progress` композирует `closed * m_Center * motions`, `slerp`, перестраивает BVH-границы (8 samples swept) и обновляет соответствующие коллайдеры Rapier; створка не выключается. `sl-game` `LockerPanelSet` строит группы коллизий по **конкретному экземпляру** (`room:<room>/<path>#<room index>` или `structure:<prefab>#<index>`, placement `room index` / `STRUCTURE_PLACEMENT_BASE + index`; ключ больше не `префаб+камера`); `Lockers` держит прогресс/цель/длительности; `chamber_point` следует за створкой; `Session::sync_locker_physics` возле `sync_door_physics`, `locker_states` сбрасывается на новом раунде. Покрываются SCP-268, SCP-127, MiscLocker, оружейные шкафчики, EWL, две одинаковые структуры, несколько шкафчиков в комнате, несколько камер. `SLRUSTED_PHYSICS_TRACE=<group>`. Подробнее `docs/interaction-collider-routing.md` §4.2.1.*
+
+## SLForge (Stage 1, фактический срез)
+
+Активный путь SLForge на ветке `codex/slforge-inprocess` — in-process `nethost`/hostfxr с прямыми unmanaged callbacks. Старый bridge/child-host/IPC transport удалён из активного runtime path. Stage 1 проверен 28.11.2026 на Windows x64: fmt/clippy/test/release-build/run-inprocess/run-unified PASS; production smoke на отдельном loopback-порту подтвердил in-process загрузку C# plugin+module, Rust↔C# service dispatch path, reload/unload и чистое завершение без дочернего `dotnet.exe`.
+
+Не закрыто (Stage 2+): безопасная модель reentrancy/ограничений Game API в `BeforeDamage`; полные контракты lifecycle/version/dependency сервисов; снижение буферов/копий в generic ABI; generational handle lifecycle checks; расширение минимального Game API; реальный perf benchmark; Linux x64 runtime; аудит EXILED/LabAPI против read-only источников.
+

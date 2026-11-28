@@ -43,10 +43,28 @@ Reassembly stores received fragment parts without eagerly reserving all declared
 Local release archives use deterministic ZIP metadata; see [release process](docs/release-process.md).
 The local bot load guide records short stress and five-minute runs, with their measurement limits.
 A first [Rust event API](docs/plugin-api.md) supports trusted statically linked handlers for
-Mirror connection events; the server binary does not yet load external plugins.
-SLForge remains a separate experiment. After its C# runtime and integration scenarios are
-validated, port its changes onto the new primary `main` in a separate review; do not merge the
-unfinished runtime into this build. See the [future migration steps](docs/slforge-migration.md).
+Mirror connection events and the `Session::deal_damage` pre-application hook. It supports
+handler priorities and explicit group cleanup. The optional experimental [SLForge in-process host](docs/slforge-architecture.md) loads C# SDK
+plugins and modules in the same process through `nethost`/hostfxr and direct unmanaged
+callbacks. It forwards player lifecycle and `BeforeDamage` events; `BeforeDamage` supports
+modify/cancel with a timeout that preserves the original action. There is no child .NET host,
+no JSON/stdin-stdout/IPC bridge, and no fallback transport on the active runtime path. Plugin
+JSON manifests/config files remain file-based.
+When enabled, the server console supports `slforge list`, `slforge load <directory>`,
+`slforge reload <id>` and `slforge unload <id>`.
+Experimental C# modules and statically linked Rust modules can register services; explicitly
+declared Rust service contracts can produce a typed .NET SDK. A minimal Rust→C# ABI service
+dispatch path exists for `ISlForgeAbiService`, but service lifecycle/version/dependency
+contracts are incomplete. The included counter and weather examples demonstrate the service
+path, not game mechanics.
+
+Stage 1 results from the source branch are historical; see the integrated QA report for current verification.
+
+Remaining SLForge limitations: Game API is blocked/restricted inside `BeforeDamage`; service
+lifecycle/version/dependency contracts are incomplete; generic binary ABI still uses
+intermediate buffers/copies; generational handles need additional lifecycle checks; game API is
+minimal; Linux runtime is untested; there are no real performance benchmarks. EXILED/LabAPI
+compatibility requires a separate audit against read-only sources.
 
 ## Legal
 

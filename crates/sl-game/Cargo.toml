@@ -14,6 +14,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 sl-mapgen = { path = "../sl-mapgen" }
 sl-net = { path = "../sl-net" }
+sl-plugin-api = { path = "../sl-plugin-api" }
 sl-physics = { path = "../sl-physics" }
 sl-proto = { path = "../sl-proto" }
 thiserror = { workspace = true }
@@ -29,6 +30,7 @@ unicode-general-category = { workspace = true }
 [dev-dependencies]
 base64 = { workspace = true }
 sl-world = { path = "../sl-world" }
+slforge-inprocess = { path = "../slforge-inprocess" }
 
 [features]
 physics-profiler = ["sl-physics/physics-profiler"]

@@ -6640,6 +6640,13 @@ impl Session {
                 return (Outcome::Nothing, 0.0);
             }
         }
+        // A single canonical hook; adapters must not apply the damage themselves.
+        let mut event = sl_plugin_api::BeforeDamage::new(victim, attacker, handler.damage);
+        server.plugin_events().dispatch(&mut event);
+        if sl_plugin_api::Cancellable::is_cancelled(&event) {
+            return (Outcome::Nothing, 0.0);
+        }
+        handler.damage = event.damage();
         // `AntiScp207.GetDamageModifier`: the cola's death save and its immunity windows.
         match self.anti_scp207_modifier(
             victim, &handler, &mut stats, &info, players, world, server, now,

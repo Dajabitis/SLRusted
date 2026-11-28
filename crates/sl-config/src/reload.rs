@@ -159,6 +159,7 @@ pub fn classify(running: &Config, next: &Config) -> Change {
         running.network.online != next.network.online,
     );
     restart("world.data", running.world.data != next.world.data);
+    restart("slforge", running.slforge != next.slforge);
     restart(
         "admin.app_folder",
         running.admin.app_folder != next.admin.app_folder,
