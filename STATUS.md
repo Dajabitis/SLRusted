@@ -633,3 +633,12 @@ overlay, smoke-набор снова проходит. Локальный `data/
 физики менять только по отдельному результату профилирования или найденной ошибке.
 
 При изменении механики обновлять этот файл, README и соответствующий раздел PLAN. Пункт закрывать после реализации через обычный сетевой путь, регрессионной проверки и фиксации оставшихся ограничений.
+
+## SLForge (экспериментальный in-process путь, Stage 1)
+
+На ветке `codex/slforge-inprocess` (HEAD на момент проверки: `0e43e3e`, рабочее дерево содержит дальнейшие незакоммиченные изменения) активный путь SLForge — in-process `nethost`/hostfxr + прямые unmanaged callbacks. Нет дочернего .NET-хоста, нет JSON/stdin-stdout/IPC bridge и нет fallback transport на активном runtime path; JSON манифесты/конфиги плагинов остаются файловыми.
+
+Проверено 28.11.2026 (Windows x64, .NET 8 hostfxr, `CARGO_TARGET_DIR=C:\Users\Finor\AppData\Local\Temp\opencode\target-slforge`): `cargo fmt --all --check` PASS; `cargo clippy --workspace --all-targets -- -D warnings` PASS; `cargo test --workspace --no-fail-fast` PASS (171 suites ok, 1250 passed, 0 failed, 1 ignored); `cargo build --release -p slrusted` PASS; Release-сборки SLForge SDK/InProcess/Fixture/Weather.Contracts/Weather.Module/UnifiedPlugin PASS; `slforge/tests/run-inprocess.ps1` PASS; `slforge/tests/run-unified.ps1` PASS после фикса загрузки shared assembly в host ALC и генерации `ref`-лямбды в `slforge-export`. Реальный smoke сервера на отдельном loopback-порту с включённым SLForge подтвердил in-process CLR startup, загрузку C# plugin+module, вызов Rust-сервиса из C# по ABI, managed service dispatch wiring, reload/unload команд плагина и чистое завершение; `server-smoke.ps1` проверяет отсутствие дочернего `dotnet.exe`.
+
+Оставшиеся ограничения (не считать SLForge production-complete): Game API внутри `BeforeDamage` заблокирован/ограничен; контракты жизненного цикла/версий/зависимостей сервисов неполны; generic binary ABI использует промежуточные буферы/копии; generational handles требуют дополнительных lifecycle-проверок; game API минимален; Linux runtime не проверен; реальных performance benchmark нет. Отдельно нужен аудит EXILED/LabAPI против read-only источников `D:\SCP14\SCPSL-Unity\Assets\Scripts`, `D:\SCP14\SCPSL-Unity\Assets`, `C:\Users\Finor\source\repos\EXILED`.
+

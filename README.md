@@ -36,19 +36,36 @@ Local release archives use deterministic ZIP metadata; see [release process](doc
 The local bot load guide records short stress and five-minute runs, with their measurement limits.
 A first [Rust event API](docs/plugin-api.md) supports trusted statically linked handlers for
 Mirror connection events and the `Session::deal_damage` pre-application hook. It supports
-handler priorities and explicit group cleanup. The optional experimental [SLForge bridge](docs/slforge-architecture.md)
-loads C# SDK plugins in a separate .NET 8 process and forwards player lifecycle and
-`BeforeDamage` events. Timeouts disable the bridge and preserve the original action. LabAPI,
-EXILED, Harmony and general managed game APIs are not yet supported.
+handler priorities and explicit group cleanup. The optional experimental [SLForge in-process host](docs/slforge-architecture.md) loads C# SDK
+plugins and modules in the same process through `nethost`/hostfxr and direct unmanaged
+callbacks. It forwards player lifecycle and `BeforeDamage` events; `BeforeDamage` supports
+modify/cancel with a timeout that preserves the original action. There is no child .NET host,
+no JSON/stdin-stdout/IPC bridge, and no fallback transport on the active runtime path. Plugin
+JSON manifests/config files remain file-based.
 When enabled, the server console supports `slforge list`, `slforge load <directory>`,
 `slforge reload <id>` and `slforge unload <id>`.
 Experimental C# modules and statically linked Rust modules can register services; explicitly
-declared Rust service contracts can produce a typed .NET DLL. The included counter and weather
-examples demonstrate the service path, not game mechanics. See the architecture document for
-setup, constraints and unimplemented game APIs.
-An isolated [in-process CLR/FFI prototype](docs/slforge-inprocess-prototype.md) is under
-development. It is not connected to the server yet; the existing SLForge path is still the
-process-based bridge described above.
+declared Rust service contracts can produce a typed .NET SDK. A minimal Rust→C# ABI service
+dispatch path exists for `ISlForgeAbiService`, but service lifecycle/version/dependency
+contracts are incomplete. The included counter and weather examples demonstrate the service
+path, not game mechanics.
+
+Stage 1 verification on this branch (28 November 2026, Windows x64, .NET 8 hostfxr,
+`CARGO_TARGET_DIR=C:\Users\Finor\AppData\Local\Temp\opencode\target-slforge`): `cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --no-fail-fast`
+(171 suites ok, 1250 passed, 0 failed, 1 ignored), `cargo build --release -p slrusted`, release
+builds of SLForge SDK/InProcess/Fixture/Weather/Unified projects, `run-inprocess.ps1` PASS, and
+`run-unified.ps1` PASS. A real server smoke on a separate loopback port with SLForge enabled
+confirmed in-process CLR startup, plugin/module load, Rust service called from C#, managed
+service dispatch path wired, plugin reload/unload command handling, and clean shutdown; the
+smoke script also checks that no child `dotnet.exe` host is started. This is not a claim of full
+SLForge production completeness.
+
+Remaining SLForge limitations: Game API is blocked/restricted inside `BeforeDamage`; service
+lifecycle/version/dependency contracts are incomplete; generic binary ABI still uses
+intermediate buffers/copies; generational handles need additional lifecycle checks; game API is
+minimal; Linux runtime is untested; there are no real performance benchmarks. EXILED/LabAPI
+compatibility requires a separate audit against read-only sources.
 
 ## Legal
 
