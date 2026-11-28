@@ -63,7 +63,7 @@
 - No new metrics counters for “dropped/ deferred by recv cap” (could be added later if desired).
 
 ## Commits (local)
-- (to be filled by author after committing) — working tree changes are limited to the files listed above plus this report.
+- `05992ca` — litenet: bound recv per poll to reduce transport starvation
 
 ## Final HEAD
-- (to be filled after commit) — branch `opt/night-05-transport`
+- `05992ca10092d1016ebe98b6f389867d43eff710` (branch `opt/night-05-transport`)
