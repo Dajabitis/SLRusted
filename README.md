@@ -46,6 +46,9 @@ Experimental C# modules and statically linked Rust modules can register services
 declared Rust service contracts can produce a typed .NET DLL. The included counter and weather
 examples demonstrate the service path, not game mechanics. See the architecture document for
 setup, constraints and unimplemented game APIs.
+An isolated [in-process CLR/FFI prototype](docs/slforge-inprocess-prototype.md) is under
+development. It is not connected to the server yet; the existing SLForge path is still the
+process-based bridge described above.
 
 ## Legal
 
