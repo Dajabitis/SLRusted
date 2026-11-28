@@ -1217,6 +1217,45 @@ fn spawn_protection_cancels_damage_after_a_role_change() {
     assert_eq!(dealt, 0.0);
 }
 
+#[test]
+fn plugin_damage_hook_modifies_or_cancels_the_real_damage_pipeline() {
+    use sl_plugin_api::{BeforeDamage, Cancellable};
+
+    let Some(mut f) = fixture() else { return };
+    f.set_role(2, role::CLASS_D);
+    let initial = f.session.health(2).unwrap().health;
+    let group = f.server.plugin_events().new_group().unwrap();
+    f.server
+        .plugin_events()
+        .subscribe_with_priority::<BeforeDamage>(Some(group), 0, |event| {
+            assert_eq!(event.victim(), 2);
+            assert!(!event.set_damage(f32::NAN));
+            assert!(!event.set_damage(-2.0));
+            assert!(!event.set_damage(f32::MAX));
+            assert!(event.set_damage(5.0));
+        })
+        .unwrap();
+    let hit =
+        || sl_game::damage::DamageHandler::universal(10.0, sl_game::damage::translation::UNKNOWN);
+    let (outcome, dealt) =
+        f.session
+            .deal_damage(2, hit(), None, &f.players, &mut f.world, &mut f.server, 1.0);
+    assert!(matches!(outcome, sl_game::damage::Outcome::Damaged { .. }));
+    assert_eq!(dealt, 5.0);
+    assert_eq!(f.session.health(2).unwrap().health, initial - 5.0);
+    f.server.plugin_events().unsubscribe_group(group);
+    f.server
+        .plugin_events()
+        .subscribe::<BeforeDamage>(|event| event.cancel())
+        .unwrap();
+    let (outcome, dealt) =
+        f.session
+            .deal_damage(2, hit(), None, &f.players, &mut f.world, &mut f.server, 2.0);
+    assert_eq!(outcome, sl_game::damage::Outcome::Nothing);
+    assert_eq!(dealt, 0.0);
+    assert_eq!(f.session.health(2).unwrap().health, initial - 5.0);
+}
+
 // --- Friendly Fire Detector -------------------------------------------------------------
 
 /// A config with only the Respawn detector live, for the wiring tests.

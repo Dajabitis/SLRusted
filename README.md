@@ -35,7 +35,10 @@ Reassembly stores received fragment parts without eagerly reserving all declared
 Local release archives use deterministic ZIP metadata; see [release process](docs/release-process.md).
 The local bot load guide records short stress and five-minute runs, with their measurement limits.
 A first [Rust event API](docs/plugin-api.md) supports trusted statically linked handlers for
-Mirror connection events; the server binary does not yet load external plugins.
+Mirror connection events and the `Session::deal_damage` pre-application hook. It supports
+handler priorities and explicit group cleanup. A standalone experimental .NET plugin host
+can load and disable SDK plugins, but is not connected to the server. The server binary does
+not yet load external plugins or provide LabAPI/EXILED adapters or Harmony integration.
 
 ## Legal
 

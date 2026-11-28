@@ -8,6 +8,8 @@
 *.decompiled/
 tools/**/bin/
 tools/**/obj/
+slforge/**/bin/
+slforge/**/obj/
 tools/**/.venv/
 __pycache__/
 # The server's local configuration (created on first start).
