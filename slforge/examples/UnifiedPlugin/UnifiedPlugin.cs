@@ -24,6 +24,7 @@ public sealed class ExamplePlugin : Plugin
             if (await weather.SetAsync("storm") != 3 || weather.Current != "storm") throw new InvalidOperationException("Managed service");
             var history = await service.GetHistoryAsync();
             if (history.Count != 2 || history[0].Value != 2 || history[1].Value != 3) throw new InvalidOperationException("Counter snapshot collection");
+            if (await service.GetParityAsync() != CounterParity.Odd) throw new InvalidOperationException("Counter enum");
             if (await changed.Task.WaitAsync(TimeSpan.FromSeconds(4)) != 3) throw new InvalidOperationException("Counter event");
             try { await service.IncrementAsync(long.MaxValue); throw new InvalidOperationException("Overflow accepted"); }
             catch (ServiceCallException error) when (error.Code == "overflow") { }

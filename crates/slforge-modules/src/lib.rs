@@ -7,6 +7,8 @@ use std::any::Any;
 use std::collections::{BTreeMap, VecDeque};
 
 const MAX_EVENTS: usize = 256;
+const PARITY_EVEN: i32 = 0;
+const PARITY_ODD: i32 = 1;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -33,6 +35,20 @@ pub struct Dto {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct EnumValue {
+    pub name: String,
+    pub value: i32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EnumType {
+    pub name: String,
+    pub values: Vec<EnumValue>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct Event {
     pub name: String,
     pub cs_name: String,
@@ -48,6 +64,7 @@ pub struct Contract {
     pub namespace: String,
     pub class_name: String,
     pub dtos: Vec<Dto>,
+    pub enums: Vec<EnumType>,
     pub methods: Vec<Method>,
     pub events: Vec<Event>,
 }
@@ -319,6 +336,11 @@ impl Service for CounterService {
                     .map(|value| json!({"value":value}))
                     .collect(),
             )),
+            "parity" => Ok(json!(if self.value % 2 == 0 {
+                PARITY_EVEN
+            } else {
+                PARITY_ODD
+            })),
             "increment" => {
                 let amount = parameters
                     .get("amount")
@@ -352,6 +374,19 @@ pub fn counter_contract() -> Contract {
                 cs_type: "long".into(),
             }],
         }],
+        enums: vec![EnumType {
+            name: "CounterParity".into(),
+            values: vec![
+                EnumValue {
+                    name: "Even".into(),
+                    value: PARITY_EVEN,
+                },
+                EnumValue {
+                    name: "Odd".into(),
+                    value: PARITY_ODD,
+                },
+            ],
+        }],
         methods: vec![
             Method {
                 name: "get".into(),
@@ -373,6 +408,12 @@ pub fn counter_contract() -> Contract {
                 cs_name: "GetHistoryAsync".into(),
                 parameters: vec![],
                 result: "IReadOnlyList<CounterSnapshot>".into(),
+            },
+            Method {
+                name: "parity".into(),
+                cs_name: "GetParityAsync".into(),
+                parameters: vec![],
+                result: "CounterParity".into(),
             },
         ],
         events: vec![Event {

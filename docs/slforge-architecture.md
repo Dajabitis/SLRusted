@@ -40,7 +40,7 @@ cargo build --release -p slrusted
 
 The last command requires locally generated server data and exercises a real server process,
 the C# weather service and plugin, the generated counter DLL and its Rust implementation.
-The generated API supports a limited set of scalar types, DTOs and read-only lists; arbitrary
+The generated API supports a limited set of scalar types, enums, DTOs and read-only lists; arbitrary
 Rust types, component registration, properties and general object handles are not generated.
 The counter includes a bounded snapshot collection; it is a snapshot, not a live synchronized
 list. Only modules linked and registered in `register_builtin_modules` are available. Calls are

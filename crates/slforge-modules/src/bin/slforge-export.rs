@@ -27,6 +27,10 @@ fn checked_type(value: &str, contract: &Contract) -> bool {
         .dtos
         .iter()
         .any(|dto| dto.name == value && ident(value))
+        || contract
+            .enums
+            .iter()
+            .any(|item| item.name == value && ident(value))
 }
 
 fn upper_first(value: &str) -> String {
@@ -54,6 +58,19 @@ fn generate(contract: &Contract, out: &Path, sdk: &Path) -> Result<(), String> {
         "using System.Text.Json.Serialization;\nusing SLForge.SDK;\nnamespace {};\n",
         contract.namespace
     );
+    for item in &contract.enums {
+        if !ident(&item.name)
+            || item.values.is_empty()
+            || item.values.iter().any(|value| !ident(&value.name))
+        {
+            return Err("invalid enum".into());
+        }
+        code.push_str(&format!("public enum {} {{", item.name));
+        for value in &item.values {
+            code.push_str(&format!("@{} = {},", value.name, value.value));
+        }
+        code.push_str("}\n");
+    }
     for dto in &contract.dtos {
         if !ident(&dto.name) {
             return Err("invalid DTO name".into());
