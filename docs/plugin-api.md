@@ -44,6 +44,10 @@ The integrated events are:
 - `ConnectionOpened`: after Mirror registration and queueing the game connection event.
 - `ConnectionClosed`: after a registered Mirror connection is removed. A cancelled opening
   does not produce an opened or closed notification.
+- `PlayerAdded`: after creation of a real player in the session, possibly before online
+  authentication. `PlayerJoined` follows authentication online or creation offline;
+  `PlayerLeaving` precedes removal on disconnect or scene reload. These events do not cover
+  dummies, and their numeric identifiers must not be retained as durable handles.
 - `BeforeDamage`: in `Session::deal_damage`, after god mode and spawn protection checks and
   initial damage adjustments, before the anti-SCP-207 modifier and damage application.
   Cancellation prevents the damage path from committing. `set_damage` accepts finite,
@@ -53,12 +57,10 @@ The integrated events are:
 
 These events carry a local connection ID, not a durable player identity. A network driver
 must continue polling its send phase to perform queued disconnects. The standalone
-`slrusted` binary does not discover, load or configure external plugins; registering a
-handler currently requires embedding `sl-net` or modifying the server's Rust integration
-and rebuilding. The experimental standalone C# host is not connected to this bus; there is no
-bridge, stable dynamic-library ABI, integrated plugin lifecycle manager, hot reload,
-WASM/Lua host, player/item wrappers or full LabAPI event compatibility. Gameplay events
-other gameplay events and their cancellation rules remain to be implemented and validated separately.
+`slrusted` can optionally load managed SDK plugins through the experimental
+[SLForge bridge](slforge-architecture.md). It does not offer a stable dynamic Rust ABI,
+WASM/Lua host, player/item wrappers or LabAPI event compatibility. Other gameplay events
+and their cancellation rules remain to be implemented and validated separately.
 
 ```powershell
 cargo test -p sl-plugin-api

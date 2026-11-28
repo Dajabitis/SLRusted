@@ -36,9 +36,12 @@ Local release archives use deterministic ZIP metadata; see [release process](doc
 The local bot load guide records short stress and five-minute runs, with their measurement limits.
 A first [Rust event API](docs/plugin-api.md) supports trusted statically linked handlers for
 Mirror connection events and the `Session::deal_damage` pre-application hook. It supports
-handler priorities and explicit group cleanup. A standalone experimental .NET plugin host
-can load and disable SDK plugins, but is not connected to the server. The server binary does
-not yet load external plugins or provide LabAPI/EXILED adapters or Harmony integration.
+handler priorities and explicit group cleanup. The optional experimental [SLForge bridge](docs/slforge-architecture.md)
+loads C# SDK plugins in a separate .NET 8 process and forwards player lifecycle and
+`BeforeDamage` events. Timeouts disable the bridge and preserve the original action. LabAPI,
+EXILED, Harmony and general managed game APIs are not yet supported.
+When enabled, the server console supports `slforge list`, `slforge load <directory>`,
+`slforge reload <id>` and `slforge unload <id>`.
 
 ## Legal
 

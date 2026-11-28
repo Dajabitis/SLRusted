@@ -202,6 +202,30 @@ pub struct ConnectionClosed {
     pub connection_id: i32,
 }
 
+/// A real player was added to the session (not necessarily authenticated yet).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PlayerAdded {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+}
+
+/// A player is ready: after authentication online, or after creation in offline mode.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PlayerJoined {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+}
+
+/// A previously added real player is about to be removed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PlayerLeaving {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+}
+
 /// Maximum replacement accepted from a plugin. This is an API safety bound, not a game constant.
 pub const MAX_PLUGIN_DAMAGE: f32 = 1_000_000.0;
 

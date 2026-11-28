@@ -1,25 +1,24 @@
 # SLForge: current state and boundaries
 
-The existing `MirrorServer` event bus is the canonical Rust bus. `Session::deal_damage`
-dispatches a cancellable, mutable `BeforeDamage` on that bus. The standalone managed host
-under `slforge/` is a prototype: **there is no connection between it and the server**, no
-managed game API, and no gameplay events in C#. It is not yet an installable plugin framework.
+SLRusted remains authoritative. An opt-in .NET 8 child process loads SDK plugins; a bounded
+request/response bridge forwards views of events from the existing `MirrorServer` Rust event
+bus. `PlayerAdded`, `PlayerJoined`, `PlayerLeaving` and `BeforeDamage` are connected to real
+server paths. The damage event can cancel or replace the damage that Rust applies. The
+connection events are not forwarded to managed code. Plugins are called in ordinal ID order.
 
-For experiments with new SDK plugins the prototype uses an out-of-process .NET 8 host and
-collectible per-plugin load contexts. A process boundary offers a potential crash boundary,
-but synchronous hooks need measured deadlines, framing, reentrancy rules and an explicit
-failure policy before integration. A managed callback can currently block its host indefinitely.
-In-process hostfxr could reduce IPC latency while sharing crash and stall risks; neither option
-has been benchmarked here. A collectible context is a request to unload, not proof that a
-plugin's threads or references have been collected.
+The bridge uses a single worker thread for the child's standard streams. The game thread waits
+up to the configured event deadline. A timeout, invalid response or transport failure retires
+the bridge; its answer is discarded and the original game action proceeds. Subsequent events
+do not wait on that host. Loading, reloading and shutdown use a separate deadline. Plugin
+exceptions are isolated to the handler, and changes made by a handler that throws are discarded.
 
-The inspected AnacondaFullRP project targets .NET Framework 4.8.1 and references LabAPI,
-EXILED, Harmony and Unity/game assemblies. .NET 8 does not establish compatibility with that
-environment. Mono and in-process hosting remain untested for these projects; no final runtime
-choice for original plugins is made. No project or DLL is classified compatible without
-the requested build and behavior checks. Harmony on managed IL does not patch Rust functions.
+The host is trusted code, not a sandbox. It has no general game API, remote admin command API,
+durable player handles, automatic host restart, complete unload verification, LabAPI or EXILED
+adapters, or Harmony integration. If a callback never returns, the retired child may remain
+running: the server does not forcibly terminate it without authorization. When a delayed
+callback does return, closing the input stream asks the host to disable plugins and exit.
 
-The independent host reads JSON lines from standard input and returns JSON lines on standard
-output. This is an experimental control interface, not the versioned bridge contract. Its
-plugins are trusted code; it does not provide a security sandbox, dependency graph validation,
-timeouts, durable object handles, server state access, or automatic cleanup of plugin threads.
+The AnacondaFullRP project targets .NET Framework 4.8.1 and references LabAPI, EXILED,
+Harmony and Unity/game assemblies. The .NET 8 host does not establish compatibility with
+that environment. No original plugin is classified compatible without a build and behavior
+check. Harmony on managed IL does not patch Rust functions.

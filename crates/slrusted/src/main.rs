@@ -56,6 +56,8 @@ use sl_net::{ConnectionId, MirrorServer, ServerConfig, ServerEvent};
 use sl_physics::data::ColliderFile;
 use sl_proto::{Schema, Templates};
 
+mod slforge;
+
 const SEED_MESSAGE: &str = "MapGeneration.SeedSynchronizer+SeedMessage";
 const ROUND_RESTART_MESSAGE: &str = "RoundRestarting.RoundRestartMessage";
 // RoundRestartType.FastRestart has no fields after the type byte.
@@ -715,6 +717,7 @@ fn apply_config_reload(
     next.network.port = config.network.port;
     next.network.online = config.network.online;
     next.world.data = config.world.data.clone();
+    next.slforge = config.slforge.clone();
     next.admin.app_folder = config.admin.app_folder.clone();
     candidate.settings.config = next.clone();
 
@@ -2102,6 +2105,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         ..Default::default()
     };
     let mut driver = NetDriver::bind(bind, TransportConfig::default(), server_config)?;
+    let slforge = slforge::Runtime::start(&config.slforge, &mut driver.mirror);
     for id in schema.game_message_ids() {
         driver.mirror.register(id);
     }
@@ -2350,6 +2354,12 @@ fn run() -> Result<(), Box<dyn Error>> {
         if restart_at.is_none() {
             for line in std::mem::take(&mut deferred_commands) {
                 let trimmed = line.trim();
+                if slforge
+                    .as_ref()
+                    .is_some_and(|runtime| runtime.command(trimmed))
+                {
+                    continue;
+                }
                 // SLRusted diagnostics: the metric registry's local report.
                 if trimmed == "metrics" || trimmed == "metrics prometheus" {
                     if trimmed == "metrics prometheus" {
@@ -2555,6 +2565,13 @@ fn run() -> Result<(), Box<dyn Error>> {
                             session.set_scp079_ids(conn, handle.player_id, handle.net_id);
                             roles.on_player_added(conn);
                             join_order.push(conn);
+                            driver.mirror.plugin_events().dispatch(
+                                &mut sl_plugin_api::PlayerAdded {
+                                    connection_id: conn,
+                                    net_id: handle.net_id,
+                                    player_id: handle.player_id,
+                                },
+                            );
                             if !config.network.online {
                                 // PlayerAuthenticationManager.Start: offline players are ready clients.
                                 if let Some(l) = session.on_ready_client(
@@ -2566,6 +2583,13 @@ fn run() -> Result<(), Box<dyn Error>> {
                                 ) {
                                     log(l);
                                 }
+                                driver.mirror.plugin_events().dispatch(
+                                    &mut sl_plugin_api::PlayerJoined {
+                                        connection_id: conn,
+                                        net_id: handle.net_id,
+                                        player_id: handle.player_id,
+                                    },
+                                );
                             }
                             log(format!(
                                 "player {} joined on connection {conn} (net id {})",
@@ -2877,6 +2901,15 @@ fn run() -> Result<(), Box<dyn Error>> {
                             now,
                         ) {
                             log(l);
+                        }
+                        if let Some(handle) = players.get(j.conn) {
+                            driver.mirror.plugin_events().dispatch(
+                                &mut sl_plugin_api::PlayerJoined {
+                                    connection_id: j.conn,
+                                    net_id: handle.net_id,
+                                    player_id: handle.player_id,
+                                },
+                            );
                         }
                     }
                 }
@@ -3193,6 +3226,16 @@ fn run() -> Result<(), Box<dyn Error>> {
                 ServerEvent::EntityState { .. } => {}
                 ServerEvent::Disconnected(conn) => {
                     metrics.disconnections.inc();
+                    if let Some(handle) = players.get(conn) {
+                        driver
+                            .mirror
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::PlayerLeaving {
+                                connection_id: conn,
+                                net_id: handle.net_id,
+                                player_id: handle.player_id,
+                            });
+                    }
                     let net_id = players.get(conn).map(|handle| handle.net_id);
                     let had_player = net_id.is_some();
                     session.on_disconnected(conn, net_id);
@@ -3264,6 +3307,18 @@ fn run() -> Result<(), Box<dyn Error>> {
                 let toys = session.clear_admin_toys(&mut world, &mut driver.mirror, now);
                 if toys > 0 {
                     log(format!("round restart removed {toys} admin toys"));
+                }
+                for &conn in &join_order {
+                    if let Some(handle) = players.get(conn) {
+                        driver
+                            .mirror
+                            .plugin_events()
+                            .dispatch(&mut sl_plugin_api::PlayerLeaving {
+                                connection_id: conn,
+                                net_id: handle.net_id,
+                                player_id: handle.player_id,
+                            });
+                    }
                 }
                 world.clear_scene();
                 auth.clear_scene();

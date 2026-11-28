@@ -1,21 +1,36 @@
-# Standalone host experiment
+# Managed plugins
 
-Build and exercise the prototype on a machine with the .NET 8 SDK:
+Build the SDK and host using .NET 8:
 
 ```powershell
-dotnet build slforge/SLForge.Host/SLForge.Host.csproj
-dotnet build slforge/tests/FixturePlugin/FixturePlugin.csproj
-python -I slforge/tests/host_smoke.py
+dotnet build slforge/SLForge.Host/SLForge.Host.csproj -c Release
+cargo build --release -p slrusted
+powershell -NoProfile -File slforge/tests/run-integration.ps1
 ```
 
-The test copies its independently built DLL to a temporary directory and drives `load`,
-`list`, `unload`, reload and `shutdown`. A plugin directory contains `plugin.json` with
-`id`, `entryAssembly`, `entryType` and `apiVersion` (currently `1`). The entry type derives
-from `SLForge.SDK.Plugin` and implements `OnEnabled` and `OnDisabled`. Each loaded plugin
-uses a collectible assembly load context; its SDK type identity is shared with the host.
+Set the optional `slrusted.toml` section:
 
-Disable is called before requesting context unload; a disable exception still requests unload.
-Shutdown or EOF disables loaded plugins. Enable failures attempt disable and request unload.
-Duplicate IDs and incompatible API versions are rejected. No guarantee of completed garbage
-collection or stopping plugin-owned threads is made. The caller must impose a process timeout.
-Do not put this host in production: SLRusted does not launch or communicate with it yet.
+```toml
+[slforge]
+enabled = true
+host = "slforge/SLForge.Host/bin/Release/net8.0/SLForge.Host.dll"
+plugins = "plugins"
+event_timeout_ms = 25
+lifecycle_timeout_ms = 3000
+```
+
+Each child directory under `plugins` with a `plugin.json` is loaded in directory order. Its
+manifest names `id`, `entryAssembly`, `entryType`, and `apiVersion` (currently `1`). The entry
+type derives from `SLForge.SDK.Plugin`, implements `OnEnabled` and `OnDisabled`, and may
+override `OnPlayerAdded`, `OnPlayerJoined`, `OnPlayerLeaving` and `OnBeforeDamage`. See
+`slforge/tests/FixturePlugin` for a separately built example. The DLL and its dependencies
+belong beside the manifest; do not copy game DLLs into this repository.
+
+Server console commands `slforge list`, `slforge load <directory>`, `slforge reload <id>`,
+and `slforge unload <id>` use
+the lifecycle deadline. Shutdown disables loaded plugins. An enable failure attempts disable;
+duplicate IDs and incompatible SDK versions are rejected. Load contexts are collectible, but
+requesting unload does not prove collection or stop plugin-owned threads. A host that never
+responds is retired, not forcibly terminated. The integration is experimental and disabled by
+default; changing its configuration takes effect after a server restart. The `load` argument is
+a single direct child directory name without spaces, relative to the configured plugin root.

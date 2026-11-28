@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Runtime.Loader;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using SLForge.SDK;
 
 // stdout is reserved for protocol responses. Plugin Console.WriteLine goes to stderr.
@@ -12,24 +13,41 @@ while ((line = Console.ReadLine()) is not null)
 {
     object response;
     var shutdown = false;
+    long? requestId = null;
     try
     {
         using var json = JsonDocument.Parse(line);
         var root = json.RootElement;
         var command = root.GetProperty("command").GetString();
         var id = root.TryGetProperty("id", out var idValue) ? idValue.GetString() : null;
+        var versioned = root.TryGetProperty("version", out var version);
+        if (versioned) requestId = root.GetProperty("requestId").GetInt64();
+        if (versioned && version.GetInt32() != 1) throw new InvalidDataException("Unsupported protocol version");
         response = command switch
         {
+            "hello" => new { ok = true, protocol = 1 },
             "load" => manager.Load(root.GetProperty("directory").GetString() ?? ""),
             "unload" => manager.Unload(id ?? ""),
+            "reload" => manager.Reload(id ?? ""),
             "list" => new { ok = true, plugins = manager.Ids },
-            "shutdown" => new { ok = shutdown = true },
+            "playerAdded" => manager.PlayerEvent(root, "added"),
+            "playerJoined" => manager.PlayerEvent(root, "joined"),
+            "playerLeaving" => manager.PlayerEvent(root, "leaving"),
+            "beforeDamage" => manager.BeforeDamage(root),
+            "shutdown" => manager.Shutdown(ref shutdown),
             _ => new { ok = false, error = "unknown command" }
         };
     }
     catch (Exception ex)
     {
         response = new { ok = false, error = ex.GetBaseException().Message };
+    }
+    if (requestId is not null)
+    {
+        var result = JsonSerializer.SerializeToNode(response)!.AsObject();
+        result["version"] = 1;
+        result["requestId"] = requestId.Value;
+        response = result;
     }
     protocol.WriteLine(JsonSerializer.Serialize(response));
     protocol.Flush();
@@ -64,7 +82,7 @@ sealed class PluginManager : IDisposable
             if (Activator.CreateInstance(type) is not Plugin plugin) throw new InvalidDataException("Entry type is not an SDK plugin");
             instance = plugin;
             plugin.OnEnabled();
-            plugins.Add(manifest.Id, new LoadedPlugin(context, plugin));
+            plugins.Add(manifest.Id, new LoadedPlugin(context, plugin, dir));
             return new { ok = true, id = manifest.Id };
         }
         catch
@@ -83,6 +101,59 @@ sealed class PluginManager : IDisposable
         return new { ok = true, id };
     }
 
+    public object Reload(string id)
+    {
+        if (!plugins.TryGetValue(id, out var plugin)) throw new KeyNotFoundException("Plugin is not loaded");
+        var directory = plugin.Directory;
+        Unload(id);
+        return Load(directory);
+    }
+
+    public object Shutdown(ref bool shutdown)
+    {
+        Dispose();
+        shutdown = true;
+        return new { ok = true };
+    }
+
+    public object PlayerEvent(JsonElement root, string kind)
+    {
+        var player = new PlayerEvent(root.GetProperty("connectionId").GetInt32(),
+            root.GetProperty("netId").GetUInt32(), root.GetProperty("playerId").GetInt32());
+        foreach (var id in Ids)
+        {
+            try
+            {
+                if (kind == "added") plugins[id].Instance.OnPlayerAdded(player);
+                else if (kind == "joined") plugins[id].Instance.OnPlayerJoined(player);
+                else plugins[id].Instance.OnPlayerLeaving(player);
+            }
+            catch (Exception ex) { Console.Error.WriteLine($"Plugin {id} player event: {ex}"); }
+        }
+        return new { ok = true };
+    }
+
+    public object BeforeDamage(JsonElement root)
+    {
+        var victim = root.GetProperty("victim").GetInt32();
+        var attackerValue = root.GetProperty("attacker");
+        int? attacker = attackerValue.ValueKind == JsonValueKind.Null ? null : attackerValue.GetInt32();
+        var damage = root.GetProperty("damage").GetDouble();
+        var cancelled = root.GetProperty("cancelled").GetBoolean();
+        foreach (var id in Ids)
+        {
+            var args = new BeforeDamageEvent(victim, attacker, damage, cancelled);
+            try
+            {
+                plugins[id].Instance.OnBeforeDamage(args);
+                damage = args.Damage;
+                cancelled = args.IsCancelled;
+            }
+            catch (Exception ex) { Console.Error.WriteLine($"Plugin {id} damage event: {ex}"); }
+        }
+        return new { ok = true, damage, cancelled };
+    }
+
     public void Dispose()
     {
         foreach (var id in Ids)
@@ -90,7 +161,7 @@ sealed class PluginManager : IDisposable
     }
 }
 
-sealed record LoadedPlugin(PluginContext Context, Plugin Instance);
+sealed record LoadedPlugin(PluginContext Context, Plugin Instance, string Directory);
 
 sealed class PluginContext : AssemblyLoadContext
 {

@@ -1256,6 +1256,77 @@ fn plugin_damage_hook_modifies_or_cancels_the_real_damage_pipeline() {
     assert_eq!(f.session.health(2).unwrap().health, initial - 5.0);
 }
 
+#[test]
+fn managed_plugin_changes_real_session_damage() {
+    let (Some(host), Some(plugin)) = (
+        std::env::var_os("SLFORGE_TEST_HOST"),
+        std::env::var_os("SLFORGE_TEST_PLUGIN"),
+    ) else {
+        eprintln!("skipped: SLForge host and fixture paths not configured");
+        return;
+    };
+    let Some(mut f) = fixture() else { return };
+    let bridge = slforge_bridge::Bridge::start(
+        std::path::Path::new(&host),
+        std::time::Duration::from_secs(2),
+        std::time::Duration::from_secs(5),
+    )
+    .unwrap();
+    let bridge = Arc::new(std::sync::Mutex::new(bridge));
+    bridge
+        .lock()
+        .unwrap()
+        .lifecycle(
+            serde_json::json!({"command":"load", "directory":std::path::PathBuf::from(plugin)}),
+        )
+        .unwrap();
+    slforge_bridge::attach(f.server.plugin_events(), &bridge).unwrap();
+    f.set_role(2, role::CLASS_D);
+    let initial = f.session.health(2).unwrap().health;
+    let hit = |amount| {
+        sl_game::damage::DamageHandler::universal(amount, sl_game::damage::translation::UNKNOWN)
+    };
+    let (outcome, dealt) = f.session.deal_damage(
+        2,
+        hit(10.0),
+        None,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.0,
+    );
+    assert!(matches!(outcome, sl_game::damage::Outcome::Damaged { .. }));
+    assert_eq!(dealt, 5.0);
+    assert_eq!(f.session.health(2).unwrap().health, initial - 5.0);
+    let (outcome, _) = f.session.deal_damage(
+        2,
+        hit(20.0),
+        None,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        2.0,
+    );
+    assert_eq!(outcome, sl_game::damage::Outcome::Nothing);
+    assert_eq!(f.session.health(2).unwrap().health, initial - 5.0);
+    bridge
+        .lock()
+        .unwrap()
+        .lifecycle(serde_json::json!({"command":"unload", "id":"fixture"}))
+        .unwrap();
+    let (_, dealt) = f.session.deal_damage(
+        2,
+        hit(10.0),
+        None,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        3.0,
+    );
+    assert_eq!(dealt, 10.0);
+    bridge.lock().unwrap().shutdown();
+}
+
 // --- Friendly Fire Detector -------------------------------------------------------------
 
 /// A config with only the Respawn detector live, for the wiring tests.

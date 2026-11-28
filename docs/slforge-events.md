@@ -1,12 +1,18 @@
 # Event status
 
-The canonical Rust bus exposes connection opening, opened and closed events and the
-`BeforeDamage` hook described in [plugin-api.md](plugin-api.md). The damage hook is invoked
-once by the common `Session::deal_damage` path, but not by direct kills or arbitrary health
-changes. It has not been mapped to LabAPI or EXILED semantics. No managed event dispatch,
-after-damage event, player identity lifecycle or timeout policy has been implemented.
+The canonical Rust bus exposes connection opening, opened and closed, `PlayerAdded`,
+`PlayerJoined`, `PlayerLeaving` and `BeforeDamage`. The managed host receives the player and
+damage events. `PlayerAdded` happens before online authentication; `PlayerJoined` is after
+successful online authentication, or after creation in offline mode. These events concern real
+connections, not dummies. A scene reload removes and subsequently recreates player objects;
+connection, player and network IDs are not durable references.
 
-Callbacks run synchronously and a Rust panic propagates. Cancellation is monotonic and does
-not stop other handlers. The plugin replacement bound protects the game pipeline from
-non-finite and excessively large injected amounts. Automatic subscription cleanup on DLL
-unload is not implemented; the Rust group mechanism only permits explicit cleanup.
+`BeforeDamage` runs once in the `Session::deal_damage` path after protection and initial
+adjustments and before the anti-SCP-207 modifier. It does not cover direct kills or every health
+change. Managed handlers may call `SetDamage` with a finite value between 0 and 1,000,000, or
+`Cancel`. An unchanged native instant-kill sentinel is preserved. The event has not been
+mapped to LabAPI or EXILED semantics, and no after-damage event is implemented.
+
+Managed events run in ordinal plugin-ID order. Exceptions discard that plugin's modifications;
+later plugins still run. Timeout or host failure retires the bridge and leaves Rust's original
+event unchanged. The game thread can wait up to the configured event timeout for each call.

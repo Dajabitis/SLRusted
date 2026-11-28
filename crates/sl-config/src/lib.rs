@@ -435,6 +435,30 @@ pub struct Config {
     pub inventory: Inventory,
     pub ff_detector: FriendlyFire,
     pub metrics: MetricsSettings,
+    pub slforge: SlForgeSettings,
+}
+
+/// Startup-only settings for the optional out-of-process managed plugin host.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct SlForgeSettings {
+    pub enabled: bool,
+    pub host: PathBuf,
+    pub plugins: PathBuf,
+    pub event_timeout_ms: u64,
+    pub lifecycle_timeout_ms: u64,
+}
+
+impl Default for SlForgeSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            host: "slforge/SLForge.Host/bin/Release/net8.0/SLForge.Host.dll".into(),
+            plugins: "plugins".into(),
+            event_timeout_ms: 25,
+            lifecycle_timeout_ms: 3000,
+        }
+    }
 }
 
 /// Local performance measurement and metrics export. Off by default; no external telemetry.
@@ -784,6 +808,12 @@ impl Config {
     }
 
     fn validate(&self) -> Result<(), String> {
+        if self.slforge.event_timeout_ms == 0 || self.slforge.event_timeout_ms > 1000 {
+            return Err("slforge.event_timeout_ms must be between 1 and 1000".into());
+        }
+        if self.slforge.lifecycle_timeout_ms == 0 || self.slforge.lifecycle_timeout_ms > 30_000 {
+            return Err("slforge.lifecycle_timeout_ms must be between 1 and 30000".into());
+        }
         if !self.warhead.dms_activation_time.is_finite() || self.warhead.dms_activation_time < 0.0 {
             return Err("warhead.dms_activation_time must be finite and nonnegative".into());
         }
@@ -880,6 +910,7 @@ impl Config {
             text.push_str(line);
             text.push('\n');
         }
+        text.push_str("\n# [slforge]\n# enabled = false\n# host = \"slforge/SLForge.Host/bin/Release/net8.0/SLForge.Host.dll\"\n# plugins = \"plugins\"\n# event_timeout_ms = 25\n# lifecycle_timeout_ms = 3000\n");
         text
     }
 
@@ -910,6 +941,23 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slforge_is_opt_in_and_deadlines_are_bounded() {
+        assert!(!Config::parse("", "test").unwrap().slforge.enabled);
+        let configured =
+            Config::parse("[slforge]\nenabled = true\nevent_timeout_ms = 50\n", "test").unwrap();
+        assert!(configured.slforge.enabled);
+        assert_eq!(configured.slforge.event_timeout_ms, 50);
+        assert!(Config::parse("[slforge]\nevent_timeout_ms = 0\n", "test").is_err());
+        assert!(Config::parse("[slforge]\nlifecycle_timeout_ms = 30001\n", "test").is_err());
+        assert!(Config::is_legacy_template(TEMPLATE));
+        assert!(
+            reload::classify(&Config::default(), &configured)
+                .restart_required
+                .contains(&"slforge")
+        );
+    }
 
     #[test]
     fn facility_options_load_defaults_overrides_and_reject_invalid_deadman_time() {
