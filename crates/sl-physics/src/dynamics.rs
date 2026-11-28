@@ -1171,6 +1171,22 @@ impl Dynamics {
         self.world.colliders.len()
     }
 
+    /// Rapier colliders of a collision group, and how many of them are enabled. A group is
+    /// disabled without removing its shapes (door panels, the chopper's `Colliders` node).
+    pub fn group_colliders(&self, group: u32) -> (usize, usize) {
+        let handles = self.groups.get(&group).map(Vec::as_slice).unwrap_or(&[]);
+        let enabled = handles
+            .iter()
+            .filter(|h| {
+                self.world
+                    .colliders
+                    .get(**h)
+                    .is_some_and(|c| c.is_enabled())
+            })
+            .count();
+        (handles.len(), enabled)
+    }
+
     pub fn active_body_count(&self) -> usize {
         self.world
             .active_bodies()

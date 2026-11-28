@@ -166,7 +166,12 @@ fn send_seed(server: &mut MirrorServer, conn: ConnectionId, seed: i32, now: f64)
 
 /// The collision world with the `WallableSmallNodeRoomConnector` wall bitmasks detected against it
 /// and the extracted collider file (the admin toys' bodies read their meshes and layers from it).
-type CollisionWorld = (sl_physics::PhysicsWorld, Vec<(u32, u8)>, Arc<ColliderFile>);
+type CollisionWorld = (
+    sl_physics::PhysicsWorld,
+    Vec<(u32, u8)>,
+    Arc<ColliderFile>,
+    Option<sl_game::chopper::ChopperFile>,
+);
 
 /// Builds the collision world in the background (it takes a moment); it arrives on the channel
 /// together with the `WallableSmallNodeRoomConnector` wall bitmasks detected against it.
@@ -185,17 +190,28 @@ fn load_collisions(
         log("no world/colliders.json: walls do not block sight (re-run tools/asset-extract)");
         return None;
     }
+    let chopper_path = path.parent().map(|p| p.join("chopper.json"));
     let (tx, rx) = mpsc::channel();
     let _ = std::thread::Builder::new()
         .name("Collision world".into())
         .spawn(move || {
         let started = Instant::now();
+        let chopper = chopper_path.as_ref().and_then(|p| {
+            match sl_game::chopper::ChopperFile::load(p) {
+                Ok(file) => Some(file),
+                Err(e) => {
+                    log(format!("chopper animation not loaded: {e}"));
+                    None
+                }
+            }
+        });
         let extras = sl_game::collision::Extras {
             structures: &structures,
             chambers: &chambers,
             door_panels: Some(&door_panels),
             duplicate_owners: Some(&duplicate_owners),
             locker_panels: Some(&locker_panels),
+            chopper: chopper.as_ref(),
         };
         let built = ColliderFile::load(&path).and_then(|data| {
             let (mut physics, missing) = build_collisions(&data, &facility, &owners, extras)?;
@@ -225,7 +241,7 @@ fn load_collisions(
                 } else {
                     log("no rigid-body data: regenerate world/colliders.json to enable Rapier");
                 }
-                let _ = tx.send((physics, walls, Arc::new(data)));
+                let _ = tx.send((physics, walls, Arc::new(data), chopper));
             }
             Err(e) => log(format!("collision world not loaded: {e}")),
         }
@@ -3396,11 +3412,14 @@ fn run() -> Result<(), Box<dyn Error>> {
                 log(l);
             }
         }
-        if let Some((physics, walls, colliders)) =
+        if let Some((physics, walls, colliders, chopper)) =
             collisions.as_ref().and_then(|c| c.try_recv().ok())
         {
             session.set_admin_toy_colliders(Some(colliders));
             session.set_physics(physics, &world);
+            if let Some(file) = chopper {
+                session.set_chopper(file);
+            }
             session.sync_doors(doors.open_states(&world));
             // The doors' own states (including the blast doors that spawn open) are more precise
             // than `sync_doors`' on/off approximation; apply them before the first gameplay tick.

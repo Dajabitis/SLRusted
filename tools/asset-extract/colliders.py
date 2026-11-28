@@ -13,6 +13,8 @@ Writes colliders.json:
 A collider has its layer, whether it is a trigger (Unity's queries hit triggers by default), the
 matrix from its GameObject to the prefab root (3x4, rows), its shape and the path of the closest
 NetworkIdentity above it (doors move their panels; the server enables them by door state).
+`animated: "chopper"` marks the OH-58D capsules: their parent is animated by `chopper.json`, so
+they must not be baked into the room's static geometry.
 Only colliders that are enabled and active in the hierarchy are kept.
 """
 
@@ -272,6 +274,11 @@ class _Collector:
                     "identity": identity,
                     "path": path,
                 }
+                # The OH-58D Animator drives this node's parent and switches the node off in
+                # `Startup.anim`; see chopper.py. They are registered as a moving body instead of
+                # being baked into the room's static geometry.
+                if "/Chopper/OH-58D/Colliders/" in path:
+                    entry["animated"] = "chopper"
                 material = self.material(c)
                 if material is not None:
                     entry["material"] = material

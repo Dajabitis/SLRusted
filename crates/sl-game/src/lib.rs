@@ -5,6 +5,7 @@ pub mod admin_toys;
 pub mod announcements;
 pub mod auth;
 pub mod cassie;
+pub mod chopper;
 pub mod collision;
 pub mod damage;
 pub mod deadman;

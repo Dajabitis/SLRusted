@@ -172,6 +172,12 @@ fn elevator_trace() -> bool {
     *TRACE.get_or_init(|| std::env::var("SLRUSTED_ELEVATOR_TRACE").as_deref() == Ok("1"))
 }
 
+/// `SLRUSTED_CHOPPER_TRACE=1`: log the OH-58D animator's state, activation and first body pose.
+fn chopper_trace() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var("SLRUSTED_CHOPPER_TRACE").as_deref() == Ok("1"))
+}
+
 /// The specific door net id to dump panel detail for (`SLRUSTED_DOOR_TRACE=<net-id>`), if any.
 fn door_trace_id() -> Option<u32> {
     static ID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
@@ -595,6 +601,8 @@ pub struct Session {
     pub(crate) ragdoll_records: HashMap<u32, crate::damage::RagdollRecord>,
     /// The facility's collisions, when colliders.json is available.
     pub(crate) physics: Option<PhysicsWorld>,
+    /// The OH-58D animator driving the chopper's dynamic collision body.
+    chopper: Option<crate::chopper::Chopper>,
     /// Door collision states last applied to the physics world.
     door_states: HashMap<u32, crate::doors::DoorPhysics>,
     /// The flap progress last applied to each locker chamber's collision group.
@@ -836,6 +844,7 @@ impl Session {
             ragdolls_alive: Vec::new(),
             ragdoll_records: HashMap::new(),
             physics: None,
+            chopper: None,
             door_states: HashMap::new(),
             locker_states: HashMap::new(),
             chamber_states: HashMap::new(),
@@ -970,8 +979,58 @@ impl Session {
         }
         self.admin_toys.attach_physics(&mut physics, world);
         self.chamber_states.clear();
+        if let Some(chopper) = self.chopper.as_mut() {
+            chopper.attach(&physics);
+        }
         self.physics = Some(physics);
         self.pose_chambers();
+        self.sync_chopper_physics(0.0);
+    }
+
+    /// Installs the extracted OH-58D animation. Called when `chopper.json` arrives with the
+    /// collision world; a late-joining round starts at the controller's default `Startup` pose.
+    pub fn set_chopper(&mut self, file: crate::chopper::ChopperFile) {
+        let mut animator = crate::chopper::Chopper::new(file);
+        if let Some(physics) = self.physics.as_ref() {
+            animator.attach(physics);
+        }
+        self.chopper = Some(animator);
+        self.sync_chopper_physics(0.0);
+    }
+
+    /// Drives the chopper's body and `Colliders` activation from the same clock as the gameplay
+    /// frame. Called before the movement sweeps, so players cannot walk through a capsule the
+    /// client has already switched off (or be blocked by one it has switched on again).
+    fn sync_chopper_physics(&mut self, dt: f32) {
+        let Some(chopper) = self.chopper.as_mut() else {
+            return;
+        };
+        if chopper.bodies().is_empty()
+            && let Some(physics) = self.physics.as_ref()
+        {
+            chopper.attach(physics);
+        }
+        let poses = chopper.tick(dt);
+        let active = chopper.is_active();
+        let state = chopper.state();
+        let bodies = chopper.bodies().len();
+        let Some(physics) = self.physics.as_mut() else {
+            return;
+        };
+        for (id, position, rotation) in poses {
+            physics.set_body_pose(id, position, rotation);
+        }
+        physics.set_group_enabled(crate::chopper::CHOPPER_GROUP, active);
+        if chopper_trace() {
+            // The room index is not necessarily 0, so ask the animator which body it drives.
+            let pose = chopper
+                .bodies()
+                .first()
+                .and_then(|body| physics.body_pose(body.id));
+            eprintln!(
+                "chopper trace state={state} active={active} bodies={bodies} first_body={pose:?}"
+            );
+        }
     }
 
     /// The chambers' collision bodies follow the chambers.
@@ -4176,7 +4235,12 @@ impl Session {
     }
 
     /// `WaveSetCommand.PlayAnimation`: the trigger update without a server-side animation.
+    /// The same `UpdateMessageFlags.Trigger` is the only client-side command observed to start the
+    /// OH-58D's `Play` transition; the link is documented in `docs/qa-physics-round2.md`.
     pub fn trigger_wave_animation(&mut self, wave: Wave, server: &mut MirrorServer, now: f64) {
+        if let Some(chopper) = self.chopper.as_mut() {
+            chopper.play();
+        }
         let packet = self.waves.trigger_update(wave);
         self.broadcast_wave_update(server, now, &packet);
     }
@@ -4770,6 +4834,8 @@ impl Session {
         // Locker flaps use the same clock and must be solid where they are before the sweeps.
         self.lockers.update(simulation_dt as f32);
         self.sync_locker_physics();
+        // The OH-58D's Animator advances on Unity's scaled `Time.deltaTime`, like the motor.
+        self.sync_chopper_physics(simulation_dt.max(0.0) as f32);
         let dt = self.last_update.map_or(0.0, |t| (now - t).max(0.0)) as f32;
         // `FpcMotor` moves with `Time.deltaTime`, not wall time. `IdleMode` scales Unity time
         // to 0.01x, so wall time here would run the motor, gravity and stamina 100x too fast

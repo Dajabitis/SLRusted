@@ -12,6 +12,7 @@ use sl_mapgen::{Facility, SpawnedStructure};
 use sl_physics::data::{ColliderFile, DataError, WorldBuilder};
 use sl_physics::{Filter, PanelMotion, PhysicsWorld};
 
+use crate::chopper::{ANIMATED, CHOPPER_GROUP, ChopperFile, body_id};
 use crate::lockers::{LockerPanel, STRUCTURE_PLACEMENT_BASE, matching_motions};
 
 use crate::geometry::{Vec3, add, rotate, scale};
@@ -79,6 +80,9 @@ pub struct Extras<'a> {
     /// afterwards - so its chamber groups are numbered by `LockerPanelSet` and the collision
     /// world registers their panels, bounds and rigid-body colliders in one pass.
     pub locker_panels: Option<&'a [LockerPanel]>,
+    /// The extracted OH-58D clips. When present, its colliders are registered as one animated
+    /// body instead of being baked into the room's static geometry.
+    pub chopper: Option<&'a ChopperFile>,
 }
 
 /// The index of the room a position is in: the room registered at its grid cell, else the
@@ -222,8 +226,16 @@ pub fn build_collisions(
             }
             motion
         };
-        let found =
-            builder.add_prefab_with_panels(&key, position, rotation, owner, group_of, panel_of)?;
+        // A chopper's colliders move with the OH-58D root: baking them into the room would leave
+        // invisible walls in the air after takeoff.
+        let keep = |c: &sl_physics::data::ColliderData| {
+            extras
+                .chopper
+                .is_none_or(|_| c.animated.as_deref() != Some(ANIMATED))
+        };
+        let found = builder.add_prefab_with_panels_filtered(
+            &key, position, rotation, owner, group_of, panel_of, keep,
+        )?;
         if !found {
             missing.push(key);
         }
@@ -262,6 +274,34 @@ pub fn build_collisions(
         )?;
     }
     drop(place);
+    // The Christmas and ordinary Outside rooms use the same six capsules below
+    // `Chopper/OH-58D/Colliders`. They ride the room pose composed with the animation delta.
+    for (index, room) in facility.rooms.iter().enumerate() {
+        if extras.chopper.is_none() {
+            break;
+        }
+        let key = format!("room:{}", room.room);
+        if !data.prefabs.get(&key).is_some_and(|colliders| {
+            colliders
+                .iter()
+                .any(|c| c.animated.as_deref() == Some(ANIMATED))
+        }) {
+            continue;
+        }
+        let found = builder.add_body_at(
+            body_id(index),
+            &key,
+            room.position,
+            room.rotation,
+            index as u32 + 1,
+            |c| c.animated.as_deref() == Some(ANIMATED),
+            |_| CHOPPER_GROUP,
+            |_| (Vec::new(), [0.0; 3]),
+        )?;
+        if !found {
+            missing.push(key);
+        }
+    }
     // A chamber's triggers stay out of the collision body. Its own inner door leaves do move:
     // the custom Nuke/Cargo chambers animate them on layer Default inside the prefab, so they
     // would otherwise block passage at every state of the ride. The gate chambers' leaves are

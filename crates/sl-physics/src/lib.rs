@@ -662,6 +662,11 @@ impl PhysicsWorld {
         &self.instances
     }
 
+    /// Number of body-local colliders appended after the static instances.
+    pub fn dynamic_count(&self) -> usize {
+        self.dynamic.len()
+    }
+
     /// A collider by the index a hit names (static ones, then the bodies').
     pub fn instance(&self, index: usize) -> Option<&Instance> {
         match index.checked_sub(self.instances.len()) {
@@ -803,6 +808,20 @@ impl PhysicsWorld {
                 }
             }
         }
+    }
+
+    /// Current pose of a body, for animators that own no physics state of their own.
+    pub fn body_pose(&self, id: u32) -> Option<(Vec3, [f32; 4])> {
+        self.bodies.iter().find(|b| b.id == id).map(|b| b.pose)
+    }
+
+    /// All registered bodies and their current poses, so an animator can find the ones it drives
+    /// without knowing which room instances were spawned this round.
+    pub fn bodies(&self) -> Vec<(u32, Vec3, [f32; 4])> {
+        self.bodies
+            .iter()
+            .map(|b| (b.id, b.pose.0, b.pose.1))
+            .collect()
     }
 
     /// Moves a body. Returns false for an unknown id.
