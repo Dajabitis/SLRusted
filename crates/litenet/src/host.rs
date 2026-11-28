@@ -112,6 +112,9 @@ pub struct Limits {
     /// data (movement, voice) is superseded by the next packet, so dropping the backlog is
     /// safe; 4096 covers a long stall.
     pub max_unreliable_queue: usize,
+    /// Most datagrams read from the socket in one [`UdpHost::poll`] call. Bounds per-iteration
+    /// work under receive floods; 0 means unlimited. Defaults to 4096.
+    pub max_receive_per_poll: usize,
 }
 
 impl Default for Limits {
@@ -123,6 +126,7 @@ impl Default for Limits {
             pending_request_timeout_ms: 10_000,
             max_transmit_queue: 65_536,
             max_unreliable_queue: 4096,
+            max_receive_per_poll: 4096,
         }
     }
 }
@@ -322,6 +326,11 @@ impl Host {
     /// Attaches the metric registry (transport counters; off unless the registry is enabled).
     pub fn set_metrics(&mut self, metrics: std::sync::Arc<Metrics>) {
         self.metrics = Some(metrics);
+    }
+
+    /// The host configuration (limits, channels, timeouts).
+    pub fn config(&self) -> &Config {
+        &self.config
     }
 
     /// Pending unanswered connection requests (`_requestsDict`).
