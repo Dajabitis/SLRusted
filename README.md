@@ -385,9 +385,11 @@ damages doors and applies impulses to exposed rigid bodies in the extracted dete
 Older collider exports keep the legacy grenade flight path. SCP-018 plays the pre-activation
 bounce RPC and switches the client to its `Scp018Physics` module with the 14.2.9 prediction
 RPC format; after activation the server follows the same queued bounce points as the game
-instead of continuing the ordinary pickup integration. The exact predicted trajectory and
-pickup/throw behavior in the graphical client still need acceptance testing; see the
-[network QA report](docs/qa-network-round1.md).
+instead of continuing the ordinary pickup integration. Only real sphere-cast hits (or leaving the
+waypoint range) become predicted points, so 0.1 s free-flight steps are not replayed as audible
+bounces. The exact predicted trajectory, bounce audio and pickup/throw behavior in the graphical
+client still need acceptance testing; see the [network QA report](docs/qa-network-round1.md) and
+the [round 2 audio report](docs/qa-network-round2.md).
 Supported firearms keep one state by serial on the ground and in inventories: attachment code,
 magazine, chambered rounds and action flags. Pickup does not refill or recreate the weapon;
 late joiners receive the same state for ground and owned firearms. Map firearms start with a
@@ -512,9 +514,10 @@ Not yet: the remaining specialized item and SCP voice mechanics, the Halloween l
 lockers, exact Pocket Dimension exit triggers and item return, and the remaining Marshmallow
 effect removal, friendly-fire and audio rules. Pickup physics and workstations are implemented,
 but still need broader official-client verification. `sl_physics::sphere_cast` now sweeps even
-radii below 0.05 m (SCP-173's 0.025 m pilot and SCP-018's 0.0467 m), matching `SphereCastAll`, but
-SCP-018 still rounds its radius up to 0.05 m and has no `_lastSafeOrigin` recovery, so exact
-bounce geometry remains an open item. The SCP-079 reward for stopping a Micro HID is implemented
+radii below 0.05 m, but SCP-018 still rounds its radius up to 0.05 m and has no
+`_lastSafeOrigin` recovery, so exact bounce geometry remains an open item. The round 2 sound
+fix avoids reporting free-fall steps as bounces ([report](docs/qa-network-round2.md)). The SCP-079
+reward for stopping a Micro HID is implemented
 on both the wind-down and death paths.
 See [item implementation status](docs/items.md) for the working and unfinished item mechanics.
 
