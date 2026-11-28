@@ -1249,6 +1249,111 @@ fn dummy_firearm_key_click_fires_through_the_normal_command_handler() {
     );
 }
 
+#[test]
+fn dummy_flashlight_button_requires_the_mounted_attachment() {
+    use sl_game::inventory::item;
+
+    let Some(mut f) = fixture() else { return };
+    if !install_inventory_data(&mut f) {
+        return;
+    }
+    f.run(&Sender::Console, "dummy spawn FlashBot", 1.0)
+        .unwrap();
+    let dummy = f.players.dummies()[0];
+    let player_id = f.players.get(dummy).unwrap().player_id;
+    f.set_role(dummy, role::CLASS_D);
+    let reply = f
+        .run(
+            &Sender::Console,
+            &format!("give {player_id} {}", item::GUN_COM15),
+            1.0,
+        )
+        .unwrap();
+    assert!(!reply.contains("Failed"), "{reply}");
+    let serial = f
+        .session
+        .inventory_items(dummy)
+        .into_iter()
+        .find(|(_, kind)| *kind == item::GUN_COM15)
+        .unwrap()
+        .0;
+    let name = f
+        .schema
+        .enum_name("ItemType", i64::from(item::GUN_COM15))
+        .unwrap()
+        .to_owned();
+    let group = format!("{name}_(#{serial})");
+    let (sync_id, bit) = {
+        let inventories = f.session.inventories().unwrap();
+        let template = inventories
+            .firearms
+            .templates
+            .get(item::GUN_COM15)
+            .expect("GunCom15 is extracted");
+        let table = &template.attachment_table;
+        let sync_id = table
+            .flashlight_sync_id
+            .expect("Com15 has a flashlight attachment");
+        let index = table
+            .attachment_sync_ids
+            .iter()
+            .position(|id| *id == sync_id)
+            .expect("the flashlight is a code bit");
+        (sync_id, 1u32 << index)
+    };
+
+    // Equip the weapon so its `DummyKeyEmulator` listeners register.
+    assert_eq!(
+        f.run(
+            &Sender::Console,
+            &format!("dummy action {player_id} {group} Equip"),
+            1.01,
+        )
+        .unwrap(),
+        "Action requested on 1 dummy!"
+    );
+    f.session.update_dummy_keys(&f.players, 1.02);
+    let panel = f
+        .panel_request(admin::comms::id::DUMMY_ACTIONS, "")
+        .unwrap();
+    assert!(panel.contains("Shoot->Hold,"), "{panel}");
+    assert!(
+        !panel.contains("ToggleFlashlight->Click,"),
+        "an unmounted flashlight has no emulated key: {panel}"
+    );
+    // Mounting the attachment registers the key on the next frame; removing it unregisters.
+    f.session
+        .inventories_mut()
+        .unwrap()
+        .firearms
+        .get_mut(serial)
+        .unwrap()
+        .code |= bit;
+    f.session.update_dummy_keys(&f.players, 1.03);
+    let panel = f
+        .panel_request(admin::comms::id::DUMMY_ACTIONS, "")
+        .unwrap();
+    assert!(
+        panel.contains("ToggleFlashlight->Click,"),
+        "sync id {sync_id} must be advertised once mounted: {panel}"
+    );
+    f.session
+        .inventories_mut()
+        .unwrap()
+        .firearms
+        .get_mut(serial)
+        .unwrap()
+        .code &= !bit;
+    f.session.update_dummy_keys(&f.players, 1.04);
+    let panel = f
+        .panel_request(admin::comms::id::DUMMY_ACTIONS, "")
+        .unwrap();
+    assert!(
+        !panel.contains("ToggleFlashlight->Click,"),
+        "stale registrations must be pruned: {panel}"
+    );
+}
+
 /// Loads every role's extracted subroutine indices and returns the ones asserted below:
 /// `(SCP-049 call, SCP-939 amnestic cloud)`.
 fn install_role_key_params(f: &mut Fixture) -> Option<(u8, u8)> {

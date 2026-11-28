@@ -151,3 +151,43 @@ fn flashlight_toggles_with_a_cooldown_and_resets_on_drop() {
         "the attachment setter sends the enabled state"
     );
 }
+
+#[test]
+fn flashlight_command_is_ignored_without_the_mounted_attachment() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
+    if !path.exists() {
+        eprintln!("skipped: extracted items.json missing");
+        return;
+    }
+    let templates = FirearmTemplates::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let item_type = item::GUN_COM15;
+    let template = templates.get(item_type).expect("GunCom15 is extracted");
+    let table = &template.attachment_table;
+    let sync_id = table
+        .flashlight_sync_id
+        .expect("GunCom15 has a FlashlightAttachment");
+    let index = table
+        .attachment_sync_ids
+        .iter()
+        .position(|id| *id == sync_id)
+        .expect("the flashlight is an attachment with a code bit");
+    let bit = 1u32 << index;
+
+    let mut firearms = Firearms::new(templates.clone());
+    let serial = 7u16;
+    let mut bank = EmptyReserve;
+    firearms.on_added(serial, item_type, AddReason::AdminCommand, 0, &mut bank);
+    // A valid preset without the flashlight: the emulator must not offer the key and the
+    // firearm handler must ignore a command that nevertheless arrives.
+    let code = template.validate_code(0) & !bit;
+    let mut out = Vec::new();
+    firearms.apply_attachment_code_with_bank(serial, code, &mut bank, &mut out);
+    let effects = firearms
+        .on_command(serial, &[sync_id], &mut bank, 1.0)
+        .unwrap();
+    assert!(
+        flashlight_rpcs(&effects).is_empty(),
+        "an unmounted flashlight cannot toggle: {effects:?}"
+    );
+    assert!(firearms.get(serial).unwrap().attachments.flashlight_enabled);
+}
