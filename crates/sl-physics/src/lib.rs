@@ -662,6 +662,11 @@ impl PhysicsWorld {
         &self.instances
     }
 
+    /// Number of body-local colliders appended after the static instances.
+    pub fn dynamic_count(&self) -> usize {
+        self.dynamic.len()
+    }
+
     /// A collider by the index a hit names (static ones, then the bodies').
     pub fn instance(&self, index: usize) -> Option<&Instance> {
         match index.checked_sub(self.instances.len()) {
@@ -803,6 +808,20 @@ impl PhysicsWorld {
                 }
             }
         }
+    }
+
+    /// Current pose of a body, for animators that own no physics state of their own.
+    pub fn body_pose(&self, id: u32) -> Option<(Vec3, [f32; 4])> {
+        self.bodies.iter().find(|b| b.id == id).map(|b| b.pose)
+    }
+
+    /// All registered bodies and their current poses, so an animator can find the ones it drives
+    /// without knowing which room instances were spawned this round.
+    pub fn bodies(&self) -> Vec<(u32, Vec3, [f32; 4])> {
+        self.bodies
+            .iter()
+            .map(|b| (b.id, b.pose.0, b.pose.1))
+            .collect()
     }
 
     /// Moves a body. Returns false for an unknown id.
@@ -1709,8 +1728,9 @@ impl PhysicsWorld {
     }
 
     /// `Physics.SphereCast`: the first front face the sphere touches moving along `dir` within
-    /// `max`. Colliders overlapping the sphere at `origin` are ignored; very thin spheres are cast
-    /// as rays.
+    /// `max`. Colliders overlapping the sphere at `origin` are ignored. Even a very thin sphere is
+    /// swept as a sphere: SCP-173 pilots with 0.025 m and SCP-018 bounces with 0.0467 m, both well
+    /// below any arbitrary cut-off.
     pub fn sphere_cast(
         &self,
         origin: Vec3,
@@ -1720,7 +1740,7 @@ impl PhysicsWorld {
         filter: impl Into<Filter>,
     ) -> Option<Hit> {
         let mask = filter.into();
-        if radius < 0.05 {
+        if radius <= 0.0 {
             return self.raycast(origin, dir, max, mask);
         }
         let mut best: Option<Hit> = None;
@@ -2292,6 +2312,52 @@ mod tests {
         // away in +z does not falsely report the mesh's back face.
         let behind = w.sphere_cast_all([0.0, 1.0, 10.2], 0.3, [0.0, 0.0, 1.0], 5.0, solid);
         assert!(behind.is_empty(), "{behind:?}");
+    }
+
+    /// A sphere thinner than 5 cm must still be swept: `Physics.SphereCast(0.025)` (SCP-173's
+    /// teleport pilot) and `SphereCast(0.0467)` (SCP-018) are real callers. Before the fix this
+    /// silently degraded to a center ray, delaying the hit by up to the radius and losing
+    /// off-axis contacts, while `SphereCastAll` kept sweeping at the very same radius.
+    #[test]
+    fn sphere_cast_sweeps_radii_below_005_meters() {
+        let w = corridor_world();
+        let all = Filter::solid(w.layers.mask(&["Default", "Door", "Glass"]));
+        let default = Filter::solid(w.layers.mask(&["Default"]));
+
+        // The window's front face is at z = 2.95: the center ray reaches it at 0.06, the sphere
+        // at 0.06 - radius. 0.05 is the old threshold, so the two sides must meet continuously.
+        let small = w
+            .sphere_cast([0.0, 1.0, 2.89], 0.049, [0.0, 0.0, 1.0], 5.0, all)
+            .expect("a 0.049 m sphere near the window");
+        assert!(
+            (small.distance - 0.011).abs() < 1e-4,
+            "0.049 m sphere hit at {}, expected 0.011",
+            small.distance
+        );
+        let at_threshold = w
+            .sphere_cast([0.0, 1.0, 2.89], 0.05, [0.0, 0.0, 1.0], 5.0, all)
+            .expect("a 0.05 m sphere near the window");
+        assert!((at_threshold.distance - 0.01).abs() < 1e-4);
+        let swept_all = w.sphere_cast_all([0.0, 1.0, 2.89], 0.049, [0.0, 0.0, 1.0], 5.0, all);
+        assert_eq!(swept_all.first().map(|h| h.owner), Some(1));
+        assert!((swept_all[0].distance - 0.011).abs() < 1e-4);
+
+        // The off-axis pillar (x = 0.45, radius 0.2) is missed by a center ray at x = 0.23 but
+        // touched by a 0.049 m sphere at 8 - sqrt(0.249^2 - 0.22^2).
+        assert!(
+            w.raycast([0.23, 1.0, 0.0], [0.0, 0.0, 1.0], 9.0, default)
+                .is_none(),
+            "the control ray must miss the pillar"
+        );
+        let pillar = w
+            .sphere_cast([0.23, 1.0, 0.0], 0.049, [0.0, 0.0, 1.0], 9.0, default)
+            .expect("a small sphere must still catch the off-axis pillar");
+        let expected = 8.0 - (0.249f32 * 0.249 - 0.22 * 0.22).sqrt();
+        assert!(
+            (pillar.distance - expected).abs() < 1e-3,
+            "off-axis hit at {}, expected {expected}",
+            pillar.distance
+        );
     }
 
     #[test]

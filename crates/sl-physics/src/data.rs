@@ -86,6 +86,11 @@ pub struct ColliderData {
     /// enabled by `ServerDetectWalls` when its raycast finds no wall. Grouped by the door's net id.
     #[serde(default)]
     pub wall_panel: Option<String>,
+    /// Collider is driven by a runtime animation rather than baked into the room. The value names
+    /// the animator (`"chopper"`); the server skips such colliders in static placement when the
+    /// animation file is available and registers them as a moving body instead.
+    #[serde(default)]
+    pub animated: Option<String>,
     #[serde(flatten)]
     pub shape: ShapeData,
 }
@@ -365,6 +370,9 @@ pub fn sphere_overlaps_primitive(
     }
 }
 
+/// A moving body's id, local colliders, and the pose at which it is first registered.
+type BodyEntry = (u32, Vec<ColliderPlacement>, (Vec3, [f32; 4]));
+
 /// Builds the collision world from prefabs placed in the world.
 pub struct WorldBuilder<'a> {
     data: &'a ColliderFile,
@@ -373,7 +381,7 @@ pub struct WorldBuilder<'a> {
     shared: HashMap<usize, u32>,
     terrains: HashMap<usize, u32>,
     placed: Vec<ColliderPlacement>,
-    bodies: Vec<(u32, Vec<ColliderPlacement>)>,
+    bodies: Vec<BodyEntry>,
 }
 
 impl<'a> WorldBuilder<'a> {
@@ -414,8 +422,24 @@ impl<'a> WorldBuilder<'a> {
         group: impl FnMut(&ColliderData) -> u32,
         panel: impl FnMut(&ColliderData) -> (Vec<crate::PanelMotion>, Vec3),
     ) -> Result<bool, DataError> {
+        self.add_prefab_with_panels_filtered(key, position, rotation, owner, group, panel, |_| true)
+    }
+
+    /// Like `add_prefab_with_panels`, but only keeps the colliders `keep` accepts. Used for a
+    /// prefab whose animated colliders are registered as a moving body instead of static geometry.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_prefab_with_panels_filtered(
+        &mut self,
+        key: &str,
+        position: Vec3,
+        rotation: [f32; 4],
+        owner: u32,
+        group: impl FnMut(&ColliderData) -> u32,
+        panel: impl FnMut(&ColliderData) -> (Vec<crate::PanelMotion>, Vec3),
+        keep: impl FnMut(&ColliderData) -> bool,
+    ) -> Result<bool, DataError> {
         let root = Affine::from_pose(position, rotation);
-        let Some(placed) = self.place(key, &root, owner, group, |_| true, panel)? else {
+        let Some(placed) = self.place(key, &root, owner, group, keep, panel)? else {
             return Ok(false);
         };
         self.placed.extend(placed);
@@ -431,7 +455,16 @@ impl<'a> WorldBuilder<'a> {
         owner: u32,
         keep: impl FnMut(&ColliderData) -> bool,
     ) -> Result<bool, DataError> {
-        self.add_body_with_panels(id, key, owner, keep, |_| 0, |_| (Vec::new(), [0.0; 3]))
+        self.add_body_at(
+            id,
+            key,
+            [0.0; 3],
+            [0.0, 0.0, 0.0, 1.0],
+            owner,
+            keep,
+            |_| 0,
+            |_| (Vec::new(), [0.0; 3]),
+        )
     }
 
     /// Like `add_body`, with `group` and `panel` giving each body-local collider its collision
@@ -446,10 +479,38 @@ impl<'a> WorldBuilder<'a> {
         group: impl FnMut(&ColliderData) -> u32,
         panel: impl FnMut(&ColliderData) -> (Vec<crate::PanelMotion>, Vec3),
     ) -> Result<bool, DataError> {
+        self.add_body_at(
+            id,
+            key,
+            [0.0; 3],
+            [0.0, 0.0, 0.0, 1.0],
+            owner,
+            keep,
+            group,
+            panel,
+        )
+    }
+
+    /// Adds a body whose local colliders are authored in prefab-root space and whose initial world
+    /// pose is `position`/`rotation`. An animation replaces that pose from the first frame on.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_body_at(
+        &mut self,
+        id: u32,
+        key: &str,
+        position: Vec3,
+        rotation: [f32; 4],
+        owner: u32,
+        keep: impl FnMut(&ColliderData) -> bool,
+        group: impl FnMut(&ColliderData) -> u32,
+        panel: impl FnMut(&ColliderData) -> (Vec<crate::PanelMotion>, Vec3),
+    ) -> Result<bool, DataError> {
+        // Local colliders stay in prefab-root space: `PhysicsWorld` applies the body pose once at
+        // each tick, so baking it in here would move them twice.
         let Some(placed) = self.place(key, &Affine::IDENTITY, owner, group, keep, panel)? else {
             return Ok(false);
         };
-        self.bodies.push((id, placed));
+        self.bodies.push((id, placed, (position, rotation)));
         Ok(true)
     }
 
@@ -580,8 +641,9 @@ impl<'a> WorldBuilder<'a> {
             collision_matrix: self.data.collision_matrix.clone(),
         };
         let mut world = PhysicsWorld::from_placements(layers, self.meshes, self.placed);
-        for (id, placed) in self.bodies {
+        for (id, placed, (position, rotation)) in self.bodies {
             world.add_body_with_metadata(id, placed);
+            world.set_body_pose(id, position, rotation);
         }
         world
     }

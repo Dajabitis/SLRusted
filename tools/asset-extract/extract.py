@@ -24,12 +24,15 @@ Also writes roles.json: human role prefabs with their spawnpoints (roles.py).
 Also writes elevators.json: the elevator chamber prefabs (elevators.py).
 
 Also writes colliders.json: the collision geometry of rooms and room connectors (colliders.py),
-keyed like mapgen.json's rooms; `extract.py ... colliders` runs only these two steps.
+keyed like mapgen.json's rooms; `extract.py ... colliders` runs only these two steps. The same run
+writes chopper.json: the OH-58D's root-motion curves and its `Colliders` activation (chopper.py),
+so the server can move and disable the helicopter colliders with the client's animation.
+
+Usage: python extract.py <SCPSL_Data dir> <output dir> [identities|colliders|chopper|items|server_roles|roles|seasonal|cassie]
 
 Also writes server_roles.json: `ServerRoles` of the player prefab, with its badge colours
 (server_roles.py); `extract.py ... server_roles` runs only this step.
 
-Usage: python extract.py <SCPSL_Data dir> <output dir> [identities|colliders|items|server_roles|roles|seasonal|cassie]
 """
 
 from __future__ import annotations
@@ -51,6 +54,7 @@ from items import extract_items  # noqa: E402
 from roles import extract_roles  # noqa: E402
 from mapgen import extract_mapgen  # noqa: E402
 from colliders import extract_colliders  # noqa: E402
+from chopper import extract_chopper  # noqa: E402
 from elevators import extract_elevators  # noqa: E402
 from server_roles import extract_server_roles  # noqa: E402
 from seasonal import extract_seasonal  # noqa: E402
@@ -262,13 +266,21 @@ class Extractor:
         return value
 
 
-def write_colliders(ex, out_dir: Path) -> None:
+def write_colliders(ex, out_dir: Path, asset_files: list[str]) -> None:
     colliders = extract_colliders(ex)
     (out_dir / "colliders.json").write_text(json.dumps(colliders), encoding="utf-8")
     count = sum(len(c) for c in colliders["prefabs"].values())
     print(f"colliders.json     {count} colliders in {len(colliders['prefabs'])} prefabs, "
           f"{len(colliders['meshes'])} meshes, {len(colliders['terrains'])} terrains, "
           f"{colliders['failures']} unreadable")
+    write_chopper(ex, out_dir, asset_files)
+
+
+def write_chopper(ex, out_dir: Path, asset_files: list[str]) -> None:
+    chopper = extract_chopper(ex, asset_files)
+    (out_dir / "chopper.json").write_text(json.dumps(chopper), encoding="utf-8")
+    keys = sum(len(c["euler"][0]) for c in chopper["clips"].values())
+    print(f"chopper.json       {len(chopper['clips'])} clips, {keys} pose keys")
 
 
 def write_elevators(ex, scene_file: str, out_dir: Path) -> None:
@@ -286,7 +298,7 @@ def write_server_roles(ex, out_dir: Path, prefab_files: list[str]) -> None:
 
 
 def main() -> int:
-    targets = ([], ["identities"], ["colliders"], ["items"], ["server_roles"], ["roles"], ["seasonal"], ["cassie"], ["lockers"])
+    targets = ([], ["identities"], ["colliders"], ["chopper"], ["items"], ["server_roles"], ["roles"], ["seasonal"], ["cassie"], ["lockers"])
     if len(sys.argv) not in (3, 4) or sys.argv[3:] not in targets:
         print(__doc__.strip().splitlines()[-1], file=sys.stderr)
         return 2
@@ -299,6 +311,9 @@ def main() -> int:
         return 0
 
     identity_files = sorted(p.name for p in data_dir.glob("sharedassets*.assets")) + ["resources.assets"]
+    if sys.argv[3:] == ["chopper"]:
+        write_chopper(ex, out_dir, identity_files)
+        return 0
     if sys.argv[3:] == ["lockers"]:
         animations = extract_locker_animations(ex, identity_files)
         (out_dir / "locker_anim.json").write_text(json.dumps(animations, indent=1), encoding="utf-8")
@@ -339,7 +354,7 @@ def main() -> int:
         mapgen = extract_mapgen(ex, facility_level)
         (out_dir / "mapgen.json").write_text(json.dumps(mapgen, indent=1), encoding="utf-8")
         write_elevators(ex, facility_level, out_dir)
-        write_colliders(ex, out_dir)
+        write_colliders(ex, out_dir, identity_files)
         return 0
     identities = extract_identities(ex, facility_level, identity_files, schema_path)
     (out_dir / "identities.json").write_text(json.dumps(identities, indent=1), encoding="utf-8")
@@ -359,7 +374,7 @@ def main() -> int:
     mapgen = extract_mapgen(ex, facility_level)
     (out_dir / "mapgen.json").write_text(json.dumps(mapgen, indent=1), encoding="utf-8")
     write_elevators(ex, facility_level, out_dir)
-    write_colliders(ex, out_dir)
+    write_colliders(ex, out_dir, identity_files)
     cassie = extract_cassie(ex, facility_level)
     (out_dir / "cassie.json").write_text(json.dumps(cassie, indent=1), encoding="utf-8")
     print(f"cassie.json        {len(cassie['lines'])} lines from {cassie['database']}")

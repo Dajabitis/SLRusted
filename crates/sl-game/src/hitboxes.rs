@@ -84,6 +84,7 @@ impl ModelHitboxes {
                     material: Default::default(),
                     attachments: Vec::new(),
                     wall_panel: None,
+                    animated: None,
                     layer: 0,
                     trigger: false,
                     matrix: c.matrix,

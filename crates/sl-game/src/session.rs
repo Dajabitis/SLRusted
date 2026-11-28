@@ -172,6 +172,12 @@ fn elevator_trace() -> bool {
     *TRACE.get_or_init(|| std::env::var("SLRUSTED_ELEVATOR_TRACE").as_deref() == Ok("1"))
 }
 
+/// `SLRUSTED_CHOPPER_TRACE=1`: log the OH-58D animator's state, activation and first body pose.
+fn chopper_trace() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var("SLRUSTED_CHOPPER_TRACE").as_deref() == Ok("1"))
+}
+
 /// The specific door net id to dump panel detail for (`SLRUSTED_DOOR_TRACE=<net-id>`), if any.
 fn door_trace_id() -> Option<u32> {
     static ID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
@@ -595,6 +601,8 @@ pub struct Session {
     pub(crate) ragdoll_records: HashMap<u32, crate::damage::RagdollRecord>,
     /// The facility's collisions, when colliders.json is available.
     pub(crate) physics: Option<PhysicsWorld>,
+    /// The OH-58D animator driving the chopper's dynamic collision body.
+    chopper: Option<crate::chopper::Chopper>,
     /// Door collision states last applied to the physics world.
     door_states: HashMap<u32, crate::doors::DoorPhysics>,
     /// The flap progress last applied to each locker chamber's collision group.
@@ -836,6 +844,7 @@ impl Session {
             ragdolls_alive: Vec::new(),
             ragdoll_records: HashMap::new(),
             physics: None,
+            chopper: None,
             door_states: HashMap::new(),
             locker_states: HashMap::new(),
             chamber_states: HashMap::new(),
@@ -970,8 +979,58 @@ impl Session {
         }
         self.admin_toys.attach_physics(&mut physics, world);
         self.chamber_states.clear();
+        if let Some(chopper) = self.chopper.as_mut() {
+            chopper.attach(&physics);
+        }
         self.physics = Some(physics);
         self.pose_chambers();
+        self.sync_chopper_physics(0.0);
+    }
+
+    /// Installs the extracted OH-58D animation. Called when `chopper.json` arrives with the
+    /// collision world; a late-joining round starts at the controller's default `Startup` pose.
+    pub fn set_chopper(&mut self, file: crate::chopper::ChopperFile) {
+        let mut animator = crate::chopper::Chopper::new(file);
+        if let Some(physics) = self.physics.as_ref() {
+            animator.attach(physics);
+        }
+        self.chopper = Some(animator);
+        self.sync_chopper_physics(0.0);
+    }
+
+    /// Drives the chopper's body and `Colliders` activation from the same clock as the gameplay
+    /// frame. Called before the movement sweeps, so players cannot walk through a capsule the
+    /// client has already switched off (or be blocked by one it has switched on again).
+    fn sync_chopper_physics(&mut self, dt: f32) {
+        let Some(chopper) = self.chopper.as_mut() else {
+            return;
+        };
+        if chopper.bodies().is_empty()
+            && let Some(physics) = self.physics.as_ref()
+        {
+            chopper.attach(physics);
+        }
+        let poses = chopper.tick(dt);
+        let active = chopper.is_active();
+        let state = chopper.state();
+        let bodies = chopper.bodies().len();
+        let Some(physics) = self.physics.as_mut() else {
+            return;
+        };
+        for (id, position, rotation) in poses {
+            physics.set_body_pose(id, position, rotation);
+        }
+        physics.set_group_enabled(crate::chopper::CHOPPER_GROUP, active);
+        if chopper_trace() {
+            // The room index is not necessarily 0, so ask the animator which body it drives.
+            let pose = chopper
+                .bodies()
+                .first()
+                .and_then(|body| physics.body_pose(body.id));
+            eprintln!(
+                "chopper trace state={state} active={active} bodies={bodies} first_body={pose:?}"
+            );
+        }
     }
 
     /// The chambers' collision bodies follow the chambers.
@@ -4176,7 +4235,12 @@ impl Session {
     }
 
     /// `WaveSetCommand.PlayAnimation`: the trigger update without a server-side animation.
+    /// The same `UpdateMessageFlags.Trigger` is the only client-side command observed to start the
+    /// OH-58D's `Play` transition; the link is documented in `docs/qa-physics-round2.md`.
     pub fn trigger_wave_animation(&mut self, wave: Wave, server: &mut MirrorServer, now: f64) {
+        if let Some(chopper) = self.chopper.as_mut() {
+            chopper.play();
+        }
         let packet = self.waves.trigger_update(wave);
         self.broadcast_wave_update(server, now, &packet);
     }
@@ -4770,6 +4834,8 @@ impl Session {
         // Locker flaps use the same clock and must be solid where they are before the sweeps.
         self.lockers.update(simulation_dt as f32);
         self.sync_locker_physics();
+        // The OH-58D's Animator advances on Unity's scaled `Time.deltaTime`, like the motor.
+        self.sync_chopper_physics(simulation_dt.max(0.0) as f32);
         let dt = self.last_update.map_or(0.0, |t| (now - t).max(0.0)) as f32;
         // `FpcMotor` moves with `Time.deltaTime`, not wall time. `IdleMode` scales Unity time
         // to 0.01x, so wall time here would run the motor, gravity and stamina 100x too fast
@@ -5690,8 +5756,18 @@ impl Session {
     /// a rotated elevator chamber the synced value is therefore not a world yaw on its own.
     pub fn view_yaw(&self, conn: ConnectionId, fallback: f32) -> f32 {
         self.fpc.get(&conn).map_or(fallback, |f| {
+            // `FpcMouseLook.UpdateRotation`: a synced yaw is relative to
+            // `Motor.ReceivedPosition.WaypointId`, not to the pose the server accepted. At a wall
+            // or in a corner the sweep can hold the old waypoint while the client has already
+            // moved into the next one; using the accepted pose rotates the camera/hitboxes into
+            // the wrong frame for as long as the look keeps coming in.
+            let waypoint = self
+                .motors
+                .get(&conn)
+                .and_then(|m| m.received())
+                .map_or(f.position.waypoint, |r| r.waypoint);
             self.waypoints
-                .world_yaw(f.position.waypoint, f.rot_h as f32 / 65535.0 * 360.0)
+                .world_yaw(waypoint, f.rot_h as f32 / 65535.0 * 360.0)
         })
     }
 
@@ -5984,10 +6060,9 @@ impl Session {
             role: state.role,
             nickname: self.nicknames.get(&victim).cloned().unwrap_or_default(),
             position: state.position,
-            yaw: self.fpc.get(&victim).map_or(state.yaw, |f| {
-                self.waypoints
-                    .world_yaw(f.position.waypoint, f.rot_h as f32 / 65535.0 * 360.0)
-            }),
+            // The ragdoll is spawned from the camera the client saw, so it uses the same
+            // `FpcMouseLook` waypoint frame as hit registration, not the accepted pose's.
+            yaw: self.view_yaw(victim, state.yaw),
             velocity: kill
                 .scp939_velocity(state.position, &self.waypoints)
                 .unwrap_or_else(|| self.velocity(victim)),
@@ -7167,5 +7242,73 @@ impl Session {
             &zombie_health,
         );
         server.send_packed(conn, &pack(self.role_pack_id, w.as_bytes()), RELIABLE, now);
+    }
+}
+
+#[cfg(test)]
+mod view_yaw_tests {
+    use super::*;
+    use crate::geometry::{yaw_of, yaw_rotation};
+    use crate::roles::role;
+    use crate::waypoints::RelativePosition;
+    use std::sync::Arc;
+
+    /// A client pressed against a wall can cross into a rotated waypoint while the server's
+    /// sweep still holds the previous one. `FpcMouseLook` resolves the yaw in the frame of the
+    /// *received* position, so the camera and the damage hitboxes must not follow the stale pose.
+    #[test]
+    fn synced_yaw_uses_the_received_waypoint_not_the_accepted_pose() {
+        let mut waypoints = Waypoints::from_net_ids(Vec::new());
+        waypoints.set_movable(
+            7,
+            [0.0, 0.0, 0.0],
+            yaw_rotation(90.0),
+            [0.0, 0.0, 0.0],
+            [10.0, 10.0, 10.0],
+        );
+        let schema = Arc::new(
+            serde_json::from_value(serde_json::json!({
+                "messages": [], "behaviours": [], "writers": {}, "generated_writers": {}
+            }))
+            .unwrap(),
+        );
+        let roles = crate::spawnpoints::RoleSpawnpoints::new(
+            &[],
+            &Default::default(),
+            &mut rand::thread_rng(),
+        );
+        let mut session = Session::new(Default::default(), schema, roles, waypoints, None, 20);
+        let conn = 1;
+        let state = crate::fpc::FpcState {
+            position: RelativePosition::NONE,
+            rot_h: crate::roles::sync_horizontal(90.0),
+            ..Default::default()
+        };
+        session.fpc.insert(conn, state);
+        let mut motor = movement::Motor::new(role::CLASS_D, &Default::default(), 0.0);
+        motor.set_dummy_received(RelativePosition {
+            waypoint: 7,
+            x: 0,
+            y: 0,
+            z: 0,
+            out_of_range: false,
+        });
+        session.motors.insert(conn, motor);
+
+        let yaw = session.view_yaw(conn, 123.0);
+        assert!(
+            (yaw - 180.0).abs() < 0.01,
+            "yaw {yaw} was resolved in the stale waypoint frame; expected ~180"
+        );
+        // Without a received packet there is no frame to override the accepted pose.
+        session.motors.get_mut(&conn).unwrap().on_server_moved();
+        let yaw = session.view_yaw(conn, 123.0);
+        assert!(
+            (yaw - 90.0).abs() < 0.01,
+            "yaw {yaw} lost its waypoint frame"
+        );
+
+        // The helper used by the assertion is the same one the production path uses.
+        assert!((yaw_of(yaw_rotation(yaw)) - 90.0).abs() < 0.01);
     }
 }

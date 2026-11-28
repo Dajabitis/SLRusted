@@ -27,7 +27,10 @@ pub(super) const FALL_DAMAGE_MESSAGE: &str =
 const STAMINA_SYNC_ID: u8 = 2;
 
 /// `SLRUSTED_MOTOR_TRACE=1`: log the movement module's decisions (off by default). Only state
-/// changes, rejections and sweep contacts are logged, never every quiet frame.
+/// changes, rejections and sweep contacts are logged, never every quiet frame. A divergence line
+/// carries the synced look (`yaw`, `rotH`, `rotV`), the waypoint the client sent and the waypoint
+/// the server accepted, and the per-axis `delta = server - client`, so a turn at a wall can be
+/// told apart from a lost packet or a stale waypoint frame without a client dump.
 fn motor_trace() -> bool {
     static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *TRACE.get_or_init(|| std::env::var("SLRUSTED_MOTOR_TRACE").as_deref() == Ok("1"))
@@ -515,14 +518,20 @@ impl Session {
         });
         let gravity = self.gravity(conn);
         // `SLRUSTED_MOTOR_TRACE`: the sweep contact that stopped the move, when there was one.
+        // The look is captured before the motor borrows `fpc`: it is the frame the movement input
+        // was resolved in, which is the one a wall-turn report needs.
         let trace = motor_trace();
-        let trace_yaw = if trace {
-            self.roles
+        let trace_look = if trace {
+            let yaw = self
+                .roles
                 .get(&conn)
                 .map(|r| self.camera(conn, r).yaw)
-                .unwrap_or(0.0)
+                .unwrap_or(0.0);
+            self.fpc.get(&conn).map_or((yaw, 0, 0, 0), |f| {
+                (yaw, f.rot_h, f.rot_v, f.position.waypoint)
+            })
         } else {
-            0.0
+            (0.0, 0, 0, 0)
         };
         // `IMovementInputOverride` (the Jailbird charge): computed before the motor borrows.
         let jailbird_override = self.jailbird_movement_override(conn);
@@ -754,6 +763,15 @@ impl Session {
         }
         // Capture what the trace needs before the mutable borrows end.
         let client_world = motor.received.map(|r| self.waypoints.world(&r));
+        let received_waypoint = motor.received.map(|r| r.waypoint);
+        let delta = client_world.map_or([0.0; 3], |target| {
+            [
+                position[0] - target[0],
+                position[1] - target[1],
+                position[2] - target[2],
+            ]
+        });
+        let accepted_waypoint = fpc.position.waypoint;
         let grounded = fpc.grounded;
         let moved = position != start;
         if moved {
@@ -773,7 +791,16 @@ impl Session {
         if rejected {
             if trace {
                 eprintln!(
-                    "motor trace conn={conn} now={now:.3} override at {relative:?} yaw={trace_yaw:.2}"
+                    "motor trace conn={conn} now={now:.3} override at {relative:?} \
+                     yaw={:.2} rotH={} rotV={} recv_wp={:?} accepted_wp={} delta=({:.3},{:.3},{:.3})",
+                    trace_look.0,
+                    trace_look.1,
+                    trace_look.2,
+                    received_waypoint,
+                    accepted_waypoint,
+                    delta[0],
+                    delta[1],
+                    delta[2]
                 );
             }
             self.send_position_override(conn, relative, server, now);
@@ -781,14 +808,8 @@ impl Session {
         // Log only when something changed: a new sweep contact, or the divergence crossing a
         // 0.25 m bucket. Near-identical frames stay silent (no per-tick spam).
         if trace && (contact.is_some() || moved) {
-            let divergence = client_world.map(|target| {
-                let d = [
-                    position[0] - target[0],
-                    position[1] - target[1],
-                    position[2] - target[2],
-                ];
-                (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
-            });
+            let divergence = client_world
+                .map(|_| (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt());
             let contact_instance = contact.as_ref().map(|(_, _, instance, _)| *instance);
             let bucket = divergence.map_or(0, |d| (d / 0.25) as u32);
             let signature = (contact_instance, bucket);
@@ -798,7 +819,16 @@ impl Session {
                 self.motor_trace_last.insert(conn, signature);
                 eprintln!(
                     "motor trace conn={conn} now={now:.3} server={position:?} client={client_world:?} \
-                     divergence={divergence:?} grounded={grounded} contact={contact:?}"
+                     divergence={divergence:?} delta=({:.3},{:.3},{:.3}) yaw={:.2} rotH={} rotV={} \
+                     recv_wp={:?} accepted_wp={} grounded={grounded} contact={contact:?}",
+                    delta[0],
+                    delta[1],
+                    delta[2],
+                    trace_look.0,
+                    trace_look.1,
+                    trace_look.2,
+                    received_waypoint,
+                    accepted_waypoint,
                 );
             }
         }
