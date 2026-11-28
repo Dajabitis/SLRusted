@@ -3092,8 +3092,8 @@ impl Inventories {
             }
             self.destroy_item_state(s);
         }
-        // Ammo first: starting firearms load their magazine from it. `ServerRemoveItem` leaves
-        // the freed dictionary slots behind, so the new loadout reuses them before appending.
+        // Ammo first: starting firearms load their magazine from it. A full reset creates a
+        // fresh dictionary; a non-reset grant keeps the existing entries and their free slots.
         let mut replacement = if reset_inventory {
             PlayerInventory::default()
         } else {
@@ -3437,6 +3437,27 @@ impl Inventories {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removed_dictionary_slots_are_reused_in_lifo_order() {
+        let mut inventory = PlayerInventory::default();
+        for serial in 1..=5 {
+            inventory.insert_item(serial, item::COIN);
+        }
+        for serial in [1, 3, 5] {
+            assert!(inventory.remove_item(serial));
+        }
+        for serial in 6..=8 {
+            inventory.insert_item(serial, item::COIN);
+        }
+        assert_eq!(
+            inventory.items.iter().map(|(s, _)| *s).collect::<Vec<_>>(),
+            [8, 2, 7, 4, 6]
+        );
+        inventory.clear_items();
+        inventory.insert_item(9, item::COIN);
+        assert_eq!(inventory.items, [(9, item::COIN)]);
+    }
 
     #[test]
     fn full_inventory_reset_keeps_dictionary_slots_valid() {

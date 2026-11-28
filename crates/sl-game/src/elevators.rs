@@ -89,7 +89,6 @@ pub struct ChamberPanel {
 pub struct ChamberData {
     pub asset_id: u32,
     pub object: String,
-    #[serde(default)]
     pub door_panels: Vec<ChamberPanel>,
     pub bounds_center: Vec3,
     pub bounds_size: f32,
@@ -119,7 +118,17 @@ pub struct ElevatorData {
 impl ElevatorData {
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+        Self::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    fn parse(text: &str) -> Result<Self, String> {
+        serde_json::from_str(text).map_err(|e| {
+            if e.to_string().contains("missing field `door_panels`") {
+                format!("outdated elevators.json: missing door_panels; regenerate it with tools/asset-extract/extract.py ... identities ({e})")
+            } else {
+                e.to_string()
+            }
+        })
     }
 
     fn chamber(&self, group: i32) -> &ChamberData {
@@ -127,6 +136,20 @@ impl ElevatorData {
             .iter()
             .find(|c| c.group == group)
             .map_or(&self.default, |c| &c.chamber)
+    }
+}
+
+#[cfg(test)]
+mod data_tests {
+    use super::ElevatorData;
+
+    #[test]
+    fn outdated_elevator_data_reports_regeneration() {
+        let error =
+            ElevatorData::parse(r#"{"default":{"asset_id":0,"object":"test"},"custom":[]}"#)
+                .unwrap_err();
+        assert!(error.contains("missing door_panels"), "{error}");
+        assert!(error.contains("regenerate"), "{error}");
     }
 }
 

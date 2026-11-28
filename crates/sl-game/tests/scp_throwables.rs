@@ -42,6 +42,26 @@ struct Rig {
     waypoints: Waypoints,
 }
 
+#[test]
+fn extracted_throwable_fixture_is_usable_when_data_exists() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let paths = [
+        "schema/schema.json",
+        "world/identities.json",
+        "world/mapgen.json",
+        "world/roles.json",
+        "world/items.json",
+    ];
+    if paths.iter().any(|path| !root.join(path).exists()) {
+        eprintln!("skipped: extracted data missing");
+        return;
+    }
+    assert!(
+        Rig::new().is_some(),
+        "SCP throwable fixture could not load extracted data; regenerate the world files"
+    );
+}
+
 impl Rig {
     fn new() -> Option<Self> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");

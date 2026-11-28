@@ -209,6 +209,14 @@ fn repeated_role_changes_do_not_grow_containers() {
             now,
             &mut rng,
         );
+        let items = session.inventories().unwrap().items(1);
+        let serials: std::collections::HashSet<_> =
+            items.iter().map(|(serial, _)| serial).collect();
+        assert_eq!(
+            serials.len(),
+            items.len(),
+            "duplicate item serial in role cycle {i}"
+        );
         server.flush(now);
         while server.poll_transmit().is_some() {}
     }

@@ -317,6 +317,8 @@ travel extracted into `elevators.json`: the leaves are grouped by the chamber's 
 the original `Default` layer, follow the cabin and are solid only while closed. Gate cabins have
 no collider on their animated leaf and gain no phantom panel. Regenerate
 `data/world/elevators.json` with `extract.py ... identities` (or `colliders`) for this to work.
+Both targeted extraction modes write that file. Older exports without `door_panels` are reported
+as outdated and elevators are disabled until the file is regenerated.
 See the [surface elevator investigation](docs/surface-elevator-collision-fix.md) and the
 [physics QA report](docs/qa-physics-round1.md). SCP-173's gate unlocks (and opens) 25 s into the
 round.

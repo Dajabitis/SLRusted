@@ -271,6 +271,13 @@ def write_colliders(ex, out_dir: Path) -> None:
           f"{colliders['failures']} unreadable")
 
 
+def write_elevators(ex, scene_file: str, out_dir: Path) -> None:
+    elevators = extract_elevators(ex, scene_file)
+    (out_dir / "elevators.json").write_text(json.dumps(elevators, indent=1), encoding="utf-8")
+    print(f"elevators.json     default chamber {elevators['default']['object']}, "
+          f"{len(elevators['custom'])} custom groups")
+
+
 def write_server_roles(ex, out_dir: Path, prefab_files: list[str]) -> None:
     server_roles = extract_server_roles(ex, prefab_files)
     (out_dir / "server_roles.json").write_text(json.dumps(server_roles, indent=1), encoding="utf-8")
@@ -331,7 +338,7 @@ def main() -> int:
         # Room keys are path ids as resolved in this run: mapgen.json is rewritten with them.
         mapgen = extract_mapgen(ex, facility_level)
         (out_dir / "mapgen.json").write_text(json.dumps(mapgen, indent=1), encoding="utf-8")
-        extract_elevators(ex, facility_level)
+        write_elevators(ex, facility_level, out_dir)
         write_colliders(ex, out_dir)
         return 0
     identities = extract_identities(ex, facility_level, identity_files, schema_path)
@@ -343,6 +350,7 @@ def main() -> int:
     (out_dir / "roles.json").write_text(json.dumps(roles, indent=1), encoding="utf-8")
     print(f"roles.json         {len(roles)} human roles")
     if sys.argv[3:] == ["identities"]:
+        write_elevators(ex, facility_level, out_dir)
         print(f"typetree failures  {dict(ex.failures)}")
         return 0
     scene_ids = ex.scene_identities(facility_level)
@@ -350,11 +358,8 @@ def main() -> int:
     map_generation = ex.map_generation(facility_level, out_dir / "atlases")
     mapgen = extract_mapgen(ex, facility_level)
     (out_dir / "mapgen.json").write_text(json.dumps(mapgen, indent=1), encoding="utf-8")
-    elevators = extract_elevators(ex, facility_level)
+    write_elevators(ex, facility_level, out_dir)
     write_colliders(ex, out_dir)
-    (out_dir / "elevators.json").write_text(json.dumps(elevators, indent=1), encoding="utf-8")
-    print(f"elevators.json     default chamber {elevators['default']['object']}, "
-          f"{len(elevators['custom'])} custom groups")
     cassie = extract_cassie(ex, facility_level)
     (out_dir / "cassie.json").write_text(json.dumps(cassie, indent=1), encoding="utf-8")
     print(f"cassie.json        {len(cassie['lines'])} lines from {cassie['database']}")
