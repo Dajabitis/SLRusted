@@ -2525,6 +2525,111 @@ fn wave_set_changes_timers_tokens_pause_and_influence() {
 }
 
 #[test]
+fn forcerole_tutorial_is_not_reassigned_by_a_spawn_wave() {
+    let Some(mut f) = fixture() else { return };
+    let conn = 2;
+    // RA addresses the visible player id, which starts at 2 because the host occupies id 1.
+    let player_id = f.players.get(conn).unwrap().player_id;
+    assert_eq!(f.session.role(conn).unwrap().role, role::SPECTATOR);
+    let reply = f
+        .run(
+            &Sender::Console,
+            &format!("forcerole {player_id} Tutorial"),
+            1.0,
+        )
+        .unwrap();
+    assert!(reply.contains("Tutorial"), "{reply}");
+    assert_eq!(f.session.role(conn).unwrap().role, role::TUTORIAL);
+
+    // `WaveSpawner.CanBeSpawned` only accepts spectators; an alive Tutorial must not become
+    // Chaos even when several waves are forced in a row.
+    assert_eq!(
+        f.run(&Sender::Console, "wave spawn chaos true", 1.1)
+            .unwrap(),
+        "Action completed, ChaosSpawnWave was force spawned."
+    );
+    assert_eq!(f.session.role(conn).unwrap().role, role::TUTORIAL);
+    assert_eq!(
+        f.run(&Sender::Console, "wave spawn ntf true", 1.2).unwrap(),
+        "Action completed, NtfSpawnWave was force spawned."
+    );
+    assert_eq!(f.session.role(conn).unwrap().role, role::TUTORIAL);
+    // Assigning the same role again is idempotent.
+    let reply = f
+        .run(&Sender::Console, &format!("forcerole {player_id} 14"), 1.3)
+        .unwrap();
+    assert!(reply.contains("Tutorial"), "{reply}");
+    assert_eq!(f.session.role(conn).unwrap().role, role::TUTORIAL);
+}
+
+#[test]
+fn dummy_action_catalogue_keeps_each_item_block_before_movement_groups() {
+    use sl_game::inventory::item;
+
+    let Some(mut f) = fixture() else { return };
+    if !install_inventory_data(&mut f) {
+        return;
+    }
+    f.run(&Sender::Console, "dummy spawn OrderBot", 1.0)
+        .unwrap();
+    let dummy = f.players.dummies()[0];
+    let player_id = f.players.get(dummy).unwrap().player_id;
+    f.set_role(dummy, role::CLASS_D);
+    for kind in [item::MEDKIT, item::COIN] {
+        let reply = f
+            .run(&Sender::Console, &format!("give {player_id} {kind}"), 1.0)
+            .unwrap();
+        assert!(!reply.contains("Failed"), "{reply}");
+    }
+    f.session.update_dummy_keys(&f.players, 1.1);
+
+    let medkit = f
+        .schema
+        .enum_name("ItemType", i64::from(item::MEDKIT))
+        .unwrap()
+        .to_owned();
+    let coin = f
+        .schema
+        .enum_name("ItemType", i64::from(item::COIN))
+        .unwrap()
+        .to_owned();
+    let items = f.session.inventory_items(dummy);
+    let serial = items
+        .iter()
+        .find(|(_, kind)| *kind == item::MEDKIT)
+        .unwrap()
+        .0;
+    let coin_serial = items
+        .iter()
+        .find(|(_, kind)| *kind == item::COIN)
+        .unwrap()
+        .0;
+    let actions = f.session.dummy_actions(dummy);
+    let groups: Vec<&str> = actions
+        .iter()
+        .filter(|(_, _, category)| *category)
+        .map(|(group, _, _)| group.as_str())
+        .collect();
+    // Original `Inventory.PopulateDummyActions`: serial block, then the `(ANY)` block, for
+    // every item in insertion order, before `PlayerRoleManager`'s movement groups.
+    assert_eq!(groups[0], format!("{medkit} (#{serial})"));
+    assert_eq!(groups[1], format!("{medkit} (ANY)"));
+    assert_eq!(groups[2], format!("{coin} (#{coin_serial})"));
+    assert_eq!(groups[3], format!("{coin} (ANY)"));
+    let movement = groups
+        .iter()
+        .position(|group| *group == "MouseLook")
+        .expect("movement groups are last");
+    assert!(movement > 3, "{groups:?}");
+    assert!(
+        !groups
+            .iter()
+            .any(|group| group.contains("Radios") || group.contains("Weapons")),
+        "the original has no aggregate radio/weapon groups: {groups:?}"
+    );
+}
+
+#[test]
 fn wave_spawn_true_force_spawns_and_updates_the_timer_bookkeeping() {
     use sl_game::respawn::Wave;
 
