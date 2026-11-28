@@ -964,10 +964,12 @@ pub struct Inventories {
     /// Marshmallow serials whose `OnAdded` must call `ServerSelectItem` on the next update, when
     /// the players and world needed to sync the selection are available.
     pending_auto_select: Vec<(ConnectionId, u16)>,
-    /// Reused scratch for `update_with_contexts`: the sorted firearm serials and the held
-    /// firearm list, so the per-tick update does not allocate them fresh each call.
+    /// Reused scratch for `update_with_contexts`: the sorted firearm serials, the held firearm
+    /// list and the transmitting-radio set, so the per-tick update does not allocate them fresh
+    /// each call.
     update_serials: Vec<u16>,
     update_held: Vec<(ConnectionId, u16, i32)>,
+    update_transmitting: HashSet<ConnectionId>,
     /// `ServerConfigSynchronizer` limits (`limit_category_*`, `limit_ammo*`): the configured
     /// base per category and ammo type, replacing the standard limits when set.
     config_limits: ConfigLimits,
@@ -1029,6 +1031,7 @@ impl Inventories {
             pending_auto_select: Vec::new(),
             update_serials: Vec::new(),
             update_held: Vec::new(),
+            update_transmitting: HashSet::new(),
             config_limits: ConfigLimits::default(),
             tape_requests: Vec::new(),
             card_owners: HashMap::new(),
@@ -2746,7 +2749,9 @@ impl Inventories {
         transmitters: impl Iterator<Item = ConnectionId>,
         context_of: impl Fn(ConnectionId) -> OwnerContext,
     ) {
-        let transmitting: HashSet<_> = transmitters.filter(|c| self.radio_usable(*c)).collect();
+        let mut transmitting = std::mem::take(&mut self.update_transmitting);
+        transmitting.clear();
+        transmitting.extend(transmitters.filter(|c| self.radio_usable(*c)));
         let dt = (now - self.last_now).max(0.0) as f32;
         for (&serial, radio) in &mut self.radios {
             if !radio.enabled {
@@ -2812,6 +2817,7 @@ impl Inventories {
             let effects = self.firearms.update_with_context(serial, inv, &ctx, now);
             self.push_effects(conn, serial, item_type, effects);
         }
+        self.update_transmitting = transmitting;
     }
 
     pub fn command_hash() -> u16 {
