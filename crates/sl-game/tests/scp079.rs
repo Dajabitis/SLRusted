@@ -1087,7 +1087,11 @@ fn generator_announcements_play_from_the_queue_with_translated_subtitles() {
         "background CASSIE with translation subtitles"
     );
     assert_eq!(*content, content.to_uppercase(), "{content}");
-    assert!(content.contains("GENERATORS ACTIVATED"), "{content}");
+    // The CASSIE word scheduler may insert `$STUTTER_x_y_z` tokens between the two words.
+    assert!(
+        content.contains("GENERATORS") && content.contains("ACTIVATED"),
+        "{content}"
+    );
     assert!(
         parts.iter().any(
             |(kind, data)| *kind == sl_game::subtitles::ty::GENERATORS_ACTIVATED && data.len() == 2
