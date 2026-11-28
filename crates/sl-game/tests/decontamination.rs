@@ -21,6 +21,7 @@ use sl_game::zones::{Rooms, zone};
 use sl_mapgen::{MapGenData, MapGenerator};
 use sl_net::world::World;
 use sl_net::{ConnectionId, MirrorServer, ServerConfig};
+use sl_proto::ObjectTemplate;
 
 /// The connections that got a `SubtitleMessage` since the last call.
 fn subtitled(server: &mut MirrorServer, now: f64) -> Vec<ConnectionId> {
@@ -35,6 +36,18 @@ fn subtitled(server: &mut MirrorServer, now: f64) -> Vec<ConnectionId> {
         }
     }
     got
+}
+
+/// `_decontaminationOverride`, the SyncVar (dirty bit 4) that also stops the client countdown.
+fn decontamination_override(world: &World, template: &ObjectTemplate, net_id: u32) -> u8 {
+    let component = template
+        .behaviour_index(decontamination::COMPONENT)
+        .expect("DecontaminationController");
+    let variable = template.behaviours[component]
+        .sync_var_index("_decontaminationOverride")
+        .expect("DecontaminationController._decontaminationOverride");
+    let object = world.get(net_id).expect("the controller object");
+    object.components[component].state().sync_vars.get(variable)[0]
 }
 
 #[test]
@@ -158,6 +171,11 @@ fn lcz_is_evacuated_locked_and_decontaminated() {
         session.update(&players, &mut world, &mut server, &ready, now);
         assert!(now < 60.0, "the round did not start");
     }
+    assert_eq!(
+        decontamination_override(&world, controller, controller_id),
+        0,
+        "Idle: the override SyncVar starts at None"
+    );
     let start = now;
     let lcz = facility
         .rooms
@@ -217,6 +235,11 @@ fn lcz_is_evacuated_locked_and_decontaminated() {
     let t = start + 11.75 * 60.0 + 0.1;
     step(&mut session, &mut world, &mut doors, &mut server, t);
     assert!(session.decontamination().unwrap().killing());
+    assert_eq!(
+        decontamination_override(&world, controller, controller_id),
+        2,
+        "the final phase sends the Forced override (SyncVar dirty bit 4)"
+    );
     let heard = subtitled(&mut server, t);
     assert!(heard.contains(&1) && heard.contains(&2), "{heard:?}");
     for &d in checkpoints.iter().chain(&plain) {
@@ -252,6 +275,12 @@ fn lcz_is_evacuated_locked_and_decontaminated() {
 
     // Enabling it again (the override back to None) lifts the locks and the effect.
     assert!(session.set_decontamination_status(Status::None, &mut world, &mut doors));
+    assert_eq!(
+        decontamination_override(&world, controller, controller_id),
+        0,
+        "Cancelled: the same SyncVar cancels the client countdown; there is no RPC"
+    );
+    assert!(!session.decontamination().unwrap().killing());
     step(
         &mut session,
         &mut world,
@@ -273,4 +302,87 @@ fn lcz_is_evacuated_locked_and_decontaminated() {
         enabled + 4.0,
     );
     assert_eq!(session.health(1).unwrap().health, 75.0);
+    assert_eq!(
+        session.effect_intensity_for_test(1, "CustomPlayerEffects.Decontaminating"),
+        0,
+        "the gas effect is lifted by the cancel"
+    );
+
+    // A force after the cancel is a clean restart: the same one-second warm-up starts again,
+    // without the stale effect or a doubled damage tick.
+    assert!(session.set_decontamination_status(Status::Forced, &mut world, &mut doors));
+    assert_eq!(
+        decontamination_override(&world, controller, controller_id),
+        2,
+        "a restart sets the same override SyncVar again"
+    );
+    assert!(session.decontamination().unwrap().killing());
+    step(
+        &mut session,
+        &mut world,
+        &mut doors,
+        &mut server,
+        enabled + 5.0,
+    );
+    step(
+        &mut session,
+        &mut world,
+        &mut doors,
+        &mut server,
+        enabled + 6.05,
+    );
+    assert!(
+        session.effect_intensity_for_test(1, "CustomPlayerEffects.Decontaminating") > 0,
+        "the gas effect is applied again after the warm-up"
+    );
+    assert_eq!(
+        session.health(1).unwrap().health,
+        75.0,
+        "no damage before the first tick after the restart"
+    );
+    step(
+        &mut session,
+        &mut world,
+        &mut doors,
+        &mut server,
+        enabled + 7.05,
+    );
+    assert_eq!(
+        session.health(1).unwrap().health,
+        65.0,
+        "first tick after restart"
+    );
+    step(
+        &mut session,
+        &mut world,
+        &mut doors,
+        &mut server,
+        enabled + 8.05,
+    );
+    assert_eq!(
+        session.health(1).unwrap().health,
+        50.0,
+        "second tick after restart"
+    );
+    assert_eq!(session.health(2).unwrap().health, 100.0);
+
+    // `Disabled` is the other cancellation value; both are written to the same SyncVar.
+    assert!(session.set_decontamination_status(Status::Disabled, &mut world, &mut doors));
+    assert_eq!(
+        decontamination_override(&world, controller, controller_id),
+        1
+    );
+    assert!(!session.decontamination().unwrap().killing());
+    step(
+        &mut session,
+        &mut world,
+        &mut doors,
+        &mut server,
+        enabled + 9.05,
+    );
+    assert_eq!(
+        session.effect_intensity_for_test(1, "CustomPlayerEffects.Decontaminating"),
+        0
+    );
+    assert_eq!(session.health(1).unwrap().health, 50.0);
 }
