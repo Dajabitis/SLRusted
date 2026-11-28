@@ -822,6 +822,51 @@ mod tests {
     }
 
     #[test]
+    fn prediction_uses_the_current_pose_of_a_moving_collider() {
+        let cfg = Config::resolve(&raw()).unwrap();
+        let waypoints = Waypoints::from_net_ids(vec![(100, [0.0; 3])]);
+        let layers = sl_physics::Layers {
+            names: vec!["Default".into()],
+            collision_matrix: vec![1],
+        };
+        let floor = sl_physics::math::Affine([
+            [100.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, -5.0],
+            [0.0, 0.0, 100.0, 0.0],
+        ]);
+        let panel = sl_physics::math::Affine([
+            [2.0, 0.0, 0.0, 0.0],
+            [0.0, 2.0, 0.0, 0.0],
+            [0.0, 0.0, 0.2, 0.0],
+        ]);
+        let mut physics = sl_physics::PhysicsWorld::new(
+            layers,
+            vec![],
+            vec![(sl_physics::Shape::Box, floor, 0, false, 0, 0)],
+        );
+        physics.add_body(1, vec![(sl_physics::Shape::Box, panel, 0, false, 2, 3)]);
+        let activation = Activation {
+            position: [0.0, 2.0, 0.0],
+            velocity: [0.0, 0.0, 10.0],
+        };
+        assert!(physics.set_body_pose(1, [0.0, 2.0, 2.0], [0.0, 0.0, 0.0, 1.0]));
+        let closed = Prediction::new(&cfg, 0.0467, activation, 0.0, &waypoints, &physics, 1);
+        assert!(
+            closed.next.time < 0.3,
+            "closed panel should be hit: {}",
+            closed.next.time
+        );
+
+        assert!(physics.set_body_pose(1, [10.0, 2.0, 2.0], [0.0, 0.0, 0.0, 1.0]));
+        let open = Prediction::new(&cfg, 0.0467, activation, 0.0, &waypoints, &physics, 1);
+        assert!(
+            open.next.time > 0.5,
+            "moved panel must not cause a hit: {}",
+            open.next.time
+        );
+    }
+
+    #[test]
     fn the_first_bounce_uses_one_reflection_and_the_sphere_cast_geometry() {
         let cfg = Config::resolve(&raw()).unwrap();
         let waypoints = Waypoints::from_net_ids(vec![(100, [0.0; 3])]);
