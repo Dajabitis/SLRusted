@@ -1,0 +1,9 @@
+[package]
+name = "sl-metrics"
+description = "Lightweight histograms, counters and gauges with Prometheus exposition."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

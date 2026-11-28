@@ -1,0 +1,971 @@
+//! `GiveLoadoutCommand` and the spawn flags of `ForceRoleCommand` through the Remote Admin
+//! dispatcher: the role's starting inventory replaces (or extends) the target's items, only
+//! the ten defined roles work, the round must be started, and GivingItems is required.
+//! `forcerole` must apply `AssignInventory` and `UseSpawnpoint` independently. Needs the
+//! extracted data.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use mirror_proto::{NetworkReader, unbatch, unpack};
+use sl_admin::permissions::perm;
+use sl_game::admin::{self, Ctx, HandlerKind, Handlers, Requests, Sender, ServerInfo, ServerRoles};
+use sl_game::auth::{AuthSettings, Authentication};
+use sl_game::doors::Doors;
+use sl_game::firearms::AddReason;
+use sl_game::inventory::{Inventories, ItemData, item};
+use sl_game::player::{PlayerConfig, PlayerFactory};
+use sl_game::players::Players;
+use sl_game::roles::role;
+use sl_game::session::{Session, SessionConfig};
+use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
+use sl_game::waypoints::Waypoints;
+use sl_mapgen::{MapGenData, MapGenerator};
+use sl_net::world::World;
+use sl_net::{ConnectionId, MirrorServer, ServerConfig};
+
+// `RoleSpawnFlags` values from the extracted schema.
+const SPAWN_NONE: u8 = 0;
+const SPAWN_ASSIGN_INVENTORY: u8 = 1;
+const SPAWN_USE_SPAWNPOINT: u8 = 2;
+
+struct Fixture {
+    handlers: Handlers,
+    info: ServerInfo,
+    session: Session,
+    players: Players,
+    world: World,
+    server: MirrorServer,
+    doors: Doors,
+    auth: Authentication,
+    roles: ServerRoles,
+    data: sl_admin::AdminData,
+    join_order: Vec<ConnectionId>,
+    schema: Arc<sl_proto::Schema>,
+    requests: Requests,
+}
+
+fn fixture(start_round: bool) -> Option<Fixture> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let names = [
+        "schema/schema.json",
+        "world/identities.json",
+        "world/mapgen.json",
+        "world/roles.json",
+        "world/items.json",
+    ];
+    let paths: Vec<_> = names.iter().map(|n| root.join(n)).collect();
+    if paths.iter().any(|p| !p.exists()) {
+        eprintln!("skipped: extracted data missing");
+        return None;
+    }
+    let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
+    let templates = sl_proto::Templates::load(&schema, &paths[1]).unwrap();
+    let facility = MapGenerator::new(&MapGenData::load(&paths[2]).unwrap())
+        .unwrap()
+        .generate(12345);
+    let roles_data: Vec<HumanRoleData> =
+        serde_json::from_str(&std::fs::read_to_string(&paths[3]).unwrap()).unwrap();
+    let items = ItemData::parse(&std::fs::read_to_string(&paths[4]).unwrap()).unwrap();
+    let factory =
+        PlayerFactory::new(schema.clone(), &templates, PlayerConfig::default(), 0).unwrap();
+    let mut players = Players::new(factory, "salt".into());
+    let mut world = World::new();
+    let mut server = MirrorServer::new(ServerConfig::default());
+    players.spawn_host(&mut world, &mut server, 0.0).unwrap();
+    let spawnpoints = RoleSpawnpoints::new(&roles_data, &facility, &mut rand::thread_rng());
+    let mut session = Session::new(
+        SessionConfig::default(),
+        schema.clone(),
+        spawnpoints,
+        Waypoints::default(),
+        None,
+        20,
+    );
+    session.set_inventories(Inventories::new(items));
+    let mut roles = ServerRoles::default();
+    let mut join_order = Vec::new();
+    for conn in [1, 2] {
+        server.on_connected(conn, 0.0);
+        server.set_ready(conn);
+        players
+            .on_add_player(&mut world, &mut server, conn, 0.0)
+            .unwrap();
+        session.on_player_added(conn);
+        roles.on_player_added(conn);
+        join_order.push(conn);
+    }
+    let p1 = roles.get_mut(1).unwrap();
+    p1.permissions = perm::GIVING_ITEMS;
+    p1.remote_admin = true;
+    let p2 = roles.get_mut(2).unwrap();
+    p2.permissions = 0;
+    p2.remote_admin = true;
+    let mut f = Fixture {
+        handlers: Handlers::new(),
+        info: ServerInfo::default(),
+        session,
+        players,
+        world,
+        server,
+        doors: Doors::new(schema.clone()),
+        auth: Authentication::new(AuthSettings::default(), None),
+        roles,
+        data: sl_admin::AdminData::in_memory(),
+        join_order,
+        schema,
+        requests: Requests::default(),
+    };
+    let ready = f.ready();
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &ready, 0.0);
+    if start_round {
+        f.session.force_start(&mut f.world);
+        f.session
+            .update(&f.players, &mut f.world, &mut f.server, &ready, 1.0);
+    }
+    Some(f)
+}
+
+impl Fixture {
+    fn ready(&self) -> Vec<(ConnectionId, String)> {
+        self.join_order
+            .iter()
+            .map(|&c| (c, format!("ID_Offline_{c}")))
+            .collect()
+    }
+
+    fn run(&mut self, sender: &Sender, query: &str, now: f64) -> Option<String> {
+        self.with_ctx(
+            now,
+            |ctx, sender| admin::execute_command(ctx, sender, query),
+            sender,
+        )
+    }
+
+    /// The exact path of an encrypted Remote Admin channel message: `process_query` checks the
+    /// sender's RA status before dispatching. The UI is a player, never `Sender::Console`.
+    fn run_ra(&mut self, sender: &Sender, query: &str, now: f64) {
+        self.with_ctx(
+            now,
+            |ctx, sender| admin::process_query(ctx, sender, query),
+            sender,
+        );
+    }
+
+    fn with_ctx<R>(
+        &mut self,
+        now: f64,
+        f: impl FnOnce(&mut Ctx<'_>, &Sender) -> R,
+        sender: &Sender,
+    ) -> R {
+        let mut ctx = Ctx {
+            handlers: &self.handlers,
+            handler: HandlerKind::RemoteAdmin,
+            invoked_as: String::new(),
+            info: &self.info,
+            session: &mut self.session,
+            players: &mut self.players,
+            world: &mut self.world,
+            server: &mut self.server,
+            doors: &mut self.doors,
+            auth: &mut self.auth,
+            roles: &mut self.roles,
+            data: &mut self.data,
+            join_order: &self.join_order,
+            schema: &self.schema,
+            now,
+            utc: chrono::Utc::now(),
+            requests: &mut self.requests,
+            query: None,
+        };
+        let sender = sender.clone();
+        f(&mut ctx, &sender)
+    }
+
+    /// `ServerConsole.EnterCommand` for GameConsole-only commands such as `1509`.
+    fn console(&mut self, line: &str, now: f64) -> Vec<String> {
+        self.requests.logs.clear();
+        self.with_ctx(
+            now,
+            |ctx, _| {
+                admin::console_command_as(ctx, line, &Sender::Console);
+            },
+            &Sender::Console,
+        );
+        self.requests
+            .logs
+            .iter()
+            .map(|(text, _)| text.clone())
+            .collect()
+    }
+
+    fn pid(&self, conn: ConnectionId) -> i32 {
+        self.players.get(conn).unwrap().player_id
+    }
+
+    fn items(&self, conn: ConnectionId) -> Vec<i32> {
+        self.session
+            .inventories()
+            .unwrap()
+            .items(conn)
+            .iter()
+            .map(|(_, t)| *t)
+            .collect()
+    }
+
+    /// Drain the RoleSyncInfo messages queued by a role assignment and return their receivers.
+    fn role_sync_receivers(&mut self, net_id: u32, r: i8, now: f64) -> Vec<ConnectionId> {
+        self.server.flush(now);
+        let sync_id = mirror_proto::message_id("PlayerRoles.RoleSyncInfo");
+        let mut receivers = Vec::new();
+        while let Some(tx) = self.server.poll_transmit() {
+            for message in unbatch(&tx.data).unwrap().1 {
+                let (id, payload) = unpack(message).unwrap();
+                if id != sync_id {
+                    continue;
+                }
+                let mut reader = NetworkReader::new(payload);
+                if reader.read_u32().ok() == Some(net_id) && reader.read_i8().ok() == Some(r) {
+                    receivers.push(tx.conn);
+                }
+            }
+        }
+        receivers.sort_unstable();
+        receivers.dedup();
+        receivers
+    }
+}
+
+#[test]
+fn ra_spawn_flags_preserve_inventory_policy_while_effects_reset_and_protection_is_granted() {
+    let Some(mut f) = fixture(true) else { return };
+    f.roles.get_mut(1).unwrap().permissions |= perm::FORCECLASS_WITHOUT_RESTRICTIONS;
+    f.session.config.spawn_protect = sl_game::spawn_protect::SpawnProtection {
+        enabled: true,
+        can_shoot: false,
+        prevent_all: false,
+        duration: 8.0,
+        teams: vec![i32::from(sl_game::roles::team::CLASS_D)],
+    };
+    let target = f.pid(2);
+    for flags in [
+        SPAWN_NONE,
+        SPAWN_ASSIGN_INVENTORY,
+        SPAWN_USE_SPAWNPOINT,
+        SPAWN_ASSIGN_INVENTORY | SPAWN_USE_SPAWNPOINT,
+    ] {
+        f.session.set_role(
+            2,
+            role::FACILITY_GUARD,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            2.0,
+            &mut rand::thread_rng(),
+        );
+        let before = f.items(2);
+        assert!(
+            f.session
+                .enable_effect(2, "Poisoned", 30.0, &f.players, &mut f.world)
+        );
+        assert_ne!(f.session.effect_intensity(2, "Poisoned"), 0);
+        f.run_ra(
+            &Sender::Player(1),
+            &format!("forcerole {target}. ClassD {flags}"),
+            3.0 + f64::from(flags),
+        );
+        assert_eq!(f.session.role(2).unwrap().role, role::CLASS_D);
+        assert_eq!(f.session.effect_intensity(2, "Poisoned"), 0);
+        assert_ne!(f.session.effect_intensity(2, "SpawnProtected"), 0);
+        if flags & SPAWN_ASSIGN_INVENTORY == 0 {
+            assert_eq!(f.items(2), before, "flags {flags} must preserve inventory");
+        } else {
+            assert!(f.items(2).is_empty(), "ClassD loadout is empty");
+        }
+    }
+}
+
+#[test]
+fn ra_scp_role_death_and_disconnect_clear_effects_for_the_next_life() {
+    let Some(mut f) = fixture(true) else { return };
+    f.roles.get_mut(1).unwrap().permissions |= perm::FORCECLASS_WITHOUT_RESTRICTIONS;
+    f.session.set_role(
+        2,
+        role::CLASS_D,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        2.0,
+        &mut rand::thread_rng(),
+    );
+    assert!(
+        f.session
+            .enable_effect(2, "Poisoned", 30.0, &f.players, &mut f.world)
+    );
+    let target = f.pid(2);
+    let flags = SPAWN_ASSIGN_INVENTORY | SPAWN_USE_SPAWNPOINT;
+    f.run_ra(
+        &Sender::Player(1),
+        &format!("forcerole {target}. Scp173 {flags}"),
+        3.0,
+    );
+    assert_eq!(f.session.role(2).unwrap().role, role::SCP_173);
+    assert_eq!(f.session.effect_intensity(2, "Poisoned"), 0);
+    assert!(
+        f.session
+            .enable_effect(2, "Poisoned", 30.0, &f.players, &mut f.world)
+    );
+    let death =
+        sl_game::damage::DamageHandler::universal(5000.0, sl_game::damage::translation::UNKNOWN);
+    assert!(
+        f.session
+            .kill(2, &death, &f.players, &mut f.world, &mut f.server, 4.0)
+    );
+    assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
+    assert_eq!(f.session.effect_intensity(2, "Poisoned"), 0);
+    f.session.set_role(
+        2,
+        role::CLASS_D,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        5.0,
+        &mut rand::thread_rng(),
+    );
+    assert!(
+        f.session
+            .enable_effect(2, "Poisoned", 30.0, &f.players, &mut f.world)
+    );
+    let net_id = f.players.get(2).unwrap().net_id;
+    f.session.on_disconnected(2, Some(net_id));
+    assert_eq!(f.session.effect_intensity(2, "Poisoned"), 0);
+}
+
+#[test]
+fn giveloadout_replaces_the_inventory_with_the_roles_loadout() {
+    let Some(mut f) = fixture(true) else { return };
+    // A guard first, so there is something to replace.
+    f.session.set_role(
+        1,
+        role::FACILITY_GUARD,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.5,
+        &mut rand::thread_rng(),
+    );
+    assert!(f.items(1).contains(&item::KEYCARD_GUARD));
+    assert_eq!(
+        f.run(
+            &Sender::Console,
+            &format!("giveloadout {} NtfCaptain", f.pid(1)),
+            2.0
+        )
+        .unwrap(),
+        "Done! Given NtfCaptain's loadout to 1 player!"
+    );
+    let items = f.items(1);
+    assert_eq!(
+        items,
+        vec![
+            item::KEYCARD_MTF_CAPTAIN,
+            item::GUN_FRMG0,
+            item::ADRENALINE,
+            item::MEDKIT,
+            item::GRENADE_HE,
+            item::RADIO,
+            item::ARMOR_HEAVY
+        ]
+    );
+    // The role itself did not change.
+    assert_eq!(f.session.role(1).unwrap().role, role::FACILITY_GUARD);
+    // The reserve ammo is the captain's minus the FRMG0's starting magazine (100).
+    assert_eq!(
+        f.session
+            .inventories()
+            .unwrap()
+            .reserve_ammo(1, item::AMMO_556),
+        130
+    );
+    // Aliases work.
+    assert!(
+        f.run(
+            &Sender::Console,
+            &format!("grantloadout {} scientist", f.pid(2)),
+            3.0
+        )
+        .unwrap()
+        .starts_with("Done! Given Scientist's loadout")
+    );
+    assert_eq!(f.items(2), vec![item::KEYCARD_SCIENTIST, item::MEDKIT]);
+}
+
+#[test]
+fn spawn_flags_control_the_reset() {
+    let Some(mut f) = fixture(true) else { return };
+    f.session.set_role(
+        1,
+        role::FACILITY_GUARD,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.5,
+        &mut rand::thread_rng(),
+    );
+    // Flags 2 (UseSpawnpoint only): AssignInventory is off, items are added on top.
+    assert!(
+        f.run(
+            &Sender::Console,
+            &format!("giveloadout {} scientist 2", f.pid(1)),
+            2.0
+        )
+        .unwrap()
+        .starts_with("Done!")
+    );
+    let items = f.items(1);
+    assert!(items.contains(&item::KEYCARD_GUARD), "kept the guard items");
+    assert!(
+        items.contains(&item::KEYCARD_SCIENTIST),
+        "added the loadout"
+    );
+    // Flags 1 (AssignInventory): reset.
+    f.run(
+        &Sender::Console,
+        &format!("giveloadout {} scientist 1", f.pid(1)),
+        3.0,
+    );
+    assert_eq!(f.items(1), vec![item::KEYCARD_SCIENTIST, item::MEDKIT]);
+}
+
+#[test]
+fn only_defined_roles_and_a_started_round_work() {
+    let Some(mut f) = fixture(false) else { return };
+    assert_eq!(
+        f.run(&Sender::Console, "giveloadout 1 NtfCaptain", 0.5)
+            .unwrap(),
+        "Please start round before using this command."
+    );
+    let Some(mut f) = fixture(true) else { return };
+    assert_eq!(
+        f.run(&Sender::Console, "giveloadout 1 ClassD", 2.0)
+            .unwrap(),
+        "Specified role does not have a defined inventory."
+    );
+    assert_eq!(
+        f.run(&Sender::Console, "giveloadout 1 Scp173", 2.0)
+            .unwrap(),
+        "Specified role does not have a defined inventory."
+    );
+    assert_eq!(
+        f.run(&Sender::Console, "giveloadout 1 NotARole", 2.0)
+            .unwrap(),
+        "Invalid role ID / name."
+    );
+    // Missing arguments keep the usage text.
+    assert!(
+        f.run(&Sender::Console, "giveloadout 1", 2.0)
+            .unwrap()
+            .contains("provide at least 2 arguments")
+    );
+}
+
+#[test]
+fn giveloadout_requires_giving_items() {
+    let Some(mut f) = fixture(true) else { return };
+    let response = f
+        .run(
+            &Sender::Player(2),
+            &format!("giveloadout {} scientist", f.pid(1)),
+            2.0,
+        )
+        .unwrap();
+    assert!(response.contains("You don't have permissions"));
+    assert!(f.items(1).is_empty());
+    // The permitted player may run it; a numeric role id works too (Scientist = 6).
+    assert!(
+        f.run(
+            &Sender::Player(1),
+            &format!("giveloadout {} 6", f.pid(2)),
+            2.0
+        )
+        .unwrap()
+        .starts_with("Done! Given Scientist's loadout")
+    );
+}
+
+/// The RA client appends `(byte)RoleSpawnFlags` to `forcerole`; bit 0 grants the loadout and
+/// bit 1 uses the spawnpoint. The two bits must never affect each other.
+#[test]
+fn forcerole_flags_control_the_spawnpoint_independently() {
+    let Some(mut f) = fixture(true) else { return };
+    f.session.set_role(
+        1,
+        role::CLASS_D,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.5,
+        &mut rand::thread_rng(),
+    );
+    let far = [900.0, 2.0, 900.0];
+    assert!(f.session.teleport(1, far, &mut f.server, 1.6));
+    let pid = f.pid(1);
+
+    // `UseSpawnpoint` off: the role changes but the FPC stays where it was.
+    for flags in ["0", "1"] {
+        let before = f.session.fpc_state(1).unwrap();
+        let reply = f
+            .run(
+                &Sender::Console,
+                &format!("forcerole {pid} ClassD {flags}"),
+                2.0,
+            )
+            .unwrap();
+        assert!(reply.starts_with("Done!"), "{reply}");
+        assert_eq!(f.session.role(1).unwrap().role, role::CLASS_D);
+        assert_eq!(
+            f.session.role(1).unwrap().position,
+            far,
+            "flags {flags} must keep the current position"
+        );
+        assert_eq!(
+            f.session.fpc_state(1).unwrap().position,
+            before.position,
+            "flags {flags} moved the FPC"
+        );
+        assert!(f.session.teleport(1, far, &mut f.server, 2.1));
+    }
+
+    // `UseSpawnpoint` on: the player moves to one of the ClassD spawnpoints.
+    for flags in ["2", "3"] {
+        assert!(f.session.teleport(1, far, &mut f.server, 2.5));
+        let reply = f
+            .run(
+                &Sender::Console,
+                &format!("forcerole {pid} ClassD {flags}"),
+                2.6,
+            )
+            .unwrap();
+        assert!(reply.starts_with("Done!"), "{reply}");
+        let position = f.session.role(1).unwrap().position;
+        let distance = position
+            .iter()
+            .zip(far)
+            .map(|(a, b)| (a - b).powi(2))
+            .sum::<f32>()
+            .sqrt();
+        assert!(
+            distance > 100.0,
+            "flags {flags} did not use a spawnpoint: {position:?}"
+        );
+    }
+}
+
+#[test]
+fn forcerole_flags_control_the_loadout_independently() {
+    let Some(mut f) = fixture(true) else { return };
+    let pid = f.pid(1);
+    let guard = |f: &mut Fixture| {
+        f.session.set_role(
+            1,
+            role::FACILITY_GUARD,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            1.5,
+            &mut rand::thread_rng(),
+        );
+        f.items(1)
+    };
+    let guard_items = guard(&mut f);
+    assert!(guard_items.contains(&item::KEYCARD_GUARD));
+
+    // `AssignInventory` off: the old items survive the role change.
+    for flags in ["0", "2"] {
+        let reply = f
+            .run(
+                &Sender::Console,
+                &format!("forcerole {pid} Scientist {flags}"),
+                2.0,
+            )
+            .unwrap();
+        assert!(reply.starts_with("Done!"), "{reply}");
+        assert_eq!(f.session.role(1).unwrap().role, role::SCIENTIST);
+        assert_eq!(f.items(1), guard_items, "flags {flags} reset the inventory");
+        assert_eq!(guard(&mut f), guard_items);
+    }
+
+    // `AssignInventory` on: the Scientist loadout replaces them. An invalid byte, as in C#
+    // `ProvideRoleFlag`, falls back to `RoleSpawnFlags.All`.
+    for flags in ["1", "3", "255", "not-a-byte"] {
+        guard(&mut f);
+        let reply = f
+            .run(
+                &Sender::Console,
+                &format!("forcerole {pid} Scientist {flags}"),
+                3.0,
+            )
+            .unwrap();
+        assert!(reply.starts_with("Done!"), "{reply}");
+        assert_eq!(
+            f.items(1),
+            vec![item::KEYCARD_SCIENTIST, item::MEDKIT],
+            "flags {flags} did not grant the loadout"
+        );
+    }
+}
+
+#[test]
+fn forcerole_flags_apply_to_scps_spectators_and_dummies() {
+    let Some(mut f) = fixture(true) else { return };
+    let pid = f.pid(1);
+    assert_eq!(
+        f.run(
+            &Sender::Console,
+            &format!("forcerole {pid} NotARole 0"),
+            1.5
+        )
+        .unwrap(),
+        "Invalid role ID / name."
+    );
+
+    // An SCP has no starting inventory; with flags 0 even its position is untouched.
+    f.session.set_role(
+        1,
+        role::FACILITY_GUARD,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.5,
+        &mut rand::thread_rng(),
+    );
+    let far = [700.0, 2.0, -700.0];
+    assert!(f.session.teleport(1, far, &mut f.server, 1.6));
+    let items_before = f.items(1);
+    let reply = f
+        .run(
+            &Sender::Console,
+            &format!("forcerole {pid} {} 0", role::SCP_173),
+            2.0,
+        )
+        .unwrap();
+    assert!(reply.starts_with("Done!"), "{reply}");
+    assert_eq!(f.session.role(1).unwrap().role, role::SCP_173);
+    assert_eq!(f.session.role(1).unwrap().position, far);
+    assert_eq!(
+        f.items(1),
+        items_before,
+        "AssignInventory off must not change the items of an SCP either"
+    );
+
+    let reply = f
+        .run(
+            &Sender::Console,
+            &format!("forcerole {pid} {} 0", role::SPECTATOR),
+            2.5,
+        )
+        .unwrap();
+    assert!(reply.starts_with("Done!"), "{reply}");
+    assert_eq!(f.session.role(1).unwrap().role, role::SPECTATOR);
+
+    // Dummies go through the same `ServerSetRole` path; flags are still honoured.
+    f.run(&Sender::Console, "dummy spawn RoleTarget", 3.0)
+        .unwrap();
+    let dummy = f.players.dummies()[0];
+    let dummy_pid = f.players.get(dummy).unwrap().player_id;
+    f.session.set_role(
+        dummy,
+        role::FACILITY_GUARD,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        3.1,
+        &mut rand::thread_rng(),
+    );
+    let dummy_far = [600.0, 2.0, 600.0];
+    assert!(f.session.teleport(dummy, dummy_far, &mut f.server, 3.2));
+    let dummy_items = f.items(dummy);
+    let reply = f
+        .run(
+            &Sender::Console,
+            &format!("forcerole {dummy_pid} ClassD 0"),
+            3.5,
+        )
+        .unwrap();
+    assert!(reply.starts_with("Done!"), "{reply}");
+    assert_eq!(f.session.role(dummy).unwrap().role, role::CLASS_D);
+    assert_eq!(f.session.role(dummy).unwrap().position, dummy_far);
+    assert_eq!(f.items(dummy), dummy_items);
+}
+
+/// The query arrives from the RA client as `forcerole <ids>. <role> <byte>` and reaches every
+/// observer as `PlayerRoles.RoleSyncInfo`; the flags must not change that wire format.
+#[test]
+fn forcerole_flags_keep_the_role_sync_wire_format() {
+    let Some(mut f) = fixture(true) else { return };
+    f.server.flush(2.0);
+    while f.server.poll_transmit().is_some() {}
+    let net_id = f.players.get(1).unwrap().net_id;
+    let pid = f.pid(1);
+    assert!(
+        f.run(
+            &Sender::Console,
+            &format!("forcerole {pid}. Scientist 0"),
+            2.1
+        )
+        .unwrap()
+        .starts_with("Done!")
+    );
+    f.server.flush(2.2);
+    let mut receivers = Vec::new();
+    while let Some(tx) = f.server.poll_transmit() {
+        for message in unbatch(&tx.data).unwrap().1 {
+            let (id, payload) = unpack(message).unwrap();
+            if id == mirror_proto::message_id("PlayerRoles.RoleSyncInfo") {
+                let mut reader = NetworkReader::new(payload);
+                if reader.read_u32().unwrap() == net_id
+                    && reader.read_i8().unwrap() == role::SCIENTIST
+                {
+                    receivers.push(tx.conn);
+                }
+            }
+        }
+    }
+    receivers.sort_unstable();
+    assert_eq!(receivers, [1, 2], "observers did not get the forced role");
+}
+
+/// The Role Management menu of the official 14.2.9 client (`RoleManagementMenu.BuildCommand`)
+/// appends one byte to `forcerole`: bit 0 is `ToggleResetInventory` (Grant Loadout), bit 1 is
+/// `ToggleSpawnpoint` (Use Spawnpoint). Exercise that exact wire text through the Remote Admin
+/// channel with a player sender, so neither the privileged console nor a direct `ServerSetRole`
+/// call can hide a parsing or permission regression.
+#[test]
+fn ra_role_management_menu_flags_change_the_real_player_state() {
+    let Some(mut f) = fixture(true) else { return };
+    let admin = Sender::Player(1);
+    f.roles.get_mut(1).unwrap().permissions |= perm::FORCECLASS_WITHOUT_RESTRICTIONS;
+    let target_pid = f.pid(2);
+    let target_net = f.players.get(2).unwrap().net_id;
+    let far = [800.0, 2.0, -800.0];
+
+    for flags in [0u8, 1, 2, 3] {
+        let grant = flags & 1 != 0;
+        let spawnpoint = flags & 2 != 0;
+        f.session.set_role(
+            2,
+            role::FACILITY_GUARD,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            2.0,
+            &mut rand::thread_rng(),
+        );
+        assert!(f.session.teleport(2, far, &mut f.server, 2.1));
+        let guard_items = f.items(2);
+
+        // `RoleElement.Value` is the role name and the menu appends ` flags` after the target IDs.
+        let now = 3.0 + f32::from(flags) as f64;
+        // Drop the role sync caused by the setup itself, then inspect only the RA command.
+        let _ = f.role_sync_receivers(target_net, role::CLASS_D, now - 0.05);
+        f.run_ra(
+            &admin,
+            &format!("forcerole {target_pid}. ClassD {flags}"),
+            now,
+        );
+        assert_eq!(
+            f.role_sync_receivers(target_net, role::CLASS_D, now + 0.01),
+            vec![1, 2],
+            "flags {flags} did not send the new role to every observer"
+        );
+
+        assert_eq!(
+            f.session.role(2).unwrap().role,
+            role::CLASS_D,
+            "flags {flags} did not assign the role"
+        );
+        let position = f.session.role(2).unwrap().position;
+        if spawnpoint {
+            let distance = position
+                .iter()
+                .zip(far)
+                .map(|(a, b)| (a - b).powi(2))
+                .sum::<f32>()
+                .sqrt();
+            assert!(distance > 100.0, "flags {flags} ignored Use Spawnpoint");
+        } else {
+            assert_eq!(position, far, "flags {flags} moved the player anyway");
+        }
+        if grant {
+            // `StartingInventories.DefinedInventories` gives ClassD an empty loadout: granting
+            // it must clear the guard's items instead of inventing a keycard.
+            assert_eq!(
+                f.items(2),
+                Vec::<i32>::new(),
+                "flags {flags} ignored Grant Loadout"
+            );
+        } else {
+            assert_eq!(f.items(2), guard_items, "flags {flags} reset the inventory");
+        }
+    }
+}
+
+/// The same RA text and flags must work for non-human roles and for networked dummies. SCPs and
+/// Spectators have no starting inventory, so `Grant Loadout` clears the previous items; a
+/// Spectator also has no spawnpoint, so `Use Spawnpoint` leaves its position alone.
+#[test]
+fn ra_role_management_menu_flags_apply_to_scps_spectators_and_dummies() {
+    let Some(mut f) = fixture(true) else { return };
+    let admin = Sender::Player(1);
+    let permissions = perm::FORCECLASS_WITHOUT_RESTRICTIONS | perm::FACILITY_MANAGEMENT;
+    f.roles.get_mut(1).unwrap().permissions |= permissions;
+    let far = [750.0, 2.0, -750.0];
+
+    for (r, has_spawnpoint) in [(role::SCP_173, true), (role::SPECTATOR, false)] {
+        for flags in [0u8, 1, 2, 3] {
+            f.session.set_role(
+                2,
+                role::FACILITY_GUARD,
+                &f.players,
+                &mut f.world,
+                &mut f.server,
+                2.0,
+                &mut rand::thread_rng(),
+            );
+            assert!(f.session.teleport(2, far, &mut f.server, 2.1));
+            let guard_items = f.items(2);
+            assert!(guard_items.contains(&item::KEYCARD_GUARD));
+
+            f.run_ra(
+                &admin,
+                &format!("forcerole {}. {} {flags}", f.pid(2), role_name(r)),
+                3.0 + f32::from(flags) as f64,
+            );
+
+            assert_eq!(
+                f.session.role(2).unwrap().role,
+                r,
+                "flags {flags} did not assign {r}"
+            );
+            let position = f.session.role(2).unwrap().position;
+            if has_spawnpoint && flags & 2 != 0 {
+                let distance = position
+                    .iter()
+                    .zip(far)
+                    .map(|(a, b)| (a - b).powi(2))
+                    .sum::<f32>()
+                    .sqrt();
+                assert!(distance > 100.0, "flags {flags} ignored the SCP spawnpoint");
+            } else {
+                assert_eq!(position, far, "flags {flags} moved {r} unexpectedly");
+            }
+            if flags & 1 != 0 {
+                assert_eq!(
+                    f.items(2),
+                    Vec::<i32>::new(),
+                    "flags {flags} ignored Grant Loadout for {r}"
+                );
+            } else {
+                assert_eq!(
+                    f.items(2),
+                    guard_items,
+                    "flags {flags} reset the inventory of {r}"
+                );
+            }
+        }
+    }
+
+    f.run_ra(&admin, "dummy spawn FlagsDummy", 8.0);
+    let dummy = *f.players.dummies().last().expect("dummy was not spawned");
+    let dummy_pid = f.players.get(dummy).unwrap().player_id;
+    for flags in [0u8, 1, 2, 3] {
+        f.session.set_role(
+            dummy,
+            role::FACILITY_GUARD,
+            &f.players,
+            &mut f.world,
+            &mut f.server,
+            8.1,
+            &mut rand::thread_rng(),
+        );
+        assert!(f.session.teleport(dummy, far, &mut f.server, 8.2));
+        let guard_items = f.items(dummy);
+
+        f.run_ra(
+            &admin,
+            &format!("forcerole {dummy_pid} ClassD {flags}"),
+            9.0 + f32::from(flags) as f64,
+        );
+
+        assert_eq!(
+            f.session.role(dummy).unwrap().role,
+            role::CLASS_D,
+            "flags {flags} did not assign the dummy's role"
+        );
+        let position = f.session.role(dummy).unwrap().position;
+        if flags & 2 != 0 {
+            let distance = position
+                .iter()
+                .zip(far)
+                .map(|(a, b)| (a - b).powi(2))
+                .sum::<f32>()
+                .sqrt();
+            assert!(
+                distance > 100.0,
+                "flags {flags} ignored the dummy spawnpoint"
+            );
+        } else {
+            assert_eq!(position, far, "flags {flags} moved the dummy anyway");
+        }
+        if flags & 1 != 0 {
+            assert_eq!(
+                f.items(dummy),
+                Vec::<i32>::new(),
+                "flags {flags} ignored Grant Loadout for the dummy"
+            );
+        } else {
+            assert_eq!(
+                f.items(dummy),
+                guard_items,
+                "flags {flags} reset the dummy's inventory"
+            );
+        }
+    }
+}
+
+fn role_name(r: i8) -> &'static str {
+    match r {
+        role::SCP_173 => "Scp173",
+        role::SPECTATOR => "Spectator",
+        _ => "ClassD",
+    }
+}
+
+/// `Scp1509ReceivedStatusCommand` is a hidden GameConsole dump of the server's real
+/// `ResurrectStatuses`, not a fixed text reply. Need the extracted item data for the SCP-1509
+/// template.
+#[test]
+fn scp1509_console_command_dumps_real_resurrect_statuses() {
+    let Some(mut f) = fixture(true) else { return };
+    assert_eq!(
+        f.console("1509", 1.0),
+        vec!["[1509] Start\n[1509] End\n"],
+        "an empty dictionary still prints both markers"
+    );
+
+    let mut effects = Vec::new();
+    {
+        let inventories = f.session.inventories_mut().unwrap();
+        inventories.scp1509s.on_added(9, AddReason::AdminCommand);
+        inventories.scp1509s.on_added(4, AddReason::AdminCommand);
+        inventories
+            .scp1509s
+            .set_can_resurrect(9, true, &mut effects);
+    }
+    assert_eq!(
+        f.console("1509", 2.0),
+        vec!["[1509] Start\n4:False\n9:True\n[1509] End\n"],
+        "the command must read the actual serials and bool values"
+    );
+}

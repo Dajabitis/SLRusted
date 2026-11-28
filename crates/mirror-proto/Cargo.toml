@@ -1,0 +1,13 @@
+[package]
+name = "mirror-proto"
+description = "Mirror wire format: NetworkWriter/Reader, batching, stable hashes, core messages."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

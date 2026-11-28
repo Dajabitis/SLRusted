@@ -1,0 +1,34 @@
+[package]
+name = "sl-game"
+description = "Game simulation: roles, items, firearms, SCPs, facility, rounds and respawns."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+mirror-proto = { path = "../mirror-proto" }
+rand = { workspace = true }
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sl-mapgen = { path = "../sl-mapgen" }
+sl-net = { path = "../sl-net" }
+sl-physics = { path = "../sl-physics" }
+sl-proto = { path = "../sl-proto" }
+thiserror = { workspace = true }
+chrono = { workspace = true }
+sha2 = { workspace = true }
+sl-admin = { path = "../sl-admin" }
+sl-auth = { path = "../sl-auth" }
+sl-console = { path = "../sl-console" }
+sl-crypto = { path = "../sl-crypto" }
+sl-metrics = { path = "../sl-metrics" }
+unicode-general-category = { workspace = true }
+
+[dev-dependencies]
+base64 = { workspace = true }
+sl-world = { path = "../sl-world" }
+
+[features]
+physics-profiler = ["sl-physics/physics-profiler"]

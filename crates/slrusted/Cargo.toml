@@ -1,0 +1,26 @@
+[package]
+name = "slrusted"
+description = "SCP: Secret Laboratory dedicated server written in Rust."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+chrono = { workspace = true }
+litenet = { path = "../litenet" }
+mirror-proto = { path = "../mirror-proto" }
+rand = { workspace = true }
+serde_json = { workspace = true }
+sl-admin = { path = "../sl-admin" }
+sl-config = { path = "../sl-config" }
+sl-console = { path = "../sl-console" }
+sl-auth = { path = "../sl-auth" }
+sl-crypto = { path = "../sl-crypto" }
+sl-game = { path = "../sl-game" }
+sl-mapgen = { path = "../sl-mapgen" }
+sl-net = { path = "../sl-net" }
+sl-physics = { path = "../sl-physics" }
+sl-proto = { path = "../sl-proto" }
+sl-world = { path = "../sl-world" }
+sl-metrics = { path = "../sl-metrics" }

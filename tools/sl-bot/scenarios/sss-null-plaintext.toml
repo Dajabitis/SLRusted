@@ -1,0 +1,47 @@
+# SSS plaintext acquisition with a null value: the Light Spawner example's server-only
+# custom colour field initializes to null; a null SSSClientResponse must not disconnect.
+name = "sss-null-plaintext"
+seed = 12345
+timeout = 180
+
+[server]
+ra_password = "SLBotTest1"
+
+[[steps]]
+do = "join"
+nick = "SssBot"
+
+[[steps]]
+do = "ra_login"
+
+# `Session::sss_permission_cache` is refreshed by the main loop from ServerRoles on a later
+# tick; the spawner examples send their SSS pack only to cached FacilityManagement holders.
+[[steps]]
+do = "sleep"
+seconds = 0.5
+
+[[steps]]
+do = "console"
+line = "/sssimplementationexample 5"
+
+[[steps]]
+do = "assert"
+check = "event_seen"
+kind = "sss_pack"
+timeout = 10
+
+[[steps]]
+do = "sss_respond_null"
+label = "Custom Color"
+
+[[steps]]
+do = "assert"
+check = "connected"
+
+[[steps]]
+do = "console"
+line = "/sssimplementationexample stop"
+
+[[steps]]
+do = "assert"
+check = "connected"

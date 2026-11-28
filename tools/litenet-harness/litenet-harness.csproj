@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Runs pieces of the game's own code (LiteNetLib, cryptography, Mirror serialization from the
+       managed DLLs) as references for the Rust tests. Nothing else of the game is executed. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <SlManaged Condition="'$(SlManaged)' == ''">$(SL_MANAGED)</SlManaged>
+  </PropertyGroup>
+  <Target Name="RequireGameAssemblies" BeforeTargets="ResolveReferences" Condition="'$(SlManaged)' == ''">
+    <Error Text="Set SL_MANAGED or pass -p:SlManaged to the game's Managed directory." />
+  </Target>
+  <ItemGroup>
+    <Reference Include="Assembly-CSharp" HintPath="$(SlManaged)\Assembly-CSharp.dll" Private="false" />
+    <Reference Include="Mirror" HintPath="$(SlManaged)\Mirror.dll" Private="false" />
+    <Reference Include="UnityEngine.CoreModule" HintPath="$(SlManaged)\UnityEngine.CoreModule.dll" Private="false" />
+    <Reference Include="BouncyCastle.Cryptography" HintPath="$(SlManaged)\BouncyCastle.Cryptography.dll" Private="false" />
+  </ItemGroup>
+</Project>

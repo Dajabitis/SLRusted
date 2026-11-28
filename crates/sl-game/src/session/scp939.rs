@@ -1,0 +1,464 @@
+//! `Session` integration for SCP-939: the claw (hitbox models, windows, doors), the focus and
+//! lunge, the amnestic cloud hazard and the damaged effect.
+
+use mirror_proto::ReadError;
+use sl_net::world::{HOST_CONNECTION, World};
+use sl_net::{ConnectionId, MirrorServer};
+
+use super::{Log, Session};
+use crate::damage::{DamageHandler, Outcome};
+use crate::effects::Effect;
+use crate::geometry::{Vec3, add, normalized, rotate, scale, sqr_distance};
+use crate::objects::instantiate;
+use crate::players::Players;
+use crate::roles::role;
+use crate::scp173::TARGET_BACKTRACKING;
+use crate::scp939::{self, Action, Collisions, Context, Destructible, Me, Target};
+use crate::subroutines::SubroutineMessage;
+use crate::waypoints::RelativePosition;
+
+impl Session {
+    fn scp939_context(&self, now: f64) -> Context<'_> {
+        Context {
+            waypoints: &self.waypoints,
+            collisions: self.physics.as_ref().map(Collisions::new),
+            now,
+        }
+    }
+
+    fn scp939_me(&self, conn: ConnectionId, players: &Players, now: f64) -> Me {
+        let state = self.roles.get(&conn).copied().unwrap_or_default();
+        let health = self.health.get(&conn);
+        Me {
+            conn,
+            player_id: players.get(conn).map_or(0, |h| h.player_id),
+            position: state.position,
+            camera: self.camera(conn, &state),
+            grounded: self.fpc.get(&conn).is_none_or(|f| f.grounded),
+            yaw: self.view_yaw(conn, state.yaw),
+            recent: self.recent_bounds(conn, state.position, 0.1, now),
+            health: health.map_or(0.0, |h| h.health),
+            hume_shield: health.map_or(0.0, |h| h.hume_shield),
+            max_health: health.map_or(0.0, |h| h.max_health),
+        }
+    }
+
+    /// Every other player as SCP-939's abilities see them. `sphere` is the claw's detection
+    /// sphere (for the hitbox overlap), else `None`.
+    fn scp939_targets(
+        &self,
+        owner: ConnectionId,
+        players: &Players,
+        now: f64,
+        sphere: Option<(Vec3, f32)>,
+    ) -> Vec<Target> {
+        let mut out = Vec::new();
+        for &conn in &self.order {
+            if conn == HOST_CONNECTION || conn == owner {
+                continue;
+            }
+            let (Some(state), Some(handle)) = (self.roles.get(&conn), players.get(conn)) else {
+                continue;
+            };
+            let team = if state.is_alive() {
+                self.spawnpoints.team(state.role as i32).unwrap_or(6)
+            } else {
+                5
+            };
+            let stats = self.spawnpoints.stats(state.role as i32);
+            let (radius, height) = stats.map_or((0.36, 1.8), |s| (s.radius, s.height));
+            let yaw = self.view_yaw(conn, state.yaw);
+            let hitbox_hit = match (sphere, self.spawnpoints.model(state.role as i32)) {
+                (Some((center, radius)), Some(model)) => !model
+                    .overlap_sphere(state.position, yaw, center, radius)
+                    .is_empty(),
+                _ => false,
+            };
+            out.push(Target {
+                conn,
+                player_id: handle.player_id,
+                team,
+                fpc: self.fpc.contains_key(&conn),
+                position: state.position,
+                yaw,
+                radius,
+                height,
+                hitbox_hit,
+                recent: self.recent_bounds(conn, state.position, TARGET_BACKTRACKING, now),
+                invigorated: self
+                    .effects
+                    .active(conn, Effect::Invigorated, self.simulation_now),
+            });
+        }
+        out
+    }
+
+    /// The windows and damageable doors near the claw's sphere.
+    fn scp939_destructibles(&self, center: Vec3, radius: f32) -> Vec<Destructible> {
+        let mut out = Vec::new();
+        for w in self.windows.windows.values() {
+            if !w.broken && sqr_distance(center, w.position) <= radius * radius {
+                out.push(Destructible {
+                    net_id: w.net_id,
+                    center: w.position,
+                    is_window: true,
+                });
+            }
+        }
+        for (&net_id, &position) in &self.door_targets {
+            if sqr_distance(center, position) <= radius * radius {
+                out.push(Destructible {
+                    net_id,
+                    center: position,
+                    is_window: false,
+                });
+            }
+        }
+        out
+    }
+
+    /// `SubroutineMessage.ServerApplyTrigger` for SCP-939's subroutines.
+    pub(crate) fn on_scp939_subroutine(
+        &mut self,
+        conn: ConnectionId,
+        msg: &SubroutineMessage,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Result<Vec<Log>, ReadError> {
+        let (Some(p), Some(mut s)) = (self.scp939_params.clone(), self.scp939.remove(&conn)) else {
+            return Ok(Vec::new());
+        };
+        let me = self.scp939_me(conn, players, now);
+        let sphere = if msg.index == p.claw {
+            claw_sphere(&msg.payload, &self.waypoints, &me, &p)
+        } else {
+            None
+        };
+        let targets = self.scp939_targets(conn, players, now, sphere);
+        let destructibles = sphere.map_or_else(Vec::new, |(c, r)| self.scp939_destructibles(c, r));
+        let result = s.on_command(
+            &p,
+            &self.scp939_context(now),
+            msg.index,
+            &msg.payload,
+            &me,
+            &targets,
+            &destructibles,
+        );
+        self.scp939.insert(conn, s);
+        let mut logs = Vec::new();
+        for a in result? {
+            logs.extend(self.run_scp939_action(conn, a, players, world, server, now));
+        }
+        Ok(logs)
+    }
+
+    /// Every SCP-939's frame update.
+    pub(crate) fn update_scp939(
+        &mut self,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+        dt: f32,
+    ) -> Vec<Log> {
+        let Some(p) = self.scp939_params.clone() else {
+            return Vec::new();
+        };
+        let mut logs = Vec::new();
+        let owners: Vec<ConnectionId> = self.scp939.keys().copied().collect();
+        for conn in owners {
+            let me = self.scp939_me(conn, players, now);
+            let targets = self.scp939_targets(conn, players, now, None);
+            let Some(mut s) = self.scp939.remove(&conn) else {
+                continue;
+            };
+            let mut out = Vec::new();
+            s.update(&p, &self.scp939_context(now), &me, &targets, dt, &mut out);
+            // Scp939FocusAbility.ServerWriteRpc writes the owner's current waypoint; the
+            // module's placeholder 0 would desync the client's frozen rotation.
+            let waypoint = self.waypoints.relative(me.position).waypoint;
+            for a in &mut out {
+                if let Action::Rpc { index, payload, .. } = a
+                    && *index == p.focus
+                {
+                    *payload = s.focus_rpc_payload(waypoint);
+                }
+            }
+            // `Scp939FocusAbility.Update`: `_muteEffect.IsEnabled = TargetState` on the server.
+            let muting = s.focus_target();
+            self.scp939.insert(conn, s);
+            if muting {
+                if !self
+                    .effects
+                    .active(conn, Effect::SoundtrackMute, self.simulation_now)
+                {
+                    self.effects.enable_until_disabled(
+                        conn,
+                        Effect::SoundtrackMute,
+                        self.simulation_now,
+                        players,
+                        world,
+                    );
+                }
+            } else {
+                self.effects
+                    .disable(conn, Effect::SoundtrackMute, players, world);
+            }
+            self.sync_scp939_cloud(conn, world);
+            for a in out {
+                logs.extend(self.run_scp939_action(conn, a, players, world, server, now));
+            }
+        }
+        logs
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_scp939_action(
+        &mut self,
+        owner: ConnectionId,
+        action: Action,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Vec<Log> {
+        match action {
+            Action::Rpc { index, payload, to } => {
+                self.send_subroutine(owner, index, payload, &to, players, server, now);
+                Vec::new()
+            }
+            Action::Damage {
+                target,
+                damage,
+                damage_type,
+                hit_position,
+            } => {
+                let Some(attacker) = self.attacker(owner, players) else {
+                    return Vec::new();
+                };
+                let handler = DamageHandler::scp939(attacker, damage, damage_type, hit_position);
+                let (outcome, _) =
+                    self.deal_damage(target, handler, Some(owner), players, world, server, now);
+                if outcome == Outcome::Death {
+                    if let Some(s) = self.scp939.get_mut(&owner) {
+                        s.mark_killed();
+                    }
+                    vec![format!(
+                        "connection {target} was killed by SCP-939 (connection {owner})"
+                    )]
+                } else {
+                    Vec::new()
+                }
+            }
+            Action::DamageDestructible {
+                net_id,
+                damage,
+                is_window,
+            } => {
+                if is_window {
+                    self.windows.apply_damage(
+                        net_id,
+                        damage,
+                        true,
+                        &self.schema,
+                        world,
+                        self.physics.as_mut(),
+                    );
+                } else {
+                    self.pending_door_ops
+                        .push(crate::doors::DoorOp::DamageByNetId {
+                            net_id,
+                            damage,
+                            damage_type: crate::doors::damage_type::WEAPON,
+                        });
+                }
+                Vec::new()
+            }
+            Action::Hitmarker(size) => {
+                let mut w = mirror_proto::NetworkWriter::new();
+                crate::damage::write_hitmarker(&mut w, size);
+                let packed = mirror_proto::pack(self.hitmarker_id, w.as_bytes());
+                server.send_packed(owner, &packed, sl_net::server::RELIABLE, now);
+                if let Some(target) = players.get(owner) {
+                    for &spec in &self.order {
+                        if spec != owner
+                            && spec != HOST_CONNECTION
+                            && self.spectating.is_spectating(spec, target.net_id)
+                        {
+                            server.send_packed(spec, &packed, sl_net::server::RELIABLE, now);
+                        }
+                    }
+                }
+                Vec::new()
+            }
+            Action::Amnesia { target, duration } => {
+                self.effects.enable(
+                    target,
+                    Effect::AmnesiaVision,
+                    duration,
+                    self.simulation_now,
+                    players,
+                    world,
+                );
+                Vec::new()
+            }
+            Action::ClearAmnesia { target } => {
+                self.effects
+                    .disable(target, Effect::AmnesiaVision, players, world);
+                Vec::new()
+            }
+            Action::SpawnCloud {
+                position,
+                hold_byte,
+            } => {
+                self.spawn_scp939_cloud(owner, position, hold_byte, players, world, server, now);
+                Vec::new()
+            }
+            Action::DestroyCloud => {
+                self.destroy_scp939_cloud(owner, world, server, now);
+                Vec::new()
+            }
+        }
+    }
+
+    /// `Scp939AmnesticCloudInstance.ServerSetup`: instantiate the hazard prefab. `hold_byte` is
+    /// the normalized hold the instance would have written by now (0 on creation).
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_scp939_cloud(
+        &mut self,
+        owner: ConnectionId,
+        position: Vec3,
+        hold_byte: u8,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let Some(template) = self.scp939_cloud_template.clone() else {
+            return;
+        };
+        let mut object = instantiate(&template);
+        object.position = position;
+        // The SyncVars: _syncHoldTime (byte), _syncState (byte), _syncOwner (uint), _syncPos.
+        let owner_net = players.get(owner).map_or(0, |h| h.net_id);
+        if let Some(component) = object.components.first_mut() {
+            let state = component.state_mut();
+            state.sync_vars.set(0, vec![hold_byte]);
+            state.sync_vars.set(1, vec![scp939::cloud_state::SPAWNING]);
+            state.sync_vars.set(2, owner_net.to_le_bytes().to_vec());
+            let relative = self.waypoints.relative(position);
+            let mut w = mirror_proto::NetworkWriter::new();
+            relative.write(&mut w);
+            state.sync_vars.set(3, w.into_bytes());
+        }
+        let net_id = world.spawn(server, object, None, now);
+        self.scp939_cloud_ids.insert(owner, net_id);
+    }
+
+    fn destroy_scp939_cloud(
+        &mut self,
+        owner: ConnectionId,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        if let Some(net_id) = self.scp939_cloud_ids.remove(&owner) {
+            world.destroy(server, net_id, now);
+        }
+    }
+
+    /// `Scp939DamagedEffect.OnDamaged`: the damaged RPC.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn on_scp939_damaged(
+        &mut self,
+        victim: ConnectionId,
+        total_damage: f32,
+        health_dealt: f32,
+        hume_dealt: f32,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let Some(p) = self.scp939_params.clone() else {
+            return;
+        };
+        let me = self.scp939_me(victim, players, now);
+        let Some(mut s) = self.scp939.remove(&victim) else {
+            return;
+        };
+        let shield = self.spawnpoints.shield(role::SCP_939);
+        let curve = shield.and_then(|s| s.curve.as_ref());
+        let mut out = Vec::new();
+        s.on_damaged(
+            &p,
+            now,
+            total_damage,
+            health_dealt,
+            hume_dealt,
+            &me,
+            curve,
+            &mut out,
+        );
+        self.scp939.insert(victim, s);
+        for a in out {
+            self.run_scp939_action(victim, a, players, world, server, now);
+        }
+    }
+
+    /// The cloud's SyncVars are refreshed as it grows / is created (the session drives them).
+    pub(crate) fn sync_scp939_cloud(&mut self, owner: ConnectionId, world: &mut World) {
+        let Some(&net_id) = self.scp939_cloud_ids.get(&owner) else {
+            return;
+        };
+        let Some(s) = self.scp939.get(&owner) else {
+            return;
+        };
+        let Some(cloud) = &s.cloud else {
+            return;
+        };
+        let Some(object) = world.get_mut(net_id) else {
+            return;
+        };
+        if let Some(component) = object.components.first_mut() {
+            let state = component.state_mut();
+            // `_syncHoldTime` is the normalized hold byte the instance writes
+            // (`RoundToInt(NormalizedHoldTime * 255)`); the client scales it back by /255.
+            state.sync_vars.set(0, vec![cloud.hold_byte]);
+            state.sync_vars.set(1, vec![cloud.state]);
+            let relative = self.waypoints.relative(cloud.position);
+            let mut w = mirror_proto::NetworkWriter::new();
+            relative.write(&mut w);
+            state.sync_vars.set(3, w.into_bytes());
+        }
+    }
+}
+
+/// The claw's detection sphere from the command's claimed position and camera rotation.
+fn claw_sphere(
+    payload: &[u8],
+    waypoints: &crate::waypoints::Waypoints,
+    me: &Me,
+    p: &scp939::Scp939Params,
+) -> Option<(Vec3, f32)> {
+    let mut r = mirror_proto::NetworkReader::new(payload);
+    let position = RelativePosition::read(&mut r).ok()?;
+    if position.waypoint == 0 {
+        return None;
+    }
+    let rotation = crate::geometry::read_low_precision_quaternion(&mut r).ok()?;
+    let forward = normalized(rotate(rotation, [0.0, 0.0, 1.0]));
+    let claimed = waypoints.world(&position);
+    let owner_position = me.recent.closest_point(claimed);
+    let camera = add(
+        owner_position,
+        [0.0, me.camera.position[1] - me.position[1], 0.0],
+    );
+    Some((
+        add(camera, scale(forward, p.detection_offset)),
+        p.detection_radius,
+    ))
+}

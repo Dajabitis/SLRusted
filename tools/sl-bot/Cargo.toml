@@ -1,0 +1,20 @@
+[package]
+name = "sl-bot"
+description = "Protocol-level test client and scenario runner for SLRusted (offline mode only)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+litenet = { path = "../../crates/litenet" }
+mirror-proto = { path = "../../crates/mirror-proto" }
+sl-game = { path = "../../crates/sl-game" }
+sl-mapgen = { path = "../../crates/sl-mapgen" }
+sl-proto = { path = "../../crates/sl-proto" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+sl-crypto = { path = "../../crates/sl-crypto" }
+sl-admin = { path = "../../crates/sl-admin" }
+sl-auth = { path = "../../crates/sl-auth" }

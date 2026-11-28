@@ -1,0 +1,11 @@
+[package]
+name = "sl-admin"
+description = "Remote Admin, commands, permissions, bans and server logs."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+chrono = { workspace = true }
+thiserror = { workspace = true }

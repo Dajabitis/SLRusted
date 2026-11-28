@@ -1,0 +1,44 @@
+name = "repeated-restart"
+seed = 12345
+timeout = 300
+
+[[steps]]
+do = "join"
+bot = 0
+
+[[steps]]
+do = "restart"
+
+[[steps]]
+do = "wait_restarted"
+timeout = 70
+
+[[steps]]
+do = "assert"
+check = "no_stale_objects"
+
+[[steps]]
+do = "restart"
+
+[[steps]]
+do = "wait_restarted"
+timeout = 70
+
+[[steps]]
+do = "assert"
+check = "no_stale_objects"
+
+[[steps]]
+do = "restart"
+
+[[steps]]
+do = "wait_restarted"
+timeout = 70
+
+[[steps]]
+do = "assert"
+check = "no_stale_objects"
+
+[[steps]]
+do = "assert"
+check = "no_duplicate_spawns"

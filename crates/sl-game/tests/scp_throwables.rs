@@ -1,0 +1,368 @@
+//! Exercise the SCP-018 activation/fuse and the SCP-2176 impact-triggered shatter.
+
+use std::{path::Path, sync::Arc};
+
+use mirror_proto::{
+    Message, NetworkReader, NetworkWriter, function_hash, message_id, unbatch, unpack,
+};
+use sl_game::{
+    grenades::{self, scp018},
+    inventory::{Inventories, ItemData, item},
+    player::{PlayerConfig, PlayerFactory},
+    players::Players,
+    roles::role,
+    session::{Session, SessionConfig},
+    spawnpoints::{HumanRoleData, RoleSpawnpoints},
+    waypoints::{RelativePosition, Waypoints},
+};
+use sl_mapgen::{MapGenData, MapGenerator};
+use sl_net::{MirrorServer, ServerConfig, world::World};
+use sl_physics::{Layers, PhysicsWorld, Shape, math::Affine};
+use sl_proto::{Schema, Templates};
+
+fn request(serial: u16, action: u8, pose: RelativePosition) -> Vec<u8> {
+    let mut w = NetworkWriter::new();
+    w.write_u16(serial).write_u8(action);
+    if matches!(action, 1 | 2) {
+        w.write_bytes(&[0, 0, 0, 127]);
+        pose.write(&mut w);
+        for _ in 0..3 {
+            w.write_f32(0.0);
+        }
+    }
+    w.into_bytes()
+}
+
+struct Rig {
+    session: Session,
+    world: World,
+    server: MirrorServer,
+    players: Players,
+    templates: Templates,
+    waypoints: Waypoints,
+}
+
+impl Rig {
+    fn new() -> Option<Self> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let paths = [
+            "schema/schema.json",
+            "world/identities.json",
+            "world/mapgen.json",
+            "world/roles.json",
+            "world/items.json",
+        ]
+        .map(|p| root.join(p));
+        if paths.iter().any(|p| !p.exists()) {
+            return None;
+        }
+        let items_json = std::fs::read_to_string(&paths[4]).ok()?;
+        if !items_json.contains("\"throwable\"") {
+            return None;
+        }
+        let schema = Arc::new(Schema::load(&paths[0]).ok()?);
+        let templates = Templates::load(&schema, &paths[1]).ok()?;
+        let facility = MapGenerator::new(&MapGenData::load(&paths[2]).ok()?)
+            .ok()?
+            .generate(12345);
+        let roles: Vec<HumanRoleData> =
+            serde_json::from_str(&std::fs::read_to_string(&paths[3]).ok()?).ok()?;
+        let items = ItemData::parse(&items_json).ok()?;
+        let mut rng = rand::thread_rng();
+        let waypoints = Waypoints::from_net_ids(vec![(100, [0.0; 3])]);
+        let mut session = Session::new(
+            SessionConfig::default(),
+            schema.clone(),
+            RoleSpawnpoints::new(&roles, &facility, &mut rng),
+            waypoints.clone(),
+            None,
+            20,
+        );
+        session.set_inventories(Inventories::new(items));
+        assert!(session.set_grenade_templates(&templates) >= 2);
+        let layers = Layers {
+            names: vec!["Default".into(), "Grenade".into()],
+            collision_matrix: vec![3, 3],
+        };
+        let floor = Affine([
+            [100.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, -0.5],
+            [0.0, 0.0, 100.0, 0.0],
+        ]);
+        // A five metre box keeps the superball within the waypoint range for its eighty second
+        // fuse (the real facility contains it just as well).
+        let walls = [
+            Affine([
+                [0.5, 0.0, 0.0, 5.0],
+                [0.0, 3.0, 0.0, 1.5],
+                [0.0, 0.0, 10.0, 0.0],
+            ]),
+            Affine([
+                [0.5, 0.0, 0.0, -5.0],
+                [0.0, 3.0, 0.0, 1.5],
+                [0.0, 0.0, 10.0, 0.0],
+            ]),
+            Affine([
+                [10.0, 0.0, 0.0, 0.0],
+                [0.0, 3.0, 0.0, 1.5],
+                [0.0, 0.0, 0.5, 5.0],
+            ]),
+            Affine([
+                [10.0, 0.0, 0.0, 0.0],
+                [0.0, 3.0, 0.0, 1.5],
+                [0.0, 0.0, 0.5, -5.0],
+            ]),
+        ];
+        let mut colliders = vec![(Shape::Box, floor, 0, false, 0, 0)];
+        colliders.extend(walls.map(|wall| (Shape::Box, wall, 0, false, 0, 0)));
+        session.set_physics(PhysicsWorld::new(layers, vec![], colliders), &World::new());
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let mut world = World::new();
+        let mut players = Players::new(
+            PlayerFactory::new(schema, &templates, PlayerConfig::default(), 0).ok()?,
+            "salt".into(),
+        );
+        players.spawn_host(&mut world, &mut server, 0.0).ok()?;
+        server.on_connected(1, 0.0);
+        world.on_ready(&mut server, 1, 0.0);
+        players
+            .on_add_player(&mut world, &mut server, 1, 0.0)
+            .ok()??;
+        session.on_player_added(1);
+        session.set_role(
+            1,
+            role::CLASS_D,
+            &players,
+            &mut world,
+            &mut server,
+            0.0,
+            &mut rng,
+        );
+        assert!(session.teleport(1, [0.0, 1.0, 0.0], &mut server, 0.0));
+        Some(Self {
+            session,
+            world,
+            server,
+            players,
+            templates,
+            waypoints,
+        })
+    }
+
+    fn give_and_select(&mut self, item: i32, now: f64) -> u16 {
+        let inv = self.session.inventories_mut().unwrap();
+        inv.give(
+            1,
+            item,
+            1,
+            &self.players,
+            &mut self.world,
+            &mut self.server,
+            now,
+        );
+        let serial = inv
+            .items(1)
+            .into_iter()
+            .find(|&(_, kind)| kind == item)
+            .unwrap()
+            .0;
+        assert!(
+            inv.select(1, &serial.to_le_bytes(), &self.players, &mut self.world)
+                .is_some()
+        );
+        serial
+    }
+
+    fn throw(&mut self, serial: u16, action: u8, now: f64) {
+        let pose = self.waypoints.relative([0.0, 1.6, 0.0]);
+        assert!(self.session.on_throwable(
+            1,
+            &request(serial, action, pose),
+            &self.players,
+            &mut self.world,
+            &mut self.server,
+            now
+        ));
+    }
+
+    fn update(&mut self, now: f64) {
+        self.session
+            .update(&self.players, &mut self.world, &mut self.server, &[], now);
+    }
+
+    fn projectile(&self, prefab: &str) -> Option<u32> {
+        let asset = self
+            .templates
+            .prefabs
+            .values()
+            .find(|template| template.object == prefab)?
+            .asset_id;
+        self.world
+            .objects()
+            .find(|(_, object)| object.asset_id == asset)
+            .map(|(id, _)| id)
+    }
+
+    fn sync_f64(&self, id: u32, name: &str) -> Option<f64> {
+        let object = self.world.get(id)?;
+        let template = self.templates.prefabs.get(&object.asset_id)?;
+        let component = template
+            .behaviours
+            .iter()
+            .position(|behaviour| behaviour.sync_var_index(name).is_some())?;
+        let index = template.behaviours[component].sync_var_index(name)?;
+        let bytes = object.components[component].state().sync_vars.get(index);
+        NetworkReader::new(bytes).read_f64().ok()
+    }
+
+    fn rpcs(&mut self, now: f64) -> Vec<mirror_proto::RemoteCall> {
+        self.server.broadcast(now, |_| Vec::new());
+        let mut calls = Vec::new();
+        while let Some(tx) = self.server.poll_transmit() {
+            for message in unbatch(&tx.data).unwrap().1 {
+                if let Ok(Some(Message::Rpc(call))) = Message::decode(message) {
+                    calls.push(call);
+                }
+            }
+        }
+        calls
+    }
+
+    fn explosion_types(&mut self, now: f64) -> Vec<u8> {
+        self.server.broadcast(now, |_| Vec::new());
+        let mut types = Vec::new();
+        while let Some(tx) = self.server.poll_transmit() {
+            for message in unbatch(&tx.data).unwrap().1 {
+                let (id, payload) = unpack(message).unwrap();
+                if id == message_id(grenades::EXPLOSION) {
+                    types.push(NetworkReader::new(payload).read_u8().unwrap());
+                }
+            }
+        }
+        types
+    }
+}
+
+#[test]
+fn scp018_activates_on_a_hard_bounce_and_detonates_after_its_fuse() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let serial = rig.give_and_select(item::SCP018, 0.1);
+    rig.throw(serial, 0, 0.2);
+    rig.throw(serial, 1, 1.0);
+    let id = rig
+        .projectile("Scp018Projectile")
+        .expect("the superball was spawned");
+    assert_eq!(rig.sync_f64(id, "_syncTargetTime"), Some(0.0));
+
+    let mut now = 1.0;
+    let mut target = None;
+    while now < 10.0 {
+        now += 0.5;
+        rig.update(now);
+        if let Some(value) = rig.sync_f64(id, "_syncTargetTime")
+            && value > 0.0
+        {
+            target = Some(value);
+            break;
+        }
+    }
+    let target = target.expect("the ball started its fuse after a hard bounce");
+    assert!(target > now, "the fuse runs for eighty seconds: {target}");
+    assert!(
+        rig.world.get(id).is_some(),
+        "an activated ball keeps bouncing"
+    );
+
+    rig.update(target + 0.05);
+    assert!(rig.world.get(id).is_none(), "the fuse destroys the ball");
+    assert!(
+        rig.explosion_types(target + 0.1)
+            .contains(&(item::GRENADE_HE as u8)),
+        "`ExplosionUtils.ServerSpawnEffect` uses the HE item id"
+    );
+}
+
+#[test]
+fn scp018_sends_the_bounce_sound_and_the_predicted_physics_rpcs() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let serial = rig.give_and_select(item::SCP018, 0.1);
+    rig.throw(serial, 0, 0.2);
+    rig.throw(serial, 1, 1.0);
+    let id = rig
+        .projectile("Scp018Projectile")
+        .expect("the superball was spawned");
+
+    let bounce_hash = function_hash(scp018::RPC_BOUNCE);
+    let physics_hash = function_hash(scp018::RPC_PHYSICS);
+    let base_hash = function_hash(grenades::PHYSICS_RPC);
+    let mut heard_bounce = false;
+    let mut predicted = false;
+    let mut base_after_custom = false;
+    for step in 1..=360 {
+        let now = 1.0 + step as f64 * 0.25;
+        rig.update(now);
+        for call in rig.rpcs(now) {
+            if call.net_id != id {
+                continue;
+            }
+            match call.function_hash {
+                hash if hash == bounce_hash => {
+                    assert_eq!(call.payload.len(), 4, "RpcPlayBounce(float)");
+                    heard_bounce = true;
+                }
+                hash if hash == physics_hash => {
+                    let mut reader = NetworkReader::new(&call.payload);
+                    assert_eq!(reader.read_u32().unwrap(), 20, "RpcSize = 19 + size prefix");
+                    assert_eq!(reader.remaining(), 19);
+                    predicted = true;
+                }
+                hash if hash == base_hash && predicted => base_after_custom = true,
+                _ => {}
+            }
+        }
+        if predicted && heard_bounce {
+            break;
+        }
+    }
+    assert!(
+        heard_bounce,
+        "the pre-activation collision plays a bounce sound"
+    );
+    assert!(
+        predicted,
+        "the custom module sends Scp018Physics bounce data"
+    );
+    assert!(
+        !base_after_custom,
+        "PickupStandardPhysics RPCs stop once SetupModule replaces the module"
+    );
+}
+
+#[test]
+fn scp2176_shatters_on_a_full_throw_and_destroys_itself() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let serial = rig.give_and_select(item::SCP2176, 0.1);
+    rig.throw(serial, 0, 0.2);
+    rig.throw(serial, 2, 1.0);
+    let id = rig
+        .projectile("Scp2176Projectile")
+        .expect("the Ghostlight was spawned");
+
+    let mut now = 1.0;
+    while rig.world.get(id).is_some() {
+        now += 0.05;
+        rig.update(now);
+        assert!(now < 20.0, "the full throw must shatter the Ghostlight");
+    }
+    assert!(
+        rig.explosion_types(now + 0.1)
+            .contains(&(item::SCP2176 as u8)),
+        "`EffectGrenade.ServerFuseEnd` spawns the item's effect"
+    );
+}

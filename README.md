@@ -1,0 +1,918 @@
+# SLRusted
+
+The primary project repository is [klo344343/SLRusted](https://github.com/klo344343/SLRusted).
+The earlier `Pawmii/SLRusted` repository is a legacy source of development history.
+See the [integration v2 report](docs/integration-v2-report.md) for verification and remaining gaps.
+Known gaps include SCP-096 PryGate, an SCP-106 precondition, incomplete disconnect cleanup,
+and validation of `SubroutineMessage.target` against the sender. Client acceptance remains open.
+
+SCP: Secret Laboratory dedicated server reimplemented in Rust. The server supports a partial
+gameplay loop, with further mechanics and compatibility checks still in progress.
+
+See the [implementation status and remaining work](STATUS.md) for the current feature checklist
+(in Russian), [PLAN.md](PLAN.md) for the roadmap, [item status](docs/items.md) for item details
+and the [full 14.2.9 command matrix](docs/commands-full-parity-matrix.md) for every registered
+command, alias, permission and its implementation status.
+
+Target game version: **14.2.9** (Unity 6000.0.43f1).
+
+Verification tools, local coverage generation and their limitations are documented in
+[verification infrastructure](docs/verification-infrastructure.md). The coverage scanner
+reports static evidence; it does not establish complete or client-verified behaviour.
+The oracle comparator checks fields strictly by default; exclusions and floating-point
+tolerances must be chosen explicitly for comparable local reference captures.
+Stable-Rust decoder properties use a reproducible seed and support local schema-aware runs;
+see [fuzz results and limitations](docs/fuzz-results.md).
+Fragmented LiteNetLib messages also have seeded two-peer loss and reordering property tests.
+Existing network resource guards and unverified compatibility boundaries are documented in
+[resource limits](docs/resource-limits.md).
+Protocol replay supports seeded simulated delay, loss and jitter for local test messages;
+its recorder saves only sanitized control messages. See [protocol replay](docs/protocol-replay.md).
+The offline `sl-bot` scenarios include multi-client joins and checks for duplicate active
+network IDs; a bot is not a substitute for the official graphical client.
+One two-client scenario checks the recipient of an inventory TargetRPC in a bounded window.
+Scenario waits continue servicing the other connected bots.
+The explicit `sl-bot load --profile smoke` and `--profile stress` profiles collect optional
+local metrics; details and limits are in [sl-bot scenarios](docs/sl-bot-scenarios.md).
+Isolated version exports and comparisons are described in the
+[version upgrade workflow](docs/version-upgrade-workflow.md).
+The opt-in metrics include current Mirror connections separately from the player count;
+see [observability](docs/observability.md) for supported measurements and gaps.
+Incomplete transport fragment assemblies are sampled when metrics are enabled.
+Reassembly stores received fragment parts without eagerly reserving all declared slots.
+Local release archives use deterministic ZIP metadata; see [release process](docs/release-process.md).
+The local bot load guide records short stress and five-minute runs, with their measurement limits.
+A first [Rust event API](docs/plugin-api.md) supports trusted statically linked handlers for
+Mirror connection events; the server binary does not yet load external plugins.
+SLForge remains a separate experiment. After its C# runtime and integration scenarios are
+validated, port its changes onto the new primary `main` in a separate review; do not merge the
+unfinished runtime into this build. See the [future migration steps](docs/slforge-migration.md).
+
+## Legal
+
+The game's code and assets are owned by Northwood Studios and are not covered by CC-BY-SA
+(see the game's `license.txt` and `EULA.pdf`). This repository contains **only original code**.
+Everything derived from the game (decompiled code, the network schema, extracted assets) is
+generated locally from your own installation into `data/`, which is git-ignored and must never be
+committed or redistributed. The server talks to the real Northwood Central Server and never
+emulates it.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `crates/` | Rust workspace (see PLAN.md §3.2). Implemented so far: `litenet` (LiteNetLib transport, interoperable with the game's), `sl-auth` (preauthentication, Central Server token key, player authentication, encrypted channel), `sl-crypto` (ECDSA, ECDH and AES-GCM as the game's BouncyCastle code), `mirror-proto` (Mirror serialization, batching, message ids), `sl-net` (Mirror server over the LiteNetLib host), `sl-world` (item templates), `sl-mapgen` (facility layout: rooms, their networked objects and room connectors, matching the official server), `sl-physics` (the collision world of rooms and connectors with `Physics`-style raycasts, linecasts, sphere casts and overlaps by layer mask; door panels follow door states) |
+| `tools/schema-extract` | C#/Mono.Cecil: game DLLs → `data/schema/schema.json` (messages, ids, SyncVars, RPC hashes, enums) |
+| `tools/asset-extract` | Python/UnityPy: game assets → `data/world/`. This includes network templates in `identities.json`, item templates in `items.json`, and Facility geometry, pickup shapes, rigid-body settings and the layer collision matrix in `colliders.json`. The `colliders` target refreshes the matching `mapgen.json` as well. |
+| `tools/oracle-plugin` | LabApi plugin for the **official** server: dumps generated maps and the item templates for differential tests |
+| `tools/protocol-audit` | Python: static coverage table of the workspace against the extracted schema/world data (`scan`/`report`/`compare`/`check`); see [protocol coverage](docs/protocol-coverage.md) |
+| `tools/version-diff` | Python: structural diff of two extracted exports with severity and impact hints, plus the reproducible game-update workflow (`update.py`); see [version upgrade workflow](docs/version-upgrade-workflow.md) |
+| `tools/litenet-harness` | Runs pieces of the game's own code (LiteNetLib, cryptography, NetDataWriter, Mirror serialization) as references for `litenet`, `sl-crypto`, `sl-auth` and `mirror-proto` |
+| `tools/random-vectors` | Generates `System.Random` reference vectors from the real .NET runtime |
+
+## Generating local data
+
+```sh
+SL="D:/SteamLibrary/steamapps/common/SCP Secret Laboratory Dedicated Server"
+
+# network schema
+dotnet run -c Release --project tools/schema-extract -- "$SL/SCPSL_Data/Managed" data/schema/schema.json
+
+# world data
+python -I -m venv tools/asset-extract/.venv
+tools/asset-extract/.venv/Scripts/python -I -m pip install UnityPy TypeTreeGeneratorAPI
+tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/SCPSL_Data" data/world
+# Animated locker panels and seasonal objects use separate extraction targets.
+tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/SCPSL_Data" data/world lockers
+tools/asset-extract/.venv/Scripts/python -I tools/asset-extract/extract.py "$SL/SCPSL_Data" data/world seasonal
+```
+
+`data/world/server_roles.json` (the badge colours of `ServerRoles`) is written with the rest;
+`extract.py ... server_roles` writes only it. Without it badges fall back to the default colour.
+On 14.2.9 the full extraction can report 31 typetree failures for
+`KeycardWordsCollection`; the item extractor reads those collections through its raw-data fallback.
+
+## Running the server
+
+Idle mode uses a separate simulation clock for door cooldowns, AHP, regeneration, effects,
+generator progress and rigid-body physics. Transport, authentication and network-clock deadlines
+(including grenade fuses) continue in real time.
+
+On Windows, after building and generating the local data, double-click `start.cmd`.
+Build and launch from the same checkout. Each Git worktree has its own `target/release` binary;
+running `start.cmd` in another checkout can launch an older build without the current fixes.
+It starts the release binary from the project directory. Connect through the game's
+Direct Connect menu to `127.0.0.1:7777`. Type `quit` in the server console to stop it.
+Settings can be set in the game's AppData config or `slrusted.toml`; flags such as
+`start.cmd --offline` are supported.
+
+Needs `data/schema/schema.json` and `data/world/identities.json` (see above).
+
+```sh
+cargo run --release -p slrusted -- [--config slrusted.toml] [--bind IP] [--port N] [--data DIR] [--seed N] [--slots N] [--tickrate N] [--title TEXT] [--offline]
+```
+
+`slrusted.toml` is created with commented examples on the first start. Uncommenting a section
+makes that whole section override the game config. Available settings include
+the listening address (`bind`: `0.0.0.0`, `127.0.0.1`, an interface's address, or `::` for
+IPv6), port, slots, tickrate, online mode, data directory, seed, lobby countdown, player list
+title, team queue, SCP overflow, late joining and authentication settings. Command line flags
+override the file.
+
+The server authenticates players with the Central Server's token key. The last verified key is
+cached in `data/cache/` (checked against the master key again when loaded), so the server
+starts without waiting for the network; a fresh key is fetched in the background at start and
+every 6 minutes. The server is not registered on the server list: join with Direct Connect (`127.0.0.1:7777` locally).
+`--offline` skips authentication (the client must be in offline mode too).
+
+What works: preauthentication, the map seed (the client generates the facility), the Facility
+scene objects, the networked objects of the rooms and the room connectors (doors, lights,
+windows, workstations...), the host player, joining players and their authentication, and the
+player list title (`--title`, red "SL: Rusted" by default), the lobby countdown and the round
+start (`forcestart` in the console), round start roles for humans (Class-D, guards, scientists)
+with their spawnpoints, role sync, player stats (health...), and movement relay between players.
+The server keeps its own copy of each player's movement: it follows the client's position at the
+role's speed (humans), stops at walls and overrides the client's position when it gets too far
+ahead (`FpcPositionOverrideMessage`, 0.4 s cooldown); stamina drains while sprinting (0.05/s after
+the 3 s spawn immunity, none while Invigorated, more with body armor and more still for
+civilians), regenerates after a second and turns an exhausted sprint into walking for others; the
+`[gameplay] stamina_balance_*` settings change it. Shots hit the role's `HitboxIdentity` colliders.
+With a local `data/world/hitbox_poses.json`, human roles with empty hands use captured poses for
+standing, steady walking in four cardinal directions and forward sprinting. The capture also covers
+stationary takeoff, airborne poses and landings within the sampled flight times or from the settled
+airborne pose. Rust advances the captured tracks with the server simulation clock. Turns, blended
+movement, jumps with horizontal movement, item layers and SCP poses still need native coverage.
+Falls end in the role's `FallDamageSettings`
+damage and `FpcFallDamageMessage`. The height is the server's: it falls with gravity, jumps when
+the client sends the jump bit, stands on what a sphere cast finds below the capsule and steps up
+as far as the controller's step offset allows; a client more than the jump speed above or below
+is overridden. Walls stop the capsule a skin width short (sphere casts of its end spheres, the
+lower one above the step offset) and it slides along them. SCP movement modules give their own
+speed: SCP-173 its normal or breakneck speed and none once observed for 0.4 s, SCP-049, -049-2
+and -106 their walk speed, SCP-096 its docile 4.2 m/s (the abilities that raise these are not
+ported). The motor uses the role's slope limit and crouch height. Equipped firearms can
+modify sprint speed and stamina cost according to attachment weight. Micro-HID uses its
+prefab's movement cap and stamina penalty. `PocketCorroding` slows movement and disables
+sprinting, and `RainbowTaste` reduces the slowdown from `Disabled`. All 14 firearms sync ADS after
+the draw animation's `Equip` event. Automatic firearms suppress ADS during reload and unload and
+preserve animation progress when the draw or reload rate changes. Their server-side bullet spread
+uses the ADS transition, movement and subsequent shots. The owning client applies the ADS movement
+limit. The Revolver fires its cylinder double-action or cocked, the Shotgun pumps two barrels and loops its reload, the Particle Disruptor schedules its single and rapid beams from the animation, and SCP-127 regenerates its magazine and levels up with damage. SCP-127 also sends its native owner-registration and voice-line RPCs from the extracted prefab data: all nine triggers, including the Pickup/Chamber animation event, choose a built-in client translation, priority and repetition state. Audible playback and subtitles still require official-client QA.
+Hitreg uses the prefab's model rotation offset
+and adjusts the firing origin with the camera during supported crouch states.
+Regenerate `identities.json` and `roles.json`
+with `extract.py ... identities` for the effect, role speed and fall damage settings. Older
+extractions without `Disabled.SpeedMultiplier` keep this server-side modifier neutral. The
+server console runs the game's console commands and, with a `/` in front, Remote Admin commands (see "Remote
+Admin" below), for example `forcestart`, `/forceclass 2 Scientist`, `/give 2 23`,
+`/wave spawn ntf`, `/decontamination force`, `/warhead detonate`, `players`, `quit`. Players
+are addressed by player id (`players` lists them; the host is 1). Starting loadouts (scientists, guards), selecting items,
+and doors opened by their buttons or panels with the keycard in hand (doors that need more deny
+with a beep), SCPs at round start (SCP-173, 106, 049, 096 and 939: selection by tickets and
+preferences, spawnpoints, health and hume shield). SCP-173's abilities: observers freeze it
+(view angle per the client's aspect ratio), the blink and its teleport, the neck snap and the
+teleport kill, breakneck speeds; a kill turns the victim into a spectator with the death screen and
+leaves a ragdoll. Walls and closed doors hide SCP-173 and the teleport finds its landing like the
+game (the collision world, built in the background at start); player hitboxes are capsules and
+SCP-173 can spawn a tantrum. Damage: health and hume shield per player synced as stats, hitbox
+multipliers, body armor and SCP armor, friendly fire (`[gameplay]` in the config), death
+screens and ragdolls. Firearms with an automatic action (COM-15/18/45, FSP-9, Crossvec, E-11-SR,
+AK, Logicer, FR-MG-0, A7): attachments (the player's preferred setup, their parameters), the
+magazine and chamber, the first draw cocking, the fire rate queue, reloading and unloading timed
+by the weapon's animation events, server hitscan from the backtracked camera with bullet spread,
+walls and damage falloff, hitmarkers and damage indicators, and the impact effects of each hit
+(`ImpactEffectsModule`): tracers, bullet holes on walls and doors, glass cracks on both sides of
+windows, and blood with the hit reaction on players (on the first hitbox of the hit type, as
+player hitboxes are capsules).
+A second reload request during an active automatic or shotgun reload is rejected without
+stopping the existing reload on the client. This sequence still needs verification with a real
+client.
+Automatic reload requests are rejected while shots are queued or the fire-rate cooldown is
+active; a reload no longer preempts a shot already accepted into the queue.
+Queued shots survive a brief holster on the same inventory item and time out after a longer
+switch. Dropping the weapon clears pending requests before its serial can change owners.
+Logicer unloading follows its extracted magazine-removal event even though its animation has no
+separate chamber-unload event; client verification remains pending.
+Magazine-dependent reloads with a direct, terminal controller transition use the selected
+attachment's animation and events (including the E-11-SR extended magazine). More complex
+transition paths still use the existing approximation and need client verification.
+Set `SLRUSTED_SHOT_TRACE=1` to log rejected automatic-action shots with the reason, serial,
+module IDs, magazine and chamber state, animation and ADS state, and last-shot time. `command_id`
+is a server-generated sequence per weapon instance, not a field from the client protocol. The
+diagnostic is disabled by default and does not record authentication data or shot positions.
+See [the shot rejection audit](docs/firearm-shot-audit.md) for the confirmed fixes and remaining
+client and protocol checks. The per-`ItemType` status and the ammunition lifecycle are in
+[the item parity audit](docs/items-parity-audit.md); the Revolver and Logicer findings are in
+[their own audit](docs/revolver-logicer-audit.md).
+Firearms are now split into archetypes (Automatic, Revolver, Shotgun, Particle Disruptor and
+SCP-127) over the shared attachment, inaccuracy and audio-penalty modules, with templates and
+state read from the extracted item data; a weapon's weight is its template `BaseWeight` plus the
+active attachments, and human Hume Shield providers (SCP-127, SCP-1509) sync `HumeShieldStat`
+(id 4). The hitscan executor covers single rays, buckshot pellets and the Disruptor beam, and
+stops at walls, doors and windows; impact effects cover tracers, bullet holes, glass cracks and
+blood. All five archetypes act: the automatic guns, the double-action Revolver with its per-chamber
+cylinder and speedloader reload, the pump Shotgun with its two cocked barrels and looping
+reload, the Particle Disruptor with its energy magazine, scheduled beams, discharge confirmation,
+last-charge destruction and registered firing-clip indices, and SCP-127 with its regenerating
+magazine and damage-driven tiers. SCP-127 also sends the extracted voice-line manager RPCs for
+owner registration, greetings, draw/chamber animation events, bad aim, idle chatter, owner death,
+kills, tier-ups, spawn waves and SCP terminations; the client owns the audio clips, positional
+sources and subtitles. Audibility, range, late join and round-restart behaviour remain
+`CLIENT_QA_REQUIRED` (see [the client QA checklist](CLIENT_QA_REQUIRED.md)).
+The Micro HID runs its full cycle (wind-up, beam, charge beam and overcharge explosion), including
+the 30° broken cone, the controller-order input priority, the client backtrack of the shooter
+and every victim (including multi-target charge damage), the player-hit hitmarker, the
+charge-handler `Disintegrate = false` byte, glass damage with a direct hitmarker along the beam,
+pedestal pickup-serial registration with a late-join snapshot, prefab sound emission ranges by
+phase, and the SCP-079 reward; as in 14.2.9, windup itself is not replayed to late joiners. The
+Jailbird has its swing, charge, wear and broken explosion, and SCP-1509 its melee, Hume Shield and
+spectator resurrection. The Marshmallow Man swing is server-authoritative with the prefab's
+0.91 m sphere, 90 damage, tolerant 0.7 s cooldown, a strictly client-claimed backtracked target and public hit/swing RPCs;
+an SCP killed by it gets the native CASSIE termination line with translated subtitles. An evil
+marshmallow's empty autosync cackles: a public RPC with the native 7 s cooldown doubles and
+`TraumatizedByEvil` for nearby players on Halloween; an evil kill adds 100 AHP directly to the
+owner's evil process and holding one heals 3 HP/s. A marshmallow selects itself when added and
+every frame, blocks inventory selection, disarming and pickup search, cannot be client-dropped
+while equipped, and an evil one grants `ScpOverride` door access. `ServerRequestHolster` sends
+the public byte-2 RPC; the 1.1 s turn-back animation itself remains client-side. An active
+`MarshmallowEffect` multiplies incoming damage by 0.75, blocks sprinting and raises movement to
+1.55x; at 1.1 s left its intensity becomes 255 and the equipped marshmallow requests the holster
+(`0 -> 255` does not). The effect's 0.5 speed limit is local-player only and is not copied to the
+dedicated server.
+SCP-021-J marks held marshmallows evil. SCP-018 and SCP-2176 have server-side collision and detonation, SCP-1853
+applies danger stacks, Poisoned and modifier effects, and the seasonal
+throwables (snowball, coal and SCP-2536's special coal) precompute their flight, sweep it for
+player hitboxes, deal the snowball's direct damage and push, and teleport a coal-struck human onto
+the nearest SCP. The extractor now records their collision mask, destroyed-object fragments and
+cooked snowball settings; regenerate `data/world/items.json` (`extract.py ... items`) before those
+fields are used by the runtime.
+
+SCP-330 supports the bowl, individual candy selection, transfers, eating, common candy
+effects and the black candy's teleport out of the Pocket Dimension. `addcandy <player> <color>` grants a specific candy. SCP-1344 supports wearing,
+inspection and timed removal. SCP-244 supports deploying, retrieving and breaking jars. Fog
+grows within room renderer bounds and expands into connected rooms through open doors. Fog
+follows the animated panel displacement (`GetExactState`), not the target state. Hypothermia affects damage, movement, searching,
+and automatic firearm draw, reload and ADS speed. Exposure blocks and eventually drains dynamic
+SCP Hume Shields. Percentage-based shields regenerate outside fog after their damage cooldown.
+A positive-duration
+`/effect Hypothermia <intensity> <seconds> <player>` synchronizes the start and end of forced
+exposure. Regenerate `data/world/mapgen.json`, `identities.json` and `roles.json` with the
+`colliders` and `identities` extractor modes for room bounds, door positions, and weapon and shield
+parameters.
+[Item details and remaining mechanics](docs/items.md).
+
+Breakable windows now take damage: bullets (scaled by distance like any destructible) and HE
+blasts set their `IsBroken` SyncVar and disable their collider group, and an SCP's damage is
+refused when `_preventScpDamage` is set. HE blasts also damage doors by `_doorDamageOverDistance`
+without a line-of-sight check; bullets leave doors alone, as door panels are not `IDestructible`
+in SCP:SL. Colliders of door panels and windows are grouped by their object's net id.
+Door panels follow their Animator instead of snapping to `TargetState`: opening keeps the
+colliders solid and slides them with the leaves, closing turns them into triggers until
+`AnticheatPassageApproved` stops approving passage (`BasicDoor.GetExactState`, interrupt
+thresholds per door class), and a destroyed door disables its group while a repair restores it.
+The static BVH is never rebuilt: panel colliders carry swept bounds (closed ∪ open) used only for
+broad-phase culling — the narrow phase always tests the collider's current pose, so the swept box
+is never a solid wall — and only the moving group's few colliders are re-posed each frame. Panel
+paths are rebased onto the room/connector root so they match the colliders of doors embedded in
+rooms as well as connector doors. Timings and panel travel come from the
+extracted AnimatorController; the intermediate curve is a documented linear approximation (the
+compressed clip is not decoded), and `exact_state` normalizes the travel to `_stateMaxDis`.
+Set `SLRUSTED_DOOR_TRACE=1` for door collision-state changes (or `SLRUSTED_DOOR_TRACE=<net-id>` to
+also dump that door's panel collider positions at each progress change) and `SLRUSTED_MOTOR_TRACE=1`
+for the movement module's sweep contacts, divergence and position overrides (both off by default;
+the motor trace only logs when the contact or divergence changes, not every tick). The server logs
+`door panels: N/M door groups animated` at startup.
+Motor trace lines include server time, so `SLRUSTED_MOTOR_TRACE=1` and
+`SLRUSTED_SHOT_TRACE=1` can be compared by connection and time when investigating corrections.
+An extracted-facility test covers walking and firing the FSP-9 without position corrections;
+the reported client teleports have not yet been reproduced or attributed to firing.
+The FPC motor uses scaled Unity time: in idle mode it advances at 0.01x wall speed, like the
+original, instead of running gravity, stamina and the speed cap 100x too fast. Deterministic
+tests on extracted Facilities cover packet rate, delay, jitter, loss, duplicates, tickrate,
+sharp corners, an idle tick, and negative teleport/speed-hack controls. A real client with a
+captured `SLRUSTED_MOTOR_TRACE=1` is still required to close the original corner report;
+see [the movement/physics parity audit](docs/movement-physics-parity-audit.md) for the checklist.
+Regenerate `data/world/identities.json` (`extract.py ... identities`) for the door animation data.
+Facility geometry fixes: ProBuilder wall/floor colliders (whose `MeshCollider.m_Mesh` is null in
+the build) are reconstructed from the `ProBuilderMesh` component, so room walls block again;
+objects `StaticBaker` extracts from a room (every breakable window, doors, lockers...) spawn with
+their accumulated lossy scale, matching the client's visual size; and seasonal `ClutterSpawner`
+holders are destroyed on a normal (no-holiday) map, so their colliders no longer act as invisible
+barriers. HCZ `BreakableDoor` wall panels (`WallableSmallNodeRoomConnector`) are detected with the
+game's 0.4 m Default-layer raycasts: the `_syncBitmask` SyncVar shows the panels that fill the gap
+beside the door frame, and their colliders block players and pickups. See
+[map geometry findings](docs/map-geometry-findings.md). Regenerate `data/world/colliders.json` and
+`mapgen.json` with `extract.py ... colliders` for these fixes.
+Elevators: a chamber per group, called from the floors and inside, closing and opening their
+floor doors while travelling. The server carries each passenger's continuous position with its
+chamber's waypoint, including rotation and the transfer between shafts, before movement sweeps;
+waypoint-relative movement history follows the chamber as well. The generated-map tests cover
+passengers, floor doors and repeated trips, but official-client acceptance is still pending.
+The animated internal doors of the other chamber types are not yet simulated as moving colliders;
+whether the official client prevents leaving a Gate chamber in transit still needs verification.
+See the [surface elevator investigation](docs/surface-elevator-collision-fix.md). SCP-173's gate
+unlocks (and opens) 25 s into the round.
+LCZ airlocks initialize with one leaf open and switch both leaves when either door is used.
+Floor pickups are network-spawned from the item distributor with their type, serial and pose.
+One Rapier world simulates distributed, dropped and thrown pickups using their extracted
+colliders, including firearm world models and installed attachments. Its contact geometry
+includes Facility solids, door panels (sliding with their door's animation), breakable windows and moving elevator chambers.
+Sleeping pickups stay in the world and wake on contact or impulse. The initial physics
+SyncList, active physics RPC and sleeping SyncList use the game's waypoint-relative pose and
+velocity encoding. Search, inventory and despawn continue to use the pickup's existing net id.
+Elevator pickups follow the cabin waypoint's frame at each fixed step, including the transfer
+between shafts. Set `SLRUSTED_ELEVATOR_TRACE=1` for chamber sequence and passenger movement;
+combine it with `SLRUSTED_MOTOR_TRACE=1` for movement rejections and sweep contacts, or with
+`SLRUSTED_PHYSICS_TRACE=<net-id>` for per-step pickup contacts and the matching network trace
+(`=<locker group>`, starting at `0x8000_0000`, dumps a container flap's panel poses).
+Regenerate `data/world/colliders.json` with `extract.py ... colliders` to enable this backend.
+The command also refreshes its matching `mapgen.json`. The [physics benchmark](docs/physics-benchmark.md)
+covers the cost of map loading, contact solving and replication. The [physics tuning report](docs/physics-tuning.md)
+describes the PhysX sliding comparison and the optional per-item server and Mirror trace.
+Door and gate colliders travel with the animated leaves, so the server sweeps against the
+continuous player pose instead of its 1/256 m network copy; see the
+[door collision report](docs/door-collision-stability.md).
+Humans can search and collect ordinary floor items (keycards, medical items, radios, grenades,
+items without a category) and every firearm with an extracted template (only the automatic ones
+act, as described above): the server validates distance and inventory capacity, reserves
+the pickup for one player, waits for the search timer, preserves its serial, and removes it
+for all observers. Abort, walking away, role changes and disconnects release the reservation.
+Searches use armor-adjusted category limits and server-time durations without latency
+compensation. All five ammo types support partial collection and dropping: any remaining rounds
+stay in the original pickup. A manual drop raises a small stack to half the prefab's `SavedAmmo`,
+splits it at `MaxAmmo` and spawns pickups with the prefab's weight and generated serials; death, disarm and
+capacity drops send the exact reserve without that minimum. An empty ammo pickup is destroyed
+once its search ends. Armor collection replaces the old vest, synchronizes its wearable appearance and drops
+inventory/ammo exceeding the new capacity instead of deleting the excess.
+Medkits heal 65 HP; painkillers and SCP-500 use the extracted regeneration curves (SCP-500 also
+heals 100 HP immediately). Consumable activation, cancellation and removal are timed by the server;
+healing is capped at the role's maximum health. Adrenaline restores stamina, adds 40 AHP,
+grants eight seconds of Invigorated and clears `AmnesiaVision`. SCP-207 heals 30 HP, refills
+the stamina, raises the movement speed and stacks up to four intensities, ticking damage over
+the extracted stack values and the movement state, except under `Vitality`; Anti-SCP-207 heals over its own stacks, grows the artificial
+health once the health is full and saves its drinker from a lethal hit (1 HP, 0.75 s of damage
+immunity, 2 s against tesla). Mixing the two colas disables the fresh drink and explodes the
+drinker after 1.05 s. Medicines clear the grenade effects they cure in SCP:SL.
+HE and flashbangs use the server-timed pin, weak/full throw and cancel protocol. The same
+Rapier world handles their contacts, bounce and rotation, with CCD enabled for fast throws.
+The server replicates the projectile pose and fuse. HE damage checks cover, breaks windows,
+damages doors and applies impulses to exposed rigid bodies in the extracted detection mask.
+Older collider exports keep the legacy grenade flight path. SCP-018 plays the pre-activation
+bounce RPC and switches the client to its `Scp018Physics` module with the 14.2.9 prediction
+RPC format; the exact predicted trajectory and pickup/throw behavior in the graphical client
+still need acceptance testing.
+Supported firearms keep one state by serial on the ground and in inventories: attachment code,
+magazine, chambered rounds and action flags. Pickup does not refill or recreate the weapon;
+late joiners receive the same state for ground and owned firearms. Map firearms start with a
+full magazine and default attachments. Ordinary items and supported firearms can be dropped
+and collected by another player. Ordinary drops spawn stationary near the player.
+Custom keycards now keep their permissions and graphic details by serial across pickup/drop
+and late joining. Use `givecard <player id> <ItemType> <settings.json>` in the server console;
+for example `givecard 2 KeycardCustomTaskForce examples/custom-card.json`. RGBA colors are
+byte arrays. Rank and wear indices are validated against the selected prefab's variants;
+only details present on that card model are used.
+Keycard and firearm inspect requests use the native Autosync messages. Keycard inspection
+state is cleared on holster and sent to late joiners; firearm inspection uses each prefab's
+inspector component and extracted animation transitions. Client rendering, interruption timing
+and spectator behavior still need graphical client verification.
+Permission-protected door interactions send the held card's native success or denial event,
+including the Chaos card's detailed display message. Some unnamed connector doors still report
+an unknown requester name on that display. The Surface Access Pass grants ExitGates from its
+prefab, cannot close an open door, is consumed by a successful use and removes itself after
+2.38 s or on holster; a used pass is destroyed instead of dropped.
+Protected locker chambers, generator unlocks and the warhead reader also send the card-use
+event. Their serialized requester names are not extracted, so the Chaos card's extra requester
+display is still missing for those interactions.
+Radio enable/range commands and battery drain are synchronized and survive ownership
+changes; ground radio visuals follow its enable/range state. In SCP-914, OneToOne and Fine
+refill the battery to 100% on the same serial without changing enabled/range mode: a held radio
+sends the native status diff, a ground radio moves with no status message. Voice relays the player, SCP,
+spectator, overwatch, lobby, intercom, SCP-939 mimicry and SCP-1576 channels through the game's
+own module chain. Proximity is heard within 36 m indoors and 70 m on the surface (the listener's
+zone picks the range) and only between roles with a first-person body. SCP-268's `Invisible`
+effect hides a speaker from proximity, and an active SCP-1344 visor on the listener ignores both
+that invisibility and the range. Intercom routing uses its own distance and state rules,
+honours the admin override (`icom`, `intercomtext`) and follows the `Intercom.State` lifecycle.
+Overwatch's per-channel mutes and spatial audio setting are kept per connection. Transmitting drains the radio and provides the talker's position. The SCP-1576
+headset transmits for 30 s after its four-second use and then rests for two minutes per serial.
+Spectators get a `SpectatorWarningMessage` in the last two seconds of the use and one update after
+the last headset stops; overlapping uses are deduplicated by serial.
+Dropping, holstering, removing, dying or changing role with a transmitting headset runs the
+server-side `OnHolstered`/`ServerStopTransmitting` first (broadcast cancel plus the owner cooldown
+and a cleared `CurItem`), so the inventory refresh that removes the instance never reaches the
+client while its stopwatch is still running — the official client would otherwise throw from
+`Scp1576Item.ServerStopTransmitting` and disconnect. The dropped headset spawns a pickup with its
+serial preserved and can be picked up again.
+Flashlight/lantern toggles are authorized against the held serial, broadcast and included in
+late-join snapshots. Coin flips use a server-selected result and a 0.6 s cooldown.
+`CmdConfirmAcquisition` is handled: after the client creates its item instances from
+`TargetRefreshItems`, it confirms the acquisition and the server runs each item's
+`ServerConfirmAcqusition` once — the radio sends its status message, the SCP-330 bag refreshes
+its contents (an empty bag removes itself), and a firearm resends its attachment code. Repeated
+confirmations and serials the sender does not own do nothing; a malformed payload disconnects.
+Regenerate item metadata with `extract.py <SCPSL_Data> data/world items` for radio drain rates,
+custom-card variant counts, armor limits, medical regeneration and thrown grenades.
+Regenerate `identities.json` with `extract.py ... identities` after updating to get airlock links,
+generator permissions/timers, warhead scenarios and the exterior panel's interactable colliders.
+Structures and lockers: the structure distributor's lockers, SCP pedestals, wall medkits, rifle
+racks, the experimental weapon locker, generators and workstations are network-spawned at their
+spawnpoints, and the lockers built into rooms are registered. Lockers are filled by their loot
+tables. Chambers open and close with `CmdServerInteract` (distance checked, the door animation
+time as cooldown), need every permission they require from the held keycard (SCP pedestals:
+checkpoints and containment level 2; gun lockers: armory levels), and deny with the locker's
+beep RPC. Their items stay locked until the chamber is first opened, and chambers that spawn on
+first opening spawn their items then. The Micro-HID pedestal never opens; its Micro-HID unlocks
+when the room's keycard door opens. Structures and items waiting for a named door spawn when
+that door first opens.
+Interactions resolve the way the client addresses them: an interact collider belongs to the
+door or locker it targets, not to the object that carries it, so the SCP-330 chamber's control
+desk panel opens the inner door six metres away, and a nested door is reachable through its own
+identity. `SLRUSTED_INTERACT_TRACE=1` logs every refusal with its reason. Container flaps
+(locker chambers, the SCP-268 pedestal's glass, the SCP-127 lid) swing solid with the animation:
+`tools/asset-extract ... lockers` writes `data/world/locker_anim.json`, `LockerPanelSet` turns it
+into per-placement collision groups, `sync_locker_physics` drives `set_group_progress` in both the
+BVH query world and the Rapier map, and the chamber's interact point rides the moving collider; see
+[docs/interaction-collider-routing.md](docs/interaction-collider-routing.md).
+LCZ decontamination: the controller's phases (extracted from the scene) run from the round
+start. Each announcement's subtitles go to players in the zone and their selected spectators, and the final one goes to
+everyone. At the evacuation phase, the zone's doors with a `DoorEventOpenerExtension` open and
+its checkpoints lock open. At the end, the zone's doors close and lock, the four LCZ elevators
+lock and go up, and every living player whose last known zone is LCZ gets `Decontaminating`.
+That effect ticks for a tenth of max health plus 5 more each tick, until the player dies or
+leaves. `decontamination enable` resets all of it, and `gameplay.disable_decontamination` turns
+the countdown off. Rooms are looked up by grid cell, then (as `RoomUtils.TryGetRoom`) by the
+room colliders 15 m above and below, so multi-cell rooms, shafts and the surface resolve. Not
+ported for decontamination: the automatic broadcast
+(`auto_decon_broadcast_enabled`), the time offset and the CASSIE line for SCPs lost in it.
+Regenerate `identities.json` (`extract.py ... identities`) to get the phases, the door
+extensions and effect tick intervals.
+Alpha Warhead: the interior lever and cancel button, exterior keycard reader and activation
+button use the extracted collider positions and permissions. Start/resume scenarios come from
+the scene, with cancellation cooldown, the final ten-second cutoff, subtitles, door/gate locks,
+blast doors, detonation damage and the shake RPC. Surface players survive except inside an
+elevator cabin; the round summary includes warhead kills. Detonation disables decontamination
+and resets all four reinforcement timers to 210 seconds. The `[warhead]` settings also support
+automatic start and locking. Deadman Switch uses exhausted wave tokens, its extracted scenario,
+native SCP healing and late-join state sync. Detonation removes spawned SCP-244 pickups.
+Generators now unlock, open, start, stop, decay progress and engage using the prefab timings.
+Engagement grants its original activating faction an objective reward while SCP-079 exists.
+
+SCP-079 is a playable role: it spawns without a first-person body (the hub parks at y 6000 like
+the original), starts on the "079 CONT CHAMBER" camera of the generated HCZ_079 room with full
+tier-0 auxiliary power, and every facility camera and speaker of the current seed is registered
+with the same position-sorted `SyncId`s the client computes. Camera switches cost auxiliary
+power by the original distance/floor/zone formula, rotation and zoom sync at the client's 15 Hz,
+and the map, breach scanner and speaker subroutines keep their state for spectators and late
+joiners. Abilities act on the real facility objects through the existing door/elevator/Tesla/
+light systems: opening and closing doors (cost sheet by required permission), locking one door
+(aux regen pauses, a closed locked door drains power), room lockdown, room and zone blackouts,
+sending elevators, firing the Tesla gate in the camera's grid cell, and pings. Experience and
+access tiers follow the prefab thresholds; termination, human-blocking and teammate-protection
+rewards grant it, and `addexperience`/`setexperience` (`addexp`, `setexp`, `exp`) manage it from
+Remote Admin. A Ghostlight shattering in the camera's room loses the signal. The recontainer
+announces generator progress and the overcharge through CASSIE with translated subtitles, kills
+SCP-079 with the Recontained death translation crediting the glass attacker, cuts HCZ power for
+the lockdown duration and restores it (elevator destination doors reopen). Voice: SCP chat on
+the primary key and the room speaker on alt (Proximity from the nearest speaker), and SCP-079
+hears proximity within 110 m of its camera. Admin camera toys join the same registry.
+Regenerate `data/world/roles.json` (`extract.py ... roles`) and `mapgen.json`/`colliders.json`
+(`extract.py ... colliders`) for the role's subroutine settings, the facility cameras and the
+recontainer. See [the SCP-079 implementation report](docs/scp079-implementation.md) for the
+confirmed wire formats, the extracted data and the remaining limitations (the overcharge timing
+approximates the client-side announcement length).
+
+Not yet: the remaining specialized item and SCP voice mechanics, the Halloween lantern in
+lockers, exact Pocket Dimension exit triggers and item return, and the remaining Marshmallow
+effect removal, friendly-fire and audio rules. Pickup physics and workstations are implemented,
+but still need broader official-client verification. The SCP-079 reward for stopping a Micro HID
+is implemented on both the wind-down and death paths.
+See [item implementation status](docs/items.md) for the working and unfinished item mechanics.
+
+All 73 status effects from the 14.2.9 prefab now have an enum entry, holiday-gated
+availability, a stable SyncList index and the native lifecycle rules (the `AllowEnabling` gate,
+`MaxIntensity`, duration replacement/addition, one tick per frame, expiry and role-change reset).
+The per-effect inventory and its verified parity status are in the
+[effects parity matrix](docs/effects-full-parity-matrix.md): **45 IMPLEMENTED**, **15 PARTIAL**,
+**7 MISSING** and **6 CLIENT_QA_REQUIRED**. Halloween candy activation now follows the 14.2.9
+`HauntedCandy*` classes (exact weights, durations, conflicts, area damage and the Prismatic
+death save); holiday-only candies do nothing outside Halloween, which is the stock config.
+[Effects network parity](docs/effects-network-parity.md) documents SyncList indices, pulse
+recipients, late join and the client QA checklist. Effects marked PARTIAL or MISSING still need
+their vanilla activation paths or prefab fields that are not present in the extracted data;
+CLIENT_QA_REQUIRED rows need inspection with the official client. No game client was launched
+while porting them.
+
+`forceclass` also supports all NTF and Chaos human roles (names or numeric IDs):
+`NtfSpecialist` (4), `NtfSergeant` (11), `NtfCaptain` (12), `NtfPrivate` (13),
+`ChaosConscript` (8), `ChaosRifleman` (18), `ChaosMarauder` (19), `ChaosRepressor` (20).
+For example, use `players`, then `forceclass 1 NtfPrivate` for connection 1.
+The non-playable roles work too: `Spectator`, `Overwatch` (needs the `Overwatch` permission)
+and `Filmmaker`.
+The primary NTF and Chaos waves and their miniwaves use spectator eligibility, faction influence, tokens and
+countdowns. NTF gets a shared callsign. `/wave spawn <ntf|chaos|NtfMini|ChaosMini>` exercises the same animation and spawn path, requiring an available token.
+Primary waves and miniwaves queue their CASSIE lines and translated subtitles through the
+announcement queue (`CassieAnnouncementDispatcher`): one announcement plays at a time, timed
+from the extracted clip durations (`data/world/cassie.json`, regenerate with
+`tools/asset-extract ... cassie`), with the 2.5 s background lead-in and the 1 s / 3.1 s
+post-announcement cooldown. The `cassie`, `cassie_silent` and `cassieadvanced` commands queue
+too (Announcer permission); `clearcassie` drops the queue and silences the clients, and
+`cassiewords [regex]` lists the clip database. Wave announcements glitch like the original
+(`CassieGlitchifier`, doubled after warhead detonation); the RA commands do not. The seasonal
+Christmas NTF announcement is not implemented. The holiday objects are opt-in through
+`gameplay.active_holiday`: SCP-956 hunts candy carriers and scatters candy when it kills,
+SCP-559 is a cake that regenerates until SCP-500 or a role change, and SCP-2536 teleports
+around the map and hands out the 25 gifts in urgency order. A stock round never spawns them. Kill, damage, escape, generator and ordinary
+SCP-item pickup objectives send the native completion feed; repeated collection of the same
+serial cannot farm rewards. Unsupported item mechanics and SCP-914 upgrade paths remain pending.
+After a primary wave, its faction has 150 seconds to unlock a miniwave by gaining 10 influence,
+with two points of credit per remaining eligible spectator. Failure unlocks the opposing
+miniwave. A miniwave uses 20% of the hub count, with one NTF Sergeant or Chaos Marauder and
+Privates or Riflemen for the rest, and delays its faction's primary timer by 60 seconds.
+The `[respawning]` section supports `ntfspawnwave_enabled`, `chaosspawnwave_enabled`,
+`ntfminiwave_enabled`, `chaosminiwave_enabled` and each primary wave's `_size_percentage`
+(default 0.65). Missing settings in older files use the defaults.
+Class-D and scientists can escape on the surface and change faction. Eligible equipment keeps its
+serial through escape if `gameplay.keep_items_after_escaping` is enabled. Supported equipment
+and reserve ammo become pickups on death. Detained Class-D escape as NTF Private and detained scientists as Chaos Conscript. Their
+escape rewards go to the opposing faction and do not increment the free-escape counters.
+`gameplay.cuffed_escape_changes_team` controls this behavior (enabled by default).
+Supported firearms can initiate custody against an enemy human holding no item or a common-tier
+item that permits holstering. The server checks distance and request cooldown, drops supported
+gear/ammo and synchronizes the custody list, including late joiners. Custody ends on release,
+incompatible roles, disconnect, loss of the escort's last weapon or separation beyond 90 m.
+Detained players cannot search for pickups. Standard door, locker and elevator interactions
+are blocked unless `gameplay.allow_disarmed_interaction` is enabled. Remaining firearm action modules, effect/ability blockers and SCP-3114's inventory-role
+blockers still need their respective ports (the role, its disguise, slap, strangle and dance
+are ported on this branch). Only native Firearm implements IDisarmingItem; carrying a special
+weapon can maintain existing custody.
+The new round paths also need [graphical-client acceptance testing](docs/round-validation.md).
+
+Spectators select a target through the native network message; private-and-spectator stats
+reach the owner and observers of that target. Selecting a target sends its current health,
+AHP and Hume Shield, and role changes/disconnects clear stale selections. Overwatch does not
+join reinforcement waves. `setspectatable` (`setspectvis`, `hidespectator`, `hidespec`) hides
+players from every spectator list: the new state goes to all ready clients, is replayed to
+late joiners and is forgotten when the player leaves. A player in Overwatch is shown as
+`Spectator` to everyone but itself and the holders of the `GameplayData` permission
+(`OverwatchRole.GetRoleForUser`). `forceclass 1 Filmmaker` gives the non-playable Filmmaker
+role: `Team.Dead` with no body, health bar, spawnpoint or voice. The Film Maker camera and
+keyframe tools are client-side, and the role re-sends inside the position messages
+(`FpcServerPositionDistributor.SendRole`, including the spectator-count spoof) are not ported.
+The `[idle]` settings reduce gameplay updates on an empty server, with native inactivity and
+preauth grace periods; transport and authentication keep polling. Normal updates follow
+`network.tickrate`. Unity's idle `timeScale = 0.01` is applied through the simulation clock
+described under "Running the server". Rapier uses the extracted fixed timestep and caps
+catch-up at four steps per gameplay update.
+
+When the round ends, the server sends the summary and reloads the Facility over the same UDP
+connection. `gameplay.auto_round_restart_time` controls the summary countdown.
+`gameplay.end_round_on_one_player` enables victory checks during solo testing.
+
+## Remote Admin
+
+The admin panel of the game client works for players in a group of
+`config_remoteadmin.txt` (online mode: a group is assigned by user id under `Members`, for
+example ` - 76561198000000000@steam: owner`). The file and the other lists live in the app
+folder, laid out like the official server's (`app_folder` in `[admin]`, or `-appdatapath`):
+
+| File | What |
+|---|---|
+| `config/<port>/config_remoteadmin.txt` | Groups, badges, permissions, kick power, members (created with SLRusted's defaults) |
+| `config/<port>/UserIdBans.txt`, `IpBans.txt` | Bans, checked at preauthentication and authentication |
+| `config/<port>/mutes.txt` | Voice and intercom mutes, applied when a player authenticates |
+| `config/<port>/UserIDWhitelist.txt` | Whitelist (`enable_whitelist`) |
+| `config/<port>/UserIDReservedSlots.txt` | Reserved slots |
+| `ServerLogs/<port>/Round <start>.txt` | Server logs (`ServerLogs`), one file per round |
+
+What works: the panel opens for group members and lists the commands, the player list and
+player info requests, the server and wave status, the admin chat, badges (shown, hidden,
+`hidetag`/`showtag`, hidden badges for those allowed to see them), real user ids for admins,
+the command rate limit, and the commands below with the game's texts, permissions and log lines.
+Mutes silence the player's voice. God mode blocks damage, bypass mode opens every door, locker,
+generator and the warhead panel and ignores door locks, noclip is toggled by the player's
+noclip key once permitted.
+
+Remote Admin commands: `ban`, `offlineban` (`oban`), `unban`, `mute`, `unmute`, `imute`,
+`iunmute`, `setgroup`, `permissionsmanagement` (`pm`: `groups`, `users`, `setgroup`, `reload`,
+`group info/grant/revoke/setcolor/settag/enablecover/disablecover`), `forcerole` (`fc`,
+`forceclass`), `give`, `strip`, `heal`, `hp`, `kill`, `god`, `noclip`, `bypass`, `overwatch`,
+`executeas` (`runas`, with the target's permissions masked by the sender's),
+`setspectatable` (`setspectvis`, `hidespectator`, `hidespec`),
+`bring`, `goto`, `disarm` (`da`), `release` (`free`), `giveloadout` (`sendloadout`, `giveinventory`, `grantloadout`), `customkeycard` (`ckeycard`), `setname` (`setnickname`, `setnick`), `name` (`nickname`, `nick`), `custominfo` (`customi`, `cinfo`), `scalechange` (`changescale`), `roundlock`, `lobbylock`, `roundtime`, `forcestart`, `roundrestart`,
+`warhead` (`detonate`, `cancel`, `instant`, `settime`, `lock`, `enable`, `disable`, `status`),
+`SERVER_EVENT`, `decontamination` (`force`, `enable`, `disable`, `status`), `overcharge`
+(`flicker`, `blackout`), `danger`, `forceattachments` (`forceatt`), `intercom-reset`,
+`intercom-timeout`, `icom` (`speak`),
+`intercomtext` (`icomtxt`), `changecolor`, `cassie`,
+`cassie_silent`, `cassieadvanced`, `clearcassie`, `cassiewords`, `maxhp` (`setmaxhealth`), `roomtp`, `ping`,
+`wiki`, `deadmanswitch` (`dms`: `force`, `get`, `set`, `toggle`), `pddebug`, `cleanup`
+(`blood`, `bulletholes`, `corpses`, `items`), `playerinventory` (`pinv`), `forceequip`,
+`removeitem`, `pocketdimension` (`pd`), `broadcast`, `playerbroadcast`, `clearbroadcasts`,
+`open`, `close`, `lock`, `unlock`, `doorslist`, `doortp`, `spawntoy`, `destroytoy`,
+`sssimplementationexample` (`sssexample`),
+`addcandy` (`candy`, `trickortreat`), `dummies` (`spawn`, `destroy`, `follow`, `action`),
+`subscribe` (`sub`), `unsubscribe` (`unsub`), `wave list`, `wave forcepause` (`pauseforce`), `wave debug` (`get`/`gt`/`g`), `wave set` (`st`/`s`), `wave spawn`, `help`, `players`, `perm`, `hidetag`, `showtag`, `globaltag`, `nextround`,
+`restartnextround`, `stopnextround` (with a redirect port), `softrestart`, `quit`, `uptime`,
+`tps`, `buildinfo`, `config reload`, `srvcfg`, `contact`, `echo`, `noop`, `hello`,
+`addexperience` (`addexp`, `add079exp`, `addxp`), `setexperience` (`setexp`, `set079exp`, `setxp`, `exp`). Server
+console only: `seed`, `itemlist`, `rolelist`, `idle`, `args`, `roundrestart`, `givecard`, and
+SLRusted's `tp <player id> <x> <y> <z>` and `decontime <offset seconds>` (the LCZ countdown offset).
+Game console (`.` in the client): `help`, `groups`, `hidetag`, `showtag`, `globaltag`,
+`srvcfg`, `contact`, `overwatch`.
+
+`dummies spawn [nickname]` creates a networked player dummy; use its player ID from Remote
+Admin with `forcerole <id> Scientist`, `dummies follow <id>` or `dummies destroy <id>`.
+`dummies destroy all` removes every dummy. Follow requires an in-game administrator; all four
+subcommands require Facility Management. The Remote Admin action panel and `dummies action`
+support movement, look, jump, item equip/holster/drop, starting or cancelling supported
+usable items, eating or dropping individual SCP-330 candies, and the `DummyKeyEmulator`
+`InspectItem`/`Shoot`/`Zoom`/`Reload`/`WeaponAlt`/`ToggleFlashlight` actions of firearms,
+the Micro-HID, Jailbird, SCP-1509, coins, keycards and the tape player. `Click`, `Hold` and
+`Release` follow the original one-frame state machine, and key commands go through the same
+autosync handlers as client packets. Keys are registered lazily, as in
+`DummyKeyEmulator.GetAction`: a holstered item has no key listeners, so `$9` lists no weapon
+keys until the dummy equips the item and the next key update polls it. A wire test decodes the
+`CurItem` delta sent to an observer after `dummies action ... Equip` and checks the item type
+and dummy serial. Role subroutines also register `Run`/`Sneak`/`Scp079Blackout`/`Scp079Lockdown`
+keys lazily: SCP-049 call and sense, SCP-096 charge and rage cycle, SCP-106 stalk, SCP-173
+tantrum and breakneck speeds, SCP-939 focus sync and amnestic cloud, SCP-1507 vocalize, and
+SCP-079 blackout room, lockdown room and Tesla. These synthesize real `SubroutineMessage`s with
+indices from `roles.json` and pass through the normal server handlers. `players` still prints the
+original header count (dummies included) while listing only real clients. Abilities needing a
+camera, target or ragdoll id and prefab-defined item actions are still not advertised; the panel
+advertises only what the server can execute. Manual testing with the official client is pending;
+see [the dummy audit](docs/dummies-audit.md).
+
+`spawntoy list` lists the available toys. Use `spawntoy <type> [args]` in the Remote Admin
+panel to place one and `destroytoy <netId>` to remove it. Both commands require Facility
+Management. All 15 `AdminToyBase` prefabs spawn with their original asset ids, initial state and
+poses; the server keeps their collision bodies (primitives block players even while invisible,
+capybaras and targets use the extracted prefab colliders, the invisible interactable sits on a
+layer players pass through), handles shooting-target buttons and hit reports, invisible
+interactions and timed searches, waypoint-relative positions, parenting to any networked object
+(`RpcChangeParent`), and speaker playback as Opus `AudioMessage` frames. Toy parameters are
+editable through the server-specific settings examples: `sssimplementationexample`
+(`sssexample`, permission Permissions Management) activates one of the six vanilla examples,
+including the Primitive Spawner and Light Spawner tabs that spawn, edit and destroy toys per
+user. Round restart removes every toy and its body. Regenerate `data/world/identities.json`,
+`data/world/colliders.json` and `data/world/mapgen.json` with the asset extractor, and
+`data/schema/schema.json` with schema-extract (it now also reads the Unity engine enums), for
+the toy prefab settings, colliders, primitive meshes and SCP-079 camera IDs.
+
+Password login: set `override_password` in `config_remoteadmin.txt` (at least 8 characters,
+mixed case, with a digit or symbol, as the game requires; the console says why a password is
+refused) and the panel offers a password field. A correct password gives the
+`override_password_role` group (`owner` by default) until the player leaves; three wrong
+passwords lock the player out until a group grants Remote Admin access. In offline mode this
+is the only way into the panel, and it also sets up the player's encrypted channel
+(`RpcFinishExchange`).
+
+Under LocalAdmin the server talks the TcpConsole protocol (`-console<port>`, `-port<port>`,
+`-heartbeat`, `-appdatapath`), so `LocalAdmin.exe` can start it in place of `SCPSL.exe`.
+
+Administrative additions of the final pass: `elevator` (`lift`/`elev`/`el`/`lt`;
+`list`/`lock`/`unlock`/`send`/`teleport` over the real chambers and floor doors), `setconfig` (`sc`, the five options of
+14.2.9: friendly fire, player-list title, pocket-dimension exit refresh and the three spawn
+protection settings), `reloadconfig`, `remoteconsole` (`rcon`/`sudo`, with the invoked alias in
+the usage line, `RAUtils.FormatArguments` trailing space, and the RA config flag gating `!`;
+Central Server command execution is still unsupported), `redirect`/`ridlist`, `line` (server-side
+debug lines; Unity drawing is absent), `setlevel`/`addexperience`/`setexperience`, `stare`,
+`096state`, `scp3114history`, the game-console `id`/`myid`, hidden `prr`, `buffer`/`bs` and
+`1509` (the server's real SCP-1509 resurrection-status dump), and
+`friendlyfiredetector` (`tk`/`tkd`/`teamkilldetector`/`ffd`, with the Round/Life/Window/Respawn
+detectors, the explosion-after-disconnection report and the kill/kick/ban actions), and
+`visualizecolliders` (`visualisecolliders`/`viscols`, toggling real visible-only primitive toys
+over the current room's extracted box colliders). The `config`
+parent now registers all four 14.2.9 children, and `wave` follows the original flag and value
+parsing. Spawn protection is a real port: `spawn_protect_*` in the game config, the effect
+granted on a role change, and damage cancelled in `deal_damage` (with `prevent_all` and the
+protected shooter rule).
+
+Not yet: SCP role abilities that need a camera, target or ragdoll id for dummies, prefab-defined dummy item actions, the actual
+`Application.OpenURL` call in `config open` (the response and checks are registered), the
+`externallookup fullauth` HTTP coroutine and `ip` (Central Server), `gban-kick` and the seasonal
+`gift`/`tptree`, `stripdown` (reflection over live Unity objects), `audiopooldebug`, Unity-only crosshair/culling
+diagnostics, global badges and bans (the badge token parser and the Central Server audit are in
+`sl-auth` and [docs/central-server-gaps.md](docs/central-server-gaps.md)), and public server-list
+registration (blocked on Northwood's agreement). The separate `version` command is deliberately
+not registered: `version` is an alias of `buildinfo` and resolves there first. Effect, door and
+wave handlers exist but still need a complete compatibility audit. The registration-level
+account of all 151 top-level and 64 nested commands is in
+[the full command matrix](docs/commands-full-parity-matrix.md),
+[the command audit](docs/command-parity-audit.md) and
+[the final 44-row report](docs/commands-parity-final-report.md): 186 implemented, 14 partial,
+15 missing. Of the original 44 problematic rows, 15 are closed and 2 improved to partial. No
+official client was launched; all client-visible effects remain `CLIENT_QA_REQUIRED`.
+
+## Server operations
+
+On Windows the game config defaults to `%APPDATA%/SCP Secret Laboratory/config/<port>/` for
+the account running the server. `-appdatapath`, an explicit `admin.app_folder`, and the game's
+`gamedir_for_configs` hoster policy can select another app folder; `-configpath` selects the
+per-port config directory. The untouched full TOML generated by older versions is treated as
+defaults; an edited file retains its explicit overrides and is never rewritten.
+
+The game's own `config/<port>/config_gameplay.txt` is read under `slrusted.toml` (the TOML
+sections present in the file win; the command line wins over both), with the original getter
+defaults and clamps. Unknown, invalid and not-yet-ported keys are reported, never silently
+accepted. `config_sharing.txt` shares bans, mutes, whitelist, reserved slots and groups
+between ports. Config files are watched and hot-reloaded atomically: live settings (server
+name, slots, tickrate, friendly fire, stamina, waves, idle, warhead, inventory limits, query
+permissions...) apply mid-round without regenerating the map or breaking sessions; bind
+address, port, online mode, data dir and app folder need a restart. `config reload` triggers
+the same path; `config path`/`config value` inspect it (the query password is never shown).
+The principal gameplay values report their effective source and conflicts in the startup/reload
+log and through `config value`; the configured map seed applies to the next map.
+
+The Query server (`enable_query: true` in the game config) runs the encrypted remote console
+on `query_bind_ip1`/`query_bind_ip2`, executes RA and console commands through the same
+dispatcher with the client's `query_permissions`/`query_kick_power`, and stops with the
+server. `query` lists/kicks query clients, `disconnect` drops the calling query client.
+Handshake flags, `subscribe`/`unsubscribe` and disconnects all change one shared subscription
+map, so `unsubscribe` stops a feed enabled at handshake and a dropped client stops receiving
+lines. Console output and live logs use the same bounded query feed queue. Hot reload rebinds
+the map to a restarted Query server. Server texts load `Translations/en`
+(`reloadtranslations` re-reads them); the client
+localizes its own UI, so network payloads are never translated server-side.
+
+See [docs/server-operations.md](docs/server-operations.md) for the full precedence rules,
+supported keys, reload semantics and reliability behaviour.
+
+## Oracle plugin
+
+```sh
+dotnet build -c Release tools/oracle-plugin -p:SlManaged="$SL/SCPSL_Data/Managed"
+# copy tools/oracle-plugin/bin/Release/net48/SLOracle.dll to
+#   %AppData%/SCP Secret Laboratory/LabAPI/plugins/global/
+# optional: SLORACLE_OUT=<dir>, SLORACLE_COLLECT=<N> (restart rounds until N maps are dumped),
+#           SLORACLE_QUIT=1 (shut the server and LocalAdmin down when done)
+```
+
+Set `SLORACLE_HITBOXES=1` to record native hitbox matrices and PhysX reference rays at 60 Hz.
+Run the oracle on an isolated offline copy of the 14.2.9 Dedicated Server. Save the generated
+`hitbox_poses.json` under `data/oracle-hitboxes/` for differential tests. Place a copy under
+`data/world/` to enable sampled locomotion and regenerate `roles.json` with `extract.py ...
+identities` so the server can match the capture to each role's model prefab. Keep both files local.
+On Windows, Unity switches to the executable's directory. For a separate LabAPI plugin tree,
+launch the copied executable from its own installation directory with `gamedir_for_configs: true`
+in `hoster_policy.txt` there.
+
+## Tests
+
+```sh
+cargo test --workspace
+```
+
+The automated testing complex (protocol test bot, scenario runner, protocol replay, decoder
+fuzzing, bounded load and the extended oracle) lives in `tools/sl-bot`, `tools/protocol-replay`,
+`tools/oracle-normalize` and `fuzz`; see [docs/testing-lab.md](docs/testing-lab.md).
+
+Tests that need locally generated data are skipped when it is absent:
+- `mirror-proto` cross-checks every message id and RPC hash against `data/schema/schema.json`;
+- `sl-mapgen` regenerates every map in `data/oracle/` and compares rooms, networked objects inside
+  rooms and room connectors with what the official server produced;
+- `sl-mapgen` checks structure placement (lockers, pedestals, generators, workstations) by rules
+  and by per-map averages against the official server, since the game places them with an
+  unseeded random generator.
+- `sl-mapgen` checks item placement (floor spawnpoints with scenarios, locker and pedestal
+  contents) the same way against `data/oracle-items/` (maps dumped with pickup capture).
+- `sl-mapgen` compares hazards (sinkholes) exactly with `data/oracle-hazards/`, dumped with
+  `sinkhole_spawn_chance: 100` so that every hazard spawnpoint spawns.
+
+- `sl-world` compares the available item templates (type, class, category, tier, pickup prefab,
+  weight) with the official server's `InventoryItemLoader`.
+
+- `litenet` runs against the game's LiteNetLib in both directions (requires the local
+  harness and `SL_MANAGED`; see [local reference vectors](docs/local-reference-vectors.md)),
+  plus loopback tests over a simulated lossy network.
+
+- `sl-auth` checks every preauthentication decision, and verifies signatures and request
+  encoding against locally generated game reference vectors when available. These vectors are
+  ignored and must not be distributed; see [local reference vectors](docs/local-reference-vectors.md).
+
+- `sl-crypto` checks ECDH key agreement and AES-GCM against the game's own code in both
+  directions; `sl-auth` checks player authentication with a stand-in Central Server key.
+  `cargo test -p sl-auth --test auth -- --ignored` downloads the real token key from the Central
+  Server and verifies it with the master key extracted from the game.
+
+- `sl-game` generates the facility for the oracle's seed and compares every networked object of
+  the rooms and connectors (asset id, position, rotation, scale, initial component state) with the
+  official server.
+- `sl-game` detects the HCZ `BreakableDoor` wall panels (`WallableSmallNodeRoomConnector`) against
+  the collision world and compares every `_syncBitmask` with the official server's.
+- `sl-game` checks that seasonal `ClutterSpawner` holder colliders are absent from a normal map.
+- `sl-game` runs two players through a round start (roles, stats) and relays one's movement to
+  the other; room objects' spawn transforms (StaticBaker extraction) match the oracle.
+- `sl-game` opens, closes and gets denied by doors of a generated facility (distance to the
+  interactable collider, animation cooldown, permissions, denial RPCs).
+- `sl-game` gives a guard its loadout on round start and opens a keycard door with it.
+- `sl-game` has a guard shoot a Class-D dead with the FSP-9 of its loadout and reload it.
+- `sl-game` spawns the structures and locker contents of a generated facility, opens an SCP
+  pedestal only with a keycard holding its permissions (unlocking its item), opens a wall medkit
+  empty-handed and spawns what waits for named doors when they open.
+- `sl-game` repeats a generated surface elevator ride in both directions at 24, 60 and 120 Hz.
+  It checks two weapons, medkits dropped in transit, and the HE fuse and effect packet after a
+  wall impact and shaft transfer.
+- `sl-game` drives player motors through Gate A and LCZ elevator rides, animated floor doors,
+  cabin walls and floors, a jump, two passengers, disconnect, repeated trips and a forged waypoint.
+- `sl-game` builds the collision world of a generated facility: floors under the spawnpoints,
+  walls around them, door panels, and SCP-173 finding teleport destinations.
+- `sl-game` puts the distributor's structures and an elevator chamber body in the collision
+  world and finds the surface zone at the exit through the terrain below.
+- `sl-game` drains a sprinting Class-D's stamina, stops it at a wall of a generated facility with
+  a position override, and deals fall damage after an 8 m fall.
+- `slrusted` starts the server binary offline and joins it with a LiteNetLib client (preauth
+  challenge, scene and seed, Ready/AddPlayer, spawns), then starts the round from the console
+  and checks the player's role and its waypoint-relative position.
+- `sl-game` runs authentication through Mirror with a stand-in Central Server key (request,
+  response, encrypted greeting, rejection, timeout); `sl-auth` checks the `AuthenticationResponse`
+  encoding against the game's serializer.
+- `sl-game` builds the host and joining players and compares them byte for byte with the official
+  server's (`data/oracle-spawns/spawns.json`), then runs a join flow through the Mirror server.
+- `sl-proto` builds every networked object template (schema + `identities.json`) and compares the
+  initial serialization of each component with the official server (`data/oracle-spawns/spawns.json`,
+  dumped by the oracle plugin on the first map generation).
+- `mirror-proto` compares its encodings (var ints, strings, arrays, nullables, vectors, batches,
+  Mirror's own messages, SyncVar and `SyncList` state, component safety bytes) byte for byte with the game's Mirror.dll, using optional locally generated reference vectors.
+
+Print the layout for a seed: `cargo run -p sl-mapgen --example layout -- <seed>`.
+
+### Protocol audit and version diff (Python)
+
+```sh
+# coverage table of the current code against the locally extracted data
+python -I tools/protocol-audit/audit.py scan --data data --out data/audit/coverage.json
+python -I tools/protocol-audit/audit.py report --coverage data/audit/coverage.json --markdown docs/protocol-coverage.md
+python -I tools/protocol-audit/audit.py check --coverage data/audit/coverage.json --baseline tools/protocol-audit/baseline.json
+
+# diff two extracted exports (exit 1 = breaking protocol changes)
+python -I tools/version-diff/diff.py data data/exports/new
+
+# whole update pipeline from an installed game build (extract, hash, diff, report)
+python -I tools/version-diff/update.py --game "<SCP SL Dedicated Server dir>"
+python -I tools/version-diff/update.py --self-test   # synthetic fixtures, no game needed
+
+# their test suites
+python -I tools/protocol-audit/tests/test_audit.py
+python -I tools/version-diff/tests/test_diff.py
+python -I tools/version-diff/tests/test_cli.py
+```
+
+Statuses are static-analysis evidence; CLIENT_VERIFIED comes only from the owner-maintained
+`tools/protocol-audit/client_verified.json`. See
+[protocol-audit limitations](docs/protocol-audit-limitations.md) and the
+[version upgrade workflow](docs/version-upgrade-workflow.md).
+
+## Facility event settings
+
+Regenerate `data/world/identities.json` with `extract.py ... identities` after this update:
+Deadman Switch needs its prefab scenario; airlock lockdown needs its duration and cooldown.
+The data remains local and is not included in the repository.
+
+`[warhead]` accepts `dms_enabled` (true) and `dms_activation_time` (240 seconds).
+`[gameplay]` accepts `auto_decon_broadcast_enabled` (false),
+`auto_decon_broadcast_message` and `auto_decon_broadcast_time` (10 seconds).
+The console command `decontime <seconds>` changes the controller's time offset and delays its next
+announcement by one simulation second. Native phase audio is played by the client.
+
+Airlocks react to warhead start/cancel and decontamination completion. Their server lockdown
+API sends the alarm RPC, locks both leaves temporarily and restores their complementary state.
+The stock LCZ airlock has no separate human alarm button, and SCP-079 has no separate airlock
+lockdown ability in 14.2.9; see [the SCP-079 audit](docs/scp079-implementation.md).
+
+
+## Facility object port: current limits
+
+This update adds Intercom state/voice routing, workstation access and attachment requests,
+Tesla detection/timing/RPC/damage handling, room light initialization/blackout APIs, and a
+Coffee interaction API. Workstations and Intercom still need client acceptance tests; the
+intercom mute commands (`mute`, `imute`) are ported.
+Tesla exposes SCP-079/SCP-106 state hooks; those roles' complete ability pipelines are pending.
+Coffee has no active prefab in the current extracted map; its interaction is covered by an
+original test fixture. FacilitySoundtrack and AnnouncementSource mix/play audio on clients;
+their server inputs still require the remaining event integrations.
+
+Doors synchronize damage, repair and `LOCKDOWN_2176`. Windows synchronize breakage and disable
+their collider group. Blasts damage both, and bullets also damage windows.
+Not yet: a locker clip is interpolated linearly between its extracted start and stop poses (not
+Unity's `m_StreamedClip` curves); `m_Size` animation of a `BoxCollider` is not applied (`m_Center`
+is); see [docs/interaction-collider-routing.md](docs/interaction-collider-routing.md).
+Warhead detonation now removes SCP-244a/b pickups and cancels their active searches.
+
+SCP-914 has controls, cycle timing, door and sound events, player transport, and inventory
+and dropped-pickup recipes. The intake checks the pickup's Rapier colliders when available.
+Changing a firearm's type returns its stored rounds separately, while a same-type result keeps
+the serial and ammo and rerolls attachments. Fine and Very Fine recharge the Disruptor. Item
+outputs that exceed inventory capacity spawn near the player at the exit. Armor results use
+an available slot even when the player already carries armor.
+The knob and start button colliders live outside the controller's own NetworkIdentity subtree
+in the room prefab; the identities extractor now collects them from the parent, so activation
+reaches the server and the client plays its Refining sound and chamber door animations.
+Pocket Dimension has state/API groundwork and tests, but SCP-106 attack dispatch, exact exit
+trigger registration, item tracking/return synchronization and native exit selection are still
+pending. SCP termination CASSIE is implemented for Marshmallow Man deaths; other death handlers
+still need their own announcement overrides.
+
+Regenerate both `data/world/identities.json` (`extract.py ... identities`) and
+`data/world/items.json` (`extract.py ... items`) for the new settings/recipes. Generated game
+data stays local. See [STATUS.md](STATUS.md), section 5, for the remaining checklist.

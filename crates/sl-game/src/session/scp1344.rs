@@ -1,0 +1,443 @@
+//! `Scp1344Item` lifecycle and `Scp1344NetworkHandler` status replication.
+
+use std::collections::HashMap;
+
+use mirror_proto::{NetworkReader, NetworkWriter, message_id, pack};
+use sl_net::{ConnectionId, MirrorServer, server::RELIABLE, world::World};
+
+use super::Session;
+use crate::damage::{DamageHandler, translation};
+use crate::effects::Effect;
+use crate::inventory::item;
+use crate::players::Players;
+
+pub const STATUS_MESSAGE: &str = "InventorySystem.Items.Usables.Scp1344.Scp1344StatusMessage";
+
+/// `Scp1344Status` from the game schema.
+mod status {
+    pub const IDLE: u8 = 0;
+    pub const EQUIPPING: u8 = 1;
+    pub const ACTIVATING: u8 = 2;
+    pub const STABBING: u8 = 3;
+    pub const ACTIVE: u8 = 4;
+    pub const DROPPING: u8 = 5;
+    pub const DEACTIVATING: u8 = 6;
+    pub const CANCELING: u8 = 7;
+    pub const INSPECTING: u8 = 8;
+}
+
+/// Timings and blindness levels from `Scp1344Item`.
+const EQUIP_TIME: f64 = 1.3;
+const ACTIVATION_TIME: f64 = 5.0;
+const STAB_TIME: f64 = 0.065;
+const DEACTIVATION_TIME: f64 = 5.1;
+const DEACTIVATION_TRANSITION: f64 = 0.5;
+const DESELECT_TIME: f64 = 0.75;
+const ACTIVATION_TRANSITION: f64 = 1.0;
+const INSPECTION_COOLDOWN: f64 = 4.0;
+const ACTIVATION_BLINDNESS: u8 = 100;
+const LOCKED_BLINDNESS: u8 = 101;
+const MIN_BLINDNESS: u8 = 15;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Using,
+    Equipping,
+    Activating,
+    Stabbing,
+    Worn,
+    Removing,
+    Canceling,
+}
+
+impl Phase {
+    fn status(self) -> u8 {
+        match self {
+            Self::Using => status::IDLE,
+            Self::Equipping => status::EQUIPPING,
+            Self::Activating => status::ACTIVATING,
+            Self::Stabbing => status::STABBING,
+            Self::Worn => status::ACTIVE,
+            Self::Removing => status::DEACTIVATING,
+            Self::Canceling => status::CANCELING,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Visor {
+    serial: u16,
+    phase: Phase,
+    since: f64,
+    /// Active time saved while the removal animation plays.
+    active_for: f64,
+    saved_blindness: u8,
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    active: HashMap<ConnectionId, Visor>,
+    inspections: HashMap<u16, f64>,
+}
+
+fn packet(serial: u16, status: u8) -> Vec<u8> {
+    let mut writer = NetworkWriter::new();
+    writer.write_u16(serial).write_u8(status);
+    pack(message_id(STATUS_MESSAGE), writer.as_bytes())
+}
+
+impl Session {
+    pub fn on_scp1344_status(
+        &mut self,
+        conn: ConnectionId,
+        payload: &[u8],
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let mut reader = NetworkReader::new(payload);
+        let (Ok(serial), Ok(status)) = (reader.read_u16(), reader.read_u8()) else {
+            return false;
+        };
+        if reader.remaining() != 0 || status > status::INSPECTING {
+            return false;
+        }
+        let Some(handle) = players.get(conn) else {
+            return true;
+        };
+        if status == status::IDLE && serial == 0 && self.scp1344_synced.insert(handle.net_id) {
+            for (&owner, visor) in &self.scp1344.active {
+                if visor.phase != Phase::Using && self.visor_held(owner, visor.serial) {
+                    server.send_packed(
+                        conn,
+                        &packet(visor.serial, visor.phase.status()),
+                        RELIABLE,
+                        now,
+                    );
+                }
+            }
+        } else if status == status::INSPECTING
+            && let Some((held, item::SCP1344)) =
+                self.inventories.as_ref().and_then(|inv| inv.current(conn))
+            && (serial == held || serial == 0)
+            && !self.scp1344.active.contains_key(&conn)
+            && self
+                .scp1344
+                .inspections
+                .get(&held)
+                .is_none_or(|&until| now > until)
+        {
+            self.scp1344
+                .inspections
+                .insert(held, now + INSPECTION_COOLDOWN);
+            self.send_to_authenticated(server, &packet(held, status::INSPECTING), now);
+        }
+        true
+    }
+
+    pub(super) fn on_visor_use(
+        &mut self,
+        conn: ConnectionId,
+        payload: &[u8],
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let mut reader = NetworkReader::new(payload);
+        let (Ok(action), Ok(serial)) = (reader.read_u8(), reader.read_u16()) else {
+            return false;
+        };
+        if reader.remaining() != 0 || action > 1 {
+            return false;
+        }
+        if action != 0 || self.is_disarmed(conn) || !self.visor_held(conn, serial) {
+            return true;
+        }
+        let blindness = self.effects.intensity(conn, Effect::Blindness);
+        if let Some(visor) = self.scp1344.active.get_mut(&conn) {
+            if visor.serial == serial && visor.phase == Phase::Removing {
+                visor.phase = Phase::Canceling;
+                visor.since = now;
+                visor.saved_blindness = blindness;
+                self.send_to_authenticated(server, &packet(serial, status::CANCELING), now);
+            }
+        } else if blindness <= ACTIVATION_BLINDNESS
+            && self.effects.intensity(conn, Effect::Scp1344) == 0
+            && self
+                .inventories
+                .as_ref()
+                .and_then(|inv| inv.scp1344_use_time())
+                .is_some_and(|t| t.is_finite() && t >= 0.0)
+        {
+            self.scp1344.active.insert(
+                conn,
+                Visor {
+                    serial,
+                    phase: Phase::Using,
+                    since: now,
+                    active_for: 0.0,
+                    saved_blindness: 0,
+                },
+            );
+            if let Some(inv) = self.inventories.as_mut() {
+                inv.use_lock(serial, Some(false));
+            }
+            self.broadcast_use(serial, true, server, now);
+        }
+        true
+    }
+
+    /// `Scp1344Item.ServerDropItem`: a worn item must pass through the removal animation.
+    pub(super) fn start_visor_drop(
+        &mut self,
+        conn: ConnectionId,
+        serial: u16,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let Some(mut visor) = self
+            .scp1344
+            .active
+            .get(&conn)
+            .copied()
+            .filter(|v| v.serial == serial)
+        else {
+            return false;
+        };
+        match visor.phase {
+            Phase::Removing | Phase::Canceling => return true,
+            Phase::Worn => {}
+            _ => return false,
+        }
+        let Some(inv) = self.inventories.as_mut() else {
+            return true;
+        };
+        inv.block_equip(serial, false);
+        if inv.current(conn) != Some((serial, item::SCP1344))
+            && inv.select_serial(conn, serial, players, world).is_none()
+        {
+            inv.block_equip(serial, true);
+            return true;
+        }
+        inv.use_lock(serial, Some(false));
+        visor.active_for += now - visor.since;
+        visor.phase = Phase::Removing;
+        visor.since = now;
+        visor.saved_blindness = self.effects.intensity(conn, Effect::Blindness);
+        self.scp1344.active.insert(conn, visor);
+        self.send_to_authenticated(server, &packet(serial, status::DROPPING), now);
+        self.send_to_authenticated(server, &packet(serial, status::DEACTIVATING), now);
+        self.visor_blindness(conn, LOCKED_BLINDNESS, players, world);
+        true
+    }
+
+    fn visor_held(&self, conn: ConnectionId, serial: u16) -> bool {
+        self.inventories.as_ref().and_then(|inv| inv.current(conn)) == Some((serial, item::SCP1344))
+    }
+
+    fn visor_blindness(
+        &mut self,
+        conn: ConnectionId,
+        intensity: u8,
+        players: &Players,
+        world: &mut World,
+    ) {
+        if self.effects.intensity(conn, Effect::Blindness) != intensity {
+            self.effects.set_state(
+                conn,
+                Effect::Blindness,
+                intensity,
+                0.0,
+                self.simulation_now,
+                players,
+                world,
+            );
+        }
+    }
+
+    pub(super) fn forget_visor(&mut self, conn: ConnectionId) -> Option<u16> {
+        if let Some(inv) = self.inventories.as_mut() {
+            inv.set_scp1344_wearable(conn, false);
+        }
+        let visor = self.scp1344.active.remove(&conn)?;
+        if let Some(inv) = self.inventories.as_mut() {
+            inv.block_equip(visor.serial, false);
+            inv.use_lock(visor.serial, None);
+        }
+        Some(visor.serial)
+    }
+
+    pub(super) fn reset_visor(&mut self, conn: ConnectionId, server: &mut MirrorServer, now: f64) {
+        if let Some(serial) = self.forget_visor(conn) {
+            self.send_to_authenticated(server, &packet(serial, status::IDLE), now);
+        }
+    }
+
+    pub(super) fn update_visor(
+        &mut self,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        self.scp1344.inspections.retain(|_, until| *until >= now);
+        let active: Vec<_> = self
+            .scp1344
+            .active
+            .iter()
+            .map(|(&conn, &visor)| (conn, visor))
+            .collect();
+        for (conn, mut visor) in active {
+            let held = self.visor_held(conn, visor.serial);
+            let owned = self
+                .inventories
+                .as_ref()
+                .and_then(|inv| inv.item_by_serial(conn, visor.serial))
+                == Some(item::SCP1344);
+            if !owned
+                || (!held
+                    && matches!(
+                        visor.phase,
+                        Phase::Using | Phase::Equipping | Phase::Activating | Phase::Removing
+                    ))
+            {
+                self.reset_visor(conn, server, now);
+                if !owned
+                    && matches!(
+                        visor.phase,
+                        Phase::Worn | Phase::Removing | Phase::Canceling
+                    )
+                {
+                    self.finish_visor_removal(conn, players, world);
+                }
+                continue;
+            }
+            let elapsed = now - visor.since;
+            let next = match visor.phase {
+                Phase::Using => {
+                    if let Some(inv) = self.inventories.as_mut() {
+                        if elapsed < inv.scp1344_use_time().unwrap_or_default() {
+                            continue;
+                        }
+                        inv.use_lock(visor.serial, None);
+                    }
+                    Phase::Equipping
+                }
+                Phase::Equipping if elapsed >= EQUIP_TIME => {
+                    if let Some(inv) = self.inventories.as_mut() {
+                        inv.set_scp1344_wearable(conn, true);
+                    }
+                    Phase::Activating
+                }
+                Phase::Activating if elapsed >= ACTIVATION_TIME => Phase::Stabbing,
+                Phase::Stabbing if elapsed >= STAB_TIME => {
+                    visor.saved_blindness = ACTIVATION_BLINDNESS;
+                    self.activate_visor(conn, visor, players, world);
+                    Phase::Worn
+                }
+                Phase::Worn => {
+                    let active_time = visor.active_for + elapsed;
+                    if active_time >= DESELECT_TIME
+                        && held
+                        && let Some(inv) = self.inventories.as_mut()
+                    {
+                        inv.select_serial(conn, 0, players, world);
+                    }
+                    if active_time >= ACTIVATION_TRANSITION
+                        && self.effects.intensity(conn, Effect::Blindness) > MIN_BLINDNESS
+                    {
+                        let intensity = (100.0 - 20.0 * active_time.powf(0.385))
+                            .clamp(f64::from(MIN_BLINDNESS), 100.0)
+                            as u8;
+                        self.visor_blindness(conn, intensity, players, world);
+                    }
+                    continue;
+                }
+                Phase::Removing if elapsed >= DEACTIVATION_TIME => {
+                    self.reset_visor(conn, server, now);
+                    self.finish_visor_removal(conn, players, world);
+                    let [lo, hi] = visor.serial.to_le_bytes();
+                    self.on_drop(conn, &[lo, hi, 0], players, world, server, now);
+                    continue;
+                }
+                Phase::Removing if elapsed >= DEACTIVATION_TRANSITION => {
+                    self.visor_blindness(conn, visor.saved_blindness, players, world);
+                    continue;
+                }
+                Phase::Canceling if elapsed >= DEACTIVATION_TRANSITION => {
+                    if let Some(inv) = self.inventories.as_mut() {
+                        inv.use_lock(visor.serial, None);
+                        if held {
+                            inv.select_serial(conn, 0, players, world);
+                        }
+                    }
+                    self.activate_visor(conn, visor, players, world);
+                    Phase::Worn
+                }
+                Phase::Canceling => {
+                    self.visor_blindness(conn, ACTIVATION_BLINDNESS, players, world);
+                    continue;
+                }
+                _ => continue,
+            };
+            visor.phase = next;
+            visor.since = now;
+            self.scp1344.active.insert(conn, visor);
+            self.send_to_authenticated(server, &packet(visor.serial, next.status()), now);
+        }
+    }
+
+    fn activate_visor(
+        &mut self,
+        conn: ConnectionId,
+        visor: Visor,
+        players: &Players,
+        world: &mut World,
+    ) {
+        self.effects.enable_until_disabled(
+            conn,
+            Effect::Scp1344,
+            self.simulation_now,
+            players,
+            world,
+        );
+        self.visor_blindness(conn, visor.saved_blindness, players, world);
+        if let Some(inv) = self.inventories.as_mut() {
+            inv.block_equip(visor.serial, true);
+        }
+    }
+
+    fn finish_visor_removal(&mut self, conn: ConnectionId, players: &Players, world: &mut World) {
+        self.visor_blindness(conn, LOCKED_BLINDNESS, players, world);
+        self.effects.disable(conn, Effect::Scp1344, players, world);
+        self.effects.enable_until_disabled(
+            conn,
+            Effect::SeveredEyes,
+            self.simulation_now,
+            players,
+            world,
+        );
+    }
+
+    pub(super) fn severed_eyes_tick(
+        &mut self,
+        conn: ConnectionId,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        if let Some(damage) = players.factory.tick_damage(Effect::SeveredEyes.script()) {
+            self.deal_damage(
+                conn,
+                DamageHandler::universal(damage, translation::SCP1344),
+                None,
+                players,
+                world,
+                server,
+                now,
+            );
+        }
+    }
+}

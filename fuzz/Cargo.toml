@@ -1,0 +1,19 @@
+[package]
+name = "sl-fuzz"
+description = "Property-based decoder fuzzing and offline corpus cases for SLRusted's wire formats."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+litenet = { path = "../crates/litenet" }
+mirror-proto = { path = "../crates/mirror-proto" }
+sl-proto = { path = "../crates/sl-proto" }
+sl-net = { path = "../crates/sl-net" }
+sl-game = { path = "../crates/sl-game" }
+sl-bot = { path = "../tools/sl-bot" }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+proptest = "1"

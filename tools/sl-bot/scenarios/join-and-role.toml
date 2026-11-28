@@ -1,0 +1,51 @@
+# The basic join flow: a private offline server with a fixed seed, one test client,
+# the Facility handshake, a round start and the Class-D role.
+name = "join-and-role"
+seed = 12345
+timeout = 180
+
+[[steps]]
+do = "join"
+bot = 0
+nick = "JoinBot"
+
+[[steps]]
+do = "assert"
+check = "connected"
+
+[[steps]]
+do = "assert"
+check = "seed"
+value = 12345
+
+[[steps]]
+do = "assert"
+check = "objects_min"
+value = 300
+
+[[steps]]
+do = "assert"
+check = "no_undecodable"
+
+[[steps]]
+do = "assert"
+check = "no_duplicate_spawns"
+
+[[steps]]
+do = "console"
+line = "forcestart"
+
+[[steps]]
+do = "wait_role"
+role = "ClassD"
+timeout = 30
+
+[[steps]]
+do = "assert"
+check = "health"
+op = "gt"
+value = 0
+
+[[steps]]
+do = "assert"
+check = "no_undecodable"

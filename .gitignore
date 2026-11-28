@@ -1,0 +1,22 @@
+/target/
+# Data generated locally from the user's own copy of the game. Never commit:
+# decompiled code and extracted assets are Northwood's property (see PLAN.md §2).
+/data/
+# Local reference vectors generated using the game's assemblies; never distribute them.
+/crates/mirror-proto/tests/fixtures/mirror_vectors.json
+/crates/sl-auth/tests/fixtures/game_auth_vectors.json
+# Archives of it (data.zip...).
+/*.zip
+/*.7z
+*.decompiled/
+tools/**/bin/
+tools/**/obj/
+tools/**/.venv/
+__pycache__/
+# The server's local configuration (created on first start).
+/slrusted.toml
+# Its Remote Admin files and server logs (app_folder), in any checkout.
+AppData/
+
+# Local release archives (tools/release/package.py).
+/dist/

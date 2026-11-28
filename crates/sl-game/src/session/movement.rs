@@ -1,0 +1,992 @@
+//! The server's copy of every first person player's movement (`FirstPersonMovementModule`
+//! updated on the server): stamina and the synced movement state, the position the server
+//! accepts from the client, grounding and fall damage.
+
+use mirror_proto::{NetworkWriter, message_id, pack};
+use sl_net::server::RELIABLE;
+use sl_net::world::{HOST_CONNECTION, World};
+use sl_net::{ConnectionId, MirrorServer};
+use sl_physics::Filter;
+
+use super::Session;
+use crate::damage::{DamageHandler, Outcome, translation};
+use crate::effects::Effect as Status;
+use crate::geometry::Vec3;
+use crate::motor::{
+    Capsule, Crouch, DEFAULT_GRAVITY, Follow, OVERRIDE_COOLDOWN, Stamina, StaminaSettings,
+    Vertical, follow, role_speed, state as movement, sweep,
+};
+use crate::players::Players;
+use crate::roles::is_human;
+use crate::stats::{StatValues, SyncMode};
+use crate::waypoints::RelativePosition;
+
+pub(super) const FALL_DAMAGE_MESSAGE: &str =
+    "PlayerRoles.FirstPersonControl.NetworkMessages.FpcFallDamageMessage";
+/// `StaminaStat`'s index among the synced stats.
+const STAMINA_SYNC_ID: u8 = 2;
+
+/// `SLRUSTED_MOTOR_TRACE=1`: log the movement module's decisions (off by default). Only state
+/// changes, rejections and sweep contacts are logged, never every quiet frame.
+fn motor_trace() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var("SLRUSTED_MOTOR_TRACE").as_deref() == Ok("1"))
+}
+
+/// What the server keeps of a player's movement module besides its synced `FpcState`.
+#[derive(Clone, Debug)]
+pub(crate) struct Motor {
+    /// `CurrentMovementState`: what the client asked for.
+    requested: u8,
+    /// `FpcMotor.ReceivedPosition`.
+    received: Option<RelativePosition>,
+    stamina: Stamina,
+    /// `FpcStateProcessor.CrouchPercent`.
+    crouch: Crouch,
+    /// The stamina last sent (`SyncedStatBase._lastSent`).
+    sent_stamina: u8,
+    vertical: Vertical,
+    /// `_fallDamageImmunity` was started at this time.
+    immunity_since: f64,
+    /// `_lastOverrideTime`.
+    last_override: f64,
+    /// SCP-173: when it was last not observed (`Scp173MovementModule._lookStopwatch`).
+    free_at: f64,
+    /// `FpcMotor._lastOverrideGracePeriod` for the movement lock (resurrection).
+    lock_grace_at: f64,
+}
+
+impl Motor {
+    pub(super) fn new(role: i8, settings: &StaminaSettings, now: f64) -> Self {
+        // Scp3114MovementModule builds its FpcStateProcessor with DefaultUseRate even though
+        // it is an SCP: the skeleton drains stamina.
+        let uses_stamina = is_human(role) || role == crate::roles::role::SCP_3114;
+        let stamina = Stamina::new(uses_stamina, settings, now);
+        Self {
+            requested: movement::WALKING,
+            received: None,
+            sent_stamina: stamina.synced(),
+            stamina,
+            crouch: Crouch::default(),
+            vertical: Vertical::default(),
+            immunity_since: now,
+            last_override: f64::NEG_INFINITY,
+            free_at: now,
+            lock_grace_at: f64::NEG_INFINITY,
+        }
+    }
+
+    /// The server moved the player: what the client sent before no longer applies.
+    pub(super) fn on_server_moved(&mut self) {
+        self.received = None;
+        self.vertical.reset();
+    }
+
+    /// A config reload changed the stamina settings.
+    pub(super) fn reload_stamina(&mut self, human: bool, settings: &StaminaSettings) {
+        self.stamina.reload_settings(human, settings);
+    }
+
+    /// `FpcMotor.ReceivedPosition`: what the client last claimed (for `MovementDetected`).
+    pub(crate) fn received(&self) -> Option<RelativePosition> {
+        self.received
+    }
+
+    /// `PlayerFollower` and dummy motor actions assign `FpcMotor.ReceivedPosition` directly.
+    pub(super) fn set_dummy_received(&mut self, position: RelativePosition) {
+        self.received = Some(position);
+    }
+
+    /// `FpcJumpController.ForceJump` for a server-controlled dummy.
+    pub(super) fn force_dummy_jump(&mut self, speed: f32) {
+        self.vertical.grounded = false;
+        self.vertical.velocity = speed;
+        self.vertical.wants_jump = false;
+    }
+
+    /// `CharacterController.isGrounded` after a spawn teleport: a spawn point rests on the floor,
+    /// sometimes a few millimetres *inside* it (Unity tolerates that penetration and reports
+    /// grounded). Starting `grounded = false` makes the first frame free-fall with
+    /// `0.5 * g * dt^2`; a role set mid-frame yields a dt near a second, i.e. 9.8 m of fall
+    /// straight through the floor. `FpcStandardRoleBase.ReadSpawnData` leaves the motor
+    /// grounded, so probe instead of guessing.
+    pub(super) fn probe_ground(&mut self, grounded: bool) {
+        if grounded {
+            self.vertical.grounded = true;
+            self.vertical.velocity = 0.0;
+            self.vertical.wants_jump = false;
+        }
+    }
+
+    /// `FpcSyncData.TryApply` and `FpcFromClientMessage.ProcessMessage`: the requested state,
+    /// the position and a jump request from `FpcFromClientMessage`.
+    pub(super) fn receive(&mut self, state: u8, position: Option<RelativePosition>, jump: bool) {
+        self.requested = state;
+        if position.is_some() {
+            self.received = position;
+        }
+        if jump {
+            self.vertical.wants_jump = true;
+        }
+    }
+
+    /// Adrenaline and the like set the stamina directly.
+    pub(super) fn set_stamina(&mut self, value: f32) {
+        self.stamina.value = value.clamp(0.0, 1.0);
+    }
+
+    pub(super) fn add_stamina(&mut self, amount: f32) {
+        self.set_stamina(self.stamina.value + amount);
+    }
+
+    /// `StaminaStat.CurValue`, for effects that read stamina directly (`SlowMetabolism.OnTick`).
+    pub(super) fn stamina(&self) -> f32 {
+        self.stamina.value
+    }
+}
+
+impl Session {
+    /// `FpcStateProcessor.UpdateMovementState` lowers the camera by both the change in
+    /// the capsule's half-height and the shift of its center toward the ground. The camera
+    /// pivot is a child of the hub, so the hub's scale multiplies its height.
+    pub(super) fn camera_height(&self, conn: ConnectionId, role: i8) -> f32 {
+        self.spawnpoints.stats(role as i32).map_or(0.628, |stats| {
+            let standing = stats.camera_height();
+            let height = self.motors.get(&conn).map_or(standing, |motor| {
+                let (_, offset) = motor
+                    .crouch
+                    .capsule(stats.height, stats.height * stats.crouch_height_ratio);
+                standing - 2.0 * offset
+            });
+            height * self.scale(conn)[1]
+        })
+    }
+
+    /// `FpcScaleController.Scale`: the player's scale, `Vector3.one` unless changed.
+    pub fn scale(&self, conn: ConnectionId) -> Vec3 {
+        self.scales.get(&conn).copied().unwrap_or([1.0; 3])
+    }
+
+    /// `FpcScaleController.Scale` setter: remember the value and send
+    /// `SyncedScaleMessages.ScaleMessage` to every ready client.
+    pub fn set_scale(
+        &mut self,
+        conn: ConnectionId,
+        scale: Vec3,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        self.scales.insert(conn, scale);
+        for receiver in players.connections() {
+            if server.is_ready(receiver) {
+                self.send_scale(receiver, conn, scale, players, server, now);
+            }
+        }
+    }
+
+    /// `FpcScaleController.OnPlayerAdded`: every FPC player's scale, for a new client.
+    pub(crate) fn send_scales(
+        &self,
+        conn: ConnectionId,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let mut entries: Vec<(ConnectionId, Vec3)> =
+            self.scales.iter().map(|(&c, &s)| (c, s)).collect();
+        entries.sort_by_key(|(c, _)| *c);
+        for (target, scale) in entries {
+            // The C# sends only the scales of players with an IFpcRole right now.
+            if self
+                .roles
+                .get(&target)
+                .is_some_and(|r| crate::roles::is_fpc(r.role))
+            {
+                self.send_scale(conn, target, scale, players, server, now);
+            }
+        }
+    }
+
+    /// `SyncedScaleMessages.ScaleMessage`: the target's recyclable player id, then the scale.
+    fn send_scale(
+        &self,
+        receiver: ConnectionId,
+        target: ConnectionId,
+        scale: Vec3,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let Some(handle) = players.get(target) else {
+            return;
+        };
+        let mut w = NetworkWriter::new();
+        crate::fpc::write_player_id(&mut w, handle.player_id);
+        w.write_f32(scale[0]);
+        w.write_f32(scale[1]);
+        w.write_f32(scale[2]);
+        server.send_packed(receiver, &pack(self.scale_id, w.as_bytes()), RELIABLE, now);
+    }
+
+    /// `FpcGravityController.GetGravity`: the player's gravity, `DefaultGravity` unless changed.
+    pub fn gravity(&self, conn: ConnectionId) -> Vec3 {
+        self.gravities
+            .get(&conn)
+            .copied()
+            .unwrap_or(DEFAULT_GRAVITY)
+    }
+
+    /// `FpcGravityController.ServerSetGravity`: remember the value and send
+    /// `SyncedGravityMessages.GravityMessage` to every ready client (the client needs the
+    /// gravity of every player to predict them).
+    pub fn set_gravity(
+        &mut self,
+        conn: ConnectionId,
+        gravity: Vec3,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        self.gravities.insert(conn, gravity);
+        for receiver in players.connections() {
+            self.send_gravity(receiver, conn, gravity, players, server, now);
+        }
+    }
+
+    /// `FpcGravityController.OnPlayerAdded`: the values changed before this client joined.
+    pub(crate) fn send_gravities(
+        &self,
+        conn: ConnectionId,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let mut entries: Vec<(ConnectionId, Vec3)> =
+            self.gravities.iter().map(|(&c, &g)| (c, g)).collect();
+        entries.sort_by_key(|(c, _)| *c);
+        for (target, gravity) in entries {
+            self.send_gravity(conn, target, gravity, players, server, now);
+        }
+    }
+
+    /// `SyncedGravityMessages.GravityMessage`: the target's recyclable player id, then the
+    /// gravity vector.
+    fn send_gravity(
+        &self,
+        receiver: ConnectionId,
+        target: ConnectionId,
+        gravity: Vec3,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let Some(handle) = players.get(target) else {
+            return;
+        };
+        let mut w = NetworkWriter::new();
+        crate::fpc::write_player_id(&mut w, handle.player_id);
+        w.write_f32(gravity[0]);
+        w.write_f32(gravity[1]);
+        w.write_f32(gravity[2]);
+        server.send_packed(
+            receiver,
+            &pack(self.gravity_id, w.as_bytes()),
+            RELIABLE,
+            now,
+        );
+    }
+
+    /// `FirstPersonMovementModule.UpdateMovement` on the server for every player, once per
+    /// update before positions are distributed.
+    pub(super) fn update_movement(
+        &mut self,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        dt: f32,
+        now: f64,
+    ) {
+        let mut conns: Vec<ConnectionId> = self.motors.keys().copied().collect();
+        conns.sort_unstable();
+        for conn in conns {
+            self.update_motor(conn, players, world, server, dt, now);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_motor(
+        &mut self,
+        conn: ConnectionId,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        dt: f32,
+        now: f64,
+    ) {
+        let Some(role) = self.roles.get(&conn).map(|r| r.role) else {
+            return;
+        };
+        let Some(stats) = self.spawnpoints.stats(role as i32) else {
+            return;
+        };
+        // FpcScaleController: the hub's localScale scales the CharacterController's world
+        // radius and height (Unity applies lossyScale to both).
+        let scale = self.scale(conn);
+        let radius = stats.radius * scale[0].max(scale[2]);
+        let height = stats.height * scale[1];
+        let active_time = now - self.role_started_at.get(&conn).copied().unwrap_or(now);
+        let scp1853_immune =
+            crate::scp1853::heavy_item_immune(self.effects.intensity(conn, Status::Scp1853));
+        // `Inventory.RefreshModifiers`: body armor and the equipped item. `BodyArmor`'s
+        // modifiers are inactive while `IHeavyItemPenaltyImmunity.IsImmune` holds (SCP-1853).
+        let (armor_use, armor_speed) = if scp1853_immune {
+            (1.0, 1.0)
+        } else {
+            self.inventories
+                .as_ref()
+                .and_then(|i| i.armor_mobility(conn))
+                .map_or((1.0, 1.0), |a| a.multipliers(self.team_of(conn) as u8))
+        };
+        let cam_forward = self
+            .roles
+            .get(&conn)
+            .map_or([0.0, 0.0, 1.0], |r| self.camera(conn, r).forward());
+        let item_mobility = self
+            .inventories
+            .as_ref()
+            .map_or_else(Default::default, |i| i.equipped_mobility(conn, cam_forward));
+        let inv_stamina_mod = armor_use * item_mobility.stamina_usage_multiplier;
+        let inv_speed_mult = armor_speed * item_mobility.movement_speed_multiplier;
+        let inv_speed_limit = item_mobility.movement_speed_limit;
+        let inv_sprint_mult = item_mobility.sprint_speed_multiplier;
+        // Inventory.UpdateMovementModifiers runs for every IInventoryRole (humans and SCP-3114).
+        if (is_human(role) || role == crate::roles::role::SCP_3114)
+            && let Some(handle) = players.get(conn)
+            && let Some(object) = world.get_mut(handle.net_id)
+        {
+            let _ = players.factory.set(
+                object,
+                "InventorySystem.Inventory",
+                "_syncStaminaModifier",
+                serde_json::json!(inv_stamina_mod),
+            );
+            let _ = players.factory.set(
+                object,
+                "InventorySystem.Inventory",
+                "_syncMovementMultiplier",
+                serde_json::json!(inv_speed_mult),
+            );
+            let _ = players.factory.set(
+                object,
+                "InventorySystem.Inventory",
+                "_syncMovementLimiter",
+                serde_json::json!(inv_speed_limit),
+            );
+            let _ = players.factory.set(
+                object,
+                "InventorySystem.Inventory",
+                "_syncSprintMultiplier",
+                serde_json::json!(inv_sprint_mult),
+            );
+        }
+        let mut status_mobility = self.effects.mobility(
+            conn,
+            self.simulation_now,
+            players.factory.disabled_speed_multiplier,
+        );
+        // `Exhausted.StaminaRegenMultiplier`: zero at 0.5 stamina or above, else 0.5.
+        if self
+            .effects
+            .active(conn, Status::Exhausted, self.simulation_now)
+        {
+            let stamina = self.motors.get(&conn).map_or(1.0, |m| m.stamina());
+            status_mobility.stamina_regen_multiplier *= if stamina < 0.5 { 0.5 } else { 0.0 };
+        }
+        // `FpcJumpController.Jump` multiplies every `IJumpModifierEffect` (`Lightweight` and
+        // `HeavyFooted` on 14.2.9).
+        let effect_jump = self.effects.jump_multiplier(conn, self.simulation_now);
+        let cold_speed = self.cold_movement_modifier(conn);
+        let cola_speed = self.cola_speed_multiplier(conn, players);
+        let scp173 = self
+            .scp173
+            .get(&conn)
+            .map(|s| (s.is_observed(), s.breakneck_active()));
+        // Scp3114MovementModule: the disguised speeds are the stolen human role's, and the
+        // skeleton drains stamina (at 1.8x) like a human.
+        let scp3114_speeds = self.scp3114_speeds(conn);
+        let scp3114_stamina = self.scp3114_stamina_multiplier(conn);
+        let scp1507_boost = self.scp1507_speed_boost(conn);
+        // FpcMotor movement locks: the strangle attacker and its victim cannot move.
+        let strangle_locked = self.scp3114_state(conn).is_some_and(|s| s.target.is_some())
+            || self.scp3114_strangle_victim(conn);
+        // `Scp049MovementModule`: the sprint speed while a sense target is held.
+        let scp049_sense = self.scp049.get(&conn).is_some_and(|s| s.sense_active());
+        // `ZombieMovementModule`: the bloodlust-adjusted speed.
+        let zombie_speed = self.scp0492.get(&conn).map(|s| s.speed());
+        // `Scp096MovementModule`: the rage/charge speed.
+        let scp096_speed = self.scp096.get(&conn).map(|s| s.speed());
+        let scp096_locked = self.scp096.get(&conn).is_some_and(|s| s.movement_locked());
+        // `Scp106MovementModule`: the stalk/slowdown/boost speed.
+        let scp106_speed = self.scp106.get(&conn).map(|s| s.speed());
+        let scp106_locked = self
+            .scp106
+            .get(&conn)
+            .is_some_and(|s| s.during_animation(now));
+        // `Scp939Motor`: the focus/lunge/cloud speed multiplier (applied to the role speed).
+        let scp939_speed = self
+            .scp939_params
+            .as_ref()
+            .and_then(|p| self.scp939.get(&conn).map(|s| (p, s)));
+        // `RagdollAbilityBase.LockMovement`: resurrecting locks SCP-049 in place, consuming
+        // locks SCP-049-2 (`FpcMotor.DesiredMove`'s movementLocked branch).
+        let movement_locked = self
+            .scp049
+            .get(&conn)
+            .is_some_and(|s| s.resurrect_in_progress())
+            || self
+                .scp0492
+                .get(&conn)
+                .is_some_and(|s| s.consume_in_progress())
+            || scp096_locked
+            || scp106_locked
+            || strangle_locked;
+        let lock_grace = if movement_locked {
+            match self.motors.get_mut(&conn) {
+                Some(motor) => {
+                    // The grace period only starts once (FpcMotor sets _lastOverrideGracePeriod
+                    // when it is more than a second behind, which holds for its initial zero).
+                    if motor.lock_grace_at == f64::NEG_INFINITY {
+                        motor.lock_grace_at = now;
+                    }
+                    now > motor.lock_grace_at + 0.1
+                }
+                None => false,
+            }
+        } else {
+            if let Some(motor) = self.motors.get_mut(&conn) {
+                motor.lock_grace_at = f64::NEG_INFINITY;
+            }
+            false
+        };
+        let player_mask = self.physics.as_ref().and_then(|p| {
+            p.layers
+                .index("Player")
+                .map(|layer| p.layers.colliding_with(layer))
+        });
+        let noclip = self.has_admin_flag(conn, super::admin::admin_flag::NOCLIP);
+        // `FpcMotor.Position` (`MainModule.Position`) is the server's own continuous pose; the
+        // synced `FpcState.position` is a 1/256 m fixed-point copy for the wire. Reading the wire
+        // copy back every frame quantizes the server's pose a few millimetres at a time, and a
+        // capsule that creeps into a panel starts *inside* it, where a sphere cast ignores the
+        // overlap: the player then slides through a closed door. Physics stays on the continuous
+        // pose.
+        let continuous_position = self
+            .roles
+            .get(&conn)
+            .map(|r| r.position)
+            .filter(|p| p.iter().all(|v| v.is_finite()));
+        // `FpcStateProcessor.GetMaxHeight`: how tall the capsule can be before it hits a
+        // ceiling. Only needed while crouching or standing up.
+        let crouch_probe = self.motors.get(&conn).and_then(|motor| {
+            let requested = stats.speeds.validate(motor.requested);
+            let needed = motor.crouch.percent > 0.0 || requested == movement::CROUCHING;
+            let physics = self.physics.as_ref()?;
+            let mask = player_mask?;
+            if !needed {
+                return None;
+            }
+            let position = continuous_position.or_else(|| {
+                self.fpc
+                    .get(&conn)
+                    .map(|f| self.waypoints.world(&f.position))
+            })?;
+            let origin = [
+                position[0],
+                position[1] - (height / 2.0 - radius),
+                position[2],
+            ];
+            let solid = Filter::solid(mask);
+            Some(
+                physics
+                    .sphere_cast(origin, radius, [0.0, 1.0, 0.0], height, solid)
+                    .map_or(height, |h| h.distance + radius),
+            )
+        });
+        let gravity = self.gravity(conn);
+        // `SLRUSTED_MOTOR_TRACE`: the sweep contact that stopped the move, when there was one.
+        let trace = motor_trace();
+        let trace_yaw = if trace {
+            self.roles
+                .get(&conn)
+                .map(|r| self.camera(conn, r).yaw)
+                .unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        // `IMovementInputOverride` (the Jailbird charge): computed before the motor borrows.
+        let jailbird_override = self.jailbird_movement_override(conn);
+        let jailbird_forward = self
+            .roles
+            .get(&conn)
+            .map_or([0.0, 0.0, 1.0], |r| self.camera(conn, r).body_forward());
+        let (Some(motor), Some(fpc)) = (self.motors.get_mut(&conn), self.fpc.get_mut(&conn)) else {
+            return;
+        };
+        let requested = stats.speeds.validate(motor.requested);
+        let stamina_sprinting_disabled = item_mobility.sprinting_disabled
+            || status_mobility.sprinting_disabled
+            || strangle_locked;
+        fpc.movement_state = motor.stamina.update_with_regen(
+            requested,
+            dt,
+            active_time,
+            inv_stamina_mod * status_mobility.stamina_usage_multiplier * scp3114_stamina,
+            status_mobility.stamina_regen_multiplier,
+            stamina_sprinting_disabled,
+            now,
+        );
+        let stamina = motor.stamina.synced();
+        let stamina_changed = stamina != motor.sent_stamina;
+        motor.sent_stamina = stamina;
+        // FpcStateProcessor.UpdateMovementState: lower or raise the capsule before moving.
+        // The crouch lerp runs in local (unscaled) units; the world capsule scales after.
+        let crouch_height = stats.height * stats.crouch_height_ratio;
+        motor.crouch.update(
+            requested == movement::CROUCHING,
+            stats.speeds.crouch,
+            stats.height,
+            crouch_height,
+            dt,
+            || crouch_probe.map_or(stats.height, |h| h / scale[1]),
+        );
+        let (capsule_height, capsule_center) = motor.crouch.capsule(stats.height, crouch_height);
+        let capsule_height = capsule_height * scale[1];
+        let capsule_center = capsule_center * scale[1];
+
+        if scp173.is_some_and(|(observed, _)| !observed) {
+            motor.free_at = now;
+        }
+        // `VelocityForState` applies the sprint modifier before blending into crouch speed.
+        let mut speeds = scp3114_speeds.unwrap_or(stats.speeds);
+        // Scp1507MovementModule: the swarm boost raises walk/sprint/crouch together.
+        if scp1507_boost > 0.0 {
+            speeds.walk += scp1507_boost;
+            speeds.sprint += scp1507_boost;
+            speeds.crouch += scp1507_boost;
+        }
+        speeds.sprint *= inv_sprint_mult;
+        let (role_speed, jump_speed) = role_speed(
+            role,
+            &speeds,
+            fpc.movement_state,
+            scp173.map(|(observed, breakneck)| (observed, breakneck, now - motor.free_at)),
+            motor.crouch.percent,
+        );
+        // Scp1507MovementModule sets one speed for every state.
+        let role_speed = if crate::roles::is_flamingo(role) {
+            speeds.walk
+        } else if role == crate::roles::role::SCP_049 && scp049_sense {
+            speeds.sprint
+        } else if role == crate::roles::role::SCP_049_2 {
+            zombie_speed.unwrap_or(role_speed)
+        } else if role == crate::roles::role::SCP_096 {
+            scp096_speed.unwrap_or(role_speed)
+        } else if role == crate::roles::role::SCP_106 {
+            scp106_speed.unwrap_or(role_speed)
+        } else if role == crate::roles::role::SCP_939 {
+            scp939_speed.map_or(role_speed, |(p, s)| s.speed(p, role_speed, now))
+        } else {
+            role_speed
+        };
+        let role_speed = role_speed
+            * inv_speed_mult
+            * status_mobility.movement_speed_multiplier
+            * cold_speed
+            * cola_speed;
+        let max_horiz_speed = if lock_grace || strangle_locked {
+            0.0
+        } else {
+            role_speed.min(inv_speed_limit.min(status_mobility.movement_speed_limit))
+        };
+        let jump_speed = jump_speed * effect_jump;
+        let mut contact: Option<(Vec3, u32, usize, String)> = None;
+        let start = continuous_position.unwrap_or_else(|| self.waypoints.world(&fpc.position));
+        let mut position = start;
+        let mut rejected = false;
+        let mut landing = None;
+        if noclip {
+            // `FpcNoclip.UpdateNoclip`: the server's copy lerps straight to the received
+            // position, with no collision and no gravity.
+            if let Some(received) = motor.received {
+                let target = self.waypoints.world(&received);
+                let delta = [
+                    target[0] - position[0],
+                    target[1] - position[1],
+                    target[2] - position[2],
+                ];
+                let t = if delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2] > 25.0 {
+                    1.0
+                } else {
+                    (16.0 * dt).min(1.0)
+                };
+                position = [
+                    position[0] + delta[0] * t,
+                    position[1] + delta[1] * t,
+                    position[2] + delta[2] * t,
+                ];
+            }
+            fpc.grounded = false;
+            // Motor.ResetFallDamageCooldown runs every frame while noclip is on.
+            motor.immunity_since = now;
+        } else if let (Some(physics), Some(mask)) = (&self.physics, player_mask) {
+            let solid = Filter::solid(mask);
+            let capsule = Capsule {
+                radius,
+                height: capsule_height,
+                step_offset: stats.step_offset,
+                skin_width: stats.skin_width,
+            };
+            let mut rise = 0.0;
+            if lock_grace {
+                // `FpcMotor.DesiredMove` while movement-locked: no horizontal movement, and a
+                // client that drifted 0.1 m away is overridden back (no override cooldown).
+                if let Some(received) = motor.received {
+                    let target = self.waypoints.world(&received);
+                    if crate::geometry::length(crate::geometry::sub(target, position)) >= 0.1 {
+                        rejected = true;
+                    }
+                }
+            } else if let Some(received) = motor.received {
+                let mut target = self.waypoints.world(&received);
+                // `IMovementInputOverride` (the Jailbird charge): the horizontal input is
+                // replaced by the owner's forward, so the server simulates the charge dash
+                // instead of trusting the client's claimed position.
+                if jailbird_override {
+                    let reach = max_horiz_speed * dt;
+                    target = [
+                        position[0] + jailbird_forward[0] * reach,
+                        target[1],
+                        position[2] + jailbird_forward[2] * reach,
+                    ];
+                }
+                rise = target[1] - position[1];
+                let limit = jump_speed.max(motor.vertical.speed_for(rise));
+                let step = capsule.step_offset(rise, jump_speed);
+                let result = follow(position, target, max_horiz_speed, limit, dt, |from, to| {
+                    sweep(
+                        from,
+                        to,
+                        &capsule,
+                        step,
+                        stats.slope_limit,
+                        |o, dir, max| {
+                            let hit = physics.sphere_cast(o, capsule.radius, dir, max, solid);
+                            if trace && let Some(h) = &hit {
+                                let path = physics
+                                    .instance(h.instance)
+                                    .map(|i| i.path.clone())
+                                    .unwrap_or_default();
+                                contact = Some((h.normal, h.group, h.instance, path));
+                            }
+                            hit.map(|h| (h.distance, h.normal))
+                        },
+                    )
+                });
+                match result {
+                    Follow::Moved(p) => position = p,
+                    Follow::Rejected => {
+                        if trace {
+                            let dx = target[0] - position[0];
+                            let dz = target[2] - position[2];
+                            eprintln!(
+                                "motor trace conn={conn} now={now:.3} reject client={target:?} server={position:?} \
+                                 horiz={:.3} rise={rise:.3} speed_limit={max_horiz_speed:.3} \
+                                 vertical_limit={limit:.3} waypoint={}",
+                                (dx * dx + dz * dz).sqrt(),
+                                received.waypoint
+                            );
+                        }
+                        if now - motor.last_override >= OVERRIDE_COOLDOWN {
+                            motor.last_override = now;
+                            rejected = true;
+                        }
+                    }
+                }
+            }
+            // FpcMotor.UpdatePosition: gravity, jumps and the ground. The capsule's center
+            // drops below the transform as the character crouches.
+            let mut body = position;
+            body[1] -= capsule_center;
+            let step = motor.vertical.step(
+                body,
+                &capsule,
+                capsule.step_offset(rise, jump_speed),
+                jump_speed,
+                gravity,
+                dt,
+                |origin, dir, max| {
+                    physics
+                        .sphere_cast(origin, capsule.radius, [0.0, dir, 0.0], max, solid)
+                        .map(|h| h.distance)
+                },
+            );
+            position[1] = step.y + capsule_center;
+            fpc.grounded = motor.vertical.grounded;
+            landing = step
+                .landed
+                .zip(stats.fall_damage)
+                .and_then(|(speed, fall)| fall.on_landing(speed, now - motor.immunity_since));
+        } else if lock_grace {
+            // `FpcMotor.DesiredMove` while movement-locked: the server's position holds and a
+            // client that drifted 0.1 m away is overridden back to it.
+            if let Some(received) = motor.received {
+                let target = self.waypoints.world(&received);
+                if crate::geometry::length(crate::geometry::sub(target, position)) >= 0.1 {
+                    rejected = true;
+                }
+            }
+        } else {
+            // Without a collision world the client's position is taken as is.
+            if let Some(received) = motor.received {
+                position = self.waypoints.world(&received);
+            }
+        }
+        // Capture what the trace needs before the mutable borrows end.
+        let client_world = motor.received.map(|r| self.waypoints.world(&r));
+        let grounded = fpc.grounded;
+        let moved = position != start;
+        if moved {
+            fpc.position = match motor.received {
+                Some(r) if self.waypoints.world(&r) == position => r,
+                _ => self.waypoints.relative(position),
+            };
+        }
+        let relative = fpc.position;
+
+        if moved {
+            if let Some(r) = self.roles.get_mut(&conn) {
+                r.position = position;
+            }
+            self.record_position(conn, position, now);
+        }
+        if rejected {
+            if trace {
+                eprintln!(
+                    "motor trace conn={conn} now={now:.3} override at {relative:?} yaw={trace_yaw:.2}"
+                );
+            }
+            self.send_position_override(conn, relative, server, now);
+        }
+        // Log only when something changed: a new sweep contact, or the divergence crossing a
+        // 0.25 m bucket. Near-identical frames stay silent (no per-tick spam).
+        if trace && (contact.is_some() || moved) {
+            let divergence = client_world.map(|target| {
+                let d = [
+                    position[0] - target[0],
+                    position[1] - target[1],
+                    position[2] - target[2],
+                ];
+                (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+            });
+            let contact_instance = contact.as_ref().map(|(_, _, instance, _)| *instance);
+            let bucket = divergence.map_or(0, |d| (d / 0.25) as u32);
+            let signature = (contact_instance, bucket);
+            let last = self.motor_trace_last.get(&conn).copied();
+            let significant = contact.is_some() || divergence.is_some_and(|d| d > 0.05);
+            if significant && last != Some(signature) {
+                self.motor_trace_last.insert(conn, signature);
+                eprintln!(
+                    "motor trace conn={conn} now={now:.3} server={position:?} client={client_world:?} \
+                     divergence={divergence:?} grounded={grounded} contact={contact:?}"
+                );
+            }
+        }
+        if stamina_changed && let Some(target) = players.get(conn) {
+            let stat = StatValues {
+                sync_id: STAMINA_SYNC_ID,
+                mode: SyncMode::PrivateAndSpectators,
+                current: vec![stamina],
+                max: Vec::new(),
+            };
+            self.send_current_stat(conn, target.net_id, &stat, server, now);
+        }
+        if let Some(damage) = landing {
+            self.fall_damage(conn, damage, role, relative, players, world, server, now);
+        }
+    }
+
+    /// `FpcMotor.ServerProcessFall`: the damage, then `FpcFallDamageMessage` to everyone when
+    /// it was dealt.
+    #[allow(clippy::too_many_arguments)]
+    fn fall_damage(
+        &mut self,
+        conn: ConnectionId,
+        damage: f32,
+        role: i8,
+        position: RelativePosition,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let handler = DamageHandler::universal(damage, translation::FALLDOWN);
+        let (outcome, _) = self.deal_damage(conn, handler, None, players, world, server, now);
+        if outcome == Outcome::Nothing {
+            return;
+        }
+        let Some(handle) = players.get(conn) else {
+            return;
+        };
+        let alive = self.roles.get(&conn).is_some_and(|r| r.is_alive());
+        let mut w = NetworkWriter::new();
+        write_fall_damage(&mut w, alive.then_some(handle.player_id), position, role);
+        let packet = pack(message_id(FALL_DAMAGE_MESSAGE), w.as_bytes());
+        for &receiver in &self.order {
+            if receiver != HOST_CONNECTION {
+                server.send_packed(receiver, &packet, RELIABLE, now);
+            }
+        }
+    }
+
+    /// `FirstPersonMovementModule.ServerOverrideRotation`: zeroes the victim's look angles
+    /// (`TryOverrideRotation(Vector3.zero)`) and sends the `FpcRotationOverrideMessage`.
+    pub(super) fn rotation_override(
+        &mut self,
+        conn: ConnectionId,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        if let Some(fpc) = self.fpc.get_mut(&conn) {
+            fpc.rot_h = 0;
+            fpc.rot_v = 0;
+        }
+        let mut w = NetworkWriter::new();
+        w.write_vector2([0.0; 2]);
+        server.send_packed(
+            conn,
+            &pack(self.rotation_override_id, w.as_bytes()),
+            RELIABLE,
+            now,
+        );
+    }
+
+    /// `FirstPersonMovementModule.ServerOverridePosition`.
+    pub(super) fn send_position_override(
+        &self,
+        conn: ConnectionId,
+        position: RelativePosition,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let mut w = NetworkWriter::new();
+        position.write(&mut w);
+        server.send_packed(
+            conn,
+            &pack(self.position_override_id, w.as_bytes()),
+            RELIABLE,
+            now,
+        );
+    }
+}
+
+/// `FpcFallDamageMessage.Write`: the living player, or (after a deadly fall) no player, the
+/// position and the role it had.
+fn write_fall_damage(
+    w: &mut NetworkWriter,
+    alive_player: Option<i32>,
+    position: RelativePosition,
+    role: i8,
+) {
+    match alive_player {
+        Some(id) => crate::fpc::write_player_id(w, id),
+        None => {
+            crate::fpc::write_player_id(w, 0);
+            position.write(w);
+            w.write_i8(role);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fall_damage_message_names_the_living_player_or_the_place() {
+        let mut w = NetworkWriter::new();
+        write_fall_damage(&mut w, Some(3), RelativePosition::NONE, 1);
+        assert_eq!(w.as_bytes(), &[3]);
+        let mut w = NetworkWriter::new();
+        let at = RelativePosition {
+            waypoint: 40,
+            x: 1,
+            y: 2,
+            z: 3,
+            out_of_range: false,
+        };
+        write_fall_damage(&mut w, None, at, 1);
+        let mut expected = NetworkWriter::new();
+        expected.write_u8(0);
+        at.write(&mut expected);
+        expected.write_i8(1);
+        assert_eq!(w.as_bytes(), expected.as_bytes());
+    }
+
+    #[test]
+    fn motor_forgets_the_client_position_when_the_server_moves_it() {
+        let mut m = Motor::new(
+            crate::roles::role::CLASS_D,
+            &StaminaSettings::default(),
+            0.0,
+        );
+        m.receive(movement::SPRINTING, Some(RelativePosition::NONE), false);
+        m.receive(movement::WALKING, None, true);
+        assert_eq!(m.received, Some(RelativePosition::NONE));
+        assert_eq!(m.requested, movement::WALKING);
+        assert!(m.vertical.wants_jump);
+        m.on_server_moved();
+        assert_eq!(m.received, None);
+        assert!(!m.vertical.wants_jump);
+        m.set_stamina(2.0);
+        assert_eq!(m.stamina.value, 1.0);
+    }
+
+    #[test]
+    fn camera_height_tracks_the_capsule_during_crouch() {
+        use crate::roles::{role, team};
+        use crate::spawnpoints::{HumanRoleData, RoleSpawnpoints};
+        use serde_json::json;
+        use std::sync::Arc;
+
+        let role = role::SCP_096;
+        let data: HumanRoleData = serde_json::from_value(json!({
+            "role": role, "team": team::SCPS, "object": "Test model", "active": true,
+            "movement": {"script": "Scp096MovementModule", "height": 1.8, "radius": 0.36,
+                         "crouch_height_ratio": 0.5, "walk_speed": 4.0, "sprint_speed": 6.0}
+        }))
+        .unwrap();
+        let spawnpoints =
+            RoleSpawnpoints::new(&[data], &Default::default(), &mut rand::thread_rng());
+        let schema = serde_json::from_value(json!({
+            "messages": [], "behaviours": [], "writers": {}, "generated_writers": {}
+        }))
+        .unwrap();
+        let mut session = Session::new(
+            Default::default(),
+            Arc::new(schema),
+            spawnpoints,
+            crate::waypoints::Waypoints::from_net_ids(Vec::new()),
+            None,
+            20,
+        );
+        let conn = 1;
+        let standing = session.camera_height(conn, role);
+        let mut motor = Motor::new(role, &StaminaSettings::default(), 0.0);
+        motor.crouch.percent = 0.5;
+        session.motors.insert(conn, motor);
+        assert!((standing - session.camera_height(conn, role) - 0.45).abs() < 1e-6);
+        session.motors.remove(&conn);
+        assert_eq!(session.camera_height(conn, role), standing);
+    }
+}

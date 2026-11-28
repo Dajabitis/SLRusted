@@ -1,0 +1,283 @@
+//! Round start SCP selection: `ScpPlayerPicker` (who becomes an SCP, by tickets) and
+//! `ScpSpawner` (which SCPs, by spawn chance, and who gets which, by preference).
+//!
+//! Tickets live in memory for the server's lifetime (`ScpTicketsLoader` keeps them in a file).
+
+use std::collections::HashMap;
+
+use rand::Rng;
+use rand::seq::SliceRandom;
+
+/// SCP roles in `PlayerRoleLoader.AllRoles` order (by `RoleTypeId`): 173, 106, 049, 079, 096, 939, 3114.
+pub const SPAWNABLE_SCPS: [i8; 7] = [0, 3, 5, 7, 9, 16, 23];
+const SCP_079: i8 = 7;
+const SCP_096: i8 = 9;
+const SCP_3114: i8 = 23;
+
+/// `ScpPlayerPicker.DefaultTickets` / `HumanTicketBonus`.
+const DEFAULT_TICKETS: i64 = 10;
+const HUMAN_TICKET_BONUS: i64 = 2;
+
+/// A player's `ScpSpawnPreferences.SpawnPreferences`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Preferences {
+    pub opt_out: bool,
+    /// Role → preference, clamped to -5..=5.
+    pub roles: HashMap<i8, i32>,
+}
+
+impl Preferences {
+    /// `new SpawnPreferences(reader)`.
+    pub fn read(payload: &[u8]) -> Option<Self> {
+        let mut r = mirror_proto::NetworkReader::new(payload);
+        let opt_out = r.read_bool().ok()?;
+        let count = r.read_u8().ok()?;
+        let mut roles = HashMap::new();
+        for _ in 0..count {
+            let role = r.read_i8().ok()?;
+            let pref = r.read_i8().ok()? as i32;
+            roles.insert(role, pref.clamp(-5, 5));
+        }
+        Some(Self { opt_out, roles })
+    }
+}
+
+/// `ISpawnableScp.GetSpawnChance`. SCP-3114 only spawns on Halloween/Christmas
+/// (`Scp3114Role.EnableSpawning`); 14.2.9 compiles ActiveHoliday=None, so it needs the
+/// server's explicit holiday override.
+fn spawn_chance(scp: i8, already: &[i8], active_holiday: i32) -> f32 {
+    match scp {
+        SCP_079 => {
+            if !already.is_empty() && !already.contains(&SCP_096) {
+                already.len() as f32
+            } else {
+                0.0
+            }
+        }
+        SCP_096 => {
+            if !already.is_empty() && !already.contains(&SCP_079) {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        SCP_3114 => {
+            if crate::seasonal::scp3114_spawns(active_holiday) {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        _ => 1.0,
+    }
+}
+
+/// `ISpawnableScp.AllowFallback` / `RespectPreferences`: false only for 3114 off-holiday.
+fn allows_fallback(scp: i8, active_holiday: i32) -> bool {
+    scp != SCP_3114 || crate::seasonal::scp3114_spawns(active_holiday)
+}
+
+/// A candidate: user id and its preferences.
+pub struct Candidate<'a> {
+    pub user_id: &'a str,
+    pub preferences: Option<&'a Preferences>,
+}
+
+#[derive(Default)]
+pub struct ScpSpawner {
+    tickets: HashMap<String, i64>,
+}
+
+impl ScpSpawner {
+    fn tickets(&self, c: &Candidate) -> i64 {
+        if c.preferences.is_some_and(|p| p.opt_out) {
+            return 0;
+        }
+        self.tickets
+            .get(c.user_id)
+            .copied()
+            .unwrap_or(DEFAULT_TICKETS)
+    }
+
+    /// `ScpSpawner.NextScp`.
+    fn next_scp(enqueued: &[i8], active_holiday: i32, rng: &mut impl Rng) -> i8 {
+        let chances: Vec<f32> = SPAWNABLE_SCPS
+            .iter()
+            .map(|s| {
+                if enqueued.contains(s) {
+                    0.0
+                } else {
+                    spawn_chance(*s, enqueued, active_holiday).max(0.0)
+                }
+            })
+            .collect();
+        let total: f32 = chances.iter().sum();
+        if total == 0.0 {
+            // RandomLeastFrequentScp.
+            let count = |s: i8| enqueued.iter().filter(|e| **e == s).count();
+            let allowed: Vec<i8> = SPAWNABLE_SCPS
+                .iter()
+                .copied()
+                .filter(|s| allows_fallback(*s, active_holiday))
+                .collect();
+            let least = allowed.iter().map(|s| count(*s)).min().unwrap_or(0);
+            let backups: Vec<i8> = allowed.into_iter().filter(|s| count(*s) == least).collect();
+            return *backups.choose(rng).unwrap();
+        }
+        let mut roll = rng.gen_range(0.0..total);
+        for (i, c) in chances.iter().enumerate() {
+            roll -= c;
+            if roll < 0.0 {
+                return SPAWNABLE_SCPS[i];
+            }
+        }
+        SPAWNABLE_SCPS[SPAWNABLE_SCPS.len() - 1]
+    }
+
+    /// `ScpPlayerPicker.ChoosePlayers` + `ScpSpawner.SpawnScps`: (candidate index, SCP role).
+    pub fn spawn_scps(
+        &mut self,
+        candidates: &[Candidate],
+        target: usize,
+        active_holiday: i32,
+        rng: &mut impl Rng,
+    ) -> Vec<(usize, i8)> {
+        let mut enqueued = Vec::new();
+        for _ in 0..target {
+            let next = Self::next_scp(&enqueued, active_holiday, rng);
+            enqueued.push(next);
+        }
+        let mut chosen = self.choose_players(candidates, target, rng);
+        let mut result = Vec::new();
+        while !enqueued.is_empty() {
+            let scp = enqueued.remove(0);
+            // AssignScp: weights from the preference for this SCP minus those for the others.
+            let points: Vec<i32> = chosen
+                .iter()
+                .map(|&i| {
+                    if !allows_fallback(scp, active_holiday) {
+                        return 0;
+                    }
+                    let pref = |s: i8| {
+                        candidates[i]
+                            .preferences
+                            .and_then(|p| p.roles.get(&s).copied())
+                            .unwrap_or(0)
+                    };
+                    pref(scp) - enqueued.iter().map(|o| pref(*o)).sum::<i32>()
+                })
+                .collect();
+            let floor = points.iter().copied().fold(1, i32::min);
+            let weights: Vec<f32> = points
+                .iter()
+                .map(|p| ((p - floor + 1) as f32).powi(chosen.len() as i32))
+                .collect();
+            let total: f32 = weights.iter().sum();
+            let roll = total * rng.r#gen::<f32>();
+            let mut acc = 0.0;
+            for (k, w) in weights.iter().enumerate() {
+                acc += w;
+                if acc >= roll {
+                    result.push((chosen.remove(k), scp));
+                    break;
+                }
+            }
+        }
+        result
+    }
+
+    /// `ScpPlayerPicker.ChoosePlayers`: the most tickets first, then weighted by tickets; every
+    /// other candidate gains tickets, the chosen go back to the default.
+    fn choose_players(
+        &mut self,
+        candidates: &[Candidate],
+        target: usize,
+        rng: &mut impl Rng,
+    ) -> Vec<usize> {
+        let mut chosen = Vec::new();
+        if target > 0 {
+            let most = candidates
+                .iter()
+                .map(|c| self.tickets(c))
+                .max()
+                .unwrap_or(0);
+            let top: Vec<usize> = (0..candidates.len())
+                .filter(|&i| self.tickets(&candidates[i]) == most)
+                .collect();
+            if let Some(&pick) = top.choose(rng) {
+                chosen.push(pick);
+            }
+            let left = target.saturating_sub(chosen.len());
+            let mut pool: Vec<(usize, f64)> = (0..candidates.len())
+                .filter(|i| !chosen.contains(i))
+                .map(|i| (i, (self.tickets(&candidates[i]) as f64).powi(left as i32)))
+                .collect();
+            let mut total: f64 = pool.iter().map(|(_, w)| w).sum();
+            for _ in 0..left {
+                let mut roll = rng.r#gen::<f32>() as f64 * total;
+                let Some(k) = pool.iter().position(|(_, w)| {
+                    roll -= w;
+                    roll <= 0.0
+                }) else {
+                    break;
+                };
+                let (i, w) = pool.remove(k);
+                total -= w;
+                chosen.push(i);
+            }
+        }
+        for c in candidates {
+            if !c.preferences.is_some_and(|p| p.opt_out) {
+                let t = self.tickets(c);
+                self.tickets
+                    .insert(c.user_id.to_owned(), t + HUMAN_TICKET_BONUS);
+            }
+        }
+        for &i in &chosen {
+            self.tickets
+                .insert(candidates[i].user_id.to_owned(), DEFAULT_TICKETS);
+        }
+        chosen
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preferences_and_tickets() {
+        let mut w = mirror_proto::NetworkWriter::new();
+        w.write_bool(false)
+            .write_u8(2)
+            .write_i8(0)
+            .write_i8(9)
+            .write_i8(9)
+            .write_i8(-3);
+        let prefs = Preferences::read(w.as_bytes()).unwrap();
+        assert_eq!(prefs.roles[&0], 5, "clamped");
+        assert_eq!(prefs.roles[&9], -3);
+
+        let mut spawner = ScpSpawner::default();
+        let mut rng = rand::thread_rng();
+        let candidates = [
+            Candidate {
+                user_id: "a",
+                preferences: Some(&prefs),
+            },
+            Candidate {
+                user_id: "b",
+                preferences: None,
+            },
+        ];
+        let picked = spawner.spawn_scps(&candidates, 1, crate::seasonal::holiday::NONE, &mut rng);
+        assert_eq!(picked.len(), 1);
+        let (who, scp) = picked[0];
+        // A lone SCP is never 079 or 096 (they need another SCP first), nor 3114.
+        assert!([0, 3, 5, 16].contains(&scp), "{scp}");
+        // The other player gained tickets; the SCP went back to 10.
+        let other = candidates[1 - who].user_id;
+        assert_eq!(spawner.tickets[other], DEFAULT_TICKETS + HUMAN_TICKET_BONUS);
+        assert_eq!(spawner.tickets[candidates[who].user_id], DEFAULT_TICKETS);
+    }
+}
