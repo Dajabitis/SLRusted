@@ -93,9 +93,13 @@ impl Session {
         now: f64,
         simulation_dt: Option<f32>,
     ) {
+        let round_started = self.round.started();
         let Some(d) = &mut self.decontamination else {
             return;
         };
+        // `DecontaminationController.Update` calls `ServersideSetup()` before `UpdateTime()`,
+        // including on frames where the override was cleared after the round began.
+        d.ensure_started(&self.schema, world, now, round_started);
         let events = match simulation_dt {
             Some(dt) => d.update_with_delta(&self.schema, world, now, dt),
             None => d.update(&self.schema, world, now),

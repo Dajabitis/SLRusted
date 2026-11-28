@@ -1,17 +1,40 @@
 //! Session bridge for Tesla gate hazards and their client RPCs.
 
-use mirror_proto::{RemoteCall, function_hash};
+use mirror_proto::{NetworkReader, RemoteCall, function_hash};
 use rand::Rng;
 use sl_net::world::World;
 use sl_net::{ConnectionId, MirrorServer, server::RELIABLE};
 use sl_proto::ObjectTemplate;
 
 use super::{Log, Session};
-use crate::damage::{DamageHandler, Outcome};
+use crate::damage::{CassieDeathOverride, DamageHandler, cassie_death, translation};
 use crate::players::Players;
 use crate::roles::role;
+use crate::subtitles::ty;
 
-const TESLA_TRANSLATION: u8 = 13; // DeathTranslations.Tesla, verified from local game source.
+/// `TeslaHitMsg` is a `NetworkBehaviour` reference: `u32 netId` then `u8 componentIndex`.
+/// A null reference writes only the zero net id, as `Mirror.WriteNetworkBehaviour` does.
+fn decode_hit(payload: &[u8]) -> Option<Option<(u32, u8)>> {
+    let mut reader = NetworkReader::new(payload);
+    let gate = reader.read_u32().ok()?;
+    if gate == 0 {
+        return reader.remaining().eq(&0).then_some(None);
+    }
+    let component = reader.read_u8().ok()?;
+    reader.remaining().eq(&0).then_some(Some((gate, component)))
+}
+
+fn tesla_hit_handler() -> DamageHandler {
+    DamageHandler::universal_with_cassie(
+        rand::thread_rng().gen_range(200..300) as f32,
+        translation::TESLA,
+        CassieDeathOverride {
+            announcement: cassie_death::TESLA_ANNOUNCEMENT,
+            subtitle: ty::TERMINATED_BY_SECURITY_SYSTEM,
+        },
+    )
+}
+
 const RPC_DO_IDLE: &str = "System.Void TeslaGate::RpcDoIdle()";
 const RPC_DONE_IDLING: &str = "System.Void TeslaGate::RpcDoneIdling()";
 const RPC_PLAY_ANIMATION: &str = "System.Void TeslaGate::RpcPlayAnimation()";
@@ -28,7 +51,8 @@ impl Session {
         self.teslas.add_from_template(id, template, position)
     }
 
-    /// Updates all gates in insertion order and applies the single native Tesla hit per gate.
+    /// Updates all gates in insertion order. Damage is not applied here: the original server
+    /// waits for the client's `TeslaHitMsg` after its own lethal-box check.
     pub fn update_tesla(
         &mut self,
         players: &Players,
@@ -58,7 +82,7 @@ impl Session {
         for id in self.teslas.gate_ids().collect::<Vec<_>>() {
             self.teslas.sync_inactive_time(id, &self.schema, world);
         }
-        let mut logs = Vec::new();
+        let logs = Vec::new();
         for event in events {
             match event {
                 crate::tesla::Event::IdleStarted { gate } => {
@@ -68,33 +92,26 @@ impl Session {
                     self.tesla_rpc(gate, RPC_DONE_IDLING, world, server, now)
                 }
                 crate::tesla::Event::Triggered { gate, .. } => {
+                    // `TeslaGate.ServerSideWaitForAnimation`: only the animation starts here.
                     self.tesla_rpc(gate, RPC_PLAY_ANIMATION, world, server, now);
-                    // `TeslaGate.TantrumsToBeDestroyed`: the burst destroys nearby tantrums.
+                }
+                crate::tesla::Event::InstantBurst { gate } => {
+                    self.tesla_rpc(gate, RPC_INSTANT_BURST, world, server, now)
+                }
+                crate::tesla::Event::Shocked { gate, .. } => {
+                    // `ServerSideWaitForAnimation` destroys tantrums after `windupTime`, before
+                    // the cooldown. Lethal damage still waits for the client's hit message.
                     let pos = self
                         .teslas
                         .gate_positions()
                         .find(|(id, _)| *id == gate)
                         .map(|(_, p)| p);
-                    if let Some(pos) = pos {
-                        let range = self.teslas.idle_radius(gate).unwrap_or(4.0);
-                        let ids = self.tantrums_in_tesla_range(pos, range);
-                        for net_id in ids {
+                    if let Some(pos) = pos
+                        && let Some(range) = self.teslas.idle_radius(gate)
+                    {
+                        for net_id in self.tantrums_in_tesla_range(pos, range) {
                             self.destroy_tantrum_by_id(net_id, players, world, server, now);
                         }
-                    }
-                }
-                crate::tesla::Event::InstantBurst { gate } => {
-                    self.tesla_rpc(gate, RPC_INSTANT_BURST, world, server, now)
-                }
-                crate::tesla::Event::Shocked { player, .. } => {
-                    let damage = rand::thread_rng().gen_range(200..300);
-                    let handler = DamageHandler::universal(damage as f32, TESLA_TRANSLATION);
-                    if self
-                        .deal_damage(player, handler, None, players, world, server, now)
-                        .0
-                        == Outcome::Death
-                    {
-                        logs.push(format!("Player {player} killed by Tesla"));
                     }
                 }
                 crate::tesla::Event::BurstComplete { .. } => {}
@@ -112,24 +129,33 @@ impl Session {
             .special_role_state(conn, submerged, stalking, None);
     }
 
-    /// Validated counterpart of `TeslaGateController.ServerReceiveMessage`.
+    /// Validated counterpart of `TeslaGateController.ServerReceiveMessage`. The payload is the
+    /// native `TeslaHitMsg` (`WriteNetworkBehaviour`: net id + component index), not a bare id.
     pub fn on_tesla_hit_message(
         &mut self,
         conn: ConnectionId,
-        gate: u32,
+        payload: &[u8],
         players: &Players,
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
     ) -> bool {
-        let Some(state) = self.roles.get(&conn) else {
+        let (gate, component) = match decode_hit(payload) {
+            // A null `TeslaGate` reference is a valid message that the original logs and ignores.
+            Some(None) => return true,
+            Some(Some(hit)) => hit,
+            None => return false,
+        };
+        let Some(state) = self.roles.get(&conn).copied() else {
             return false;
         };
-        if !self.teslas.validate_hit_message(gate, state.position) {
+        if !self
+            .teslas
+            .validate_hit_message(gate, component, state.position)
+        {
             return false;
         }
-        let damage = rand::thread_rng().gen_range(200..300);
-        let handler = DamageHandler::universal(damage as f32, TESLA_TRANSLATION);
+        let handler = tesla_hit_handler();
         self.deal_damage(conn, handler, None, players, world, server, now);
         true
     }
@@ -205,5 +231,19 @@ impl Session {
             RELIABLE,
             now,
         );
+    }
+}
+
+#[cfg(test)]
+mod hit_decode_tests {
+    use super::*;
+
+    #[test]
+    fn native_tesla_hit_payload_is_five_bytes_and_a_null_is_four() {
+        assert_eq!(decode_hit(&[7, 0, 0, 0, 3]), Some(Some((7, 3))));
+        assert_eq!(decode_hit(&[0, 0, 0, 0]), Some(None));
+        // The old four-byte non-null frame and a truncated component index are invalid.
+        assert_eq!(decode_hit(&[7, 0, 0, 0]), None);
+        assert_eq!(decode_hit(&[7, 0, 0, 0, 3, 0]), None);
     }
 }

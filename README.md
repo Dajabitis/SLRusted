@@ -652,9 +652,12 @@ Remote Admin commands: `ban`, `offlineban` (`oban`), `unban`, `mute`, `unmute`, 
 `addexperience` (`addexp`, `add079exp`, `addxp`), `setexperience` (`setexp`, `set079exp`, `setxp`, `exp`). Server
 console only: `seed`, `itemlist`, `rolelist`, `idle`, `args`, `roundrestart`, `givecard`, and
 SLRusted's `tp <player id> <x> <y> <z>`, `decontime <offset seconds>` (the LCZ countdown offset)
-and opt-in `role_trace on|off|clear|show [filter]` (local role-change diagnostic, off by default).
-Game console (`.` in the client): `help`, `groups`, `hidetag`, `showtag`, `globaltag`,
-`srvcfg`, `contact`, `overwatch`.
+and opt-in `role_trace on|off|clear|candidates|show [filter]` (local role-change diagnostic, off
+by default). `role_trace candidates` reports each player's ready state and whether the player is a
+wave candidate; a living role is always rejected.
+
+Game console (`.` in the client): `help`, `groups`, `hidetag`, `showtag`, `globaltag`, `srvcfg`,
+`contact`, `overwatch`.
 
 `dummies spawn [nickname]` creates a networked player dummy; use its player ID from Remote
 Admin with `forcerole <id> Scientist`, `dummies follow <id>` or `dummies destroy <id>`.
@@ -909,7 +912,9 @@ The data remains local and is not included in the repository.
 `[gameplay]` accepts `auto_decon_broadcast_enabled` (false),
 `auto_decon_broadcast_message` and `auto_decon_broadcast_time` (10 seconds).
 The console command `decontime <seconds>` changes the controller's time offset and delays its next
-announcement by one simulation second. Native phase audio is played by the client.
+announcement by one simulation second. Native phase audio is played by the client. A controller
+disabled in the lobby and re-enabled after the round starts picks up its clock on the next frame,
+as in `DecontaminationController.ServersideSetup`.
 
 Airlocks react to warhead start/cancel and decontamination completion. Their server lockdown
 API sends the alarm RPC, locks both leaves temporarily and restores their complementary state.
@@ -924,6 +929,9 @@ Tesla detection/timing/RPC/damage handling, room light initialization/blackout A
 Coffee interaction API. Workstations and Intercom still need client acceptance tests; the
 intercom mute commands (`mute`, `imute`) are ported.
 Tesla exposes SCP-079/SCP-106 state hooks; those roles' complete ability pipelines are pending.
+Lethal Tesla damage now waits for a validated client `TeslaHitMsg` (`u32 netId` + `u8 componentIndex`);
+the server windup only starts the animation and destroys tantrums. The non-serialized CASSIE death
+override is announced for SCP/last-flamingo terminations, as in the original.
 Coffee has no active prefab in the current extracted map; its interaction is covered by an
 original test fixture. FacilitySoundtrack and AnnouncementSource mix/play audio on clients;
 their server inputs still require the remaining event integrations.

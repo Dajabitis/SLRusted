@@ -904,7 +904,8 @@ impl Session {
                 && matches!(
                     handler.kind,
                     Kind::Universal {
-                        translation: translation::TESLA
+                        translation: translation::TESLA,
+                        ..
                     }
                 )
             {
@@ -918,7 +919,7 @@ impl Session {
             return PrismaticModifier::Normal;
         }
         let exempt = match &handler.kind {
-            Kind::Universal { translation } => {
+            Kind::Universal { translation, .. } => {
                 matches!(
                     *translation,
                     translation::SCP207 | translation::POCKET_DECAY

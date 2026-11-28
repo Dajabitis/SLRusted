@@ -106,8 +106,10 @@ Wire-факты, зафиксированные в тесте: `RpcPlayBounce` h
 ## 3. Decontamination: расхождения не найдено, зафиксированы переходы и рестарт
 
 Отдельного cancel-RPC в игре нет. Единственный сигнал остановки клиентского отсчёта — SyncVar
-`_decontaminationOverride` (dirty bit `4`): `UpdateTime()` возвращается при `Override != None`.
-Статусы: `None = 0` (idle/countdown), `Disabled = 1` (cancelled), `Forced = 2` (finish).
+`_decontaminationOverride` (dirty bit `4`). На сервере `UpdateTime()` возвращается при
+`Override != None`; на клиенте этого `return` нет (`NetworkServer.active == false`), а отсчёт
+останавливается hook'ом SyncVar. Статусы: `None = 0` (idle/countdown), `Disabled = 1`
+(cancelled), `Forced = 2` (finish).
 
 Проверено против `DecontaminationController.cs`:
 

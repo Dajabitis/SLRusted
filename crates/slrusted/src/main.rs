@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use litenet::Config as TransportConfig;
-use mirror_proto::{NetworkReader, function_hash, message_id, pack};
+use mirror_proto::{function_hash, message_id, pack};
 use rand::Rng;
 use sl_admin::{AdminData, AdminPaths};
 use sl_auth::auth::random_string;
@@ -2670,21 +2670,17 @@ fn run() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 ServerEvent::Message { conn, id, payload } if id == message_id("TeslaHitMsg") => {
-                    let mut reader = NetworkReader::new(&payload);
-                    match reader.read_u32() {
-                        Ok(gate) if reader.remaining() == 0 => {
-                            if !session.on_tesla_hit_message(
-                                conn,
-                                gate,
-                                &players,
-                                &mut world,
-                                &mut driver.mirror,
-                                now,
-                            ) {
-                                driver.mirror.disconnect(conn);
-                            }
-                        }
-                        _ => driver.mirror.disconnect(conn),
+                    // The native serializer writes `NetworkWriterExtensions.WriteNetworkBehaviour`:
+                    // a u32 net id followed by a u8 component index. A null gate writes only 0.
+                    if !session.on_tesla_hit_message(
+                        conn,
+                        &payload,
+                        &players,
+                        &mut world,
+                        &mut driver.mirror,
+                        now,
+                    ) {
+                        driver.mirror.disconnect(conn);
                     }
                 }
                 ServerEvent::Message { conn, id, payload }

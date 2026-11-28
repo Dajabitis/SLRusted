@@ -478,8 +478,13 @@ impl Session {
         let victim_room = self
             .rooms
             .room_at(victim_state.position, self.physics.as_ref());
-        let tesla =
-            matches!(kill.kind, Kind::Universal { translation: t } if t == translation::TESLA);
+        let tesla = matches!(
+            kill.kind,
+            Kind::Universal {
+                translation: t,
+                ..
+            } if t == translation::TESLA
+        );
         let attacker_team = kill
             .attacker
             .as_ref()

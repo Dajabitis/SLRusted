@@ -299,11 +299,16 @@ impl TeslaGates {
         events
     }
 
-    /// `TeslaHitMsg`: validates a live gate and native 2.2x trigger-radius distance.
-    pub fn validate_hit_message(&self, id: u32, position: [f32; 3]) -> bool {
+    /// `TeslaHitMsg`: validates the serialized `NetworkBehaviour` reference and the native
+    /// 2.2x trigger-radius distance. `ReadNetworkBehaviour<TeslaGate>` resolves the component
+    /// index as well as the net id; a wrong index would return a null gate on the client.
+    pub fn validate_hit_message(&self, id: u32, component: u8, position: [f32; 3]) -> bool {
         self.index.get(&id).is_some_and(|&i| {
             let gate = &self.gates[i].1;
-            position.iter().all(|v| v.is_finite())
+            self.behaviours
+                .get(&id)
+                .is_some_and(|(c, _)| *c == component)
+                && position.iter().all(|v| v.is_finite())
                 && distance(gate.position, position) <= gate.config.trigger_radius * 2.2
         })
     }
@@ -430,8 +435,10 @@ mod tests {
                 },
             )
             .unwrap();
-        assert!(gates.validate_hit_message(1, [4.0, 0.0, 0.0]));
-        assert!(!gates.validate_hit_message(1, [4.5, 0.0, 0.0]));
+        gates.behaviours.insert(1, (3, 0));
+        assert!(gates.validate_hit_message(1, 3, [4.0, 0.0, 0.0]));
+        assert!(!gates.validate_hit_message(1, 2, [4.0, 0.0, 0.0]));
+        assert!(!gates.validate_hit_message(1, 3, [4.5, 0.0, 0.0]));
         assert!(gates.update(&[player(1, [1.0, 0.0, 0.0])], 0.5).is_empty());
     }
     #[test]

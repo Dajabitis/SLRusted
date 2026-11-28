@@ -143,7 +143,7 @@ impl Session {
         if matches!(handler.kind, Kind::Scp049 { .. }) {
             return;
         }
-        if let Kind::Universal { translation } = &handler.kind
+        if let Kind::Universal { translation, .. } = &handler.kind
             && *translation == translation::POCKET_DECAY
         {
             return;
