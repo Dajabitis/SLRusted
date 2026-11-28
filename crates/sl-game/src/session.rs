@@ -3465,10 +3465,13 @@ impl Session {
     /// comes and sends the payload to every authenticated client (`SendToAuthenticated`).
     fn update_cassie(
         &mut self,
+        players: &Players,
+        world: &mut World,
         server: &mut MirrorServer,
         ready_clients: &[(ConnectionId, String)],
         now: f64,
-    ) {
+    ) -> Vec<Log> {
+        let mut logs = Vec::new();
         let detonated = self.warhead.as_ref().is_some_and(|w| w.detonated());
         if let Some(payload) = self.cassie.update(now, detonated, &mut rand::thread_rng()) {
             let packet = payload.packet();
@@ -3478,7 +3481,7 @@ impl Session {
         }
         let finished = self.cassie.take_finished();
         if finished.is_empty() {
-            return;
+            return logs;
         }
         // `CassieWaveAnnouncement` / `CassieScpTerminationAnnouncement` completion reaches
         // every held SCP-127 through the same outbox as the other voice RPCs.
@@ -3491,6 +3494,10 @@ impl Session {
                     .collect()
             });
         for event in finished {
+            if matches!(event, crate::cassie::Finished::Recontain) {
+                logs.extend(self.on_recontainment_countdown_finished(players, world, server, now));
+                continue;
+            }
             for (serial, owner) in &owners {
                 let ctx = self.firearm_owner_context(*owner, now);
                 let (effects, item_type) = {
@@ -3512,6 +3519,9 @@ impl Session {
                                 now,
                             )
                         }
+                        crate::cassie::Finished::Recontain => {
+                            unreachable!("handled before the SCP-127 owners")
+                        }
                     };
                     (effects, crate::inventory::item::GUN_SCP127)
                 };
@@ -3520,6 +3530,7 @@ impl Session {
                 }
             }
         }
+        logs
     }
 
     /// The message id of `ScpSpawnPreferences.SpawnPreferences`.
@@ -4791,7 +4802,7 @@ impl Session {
         logs.extend(self.update_round_end(world, server, now));
         logs.extend(self.update_waves(players, world, server, ready_clients, now));
         logs.extend(self.update_deadman(players, world, server, now, simulation_dt));
-        self.update_cassie(server, ready_clients, now);
+        logs.extend(self.update_cassie(players, world, server, ready_clients, now));
         logs
     }
 

@@ -22,6 +22,7 @@ pub const DAMAGE_INDICATOR: &str =
     "InventorySystem.Items.Firearms.BasicMessages.DamageIndicatorMessage";
 
 /// `DamageHandlers.DefinedConstructors` indices.
+const RECONTAINMENT_DAMAGE_HANDLER: u8 = 0;
 const FIREARM_DAMAGE_HANDLER: u8 = 1;
 const WARHEAD_DAMAGE_HANDLER: u8 = 2;
 const UNIVERSAL_DAMAGE_HANDLER: u8 = 3;
@@ -177,6 +178,8 @@ pub struct Attacker {
 /// The kind of `AttackerDamageHandler` / `StandardDamageHandler`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
+    /// `RecontainmentDamageHandler`: attacker footprint, no additional handler data.
+    Recontained,
     /// `WarheadDamageHandler`, without attacker or additional handler data.
     Warhead,
     /// `UniversalDamageHandler` with its `DeathTranslation.Id`; it has no attacker.
@@ -293,6 +296,25 @@ impl DamageHandler {
             self.kind,
             Kind::Scp1509 { .. } | Kind::Scp018 { .. } | Kind::Marshmallow
         )
+    }
+
+    /// `Scp079Recontainer.TryKill079`: with an attacker the dedicated handler deals -1 damage;
+    /// without one the game uses `UniversalDamageHandler(-1f, DeathTranslations.Recontained)`.
+    pub fn recontainment(attacker: Option<Attacker>) -> Self {
+        match attacker {
+            Some(attacker) => Self {
+                attacker: Some(attacker),
+                damage: -1.0,
+                kind: Kind::Recontained,
+            },
+            None => Self {
+                attacker: None,
+                damage: -1.0,
+                kind: Kind::Universal {
+                    translation: translation::RECONTAINED,
+                },
+            },
+        }
     }
 
     /// `new ScpDamageHandler(hub, translation)`: an instant kill.
@@ -534,6 +556,7 @@ impl DamageHandler {
     /// BEFORE calling `base.WriteAdditionalData`!
     pub fn write_handler(&self, w: &mut NetworkWriter, velocity: [f32; 3]) {
         w.write_u8(match self.kind {
+            Kind::Recontained => RECONTAINMENT_DAMAGE_HANDLER,
             Kind::Warhead => WARHEAD_DAMAGE_HANDLER,
             Kind::Universal { .. } => UNIVERSAL_DAMAGE_HANDLER,
             Kind::Scp { .. } => SCP_DAMAGE_HANDLER,
@@ -615,7 +638,9 @@ impl DamageHandler {
             None => {}
         }
         match &self.kind {
-            Kind::Warhead
+            // `RecontainmentDamageHandler` inherits `AttackerDamageHandler.WriteAdditionalData`.
+            Kind::Recontained
+            | Kind::Warhead
             | Kind::Explosion { .. }
             | Kind::Scp018 { .. }
             | Kind::Jailbird { .. }
@@ -1677,6 +1702,40 @@ mod tests {
         assert_eq!(
             w.as_bytes(),
             &[MARSHMALLOW_DAMAGE_HANDLER, 0, 0, 0, 0, 0, 0, 2]
+        );
+    }
+
+    #[test]
+    fn recontainment_handler_is_id_zero_with_only_the_attacker() {
+        let handler = DamageHandler::recontainment(Some(Attacker {
+            net_id: 9,
+            player_id: 2,
+            nickname: "glass breaker".into(),
+            role: role::CLASS_D,
+        }));
+        assert_eq!(handler.damage, -1.0);
+        let mut w = NetworkWriter::new();
+        handler.write_handler(&mut w, [0.0; 3]);
+        assert_eq!(
+            w.as_bytes(),
+            &[RECONTAINMENT_DAMAGE_HANDLER, 0, 0, 0, 0, 0, 0, 2]
+        );
+        // Without a footprint the game switches to UniversalDamageHandler(-1, Recontained).
+        let universal = DamageHandler::recontainment(None);
+        let mut w = NetworkWriter::new();
+        universal.write_handler(&mut w, [0.0; 3]);
+        assert_eq!(
+            w.as_bytes(),
+            &[
+                UNIVERSAL_DAMAGE_HANDLER,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                translation::RECONTAINED
+            ]
         );
     }
 

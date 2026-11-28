@@ -494,6 +494,8 @@ pub struct Doors {
     scheduled_unlocks: HashMap<(u32, usize), (f32, u16)>,
     /// The surface gates' `BlastDoor`s by net id.
     blast: HashMap<u32, BlastDoor>,
+    /// Runtime `IScp106PassableDoor.IsScp106Passable` overrides, set by SCP-079's recontainer.
+    scp106_passable: HashMap<u32, bool>,
     /// `InteractableCollider.AllInstances` keyed by the door it targets: a collider belongs to
     /// the interactive object, not to the identity that contains it. A panel can therefore sit
     /// on a sibling object (the SCP-330 chamber's panel is on the control desk) and a nested
@@ -541,6 +543,11 @@ pub enum DoorOp {
     LockdownRoom2176 {
         room: usize,
         lockdown_duration: f32,
+    },
+    /// `IScp106PassableDoor.IsScp106Passable` on a door object.
+    SetScp106Passable {
+        door: u32,
+        passable: bool,
     },
     /// `DoorVariant.ServerChangeLock` queued by SCP-079's abilities and the recontainer.
     ChangeLock {
@@ -699,6 +706,7 @@ impl Doors {
             mirrors: HashMap::new(),
             scheduled_unlocks: HashMap::new(),
             blast: HashMap::new(),
+            scp106_passable: HashMap::new(),
             colliders_by_door: HashMap::new(),
             interact_colliders: HashMap::new(),
         }
@@ -1878,6 +1886,12 @@ impl Doors {
         self.rooms.get(&net_id).copied()
     }
 
+    /// `IScp106PassableDoor.IsScp106Passable` on a door object: the recontainer sets this on the
+    /// containment gates when every generator is engaged.
+    pub fn set_scp106_passable(&mut self, net_id: u32, passable: bool) {
+        self.scp106_passable.insert(net_id, passable);
+    }
+
     /// `DoorVariant.ServerChangeLock` on every door component of an object.
     pub fn change_lock(&mut self, world: &mut World, net_id: u32, reason: u16, state: bool) {
         let keys: Vec<(u32, usize)> = self
@@ -2176,6 +2190,9 @@ impl Doors {
     /// `IScp106PassableDoor.IsScp106Passable` of a door object: passable unless it restricts
     /// SCP-106 while locked (`_restrict106WhileLocked && ActiveLocks != 0` → `TargetState`).
     fn scp106_passable_now(&self, world: &World, key: (u32, usize), door: &Door) -> bool {
+        if let Some(&passable) = self.scp106_passable.get(&key.0) {
+            return passable;
+        }
         if !door.scp106_passable {
             return false;
         }

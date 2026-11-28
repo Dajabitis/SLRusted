@@ -41,6 +41,8 @@ struct Fixture {
     door: u32,
     /// The recontainer's glass net id.
     glass: Option<u32>,
+    /// The recontainer's containment gate net ids.
+    gates: Vec<u32>,
     /// Generator net ids registered from the facility objects.
     generators: Vec<u32>,
     rng: rand::rngs::StdRng,
@@ -135,14 +137,18 @@ fn fixture(seed: i32) -> Option<Fixture> {
             .is_some()
     }) {
         let template = template.clone();
-        let id = world.spawn(
-            &mut server,
-            sl_game::objects::instantiate(&template),
-            None,
-            0.0,
-        );
-        if session.add_generator(id, &template, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], 0.0) {
-            generators.push(id);
+        // Three generators let the CASSIE tests observe 1/3 → 2/3 → 3/3 progress.
+        for n in 0..3 {
+            let id = world.spawn(
+                &mut server,
+                sl_game::objects::instantiate(&template),
+                None,
+                0.0,
+            );
+            let position = [n as f32 * 4.0, 0.0, 0.0];
+            if session.add_generator(id, &template, position, [0.0, 0.0, 0.0, 1.0], 0.0) {
+                generators.push(id);
+            }
         }
     }
 
@@ -250,6 +256,7 @@ fn fixture(seed: i32) -> Option<Fixture> {
         ready,
         door,
         glass,
+        gates,
         generators,
         rng,
     })
@@ -277,6 +284,15 @@ impl Fixture {
             Some(&self.players),
             now,
         );
+    }
+
+    /// Permissionless HCZ doors currently locked by the recontainer's `NoPower`.
+    fn no_power_doors(&self) -> usize {
+        self.doors
+            .ra_doors(&self.world)
+            .iter()
+            .filter(|d| d.locks & lock::NO_POWER != 0)
+            .count()
     }
 
     fn set_role(&mut self, conn: ConnectionId, r: i8, now: f64) {
@@ -896,6 +912,157 @@ fn recontainer_overcharge_kills_079_and_locks_hcz() {
 }
 
 #[test]
+fn full_recontainment_cassie_sequence_reaches_ready_clients_and_not_late_joins() {
+    let Some(mut f) = fixture(12345) else { return };
+    assert_eq!(f.generators.len(), 3, "three generators were registered");
+    f.step(1.0);
+    let _ = cassie_payloads_with_conn(&mut f.server, 1.0);
+
+    // RefreshAmount announces 3/3, opens the gates and makes them passable for SCP-106.
+    f.session.engage_all_generators(&mut f.world);
+    f.step(2.0);
+    let progress = cassie_payloads_with_conn(&mut f.server, 2.0);
+    let mut expected: Vec<_> = f.ready.iter().map(|(conn, _)| *conn).collect();
+    expected.sort_unstable();
+    let mut actual: Vec<_> = progress.iter().map(|(conn, _)| *conn).collect();
+    actual.sort_unstable();
+    assert_eq!(actual, expected, "every ready client receives CASSIE");
+    assert_eq!(progress.len(), 3);
+    let contents: Vec<_> = progress
+        .iter()
+        .map(|(_, (content, _, _))| content.as_str())
+        .collect();
+    assert!(contents.iter().all(|c| *c == contents[0]), "{contents:?}");
+    let content = contents[0];
+    assert_eq!(content, &content.to_uppercase());
+    assert!(content.contains("GENERATORS"), "{content}");
+    assert!(content.contains("ACTIVATED"), "{content}");
+    assert!(content.contains("ALLGENERATORSENGAGED"), "{content}");
+    let (_, mode, parts) = &progress[0].1;
+    assert_eq!(
+        *mode,
+        subtitle_mode::TRANSLATION + subtitle_mode::BACKGROUND
+    );
+    assert!(
+        parts.iter().any(|(kind, data)| {
+            *kind == sl_game::subtitles::ty::GENERATORS_ACTIVATED
+                && data == &["3".to_owned(), "3".to_owned()]
+        }),
+        "engaged/total counts come from the facility: {parts:?}"
+    );
+    for &gate in &f.gates {
+        assert!(
+            f.doors.passable_106_exact_state(&f.world, gate).is_some(),
+            "all generators engaged makes the containment gate passable for SCP-106"
+        );
+    }
+
+    // Breaking the activator glass queues the dedicated countdown announcement. The overcharge
+    // must not start when the line is merely sent: it waits for `OnFinishedPlaying`.
+    let glass = f.glass.expect("the activator glass is a spawned window");
+    assert!(
+        f.session
+            .damage_window(glass, 100.0, false, Some(2), &mut f.world,)
+    );
+    let mut now = 2.1;
+    f.step(now);
+    // The progress line still owns the dispatcher (speaking time + 3.1 s cooldown), so the
+    // countdown waits its turn instead of cutting in.
+    let mut countdown = Vec::new();
+    for _ in 0..200 {
+        now += 0.1;
+        f.step(now);
+        countdown = cassie_payloads_with_conn(&mut f.server, now);
+        if !countdown.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(
+        countdown.len(),
+        3,
+        "the countdown reached every ready client"
+    );
+    assert!(
+        countdown
+            .iter()
+            .all(|(_, (c, _, _))| c.contains("OVERCHARGE"))
+    );
+    assert_eq!(
+        f.no_power_doors(),
+        0,
+        "no overcharge before playback finishes"
+    );
+
+    let mut started = false;
+    for _ in 0..200 {
+        now += 0.1;
+        f.step(now);
+        if f.no_power_doors() > 0 {
+            started = true;
+            break;
+        }
+    }
+    assert!(started, "CASSIE completion started the overcharge");
+    let during_lockdown = cassie_payloads_with_conn(&mut f.server, now);
+    assert!(
+        during_lockdown.is_empty(),
+        "no extra CASSIE line during the countdown: {during_lockdown:?}"
+    );
+
+    // No SCP-079 was alive to kill, so the lockdown ends with the failure line.
+    for _ in 0..150 {
+        now += 0.1;
+        f.step(now);
+    }
+    let failure = cassie_payloads_with_conn(&mut f.server, now);
+    assert_eq!(
+        failure.len(),
+        3,
+        "the failure line reaches every ready client"
+    );
+    assert!(
+        failure.iter().all(|(_, (content, _, _))| {
+            content.contains("OPERATIONAL") && content.contains("MODE")
+        }),
+        "{failure:?}"
+    );
+    assert_eq!(
+        f.no_power_doors(),
+        0,
+        "power is restored after the failure line"
+    );
+
+    // CASSIE is not a replicated state: a client that becomes ready after the sequence has
+    // finished must not replay any of its lines.
+    let late = 4;
+    f.server.on_connected(late, now);
+    let handle = f
+        .players
+        .on_add_player(&mut f.world, &mut f.server, late, now)
+        .unwrap()
+        .unwrap();
+    f.session.on_player_added(late);
+    f.session
+        .set_scp079_ids(late, handle.player_id, handle.net_id);
+    f.session
+        .on_ready_client(late, &f.players, &mut f.world, &mut f.server, now);
+    let mut batcher = mirror_proto::Batcher::new(1024);
+    batcher.add_message(&mirror_proto::Message::Ready.encode(), now);
+    f.server.on_data(late, &batcher.take_batch().unwrap(), now);
+    while f.server.poll_event().is_some() {}
+    f.world.on_ready(&mut f.server, late, now);
+    f.ready.push((late, "id4@steam".to_owned()));
+    let _ = cassie_payloads_with_conn(&mut f.server, now);
+    f.step(now + 0.1);
+    let after_join = cassie_payloads_with_conn(&mut f.server, now + 0.1);
+    assert!(
+        after_join.iter().all(|(conn, _)| *conn != late),
+        "late join replays no CASSIE line: {after_join:?}"
+    );
+    assert_eq!(f.session.cassie_pending(), 0);
+}
+
+#[test]
 fn generator_announcements_play_from_the_queue_with_translated_subtitles() {
     let Some(mut f) = fixture(12345) else { return };
     assert!(
@@ -1445,8 +1612,11 @@ fn different_seeds_register_their_own_cameras() {
 /// One observed CASSIE payload: text, raw subtitle mode and translated (type, data) parts.
 type CassiePayload = (String, u8, Vec<(u8, Vec<String>)>);
 
-/// The CASSIE payloads sent since the last call.
-fn cassie_payloads(server: &mut MirrorServer, now: f64) -> Vec<CassiePayload> {
+/// The CASSIE payloads sent since the last call, with the connection each one reached.
+fn cassie_payloads_with_conn(
+    server: &mut MirrorServer,
+    now: f64,
+) -> Vec<(ConnectionId, CassiePayload)> {
     server.broadcast(now, |_| Vec::new());
     let mut out = Vec::new();
     while let Some(tx) = server.poll_transmit() {
@@ -1484,10 +1654,18 @@ fn cassie_payloads(server: &mut MirrorServer, now: f64) -> Vec<CassiePayload> {
             })() else {
                 continue;
             };
-            out.push(r);
+            out.push((tx.conn, r));
         }
     }
     out
+}
+
+/// The distinct CASSIE payloads sent since the last call.
+fn cassie_payloads(server: &mut MirrorServer, now: f64) -> Vec<CassiePayload> {
+    cassie_payloads_with_conn(server, now)
+        .into_iter()
+        .map(|(_, payload)| payload)
+        .collect()
 }
 
 /// The CASSIE lines sent since the last call.

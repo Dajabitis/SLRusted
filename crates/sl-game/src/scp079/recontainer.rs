@@ -4,19 +4,12 @@
 //! lock the permissionless HCZ doors with `NoPower`, flicker the HCZ lights, then restore.
 //!
 //! The CASSIE lines are the prefab's serialized strings (`mapgen.json`); the client plays the
-//! audio. The overcharge begins after the countdown announcement's minimum delay — the game
-//! waits for the line to finish playing on the client, which the server cannot observe; the
-//! port uses the line's speaking-time estimate plus the 3 s minimum (documented limitation).
+//! audio. The countdown is a `Cassie079RecontainAnnouncement`: the overcharge begins when
+//! `OnFinishedPlaying` fires, which `Session` observes through the CASSIE completion event.
+//! The delayed variant waits three seconds before it can play, as in the game.
 
 use sl_mapgen::data::Scp079RecontainerData;
 use sl_net::ConnectionId;
-
-/// `Cassie079RecontainAnnouncement.MinDelay`.
-const MIN_DELAY: f64 = 3.0;
-/// The countdown line's speaking time estimate ("overcharge in 3 2 1" with the spacing
-/// tokens): the game plays it on the client and calls back when it finishes. The port waits
-/// this long after the announcement is sent (plus `MIN_DELAY` for the delayed variant).
-const COUNTDOWN_SPEAKING_TIME: f64 = 6.0;
 
 /// The recontainer of one round (the HCZ_079 room's component).
 #[derive(Clone, Debug)]
@@ -37,8 +30,8 @@ pub struct Recontainer {
     /// The overcharge is running: when it ends, whether a 079 was killed.
     overcharge_until: Option<f64>,
     overcharge_success: bool,
-    /// The countdown was announced at this time; the overcharge begins after the delay.
-    countdown_at: Option<(f64, bool)>,
+    /// The countdown is queued; the overcharge waits for its CASSIE completion callback.
+    countdown_waiting: bool,
     /// The doors locked with `NoPower` during the overcharge.
     locked_doors: Vec<u32>,
 }
@@ -50,6 +43,8 @@ pub enum Action {
     Announce { content: String, subtitle: Subtitle },
     /// `SetContainmentDoors(opened, locked)`.
     Gates { open: bool, locked: bool },
+    /// `IScp106PassableDoor.IsScp106Passable = true` on each containment gate.
+    GatesPassableFor106,
     /// `TryKill079`: kill every living SCP-079 with the recontainment handler.
     Kill079 { attacker: Option<ConnectionId> },
     /// Lock every permissionless HCZ BasicDoor with `NoPower` (closed unless the warhead is
@@ -64,7 +59,7 @@ pub enum Action {
 }
 
 /// The subtitle parts of an announcement (`Subtitles.SubtitleType`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Subtitle {
     /// GeneratorsActivated {0} of {1}.
     Progress {
@@ -73,8 +68,10 @@ pub enum Subtitle {
     },
     /// AllGeneratorsEngaged.
     AllEngaged,
-    /// OverchargeIn.
-    OverchargeIn,
+    /// OverchargeIn; `delay` is `Cassie079RecontainAnnouncement`'s three-second start delay.
+    OverchargeIn {
+        delay: bool,
+    },
     /// OperationalMode.
     OperationalMode,
     None,
@@ -96,7 +93,7 @@ impl Recontainer {
             already_recontained: false,
             overcharge_until: None,
             overcharge_success: false,
-            countdown_at: None,
+            countdown_waiting: false,
             locked_doors: Vec::new(),
         }
     }
@@ -116,7 +113,6 @@ impl Recontainer {
         engaged: usize,
         total: usize,
         glass_broken: bool,
-        glass_attacker: Option<ConnectionId>,
         scp079_alive: bool,
         warhead_detonated: bool,
         now: f64,
@@ -124,7 +120,7 @@ impl Recontainer {
         let mut out = Vec::new();
         // RefreshActivator: the broken glass starts the countdown (no delay).
         if glass_broken {
-            out.extend(self.recontain(false, now));
+            out.extend(self.recontain(false));
         }
         // RefreshAmount: a newly engaged generator announces the progress.
         if !self.already_recontained && engaged > self.prev_engaged {
@@ -139,6 +135,7 @@ impl Recontainer {
                         open: true,
                         locked: scp079_alive,
                     });
+                    out.push(Action::GatesPassableFor106);
                     out.push(Action::Announce {
                         content: format!("{content}{}", self.announcement_all_activated),
                         subtitle: Subtitle::AllEngaged,
@@ -151,32 +148,25 @@ impl Recontainer {
                 }
             }
         }
-        // The countdown announcement finishes playing: begin the overcharge.
-        if let Some((at, delayed)) = self.countdown_at {
-            let delay = COUNTDOWN_SPEAKING_TIME + if delayed { MIN_DELAY } else { 0.0 };
-            if now - at >= delay {
-                self.countdown_at = None;
-                out.extend(self.begin_overcharge(glass_attacker, now));
-            }
-        }
         // The overcharge ends after the lockdown duration.
         if let Some(until) = self.overcharge_until
             && now >= until
         {
             self.overcharge_until = None;
-            out.push(Action::UnlockHcz);
             if !self.overcharge_success {
+                // `EndOvercharge` announces the failure before unlocking the doors.
                 out.push(Action::Announce {
                     content: self.announcement_failure.clone(),
                     subtitle: Subtitle::OperationalMode,
                 });
             }
+            out.push(Action::UnlockHcz);
         }
         out
     }
 
     /// `OnServerRoleChanged`: the last non-079 SCP died while a 079 lives.
-    pub fn last_scp_died(&mut self, scp079_alive: bool, now: f64) -> Vec<Action> {
+    pub fn last_scp_died(&mut self, scp079_alive: bool) -> Vec<Action> {
         if !scp079_alive {
             return Vec::new();
         }
@@ -187,21 +177,35 @@ impl Recontainer {
             },
             Action::EngageAll,
         ];
-        out.extend(self.recontain(true, now));
+        out.extend(self.recontain(true));
         out
     }
 
     /// `Recontain(delay)`: the countdown announcement, once.
-    fn recontain(&mut self, delay: bool, now: f64) -> Vec<Action> {
+    fn recontain(&mut self, delay: bool) -> Vec<Action> {
         if self.already_recontained {
             return Vec::new();
         }
         self.already_recontained = true;
-        self.countdown_at = Some((now, delay));
+        self.countdown_waiting = true;
         vec![Action::Announce {
             content: self.announcement_countdown.clone(),
-            subtitle: Subtitle::OverchargeIn,
+            subtitle: Subtitle::OverchargeIn { delay },
         }]
+    }
+
+    /// `Cassie079RecontainAnnouncement.OnFinishedPlaying` → `BeginOvercharge`. The attacker is
+    /// the window's `LastAttacker` at the moment the callback fires, as in `TryKill079`.
+    pub fn on_countdown_finished(
+        &mut self,
+        attacker: Option<ConnectionId>,
+        now: f64,
+    ) -> Vec<Action> {
+        if !self.countdown_waiting {
+            return Vec::new();
+        }
+        self.countdown_waiting = false;
+        self.begin_overcharge(attacker, now)
     }
 
     /// `BeginOvercharge`.
@@ -267,9 +271,9 @@ mod tests {
     }
 
     #[test]
-    fn engaged_generators_announce_progress_then_open_the_gates() {
+    fn engaged_generators_announce_each_step_then_open_the_gates() {
         let mut r = Recontainer::new(&data(), vec![1, 2], Some(3));
-        let first = r.update(1, 3, false, None, true, false, 10.0);
+        let first = r.update(1, 3, false, true, false, 10.0);
         assert_eq!(
             first,
             vec![Action::Announce {
@@ -280,21 +284,34 @@ mod tests {
                 },
             }]
         );
-        let all = r.update(3, 3, false, None, true, false, 20.0);
+        let second = r.update(2, 3, false, true, false, 15.0);
+        assert_eq!(
+            second,
+            vec![Action::Announce {
+                content: "2 outof 3 generators activated".into(),
+                subtitle: Subtitle::Progress {
+                    engaged: 2,
+                    total: 3
+                },
+            }]
+        );
+        let all = r.update(3, 3, false, true, false, 20.0);
         assert!(all.contains(&Action::Gates {
             open: true,
             locked: true
         }));
+        assert!(all.contains(&Action::GatesPassableFor106));
         assert!(all.iter().any(|a| matches!(
             a,
             Action::Announce {
+                content,
                 subtitle: Subtitle::AllEngaged,
                 ..
-            }
+            } if content == "3 outof 3 generators activated . allgeneratorsengaged"
         )));
         // No 079 alive: the gates open unlocked.
         let mut r = Recontainer::new(&data(), vec![1], None);
-        let all = r.update(3, 3, false, None, false, false, 20.0);
+        let all = r.update(3, 3, false, false, false, 20.0);
         assert!(all.contains(&Action::Gates {
             open: true,
             locked: false
@@ -302,86 +319,65 @@ mod tests {
     }
 
     #[test]
-    fn broken_glass_runs_the_overcharge_after_the_countdown() {
+    fn broken_glass_runs_the_overcharge_when_cassie_reports_finished() {
         let mut r = Recontainer::new(&data(), vec![1, 2], Some(3));
-        let announced = r.update(0, 3, true, Some(7), true, false, 10.0);
+        let announced = r.update(0, 3, true, true, false, 10.0);
         assert_eq!(
             announced,
             vec![Action::Announce {
                 content: "overcharge in 3 2 1".into(),
-                subtitle: Subtitle::OverchargeIn,
+                subtitle: Subtitle::OverchargeIn { delay: false },
             }]
         );
-        // Not yet: the countdown is still playing.
-        assert!(r.update(0, 3, true, Some(7), true, false, 12.0).is_empty());
-        let overcharge = r.update(
-            0,
-            3,
-            true,
-            Some(7),
-            true,
-            false,
-            10.0 + COUNTDOWN_SPEAKING_TIME,
-        );
+        // No estimate: the overcharge starts only when CASSIE calls back.
+        assert!(r.update(0, 3, true, true, false, 100.0).is_empty());
+        let overcharge = r.on_countdown_finished(Some(7), 20.0);
         assert!(overcharge.contains(&Action::Kill079 { attacker: Some(7) }));
         assert!(overcharge.contains(&Action::FlickerHcz));
         assert!(overcharge.contains(&Action::Gates {
             open: true,
             locked: false
         }));
-        // The lockdown ends: unlock, and the failure line when nothing was killed.
+        assert!(r.on_countdown_finished(Some(7), 21.0).is_empty());
+        // The lockdown ends: the failure line comes before the doors are unlocked.
         r.set_kill_result(false);
-        let end = r.update(
-            0,
-            3,
-            true,
-            Some(7),
-            false,
-            false,
-            10.0 + COUNTDOWN_SPEAKING_TIME + 10.0,
+        let end = r.update(0, 3, true, false, false, 30.1);
+        assert_eq!(
+            end,
+            vec![
+                Action::Announce {
+                    content: "facility is back in operational mode".into(),
+                    subtitle: Subtitle::OperationalMode,
+                },
+                Action::UnlockHcz,
+            ]
         );
-        assert!(end.contains(&Action::UnlockHcz));
-        assert!(end.iter().any(|a| matches!(
-            a,
-            Action::Announce {
-                subtitle: Subtitle::OperationalMode,
-                ..
-            }
-        )));
     }
 
     #[test]
     fn last_scp_death_engages_everything_and_delays_the_countdown() {
         let mut r = Recontainer::new(&data(), vec![1], None);
-        let out = r.last_scp_died(true, 10.0);
+        let out = r.last_scp_died(true);
         assert!(out.contains(&Action::EngageAll));
         assert!(out.contains(&Action::Gates {
             open: true,
             locked: true
         }));
-        // The delayed variant waits the extra 3 seconds.
-        let early = r.update(
-            3,
-            3,
-            false,
-            None,
-            true,
-            false,
-            10.0 + COUNTDOWN_SPEAKING_TIME,
+        assert!(out.iter().any(|a| matches!(
+            a,
+            Action::Announce {
+                subtitle: Subtitle::OverchargeIn { delay: true },
+                ..
+            }
+        )));
+        // The three-second wait belongs to the CASSIE announcement, not the overcharge timer.
+        assert!(r.update(3, 3, false, true, false, 100.0).is_empty());
+        assert!(
+            r.on_countdown_finished(None, 110.0)
+                .contains(&Action::FlickerHcz)
         );
-        assert!(!early.contains(&Action::FlickerHcz));
-        let late = r.update(
-            3,
-            3,
-            false,
-            None,
-            true,
-            false,
-            10.0 + COUNTDOWN_SPEAKING_TIME + MIN_DELAY,
-        );
-        assert!(late.contains(&Action::FlickerHcz));
         // Without a 079 nothing happens.
         let mut r = Recontainer::new(&data(), vec![1], None);
-        assert!(r.last_scp_died(false, 10.0).is_empty());
+        assert!(r.last_scp_died(false).is_empty());
     }
 }

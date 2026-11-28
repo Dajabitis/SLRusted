@@ -224,6 +224,9 @@ impl Session {
                         |pos| rooms.room_at(pos, physics),
                     );
                 }
+                crate::doors::DoorOp::SetScp106Passable { door, passable } => {
+                    doors.set_scp106_passable(door, passable);
+                }
                 crate::doors::DoorOp::ChangeLock {
                     door,
                     reason,
@@ -304,6 +307,9 @@ impl Session {
                         warhead_in_progress,
                         |pos| rooms.room_at(pos, physics),
                     );
+                }
+                crate::doors::DoorOp::SetScp106Passable { door, passable } => {
+                    doors.set_scp106_passable(door, passable);
                 }
                 crate::doors::DoorOp::ChangeLock {
                     door,

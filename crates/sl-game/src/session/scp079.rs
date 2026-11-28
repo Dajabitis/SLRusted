@@ -637,7 +637,7 @@ impl Session {
             return;
         }
         if let Some(mut recontainer) = self.scp079_recontainer.take() {
-            for a in recontainer.last_scp_died(true, now) {
+            for a in recontainer.last_scp_died(true) {
                 self.run_recontainer_action(a, players, world, server, now);
             }
             self.scp079_recontainer = Some(recontainer);
@@ -767,9 +767,6 @@ impl Session {
         let glass_broken = recontainer
             .glass
             .is_some_and(|id| self.windows.is_broken(id));
-        let glass_attacker = recontainer
-            .glass
-            .and_then(|id| self.windows.windows.get(&id).and_then(|w| w.last_attacker));
         let scp079_alive = self
             .roles
             .values()
@@ -779,11 +776,34 @@ impl Session {
             engaged,
             total,
             glass_broken,
-            glass_attacker,
             scp079_alive,
             warhead_detonated,
             now,
         );
+        self.scp079_recontainer = Some(recontainer);
+        let mut logs = Vec::new();
+        for a in actions {
+            logs.extend(self.run_recontainer_action(a, players, world, server, now));
+        }
+        logs
+    }
+
+    /// `Cassie079RecontainAnnouncement.OnFinishedPlaying`: begin the overcharge when the countdown
+    /// has actually finished playing on the clients.
+    pub(crate) fn on_recontainment_countdown_finished(
+        &mut self,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Vec<Log> {
+        let Some(mut recontainer) = self.scp079_recontainer.take() else {
+            return Vec::new();
+        };
+        let attacker = recontainer
+            .glass
+            .and_then(|id| self.windows.windows.get(&id).and_then(|w| w.last_attacker));
+        let actions = recontainer.on_countdown_finished(attacker, now);
         self.scp079_recontainer = Some(recontainer);
         let mut logs = Vec::new();
         for a in actions {
@@ -806,6 +826,8 @@ impl Session {
             R::Announce { content, subtitle } => {
                 use crate::announcements::{Part, Payload, Subtitles};
 
+                let is_countdown = matches!(subtitle, Subtitle::OverchargeIn { .. });
+                let countdown_delay = matches!(subtitle, Subtitle::OverchargeIn { delay: true });
                 let part = |kind: u8, data: Vec<String>| Part { kind, data };
                 let parts: Vec<Part> = match subtitle {
                     Subtitle::Progress { engaged, total } => vec![part(
@@ -822,7 +844,7 @@ impl Session {
                             part(crate::subtitles::ty::ALL_GENERATORS_ENGAGED, Vec::new()),
                         ]
                     }
-                    Subtitle::OverchargeIn => {
+                    Subtitle::OverchargeIn { .. } => {
                         vec![part(crate::subtitles::ty::OVERCHARGE_IN, Vec::new())]
                     }
                     Subtitle::OperationalMode => {
@@ -830,15 +852,22 @@ impl Session {
                     }
                     Subtitle::None => vec![],
                 };
-                // `Scp079Recontainer.PlayAnnouncement`: a normal `CassieAnnouncement`, so the
-                // queue uppercases the lowercase config text via `OnStartedPlaying`. The
-                // client builds the English subtitle from `Subtitles.txt` for each `Part`.
+                // `Scp079Recontainer.PlayAnnouncement`: the countdown uses the dedicated
+                // `Cassie079RecontainAnnouncement` so the overcharge starts on playback finish;
+                // the other lines are normal `CassieAnnouncement`s. The queue uppercases the
+                // lowercase config text and the client builds each English subtitle from
+                // `Subtitles.txt` and the sent `Part` data.
                 let payload = Payload {
                     content,
                     background: true,
                     subtitles: Subtitles::Translation(parts),
                 };
-                self.cassie_enqueue(crate::cassie::Announcement::new(payload, 0.0, 1.0));
+                let announcement = if is_countdown {
+                    crate::cassie::Announcement::recontainment(payload, countdown_delay)
+                } else {
+                    crate::cassie::Announcement::new(payload, 0.0, 1.0)
+                };
+                self.cassie_enqueue(announcement);
                 Vec::new()
             }
             R::Gates { open, locked } => {
@@ -859,18 +888,29 @@ impl Session {
                 }
                 Vec::new()
             }
+            R::GatesPassableFor106 => {
+                let gates = self
+                    .scp079_recontainer
+                    .as_ref()
+                    .map(|r| r.gates.clone())
+                    .unwrap_or_default();
+                for door in gates {
+                    self.pending_door_ops
+                        .push(crate::doors::DoorOp::SetScp106Passable {
+                            door,
+                            passable: true,
+                        });
+                }
+                Vec::new()
+            }
             R::Kill079 { attacker } => {
                 let owners: Vec<ConnectionId> = self.scp079.keys().copied().collect();
                 let mut killed = false;
+                let attacker = attacker.and_then(|a| self.attacker(a, players));
                 for owner in owners {
-                    let handler = match attacker.and_then(|a| self.attacker(a, players)) {
-                        Some(attacker) => {
-                            DamageHandler::scp_kill(attacker, translation::RECONTAINED)
-                        }
-                        None => {
-                            DamageHandler::universal(crate::damage::KILL, translation::RECONTAINED)
-                        }
-                    };
+                    // `TryKill079`: RecontainmentDamageHandler with a footprint, otherwise
+                    // UniversalDamageHandler(-1, Recontained).
+                    let handler = DamageHandler::recontainment(attacker.clone());
                     killed |= self.kill(owner, &handler, players, world, server, now);
                 }
                 if let Some(r) = &mut self.scp079_recontainer {
