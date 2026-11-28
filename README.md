@@ -359,8 +359,10 @@ The server replicates the projectile pose and fuse. HE damage checks cover, brea
 damages doors and applies impulses to exposed rigid bodies in the extracted detection mask.
 Older collider exports keep the legacy grenade flight path. SCP-018 plays the pre-activation
 bounce RPC and switches the client to its `Scp018Physics` module with the 14.2.9 prediction
-RPC format; the exact predicted trajectory and pickup/throw behavior in the graphical client
-still need acceptance testing.
+RPC format; after activation the server follows the same queued bounce points as the game
+instead of continuing the ordinary pickup integration. The exact predicted trajectory and
+pickup/throw behavior in the graphical client still need acceptance testing; see the
+[network QA report](docs/qa-network-round1.md).
 Supported firearms keep one state by serial on the ground and in inventories: attachment code,
 magazine, chambered rounds and action flags. Pickup does not refill or recreate the weapon;
 late joiners receive the same state for ground and owned firearms. Map firearms start with a
@@ -484,8 +486,10 @@ approximates the client-side announcement length).
 Not yet: the remaining specialized item and SCP voice mechanics, the Halloween lantern in
 lockers, exact Pocket Dimension exit triggers and item return, and the remaining Marshmallow
 effect removal, friendly-fire and audio rules. Pickup physics and workstations are implemented,
-but still need broader official-client verification. The SCP-079 reward for stopping a Micro HID
-is implemented on both the wind-down and death paths.
+but still need broader official-client verification. The small-radius `sl_physics::sphere_cast`
+still differs from Unity (raycast fallback, no `_lastSafeOrigin` recovery), so exact SCP-018
+bounce geometry remains an open item. The SCP-079 reward for stopping a Micro HID is implemented
+on both the wind-down and death paths.
 See [item implementation status](docs/items.md) for the working and unfinished item mechanics.
 
 All 73 status effects from the 14.2.9 prefab now have an enum entry, holiday-gated
@@ -548,9 +552,11 @@ weapon can maintain existing custody.
 The new round paths also need [graphical-client acceptance testing](docs/round-validation.md).
 
 Spectators select a target through the native network message; private-and-spectator stats
-reach the owner and observers of that target. Selecting a target sends its current health,
-AHP and Hume Shield, and role changes/disconnects clear stale selections. Overwatch does not
-join reinforcement waves. `setspectatable` (`setspectvis`, `hidespectator`, `hidespec`) hides
+follow the original `SyncedStatBase.CanReceive` rule and reach the owner and every dead
+observer, not just the selected target's observer. Selecting a target sends its current health,
+AHP and Hume Shield, and role changes/disconnects clear stale selections. Entering Spectator or
+Overwatch also sends a full current/max snapshot of every living player's visible stats, as in
+`SyncedStatMessages.OnRoleChanged`. Overwatch does not join reinforcement waves. `setspectatable` (`setspectvis`, `hidespectator`, `hidespec`) hides
 players from every spectator list: the new state goes to all ready clients, is replayed to
 late joiners and is forgotten when the player leaves. A player in Overwatch is shown as
 `Spectator` to everyone but itself and the holders of the `GameplayData` permission
