@@ -14,7 +14,7 @@ use mirror_proto::{NetworkWriter, message_id, unbatch, unpack};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use sl_game::collision::build_collisions;
 use sl_game::fpc::SyncData;
-use sl_game::geometry::Vec3;
+use sl_game::geometry::{Vec3, length, sub};
 use sl_game::inventory::{Inventories, ItemData};
 use sl_game::map::map_objects;
 use sl_game::motor::{Capsule, state, sweep};
@@ -329,6 +329,19 @@ impl Harness {
         assert!(self.session.on_fpc_from_client(1, w.as_bytes()));
     }
 
+    /// A packet that changes only the look angles: the client repeats its current position.
+    fn send_yaw(&mut self, at: Vec3, yaw: u16) {
+        let data = SyncData {
+            movement_state: state::WALKING,
+            position: Some(self.waypoints.relative(at)),
+            rotation: Some((yaw, 0)),
+            custom: false,
+        };
+        let mut w = NetworkWriter::new();
+        data.write(&mut w);
+        assert!(self.session.on_fpc_from_client(1, w.as_bytes()));
+    }
+
     /// One normal gameplay tick (`Session::update`).
     fn tick(&mut self) -> usize {
         self.now += 1.0 / 60.0;
@@ -387,6 +400,44 @@ impl Harness {
     fn position(&self) -> Vec3 {
         self.session.role(1).unwrap().position
     }
+}
+
+/// The client-side swept walk until a collider stops it. Returns the accepted points and whether
+/// the last step was blocked by something other than numerical noise.
+fn walk_path(h: &Harness, from: Vec3, dir: Vec3, steps: usize) -> (Vec<Vec3>, bool) {
+    let mut at = from;
+    let mut path = Vec::new();
+    let mut travelled = 0.0;
+    for _ in 0..steps {
+        let next = h.client_step(at, dir, h.speed / 60.0);
+        let step = length(sub(next, at));
+        at = next;
+        path.push(at);
+        travelled += step;
+        if step < 0.001 {
+            return (path, travelled > 0.5);
+        }
+    }
+    (path, false)
+}
+
+/// Replay the client's swept points through the real motor so the server ends up at the wall.
+fn drive(h: &mut Harness, path: &[Vec3]) {
+    for &at in path {
+        h.send(state::SPRINTING, at);
+        let _ = h.tick();
+    }
+    // Let the last packet catch up before the yaw-only packets below.
+    if let Some(&at) = path.last() {
+        for _ in 0..10 {
+            h.send(state::WALKING, at);
+            let _ = h.tick();
+        }
+    }
+}
+
+fn horizontal(a: Vec3, b: Vec3) -> f32 {
+    (a[0] - b[0]).hypot(a[2] - b[2])
 }
 
 /// Drive a legal client walk through the full receive → tick → motor path. Returns the number of
@@ -544,6 +595,96 @@ fn sharp_turns_are_not_corrected() {
             "seed={seed} route={route:?} lags {lag:.3} m at {start:?}"
         );
     }
+}
+
+/// A yaw-only packet repeats the client's position. Turning in place while the capsule touches a
+/// wall (and then a second plane at a corner) must not move the player or send a correction: no
+/// delay or teleport threshold is needed, the follow step already treats a zero horizontal delta
+/// as `Moved(current)`.
+#[test]
+fn yaw_only_turns_at_a_wall_and_corner_keep_the_server_pose() {
+    let Some(data) = load() else {
+        return;
+    };
+    let mut h = Harness::new(&data, 12345);
+    let _ = h.take_overrides();
+
+    let wall = (0..16)
+        .map(|k| {
+            let a = k as f32 * std::f32::consts::PI / 8.0;
+            [a.cos(), 0.0, a.sin()]
+        })
+        .find_map(|dir| {
+            let (path, blocked) = walk_path(&h, h.start, dir, 180);
+            blocked.then_some((dir, path))
+        })
+        .expect("no wall reachable from the test start point");
+    let (wall_dir, wall_path) = wall;
+    drive(&mut h, &wall_path);
+    let at_wall = *wall_path.last().unwrap();
+    assert!(
+        horizontal(h.position(), at_wall) < 0.2,
+        "the server did not follow the client to the wall: {:?} vs {at_wall:?}",
+        h.position()
+    );
+    // The client stops a skin width from the wall; the server's continuous pose can settle a few
+    // millimetres short of that point. What matters is that looking around does not move it.
+    let before_wall = h.position();
+
+    let mut corrected = 0;
+    for i in 0..60 {
+        h.send_yaw(at_wall, (i * 700) as u16);
+        corrected += h.tick();
+    }
+    assert_eq!(
+        corrected, 0,
+        "yaw-only packets at a wall caused a position override at {at_wall:?}"
+    );
+    assert!(
+        horizontal(h.position(), before_wall) < 0.01,
+        "yaw-only packets pushed the player away from the wall: {before_wall:?} -> {:?}",
+        h.position()
+    );
+    assert_eq!(h.session.fpc_state(1).unwrap().rot_h, 59 * 700);
+
+    // Follow the wall until the second plane stops the capsule: a concave corner.
+    let perp = [-wall_dir[2], 0.0, wall_dir[0]];
+    let corner = [
+        perp,
+        [-perp[0], 0.0, -perp[2]],
+        wall_dir,
+        [-wall_dir[0], 0.0, -wall_dir[2]],
+    ]
+    .into_iter()
+    .find_map(|dir| {
+        let (path, blocked) = walk_path(&h, at_wall, dir, 180);
+        blocked.then_some((dir, path))
+    })
+    .expect("no corner reachable from the wall");
+    let (_, corner_path) = corner;
+    drive(&mut h, &corner_path);
+    let at_corner = *corner_path.last().unwrap();
+    assert!(
+        horizontal(h.position(), at_corner) < 0.2,
+        "the server did not follow the client into the corner: {:?} vs {at_corner:?}",
+        h.position()
+    );
+    let before_corner = h.position();
+
+    let mut corrected = 0;
+    for i in 0..60 {
+        h.send_yaw(at_corner, (30000 + i * 37) as u16);
+        corrected += h.tick();
+    }
+    assert_eq!(
+        corrected, 0,
+        "yaw-only packets in a corner caused a position override at {at_corner:?}"
+    );
+    assert!(
+        horizontal(h.position(), before_corner) < 0.01,
+        "yaw-only packets pushed the player out of the corner: {before_corner:?} -> {:?}",
+        h.position()
+    );
 }
 
 /// `IdleMode` scales Unity time by 0.01. The motor's `dt` must be that scaled time: using wall
