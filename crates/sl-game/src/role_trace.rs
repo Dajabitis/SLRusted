@@ -2,8 +2,8 @@
 //!
 //! The trace records only data the server already knows locally: a stable connection/player
 //! id, the old and new role, a call-site source and reason, the active respawn wave, the round
-//! phase and whether the player is eligible for a respawn at the moment of the change. It does
-//! not record Steam ids, tokens, IP addresses or any secret.
+//! phase, spawn flags and whether the player is eligible for a respawn at the moment of the
+//! change. It does not record Steam ids, tokens, IP addresses or any secret.
 
 use std::fmt::Write as _;
 
@@ -52,16 +52,27 @@ pub struct Event {
     pub source: &'static str,
     pub reason: &'static str,
     pub wave: Option<Wave>,
+    /// `WaveSpawner.PreviousTeam` for this player at the moment of the change.
+    pub previous_wave: Option<Wave>,
+    /// `SpectatorRole.ActiveTime`, in seconds, at the moment of the change.
+    pub active_time: f64,
+    /// Whether the client's role handshake has completed (`NetworkServer.isReady`).
+    pub client_ready: bool,
     pub round_started: bool,
     pub respawn_queue: bool,
+    /// `PlayerRoleManager.ServerSetRole`'s `RoleChangeReason`, as a numeric schema value.
+    pub spawn_reason: u8,
+    /// Extra note for diagnostic-only facts (e.g. how an RA target was resolved).
+    pub note: &'static str,
 }
 
 impl Event {
     /// One line of the `role_trace` console output.
     pub fn format(&self) -> String {
-        let wave = self.wave.map(|w| w.as_str()).unwrap_or("none").to_owned();
+        let wave = self.wave.map(|w| w.as_str()).unwrap_or("none");
+        let previous_wave = self.previous_wave.map(|w| w.as_str()).unwrap_or("none");
         format!(
-            "{:>9.3} {} {}->{} source={} reason={} wave={} phase={} respawn_queue={}",
+            "{:>9.3} {} {}->{} source={} reason={} wave={} previous_wave={} active_time={:.2} ready={} phase={} respawn_queue={} spawn_reason={} note={}",
             self.at,
             self.id.format(),
             role_name(self.old_role),
@@ -69,12 +80,17 @@ impl Event {
             self.source,
             self.reason,
             wave,
+            previous_wave,
+            self.active_time,
+            self.client_ready,
             if self.round_started {
                 "started"
             } else {
                 "lobby"
             },
             self.respawn_queue,
+            self.spawn_reason,
+            self.note,
         )
     }
 
@@ -172,8 +188,13 @@ mod tests {
             source: "wave",
             reason: "spectator",
             wave: Some(Wave::Chaos),
+            previous_wave: None,
+            active_time: 1.0,
+            client_ready: true,
             round_started: true,
             respawn_queue: true,
+            spawn_reason: 3,
+            note: "none",
         }
     }
 
@@ -215,5 +236,21 @@ mod tests {
         assert!(in_respawn_queue(role::SPECTATOR, true));
         assert!(!in_respawn_queue(role::TUTORIAL, true));
         assert!(!in_respawn_queue(role::SPECTATOR, false));
+    }
+
+    #[test]
+    fn trace_reports_candidate_facts_without_secrets() {
+        let mut e = event(role::SPECTATOR, role::CHAOS_RIFLEMAN);
+        e.previous_wave = Some(Wave::Ntf);
+        e.active_time = 12.5;
+        e.client_ready = false;
+        e.note = "ra_target_by_player_id";
+        let line = e.format();
+        assert!(line.contains("Spectator->ChaosRifleman"), "{line}");
+        assert!(line.contains("previous_wave=ntf"), "{line}");
+        assert!(line.contains("active_time=12.50"), "{line}");
+        assert!(line.contains("ready=false"), "{line}");
+        assert!(line.contains("note=ra_target_by_player_id"), "{line}");
+        assert!(!line.contains("steam"), "{line}");
     }
 }

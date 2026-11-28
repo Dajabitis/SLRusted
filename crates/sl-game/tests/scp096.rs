@@ -417,7 +417,10 @@ fn damaging_scp096_makes_the_attacker_a_target() {
     let handler = sl_game::damage::DamageHandler {
         attacker: Some(attacker),
         damage: 10.0,
-        kind: sl_game::damage::Kind::Universal { translation: 3 },
+        kind: sl_game::damage::Kind::Universal {
+            translation: 3,
+            cassie: None,
+        },
     };
     f.session.deal_damage(
         1,

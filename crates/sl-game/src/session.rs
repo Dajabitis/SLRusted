@@ -382,6 +382,8 @@ pub struct Session {
     role_trace: crate::role_trace::RoleTrace,
     /// Wave whose spawn loop is currently assigning roles; recorded in `role_trace`.
     active_wave: Option<Wave>,
+    /// Optional note for the next recorded role change, set by RA target resolution.
+    trace_note: &'static str,
     /// `ReferenceHub.AllHubs` order: the host, then players in join order.
     pub(crate) order: Vec<ConnectionId>,
     /// Players whose `Start` has not sent them the role pack yet.
@@ -706,6 +708,7 @@ impl Session {
             role_started_at: HashMap::new(),
             role_trace: crate::role_trace::RoleTrace::default(),
             active_wave: None,
+            trace_note: "none",
             order: vec![HOST_CONNECTION],
             pending_pack: Vec::new(),
             started_at: None,
@@ -3452,6 +3455,11 @@ impl Session {
         self.role_trace.lines(filter)
     }
 
+    /// Attaches a diagnostic note to the next recorded role change. Consumed by that change.
+    pub fn note_next_role_change(&mut self, note: &'static str) {
+        self.trace_note = note;
+    }
+
     /// The CASSIE clip database (`CassieTtsAnnouncer`'s `_clipDatabase`), from cassie.json.
     pub fn set_cassie_database(&mut self, database: crate::cassie::Database) {
         self.cassie.set_database(database);
@@ -4669,7 +4677,6 @@ impl Session {
             .update(&self.schema, world, simulation_dt as f32);
         self.update_intercom(world, server, now);
         self.update_workstations(world, wall_dt);
-        self.update_tesla(players, world, server, now, simulation_dt as f32);
         self.update_disarming(players, world, server, now);
         self.update_generators(world, server, now, simulation_dt as f32);
         if let Some(inv) = &mut self.inventories {
@@ -4808,6 +4815,9 @@ impl Session {
             logs.extend(self.update_escapes(players, world, server, ready_clients, now));
         }
         logs.extend(self.update_scp079(players, world, server, doors, now, simulation_dt as f32));
+        // `TeslaGateController.FixedUpdate` reads the roles' current positions and special
+        // states (SCP-079's camera, SCP-106's sinkhole), which are refreshed above.
+        self.update_tesla(players, world, server, now, simulation_dt as f32);
         for event in self.round.update(now, ready_clients.len()) {
             match event {
                 RoundEvent::Timer(t) => self.set_timer(world, t),
@@ -5143,9 +5153,11 @@ impl Session {
         }
         self.scp_damage_steps.remove(&conn);
         let prev_role = self.roles.get(&conn).map_or(role::NONE, |s| s.role);
+        let prev = self.roles.get(&conn).copied().unwrap_or_default();
         // Record before the role map is replaced: the trace needs the old role and whether that
         // old role was a spectator waiting for a wave. No tokens, IPs or Steam ids are stored.
         let handle = players.get(conn);
+        let ready = server.is_ready(conn);
         self.role_trace.record(crate::role_trace::Event {
             at: now,
             id: crate::role_trace::LocalId {
@@ -5158,8 +5170,13 @@ impl Session {
             source,
             reason,
             wave: self.active_wave,
+            previous_wave: self.previous_wave.get(&conn).copied(),
+            active_time: self.role_started_at.get(&conn).map_or(0.0, |t| now - t),
+            client_ready: ready,
             round_started: self.round.started(),
-            respawn_queue: crate::role_trace::in_respawn_queue(prev_role, server.is_ready(conn)),
+            respawn_queue: crate::role_trace::in_respawn_queue(prev_role, ready),
+            spawn_reason: prev.spawn_reason,
+            note: std::mem::replace(&mut self.trace_note, "none"),
         });
         // `Scp049ResurrectAbility.Init` / `Scp049SenseAbility.OnRoleChanged` on every role change.
         self.on_scp049_role_changed(conn, prev_role, r);
@@ -5881,10 +5898,25 @@ impl Session {
         if !scp && !flamingo {
             return;
         }
-        let Some((announcement, subtitle)) = (match &kill.kind {
+        let Some((announcement, subtitles)) = (match &kill.kind {
             Kind::Marshmallow => Some((
                 cassie_death::MARSHMALLOW_ANNOUNCEMENT,
-                ty::TERMINATED_BY_MARSHMALLOW_MAN,
+                vec![Part {
+                    kind: ty::TERMINATED_BY_MARSHMALLOW_MAN,
+                    data: Vec::new(),
+                }],
+            )),
+            // `UniversalDamageHandler.CassieDeathAnnouncement` is a server-side field; it is
+            // deliberately absent from the handler's wire data.
+            Kind::Universal {
+                cassie: Some(override_),
+                ..
+            } => Some((
+                override_.announcement,
+                vec![Part {
+                    kind: override_.subtitle,
+                    data: Vec::new(),
+                }],
             )),
             _ => None,
         }) else {
@@ -5894,10 +5926,7 @@ impl Session {
             .enqueue(crate::cassie::Announcement::scp_termination(
                 role,
                 announcement,
-                vec![Part {
-                    kind: subtitle,
-                    data: Vec::new(),
-                }],
+                subtitles,
             ));
     }
 
@@ -6458,7 +6487,8 @@ impl Session {
             if matches!(
                 handler.kind,
                 Kind::Universal {
-                    translation: translation::FALLDOWN
+                    translation: translation::FALLDOWN,
+                    ..
                 }
             ) {
                 if handler.damage < 35.0 {

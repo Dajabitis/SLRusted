@@ -1068,6 +1068,8 @@ mod tests {
             Payload::tts("HELLO WORLD", true, true),
             true,
         ));
+        // Stutter insertion is random; disable glitches so the playback duration is exact.
+        q.announcements[0].glitch_scale = 0.0;
         assert!(q.update(100.0, false, &mut rng).is_none());
         assert!(q.update(102.0, false, &mut rng).is_none());
         assert!(
@@ -1088,6 +1090,7 @@ mod tests {
             Payload::tts("HELLO WORLD", true, true),
             false,
         ));
+        q.announcements[0].glitch_scale = 0.0;
         assert!(q.update(200.0, false, &mut rng).is_some());
         assert!(q.take_finished().is_empty());
         assert!(q.update(203.9, false, &mut rng).is_none());

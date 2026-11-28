@@ -860,12 +860,19 @@ fn force_role(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         .iter()
         .any(|c| ctx.session.role(*c).map_or(role::NONE, |s| s.role) != role::OVERWATCH);
     let (use_spawnpoint, assign_inventory) = role_spawn_flags(t.rest.as_deref());
+    // Record how RA resolved the target: numeric ids are player ids, not connection ids.
+    let target_note = match args[0].chars().next() {
+        Some(c) if c.is_numeric() => "ra_target_by_player_id",
+        Some(_) => "ra_target_by_nickname",
+        None => "ra_target_empty",
+    };
     let mut count = 0;
     for target in t.players {
         let current = ctx.session.role(target).map_or(role::NONE, |s| s.role);
         if any_not_overwatch && current == role::OVERWATCH {
             continue;
         }
+        ctx.session.note_next_role_change(target_note);
         set_role_with_flags(
             ctx,
             target,

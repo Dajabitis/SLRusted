@@ -3369,11 +3369,29 @@ fn tutorial_qa01_ra_force_on_spectator_survives_chaos_wave() {
         "source=remote_admin reason=forcerole"
     ));
     // The forced Tutorial is alive, so no wave assignment was recorded for it.
+    // The trace is `old->new`; `Spectator->Tutorial` is the RA assignment. A living Tutorial
+    // is never a wave candidate, so no wave event may target it.
+    assert!(qa_trace_contains(
+        &f,
+        "Spectator->Tutorial source=remote_admin reason=forcerole"
+    ));
+    let lines = f.session.role_trace_lines("");
     assert!(
-        !f.session
-            .role_trace_lines("")
+        lines
             .iter()
-            .any(|line| line.contains("source=wave") && line.contains("new_role=Tutorial"))
+            .any(|line| line.contains("note=ra_target_by_player_id")),
+        "{lines:?}"
+    );
+    let target_id = format!(
+        "/player:{}/conn:2",
+        f.players.get(2).expect("player handle").player_id
+    );
+    assert!(
+        f.session
+            .role_trace_lines("wave")
+            .iter()
+            .all(|line| !line.contains(&target_id)),
+        "a living Tutorial must not be assigned by a wave"
     );
 }
 
@@ -3518,6 +3536,18 @@ fn tutorial_qa10_two_consecutive_waves_never_take_the_tutorial() {
         wave_events.iter().all(|line| !line.contains(&target_id)),
         "{wave_events:?}"
     );
+}
+
+#[test]
+fn tutorial_qa11_trace_candidates_reports_living_tutorial_as_rejected() {
+    let Some(mut f) = fixture() else { return };
+    qa_force_tutorial(&mut f, 2, 1.0);
+    // `role_trace` is a game-console command, not an RA one.
+    let logs = f.console("role_trace candidates");
+    let text = logs.join("\n");
+    assert!(text.contains("Tutorial"), "{text}");
+    assert!(text.contains("rejected (living role)"), "{text}");
+    assert!(!text.contains("candidate)"), "{text}");
 }
 
 // Second-pass QA: the exact `$9` wire payload and the client-side order of RA dummy buttons.

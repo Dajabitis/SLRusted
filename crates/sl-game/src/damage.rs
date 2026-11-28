@@ -182,8 +182,12 @@ pub enum Kind {
     Recontained,
     /// `WarheadDamageHandler`, without attacker or additional handler data.
     Warhead,
-    /// `UniversalDamageHandler` with its `DeathTranslation.Id`; it has no attacker.
-    Universal { translation: u8 },
+    /// `UniversalDamageHandler` with its `DeathTranslation.Id` and its non-serialized
+    /// `CassieDeathAnnouncement` override; it has no attacker.
+    Universal {
+        translation: u8,
+        cassie: Option<CassieDeathOverride>,
+    },
     /// `ScpDamageHandler` with its `DeathTranslation.Id`.
     Scp { translation: u8 },
     /// `Scp049DamageHandler` with its `AttackType`.
@@ -286,6 +290,16 @@ pub struct DamageHandler {
 pub mod cassie_death {
     /// `MarshmallowDamageHandler.CassieDeathAnnouncement.Announcement`.
     pub const MARSHMALLOW_ANNOUNCEMENT: &str = "TERMINATED BY MARSHMALLOW MAN";
+    /// `TeslaGateController.ServerReceiveMessage` passes this line to `UniversalDamageHandler`.
+    /// It is not serialized in the handler's additional data.
+    pub const TESLA_ANNOUNCEMENT: &str = "SUCCESSFULLY TERMINATED BY AUTOMATIC SECURITY SYSTEM";
+}
+
+/// A death handler's `CassieAnnouncement`, kept out of the wire payload as in the original.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CassieDeathOverride {
+    pub announcement: &'static str,
+    pub subtitle: u8,
 }
 
 impl DamageHandler {
@@ -312,6 +326,7 @@ impl DamageHandler {
                 damage: -1.0,
                 kind: Kind::Universal {
                     translation: translation::RECONTAINED,
+                    cassie: None,
                 },
             },
         }
@@ -367,7 +382,26 @@ impl DamageHandler {
         Self {
             attacker: None,
             damage,
-            kind: Kind::Universal { translation },
+            kind: Kind::Universal {
+                translation,
+                cassie: None,
+            },
+        }
+    }
+
+    /// `new UniversalDamageHandler(damage, translation, cassieAnnouncement)`.
+    pub fn universal_with_cassie(
+        damage: f32,
+        translation: u8,
+        cassie: CassieDeathOverride,
+    ) -> Self {
+        Self {
+            attacker: None,
+            damage,
+            kind: Kind::Universal {
+                translation,
+                cassie: Some(cassie),
+            },
         }
     }
 
@@ -650,7 +684,7 @@ impl DamageHandler {
             | Kind::Scp1507
             | Kind::Marshmallow
             | Kind::Scp956 { .. } => {}
-            Kind::Scp { translation } | Kind::Universal { translation } => {
+            Kind::Scp { translation } | Kind::Universal { translation, .. } => {
                 w.write_u8(*translation);
             }
             // Scp049DamageHandler.WriteAdditionalData: no translation, just the attack type.
@@ -1864,6 +1898,33 @@ mod tests {
         let mut h = shot(Hitbox::Body, 20.0);
         apply_damage(&mut h, &mut hp, &armoured, 0.0);
         assert!((h.damage - armored(50, 20.0, 45) * 0.9).abs() < 1e-4);
+    }
+
+    #[test]
+    fn tesla_cassie_override_is_server_side_only() {
+        use crate::subtitles::ty;
+
+        let tesla = DamageHandler::universal_with_cassie(
+            200.0,
+            translation::TESLA,
+            CassieDeathOverride {
+                announcement: cassie_death::TESLA_ANNOUNCEMENT,
+                subtitle: ty::TERMINATED_BY_SECURITY_SYSTEM,
+            },
+        );
+        let mut w = NetworkWriter::new();
+        tesla.write_handler(&mut w, [0.0, 0.0, 0.0]);
+        assert_eq!(w.as_bytes(), &[3, 0, 0, 0, 0, 0, 0, 13]);
+        assert_eq!(
+            tesla.kind,
+            Kind::Universal {
+                translation: translation::TESLA,
+                cassie: Some(CassieDeathOverride {
+                    announcement: cassie_death::TESLA_ANNOUNCEMENT,
+                    subtitle: ty::TERMINATED_BY_SECURITY_SYSTEM,
+                }),
+            }
+        );
     }
 
     #[test]

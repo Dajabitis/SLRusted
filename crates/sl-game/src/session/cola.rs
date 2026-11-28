@@ -201,7 +201,8 @@ impl Session {
                 && matches!(
                     handler.kind,
                     crate::damage::Kind::Universal {
-                        translation: translation::TESLA
+                        translation: translation::TESLA,
+                        ..
                     }
                 )
             {
@@ -216,7 +217,7 @@ impl Session {
         }
         // The cola's own damage and the 1509 handler are never saved from.
         let exempt = match &handler.kind {
-            crate::damage::Kind::Universal { translation } => matches!(
+            crate::damage::Kind::Universal { translation, .. } => matches!(
                 *translation,
                 translation::SCP207 | translation::POCKET_DECAY | translation::SCP1509
             ),

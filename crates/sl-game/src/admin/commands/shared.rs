@@ -1831,10 +1831,10 @@ fn role_trace(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     }
     let action = args.first().copied().unwrap_or("show");
     let filter = args.get(1).copied().unwrap_or("");
-    if args.len() > 2 || !matches!(action, "on" | "off" | "clear" | "show") {
+    if args.len() > 2 || !matches!(action, "on" | "off" | "clear" | "show" | "candidates") {
         return (
             false,
-            "Usage: role_trace on|off|clear|show [filter]".to_owned(),
+            "Usage: role_trace on|off|clear|show [filter]|candidates".to_owned(),
         );
     }
     match action {
@@ -1849,6 +1849,38 @@ fn role_trace(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         "clear" => {
             ctx.session.clear_role_trace();
             (true, "role_trace events cleared".to_owned())
+        }
+        "candidates" => {
+            // `WaveSpawner.GetSpawnablePlayers` only considers ready spectators. Show the live
+            // players too, so a QA operator can tell a rejected living role from a missing
+            // client handshake.
+            let mut text =
+                "role_trace candidates (ready spectators are wave candidates):\n".to_owned();
+            for &conn in ctx.join_order {
+                let Some(state) = ctx.session.role(conn) else {
+                    continue;
+                };
+                let id = crate::role_trace::LocalId {
+                    net_id: ctx.players.get(conn).map(|h| h.net_id),
+                    player_id: ctx.players.get(conn).map(|h| h.player_id),
+                    conn,
+                };
+                let ready = ctx.server.is_ready(conn);
+                let eligible = state.role == role::SPECTATOR && ready;
+                text.push_str(&format!(
+                    "{} {} ready={} {} ({})\n",
+                    id.format(),
+                    role_name(state.role),
+                    ready,
+                    if eligible { "candidate" } else { "rejected" },
+                    if state.role == role::SPECTATOR {
+                        "spectator"
+                    } else {
+                        "living role"
+                    },
+                ));
+            }
+            (true, text)
         }
         _ => {
             let lines = ctx.session.role_trace_lines(filter);

@@ -172,7 +172,24 @@ impl Decontamination {
 
     /// `ServersideSetup` once the round has started: `RoundStartTime` is set.
     pub fn start(&mut self, schema: &Schema, world: &mut World, now: f64) {
-        if self.status != Status::None || self.round_start != 0.0 {
+        self.ensure_started(schema, world, now, true);
+    }
+
+    /// The original calls `ServersideSetup()` every frame while `_stopUpdating` is false, so a
+    /// controller disabled in the lobby and re-enabled after the round still gets its clock.
+    /// This is the watchdog form of [`Self::start`] used by the per-frame update.
+    pub fn ensure_started(
+        &mut self,
+        schema: &Schema,
+        world: &mut World,
+        now: f64,
+        round_started: bool,
+    ) {
+        if !round_started
+            || self.stop_updating
+            || self.status != Status::None
+            || self.round_start != 0.0
+        {
             return;
         }
         // NetworkTime.time is never 0 on a running server; keep the "unset" marker apart.

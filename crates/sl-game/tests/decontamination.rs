@@ -162,9 +162,23 @@ fn lcz_is_evacuated_locked_and_decontaminated() {
         session.on_player_added(conn);
     }
 
-    // The round starts: RoundStartTime is set.
+    // A controller disabled in the lobby must still start its clock when it is enabled after
+    // the round has begun: the original's `ServersideSetup()` runs every frame.
+    assert!(session.set_decontamination_status(Status::Disabled, &mut world, &mut doors));
     session.force_start(&mut world);
     let mut now = 1.0;
+    session.update_map(&mut world, &mut doors, now);
+    session.update(&players, &mut world, &mut server, &ready, now);
+    assert!(session.round_started());
+    assert!(session.decontamination().unwrap().elapsed(now).is_none());
+    assert!(session.set_decontamination_status(Status::None, &mut world, &mut doors));
+    session.update_map(&mut world, &mut doors, now);
+    assert!(
+        session.decontamination().unwrap().elapsed(now).is_some(),
+        "RoundStartTime must be set by the next frame after the late enable"
+    );
+
+    // The round starts: RoundStartTime is set.
     while session.decontamination().unwrap().elapsed(now).is_none() {
         now += 0.1;
         session.update_map(&mut world, &mut doors, now);
