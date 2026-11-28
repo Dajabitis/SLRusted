@@ -616,7 +616,8 @@ Remote Admin commands: `ban`, `offlineban` (`oban`), `unban`, `mute`, `unmute`, 
 `tps`, `buildinfo`, `config reload`, `srvcfg`, `contact`, `echo`, `noop`, `hello`,
 `addexperience` (`addexp`, `add079exp`, `addxp`), `setexperience` (`setexp`, `set079exp`, `setxp`, `exp`). Server
 console only: `seed`, `itemlist`, `rolelist`, `idle`, `args`, `roundrestart`, `givecard`, and
-SLRusted's `tp <player id> <x> <y> <z>` and `decontime <offset seconds>` (the LCZ countdown offset).
+SLRusted's `tp <player id> <x> <y> <z>`, `decontime <offset seconds>` (the LCZ countdown offset)
+and opt-in `role_trace on|off|clear|show [filter]` (local role-change diagnostic, off by default).
 Game console (`.` in the client): `help`, `groups`, `hidetag`, `showtag`, `globaltag`,
 `srvcfg`, `contact`, `overwatch`.
 
