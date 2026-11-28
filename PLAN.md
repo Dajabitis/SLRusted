@@ -539,4 +539,3 @@ Dimension остаются атака SCP-106 и точные триггеры. 
 Активный путь SLForge на ветке `codex/slforge-inprocess` — in-process `nethost`/hostfxr с прямыми unmanaged callbacks. Старый bridge/child-host/IPC transport удалён из активного runtime path. Stage 1 проверен 28.11.2026 на Windows x64: fmt/clippy/test/release-build/run-inprocess/run-unified PASS; production smoke на отдельном loopback-порту подтвердил in-process загрузку C# plugin+module, Rust↔C# service dispatch path, reload/unload и чистое завершение без дочернего `dotnet.exe`.
 
 Не закрыто (Stage 2+): безопасная модель reentrancy/ограничений Game API в `BeforeDamage`; полные контракты lifecycle/version/dependency сервисов; снижение буферов/копий в generic ABI; generational handle lifecycle checks; расширение минимального Game API; реальный perf benchmark; Linux x64 runtime; аудит EXILED/LabAPI против read-only источников.
-
