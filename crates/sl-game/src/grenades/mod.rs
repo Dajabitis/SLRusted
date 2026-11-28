@@ -716,9 +716,7 @@ impl Grenades {
                     simulation_scale,
                 )
             };
-            if let Blast::Scp018(cfg) = &config.blast
-                && let Some(state) = p.scp018.as_mut()
-            {
+            if let (Blast::Scp018(cfg), Some(state)) = (&config.blast, p.scp018.as_mut()) {
                 // `SetupModule` creates `Scp018Physics`, whose constructor precomputes the first
                 // bounce and whose server update keeps sending the following ones.
                 if state.prediction.is_none()
@@ -734,6 +732,10 @@ impl Grenades {
                         physics,
                         flight_mask,
                     ));
+                    // `Update` seeds `_prevFlybyPos` and returns without sweeping on the first
+                    // frame after the module replacement.
+                    state.flyby_position = None;
+                    state.flyby_time = now;
                 }
                 if let Some(prediction) = state.prediction.as_mut()
                     && let Some(physics) = physics.as_deref()
@@ -750,6 +752,46 @@ impl Grenades {
                         config.component,
                         now,
                     );
+                    // The rigidbody is kinematic after `SetupModule`: both the server and the
+                    // client read the transform from `Scp018Physics.Position`. Integrating with
+                    // the standard solver as well made the ball drift away from its own RPCs.
+                    let (position, bounce) = prediction.position(waypoints, now);
+                    let previous = state.flyby_position;
+                    let elapsed = now - state.flyby_time;
+                    let velocity = match previous {
+                        Some(from) if elapsed > 0.0 => {
+                            scale(sub(position, from), (1.0 / elapsed) as f32)
+                        }
+                        // `RecreatedVelocity` on the setup frame: keep the seeded rigidbody
+                        // velocity instead of dividing by a zero or frame-sized delta.
+                        _ => p.velocity,
+                    };
+                    state.flyby_position = Some(position);
+                    state.flyby_time = now;
+                    p.position = position;
+                    p.velocity = velocity;
+                    if let Some((speed, point)) = bounce {
+                        // `Scp018Physics.Position` calls `RegisterBounce` once per frame in
+                        // which the queue advanced; it sets `_lastVelocity` before the damage.
+                        state.last_velocity = speed;
+                        state.events.push(scp018::Event::Bounce {
+                            position: point,
+                            damage: cfg.damage_at(speed),
+                        });
+                    }
+                    if let Some(from) = previous
+                        && elapsed > 0.0
+                        && length(sub(position, from)) > f32::EPSILON
+                    {
+                        state.events.push(scp018::Event::Flyby {
+                            from,
+                            to: position,
+                            velocity,
+                            damage: cfg.damage_at(state.last_velocity),
+                            ignore_ff: now
+                                > state.activated_at.unwrap_or(now) + cfg.friendly_fire_time,
+                        });
+                    }
                 }
             }
             let custom_physics = p.scp018.as_ref().is_some_and(|s| s.prediction.is_some());
@@ -1039,6 +1081,16 @@ impl Projectile {
                         }
                     }
                     _ => {}
+                }
+                // `ProcessCollision` replaced the module with `Scp018Physics`; the rest of this
+                // frame and every later frame come from the predicted queue, not this solver.
+                if matches!(&config.blast, Blast::Scp018(_))
+                    && self
+                        .scp018
+                        .as_ref()
+                        .is_some_and(|s| s.activated_at.is_some())
+                {
+                    break;
                 }
             } else {
                 self.position = add(self.position, travel);

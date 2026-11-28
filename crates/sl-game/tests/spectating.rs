@@ -91,7 +91,7 @@ fn read_stat_messages(server: &mut MirrorServer) -> Vec<(i32, u32, u8, u8, Vec<u
 }
 
 #[test]
-fn session_sends_private_stats_to_owner_and_only_the_selected_spectator() {
+fn session_sends_private_stats_to_owner_and_every_spectator() {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let files = [
         "schema/schema.json",
@@ -190,9 +190,13 @@ fn session_sends_private_stats_to_owner_and_only_the_selected_spectator() {
     );
     assert!(
         hp.contains(&(3, 100)),
-        "selected spectator gets live current HP: {hp:?}"
+        "a spectator gets live current HP: {hp:?}"
     );
-    assert!(!hp.iter().any(|(conn, _)| *conn == 2 || *conn == 4));
+    assert!(
+        hp.contains(&(4, 100)),
+        "a spectator watching another target also gets live current HP: {hp:?}"
+    );
+    assert!(!hp.iter().any(|(conn, _)| *conn == 2));
 
     session.deal_damage(
         1,
@@ -218,9 +222,13 @@ fn session_sends_private_stats_to_owner_and_only_the_selected_spectator() {
     );
     assert!(
         changed_hp.contains(&(3, 70)),
-        "only the spectator observing this target receives the private HP update: {changed_hp:?}"
+        "every spectator receives the private HP update: {changed_hp:?}"
     );
-    assert!(!changed_hp.iter().any(|(conn, _)| *conn == 2 || *conn == 4));
+    assert!(
+        changed_hp.contains(&(4, 70)),
+        "including a spectator watching another target: {changed_hp:?}"
+    );
+    assert!(!changed_hp.iter().any(|(conn, _)| *conn == 2));
 
     session.set_role(
         3,
@@ -313,6 +321,141 @@ fn session_sends_private_stats_to_owner_and_only_the_selected_spectator() {
         !after_reconnect.iter().any(|(conn, net_id, stat, kind, _)| {
             *conn == 3 && *net_id == target_two && *stat == 0 && *kind == 0
         })
+    );
+}
+
+#[test]
+fn entering_spectator_refreshes_every_living_players_stats() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let files = [
+        "schema/schema.json",
+        "world/identities.json",
+        "world/mapgen.json",
+        "world/roles.json",
+    ];
+    let paths: Vec<_> = files.iter().map(|file| data.join(file)).collect();
+    if paths.iter().any(|path| !path.exists()) {
+        eprintln!("skipped: extracted data missing");
+        return;
+    }
+    let schema = Arc::new(sl_proto::Schema::load(&paths[0]).unwrap());
+    let templates = sl_proto::Templates::load(&schema, &paths[1]).unwrap();
+    let facility = MapGenerator::new(&MapGenData::load(&paths[2]).unwrap())
+        .unwrap()
+        .generate(1_337);
+    let role_data: Vec<HumanRoleData> =
+        serde_json::from_str(&std::fs::read_to_string(&paths[3]).unwrap()).unwrap();
+
+    let mut server = MirrorServer::new(ServerConfig::default());
+    let mut world = World::new();
+    let factory =
+        PlayerFactory::new(schema.clone(), &templates, PlayerConfig::default(), 0).unwrap();
+    let mut players = Players::new(factory, "spectating-test".into());
+    players.spawn_host(&mut world, &mut server, 0.0).unwrap();
+    let spawnpoints = RoleSpawnpoints::new(&role_data, &facility, &mut rand::thread_rng());
+    let mut session = Session::new(
+        SessionConfig::default(),
+        schema,
+        spawnpoints,
+        Waypoints::default(),
+        None,
+        20,
+    );
+
+    let mut ready = Vec::new();
+    for conn in [1, 2, 3] {
+        server.on_connected(conn, 0.0);
+        players
+            .on_add_player(&mut world, &mut server, conn, 0.0)
+            .unwrap()
+            .unwrap();
+        session.on_player_added(conn);
+        ready.push((conn, format!("ID_Offline_{conn}")));
+    }
+    for (conn, role_id) in [(1, role::CLASS_D), (2, role::SCIENTIST), (3, role::CLASS_D)] {
+        session.set_role(
+            conn,
+            role_id,
+            &players,
+            &mut world,
+            &mut server,
+            1.0,
+            &mut rand::thread_rng(),
+        );
+    }
+    session.update(&players, &mut world, &mut server, &ready, 2.0);
+    let _ = read_stat_messages(&mut server);
+
+    let target_one = players.get(1).unwrap().net_id;
+    let target_two = players.get(2).unwrap().net_id;
+    let observer_net_id = players.get(3).unwrap().net_id;
+
+    // `SyncedStatMessages.OnRoleChanged`: the full snapshot is immediate and independent of the
+    // selected target. Both current and max values are sent for every non-private stat.
+    session.set_role(
+        3,
+        role::SPECTATOR,
+        &players,
+        &mut world,
+        &mut server,
+        3.0,
+        &mut rand::thread_rng(),
+    );
+    server.broadcast(3.0, |_| vec![]);
+    let refresh = read_stat_messages(&mut server);
+    for net_id in [target_one, target_two] {
+        for value_type in [0, 1] {
+            assert!(
+                refresh.iter().any(|(conn, id, stat, kind, _)| {
+                    *conn == 3 && *id == net_id && *stat == 0 && *kind == value_type
+                }),
+                "new spectator misses current/max HP of {net_id}: {refresh:?}"
+            );
+        }
+        assert!(
+            refresh
+                .iter()
+                .any(|(conn, id, stat, _, _)| { *conn == 3 && *id == net_id && *stat == 3 }),
+            "new spectator misses the public admin flags stat of {net_id}"
+        );
+    }
+    // The role-change update also sends the observer's own zeroed stats to itself; that is
+    // separate from the snapshot of living players above.
+    assert!(
+        refresh
+            .iter()
+            .any(|(_, id, stat, _, _)| *id == observer_net_id && *stat == 0),
+        "the new role's own stats still reach its owner"
+    );
+
+    // The refresh happens on every transition into a spectator role, not just on the first one.
+    session.set_role(
+        3,
+        role::CLASS_D,
+        &players,
+        &mut world,
+        &mut server,
+        4.0,
+        &mut rand::thread_rng(),
+    );
+    session.update(&players, &mut world, &mut server, &ready, 4.5);
+    let _ = read_stat_messages(&mut server);
+    session.set_role(
+        3,
+        role::OVERWATCH,
+        &players,
+        &mut world,
+        &mut server,
+        5.0,
+        &mut rand::thread_rng(),
+    );
+    server.broadcast(5.0, |_| vec![]);
+    let overwatch_refresh = read_stat_messages(&mut server);
+    assert!(
+        overwatch_refresh.iter().any(|(conn, id, stat, kind, _)| {
+            *conn == 3 && *id == target_one && *stat == 0 && *kind == 0
+        }),
+        "OverwatchRole inherits the spectator refresh: {overwatch_refresh:?}"
     );
 }
 

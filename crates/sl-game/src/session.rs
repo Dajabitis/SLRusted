@@ -52,9 +52,7 @@ use crate::scp173::{
     Scp173, Scp173Params, TARGET_BACKTRACKING, Viewer,
 };
 use crate::spawnpoints::RoleSpawnpoints;
-use crate::stats::{
-    STAT_MESSAGE, StatValues, SyncMode, can_receive_for_target, class_changed, write_stat,
-};
+use crate::stats::{STAT_MESSAGE, StatValues, SyncMode, can_receive, class_changed, write_stat};
 use crate::subroutines::{SUBROUTINE_MESSAGE, SubroutineMessage};
 use crate::subtitles::ty;
 use crate::voice::{self, Voice, VoiceRole};
@@ -5040,8 +5038,13 @@ impl Session {
         self.roles.insert(conn, state);
         self.sync_card_owner(conn);
         self.sync_round_target_count(world);
-        self.spectating
-            .on_role_changed(conn, matches!(r, role::SPECTATOR | role::OVERWATCH));
+        let became_spectator = matches!(r, role::SPECTATOR | role::OVERWATCH);
+        self.spectating.on_role_changed(conn, became_spectator);
+        // `SyncedStatMessages.OnRoleChanged`: the observer needs a full snapshot of every living
+        // player's visible stats before it picks a target. `OverwatchRole` is a `SpectatorRole`.
+        if became_spectator && conn != HOST_CONNECTION {
+            self.send_all_stats_to_spectator(conn, players, server, now);
+        }
         if let Some(target) = players.get(conn) {
             self.spectating
                 .on_target_role_changed(target.net_id, state.is_alive());
@@ -6832,15 +6835,11 @@ impl Session {
         write_stat(&mut w, net_id, stat, max);
         let packed = pack(self.stat_id, w.as_bytes());
         for &receiver in &self.order {
-            let Some(_receiver_role) = self.roles.get(&receiver) else {
+            let Some(receiver_role) = self.roles.get(&receiver) else {
                 continue;
             };
             if receiver != HOST_CONNECTION
-                && can_receive_for_target(
-                    stat.mode,
-                    receiver == owner,
-                    self.spectating.is_spectating(receiver, net_id),
-                )
+                && can_receive(stat.mode, receiver == owner, receiver_role)
             {
                 server.send_packed(receiver, &packed, RELIABLE, now);
             }
@@ -6856,9 +6855,33 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) {
-        let (Some(target), Some(state)) = (players.get(conn), self.roles.get(&conn).copied())
-        else {
+        let Some(target) = players.get(conn) else {
             return;
+        };
+        for stat in self.stat_values_for(conn) {
+            for &receiver in &self.order {
+                let Some(receiver_role) = self.roles.get(&receiver) else {
+                    continue;
+                };
+                if receiver == HOST_CONNECTION
+                    || !can_receive(stat.mode, receiver == conn, receiver_role)
+                {
+                    continue;
+                }
+                for max in [false, true] {
+                    let mut w = NetworkWriter::new();
+                    write_stat(&mut w, target.net_id, &stat, max);
+                    server.send_packed(receiver, &pack(self.stat_id, w.as_bytes()), RELIABLE, now);
+                }
+            }
+        }
+    }
+
+    /// The values `ClassChanged` and the stat writes produce for a player at this instant. Shared
+    /// by the role-change update and the full refresh sent to a new spectator.
+    fn stat_values_for(&self, conn: ConnectionId) -> Vec<StatValues> {
+        let Some(state) = self.roles.get(&conn).copied() else {
+            return Vec::new();
         };
         // `ZombieRole.MaxHealth` is the synced value, not the prefab's (no overflow bonus).
         let health = if state.role == role::SCP_049_2 {
@@ -6895,12 +6918,13 @@ impl Session {
                     .is_some_and(|s| s.dynamic());
                 crate::stats::hume_shield_max(shielded, None)
             });
-        for mut stat in class_changed(
+        let mut stats = class_changed(
             health.map_or(0.0, |h| h.max_health),
             hume_shield,
             self.admin_flags(conn),
-        ) {
-            if let Some(current) = current_health {
+        );
+        if let Some(current) = current_health {
+            for stat in &mut stats {
                 let current_value = match stat.sync_id {
                     0 => Some(current.health),
                     1 => Some(current.ahp.value()),
@@ -6920,23 +6944,37 @@ impl Session {
                         .to_vec();
                 }
             }
-            for &receiver in &self.order {
-                let Some(_receiver_role) = self.roles.get(&receiver) else {
-                    continue;
-                };
-                if receiver == HOST_CONNECTION
-                    || !can_receive_for_target(
-                        stat.mode,
-                        receiver == conn,
-                        self.spectating.is_spectating(receiver, target.net_id),
-                    )
-                {
+        }
+        stats
+    }
+
+    /// `SyncedStatMessages.OnRoleChanged`: a new remote spectator receives the current and max
+    /// value of every non-private stat of every living player, independently of its target.
+    fn send_all_stats_to_spectator(
+        &self,
+        observer: ConnectionId,
+        players: &Players,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        if observer == HOST_CONNECTION {
+            return;
+        }
+        for &owner in &self.order {
+            if owner == observer || !self.roles.get(&owner).is_some_and(|state| state.is_alive()) {
+                continue;
+            }
+            let Some(target) = players.get(owner) else {
+                continue;
+            };
+            for stat in self.stat_values_for(owner) {
+                if stat.mode == SyncMode::Private {
                     continue;
                 }
                 for max in [false, true] {
                     let mut w = NetworkWriter::new();
                     write_stat(&mut w, target.net_id, &stat, max);
-                    server.send_packed(receiver, &pack(self.stat_id, w.as_bytes()), RELIABLE, now);
+                    server.send_packed(observer, &pack(self.stat_id, w.as_bytes()), RELIABLE, now);
                 }
             }
         }

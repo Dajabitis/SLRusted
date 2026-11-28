@@ -16,7 +16,7 @@ use sl_game::{
     waypoints::{RelativePosition, Waypoints},
 };
 use sl_mapgen::{MapGenData, MapGenerator};
-use sl_net::{MirrorServer, ServerConfig, world::World};
+use sl_net::{ConnectionId, MirrorServer, ServerConfig, world::World};
 use sl_physics::{Layers, PhysicsWorld, Shape, math::Affine};
 use sl_proto::{Schema, Templates};
 
@@ -216,16 +216,68 @@ impl Rig {
     }
 
     fn rpcs(&mut self, now: f64) -> Vec<mirror_proto::RemoteCall> {
+        self.rpcs_by_conn(now)
+            .into_iter()
+            .map(|(_, call)| call)
+            .collect()
+    }
+
+    fn rpcs_by_conn(&mut self, now: f64) -> Vec<(ConnectionId, mirror_proto::RemoteCall)> {
         self.server.broadcast(now, |_| Vec::new());
         let mut calls = Vec::new();
         while let Some(tx) = self.server.poll_transmit() {
             for message in unbatch(&tx.data).unwrap().1 {
                 if let Ok(Some(Message::Rpc(call))) = Message::decode(message) {
-                    calls.push(call);
+                    calls.push((tx.conn, call));
                 }
             }
         }
         calls
+    }
+
+    fn add_player(&mut self, conn: ConnectionId, position: [f32; 3], now: f64) {
+        self.server.on_connected(conn, now);
+        self.world.on_ready(&mut self.server, conn, now);
+        self.players
+            .on_add_player(&mut self.world, &mut self.server, conn, now)
+            .unwrap();
+        self.session.on_player_added(conn);
+        let mut rng = rand::thread_rng();
+        self.session.set_role(
+            conn,
+            role::CLASS_D,
+            &self.players,
+            &mut self.world,
+            &mut self.server,
+            now,
+            &mut rng,
+        );
+        assert!(self.session.teleport(conn, position, &mut self.server, now));
+    }
+
+    /// The initial `PickupPhysicsModuleSyncData` item, as decoded by a client on spawn.
+    fn initial_motion(&self, id: u32) -> Option<(RelativePosition, [f32; 3])> {
+        let object = self.world.get(id)?;
+        let template = self.templates.prefabs.get(&object.asset_id)?;
+        let component = template
+            .behaviours
+            .iter()
+            .position(|behaviour| behaviour.sync_var_index("_syncTargetTime").is_some())?;
+        let bytes: Vec<u8> = object.components[component]
+            .state()
+            .lists
+            .first()?
+            .items()
+            .iter()
+            .map(|item| item[0])
+            .collect();
+        let mut reader = NetworkReader::new(&bytes);
+        let _sequence = reader.read_u8().ok()?;
+        let relative = RelativePosition::read(&mut reader).ok()?;
+        for _ in 0..4 {
+            let _ = reader.read_i8().ok()?;
+        }
+        Some((relative, reader.read_vector3().ok()?))
     }
 
     fn explosion_types(&mut self, now: f64) -> Vec<u8> {
@@ -302,9 +354,11 @@ fn scp018_sends_the_bounce_sound_and_the_predicted_physics_rpcs() {
     let mut heard_bounce = false;
     let mut predicted = false;
     let mut base_after_custom = false;
+    let mut bounce_sound_after_custom = false;
     for step in 1..=360 {
         let now = 1.0 + step as f64 * 0.25;
         rig.update(now);
+        let predicted_before = predicted;
         for call in rig.rpcs(now) {
             if call.net_id != id {
                 continue;
@@ -312,6 +366,9 @@ fn scp018_sends_the_bounce_sound_and_the_predicted_physics_rpcs() {
             match call.function_hash {
                 hash if hash == bounce_hash => {
                     assert_eq!(call.payload.len(), 4, "RpcPlayBounce(float)");
+                    if predicted_before {
+                        bounce_sound_after_custom = true;
+                    }
                     heard_bounce = true;
                 }
                 hash if hash == physics_hash => {
@@ -339,6 +396,156 @@ fn scp018_sends_the_bounce_sound_and_the_predicted_physics_rpcs() {
     assert!(
         !base_after_custom,
         "PickupStandardPhysics RPCs stop once SetupModule replaces the module"
+    );
+    assert!(
+        !bounce_sound_after_custom,
+        "predicted bounces call RegisterBounce locally; RpcPlayBounce is only for the activation"
+    );
+}
+
+#[test]
+fn scp018_spawn_uses_the_extracted_full_throw_velocity_and_no_custom_physics() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let serial = rig.give_and_select(item::SCP018, 0.1);
+    rig.throw(serial, 0, 0.2);
+    rig.throw(serial, 2, 1.0);
+    let id = rig
+        .projectile("Scp018Projectile")
+        .expect("the superball was spawned");
+    assert_eq!(rig.sync_f64(id, "_syncTargetTime"), Some(0.0));
+
+    let (relative, velocity) = rig.initial_motion(id).expect("the spawn SyncList snapshot");
+    assert!(!relative.out_of_range);
+    // The extracted full-throw settings are StartVelocity 15 and UpwardsFactor 0.2, so the
+    // identity-rotation impulse is [0, 3, 15] before the standard physics step runs.
+    assert!(velocity[0].abs() < 1e-3, "{velocity:?}");
+    assert!((velocity[1] - 3.0).abs() < 1e-3, "{velocity:?}");
+    assert!((velocity[2] - 15.0).abs() < 1e-3, "{velocity:?}");
+    assert!(
+        !rig.rpcs(1.0)
+            .iter()
+            .any(|call| call.net_id == id
+                && call.function_hash == function_hash(scp018::RPC_PHYSICS)),
+        "the custom module only appears after the activation bounce"
+    );
+}
+
+#[test]
+fn scp018_flyby_damages_a_player_in_the_predicted_path() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    // The ball leaves [0, 1.6, 0] at [0, 3, 15] and bounces off the z=5 wall near y=2.05.
+    // The second player stands just in front of that wall, inside the return sweep.
+    rig.add_player(2, [0.0, 2.05, 4.8], 0.5);
+    let before = rig.session.health(2).expect("the victim is alive").health;
+    let serial = rig.give_and_select(item::SCP018, 0.1);
+    rig.throw(serial, 0, 0.2);
+    rig.throw(serial, 1, 1.0);
+
+    // The fixture is a fresh spawn, so the vanilla spawn protection would swallow every hit;
+    // friendly fire is enabled to exercise the SCP-018 detector path.
+    rig.session.config.spawn_protect.enabled = false;
+    rig.session.config.friendly_fire = true;
+
+    let mut now = 1.0;
+    let mut after = before;
+    for _step in 1..=160 {
+        now += 0.05;
+        rig.update(now);
+        after = rig.session.health(2).map_or(0.0, |hp| hp.health);
+        if after < before {
+            break;
+        }
+    }
+    assert!(
+        after < before,
+        "the activated ball swept through the player"
+    );
+}
+
+#[test]
+fn scp018_custom_rpcs_reach_a_late_joining_client() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let serial = rig.give_and_select(item::SCP018, 0.1);
+    rig.throw(serial, 0, 0.2);
+    rig.throw(serial, 1, 1.0);
+    let id = rig
+        .projectile("Scp018Projectile")
+        .expect("the superball was spawned");
+    let physics_hash = function_hash(scp018::RPC_PHYSICS);
+    let mut now = 1.0;
+    let mut activated = false;
+    for _step in 1..=160 {
+        now += 0.05;
+        rig.update(now);
+        if rig
+            .rpcs(now)
+            .iter()
+            .any(|call| call.net_id == id && call.function_hash == physics_hash)
+        {
+            activated = true;
+            break;
+        }
+    }
+    assert!(activated, "the ball activated before the late join");
+
+    rig.add_player(2, [8.0, 1.0, 0.0], now);
+    let mut seen_by_late = false;
+    for _step in 1..=40 {
+        now += 0.05;
+        rig.update(now);
+        if rig.rpcs_by_conn(now).iter().any(|(conn, call)| {
+            *conn == 2 && call.net_id == id && call.function_hash == physics_hash
+        }) {
+            seen_by_late = true;
+            break;
+        }
+    }
+    assert!(
+        seen_by_late,
+        "new bounce points are sent to an observer that joined mid-flight"
+    );
+}
+
+#[test]
+fn scp018_despawn_stops_the_predicted_module_and_keeps_the_explosion() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let serial = rig.give_and_select(item::SCP018, 0.1);
+    rig.throw(serial, 0, 0.2);
+    rig.throw(serial, 1, 1.0);
+    let id = rig
+        .projectile("Scp018Projectile")
+        .expect("the superball was spawned");
+    let mut now = 1.0;
+    let mut target = None;
+    while now < 10.0 {
+        now += 0.5;
+        rig.update(now);
+        if let Some(value) = rig.sync_f64(id, "_syncTargetTime")
+            && value > 0.0
+        {
+            target = Some(value);
+            break;
+        }
+    }
+    let target = target.expect("the ball started its fuse");
+    rig.update(target + 0.05);
+    assert!(rig.world.get(id).is_none());
+
+    // Drain the despawn frame first; the next frame must not carry stale physics RPCs.
+    let _ = rig.rpcs(target + 0.05);
+    rig.update(target + 0.15);
+    let calls = rig.rpcs(target + 0.15);
+    assert!(
+        !calls.iter().any(|call| call.net_id == id),
+        "no physics RPC is emitted after the despawn"
     );
 }
 
