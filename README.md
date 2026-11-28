@@ -58,7 +58,8 @@ dispatch path exists for `ISlForgeAbiService`, but service lifecycle/version/dep
 contracts are incomplete. The included counter and weather examples demonstrate the service
 path, not game mechanics.
 
-Stage 1 results from the source branch are historical; see the [integrated QA report](docs/qa-round2-slforge-integrated.md) for current verification.
+The integrated workspace passed its Rust checks and isolated SLForge smoke tests; conditional
+skips and client checks are listed in the [integrated QA report](docs/qa-round2-slforge-integrated.md).
 
 Remaining SLForge limitations: Game API is blocked/restricted inside `BeforeDamage`; service
 lifecycle/version/dependency contracts are incomplete; generic binary ABI still uses

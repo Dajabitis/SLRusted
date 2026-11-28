@@ -16,7 +16,8 @@ owner's approval, these paths were removed from all 378 SLForge commits in an is
 retaining commit structure, authors and messages but changing their hashes. The original SLForge
 HEAD `7c2483351c2a57dfc0aee5d310916f5d2e358826` maps to sanitized HEAD
 `87c30b94e9d8491603dea2fd7fbf0c8b46836663`; the SLForge merge and its descendants were recreated
-with the same trees. Original source repositories and their commit objects were not changed.
+with the same trees. The complete [original-to-sanitized commit map](slforge-sanitized-commit-map.txt)
+records all 378 commit mappings. Original source repositories and their commit objects were not changed.
 
 The Network README conflict combined the fixed small-radius cast with the still-open SCP-018
 caller radius clamp. SLForge's README conflict was reconciled with the current in-process runtime;
@@ -72,13 +73,23 @@ The source ControllerConstant transitions match the previously documented contro
 See final integration status below. Previous branch reports are preserved as historical evidence;
 results from independent worktrees are not summed or presented as this workspace's results.
 
-- `cargo fmt --all --check`: PASS. Strict workspace Clippy with `--jobs 1`: PASS before the
-  final test additions and bot changes: PASS.
+- `cargo fmt --all --check`: PASS.
+- `cargo clippy --workspace --all-targets --jobs 1 -- -D warnings`: PASS.
+- `RUST_TEST_NOCAPTURE=1 cargo test --workspace --no-fail-fast --jobs 1 -- --test-threads=1`:
+  PASS (175 test/doc-test result groups, 1,399 passed, 0 failed, 1 ignored). The ignored test is
+  `live_central_server_token_key`, which contacts the Central Server. These counts include tests
+  that returned early: the captured output contains 37 conditional-skip messages. They cover the
+  unavailable game-generated Mirror/auth vectors and LiteNetLib harness, oracle map/spawn/item/
+  hitbox captures, a local protocol recording, the optional `SLRUSTED_TEST_DATA`, and three
+  managed-host fixtures without SLForge environment variables. Some messages can be printed more
+  than once; 37 is a message count, not a distinct-test count. The managed fixture cases were run
+  separately by `run-inprocess.ps1`. See `target/qa-round2-workspace-final.log` locally.
+  No timing-test failure was observed in this run.
 - `cargo build --release -p slrusted --jobs 1`: PASS, binary from this checkout.
 - Extractor unit tests `test_chopper.py` (2) and `test_elevators_output.py` (1): PASS.
-- Offline release-server smoke, SLForge disabled: PASS, isolated UDP port 30556, generated map,
+- Offline release-server smoke, SLForge disabled: PASS, isolated UDP port 24935, generated map,
   collision and Rapier worlds loaded, UDP preauthentication response, graceful quit, exit 0.
-- Offline release-server smoke, SLForge enabled: PASS, isolated UDP port 56662. The real bot
+- Offline release-server smoke, SLForge enabled: PASS, isolated UDP port 57952. The real bot
   connected, joined and disconnected; the fixture observed all three player events. CLR was
   in-process with no child `dotnet`; reload/unload by ID `fixture` and load by directory `plugin`
   succeeded; plugin disabled on shutdown, exit 0. This does not verify an actual damage event.
@@ -92,3 +103,22 @@ results from independent worktrees are not summed or presented as this workspace
   subsequent connection; both old handles were rejected. Its first attempt failed because the bot
   reconnected inside the server's IP rate limit; the revised scenario waits four seconds and passed.
   This is not exhaustive coverage of handle generations or every object lifecycle.
+
+The integrated module smoke used UDP port 57846. Both server smoke modes used the release binary
+at `D:/SLRusted-new-main/target/release/slrusted.exe` and separate generated configurations and
+application directories. The in-process script tests the CLR host library and FFI benchmark; it
+does not launch a server binary. The unified script was passed the release binary explicitly.
+
+An initial standalone Weather.Module build in the staging checkout failed because the generated
+Counter SDK was absent. The prescribed unified script generated that SDK first and all managed
+Release builds subsequently passed. Callback cleanup is covered by EventBus group-unsubscribe
+unit tests, plugin lifecycle checks, and the example's explicit unsubscribe on disable; this does
+not prove every possible plugin's callbacks are cleaned up. Real gameplay `BeforeDamage` still
+requires an actual gameplay scenario.
+
+The QA source commits are Physics `863188a`, `96fbf70`, `2b82f6a`, `9a6c90b`; Network
+`840ea26`, `2bdbaf2`; Gameplay `ff96904`, `3d6c467`. Important original SLForge commits map as
+`40a0401` → `5780bef`, `f4de273` → `a9fc43b`, `0e43e3e` → `b5f2b9a`,
+`01d3459` → `dcecbba`, and `7c24833` → `87c30b9`. The complete mapping is linked above.
+The final verification ran on code commit `7b7b7ac`; the subsequent reporting commit changes only
+documentation and the mapping file.
