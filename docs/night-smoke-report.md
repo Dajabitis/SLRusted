@@ -10,3 +10,9 @@ The local, uncommitted report and logs are under
 `%TEMP%/slforge-smoke-71ef41f4-efe8-435e-be8e-2b43231248f2/`. This checks server startup
 and graceful shutdown, not a client handshake or visual gameplay. The repeatable Windows
 runner is `tools/smoke/server-smoke.ps1`; it needs a release binary and locally extracted data.
+
+After the damage-hook change, a fresh release build was tested on UDP port 51676 with PID
+28864. Readiness was observed at 03:25:23.864, `quit` was sent at 03:25:28.923 (5.060
+seconds later), and the process exited normally with code 0 at 03:25:29.053. Its report and
+logs remain under `%TEMP%/slforge-smoke-96d93fc8-c54e-43d6-8412-a950a4f07600/`. No owned
+server process remained after the run.
