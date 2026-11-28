@@ -544,6 +544,29 @@ impl MirrorServer {
         now: f64,
         mut entity_states: impl FnMut(ConnectionId) -> Vec<Message>,
     ) -> bool {
+        self.broadcast_inner(now, |conn, emit| {
+            for message in entity_states(conn) {
+                emit(&message.encode());
+            }
+        })
+    }
+
+    /// The same send tick, but entity states arrive as complete packed Mirror messages instead
+    /// of owned [`Message`]s. Used by the replication fast path to avoid cloning the payload and
+    /// re-encoding it for every observer.
+    pub fn broadcast_packed(
+        &mut self,
+        now: f64,
+        entity_states: impl FnMut(ConnectionId, &mut dyn FnMut(&[u8])),
+    ) -> bool {
+        self.broadcast_inner(now, entity_states)
+    }
+
+    fn broadcast_inner(
+        &mut self,
+        now: f64,
+        mut entity_states: impl FnMut(ConnectionId, &mut dyn FnMut(&[u8])),
+    ) -> bool {
         let interval = 1.0 / self.config.send_rate as f64;
         if now < self.last_send_time + interval {
             return false;
@@ -560,9 +583,9 @@ impl MirrorServer {
             }
             if c.ready {
                 self.send(conn, &Message::TimeSnapshot, UNRELIABLE, now);
-                for message in entity_states(conn) {
-                    self.send(conn, &message, RELIABLE, now);
-                }
+                entity_states(conn, &mut |packed| {
+                    self.send_packed(conn, packed, RELIABLE, now);
+                });
             }
             if now >= self.connections[&conn].last_ping_time + PING_INTERVAL {
                 self.send(conn, &Message::Ping { local_time: now }, UNRELIABLE, now);
@@ -792,5 +815,44 @@ mod tests {
         assert_eq!(c.max_packet_size(UNRELIABLE), 1023);
         assert_eq!(c.max_packet_size(RELIABLE), 65535 * 1018);
         assert_eq!(c.max_message_size(UNRELIABLE), 1023 - 8 - 2);
+    }
+
+    #[test]
+    fn broadcast_packed_emits_exactly_the_same_batches_as_broadcast() {
+        fn run(packed: bool) -> Vec<Transmit> {
+            use crate::world::{NetObject, World};
+            use mirror_proto::component::{ComponentState, SyncVars};
+
+            let mut server = MirrorServer::new(ServerConfig::default());
+            let mut world = World::new();
+            let component = Box::new(ComponentState::new(
+                SyncVars::new(vec![1], vec![vec![3]]),
+                0,
+            )) as Box<dyn mirror_proto::component::Component>;
+            world.spawn(
+                &mut server,
+                NetObject::new(0xAA, 7, vec![component]),
+                None,
+                0.0,
+            );
+            for conn in 1..=2 {
+                server.on_connected(conn, 0.0);
+                world.add_player(&mut server, conn, NetObject::new(0, 99, vec![]), 0.0);
+            }
+            world.get_mut(1).unwrap().components[0]
+                .state_mut()
+                .sync_vars
+                .set(0, vec![9]);
+            if packed {
+                server.broadcast_packed(1.0, |conn, emit| {
+                    world.entity_states_packed(conn, 1.0, emit)
+                });
+            } else {
+                server.broadcast(1.0, |conn| world.entity_states(conn, 1.0));
+            }
+            std::iter::from_fn(|| server.poll_transmit()).collect()
+        }
+
+        assert_eq!(run(false), run(true));
     }
 }

@@ -1235,6 +1235,10 @@ impl NetHandler for SendFrame<'_> {
     fn entity_states(&mut self, conn: ConnectionId, now: f64) -> Vec<mirror_proto::Message> {
         self.world.entity_states(conn, now)
     }
+
+    fn entity_states_packed(&mut self, conn: ConnectionId, now: f64, emit: &mut dyn FnMut(&[u8])) {
+        self.world.entity_states_packed(conn, now, emit);
+    }
 }
 
 /// Where the last verified `publickey.php` response is kept between runs.

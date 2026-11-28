@@ -97,6 +97,18 @@ pub mod names {
     pub const TIME_SNAPSHOT: &str = "Mirror.TimeSnapshotMessage";
 }
 
+/// Writes the `EntityStateMessage` body after the message id.
+pub fn write_entity_state_body(w: &mut NetworkWriter, net_id: u32, payload: &[u8]) {
+    w.write_u32(net_id).write_bytes_and_size(Some(payload));
+}
+
+/// Writes a complete `EntityStateMessage` without taking ownership of the payload. Lets a
+/// replication cache encode one payload and reuse the bytes for every observer.
+pub fn write_entity_state(w: &mut NetworkWriter, net_id: u32, payload: &[u8]) {
+    w.write_u16(message_id(names::ENTITY_STATE));
+    write_entity_state_body(w, net_id, payload);
+}
+
 impl Message {
     pub fn type_name(&self) -> &'static str {
         use names::*;
@@ -174,7 +186,7 @@ impl Message {
                 w.write_u32(*net_id);
             }
             Message::EntityState { net_id, payload } => {
-                w.write_u32(*net_id).write_bytes_and_size(Some(payload));
+                write_entity_state_body(&mut w, *net_id, payload);
             }
             Message::Ping { local_time } | Message::Pong { local_time } => {
                 w.write_f64(*local_time);

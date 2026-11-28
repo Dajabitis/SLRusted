@@ -32,6 +32,14 @@ pub trait NetHandler {
     fn entity_states(&mut self, _conn: ConnectionId, _now: f64) -> Vec<Message> {
         Vec::new()
     }
+
+    /// Wire-identical fast path: emit already packed entity states. The default delegates to
+    /// [`Self::entity_states`] so existing handlers keep working unchanged.
+    fn entity_states_packed(&mut self, conn: ConnectionId, now: f64, emit: &mut dyn FnMut(&[u8])) {
+        for message in self.entity_states(conn, now) {
+            emit(&message.encode());
+        }
+    }
 }
 
 pub struct NetDriver {
@@ -117,8 +125,9 @@ impl NetDriver {
     /// The send half of [`Self::poll`]: the Mirror send tick and the transport flush.
     pub fn poll_send(&mut self, handler: &mut impl NetHandler) -> io::Result<()> {
         let now = self.now();
-        self.mirror
-            .broadcast(now, |conn| handler.entity_states(conn, now));
+        self.mirror.broadcast_packed(now, |conn, emit| {
+            handler.entity_states_packed(conn, now, emit)
+        });
         self.pump();
         self.udp.flush()
     }
