@@ -12,3 +12,5 @@ This is an initial source inspection, not a compatibility certification.
 
 Project reference versions and files currently present at their hint paths can differ. Do not
 silently unify them. A complete method-level dependency and patch audit remains outstanding.
+The local EXILED source's shared build properties specify `net48`, version `9.15.0` and
+Harmony `2.2.2`. This alone does not establish which game build those sources support.
