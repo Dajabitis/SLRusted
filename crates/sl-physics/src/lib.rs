@@ -475,21 +475,29 @@ pub struct PhysicsWorld {
 }
 
 /// One collider of an animated panel group: its index, closed-pose geometry and the motions it
-/// rides (outermost first).
+/// rides (outermost first). Body colliders live in `PhysicsWorld::dynamic` instead of
+/// `PhysicsWorld::instances`: `index` is the global hit index used by diagnostics, `local` is the
+/// offset inside the body's own collider list, and `dynamic` is the dynamic-list index used to
+/// re-pose the matching Rapier collider.
 #[derive(Clone, Debug)]
 struct PanelEntry {
     index: usize,
+    local: usize,
+    dynamic: usize,
+    body: bool,
     closed: Affine,
     shape: Shape,
     motions: Vec<PanelMotion>,
     center_world: Vec3,
 }
 
-/// The animated panels of one door group, sliding between the closed and open poses.
+/// The animated panels of one door group, sliding between the closed and open poses. A chamber's
+/// inner leaves are attached to a moving body and use `body = Some(id)`.
 #[derive(Clone, Debug)]
 struct PanelGroup {
     entries: Vec<PanelEntry>,
     progress: f32,
+    body: Option<u32>,
 }
 
 /// A placed collider with its bounds, or `None` when its transform cannot be inverted or its
@@ -875,6 +883,9 @@ impl PhysicsWorld {
             })
             .map(|(index, i)| PanelEntry {
                 index,
+                local: index,
+                dynamic: index,
+                body: false,
                 closed: i.panel_closed,
                 shape: i.shape,
                 motions: i.panel_motions.clone(),
@@ -889,6 +900,48 @@ impl PhysicsWorld {
                 PanelGroup {
                     entries,
                     progress: 0.0,
+                    body: None,
+                },
+            );
+        }
+    }
+
+    /// Registers the inner-door panels of a moving body (an elevator chamber) under the body's
+    /// id. The group is the chamber's net id, so `set_group_progress` drives only those leaves.
+    pub fn register_body_panels(&mut self, id: u32) {
+        let Some(index) = self.bodies.iter().position(|b| b.id == id) else {
+            return;
+        };
+        let first = self.bodies[index].first;
+        let dynamic_base = self.instances.len();
+        let entries: Vec<PanelEntry> = self.bodies[index]
+            .local
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| !p.panel_motions.is_empty() || p.panel_center != [0.0; 3])
+            .map(|(k, p)| {
+                let (shape, closed, _, _, _, _) = p.geometry;
+                PanelEntry {
+                    index: dynamic_base + first + k,
+                    local: k,
+                    dynamic: first + k,
+                    body: true,
+                    closed,
+                    shape,
+                    motions: p.panel_motions.clone(),
+                    center_world: closed.vector(p.panel_center),
+                }
+            })
+            .collect();
+        if entries.is_empty() {
+            self.panels.remove(&id);
+        } else {
+            self.panels.insert(
+                id,
+                PanelGroup {
+                    entries,
+                    progress: 0.0,
+                    body: Some(id),
                 },
             );
         }
@@ -896,8 +949,9 @@ impl PhysicsWorld {
 
     /// Moves a group's animated panels to `progress` (0 = closed pose, 1 = open pose), translating
     /// and rotating each collider about its pivot. Only the moving group's few colliders are
-    /// re-posed; settled groups are skipped entirely. The rigid-body world's matching colliders
-    /// take the same pose, so pickups collide with the flap where it is now.
+    /// re-posed; settled groups are skipped entirely. Chamber leaves are posed in their body's
+    /// space, so they follow the chamber as well as the animation. The rigid-body world's matching
+    /// colliders take the same pose, so pickups collide with the leaf where it is now.
     pub fn set_group_progress(&mut self, group: u32, progress: f32) {
         let Some(panel) = self.panels.get_mut(&group) else {
             return;
@@ -907,6 +961,7 @@ impl PhysicsWorld {
             return;
         }
         panel.progress = progress;
+        let body_id = panel.body;
         let mut moved: Vec<(usize, Vec3, [f32; 4])> = Vec::new();
         for entry in &panel.entries {
             let motion = panel_motion_affine(&entry.motions, entry.center_world, progress);
@@ -914,13 +969,7 @@ impl PhysicsWorld {
             let Some(inverse) = transform.inverse() else {
                 continue;
             };
-            let Some(inst) = self.instances.get_mut(entry.index) else {
-                continue;
-            };
-            inst.transform = transform;
-            inst.inverse = inverse;
-            inst.mirrored = transform.determinant() < 0.0;
-            inst.shape = match entry.shape {
+            let shape = match entry.shape {
                 Shape::Sphere { center, radius } => Shape::Sphere {
                     center: motion.point(center),
                     radius,
@@ -932,11 +981,10 @@ impl PhysicsWorld {
                 },
                 other => other,
             };
-            // `bounds` keeps the full sweep: the hierarchy stays valid at every progress.
             // Spheres and capsules carry their centre in the shape (their transform stays at the
             // origin), so the rigid-body pose comes from the shape, not the transform column.
             let rotation = q_from_affine(&transform);
-            let translation = match inst.shape {
+            let translation = match shape {
                 Shape::Sphere { center, .. } => center,
                 Shape::Capsule { a, b, .. } => [
                     (a[0] + b[0]) * 0.5,
@@ -945,9 +993,63 @@ impl PhysicsWorld {
                 ],
                 _ => [transform.0[0][3], transform.0[1][3], transform.0[2][3]],
             };
-            moved.push((entry.index, translation, rotation));
+            if entry.body {
+                let Some(id) = body_id else {
+                    continue;
+                };
+                let Some(body) = self.bodies.iter_mut().find(|b| b.id == id) else {
+                    continue;
+                };
+                let Some(local) = body.local.get_mut(entry.local) else {
+                    continue;
+                };
+                let (_, _, layer, trigger, group, owner) = local.geometry;
+                local.geometry = (shape, transform, layer, trigger, group, owner);
+                // The motion is now baked in: the body's later poses must not apply it twice,
+                // and its bounds should cover the leaf where it is, not the whole old sweep.
+                local.panel_motions.clear();
+                local.panel_center = [0.0; 3];
+            } else {
+                let Some(inst) = self.instances.get_mut(entry.index) else {
+                    continue;
+                };
+                // `bounds` keeps the full sweep: the static hierarchy stays valid at every
+                // progress without rebuilding the BVH.
+                inst.transform = transform;
+                inst.inverse = inverse;
+                inst.mirrored = transform.determinant() < 0.0;
+                inst.shape = shape;
+            }
+            moved.push((
+                if entry.body {
+                    entry.dynamic
+                } else {
+                    entry.index
+                },
+                translation,
+                rotation,
+            ));
         }
-        if let Some(dynamics) = self.dynamics.as_deref_mut() {
+        if body_id.is_some() {
+            if let Some(dynamics) = self.dynamics.as_deref_mut() {
+                dynamics.set_body_panel_poses(group, &moved);
+            }
+            // Rebuild only the moved chamber's rendered instances from its baked local poses.
+            if let Some(id) = body_id
+                && let Some(body) = self.bodies.iter().find(|b| b.id == id)
+            {
+                let pose = body_pose(body);
+                for (k, local) in body.local.iter().enumerate() {
+                    let p = scaled_placement(body.scale, local);
+                    if let (Some(i), Some(slot)) = (
+                        make_instance(&self.meshes, &posed(&pose, &p)),
+                        self.dynamic.get_mut(body.first + k),
+                    ) {
+                        *slot = i;
+                    }
+                }
+            }
+        } else if let Some(dynamics) = self.dynamics.as_deref_mut() {
             dynamics.set_group_panel_poses(group, &moved);
         }
     }
@@ -975,15 +1077,15 @@ impl PhysicsWorld {
             .map(|p| {
                 p.entries
                     .iter()
-                    .map(|e| {
-                        let inst = &self.instances[e.index];
+                    .filter_map(|e| {
+                        let inst = self.instance(e.index)?;
                         let t = &inst.transform.0;
-                        (
+                        Some((
                             e.index,
                             [t[0][3], t[1][3], t[2][3]],
                             q_from_affine(&inst.transform),
                             inst.path.as_str(),
-                        )
+                        ))
                     })
                     .collect()
             })
@@ -998,10 +1100,10 @@ impl PhysicsWorld {
             .map(|p| {
                 p.entries
                     .iter()
-                    .map(|e| {
-                        let inst = &self.instances[e.index];
+                    .filter_map(|e| {
+                        let inst = self.instance(e.index)?;
                         let t = &inst.transform.0;
-                        (e.index, [t[0][3], t[1][3], t[2][3]], inst.path.as_str())
+                        Some((e.index, [t[0][3], t[1][3], t[2][3]], inst.path.as_str()))
                     })
                     .collect()
             })

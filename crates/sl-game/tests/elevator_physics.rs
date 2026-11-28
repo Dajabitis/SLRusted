@@ -19,6 +19,7 @@ use sl_game::grenades;
 use sl_game::inventory::{Inventories, ItemData, item};
 use sl_game::map::{apply_spawn_state, map_objects};
 use sl_game::motor::state;
+use sl_game::objects::instantiate;
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
 use sl_game::roles::role;
@@ -98,8 +99,16 @@ impl Fixture {
         let mut anchors = Vec::new();
         let mut owners = std::collections::HashMap::new();
         let mut duplicate_owners = DuplicateOwners::new();
+        let mut custom_door = None;
         for o in map {
             let (t, p, r) = (o.template.clone(), o.world_position, o.world_rotation);
+            if custom_door.is_none()
+                && t.behaviours
+                    .iter()
+                    .any(|b| b.elevator.as_ref().is_some_and(|e| e.group == group))
+            {
+                custom_door = Some((t.clone(), p, r));
+            }
             let net_id = world.spawn(&mut server, o.object, None, 0.0);
             duplicate_owners
                 .entry((o.instance, o.path.clone()))
@@ -113,6 +122,23 @@ impl Fixture {
                 anchors.push((net_id, p));
             }
         }
+        // The reference seed places only one floor door for custom groups, so `next_level()`
+        // would return the same stop forever. Give the cabin a second stop, ten metres above the
+        // real one, to exercise a full close/travel/open cycle. This is a fixture-only door: it is
+        // not part of `owners`, so it adds no facility collider.
+        if elevators.group_doors(group).len() < 2
+            && matches!(group, group::NUKE_01 | group::NUKE_02 | group::SERVER_ROOM)
+        {
+            let Some((template, position, rotation)) = custom_door else {
+                eprintln!("skipped: no elevator door template for group {group}");
+                return None;
+            };
+            let position = add(position, [0.0, 10.0, 0.0]);
+            let net_id = world.spawn(&mut server, instantiate(&template), None, 0.0);
+            doors.add(net_id, &template, position, rotation);
+            doors.set_object_path(net_id, format!("synthetic elevator door for group {group}"));
+            elevators.add_door(net_id, &template, position, rotation);
+        }
         let mut waypoints = Waypoints::from_net_ids(anchors);
         let mut rng = StdRng::seed_from_u64(7);
         let warnings =
@@ -125,7 +151,8 @@ impl Fixture {
             .expect("missing elevator group");
 
         let collider_data = ColliderFile::load(&paths[4]).unwrap();
-        let panels = doors.panel_motions();
+        let mut panels = doors.panel_motions();
+        panels.extend(elevators.chamber_panel_motions());
         let (physics, missing) = build_collisions(
             &collider_data,
             &facility,
@@ -260,6 +287,54 @@ impl Fixture {
             .raycast_all(origin, direction, 4.0, Filter::solid(mask))
             .iter()
             .any(|hit| hit.group == door)
+    }
+
+    /// A ray down the cabin's forward axis that belongs to the chamber's animated inner leaves.
+    /// The leaves are grouped by the chamber's net id; walls and the floor door keep group 0 or
+    /// the floor door's id, so this cannot mistake them for the inner door.
+    fn inner_door_blocks(&self) -> bool {
+        let net_id = self.chamber_net_id();
+        let physics = self.session.physics().unwrap();
+        let mask = physics
+            .layers
+            .colliding_with(physics.layers.index("Player").unwrap());
+        // The leaves sit below the player's eye height: aim at their extracted centre, not at the
+        // camera, or the ray passes over the closed door.
+        let inverse = sl_game::geometry::conjugate(self.chamber_rotation());
+        let center = self.chamber();
+        let panels = physics.group_panel_poses(net_id);
+        let y = if panels.is_empty() {
+            0.45
+        } else {
+            panels
+                .iter()
+                .map(|(_, position, _, _)| rotate(inverse, sub(*position, center))[1])
+                .sum::<f32>()
+                / panels.len() as f32
+        };
+        let origin = self.chamber_point([0.0, y, 0.0]);
+        let direction = rotate(self.chamber_rotation(), [0.0, 0.0, 1.0]);
+        physics
+            .raycast_all(origin, direction, 4.0, Filter::solid(mask))
+            .iter()
+            .any(|hit| hit.group == net_id)
+    }
+
+    fn chamber_net_id(&self) -> u32 {
+        self.session
+            .elevators()
+            .chamber_net_id(self.chamber_index)
+            .unwrap()
+    }
+
+    fn inner_door_progress(&self) -> f32 {
+        let net_id = self.chamber_net_id();
+        self.session
+            .elevators()
+            .chamber_door_states()
+            .into_iter()
+            .find_map(|(id, progress)| (id == net_id).then_some(progress))
+            .unwrap()
     }
 
     fn sequence(&self) -> Sequence {
@@ -674,6 +749,17 @@ fn surface_elevator_door_and_cabin_colliders_follow_the_trip() {
     assert!(
         physics.group_panel_count(starting_door) > 0,
         "regenerate identities.json with elevator door animation metadata"
+    );
+    // The Gates cabin's animated `MovingPart` has no collider, so it must not become a phantom
+    // inner door. Its floor door keeps the animated panels asserted above.
+    assert_eq!(
+        physics.group_panel_count(f.chamber_net_id()),
+        0,
+        "the Gate A cabin must not gain an animated body panel"
+    );
+    assert!(
+        !f.inner_door_blocks(),
+        "the Gate A cabin has no inner-door collider"
     );
     let mask = physics
         .layers
@@ -1469,6 +1555,207 @@ fn grenade_detonates_before_during_and_after_the_shaft_change() {
         length(sub(f.chamber(), at)) < 0.5,
         "the cabin moved after it arrived"
     );
+}
+
+/// Panel centers in chamber-local space, from the Unity-style query world and from Rapier. The
+/// chamber's own pose is removed so a ride's travel does not mask the leaf animation.
+fn panel_samples(f: &Fixture) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
+    let net_id = f.chamber_net_id();
+    let physics = f.session.physics().unwrap();
+    let inverse = sl_game::geometry::conjugate(f.chamber_rotation());
+    let center = f.chamber();
+    let query = physics
+        .group_panel_poses(net_id)
+        .into_iter()
+        .map(|(_, position, _, _)| rotate(inverse, sub(position, center)))
+        .collect();
+    let rapier = physics
+        .dynamics()
+        .expect("dynamic world missing")
+        .group_panel_positions(net_id);
+    (query, rapier)
+}
+
+/// The Nuke cabin's two inner leaves are part of the chamber prefab on the Default layer. They
+/// follow `ElevatorChamber.SetInnerDoor`, so a closed leaf blocks the player and an open one does
+/// not. `elevators.json` must be regenerated with the panel metadata for this to be true.
+#[test]
+fn nuke_chamber_inner_door_closes_for_travel_and_opens_at_the_stop() {
+    let Some(mut f) = Fixture::new_for_group(&[], group::NUKE_01) else {
+        return;
+    };
+    let dt = 1.0 / 60.0;
+    for _ in 0..180 {
+        f.passenger_step(dt, &[]);
+    }
+    let net_id = f.chamber_net_id();
+    let physics = f.session.physics().unwrap();
+    assert_eq!(
+        physics.group_panel_count(net_id),
+        2,
+        "regenerate elevators.json with the Nuke chamber's inner-door panels"
+    );
+    assert!(
+        !f.inner_door_blocks(),
+        "the ready Nuke cabin starts with its inner door open"
+    );
+    assert!((f.inner_door_progress() - 1.0).abs() < 1e-4);
+
+    let (door, _) = f.session.elevators().chamber(f.chamber_index).unwrap();
+    assert!(
+        f.session
+            .elevator_interact(THROWER, door, &mut f.world, &f.doors)
+    );
+    let mut saw_closed = false;
+    let mut saw_opening = false;
+    let mut ready_again = false;
+    for _tick in 0..2400 {
+        f.passenger_step(dt, &[]);
+        match f.sequence() {
+            Sequence::MovingAway | Sequence::Arriving => {
+                assert!(
+                    f.inner_door_blocks(),
+                    "the Nuke inner door is passable while the cabin travels"
+                );
+                assert!(
+                    f.inner_door_progress() < 0.01,
+                    "the Nuke inner door did not finish closing"
+                );
+                saw_closed = true;
+            }
+            Sequence::DoorOpening => saw_opening = true,
+            Sequence::Ready if saw_closed => {
+                ready_again = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        saw_closed && saw_opening && ready_again,
+        "the Nuke inner door did not run a full open/close/open cycle"
+    );
+    assert!(
+        !f.inner_door_blocks(),
+        "the Nuke inner door still blocks after the cabin stopped"
+    );
+    assert!((f.inner_door_progress() - 1.0).abs() < 1e-4);
+}
+
+/// Repeated rides must not bake a leaf's open pose twice or leave a collider behind at the old
+/// stop. Covers both custom cabin prefabs, separately from the unchanged Gates cabin.
+#[test]
+fn custom_chamber_door_cycles_do_not_leave_phantom_colliders() {
+    for group in [group::NUKE_01, group::NUKE_02, group::SERVER_ROOM] {
+        let Some(mut f) = Fixture::new_for_group(&[], group) else {
+            continue;
+        };
+        let dt = 1.0 / 60.0;
+        for _ in 0..180 {
+            f.passenger_step(dt, &[]);
+        }
+        let net_id = f.chamber_net_id();
+        assert_eq!(
+            f.session.physics().unwrap().group_panel_count(net_id),
+            2,
+            "regenerate elevators.json with the custom chamber's panels"
+        );
+        for ride in 0..2 {
+            assert!(
+                !f.inner_door_blocks(),
+                "group {group} ride {ride} started with a blocked inner door"
+            );
+            let start_level = f.level();
+            let (door, _) = f.session.elevators().chamber(f.chamber_index).unwrap();
+            assert!(
+                f.session
+                    .elevator_interact(THROWER, door, &mut f.world, &f.doors)
+            );
+            let mut saw_closed = false;
+            let mut finished = false;
+            for _ in 0..2400 {
+                f.passenger_step(dt, &[]);
+                if matches!(f.sequence(), Sequence::MovingAway | Sequence::Arriving) {
+                    assert!(
+                        f.inner_door_blocks(),
+                        "group {group} ride {ride} travelled with an open inner door"
+                    );
+                    saw_closed = true;
+                }
+                if saw_closed && f.sequence() == Sequence::Ready && f.level() != start_level {
+                    finished = true;
+                    break;
+                }
+            }
+            assert!(
+                finished,
+                "group {group} ride {ride} never reopened its inner door"
+            );
+            assert!(
+                !f.inner_door_blocks(),
+                "group {group} ride {ride} left a phantom obstacle"
+            );
+            assert_eq!(
+                f.session.physics().unwrap().group_panel_count(net_id),
+                2,
+                "group {group} ride {ride} lost a panel"
+            );
+        }
+    }
+}
+
+/// The leaf motion must reach both collision worlds: the player's sweeps use the query world,
+/// while pickups use Rapier colliders parented to the chamber body. Both must move by the
+/// extracted per-leaf delta, in the chamber's own space.
+#[test]
+fn nuke_chamber_panels_move_in_query_and_rapier_worlds() {
+    let Some(mut f) = Fixture::new_for_group(&[], group::NUKE_01) else {
+        return;
+    };
+    let dt = 1.0 / 60.0;
+    for _ in 0..180 {
+        f.passenger_step(dt, &[]);
+    }
+    let (open_query, open_rapier) = panel_samples(&f);
+    assert_eq!(open_query.len(), 2);
+    assert_eq!(open_rapier.len(), 2);
+
+    let (door, _) = f.session.elevators().chamber(f.chamber_index).unwrap();
+    assert!(
+        f.session
+            .elevator_interact(THROWER, door, &mut f.world, &f.doors)
+    );
+    let mut closed = None;
+    for _ in 0..1200 {
+        f.passenger_step(dt, &[]);
+        if f.sequence() == Sequence::MovingAway {
+            closed = Some(panel_samples(&f));
+            break;
+        }
+    }
+    let (closed_query, closed_rapier) = closed.expect("the inner door never closed");
+    for i in 0..2 {
+        assert!(
+            length(sub(open_query[i], closed_query[i])) > 0.5,
+            "query-world leaf {i} did not slide: {open_query:?} -> {closed_query:?}"
+        );
+        assert!(
+            length(sub(open_rapier[i], closed_rapier[i])) > 0.5,
+            "Rapier leaf {i} did not slide: {open_rapier:?} -> {closed_rapier:?}"
+        );
+        assert!(
+            length(sub(open_query[i], open_rapier[i])) < 0.05,
+            "open leaf {i} disagrees between query and Rapier worlds: {:?} vs {:?}",
+            open_query[i],
+            open_rapier[i]
+        );
+        assert!(
+            length(sub(closed_query[i], closed_rapier[i])) < 0.05,
+            "closed leaf {i} disagrees between query and Rapier worlds: {:?} vs {:?}",
+            closed_query[i],
+            closed_rapier[i]
+        );
+    }
 }
 
 fn throw_begin(serial: u16) -> Vec<u8> {

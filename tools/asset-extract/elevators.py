@@ -2,10 +2,14 @@
 custom ones of some groups, with their timings, bounds and movement curves.
 
 Writes elevators.json: {"default": chamber, "custom": [{"group", "chamber"}]}, a chamber being
-its network asset id, object name and ElevatorChamber settings.
+its network asset id, object name, ElevatorChamber settings and the panels animated by its inner
+door Animator (closed -> open travel in chamber-root space, paths from the prefab root). The
+floor doors are separate objects and are extracted with the identities.
 """
 
 from __future__ import annotations
+
+from door_anim import door_animation
 
 SCRIPT_MANAGER = "Interactables.Interobjects.ElevatorManager"
 SCRIPT_CHAMBER = "Interactables.Interobjects.ElevatorChamber"
@@ -40,9 +44,24 @@ def _chamber(ex, owner, ref) -> dict:
         r = comp.component.deref()
         if r.type.name == "MonoBehaviour" and ex.script_name(r) == "Mirror.NetworkIdentity":
             asset_id = ex.typetree(r, "Mirror.NetworkIdentity")["_assetId"]
+    # `ElevatorChamber.SetInnerDoor`: the bool drives `_doorAnimator`, which slides the inner
+    # leaves of the custom chambers (the gate chambers' leaf is a separate Door collider and is
+    # extracted with the floor doors). Only translations are needed: the leaves slide, they do not
+    # rotate. The paths from the animator are prefixed with the prefab root to match colliders.json.
+    animation = door_animation(ex, reader, tree, go, anim_field="_doorAnimator")
+    panels = (
+        [
+            {"path": f"{go.m_Name}/{p['path']}", "delta": p["delta"]}
+            for p in animation["panels"]
+            if "delta" in p
+        ]
+        if animation is not None
+        else []
+    )
     return {
         "asset_id": asset_id,
         "object": go.m_Name,
+        "door_panels": panels,
         "bounds_center": _vec(tree["_boundsCenter"]),
         "bounds_size": tree["_boundsSize"],
         "bounds_height": tree["_boundsHeight"],

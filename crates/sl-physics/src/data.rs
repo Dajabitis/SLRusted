@@ -431,15 +431,22 @@ impl<'a> WorldBuilder<'a> {
         owner: u32,
         keep: impl FnMut(&ColliderData) -> bool,
     ) -> Result<bool, DataError> {
-        let Some(placed) = self.place(
-            key,
-            &Affine::IDENTITY,
-            owner,
-            |_| 0,
-            keep,
-            |_| (Vec::new(), [0.0; 3]),
-        )?
-        else {
+        self.add_body_with_panels(id, key, owner, keep, |_| 0, |_| (Vec::new(), [0.0; 3]))
+    }
+
+    /// Like `add_body`, with `group` and `panel` giving each body-local collider its collision
+    /// group and its closed -> open motion. Used for an elevator chamber's inner leaves: they
+    /// ride the chamber and animate independently, while the rest of the body stays static.
+    pub fn add_body_with_panels(
+        &mut self,
+        id: u32,
+        key: &str,
+        owner: u32,
+        keep: impl FnMut(&ColliderData) -> bool,
+        group: impl FnMut(&ColliderData) -> u32,
+        panel: impl FnMut(&ColliderData) -> (Vec<crate::PanelMotion>, Vec3),
+    ) -> Result<bool, DataError> {
+        let Some(placed) = self.place(key, &Affine::IDENTITY, owner, group, keep, panel)? else {
             return Ok(false);
         };
         self.bodies.push((id, placed));

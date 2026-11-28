@@ -16,6 +16,7 @@ use sl_net::MirrorServer;
 use sl_net::world::World;
 use sl_proto::{ObjectTemplate, Schema, Templates};
 
+use crate::collision::DoorPanelMap;
 use crate::doors::Doors;
 use crate::geometry::{Vec3, add, rotate};
 use crate::objects::{instantiate, set_sync_var};
@@ -75,10 +76,21 @@ pub fn parse_group(text: &str) -> Option<i32> {
 /// How far from a floor door or the chamber a panel can be used (panels are not extracted).
 const PANEL_REACH: f32 = 4.0;
 
+/// An inner chamber leaf animated by `_doorAnimator`, in chamber-root space. The path matches a
+/// collider in `colliders.json`; the gate chambers' animated `MovingPart` has no collider and is
+/// harmless here.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ChamberPanel {
+    pub path: String,
+    pub delta: Vec3,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct ChamberData {
     pub asset_id: u32,
     pub object: String,
+    #[serde(default)]
+    pub door_panels: Vec<ChamberPanel>,
     pub bounds_center: Vec3,
     pub bounds_size: f32,
     pub bounds_height: f32,
@@ -153,6 +165,8 @@ struct Chamber {
     queued: Option<usize>,
     sequence: Sequence,
     started: f64,
+    /// How far the inner chamber door is open (0 closed, 1 open), for its animated colliders.
+    door_progress: f32,
     /// `ElevatorChamber.DynamicAdminLock`: every floor but the destination is locked with
     /// the AdminCommand reason and follows the chamber.
     dynamic_lock: bool,
@@ -195,6 +209,23 @@ impl Chamber {
 
     fn next_level(&self) -> usize {
         (self.destination + 1) % self.doors.len()
+    }
+
+    /// `ElevatorChamber.SetInnerDoor`: the leaves stay open through `StartingSequence`, close
+    /// while `DoorClosing`, remain shut through the travel and open again at `DoorOpening`. The
+    /// original uses the same `_doorAnimator` bool, whose clips last `_doorCloseTime` and
+    /// `_doorOpenTime`, so the collider progress follows those serialized timings.
+    fn inner_door_progress(&self, elapsed: f32) -> f32 {
+        match self.sequence {
+            Sequence::Ready | Sequence::StartingSequence => 1.0,
+            Sequence::DoorClosing => {
+                1.0 - (elapsed / self.data.door_close_time.max(f32::EPSILON)).clamp(0.0, 1.0)
+            }
+            Sequence::MovingAway | Sequence::Arriving => 0.0,
+            Sequence::DoorOpening => {
+                (elapsed / self.data.door_open_time.max(f32::EPSILON)).clamp(0.0, 1.0)
+            }
+        }
     }
 }
 
@@ -325,6 +356,7 @@ impl Elevators {
                 queued: None,
                 sequence: Sequence::Ready,
                 started: now,
+                door_progress: 1.0,
                 dynamic_lock: false,
                 going_up: false,
                 pending_relocation: false,
@@ -593,6 +625,7 @@ impl Elevators {
                 }
                 _ => {}
             }
+            c.door_progress = c.inner_door_progress((now - c.started) as f32);
             // RelativeBounds of the chamber for its waypoint.
             let size = [c.data.bounds_size, c.data.bounds_height, c.data.bounds_size];
             waypoints.set_movable(
@@ -668,6 +701,24 @@ impl Elevators {
             .collect()
     }
 
+    /// The inner-door leaves of every spawned chamber, keyed by the chamber's net id so
+    /// `build_collisions` can animate the leaves of its body only (never the whole model).
+    pub fn chamber_panel_motions(&self) -> DoorPanelMap {
+        self.chambers
+            .iter()
+            .map(|c| {
+                (
+                    c.net_id,
+                    c.data
+                        .door_panels
+                        .iter()
+                        .map(|p| (p.path.clone(), p.delta, [0.0; 3]))
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
     /// Every chamber's net id, position and rotation.
     pub fn chamber_poses(&self) -> impl Iterator<Item = (u32, Vec3, [f32; 4])> + '_ {
         self.chambers
@@ -718,6 +769,14 @@ impl Elevators {
         self.chambers
             .iter()
             .map(|c| (c.group, c.sequence, c.destination))
+            .collect()
+    }
+
+    /// (chamber net id, inner-door progress) of every chamber, for logs and tests.
+    pub fn chamber_door_states(&self) -> Vec<(u32, f32)> {
+        self.chambers
+            .iter()
+            .map(|c| (c.net_id, c.door_progress))
             .collect()
     }
 }

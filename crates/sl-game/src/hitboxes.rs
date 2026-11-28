@@ -364,6 +364,17 @@ mod tests {
         );
     }
 
+    /// Damage hitboxes are a private query world. They are never inserted into the map's
+    /// `PhysicsWorld` or its Rapier dynamics, so they cannot push a character controller.
+    #[test]
+    fn hitbox_world_is_query_only_and_separate_from_player_collision() {
+        let m = model();
+        assert_eq!(m.world.layers.names, ["Hitbox"]);
+        assert_eq!(m.world.layers.collision_matrix, [1]);
+        assert!(m.world.dynamics().is_none());
+        assert!(m.world.instances().iter().all(|c| c.layer == 0));
+    }
+
     #[test]
     fn model_rotation_offset_precedes_owner_rotation() {
         let mut model = model();

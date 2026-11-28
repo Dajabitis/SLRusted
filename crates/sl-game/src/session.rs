@@ -597,6 +597,8 @@ pub struct Session {
     door_states: HashMap<u32, crate::doors::DoorPhysics>,
     /// The flap progress last applied to each locker chamber's collision group.
     locker_states: HashMap<u32, f32>,
+    /// The inner-door progress last applied to each elevator chamber's collision group.
+    chamber_states: HashMap<u32, f32>,
     /// Queued door operations from firearm/throwable/special-weapon ticks.
     pub(crate) pending_door_ops: Vec<crate::doors::DoorOp>,
     /// Damageable doors by net id, with the world position of their object (`ExplodeDoor`
@@ -832,6 +834,7 @@ impl Session {
             physics: None,
             door_states: HashMap::new(),
             locker_states: HashMap::new(),
+            chamber_states: HashMap::new(),
             pending_door_ops: Vec::new(),
             door_targets: HashMap::new(),
             death_screens: HashMap::new(),
@@ -962,6 +965,7 @@ impl Session {
             }
         }
         self.admin_toys.attach_physics(&mut physics, world);
+        self.chamber_states.clear();
         self.physics = Some(physics);
         self.pose_chambers();
     }
@@ -979,6 +983,21 @@ impl Session {
         }
         for (net_id, position, rotation) in self.elevators.chamber_poses() {
             physics.set_body_pose(net_id, position, rotation);
+        }
+        // The body is at this frame's pose first: a chamber leaf's collider is local to it, so
+        // applying the animation after the move keeps the query and Rapier worlds in step.
+        for (net_id, progress) in self.elevators.chamber_door_states() {
+            if self.chamber_states.insert(net_id, progress) == Some(progress) {
+                continue;
+            }
+            physics.set_group_progress(net_id, progress);
+            if elevator_trace() {
+                for (index, position, rotation, path) in physics.group_panel_poses(net_id) {
+                    eprintln!(
+                        "elevator trace inner door chamber={net_id} progress={progress:.3} collider={index} pos={position:?} rotation={rotation:?} path={path}"
+                    );
+                }
+            }
         }
         if let Some(dynamics) = physics.dynamics() {
             Self::sample_chambers(&self.elevators, dynamics, &mut self.waypoints);
