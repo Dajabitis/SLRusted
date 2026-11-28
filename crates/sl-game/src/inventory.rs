@@ -3067,8 +3067,10 @@ impl Inventories {
         // Ammo first: starting firearms load their magazine from it. `ServerRemoveItem` leaves
         // the freed dictionary slots behind, so the new loadout reuses them before appending.
         let mut replacement = if reset_inventory {
-            let mut cleared = PlayerInventory::default();
-            cleared.free_slots = old.free_slots.clone();
+            let mut cleared = PlayerInventory {
+                free_slots: old.free_slots.clone(),
+                ..Default::default()
+            };
             cleared.free_slots.extend(0..old_item_count);
             cleared
         } else {
