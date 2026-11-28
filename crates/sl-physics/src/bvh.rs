@@ -136,7 +136,7 @@ impl Bvh {
         let mut stack = Stack::new();
         while let Some(n) = stack.pop() {
             let node = &self.nodes[n];
-            if node.bounds.padded(pad).ray(origin, inv, max).is_none() {
+            if node.bounds.ray_padded(pad, origin, inv, max).is_none() {
                 continue;
             }
             if node.count > 0 {
