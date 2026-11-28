@@ -2,7 +2,7 @@
 
 **Статус документа:** `SOURCE_ANALYSIS` (код/документы); количественные выводы — `ESTIMATED` / `NOT_MEASURED`.  
 **Дата аудита:** 2026-11-28.  
-**Репозиторий:** `D:\SLRusted-new-main` (READ ONLY; сборки/тесты/сервер/измерения не запускались).  
+**Репозиторий:** `D:\SLRusted-new-main` (для SLForge-профиля сборки/тесты/сервер/измерения не запускались).  
 **Основные источники:** `C:\Users\Finor\AppData\Local\Temp\opencode\perf-audit\07-slforge.md` (primary), `09-threading-locks.md`, `11-exiled-labapi-semantics.md`, `12-allocations-copies.md`. Важные цитаты сверены с текущим кодом.
 
 ## Легенда статусов

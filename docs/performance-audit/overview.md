@@ -1,16 +1,21 @@
 # SLRusted: глобальный аудит производительности и адаптивной многопоточной архитектуры
 
-**Режим:** статический аудит. Сборки, тесты, запуск сервера, нагрузочные тесты и измерения
-проводились **только предыдущими этапами** и в этом документе не воспроизводились.
-Все новые выводы помечены `SOURCE_ANALYSIS` (факт из исходника), `ESTIMATED` (логический вывод
-без измерения), `NOT_MEASURED` (числа нет), `PROPOSAL` (проект, не реализация).
+**Режим:** статический аудит + практическая фаза после одобрения владельцем. Статические выводы
+получены чтением исходников; 29.11.2026 запускались in-process-бенчмарки и offline-прогоны
+`sl-bot`. Реальные игровые клиенты, ETW/WPR, dotnet-trace/GC, production auth и SLForge-нагрузка
+по-прежнему не измерялись.
+
+Все выводы помечены `SOURCE_ANALYSIS` (факт из исходника), `ESTIMATED` (логический вывод без
+измерения), `MEASURED (this audit)` (новое число с raw-файлами), `NOT_MEASURED` (числа нет),
+`PROPOSAL` (проект, не реализация). Полные результаты — `raw/measurements-2026-11-29.md`.
 
 **Снимок кода:** ветка `integration/qa-round2-slforge`, HEAD `7b7b7ac75acab46cc18ecc2f01748e95fd204ebd`
 (28.11.2026), перепривязан к окончательному HEAD `5681b75e9f65bc92a278a72acc3c91cbc0de633b`.
 Между снимком и окончательным HEAD изменились только документальные файлы (`PLAN.md`, `README.md`,
 `STATUS.md`, `docs/qa-round2-slforge-integrated.md`, `docs/slforge-sanitized-commit-map.txt`);
-Rust-код не менялся, поэтому все статические выводы остаются действительными.
-Рабочее дерево в рамках аудита не изменялось.
+Rust-код не менялся, поэтому все статические выводы остаются действительными. Практическая фаза
+выполнялась на research-ветке `research/performance-multicore-audit` (HEAD `ed2a287`) и меняла
+только документацию и raw-отчёты, не production-код.
 MCP Codebase Memory не предоставил ресурсов; все выводы проверены прямым чтением исходников.
 
 ---
@@ -89,24 +94,29 @@ auth fixed 50 Гц (`auth.rs:42-43`), idle-масштаб времени ×0.01 
 Файлы: `system-cost-table.md` и `system-cost-table.csv` — 30 обязательных колонок, 89 строк,
 охватывают main loop, транспорт, Mirror, игровые системы, физику, SLForge, инфраструктуру.
 
-**Важно.** Все числовые колонки (время, CPU%, p50/p95/p99, alloc/sec, bytes/sec, копирования)
-заполнены `—`, потому что профилирование в этом этапе запрещено. Единственные числа —
-задокументированные ранее upper-bound корзиныигрового тика и рост RSS, помеченные
-`MEASURED (documented, not reproduced)`. Inclusive-времена не суммируются.
+**Важно.** После практической фазы несколько строк таблицы получили прямые in-process/bot
+измерения (`World::entity_states`, `Session::update_with_doors` через probe `game_tick`,
+`NetDriver::poll_send`, `Dynamics::advance`, главный цикл через `sl-bot`). Остальные числовые
+колонки остаются `—`; per-thread CPU, alloc/sec, bytes/sec, копирования, real clients и SLForge
+не измерялись. p50/p95/p99 из `sl-metrics`/`sl-bot` — верхние границы корзин; p95/p99
+`physics_bench` — percentile по сэмплам. Inclusive-времена не суммируются. Подробности —
+`system-cost-table.md` и `raw/measurements-2026-11-29.md` §8.
 
 ---
 
 ## 3. TOP-20 наиболее дорогих операций
 
-**честный ответ:** `TOP-20 MEASURED` в этом аудите **не существует** — ни один таймер профиля
-не был запущен. Ниже — **TOP-20 статических кандидатов** (`SOURCE_ANALYSIS`/`ESTIMATED`,
-все cost = `NOT_MEASURED`), ранжированных по логическому влиянию и частоте вызова из кода.
-Порядок не является измеренным рейтингом и не должен использоваться как профиль.
+**честный ответ:** измеренного `TOP-20` по единому live-профилю по-прежнему **не существует**:
+ETW/WPR, real clients и SLForge не профилировались. Ниже — **TOP-20 статических кандидатов**
+(`SOURCE_ANALYSIS`/`ESTIMATED`), ранжированных по логическому влиянию и частоте вызова из кода.
+Порядок не является измеренным рейтингом. После практической фазы строки 1, 2 и 11 получили
+частичные in-process значения; остальные строки остаются `NOT_MEASURED` как изолированные
+кандидаты. Эти числа не переставляют рейтинг и не заменяют live-профиль.
 
 | # | Кандидат | Файл:строка | Почему под подозрением | Статус стоимости |
 |---:|---|---|---|---|
-| 1 | `World::entity_states` — сериализация всех объектов и клон payload на соединение | `sl-net/src/world.rs:310-347` | `objects × connections` каждый send tick | NOT_MEASURED |
-| 2 | `Session::update_with_doors` | `sl-game/src/session.rs:4708-4900` | ~40 подсистем за gameplay-тик | NOT_MEASURED |
+| 1 | `World::entity_states` — сериализация всех объектов и клон payload на соединение | `sl-net/src/world.rs:310-347` | `objects × connections` каждый send tick | PARTIAL: `MEASURED (this audit)` in-process `replication_bench`: 450/1 clean 1,2–1,3 µs/tick; 950/40 clean 47,2–49,9 µs/tick |
+| 2 | `Session::update_with_doors` | `sl-game/src/session.rs:4708-4900` | ~40 подсистем за gameplay-тик | PARTIAL: `MEASURED (this audit)` probe `game_tick` in-process: 10p 86,1–90,1 µs; doors 20p 448,3–480,5 µs; 40p/500pk 1731,9–1832,6 µs |
 | 3 | `Session::distribute_positions` | `session.rs:4904-4943` | обход observers на игрока, ESTIMATED O(N²) | NOT_MEASURED |
 | 4 | `Host::receive` — `Packet(data.to_vec())` | `litenet/src/host.rs:627-637` | копия каждой датаграммы | NOT_MEASURED |
 | 5 | `Message::decode` — 16 проверок id + payload копии | `mirror-proto/src/messages.rs:186-271` | на каждое входящее сообщение | NOT_MEASURED |
@@ -115,7 +125,7 @@ auth fixed 50 Гц (`auth.rs:42-43`), idle-масштаб времени ×0.01 
 | 8 | `auth.fixed_update` — догоняющий `while` без лимита | `main.rs:3511-3514` | 50 Гц независимо от тикрейта | NOT_MEASURED |
 | 9 | `build_round` синхронно на game loop | `main.rs:1379-1929` | UDP socket уже привязан, клиенты могут таймаутиться | NOT_MEASURED |
 | 10 | `config_file_mtimes` — `fs::metadata` каждую итерацию | `main.rs:624-637`, `2480-2485` | системные вызовы в hot path | NOT_MEASURED |
-| 11 | `Dynamics::advance` + дублирование query-BVH и Rapier | `sl-physics/src/dynamics.rs:1068-1164`, `session.rs:1191-1257` | две синхронизации геометрии | NOT_MEASURED |
+| 11 | `Dynamics::advance` + дублирование query-BVH и Rapier | `sl-physics/src/dynamics.rs:1068-1164`, `session.rs:1191-1257` | две синхронизации геометрии | PARTIAL: `MEASURED (this audit)` `physics_bench` hybrid: 500 moving mean 2362,6–2603,3 µs; 100 legacy sweeps mean 536,3–552,4 µs |
 | 12 | movement/grounding sphere casts | `session/movement.rs` | несколько cast’ов на игрока за тик | NOT_MEASURED |
 | 13 | `viewers()`/`*_targets()` — `Vec` на каждого SCP | `session.rs:5728-5768` | аллокации каждый тик | NOT_MEASURED |
 | 14 | `sync_door_physics` — sort/dedup id | `session.rs:1225-1227` | каждый кадр | NOT_MEASURED |
@@ -126,9 +136,11 @@ auth fixed 50 Гц (`auth.rs:42-43`), idle-масштаб времени ×0.01 
 | 19 | логирование: форматирование + mpsc под mutex | `sl-console/src/console.rs:68-71` | общий замок всех потоков | NOT_MEASURED |
 | 20 | `Instant::now()` на датаграмму, нет receive budget | `litenet/src/udp.rs:43-51` | syscalls и неограниченный Drain | NOT_MEASURED |
 
-**Как получить настоящий TOP-20:** включить `sl-physics` фичу `physics-profiler`, метрики
+**Как получить настоящий TOP-20:** выполнить недостающие шаги — ETW/WPR + dotnet-trace,
+real-client нагрузку, SLForge on/off и отдельный overhead-прогон метрик. Встроенные
 `Probe::{NetPoll, NetSend, Events, GameTick, RoundBuild}` (`main.rs:2573`, `3376`, `3379`,
-`3455`, `3648`), ETW/WPR + dotnet-trace, прогреть и повторить прогоны. План — в `cpu-profile.md`.
+`3455`, `3648`) и `physics-profiler` уже дали частичные in-process/bot данные; план — в
+`cpu-profile.md`, результаты — в `raw/measurements-2026-11-29.md`.
 
 ---
 
@@ -330,8 +342,11 @@ console/query/config → UDP receive → Mirror events (+ plugin events) → sen
 - Окончательный HEAD аудита: `5681b75e9f65bc92a278a72acc3c91cbc0de633b`
   (ветка `integration/qa-round2-slforge`, совпадает с `origin/integration/qa-round2-slforge`).
 - Разница между HEAD — только документация; Rust-код идентичен.
-- **Новые измерения: не проводились.** Единственные числа в настоящем документе — задокументированные
-  ранее наблюдения (`STATUS.md:36-41`): upper bounds корзин p50/p95/p99 и RSS ~171→210 MiB;
-  они не воспроизведены и не являются профилем.
-- Владельцу предоставлен статический аудит и проекты архитектур; численное превосходство над
-  Unity-сервером не заявляется.
+- Практическая фаза выполнялась на research-ветке `research/performance-multicore-audit` (HEAD
+  `ed2a287`) после одобрения владельцем; production-код не менялся.
+- **Частичные новые измерения получены.** in-process-бенчмарки и offline-прогоны `sl-bot` дали
+  тайминги репликации, gameplay-тика, физики и upper bounds метрик; полные результаты и ограничения —
+  `raw/measurements-2026-11-29.md`. Задокументированные ранее наблюдения (`STATUS.md:36-41`) не
+  воспроизведены и не смешаны с новыми числами.
+- Live-профиль с реальными клиентами, SLForge, ETW/WPR и GC по-прежнему отсутствует; численное
+  превосходство над Unity-сервером не заявляется.

@@ -1,0 +1,65 @@
+﻿Facility: 7974 colliders, 452074 triangles, 296.6 ms (decoded JSON excluded)
+build CPU 0.297 s, resident delta +95.7 MiB, peak 138.6 MiB
+Rapier import: 7314 map colliders, 514 shared mesh variants, 53 prototypes
+door animation: off (0 panel groups)
+queries + kinematic pose + 0 legacy sweeps: mean 74.80 us, p95 88.80 us, p99 122.60 us
+process CPU 0.141 s, work 0.150 s, resident 138.4 MiB, peak 138.6 MiB
+queries + kinematic pose + 100 legacy sweeps: mean 540.55 us, p95 633.80 us, p99 772.50 us
+process CPU 1.125 s, work 1.081 s, resident 138.4 MiB, peak 138.6 MiB
+bodies 0 settled: max active 0, final active 0
+physics: mean 0.03 us, p95 0.10 us, p99 0.10 us
+Mirror snapshot, RPC and batching (one observer): mean 0.38 us, p95 0.40 us, p99 0.60 us
+Mirror batches 11099 bytes, including time snapshots and pings
+detection 0.00 us/tick, solver 0.00 us/tick
+process CPU 0.000 s, work 0.000 s, resident 145.7 MiB, peak 145.7 MiB
+bodies 50 settled: max active 0, final active 0
+physics: mean 0.05 us, p95 0.10 us, p99 0.10 us
+Mirror snapshot, RPC and batching (one observer): mean 3.96 us, p95 5.90 us, p99 6.50 us
+Mirror batches 11099 bytes, including time snapshots and pings
+detection 0.00 us/tick, solver 0.00 us/tick
+process CPU 0.000 s, work 0.000 s, resident 147.8 MiB, peak 147.8 MiB
+bodies 200 settled: max active 0, final active 0
+physics: mean 0.04 us, p95 0.10 us, p99 0.10 us
+Mirror snapshot, RPC and batching (one observer): mean 10.43 us, p95 11.80 us, p99 21.60 us
+Mirror batches 11099 bytes, including time snapshots and pings
+detection 0.00 us/tick, solver 0.00 us/tick
+process CPU 0.016 s, work 0.000 s, resident 151.1 MiB, peak 151.1 MiB
+bodies 500 settled: max active 2, final active 0
+physics: mean 6.96 us, p95 43.50 us, p99 58.80 us
+Mirror snapshot, RPC and batching (one observer): mean 27.80 us, p95 39.90 us, p99 52.70 us
+Mirror batches 12107 bytes, including time snapshots and pings
+detection 1.47 us/tick, solver 1.14 us/tick
+process CPU 0.031 s, work 0.007 s, resident 158.9 MiB, peak 158.9 MiB
+bodies 100 moving: max active 100, final active 100
+physics: mean 575.58 us, p95 858.30 us, p99 1081.50 us
+Mirror snapshot, RPC and batching (one observer): mean 23.60 us, p95 137.10 us, p99 164.80 us
+Mirror batches 300723 bytes, including time snapshots and pings
+detection 291.94 us/tick, solver 40.98 us/tick
+process CPU 0.578 s, work 0.576 s, resident 158.9 MiB, peak 158.9 MiB
+bodies 100 impulse: max active 100, final active 2
+physics: mean 227.87 us, p95 766.10 us, p99 1342.20 us
+Mirror snapshot, RPC and batching (one observer): mean 15.54 us, p95 35.90 us, p99 166.60 us
+Mirror batches 25379 bytes, including time snapshots and pings
+detection 120.48 us/tick, solver 52.71 us/tick
+mass impulse first tick 1455.10 us
+process CPU 0.031 s, work 0.036 s, resident 158.9 MiB, peak 158.9 MiB
+bodies 50 moving: max active 50, final active 50
+physics: mean 281.18 us, p95 386.20 us, p99 496.70 us
+Mirror snapshot, RPC and batching (one observer): mean 11.69 us, p95 68.40 us, p99 83.90 us
+Mirror batches 156999 bytes, including time snapshots and pings
+detection 134.95 us/tick, solver 21.66 us/tick
+process CPU 0.297 s, work 0.281 s, resident 158.9 MiB, peak 158.9 MiB
+bodies 200 moving: max active 200, final active 200
+physics: mean 1237.99 us, p95 1929.70 us, p99 2688.90 us
+Mirror snapshot, RPC and batching (one observer): mean 56.45 us, p95 279.90 us, p99 366.30 us
+Mirror batches 587043 bytes, including time snapshots and pings
+detection 604.65 us/tick, solver 89.01 us/tick
+process CPU 1.297 s, work 1.238 s, resident 158.9 MiB, peak 158.9 MiB
+bodies 500 moving: max active 500, final active 500
+physics: mean 2557.16 us, p95 3541.20 us, p99 4316.20 us
+Mirror snapshot, RPC and batching (one observer): mean 142.41 us, p95 694.50 us, p99 828.90 us
+Mirror batches 1453707 bytes, including time snapshots and pings
+detection 1035.40 us/tick, solver 201.15 us/tick
+process CPU 2.703 s, work 2.557 s, resident 159.8 MiB, peak 159.8 MiB
+door toggles and moving elevator carrying a pickup: mean 19.10 us, p95 21.40 us, p99 23.20 us
+wall_clock_ms=13958.018

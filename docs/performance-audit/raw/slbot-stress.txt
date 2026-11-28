@@ -1,0 +1,14 @@
+﻿sl-bot.exe : 10/10 clients joined, round started
+строка:1 знак:140
++ ... ); $lines = & $bin load --data data --profile stress --report target/ ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (10/10 clients joined, round started:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+load: 10/10 connected, 5 reconnects, 3 restarts, 0 failures, 0 poll errors
+tick histogram upper bounds: {"frame":{"p50_upper_ms":0.18100000000000002,"p95_upper_ms":2.048,"p99_upper_ms":2.8960000
+000000004,"samples":19046},"game_tick":{"p50_upper_ms":2.048,"p95_upper_ms":4.096,"p99_upper_ms":5.792000000000001,"sam
+ples":1995}}
+report: target/sl-bot-reports\load-10.json
+exit_code=0
+wall_clock_ms=72807.673

@@ -1,0 +1,9 @@
+﻿objects=450 observers=1 clean: 1.2 us/tick (all observers)
+objects=450 observers=1 10% dirty: 1.4 us/tick (all observers)
+objects=450 observers=20 clean: 11.2 us/tick (all observers)
+objects=450 observers=20 10% dirty: 11.2 us/tick (all observers)
+objects=450 observers=40 clean: 23.2 us/tick (all observers)
+objects=450 observers=40 10% dirty: 21.8 us/tick (all observers)
+objects=950 observers=40 clean: 47.2 us/tick (all observers)
+objects=950 observers=40 10% dirty: 54.7 us/tick (all observers)
+wall_clock_ms=415.103

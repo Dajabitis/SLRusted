@@ -1,0 +1,13 @@
+﻿sl-bot.exe : 2/2 clients joined, round started
+строка:1 знак:139
++ ... ); $lines = & $bin load --data data --profile smoke --report target/s ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2/2 clients joined, round started:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+load: 2/2 connected, 0 reconnects, 0 restarts, 0 failures, 0 poll errors
+tick histogram upper bounds: {"frame":{"p50_upper_ms":0.256,"p95_upper_ms":2.048,"p99_upper_ms":2.8960000000000004,"sam
+ples":3284},"game_tick":{"p50_upper_ms":2.048,"p95_upper_ms":2.8960000000000004,"p99_upper_ms":4.096,"samples":343}}
+report: target/sl-bot-reports\load-2.json
+exit_code=0
+wall_clock_ms=9816.38

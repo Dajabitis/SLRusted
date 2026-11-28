@@ -1,16 +1,19 @@
-# SLRusted: базовый профиль производительности (только задокументированные наблюдения)
+# SLRusted: базовый профиль производительности
 
-**В этом аудите не выполнено ни одного нового измерения.** Репозиторий читался в режиме
-`read-only`: не запускались сборки, тесты, серверы, боты, бенчмарки, профилировщики и не
-завершались процессы. База ниже состоит **исключительно из уже задокументированных наблюдений**;
-все они помечены `MEASURED (documented)` и снабжены ограничениями. Никакие новые числа,
-экстраполяции и «ожидаемые» результаты в документ не внесены.
+Статический аудит выполнялся без сборок, запуска сервера, ботов и измерений. После подтверждения
+владельцем была выполнена практическая фаза: 29.11.2026 запускались in-process-бенчмарки и
+локальные офлайн-прогоны `sl-bot`. Поэтому в документе есть два класса чисел:
+`MEASURED (documented)` — старые observations из репозитория, **не воспроизведённые здесь**,
+и `MEASURED (this audit)` — новые результаты с точными командами и raw-файлами. Никакие значения
+не экстраполируются; все percentiles серверных гистограмм остаются **верхними границами корзин**.
 
 Метки:
 
-- `MEASURED (documented)` — число уже зафиксировано в документах репозитория или в отчёте
-  владельца/интеграционного агента; в рамках этого аудита **не воспроизводилось**.
-- `NOT_MEASURED` — данных нет, измерение относится к будущей фазе.
+- `MEASURED (this audit)` — измерено 29.11.2026 на HEAD `ed2a287`, raw-данные и команды сохранены
+  в `docs/performance-audit/raw/`.
+- `MEASURED (documented)` — число зафиксировано в документах репозитория или в отчёте
+  владельца/интеграционного агента; в рамках этого аудита **не воспроизведено**.
+- `NOT_MEASURED` — данных нет.
 - `SOURCE_ANALYSIS` — факт прочитан из кода/конфигурации, не измерение.
 
 ## 1. Задокументированные наблюдения
@@ -50,26 +53,47 @@ latency** с какими-либо внешними замерами и не м�
 - `MEASURED (documented)` `docs/full-integration-report.md`: другой снимок интеграции с иными
   счётчиками и коротким stress-прогоном; как отдельный snapshot не объединяется с базой выше.
 
-## 2. Окружение для будущих прогонов — пустые поля
+### 1.1. Практические измерения этого аудита
 
-Заполняется только при фактическом прогоне в поздней фазе. Сейчас все поля намеренно пустые.
+`MEASURED (this audit)`. Полные таблицы, команды и оговорки находятся в
+`docs/performance-audit/raw/measurements-2026-11-29.md`; окружение — в
+`docs/performance-audit/raw/env-2026-11-29.md`. Краткая сводка:
+
+| Контур | Главный результат | Ограничение |
+|---|---|---|
+| `replication_bench` | `World::entity_states`: 1,2–1,3 µs/tick при 450 obj/1 observer; 22,0–25,0 µs/tick при 450/40; 47,2–49,9 µs/tick при 950/40 clean | in-process, mean по 2000 тиков, без UDP и gameplay |
+| `session_bench`, 10 players / 600 ticks | `game_tick` mean 86,1–90,1 µs; p99 upper 128–181 µs | синтетические игроки, без UDP/auth/SLForge |
+| `session_bench`, doors + physics, 20 players | `game_tick` mean 448,3–480,5 µs; p95 upper 724–1024 µs; build 472,4–484,3 ms | 7752 colliders, 0 rigid bodies |
+| `session_bench`, 40 players + 500 pickups + physics | `game_tick` mean 1731,9–1832,6 µs; p95 upper 4096 µs; p99 upper 8192 µs; 24,9 KiB/tick | 487 rigid bodies, in-process |
+| `physics_bench`, hybrid | 500 moving bodies: physics mean 2362,6–2603,3 µs, p95 3095–3541 µs; build CPU 0,297–0,328 s | отдельная сборка с `physics-profiler` |
+| `physics_bench`, legacy | 100 legacy sweeps: mean 536,3–552,4 µs; build CPU 0,062 s | тела не активируются, `physics ~0,02 µs` не сравнимо с hybrid |
+| `sl-bot load --profile smoke` | 2/2 join, exit 0, RSS load_start→end +0,28 MiB, frame p99 upper 2,896 ms | 6 с, боты не Unity-клиенты |
+| `sl-bot load --profile stress` | 10/10 join, 5 reconnect, 3 restart, exit 0; RSS load_start→end +6,66 MiB; 94 245 messages sent за окно нагрузки; frame p99 upper 2,896 ms | 45 с, bots, upper bounds |
+
+Эти числа не доказывают превосходство над Unity-сервером и не заменяют профиль с реальными
+игровыми клиентами.
+
+## 2. Окружение практических прогонов 2026-11-29
+
+Заполнено из `docs/performance-audit/raw/env-2026-11-29.md`; поля, которые не измерялись, помечены
+`NOT_MEASURED`, а не заполнены догадками.
 
 | Поле | Значение |
 |---|---|
-| CPU model | |
-| Physical cores | |
-| Logical cores | |
-| RAM (объём, тип, частота) | |
-| OS (version/build) | |
-| CPU affinity | |
-| Power plan | |
-| Rust version / toolchain | |
-| .NET / hostfxr version (для SLForge) | |
-| HEAD (commit) | |
-| Рабочее дерево (clean/dirty) | |
-| Конфигурация (`slrusted.toml`, `--seed`, `--tickrate`, `--slots`, режим idle/online) | |
-| Источник и версия извлечённых `data/` | |
-| Команда/профиль прогона | |
+| CPU model | `11th Gen Intel(R) Core(TM) i5-11400F @ 2.60GHz` |
+| Physical cores | 6 |
+| Logical cores | 12 |
+| RAM (объём, тип, частота) | 34222522368 байт (31,875 GiB); тип/частота — `NOT_MEASURED` |
+| OS (version/build) | Windows 11 Pro, 10.0.26200, build 26200, 64-bit |
+| CPU affinity | `0x0FFF` (12 логических процессоров) |
+| Power plan | High performance, GUID `8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c` |
+| Rust version / toolchain | `rustc 1.99.1 (58cf8f9c3 2026-10-13)`, `cargo 1.99.1 (5f94df478 2026-08-27)` |
+| .NET / hostfxr version (для SLForge) | SDK `10.0.200` (также `8.0.419`, `9.0.312`, `10.0.107`); hostfxr и SLForge-прогон — `NOT_MEASURED` |
+| HEAD (commit) | `ed2a287ee47a66b58080583348c477b4a6ada71e` |
+| Рабочее дерево (clean/dirty) | `clean` на момент записи окружения; после прогонов — только новые raw-файлы и правки документации |
+| Конфигурация (`slrusted.toml`, `--seed`, `--tickrate`, `--slots`, режим idle/online) | `slrusted.toml` из репозитория с закомментированным `[metrics]`; примеры: `seed=12345`, `tickrate=60`, синтетические in-process-сессии; `sl-bot` создаёт временный offline-конфиг и включает metrics; `--slots` не переопределялся |
+| Источник и версия извлечённых `data/` | локальные извлечённые `data/schema/schema.json` и `data/world/*.json`; версия не фиксировалась; в git не попадают |
+| Команда/профиль прогона | см. §3.1 и `raw/measurements-2026-11-29.md` §2 |
 
 Исходный срез статического аудита читался с HEAD `7b7b7ac75acab46cc18ecc2f01748e95fd204ebd`.
 Окончательный HEAD после завершения интеграции: `5681b75e9f65bc92a278a72acc3c91cbc0de633b`;
@@ -78,9 +102,38 @@ latency** с какими-либо внешними замерами и не м�
 
 ## 3. Точные команды воспроизведения из репозитория
 
-Ниже — **только цитаты из документации/кода репозитория**. Это команды, которые следует
-выполнить в поздней фазе; в этом аудите они **не запускались**. Пути `DIR`, `PATH`, `N` и адреса
-оставлены в том виде, в каком приведены в документах.
+### 3.1. Фактически выполненные команды 29.11.2026
+
+`MEASURED (this audit)`. Команды выполнялись из корня репозитория; полные таблицы результатов —
+в `raw/measurements-2026-11-29.md`.
+
+```sh
+cargo build --release -p sl-net --example replication_bench
+target/release/examples/replication_bench.exe
+
+cargo build --release -p sl-game --example session_bench --example admin_toys_bench
+target/release/examples/session_bench.exe --players 10 --ticks 600
+target/release/examples/session_bench.exe --scenario doors --players 20 --physics
+target/release/examples/session_bench.exe --players 40 --pickups 500 --physics
+
+cargo build --release -p sl-game --features physics-profiler --example physics_bench
+target/release/examples/physics_bench.exe hybrid
+target/release/examples/physics_bench.exe legacy
+
+cargo build --release -p slrusted -p sl-bot
+target/release/sl-bot.exe load --data data --profile smoke --report target/sl-bot-reports
+target/release/sl-bot.exe load --data data --profile stress --report target/sl-bot-reports
+```
+
+Каждая команда примеров выполнялась 4 раза: 1 warmup + 3 измеренных прогона. Профили `sl-bot`
+выполнялись по одному разу. `admin_toys_bench` был собран, но не запускался. Игровой клиент не
+запускался; сервер, поднятый `sl-bot`, завершился самой командой, без ручного kill.
+
+### 3.2. Документированные команды для будущих прогонов
+
+Ниже — **цитаты из документации/кода репозитория**, а не полный список команд практической фазы.
+Пути `DIR`, `PATH`, `N` и адреса оставлены в том виде, в каком приведены в документах. Часть из
+них была выполнена в эквивалентной форме через заранее собранные бинарники — см. §3.1.
 
 ### Подготовка и сборка
 
@@ -216,15 +269,17 @@ prometheus_bind = "127.0.0.1:9100"   # optional HTTP endpoint (loopback only)
 
 ## 4. Матрица сценариев для будущих прогонов
 
-Все строки — `NOT_MEASURED`: в этом аудите измерения не проводились. Пороги приёмки и целевые
-значения намеренно не выдумываются и должны быть зафиксированы до прогона.
+После практической фазы часть строк получила **частичные** `MEASURED (this audit)` данные: это
+in-process примеры и offline-прогоны `sl-bot`. Live-прогоны с реальными игровыми клиентами,
+production auth, SLForge, ETW/WPR и GC по-прежнему `NOT_MEASURED`. Пороги приёмки и целевые
+значения намеренно не выдумываются.
 
 | Сценарий | Что фиксируем (English identifiers) | Блокеры / ограничения |
 |---|---|---|
-| Пустой сервер | `frame`, `game_tick`, `net_poll`, `net_send`, RSS, сон цикла в idle | `NOT_MEASURED`; нужен отдельный idle/non-idle прогон; profiling в этом аудите запрещён |
+| Пустой сервер | `frame`, `game_tick`, `net_poll`, `net_send`, RSS, сон цикла в idle | Частично `MEASURED (this audit)`: `sl-bot` smoke/stress на offline-сервере; отдельный live idle/non-idle прогон и средние фазы — `NOT_MEASURED` |
 | 1 игрок | `players`, `active_connections`, `frame`, `game_tick`, `net_send` | `NOT_MEASURED`; бот не является реальным игроком |
-| 10 игроков | то же + `net_objects`, `send_queue_datagrams`, `messages_*` | `NOT_MEASURED`; bot load — offline-режим, не production authentication |
-| 20 игроков | то же + стоимость `entity_states` | `NOT_MEASURED`; нет генератора реальных клиентов |
+| 10 игроков | то же + `net_objects`, `send_queue_datagrams`, `messages_*` | Частично `MEASURED (this audit)`: `session_bench` 10 синтетических игроков, `game_tick` mean 86,1–90,1 µs; live-сервер с 10 игроками и production auth — `NOT_MEASURED` |
+| 20 игроков | то же + стоимость `entity_states` | Частично `MEASURED (this audit)`: `session_bench` doors 20 синтетических игроков, `game_tick` mean 448,3–480,5 µs; `replication_bench` measure `entity_states`; нет реальных клиентов |
 | 50 игроков | то же + RSS/heap до и после | `NOT_MEASURED`; нет генератора реальных клиентов |
 | 100 игроков | то же + проверка счётчиков Discard/Loss | `NOT_MEASURED`; нет генератора реальных клиентов; границы reliable queue не подтверждены |
 | 200 игроков | то же + время сборки/рестарта сцены | `NOT_MEASURED`; нет генератора реальных клиентов; требуется отдельный soak |
@@ -234,10 +289,10 @@ prometheus_bind = "127.0.0.1:9100"   # optional HTTP endpoint (loopback only)
 | Предметы (pickup/drop/search) | `physics_bodies`, `pending_requests`, `net_objects` | `NOT_MEASURED`; бот не проверяет клиентскую анимацию/визуализацию |
 | Динамические коллайдеры (Rapier, panel/locker) | `physics_bodies`, `SLRUSTED_PHYSICS_TRACE`, `SLRUSTED_DOOR_TRACE` | `NOT_MEASURED`; спрос/сон/CCD под нагрузкой не измерялись |
 | Двери / лифты | `SLRUSTED_DOOR_TRACE`, `SLRUSTED_ELEVATOR_TRACE`, число смен состояния | `NOT_MEASURED`; нет второго реального игрока и late join с клиентом |
-| Физические запросы (BVH, sphere cast) | `physics_bench` legacy/hybrid, mean/p95/p99 в µs | `NOT_MEASURED` для живого сервера; microbenchmark исключает игроков и транспорт |
+| Физические запросы (BVH, sphere cast) | `physics_bench` legacy/hybrid, mean/p95/p99 в µs | Частично `MEASURED (this audit)`: 100 legacy sweeps mean 536,3–552,4 µs; 500 moving hybrid mean 2362,6–2603,3 µs; live-сервер — `NOT_MEASURED` |
 | SCP-018 | `SLRUSTED_PHYSICS_TRACE`, частота bounce, `game_tick` | `NOT_MEASURED`; серверная физика есть, но точная траектория и клиентский модуль требуют приёмки |
 | Голос (Opus fan-out) | `messages_sent_total`, `send_queue_bytes`, время `on_voice` | `NOT_MEASURED`; реальный голосовой трафик не генерировался; экстраполяция по слушателям запрещена |
-| Репликация | `World::entity_states`, `replication_bench`, `net_send` | `NOT_MEASURED` в live-прогоне; симуляционный бенчмарк не заменяет UDP |
+| Репликация | `World::entity_states`, `replication_bench`, `net_send` | Частично `MEASURED (this audit)`: 450 obj/1 observer clean 1,2–1,3 µs/tick; 950/40 clean 47,2–49,9 µs/tick; live UDP-прогон — `NOT_MEASURED` |
 | SLForge off / on | число CLR-потоков, стоимость event dispatch, RSS | `NOT_MEASURED`; число CLR-потоков и цена вызовов не определены (`report 01`, `report 08`) |
 | Тестовые плагины (Rust `EventBus`, C# SDK) | время dispatch, alloc'и, задержка `BeforeDamage` | `NOT_MEASURED`; данные есть только для фикстуры 1M итераций, не для production-пути |
 
@@ -248,8 +303,10 @@ prometheus_bind = "127.0.0.1:9100"   # optional HTTP endpoint (loopback only)
 2. **Боты не являются игроками.** Их offline-режим и offline RA password не проходят
    Central Server (`docs/sl-bot-scenarios.md:41-47`); production-аутентификация под нагрузкой
    не проверялась.
-3. **Профилировочный прогон в этом аудите не разрешён.** Любые `[ESTIMATED]` из отчётов 01/08
-   остаются оценками по коду и не переносятся в baseline как измерения.
+3. **Остались неразрешённые профилировочные сценарии.** После одобрения владельцем выполнены
+   in-process примеры и offline `sl-bot`; ETW/WPR, dotnet-trace/GC, реальные клиенты, production
+   auth и SLForge-прогоны не проводились. Любые `[ESTIMATED]` из отчётов 01/08 остаются оценками
+   по коду.
 
 ## 5. Правила сравнимости с оригинальным Unity-сервером
 
@@ -274,12 +331,14 @@ prometheus_bind = "127.0.0.1:9100"   # optional HTTP endpoint (loopback only)
 
 ## 6. Сырые данные
 
-- Плановое место для компактных обезличенных сырых данных этого аудита:
-  `docs/performance-audit/raw/`.
-- Крупные JSON-отчёты `sl-bot`, логи и снимки метрик по существующей рекомендации хранятся под
-  `target/` (`docs/sl-bot-scenarios.md:165-168`) и **не коммитятся**, если они большие; в Git
-  попадают только компактные обработанные сводки без персональных данных, ключей и данных,
-  производных от игры.
+- Фактическое место компактных обезличенных сырых данных этого аудита:
+  `docs/performance-audit/raw/`. Сюда входят `env-2026-11-29.md`,
+  `measurements-2026-11-29.md`, stdout/stderr всех примеров (`replication-*.txt`,
+  `session-*.txt`, `physics-*.txt`) и консольные логи `slbot-smoke.txt` / `slbot-stress.txt`.
+- Крупные JSON-отчёты `sl-bot` (`target/sl-bot-reports/load-2.json`, `load-10.json`) и снимки
+  метрик по существующей рекомендации остаются под `target/` (`docs/sl-bot-scenarios.md:165-168`)
+  и **не коммитятся**; в Git попадают только компактные обработанные сводки без персональных
+  данных, ключей и данных, производных от игры.
 - Файлы, производные от игры (`data/`, дампы oracle, декомпиляция) и любые credentials в
   `docs/performance-audit/raw/` не попадают ни при каких условиях.
 - Каждый будущий raw-файл должен сопровождаться заполненной таблицей окружения из раздела 2

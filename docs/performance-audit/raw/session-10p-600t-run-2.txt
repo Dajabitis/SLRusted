@@ -1,0 +1,9 @@
+﻿session_bench: scenario=session players=10 ticks=600 pickups=0 physics=false tickrate=60 seed=12345
+SIMULATED sessions (no Unity clients, no UDP transport, no authentication)
+round built in 32.6 ms: 448 net objects, 219 doors, 10 players
+frame (total): mean 88.0 p50 90.5 p95 128.0 p99 128.0 max 199.0 us (n=600)
+game_tick: mean 86.1 p50 90.5 p95 128.0 p99 128.0 max 197.1 us (n=600)
+net_send: mean 52.0 p50 64.0 p95 64.0 p99 128.0 max 135.5 us (n=600)
+batched bytes total: 851450 (1.4 KiB/tick over 600 ticks)
+final: 448 net objects, 0 pickups tracked
+wall_clock_ms=172.457

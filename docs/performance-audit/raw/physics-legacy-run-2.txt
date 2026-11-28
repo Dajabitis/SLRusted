@@ -1,0 +1,54 @@
+﻿Facility: 7974 colliders, 446948 triangles, 61.4 ms (decoded JSON excluded)
+build CPU 0.062 s, resident delta +21.6 MiB, peak 66.4 MiB
+door animation: off (0 panel groups)
+queries + kinematic pose + 0 legacy sweeps: mean 74.23 us, p95 85.90 us, p99 119.40 us
+process CPU 0.156 s, work 0.148 s, resident 64.1 MiB, peak 66.4 MiB
+queries + kinematic pose + 100 legacy sweeps: mean 552.40 us, p95 667.00 us, p99 914.90 us
+process CPU 1.172 s, work 1.105 s, resident 64.1 MiB, peak 66.4 MiB
+bodies 0 settled: max active 0, final active 0
+physics: mean 0.02 us, p95 0.10 us, p99 0.10 us
+Mirror snapshot, RPC and batching (one observer): mean 0.37 us, p95 0.40 us, p99 0.60 us
+Mirror batches 11099 bytes, including time snapshots and pings
+process CPU 0.000 s, work 0.000 s, resident 70.9 MiB, peak 70.9 MiB
+bodies 50 settled: max active 0, final active 0
+physics: mean 0.03 us, p95 0.10 us, p99 0.10 us
+Mirror snapshot, RPC and batching (one observer): mean 2.98 us, p95 3.30 us, p99 4.50 us
+Mirror batches 11099 bytes, including time snapshots and pings
+process CPU 0.000 s, work 0.000 s, resident 71.1 MiB, peak 71.1 MiB
+bodies 200 settled: max active 0, final active 0
+physics: mean 0.02 us, p95 0.10 us, p99 0.10 us
+Mirror snapshot, RPC and batching (one observer): mean 10.60 us, p95 10.90 us, p99 12.70 us
+Mirror batches 11099 bytes, including time snapshots and pings
+process CPU 0.000 s, work 0.000 s, resident 71.5 MiB, peak 71.5 MiB
+bodies 500 settled: max active 0, final active 0
+physics: mean 0.02 us, p95 0.10 us, p99 0.10 us
+Mirror snapshot, RPC and batching (one observer): mean 26.74 us, p95 36.20 us, p99 46.10 us
+Mirror batches 11099 bytes, including time snapshots and pings
+process CPU 0.031 s, work 0.000 s, resident 72.3 MiB, peak 72.3 MiB
+bodies 100 moving: max active 0, final active 0
+physics: mean 0.02 us, p95 0.10 us, p99 0.10 us
+Mirror snapshot, RPC and batching (one observer): mean 5.52 us, p95 6.00 us, p99 9.80 us
+Mirror batches 11099 bytes, including time snapshots and pings
+process CPU 0.000 s, work 0.000 s, resident 72.3 MiB, peak 72.3 MiB
+bodies 100 impulse: max active 0, final active 0
+physics: mean 0.02 us, p95 0.10 us, p99 0.10 us
+Mirror snapshot, RPC and batching (one observer): mean 5.58 us, p95 5.70 us, p99 20.40 us
+Mirror batches 1771 bytes, including time snapshots and pings
+mass impulse first tick 0.00 us
+process CPU 0.000 s, work 0.000 s, resident 72.3 MiB, peak 72.3 MiB
+bodies 50 moving: max active 0, final active 0
+physics: mean 0.02 us, p95 0.10 us, p99 0.10 us
+Mirror snapshot, RPC and batching (one observer): mean 2.81 us, p95 2.90 us, p99 3.20 us
+Mirror batches 11099 bytes, including time snapshots and pings
+process CPU 0.000 s, work 0.000 s, resident 72.3 MiB, peak 72.3 MiB
+bodies 200 moving: max active 0, final active 0
+physics: mean 0.02 us, p95 0.10 us, p99 0.10 us
+Mirror snapshot, RPC and batching (one observer): mean 10.67 us, p95 11.80 us, p99 15.30 us
+Mirror batches 11099 bytes, including time snapshots and pings
+process CPU 0.000 s, work 0.000 s, resident 72.3 MiB, peak 72.3 MiB
+bodies 500 moving: max active 0, final active 0
+physics: mean 0.02 us, p95 0.10 us, p99 0.10 us
+Mirror snapshot, RPC and batching (one observer): mean 26.70 us, p95 30.00 us, p99 39.60 us
+Mirror batches 11099 bytes, including time snapshots and pings
+process CPU 0.031 s, work 0.000 s, resident 72.4 MiB, peak 72.4 MiB
+wall_clock_ms=8195.873

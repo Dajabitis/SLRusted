@@ -1,15 +1,46 @@
 # SLRusted — статический network/perf профиль
 
-**Дата аудита:** 2026-11-28  
-**Репозиторий:** `D:\SLRusted-new-main` (READ ONLY, без правок/сборок/тестов/серверов/измерений/kill процессов)  
+**Дата статического аудита:** 2026-11-28  
+**Репозиторий:** `D:\SLRusted-new-main`  
 **Основные источники отчётов:** `04-network-mirror.md`, `05-litenet-transport.md`; дополнительный контекст: `01-entry-mainloop.md`, `02-session.md`, `03-gameplay-systems.md`, `12-allocations-copies.md` (`C:\Users\Finor\AppData\Local\Temp\opencode\perf-audit\`).  
 **Проверка:** ключевые file:line цитаты сверены по исходникам на момент аудита.
+
+**Обновление 2026-11-29.** После одобрения владельцем выполнены in-process `replication_bench`,
+`session_bench` и offline-прогоны `sl-bot`. Все они помечены `[MEASURED (this audit)]`; pcap,
+real-client нагрузка, production auth, voice и SLForge по-прежнему `[NOT_MEASURED]`. Игровой
+клиент не запускался. Raw-данные — `raw/measurements-2026-11-29.md`.
 
 ## Легенда меток
 
 - `[SOURCE_ANALYSIS]` — прямо следует из кода/отчёта с цитатой.
 - `[ESTIMATED]` — логический вывод из кода, без runtime-профиля.
+- `[MEASURED (this audit)]` — новое число 29.11.2026 с указанием сценария и ограничения.
 - `[NOT_MEASURED]` — требует замера/pcap/профиля/нагрузочного теста; здесь нет численного результата.
+
+## Практические измерения репликации и отправки (`MEASURED (this audit)`)
+
+`replication_bench` (in-process, без UDP и gameplay) — `World::entity_states`, µs/tick, 2000 тиков
+на конфигурацию, 1 warmup + 3 измеренных прогона:
+
+| Конфигурация | run 1 | run 2 | run 3 |
+|---|---:|---:|---:|
+| 450 objects / 1 observer, clean | 1.2 | 1.2 | 1.3 |
+| 450 / 20, clean | 11.2 | 11.3 | 11.5 |
+| 450 / 40, clean | 23.2 | 22.0 | 25.0 |
+| 950 / 40, clean | 47.2 | 47.8 | 49.9 |
+| 950 / 40, 10% dirty | 54.7 | 49.2 | 48.2 |
+
+`session_bench` — probe `net_send` (entity states, batching, transport flush; in-process, без UDP),
+mean µs: 10 players / 600 ticks — 51.6 / 52.0 / 53.1; doors + physics 20 players —
+108.6 / 96.7 / 99.7; 40 players + 500 pickups + physics — 482.7 / 482.0 / 485.0. Значения
+p50/p95/p99 — верхние границы корзин `sl-metrics`, полные строки — в `raw/measurements-2026-11-29.md`
+§5.
+
+`sl-bot load` (offline, протокольные клиенты, не Unity-игроки): smoke 2/2 join, stress 10/10 join,
+5 reconnect, 3 restart, `exit_code=0`. `frame` p99 upper = 2,896 ms в обоих профилях;
+`game_tick` p99 upper = 4,096 ms (smoke) и 5,792000000000001 ms (stress). За измерительное окно
+stress отправлено 94 245 сообщений; RSS load_start→load_end +6,66 MiB. Это не pcap и не
+production-нагрузка.
 
 ---
 

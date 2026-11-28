@@ -1,8 +1,13 @@
 # SLRusted: финальный статический CPU-аудит
 
-> **Важно.** Практического CPU-профилирования не проводилось. Никакие тайминги, проценты CPU, частоты кадров, throughput, длительности фаз, размеры профилей и данные реальных прогонов в этом документе не получены. Для всех кандидатов стоимость помечена как `NOT_MEASURED`.
+> **Обновление 2026-11-29.** ETW/WPR-сэмплинг, dotnet-trace/GC и профиль с реальными игровыми
+> клиентами не снимались: проценты CPU, стековые частоты и throughput по-прежнему
+> `NOT_MEASURED`. После одобрения владельцем выполнены in-process-бенчмарки и offline-прогоны
+> `sl-bot`, поэтому часть кандидатов получила `MEASURED (this audit)` значения с указанием
+> сценария. Raw-данные: `raw/measurements-2026-11-29.md` и `raw/*.txt`.
 >
-> Аудит выполнен только чтением исходников и отчётов `01..12`. Репозиторий не менялся; `cargo`, `dotnet`, сервер, тесты, нагрузочные прогоны и остановка процессов не запускались. Все разделы с инструментами — это `PLAN`, а не результаты.
+> Исходная статическая часть документа основана на чтении исходников и отчётов `01..12`; разделы
+> с ETW/WPR, PerfView и dotnet-trace остаются `PLAN`, а не результатами.
 
 ## 1. Статус, масштаб и обозначения
 
@@ -27,9 +32,10 @@
 |---|---|
 | `SOURCE_ANALYSIS` | Факт прочитан напрямую в коде, указан `file:line`. |
 | `ESTIMATED` | Частота, сложность или приоритет выведены из структуры кода; это не измерение. |
-| `NOT_MEASURED` | Реальная стоимость неизвестна. В этом документе она неизвестна для всех кандидатов. |
-| `PLAN` | Описание будущей методики или инструментария. Ничего не запускалось. |
-| `MEASURED` | В отчётах `01..12` встречаются ссылки на уже задокументированные в репозитории числа. В этот финальный документ они **не переносятся** как результаты текущего аудита. |
+| `NOT_MEASURED` | Реальная стоимость в live-профиле неизвестна. Для изолированных кандидатов без прямого замера остаётся основным статусом. |
+| `MEASURED (this audit)` | In-process/bot измерение 29.11.2026; всегда указан сценарий и ограничение, raw-данные в `raw/`. |
+| `PLAN` | Описание будущей методики или инструментария. ETW/WPR, PerfView и dotnet-trace не запускались. |
+| `MEASURED` | В отчётах `01..12` встречаются ссылки на уже задокументированные в репозитории числа. Они не смешиваются с новыми `MEASURED (this audit)` результатами. |
 
 Ключевая оговорка: все `file:line` ниже относятся к `D:\SLRusted-new-main` на момент чтения. Номера строк нужно перепроверять при изменении HEAD.
 
@@ -41,16 +47,16 @@
 
 | Ранг | Кандидат | `file:line` | Почему дорого по коду | Частота вызова | Стоимость |
 |---:|---|---|---|---|---|
-| 1 | `Session::update_with_doors` | `crates/sl-game/src/session.rs:4708-4900`; вызов `crates/slrusted/src/main.rs:3578-3645` | Один последовательный конвейер, в котором собраны facility, effects, decontamination, warhead, medicines, SCP-подсистемы, `firearm_contexts`, `process_firearms`, `sync_door_physics`, `update_movement`, `update_hitbox_motion`, `distribute_positions`, waves и CASSIE. Часть работы имеет вложенные проходы по всем игрокам и временные `Vec`/`HashMap`. | `SOURCE_ANALYSIS`: один раз на gameplay-тик внутри `pass == 0`; `ESTIMATED`: внутренняя работа растёт с числом игроков и объектов. | `NOT_MEASURED` |
-| 2 | `World::entity_states` / replication | `crates/sl-net/src/world.rs:312-347`; вызов из `crates/sl-net/src/server.rs:552-571` | Сериализация кэшируется один раз на новое `now`, но затем делается полный обход всех net-объектов для каждого готового соединения и `payload.clone()` для непустого payload. Рост — `objects × connections`. | `SOURCE_ANALYSIS`: на каждом send tick для каждого ready-соединения; `ESTIMATED`: потенциально доминирующая стоимость репликации при большом числе объектов/наблюдателей. | `NOT_MEASURED` |
-| 3 | Главный цикл `run()` | `crates/slrusted/src/main.rs:2379-3858`; константы `main.rs:78-79` | Всё в одном потоке: config/console/query, receive, полный drain событий, send, fixed auth, gameplay, логи, метрики, sleep. Нет отдельного network thread; задержка клиентского пакета включает предшествующую работу цикла. `POLL_INTERVAL = 1ms`, `IDLE_POLL_INTERVAL = 20ms` — нижняя граница периода, не гарантия тикрейта. | `SOURCE_ANALYSIS`: каждая итерация цикла; `ESTIMATED`: фактическая частота зависит от длительности фазы и sleep. | `NOT_MEASURED` |
+| 1 | `Session::update_with_doors` | `crates/sl-game/src/session.rs:4708-4900`; вызов `crates/slrusted/src/main.rs:3578-3645` | Один последовательный конвейер, в котором собраны facility, effects, decontamination, warhead, medicines, SCP-подсистемы, `firearm_contexts`, `process_firearms`, `sync_door_physics`, `update_movement`, `update_hitbox_motion`, `distribute_positions`, waves и CASSIE. Часть работы имеет вложенные проходы по всем игрокам и временные `Vec`/`HashMap`. | `SOURCE_ANALYSIS`: один раз на gameplay-тик внутри `pass == 0`; `ESTIMATED`: внутренняя работа растёт с числом игроков и объектов. | `PARTIAL`: `MEASURED (this audit)` probe `game_tick` (`session_bench`, in-process), mean µs: 10p 87.2/86.1/90.1; doors 20p 478.5/448.3/480.5; 40p/500pk 1731.9/1755.4/1832.6. Значение включает весь gameplay+doors probe, а не только `update_with_doors`; live-профиль — `NOT_MEASURED` |
+| 2 | `World::entity_states` / replication | `crates/sl-net/src/world.rs:312-347`; вызов из `crates/sl-net/src/server.rs:552-571` | Сериализация кэшируется один раз на новое `now`, но затем делается полный обход всех net-объектов для каждого готового соединения и `payload.clone()` для непустого payload. Рост — `objects × connections`. | `SOURCE_ANALYSIS`: на каждом send tick для каждого ready-соединения; `ESTIMATED`: потенциально доминирующая стоимость репликации при большом числе объектов/наблюдателей. | `PARTIAL`: `MEASURED (this audit)` `replication_bench`, µs/tick, runs 1–3: 450 obj/1 observer clean 1.2/1.2/1.3; 450/40 clean 23.2/22.0/25.0; 950/40 clean 47.2/47.8/49.9. in-process, без UDP и gameplay; live — `NOT_MEASURED` |
+| 3 | Главный цикл `run()` | `crates/slrusted/src/main.rs:2379-3858`; константы `main.rs:78-79` | Всё в одном потоке: config/console/query, receive, полный drain событий, send, fixed auth, gameplay, логи, метрики, sleep. Нет отдельного network thread; задержка клиентского пакета включает предшествующую работу цикла. `POLL_INTERVAL = 1ms`, `IDLE_POLL_INTERVAL = 20ms` — нижняя граница периода, не гарантия тикрейта. | `SOURCE_ANALYSIS`: каждая итерация цикла; `ESTIMATED`: фактическая частота зависит от длительности фазы и sleep. | `PARTIAL`: `MEASURED (this audit)` `sl-bot` offline, probe `frame` bucket upper bounds, ms: smoke p50/p95/p99 0.256/2.048/2.8960000000000004 (3284 samples); stress 0.18100000000000002/2.048/2.8960000000000004 (19046 samples). Боты не Unity-клиенты; mean — `NOT_MEASURED` |
 | 4 | RTTI/message decode | `crates/mirror-proto/src/messages.rs:187-271`; `crates/mirror-proto/src/hash.rs:4-19`; `crates/sl-net/src/server.rs:399-470` | В Rust это не C# RTTI, а линейная цепочка `is(name)`, повторный пересчёт `message_id` через `stable_hash`, затем второй `unpack` для игровых id и `.to_vec()` для payload `RemoteCall`/`Spawn`/`EntityState`. Дополнительная копия создаётся в `ServerEvent::Message`. | `SOURCE_ANALYSIS`: на каждое входящее Mirror-сообщение; `ESTIMATED`: линейный scan повторяется для каждого сообщения. | `NOT_MEASURED` |
 | 5 | LiteNetLib receive | `crates/litenet/src/udp.rs:41-54`; `crates/sl-net/src/driver.rs:87-115` | `recv_from()` draining до `WouldBlock` без receive budget; `Instant::now()` на каждую датаграмму; `Host::receive` делает `Packet(data.to_vec())`, дальше возможны дополнительные копии в merged/reliable/unreliable путях. Все события попадают в `Vec<Event>` и разбираются в том же цикле. | `SOURCE_ANALYSIS`: один `poll_receive` на итерацию; датаграмм за итерацию — до опустошения сокета; `ESTIMATED`: flood способен удержать поток внутри приёма. | `NOT_MEASURED` |
 | 6 | Auth fixed catch-up | `crates/slrusted/src/main.rs:3511-3514`; `crates/sl-game/src/auth.rs:42-43`, `230-271` | `FIXED_DELTA_TIME = 0.02`; цикл `while fixed_time + FIXED_DELTA_TIME <= now` не ограничивает число догоняющих шагов, и каждый шаг обходит игроков. Затяжной тик создаёт очередь fixed-substeps. | `SOURCE_ANALYSIS`: на каждой итерации цикла, независимо от idle и `server_tickrate`; `ESTIMATED`: число substeps растёт после просадок. | `NOT_MEASURED` |
 | 7 | Сериализаторы и writer-копии | `crates/mirror-proto/src/component.rs:289-348`; `crates/mirror-proto/src/messages.rs:128-184`; `crates/mirror-proto/src/batch.rs:31-46` | `serialize_server` создаёт writer'ы owner/observers и writer на грязный компонент; `serialize_component` создаёт ещё один body writer; `Message::encode` создаёт writer и новый `Vec`; `Batcher::add_message` создаёт writer под length-prefix. Для одного грязного SyncVar видится несколько копий буфера. | `SOURCE_ANALYSIS`: per dirty component / per outgoing message / per batched message; `ESTIMATED`: суммарные байты зависят от dirty-set и размера batch. | `NOT_MEASURED` |
 | 8 | Config mtimes и hot reload | `crates/slrusted/src/main.rs:624-637`, `2480-2485`; `crates/sl-config/src/reload.rs:224-245` | `config_file_mtimes` делает `fs::metadata` для watched-файлов каждую итерацию; `Watcher::due` после debounce снова проверяет размеры. Есть клоны `PathBuf` и временные `Vec<(PathBuf, Option<SystemTime>)>`. | `SOURCE_ANALYSIS`: каждая итерация цикла; `ESTIMATED`: стоимость зависит от файловой системы и числа watched-файлов. | `NOT_MEASURED` |
 | 9 | Plugin dispatch / SLForge | `crates/sl-plugin-api/src/lib.rs:150-158`; `crates/sl-game/src/session.rs:6643-6649`; `crates/slforge-inprocess/src/production.rs:295-334`; `slforge/SLForge.InProcess/PluginManager.cs:146-165` | `EventBus::dispatch` синхронно вызывает все подписчики на вызывающем потоке. `BeforeDamage` дополнительно проходит через Rust FFI + managed C# dispatch, atomics, сортировку ID, event-объекты и virtual calls. Таймаута нет; медленный in-process handler блокирует цикл. | `SOURCE_ANALYSIS`: per game event / per damage attempt; `ESTIMATED`: стоимость растёт с числом плагинов. | `NOT_MEASURED` |
-| 10 | Rapier step / `Dynamics::advance` | `crates/sl-physics/src/dynamics.rs:1068-1096`, `1209-1218`; `crates/sl-game/src/session.rs:1150-1168`; `crates/sl-physics/Cargo.toml:14`, `16-17` | `Dynamics::advance` имеет early-out и `MAX_STEPS_PER_UPDATE`, но работает в том же gameplay-пути. `rapier3d = "0.36.1"` подключён без `parallel`; `physics-profiler` есть как опция, в серверном бинарнике не включён. Дополнительноquery-мир линейно сканирует `dynamic` colliders в `walk_ray`/`walk_sphere`/`overlap_sphere`. | `SOURCE_ANALYSIS`: через `update_pickup_dynamics` на gameplay-тик; `ESTIMATED`: шаг дороже при активных телах и частых physics query. | `NOT_MEASURED` |
+| 10 | Rapier step / `Dynamics::advance` | `crates/sl-physics/src/dynamics.rs:1068-1096`, `1209-1218`; `crates/sl-game/src/session.rs:1150-1168`; `crates/sl-physics/Cargo.toml:14`, `16-17` | `Dynamics::advance` имеет early-out и `MAX_STEPS_PER_UPDATE`, но работает в том же gameplay-пути. `rapier3d = "0.36.1"` подключён без `parallel`; `physics-profiler` есть как опция, в серверном бинарнике не включён. Дополнительноquery-мир линейно сканирует `dynamic` colliders в `walk_ray`/`walk_sphere`/`overlap_sphere`. | `SOURCE_ANALYSIS`: через `update_pickup_dynamics` на gameplay-тик; `ESTIMATED`: шаг дороже при активных телах и частых physics query. | `PARTIAL`: `MEASURED (this audit)` `physics_bench` hybrid (отдельная сборка), `physics:` mean µs: 500 settled 6.52/6.57/6.96; 100 moving 562.51/534.94/575.58; 500 moving 2603.29/2362.58/2557.16; 100 impulse 239.57/209.80/227.87. Legacy has max active 0; live — `NOT_MEASURED` |
 
 ### 2.1. Дополнительные кластеры, которые нельзя игнорировать при профилировании
 
@@ -93,7 +99,9 @@
 
 ## 4. Windows CPU toolchains — только PLANS
 
-Ниже описаны будущие варианты съёма профиля. Ни один не запускался; выводов из них в этом документе нет.
+Ниже описаны инструменты профилирования. ETW/WPR, PerfView и dotnet-trace не запускались;
+встроенные probes и `physics-profiler` были использованы в практической фазе, их результаты
+приведены в разделе 8 и в `raw/measurements-2026-11-29.md`.
 
 ### 4.1. ETW + WPR + WPA
 
@@ -114,7 +122,7 @@
 
 ### 4.3. Встроенные `sl-metrics` probes
 
-`PLAN`: использовать уже существующие точки `Probe::Frame`, `Probe::NetPoll`, `Probe::Events`, `Probe::GameTick`, `Probe::NetSend`, `Probe::RoundBuild`, `Probe::Preauth` как грубую фазировку цикла.
+`MEASURED (this audit), частично`: точки `Probe::Frame`, `Probe::GameTick`, `Probe::NetSend` дали upper bounds/bot- и in-process-значения; `Probe::NetPoll`, `Probe::Events`, `Probe::RoundBuild`, `Probe::Preauth` остаются `PLAN` для отдельного live-прогона.
 
 - Источники: `crates/sl-metrics/src/lib.rs:170-212`, `295-321`; вызовы в `crates/slrusted/src/main.rs:2573`, `3376`, `3379`, `3448-3455`, `3647-3648`, `3838-3842`.
 - Что может дать: correlation между фазами цикла и пиками ETW.
@@ -123,7 +131,7 @@
 
 ### 4.4. `sl-physics` `physics-profiler`
 
-`PLAN`: собрать отдельный бинарник с feature `physics-profiler` и/include или temporarily dar env-gated вызов `Dynamics::enable_profiling` / `last_step_costs`.
+`MEASURED (this audit)`: отдельный бинарник с feature `physics-profiler` был собран и запущен через `physics_bench`. Вызов `Dynamics::enable_profiling` / `last_step_costs` отдельно не инструментировался.
 
 - Источники: `crates/sl-physics/Cargo.toml:14`, `16-17`; `crates/sl-physics/src/dynamics.rs:1209-1218`; пример `crates/sl-game/examples/physics_bench.rs`.
 - Что может дать: разложение Rapier step на collision detection/solver и счёт шагов внутри `Dynamics::advance`.
@@ -187,40 +195,41 @@
 
 ---
 
-## 6. Environment record — заполнить перед измерениями
+## 6. Environment record
 
-Сейчас все поля пустые. Никакие значения из задокументированных бенчмарков или из окружения аудита сюда не подставлены.
+Заполнено для практической фазы 29.11.2026; полный вариант — `raw/env-2026-11-29.md`.
+Неизмеренные поля оставлены `NOT_MEASURED`, а не заполнены догадками.
 
 | Поле | Значение |
 |---|---|
-| CPU model | ________ |
-| Physical cores | ________ |
-| Logical cores | ________ |
-| SMT | ________ |
-| RAM | ________ |
-| OS version / build | ________ |
-| Hypervisor / bare metal | ________ |
-| CPU affinity mask | ________ |
-| Power plan | ________ |
-| Rust version | ________ |
-| .NET / hostfxr version | ________ |
-| HEAD / commit | ________ |
-| Release profile / features | ________ |
-| `slrusted.toml` path / config hash | ________ |
-| CLI args | ________ |
-| `world.data` path / seed | ________ |
-| SLForge enabled / plugins / versions | ________ |
-| Metrics enabled | ________ |
-| Profiler / trace tool | ________ |
-| Client or bot version | ________ |
-| Date / time of run | ________ |
-| Notes about background load | ________ |
+| CPU model | `11th Gen Intel(R) Core(TM) i5-11400F @ 2.60GHz` |
+| Physical cores | 6 |
+| Logical cores | 12 |
+| SMT | `NOT_MEASURED` (логических processor'ов 12 на 6 ядер; отдельный SMT-опрос не проводился) |
+| RAM | 34222522368 байт (31,875 GiB); тип/частота — `NOT_MEASURED` |
+| OS version / build | Windows 11 Pro, 10.0.26200, build 26200, 64-bit |
+| Hypervisor / bare metal | `NOT_MEASURED` |
+| CPU affinity mask | `0x0FFF` (12 логических процессоров) |
+| Power plan | High performance, GUID `8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c` |
+| Rust version | `rustc 1.99.1`, `cargo 1.99.1` |
+| .NET / hostfxr version | SDK `10.0.200`; hostfxr — `NOT_MEASURED` |
+| HEAD / commit | `ed2a287ee47a66b58080583348c477b4a6ada71e` |
+| Release profile / features | `cargo build --release`; отдельная сборка `physics_bench` с `physics-profiler` |
+| `slrusted.toml` path / config hash | `slrusted.toml`, `[metrics]` закомментирован; `sl-bot` создаёт временный конфиг |
+| CLI args | см. `raw/measurements-2026-11-29.md` §2 |
+| `world.data` path / seed | локальные `data/`, seed `12345` в примерах; версия извлечения не фиксировалась |
+| SLForge enabled / plugins / versions | `NOT_MEASURED`; SLForge-прогон не выполнялся |
+| Metrics enabled | examples: встроенные `sl-metrics` probes; `sl-bot` profiles: metrics включены |
+| Profiler / trace tool | built-in probes + `physics-profiler`; ETW/WPR, PerfView, dotnet-trace — не запускались |
+| Client or bot version | `sl-bot` из HEAD `ed2a287`; Unity-клиент не запускался |
+| Date / time of run | 29.11.2026 |
+| Notes about background load | `NOT_MEASURED`; instrumentation overhead отдельно не измерялся, raw-файлы и команды сохранены в `raw/` |
 
 ---
 
 ## 7. Acceptance criteria: когда реальным числам можно верить
 
-Результат profiling считается.acceptable только если выполнены все условия.
+Результат profiling считается приемлемым только если выполнены все условия.
 
 1. **Полная воспроизводимость.** Заполнены все поля раздела 6; зафиксированы HEAD, config, seed, data files, CLI, клиент/бот и feature set.
 2. **Разделение фаз.** Startup, warm-up, steady-state, restart и shutdown не суммируются в одно число. `round_build` не смешивается с per-frame gameplay.
@@ -239,6 +248,8 @@
 
 `SOURCE_ANALYSIS`: в коде есть несколько хорошо выраженных кластеров, где стоимость может концентрироваться: последовательный главный цикл, `update_with_doors`, per-connection `entity_states`, decode/encode Mirror-сообщений, unbounded UDP receive, auth catch-up, per-frame config stats, writer/copy цепочки, synchronous plugin dispatch и Rapier step.
 
-`ESTIMATED`: наиболее подозрительны combinations с ростом числа игроков/объектов/соединений: `entity_states`, `update_with_doors`, `distribute_positions`, physics queries и message copies. Этот порядок не измерен.
+`ESTIMATED`: наиболее подозрительны комбинации с ростом числа игроков/объектов/соединений: `entity_states`, `update_with_doors`, `distribute_positions`, physics queries и message copies. Статический порядок не является измеренным рейтингом.
 
-`NOT_MEASURED`: нет ни одного тайминга, процента CPU, flamegraph'а, counters trace или реального CPU-профиля, полученного в рамках этого аудита. Все инструменты в разделе 4 остаются `PLAN` до заполнения environment record и выполнения протокола раздела 5.
+`MEASURED (this audit)`: прямые in-process/bot тайминги получены для `replication_bench` (450/1 clean 1,2–1,3 µs/tick; 950/40 clean 47,2–49,9 µs/tick), `session_bench` (`game_tick` mean 86,1–90,1 / 448,3–480,5 / 1731,9–1832,6 µs), `physics_bench` (500 moving hybrid mean 2362,6–2603,3 µs; 100 legacy sweeps mean 536,3–552,4 µs) и `sl-bot` (`frame` p99 upper 2,896 ms в обоих профилях). Все значения и ограничения — в `raw/measurements-2026-11-29.md`.
+
+`NOT_MEASURED`: проценты CPU, стековые частоты, flamegraph, counters trace, реальный CPU-профиль, SLForge/GC и production auth не измерялись. Инструменты раздела 4 остаются `PLAN` до отдельного прогона; instrumentation overhead также не измерялся.

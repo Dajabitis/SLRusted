@@ -1,14 +1,36 @@
 # SLRusted: финальный статический профиль физики
 
-> **Важно.** `[NOT_MEASURED]` Профилирование не проводилось. В этом документе нет ни одного тайминга, процента CPU,
-> частоты кадров, счётчика запросов или числа аллокаций, полученного запуском сервера. Все цифры
-> ниже — либо константы/счётчики из кода, либо помеченные оценки; реальная стоимость каждого
-> кандидата — `NOT_MEASURED`.
+> **Обновление 2026-11-29.** Профиль работающего сервера, real-client нагрузка, ETW/WPR и GC
+> по-прежнему `NOT_MEASURED`. После одобрения владельцем был собран и запущен отдельный
+> `physics_bench` с feature `physics-profiler`; его тайминги приведены ниже как
+> `MEASURED (this audit)`. Игровой клиент не запускался; серверные процессы не завершались вручную.
 >
-> `[SOURCE_ANALYSIS]` Аудит выполнен чтением репозитория `D:\SLRusted-new-main` и отчётов `06-physics.md`,
-> `01-entry-mainloop.md`, `02-session.md`, `03-gameplay-systems.md`, `10-dependencies.md`,
-> `12-allocations-copies.md`. Репозиторий не менялся; сборки, тесты, сервер, нагрузочные прогоны,
-> остановка процессов и запуск игрового клиента не выполнялись.
+> `[SOURCE_ANALYSIS]` Статическая часть аудита выполнена чтением репозитория
+> `D:\SLRusted-new-main` и отчётов `06-physics.md`, `01-entry-mainloop.md`, `02-session.md`,
+> `03-gameplay-systems.md`, `10-dependencies.md`, `12-allocations-copies.md`. Полные raw-результаты
+> практической фазы — `raw/measurements-2026-11-29.md`.
+
+## Практические измерения 2026-11-29 (`MEASURED (this audit)`)
+
+Отдельная сборка `cargo build --release -p sl-game --features physics-profiler --example
+physics_bench`; запуски `physics_bench.exe hybrid` и `physics_bench.exe legacy`, по 1 warmup + 3
+измеренных прогона. p95/p99 здесь — percentile по сэмплам бенчмарка, а не бакеты
+`sl-metrics`. Окружение — `raw/env-2026-11-29.md`, полные таблицы — `raw/measurements-2026-11-29.md`
+§6.
+
+| Сценарий | hybrid mean / p95 / p99, µs (runs 1–3) | legacy mean / p95 / p99, µs (runs 1–3) |
+|---|---|---|
+| `queries + kinematic pose + 0 legacy sweeps` | 74.39 / 78.09 / 74.80 mean; p95 86.50–99.90; p99 117.90–124.60 | 77.95 / 74.23 / 77.33 mean; p95 85.90–101.00; p99 119.40–130.70 |
+| `queries + kinematic pose + 100 legacy sweeps` | 526.04 / 546.34 / 540.55 mean; p95 573.90–634.50; p99 700.90–772.50 | 536.30 / 552.40 / 552.24 mean; p95 614.20–672.30; p99 703.30–914.90 |
+| `Dynamics::advance`, 500 settled | 6.52 / 6.57 / 6.96 mean; p95 40.30–43.50; p99 54.80–58.80 | 0.02 mean; max active 0 |
+| `Dynamics::advance`, 100 moving | 562.51 / 534.94 / 575.58 mean; p95 740.50–858.30; p99 893.10–1081.50 | 0.02 mean; max active 0 |
+| `Dynamics::advance`, 500 moving | 2603.29 / 2362.58 / 2557.16 mean; p95 3095.40–3541.20; p99 3982.00–4529.50 | 0.02 mean; max active 0 |
+| `Dynamics::advance`, 100 impulse | 239.57 / 209.80 / 227.87 mean; p95 688.80–873.90; p99 1219.80–1522.50 | 0.02 mean; max active 0 |
+| `door toggles and moving elevator carrying a pickup` | 19.03 / 19.52 / 19.10 mean; p95 21.30–23.20; p99 23.20–29.50 | строка отсутствует в raw-файлах — `NOT_MEASURED` |
+
+Facility: 7974 colliders; hybrid build CPU 0,297–0,328 s / peak RSS 138,6–139,0 MiB,
+legacy build CPU 0,062 s / peak RSS 66,4–67,7 MiB. Значения `physics: ~0,02 µs` в legacy не
+сравнимы с активной динамикой hybrid: во всех сценариях с телами указано `max active 0`.
 
 ---
 
@@ -18,6 +40,7 @@
 |---|---|
 | `SOURCE_ANALYSIS` | Утверждение прочитано напрямую в коде/манифесте; указан `file:line`. |
 | `ESTIMATED` | Форма стоимости, частота или сложность выведена из структуры кода. Это не измерение. |
+| `MEASURED (this audit)` | Тайминг из отдельного `physics_bench` 29.11.2026; не является профилем сервера. |
 | `NOT_MEASURED` | Реальная стоимость в работающем сервере неизвестна. |
 
 `[SOURCE_ANALYSIS]` Все `file:line` ниже относятся к состоянию `D:\SLRusted-new-main` на момент
