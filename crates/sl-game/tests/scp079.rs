@@ -321,6 +321,159 @@ impl Fixture {
     }
 }
 
+/// A single-door lock must not spread to the other doors of the camera's room
+/// (`Scp079DoorLockChanger.ServerProcessCmd` locks only the highlighted `DoorVariant`).
+/// `Scp079DoorLockChanger.ServerProcessCmd` changes the `ActiveLocks` of one `DoorVariant`;
+/// an airlock's other leaves (and a nested door's mirror) must keep their own lock state.
+#[test]
+fn targeted_lock_changes_only_one_component_of_a_multi_leaf_door() {
+    let Some(mut f) = fixture(12345) else { return };
+    f.set_role(1, role::SCP_079, 1.0);
+    f.rpcs(1.0);
+    let p = f.params.clone();
+    f.session
+        .scp079_set_experience(1, 210, true, &f.players, &mut f.world, &mut f.server, 1.5);
+    f.step(1.6);
+
+    let entries = {
+        let rooms = f.session.rooms_ref();
+        f.doors.scp079_doors(&f.world, |p| rooms.room_at(p, None))
+    };
+    let Some((door, camera)) = entries.into_iter().find_map(|(id, view, _)| {
+        if f.doors.component_locks(&f.world, id).len() < 2
+            || f.door_locks(id) != 0
+            || view.checkpoint
+        {
+            return None;
+        }
+        let room = view
+            .rooms
+            .into_iter()
+            .find(|r| f.cameras.cameras().iter().any(|c| c.room == *r))?;
+        let camera = f.cameras.cameras().iter().find(|c| c.room == room)?.id;
+        Some((id, camera))
+    }) else {
+        eprintln!("skipped: no multi-leaf door with a camera in this seed");
+        return;
+    };
+    let mut payload = NetworkWriter::new();
+    payload.write_u8(0).write_u16(camera);
+    f.command(1, p.camera, payload.into_bytes(), 2.0);
+    f.step(2.1);
+    let mut payload = NetworkWriter::new();
+    payload.write_u32(door);
+    f.command(1, p.door_lock, payload.into_bytes(), 3.0);
+    f.step(3.1);
+
+    let locks = f.doors.component_locks(&f.world, door);
+    assert_ne!(
+        locks[0] & lock::REGULAR_079,
+        0,
+        "the targeted component locked"
+    );
+    for (component, value) in locks.iter().enumerate().skip(1) {
+        assert_eq!(
+            value & lock::REGULAR_079,
+            0,
+            "component {component} of door {door} must stay unlocked"
+        );
+    }
+    f.command(1, p.lock_release, Vec::new(), 4.0);
+    f.step(4.1);
+    for (component, value) in f.doors.component_locks(&f.world, door).iter().enumerate() {
+        assert_eq!(
+            value & lock::REGULAR_079,
+            0,
+            "component {component} released"
+        );
+    }
+}
+
+#[test]
+fn locking_one_door_leaves_the_other_doors_of_the_room_unlocked() {
+    let Some(mut f) = fixture(12345) else { return };
+    f.set_role(1, role::SCP_079, 1.0);
+    f.rpcs(1.0);
+    let p = f.params.clone();
+    f.session
+        .scp079_set_experience(1, 210, true, &f.players, &mut f.world, &mut f.server, 1.5);
+    f.step(1.6);
+
+    // A room with three lockable doors and a camera in it.
+    let rooms = f.session.rooms_ref();
+    let (room, doors) = f
+        .doors
+        .scp079_doors(&f.world, |p| rooms.room_at(p, None))
+        .into_iter()
+        .fold(
+            HashMap::new(),
+            |mut by_room: HashMap<usize, Vec<u32>>, (id, view, _)| {
+                for room in view.rooms {
+                    by_room.entry(room).or_default().push(id);
+                }
+                by_room
+            },
+        )
+        .into_iter()
+        .find_map(|(room, doors)| {
+            let cameras: Vec<_> = f
+                .cameras
+                .cameras()
+                .iter()
+                .filter(|c| c.room == room)
+                .collect();
+            if cameras.is_empty() {
+                return None;
+            }
+            let candidates: Vec<u32> = doors
+                .into_iter()
+                .filter(|&id| f.door_locks(id) == 0 && f.doors.scp079_interactable(id))
+                .collect();
+            (candidates.len() >= 3).then_some((room, candidates))
+        })
+        .expect("a room with three lockable doors and a camera");
+    let camera = f
+        .cameras
+        .cameras()
+        .iter()
+        .find(|c| c.room == room)
+        .unwrap()
+        .id;
+    let mut payload = NetworkWriter::new();
+    payload.write_u8(0).write_u16(camera);
+    f.command(1, p.camera, payload.into_bytes(), 2.0);
+    f.step(2.1);
+
+    let target = doors[0];
+    let others = &doors[1..3];
+    let mut payload = NetworkWriter::new();
+    payload.write_u32(target);
+    f.command(1, p.door_lock, payload.into_bytes(), 3.0);
+    f.step(3.1);
+    assert_ne!(
+        f.door_locks(target) & lock::REGULAR_079,
+        0,
+        "the selected door locked"
+    );
+    for &other in others {
+        assert_eq!(
+            f.door_locks(other) & lock::REGULAR_079,
+            0,
+            "door {other} in room {room} must stay unlocked"
+        );
+    }
+    f.command(1, p.lock_release, Vec::new(), 4.0);
+    f.step(4.1);
+    assert_eq!(f.door_locks(target) & lock::REGULAR_079, 0, "released");
+    for &other in others {
+        assert_eq!(
+            f.door_locks(other) & lock::REGULAR_079,
+            0,
+            "still unlocked after release"
+        );
+    }
+}
+
 #[test]
 fn scp079_spawns_without_a_body_and_sends_its_initial_state() {
     let Some(mut f) = fixture(12345) else { return };

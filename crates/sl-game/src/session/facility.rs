@@ -231,6 +231,13 @@ impl Session {
                 } => {
                     doors.change_lock(world, door, reason, state);
                 }
+                crate::doors::DoorOp::ChangeLockSingle {
+                    door,
+                    reason,
+                    state,
+                } => {
+                    doors.change_lock_single_first(world, door, reason, state);
+                }
                 crate::doors::DoorOp::SetOpen { door, open } => {
                     doors.set_open(world, door, open);
                 }
@@ -304,6 +311,13 @@ impl Session {
                     state,
                 } => {
                     doors.change_lock(world, door, reason, state);
+                }
+                crate::doors::DoorOp::ChangeLockSingle {
+                    door,
+                    reason,
+                    state,
+                } => {
+                    doors.change_lock_single_first(world, door, reason, state);
                 }
                 crate::doors::DoorOp::SetOpen { door, open } => {
                     doors.set_open(world, door, open);

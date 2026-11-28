@@ -186,12 +186,7 @@ impl Session {
                         reason,
                         state,
                     } => {
-                        self.pending_door_ops
-                            .push(crate::doors::DoorOp::ChangeLock {
-                                door,
-                                reason,
-                                state,
-                            });
+                        self.queue_scp079_lock(door, reason, state);
                     }
                     Action::DoorSetOpen { door, open } => {
                         self.pending_door_ops
@@ -969,6 +964,25 @@ impl Session {
         }
     }
 
+    /// `Scp079DoorLockChanger` targets one `DoorVariant`; the room lockdown and the recontainer
+    /// deliberately affect every component of an object instead.
+    fn queue_scp079_lock(&mut self, door: u32, reason: u16, state: bool) {
+        let op = if reason == crate::doors::lock::REGULAR_079 {
+            crate::doors::DoorOp::ChangeLockSingle {
+                door,
+                reason,
+                state,
+            }
+        } else {
+            crate::doors::DoorOp::ChangeLock {
+                door,
+                reason,
+                state,
+            }
+        };
+        self.pending_door_ops.push(op);
+    }
+
     /// One SCP-079 action against the facility.
     pub(crate) fn run_scp079_action(
         &mut self,
@@ -996,12 +1010,7 @@ impl Session {
                 reason,
                 state,
             } => {
-                self.pending_door_ops
-                    .push(crate::doors::DoorOp::ChangeLock {
-                        door,
-                        reason,
-                        state,
-                    });
+                self.queue_scp079_lock(door, reason, state);
                 Vec::new()
             }
             Action::DoorSetOpen { door, open } => {

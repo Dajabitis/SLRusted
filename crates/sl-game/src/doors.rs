@@ -548,6 +548,14 @@ pub enum DoorOp {
         reason: u16,
         state: bool,
     },
+    /// `DoorVariant.ServerChangeLock` on the single component that `TryGetComponent` resolves
+    /// (SCP-079's targeted door ability). Unlike a room-wide lock it must not touch the other
+    /// leaves of an airlock or the mirrored child of a nested door.
+    ChangeLockSingle {
+        door: u32,
+        reason: u16,
+        state: bool,
+    },
     /// `DoorVariant.NetworkTargetState` queued by SCP-079's lockdown and the recontainer.
     SetOpen {
         door: u32,
@@ -1686,6 +1694,20 @@ impl Doors {
         }
     }
 
+    /// `ActiveLocks` of every door component of an object, in component order.
+    pub fn component_locks(&self, world: &World, net_id: u32) -> Vec<u16> {
+        let mut keys: Vec<(u32, usize)> = self
+            .doors
+            .keys()
+            .copied()
+            .filter(|(n, _)| *n == net_id)
+            .collect();
+        keys.sort_unstable_by_key(|k| k.1);
+        keys.into_iter()
+            .map(|key| self.locks_of(world, key))
+            .collect()
+    }
+
     /// `ActiveLocks` of an object's doors, combined.
     pub fn locks(&self, world: &World, net_id: u32) -> u16 {
         self.doors
@@ -1866,6 +1888,27 @@ impl Doors {
             .collect();
         for key in keys {
             self.change_lock_of(world, key, reason, state);
+        }
+    }
+
+    /// `DoorVariant.ServerChangeLock` on the first `DoorVariant` of an object, as the game's
+    /// `TryGetComponent<DoorVariant>` resolves SCP-079's targeted door. No mirror propagation:
+    /// the native handler changes only that component's `NetworkActiveLocks`.
+    pub fn change_lock_single_first(
+        &mut self,
+        world: &mut World,
+        net_id: u32,
+        reason: u16,
+        state: bool,
+    ) {
+        if let Some(key) = self
+            .doors
+            .keys()
+            .copied()
+            .filter(|(n, _)| *n == net_id)
+            .min_by_key(|k| k.1)
+        {
+            self.change_lock_single(world, key, reason, state);
         }
     }
 
