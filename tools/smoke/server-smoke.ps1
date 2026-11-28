@@ -1,19 +1,32 @@
 param(
     [string]$Binary = (Join-Path $PSScriptRoot '../../target/release/slrusted.exe'),
     [string]$Data = (Join-Path $PSScriptRoot '../../data'),
-    [int]$StartupTimeoutSeconds = 120
+    [int]$StartupTimeoutSeconds = 120,
+    [string]$PluginHost,
+    [string]$PluginDirectory,
+    [string]$BotBinary,
+    [string]$ReloadPluginId,
+    [string]$ExpectedPluginLog
 )
 
 $ErrorActionPreference = 'Stop'
 $binaryPath = (Resolve-Path -LiteralPath $Binary).Path
 $dataPath = (Resolve-Path -LiteralPath $Data).Path
+$botPath = if ($BotBinary) { (Resolve-Path -LiteralPath $BotBinary).Path } else { $null }
 $runDir = Join-Path ([IO.Path]::GetTempPath()) ('slforge-smoke-' + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $runDir | Out-Null
 $configPath = Join-Path $runDir 'slrusted.toml'
 $appPath = Join-Path $runDir 'app'
 $stdoutPath = Join-Path $runDir 'stdout.log'
 $stderrPath = Join-Path $runDir 'stderr.log'
-[IO.File]::WriteAllText($configPath, "[network]`nslots = 20`n[world]`nseed = 12345`n")
+$settings = "[network]`nslots = 20`n[world]`nseed = 12345`n"
+if ($PluginHost -or $PluginDirectory) {
+    if (-not $PluginHost -or -not $PluginDirectory) { throw 'Both plugin host and directory are required' }
+    $hostPath = (Resolve-Path -LiteralPath $PluginHost).Path.Replace('\', '/')
+    $pluginsPath = (Resolve-Path -LiteralPath $PluginDirectory).Path.Replace('\', '/')
+    $settings += "`n[slforge]`nenabled = true`nhost = `"$hostPath`"`nplugins = `"$pluginsPath`"`nevent_timeout_ms = 1000`nlifecycle_timeout_ms = 5000`n"
+}
+[IO.File]::WriteAllText($configPath, $settings)
 $socket = [Net.Sockets.UdpClient]::new([Net.IPEndPoint]::new([Net.IPAddress]::Loopback, 0))
 $port = $socket.Client.LocalEndPoint.Port
 $socket.Close()
@@ -23,6 +36,7 @@ $stdout = $null
 $stderr = $null
 $readyAt = $null
 $shutdownAt = $null
+$bot = $null
 $startAt = [DateTimeOffset]::Now
 $result = 'FAIL'
 try {
@@ -47,14 +61,40 @@ try {
         $output = Get-Content -Raw -LiteralPath $stdoutPath -ErrorAction SilentlyContinue
         if ($output -match 'Config files loaded from' -and $output -match ('listening on UDP 127\.0\.0\.1:' + $port + ' ')) {
             $readyAt = [DateTimeOffset]::Now
+            $uptime = [Diagnostics.Stopwatch]::StartNew()
             break
         }
         Start-Sleep -Milliseconds 100
     }
     if ($null -eq $readyAt) { throw 'Server readiness timed out' }
-    $uptime = [Diagnostics.Stopwatch]::StartNew()
+    if ($BotBinary) {
+        $botInfo = [Diagnostics.ProcessStartInfo]::new()
+        $botInfo.FileName = $botPath
+        $botInfo.Arguments = '"{0}" 127.0.0.1:{1}' -f $dataPath, $port
+        $botInfo.UseShellExecute = $false
+        $botInfo.CreateNoWindow = $true
+        $bot = [Diagnostics.Process]::Start($botInfo)
+    }
+    $reloadSent = $false
+    $unloadSent = $false
+    $loadSent = $false
     while ($uptime.Elapsed.TotalSeconds -lt 5) {
         if ($process.HasExited) { throw "Server exited during smoke test: $($process.ExitCode)" }
+        if ($ReloadPluginId -and -not $reloadSent -and $uptime.Elapsed.TotalSeconds -ge 2) {
+            $process.StandardInput.WriteLine("slforge reload $ReloadPluginId")
+            $process.StandardInput.Flush()
+            $reloadSent = $true
+        }
+        if ($ReloadPluginId -and -not $unloadSent -and $uptime.Elapsed.TotalSeconds -ge 3) {
+            $process.StandardInput.WriteLine("slforge unload $ReloadPluginId")
+            $process.StandardInput.Flush()
+            $unloadSent = $true
+        }
+        if ($ReloadPluginId -and -not $loadSent -and $uptime.Elapsed.TotalSeconds -ge 4) {
+            $process.StandardInput.WriteLine("slforge load $ReloadPluginId")
+            $process.StandardInput.Flush()
+            $loadSent = $true
+        }
         Start-Sleep -Milliseconds 50
     }
     $shutdownAt = [DateTimeOffset]::Now
@@ -62,6 +102,17 @@ try {
     $process.StandardInput.Flush()
     if (-not $process.WaitForExit(15000)) { throw 'Graceful shutdown timed out' }
     if ($process.ExitCode -ne 0) { throw "Server exit code: $($process.ExitCode)" }
+    if ($null -ne $bot -and (-not $bot.WaitForExit(20000) -or $bot.ExitCode -ne 0)) { throw 'Bot did not exit successfully' }
+    if ($ExpectedPluginLog) {
+        $pluginLog = Get-Content -Raw -LiteralPath $ExpectedPluginLog
+        foreach ($event in @('added:', 'joined:', 'leaving:')) {
+            if (-not $pluginLog.Contains($event)) { throw "Missing plugin event: $event" }
+        }
+        if ([regex]::Matches($pluginLog, '(?m)^enabled\r?$').Count -lt 3 -or
+            [regex]::Matches($pluginLog, '(?m)^disabled\r?$').Count -lt 3) {
+            throw 'Plugin lifecycle did not complete reload, unload, load and shutdown'
+        }
+    }
     $result = 'PASS'
 } catch {
     Write-Error -ErrorRecord $_ -ErrorAction Continue

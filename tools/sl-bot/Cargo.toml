@@ -1,10 +1,15 @@
 [package]
 name = "sl-bot"
+default-run = "sl-bot"
 description = "Protocol-level test client and scenario runner for SLRusted (offline mode only)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+
+[[bin]]
+name = "slforge-smoke"
+path = "src/slforge-smoke.rs"
 
 [dependencies]
 litenet = { path = "../../crates/litenet" }
