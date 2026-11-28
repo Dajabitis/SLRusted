@@ -213,6 +213,7 @@ pub const GAME_CONSOLE: &[&str] = &[
     "SLRusted.GiveCardCommand",
     "SLRusted.TeleportCommand",
     "SLRusted.DecontaminationTimeCommand",
+    "SLRusted.RoleTraceCommand",
 ];
 
 /// `ClientCommandHandler.LoadGeneratedCommands` order.

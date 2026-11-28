@@ -327,8 +327,18 @@ impl Session {
                 .find(|&c| players.get(c).is_some_and(|h| h.player_id == player_id));
             if let Some(target) = target {
                 let mut rng = rand::thread_rng();
-                self.set_role_with_flags(
-                    target, role_id, false, true, players, world, server, now, &mut rng,
+                self.set_role_with_flags_and_context(
+                    target,
+                    role_id,
+                    false,
+                    true,
+                    players,
+                    world,
+                    server,
+                    now,
+                    &mut rng,
+                    "scp1507",
+                    "flamingo_revival",
                 );
                 if let Some(r) = self.roles.get_mut(&target) {
                     r.spawn_reason = change_reason::REVIVED;
@@ -485,7 +495,7 @@ impl Session {
         // The alpha drops everything and becomes the AlphaFlamingo.
         let position = self.position_of(alpha);
         self.drop_items_at(alpha, position, players, world, server, now);
-        self.set_role_with_flags(
+        self.set_role_with_flags_and_context(
             alpha,
             role::ALPHA_FLAMINGO,
             !detonated,
@@ -495,6 +505,8 @@ impl Session {
             server,
             now,
             &mut rng,
+            "scp1507",
+            "alpha_flamingo",
         );
         if let Some(r) = self.roles.get_mut(&alpha) {
             r.spawn_reason = change_reason::ITEM_USAGE;
@@ -512,7 +524,7 @@ impl Session {
             })
             .collect();
         for conn in spectators {
-            self.set_role_with_flags(
+            self.set_role_with_flags_and_context(
                 conn,
                 role::FLAMINGO,
                 !detonated,
@@ -522,6 +534,8 @@ impl Session {
                 server,
                 now,
                 &mut rng,
+                "scp1507",
+                "flamingo_spawn",
             );
             if let Some(r) = self.roles.get_mut(&conn) {
                 r.spawn_reason = change_reason::ITEM_USAGE;

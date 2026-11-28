@@ -486,7 +486,7 @@ impl Session {
             }
             ZombieInABox => {
                 let target = self.available_spectator(conn, players)?;
-                self.set_role_with_flags(
+                self.set_role_with_flags_and_context(
                     target,
                     role::SCP_049_2,
                     false,
@@ -496,6 +496,8 @@ impl Session {
                     server,
                     now,
                     rng,
+                    "seasonal_object",
+                    "zombie_in_a_box",
                 );
             }
             BuddyInABox => {
@@ -512,8 +514,18 @@ impl Session {
                     let Some(target) = self.available_spectator(conn, players) else {
                         break;
                     };
-                    self.set_role_with_flags(
-                        target, new_role, false, true, players, world, server, now, rng,
+                    self.set_role_with_flags_and_context(
+                        target,
+                        new_role,
+                        false,
+                        true,
+                        players,
+                        world,
+                        server,
+                        now,
+                        rng,
+                        "seasonal_object",
+                        "buddy_in_a_box",
                     );
                 }
             }

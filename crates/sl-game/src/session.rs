@@ -380,6 +380,10 @@ pub struct Session {
     /// `RoleAssigner.AlreadySpawnedPlayers` contains the shared `ID_Dummy` for this round.
     dummy_spawned_this_round: bool,
     role_started_at: HashMap<ConnectionId, f64>,
+    /// Local, opt-in `role_trace` diagnostics (never records tokens, IPs or Steam ids).
+    role_trace: crate::role_trace::RoleTrace,
+    /// Wave whose spawn loop is currently assigning roles; recorded in `role_trace`.
+    active_wave: Option<Wave>,
     /// `ReferenceHub.AllHubs` order: the host, then players in join order.
     pub(crate) order: Vec<ConnectionId>,
     /// Players whose `Start` has not sent them the role pack yet.
@@ -700,6 +704,8 @@ impl Session {
             visualized_colliders: HashMap::new(),
             dummy_spawned_this_round: false,
             role_started_at: HashMap::new(),
+            role_trace: crate::role_trace::RoleTrace::default(),
+            active_wave: None,
             order: vec![HOST_CONNECTION],
             pending_pack: Vec::new(),
             started_at: None,
@@ -3409,6 +3415,26 @@ impl Session {
         self.send_rate = 1.0 / tickrate.clamp(10, 60) as f64;
     }
 
+    /// Enables or disables the local diagnostic role trace. Off by default.
+    pub fn set_role_trace(&mut self, on: bool) {
+        self.role_trace.set_enabled(on);
+    }
+
+    /// Whether the local diagnostic role trace is enabled.
+    pub fn role_trace_enabled(&self) -> bool {
+        self.role_trace.enabled()
+    }
+
+    /// Clears the buffered role trace events.
+    pub fn clear_role_trace(&mut self) {
+        self.role_trace.clear();
+    }
+
+    /// Formatted role trace lines, optionally filtered by source/reason/role name.
+    pub fn role_trace_lines(&self, filter: &str) -> Vec<String> {
+        self.role_trace.lines(filter)
+    }
+
     /// The CASSIE clip database (`CassieTtsAnnouncer`'s `_clipDatabase`), from cassie.json.
     pub fn set_cassie_database(&mut self, database: crate::cassie::Database) {
         self.cassie.set_database(database);
@@ -3833,7 +3859,14 @@ impl Session {
         } else {
             role::SPECTATOR
         };
-        self.set_role(
+        let reason = if duplicate_dummy {
+            "late_join_duplicate_dummy"
+        } else if r == role::CLASS_D {
+            "late_join_class_d"
+        } else {
+            "late_join_spectator"
+        };
+        self.set_role_with_context(
             conn,
             r,
             players,
@@ -3841,6 +3874,8 @@ impl Session {
             server,
             now,
             &mut rand::thread_rng(),
+            "on_player_added",
+            reason,
         );
         if r != role::SPECTATOR {
             self.record_round_spawn(conn);
@@ -4207,9 +4242,21 @@ impl Session {
                 }
             }
         }
+        self.active_wave = Some(wave);
         for ((conn, _), role) in ranked.into_iter().zip(wave.roles(count)) {
-            self.set_role(conn, role, players, world, server, now, &mut rng);
+            self.set_role_with_context(
+                conn,
+                role,
+                players,
+                world,
+                server,
+                now,
+                &mut rng,
+                "wave",
+                wave.as_str(),
+            );
         }
+        self.active_wave = None;
         if count > 0 {
             let scps = self
                 .roles
@@ -4854,7 +4901,17 @@ impl Session {
         self.scp_shield_overflow_bonus = assignment.scp_shield_overflow_bonus;
         for (index, r) in assignment.roles {
             let conn = eligible[index].0;
-            self.set_role(conn, r, players, world, server, now, &mut rng);
+            self.set_role_with_context(
+                conn,
+                r,
+                players,
+                world,
+                server,
+                now,
+                &mut rng,
+                "round_start",
+                "role_assigner",
+            );
             self.record_round_spawn(conn);
             logs.push(format!("connection {conn} spawned as role {r}"));
         }
@@ -4866,6 +4923,8 @@ impl Session {
     }
 
     /// `ServerSetRole`: the spawnpoint, then `SendNewRoleInfo` to every remote player.
+    ///
+    /// Compatibility wrapper for tests; production call sites pass a `role_trace` context.
     #[allow(clippy::too_many_arguments)]
     pub fn set_role(
         &mut self,
@@ -4877,12 +4936,44 @@ impl Session {
         now: f64,
         rng: &mut impl Rng,
     ) {
-        self.change_role_inner(conn, r, players, world, server, now, rng, false, true, true);
+        self.set_role_with_context(conn, r, players, world, server, now, rng, "test", "direct");
+    }
+
+    /// `ServerSetRole` with an explicit source and reason for the local `role_trace`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn set_role_with_context(
+        &mut self,
+        conn: ConnectionId,
+        r: i8,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+        rng: &mut impl Rng,
+        source: &'static str,
+        reason: &'static str,
+    ) {
+        self.change_role_inner(
+            conn,
+            r,
+            players,
+            world,
+            server,
+            now,
+            rng,
+            false,
+            true,
+            true,
+            source,
+            reason,
+        );
     }
 
     /// `ServerSetRole` with explicit `RoleSpawnFlags` (`use_spawnpoint`, `assign_inventory`), e.g.
     /// `RoleSpawnFlags.None` (`false, false`) for `Scp1509Item` resurrection.
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// Compatibility wrapper for tests; production call sites pass a `role_trace` context.
+    #[allow(dead_code, clippy::too_many_arguments)]
     pub(crate) fn set_role_with_flags(
         &mut self,
         conn: ConnectionId,
@@ -4895,6 +4986,37 @@ impl Session {
         now: f64,
         rng: &mut impl Rng,
     ) {
+        self.set_role_with_flags_and_context(
+            conn,
+            r,
+            use_spawnpoint,
+            assign_inventory,
+            players,
+            world,
+            server,
+            now,
+            rng,
+            "test",
+            "direct",
+        );
+    }
+
+    /// `ServerSetRole` with flags and an explicit `role_trace` context.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn set_role_with_flags_and_context(
+        &mut self,
+        conn: ConnectionId,
+        r: i8,
+        use_spawnpoint: bool,
+        assign_inventory: bool,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+        rng: &mut impl Rng,
+        source: &'static str,
+        reason: &'static str,
+    ) {
         self.change_role_inner(
             conn,
             r,
@@ -4906,6 +5028,8 @@ impl Session {
             false,
             use_spawnpoint,
             assign_inventory,
+            source,
+            reason,
         );
     }
 
@@ -4932,6 +5056,8 @@ impl Session {
             keep_escaped_items,
             true,
             true,
+            "escape",
+            "scenario",
         );
     }
 
@@ -4948,6 +5074,8 @@ impl Session {
         keep_escaped_items: bool,
         use_spawnpoint: bool,
         assign_inventory: bool,
+        source: &'static str,
+        reason: &'static str,
     ) {
         self.facility.forget(conn);
         self.forget_dummy_keys(conn);
@@ -4998,6 +5126,24 @@ impl Session {
         }
         self.scp_damage_steps.remove(&conn);
         let prev_role = self.roles.get(&conn).map_or(role::NONE, |s| s.role);
+        // Record before the role map is replaced: the trace needs the old role and whether that
+        // old role was a spectator waiting for a wave. No tokens, IPs or Steam ids are stored.
+        let handle = players.get(conn);
+        self.role_trace.record(crate::role_trace::Event {
+            at: now,
+            id: crate::role_trace::LocalId {
+                net_id: handle.map(|h| h.net_id),
+                player_id: handle.map(|h| h.player_id),
+                conn,
+            },
+            old_role: prev_role,
+            new_role: r,
+            source,
+            reason,
+            wave: self.active_wave,
+            round_started: self.round.started(),
+            respawn_queue: crate::role_trace::in_respawn_queue(prev_role, server.is_ready(conn)),
+        });
         // `Scp049ResurrectAbility.Init` / `Scp049SenseAbility.OnRoleChanged` on every role change.
         self.on_scp049_role_changed(conn, prev_role, r);
         // `Scp1509RespawnEligibility.OnServerRoleSet`: remember the role for faction preference.
@@ -5899,7 +6045,7 @@ impl Session {
         let mut screen = NetworkWriter::new();
         kill.write_death_screen(&mut screen, dead.velocity);
         self.death_screens.insert(victim, screen.into_bytes());
-        self.set_role(
+        self.set_role_with_context(
             victim,
             role::SPECTATOR,
             players,
@@ -5907,6 +6053,8 @@ impl Session {
             server,
             now,
             &mut rand::thread_rng(),
+            "damage",
+            "death",
         );
         // `Traumatized.OnAnyPlayerDied`: when the last SCP-106 dies, everyone who escaped the
         // Pocket Dimension loses the trauma effect.

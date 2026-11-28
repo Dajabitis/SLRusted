@@ -51,6 +51,7 @@ pub mod pocket_dimension;
 pub mod pocket_exit;
 pub mod respawn;
 pub mod roles;
+pub mod role_trace;
 pub mod round;
 pub mod round_end;
 pub mod scp049;

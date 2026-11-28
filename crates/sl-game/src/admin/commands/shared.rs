@@ -324,6 +324,15 @@ pub fn commands() -> Vec<Entry> {
             .usage(&["Seconds"]),
         ),
         Entry::new(
+            "SLRusted.RoleTraceCommand",
+            CommandDef::new(
+                "role_trace",
+                "Controls the local role-change diagnostic trace (SLRusted; off by default).",
+                role_trace,
+            )
+            .usage(&["on|off|clear|show [filter]"]),
+        ),
+        Entry::new(
             "Console.RoundRestartCommand",
             CommandDef::new("roundrestart", "Restarts the round.", round_restart)
                 .aliases(&["rr", "restart"]),
@@ -1812,6 +1821,41 @@ fn decontamination_time(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcom
         LogType::RemoteAdminActivityGameChanging,
     );
     (true, format!("LCZ time offset set to {value} seconds."))
+}
+
+/// SLRusted's `role_trace` diagnostic: records role changes locally, without tokens, IPs or
+/// Steam ids. `show` prints the last 50 matching events; filtering is by source, reason or role.
+fn role_trace(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(e) = ctx.check_permission(sender, perm::SERVER_CONSOLE_COMMANDS) {
+        return (false, e);
+    }
+    let action = args.first().copied().unwrap_or("show");
+    let filter = args.get(1).copied().unwrap_or("");
+    if args.len() > 2 || !matches!(action, "on" | "off" | "clear" | "show") {
+        return (
+            false,
+            "Usage: role_trace on|off|clear|show [filter]".to_owned(),
+        );
+    }
+    match action {
+        "on" => {
+            ctx.session.set_role_trace(true);
+            (true, "role_trace enabled".to_owned())
+        }
+        "off" => {
+            ctx.session.set_role_trace(false);
+            (true, "role_trace disabled; events cleared".to_owned())
+        }
+        "clear" => {
+            ctx.session.clear_role_trace();
+            (true, "role_trace events cleared".to_owned())
+        }
+        _ => {
+            let lines = ctx.session.role_trace_lines(filter);
+            let text = crate::role_trace::report(&lines, 50);
+            (true, text)
+        }
+    }
 }
 
 /// `Console.RoundRestartCommand`.
