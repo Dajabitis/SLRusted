@@ -3326,3 +3326,190 @@ fn wave_flags_follow_enum_try_parse_for_combinations_and_hex() {
         "Set NtfSpawnWave's Tokens to 2."
     );
 }
+
+// Second-pass QA: ten Tutorial paths. The trace is enabled only inside these tests; the
+// server keeps it off by default. RA addresses the visible player id, not the connection id.
+fn qa_force_tutorial(f: &mut Fixture, conn: ConnectionId, now: f64) {
+    let player_id = f.players.get(conn).expect("player handle").player_id;
+    let reply = f
+        .run(
+            &Sender::Console,
+            &format!("forcerole {player_id} Tutorial"),
+            now,
+        )
+        .expect("console reply");
+    assert!(reply.contains("Tutorial"), "{reply}");
+    assert_eq!(f.session.role(conn).unwrap().role, role::TUTORIAL);
+}
+
+fn qa_spawn_wave(f: &mut Fixture, wave: &str, now: f64) {
+    let reply = f
+        .run(&Sender::Console, &format!("wave spawn {wave} true"), now)
+        .expect("console reply");
+    assert!(reply.contains("force spawned"), "{reply}");
+}
+
+fn qa_trace_contains(f: &Fixture, needle: &str) -> bool {
+    f.session
+        .role_trace_lines("")
+        .iter()
+        .any(|line| line.contains(needle))
+}
+
+#[test]
+fn tutorial_qa01_ra_force_on_spectator_survives_chaos_wave() {
+    let Some(mut f) = fixture() else { return };
+    f.session.set_role_trace(true);
+    assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
+    qa_force_tutorial(&mut f, 2, 1.0);
+    qa_spawn_wave(&mut f, "chaos", 1.1);
+    assert_eq!(f.session.role(2).unwrap().role, role::TUTORIAL);
+    assert!(qa_trace_contains(&f, "source=remote_admin reason=forcerole"));
+    // The forced Tutorial is alive, so no wave assignment was recorded for it.
+    assert!(!f
+        .session
+        .role_trace_lines("")
+        .iter()
+        .any(|line| line.contains("source=wave") && line.contains("new_role=Tutorial")));
+}
+
+#[test]
+fn tutorial_qa02_ra_targets_player_id_not_connection_id() {
+    let Some(mut f) = fixture() else { return };
+    let player_id = f.players.get(2).unwrap().player_id;
+    assert_ne!(player_id, 2, "the host occupies player id 1 in this fixture");
+    qa_force_tutorial(&mut f, 2, 1.0);
+    assert_eq!(f.session.role(1).unwrap().role, role::FACILITY_GUARD);
+    assert_eq!(f.session.role(2).unwrap().role, role::TUTORIAL);
+}
+
+#[test]
+fn tutorial_qa03_force_on_class_d_survives_three_waves() {
+    let Some(mut f) = fixture() else { return };
+    f.session.set_role_trace(true);
+    f.set_role(2, role::CLASS_D);
+    qa_force_tutorial(&mut f, 2, 1.0);
+    for (wave, now) in [("chaos", 1.1), ("ntf", 1.2), ("chaosmini", 1.3)] {
+        qa_spawn_wave(&mut f, wave, now);
+        assert_eq!(f.session.role(2).unwrap().role, role::TUTORIAL);
+    }
+    assert_eq!(f.session.role_trace_lines("wave").len(), 0);
+}
+
+#[test]
+fn tutorial_qa04_force_on_scp_survives_waves() {
+    let Some(mut f) = fixture() else { return };
+    f.set_role(2, role::SCP_173);
+    qa_force_tutorial(&mut f, 2, 1.0);
+    qa_spawn_wave(&mut f, "chaos", 1.1);
+    qa_spawn_wave(&mut f, "ntf", 1.2);
+    assert_eq!(f.session.role(2).unwrap().role, role::TUTORIAL);
+}
+
+#[test]
+fn tutorial_qa05_death_to_spectator_then_chaos_wave() {
+    let Some(mut f) = fixture() else { return };
+    f.session.set_role_trace(true);
+    qa_force_tutorial(&mut f, 2, 1.0);
+    let kill = sl_game::damage::DamageHandler::universal(
+        sl_game::damage::KILL,
+        sl_game::damage::translation::UNKNOWN,
+    );
+    assert!(f.session.kill(
+        2,
+        &kill,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.1
+    ));
+    assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
+    assert!(qa_trace_contains(&f, "Tutorial->Spectator source=damage reason=death"));
+    assert!(qa_trace_contains(&f, "respawn_queue=true"));
+    qa_spawn_wave(&mut f, "chaos", 1.2);
+    assert!(sl_game::roles::is_chaos(f.session.role(2).unwrap().role));
+    assert!(qa_trace_contains(&f, "source=wave reason=chaos"));
+    assert!(qa_trace_contains(&f, "Spectator->Chaos"));
+}
+
+#[test]
+fn tutorial_qa06_wave_first_then_delayed_ra_assignment() {
+    let Some(mut f) = fixture() else { return };
+    qa_spawn_wave(&mut f, "chaos", 1.0);
+    assert!(sl_game::roles::is_chaos(f.session.role(2).unwrap().role));
+    qa_force_tutorial(&mut f, 2, 1.1);
+    qa_spawn_wave(&mut f, "ntf", 1.2);
+    assert_eq!(f.session.role(2).unwrap().role, role::TUTORIAL);
+}
+
+#[test]
+fn tutorial_qa07_release_to_spectator_allows_the_next_wave() {
+    let Some(mut f) = fixture() else { return };
+    qa_force_tutorial(&mut f, 2, 1.0);
+    let player_id = f.players.get(2).unwrap().player_id;
+    let reply = f
+        .run(
+            &Sender::Console,
+            &format!("forcerole {player_id} Spectator"),
+            1.1,
+        )
+        .unwrap();
+    assert!(reply.contains("Spectator"), "{reply}");
+    assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
+    qa_spawn_wave(&mut f, "chaos", 1.2);
+    assert!(sl_game::roles::is_chaos(f.session.role(2).unwrap().role));
+}
+
+#[test]
+fn tutorial_qa08_overwatch_spectator_wave_path() {
+    let Some(mut f) = fixture() else { return };
+    qa_force_tutorial(&mut f, 2, 1.0);
+    f.set_role(2, role::OVERWATCH);
+    qa_spawn_wave(&mut f, "chaos", 1.1);
+    assert_eq!(f.session.role(2).unwrap().role, role::OVERWATCH);
+    f.set_role(2, role::SPECTATOR);
+    qa_spawn_wave(&mut f, "chaos", 1.2);
+    assert!(sl_game::roles::is_chaos(f.session.role(2).unwrap().role));
+}
+
+#[test]
+fn tutorial_qa09_trace_records_wave_source_and_queue_state() {
+    let Some(mut f) = fixture() else { return };
+    f.session.set_role_trace(true);
+    // Keep the Tutorial alive and let the other player be collected by a wave.
+    qa_force_tutorial(&mut f, 2, 1.0);
+    f.set_role(1, role::SPECTATOR);
+    qa_spawn_wave(&mut f, "chaos", 1.1);
+    let lines = f.session.role_trace_lines("");
+    let wave_line = lines
+        .iter()
+        .find(|line| line.contains("source=wave reason=chaos"))
+        .expect("a wave assignment was traced");
+    assert!(wave_line.contains("respawn_queue=true"), "{wave_line}");
+    assert!(wave_line.contains("wave=chaos"), "{wave_line}");
+    assert!(wave_line.contains("phase="), "{wave_line}");
+    assert!(!wave_line.contains("steam"), "{wave_line}");
+}
+
+#[test]
+fn tutorial_qa10_two_consecutive_waves_never_take_the_tutorial() {
+    let Some(mut f) = fixture() else { return };
+    f.session.set_role_trace(true);
+    f.set_role(1, role::SPECTATOR);
+    qa_force_tutorial(&mut f, 2, 1.0);
+    qa_spawn_wave(&mut f, "chaos", 1.1);
+    // Put the same spectator back into the pool so the second wave also assigns a role.
+    f.set_role(1, role::SPECTATOR);
+    qa_spawn_wave(&mut f, "ntf", 1.2);
+    assert_eq!(f.session.role(2).unwrap().role, role::TUTORIAL);
+    let target_id = format!(
+        "/player:{}/conn:2",
+        f.players.get(2).expect("player handle").player_id
+    );
+    let wave_events = f.session.role_trace_lines("wave");
+    assert_eq!(wave_events.len(), 2, "{wave_events:?}");
+    assert!(
+        wave_events.iter().all(|line| !line.contains(&target_id)),
+        "{wave_events:?}"
+    );
+}
