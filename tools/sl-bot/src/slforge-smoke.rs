@@ -11,7 +11,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     let schema = sl_proto::Schema::load(&data.join("schema/schema.json"))?;
     let templates = sl_proto::Templates::load(&schema, &data.join("world/identities.json"))?;
-    for attempt in 0..2 {
+    let attempts = if std::env::var("SLFORGE_TEST_HANDLES").as_deref() == Ok("1") {
+        2
+    } else {
+        1
+    };
+    for attempt in 0..attempts {
         let mut bot = sl_bot::Bot::connect(
             address,
             schema.clone(),
@@ -20,7 +25,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         )?;
         bot.wait_joined(Duration::from_secs(2))?;
         bot.disconnect();
-        if attempt == 0 {
+        if attempt + 1 < attempts {
             // Allow the server's default IP preauthentication rate-limit window to expire.
             std::thread::sleep(Duration::from_secs(4));
         }
