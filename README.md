@@ -183,7 +183,9 @@ by the weapon's animation events, server hitscan from the backtracked camera wit
 walls and damage falloff, hitmarkers and damage indicators, and the impact effects of each hit
 (`ImpactEffectsModule`): tracers, bullet holes on walls and doors, glass cracks on both sides of
 windows, and blood with the hit reaction on players (on the first hitbox of the hit type, as
-player hitboxes are capsules).
+player hitboxes are capsules). Damage hitboxes live in a private query-only physics world and never
+become Rapier bodies or movement colliders; the extracted `Player`/`Hitbox` layer masks do not
+intersect. See [the physics QA report](docs/qa-physics-round1.md) for the verified invariants.
 A second reload request during an active automatic or shotgun reload is rejected without
 stopping the existing reload on the client. This sequence still needs verification with a real
 client.
@@ -289,9 +291,11 @@ the reported client teleports have not yet been reproduced or attributed to firi
 The FPC motor uses scaled Unity time: in idle mode it advances at 0.01x wall speed, like the
 original, instead of running gravity, stamina and the speed cap 100x too fast. Deterministic
 tests on extracted Facilities cover packet rate, delay, jitter, loss, duplicates, tickrate,
-sharp corners, an idle tick, and negative teleport/speed-hack controls. A real client with a
-captured `SLRUSTED_MOTOR_TRACE=1` is still required to close the original corner report;
-see [the movement/physics parity audit](docs/movement-physics-parity-audit.md) for the checklist.
+sharp corners, yaw-only turns at a wall and in a corner, an idle tick, and negative
+teleport/speed-hack controls. A real client with a captured `SLRUSTED_MOTOR_TRACE=1` is still
+required to close the original corner report; see [the movement/physics parity
+audit](docs/movement-physics-parity-audit.md) and [the physics QA report](docs/qa-physics-round1.md)
+for the checklist.
 Regenerate `data/world/identities.json` (`extract.py ... identities`) for the door animation data.
 Facility geometry fixes: ProBuilder wall/floor colliders (whose `MeshCollider.m_Mesh` is null in
 the build) are reconstructed from the `ProBuilderMesh` component, so room walls block again;
@@ -308,10 +312,14 @@ floor doors while travelling. The server carries each passenger's continuous pos
 chamber's waypoint, including rotation and the transfer between shafts, before movement sweeps;
 waypoint-relative movement history follows the chamber as well. The generated-map tests cover
 passengers, floor doors and repeated trips, but official-client acceptance is still pending.
-The animated internal doors of the other chamber types are not yet simulated as moving colliders;
-whether the official client prevents leaving a Gate chamber in transit still needs verification.
-See the [surface elevator investigation](docs/surface-elevator-collision-fix.md). SCP-173's gate
-unlocks (and opens) 25 s into the round.
+The Nuke01, Nuke02 and Cargo chambers now animate their inner leaves using the `_doorAnimator`
+travel extracted into `elevators.json`: the leaves are grouped by the chamber's net id, stay on
+the original `Default` layer, follow the cabin and are solid only while closed. Gate cabins have
+no collider on their animated leaf and gain no phantom panel. Regenerate
+`data/world/elevators.json` with `extract.py ... identities` (or `colliders`) for this to work.
+See the [surface elevator investigation](docs/surface-elevator-collision-fix.md) and the
+[physics QA report](docs/qa-physics-round1.md). SCP-173's gate unlocks (and opens) 25 s into the
+round.
 LCZ airlocks initialize with one leaf open and switch both leaves when either door is used.
 Floor pickups are network-spawned from the item distributor with their type, serial and pose.
 One Rapier world simulates distributed, dropped and thrown pickups using their extracted
