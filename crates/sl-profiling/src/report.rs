@@ -1,0 +1,406 @@
+//! CSV/JSON export of exact profiling results.
+
+use crate::{
+    alloc::{self, AllocSnapshot},
+    clock,
+    collector::{self, SpanRecord},
+    stats::{MetricSummary, ScopeSummary},
+};
+use std::fmt::Write as _;
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// Writes one final report when the guard leaves scope.
+///
+/// The server creates this before its main loop so that every exit path —
+/// normal shutdown, console exit or a startup error after the loop began —
+/// still produces a report. Without the `profiling` feature this is a no-op.
+pub struct ReportGuard {
+    #[cfg(feature = "profiling")]
+    dir: Option<PathBuf>,
+    #[cfg(feature = "profiling")]
+    prefix: String,
+    #[cfg(not(feature = "profiling"))]
+    _private: (),
+}
+
+impl ReportGuard {
+    /// `None` disables file output, which is the default for production builds.
+    pub fn new(dir: Option<PathBuf>, prefix: &str) -> Self {
+        #[cfg(feature = "profiling")]
+        {
+            Self {
+                dir,
+                prefix: prefix.to_owned(),
+            }
+        }
+        #[cfg(not(feature = "profiling"))]
+        {
+            let _ = (dir, prefix);
+            Self { _private: () }
+        }
+    }
+}
+
+impl Drop for ReportGuard {
+    fn drop(&mut self) {
+        #[cfg(feature = "profiling")]
+        if let Some(dir) = &self.dir {
+            let data = ProfileData::collect();
+            match data.write_files(dir, &self.prefix, true) {
+                Ok((json, csv)) => eprintln!(
+                    "profiling report: {} (JSON), {} (CSV)",
+                    json.display(),
+                    csv.display()
+                ),
+                Err(error) => eprintln!("profiling report failed: {error}"),
+            }
+        }
+        #[cfg(not(feature = "profiling"))]
+        let _ = self;
+    }
+}
+
+/// Everything collected by a profiling session.
+#[derive(Clone, Debug, Default)]
+pub struct ProfileData {
+    pub records: Vec<SpanRecord>,
+    pub allocator: AllocSnapshot,
+}
+
+impl ProfileData {
+    /// Drains all thread-local span buffers and takes an allocation snapshot.
+    pub fn collect() -> Self {
+        Self {
+            records: collector::collect_records(),
+            allocator: alloc::allocation_snapshot(),
+        }
+    }
+
+    pub fn summary(&self) -> Vec<ScopeSummary> {
+        crate::stats::summarize(&self.records)
+    }
+
+    /// CSV with one row per scope and metric. Percentiles are exact nearest-rank
+    /// values computed from raw samples, never histogram bucket upper bounds.
+    pub fn to_csv(&self) -> String {
+        let mut out = String::from(
+            "scope,category,metric,samples,min_ns,p50_ns,p95_ns,p99_ns,max_ns,mean_ns,sum_ns,deadline_misses,deadlines_checked,method\n",
+        );
+        for scope in self.summary() {
+            let metrics: [(&str, Option<&MetricSummary>); 4] = [
+                ("wall_ns", Some(&scope.wall_ns)),
+                ("inclusive_cpu_ns", scope.inclusive_cpu_ns.as_ref()),
+                ("exclusive_cpu_ns", scope.exclusive_cpu_ns.as_ref()),
+                ("wait_ns", scope.wait_ns.as_ref()),
+            ];
+            for (name, metric) in metrics {
+                if let Some(metric) = metric {
+                    let _ = writeln!(
+                        out,
+                        "{},{},{},{},{},{},{},{},{},{},{},{},{},exact_nearest_rank",
+                        csv(&scope.name),
+                        csv(&scope.category),
+                        name,
+                        metric.samples,
+                        metric.min_ns,
+                        metric.p50_ns,
+                        metric.p95_ns,
+                        metric.p99_ns,
+                        metric.max_ns,
+                        metric.mean_ns,
+                        metric.sum_ns,
+                        scope.deadline_misses,
+                        scope.deadlines_checked,
+                    );
+                }
+            }
+        }
+        out
+    }
+
+    /// JSON report. With `include_raw`, every raw span is kept so that percentiles
+    /// can be recomputed independently.
+    pub fn to_json(&self, include_raw: bool) -> String {
+        let mut out = String::with_capacity(1024 + self.records.len() * 128);
+        out.push('{');
+        json_string(&mut out, "schema");
+        out.push_str(":\"sl-profiling/1\",");
+        json_string(&mut out, "mode");
+        out.push_str(":{");
+        json_string(&mut out, "feature");
+        out.push(':');
+        json_string(&mut out, if crate::is_enabled() { "on" } else { "off" });
+        out.push(',');
+        json_string(&mut out, "percentile");
+        out.push_str(":\"exact_nearest_rank\",");
+        json_string(&mut out, "exclusive_cpu");
+        out.push_str(":\"inclusive_cpu_minus_children\",");
+        json_string(&mut out, "wait");
+        out.push_str(":\"wall_minus_thread_cpu\"");
+        out.push_str("},");
+        json_string(&mut out, "clocks");
+        out.push_str(":{");
+        json_string(&mut out, "wall");
+        out.push_str(":\"std::time::Instant\",");
+        json_string(&mut out, "cpu");
+        out.push(':');
+        json_string(&mut out, clock::cpu_clock_source());
+        out.push(',');
+        json_string(&mut out, "cpu_resolution_ns");
+        match clock::cpu_clock_resolution_ns() {
+            Some(resolution) => {
+                let _ = write!(out, ":{}}}", resolution);
+            }
+            None => out.push_str(":null}"),
+        }
+        out.push(',');
+        json_string(&mut out, "allocator");
+        out.push_str(":{");
+        json_bool(&mut out, "enabled", self.allocator.enabled);
+        out.push(',');
+        let _ = write!(
+            out,
+            "\"allocations\":{},\"deallocations\":{},\"reallocations\":{},\"bytes_allocated\":{},\"bytes_freed\":{},\"live_bytes\":{},\"copy_operations\":{},\"copy_bytes\":{}}}",
+            self.allocator.allocations,
+            self.allocator.deallocations,
+            self.allocator.reallocations,
+            self.allocator.bytes_allocated,
+            self.allocator.bytes_freed,
+            self.allocator.live_bytes,
+            self.allocator.copy_operations,
+            self.allocator.copy_bytes,
+        );
+        out.push(',');
+        json_string(&mut out, "scopes");
+        out.push_str(":[");
+        for (index, scope) in self.summary().iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            out.push('{');
+            json_string(&mut out, "name");
+            out.push(':');
+            json_string(&mut out, &scope.name);
+            out.push(',');
+            json_string(&mut out, "category");
+            out.push(':');
+            json_string(&mut out, &scope.category);
+            let _ = write!(
+                out,
+                ",\"count\":{},\"deadline_misses\":{},\"deadlines_checked\":{},",
+                scope.count, scope.deadline_misses, scope.deadlines_checked
+            );
+            json_string(&mut out, "wall_ns");
+            out.push(':');
+            metric_json(&mut out, &scope.wall_ns);
+            for (name, metric) in [
+                ("inclusive_cpu_ns", &scope.inclusive_cpu_ns),
+                ("exclusive_cpu_ns", &scope.exclusive_cpu_ns),
+                ("wait_ns", &scope.wait_ns),
+            ] {
+                out.push(',');
+                json_string(&mut out, name);
+                out.push(':');
+                match metric {
+                    Some(metric) => metric_json(&mut out, metric),
+                    None => out.push_str("null"),
+                }
+            }
+            out.push('}');
+        }
+        out.push_str("],");
+        json_string(&mut out, "raw_spans");
+        out.push(':');
+        if include_raw {
+            out.push('[');
+            for (index, record) in self.records.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                out.push('{');
+                for (key, value) in [
+                    ("name", record.name.as_str()),
+                    ("category", record.category.as_str()),
+                    ("thread", record.thread.as_str()),
+                ] {
+                    json_string(&mut out, key);
+                    out.push(':');
+                    json_string(&mut out, value);
+                    out.push(',');
+                }
+                let _ = write!(out, "\"wall_ns\":{},\"inclusive_cpu_ns\":", record.wall_ns);
+                optional_number(&mut out, record.inclusive_cpu_ns);
+                out.push_str(",\"exclusive_cpu_ns\":");
+                optional_number(&mut out, record.exclusive_cpu_ns);
+                out.push_str(",\"wait_ns\":");
+                optional_number(&mut out, record.wait_ns);
+                out.push_str(",\"deadline_ns\":");
+                optional_number(&mut out, record.deadline_ns);
+                let _ = write!(out, ",\"deadline_missed\":{}}}", record.deadline_missed);
+            }
+            out.push(']');
+        } else {
+            out.push_str("null");
+        }
+        out.push('}');
+        out
+    }
+
+    /// Writes `prefix.json` and `prefix.csv` into `dir`.
+    pub fn write_files(
+        &self,
+        dir: &Path,
+        prefix: &str,
+        include_raw: bool,
+    ) -> io::Result<(PathBuf, PathBuf)> {
+        std::fs::create_dir_all(dir)?;
+        let json_path = dir.join(format!("{prefix}.json"));
+        let csv_path = dir.join(format!("{prefix}.csv"));
+        std::fs::write(&json_path, self.to_json(include_raw))?;
+        std::fs::write(&csv_path, self.to_csv())?;
+        Ok((json_path, csv_path))
+    }
+}
+
+fn optional_number(out: &mut String, value: Option<u64>) {
+    match value {
+        Some(value) => {
+            let _ = write!(out, "{value}");
+        }
+        None => out.push_str("null"),
+    }
+}
+
+/// Writes one `MetricSummary` as JSON. Public so harness binaries can reuse it.
+pub fn metric_json(out: &mut String, metric: &MetricSummary) {
+    let _ = write!(
+        out,
+        "{{\"samples\":{},\"min_ns\":{},\"p50_ns\":{},\"p95_ns\":{},\"p99_ns\":{},\"max_ns\":{},\"mean_ns\":{},\"sum_ns\":{},\"method\":\"exact_nearest_rank\"}}",
+        metric.samples,
+        metric.min_ns,
+        metric.p50_ns,
+        metric.p95_ns,
+        metric.p99_ns,
+        metric.max_ns,
+        metric.mean_ns,
+        metric.sum_ns,
+    );
+}
+
+fn json_bool(out: &mut String, key: &str, value: bool) {
+    json_string(out, key);
+    out.push(':');
+    out.push_str(if value { "true" } else { "false" });
+}
+
+/// Escapes a string for JSON. Public so harness binaries can reuse the writer.
+pub fn json_string(out: &mut String, value: &str) {
+    out.push('"');
+    for character in value.chars() {
+        match character {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            character if character < '\u{20}' => {
+                let _ = write!(out, "\\u{:04x}", character as u32);
+            }
+            character => out.push(character),
+        }
+    }
+    out.push('"');
+}
+
+fn csv(value: &str) -> String {
+    if value.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{SpanRecord, allocation_snapshot};
+
+    fn record(name: &str, wall_ns: u64) -> SpanRecord {
+        SpanRecord {
+            name: name.to_owned(),
+            category: "test".to_owned(),
+            thread: "main".to_owned(),
+            wall_ns,
+            inclusive_cpu_ns: Some(wall_ns / 2),
+            exclusive_cpu_ns: Some(wall_ns / 4),
+            wait_ns: Some(wall_ns / 2),
+            deadline_ns: None,
+            deadline_missed: false,
+        }
+    }
+
+    #[test]
+    fn csv_rows_mark_exact_percentiles() {
+        let data = ProfileData {
+            records: vec![record("a", 10), record("a", 20)],
+            allocator: allocation_snapshot(),
+        };
+        let csv = data.to_csv();
+        assert!(csv.starts_with("scope,category,metric,samples,min_ns,p50_ns"));
+        assert!(csv.contains("a,test,wall_ns,2,10,10,20,20,20,15,30,0,0,exact_nearest_rank"));
+    }
+
+    #[test]
+    fn json_escapes_names_and_can_omit_raw_spans() {
+        let data = ProfileData {
+            records: vec![record("quote\"name", 42)],
+            allocator: allocation_snapshot(),
+        };
+        let compact = data.to_json(false);
+        assert!(compact.contains("quote\\\"name"));
+        assert!(compact.contains("\"raw_spans\":null"));
+        let full = data.to_json(true);
+        assert!(full.contains("\"raw_spans\":[{"));
+    }
+
+    #[test]
+    fn writes_both_files() {
+        let root = std::env::temp_dir().join(format!("sl-profiling-report-{}", std::process::id()));
+        let data = ProfileData {
+            records: vec![record("write_test", 7)],
+            allocator: allocation_snapshot(),
+        };
+        let (json, csv) = data.write_files(&root, "sample", true).unwrap();
+        assert!(
+            std::fs::read_to_string(json)
+                .unwrap()
+                .contains("write_test")
+        );
+        assert!(std::fs::read_to_string(csv).unwrap().contains("write_test"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(feature = "profiling")]
+    #[test]
+    fn report_guard_writes_on_drop() {
+        let root = std::env::temp_dir().join(format!("sl-profiling-guard-{}", std::process::id()));
+        {
+            let _guard = ReportGuard::new(Some(root.clone()), "guard_test");
+        }
+        assert!(root.join("guard_test.json").is_file());
+        assert!(root.join("guard_test.csv").is_file());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(not(feature = "profiling"))]
+    #[test]
+    fn disabled_report_guard_creates_nothing() {
+        let root = std::env::temp_dir().join(format!("sl-profiling-guard-{}", std::process::id()));
+        {
+            let _guard = ReportGuard::new(Some(root.clone()), "guard_test");
+        }
+        assert!(!root.join("guard_test.json").exists());
+        assert!(!root.join("guard_test.csv").exists());
+    }
+}
