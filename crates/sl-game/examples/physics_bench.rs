@@ -14,7 +14,7 @@ use sl_mapgen::pickups::{PickupSource, SpawnedPickup};
 use sl_mapgen::{DotNetRandom, MapGenData, MapGenerator, distribute_structures};
 use sl_net::{MirrorServer, ServerConfig, world::World};
 use sl_physics::data::ColliderFile;
-use sl_physics::dynamics::Motion;
+use sl_physics::dynamics::{Dynamics, Motion, PhysicsMode};
 use sl_physics::{Filter, PhysicsWorld, math::Vec3};
 
 const ROTATION: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
@@ -56,14 +56,88 @@ fn timings(name: &str, samples: &mut [Duration]) {
     );
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mode = std::env::args().nth(1).unwrap_or_else(|| "hybrid".into());
-    if !matches!(mode.as_str(), "legacy" | "native" | "hybrid") {
-        return Err("usage: physics_bench [legacy|native|hybrid] [--doors]".into());
+fn arg_value<'a>(args: &'a [String], flag: &str) -> Result<Option<&'a str>, String> {
+    let mut found = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let value = if arg == flag {
+            Some(
+                iter.next()
+                    .ok_or_else(|| format!("missing value for {flag}"))?
+                    .as_str(),
+            )
+        } else {
+            arg.strip_prefix(&format!("{flag}="))
+        };
+        if let Some(value) = value {
+            if found.is_some() || value.is_empty() {
+                return Err(format!("invalid or duplicate {flag} argument"));
+            }
+            found = Some(value);
+        }
     }
+    Ok(found)
+}
+
+fn requested_physics_mode(
+    args: &[String],
+) -> Result<Option<PhysicsMode>, Box<dyn std::error::Error>> {
+    let workers = arg_value(args, "--workers")?;
+    let Some(text) = arg_value(args, "--physics-mode")? else {
+        if workers.is_some() {
+            return Err("--workers requires --physics-mode=par[:N]".into());
+        }
+        return Ok(None);
+    };
+    let mut mode = text.parse::<PhysicsMode>()?;
+    if let Some(workers) = workers {
+        mode = match mode {
+            PhysicsMode::Parallel { .. } => PhysicsMode::with_workers(workers.parse()?)?,
+            PhysicsMode::Sequential => return Err("--workers applies only to par".into()),
+        };
+    }
+    Ok(Some(mode))
+}
+
+/// FNV-1a over the final body state. Identical hashes mean identical bit patterns, so this is a
+/// stricter check than a positional tolerance when comparing sequential and parallel steps.
+fn state_fingerprint(sim: &Dynamics, ids: &[u32]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut eat = |bits: u32| {
+        hash ^= u64::from(bits);
+        hash = hash.wrapping_mul(0x100_0000_01b3);
+    };
+    for &id in ids {
+        let Some(motion) = sim.motion(id) else {
+            continue;
+        };
+        eat(id);
+        for value in motion
+            .position
+            .into_iter()
+            .chain(motion.rotation)
+            .chain(motion.velocity)
+            .chain(motion.angular_velocity)
+        {
+            eat(value.to_bits());
+        }
+        eat(u32::from(motion.sleeping));
+    }
+    hash
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mode = args.first().cloned().unwrap_or_else(|| "hybrid".into());
+    if !matches!(mode.as_str(), "legacy" | "native" | "hybrid") {
+        return Err(
+            "usage: physics_bench [legacy|native|hybrid] [--doors] [--physics-mode seq|par[:N]] [--workers N]".into(),
+        );
+    }
+    let physics_mode = requested_physics_mode(&args)?;
     // `--doors`: animate the door panels (the door-physics fix) instead of keeping them static,
     // so the same query workload can be compared before/after.
-    let animate_doors = std::env::args().any(|a| a == "--doors");
+    let animate_doors = args.iter().any(|a| a == "--doors");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let mut data = ColliderFile::load(&root.join("world/colliders.json"))?;
     let fixed_step = data.dynamics.as_ref().map_or(0.02, |data| data.fixed_step);
@@ -138,6 +212,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             sim.shared_mesh_count(),
             sim.pickup_prefab_count()
         );
+    }
+    if let Some(mode) = physics_mode {
+        world
+            .dynamics_mut()
+            .ok_or("--physics-mode requires a Rapier world (not legacy)")?
+            .set_physics_mode(mode)?;
+    }
+    if let Some(sim) = world.dynamics() {
+        println!("physics execution: {:?}", sim.physics_mode());
     }
     let positions: Vec<_> = facility.rooms.iter().map(|r| r.position).collect();
     let natural = Filter::solid(world.layers.mask(&["Default", "Door", "Glass"]));
@@ -447,6 +530,9 @@ impl Scenario<'_> {
                 first_sample.as_secs_f64() * 1e6
             );
         }
+        if let Some(sim) = sim.as_ref() {
+            println!("state hash {:016x}", state_fingerprint(sim, &ids));
+        }
         report_process(before, &steps);
         if let Some(sim) = sim {
             for id in ids {
@@ -506,6 +592,10 @@ fn measure_chamber(
     assert!(
         (traveled - 5.0).abs() < 0.2,
         "lift carried the pickup {traveled} m"
+    );
+    println!(
+        "chamber state hash {:016x}",
+        state_fingerprint(sim, &[BODY])
     );
     timings(
         "door toggles and moving elevator carrying a pickup",
