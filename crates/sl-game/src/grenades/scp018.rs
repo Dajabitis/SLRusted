@@ -7,6 +7,8 @@
 //! it flies through, breaks windows and doors it bounces against and detonates `_fuseTime`
 //! seconds after the activation.
 
+use std::collections::VecDeque;
+
 use mirror_proto::{NetworkWriter, RemoteCall, function_hash};
 use sl_mapgen::curve::AnimationCurve;
 use sl_mapgen::data::AnimationCurveData;
@@ -135,7 +137,7 @@ pub(crate) enum Event {
 }
 
 /// The pose the custom physics module starts from (`Scp018Physics` constructor).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Activation {
     pub(crate) position: Vec3,
     pub(crate) velocity: Vec3,
@@ -148,19 +150,28 @@ struct BounceData {
     vertical_speed: f32,
 }
 
-/// `Scp018Physics.ServerUpdatePrediction`: the server predicts bounces ahead of time and sends
-/// each one as a `SendPhysicsModuleRpc`. The client reconstructs the ball from these points.
+/// `Scp018Physics`: both the server and the client reconstruct the ball's pose from the same
+/// queue of predicted bounce points. The constructor precomputes the first `_nextBounce`; the
+/// server keeps filling the buffer via `ServerUpdatePrediction` and sends every new point as a
+/// `SendPhysicsModuleRpc`.
 #[derive(Clone, Debug)]
 pub(crate) struct Prediction {
     last_time: f64,
     last_velocity: Vec3,
     last_position: RelativePosition,
     out_of_bounds: bool,
+    /// `_prevBounce`: the point the ball left; started from the rigidbody state at `SetupModule`.
+    prev: BounceData,
+    /// `_nextBounce`: the point the ball is moving towards.
+    next: BounceData,
+    /// `_buffer`: future points received from `ServerUpdatePrediction`.
+    buffer: VecDeque<BounceData>,
 }
 
 impl Prediction {
-    /// `Scp018Physics` constructor: seed the trajectory and compute the first `_nextBounce`
-    /// without sending it (the first RPC is sent on the following update).
+    /// `Scp018Physics` constructor: seed both endpoints from `PickupStandardPhysics.Rb` and
+    /// precompute the first bounce. That first point is used locally and is not sent, exactly as
+    /// in the game: the client computes its own copy when the custom RPC installs the module.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         cfg: &Config,
@@ -171,14 +182,116 @@ impl Prediction {
         physics: &PhysicsWorld,
         mask: u32,
     ) -> Self {
+        let relative = waypoints.relative(activation.position);
+        let prev = BounceData {
+            time,
+            relative,
+            vertical_speed: activation.velocity[1],
+        };
         let mut prediction = Self {
             last_time: time,
             last_velocity: activation.velocity,
-            last_position: waypoints.relative(activation.position),
+            last_position: relative,
             out_of_bounds: false,
+            prev,
+            next: BounceData {
+                time,
+                relative,
+                vertical_speed: activation.velocity[1],
+            },
+            buffer: VecDeque::new(),
         };
-        let _ = prediction.precompute_next(cfg, radius, physics, mask, waypoints);
+        prediction.next = prediction
+            .precompute_next(cfg, radius, physics, mask, waypoints)
+            .unwrap_or(prediction.next);
         prediction
+    }
+
+    /// `Scp018Physics.Position`: advance the buffered points, then interpolate ballistically
+    /// between the two surrounding bounces. On a dequeued point the original calls
+    /// `RegisterBounce(distance / duration, prevPoint)`; return that so the caller can apply the
+    /// bounce damage and sound exactly once.
+    pub(crate) fn position(
+        &mut self,
+        waypoints: &Waypoints,
+        now: f64,
+    ) -> (Vec3, Option<(f32, Vec3)>) {
+        let mut crossed = false;
+        while now > self.next.time {
+            let Some(data) = self.buffer.pop_front() else {
+                return (waypoints.world(&self.next.relative), None);
+            };
+            self.prev = self.next;
+            self.next = data;
+            crossed = true;
+        }
+        let mut from = waypoints.world(&self.prev.relative);
+        let mut to = waypoints.world(&self.next.relative);
+        let elapsed = (now - self.prev.time) as f32;
+        let duration = (self.next.time - self.prev.time) as f32;
+        let bounce = crossed.then(|| {
+            let velocity = if duration > f32::EPSILON {
+                length(sub(to, from)) / duration
+            } else {
+                0.0
+            };
+            (velocity, from)
+        });
+        if duration > f32::EPSILON {
+            // `GetFreefallHeight(elapsed)`, with Unity's `Physics.gravity.y`.
+            let freefall = |t: f32| self.prev.vertical_speed * t + GRAVITY[1] * 0.5 * t * t;
+            let delta_y = to[1] - from[1] - freefall(duration);
+            let y = from[1] + freefall(elapsed) + delta_y * (elapsed / duration);
+            from[1] = y;
+            to[1] = y;
+            let t = elapsed / duration;
+            return (
+                [
+                    from[0] + (to[0] - from[0]) * t,
+                    y,
+                    from[2] + (to[2] - from[2]) * t,
+                ],
+                bounce,
+            );
+        }
+        (waypoints.world(&self.next.relative), bounce)
+    }
+
+    /// `Scp018Physics.ServerUpdatePrediction`: keep the client's queue at least `PrecalcTime`
+    /// ahead of network time, buffering each point before sending it.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn advance(
+        &mut self,
+        cfg: &Config,
+        radius: f32,
+        physics: &PhysicsWorld,
+        mask: u32,
+        waypoints: &Waypoints,
+        world: &mut World,
+        server: &mut MirrorServer,
+        net_id: u32,
+        component_index: u8,
+        now: f64,
+    ) {
+        while !self.out_of_bounds && self.last_time - PRECALC_TIME < now {
+            let Some(data) = self.precompute_next(cfg, radius, physics, mask, waypoints) else {
+                return;
+            };
+            self.buffer.push_back(data);
+            world.send_rpc(
+                server,
+                physics_rpc(
+                    net_id,
+                    component_index,
+                    data.time,
+                    data.relative,
+                    data.vertical_speed,
+                ),
+                true,
+                RELIABLE,
+                now,
+            );
+        }
     }
 
     /// `Scp018Physics.PrecomputeNextBounce`, with the same sphere cast, gravity step and
@@ -233,51 +346,20 @@ impl Prediction {
             vertical_speed: self.last_velocity[1],
         })
     }
-
-    /// `Scp018Physics.ServerUpdatePrediction`: keep the client's queue at least
-    /// `PrecalcTime` ahead of network time.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn advance(
-        &mut self,
-        cfg: &Config,
-        radius: f32,
-        physics: &PhysicsWorld,
-        mask: u32,
-        waypoints: &Waypoints,
-        world: &mut World,
-        server: &mut MirrorServer,
-        net_id: u32,
-        component_index: u8,
-        now: f64,
-    ) {
-        while !self.out_of_bounds && self.last_time - PRECALC_TIME < now {
-            let Some(data) = self.precompute_next(cfg, radius, physics, mask, waypoints) else {
-                return;
-            };
-            world.send_rpc(
-                server,
-                physics_rpc(
-                    net_id,
-                    component_index,
-                    data.time,
-                    data.relative,
-                    data.vertical_speed,
-                ),
-                true,
-                RELIABLE,
-                now,
-            );
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ProjectileState {
     pub(crate) activated_at: Option<f64>,
-    /// `Scp018Physics._lastVelocity`: updated by `RegisterBounce`.
+    /// `Scp018Projectile._lastVelocity`: only `RegisterBounce` writes it, so flyby damage is
+    /// zero until the first predicted bounce.
     pub(crate) last_velocity: f32,
     pub(crate) activation: Option<Activation>,
     pub(crate) prediction: Option<Prediction>,
+    /// `Scp018Projectile._prevFlybyPos`: set on the first activated `Update`, then swept to the
+    /// predicted position on every later frame.
+    pub(crate) flyby_position: Option<Vec3>,
+    pub(crate) flyby_time: f64,
     pub(crate) events: Vec<Event>,
 }
 
@@ -293,53 +375,42 @@ fn bounce_velocity(cfg: &Config, incoming: Vec3, normal: Vec3) -> Vec3 {
     scale(reflected, target / speed)
 }
 
-/// `Scp018Projectile.ProcessCollision` + `Scp018Physics.BounceTrajectory`. `incoming` is the
-/// velocity just before the generic integrator damped it; `fuse` is `TimeGrenade._fuseTime`.
+/// `Scp018Projectile.ProcessCollision`. The activation sound uses the pre-impact
+/// `collision.relativeVelocity`, but `Scp018Physics`' constructor seeds its prediction from
+/// `PickupStandardPhysics.Rb.linearVelocity` — the velocity *after* Unity resolved the contact.
+/// The original does not apply `BounceTrajectory` at activation; that happens at the first
+/// predicted bounce. Later `RegisterBounce` damage comes from the predicted queue, not here.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn on_bounce(
     cfg: &Config,
     state: &mut ProjectileState,
     incoming: Vec3,
-    _position: &mut Vec3,
-    velocity: &mut Vec3,
+    position: &mut Vec3,
+    _velocity: &mut Vec3,
     end: &mut f64,
-    resting: &mut bool,
-    hit: &Hit,
+    _resting: &mut bool,
+    _hit: &Hit,
     fuse: f64,
     sim_time: f64,
 ) -> bool {
-    let speed_sqr = dot(incoming, incoming);
-    let speed = length(incoming);
-    let was_activated = state.activated_at.is_some();
-    if !was_activated {
-        // `ProcessCollision` sends the sound before it tests the activation threshold.
-        state.events.push(Event::BounceSound { vel_sqr: speed_sqr });
-    }
-    if !was_activated && speed_sqr >= cfg.activation_velocity_sqr {
-        state.activated_at = Some(sim_time);
-        // `SetupModule`: `_lastVelocity = pickupStandardPhysics.Rb.linearVelocity`, then
-        // `ServerActivate` starts the fuse.
-        state.last_velocity = speed;
-        state.activation = Some(Activation {
-            position: *_position,
-            velocity: incoming,
-        });
-        *end = sim_time + fuse;
-    } else if was_activated {
-        // `RegisterBounce`: the just finished segment's speed becomes the damage velocity.
-        state.last_velocity = speed;
-        state.events.push(Event::Bounce {
-            position: *_position,
-            damage: cfg.damage_at(speed),
-        });
-    }
-    if state.activated_at.is_none() {
-        // A standard pickup: keep the integrator's own bounce.
+    if state.activated_at.is_some() {
         return false;
     }
-    *velocity = bounce_velocity(cfg, incoming, hit.normal);
-    // `Scp018Physics` drives the rigidbody itself, so the ball never falls asleep.
-    *resting = false;
+    // `ProcessCollision` sends the sound before it tests the activation threshold.
+    state.events.push(Event::BounceSound {
+        vel_sqr: dot(incoming, incoming),
+    });
+    if dot(incoming, incoming) < cfg.activation_velocity_sqr {
+        return false;
+    }
+    state.activated_at = Some(sim_time);
+    // `SetupModule` + `ServerActivate`: the post-collision rigidbody velocity seeds the module.
+    // The projectile's own `_lastVelocity` stays zero until the first `RegisterBounce`.
+    state.activation = Some(Activation {
+        position: *position,
+        velocity: *_velocity,
+    });
+    *end = sim_time + fuse;
     false
 }
 
@@ -508,11 +579,21 @@ mod tests {
     fn a_hard_bounce_activates_the_ball_and_starts_the_fuse() {
         let cfg = Config::resolve(&raw()).unwrap();
         let mut state = ProjectileState::default();
+        // The caller passes the post-collision rigidbody velocity ([9, 9, 9] here) after the
+        // standard solver has resolved the contact. `Scp018Physics` seeds from exactly that.
         let (velocity, end, _) = bounce(&cfg, &mut state, [0.0, -5.0, 0.0], 2.0);
         assert_eq!(state.activated_at, Some(2.0));
         assert_eq!(end, 82.0);
-        assert_eq!(state.last_velocity, 5.0);
-        assert!((velocity[1] - 5.15).abs() < 1e-4, "{velocity:?}");
+        assert_eq!(velocity, [9.0, 9.0, 9.0]);
+        assert_eq!(
+            state.activation,
+            Some(Activation {
+                position: [0.0; 3],
+                velocity: [9.0, 9.0, 9.0],
+            })
+        );
+        // `_lastVelocity` belongs to `Scp018Projectile` and is only written by `RegisterBounce`.
+        assert_eq!(state.last_velocity, 0.0);
         assert!(
             matches!(state.events.as_slice(), [Event::BounceSound { vel_sqr }] if *vel_sqr == 25.0),
             "the activation bounce plays a sound but deals no damage: {:?}",
@@ -520,24 +601,139 @@ mod tests {
         );
     }
 
-    #[test]
-    fn later_bounces_damage_and_cap_the_velocity() {
-        let cfg = Config::resolve(&raw()).unwrap();
-        let mut state = ProjectileState::default();
-        bounce(&cfg, &mut state, [0.0, -5.0, 0.0], 2.0);
-        let (velocity, _end, _) = bounce(&cfg, &mut state, [0.0, -70.0, 0.0], 3.0);
-        assert_eq!(state.last_velocity, 70.0);
-        assert!((length(velocity) - 60.0).abs() < 1e-3, "{velocity:?}");
-        match state.events.as_slice() {
-            [
-                Event::BounceSound { vel_sqr },
-                Event::Bounce { position, damage },
-            ] => {
-                assert_eq!(*vel_sqr, 25.0);
-                assert_eq!(*position, [0.0; 3]);
-                assert!((*damage - 60.0).abs() < 1e-2, "{damage}");
-            }
-            other => panic!("expected a sound and one bounce event: {other:?}"),
+    fn bounce_data(waypoints: &Waypoints, time: f64, position: Vec3, vertical: f32) -> BounceData {
+        BounceData {
+            time,
+            relative: waypoints.relative(position),
+            vertical_speed: vertical,
         }
+    }
+
+    fn queue() -> (Waypoints, Prediction) {
+        let waypoints = Waypoints::from_net_ids(vec![(100, [0.0; 3])]);
+        let prev = bounce_data(&waypoints, 0.0, [0.0; 3], 0.0);
+        let next = bounce_data(&waypoints, 1.0, [10.0, 0.0, 0.0], 0.0);
+        let later = bounce_data(&waypoints, 2.0, [20.0, 0.0, 0.0], 0.0);
+        let last = bounce_data(&waypoints, 3.0, [30.0, 0.0, 0.0], 0.0);
+        let prediction = Prediction {
+            last_time: 3.0,
+            last_velocity: [10.0; 3],
+            last_position: waypoints.relative([30.0; 3]),
+            out_of_bounds: false,
+            prev,
+            next,
+            buffer: VecDeque::from([later, last]),
+        };
+        (waypoints, prediction)
+    }
+
+    #[test]
+    fn the_first_predicted_point_is_local_and_later_points_register_one_bounce() {
+        let (waypoints, mut prediction) = queue();
+
+        // Before the first crossing there is no `RegisterBounce` and no damage.
+        let (position, bounce) = prediction.position(&waypoints, 0.5);
+        assert_eq!(position[0], 5.0);
+        // `GetFreefallHeight` applies between the two predicted endpoints.
+        assert!(
+            position[1] > 0.0,
+            "the ballistic arc is above the straight line"
+        );
+        assert!(bounce.is_none());
+
+        // Crossing `_nextBounce.Time` dequeues one point and registers exactly one bounce at
+        // the point that was left behind.
+        let (position, bounce) = prediction.position(&waypoints, 1.5);
+        assert_eq!(position[0], 15.0);
+        assert!(position[1] > 0.0);
+        let Some((speed, point)) = bounce else {
+            panic!("crossing a buffered point must call RegisterBounce");
+        };
+        assert!((speed - 10.0).abs() < 1e-4, "{speed}");
+        assert_eq!(point, [10.0, 0.0, 0.0]);
+
+        // The same frame sampled again must not repeat the event.
+        assert!(prediction.position(&waypoints, 1.5).1.is_none());
+    }
+
+    #[test]
+    fn repeated_bounces_advance_the_queue_one_point_at_a_time() {
+        let (waypoints, mut prediction) = queue();
+        let (_, first) = prediction.position(&waypoints, 1.5);
+        assert!(first.is_some(), "the first queued point fired");
+        let (_, second) = prediction.position(&waypoints, 2.5);
+        assert!(second.is_some(), "the second queued point fired");
+        assert!(prediction.position(&waypoints, 2.5).1.is_none());
+        // Once the buffer is empty the ball stays at the last known point; it never invents
+        // extra bounces or rewinds the queue.
+        assert_eq!(prediction.position(&waypoints, 3.5).0[0], 30.0);
+    }
+
+    #[test]
+    fn a_missing_server_frame_does_not_duplicate_or_rewind_predicted_positions() {
+        let (waypoints, mut prediction) = queue();
+        let mut sampled = prediction.clone();
+        // A dropped update means the caller samples the same queue later. Interpolation is a
+        // pure function of network time, so a gap cannot stack extra impulses.
+        let (late, bounce) = sampled.position(&waypoints, 0.5);
+        assert!(bounce.is_none());
+        assert_eq!(sampled.position(&waypoints, 0.5).0, late);
+        assert_eq!(prediction.position(&waypoints, 0.5).0, late);
+    }
+
+    #[test]
+    fn the_first_bounce_uses_one_reflection_and_the_sphere_cast_geometry() {
+        let cfg = Config::resolve(&raw()).unwrap();
+        let waypoints = Waypoints::from_net_ids(vec![(100, [0.0; 3])]);
+        let layers = sl_physics::Layers {
+            names: vec!["Default".into()],
+            collision_matrix: vec![1],
+        };
+        let floor = sl_physics::math::Affine([
+            [100.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, -0.5],
+            [0.0, 0.0, 100.0, 0.0],
+        ]);
+        let physics = sl_physics::PhysicsWorld::new(
+            layers,
+            vec![],
+            vec![(sl_physics::Shape::Box, floor, 0, false, 0, 0)],
+        );
+        let activation = Activation {
+            position: [0.0, 0.2, 0.0],
+            velocity: [0.0, -5.0, 0.0],
+        };
+        let mut prediction =
+            Prediction::new(&cfg, 0.05, activation, 10.0, &waypoints, &physics, u32::MAX);
+        assert!(
+            prediction.next.time > 10.0,
+            "the constructor precomputes the first bounce"
+        );
+        // `BounceTrajectory` ran exactly once: +0.15 m/s, capped at 60. Running it twice would
+        // give 5.30, which is the desync this test guards against.
+        let once = bounce_velocity(&cfg, activation.velocity, [0.0, 1.0, 0.0])[1];
+        let twice = once + cfg.on_bounce_velocity_addition;
+        assert!((once - 5.15).abs() < 1e-3, "{once}");
+        assert!((twice - 5.30).abs() < 1e-3, "{twice}");
+        assert!((prediction.next.vertical_speed - once).abs() < 1e-3);
+
+        // Every later point comes from `ServerUpdatePrediction`, not from the constructor.
+        let before = prediction.next.time;
+        prediction.advance(
+            &cfg,
+            0.05,
+            &physics,
+            u32::MAX,
+            &waypoints,
+            &mut World::new(),
+            &mut MirrorServer::new(sl_net::ServerConfig::default()),
+            7,
+            3,
+            10.0,
+        );
+        assert!(
+            prediction.next.time >= before,
+            "buffering must not move the current endpoint"
+        );
     }
 }
