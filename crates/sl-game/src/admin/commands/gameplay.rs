@@ -769,9 +769,9 @@ fn parse_role_arg(ctx: &Ctx, text: &str) -> Option<i8> {
 }
 
 /// `PlayerRoleManager.ServerSetRole(role, RemoteAdmin)`.
-fn set_role(ctx: &mut Ctx, conn: ConnectionId, r: i8) {
+fn set_role(ctx: &mut Ctx, conn: ConnectionId, r: i8, reason: &'static str) {
     let mut rng = rand::thread_rng();
-    ctx.session.set_role(
+    ctx.session.set_role_with_context(
         conn,
         r,
         ctx.players,
@@ -779,6 +779,8 @@ fn set_role(ctx: &mut Ctx, conn: ConnectionId, r: i8) {
         ctx.server,
         ctx.now,
         &mut rng,
+        "remote_admin",
+        reason,
     );
 }
 
@@ -810,9 +812,10 @@ fn set_role_with_flags(
     r: i8,
     use_spawnpoint: bool,
     assign_inventory: bool,
+    reason: &'static str,
 ) {
     let mut rng = rand::thread_rng();
-    ctx.session.set_role_with_flags(
+    ctx.session.set_role_with_flags_and_context(
         conn,
         r,
         use_spawnpoint,
@@ -822,6 +825,8 @@ fn set_role_with_flags(
         ctx.server,
         ctx.now,
         &mut rng,
+        "remote_admin",
+        reason,
     );
 }
 
@@ -861,7 +866,14 @@ fn force_role(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         if any_not_overwatch && current == role::OVERWATCH {
             continue;
         }
-        set_role_with_flags(ctx, target, r, use_spawnpoint, assign_inventory);
+        set_role_with_flags(
+            ctx,
+            target,
+            r,
+            use_spawnpoint,
+            assign_inventory,
+            "forcerole",
+        );
         let text = format!(
             "{} changed role of player {} to {}.",
             ctx.log_name(sender),
@@ -2479,6 +2491,7 @@ fn set_overwatch(ctx: &mut Ctx, conn: ConnectionId, on: bool) {
             ctx,
             conn,
             if on { role::OVERWATCH } else { role::SPECTATOR },
+            if on { "overwatch_on" } else { "overwatch_off" },
         );
     }
 }

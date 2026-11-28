@@ -51,6 +51,11 @@ impl Session {
         self.generators.handles(net_id)
     }
 
+    /// `Scp079Recontainer.OnServerRoleChanged`: force every generator's `Engaged` flag.
+    pub fn engage_all_generators(&mut self, world: &mut World) {
+        self.generators.engage_all(world);
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn interact_generator(
         &mut self,

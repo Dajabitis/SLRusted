@@ -375,7 +375,7 @@ impl Session {
         let mut state = self.roles.get(&target).copied().unwrap_or_default();
         state.position = position;
         self.roles.insert(target, state);
-        self.set_role_with_flags(
+        self.set_role_with_flags_and_context(
             target,
             role::SCP_049_2,
             false,
@@ -385,6 +385,8 @@ impl Session {
             server,
             now,
             &mut rand::thread_rng(),
+            "scp049",
+            "resurrection",
         );
         if override_position {
             // No ground within MaxRespawnGroundDistance: TryOverridePosition after the spawn.

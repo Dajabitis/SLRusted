@@ -50,6 +50,7 @@ pub mod players;
 pub mod pocket_dimension;
 pub mod pocket_exit;
 pub mod respawn;
+pub mod role_trace;
 pub mod roles;
 pub mod round;
 pub mod round_end;

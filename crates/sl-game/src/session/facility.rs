@@ -224,12 +224,22 @@ impl Session {
                         |pos| rooms.room_at(pos, physics),
                     );
                 }
+                crate::doors::DoorOp::SetScp106Passable { door, passable } => {
+                    doors.set_scp106_passable(door, passable);
+                }
                 crate::doors::DoorOp::ChangeLock {
                     door,
                     reason,
                     state,
                 } => {
                     doors.change_lock(world, door, reason, state);
+                }
+                crate::doors::DoorOp::ChangeLockSingle {
+                    door,
+                    reason,
+                    state,
+                } => {
+                    doors.change_lock_single_first(world, door, reason, state);
                 }
                 crate::doors::DoorOp::SetOpen { door, open } => {
                     doors.set_open(world, door, open);
@@ -298,12 +308,22 @@ impl Session {
                         |pos| rooms.room_at(pos, physics),
                     );
                 }
+                crate::doors::DoorOp::SetScp106Passable { door, passable } => {
+                    doors.set_scp106_passable(door, passable);
+                }
                 crate::doors::DoorOp::ChangeLock {
                     door,
                     reason,
                     state,
                 } => {
                     doors.change_lock(world, door, reason, state);
+                }
+                crate::doors::DoorOp::ChangeLockSingle {
+                    door,
+                    reason,
+                    state,
+                } => {
+                    doors.change_lock_single_first(world, door, reason, state);
                 }
                 crate::doors::DoorOp::SetOpen { door, open } => {
                     doors.set_open(world, door, open);

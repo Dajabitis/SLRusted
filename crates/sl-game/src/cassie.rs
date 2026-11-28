@@ -15,6 +15,10 @@ use serde::Deserialize;
 
 use crate::announcements::{self, Part, Payload};
 
+/// `Cassie079RecontainAnnouncement.MinDelay`: the delayed variant cannot play during the first
+/// three seconds after it was queued.
+pub const RECONTAIN_MIN_DELAY: f64 = 3.0;
+
 /// `CassieClipCategory`.
 pub mod category {
     pub const WORD: i32 = 0;
@@ -164,6 +168,8 @@ pub enum Finished {
     Wave(u8),
     /// Role id of the first SCP termination victim in the announcement.
     Termination(i8),
+    /// `Cassie079RecontainAnnouncement.OnFinishedPlaying`: start the overcharge.
+    Recontain,
 }
 
 /// `CassieAnnouncement`: one queued payload.
@@ -212,6 +218,20 @@ impl Announcement {
                 tts: announcement.to_owned(),
                 subtitles,
             }),
+        }
+    }
+
+    /// `new Cassie079RecontainAnnouncement(BeginOvercharge, delay, payload)`: the countdown
+    /// queues behind `MinDelay` when the recontainer was triggered by the last other SCP's
+    /// death, and calls back when playback finishes rather than after an estimated duration.
+    pub fn recontainment(payload: Payload, delay: bool) -> Self {
+        Self {
+            payload,
+            priority: 0.0,
+            glitch_scale: 1.0,
+            wait: if delay { RECONTAIN_MIN_DELAY } else { 0.0 },
+            finished: Some(Finished::Recontain),
+            termination: None,
         }
     }
 
@@ -1039,6 +1059,44 @@ mod tests {
     }
 
     #[test]
+    fn recontainment_countdown_waits_before_playing_and_calls_back_on_finish() {
+        let mut q = queue();
+        let mut rng = rand::thread_rng();
+        // The delayed variant must not start during `MinDelay`, even though the dispatcher is
+        // otherwise idle; `UpdateQueued` still decrements the wait every frame.
+        q.enqueue(Announcement::recontainment(
+            Payload::tts("HELLO WORLD", true, true),
+            true,
+        ));
+        assert!(q.update(100.0, false, &mut rng).is_none());
+        assert!(q.update(102.0, false, &mut rng).is_none());
+        assert!(
+            q.update(100.0 + RECONTAIN_MIN_DELAY, false, &mut rng)
+                .is_some()
+        );
+        // Background "HELLO WORLD" plays for 4.0 s; no estimate starts the overcharge early.
+        assert!(q.take_finished().is_empty());
+        assert!(q.update(106.9, false, &mut rng).is_none());
+        assert!(q.take_finished().is_empty());
+        assert!(q.update(107.0, false, &mut rng).is_none());
+        assert_eq!(q.take_finished(), vec![Finished::Recontain]);
+        assert!(q.take_finished().is_empty());
+
+        // A glass-break countdown has no delay, but still reports completion only at the end.
+        let mut q = queue();
+        q.enqueue(Announcement::recontainment(
+            Payload::tts("HELLO WORLD", true, true),
+            false,
+        ));
+        assert!(q.update(200.0, false, &mut rng).is_some());
+        assert!(q.take_finished().is_empty());
+        assert!(q.update(203.9, false, &mut rng).is_none());
+        assert!(q.take_finished().is_empty());
+        assert!(q.update(204.0, false, &mut rng).is_none());
+        assert_eq!(q.take_finished(), vec![Finished::Recontain]);
+    }
+
+    #[test]
     fn silent_announcements_have_the_short_cooldown() {
         let mut q = queue();
         let mut rng = rand::thread_rng();
@@ -1114,7 +1172,7 @@ mod tests {
         let mut rng = rand::thread_rng();
         let parts = vec![Part {
             kind: ty::TERMINATED_BY_MARSHMALLOW_MAN,
-            data: None,
+            data: Vec::new(),
         }];
         q.enqueue(Announcement::scp_termination(
             role::SCP_173,
@@ -1142,15 +1200,15 @@ mod tests {
             announcements::Subtitles::Translation(vec![
                 Part {
                     kind: ty::SCP,
-                    data: Some("173".to_owned()),
+                    data: vec!["173".to_owned()],
                 },
                 Part {
                     kind: ty::SCP,
-                    data: Some("106".to_owned()),
+                    data: vec!["106".to_owned()],
                 },
                 Part {
                     kind: ty::TERMINATED_BY_MARSHMALLOW_MAN,
-                    data: None,
+                    data: Vec::new(),
                 },
             ])
         );

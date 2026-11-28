@@ -1249,6 +1249,111 @@ fn dummy_firearm_key_click_fires_through_the_normal_command_handler() {
     );
 }
 
+#[test]
+fn dummy_flashlight_button_requires_the_mounted_attachment() {
+    use sl_game::inventory::item;
+
+    let Some(mut f) = fixture() else { return };
+    if !install_inventory_data(&mut f) {
+        return;
+    }
+    f.run(&Sender::Console, "dummy spawn FlashBot", 1.0)
+        .unwrap();
+    let dummy = f.players.dummies()[0];
+    let player_id = f.players.get(dummy).unwrap().player_id;
+    f.set_role(dummy, role::CLASS_D);
+    let reply = f
+        .run(
+            &Sender::Console,
+            &format!("give {player_id} {}", item::GUN_COM15),
+            1.0,
+        )
+        .unwrap();
+    assert!(!reply.contains("Failed"), "{reply}");
+    let serial = f
+        .session
+        .inventory_items(dummy)
+        .into_iter()
+        .find(|(_, kind)| *kind == item::GUN_COM15)
+        .unwrap()
+        .0;
+    let name = f
+        .schema
+        .enum_name("ItemType", i64::from(item::GUN_COM15))
+        .unwrap()
+        .to_owned();
+    let group = format!("{name}_(#{serial})");
+    let (sync_id, bit) = {
+        let inventories = f.session.inventories().unwrap();
+        let template = inventories
+            .firearms
+            .templates
+            .get(item::GUN_COM15)
+            .expect("GunCom15 is extracted");
+        let table = &template.attachment_table;
+        let sync_id = table
+            .flashlight_sync_id
+            .expect("Com15 has a flashlight attachment");
+        let index = table
+            .attachment_sync_ids
+            .iter()
+            .position(|id| *id == sync_id)
+            .expect("the flashlight is a code bit");
+        (sync_id, 1u32 << index)
+    };
+
+    // Equip the weapon so its `DummyKeyEmulator` listeners register.
+    assert_eq!(
+        f.run(
+            &Sender::Console,
+            &format!("dummy action {player_id} {group} Equip"),
+            1.01,
+        )
+        .unwrap(),
+        "Action requested on 1 dummy!"
+    );
+    f.session.update_dummy_keys(&f.players, 1.02);
+    let panel = f
+        .panel_request(admin::comms::id::DUMMY_ACTIONS, "")
+        .unwrap();
+    assert!(panel.contains("Shoot->Hold,"), "{panel}");
+    assert!(
+        !panel.contains("ToggleFlashlight->Click,"),
+        "an unmounted flashlight has no emulated key: {panel}"
+    );
+    // Mounting the attachment registers the key on the next frame; removing it unregisters.
+    f.session
+        .inventories_mut()
+        .unwrap()
+        .firearms
+        .get_mut(serial)
+        .unwrap()
+        .code |= bit;
+    f.session.update_dummy_keys(&f.players, 1.03);
+    let panel = f
+        .panel_request(admin::comms::id::DUMMY_ACTIONS, "")
+        .unwrap();
+    assert!(
+        panel.contains("ToggleFlashlight->Click,"),
+        "sync id {sync_id} must be advertised once mounted: {panel}"
+    );
+    f.session
+        .inventories_mut()
+        .unwrap()
+        .firearms
+        .get_mut(serial)
+        .unwrap()
+        .code &= !bit;
+    f.session.update_dummy_keys(&f.players, 1.04);
+    let panel = f
+        .panel_request(admin::comms::id::DUMMY_ACTIONS, "")
+        .unwrap();
+    assert!(
+        !panel.contains("ToggleFlashlight->Click,"),
+        "stale registrations must be pruned: {panel}"
+    );
+}
+
 /// Loads every role's extracted subroutine indices and returns the ones asserted below:
 /// `(SCP-049 call, SCP-939 amnestic cloud)`.
 fn install_role_key_params(f: &mut Fixture) -> Option<(u8, u8)> {
@@ -2525,6 +2630,111 @@ fn wave_set_changes_timers_tokens_pause_and_influence() {
 }
 
 #[test]
+fn forcerole_tutorial_is_not_reassigned_by_a_spawn_wave() {
+    let Some(mut f) = fixture() else { return };
+    let conn = 2;
+    // RA addresses the visible player id, which starts at 2 because the host occupies id 1.
+    let player_id = f.players.get(conn).unwrap().player_id;
+    assert_eq!(f.session.role(conn).unwrap().role, role::SPECTATOR);
+    let reply = f
+        .run(
+            &Sender::Console,
+            &format!("forcerole {player_id} Tutorial"),
+            1.0,
+        )
+        .unwrap();
+    assert!(reply.contains("Tutorial"), "{reply}");
+    assert_eq!(f.session.role(conn).unwrap().role, role::TUTORIAL);
+
+    // `WaveSpawner.CanBeSpawned` only accepts spectators; an alive Tutorial must not become
+    // Chaos even when several waves are forced in a row.
+    assert_eq!(
+        f.run(&Sender::Console, "wave spawn chaos true", 1.1)
+            .unwrap(),
+        "Action completed, ChaosSpawnWave was force spawned."
+    );
+    assert_eq!(f.session.role(conn).unwrap().role, role::TUTORIAL);
+    assert_eq!(
+        f.run(&Sender::Console, "wave spawn ntf true", 1.2).unwrap(),
+        "Action completed, NtfSpawnWave was force spawned."
+    );
+    assert_eq!(f.session.role(conn).unwrap().role, role::TUTORIAL);
+    // Assigning the same role again is idempotent.
+    let reply = f
+        .run(&Sender::Console, &format!("forcerole {player_id} 14"), 1.3)
+        .unwrap();
+    assert!(reply.contains("Tutorial"), "{reply}");
+    assert_eq!(f.session.role(conn).unwrap().role, role::TUTORIAL);
+}
+
+#[test]
+fn dummy_action_catalogue_keeps_each_item_block_before_movement_groups() {
+    use sl_game::inventory::item;
+
+    let Some(mut f) = fixture() else { return };
+    if !install_inventory_data(&mut f) {
+        return;
+    }
+    f.run(&Sender::Console, "dummy spawn OrderBot", 1.0)
+        .unwrap();
+    let dummy = f.players.dummies()[0];
+    let player_id = f.players.get(dummy).unwrap().player_id;
+    f.set_role(dummy, role::CLASS_D);
+    for kind in [item::MEDKIT, item::COIN] {
+        let reply = f
+            .run(&Sender::Console, &format!("give {player_id} {kind}"), 1.0)
+            .unwrap();
+        assert!(!reply.contains("Failed"), "{reply}");
+    }
+    f.session.update_dummy_keys(&f.players, 1.1);
+
+    let medkit = f
+        .schema
+        .enum_name("ItemType", i64::from(item::MEDKIT))
+        .unwrap()
+        .to_owned();
+    let coin = f
+        .schema
+        .enum_name("ItemType", i64::from(item::COIN))
+        .unwrap()
+        .to_owned();
+    let items = f.session.inventory_items(dummy);
+    let serial = items
+        .iter()
+        .find(|(_, kind)| *kind == item::MEDKIT)
+        .unwrap()
+        .0;
+    let coin_serial = items
+        .iter()
+        .find(|(_, kind)| *kind == item::COIN)
+        .unwrap()
+        .0;
+    let actions = f.session.dummy_actions(dummy);
+    let groups: Vec<&str> = actions
+        .iter()
+        .filter(|(_, _, category)| *category)
+        .map(|(group, _, _)| group.as_str())
+        .collect();
+    // Original `Inventory.PopulateDummyActions`: serial block, then the `(ANY)` block, for
+    // every item in insertion order, before `PlayerRoleManager`'s movement groups.
+    assert_eq!(groups[0], format!("{medkit} (#{serial})"));
+    assert_eq!(groups[1], format!("{medkit} (ANY)"));
+    assert_eq!(groups[2], format!("{coin} (#{coin_serial})"));
+    assert_eq!(groups[3], format!("{coin} (ANY)"));
+    let movement = groups
+        .iter()
+        .position(|group| *group == "MouseLook")
+        .expect("movement groups are last");
+    assert!(movement > 3, "{groups:?}");
+    assert!(
+        !groups
+            .iter()
+            .any(|group| group.contains("Radios") || group.contains("Weapons")),
+        "the original has no aggregate radio/weapon groups: {groups:?}"
+    );
+}
+
+#[test]
 fn wave_spawn_true_force_spawns_and_updates_the_timer_bookkeeping() {
     use sl_game::respawn::Wave;
 
@@ -3114,5 +3324,418 @@ fn wave_flags_follow_enum_try_parse_for_combinations_and_hex() {
     assert_eq!(
         f.run(&Sender::Console, "wave set ntf 0x8 2", 1.0).unwrap(),
         "Set NtfSpawnWave's Tokens to 2."
+    );
+}
+
+// Second-pass QA: ten Tutorial paths. The trace is enabled only inside these tests; the
+// server keeps it off by default. RA addresses the visible player id, not the connection id.
+fn qa_force_tutorial(f: &mut Fixture, conn: ConnectionId, now: f64) {
+    let player_id = f.players.get(conn).expect("player handle").player_id;
+    let reply = f
+        .run(
+            &Sender::Console,
+            &format!("forcerole {player_id} Tutorial"),
+            now,
+        )
+        .expect("console reply");
+    assert!(reply.contains("Tutorial"), "{reply}");
+    assert_eq!(f.session.role(conn).unwrap().role, role::TUTORIAL);
+}
+
+fn qa_spawn_wave(f: &mut Fixture, wave: &str, now: f64) {
+    let reply = f
+        .run(&Sender::Console, &format!("wave spawn {wave} true"), now)
+        .expect("console reply");
+    assert!(reply.contains("force spawned"), "{reply}");
+}
+
+fn qa_trace_contains(f: &Fixture, needle: &str) -> bool {
+    f.session
+        .role_trace_lines("")
+        .iter()
+        .any(|line| line.contains(needle))
+}
+
+#[test]
+fn tutorial_qa01_ra_force_on_spectator_survives_chaos_wave() {
+    let Some(mut f) = fixture() else { return };
+    f.session.set_role_trace(true);
+    assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
+    qa_force_tutorial(&mut f, 2, 1.0);
+    qa_spawn_wave(&mut f, "chaos", 1.1);
+    assert_eq!(f.session.role(2).unwrap().role, role::TUTORIAL);
+    assert!(qa_trace_contains(
+        &f,
+        "source=remote_admin reason=forcerole"
+    ));
+    // The forced Tutorial is alive, so no wave assignment was recorded for it.
+    assert!(
+        !f.session
+            .role_trace_lines("")
+            .iter()
+            .any(|line| line.contains("source=wave") && line.contains("new_role=Tutorial"))
+    );
+}
+
+#[test]
+fn tutorial_qa02_ra_targets_player_id_not_connection_id() {
+    let Some(mut f) = fixture() else { return };
+    let player_id = f.players.get(2).unwrap().player_id;
+    assert_ne!(
+        player_id, 2,
+        "the host occupies player id 1 in this fixture"
+    );
+    qa_force_tutorial(&mut f, 2, 1.0);
+    assert_eq!(f.session.role(1).unwrap().role, role::FACILITY_GUARD);
+    assert_eq!(f.session.role(2).unwrap().role, role::TUTORIAL);
+}
+
+#[test]
+fn tutorial_qa03_force_on_class_d_survives_three_waves() {
+    let Some(mut f) = fixture() else { return };
+    f.session.set_role_trace(true);
+    f.set_role(2, role::CLASS_D);
+    qa_force_tutorial(&mut f, 2, 1.0);
+    for (wave, now) in [("chaos", 1.1), ("ntf", 1.2), ("chaosmini", 1.3)] {
+        qa_spawn_wave(&mut f, wave, now);
+        assert_eq!(f.session.role(2).unwrap().role, role::TUTORIAL);
+    }
+    assert_eq!(f.session.role_trace_lines("wave").len(), 0);
+}
+
+#[test]
+fn tutorial_qa04_force_on_scp_survives_waves() {
+    let Some(mut f) = fixture() else { return };
+    f.set_role(2, role::SCP_173);
+    qa_force_tutorial(&mut f, 2, 1.0);
+    qa_spawn_wave(&mut f, "chaos", 1.1);
+    qa_spawn_wave(&mut f, "ntf", 1.2);
+    assert_eq!(f.session.role(2).unwrap().role, role::TUTORIAL);
+}
+
+#[test]
+fn tutorial_qa05_death_to_spectator_then_chaos_wave() {
+    let Some(mut f) = fixture() else { return };
+    f.session.set_role_trace(true);
+    qa_force_tutorial(&mut f, 2, 1.0);
+    let kill = sl_game::damage::DamageHandler::universal(
+        sl_game::damage::KILL,
+        sl_game::damage::translation::UNKNOWN,
+    );
+    assert!(
+        f.session
+            .kill(2, &kill, &f.players, &mut f.world, &mut f.server, 1.1)
+    );
+    assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
+    assert!(qa_trace_contains(
+        &f,
+        "Tutorial->Spectator source=damage reason=death"
+    ));
+    assert!(qa_trace_contains(&f, "respawn_queue=true"));
+    qa_spawn_wave(&mut f, "chaos", 1.2);
+    assert!(sl_game::roles::is_chaos(f.session.role(2).unwrap().role));
+    assert!(qa_trace_contains(&f, "source=wave reason=chaos"));
+    assert!(qa_trace_contains(&f, "Spectator->Chaos"));
+}
+
+#[test]
+fn tutorial_qa06_wave_first_then_delayed_ra_assignment() {
+    let Some(mut f) = fixture() else { return };
+    qa_spawn_wave(&mut f, "chaos", 1.0);
+    assert!(sl_game::roles::is_chaos(f.session.role(2).unwrap().role));
+    qa_force_tutorial(&mut f, 2, 1.1);
+    qa_spawn_wave(&mut f, "ntf", 1.2);
+    assert_eq!(f.session.role(2).unwrap().role, role::TUTORIAL);
+}
+
+#[test]
+fn tutorial_qa07_release_to_spectator_allows_the_next_wave() {
+    let Some(mut f) = fixture() else { return };
+    qa_force_tutorial(&mut f, 2, 1.0);
+    let player_id = f.players.get(2).unwrap().player_id;
+    let reply = f
+        .run(
+            &Sender::Console,
+            &format!("forcerole {player_id} Spectator"),
+            1.1,
+        )
+        .unwrap();
+    assert!(reply.contains("Spectator"), "{reply}");
+    assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
+    qa_spawn_wave(&mut f, "chaos", 1.2);
+    assert!(sl_game::roles::is_chaos(f.session.role(2).unwrap().role));
+}
+
+#[test]
+fn tutorial_qa08_overwatch_spectator_wave_path() {
+    let Some(mut f) = fixture() else { return };
+    qa_force_tutorial(&mut f, 2, 1.0);
+    f.set_role(2, role::OVERWATCH);
+    qa_spawn_wave(&mut f, "chaos", 1.1);
+    assert_eq!(f.session.role(2).unwrap().role, role::OVERWATCH);
+    f.set_role(2, role::SPECTATOR);
+    qa_spawn_wave(&mut f, "chaos", 1.2);
+    assert!(sl_game::roles::is_chaos(f.session.role(2).unwrap().role));
+}
+
+#[test]
+fn tutorial_qa09_trace_records_wave_source_and_queue_state() {
+    let Some(mut f) = fixture() else { return };
+    f.session.set_role_trace(true);
+    // Keep the Tutorial alive and let the other player be collected by a wave.
+    qa_force_tutorial(&mut f, 2, 1.0);
+    f.set_role(1, role::SPECTATOR);
+    qa_spawn_wave(&mut f, "chaos", 1.1);
+    let lines = f.session.role_trace_lines("");
+    let wave_line = lines
+        .iter()
+        .find(|line| line.contains("source=wave reason=chaos"))
+        .expect("a wave assignment was traced");
+    assert!(wave_line.contains("respawn_queue=true"), "{wave_line}");
+    assert!(wave_line.contains("wave=chaos"), "{wave_line}");
+    assert!(wave_line.contains("phase="), "{wave_line}");
+    assert!(!wave_line.contains("steam"), "{wave_line}");
+}
+
+#[test]
+fn tutorial_qa10_two_consecutive_waves_never_take_the_tutorial() {
+    let Some(mut f) = fixture() else { return };
+    f.session.set_role_trace(true);
+    f.set_role(1, role::SPECTATOR);
+    qa_force_tutorial(&mut f, 2, 1.0);
+    qa_spawn_wave(&mut f, "chaos", 1.1);
+    // Put the same spectator back into the pool so the second wave also assigns a role.
+    f.set_role(1, role::SPECTATOR);
+    qa_spawn_wave(&mut f, "ntf", 1.2);
+    assert_eq!(f.session.role(2).unwrap().role, role::TUTORIAL);
+    let target_id = format!(
+        "/player:{}/conn:2",
+        f.players.get(2).expect("player handle").player_id
+    );
+    let wave_events = f.session.role_trace_lines("wave");
+    assert_eq!(wave_events.len(), 2, "{wave_events:?}");
+    assert!(
+        wave_events.iter().all(|line| !line.contains(&target_id)),
+        "{wave_events:?}"
+    );
+}
+
+// Second-pass QA: the exact `$9` wire payload and the client-side order of RA dummy buttons.
+// `RaDummyActions.ClientReceive` splits on commas; `DummyData.Receive` starts a group on `___`
+// and adds later words to it; `GetData` deduplicates groups and actions by first occurrence;
+// `DummyMenu.UpdateButtons` copies those lists verbatim into the visible buttons.
+#[derive(Debug, PartialEq, Eq)]
+struct ClientGroup {
+    name: String,
+    actions: Vec<String>,
+}
+
+fn client_receive_dummy_actions(payload: &str) -> Vec<(u32, Vec<ClientGroup>)> {
+    // `RaDummyActions.ReceiveData` cuts everything before the first `***`.
+    let at = payload
+        .find("***")
+        .expect("the payload contains a dummy id");
+    let words: Vec<&str> = payload[at..].split(',').collect();
+    let mut dummies: Vec<(u32, Vec<ClientGroup>)> = Vec::new();
+    for word in &words {
+        if word.is_empty() {
+            continue;
+        }
+        if let Some(net_id) = word.strip_prefix("***") {
+            dummies.push((net_id.parse::<u32>().unwrap(), Vec::new()));
+            continue;
+        }
+        let groups = &mut dummies.last_mut().expect("dummy id precedes words").1;
+        if let Some(name) = word.strip_prefix("___") {
+            groups.push(ClientGroup {
+                name: name.to_owned(),
+                actions: Vec::new(),
+            });
+        } else {
+            let group = if groups.is_empty() {
+                groups.push(ClientGroup {
+                    name: "Miscellaneous".to_owned(),
+                    actions: Vec::new(),
+                });
+                &mut groups[0]
+            } else {
+                groups.last_mut().unwrap()
+            };
+            group.actions.push((*word).to_owned());
+        }
+    }
+    dummies
+}
+
+fn client_dummy_buttons(dummies: &[(u32, Vec<ClientGroup>)]) -> (Vec<String>, Vec<String>) {
+    let mut groups = Vec::new();
+    let mut actions = Vec::new();
+    for (_, data) in dummies {
+        for group in data {
+            if !groups.contains(&group.name) {
+                groups.push(group.name.clone());
+            }
+            if group.name == groups.first().map(String::as_str).unwrap_or_default() {
+                for action in &group.actions {
+                    if !actions.contains(action) {
+                        actions.push(action.clone());
+                    }
+                }
+            }
+        }
+    }
+    (groups, actions)
+}
+
+#[test]
+fn dummy_panel_wire_format_and_client_button_order() {
+    let Some(mut f) = fixture() else { return };
+    if !install_inventory_data(&mut f) {
+        return;
+    }
+    f.run(&Sender::Console, "dummy spawn WireBot", 1.0).unwrap();
+    let dummy = f.players.dummies()[0];
+    let net_id = f.players.get(dummy).unwrap().net_id;
+    f.set_role(dummy, role::CLASS_D);
+    let panel = f
+        .panel_request(admin::comms::id::DUMMY_ACTIONS, "")
+        .unwrap();
+    let expected = format!(
+        "$9 $9 ***{net_id},___MouseLook,CurrentHorizontal-1,CurrentHorizontal+1,CurrentVertical-1,CurrentVertical+1,CurrentHorizontal-10,CurrentHorizontal+10,CurrentVertical-10,CurrentVertical+10,CurrentHorizontal-45,CurrentHorizontal+45,CurrentVertical-45,CurrentVertical+45,CurrentHorizontal-180,CurrentHorizontal+180,CurrentVertical-180,CurrentVertical+180,___Motor,Walk left 0.05m,Walk right 0.05m,Walk forward 0.05m,Walk back 0.05m,Walk left 0.2m,Walk right 0.2m,Walk forward 0.2m,Walk back 0.2m,Walk left 0.5m,Walk right 0.5m,Walk forward 0.5m,Walk back 0.5m,Walk left 1.5m,Walk right 1.5m,Walk forward 1.5m,Walk back 1.5m,___FpcJumpController,Jump,"
+    );
+    assert_eq!(panel, expected);
+
+    // `RemoteAdminResponse.Serialize`: flags, big-endian u32 length, then UTF-8 text.
+    let wire = sl_game::admin::text::serialize_response(&panel, true, false, "");
+    assert_eq!(wire[0], 1);
+    let len = u32::from_be_bytes([wire[1], wire[2], wire[3], wire[4]]) as usize;
+    assert_eq!(len, panel.len());
+    assert_eq!(&wire[5..5 + len], panel.as_bytes());
+
+    let parsed = client_receive_dummy_actions(&panel);
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].0, net_id);
+    let (groups, actions) = client_dummy_buttons(&parsed);
+    // The client never sorts: button order is the wire order.
+    assert_eq!(
+        groups,
+        ["MouseLook", "Motor", "FpcJumpController"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        actions.first().map(String::as_str),
+        Some("CurrentHorizontal-1")
+    );
+    assert_eq!(
+        actions.last().map(String::as_str),
+        Some("CurrentVertical+180")
+    );
+}
+
+#[test]
+fn dummy_item_group_order_follows_dictionary_slot_reuse_after_drop_and_give() {
+    use sl_game::inventory::item;
+
+    let Some(mut f) = fixture() else { return };
+    if !install_inventory_data(&mut f) {
+        return;
+    }
+    f.run(&Sender::Console, "dummy spawn SlotBot", 1.0).unwrap();
+    let dummy = f.players.dummies()[0];
+    let player_id = f.players.get(dummy).unwrap().player_id;
+    f.set_role(dummy, role::SCIENTIST);
+    for kind in [item::COIN, item::MEDKIT] {
+        assert!(
+            !f.run(&Sender::Console, &format!("give {player_id} {kind}"), 1.0)
+                .unwrap()
+                .contains("Failed")
+        );
+    }
+    f.session.update_dummy_keys(&f.players, 1.01);
+    let panel = f
+        .panel_request(admin::comms::id::DUMMY_ACTIONS, "")
+        .unwrap();
+    let items_before = f.session.inventory_items(dummy);
+    let coin_serial = items_before
+        .iter()
+        .find(|(_, kind)| *kind == item::COIN)
+        .expect("the coin was given")
+        .0;
+    let first_medkit_serial = items_before
+        .iter()
+        .find(|(_, kind)| *kind == item::MEDKIT)
+        .expect("the medkit was given")
+        .0;
+    let last_medkit_serial = items_before
+        .iter()
+        .rev()
+        .find(|(_, kind)| *kind == item::MEDKIT)
+        .expect("the medkit was given")
+        .0;
+    let coin_name = f
+        .schema
+        .enum_name("ItemType", i64::from(item::COIN))
+        .unwrap()
+        .to_owned();
+    let medkit_name = f
+        .schema
+        .enum_name("ItemType", i64::from(item::MEDKIT))
+        .unwrap()
+        .to_owned();
+    let group_of = |name: &str, serial: u16| format!("___{name} (#{serial}),");
+    let first_coin = panel.find(&group_of(&coin_name, coin_serial)).unwrap();
+    let first_medkit = panel
+        .find(&group_of(&medkit_name, first_medkit_serial))
+        .unwrap();
+    assert!(first_medkit < first_coin);
+
+    // `ServerRemoveItem` frees the coin's dictionary slot. The next `give` reuses that slot,
+    // so the new medkit group moves ahead of the original medkit instead of being appended.
+    assert!(
+        f.run(
+            &Sender::Console,
+            &format!("removeitem {player_id} {}", item::COIN),
+            1.1,
+        )
+        .unwrap()
+        .contains("affected 1 player")
+    );
+    assert!(
+        f.session
+            .inventory_items(dummy)
+            .iter()
+            .all(|(_, kind)| *kind != item::COIN)
+    );
+    assert!(
+        !f.run(
+            &Sender::Console,
+            &format!("give {player_id} {}", item::MEDKIT),
+            1.2,
+        )
+        .unwrap()
+        .contains("Failed")
+    );
+    f.session.update_dummy_keys(&f.players, 1.21);
+    let panel = f
+        .panel_request(admin::comms::id::DUMMY_ACTIONS, "")
+        .unwrap();
+    let new_medkit = f
+        .session
+        .inventory_items(dummy)
+        .iter()
+        .find(|(serial, kind)| {
+            *kind == item::MEDKIT && *serial != first_medkit_serial && *serial != last_medkit_serial
+        })
+        .expect("a second medkit was given")
+        .0;
+    let new_position = panel.find(&group_of(&medkit_name, new_medkit)).unwrap();
+    let last_position = panel
+        .find(&group_of(&medkit_name, last_medkit_serial))
+        .unwrap();
+    assert!(
+        new_position < last_position,
+        "the new medkit reuses the coin's slot: {panel}"
     );
 }

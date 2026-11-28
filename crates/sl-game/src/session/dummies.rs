@@ -282,7 +282,7 @@ impl Session {
                     continue;
                 };
                 for descriptor in inventory.dummy_key_actions(item_type) {
-                    if self.dummy_key_advertised(inventory, item_type, serial, descriptor) {
+                    if Self::dummy_key_advertised(inventory, item_type, serial, descriptor) {
                         self.dummy_key_registrations
                             .insert((dummy, serial, descriptor.key));
                     }
@@ -324,12 +324,27 @@ impl Session {
                     .and_then(|inv| inv.current(dummy))
                     .is_some_and(|(current, _)| current == serial)
         });
-        self.dummy_key_registrations.retain(|&(dummy, serial, _)| {
-            players.is_dummy(dummy)
-                && inventory
-                    .and_then(|inv| inv.current(dummy))
-                    .is_some_and(|(current, _)| current == serial)
-        });
+        self.dummy_key_registrations
+            .retain(|&(dummy, serial, key)| {
+                if !players.is_dummy(dummy) {
+                    return false;
+                }
+                let Some(inv) = inventory else {
+                    return false;
+                };
+                let Some(item_type) = inv.item_by_serial(dummy, serial) else {
+                    return false;
+                };
+                if inv.current(dummy) != Some((serial, item_type)) {
+                    return false;
+                }
+                inv.dummy_key_actions(item_type)
+                    .iter()
+                    .find(|descriptor| descriptor.key == key)
+                    .is_some_and(|descriptor| {
+                        Self::dummy_key_advertised(inv, item_type, serial, descriptor)
+                    })
+            });
     }
 
     /// `Scp096RageCycleAbility`: the command is sent only after holding the key for `0.4f`.
@@ -761,7 +776,6 @@ impl Session {
 
     /// `KeycardItem.EquipUpdate` only listens for the cancel keys while inspecting.
     fn dummy_key_advertised(
-        &self,
         inventory: &Inventories,
         item_type: i32,
         serial: u16,
@@ -772,6 +786,23 @@ impl Session {
             && !inventory.keycard_inspecting(serial)
         {
             return false;
+        }
+        // `FlashlightAttachment.EquipUpdate` polls the key only while the attachment is mounted.
+        // An unmounted flashlight has no live listener, so the emulator never advertises the key.
+        if descriptor.key == Key::ToggleFlashlight {
+            let Some(template) = inventory.firearms.templates.get(item_type) else {
+                return false;
+            };
+            let Some(sync_id) = template.attachment_table.flashlight_sync_id else {
+                return false;
+            };
+            let mounted = inventory
+                .firearms
+                .get(serial)
+                .is_some_and(|firearm| template.attachment_table.is_enabled(firearm.code, sync_id));
+            if !mounted {
+                return false;
+            }
         }
         true
     }
@@ -854,7 +885,7 @@ impl Session {
                         return;
                     }
                     for descriptor in inventory.dummy_key_actions(item_type) {
-                        if !self.dummy_key_advertised(inventory, item_type, serial, descriptor)
+                        if !Self::dummy_key_advertised(inventory, item_type, serial, descriptor)
                             || !self.dummy_key_registrations.contains(&(
                                 dummy,
                                 serial,

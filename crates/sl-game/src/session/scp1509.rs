@@ -429,7 +429,7 @@ impl Session {
         };
         let mut rng = rand::thread_rng();
         // RoleSpawnFlags.None: no spawnpoint, no inventory assignment.
-        self.set_role_with_flags(
+        self.set_role_with_flags_and_context(
             revived,
             respawn_role,
             false,
@@ -439,6 +439,8 @@ impl Session {
             server,
             now,
             &mut rng,
+            "scp1509",
+            "resurrection",
         );
         self.teleport(revived, position, server, now);
         let Some(tmpl) = self

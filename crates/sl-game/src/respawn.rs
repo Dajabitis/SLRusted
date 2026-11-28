@@ -96,6 +96,16 @@ pub enum Wave {
 impl Wave {
     pub const ALL: [Self; 4] = [Self::Ntf, Self::Chaos, Self::NtfMini, Self::ChaosMini];
 
+    /// Stable lowercase name for diagnostic output.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ntf => "ntf",
+            Self::Chaos => "chaos",
+            Self::NtfMini => "ntf_mini",
+            Self::ChaosMini => "chaos_mini",
+        }
+    }
+
     pub fn primary(self) -> Self {
         match self {
             Self::Ntf | Self::NtfMini => Self::Ntf,

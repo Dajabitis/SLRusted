@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use mirror_proto::{NetworkReader, NetworkWriter, message_id, unbatch, unpack};
 use rand::SeedableRng;
+use sl_game::announcements::mode as subtitle_mode;
 use sl_game::doors::{Doors, lock};
 use sl_game::elevators::{ElevatorData, Elevators};
 use sl_game::inventory::{Inventories, ItemData, item};
@@ -40,6 +41,10 @@ struct Fixture {
     door: u32,
     /// The recontainer's glass net id.
     glass: Option<u32>,
+    /// The recontainer's containment gate net ids.
+    gates: Vec<u32>,
+    /// Generator net ids registered from the facility objects.
+    generators: Vec<u32>,
     rng: rand::rngs::StdRng,
 }
 
@@ -51,6 +56,7 @@ fn fixture(seed: i32) -> Option<Fixture> {
         "world/mapgen.json",
         "world/elevators.json",
         "world/roles.json",
+        "world/cassie.json",
     ]
     .map(|p| root.join(p));
     if paths.iter().any(|p| !p.exists()) {
@@ -112,11 +118,38 @@ fn fixture(seed: i32) -> Option<Fixture> {
         None,
         20,
     );
+    // CASSIE playback needs the clip database: without it the queue consumes announcements
+    // without sending anything to the clients.
+    session.set_cassie_database(
+        sl_game::cassie::Database::load(&paths[5]).expect("cassie.json is extracted"),
+    );
     session.set_elevators(elevators);
     session.set_rooms(rooms);
     session.set_scp079(params.clone(), cameras.clone());
     for (id, t, p, r, room) in &facility_objects {
         session.register_facility_object(*id, t, *p, *r, *room, &mut world);
+    }
+    // Generator structures are static room assets, not part of `map_objects`; spawn the
+    // extracted prefab so `Scp079Recontainer` has a real generator count to announce.
+    let mut generators = Vec::new();
+    if let Some(template) = templates.prefabs.values().find(|t| {
+        t.behaviour_index("MapGeneration.Distributors.Scp079Generator")
+            .is_some()
+    }) {
+        let template = template.clone();
+        // Three generators let the CASSIE tests observe 1/3 → 2/3 → 3/3 progress.
+        for n in 0..3 {
+            let id = world.spawn(
+                &mut server,
+                sl_game::objects::instantiate(&template),
+                None,
+                0.0,
+            );
+            let position = [n as f32 * 4.0, 0.0, 0.0];
+            if session.add_generator(id, &template, position, [0.0, 0.0, 0.0, 1.0], 0.0) {
+                generators.push(id);
+            }
+        }
     }
 
     // The HCZ_079 room and its recontainer.
@@ -223,6 +256,8 @@ fn fixture(seed: i32) -> Option<Fixture> {
         ready,
         door,
         glass,
+        gates,
+        generators,
         rng,
     })
 }
@@ -249,6 +284,15 @@ impl Fixture {
             Some(&self.players),
             now,
         );
+    }
+
+    /// Permissionless HCZ doors currently locked by the recontainer's `NoPower`.
+    fn no_power_doors(&self) -> usize {
+        self.doors
+            .ra_doors(&self.world)
+            .iter()
+            .filter(|d| d.locks & lock::NO_POWER != 0)
+            .count()
     }
 
     fn set_role(&mut self, conn: ConnectionId, r: i8, now: f64) {
@@ -318,6 +362,159 @@ impl Fixture {
             .scp079_view(&self.world, door, |p| rooms.room_at(p, None))
             .unwrap()
             .rooms
+    }
+}
+
+/// A single-door lock must not spread to the other doors of the camera's room
+/// (`Scp079DoorLockChanger.ServerProcessCmd` locks only the highlighted `DoorVariant`).
+/// `Scp079DoorLockChanger.ServerProcessCmd` changes the `ActiveLocks` of one `DoorVariant`;
+/// an airlock's other leaves (and a nested door's mirror) must keep their own lock state.
+#[test]
+fn targeted_lock_changes_only_one_component_of_a_multi_leaf_door() {
+    let Some(mut f) = fixture(12345) else { return };
+    f.set_role(1, role::SCP_079, 1.0);
+    f.rpcs(1.0);
+    let p = f.params.clone();
+    f.session
+        .scp079_set_experience(1, 210, true, &f.players, &mut f.world, &mut f.server, 1.5);
+    f.step(1.6);
+
+    let entries = {
+        let rooms = f.session.rooms_ref();
+        f.doors.scp079_doors(&f.world, |p| rooms.room_at(p, None))
+    };
+    let Some((door, camera)) = entries.into_iter().find_map(|(id, view, _)| {
+        if f.doors.component_locks(&f.world, id).len() < 2
+            || f.door_locks(id) != 0
+            || view.checkpoint
+        {
+            return None;
+        }
+        let room = view
+            .rooms
+            .into_iter()
+            .find(|r| f.cameras.cameras().iter().any(|c| c.room == *r))?;
+        let camera = f.cameras.cameras().iter().find(|c| c.room == room)?.id;
+        Some((id, camera))
+    }) else {
+        eprintln!("skipped: no multi-leaf door with a camera in this seed");
+        return;
+    };
+    let mut payload = NetworkWriter::new();
+    payload.write_u8(0).write_u16(camera);
+    f.command(1, p.camera, payload.into_bytes(), 2.0);
+    f.step(2.1);
+    let mut payload = NetworkWriter::new();
+    payload.write_u32(door);
+    f.command(1, p.door_lock, payload.into_bytes(), 3.0);
+    f.step(3.1);
+
+    let locks = f.doors.component_locks(&f.world, door);
+    assert_ne!(
+        locks[0] & lock::REGULAR_079,
+        0,
+        "the targeted component locked"
+    );
+    for (component, value) in locks.iter().enumerate().skip(1) {
+        assert_eq!(
+            value & lock::REGULAR_079,
+            0,
+            "component {component} of door {door} must stay unlocked"
+        );
+    }
+    f.command(1, p.lock_release, Vec::new(), 4.0);
+    f.step(4.1);
+    for (component, value) in f.doors.component_locks(&f.world, door).iter().enumerate() {
+        assert_eq!(
+            value & lock::REGULAR_079,
+            0,
+            "component {component} released"
+        );
+    }
+}
+
+#[test]
+fn locking_one_door_leaves_the_other_doors_of_the_room_unlocked() {
+    let Some(mut f) = fixture(12345) else { return };
+    f.set_role(1, role::SCP_079, 1.0);
+    f.rpcs(1.0);
+    let p = f.params.clone();
+    f.session
+        .scp079_set_experience(1, 210, true, &f.players, &mut f.world, &mut f.server, 1.5);
+    f.step(1.6);
+
+    // A room with three lockable doors and a camera in it.
+    let rooms = f.session.rooms_ref();
+    let (room, doors) = f
+        .doors
+        .scp079_doors(&f.world, |p| rooms.room_at(p, None))
+        .into_iter()
+        .fold(
+            HashMap::new(),
+            |mut by_room: HashMap<usize, Vec<u32>>, (id, view, _)| {
+                for room in view.rooms {
+                    by_room.entry(room).or_default().push(id);
+                }
+                by_room
+            },
+        )
+        .into_iter()
+        .find_map(|(room, doors)| {
+            let cameras: Vec<_> = f
+                .cameras
+                .cameras()
+                .iter()
+                .filter(|c| c.room == room)
+                .collect();
+            if cameras.is_empty() {
+                return None;
+            }
+            let candidates: Vec<u32> = doors
+                .into_iter()
+                .filter(|&id| f.door_locks(id) == 0 && f.doors.scp079_interactable(id))
+                .collect();
+            (candidates.len() >= 3).then_some((room, candidates))
+        })
+        .expect("a room with three lockable doors and a camera");
+    let camera = f
+        .cameras
+        .cameras()
+        .iter()
+        .find(|c| c.room == room)
+        .unwrap()
+        .id;
+    let mut payload = NetworkWriter::new();
+    payload.write_u8(0).write_u16(camera);
+    f.command(1, p.camera, payload.into_bytes(), 2.0);
+    f.step(2.1);
+
+    let target = doors[0];
+    let others = &doors[1..3];
+    let mut payload = NetworkWriter::new();
+    payload.write_u32(target);
+    f.command(1, p.door_lock, payload.into_bytes(), 3.0);
+    f.step(3.1);
+    assert_ne!(
+        f.door_locks(target) & lock::REGULAR_079,
+        0,
+        "the selected door locked"
+    );
+    for &other in others {
+        assert_eq!(
+            f.door_locks(other) & lock::REGULAR_079,
+            0,
+            "door {other} in room {room} must stay unlocked"
+        );
+    }
+    f.command(1, p.lock_release, Vec::new(), 4.0);
+    f.step(4.1);
+    assert_eq!(f.door_locks(target) & lock::REGULAR_079, 0, "released");
+    for &other in others {
+        assert_eq!(
+            f.door_locks(other) & lock::REGULAR_079,
+            0,
+            "still unlocked after release"
+        );
     }
 }
 
@@ -670,11 +867,11 @@ fn recontainer_overcharge_kills_079_and_locks_hcz() {
         f.session
             .damage_window(glass, 100.0, false, Some(2), &mut f.world,)
     );
-    // The countdown announcement goes out.
+    // The countdown announcement goes out, uppercased by `CassieAnnouncement.OnStartedPlaying`.
     f.step(2.0);
     let announced = cassie_lines(&mut f.server, 2.0);
     assert!(
-        announced.iter().any(|l| l.contains("overcharge")),
+        announced.iter().any(|l| l.contains("OVERCHARGE")),
         "{announced:?}"
     );
     // After the countdown the overcharge kills 079.
@@ -712,6 +909,202 @@ fn recontainer_overcharge_kills_079_and_locks_hcz() {
         .filter(|d| d.locks & lock::NO_POWER != 0)
         .count();
     assert_eq!(still_locked, 0, "power restored");
+}
+
+#[test]
+fn full_recontainment_cassie_sequence_reaches_ready_clients_and_not_late_joins() {
+    let Some(mut f) = fixture(12345) else { return };
+    assert_eq!(f.generators.len(), 3, "three generators were registered");
+    f.step(1.0);
+    let _ = cassie_payloads_with_conn(&mut f.server, 1.0);
+
+    // RefreshAmount announces 3/3, opens the gates and makes them passable for SCP-106.
+    f.session.engage_all_generators(&mut f.world);
+    f.step(2.0);
+    let progress = cassie_payloads_with_conn(&mut f.server, 2.0);
+    let mut expected: Vec<_> = f.ready.iter().map(|(conn, _)| *conn).collect();
+    expected.sort_unstable();
+    let mut actual: Vec<_> = progress.iter().map(|(conn, _)| *conn).collect();
+    actual.sort_unstable();
+    assert_eq!(actual, expected, "every ready client receives CASSIE");
+    assert_eq!(progress.len(), 3);
+    let contents: Vec<_> = progress
+        .iter()
+        .map(|(_, (content, _, _))| content.as_str())
+        .collect();
+    assert!(contents.iter().all(|c| *c == contents[0]), "{contents:?}");
+    let content = contents[0];
+    assert_eq!(content, &content.to_uppercase());
+    assert!(content.contains("GENERATORS"), "{content}");
+    assert!(content.contains("ACTIVATED"), "{content}");
+    assert!(content.contains("ALLGENERATORSENGAGED"), "{content}");
+    let (_, mode, parts) = &progress[0].1;
+    assert_eq!(
+        *mode,
+        subtitle_mode::TRANSLATION + subtitle_mode::BACKGROUND
+    );
+    assert!(
+        parts.iter().any(|(kind, data)| {
+            *kind == sl_game::subtitles::ty::GENERATORS_ACTIVATED
+                && data == &["3".to_owned(), "3".to_owned()]
+        }),
+        "engaged/total counts come from the facility: {parts:?}"
+    );
+    for &gate in &f.gates {
+        assert!(
+            f.doors.passable_106_exact_state(&f.world, gate).is_some(),
+            "all generators engaged makes the containment gate passable for SCP-106"
+        );
+    }
+
+    // Breaking the activator glass queues the dedicated countdown announcement. The overcharge
+    // must not start when the line is merely sent: it waits for `OnFinishedPlaying`.
+    let glass = f.glass.expect("the activator glass is a spawned window");
+    assert!(
+        f.session
+            .damage_window(glass, 100.0, false, Some(2), &mut f.world,)
+    );
+    let mut now = 2.1;
+    f.step(now);
+    // The progress line still owns the dispatcher (speaking time + 3.1 s cooldown), so the
+    // countdown waits its turn instead of cutting in.
+    let mut countdown = Vec::new();
+    for _ in 0..200 {
+        now += 0.1;
+        f.step(now);
+        countdown = cassie_payloads_with_conn(&mut f.server, now);
+        if !countdown.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(
+        countdown.len(),
+        3,
+        "the countdown reached every ready client"
+    );
+    assert!(
+        countdown
+            .iter()
+            .all(|(_, (c, _, _))| c.contains("OVERCHARGE"))
+    );
+    assert_eq!(
+        f.no_power_doors(),
+        0,
+        "no overcharge before playback finishes"
+    );
+
+    let mut started = false;
+    for _ in 0..200 {
+        now += 0.1;
+        f.step(now);
+        if f.no_power_doors() > 0 {
+            started = true;
+            break;
+        }
+    }
+    assert!(started, "CASSIE completion started the overcharge");
+    let during_lockdown = cassie_payloads_with_conn(&mut f.server, now);
+    assert!(
+        during_lockdown.is_empty(),
+        "no extra CASSIE line during the countdown: {during_lockdown:?}"
+    );
+
+    // No SCP-079 was alive to kill, so the lockdown ends with the failure line.
+    for _ in 0..150 {
+        now += 0.1;
+        f.step(now);
+    }
+    let failure = cassie_payloads_with_conn(&mut f.server, now);
+    assert_eq!(
+        failure.len(),
+        3,
+        "the failure line reaches every ready client"
+    );
+    assert!(
+        failure.iter().all(|(_, (content, _, _))| {
+            content.contains("OPERATIONAL") && content.contains("MODE")
+        }),
+        "{failure:?}"
+    );
+    assert_eq!(
+        f.no_power_doors(),
+        0,
+        "power is restored after the failure line"
+    );
+
+    // CASSIE is not a replicated state: a client that becomes ready after the sequence has
+    // finished must not replay any of its lines.
+    let late = 4;
+    f.server.on_connected(late, now);
+    let handle = f
+        .players
+        .on_add_player(&mut f.world, &mut f.server, late, now)
+        .unwrap()
+        .unwrap();
+    f.session.on_player_added(late);
+    f.session
+        .set_scp079_ids(late, handle.player_id, handle.net_id);
+    f.session
+        .on_ready_client(late, &f.players, &mut f.world, &mut f.server, now);
+    let mut batcher = mirror_proto::Batcher::new(1024);
+    batcher.add_message(&mirror_proto::Message::Ready.encode(), now);
+    f.server.on_data(late, &batcher.take_batch().unwrap(), now);
+    while f.server.poll_event().is_some() {}
+    f.world.on_ready(&mut f.server, late, now);
+    f.ready.push((late, "id4@steam".to_owned()));
+    let _ = cassie_payloads_with_conn(&mut f.server, now);
+    f.step(now + 0.1);
+    let after_join = cassie_payloads_with_conn(&mut f.server, now + 0.1);
+    assert!(
+        after_join.iter().all(|(conn, _)| *conn != late),
+        "late join replays no CASSIE line: {after_join:?}"
+    );
+    assert_eq!(f.session.cassie_pending(), 0);
+}
+
+#[test]
+fn generator_announcements_play_from_the_queue_with_translated_subtitles() {
+    let Some(mut f) = fixture(12345) else { return };
+    assert!(
+        !f.generators.is_empty(),
+        "the facility has registered SCP-079 generators"
+    );
+    f.step(1.0);
+    let _ = cassie_payloads(&mut f.server, 1.0);
+
+    // `Scp079Recontainer.RefreshAmount` announces every engagement. The announcement takes the
+    // normal CASSIE path: the queue uppercases the lowercase config text before it is sent.
+    f.session.engage_all_generators(&mut f.world);
+    f.step(2.0);
+    let mut played = cassie_payloads(&mut f.server, 2.0);
+    // Every ready client receives the same announcement; compare the distinct payloads.
+    played.dedup();
+    assert_eq!(played.len(), 1, "{played:?}");
+    let (content, mode, parts) = &played[0];
+    assert_eq!(
+        *mode,
+        subtitle_mode::TRANSLATION + subtitle_mode::BACKGROUND,
+        "background CASSIE with translation subtitles"
+    );
+    assert_eq!(*content, content.to_uppercase(), "{content}");
+    // The CASSIE word scheduler may insert `$STUTTER_x_y_z` tokens between the two words.
+    assert!(
+        content.contains("GENERATORS") && content.contains("ACTIVATED"),
+        "{content}"
+    );
+    assert!(
+        parts.iter().any(
+            |(kind, data)| *kind == sl_game::subtitles::ty::GENERATORS_ACTIVATED && data.len() == 2
+        ),
+        "both engaged/total counts are sent to the client: {parts:?}"
+    );
+    assert!(
+        parts.iter().any(
+            |(kind, data)| *kind == sl_game::subtitles::ty::ALL_GENERATORS_ENGAGED
+                && data.is_empty()
+        ),
+        "all-generators subtitle has no data: {parts:?}"
+    );
 }
 
 #[test]
@@ -1218,6 +1611,65 @@ fn different_seeds_register_their_own_cameras() {
             .expect("the containment chamber camera");
         assert_eq!(default.label, "079 CONT CHAMBER");
     }
+}
+
+/// One observed CASSIE payload: text, raw subtitle mode and translated (type, data) parts.
+type CassiePayload = (String, u8, Vec<(u8, Vec<String>)>);
+
+/// The CASSIE payloads sent since the last call, with the connection each one reached.
+fn cassie_payloads_with_conn(
+    server: &mut MirrorServer,
+    now: f64,
+) -> Vec<(ConnectionId, CassiePayload)> {
+    server.broadcast(now, |_| Vec::new());
+    let mut out = Vec::new();
+    while let Some(tx) = server.poll_transmit() {
+        for message in unbatch(&tx.data).unwrap().1 {
+            let (id, payload) = unpack(message).unwrap();
+            if id != message_id("Cassie.CassieTtsPayload") {
+                continue;
+            }
+            let Ok(r) = (|| {
+                let mut reader = NetworkReader::new(payload);
+                let content = reader
+                    .read_string()?
+                    .ok_or(mirror_proto::ReadError::InvalidData("null CASSIE text"))?;
+                let raw_mode = reader.read_u8()?;
+                // `SubtitleMessageExtensions.WriteSubtitleMessage` adds 127 for background
+                // playback and subtracts it on read; it is not a bit flag.
+                let mode = if raw_mode >= subtitle_mode::BACKGROUND {
+                    raw_mode - subtitle_mode::BACKGROUND
+                } else {
+                    raw_mode
+                };
+                let mut parts = Vec::new();
+                if mode == subtitle_mode::TRANSLATION {
+                    for _ in 0..reader.read_u8()? {
+                        let mut data = Vec::new();
+                        for _ in 0..reader.read_u8()? {
+                            data.push(reader.read_string()?.ok_or(
+                                mirror_proto::ReadError::InvalidData("null subtitle data"),
+                            )?);
+                        }
+                        parts.push((reader.read_u8()?, data));
+                    }
+                }
+                Ok::<_, mirror_proto::ReadError>((content, raw_mode, parts))
+            })() else {
+                continue;
+            };
+            out.push((tx.conn, r));
+        }
+    }
+    out
+}
+
+/// The distinct CASSIE payloads sent since the last call.
+fn cassie_payloads(server: &mut MirrorServer, now: f64) -> Vec<CassiePayload> {
+    cassie_payloads_with_conn(server, now)
+        .into_iter()
+        .map(|(_, payload)| payload)
+        .collect()
 }
 
 /// The CASSIE lines sent since the last call.
