@@ -331,10 +331,15 @@ impl Harness {
 
     /// A packet that changes only the look angles: the client repeats its current position.
     fn send_yaw(&mut self, at: Vec3, yaw: u16) {
+        self.send_look(state::WALKING, at, yaw, 0);
+    }
+
+    /// One `FpcFromClientMessage` with an arbitrary movement state and both look axes.
+    fn send_look(&mut self, movement_state: u8, at: Vec3, yaw: u16, pitch: u16) {
         let data = SyncData {
-            movement_state: state::WALKING,
+            movement_state,
             position: Some(self.waypoints.relative(at)),
-            rotation: Some((yaw, 0)),
+            rotation: Some((yaw, pitch)),
             custom: false,
         };
         let mut w = NetworkWriter::new();
@@ -438,6 +443,69 @@ fn drive(h: &mut Harness, path: &[Vec3]) {
 
 fn horizontal(a: Vec3, b: Vec3) -> f32 {
     (a[0] - b[0]).hypot(a[2] - b[2])
+}
+
+/// `FpcMouseLook.GetSyncValues` for waypoint 0, mirrored from the game for the wire harness.
+fn sync_horizontal(yaw: f32) -> u16 {
+    let mut y = yaw % 360.0;
+    if y < 0.0 {
+        y += 360.0;
+    }
+    ((y / 360.0).clamp(0.0, 1.0) * 65535.0).round_ties_even() as u16
+}
+
+/// The look-only wire patterns a real client emits while its capsule is pinned against a plane:
+/// slow and fast full revolutions in both directions, a one-quantum drift along the wall, a
+/// crouched turn and a vertical sweep. No pattern may move the server or send an override.
+fn turn_suite(h: &mut Harness, at: Vec3, along: Vec3, label: &str) {
+    let before = h.position();
+    let mut corrected = 0;
+    for i in 0..36 {
+        h.send_look(state::WALKING, at, sync_horizontal(i as f32 * 10.0), 32768);
+        corrected += h.tick();
+    }
+    for i in 0..36 {
+        h.send_look(state::WALKING, at, sync_horizontal(-i as f32 * 10.0), 32768);
+        corrected += h.tick();
+    }
+    for i in 0..6 {
+        h.send_look(state::WALKING, at, sync_horizontal(i as f32 * 60.0), 32768);
+        corrected += h.tick();
+    }
+    for i in 0..6 {
+        h.send_look(state::WALKING, at, sync_horizontal(-i as f32 * 60.0), 32768);
+        corrected += h.tick();
+    }
+    // 4 mm is just above the wire's 1/256 m fixed point: the smallest legal translation.
+    let nudge = [at[0] + along[0] * 0.004, at[1], at[2] + along[2] * 0.004];
+    for i in 0..6 {
+        h.send_look(
+            state::WALKING,
+            nudge,
+            sync_horizontal(45.0 + i as f32),
+            32768,
+        );
+        corrected += h.tick();
+    }
+    for i in 0..12 {
+        h.send_look(
+            state::CROUCHING,
+            nudge,
+            sync_horizontal(-45.0 - i as f32 * 15.0),
+            32768,
+        );
+        corrected += h.tick();
+    }
+    for pitch in [0u16, 1000, 65000, 65535, 32768] {
+        h.send_look(state::WALKING, nudge, sync_horizontal(180.0), pitch);
+        corrected += h.tick();
+    }
+    assert_eq!(corrected, 0, "{label}: a turn packet caused an override");
+    assert!(
+        horizontal(h.position(), before) < 0.02,
+        "{label}: turning moved the capsule from {before:?} to {:?}",
+        h.position()
+    );
 }
 
 /// Drive a legal client walk through the full receive → tick → motor path. Returns the number of
@@ -685,6 +753,53 @@ fn yaw_only_turns_at_a_wall_and_corner_keep_the_server_pose() {
         "yaw-only packets pushed the player out of the corner: {before_corner:?} -> {:?}",
         h.position()
     );
+}
+
+/// A full revolution is not a single packet: the client sends a yaw on every `Update` frame.
+/// Slow (10°) and fast (60°) steps, both directions, a minimal translation, crouch and pitch must
+/// all stay correction-free against one plane and against the two planes of a corner. This is the
+/// wire-level regression for the yaw-frame fix; it does not replace a real client check.
+#[test]
+fn full_yaw_revolutions_at_wall_and_corner_are_uncorrected() {
+    let Some(data) = load() else {
+        return;
+    };
+    let mut h = Harness::new(&data, 12345);
+    let _ = h.take_overrides();
+
+    let wall = (0..16)
+        .map(|k| {
+            let a = k as f32 * std::f32::consts::PI / 8.0;
+            [a.cos(), 0.0, a.sin()]
+        })
+        .find_map(|dir| {
+            let (path, blocked) = walk_path(&h, h.start, dir, 180);
+            blocked.then_some((dir, path))
+        })
+        .expect("no wall reachable from the test start point");
+    let (wall_dir, wall_path) = wall;
+    drive(&mut h, &wall_path);
+    let at_wall = *wall_path.last().unwrap();
+    assert!(horizontal(h.position(), at_wall) < 0.2);
+    let along = [-wall_dir[2], 0.0, wall_dir[0]];
+    turn_suite(&mut h, at_wall, along, "wall");
+
+    let corner = [
+        along,
+        [-along[0], 0.0, -along[2]],
+        wall_dir,
+        [-wall_dir[0], 0.0, -wall_dir[2]],
+    ]
+    .into_iter()
+    .find_map(|dir| {
+        let (path, blocked) = walk_path(&h, h.position(), dir, 180);
+        blocked.then_some(path)
+    })
+    .expect("no corner reachable from the wall");
+    drive(&mut h, &corner);
+    let at_corner = *corner.last().unwrap();
+    assert!(horizontal(h.position(), at_corner) < 0.2);
+    turn_suite(&mut h, at_corner, wall_dir, "corner");
 }
 
 /// `IdleMode` scales Unity time by 0.01. The motor's `dt` must be that scaled time: using wall

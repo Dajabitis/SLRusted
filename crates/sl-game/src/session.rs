@@ -5690,8 +5690,18 @@ impl Session {
     /// a rotated elevator chamber the synced value is therefore not a world yaw on its own.
     pub fn view_yaw(&self, conn: ConnectionId, fallback: f32) -> f32 {
         self.fpc.get(&conn).map_or(fallback, |f| {
+            // `FpcMouseLook.UpdateRotation`: a synced yaw is relative to
+            // `Motor.ReceivedPosition.WaypointId`, not to the pose the server accepted. At a wall
+            // or in a corner the sweep can hold the old waypoint while the client has already
+            // moved into the next one; using the accepted pose rotates the camera/hitboxes into
+            // the wrong frame for as long as the look keeps coming in.
+            let waypoint = self
+                .motors
+                .get(&conn)
+                .and_then(|m| m.received())
+                .map_or(f.position.waypoint, |r| r.waypoint);
             self.waypoints
-                .world_yaw(f.position.waypoint, f.rot_h as f32 / 65535.0 * 360.0)
+                .world_yaw(waypoint, f.rot_h as f32 / 65535.0 * 360.0)
         })
     }
 
@@ -5984,10 +5994,9 @@ impl Session {
             role: state.role,
             nickname: self.nicknames.get(&victim).cloned().unwrap_or_default(),
             position: state.position,
-            yaw: self.fpc.get(&victim).map_or(state.yaw, |f| {
-                self.waypoints
-                    .world_yaw(f.position.waypoint, f.rot_h as f32 / 65535.0 * 360.0)
-            }),
+            // The ragdoll is spawned from the camera the client saw, so it uses the same
+            // `FpcMouseLook` waypoint frame as hit registration, not the accepted pose's.
+            yaw: self.view_yaw(victim, state.yaw),
             velocity: kill
                 .scp939_velocity(state.position, &self.waypoints)
                 .unwrap_or_else(|| self.velocity(victim)),
@@ -7167,5 +7176,73 @@ impl Session {
             &zombie_health,
         );
         server.send_packed(conn, &pack(self.role_pack_id, w.as_bytes()), RELIABLE, now);
+    }
+}
+
+#[cfg(test)]
+mod view_yaw_tests {
+    use super::*;
+    use crate::geometry::{yaw_of, yaw_rotation};
+    use crate::roles::role;
+    use crate::waypoints::RelativePosition;
+    use std::sync::Arc;
+
+    /// A client pressed against a wall can cross into a rotated waypoint while the server's
+    /// sweep still holds the previous one. `FpcMouseLook` resolves the yaw in the frame of the
+    /// *received* position, so the camera and the damage hitboxes must not follow the stale pose.
+    #[test]
+    fn synced_yaw_uses_the_received_waypoint_not_the_accepted_pose() {
+        let mut waypoints = Waypoints::from_net_ids(Vec::new());
+        waypoints.set_movable(
+            7,
+            [0.0, 0.0, 0.0],
+            yaw_rotation(90.0),
+            [0.0, 0.0, 0.0],
+            [10.0, 10.0, 10.0],
+        );
+        let schema = Arc::new(
+            serde_json::from_value(serde_json::json!({
+                "messages": [], "behaviours": [], "writers": {}, "generated_writers": {}
+            }))
+            .unwrap(),
+        );
+        let roles = crate::spawnpoints::RoleSpawnpoints::new(
+            &[],
+            &Default::default(),
+            &mut rand::thread_rng(),
+        );
+        let mut session = Session::new(Default::default(), schema, roles, waypoints, None, 20);
+        let conn = 1;
+        let state = crate::fpc::FpcState {
+            position: RelativePosition::NONE,
+            rot_h: crate::roles::sync_horizontal(90.0),
+            ..Default::default()
+        };
+        session.fpc.insert(conn, state);
+        let mut motor = movement::Motor::new(role::CLASS_D, &Default::default(), 0.0);
+        motor.set_dummy_received(RelativePosition {
+            waypoint: 7,
+            x: 0,
+            y: 0,
+            z: 0,
+            out_of_range: false,
+        });
+        session.motors.insert(conn, motor);
+
+        let yaw = session.view_yaw(conn, 123.0);
+        assert!(
+            (yaw - 180.0).abs() < 0.01,
+            "yaw {yaw} was resolved in the stale waypoint frame; expected ~180"
+        );
+        // Without a received packet there is no frame to override the accepted pose.
+        session.motors.get_mut(&conn).unwrap().on_server_moved();
+        let yaw = session.view_yaw(conn, 123.0);
+        assert!(
+            (yaw - 90.0).abs() < 0.01,
+            "yaw {yaw} lost its waypoint frame"
+        );
+
+        // The helper used by the assertion is the same one the production path uses.
+        assert!((yaw_of(yaw_rotation(yaw)) - 90.0).abs() < 0.01);
     }
 }
