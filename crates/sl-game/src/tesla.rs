@@ -60,6 +60,8 @@ struct Gate {
     config: Config,
     position: [f32; 3],
     inactive: f32,
+    /// Last value sent to the `InactiveTime` SyncVar. `None` means the first sync is still due.
+    synced_inactive: Option<f32>,
     idle: bool,
     in_progress: bool,
     windup_left: f32,
@@ -76,6 +78,9 @@ pub struct TeslaGates {
     behaviours: HashMap<u32, (u8, usize)>,
     special_roles: HashMap<ConnectionId, (bool, bool, Option<[f32; 3]>)>,
     templates: HashMap<u32, ObjectTemplate>,
+    /// Number of `InactiveTime` writes attempted. Diagnostic: an unchanged gate must not encode
+    /// and write the SyncVar again on every gameplay tick.
+    sync_calls: u64,
 }
 
 impl TeslaGates {
@@ -153,6 +158,12 @@ impl TeslaGates {
         self.gates.iter().map(|(id, _)| *id)
     }
 
+    /// How many `InactiveTime` SyncVar writes have been attempted. Used by the idle regression
+    /// test to prove that unchanged gates are not resynchronized every tick.
+    pub fn sync_calls(&self) -> u64 {
+        self.sync_calls
+    }
+
     pub fn gate_positions(&self) -> impl Iterator<Item = (u32, [f32; 3])> + '_ {
         self.gates.iter().map(|(id, g)| (*id, g.position))
     }
@@ -211,7 +222,7 @@ impl TeslaGates {
         }
     }
 
-    pub fn sync_inactive_time(&self, id: u32, schema: &Schema, world: &mut World) -> bool {
+    pub fn sync_inactive_time(&mut self, id: u32, schema: &Schema, world: &mut World) -> bool {
         let Some(&i) = self.index.get(&id) else {
             return false;
         };
@@ -221,15 +232,26 @@ impl TeslaGates {
         let Some(object) = world.get_mut(id) else {
             return false;
         };
-        crate::objects::set_sync_var(
+        let inactive = self.gates[i].1.inactive;
+        if self.gates[i].1.synced_inactive == Some(inactive) {
+            return false;
+        }
+        let changed = match crate::objects::set_sync_var(
             schema,
             template,
             object,
             "TeslaGate",
             "InactiveTime",
-            serde_json::json!(self.gates[i].1.inactive),
-        )
-        .unwrap_or(false)
+            serde_json::json!(inactive),
+        ) {
+            Ok(changed) => changed,
+            Err(_) => return false,
+        };
+        // The first sync is due even when the world already holds the same bytes: after it the
+        // gate is known to be published and the per-tick encode can be skipped.
+        self.gates[i].1.synced_inactive = Some(inactive);
+        self.sync_calls += 1;
+        changed
     }
 
     /// `TeslaGateController.FixedUpdate`; `players` must be in `ReferenceHub.AllHubs` order.
@@ -333,6 +355,7 @@ impl Gate {
     fn new(config: Config, position: [f32; 3]) -> Self {
         Self {
             inactive: config.inactive_time,
+            synced_inactive: None,
             config,
             position,
             idle: false,
@@ -473,6 +496,95 @@ mod tests {
         assert_eq!(
             gates.update(&[drone], 0.1),
             vec![Event::IdleStopped { gate: 1 }]
+        );
+    }
+
+    /// `Session::update_tesla` calls `sync_inactive_time` every gameplay tick. Encoding the same
+    /// SyncVar 600 times is wasted work; only a real change may write again.
+    #[test]
+    fn unchanged_inactive_time_is_not_rewritten_every_tick() {
+        use std::sync::Arc;
+
+        use mirror_proto::component::{ComponentState, SyncVars};
+        use serde_json::json;
+        use sl_net::ServerConfig;
+        use sl_proto::Schema;
+        use sl_proto::templates::BehaviourTemplate;
+
+        let schema = Arc::new(Schema {
+            game_version: None,
+            messages: Vec::new(),
+            behaviours: Vec::new(),
+            writers: HashMap::from([(
+                "float".to_owned(),
+                "Mirror.NetworkWriterExtensions::WriteFloat".to_owned(),
+            )]),
+            generated_writers: HashMap::new(),
+            status_effects: HashMap::new(),
+            central_master_key_pem: None,
+            enums: Vec::new(),
+        });
+        let settings = HashMap::from([
+            ("sizeOfTrigger".to_owned(), json!(2.0)),
+            ("distanceToIdle".to_owned(), json!(4.0)),
+            ("windupTime".to_owned(), json!(1.0)),
+            ("cooldownTime".to_owned(), json!(2.0)),
+            ("InactiveTime".to_owned(), json!(0.0)),
+        ]);
+        let behaviour = BehaviourTemplate {
+            script: "TeslaGate".to_owned(),
+            path: "TeslaGate".to_owned(),
+            enabled: true,
+            state: ComponentState::new(SyncVars::new(vec![1], vec![vec![0; 4]]), 0),
+            custom_serialize: None,
+            unset: Vec::new(),
+            sync_vars: vec![("InactiveTime".to_owned(), "float".to_owned())],
+            effects: Vec::new(),
+            settings,
+            door: None,
+            blast: None,
+            elevator: None,
+            airlock: None,
+            decontamination: Vec::new(),
+        };
+        let template = ObjectTemplate {
+            scene_id: 0,
+            asset_id: 0,
+            server_only: false,
+            object: "TeslaGate".to_owned(),
+            local_scale: [1.0; 3],
+            local_position: [0.0; 3],
+            local_rotation: [0.0, 0.0, 0.0, 1.0],
+            net_id_waypoint: false,
+            colliders: Vec::new(),
+            behaviours: vec![behaviour],
+        };
+        let mut server = sl_net::MirrorServer::new(ServerConfig::default());
+        let mut world = World::new();
+        let id = world.spawn(
+            &mut server,
+            crate::objects::instantiate(&template),
+            None,
+            0.0,
+        );
+        let mut gates = TeslaGates::default();
+        gates
+            .add_from_template(id, &template, [0.0; 3])
+            .expect("valid synthetic gate");
+
+        for _ in 0..600 {
+            gates.sync_inactive_time(id, &schema, &mut world);
+        }
+        assert_eq!(
+            gates.sync_calls(),
+            1,
+            "an unchanged gate must not be resynchronized on later ticks"
+        );
+        gates.overload_2176(id, 5.0, &schema, &mut world);
+        assert_eq!(
+            gates.sync_calls(),
+            2,
+            "a real InactiveTime change must still be published"
         );
     }
 }
