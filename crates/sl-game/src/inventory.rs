@@ -834,11 +834,36 @@ impl ItemData {
 
 #[derive(Debug, Default, Clone)]
 struct PlayerInventory {
-    /// (serial, item type), in the order they were added.
+    /// (serial, item type), in `UserInventory.Items` dictionary slot order.
     items: Vec<(u16, i32)>,
+    /// Free dictionary slots, in the LIFO order of .NET `Dictionary`'s free list.
+    free_slots: Vec<usize>,
     ammo: Vec<(i32, u16)>,
     current: u16,
     owner_context: OwnerContext,
+}
+
+impl PlayerInventory {
+    /// `UserInventory.Items[serial] = item`: a removed slot is reused before a new one is
+    /// appended, exactly as .NET `Dictionary` does. This matters for the RA dummy catalogue,
+    /// which enumerates the dictionary to build the item groups in order.
+    fn insert_item(&mut self, serial: u16, item_type: i32) {
+        if let Some(slot) = self.free_slots.pop() {
+            self.items.insert(slot, (serial, item_type));
+        } else {
+            self.items.push((serial, item_type));
+        }
+    }
+
+    /// `UserInventory.Items.Remove(serial)`: keep the freed slot for the next insertion.
+    fn remove_item(&mut self, serial: u16) -> bool {
+        let Some(slot) = self.items.iter().position(|(s, _)| *s == serial) else {
+            return false;
+        };
+        self.items.remove(slot);
+        self.free_slots.push(slot);
+        true
+    }
 }
 
 impl AmmoBank for PlayerInventory {
@@ -1353,7 +1378,7 @@ impl Inventories {
             self.set_current(conn, 0, -1, players, world);
         }
         if let Some(p) = self.players.get_mut(&conn) {
-            p.items.retain(|(s, _)| *s != serial);
+            p.remove_item(serial);
         }
         self.send(conn, players, world, server, now);
     }
@@ -2475,7 +2500,7 @@ impl Inventories {
         self.ensure_simple(serial, item_type);
         let preference = self.preference(conn, item_type);
         let inv = self.players.get_mut(&conn)?;
-        inv.items.push((serial, item_type));
+        inv.insert_item(serial, item_type);
         if self.firearms.is_firearm(item_type) {
             let effects = self
                 .firearms
@@ -3031,6 +3056,7 @@ impl Inventories {
         } else {
             PlayerInventory::default()
         };
+        let old_item_count = old.items.len();
         for (s, t) in old.items {
             if s == old.current {
                 let effects = self.holster_effects(conn, s, t);
@@ -3038,9 +3064,13 @@ impl Inventories {
             }
             self.destroy_item_state(s);
         }
-        // Ammo first: starting firearms load their magazine from it.
+        // Ammo first: starting firearms load their magazine from it. `ServerRemoveItem` leaves
+        // the freed dictionary slots behind, so the new loadout reuses them before appending.
         let mut replacement = if reset_inventory {
-            PlayerInventory::default()
+            let mut cleared = PlayerInventory::default();
+            cleared.free_slots = old.free_slots.clone();
+            cleared.free_slots.extend(0..old_item_count);
+            cleared
         } else {
             self.players.remove(&conn).unwrap_or_default()
         };
@@ -3113,7 +3143,7 @@ impl Inventories {
             self.set_current(conn, 0, -1, players, world);
         }
         if let Some(p) = self.players.get_mut(&conn) {
-            p.items.retain(|(s, _)| *s != serial);
+            p.remove_item(serial);
         }
         self.dirty_capacity.insert(conn);
         true
@@ -3140,6 +3170,9 @@ impl Inventories {
             self.set_current(conn, 0, -1, players, world);
         }
         if let Some(p) = self.players.get_mut(&conn) {
+            // `ServerRemoveItem` frees each slot in item order; the next insert reuses the
+            // highest one first, as in the game's `Dictionary`.
+            p.free_slots.extend(0..p.items.len());
             p.items.clear();
             p.ammo.clear();
         }

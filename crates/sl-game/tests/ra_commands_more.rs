@@ -3364,20 +3364,27 @@ fn tutorial_qa01_ra_force_on_spectator_survives_chaos_wave() {
     qa_force_tutorial(&mut f, 2, 1.0);
     qa_spawn_wave(&mut f, "chaos", 1.1);
     assert_eq!(f.session.role(2).unwrap().role, role::TUTORIAL);
-    assert!(qa_trace_contains(&f, "source=remote_admin reason=forcerole"));
+    assert!(qa_trace_contains(
+        &f,
+        "source=remote_admin reason=forcerole"
+    ));
     // The forced Tutorial is alive, so no wave assignment was recorded for it.
-    assert!(!f
-        .session
-        .role_trace_lines("")
-        .iter()
-        .any(|line| line.contains("source=wave") && line.contains("new_role=Tutorial")));
+    assert!(
+        !f.session
+            .role_trace_lines("")
+            .iter()
+            .any(|line| line.contains("source=wave") && line.contains("new_role=Tutorial"))
+    );
 }
 
 #[test]
 fn tutorial_qa02_ra_targets_player_id_not_connection_id() {
     let Some(mut f) = fixture() else { return };
     let player_id = f.players.get(2).unwrap().player_id;
-    assert_ne!(player_id, 2, "the host occupies player id 1 in this fixture");
+    assert_ne!(
+        player_id, 2,
+        "the host occupies player id 1 in this fixture"
+    );
     qa_force_tutorial(&mut f, 2, 1.0);
     assert_eq!(f.session.role(1).unwrap().role, role::FACILITY_GUARD);
     assert_eq!(f.session.role(2).unwrap().role, role::TUTORIAL);
@@ -3415,16 +3422,15 @@ fn tutorial_qa05_death_to_spectator_then_chaos_wave() {
         sl_game::damage::KILL,
         sl_game::damage::translation::UNKNOWN,
     );
-    assert!(f.session.kill(
-        2,
-        &kill,
-        &f.players,
-        &mut f.world,
-        &mut f.server,
-        1.1
-    ));
+    assert!(
+        f.session
+            .kill(2, &kill, &f.players, &mut f.world, &mut f.server, 1.1)
+    );
     assert_eq!(f.session.role(2).unwrap().role, role::SPECTATOR);
-    assert!(qa_trace_contains(&f, "Tutorial->Spectator source=damage reason=death"));
+    assert!(qa_trace_contains(
+        &f,
+        "Tutorial->Spectator source=damage reason=death"
+    ));
     assert!(qa_trace_contains(&f, "respawn_queue=true"));
     qa_spawn_wave(&mut f, "chaos", 1.2);
     assert!(sl_game::roles::is_chaos(f.session.role(2).unwrap().role));
@@ -3511,5 +3517,225 @@ fn tutorial_qa10_two_consecutive_waves_never_take_the_tutorial() {
     assert!(
         wave_events.iter().all(|line| !line.contains(&target_id)),
         "{wave_events:?}"
+    );
+}
+
+// Second-pass QA: the exact `$9` wire payload and the client-side order of RA dummy buttons.
+// `RaDummyActions.ClientReceive` splits on commas; `DummyData.Receive` starts a group on `___`
+// and adds later words to it; `GetData` deduplicates groups and actions by first occurrence;
+// `DummyMenu.UpdateButtons` copies those lists verbatim into the visible buttons.
+#[derive(Debug, PartialEq, Eq)]
+struct ClientGroup {
+    name: String,
+    actions: Vec<String>,
+}
+
+fn client_receive_dummy_actions(payload: &str) -> Vec<(u32, Vec<ClientGroup>)> {
+    // `RaDummyActions.ReceiveData` cuts everything before the first `***`.
+    let at = payload
+        .find("***")
+        .expect("the payload contains a dummy id");
+    let words: Vec<&str> = payload[at..].split(',').collect();
+    let mut dummies: Vec<(u32, Vec<ClientGroup>)> = Vec::new();
+    for word in &words {
+        if word.is_empty() {
+            continue;
+        }
+        if let Some(net_id) = word.strip_prefix("***") {
+            dummies.push((net_id.parse::<u32>().unwrap(), Vec::new()));
+            continue;
+        }
+        let groups = &mut dummies.last_mut().expect("dummy id precedes words").1;
+        if let Some(name) = word.strip_prefix("___") {
+            groups.push(ClientGroup {
+                name: name.to_owned(),
+                actions: Vec::new(),
+            });
+        } else {
+            let group = if groups.is_empty() {
+                groups.push(ClientGroup {
+                    name: "Miscellaneous".to_owned(),
+                    actions: Vec::new(),
+                });
+                &mut groups[0]
+            } else {
+                groups.last_mut().unwrap()
+            };
+            group.actions.push((*word).to_owned());
+        }
+    }
+    dummies
+}
+
+fn client_dummy_buttons(dummies: &[(u32, Vec<ClientGroup>)]) -> (Vec<String>, Vec<String>) {
+    let mut groups = Vec::new();
+    let mut actions = Vec::new();
+    for (_, data) in dummies {
+        for group in data {
+            if !groups.contains(&group.name) {
+                groups.push(group.name.clone());
+            }
+            if group.name == groups.first().map(String::as_str).unwrap_or_default() {
+                for action in &group.actions {
+                    if !actions.contains(action) {
+                        actions.push(action.clone());
+                    }
+                }
+            }
+        }
+    }
+    (groups, actions)
+}
+
+#[test]
+fn dummy_panel_wire_format_and_client_button_order() {
+    let Some(mut f) = fixture() else { return };
+    if !install_inventory_data(&mut f) {
+        return;
+    }
+    f.run(&Sender::Console, "dummy spawn WireBot", 1.0).unwrap();
+    let dummy = f.players.dummies()[0];
+    let net_id = f.players.get(dummy).unwrap().net_id;
+    f.set_role(dummy, role::CLASS_D);
+    let panel = f
+        .panel_request(admin::comms::id::DUMMY_ACTIONS, "")
+        .unwrap();
+    let expected = format!(
+        "$9 $9 ***{net_id},___MouseLook,CurrentHorizontal-1,CurrentHorizontal+1,CurrentVertical-1,CurrentVertical+1,CurrentHorizontal-10,CurrentHorizontal+10,CurrentVertical-10,CurrentVertical+10,CurrentHorizontal-45,CurrentHorizontal+45,CurrentVertical-45,CurrentVertical+45,CurrentHorizontal-180,CurrentHorizontal+180,CurrentVertical-180,CurrentVertical+180,___Motor,Walk left 0.05m,Walk right 0.05m,Walk forward 0.05m,Walk back 0.05m,Walk left 0.2m,Walk right 0.2m,Walk forward 0.2m,Walk back 0.2m,Walk left 0.5m,Walk right 0.5m,Walk forward 0.5m,Walk back 0.5m,Walk left 1.5m,Walk right 1.5m,Walk forward 1.5m,Walk back 1.5m,___FpcJumpController,Jump,"
+    );
+    assert_eq!(panel, expected);
+
+    // `RemoteAdminResponse.Serialize`: flags, big-endian u32 length, then UTF-8 text.
+    let wire = sl_game::admin::text::serialize_response(&panel, true, false, "");
+    assert_eq!(wire[0], 1);
+    let len = u32::from_be_bytes([wire[1], wire[2], wire[3], wire[4]]) as usize;
+    assert_eq!(len, panel.len());
+    assert_eq!(&wire[5..5 + len], panel.as_bytes());
+
+    let parsed = client_receive_dummy_actions(&panel);
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].0, net_id);
+    let (groups, actions) = client_dummy_buttons(&parsed);
+    // The client never sorts: button order is the wire order.
+    assert_eq!(
+        groups,
+        ["MouseLook", "Motor", "FpcJumpController"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        actions.first().map(String::as_str),
+        Some("CurrentHorizontal-1")
+    );
+    assert_eq!(
+        actions.last().map(String::as_str),
+        Some("CurrentVertical+180")
+    );
+}
+
+#[test]
+fn dummy_item_group_order_follows_dictionary_slot_reuse_after_drop_and_give() {
+    use sl_game::inventory::item;
+
+    let Some(mut f) = fixture() else { return };
+    if !install_inventory_data(&mut f) {
+        return;
+    }
+    f.run(&Sender::Console, "dummy spawn SlotBot", 1.0).unwrap();
+    let dummy = f.players.dummies()[0];
+    let player_id = f.players.get(dummy).unwrap().player_id;
+    f.set_role(dummy, role::SCIENTIST);
+    for kind in [item::COIN, item::MEDKIT] {
+        assert!(
+            !f.run(&Sender::Console, &format!("give {player_id} {kind}"), 1.0)
+                .unwrap()
+                .contains("Failed")
+        );
+    }
+    f.session.update_dummy_keys(&f.players, 1.01);
+    let panel = f
+        .panel_request(admin::comms::id::DUMMY_ACTIONS, "")
+        .unwrap();
+    let items_before = f.session.inventory_items(dummy);
+    let coin_serial = items_before
+        .iter()
+        .find(|(_, kind)| *kind == item::COIN)
+        .expect("the coin was given")
+        .0;
+    let first_medkit_serial = items_before
+        .iter()
+        .find(|(_, kind)| *kind == item::MEDKIT)
+        .expect("the medkit was given")
+        .0;
+    let last_medkit_serial = items_before
+        .iter()
+        .rev()
+        .find(|(_, kind)| *kind == item::MEDKIT)
+        .expect("the medkit was given")
+        .0;
+    let coin_name = f
+        .schema
+        .enum_name("ItemType", i64::from(item::COIN))
+        .unwrap()
+        .to_owned();
+    let medkit_name = f
+        .schema
+        .enum_name("ItemType", i64::from(item::MEDKIT))
+        .unwrap()
+        .to_owned();
+    let group_of = |name: &str, serial: u16| format!("___{name} (#{serial}),");
+    let first_coin = panel.find(&group_of(&coin_name, coin_serial)).unwrap();
+    let first_medkit = panel
+        .find(&group_of(&medkit_name, first_medkit_serial))
+        .unwrap();
+    assert!(first_medkit < first_coin);
+
+    // `ServerRemoveItem` frees the coin's dictionary slot. The next `give` reuses that slot,
+    // so the new medkit group moves ahead of the original medkit instead of being appended.
+    assert!(
+        f.run(
+            &Sender::Console,
+            &format!("removeitem {player_id} {}", item::COIN),
+            1.1,
+        )
+        .unwrap()
+        .contains("affected 1 player")
+    );
+    assert!(
+        f.session
+            .inventory_items(dummy)
+            .iter()
+            .all(|(_, kind)| *kind != item::COIN)
+    );
+    assert!(
+        !f.run(
+            &Sender::Console,
+            &format!("give {player_id} {}", item::MEDKIT),
+            1.2,
+        )
+        .unwrap()
+        .contains("Failed")
+    );
+    f.session.update_dummy_keys(&f.players, 1.21);
+    let panel = f
+        .panel_request(admin::comms::id::DUMMY_ACTIONS, "")
+        .unwrap();
+    let new_medkit = f
+        .session
+        .inventory_items(dummy)
+        .iter()
+        .find(|(serial, kind)| {
+            *kind == item::MEDKIT && *serial != first_medkit_serial && *serial != last_medkit_serial
+        })
+        .expect("a second medkit was given")
+        .0;
+    let new_position = panel.find(&group_of(&medkit_name, new_medkit)).unwrap();
+    let last_position = panel
+        .find(&group_of(&medkit_name, last_medkit_serial))
+        .unwrap();
+    assert!(
+        new_position < last_position,
+        "the new medkit reuses the coin's slot: {panel}"
     );
 }

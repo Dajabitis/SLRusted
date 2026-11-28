@@ -866,7 +866,14 @@ fn force_role(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         if any_not_overwatch && current == role::OVERWATCH {
             continue;
         }
-        set_role_with_flags(ctx, target, r, use_spawnpoint, assign_inventory, "forcerole");
+        set_role_with_flags(
+            ctx,
+            target,
+            r,
+            use_spawnpoint,
+            assign_inventory,
+            "forcerole",
+        );
         let text = format!(
             "{} changed role of player {} to {}.",
             ctx.log_name(sender),

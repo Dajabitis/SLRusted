@@ -59,11 +59,7 @@ pub struct Event {
 impl Event {
     /// One line of the `role_trace` console output.
     pub fn format(&self) -> String {
-        let wave = self
-            .wave
-            .map(|w| w.as_str())
-            .unwrap_or("none")
-            .to_owned();
+        let wave = self.wave.map(|w| w.as_str()).unwrap_or("none").to_owned();
         format!(
             "{:>9.3} {} {}->{} source={} reason={} wave={} phase={} respawn_queue={}",
             self.at,
@@ -73,7 +69,11 @@ impl Event {
             self.source,
             self.reason,
             wave,
-            if self.round_started { "started" } else { "lobby" },
+            if self.round_started {
+                "started"
+            } else {
+                "lobby"
+            },
             self.respawn_queue,
         )
     }
@@ -88,8 +88,12 @@ impl Event {
         [self.source, self.reason]
             .iter()
             .any(|v| v.to_ascii_lowercase().contains(&needle))
-            || role_name(self.old_role).to_ascii_lowercase().contains(&needle)
-            || role_name(self.new_role).to_ascii_lowercase().contains(&needle)
+            || role_name(self.old_role)
+                .to_ascii_lowercase()
+                .contains(&needle)
+            || role_name(self.new_role)
+                .to_ascii_lowercase()
+                .contains(&needle)
     }
 }
 

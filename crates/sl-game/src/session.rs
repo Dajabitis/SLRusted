@@ -4954,18 +4954,7 @@ impl Session {
         reason: &'static str,
     ) {
         self.change_role_inner(
-            conn,
-            r,
-            players,
-            world,
-            server,
-            now,
-            rng,
-            false,
-            true,
-            true,
-            source,
-            reason,
+            conn, r, players, world, server, now, rng, false, true, true, source, reason,
         );
     }
 
