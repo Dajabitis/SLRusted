@@ -370,9 +370,11 @@ damages doors and applies impulses to exposed rigid bodies in the extracted dete
 Older collider exports keep the legacy grenade flight path. SCP-018 plays the pre-activation
 bounce RPC and switches the client to its `Scp018Physics` module with the 14.2.9 prediction
 RPC format; after activation the server follows the same queued bounce points as the game
-instead of continuing the ordinary pickup integration. The exact predicted trajectory and
-pickup/throw behavior in the graphical client still need acceptance testing; see the
-[network QA report](docs/qa-network-round1.md).
+instead of continuing the ordinary pickup integration. Only real sphere-cast hits (or leaving the
+waypoint range) become predicted points, so 0.1 s free-flight steps are not replayed as audible
+bounces. The exact predicted trajectory, bounce audio and pickup/throw behavior in the graphical
+client still need acceptance testing; see the [network QA report](docs/qa-network-round1.md) and
+the [round 2 audio report](docs/qa-network-round2.md).
 Supported firearms keep one state by serial on the ground and in inventories: attachment code,
 magazine, chambered rounds and action flags. Pickup does not refill or recreate the weapon;
 late joiners receive the same state for ground and owned firearms. Map firearms start with a
@@ -498,7 +500,8 @@ lockers, exact Pocket Dimension exit triggers and item return, and the remaining
 effect removal, friendly-fire and audio rules. Pickup physics and workstations are implemented,
 but still need broader official-client verification. The small-radius `sl_physics::sphere_cast`
 still differs from Unity (raycast fallback, no `_lastSafeOrigin` recovery), so exact SCP-018
-bounce geometry remains an open item. The SCP-079 reward for stopping a Micro HID is implemented
+bounce geometry remains an open item; the round 2 sound fix did not change that solver
+([report](docs/qa-network-round2.md)). The SCP-079 reward for stopping a Micro HID is implemented
 on both the wind-down and death paths.
 See [item implementation status](docs/items.md) for the working and unfinished item mechanics.
 
