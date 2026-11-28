@@ -165,6 +165,9 @@ pub struct Dynamics {
     /// Map collider handle → its index in `PhysicsWorld::instances`, so animated door panels
     /// slide the rigid-body collider with the query-world one.
     collider_instance: HashMap<r::ColliderHandle, usize>,
+    /// The same mapping for chamber-body colliders, whose indices are in `PhysicsWorld::dynamic`
+    /// and whose Rapier poses are local to the chamber body.
+    body_collider_instance: HashMap<r::ColliderHandle, usize>,
     /// The map colliders that belong to an animated panel group, so diagnostics can tell them
     /// apart from the group's static furniture.
     panel_colliders: HashSet<r::ColliderHandle>,
@@ -213,6 +216,7 @@ impl Clone for Dynamics {
             items: self.items.clone(),
             groups: self.groups.clone(),
             collider_instance: self.collider_instance.clone(),
+            body_collider_instance: self.body_collider_instance.clone(),
             panel_colliders: self.panel_colliders.clone(),
             chambers: self.chambers.clone(),
             contacts: self.contacts,
@@ -259,6 +263,7 @@ impl Dynamics {
             items: HashMap::new(),
             groups: HashMap::new(),
             collider_instance: HashMap::new(),
+            body_collider_instance: HashMap::new(),
             panel_colliders: HashSet::new(),
             chambers: HashMap::new(),
             contacts: contacts::Contacts {
@@ -358,34 +363,40 @@ impl Dynamics {
 
     pub(super) fn insert_chamber(&mut self, body: &Body, layers: &Layers, meshes: &[TriangleMesh]) {
         let waypoint = self.chambers.remove(&body.id).map(|old| {
+            for handle in self.world.bodies[old.body].colliders().to_vec() {
+                self.body_collider_instance.remove(&handle);
+            }
             self.world.remove_body(old.body);
             old.waypoint
         });
         let at = pose(body.pose.0, body.pose.1);
-        let handle = self
+        let body_handle = self
             .world
             .insert_body(r::RigidBodyBuilder::kinematic_position_based().pose(at));
         self.chambers.insert(
             body.id,
             Chamber {
-                body: handle,
+                body: body_handle,
                 previous: at,
                 target: at,
                 waypoint: waypoint.flatten(),
             },
         );
-        for inst in body
-            .local
-            .iter()
-            .filter_map(|p| make_instance(meshes, &scaled_placement(body.scale, p)))
-        {
+        for (k, p) in body.local.iter().enumerate() {
+            let Some(inst) = make_instance(meshes, &scaled_placement(body.scale, p)) else {
+                continue;
+            };
             if !self.needs_map_collider(&inst) {
                 continue;
             }
-            if let Some(collider) = self.shapes.collider(&inst, layers, meshes, false, false) {
-                let collider = self.world.insert_collider(collider, Some(handle));
+            if let Some(builder) = self.shapes.collider(&inst, layers, meshes, false, false) {
+                let collider = self.world.insert_collider(builder, Some(body_handle));
+                self.body_collider_instance.insert(collider, body.first + k);
                 if inst.group != 0 {
                     self.groups.entry(inst.group).or_default().push(collider);
+                    if !inst.panel_motions.is_empty() || inst.panel_center != [0.0; 3] {
+                        self.panel_colliders.insert(collider);
+                    }
                 }
             } else {
                 self.skipped_shapes += 1;
@@ -429,6 +440,9 @@ impl Dynamics {
                     .get(*h)
                     .is_some_and(|c| c.parent() != Some(old.body))
             });
+        }
+        for handle in self.world.bodies[old.body].colliders().to_vec() {
+            self.body_collider_instance.remove(&handle);
         }
         self.world.remove_body(old.body);
         self.dirty = true;
@@ -636,12 +650,26 @@ impl Dynamics {
     /// the flap where it is now. Only the moving group's few colliders are re-posed; the static
     /// map and the broad-phase hierarchy are untouched.
     pub(super) fn set_group_panel_poses(&mut self, group: u32, moved: &[(usize, Vec3, [f32; 4])]) {
+        self.set_panel_poses(group, moved, false);
+    }
+
+    /// Like `set_group_panel_poses`, for leaves attached to a chamber's rigid body: their poses
+    /// are local to that body, so the chamber's own motion still carries them.
+    pub(super) fn set_body_panel_poses(&mut self, group: u32, moved: &[(usize, Vec3, [f32; 4])]) {
+        self.set_panel_poses(group, moved, true);
+    }
+
+    fn set_panel_poses(&mut self, group: u32, moved: &[(usize, Vec3, [f32; 4])], body: bool) {
         let Some(handles) = self.groups.get(&group) else {
             return;
         };
         let mut any = false;
         for &handle in handles {
-            let Some(&index) = self.collider_instance.get(&handle) else {
+            let Some(&index) = (if body {
+                self.body_collider_instance.get(&handle)
+            } else {
+                self.collider_instance.get(&handle)
+            }) else {
                 continue;
             };
             let Some(&(_, translation, rotation)) = moved.iter().find(|(i, ..)| *i == index) else {

@@ -1886,6 +1886,10 @@ fn build_round(
     // Explosion door damage measures the distance to the door object; doors never move.
     session.set_door_targets(doors.damageable_components());
     session.register_fog_doors(&doors);
+    // Door panels are grouped by net id; the inner leaves of the custom elevator chambers use
+    // their chamber's net id as the group, so they ride the chamber body and animate with it.
+    let mut collision_panels = doors.panel_motions();
+    collision_panels.extend(session.elevators().chamber_panel_motions());
     let collisions = load_collisions(
         config.world.data.join("world/colliders.json"),
         facility,
@@ -1893,7 +1897,7 @@ fn build_round(
         duplicate_owners,
         structure_colliders,
         session.elevators().chamber_prefabs(),
-        doors.panel_motions(),
+        collision_panels,
         locker_panel_list,
     );
     Ok(RoundScene {

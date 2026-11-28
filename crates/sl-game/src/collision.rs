@@ -39,6 +39,26 @@ pub fn wall_panel_group(net_id: u32, forward: bool) -> u32 {
     net_id * 4 + if forward { 1 } else { 2 }
 }
 
+/// The animated motion of the collider at `path`, when a panel's hierarchy path is its ancestor.
+/// The longest matching path wins for nested transforms (a leaf inside an animated frame).
+fn panel_motion_for(panels: Option<&Vec<DoorPanelMotion>>, path: &str) -> (Vec<PanelMotion>, Vec3) {
+    let Some(panels) = panels else {
+        return (Vec::new(), [0.0; 3]);
+    };
+    let mut best: Option<(&str, Vec3, Vec3)> = None;
+    for (panel, delta, base) in panels {
+        if (path == panel || path.starts_with(&format!("{panel}/")))
+            && best.is_none_or(|(p, _, _)| panel.len() > p.len())
+        {
+            best = Some((panel, *delta, *base));
+        }
+    }
+    match best {
+        Some((_, delta, base)) => (vec![PanelMotion::sliding(delta, base)], [0.0; 3]),
+        None => (Vec::new(), [0.0; 3]),
+    }
+}
+
 /// What the collision world holds besides the rooms and connectors.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Extras<'a> {
@@ -196,26 +216,11 @@ pub fn build_collisions(
             // for windows, the Default layer for `BlastDoor`s, which is not a
             // `DoorVariant`).
             let group = group_of(c);
-            let Some(panels) = extras.door_panels.and_then(|m| m.get(&group)) else {
-                return (Vec::new(), [0.0; 3]);
-            };
-            let mut best: Option<(&str, Vec3, Vec3)> = None;
-            for (path, delta, base) in panels {
-                if (c.path == *path || c.path.starts_with(&format!("{path}/")))
-                    && best.is_none_or(|(p, _, _)| path.len() > p.len())
-                {
-                    best = Some((path, *delta, *base));
-                }
+            let motion = panel_motion_for(extras.door_panels.and_then(|m| m.get(&group)), &c.path);
+            if !motion.0.is_empty() && !panel_groups.contains(&group) {
+                panel_groups.push(group);
             }
-            match best {
-                Some((_, delta, base)) => {
-                    if !panel_groups.contains(&group) {
-                        panel_groups.push(group);
-                    }
-                    (vec![PanelMotion::sliding(delta, base)], [0.0; 3])
-                }
-                None => (Vec::new(), [0.0; 3]),
-            }
+            motion
         };
         let found =
             builder.add_prefab_with_panels(&key, position, rotation, owner, group_of, panel_of)?;
@@ -257,20 +262,40 @@ pub fn build_collisions(
         )?;
     }
     drop(place);
-    // A chamber's own door panels are left out (only floor doors open and close) and so are
-    // its triggers.
+    // A chamber's triggers stay out of the collision body. Its own inner door leaves do move:
+    // the custom Nuke/Cargo chambers animate them on layer Default inside the prefab, so they
+    // would otherwise block passage at every state of the ride. The gate chambers' leaves are
+    // on the Door layer and are handled with the floor doors instead.
+    let mut chamber_panel_ids = Vec::new();
     for (net_id, prefab) in extras.chambers {
         let key = format!("elevator:{prefab}");
-        let found = builder.add_body(*net_id, &key, ELEVATOR_OWNER, |c| {
-            !c.trigger && Some(c.layer) != door_layer
-        })?;
+        let panels = extras.door_panels.and_then(|m| m.get(net_id));
+        let found = builder.add_body_with_panels(
+            *net_id,
+            &key,
+            ELEVATOR_OWNER,
+            |c| !c.trigger && Some(c.layer) != door_layer,
+            |c| {
+                if panel_motion_for(panels, &c.path).0.is_empty() {
+                    0
+                } else {
+                    *net_id
+                }
+            },
+            |c| panel_motion_for(panels, &c.path),
+        )?;
         if !found {
             missing.push(key);
+        } else if panels.is_some() {
+            chamber_panel_ids.push(*net_id);
         }
     }
     let mut physics = builder.build_with_dynamics()?;
     for group in panel_groups {
         physics.register_group_panels(group);
+    }
+    for id in chamber_panel_ids {
+        physics.register_body_panels(id);
     }
     // Wallable connector wall panels are inactive in the prefab; start their groups disabled.
     // `detect_connector_walls` enables the ones `ServerDetectWalls` activates.
