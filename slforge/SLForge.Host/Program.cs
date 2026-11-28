@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Runtime.Loader;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Security.Cryptography;
 using SLForge.SDK;
 
 // stdout is reserved for protocol responses. Plugin Console.WriteLine goes to stderr.
@@ -34,6 +35,7 @@ while ((line = Console.ReadLine()) is not null)
             "playerJoined" => manager.PlayerEvent(root, "joined"),
             "playerLeaving" => manager.PlayerEvent(root, "leaving"),
             "beforeDamage" => manager.BeforeDamage(root),
+            "serviceExchange" => manager.ServiceExchange(root),
             "shutdown" => manager.Shutdown(ref shutdown),
             _ => new { ok = false, error = "unknown command" }
         };
@@ -54,11 +56,15 @@ while ((line = Console.ReadLine()) is not null)
     if (shutdown) break;
 }
 
-sealed record Manifest(string Id, string EntryAssembly, string EntryType, int ApiVersion);
+sealed record Manifest(string Id, string EntryAssembly, string EntryType, int ApiVersion,
+    string[]? Dependencies, string[]? SharedAssemblies);
 
 sealed class PluginManager : IDisposable
 {
     readonly Dictionary<string, LoadedPlugin> plugins = new(StringComparer.Ordinal);
+    readonly ServiceRuntime services = new();
+    readonly Dictionary<string, (Assembly Assembly, string Hash)> sharedAssemblies = new(StringComparer.OrdinalIgnoreCase);
+    ulong nextGeneration;
     public string[] Ids => plugins.Keys.Order(StringComparer.Ordinal).ToArray();
 
     public object Load(string directory)
@@ -70,24 +76,34 @@ sealed class PluginManager : IDisposable
             throw new InvalidDataException("Manifest requires id, entryAssembly and entryType");
         if (manifest.ApiVersion != 1) throw new InvalidDataException("Unsupported SDK API version");
         if (plugins.ContainsKey(manifest.Id)) throw new InvalidOperationException("Duplicate plugin ID");
+        var dependencies = manifest.Dependencies ?? Array.Empty<string>();
+        foreach (var dependency in dependencies)
+            if (!plugins.ContainsKey(dependency)) throw new InvalidDataException($"Missing plugin dependency: {dependency}");
         if (Path.GetFileName(manifest.EntryAssembly) != manifest.EntryAssembly)
             throw new InvalidDataException("Entry assembly must be a file name");
         var assemblyPath = Path.Combine(dir, manifest.EntryAssembly);
-        var context = new PluginContext(assemblyPath);
+        var shared = LoadShared(dir, manifest.SharedAssemblies ?? Array.Empty<string>());
+        var context = new PluginContext(assemblyPath, shared);
         Plugin? instance = null;
+        ServiceRuntime.Context? moduleContext = null;
         try
         {
             var assembly = context.LoadFromAssemblyPath(assemblyPath);
             var type = assembly.GetType(manifest.EntryType, throwOnError: true)!;
             if (Activator.CreateInstance(type) is not Plugin plugin) throw new InvalidDataException("Entry type is not an SDK plugin");
             instance = plugin;
-            plugin.OnEnabled();
-            plugins.Add(manifest.Id, new LoadedPlugin(context, plugin, dir));
+            moduleContext = services.Create(manifest.Id, checked(++nextGeneration), plugin is SLForgeModule);
+            plugin.Context = moduleContext;
+            moduleContext.Registering = plugin is SLForgeModule;
+            try { plugin.OnEnabled(); }
+            finally { moduleContext.Registering = false; }
+            plugins.Add(manifest.Id, new LoadedPlugin(context, plugin, dir, moduleContext, dependencies));
             return new { ok = true, id = manifest.Id };
         }
         catch
         {
             if (instance is not null) { try { instance.OnDisabled(); } catch (Exception ex) { Console.Error.WriteLine(ex); } }
+            if (moduleContext is not null) services.Remove(moduleContext);
             context.Unload();
             throw;
         }
@@ -95,9 +111,11 @@ sealed class PluginManager : IDisposable
 
     public object Unload(string id)
     {
+        var dependent = plugins.FirstOrDefault(p => p.Key != id && p.Value.Dependencies.Contains(id, StringComparer.Ordinal)).Key;
+        if (dependent is not null) throw new InvalidOperationException($"Plugin {dependent} depends on {id}");
         if (!plugins.Remove(id, out var plugin)) throw new KeyNotFoundException("Plugin is not loaded");
         try { plugin.Instance.OnDisabled(); }
-        finally { plugin.Context.Unload(); }
+        finally { services.Remove(plugin.Services); plugin.Context.Unload(); }
         return new { ok = true, id };
     }
 
@@ -114,6 +132,37 @@ sealed class PluginManager : IDisposable
         Dispose();
         shutdown = true;
         return new { ok = true };
+    }
+
+    public object ServiceExchange(JsonElement root)
+    {
+        services.Complete(root.GetProperty("results"));
+        services.Publish(root.GetProperty("events"));
+        return new { ok = true, calls = services.DrainCalls() };
+    }
+
+    Dictionary<string, Assembly> LoadShared(string directory, string[] files)
+    {
+        var result = new Dictionary<string, Assembly>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in files)
+        {
+            if (Path.GetFileName(file) != file || !file.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Shared assemblies must be DLL file names");
+            var path = Path.GetFullPath(Path.Combine(directory, file));
+            var name = AssemblyName.GetAssemblyName(path);
+            if (name.Name is null || name.Name == typeof(Plugin).Assembly.GetName().Name)
+                throw new InvalidDataException("Invalid shared assembly identity");
+            var hash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
+            if (!sharedAssemblies.TryGetValue(name.Name, out var shared))
+            {
+                shared = (AssemblyLoadContext.Default.LoadFromAssemblyPath(path), hash);
+                sharedAssemblies.Add(name.Name, shared);
+            }
+            if (shared.Hash != hash || !StringComparer.OrdinalIgnoreCase.Equals(shared.Assembly.GetName().FullName, name.FullName))
+                throw new InvalidDataException($"Conflicting shared assembly: {name.FullName}");
+            result.Add(name.Name, shared.Assembly);
+        }
+        return result;
     }
 
     public object PlayerEvent(JsonElement root, string kind)
@@ -156,25 +205,38 @@ sealed class PluginManager : IDisposable
 
     public void Dispose()
     {
-        foreach (var id in Ids)
+        // Reverse dependency order: never disable a provider while a consumer is still active.
+        while (plugins.Count > 0)
+        {
+            var id = Ids.FirstOrDefault(candidate => !plugins.Any(p => p.Key != candidate && p.Value.Dependencies.Contains(candidate, StringComparer.Ordinal)));
+            if (id is null) { Console.Error.WriteLine("Cyclic plugin dependencies prevent shutdown"); break; }
             try { Unload(id); } catch (Exception ex) { Console.Error.WriteLine(ex); }
+        }
     }
 }
 
-sealed record LoadedPlugin(PluginContext Context, Plugin Instance, string Directory);
+sealed record LoadedPlugin(PluginContext Context, Plugin Instance, string Directory, ServiceRuntime.Context Services, string[] Dependencies);
 
 sealed class PluginContext : AssemblyLoadContext
 {
     readonly AssemblyDependencyResolver resolver;
     readonly string directory;
-    public PluginContext(string assembly) : base(isCollectible: true)
+    readonly Dictionary<string, Assembly> shared;
+    public PluginContext(string assembly, Dictionary<string, Assembly> shared) : base(isCollectible: true)
     {
+        this.shared = shared;
         resolver = new AssemblyDependencyResolver(assembly);
         directory = Path.GetDirectoryName(assembly)!;
     }
     protected override Assembly? Load(AssemblyName name)
     {
         if (name.Name == typeof(Plugin).Assembly.GetName().Name) return typeof(Plugin).Assembly;
+        if (name.Name is not null && shared.TryGetValue(name.Name, out var contract))
+        {
+            if (!StringComparer.OrdinalIgnoreCase.Equals(name.FullName, contract.GetName().FullName))
+                throw new FileLoadException($"Shared contract identity mismatch: {name.FullName}");
+            return contract;
+        }
         var path = resolver.ResolveAssemblyToPath(name);
         if (path is null && name.Name is not null)
         {

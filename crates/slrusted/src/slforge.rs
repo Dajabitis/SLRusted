@@ -1,16 +1,26 @@
 //! Optional managed host lifecycle; all game state remains in Rust.
+use std::collections::VecDeque;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 use sl_config::SlForgeSettings;
 use sl_net::MirrorServer;
 use slforge_bridge::{Bridge, SharedBridge};
+use slforge_modules::{GameApp, register_builtin_modules};
+
+const SERVICE_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const MAX_CALLS: usize = 32;
 
 pub struct Runtime {
     bridge: SharedBridge,
     plugins: PathBuf,
+    app: GameApp,
+    pending_results: Vec<serde_json::Value>,
+    pending_events: VecDeque<slforge_modules::ServiceEvent>,
+    next_poll: Instant,
+    last_call_id: u64,
 }
 
 impl Runtime {
@@ -34,6 +44,12 @@ impl Runtime {
             }
             return None;
         }
+        let mut app = GameApp::default();
+        if let Err(error) = register_builtin_modules(&mut app) {
+            crate::log(format!(
+                "SLForge native module registration failed: {error}"
+            ));
+        }
         let entries = match std::fs::read_dir(&settings.plugins) {
             Ok(entries) => entries,
             Err(error) => {
@@ -41,6 +57,11 @@ impl Runtime {
                 return Some(Self {
                     bridge,
                     plugins: settings.plugins.clone(),
+                    app,
+                    pending_results: Vec::new(),
+                    pending_events: VecDeque::new(),
+                    next_poll: Instant::now(),
+                    last_call_id: 0,
                 });
             }
         };
@@ -72,7 +93,124 @@ impl Runtime {
         Some(Self {
             bridge,
             plugins: settings.plugins.clone(),
+            app,
+            pending_results: Vec::new(),
+            pending_events: VecDeque::new(),
+            next_poll: Instant::now(),
+            last_call_id: 0,
         })
+    }
+
+    /// Executes exported Rust service calls on the game thread at a safe point.
+    pub fn poll_services(&mut self) {
+        let now = Instant::now();
+        if now < self.next_poll {
+            return;
+        }
+        self.next_poll = now + SERVICE_POLL_INTERVAL;
+        let Ok(mut host) = self.bridge.try_lock() else {
+            return;
+        };
+        if !host.is_active() {
+            return;
+        }
+        let events: Vec<_> = self
+            .pending_events
+            .drain(..self.pending_events.len().min(16))
+            .collect();
+        let request = json!({"command":"serviceExchange", "results":std::mem::take(&mut self.pending_results), "events":events});
+        let response = match host.service_exchange(request) {
+            Ok(response) => response,
+            Err(error) => {
+                host.retire();
+                crate::log(format!("SLForge service bridge: {error}"));
+                return;
+            }
+        };
+        let Some(calls) = response.get("calls").and_then(serde_json::Value::as_array) else {
+            host.retire();
+            crate::log("SLForge service bridge: invalid call list");
+            return;
+        };
+        let mut last = self.last_call_id;
+        let valid = calls.len() <= MAX_CALLS
+            && calls.iter().all(|call| {
+                let Some(id) = call.get("callId").and_then(serde_json::Value::as_u64) else {
+                    return false;
+                };
+                if id <= last {
+                    return false;
+                }
+                last = id;
+                let text_ok = |field: &str, max: usize| {
+                    call.get(field)
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|s| !s.is_empty() && s.len() <= max)
+                };
+                text_ok("owner", 128)
+                    && text_ok("service", 128)
+                    && text_ok("method", 80)
+                    && call
+                        .get("generation")
+                        .and_then(serde_json::Value::as_u64)
+                        .is_some_and(|n| n > 0)
+                    && call
+                        .get("version")
+                        .and_then(serde_json::Value::as_u64)
+                        .is_some_and(|n| n > 0 && u32::try_from(n).is_ok())
+                    && call.get("arguments").is_some_and(|v| {
+                        v.is_object()
+                            && serde_json::to_vec(v).is_ok_and(|bytes| bytes.len() <= 1024)
+                    })
+            });
+        if !valid {
+            host.retire();
+            crate::log("SLForge service bridge: invalid call batch");
+            return;
+        }
+        self.last_call_id = last;
+        for call in calls {
+            // The entire batch was validated above.
+            let Some(id) = call.get("callId").and_then(serde_json::Value::as_u64) else {
+                continue;
+            };
+            let Some(service) = call.get("service").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let Some(method) = call.get("method").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let Some(version) = call
+                .get("version")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+            else {
+                continue;
+            };
+            let result = self
+                .app
+                .call(service, version, method, call["arguments"].clone());
+            self.pending_results.push(match result {
+                Ok(value) if serde_json::to_vec(&value).is_ok_and(|bytes| bytes.len() <= 1024) => json!({"callId":id, "ok":true, "value":value}),
+                Ok(_) => json!({"callId":id, "ok":false, "error":{"code":"response_too_large", "message":"service response exceeds limit"}}),
+                Err(error) if error.code.len() <= 128 && serde_json::to_vec(&error).is_ok_and(|bytes| bytes.len() <= 1024) => json!({"callId":id, "ok":false, "error":error}),
+                Err(_) => json!({"callId":id, "ok":false, "error":{"code":"service_error", "message":"service error exceeds limit"}}),
+            });
+        }
+        let mut dropped = self.app.take_dropped_events();
+        for event in self.app.drain_events() {
+            if self.pending_events.len() < 256 {
+                self.pending_events.push_back(event);
+            } else {
+                dropped += 1;
+            }
+        }
+        dropped += self.app.take_dropped_events();
+        if dropped != 0 {
+            crate::log(format!(
+                "SLForge dropped {dropped} invalid or excess service events"
+            ));
+        }
     }
 
     pub fn command(&self, command: &str) -> bool {

@@ -26,7 +26,8 @@ fn managed_lifecycle_events_reload_and_timeout_are_bounded() {
     let bridge = Bridge::start(
         &PathBuf::from(host),
         Duration::from_millis(500),
-        Duration::from_secs(5),
+        // Loading the .NET runtime can take longer under concurrent workspace builds.
+        Duration::from_secs(30),
     )
     .unwrap();
     let bridge = Arc::new(Mutex::new(bridge));

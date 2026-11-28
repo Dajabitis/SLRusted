@@ -2105,7 +2105,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         ..Default::default()
     };
     let mut driver = NetDriver::bind(bind, TransportConfig::default(), server_config)?;
-    let slforge = slforge::Runtime::start(&config.slforge, &mut driver.mirror);
+    let mut slforge = slforge::Runtime::start(&config.slforge, &mut driver.mirror);
     for id in schema.game_message_ids() {
         driver.mirror.register(id);
     }
@@ -3273,6 +3273,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
 
         metrics.record(Probe::Events, phase_start.elapsed());
+        if let Some(runtime) = &mut slforge {
+            runtime.poll_services();
+        }
         let phase_start = Instant::now();
         driver.poll_send(&mut SendFrame { world: &mut world })?;
         metrics.record(Probe::NetSend, phase_start.elapsed());

@@ -2,6 +2,7 @@ param(
     [string]$Binary = (Join-Path $PSScriptRoot '../../target/release/slrusted.exe'),
     [string]$Data = (Join-Path $PSScriptRoot '../../data'),
     [int]$StartupTimeoutSeconds = 120,
+    [int]$RunSeconds = 5,
     [string]$PluginHost,
     [string]$PluginDirectory,
     [string]$BotBinary,
@@ -78,7 +79,7 @@ try {
     $reloadSent = $false
     $unloadSent = $false
     $loadSent = $false
-    while ($uptime.Elapsed.TotalSeconds -lt 5) {
+    while ($uptime.Elapsed.TotalSeconds -lt $RunSeconds) {
         if ($process.HasExited) { throw "Server exited during smoke test: $($process.ExitCode)" }
         if ($ReloadPluginId -and -not $reloadSent -and $uptime.Elapsed.TotalSeconds -ge 2) {
             $process.StandardInput.WriteLine("slforge reload $ReloadPluginId")
@@ -118,13 +119,16 @@ try {
     Write-Error -ErrorRecord $_ -ErrorAction Continue
 } finally {
     if ($null -ne $process -and -not $process.HasExited) {
-        # Only this direct child is ever stopped. The server does not spawn child processes.
-        $process.Kill()
-        $process.WaitForExit()
+        # Request graceful shutdown; do not forcibly stop a process without permission.
+        try {
+            $process.StandardInput.WriteLine('quit')
+            $process.StandardInput.Flush()
+            if (-not $process.WaitForExit(15000)) { Write-Warning "Server process $($process.Id) did not exit" }
+        } catch { Write-Warning "Could not request server shutdown: $_" }
     }
     if ($null -ne $process) {
-        if ($null -ne $outCopy) { $null = $outCopy.GetAwaiter().GetResult() }
-        if ($null -ne $errCopy) { $null = $errCopy.GetAwaiter().GetResult() }
+        if ($process.HasExited -and $null -ne $outCopy) { $null = $outCopy.GetAwaiter().GetResult() }
+        if ($process.HasExited -and $null -ne $errCopy) { $null = $errCopy.GetAwaiter().GetResult() }
     }
     if ($null -ne $stdout) { $stdout.Dispose() }
     if ($null -ne $stderr) { $stderr.Dispose() }

@@ -134,6 +134,20 @@ impl Bridge {
         Ok(result)
     }
 
+    /// Exchange asynchronous service calls without allowing reentrant game-thread calls.
+    pub fn service_exchange(&mut self, request: Value) -> Result<Value, String> {
+        self.event(request)
+    }
+
+    /// Retire a malformed or failed managed connection without terminating its process.
+    pub fn retire(&mut self) {
+        self.worker.take();
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.worker.is_some()
+    }
+
     pub fn shutdown(&mut self) {
         if self.worker.is_some() {
             if let Err(error) = self.lifecycle(json!({"command":"shutdown"})) {

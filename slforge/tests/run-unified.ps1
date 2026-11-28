@@ -1,0 +1,37 @@
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+Push-Location $root
+try {
+    cargo run -p slforge-modules --bin slforge-export -- target/slforge-generated slforge/SLForge.SDK/SLForge.SDK.csproj
+    if ($LASTEXITCODE -ne 0) { throw 'SDK export failed' }
+    $sdk = (Resolve-Path 'target/slforge-generated/SLForge.Counter/bin/Release/net8.0/SLForge.Counter.dll').Path
+    dotnet build slforge/SLForge.Host/SLForge.Host.csproj -c Release --nologo
+    if ($LASTEXITCODE -ne 0) { throw 'Host build failed' }
+    foreach ($project in @('Weather.Module', 'UnifiedPlugin')) {
+        dotnet build "slforge/examples/$project/$project.csproj" -c Release --nologo "-p:SLForgeCounterSdk=$sdk"
+        if ($LASTEXITCODE -ne 0) { throw "Example build failed: $project" }
+    }
+    $plugins = Join-Path $root 'target/slforge-unified/plugins'
+    $provider = Join-Path $plugins '01-weather'
+    $consumer = Join-Path $plugins '02-consumer'
+    New-Item -ItemType Directory -Force -Path $provider, $consumer | Out-Null
+    Copy-Item 'slforge/examples/Weather.Module/bin/Release/net8.0/Weather.Module.dll' $provider -Force
+    Copy-Item 'slforge/examples/UnifiedPlugin/bin/Release/net8.0/UnifiedPlugin.dll' $consumer -Force
+    foreach ($directory in @($provider, $consumer)) {
+        Copy-Item 'slforge/examples/Weather.Contracts/bin/Release/net8.0/Weather.Contracts.dll' $directory -Force
+        Copy-Item $sdk $directory -Force
+    }
+    [IO.File]::WriteAllText((Join-Path $provider 'plugin.json'), '{"id":"example.weather","entryAssembly":"Weather.Module.dll","entryType":"Weather.Module.WeatherModule","apiVersion":1,"sharedAssemblies":["Weather.Contracts.dll","SLForge.Counter.dll"]}')
+    [IO.File]::WriteAllText((Join-Path $consumer 'plugin.json'), '{"id":"example.consumer","entryAssembly":"UnifiedPlugin.dll","entryType":"UnifiedPlugin.ExamplePlugin","apiVersion":1,"dependencies":["example.weather"],"sharedAssemblies":["Weather.Contracts.dll","SLForge.Counter.dll"]}')
+    $env:SLFORGE_EXAMPLE_LOG = Join-Path $root 'target/slforge-unified/example.log'
+    [IO.File]::WriteAllText($env:SLFORGE_EXAMPLE_LOG, '')
+    & ./tools/smoke/server-smoke.ps1 -PluginHost 'slforge/SLForge.Host/bin/Release/net8.0/SLForge.Host.dll' -PluginDirectory $plugins -RunSeconds 12
+    if ($LASTEXITCODE -ne 0) { throw 'Server smoke failed' }
+    $lines = @(Get-Content -LiteralPath $env:SLFORGE_EXAMPLE_LOG)
+    if ($lines -contains 'PASS' -and $lines -contains 'plugin-disabled' -and $lines -contains 'module-disabled' -and [Array]::IndexOf($lines, 'plugin-disabled') -lt [Array]::IndexOf($lines, 'module-disabled')) {
+        Write-Output 'Unified module integration PASS'
+    } else { throw "Unified integration failed: $($lines -join '; ')" }
+} finally {
+    Remove-Item Env:SLFORGE_EXAMPLE_LOG -ErrorAction SilentlyContinue
+    Pop-Location
+}

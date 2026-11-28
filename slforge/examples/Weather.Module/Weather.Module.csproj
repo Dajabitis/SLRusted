@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net8.0</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../SLForge.SDK/SLForge.SDK.csproj" />
+    <ProjectReference Include="../Weather.Contracts/Weather.Contracts.csproj" />
+    <Reference Include="SLForge.Counter"><HintPath>$(SLForgeCounterSdk)</HintPath></Reference>
+  </ItemGroup>
+</Project>

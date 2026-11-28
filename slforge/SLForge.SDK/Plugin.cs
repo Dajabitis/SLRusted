@@ -3,6 +3,8 @@ namespace SLForge.SDK;
 /// <summary>A managed plugin instance. The host calls lifecycle methods serially.</summary>
 public abstract class Plugin
 {
+    /// <summary>Scoped services and remote calls, available after the host loads the plugin.</summary>
+    public IModuleContext Context { get; internal set; } = null!;
     public abstract void OnEnabled();
     public abstract void OnDisabled();
 
@@ -13,6 +15,15 @@ public abstract class Plugin
     public virtual void OnPlayerLeaving(PlayerEvent player) { }
     /// <summary>Runs synchronously before the Rust damage pipeline commits.</summary>
     public virtual void OnBeforeDamage(BeforeDamageEvent damage) { }
+}
+
+/// <summary>A C# module registers services that other managed plugins can consume.</summary>
+public abstract class SLForgeModule : Plugin
+{
+    public sealed override void OnEnabled() => OnRegister(Context);
+    public sealed override void OnDisabled() => OnUnregister();
+    public abstract void OnRegister(IModuleContext context);
+    public virtual void OnUnregister() { }
 }
 
 public sealed record PlayerEvent(int ConnectionId, uint NetId, int PlayerId);

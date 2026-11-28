@@ -42,6 +42,10 @@ loads C# SDK plugins in a separate .NET 8 process and forwards player lifecycle 
 EXILED, Harmony and general managed game APIs are not yet supported.
 When enabled, the server console supports `slforge list`, `slforge load <directory>`,
 `slforge reload <id>` and `slforge unload <id>`.
+Experimental C# modules and statically linked Rust modules can register services; explicitly
+declared Rust service contracts can produce a typed .NET DLL. The included counter and weather
+examples demonstrate the service path, not game mechanics. See the architecture document for
+setup, constraints and unimplemented game APIs.
 
 ## Legal
 
