@@ -27,3 +27,6 @@ sl-metrics = { path = "../sl-metrics" }
 sl-plugin-api = { path = "../sl-plugin-api" }
 slforge-inprocess = { path = "../slforge-inprocess" }
 slforge-modules = { path = "../slforge-modules" }
+
+[dev-dependencies]
+static_assertions = "1"

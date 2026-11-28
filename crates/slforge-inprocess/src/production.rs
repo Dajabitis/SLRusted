@@ -1,7 +1,7 @@
 //! Direct synchronous managed plugin dispatch. Game state is never passed across this ABI.
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::thread::ThreadId;
 
 use netcorehost::{hostfxr::ManagedFunction, pdcstr};
@@ -110,14 +110,91 @@ pub struct GameApi {
     pub object_handle: GameObjectHandleFn,
 }
 
-const REENTRANT_ALLOWED: u8 = 0;
-const REENTRANT_EVENT_ONLY: u8 = 1;
+/// Lifecycle and thread-affinity state shared by every Rust entry point of the ABI.
+///
+/// Managed code can retain native function pointers after the host is stopped, so the gate
+/// itself must stay alive for the process lifetime. Callers check it before dereferencing any
+/// game-state context; a closed gate rejects stale pointers without touching them.
+#[derive(Debug)]
+pub struct ApiGate {
+    owner: ThreadId,
+    active: AtomicBool,
+    event_depth: AtomicU8,
+}
+
+impl Default for ApiGate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ApiGate {
+    pub fn new() -> Self {
+        Self {
+            owner: std::thread::current().id(),
+            active: AtomicBool::new(true),
+            event_depth: AtomicU8::new(0),
+        }
+    }
+
+    pub fn owner(&self) -> ThreadId {
+        self.owner
+    }
+
+    pub fn is_owner_thread(&self) -> bool {
+        self.owner == std::thread::current().id()
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active.load(Ordering::Acquire)
+    }
+
+    /// Reject calls from other threads and calls after shutdown before any context is touched.
+    pub fn check(&self) -> Result<(), String> {
+        if !self.is_active() {
+            return Err("managed host stopped".into());
+        }
+        if !self.is_owner_thread() {
+            return Err("managed host called from the wrong thread".into());
+        }
+        Ok(())
+    }
+
+    /// Game state is available only outside event callbacks, including nested ones.
+    pub fn game_state_allowed(&self) -> bool {
+        self.is_active() && self.event_depth.load(Ordering::Acquire) == 0
+    }
+
+    /// Enter a synchronous event callback. The depth counter keeps nested dispatch from
+    /// reopening game state while the outer callback is still running.
+    pub fn enter_event(&self) -> Result<EventGuard<'_>, String> {
+        self.event_depth
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |depth| {
+                (depth < u8::MAX).then(|| depth + 1)
+            })
+            .map_err(|_| "event nesting limit reached".to_string())?;
+        Ok(EventGuard(&self.event_depth))
+    }
+
+    /// Idempotent: invalidate every entry point before managed shutdown runs.
+    pub fn close(&self) {
+        self.active.store(false, Ordering::Release);
+    }
+}
+
+/// Restores the event depth in `Drop`, including on unwind through managed callbacks.
+#[derive(Debug)]
+pub struct EventGuard<'a>(&'a AtomicU8);
+
+impl Drop for EventGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
 
 /// Direct managed callbacks. Calls from any thread other than the owner are rejected.
 pub struct Host {
-    owner: ThreadId,
-    active: AtomicBool,
-    reentrancy: std::sync::atomic::AtomicU8,
+    gate: Arc<ApiGate>,
     command: ManagedFunction<ManagedCommand>,
     player: ManagedFunction<ManagedPlayer>,
     connection: ManagedFunction<ManagedConnection>,
@@ -142,6 +219,7 @@ impl Host {
         service_call: Option<(ServiceCallFn, ServiceDrainFn, *mut ())>,
         game_api: Option<GameApi>,
     ) -> Result<Arc<Self>, String> {
+        let gate = Arc::new(ApiGate::new());
         let loader = managed_loader(nethost, assembly, config)?;
         let name = pdcstr!("SLForge.InProcess.EntryPoint, SLForge.InProcess");
         let version = loader
@@ -210,9 +288,7 @@ impl Host {
             }
         }
         Ok(Arc::new(Self {
-            owner: std::thread::current().id(),
-            active: AtomicBool::new(true),
-            reentrancy: std::sync::atomic::AtomicU8::new(REENTRANT_ALLOWED),
+            gate,
             command,
             player,
             connection,
@@ -225,13 +301,12 @@ impl Host {
     }
 
     fn check(&self) -> Result<(), String> {
-        if !self.active.load(Ordering::Acquire) {
-            return Err("managed host stopped".into());
-        }
-        if self.owner != std::thread::current().id() {
-            return Err("managed host called from the wrong thread".into());
-        }
-        Ok(())
+        self.gate.check()
+    }
+
+    /// Shared with the game API and service dispatch in the server crate.
+    pub fn gate(&self) -> &Arc<ApiGate> {
+        &self.gate
     }
 
     /// Commands: 1 load directory, 2 unload ID, 3 reload ID.
@@ -302,15 +377,7 @@ impl Host {
             cancelled: i32::from(event.is_cancelled()),
             damage: f64::from(original),
         };
-        struct Guard<'a>(&'a std::sync::atomic::AtomicU8);
-        impl Drop for Guard<'_> {
-            fn drop(&mut self) {
-                self.0.store(REENTRANT_ALLOWED, Ordering::Release);
-            }
-        }
-        self.reentrancy
-            .store(REENTRANT_EVENT_ONLY, Ordering::Release);
-        let _guard = Guard(&self.reentrancy);
+        let _guard = self.gate.enter_event()?;
         // SAFETY: the value is a C-layout stack object borrowed for the synchronous call.
         let status = unsafe { (self.damage)(&mut value) };
         if status != 0 || !(0..=1).contains(&value.cancelled) || !value.damage.is_finite() {
@@ -329,8 +396,7 @@ impl Host {
     }
 
     pub fn game_state_allowed(&self) -> bool {
-        self.active.load(Ordering::Acquire)
-            && self.reentrancy.load(Ordering::Acquire) == REENTRANT_ALLOWED
+        self.gate.game_state_allowed()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -347,6 +413,11 @@ impl Host {
         out_len: i32,
         out_written: *mut i32,
     ) -> i32 {
+        // Managed code can reach this entry from a CLR worker thread or after shutdown.
+        // Reject before constructing the ABI argument block or calling into managed code.
+        if self.gate.check().is_err() {
+            return 2;
+        }
         let mut args = ManagedServiceCallArgs {
             service_ptr,
             service_len,
@@ -375,12 +446,13 @@ impl Host {
 
     pub fn shutdown(&self) -> Result<(), String> {
         self.check()?;
+        // Close first: plugin teardown must not be able to reenter Rust with a live gate.
+        self.gate.close();
         // SAFETY: the managed host checks thread affinity and catches exceptions.
         let status = unsafe { (self.stop)() };
         if status != 0 {
             return Err(format!("managed shutdown failed: {status}"));
         }
-        self.active.store(false, Ordering::Release);
         Ok(())
     }
 }
@@ -432,6 +504,52 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn api_gate_rejects_foreign_threads_and_closed_host() {
+        let gate = Arc::new(ApiGate::new());
+        assert!(gate.check().is_ok());
+        assert!(gate.is_owner_thread());
+        let other = Arc::clone(&gate);
+        assert!(
+            std::thread::spawn(move || other.check().is_err())
+                .join()
+                .unwrap()
+        );
+        gate.close();
+        assert!(gate.check().is_err());
+        assert!(!gate.game_state_allowed());
+        // Closing twice must stay idempotent for Runtime::drop after an explicit shutdown.
+        gate.close();
+        assert!(gate.check().is_err());
+    }
+
+    #[test]
+    fn nested_event_guards_keep_game_state_closed_until_the_outermost_call() {
+        let gate = ApiGate::new();
+        assert!(gate.game_state_allowed());
+        let outer = gate.enter_event().unwrap();
+        assert!(!gate.game_state_allowed());
+        let inner = gate.enter_event().unwrap();
+        drop(inner);
+        // The old flat flag reopened game state here, before the outer callback returned.
+        assert!(!gate.game_state_allowed());
+        drop(outer);
+        assert!(gate.game_state_allowed());
+    }
+
+    #[test]
+    fn event_nesting_is_bounded() {
+        let gate = ApiGate::new();
+        let mut guards = Vec::new();
+        for _ in 0..u8::MAX {
+            guards.push(gate.enter_event().unwrap());
+        }
+        assert!(gate.enter_event().is_err());
+        guards.clear();
+        assert!(gate.game_state_allowed());
+    }
+
     #[test]
     fn damage_abi_layout() {
         assert_eq!(std::mem::size_of::<NativeDamage>(), 24);
@@ -497,6 +615,27 @@ mod tests {
                 .join()
                 .unwrap()
                 .is_err()
+        );
+        let other = Arc::clone(&host);
+        assert_eq!(
+            std::thread::spawn(move || {
+                let mut written = -1;
+                other.call_managed_service(
+                    std::ptr::null(),
+                    0,
+                    1,
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                    &mut written,
+                )
+            })
+            .join()
+            .unwrap(),
+            2
         );
         host.command(3, "fixture").unwrap();
         host.command(2, "fixture").unwrap();
