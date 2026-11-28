@@ -16,3 +16,10 @@ After the damage-hook change, a fresh release build was tested on UDP port 51676
 seconds later), and the process exited normally with code 0 at 03:25:29.053. Its report and
 logs remain under `%TEMP%/slforge-smoke-96d93fc8-c54e-43d6-8412-a950a4f07600/`. No owned
 server process remained after the run.
+
+The workspace test suite also launches servers through its existing integration-test harness.
+One such server (PID 28940) exceeded the five-second post-readiness limit because that harness
+does not use the runner above. The owned `cargo test` process tree was terminated; the full
+workspace run is therefore **incomplete**, not a pass. Its server and test processes were gone
+afterwards. Future full-suite runs need a test harness compatible with the five-second rule,
+or a separately authorized test policy for scenarios that necessarily take longer.
