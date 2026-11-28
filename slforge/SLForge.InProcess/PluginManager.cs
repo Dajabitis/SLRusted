@@ -1,0 +1,276 @@
+using System.Reflection;
+using System.Runtime.Loader;
+using System.Security.Cryptography;
+using System.Text.Json;
+using SLForge.SDK;
+
+namespace SLForge.InProcess;
+
+sealed record Manifest(string Id, string EntryAssembly, string EntryType, int ApiVersion,
+    string[]? Dependencies, string[]? SharedAssemblies);
+
+/// Runs only on the thread that created it. Plugin methods may not reenter lifecycle operations.
+sealed class PluginManager : IDisposable
+{
+    readonly int thread = Environment.CurrentManagedThreadId;
+    readonly Dictionary<string, Loaded> plugins = new(StringComparer.Ordinal);
+    readonly Dictionary<Type, (Context Owner, object Value)> services = new();
+    readonly Dictionary<(string Id, uint Version), (Context Owner, ISlForgeAbiService Service)> abiServices = new();
+    readonly Dictionary<string, (Assembly Assembly, string Hash)> shared = new(StringComparer.OrdinalIgnoreCase);
+    int dispatchDepth;
+    internal string[] Ids => plugins.Keys.Order(StringComparer.Ordinal).ToArray();
+
+    void CheckThread()
+    {
+        if (Environment.CurrentManagedThreadId != thread) throw new InvalidOperationException("SLForge is restricted to the server thread");
+    }
+    void CheckLifecycle()
+    {
+        CheckThread();
+        if (dispatchDepth != 0) throw new InvalidOperationException("Lifecycle changes during a callback are not allowed");
+    }
+
+    internal void Load(string directory)
+    {
+        CheckLifecycle();
+        var dir = Path.GetFullPath(directory);
+        var manifest = JsonSerializer.Deserialize<Manifest>(File.ReadAllText(Path.Combine(dir, "plugin.json")),
+            new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? throw new InvalidDataException("Empty manifest");
+        if (string.IsNullOrWhiteSpace(manifest.Id) || string.IsNullOrWhiteSpace(manifest.EntryAssembly) || string.IsNullOrWhiteSpace(manifest.EntryType)) throw new InvalidDataException("Invalid manifest");
+        if (manifest.ApiVersion != 1 || plugins.ContainsKey(manifest.Id)) throw new InvalidOperationException("Unsupported API version or duplicate ID");
+        var dependencies = manifest.Dependencies ?? [];
+        foreach (var id in dependencies) if (!plugins.ContainsKey(id)) throw new InvalidOperationException($"Missing plugin dependency: {id}");
+        if (Path.GetFileName(manifest.EntryAssembly) != manifest.EntryAssembly) throw new InvalidDataException("Entry assembly must be a file name");
+        var path = Path.Combine(dir, manifest.EntryAssembly);
+        var context = new PluginLoadContext(path, LoadShared(dir, manifest.SharedAssemblies ?? []));
+        Plugin? plugin = null;
+        Context? scope = null;
+        try
+        {
+            var assembly = context.LoadFromAssemblyPath(path);
+            var type = assembly.GetType(manifest.EntryType, throwOnError: true)!;
+            plugin = Activator.CreateInstance(type) as Plugin ?? throw new InvalidDataException("Entry type is not an SDK plugin");
+            scope = new Context(this, manifest.Id, plugin is SLForgeModule);
+            plugin.Context = scope;
+            scope.Registering = true;
+            try { plugin.OnEnabled(); } finally { scope.Registering = false; }
+            plugins.Add(manifest.Id, new Loaded(context, plugin, scope, dependencies, dir));
+        }
+        catch
+        {
+            if (plugin is not null) try { plugin.OnDisabled(); } catch { }
+            if (scope is not null) Remove(scope);
+            context.Unload();
+            throw;
+        }
+    }
+
+    internal void Unload(string id)
+    {
+        CheckLifecycle();
+        var dependent = plugins.FirstOrDefault(p => p.Value.Dependencies.Contains(id, StringComparer.Ordinal)).Key;
+        if (dependent is not null) throw new InvalidOperationException($"Plugin {dependent} depends on {id}");
+        if (!plugins.Remove(id, out var item)) throw new KeyNotFoundException("Plugin is not loaded");
+        try { item.Instance.OnDisabled(); }
+        finally { Remove(item.Scope); item.Context.Unload(); }
+    }
+
+    internal void Reload(string id)
+    {
+        CheckLifecycle();
+        if (!plugins.TryGetValue(id, out var item)) throw new KeyNotFoundException("Plugin is not loaded");
+        var directory = item.Directory;
+        Unload(id);
+        Load(directory);
+    }
+
+    internal void Connection(int kind, int connectionId)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var value = new ConnectionEvent(connectionId);
+            foreach (var id in Ids) try
+            {
+                var plugin = plugins[id].Instance;
+                if (kind == 1) plugin.OnConnectionOpened(value);
+                else if (kind == 2) plugin.OnConnectionClosed(value);
+                else throw new ArgumentOutOfRangeException(nameof(kind));
+            }
+            catch (Exception error) { Console.Error.WriteLine($"Plugin {id} connection event: {error}"); }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void ConnectionOpening(ref NativeConnectionOpening value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            foreach (var id in Ids)
+            {
+                var args = new ConnectionOpeningEvent(value.ConnectionId, value.Cancelled != 0);
+                try
+                {
+                    plugins[id].Instance.OnConnectionOpening(args);
+                    value.Cancelled = args.IsCancelled ? 1 : 0;
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} connection opening: {error}"); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void Player(int kind, int connection, uint netId, int playerId)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            var value = new PlayerEvent(connection, netId, playerId);
+            foreach (var id in Ids) try
+            {
+                var plugin = plugins[id].Instance;
+                if (kind == 1) plugin.OnPlayerAdded(value);
+                else if (kind == 2) plugin.OnPlayerJoined(value);
+                else if (kind == 3) plugin.OnPlayerLeaving(value);
+                else throw new ArgumentOutOfRangeException(nameof(kind));
+            }
+            catch (Exception error) { Console.Error.WriteLine($"Plugin {id} player event: {error}"); }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    internal void Damage(ref NativeDamage value)
+    {
+        CheckThread();
+        dispatchDepth++;
+        try
+        {
+            foreach (var id in Ids)
+            {
+                var args = new BeforeDamageEvent(value.Victim, value.HasAttacker != 0 ? value.Attacker : null, value.Damage, value.Cancelled != 0);
+                try
+                {
+                    plugins[id].Instance.OnBeforeDamage(args);
+                    value.Damage = args.Damage;
+                    value.Cancelled = args.IsCancelled ? 1 : 0;
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} damage event: {error}"); }
+            }
+        }
+        finally { dispatchDepth--; }
+    }
+
+    void Remove(Context scope)
+    {
+        scope.Active = false;
+        foreach (var type in services.Where(p => p.Value.Owner == scope).Select(p => p.Key).ToArray()) services.Remove(type);
+        foreach (var key in abiServices.Where(p => p.Value.Owner == scope).Select(p => p.Key).ToArray()) abiServices.Remove(key);
+    }
+
+    internal byte[] CallAbiService(string serviceId, uint version, string method, ReadOnlySpan<byte> args)
+    {
+        CheckThread();
+        if (!abiServices.TryGetValue((serviceId, version), out var entry) || !entry.Owner.Active)
+            throw new KeyNotFoundException("service not found");
+        return entry.Service.Call(method, args);
+    }
+
+    Dictionary<string, Assembly> LoadShared(string dir, string[] files)
+    {
+        var result = new Dictionary<string, Assembly>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in files)
+        {
+            if (Path.GetFileName(file) != file || !file.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Invalid shared assembly file");
+            var path = Path.GetFullPath(Path.Combine(dir, file));
+            var name = AssemblyName.GetAssemblyName(path);
+            if (name.Name is null || name.Name == typeof(Plugin).Assembly.GetName().Name) throw new InvalidDataException("Invalid shared assembly identity");
+            var hash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
+            if (!shared.TryGetValue(name.Name, out var current))
+            {
+                var alc = AssemblyLoadContext.GetLoadContext(typeof(Plugin).Assembly)
+                    ?? AssemblyLoadContext.Default;
+                current = (alc.LoadFromAssemblyPath(path), hash);
+                shared.Add(name.Name, current);
+            }
+            if (current.Hash != hash || !StringComparer.OrdinalIgnoreCase.Equals(current.Assembly.GetName().FullName, name.FullName)) throw new InvalidDataException("Conflicting shared assembly");
+            result.Add(name.Name, current.Assembly);
+        }
+        return result;
+    }
+
+    public void Dispose()
+    {
+        CheckLifecycle();
+        while (plugins.Count != 0)
+        {
+            var id = Ids.FirstOrDefault(candidate => !plugins.Any(p => p.Value.Dependencies.Contains(candidate, StringComparer.Ordinal)));
+            if (id is null) throw new InvalidOperationException("Cyclic dependencies");
+            try { Unload(id); } catch (Exception error) { Console.Error.WriteLine(error); }
+        }
+    }
+
+    sealed class Context(PluginManager host, string id, bool isModule) : IModuleContext, IServiceAccess
+    {
+        internal bool Active = true;
+        internal bool Registering;
+        public IServiceAccess Services => this;
+        public void Register<T>(T service) where T : class
+        {
+            host.CheckThread();
+            ArgumentNullException.ThrowIfNull(service);
+            if (!Active || !isModule || !Registering) throw new InvalidOperationException("Services can only be registered during module startup");
+            if (service is ISlForgeAbiService abi)
+            {
+                if (string.IsNullOrWhiteSpace(abi.ServiceId) || abi.Version == 0)
+                    throw new InvalidDataException("Invalid ABI service identity");
+                if (host.abiServices.ContainsKey((abi.ServiceId, abi.Version)))
+                    throw new InvalidOperationException("Service already registered");
+            }
+            if (!host.services.TryAdd(typeof(T), (this, service))) throw new InvalidOperationException("Service already registered");
+            if (service is ISlForgeAbiService abi2)
+                host.abiServices[(abi2.ServiceId, abi2.Version)] = (this, abi2);
+        }
+        public T Get<T>() where T : class
+        {
+            host.CheckThread();
+            if (!Active) throw new ObjectDisposedException(id);
+            if (host.services.TryGetValue(typeof(T), out var service) && service.Owner.Active) return (T)service.Value;
+            if (Attribute.IsDefined(typeof(T), typeof(SlForgeServiceAttribute)))
+            {
+                var proxy = Activator.CreateInstance(typeof(T)) as T
+                    ?? throw new InvalidOperationException("Invalid generated service proxy");
+                return proxy;
+            }
+            throw new KeyNotFoundException($"Service {typeof(T).FullName} is not registered");
+        }
+    }
+
+    sealed record Loaded(PluginLoadContext Context, Plugin Instance, Context Scope, string[] Dependencies, string Directory);
+}
+
+sealed class PluginLoadContext(string assembly, Dictionary<string, Assembly> shared) : AssemblyLoadContext(isCollectible: true)
+{
+    readonly AssemblyDependencyResolver resolver = new(assembly);
+    readonly string directory = Path.GetDirectoryName(assembly)!;
+    protected override Assembly? Load(AssemblyName name)
+    {
+        if (name.Name == typeof(Plugin).Assembly.GetName().Name) return typeof(Plugin).Assembly;
+        if (name.Name is not null && shared.TryGetValue(name.Name, out var contract))
+        {
+            if (!StringComparer.OrdinalIgnoreCase.Equals(name.FullName, contract.GetName().FullName)) throw new FileLoadException("Shared contract identity mismatch");
+            return contract;
+        }
+        var path = resolver.ResolveAssemblyToPath(name);
+        if (path is null && name.Name is not null) { var local = Path.Combine(directory, name.Name + ".dll"); if (File.Exists(local)) path = local; }
+        return path is null ? null : LoadFromAssemblyPath(path);
+    }
+    protected override IntPtr LoadUnmanagedDll(string name)
+    {
+        var path = resolver.ResolveUnmanagedDllToPath(name);
+        return path is null ? IntPtr.Zero : LoadUnmanagedDllFromPath(path);
+    }
+}

@@ -1981,7 +1981,7 @@ dependencies = [
  "sl-plugin-api",
  "sl-proto",
  "sl-world",
- "slforge-bridge",
+ "slforge-inprocess",
  "thiserror",
  "unicode-general-category",
 ]
@@ -2055,14 +2055,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
-name = "slforge-bridge"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "sl-plugin-api",
-]
-
-[[package]]
 name = "slforge-inprocess"
 version = "0.1.0"
 dependencies = [
@@ -2101,7 +2093,7 @@ dependencies = [
  "sl-plugin-api",
  "sl-proto",
  "sl-world",
- "slforge-bridge",
+ "slforge-inprocess",
  "slforge-modules",
 ]
 

@@ -45,6 +45,57 @@ fn quoted(value: &str) -> String {
     serde_json::to_string(value).expect("string serialization")
 }
 
+fn is_dto(ty: &str, contract: &Contract) -> bool {
+    contract.dtos.iter().any(|d| d.name == ty)
+}
+fn is_enum(ty: &str, contract: &Contract) -> bool {
+    contract.enums.iter().any(|e| e.name == ty)
+}
+
+fn write_abi(code: &mut String, expr: &str, ty: &str, contract: &Contract) {
+    match ty {
+        "bool" => code.push_str(&format!("w.Bool({expr});\n")),
+        "int" => code.push_str(&format!("w.Int32({expr});\n")),
+        "long" => code.push_str(&format!("w.Int64({expr});\n")),
+        "float" => code.push_str(&format!("w.Single({expr});\n")),
+        "double" => code.push_str(&format!("w.Double({expr});\n")),
+        "string" => code.push_str(&format!("w.String({expr});\n")),
+        _ if is_enum(ty, contract) => code.push_str(&format!("w.Int32((int){expr});\n")),
+        _ if is_dto(ty, contract) => code.push_str(&format!("Write{ty}(w, {expr});\n")),
+        _ if ty.starts_with("IReadOnlyList<") => {
+            let inner = &ty["IReadOnlyList<".len()..ty.len() - 1];
+            code.push_str(&format!(
+                "w.UInt32(checked((uint){expr}.Count));\nforeach (var item in {expr}) {{\n"
+            ));
+            write_abi(code, "item", inner, contract);
+            code.push_str("}\n");
+        }
+        _ => panic!("unsupported type {ty}"),
+    }
+}
+
+fn read_abi(ty: &str, contract: &Contract) -> String {
+    match ty {
+        "bool" => "r.Bool()".into(),
+        "int" => "r.Int32()".into(),
+        "long" => "r.Int64()".into(),
+        "float" => "r.Single()".into(),
+        "double" => "r.Double()".into(),
+        "string" => "r.String()".into(),
+        _ if is_enum(ty, contract) => format!("({ty})r.Int32()"),
+        _ if is_dto(ty, contract) => format!("Read{ty}(ref r)"),
+        _ if ty.starts_with("IReadOnlyList<") => {
+            let inner = &ty["IReadOnlyList<".len()..ty.len() - 1];
+            let read = read_abi(inner, contract);
+            format!(
+                "ReadList(ref r, (ref AbiReader r2) => {read})",
+                read = read.replace("ref r", "ref r2")
+            )
+        }
+        _ => panic!("unsupported type {ty}"),
+    }
+}
+
 fn generate(contract: &Contract, out: &Path, sdk: &Path) -> Result<(), String> {
     if contract.version == 0
         || contract.service_id.is_empty()
@@ -61,7 +112,7 @@ fn generate(contract: &Contract, out: &Path, sdk: &Path) -> Result<(), String> {
     for item in &contract.enums {
         if !ident(&item.name)
             || item.values.is_empty()
-            || item.values.iter().any(|value| !ident(&value.name))
+            || item.values.iter().any(|v| !ident(&v.name))
         {
             return Err("invalid enum".into());
         }
@@ -93,7 +144,51 @@ fn generate(contract: &Contract, out: &Path, sdk: &Path) -> Result<(), String> {
             fields.join(", ")
         ));
     }
-    code.push_str(&format!("[RemoteService]\npublic sealed class {} : IDisposable {{\nreadonly IRemoteClient client;\n", contract.class_name));
+
+    // ABI helpers for DTOs and lists
+    let mut helpers = String::new();
+    for dto in &contract.dtos {
+        helpers.push_str(&format!(
+            "static void Write{n}(AbiWriter w, {n} value) {{\n",
+            n = dto.name
+        ));
+        for field in &dto.fields {
+            let expr = format!("value.@{}", upper_first(&field.name));
+            write_abi(&mut helpers, &expr, &field.cs_type, contract);
+        }
+        helpers.push_str("}\n");
+        helpers.push_str(&format!(
+            "static {n} Read{n}(ref AbiReader r) {{\n",
+            n = dto.name
+        ));
+        let mut args = Vec::new();
+        for field in &dto.fields {
+            let read = read_abi(&field.cs_type, contract);
+            args.push(read);
+        }
+        helpers.push_str(&format!(
+            "return new {n}({});\n}}\n",
+            args.join(", "),
+            n = dto.name
+        ));
+    }
+    let has_list = contract
+        .methods
+        .iter()
+        .any(|m| m.result.starts_with("IReadOnlyList<"))
+        || contract.dtos.iter().any(|d| {
+            d.fields
+                .iter()
+                .any(|f| f.cs_type.starts_with("IReadOnlyList<"))
+        });
+    if has_list {
+        helpers.push_str("static IReadOnlyList<T> ReadList<T>(ref AbiReader r, ReadItem<T> read) { var count = checked((int)r.UInt32()); var items = new T[count]; for (var i = 0; i < count; i++) items[i] = read(ref r); return items; }\ndelegate T ReadItem<T>(ref AbiReader r);\n");
+    }
+
+    code.push_str(&format!(
+        "[SlForgeService]\npublic sealed class {} : IDisposable {{\n",
+        contract.class_name
+    ));
     for event in &contract.events {
         if !ident(&event.cs_name) || !checked_type(&event.payload, contract) {
             return Err("unsupported event".into());
@@ -103,55 +198,58 @@ fn generate(contract: &Contract, out: &Path, sdk: &Path) -> Result<(), String> {
             event.payload, event.cs_name, event.cs_name
         ));
     }
-    code.push_str(&format!(
-        "public {}(IRemoteClient client) {{ this.client = client;\n",
-        contract.class_name
-    ));
+    code.push_str(&format!("public {}() {{\n", contract.class_name));
     for event in &contract.events {
+        let read = read_abi(&event.payload, contract);
         code.push_str(&format!(
-            "sub_{} = client.Subscribe<{}>({}, {}, {}, value => @{}?.Invoke(value));\n",
-            event.cs_name,
-            event.payload,
-            quoted(&contract.service_id),
-            contract.version,
-            quoted(&event.name),
-            event.cs_name
+            "sub_{ev} = SlForgeNative.Subscribe({svc}, {ver}, {name}, payload => {{ var r = new AbiReader(payload); var value = {read}; r.Finish(); @{}?.Invoke(value); }});\n",
+            event.cs_name, ev = event.cs_name, svc = quoted(&contract.service_id), ver = contract.version, name = quoted(&event.name), read = read
         ));
     }
     code.push_str("}\n");
+
     for method in &contract.methods {
         if !ident(&method.cs_name) || !checked_type(&method.result, contract) {
             return Err("unsupported method".into());
         }
         let mut parameters = Vec::new();
-        let mut values = Vec::new();
         for parameter in &method.parameters {
             if !ident(&parameter.name) || !checked_type(&parameter.cs_type, contract) {
                 return Err("unsupported parameter".into());
             }
             parameters.push(format!("{} @{}", parameter.cs_type, parameter.name));
-            values.push(format!("{} = @{}", parameter.name, parameter.name));
         }
         code.push_str(&format!(
-            "public Task<{}> @{}({}) => client.CallAsync<{}>({}, {}, {}, new {{ {} }});\n",
+            "public Task<{}> @{}({}) {{\nvar w = new AbiWriter();\n",
             method.result,
             method.cs_name,
-            parameters.join(", "),
-            method.result,
-            quoted(&contract.service_id),
-            contract.version,
-            quoted(&method.name),
-            values.join(", ")
+            parameters.join(", ")
+        ));
+        for parameter in &method.parameters {
+            write_abi(
+                &mut code,
+                &format!("@{}", parameter.name),
+                &parameter.cs_type,
+                contract,
+            );
+        }
+        let read = read_abi(&method.result, contract);
+        code.push_str(&format!(
+            "var bytes = SlForgeNative.Invoke({svc}, {ver}, {name}, w.ToArray());\nvar r = new AbiReader(bytes);\nvar result = {read};\nr.Finish();\nreturn Task.FromResult(result);\n}}\n",
+            svc = quoted(&contract.service_id), ver = contract.version, name = quoted(&method.name), read = read
         ));
     }
+
     code.push_str("public void Dispose() {\n");
     for event in &contract.events {
         code.push_str(&format!("sub_{}.Dispose();\n", event.cs_name));
     }
-    code.push_str("}\n}\n");
+    code.push_str("}\n");
+    code.push_str(&helpers);
+    code.push_str("}\n");
+
     let sdk_path = sdk.canonicalize().map_err(|e| e.to_string())?;
     let sdk_path = sdk_path.to_string_lossy();
-    // MSBuild does not support Windows extended-length paths in project references.
     let sdk = sdk_path
         .strip_prefix(r"\\?\")
         .unwrap_or(&sdk_path)

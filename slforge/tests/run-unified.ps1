@@ -1,12 +1,17 @@
+param([Parameter(Mandatory = $true)][string]$Nethost, [string]$Binary)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 Push-Location $root
 try {
+    if (-not $Binary) {
+        $candidate = Join-Path $env:CARGO_TARGET_DIR 'release/slrusted.exe'
+        if ($env:CARGO_TARGET_DIR -and (Test-Path $candidate)) { $Binary = $candidate }
+    }
     cargo run -p slforge-modules --bin slforge-export -- target/slforge-generated slforge/SLForge.SDK/SLForge.SDK.csproj
     if ($LASTEXITCODE -ne 0) { throw 'SDK export failed' }
     $sdk = (Resolve-Path 'target/slforge-generated/SLForge.Counter/bin/Release/net8.0/SLForge.Counter.dll').Path
-    dotnet build slforge/SLForge.Host/SLForge.Host.csproj -c Release --nologo
-    if ($LASTEXITCODE -ne 0) { throw 'Host build failed' }
+    dotnet build slforge/SLForge.InProcess/SLForge.InProcess.csproj -c Release --nologo
+    if ($LASTEXITCODE -ne 0) { throw 'In-process host build failed' }
     foreach ($project in @('Weather.Module', 'UnifiedPlugin')) {
         dotnet build "slforge/examples/$project/$project.csproj" -c Release --nologo "-p:SLForgeCounterSdk=$sdk"
         if ($LASTEXITCODE -ne 0) { throw "Example build failed: $project" }
@@ -25,7 +30,9 @@ try {
     [IO.File]::WriteAllText((Join-Path $consumer 'plugin.json'), '{"id":"example.consumer","entryAssembly":"UnifiedPlugin.dll","entryType":"UnifiedPlugin.ExamplePlugin","apiVersion":1,"dependencies":["example.weather"],"sharedAssemblies":["Weather.Contracts.dll","SLForge.Counter.dll"]}')
     $env:SLFORGE_EXAMPLE_LOG = Join-Path $root 'target/slforge-unified/example.log'
     [IO.File]::WriteAllText($env:SLFORGE_EXAMPLE_LOG, '')
-    & ./tools/smoke/server-smoke.ps1 -PluginHost 'slforge/SLForge.Host/bin/Release/net8.0/SLForge.Host.dll' -PluginDirectory $plugins -RunSeconds 12
+    $smokeArgs = @{ PluginHost = 'slforge/SLForge.InProcess/bin/Release/net8.0/SLForge.InProcess.dll'; Nethost = $Nethost; PluginDirectory = $plugins; RunSeconds = 12 }
+    if ($Binary) { $smokeArgs.Binary = $Binary }
+    & ./tools/smoke/server-smoke.ps1 @smokeArgs
     if ($LASTEXITCODE -ne 0) { throw 'Server smoke failed' }
     $lines = @(Get-Content -LiteralPath $env:SLFORGE_EXAMPLE_LOG)
     if ($lines -contains 'PASS' -and $lines -contains 'plugin-disabled' -and $lines -contains 'module-disabled' -and [Array]::IndexOf($lines, 'plugin-disabled') -lt [Array]::IndexOf($lines, 'module-disabled')) {

@@ -4,6 +4,7 @@ param(
     [int]$StartupTimeoutSeconds = 120,
     [int]$RunSeconds = 5,
     [string]$PluginHost,
+    [string]$Nethost,
     [string]$PluginDirectory,
     [string]$BotBinary,
     [string]$ReloadPluginId,
@@ -21,11 +22,12 @@ $appPath = Join-Path $runDir 'app'
 $stdoutPath = Join-Path $runDir 'stdout.log'
 $stderrPath = Join-Path $runDir 'stderr.log'
 $settings = "[network]`nslots = 20`n[world]`nseed = 12345`n"
-if ($PluginHost -or $PluginDirectory) {
-    if (-not $PluginHost -or -not $PluginDirectory) { throw 'Both plugin host and directory are required' }
+if ($PluginHost -or $PluginDirectory -or $Nethost) {
+    if (-not $PluginHost -or -not $PluginDirectory -or -not $Nethost) { throw 'Plugin assembly, nethost and directory are required' }
     $hostPath = (Resolve-Path -LiteralPath $PluginHost).Path.Replace('\', '/')
+    $nethostPath = (Resolve-Path -LiteralPath $Nethost).Path.Replace('\', '/')
     $pluginsPath = (Resolve-Path -LiteralPath $PluginDirectory).Path.Replace('\', '/')
-    $settings += "`n[slforge]`nenabled = true`nhost = `"$hostPath`"`nplugins = `"$pluginsPath`"`nevent_timeout_ms = 1000`nlifecycle_timeout_ms = 5000`n"
+    $settings += "`n[slforge]`nenabled = true`nhost = `"$hostPath`"`nnethost = `"$nethostPath`"`nplugins = `"$pluginsPath`"`n"
 }
 [IO.File]::WriteAllText($configPath, $settings)
 $socket = [Net.Sockets.UdpClient]::new([Net.IPEndPoint]::new([Net.IPAddress]::Loopback, 0))
@@ -68,6 +70,10 @@ try {
         Start-Sleep -Milliseconds 100
     }
     if ($null -eq $readyAt) { throw 'Server readiness timed out' }
+    if ($PluginHost) {
+        $childHost = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($process.Id)" | Where-Object { $_.Name -eq 'dotnet.exe' })
+        if ($childHost.Count -ne 0) { throw 'Managed host was started as a child process' }
+    }
     if ($BotBinary) {
         $botInfo = [Diagnostics.ProcessStartInfo]::new()
         $botInfo.FileName = $botPath

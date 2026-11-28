@@ -1,8 +1,9 @@
 //! Statically linked Rust modules and explicitly exported services.
 #![forbid(unsafe_code)]
 
+pub mod abi;
+
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use std::any::Any;
 use std::collections::{BTreeMap, VecDeque};
 
@@ -69,13 +70,12 @@ pub struct Contract {
     pub events: Vec<Event>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServiceEvent {
     pub service: String,
     pub version: u32,
     pub name: String,
-    pub payload: Value,
+    pub payload: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -94,7 +94,7 @@ impl ServiceError {
 
 /// Methods are registered by service, not in a global operation enum.
 pub trait Service: Any {
-    fn call(&mut self, method: &str, parameters: Value) -> Result<Value, ServiceError>;
+    fn call(&mut self, method: &str, args: &[u8]) -> Result<Vec<u8>, ServiceError>;
     fn take_events(&mut self) -> Vec<ServiceEvent> {
         Vec::new()
     }
@@ -227,8 +227,8 @@ impl GameApp {
         service: &str,
         version: u32,
         method: &str,
-        parameters: Value,
-    ) -> Result<Value, ServiceError> {
+        args: &[u8],
+    ) -> Result<Vec<u8>, ServiceError> {
         let entry = self
             .services
             .get_mut(service)
@@ -247,7 +247,7 @@ impl GameApp {
         {
             return Err(ServiceError::new("not_found", "method not exported"));
         }
-        entry.service.call(method, parameters)
+        entry.service.call(method, args)
     }
 
     pub fn drain_events(&mut self) -> Vec<ServiceEvent> {
@@ -260,7 +260,7 @@ impl GameApp {
                         .events
                         .iter()
                         .any(|item| item.name == event.name)
-                    && serde_json::to_vec(&event).is_ok_and(|bytes| bytes.len() <= 1024);
+                    && event.payload.len() <= 1024;
                 if valid && self.events.len() < MAX_EVENTS {
                     self.events.push_back(event);
                 } else {
@@ -316,42 +316,52 @@ impl CounterService {
             self.history.remove(0);
         }
         self.history.push(self.value);
+        let mut payload = abi::Writer::default();
+        payload.i64(self.value);
         self.events.push(ServiceEvent {
             service: "slforge.example.counter".into(),
             version: 1,
             name: "changed".into(),
-            payload: json!({"value":self.value}),
+            payload: payload.into_bytes(),
         });
         Ok(self.value)
     }
 }
 
 impl Service for CounterService {
-    fn call(&mut self, method: &str, parameters: Value) -> Result<Value, ServiceError> {
+    fn call(&mut self, method: &str, args: &[u8]) -> Result<Vec<u8>, ServiceError> {
+        let mut args = abi::Reader::new(args);
+        let mut out = abi::Writer::default();
         match method {
-            "get" => Ok(json!({"value":self.value})),
-            "history" => Ok(Value::Array(
-                self.history
-                    .iter()
-                    .map(|value| json!({"value":value}))
-                    .collect(),
-            )),
-            "parity" => Ok(json!(if self.value % 2 == 0 {
-                PARITY_EVEN
-            } else {
-                PARITY_ODD
-            })),
-            "increment" => {
-                let amount = parameters
-                    .get("amount")
-                    .and_then(Value::as_i64)
-                    .ok_or_else(|| {
-                        ServiceError::new("invalid_argument", "amount must be an integer")
-                    })?;
-                Ok(json!({"value":self.increment(amount)?}))
+            "get" => {
+                args.finish()?;
+                out.i64(self.value);
             }
-            _ => Err(ServiceError::new("not_found", "method not found")),
+            "history" => {
+                args.finish()?;
+                let len = u32::try_from(self.history.len())
+                    .map_err(|_| ServiceError::new("overflow", "history too large"))?;
+                out.u32(len);
+                for value in &self.history {
+                    out.i64(*value);
+                }
+            }
+            "parity" => {
+                args.finish()?;
+                out.i32(if self.value % 2 == 0 {
+                    PARITY_EVEN
+                } else {
+                    PARITY_ODD
+                });
+            }
+            "increment" => {
+                let amount = args.i64()?;
+                args.finish()?;
+                out.i64(self.increment(amount)?);
+            }
+            _ => return Err(ServiceError::new("not_found", "method not found")),
         }
+        Ok(out.into_bytes())
     }
     fn take_events(&mut self) -> Vec<ServiceEvent> {
         std::mem::take(&mut self.events)
@@ -427,20 +437,30 @@ pub fn counter_contract() -> Contract {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn encode_i64(value: i64) -> Vec<u8> {
+        let mut out = abi::Writer::default();
+        out.i64(value);
+        out.into_bytes()
+    }
+    fn decode_i64(bytes: &[u8]) -> i64 {
+        let mut r = abi::Reader::new(bytes);
+        let value = r.i64().unwrap();
+        r.finish().unwrap();
+        value
+    }
+
     #[test]
     fn module_registration_service_calls_events_and_removal() {
         let mut app = GameApp::default();
         app.register_module(&CounterModule).unwrap();
         assert!(app.register_module(&CounterModule).is_err());
         assert_eq!(
-            app.call(
-                "slforge.example.counter",
-                1,
-                "increment",
-                json!({"amount":3})
-            )
-            .unwrap(),
-            json!({"value":3})
+            decode_i64(
+                &app.call("slforge.example.counter", 1, "increment", &encode_i64(3))
+                    .unwrap()
+            ),
+            3
         );
         assert_eq!(
             app.service_mut::<CounterService>("slforge.example.counter")
@@ -448,27 +468,25 @@ mod tests {
                 .value(),
             3
         );
-        assert_eq!(app.drain_events().len(), 1);
+        let events = app.drain_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].name, "changed");
+        assert_eq!(decode_i64(&events[0].payload), 3);
         assert_eq!(
-            app.call("slforge.example.counter", 2, "get", json!({}))
+            app.call("slforge.example.counter", 2, "get", &[])
                 .unwrap_err()
                 .code,
             "version_mismatch"
         );
         assert_eq!(
-            app.call(
-                "slforge.example.counter",
-                1,
-                "increment",
-                json!({"amount":"bad"})
-            )
-            .unwrap_err()
-            .code,
+            app.call("slforge.example.counter", 1, "increment", &[1, 2, 3])
+                .unwrap_err()
+                .code,
             "invalid_argument"
         );
         assert!(app.unregister_module("slforge.example.counter"));
         assert_eq!(
-            app.call("slforge.example.counter", 1, "get", json!({}))
+            app.call("slforge.example.counter", 1, "get", &[])
                 .unwrap_err()
                 .code,
             "not_found"
@@ -501,7 +519,8 @@ mod tests {
             .unwrap()
             .increment(2)
             .unwrap();
-        assert_eq!(app.drain_events()[0].payload, json!({"value":2}));
+        let events = app.drain_events();
+        assert_eq!(decode_i64(&events[0].payload), 2);
         assert!(app.unregister_module("dependent"));
         assert!(app.unregister_module("slforge.example.counter"));
     }

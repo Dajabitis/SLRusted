@@ -1,6 +1,23 @@
-# Performance status
+# SLForge performance status
 
-No SLForge performance benchmark has been run. In particular, standalone host startup,
-managed callbacks and synchronous cross-process damage hooks have not been measured. A
-performance or tick-impact claim requires a reproducible suite
-reporting latency distributions, throughput and memory costs under representative load.
+## Measured
+
+The in-process prototype/fixture benchmark (`slforge-inprocess` `ffi-bench`, exercised by
+`slforge/tests/run-inprocess.ps1`) measures direct FFI call costs for Rust↔managed identity/probe
+fixtures. It reports elapsed mean time and throughput; it is not a statistically stable benchmark
+and does not represent gameplay workload.
+
+## Not measured
+
+No reproducible real-game API benchmark suite has been completed yet. Before claiming production
+performance for SLForge gameplay integration, measure at minimum:
+
+- managed event dispatch cost for connected real events (`BeforeDamage`, player/connection events)
+  under representative server load;
+- Game API handle lookup/get/set costs;
+- service call/drain overhead for native C#↔Rust module calls;
+- plugin load/unload/reload impact and memory behavior;
+- tick impact with SLForge enabled vs disabled.
+
+Report latency distributions, throughput, allocation/memory costs, hardware, OS, .NET/ Rust
+versions, and workload. One-off numbers are not sufficient.

@@ -1,8 +1,9 @@
 # In-process interop prototype
 
-This is a **standalone prototype**, not the SLForge server runtime. The existing server still
-uses the old process-based bridge. Do not interpret a successful prototype test as completion
-of the migration or as evidence that any gameplay API uses direct interop.
+This document started as a standalone prototype. The in-process host is now integrated into the
+server runtime (`slforge-inprocess` + `slrusted/src/slforge.rs`), but this file remains useful as
+fixture/benchmark history. Do not interpret fixture success as proof that the full SLForge gameplay
+API, all real events, or production compatibility requirements are complete.
 
 The prototype dynamically loads an explicitly supplied official `nethost` library, obtains
 the hostfxr path and starts the CLR using the hosting API. The hostfxr and nethost handles
@@ -58,11 +59,11 @@ the script reported the following averages for one million iterations:
 These are measurements of this fixture only, not promises about game performance. They were
 captured in one run without CPU isolation; repeated runs can vary substantially.
 
-Next work must replace the old bridge completely, port the managed loader and services, generate
-typed ABI bindings, integrate all four existing player/damage events without aliasing the game
-state, and exercise plugin loading, unloading and real gameplay. It must also validate callback
-lifetime, failures, stale handles, Linux and actual gameplay benchmarks before declaring the
-architecture complete.
+The old process bridge/host has been removed from the active runtime path. Remaining work is tracked
+by the SLForge migration checklist: complete real Session event coverage, safe game API call points,
+generational handles/facades, service ABI coverage, unload/reload/callback-release verification,
+real gameplay integration tests, and Linux/Windows runtime validation before declaring production
+completion.
 
 ## Proposed rules for the server integration
 

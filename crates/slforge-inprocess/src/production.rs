@@ -1,0 +1,513 @@
+//! Direct synchronous managed plugin dispatch. Game state is never passed across this ABI.
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::ThreadId;
+
+use netcorehost::{hostfxr::ManagedFunction, pdcstr};
+use sl_plugin_api::{
+    BeforeDamage, Cancellable, ConnectionClosed, ConnectionOpened, ConnectionOpening, EventBus,
+    PlayerAdded, PlayerJoined, PlayerLeaving, RegistrationExhausted,
+};
+
+use crate::{Version, managed_loader};
+
+#[repr(C)]
+struct NativeDamage {
+    victim: i32,
+    attacker: i32,
+    has_attacker: i32,
+    cancelled: i32,
+    damage: f64,
+}
+
+#[repr(C)]
+struct NativeConnectionOpening {
+    connection_id: i32,
+    cancelled: i32,
+}
+
+type Start = unsafe extern "C" fn() -> i32;
+type ManagedStart = unsafe extern "system" fn() -> i32;
+type Command = unsafe extern "C" fn(i32, *const u8, i32) -> i32;
+type ManagedCommand = unsafe extern "system" fn(i32, *const u8, i32) -> i32;
+type Player = unsafe extern "C" fn(i32, i32, u32, i32) -> i32;
+type ManagedPlayer = unsafe extern "system" fn(i32, i32, u32, i32) -> i32;
+type Connection = unsafe extern "C" fn(i32, i32) -> i32;
+type ManagedConnection = unsafe extern "system" fn(i32, i32) -> i32;
+type ConnectionOpeningFn = unsafe extern "C" fn(*mut NativeConnectionOpening) -> i32;
+type ManagedConnectionOpening = unsafe extern "system" fn(*mut NativeConnectionOpening) -> i32;
+type Damage = unsafe extern "C" fn(*mut NativeDamage) -> i32;
+type ManagedDamage = unsafe extern "system" fn(*mut NativeDamage) -> i32;
+type SetDispatch = unsafe extern "C" fn(*const (), *const (), *const ()) -> i32;
+type SetGameApiFn = unsafe extern "C" fn(*const GameApi) -> i32;
+type ManagedSetGameApi = unsafe extern "system" fn(*const GameApi) -> i32;
+
+pub type ServiceCallFn = unsafe extern "C" fn(
+    *mut (),
+    *const u8,
+    i32,
+    u32,
+    *const u8,
+    i32,
+    *const u8,
+    i32,
+    *mut u8,
+    i32,
+    *mut i32,
+) -> i32;
+
+pub type ServiceDrainFn = unsafe extern "C" fn(*mut (), *mut u8, i32, *mut i32) -> i32;
+
+#[repr(C)]
+pub struct ManagedServiceCallArgs {
+    pub service_ptr: *const u8,
+    pub service_len: i32,
+    pub version: u32,
+    pub method_ptr: *const u8,
+    pub method_len: i32,
+    pub args_ptr: *const u8,
+    pub args_len: i32,
+    pub out_ptr: *mut u8,
+    pub out_len: i32,
+    pub out_written: *mut i32,
+}
+
+type ManagedManagedServiceCall = unsafe extern "system" fn(*mut ManagedServiceCallArgs) -> i32;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Handle {
+    pub id: u32,
+    pub generation: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PlayerInfo {
+    pub connection_id: i32,
+    pub net_id: u32,
+    pub player_id: i32,
+    pub exists: i32,
+}
+
+pub type GamePlayerInfoFn = unsafe extern "C" fn(*mut (), Handle, *mut PlayerInfo) -> i32;
+pub type GamePlayerHealthFn = unsafe extern "C" fn(*mut (), Handle, *mut f32) -> i32;
+pub type GamePlayerSetHealthFn = unsafe extern "C" fn(*mut (), Handle, f32) -> i32;
+pub type GameObjectExistsFn = unsafe extern "C" fn(*mut (), Handle, *mut i32) -> i32;
+pub type GamePlayerHandleFn = unsafe extern "C" fn(*mut (), i32, *mut Handle) -> i32;
+pub type GameObjectHandleFn = unsafe extern "C" fn(*mut (), u32, *mut Handle) -> i32;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GameApi {
+    pub ctx: *mut (),
+    pub player_info: GamePlayerInfoFn,
+    pub player_get_health: GamePlayerHealthFn,
+    pub player_set_health: GamePlayerSetHealthFn,
+    pub object_exists: GameObjectExistsFn,
+    pub player_handle: GamePlayerHandleFn,
+    pub object_handle: GameObjectHandleFn,
+}
+
+const REENTRANT_ALLOWED: u8 = 0;
+const REENTRANT_EVENT_ONLY: u8 = 1;
+
+/// Direct managed callbacks. Calls from any thread other than the owner are rejected.
+pub struct Host {
+    owner: ThreadId,
+    active: AtomicBool,
+    reentrancy: std::sync::atomic::AtomicU8,
+    command: ManagedFunction<ManagedCommand>,
+    player: ManagedFunction<ManagedPlayer>,
+    connection: ManagedFunction<ManagedConnection>,
+    connection_opening: ManagedFunction<ManagedConnectionOpening>,
+    damage: ManagedFunction<ManagedDamage>,
+    set_game_api: ManagedFunction<ManagedSetGameApi>,
+    stop: ManagedFunction<ManagedStart>,
+    managed_service_call: ManagedFunction<ManagedManagedServiceCall>,
+}
+
+impl Host {
+    /// Initialize the managed plugin host in the calling process.
+    ///
+    /// # Safety
+    /// Paths must identify the genuine nethost library and this project's matching managed
+    /// assembly. An incompatible or malicious binary can violate the ABI and memory safety.
+    /// `service_call`, when provided, must remain valid for the host lifetime.
+    pub unsafe fn start(
+        nethost: &Path,
+        assembly: &Path,
+        config: &Path,
+        service_call: Option<(ServiceCallFn, ServiceDrainFn, *mut ())>,
+        game_api: Option<GameApi>,
+    ) -> Result<Arc<Self>, String> {
+        let loader = managed_loader(nethost, assembly, config)?;
+        let name = pdcstr!("SLForge.InProcess.EntryPoint, SLForge.InProcess");
+        let version = loader
+            .get_function_with_unmanaged_callers_only::<Version>(name, pdcstr!("AbiVersion"))
+            .map_err(|e| e.to_string())?;
+        // SAFETY: guaranteed by the caller's assembly contract.
+        if unsafe { version() } != 1 {
+            return Err("unsupported managed ABI version".into());
+        }
+        let start = loader
+            .get_function_with_unmanaged_callers_only::<Start>(name, pdcstr!("StartHost"))
+            .map_err(|e| e.to_string())?;
+        let command = loader
+            .get_function_with_unmanaged_callers_only::<Command>(name, pdcstr!("HostCommand"))
+            .map_err(|e| e.to_string())?;
+        let player = loader
+            .get_function_with_unmanaged_callers_only::<Player>(name, pdcstr!("HostPlayer"))
+            .map_err(|e| e.to_string())?;
+        let connection = loader
+            .get_function_with_unmanaged_callers_only::<Connection>(name, pdcstr!("HostConnection"))
+            .map_err(|e| e.to_string())?;
+        let connection_opening = loader
+            .get_function_with_unmanaged_callers_only::<ConnectionOpeningFn>(
+                name,
+                pdcstr!("HostConnectionOpening"),
+            )
+            .map_err(|e| e.to_string())?;
+        let damage = loader
+            .get_function_with_unmanaged_callers_only::<Damage>(name, pdcstr!("HostDamage"))
+            .map_err(|e| e.to_string())?;
+        let stop = loader
+            .get_function_with_unmanaged_callers_only::<Start>(name, pdcstr!("StopHost"))
+            .map_err(|e| e.to_string())?;
+        let set_dispatch = loader
+            .get_function_with_unmanaged_callers_only::<SetDispatch>(
+                name,
+                pdcstr!("SetServiceDispatch"),
+            )
+            .map_err(|e| e.to_string())?;
+        let set_game_api = loader
+            .get_function_with_unmanaged_callers_only::<SetGameApiFn>(name, pdcstr!("SetGameApi"))
+            .map_err(|e| e.to_string())?;
+        let managed_service_call = loader
+            .get_function_with_unmanaged_callers_only::<ManagedManagedServiceCall>(
+                name,
+                pdcstr!("ManagedServiceCall"),
+            )
+            .map_err(|e| e.to_string())?;
+        // SAFETY: managed code exposes the declared signature and contains exceptions.
+        let status = unsafe { start() };
+        if status != 0 {
+            return Err(format!("managed host start failed: {status}"));
+        }
+        if let Some((call, drain, ctx)) = service_call {
+            // SAFETY: caller guarantees the function pointer and context remain valid.
+            let status =
+                unsafe { (set_dispatch)(call as *const (), drain as *const (), ctx as *const ()) };
+            if status != 0 {
+                return Err(format!("managed service dispatch setup failed: {status}"));
+            }
+        }
+        if let Some(api) = game_api {
+            let status = unsafe { (set_game_api)(&api as *const GameApi) };
+            if status != 0 {
+                return Err(format!("managed game API setup failed: {status}"));
+            }
+        }
+        Ok(Arc::new(Self {
+            owner: std::thread::current().id(),
+            active: AtomicBool::new(true),
+            reentrancy: std::sync::atomic::AtomicU8::new(REENTRANT_ALLOWED),
+            command,
+            player,
+            connection,
+            connection_opening,
+            damage,
+            set_game_api,
+            stop,
+            managed_service_call,
+        }))
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if !self.active.load(Ordering::Acquire) {
+            return Err("managed host stopped".into());
+        }
+        if self.owner != std::thread::current().id() {
+            return Err("managed host called from the wrong thread".into());
+        }
+        Ok(())
+    }
+
+    /// Commands: 1 load directory, 2 unload ID, 3 reload ID.
+    pub fn command(&self, command: i32, text: &str) -> Result<(), String> {
+        self.check()?;
+        let size = i32::try_from(text.len()).map_err(|e| e.to_string())?;
+        if size == 0 || size > 32768 {
+            return Err("invalid command argument".into());
+        }
+        // SAFETY: the UTF-8 buffer remains borrowed throughout this synchronous call.
+        let status = unsafe { (self.command)(command, text.as_ptr(), size) };
+        if status != 0 {
+            return Err(format!("managed command failed: {status}"));
+        }
+        Ok(())
+    }
+
+    fn player(
+        &self,
+        kind: i32,
+        connection: i32,
+        net_id: u32,
+        player_id: i32,
+    ) -> Result<(), String> {
+        self.check()?;
+        // SAFETY: all fields are plain values and the signature matches the managed entry.
+        let status = unsafe { (self.player)(kind, connection, net_id, player_id) };
+        if status != 0 {
+            return Err(format!("managed player event failed: {status}"));
+        }
+        Ok(())
+    }
+
+    fn connection(&self, kind: i32, connection_id: i32) -> Result<(), String> {
+        self.check()?;
+        // SAFETY: plain integer arguments match the managed entry signature.
+        let status = unsafe { (self.connection)(kind, connection_id) };
+        if status != 0 {
+            return Err(format!("managed connection event failed: {status}"));
+        }
+        Ok(())
+    }
+
+    fn connection_opening(&self, event: &mut ConnectionOpening) -> Result<(), String> {
+        self.check()?;
+        let mut value = NativeConnectionOpening {
+            connection_id: event.connection_id(),
+            cancelled: i32::from(event.is_cancelled()),
+        };
+        // SAFETY: the stack value is borrowed for the synchronous call.
+        let status = unsafe { (self.connection_opening)(&mut value) };
+        if status != 0 || !(0..=1).contains(&value.cancelled) {
+            return Err("invalid managed connection opening response".into());
+        }
+        if value.cancelled != 0 {
+            event.cancel();
+        }
+        Ok(())
+    }
+
+    fn damage(&self, event: &mut BeforeDamage) -> Result<(), String> {
+        self.check()?;
+        let original = event.damage();
+        let mut value = NativeDamage {
+            victim: event.victim(),
+            attacker: event.attacker().unwrap_or_default(),
+            has_attacker: i32::from(event.attacker().is_some()),
+            cancelled: i32::from(event.is_cancelled()),
+            damage: f64::from(original),
+        };
+        struct Guard<'a>(&'a std::sync::atomic::AtomicU8);
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                self.0.store(REENTRANT_ALLOWED, Ordering::Release);
+            }
+        }
+        self.reentrancy
+            .store(REENTRANT_EVENT_ONLY, Ordering::Release);
+        let _guard = Guard(&self.reentrancy);
+        // SAFETY: the value is a C-layout stack object borrowed for the synchronous call.
+        let status = unsafe { (self.damage)(&mut value) };
+        if status != 0 || !(0..=1).contains(&value.cancelled) || !value.damage.is_finite() {
+            return Err("invalid managed damage response".into());
+        }
+        if value.damage as f32 != original {
+            if !(0.0..=f64::from(sl_plugin_api::MAX_PLUGIN_DAMAGE)).contains(&value.damage) {
+                return Err("invalid managed damage value".into());
+            }
+            event.set_damage(value.damage as f32);
+        }
+        if value.cancelled != 0 {
+            event.cancel();
+        }
+        Ok(())
+    }
+
+    pub fn game_state_allowed(&self) -> bool {
+        self.active.load(Ordering::Acquire)
+            && self.reentrancy.load(Ordering::Acquire) == REENTRANT_ALLOWED
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn call_managed_service(
+        &self,
+        service_ptr: *const u8,
+        service_len: i32,
+        version: u32,
+        method_ptr: *const u8,
+        method_len: i32,
+        args_ptr: *const u8,
+        args_len: i32,
+        out_ptr: *mut u8,
+        out_len: i32,
+        out_written: *mut i32,
+    ) -> i32 {
+        let mut args = ManagedServiceCallArgs {
+            service_ptr,
+            service_len,
+            version,
+            method_ptr,
+            method_len,
+            args_ptr,
+            args_len,
+            out_ptr,
+            out_len,
+            out_written,
+        };
+        unsafe { (self.managed_service_call)(&mut args) }
+    }
+
+    /// Install or replace the game-state API exposed to managed plugins.
+    pub fn set_game_api(&self, api: GameApi) -> Result<(), String> {
+        self.check()?;
+        // SAFETY: the managed host checks thread affinity and catches exceptions.
+        let status = unsafe { (self.set_game_api)(&api as *const GameApi) };
+        if status != 0 {
+            return Err(format!("managed game API setup failed: {status}"));
+        }
+        Ok(())
+    }
+
+    pub fn shutdown(&self) -> Result<(), String> {
+        self.check()?;
+        // SAFETY: the managed host checks thread affinity and catches exceptions.
+        let status = unsafe { (self.stop)() };
+        if status != 0 {
+            return Err(format!("managed shutdown failed: {status}"));
+        }
+        self.active.store(false, Ordering::Release);
+        Ok(())
+    }
+}
+
+/// Subscribe managed handlers to the existing synchronous event bus.
+pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationExhausted> {
+    let group = bus.new_group()?;
+    macro_rules! subscribe {
+        ($ty:ty, $body:expr) => {{
+            let host = Arc::clone(host);
+            if let Err(error) = bus.subscribe_with_priority::<$ty>(Some(group), 0, move |event| {
+                if let Err(error) = $body(&host, event) {
+                    eprintln!("SLForge: {error}");
+                }
+            }) {
+                bus.unsubscribe_group(group);
+                return Err(error);
+            }
+        }};
+    }
+    subscribe!(ConnectionOpening, |h: &Host, e: &mut ConnectionOpening| h
+        .connection_opening(e));
+    subscribe!(ConnectionOpened, |h: &Host, e: &mut ConnectionOpened| h
+        .connection(1, e.connection_id));
+    subscribe!(ConnectionClosed, |h: &Host, e: &mut ConnectionClosed| h
+        .connection(2, e.connection_id));
+    subscribe!(PlayerAdded, |h: &Host, e: &mut PlayerAdded| h.player(
+        1,
+        e.connection_id,
+        e.net_id,
+        e.player_id
+    ));
+    subscribe!(PlayerJoined, |h: &Host, e: &mut PlayerJoined| h.player(
+        2,
+        e.connection_id,
+        e.net_id,
+        e.player_id
+    ));
+    subscribe!(PlayerLeaving, |h: &Host, e: &mut PlayerLeaving| h.player(
+        3,
+        e.connection_id,
+        e.net_id,
+        e.player_id
+    ));
+    subscribe!(BeforeDamage, |h: &Host, e: &mut BeforeDamage| h.damage(e));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn damage_abi_layout() {
+        assert_eq!(std::mem::size_of::<NativeDamage>(), 24);
+        assert_eq!(std::mem::offset_of!(NativeDamage, damage), 16);
+    }
+
+    #[test]
+    fn managed_plugin_lifecycle_and_real_event_bus() {
+        let (Some(dir), Some(nethost), Some(plugin), Some(log)) = (
+            std::env::var_os("SLFORGE_INPROCESS_DIR"),
+            std::env::var_os("SLFORGE_NETHOST"),
+            std::env::var_os("SLFORGE_INPROCESS_PLUGIN"),
+            std::env::var_os("SLFORGE_TEST_LOG"),
+        ) else {
+            eprintln!("skipped: configure the managed fixture");
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        let plugin = std::path::PathBuf::from(plugin);
+        std::fs::write(&log, "").unwrap();
+        // SAFETY: the test script builds the matching managed component and official nethost.
+        let host = unsafe {
+            Host::start(
+                Path::new(&nethost),
+                &dir.join("SLForge.InProcess.dll"),
+                &dir.join("SLForge.InProcess.runtimeconfig.json"),
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        host.command(1, plugin.to_str().unwrap()).unwrap();
+        assert!(host.command(1, plugin.to_str().unwrap()).is_err());
+        let mut bus = EventBus::default();
+        attach(&mut bus, &host).unwrap();
+        bus.dispatch(&mut PlayerAdded {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+        });
+        bus.dispatch(&mut PlayerJoined {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+        });
+        let mut hit = BeforeDamage::new(7, None, 10.0);
+        bus.dispatch(&mut hit);
+        assert_eq!(hit.damage(), 5.0);
+        let mut cancelled = BeforeDamage::new(7, None, 20.0);
+        bus.dispatch(&mut cancelled);
+        assert!(cancelled.is_cancelled());
+        let mut invalid = BeforeDamage::new(7, None, 40.0);
+        bus.dispatch(&mut invalid);
+        assert_eq!(invalid.damage(), 40.0);
+        bus.dispatch(&mut PlayerLeaving {
+            connection_id: 7,
+            net_id: 12,
+            player_id: 3,
+        });
+        let other = Arc::clone(&host);
+        assert!(
+            std::thread::spawn(move || other.command(2, "fixture"))
+                .join()
+                .unwrap()
+                .is_err()
+        );
+        host.command(3, "fixture").unwrap();
+        host.command(2, "fixture").unwrap();
+        host.command(1, plugin.to_str().unwrap()).unwrap();
+        host.shutdown().unwrap();
+        assert!(host.command(2, "fixture").is_err());
+        let log = std::fs::read_to_string(log).unwrap();
+        for text in ["added:7", "joined:7", "leaving:7"] {
+            assert!(log.contains(text));
+        }
+        assert_eq!(log.matches("enabled").count(), 3);
+        assert_eq!(log.matches("disabled").count(), 3);
+    }
+}

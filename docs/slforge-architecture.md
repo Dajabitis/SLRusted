@@ -1,62 +1,66 @@
-# SLForge: current state and boundaries
+# SLForge: in-process architecture
 
-SLRusted remains authoritative. An opt-in .NET 8 child process loads SDK plugins; a bounded
-request/response bridge forwards views of events from the existing `MirrorServer` Rust event
-bus. `PlayerAdded`, `PlayerJoined`, `PlayerLeaving` and `BeforeDamage` are connected to real
-server paths. The damage event can cancel or replace the damage that Rust applies. The
-connection events are not forwarded to managed code. Plugins are called in ordinal ID order.
+SLRusted remains authoritative. SLForge is an opt-in, in-process managed plugin host loaded into
+the server process through `nethost`/hostfxr. There is no child process, no JSON/stdin/stdout
+bridge, and no IPC transport. Managed plugins run in the same address space and are called
+through a C ABI.
 
-The bridge uses a single worker thread for the child's standard streams. The game thread waits
-up to the configured event deadline. A timeout, invalid response or transport failure retires
-the bridge; its answer is discarded and the original game action proceeds. Subsequent events
-do not wait on that host. Loading, reloading and shutdown use a separate deadline. Plugin
-exceptions are isolated to the handler, and changes made by a handler that throws are discarded.
+## Boundaries
 
-## Experimental modules and service contracts
+- Rust owns authoritative game state. `sl-net::World` owns network objects and
+  `sl-game::Session` owns gameplay systems. SLForge does not create a second world or ECS.
+- The managed host is loaded once per server process lifetime/startup configuration. Plugins are
+  loaded into collectible `AssemblyLoadContext`s inside that host.
+- All managed dispatch happens on the server thread. Calls from other threads are rejected.
+- Managed exceptions and Rust panics must not cross the ABI. Each boundary catches and returns a
+  defined error/status.
+- This is not a sandbox. Managed code can hang or crash the process.
 
-`slforge-modules` provides a registry of statically linked Rust modules and their explicitly
-declared services. `GameApp` is a service registry, not a game world or ECS. The existing
-`sl-net::World` owns network objects and `sl-game::Session` owns gameplay systems. This project
-does not currently use `bevy_ecs`. No player, component, physics, inventory or transform APIs
-are exposed through the example service. Future facades must use the existing server state and
-gameplay paths rather than introduce another authoritative copy.
+## ABI
 
-C# `SLForgeModule` instances register managed services during startup. A manifest can declare
-`dependencies` and `sharedAssemblies` arrays. Load providers before consumers (automatic
-discovery currently follows directory name order); unloading a provider with active dependents
-is refused. Shared contract DLLs are loaded into the default context, must have identical
-assembly identity and bytes, and cannot be unloaded separately. A plugin retaining managed
-references can prevent its collectible load context from being reclaimed; completion of GC
-unloading is not verified.
+The in-process ABI is versioned (`AbiVersion == 1`). Rust resolves `UnmanagedCallersOnly` exports
+from `SLForge.InProcess.EntryPoint`:
 
-Native modules explicitly describe exported methods, DTOs and events. The exporter generates
-and builds a real .NET assembly for the declared contracts:
+- lifecycle: `StartHost`, `StopHost`, `HostCommand`, `SetServiceDispatch`, `SetGameApi`
+- events: `HostConnectionOpening`, `HostConnection`, `HostPlayer`, `HostDamage`
 
-```powershell
-cargo run -p slforge-modules --bin slforge-export -- target/slforge-generated slforge/SLForge.SDK/SLForge.SDK.csproj
-cargo build --release -p slrusted
-./slforge/tests/run-unified.ps1
-```
+Event payloads are small C-layout structs passed by pointer for the duration of the synchronous
+call. Damage and connection-opening handlers may mutate/cancel the event value; Rust validates the
+returned value before applying it.
 
-The last command requires locally generated server data and exercises a real server process,
-the C# weather service and plugin, the generated counter DLL and its Rust implementation.
-The generated API supports a limited set of scalar types, enums, DTOs and read-only lists; arbitrary
-Rust types, component registration, properties and general object handles are not generated.
-The counter includes a bounded snapshot collection; it is a snapshot, not a live synchronized
-list. Only modules linked and registered in `register_builtin_modules` are available. Calls are
-queued and run on the game thread; native services must return promptly. Managed calls are
-asynchronous and expire after five seconds. Never synchronously wait for a remote call from a
-plugin callback: the game thread must regain control to execute it. Event queues are bounded;
-invalid or excess events are logged and dropped. These APIs are experimental and trusted, not
-a permissions boundary.
+Service calls use a compact binary ABI (`slforge_modules::abi`) over byte buffers, not JSON.
+Rust exposes `ServiceCallFn`/`ServiceDrainFn` function pointers; managed `SlForgeNative.Invoke`
+calls them directly. Service events are drained after calls and dispatched to managed subscribers.
 
-The host is trusted code, not a sandbox. It has no general game API, remote admin command API,
-durable player handles, automatic host restart, complete unload verification, LabAPI or EXILED
-adapters, or Harmony integration. If a callback never returns, the retired child may remain
-running: the server does not forcibly terminate it without authorization. When a delayed
-callback does return, closing the input stream asks the host to disable plugins and exit.
+The Game API is a C struct of function pointers (`GameApi`) installed with `SetGameApi`. It
+exposes handle lookup and minimal player/object operations. Calls are allowed only when Rust has
+entered a game API context and reentrancy rules permit it.
 
-The AnacondaFullRP project targets .NET Framework 4.8.1 and references LabAPI, EXILED,
-Harmony and Unity/game assemblies. The .NET 8 host does not establish compatibility with
-that environment. No original plugin is classified compatible without a build and behavior
-check. Harmony on managed IL does not patch Rust functions.
+## Reentrancy and game-state access
+
+`BeforeDamage` is dispatched while session damage processing holds mutable game state. During this
+callback the host sets reentrancy to event-only: event mutation/cancellation is allowed, but game
+API calls return "game state not available". Rust also gates game API access on an explicit
+context (`enter_game_api`/`exit_game_api`) around selected safe dispatch points. This is a safety
+boundary, not a general reentrant game API.
+
+## Handles
+
+Managed code receives transient IDs in events, but game API operations use generational handles.
+Player handles are keyed by connection ID with a generation bumped when the player is removed.
+Object handles are keyed by net ID with generation tracking in the SLForge runtime context.
+Stale or invalid handles are rejected; no raw pointers/refs to Rust game objects cross the ABI.
+
+## Services/modules
+
+`slforge-modules::GameApp` is a service registry for statically linked Rust modules and explicitly
+declared contracts. Native contracts are exported by `slforge-export` into C# SDK assemblies that
+call `SlForgeNative.Invoke` with typed ABI encoding. C# modules can register managed services during
+startup; generated/attribute-marked service proxies can be resolved through `IServiceAccess`.
+
+## Current status
+
+Connected real events: connection opening/opened/closed, player added/joined/leaving, before
+damage. The managed host supports load/unload/reload/list commands, service dispatch/drain, and a
+minimal Game API. Real-plugin compatibility, Harmony/LabAPI/EXILED adapters, sandboxing, and a
+complete gameplay API are not implemented.

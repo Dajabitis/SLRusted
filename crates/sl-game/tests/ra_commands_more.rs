@@ -1258,29 +1258,30 @@ fn plugin_damage_hook_modifies_or_cancels_the_real_damage_pipeline() {
 
 #[test]
 fn managed_plugin_changes_real_session_damage() {
-    let (Some(host), Some(plugin)) = (
-        std::env::var_os("SLFORGE_TEST_HOST"),
-        std::env::var_os("SLFORGE_TEST_PLUGIN"),
+    let (Some(dir), Some(nethost), Some(plugin)) = (
+        std::env::var_os("SLFORGE_INPROCESS_DIR"),
+        std::env::var_os("SLFORGE_NETHOST"),
+        std::env::var_os("SLFORGE_INPROCESS_PLUGIN"),
     ) else {
-        eprintln!("skipped: SLForge host and fixture paths not configured");
+        eprintln!("skipped: configure the managed in-process fixture");
         return;
     };
     let Some(mut f) = fixture() else { return };
-    let bridge = slforge_bridge::Bridge::start(
-        std::path::Path::new(&host),
-        std::time::Duration::from_secs(2),
-        std::time::Duration::from_secs(5),
-    )
-    .unwrap();
-    let bridge = Arc::new(std::sync::Mutex::new(bridge));
-    bridge
-        .lock()
-        .unwrap()
-        .lifecycle(
-            serde_json::json!({"command":"load", "directory":std::path::PathBuf::from(plugin)}),
+    let dir = std::path::PathBuf::from(dir);
+    let plugin = std::path::PathBuf::from(plugin);
+    // SAFETY: the test script builds the matching managed component and official nethost.
+    let host = unsafe {
+        slforge_inprocess::production::Host::start(
+            std::path::Path::new(&nethost),
+            &dir.join("SLForge.InProcess.dll"),
+            &dir.join("SLForge.InProcess.runtimeconfig.json"),
+            None,
+            None,
         )
-        .unwrap();
-    slforge_bridge::attach(f.server.plugin_events(), &bridge).unwrap();
+    }
+    .unwrap();
+    host.command(1, plugin.to_str().unwrap()).unwrap();
+    slforge_inprocess::production::attach(f.server.plugin_events(), &host).unwrap();
     f.set_role(2, role::CLASS_D);
     let initial = f.session.health(2).unwrap().health;
     let hit = |amount| {
@@ -1309,11 +1310,7 @@ fn managed_plugin_changes_real_session_damage() {
     );
     assert_eq!(outcome, sl_game::damage::Outcome::Nothing);
     assert_eq!(f.session.health(2).unwrap().health, initial - 5.0);
-    bridge
-        .lock()
-        .unwrap()
-        .lifecycle(serde_json::json!({"command":"unload", "id":"fixture"}))
-        .unwrap();
+    host.command(2, "fixture").unwrap();
     let (_, dealt) = f.session.deal_damage(
         2,
         hit(10.0),
@@ -1324,7 +1321,7 @@ fn managed_plugin_changes_real_session_damage() {
         3.0,
     );
     assert_eq!(dealt, 10.0);
-    bridge.lock().unwrap().shutdown();
+    host.shutdown().unwrap();
 }
 
 // --- Friendly Fire Detector -------------------------------------------------------------

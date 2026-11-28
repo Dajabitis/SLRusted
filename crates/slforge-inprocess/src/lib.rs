@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use netcorehost::{
-    hostfxr::{Hostfxr, ManagedFunction},
+    hostfxr::{AssemblyDelegateLoader, Hostfxr, ManagedFunction},
     pdcstr,
     pdcstring::PdCString,
 };
@@ -131,30 +131,7 @@ impl Runtime {
     /// implement the exact unmanaged signatures and borrowing rules in this crate. Loading
     /// arbitrary or incompatible native/managed code can violate memory safety.
     pub unsafe fn load(nethost: &Path, assembly: &Path, config: &Path) -> Result<Self, String> {
-        let config = PdCString::from_os_str(config).map_err(|e| e.to_string())?;
-        let assembly = PdCString::from_os_str(assembly).map_err(|e| e.to_string())?;
-        if HOST.get().is_none() {
-            let _guard = HOST_INIT
-                .lock()
-                .map_err(|_| "host initialization lock poisoned")?;
-            if HOST.get().is_none() {
-                // SAFETY: this is an explicitly supplied official nethost library; the handle is
-                // retained for process lifetime, as required by the .NET hosting contract.
-                let library =
-                    unsafe { libloading::Library::new(nethost) }.map_err(|e| e.to_string())?;
-                let host =
-                    Hostfxr::load_from_path(hostfxr_path(&library)?).map_err(|e| e.to_string())?;
-                HOST.set((host, library))
-                    .map_err(|_| "host initialized concurrently")?;
-            }
-        }
-        let (host, _) = HOST.get().ok_or("host initialization failed")?;
-        let context = host
-            .initialize_for_runtime_config(&config)
-            .map_err(|e| e.to_string())?;
-        let loader = context
-            .get_delegate_loader_for_assembly(assembly)
-            .map_err(|e| e.to_string())?;
+        let loader = managed_loader(nethost, assembly, config)?;
         let version = loader
             .get_function_with_unmanaged_callers_only::<Version>(
                 pdcstr!("SLForge.InProcess.EntryPoint, SLForge.InProcess"),
@@ -276,6 +253,39 @@ impl Runtime {
         ))
     }
 }
+
+fn managed_loader(
+    nethost: &Path,
+    assembly: &Path,
+    config: &Path,
+) -> Result<AssemblyDelegateLoader, String> {
+    let config = PdCString::from_os_str(config).map_err(|e| e.to_string())?;
+    let assembly = PdCString::from_os_str(assembly).map_err(|e| e.to_string())?;
+    if HOST.get().is_none() {
+        let _guard = HOST_INIT
+            .lock()
+            .map_err(|_| "host initialization lock poisoned")?;
+        if HOST.get().is_none() {
+            // SAFETY: this is an explicitly supplied official nethost library; the handle is
+            // retained for process lifetime, as required by the .NET hosting contract.
+            let library =
+                unsafe { libloading::Library::new(nethost) }.map_err(|e| e.to_string())?;
+            let host =
+                Hostfxr::load_from_path(hostfxr_path(&library)?).map_err(|e| e.to_string())?;
+            HOST.set((host, library))
+                .map_err(|_| "host initialized concurrently")?;
+        }
+    }
+    let (host, _) = HOST.get().ok_or("host initialization failed")?;
+    let context = host
+        .initialize_for_runtime_config(&config)
+        .map_err(|e| e.to_string())?;
+    context
+        .get_delegate_loader_for_assembly(assembly)
+        .map_err(|e| e.to_string())
+}
+
+pub mod production;
 
 #[cfg(test)]
 mod tests {

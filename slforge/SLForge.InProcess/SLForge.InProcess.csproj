@@ -6,4 +6,5 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <GenerateRuntimeConfigurationFiles>true</GenerateRuntimeConfigurationFiles>
   </PropertyGroup>
+  <ItemGroup><ProjectReference Include="../SLForge.SDK/SLForge.SDK.csproj" /></ItemGroup>
 </Project>

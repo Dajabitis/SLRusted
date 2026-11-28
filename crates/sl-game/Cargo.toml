@@ -30,7 +30,7 @@ unicode-general-category = { workspace = true }
 [dev-dependencies]
 base64 = { workspace = true }
 sl-world = { path = "../sl-world" }
-slforge-bridge = { path = "../slforge-bridge" }
+slforge-inprocess = { path = "../slforge-inprocess" }
 
 [features]
 physics-profiler = ["sl-physics/physics-profiler"]

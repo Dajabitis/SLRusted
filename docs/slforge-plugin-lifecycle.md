@@ -1,36 +1,77 @@
-# Managed plugins
+# SLForge managed plugin lifecycle
 
-Build the SDK and host using .NET 8:
+SLForge loads managed plugins in-process through `nethost`/hostfxr. It is opt-in and disabled by
+default.
+
+## Build
 
 ```powershell
-dotnet build slforge/SLForge.Host/SLForge.Host.csproj -c Release
+dotnet build slforge/SLForge.SDK/SLForge.SDK.csproj -c Release
+dotnet build slforge/SLForge.InProcess/SLForge.InProcess.csproj -c Release
 cargo build --release -p slrusted
-powershell -NoProfile -File slforge/tests/run-integration.ps1
 ```
 
-Set the optional `slrusted.toml` section:
+For generated native service SDKs:
+
+```powershell
+cargo run -p slforge-modules --bin slforge-export -- target/slforge-generated slforge/SLForge.SDK/SLForge.SDK.csproj
+```
+
+## Configuration
+
+`slrusted.toml`:
 
 ```toml
 [slforge]
 enabled = true
-host = "slforge/SLForge.Host/bin/Release/net8.0/SLForge.Host.dll"
+host = "slforge/SLForge.InProcess/bin/Release/net8.0/SLForge.InProcess.dll"
+nethost = "nethost.dll" # or libnethost.so on Linux
 plugins = "plugins"
-event_timeout_ms = 25
-lifecycle_timeout_ms = 3000
 ```
 
-Each child directory under `plugins` with a `plugin.json` is loaded in directory order. Its
-manifest names `id`, `entryAssembly`, `entryType`, and `apiVersion` (currently `1`). The entry
-type derives from `SLForge.SDK.Plugin`, implements `OnEnabled` and `OnDisabled`, and may
-override `OnPlayerAdded`, `OnPlayerJoined`, `OnPlayerLeaving` and `OnBeforeDamage`. See
-`slforge/tests/FixturePlugin` for a separately built example. The DLL and its dependencies
-belong beside the manifest; do not copy game DLLs into this repository.
+`host` points to `SLForge.InProcess.dll`. `nethost` points to the platform `nethost` library.
+`plugins` is a directory containing plugin subdirectories.
 
-Server console commands `slforge list`, `slforge load <directory>`, `slforge reload <id>`,
-and `slforge unload <id>` use
-the lifecycle deadline. Shutdown disables loaded plugins. An enable failure attempts disable;
-duplicate IDs and incompatible SDK versions are rejected. Load contexts are collectible, but
-requesting unload does not prove collection or stop plugin-owned threads. A host that never
-responds is retired, not forcibly terminated. The integration is experimental and disabled by
-default; changing its configuration takes effect after a server restart. The `load` argument is
-a single direct child directory name without spaces, relative to the configured plugin root.
+## Plugin layout
+
+Each direct child directory under `plugins` with `plugin.json` is discovered on startup. Discovery
+order is directory-name order; load providers before consumers.
+
+`plugin.json` fields:
+
+- `id` - unique plugin ID.
+- `entryAssembly` - assembly file name inside the plugin directory.
+- `entryType` - type deriving from `SLForge.SDK.Plugin`.
+- `apiVersion` - currently `1`.
+- `dependencies` - optional array of plugin IDs that must already be loaded.
+- `sharedAssemblies` - optional array of contract DLL file names loaded in the default context.
+
+The entry type may derive from `SLForge.SDK.SLForgeModule` to register managed services during
+startup. Shared contract assemblies must have identical identity and bytes across plugins; they
+are not unloaded separately.
+
+## Commands
+
+Server console:
+
+```text
+slforge list
+slforge load <directory>
+slforge reload <id>
+slforge unload <id>
+```
+
+`load` accepts a single direct child directory name under the configured plugin root.
+
+## Behavior and limits
+
+- Plugin callbacks run synchronously on the server thread.
+- Lifecycle operations are rejected during callback dispatch.
+- Plugin exceptions are caught and logged; a throwing handler does not unload the host.
+- `BeforeDamage` and `ConnectionOpening` can mutate/cancel event data through the ABI.
+- Game API calls are available only in contexts where Rust has explicitly enabled them; during
+  `BeforeDamage` reentrancy, game API calls are rejected.
+- Unload removes the plugin from dispatch and requests collectible ALC unload. Collection is not
+  guaranteed if managed references remain.
+- The host is trusted code, not a sandbox. No timeout can safely interrupt arbitrary in-process
+  managed code.
