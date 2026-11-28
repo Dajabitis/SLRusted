@@ -424,6 +424,54 @@ fn scp018_sends_the_bounce_sound_and_the_predicted_physics_rpcs() {
 }
 
 #[test]
+fn scp018_predicted_points_are_bounces_not_gravity_steps() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let serial = rig.give_and_select(item::SCP018, 0.1);
+    rig.throw(serial, 0, 0.2);
+    rig.throw(serial, 1, 1.0);
+    let id = rig
+        .projectile("Scp018Projectile")
+        .expect("the superball was spawned");
+    let bounce_hash = function_hash(scp018::RPC_BOUNCE);
+    let physics_hash = function_hash(scp018::RPC_PHYSICS);
+    let mut activated = false;
+    let mut sound_rpcs = 0;
+    let mut point_rpcs = 0;
+    for step in 1..=400 {
+        let now = 1.0 + step as f64 * 0.05;
+        rig.update(now);
+        for call in rig.rpcs(now) {
+            if call.net_id != id {
+                continue;
+            }
+            if call.function_hash == bounce_hash {
+                sound_rpcs += 1;
+            } else if call.function_hash == physics_hash {
+                point_rpcs += 1;
+                activated = true;
+            }
+        }
+        if activated && now > 12.0 {
+            break;
+        }
+    }
+    assert!(
+        activated,
+        "the custom module must start sending predicted bounce points"
+    );
+    assert_eq!(
+        sound_rpcs, 1,
+        "only the activation collision sends RpcPlayBounce; the client plays later bounces locally"
+    );
+    assert!(
+        point_rpcs < 40,
+        "0.1 s gravity steps must not be sent as bounce points: {point_rpcs} RPCs"
+    );
+}
+
+#[test]
 fn scp018_spawn_uses_the_extracted_full_throw_velocity_and_no_custom_physics() {
     let Some(mut rig) = Rig::new() else {
         return;

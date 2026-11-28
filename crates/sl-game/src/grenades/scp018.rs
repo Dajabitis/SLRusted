@@ -166,6 +166,10 @@ pub(crate) struct Prediction {
     next: BounceData,
     /// `_buffer`: future points received from `ServerUpdatePrediction`.
     buffer: VecDeque<BounceData>,
+    /// Diagnostic count of `BounceData` RPCs emitted by `ServerUpdatePrediction`.
+    points_sent: u32,
+    /// Diagnostic count of queue advances that called `RegisterBounce`.
+    bounces_registered: u32,
 }
 
 impl Prediction {
@@ -200,6 +204,8 @@ impl Prediction {
                 vertical_speed: activation.velocity[1],
             },
             buffer: VecDeque::new(),
+            points_sent: 0,
+            bounces_registered: 0,
         };
         prediction.next = prediction
             .precompute_next(cfg, radius, physics, mask, waypoints)
@@ -224,6 +230,11 @@ impl Prediction {
             self.prev = self.next;
             self.next = data;
             crossed = true;
+        }
+        if crossed {
+            // `Scp018Physics.Position` calls `RegisterBounce` once per frame in which the
+            // queue advanced, even when several points were crossed.
+            self.bounces_registered += 1;
         }
         let mut from = waypoints.world(&self.prev.relative);
         let mut to = waypoints.world(&self.next.relative);
@@ -291,11 +302,15 @@ impl Prediction {
                 RELIABLE,
                 now,
             );
+            self.points_sent += 1;
         }
     }
 
     /// `Scp018Physics.PrecomputeNextBounce`, with the same sphere cast, gravity step and
-    /// `_onBounceVelocityAddition` cap as the original.
+    /// `_onBounceVelocityAddition` cap as the original. Free-flight steps only advance the
+    /// simulation state: the original returns a `BounceData` (and therefore sends an RPC, and
+    /// the client calls `RegisterBounce`) **only** after `TrySphereCast` finds a surface or the
+    /// position leaves the waypoint range.
     fn precompute_next(
         &mut self,
         cfg: &Config,
@@ -304,25 +319,25 @@ impl Prediction {
         mask: u32,
         waypoints: &Waypoints,
     ) -> Option<BounceData> {
-        let speed = length(self.last_velocity);
-        let max_dis = speed * PREDICTION_STEP;
-        let direction = if speed > f32::EPSILON {
-            scale(self.last_velocity, 1.0 / speed)
-        } else {
-            [0.0; 3]
-        };
-        let origin = waypoints.world(&self.last_position);
-        let hit = (max_dis > f32::EPSILON).then(|| {
-            physics.sphere_cast(
-                origin,
-                radius.max(0.05),
-                direction,
-                max_dis + CAST_MARGIN,
-                mask,
-            )
-        });
-        match hit.flatten() {
-            Some(hit) => {
+        loop {
+            let speed = length(self.last_velocity);
+            let max_dis = speed * PREDICTION_STEP;
+            let direction = if speed > f32::EPSILON {
+                scale(self.last_velocity, 1.0 / speed)
+            } else {
+                [0.0; 3]
+            };
+            let origin = waypoints.world(&self.last_position);
+            let hit = (max_dis > f32::EPSILON).then(|| {
+                physics.sphere_cast(
+                    origin,
+                    radius.max(0.05),
+                    direction,
+                    max_dis + CAST_MARGIN,
+                    mask,
+                )
+            });
+            if let Some(hit) = hit.flatten() {
                 let point = sub(
                     add(hit.point, scale(hit.normal, radius)),
                     scale(direction, CAST_MARGIN),
@@ -330,26 +345,41 @@ impl Prediction {
                 self.last_time += f64::from(hit.distance / speed.max(f32::EPSILON));
                 self.last_velocity = bounce_velocity(cfg, self.last_velocity, hit.normal);
                 self.last_position = waypoints.relative(point);
+                if self.last_position.out_of_range {
+                    self.out_of_bounds = true;
+                }
+                return Some(BounceData {
+                    time: self.last_time,
+                    relative: self.last_position,
+                    vertical_speed: self.last_velocity[1],
+                });
             }
-            None => {
-                self.last_time += f64::from(PREDICTION_STEP);
-                self.last_velocity = add(self.last_velocity, scale(GRAVITY, PREDICTION_STEP));
-                self.last_position = waypoints.relative(add(origin, scale(direction, max_dis)));
+            self.last_time += f64::from(PREDICTION_STEP);
+            self.last_velocity = add(self.last_velocity, scale(GRAVITY, PREDICTION_STEP));
+            self.last_position = waypoints.relative(add(origin, scale(direction, max_dis)));
+            if self.last_position.out_of_range {
+                self.out_of_bounds = true;
+                return Some(BounceData {
+                    time: self.last_time,
+                    relative: self.last_position,
+                    vertical_speed: self.last_velocity[1],
+                });
             }
         }
-        if self.last_position.out_of_range {
-            self.out_of_bounds = true;
-        }
-        Some(BounceData {
-            time: self.last_time,
-            relative: self.last_position,
-            vertical_speed: self.last_velocity[1],
-        })
     }
+}
+
+/// Counters for QA: physical collisions seen by `ProcessCollision`, the sound RPCs they
+/// produce, and the predicted queue advances that make the client call `RegisterBounce`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Diagnostics {
+    pub(crate) physical_collisions: u32,
+    pub(crate) bounce_sound_events: u32,
 }
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ProjectileState {
+    pub(crate) diagnostics: Diagnostics,
     pub(crate) activated_at: Option<f64>,
     /// `Scp018Projectile._lastVelocity`: only `RegisterBounce` writes it, so flyby damage is
     /// zero until the first predicted bounce.
@@ -393,10 +423,14 @@ pub(crate) fn on_bounce(
     fuse: f64,
     sim_time: f64,
 ) -> bool {
+    state.diagnostics.physical_collisions += 1;
     if state.activated_at.is_some() {
+        // `Scp018Projectile.ProcessCollision` returns immediately once `Scp018Physics` owns the
+        // ball; the predicted queue, not a collision callback, drives the remaining sounds.
         return false;
     }
     // `ProcessCollision` sends the sound before it tests the activation threshold.
+    state.diagnostics.bounce_sound_events += 1;
     state.events.push(Event::BounceSound {
         vel_sqr: dot(incoming, incoming),
     });
@@ -573,6 +607,13 @@ mod tests {
         assert!(
             matches!(state.events.as_slice(), [Event::BounceSound { vel_sqr }] if *vel_sqr == 9.0)
         );
+        assert_eq!(
+            state.diagnostics,
+            Diagnostics {
+                physical_collisions: 1,
+                bounce_sound_events: 1,
+            }
+        );
     }
 
     #[test]
@@ -599,6 +640,30 @@ mod tests {
             "the activation bounce plays a sound but deals no damage: {:?}",
             state.events
         );
+        assert_eq!(
+            state.diagnostics,
+            Diagnostics {
+                physical_collisions: 1,
+                bounce_sound_events: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn collisions_after_activation_are_counted_without_a_sound_rpc() {
+        let cfg = Config::resolve(&raw()).unwrap();
+        let mut state = ProjectileState::default();
+        bounce(&cfg, &mut state, [0.0, -5.0, 0.0], 2.0);
+        bounce(&cfg, &mut state, [0.0, -5.0, 0.0], 2.1);
+        assert_eq!(
+            state.diagnostics,
+            Diagnostics {
+                physical_collisions: 2,
+                bounce_sound_events: 1,
+            },
+            "`Scp018Physics` owns the ball after activation, so a contact cannot emit a second RPC"
+        );
+        assert_eq!(state.events.len(), 1);
     }
 
     fn bounce_data(waypoints: &Waypoints, time: f64, position: Vec3, vertical: f32) -> BounceData {
@@ -623,6 +688,8 @@ mod tests {
             prev,
             next,
             buffer: VecDeque::from([later, last]),
+            points_sent: 0,
+            bounces_registered: 0,
         };
         (waypoints, prediction)
     }
@@ -679,6 +746,79 @@ mod tests {
         assert!(bounce.is_none());
         assert_eq!(sampled.position(&waypoints, 0.5).0, late);
         assert_eq!(prediction.position(&waypoints, 0.5).0, late);
+    }
+
+    #[test]
+    fn free_flight_steps_are_not_sent_as_predicted_bounces() {
+        let cfg = Config::resolve(&raw()).unwrap();
+        let waypoints = Waypoints::from_net_ids(vec![(100, [0.0; 3])]);
+        let layers = sl_physics::Layers {
+            names: vec!["Default".into()],
+            collision_matrix: vec![1],
+        };
+        // The floor is far below the horizontal throw: several 0.1 s gravity steps are needed
+        // before the sphere cast finds it.
+        let floor = sl_physics::math::Affine([
+            [100.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, -5.0],
+            [0.0, 0.0, 100.0, 0.0],
+        ]);
+        let physics = sl_physics::PhysicsWorld::new(
+            layers,
+            vec![],
+            vec![(sl_physics::Shape::Box, floor, 0, false, 0, 0)],
+        );
+        let activation = Activation {
+            position: [0.0, 0.0, 0.0],
+            velocity: [0.0, 0.0, 10.0],
+        };
+        let now = 10.0;
+        let mut prediction =
+            Prediction::new(&cfg, 0.05, activation, now, &waypoints, &physics, u32::MAX);
+        assert!(
+            prediction.next.time > now + 0.5,
+            "the constructor must precompute a real hit, not the next gravity step: {}",
+            prediction.next.time
+        );
+        assert_eq!(prediction.points_sent, 0);
+        assert_eq!(prediction.bounces_registered, 0);
+
+        let mut world = World::new();
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        prediction.advance(
+            &cfg,
+            0.05,
+            &physics,
+            u32::MAX,
+            &waypoints,
+            &mut world,
+            &mut server,
+            7,
+            3,
+            now,
+        );
+        assert_eq!(
+            prediction.points_sent, 0,
+            "free-flight steps must not become BounceData RPCs and client sounds"
+        );
+        // Fill the queue with the next real bounce, then cross the constructor's local point.
+        let first_time = prediction.next.time;
+        prediction.advance(
+            &cfg,
+            0.05,
+            &physics,
+            u32::MAX,
+            &waypoints,
+            &mut world,
+            &mut server,
+            7,
+            3,
+            first_time - 0.1,
+        );
+        assert_eq!(prediction.points_sent, 1, "one real bounce, one RPC");
+        let (_, bounce) = prediction.position(&waypoints, first_time + 0.01);
+        assert!(bounce.is_some(), "the real hit still registers one bounce");
+        assert_eq!(prediction.bounces_registered, 1);
     }
 
     #[test]
