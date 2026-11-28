@@ -836,6 +836,10 @@ impl ItemData {
 struct PlayerInventory {
     /// (serial, item type), in `UserInventory.Items` dictionary slot order.
     items: Vec<(u16, i32)>,
+    /// The dictionary's entry array: `None` marks a slot on the free list. Keeping the backing
+    /// array separate from `items` lets a removed slot be reused before a new one is appended,
+    /// exactly as .NET `Dictionary` does, without invalidating the compact view's indices.
+    slots: Vec<Option<(u16, i32)>>,
     /// Free dictionary slots, in the LIFO order of .NET `Dictionary`'s free list.
     free_slots: Vec<usize>,
     ammo: Vec<(i32, u16)>,
@@ -844,25 +848,53 @@ struct PlayerInventory {
 }
 
 impl PlayerInventory {
+    /// Test fixtures may build `items` directly; derive the backing array from it once.
+    fn sync_slots(&mut self) {
+        if self.slots.len() < self.items.len() {
+            self.slots = self.items.iter().copied().map(Some).collect();
+            self.free_slots.clear();
+        }
+    }
+
+    fn refresh_items(&mut self) {
+        self.items = self.slots.iter().flatten().copied().collect();
+    }
+
     /// `UserInventory.Items[serial] = item`: a removed slot is reused before a new one is
     /// appended, exactly as .NET `Dictionary` does. This matters for the RA dummy catalogue,
     /// which enumerates the dictionary to build the item groups in order.
     fn insert_item(&mut self, serial: u16, item_type: i32) {
-        if let Some(slot) = self.free_slots.pop() {
-            self.items.insert(slot, (serial, item_type));
-        } else {
-            self.items.push((serial, item_type));
+        self.sync_slots();
+        let slot = self.free_slots.pop().unwrap_or(self.slots.len());
+        if slot >= self.slots.len() {
+            self.slots.resize(slot + 1, None);
         }
+        self.slots[slot] = Some((serial, item_type));
+        self.refresh_items();
     }
 
     /// `UserInventory.Items.Remove(serial)`: keep the freed slot for the next insertion.
     fn remove_item(&mut self, serial: u16) -> bool {
-        let Some(slot) = self.items.iter().position(|(s, _)| *s == serial) else {
+        self.sync_slots();
+        let Some(slot) = self
+            .slots
+            .iter()
+            .position(|entry| entry.is_some_and(|(s, _)| s == serial))
+        else {
             return false;
         };
-        self.items.remove(slot);
+        self.slots[slot] = None;
         self.free_slots.push(slot);
+        self.refresh_items();
         true
+    }
+
+    /// A full reset (`ServerGrantLoadout(reset: true)`, `strip`) starts a fresh dictionary:
+    /// the role's loadout is added in its definition order, without reusing the old free list.
+    fn clear_items(&mut self) {
+        self.slots.clear();
+        self.free_slots.clear();
+        self.items.clear();
     }
 }
 
@@ -1732,11 +1764,9 @@ impl Inventories {
         {
             return false;
         }
-        self.players
-            .get_mut(&conn)
-            .unwrap()
-            .items
-            .push((serial, item_type));
+        if let Some(p) = self.players.get_mut(&conn) {
+            p.insert_item(serial, item_type);
+        }
         if self.is_armor(item_type) {
             self.dirty_capacity.insert(conn);
         }
@@ -2379,10 +2409,9 @@ impl Inventories {
         if self.current(conn).is_some_and(|(s, _)| s == serial) {
             self.set_current(conn, 0, -1, players, world);
         }
-        self.players
-            .get_mut(&conn)?
-            .items
-            .retain(|(s, _)| *s != serial);
+        if let Some(p) = self.players.get_mut(&conn) {
+            p.remove_item(serial);
+        }
         if category == category::ARMOR {
             self.dirty_capacity.insert(conn);
         }
@@ -3056,7 +3085,6 @@ impl Inventories {
         } else {
             PlayerInventory::default()
         };
-        let old_item_count = old.items.len();
         for (s, t) in old.items {
             if s == old.current {
                 let effects = self.holster_effects(conn, s, t);
@@ -3067,12 +3095,7 @@ impl Inventories {
         // Ammo first: starting firearms load their magazine from it. `ServerRemoveItem` leaves
         // the freed dictionary slots behind, so the new loadout reuses them before appending.
         let mut replacement = if reset_inventory {
-            let mut cleared = PlayerInventory {
-                free_slots: old.free_slots.clone(),
-                ..Default::default()
-            };
-            cleared.free_slots.extend(0..old_item_count);
-            cleared
+            PlayerInventory::default()
         } else {
             self.players.remove(&conn).unwrap_or_default()
         };
@@ -3172,10 +3195,7 @@ impl Inventories {
             self.set_current(conn, 0, -1, players, world);
         }
         if let Some(p) = self.players.get_mut(&conn) {
-            // `ServerRemoveItem` frees each slot in item order; the next insert reuses the
-            // highest one first, as in the game's `Dictionary`.
-            p.free_slots.extend(0..p.items.len());
-            p.items.clear();
+            p.clear_items();
             p.ammo.clear();
         }
         self.dirty_capacity.insert(conn);
@@ -3417,6 +3437,33 @@ impl Inventories {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_inventory_reset_keeps_dictionary_slots_valid() {
+        let mut p = PlayerInventory::default();
+        for serial in 0..3 {
+            p.insert_item(serial, item::COIN);
+        }
+        assert_eq!(p.items, [(0, item::COIN), (1, item::COIN), (2, item::COIN)]);
+
+        // A role change removes every item and grants a loadout again. The old free list may
+        // already contain a hole; a full clear must still never insert past the entry array.
+        assert!(p.remove_item(1));
+        for round in 0..10 {
+            p.clear_items();
+            assert!(p.items.is_empty());
+            for offset in 0..3 {
+                p.insert_item(100 + round * 3 + offset, item::MEDKIT);
+            }
+            assert_eq!(p.items.len(), 3, "round {round}");
+            assert!(p.free_slots.is_empty(), "round {round}");
+        }
+        // A fresh dictionary enumerates the new loadout in the order it was granted.
+        assert_eq!(
+            p.items.iter().map(|(s, _)| *s).collect::<Vec<_>>(),
+            [127, 128, 129]
+        );
+    }
 
     #[test]
     fn armor_downsides_are_scaled_for_civilians() {
