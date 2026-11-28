@@ -19,6 +19,9 @@ public sealed class ExamplePlugin : Plugin
     {
         try
         {
+            byte[] probe = [1, 2, 3];
+            if (!SlForgeNative.Invoke("example.weather.abi", 1, "echo", probe).SequenceEqual(probe))
+                throw new InvalidOperationException("Managed ABI service dispatch");
             if ((await service.GetAsync()).Value != 0) throw new InvalidOperationException("Initial counter");
             if ((await service.IncrementAsync(2)).Value != 2) throw new InvalidOperationException("Counter increment");
             if (await weather.SetAsync("storm") != 3 || weather.Current != "storm") throw new InvalidOperationException("Managed service");

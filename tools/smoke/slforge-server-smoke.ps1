@@ -3,16 +3,19 @@ param(
     [string]$Data = (Join-Path $PSScriptRoot '../../data'),
     [int]$StartupTimeoutSeconds = 120,
     [int]$RunSeconds = 5,
+    [int]$LifecycleStartSeconds = 2,
     [string]$PluginHost,
     [string]$Nethost,
     [string]$PluginDirectory,
     [string]$BotBinary,
     [string]$ReloadPluginId,
     [string]$LoadPluginDirectory,
-    [string]$ExpectedPluginLog
+    [string]$ExpectedPluginLog,
+    [switch]$ExpectedStaleHandles
 )
 
 $ErrorActionPreference = 'Stop'
+if ($ExpectedStaleHandles -and -not $ExpectedPluginLog) { throw 'ExpectedPluginLog is required for stale handle checks' }
 $binaryPath = (Resolve-Path -LiteralPath $Binary).Path
 $dataPath = (Resolve-Path -LiteralPath $Data).Path
 $botPath = if ($BotBinary) { (Resolve-Path -LiteralPath $BotBinary).Path } else { $null }
@@ -88,17 +91,17 @@ try {
     $loadSent = $false
     while ($uptime.Elapsed.TotalSeconds -lt $RunSeconds) {
         if ($process.HasExited) { throw "Server exited during smoke test: $($process.ExitCode)" }
-        if ($ReloadPluginId -and -not $reloadSent -and $uptime.Elapsed.TotalSeconds -ge 2) {
+        if ($ReloadPluginId -and -not $reloadSent -and $uptime.Elapsed.TotalSeconds -ge $LifecycleStartSeconds) {
             $process.StandardInput.WriteLine("slforge reload $ReloadPluginId")
             $process.StandardInput.Flush()
             $reloadSent = $true
         }
-        if ($ReloadPluginId -and -not $unloadSent -and $uptime.Elapsed.TotalSeconds -ge 3) {
+        if ($ReloadPluginId -and -not $unloadSent -and $uptime.Elapsed.TotalSeconds -ge ($LifecycleStartSeconds + 1)) {
             $process.StandardInput.WriteLine("slforge unload $ReloadPluginId")
             $process.StandardInput.Flush()
             $unloadSent = $true
         }
-        if ($LoadPluginDirectory -and -not $loadSent -and $uptime.Elapsed.TotalSeconds -ge 4) {
+        if ($LoadPluginDirectory -and -not $loadSent -and $uptime.Elapsed.TotalSeconds -ge ($LifecycleStartSeconds + 2)) {
             $process.StandardInput.WriteLine("slforge load $LoadPluginDirectory")
             $process.StandardInput.Flush()
             $loadSent = $true
@@ -115,6 +118,13 @@ try {
         $pluginLog = Get-Content -Raw -LiteralPath $ExpectedPluginLog
         foreach ($event in @('added:', 'joined:', 'leaving:')) {
             if (-not $pluginLog.Contains($event)) { throw "Missing plugin event: $event" }
+        }
+        if ($ExpectedStaleHandles -and
+            (-not $pluginLog.Contains('stale-player-ok') -or
+             -not $pluginLog.Contains('stale-object-ok') -or
+             $pluginLog.Contains('stale-player-fail') -or
+             $pluginLog.Contains('stale-object-fail'))) {
+            throw 'Stale player/object handle verification failed'
         }
         if ([regex]::Matches($pluginLog, '(?m)^enabled\r?$').Count -lt 3 -or
             [regex]::Matches($pluginLog, '(?m)^disabled\r?$').Count -lt 3) {

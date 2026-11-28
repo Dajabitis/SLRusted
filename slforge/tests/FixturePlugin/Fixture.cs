@@ -4,9 +4,31 @@ public sealed class Fixture : Plugin
 {
     public override void OnEnabled() => Write("enabled");
     public override void OnDisabled() => Write("disabled");
-    public override void OnPlayerAdded(PlayerEvent player) => Write("added:" + player.ConnectionId);
+    EntityHandle? previousPlayer;
+    EntityHandle? previousObject;
+    EntityHandle? currentPlayer;
+    EntityHandle? currentObject;
+    public override void OnPlayerAdded(PlayerEvent player)
+    {
+        Write("added:" + player.ConnectionId);
+        if (System.Environment.GetEnvironmentVariable("SLFORGE_TEST_HANDLES") != "1") return;
+        if (previousPlayer is { } oldPlayer)
+            Write(SlForgeGame.TryGetPlayer(oldPlayer, out _) ? "stale-player-fail" : "stale-player-ok");
+        if (previousObject is { } oldObject)
+            Write(SlForgeGame.ObjectExists(oldObject) ? "stale-object-fail" : "stale-object-ok");
+        if (!SlForgeGame.TryGetPlayer(player.ConnectionId, out var current) ||
+            !SlForgeGame.TryGetObject(player.NetId, out var obj))
+            throw new System.InvalidOperationException("Could not resolve current handles");
+        currentPlayer = current.Handle;
+        currentObject = obj.Handle;
+    }
     public override void OnPlayerJoined(PlayerEvent player) => Write("joined:" + player.ConnectionId);
-    public override void OnPlayerLeaving(PlayerEvent player) => Write("leaving:" + player.ConnectionId);
+    public override void OnPlayerLeaving(PlayerEvent player)
+    {
+        Write("leaving:" + player.ConnectionId);
+        previousPlayer = currentPlayer;
+        previousObject = currentObject;
+    }
     public override void OnBeforeDamage(BeforeDamageEvent damage)
     {
         Write("damage:" + damage.Damage);

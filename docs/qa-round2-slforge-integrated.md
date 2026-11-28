@@ -65,3 +65,24 @@ The source ControllerConstant transitions match the previously documented contro
 
 See final integration status below. Previous branch reports are preserved as historical evidence;
 results from independent worktrees are not summed or presented as this workspace's results.
+
+- `cargo fmt --all --check`: PASS. Strict workspace Clippy with `--jobs 1`: PASS before the
+  final test additions and bot changes: PASS.
+- `cargo build --release -p slrusted --jobs 1`: PASS, binary from this checkout.
+- Extractor unit tests `test_chopper.py` (2) and `test_elevators_output.py` (1): PASS.
+- Offline release-server smoke, SLForge disabled: PASS, isolated UDP port 30556, generated map,
+  collision and Rapier worlds loaded, UDP preauthentication response, graceful quit, exit 0.
+- Offline release-server smoke, SLForge enabled: PASS, isolated UDP port 56662. The real bot
+  connected, joined and disconnected; the fixture observed all three player events. CLR was
+  in-process with no child `dotnet`; reload/unload by ID `fixture` and load by directory `plugin`
+  succeeded; plugin disabled on shutdown, exit 0. This does not verify an actual damage event.
+- `slforge/tests/run-inprocess.ps1`: PASS with the installed .NET 8 nethost; four tests,
+  including fixture `BeforeDamage` modification, cancellation and invalid-value handling. These
+  are event-bus fixtures, not an actual game damage operation.
+- `slforge/tests/run-unified.ps1`: PASS against the integrated release binary. The example module
+  and plugin exercise C# → Rust service calls and C# → Rust → C# managed ABI dispatch, then
+  unload in dependency order. Release managed projects and generated SDK built successfully.
+- A second real-server fixture smoke checked player and object handles after a disconnect and
+  subsequent connection; both old handles were rejected. Its first attempt failed because the bot
+  reconnected inside the server's IP rate limit; the revised scenario waits four seconds and passed.
+  This is not exhaustive coverage of handle generations or every object lifecycle.
