@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 Push-Location $root
 try {
-    if (-not $Binary) {
+    if (-not $Binary -and $env:CARGO_TARGET_DIR) {
         $candidate = Join-Path $env:CARGO_TARGET_DIR 'release/slrusted.exe'
         if ($env:CARGO_TARGET_DIR -and (Test-Path $candidate)) { $Binary = $candidate }
     }
@@ -32,7 +32,7 @@ try {
     [IO.File]::WriteAllText($env:SLFORGE_EXAMPLE_LOG, '')
     $smokeArgs = @{ PluginHost = 'slforge/SLForge.InProcess/bin/Release/net8.0/SLForge.InProcess.dll'; Nethost = $Nethost; PluginDirectory = $plugins; RunSeconds = 12 }
     if ($Binary) { $smokeArgs.Binary = $Binary }
-    & ./tools/smoke/server-smoke.ps1 @smokeArgs
+    & ./tools/smoke/slforge-server-smoke.ps1 @smokeArgs
     if ($LASTEXITCODE -ne 0) { throw 'Server smoke failed' }
     $lines = @(Get-Content -LiteralPath $env:SLFORGE_EXAMPLE_LOG)
     if ($lines -contains 'PASS' -and $lines -contains 'plugin-disabled' -and $lines -contains 'module-disabled' -and [Array]::IndexOf($lines, 'plugin-disabled') -lt [Array]::IndexOf($lines, 'module-disabled')) {

@@ -264,6 +264,45 @@ def _deref(value):
     return read() if callable(read) else value
 
 
+def _compiled_transitions(tree: dict) -> dict:
+    """Read Unity's player-build ControllerConstant and its hashed state names."""
+    names = dict(tree["m_TOS"])
+    controller = tree["m_Controller"]
+    layer = controller["m_LayerArray"][0]["data"]
+    machine = controller["m_StateMachineArray"][layer["m_StateMachineIndex"]]["data"]
+    states = [entry["data"] for entry in machine["m_StateConstantArray"]]
+    if names[states[machine["m_DefaultState"]]["m_NameID"]] != "Startup":
+        raise RuntimeError("OH-58D default state is not Startup")
+    by_name = {names[state["m_NameID"]]: state for state in states}
+    if set(CLIPS) - by_name.keys():
+        raise RuntimeError(f"OH-58D states missing: {sorted(set(CLIPS) - by_name.keys())}")
+
+    def edge(source: str, destination: str, triggered: bool) -> dict:
+        for item in by_name[source]["m_TransitionConstantArray"]:
+            transition = item["data"]
+            index = transition["m_DestinationState"]
+            if index >= len(states) or names[states[index]["m_NameID"]] != destination:
+                continue
+            has_exit = bool(transition["m_HasExitTime"])
+            conditions = [entry["data"] for entry in transition["m_ConditionConstantArray"]]
+            if triggered:
+                if has_exit or not any(names.get(c["m_EventID"]) == "Play" for c in conditions):
+                    continue
+            elif not has_exit:
+                continue
+            return {
+                "blend": float(transition["m_TransitionDuration"]),
+                "exit": float(transition["m_ExitTime"]) if has_exit else None,
+            }
+        raise RuntimeError(f"OH-58D transition {source} -> {destination} not found")
+
+    return {
+        "startup_to_landing": edge("Startup", "Landing", True),
+        "landing_to_landed": edge("Landing", "Landed", False),
+        "landed_to_startup": edge("Landed", "Startup", False),
+    }
+
+
 def _controller_transitions(env) -> dict:
     """`OH-58D.controller`'s three edges, with their blend and normalized exit times."""
     for obj in env.objects:
@@ -272,6 +311,8 @@ def _controller_transitions(env) -> dict:
         controller = obj.read()
         if getattr(controller, "m_Name", None) != "OH-58D":
             continue
+        if not hasattr(controller, "m_AnimatorLayers"):
+            return _compiled_transitions(obj.read_typetree())
         layer = _field(controller, "m_AnimatorLayers")[0]
         machine = _deref(_field(layer, "m_StateMachine"))
         default = _deref(_field(machine, "m_DefaultState"))
