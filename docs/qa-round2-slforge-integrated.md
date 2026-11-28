@@ -3,14 +3,20 @@
 Integration branch: `integration/qa-round2-slforge`. Base: `19890ffdd3e12c1f46bec34824c361096a206e85`.
 The source worktrees were clean and their heads matched the requested revisions. The merge
 commits, in order, are `707d132` (Physics), `a87dd81` (Network), `1dcbf5d` (Gameplay), and
-`f909d8e` (SLForge). No push or merge to main was performed.
+`0e79bba` (SLForge, sanitized history). The integration was prepared in `D:/SLRusted-new-main`; `origin/main` was fetched and remained
+`2b0d15a`, an ancestor of the QA base. No merge to main was performed.
 
 The three QA heads share the base above. SLForge has an unrelated Git root: the QA base was an
 independent snapshot. For the three-way merge, the preceding SLForge integration snapshot
 `1ba09620ebebd5ba641bd8b994e0e6e4887ea7ed` was used as a provisional comparison base. A temporary
 local Git replacement made that comparison possible, and was removed immediately after the merge.
-The merge commit records both real parents and preserves both histories; this comparison base is
-not a claim of actual ancestry.
+The comparison base is not a claim of actual ancestry. The original SLForge history contained
+locally generated game vectors (`mirror_vectors.json` and `game_auth_vectors.json`). With the
+owner's approval, these paths were removed from all 378 SLForge commits in an isolated copy,
+retaining commit structure, authors and messages but changing their hashes. The original SLForge
+HEAD `7c2483351c2a57dfc0aee5d310916f5d2e358826` maps to sanitized HEAD
+`87c30b94e9d8491603dea2fd7fbf0c8b46836663`; the SLForge merge and its descendants were recreated
+with the same trees. Original source repositories and their commit objects were not changed.
 
 The Network README conflict combined the fixed small-radius cast with the still-open SCP-018
 caller radius clamp. SLForge's README conflict was reconciled with the current in-process runtime;
