@@ -5728,7 +5728,7 @@ impl Session {
                 announcement,
                 vec![Part {
                     kind: subtitle,
-                    data: None,
+                    data: Vec::new(),
                 }],
             ));
     }

@@ -8,6 +8,16 @@ use crate::subtitles::ty;
 
 const CASSIE_TTS_PAYLOAD: &str = "Cassie.CassieTtsPayload";
 
+/// `CassieTtsPayload.SubtitleMode`. `SubtitleMessageExtensions` encodes background playback by
+/// *adding* this offset to the mode (and subtracting it on read); it is not a bit flag.
+pub mod mode {
+    pub const NONE: u8 = 0;
+    pub const AUTOMATIC: u8 = 1;
+    pub const CUSTOM: u8 = 2;
+    pub const TRANSLATION: u8 = 3;
+    pub const BACKGROUND: u8 = 127;
+}
+
 /// `Subtitles.SubtitleType` values from the 14.2.9 schema.
 mod subtitle {
     pub const NTF_ENTRANCE: u8 = 0;
@@ -19,11 +29,12 @@ mod subtitle {
     pub const CHAOS_MINIWAVE_ENTRANCE: u8 = 30;
 }
 
-/// One `Subtitles.SubtitlePart`: its type and optional data strings.
+/// One `Subtitles.SubtitlePart`: its type and optional data strings. The array is written in
+/// full, because `SubtitleType.GeneratorsActivated` carries both the engaged and total counts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Part {
     pub kind: u8,
-    pub data: Option<String>,
+    pub data: Vec<String>,
 }
 
 /// `CassieTtsPayload.SubtitleMode` and the data it carries.
@@ -76,12 +87,12 @@ impl Payload {
         let mut writer = NetworkWriter::new();
         writer.write_string(Some(&self.content));
         let mode = match &self.subtitles {
-            Subtitles::None => 0,
-            Subtitles::Automatic => 1,
-            Subtitles::Custom(_) => 2,
-            Subtitles::Translation(_) => 3,
+            Subtitles::None => mode::NONE,
+            Subtitles::Automatic => mode::AUTOMATIC,
+            Subtitles::Custom(_) => mode::CUSTOM,
+            Subtitles::Translation(_) => mode::TRANSLATION,
         };
-        writer.write_u8(mode + if self.background { 127 } else { 0 });
+        writer.write_u8(mode + if self.background { mode::BACKGROUND } else { 0 });
         match &self.subtitles {
             Subtitles::Custom(text) => {
                 writer.write_string(Some(text));
@@ -89,13 +100,9 @@ impl Payload {
             Subtitles::Translation(parts) => {
                 writer.write_u8(parts.len() as u8);
                 for part in parts {
-                    match &part.data {
-                        Some(value) => {
-                            writer.write_u8(1).write_string(Some(value));
-                        }
-                        None => {
-                            writer.write_u8(0);
-                        }
+                    writer.write_u8(part.data.len() as u8);
+                    for value in &part.data {
+                        writer.write_string(Some(value));
                     }
                     writer.write_u8(part.kind);
                 }
@@ -122,7 +129,7 @@ pub fn wave_payload(
             ),
             vec![Part {
                 kind: subtitle::CHAOS_ENTRANCE,
-                data: Some(spawned_count.to_string()),
+                data: vec![spawned_count.to_string()],
             }],
         ),
         Wave::NtfMini => ntf_mini(scp_count),
@@ -132,7 +139,7 @@ pub fn wave_payload(
             ),
             vec![Part {
                 kind: subtitle::CHAOS_MINIWAVE_ENTRANCE,
-                data: Some(spawned_count.to_string()),
+                data: vec![spawned_count.to_string()],
             }],
         ),
     };
@@ -161,7 +168,7 @@ pub fn scp_termination_payload(victims: &[i8], announcement: &str, subtitles: &[
         content.push_str(with_space);
         parts.push(Part {
             kind: ty::SCP,
-            data: Some(without_space.to_owned()),
+            data: vec![without_space.to_owned()],
         });
     }
     content.push_str(announcement);
@@ -208,7 +215,7 @@ fn ntf_primary(callsign: Option<&str>, scp_count: usize) -> (String, Vec<Part>) 
         format!("MTFUNIT EPSILON 11 DESIGNATED {translated} HASENTERED ALLREMAINING ");
     let mut parts = vec![Part {
         kind: subtitle::NTF_ENTRANCE,
-        data: Some(callsign.to_owned()),
+        data: vec![callsign.to_owned()],
     }];
     append_scp_status(&mut content, &mut parts, scp_count);
     (content, parts)
@@ -218,7 +225,7 @@ fn ntf_mini(scp_count: usize) -> (String, Vec<Part>) {
     let mut content = String::from("NINETAILEDFOXBACKUPUNIT HASENTERED ");
     let mut parts = vec![Part {
         kind: subtitle::NTF_MINIWAVE_ENTRANCE,
-        data: None,
+        data: Vec::new(),
     }];
     append_scp_status(&mut content, &mut parts, scp_count);
     (content, parts)
@@ -229,7 +236,7 @@ fn append_scp_status(content: &mut String, parts: &mut Vec<Part>, scp_count: usi
         content.push_str("NOSCPSLEFT");
         parts.push(Part {
             kind: subtitle::THREAT_REMAINS,
-            data: None,
+            data: Vec::new(),
         });
     } else {
         content.push_str("AWAITINGRECONTAINMENT ");
@@ -238,13 +245,13 @@ fn append_scp_status(content: &mut String, parts: &mut Vec<Part>, scp_count: usi
             content.push_str(" SCPSUBJECT");
             parts.push(Part {
                 kind: subtitle::AWAIT_CONTAIN_SINGLE,
-                data: None,
+                data: Vec::new(),
             });
         } else {
             content.push_str(" SCPSUBJECTS");
             parts.push(Part {
                 kind: subtitle::AWAIT_CONTAIN_PLURAL,
-                data: Some(scp_count.to_string()),
+                data: vec![scp_count.to_string()],
             });
         }
     }
@@ -277,7 +284,7 @@ mod tests {
             cassie_death::MARSHMALLOW_ANNOUNCEMENT,
             &[Part {
                 kind: ty::TERMINATED_BY_MARSHMALLOW_MAN,
-                data: None,
+                data: Vec::new(),
             }],
         );
         assert_eq!(payload.content, "SCP 1 7 3 TERMINATED BY MARSHMALLOW MAN");
@@ -287,11 +294,11 @@ mod tests {
             Subtitles::Translation(vec![
                 Part {
                     kind: ty::SCP,
-                    data: Some("173".to_owned()),
+                    data: vec!["173".to_owned()],
                 },
                 Part {
                     kind: ty::TERMINATED_BY_MARSHMALLOW_MAN,
-                    data: None,
+                    data: Vec::new(),
                 },
             ])
         );
@@ -313,11 +320,11 @@ mod tests {
             Subtitles::Translation(vec![
                 Part {
                     kind: ty::SCP,
-                    data: Some("173".to_owned()),
+                    data: vec!["173".to_owned()],
                 },
                 Part {
                     kind: ty::SCP,
-                    data: Some("106".to_owned()),
+                    data: vec!["106".to_owned()],
                 },
             ])
         );

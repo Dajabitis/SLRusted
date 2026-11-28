@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use mirror_proto::{NetworkReader, NetworkWriter, message_id, unbatch, unpack};
 use rand::SeedableRng;
+use sl_game::announcements::mode as subtitle_mode;
 use sl_game::doors::{Doors, lock};
 use sl_game::elevators::{ElevatorData, Elevators};
 use sl_game::inventory::{Inventories, ItemData, item};
@@ -40,6 +41,8 @@ struct Fixture {
     door: u32,
     /// The recontainer's glass net id.
     glass: Option<u32>,
+    /// Generator net ids registered from the facility objects.
+    generators: Vec<u32>,
     rng: rand::rngs::StdRng,
 }
 
@@ -51,6 +54,7 @@ fn fixture(seed: i32) -> Option<Fixture> {
         "world/mapgen.json",
         "world/elevators.json",
         "world/roles.json",
+        "world/cassie.json",
     ]
     .map(|p| root.join(p));
     if paths.iter().any(|p| !p.exists()) {
@@ -112,11 +116,34 @@ fn fixture(seed: i32) -> Option<Fixture> {
         None,
         20,
     );
+    // CASSIE playback needs the clip database: without it the queue consumes announcements
+    // without sending anything to the clients.
+    session.set_cassie_database(
+        sl_game::cassie::Database::load(&paths[5]).expect("cassie.json is extracted"),
+    );
     session.set_elevators(elevators);
     session.set_rooms(rooms);
     session.set_scp079(params.clone(), cameras.clone());
     for (id, t, p, r, room) in &facility_objects {
         session.register_facility_object(*id, t, *p, *r, *room, &mut world);
+    }
+    // Generator structures are static room assets, not part of `map_objects`; spawn the
+    // extracted prefab so `Scp079Recontainer` has a real generator count to announce.
+    let mut generators = Vec::new();
+    if let Some(template) = templates.prefabs.values().find(|t| {
+        t.behaviour_index("MapGeneration.Distributors.Scp079Generator")
+            .is_some()
+    }) {
+        let template = template.clone();
+        let id = world.spawn(
+            &mut server,
+            sl_game::objects::instantiate(&template),
+            None,
+            0.0,
+        );
+        if session.add_generator(id, &template, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], 0.0) {
+            generators.push(id);
+        }
     }
 
     // The HCZ_079 room and its recontainer.
@@ -223,6 +250,7 @@ fn fixture(seed: i32) -> Option<Fixture> {
         ready,
         door,
         glass,
+        generators,
         rng,
     })
 }
@@ -823,11 +851,11 @@ fn recontainer_overcharge_kills_079_and_locks_hcz() {
         f.session
             .damage_window(glass, 100.0, false, Some(2), &mut f.world,)
     );
-    // The countdown announcement goes out.
+    // The countdown announcement goes out, uppercased by `CassieAnnouncement.OnStartedPlaying`.
     f.step(2.0);
     let announced = cassie_lines(&mut f.server, 2.0);
     assert!(
-        announced.iter().any(|l| l.contains("overcharge")),
+        announced.iter().any(|l| l.contains("OVERCHARGE")),
         "{announced:?}"
     );
     // After the countdown the overcharge kills 079.
@@ -865,6 +893,47 @@ fn recontainer_overcharge_kills_079_and_locks_hcz() {
         .filter(|d| d.locks & lock::NO_POWER != 0)
         .count();
     assert_eq!(still_locked, 0, "power restored");
+}
+
+#[test]
+fn generator_announcements_play_from_the_queue_with_translated_subtitles() {
+    let Some(mut f) = fixture(12345) else { return };
+    assert!(
+        !f.generators.is_empty(),
+        "the facility has registered SCP-079 generators"
+    );
+    f.step(1.0);
+    let _ = cassie_payloads(&mut f.server, 1.0);
+
+    // `Scp079Recontainer.RefreshAmount` announces every engagement. The announcement takes the
+    // normal CASSIE path: the queue uppercases the lowercase config text before it is sent.
+    f.session.engage_all_generators(&mut f.world);
+    f.step(2.0);
+    let mut played = cassie_payloads(&mut f.server, 2.0);
+    // Every ready client receives the same announcement; compare the distinct payloads.
+    played.dedup();
+    assert_eq!(played.len(), 1, "{played:?}");
+    let (content, mode, parts) = &played[0];
+    assert_eq!(
+        *mode,
+        subtitle_mode::TRANSLATION + subtitle_mode::BACKGROUND,
+        "background CASSIE with translation subtitles"
+    );
+    assert_eq!(*content, content.to_uppercase(), "{content}");
+    assert!(content.contains("GENERATORS ACTIVATED"), "{content}");
+    assert!(
+        parts.iter().any(
+            |(kind, data)| *kind == sl_game::subtitles::ty::GENERATORS_ACTIVATED && data.len() == 2
+        ),
+        "both engaged/total counts are sent to the client: {parts:?}"
+    );
+    assert!(
+        parts.iter().any(
+            |(kind, data)| *kind == sl_game::subtitles::ty::ALL_GENERATORS_ENGAGED
+                && data.is_empty()
+        ),
+        "all-generators subtitle has no data: {parts:?}"
+    );
 }
 
 #[test]
@@ -1371,6 +1440,54 @@ fn different_seeds_register_their_own_cameras() {
             .expect("the containment chamber camera");
         assert_eq!(default.label, "079 CONT CHAMBER");
     }
+}
+
+/// One observed CASSIE payload: text, raw subtitle mode and translated (type, data) parts.
+type CassiePayload = (String, u8, Vec<(u8, Vec<String>)>);
+
+/// The CASSIE payloads sent since the last call.
+fn cassie_payloads(server: &mut MirrorServer, now: f64) -> Vec<CassiePayload> {
+    server.broadcast(now, |_| Vec::new());
+    let mut out = Vec::new();
+    while let Some(tx) = server.poll_transmit() {
+        for message in unbatch(&tx.data).unwrap().1 {
+            let (id, payload) = unpack(message).unwrap();
+            if id != message_id("Cassie.CassieTtsPayload") {
+                continue;
+            }
+            let Ok(r) = (|| {
+                let mut reader = NetworkReader::new(payload);
+                let content = reader
+                    .read_string()?
+                    .ok_or(mirror_proto::ReadError::InvalidData("null CASSIE text"))?;
+                let raw_mode = reader.read_u8()?;
+                // `SubtitleMessageExtensions.WriteSubtitleMessage` adds 127 for background
+                // playback and subtracts it on read; it is not a bit flag.
+                let mode = if raw_mode >= subtitle_mode::BACKGROUND {
+                    raw_mode - subtitle_mode::BACKGROUND
+                } else {
+                    raw_mode
+                };
+                let mut parts = Vec::new();
+                if mode == subtitle_mode::TRANSLATION {
+                    for _ in 0..reader.read_u8()? {
+                        let mut data = Vec::new();
+                        for _ in 0..reader.read_u8()? {
+                            data.push(reader.read_string()?.ok_or(
+                                mirror_proto::ReadError::InvalidData("null subtitle data"),
+                            )?);
+                        }
+                        parts.push((reader.read_u8()?, data));
+                    }
+                }
+                Ok::<_, mirror_proto::ReadError>((content, raw_mode, parts))
+            })() else {
+                continue;
+            };
+            out.push(r);
+        }
+    }
+    out
 }
 
 /// The CASSIE lines sent since the last call.

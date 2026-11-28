@@ -804,43 +804,41 @@ impl Session {
         use scp079::recontainer::{Action as R, Subtitle};
         match action {
             R::Announce { content, subtitle } => {
-                let parts: Vec<(u8, Vec<String>)> = match subtitle {
-                    Subtitle::Progress { engaged, total } => vec![(
+                use crate::announcements::{Part, Payload, Subtitles};
+
+                let part = |kind: u8, data: Vec<String>| Part { kind, data };
+                let parts: Vec<Part> = match subtitle {
+                    Subtitle::Progress { engaged, total } => vec![part(
                         crate::subtitles::ty::GENERATORS_ACTIVATED,
                         vec![engaged.to_string(), total.to_string()],
                     )],
-                    Subtitle::AllEngaged => vec![
-                        (
-                            crate::subtitles::ty::GENERATORS_ACTIVATED,
-                            vec![
-                                self.generators.engaged_count().0.to_string(),
-                                self.generators.engaged_count().1.to_string(),
-                            ],
-                        ),
-                        (crate::subtitles::ty::ALL_GENERATORS_ENGAGED, vec![]),
-                    ],
+                    Subtitle::AllEngaged => {
+                        let (engaged, total) = self.generators.engaged_count();
+                        vec![
+                            part(
+                                crate::subtitles::ty::GENERATORS_ACTIVATED,
+                                vec![engaged.to_string(), total.to_string()],
+                            ),
+                            part(crate::subtitles::ty::ALL_GENERATORS_ENGAGED, Vec::new()),
+                        ]
+                    }
                     Subtitle::OverchargeIn => {
-                        vec![(crate::subtitles::ty::OVERCHARGE_IN, vec![])]
+                        vec![part(crate::subtitles::ty::OVERCHARGE_IN, Vec::new())]
                     }
                     Subtitle::OperationalMode => {
-                        vec![(crate::subtitles::ty::OPERATIONAL_MODE, vec![])]
+                        vec![part(crate::subtitles::ty::OPERATIONAL_MODE, Vec::new())]
                     }
                     Subtitle::None => vec![],
                 };
-                let mut w = NetworkWriter::new();
-                w.write_string(Some(&content)).write_u8(127 + 3);
-                let refs: Vec<(u8, Vec<&str>)> = parts
-                    .iter()
-                    .map(|(t, d)| (*t, d.iter().map(String::as_str).collect()))
-                    .collect();
-                let slices: Vec<(u8, &[&str])> =
-                    refs.iter().map(|(t, d)| (*t, d.as_slice())).collect();
-                crate::subtitles::write(&mut w, &slices);
-                let packet = mirror_proto::pack(
-                    mirror_proto::message_id("Cassie.CassieTtsPayload"),
-                    w.as_bytes(),
-                );
-                self.send_to_authenticated(server, &packet, now);
+                // `Scp079Recontainer.PlayAnnouncement`: a normal `CassieAnnouncement`, so the
+                // queue uppercases the lowercase config text via `OnStartedPlaying`. The
+                // client builds the English subtitle from `Subtitles.txt` for each `Part`.
+                let payload = Payload {
+                    content,
+                    background: true,
+                    subtitles: Subtitles::Translation(parts),
+                };
+                self.cassie_enqueue(crate::cassie::Announcement::new(payload, 0.0, 1.0));
                 Vec::new()
             }
             R::Gates { open, locked } => {
@@ -958,7 +956,7 @@ impl Session {
                 Vec::new()
             }
             R::EngageAll => {
-                self.generators.engage_all(world);
+                self.engage_all_generators(world);
                 Vec::new()
             }
         }

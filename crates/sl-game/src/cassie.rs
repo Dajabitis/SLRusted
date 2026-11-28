@@ -1114,7 +1114,7 @@ mod tests {
         let mut rng = rand::thread_rng();
         let parts = vec![Part {
             kind: ty::TERMINATED_BY_MARSHMALLOW_MAN,
-            data: None,
+            data: Vec::new(),
         }];
         q.enqueue(Announcement::scp_termination(
             role::SCP_173,
@@ -1142,15 +1142,15 @@ mod tests {
             announcements::Subtitles::Translation(vec![
                 Part {
                     kind: ty::SCP,
-                    data: Some("173".to_owned()),
+                    data: vec!["173".to_owned()],
                 },
                 Part {
                     kind: ty::SCP,
-                    data: Some("106".to_owned()),
+                    data: vec!["106".to_owned()],
                 },
                 Part {
                     kind: ty::TERMINATED_BY_MARSHMALLOW_MAN,
-                    data: None,
+                    data: Vec::new(),
                 },
             ])
         );
