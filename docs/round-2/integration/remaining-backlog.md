@@ -6,11 +6,11 @@
   Introduce a single owner-controlled publication point, track explicit object references,
   retire or update pending entries on destroy/ownership/restart, and bound bytes and records before
   testing the four pacing profiles. Keep current immediate spawn behavior until this is verified.
-- **Adaptive Physics.** Integrate a committed, audited revision after checking its data and feature
-  combinations. Variable sampling of moving doors/lifts, CCD and forced Stable transitions need
-  parity evidence. Persistent kinematic colliders must not force permanent fallback for static
-  geometry. A Rayon bridge would reserve worker loops and can consume the active quota after
-  downshift, so it needs a revised contract before use with the common runtime.
+- **Adaptive Physics.** The final source audit `05f96679e3616d42a0716c31396d450c03b77d09` fixes
+  perpetual fallback from static kinematic bodies, but a missing or mismatched shared pool
+  can prevent adaptive steps and the legacy feature path can inherit the global Rayon pool.
+  Revise the bridge and provide a stable mandatory fallback with a fixed time ledger before
+  attaching it. Variable sampling of doors/lifts, CCD and Stable transitions need parity evidence.
 - **Gameplay.** Movement, hitbox preparation and other mechanics still run on the owner. Expand the
   graph only at a measured call site with known transitive reads and writes. Preserve the seven
   gameplay systems currently gated by position send until differential traces cover their timers,

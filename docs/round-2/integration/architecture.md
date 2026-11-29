@@ -39,6 +39,18 @@ map to Network, Players maps to Player, and services and registry map to Runtime
 event mutation and synchronous BeforeDamage keep their original ordering. Plugin continuation,
 patching and background declaration types have no production worker dispatch or commit path.
 
+## Adaptive Physics isolation
+
+The audited source is `05f96679e3616d42a0716c31396d450c03b77d09`. It detects moving kinematic
+bodies instead of treating every kinematic body as a perpetual Stable constraint, accounts for
+rate-gate carryover and reports clamped time. It is held outside the candidate. In a
+`rapier-parallel` build its `PhysicsPool::new(Sequential)` starts with no attached pool. The
+new adaptive path refuses that state, while the existing `Session::update_pickup_dynamics`
+calls legacy `advance`. Importing it unchanged would let that path inherit the caller's Rayon
+pool. The shared bridge also reserves long-lived worker loops independently of live quotas.
+The candidate uses the existing steady cadence. The baseline experimental Rapier feature uses
+its own bounded executor and is covered only as an isolated feature combination.
+
 ## Transport
 
 LiteNetLib counts original queued and in-flight reliable packet bytes, with packet and fragment
