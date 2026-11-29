@@ -11,7 +11,7 @@ pub enum BlockReason {
     /// One system must finish before the other; `path` goes from the earlier to the later one.
     ///
     /// The path follows explicit dependency edges only. Resource conflicts are reported
-    /// separately and are also represented as ordering edges in the graph.
+    /// separately; they forbid sharing a stage but never create a synthetic DAG edge.
     ExplicitDependency { path: Vec<SystemId> },
     /// Both systems touch the same resource and at least one of them writes it.
     ResourceConflict {

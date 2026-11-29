@@ -1,14 +1,18 @@
 //! Declaration validation, DAG construction and deterministic parallel stages.
 //!
-//! Precedence edges come from two sources: explicit `depends_on` declarations and conflicting
-//! resource accesses. Conflict edges are oriented by an existing dependency path when one
-//! exists, otherwise by stable [`SystemId`] order, so an explicit mandatory order is never
-//! reversed by the conflict rule. The finished graph is immutable and already contains its
-//! execution plan; normal ticks only read it.
+//! The DAG contains only explicit `depends_on` edges. Resource conflicts are pairwise
+//! incompatibilities enforced during stage formation, not synthetic ordering edges: turning
+//! them into edges can create false cycles and adds quadratic reachability work for no safety
+//! benefit. Two conflicting systems that are both ready are separated deterministically by
+//! stable [`SystemId`] order; an explicit dependency always decides first. The finished graph
+//! is immutable and already contains its execution plan; normal ticks only read it.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::error::Error;
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_GRAPH_ID: AtomicU64 = AtomicU64::new(1);
 
 use crate::decl::{AccessMode, ExecutionContext, ResourceDecl, SystemDecl};
 use crate::diagnostics::{BlockReason, PairDiagnostic};
@@ -59,6 +63,7 @@ impl Stage {
 pub struct ExecutionPlan {
     stages: Vec<Stage>,
     sequential_order: Vec<SystemId>,
+    stage_index: BTreeMap<SystemId, usize>,
 }
 
 impl ExecutionPlan {
@@ -80,10 +85,7 @@ impl ExecutionPlan {
     }
 
     pub fn stage_of(&self, system: SystemId) -> Option<usize> {
-        self.stages
-            .iter()
-            .find(|stage| stage.systems.contains(&system))
-            .map(|stage| stage.index)
+        self.stage_index.get(&system).copied()
     }
 }
 
@@ -121,7 +123,7 @@ pub enum GraphError {
         system: SystemId,
         dependency: SystemId,
     },
-    /// Cycle in the combined dependency/conflict graph, including the repeated closing id.
+    /// Cycle in the explicit dependency graph, including the repeated closing id.
     Cycle(Vec<SystemId>),
 }
 
@@ -172,15 +174,16 @@ struct SystemRecord {
 }
 
 /// Immutable validated graph and its precomputed plan.
+///
+/// `id` changes on every rebuild. Boundary scopes borrow the graph, so a scope from an older
+/// graph cannot be used with a newer one.
 #[derive(Clone, Debug)]
 pub struct DependencyGraph {
+    id: u64,
     resources: BTreeMap<ResourceId, &'static str>,
     systems: BTreeMap<SystemId, SystemRecord>,
-    /// Explicit `depends_on` edges only, kept for precise diagnostics.
-    explicit_edges: BTreeMap<SystemId, BTreeSet<SystemId>>,
-    /// Explicit plus conflict ordering edges.
+    /// Explicit `depends_on` edges; conflicts are checked directly during stage formation.
     edges: BTreeMap<SystemId, BTreeSet<SystemId>>,
-    explicit_reverse_edges: BTreeMap<SystemId, BTreeSet<SystemId>>,
     reverse_edges: BTreeMap<SystemId, BTreeSet<SystemId>>,
     plan: ExecutionPlan,
 }
@@ -190,39 +193,9 @@ impl DependencyGraph {
     pub fn build(resources: &[ResourceDecl], systems: &[SystemDecl]) -> Result<Self, GraphError> {
         let resources = register_resources(resources)?;
         let systems = register_systems(systems, &resources)?;
-        let explicit_edges = explicit_edges(&systems)?;
-        if let Some(path) = find_cycle(&explicit_edges) {
-            return Err(GraphError::Cycle(path));
-        }
-
-        let mut edges = explicit_edges.clone();
-        let ids: Vec<SystemId> = systems.keys().copied().collect();
-        for (index, &first) in ids.iter().enumerate() {
-            for &second in ids.iter().skip(index + 1) {
-                if conflict(&systems[&first], &systems[&second]).is_none() {
-                    continue;
-                }
-                let first_before_second = reachable(&edges, first, second);
-                let second_before_first = reachable(&edges, second, first);
-                if first_before_second && second_before_first {
-                    return Err(GraphError::Cycle(vec![first, second, first]));
-                }
-                if !first_before_second && !second_before_first {
-                    edges.entry(first).or_default().insert(second);
-                }
-            }
-        }
-
+        let edges = explicit_edges(&systems)?;
         if let Some(path) = find_cycle(&edges) {
             return Err(GraphError::Cycle(path));
-        }
-
-        let mut explicit_reverse_edges: BTreeMap<SystemId, BTreeSet<SystemId>> =
-            systems.keys().map(|&id| (id, BTreeSet::new())).collect();
-        for (&from, tos) in &explicit_edges {
-            for &to in tos {
-                explicit_reverse_edges.entry(to).or_default().insert(from);
-            }
         }
 
         let mut reverse_edges: BTreeMap<SystemId, BTreeSet<SystemId>> =
@@ -237,11 +210,10 @@ impl DependencyGraph {
             .ok_or_else(|| GraphError::Cycle(find_cycle(&edges).unwrap_or_default()))?;
 
         Ok(Self {
+            id: NEXT_GRAPH_ID.fetch_add(1, Ordering::Relaxed),
             resources,
             systems,
-            explicit_edges,
             edges,
-            explicit_reverse_edges,
             reverse_edges,
             plan,
         })
@@ -249,14 +221,23 @@ impl DependencyGraph {
 
     fn empty() -> Self {
         Self {
+            id: NEXT_GRAPH_ID.fetch_add(1, Ordering::Relaxed),
             resources: BTreeMap::new(),
             systems: BTreeMap::new(),
-            explicit_edges: BTreeMap::new(),
             edges: BTreeMap::new(),
-            explicit_reverse_edges: BTreeMap::new(),
             reverse_edges: BTreeMap::new(),
             plan: ExecutionPlan::default(),
         }
+    }
+
+    /// Unique id for this built graph instance; differs after every rebuild.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Number of explicit ordering edges.
+    pub fn edge_count(&self) -> usize {
+        self.edges.values().map(BTreeSet::len).sum()
     }
 
     pub fn resource(&self, id: ResourceId) -> Option<&'static str> {
@@ -277,12 +258,37 @@ impl DependencyGraph {
 
     /// Systems that directly precede `id` through an explicit dependency.
     pub fn explicit_prerequisites(&self, id: SystemId) -> Option<&BTreeSet<SystemId>> {
-        self.explicit_reverse_edges.get(&id)
+        self.reverse_edges.get(&id)
     }
 
-    /// Systems that directly precede `id` through any ordering edge.
+    /// Alias of [`Self::explicit_prerequisites`] kept for executor call sites.
     pub fn prerequisites(&self, id: SystemId) -> Option<&BTreeSet<SystemId>> {
         self.reverse_edges.get(&id)
+    }
+
+    /// Transitive dependents of `id`, excluding `id` itself.
+    ///
+    /// Used by an executor to skip systems whose prerequisite failed. The set is ordered by
+    /// stable id and does not include conflict-only neighbours.
+    pub fn transitive_dependents(&self, id: SystemId) -> Option<BTreeSet<SystemId>> {
+        if !self.systems.contains_key(&id) {
+            return None;
+        }
+        let mut result = BTreeSet::new();
+        let mut queue = VecDeque::new();
+        for &dependent in self.edges.get(&id).into_iter().flatten() {
+            if result.insert(dependent) {
+                queue.push_back(dependent);
+            }
+        }
+        while let Some(current) = queue.pop_front() {
+            for &dependent in self.edges.get(&current).into_iter().flatten() {
+                if result.insert(dependent) {
+                    queue.push_back(dependent);
+                }
+            }
+        }
+        Some(result)
     }
 
     /// Every obstruction for a pair. `None` means at least one id is unknown.
@@ -291,10 +297,16 @@ impl DependencyGraph {
         let second_stage = self.plan.stage_of(second)?;
         let mut reasons = Vec::new();
 
-        if let Some(path) = path_between(&self.explicit_edges, first, second)
-            .or_else(|| path_between(&self.explicit_edges, second, first))
-        {
-            reasons.push(BlockReason::ExplicitDependency { path });
+        // A dependency path can only go from the earlier stage to the later one.
+        if first_stage != second_stage {
+            let (earlier, later) = if first_stage < second_stage {
+                (first, second)
+            } else {
+                (second, first)
+            };
+            if let Some(path) = path_between(&self.edges, earlier, later) {
+                reasons.push(BlockReason::ExplicitDependency { path });
+            }
         }
 
         let first_record = self.systems.get(&first)?;
@@ -374,7 +386,7 @@ impl DependencyGraph {
         let Some(second) = self.systems.get(&later) else {
             return false;
         };
-        first.decl.context != second.decl.context || conflict(first, second).is_some()
+        first.decl.context != second.decl.context || has_conflict(first, second)
     }
 }
 
@@ -411,10 +423,12 @@ struct CacheKey {
     systems: Vec<SystemDecl>,
 }
 
-/// Reuses a built graph while declarations are unchanged.
+/// Reuses a built graph while the declaration slices are unchanged.
 ///
-/// The key is the canonicalized declaration set, not a hash, so a hash collision cannot
-/// silently reuse a stale plan. Reordering declarations does not invalidate the cache.
+/// A cache hit is an exact element-wise comparison: no hashing, no sorting and no allocation.
+/// Reordering declarations rebuilds once (the resulting plan is still identical), which is the
+/// price of an exact, collision-free key. Integrators should pass a stable declaration slice
+/// every tick.
 #[derive(Debug)]
 pub struct GraphCache {
     key: Option<CacheKey>,
@@ -450,44 +464,26 @@ impl GraphCache {
         self.key = None;
     }
 
-    /// Returns the cached graph, rebuilding only when the canonical declarations changed.
+    /// Returns the cached graph, rebuilding only when declarations differ element-wise.
     pub fn get_or_build(
         &mut self,
         resources: &[ResourceDecl],
         systems: &[SystemDecl],
     ) -> Result<&DependencyGraph, GraphError> {
-        let key = CacheKey {
-            resources: canonical_resources(resources),
-            systems: canonical_systems(systems),
-        };
-        if self.key.as_ref() != Some(&key) {
-            let graph = DependencyGraph::build(&key.resources, &key.systems)?;
+        let unchanged = self.key.as_ref().is_some_and(|key| {
+            key.resources.as_slice() == resources && key.systems.as_slice() == systems
+        });
+        if !unchanged {
+            let graph = DependencyGraph::build(resources, systems)?;
             self.graph = graph;
-            self.key = Some(key);
+            self.key = Some(CacheKey {
+                resources: resources.to_vec(),
+                systems: systems.to_vec(),
+            });
             self.generation = self.generation.wrapping_add(1);
         }
         Ok(&self.graph)
     }
-}
-
-fn canonical_resources(resources: &[ResourceDecl]) -> Vec<ResourceDecl> {
-    let mut out = resources.to_vec();
-    out.sort_by_key(|decl| decl.id);
-    out
-}
-
-fn canonical_systems(systems: &[SystemDecl]) -> Vec<SystemDecl> {
-    let mut out: Vec<SystemDecl> = systems
-        .iter()
-        .map(|decl| {
-            let mut decl = decl.clone();
-            decl.accesses.sort();
-            decl.dependencies.sort();
-            decl
-        })
-        .collect();
-    out.sort_by_key(|decl| decl.id);
-    out
 }
 
 fn register_resources(
@@ -618,18 +614,17 @@ fn explicit_edges(
     Ok(edges)
 }
 
-fn conflict(
-    first: &SystemRecord,
-    second: &SystemRecord,
-) -> Option<(ResourceId, AccessMode, AccessMode)> {
+fn has_conflict(first: &SystemRecord, second: &SystemRecord) -> bool {
     for (&resource, &first_mode) in &first.access {
-        if let Some(&second_mode) = second.access.get(&resource)
-            && first_mode.conflicts_with(second_mode)
+        if second
+            .access
+            .get(&resource)
+            .is_some_and(|&second_mode| first_mode.conflicts_with(second_mode))
         {
-            return Some((resource, first_mode, second_mode));
+            return true;
         }
     }
-    None
+    false
 }
 
 fn reachable(edges: &BTreeMap<SystemId, BTreeSet<SystemId>>, from: SystemId, to: SystemId) -> bool {
@@ -747,7 +742,7 @@ fn can_share_stage(
     if first_record.decl.context != second_record.decl.context {
         return false;
     }
-    conflict(first_record, second_record).is_none()
+    !has_conflict(first_record, second_record)
 }
 
 fn build_plan(
@@ -764,6 +759,7 @@ fn build_plan(
     let mut remaining: BTreeSet<SystemId> = systems.keys().copied().collect();
     let mut stages = Vec::new();
     let mut sequential_order = Vec::new();
+    let mut stage_index = BTreeMap::new();
 
     while !remaining.is_empty() {
         let ready: Vec<SystemId> = remaining
@@ -813,9 +809,13 @@ fn build_plan(
         }
 
         selected.sort_unstable();
+        let index = stages.len();
+        for &id in &selected {
+            stage_index.insert(id, index);
+        }
         sequential_order.extend_from_slice(&selected);
         stages.push(Stage {
-            index: stages.len(),
+            index,
             systems: selected.clone(),
             context: context?,
             commit_order: selected,
@@ -825,5 +825,6 @@ fn build_plan(
     Some(ExecutionPlan {
         stages,
         sequential_order,
+        stage_index,
     })
 }

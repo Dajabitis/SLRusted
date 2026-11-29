@@ -224,8 +224,9 @@ fn owner_thread_systems_are_never_worker_tasks() {
     ));
     assert!(AccessScope::begin(s(2), &graph).is_ok());
     // Sequential mode may run every system on the owner thread.
-    assert!(OwnerScope::begin(s(1), &graph).is_ok());
-    assert!(OwnerScope::begin(s(2), &graph).is_ok());
+    let token = sl_dependencies::OwnerToken::new();
+    assert!(OwnerScope::begin(s(1), &graph, &token).is_ok());
+    assert!(OwnerScope::begin(s(2), &graph, &token).is_ok());
     assert!(graph.block_reasons(s(1), s(2)).unwrap().iter().any(
         |reason| matches!(reason, BlockReason::OwnerThreadOnly { system } if *system == s(1))
     ));
@@ -300,11 +301,11 @@ fn sequential_order_preserves_dependencies_and_conflict_order() {
 #[test]
 fn worker_scopes_are_send() {
     fn assert_send<T: Send>() {}
-    assert_send::<AccessScope>();
+    assert_send::<AccessScope<'static>>();
 }
 
 #[test]
-fn graph_cache_reuses_an_unchanged_canonical_plan() {
+fn graph_cache_hits_are_exact_and_allocation_free() {
     let resources = [res(1, "players")];
     let systems = [
         worker(1, "a", vec![ResourceAccess::write(r(1))], vec![]),
@@ -313,24 +314,30 @@ fn graph_cache_reuses_an_unchanged_canonical_plan() {
     let mut cache = GraphCache::new();
     cache.get_or_build(&resources, &systems).unwrap();
     let initial_generation = cache.generation();
+    let plan_before = cache.graph().unwrap().plan().clone();
 
+    cache.get_or_build(&resources, &systems).unwrap();
+    assert_eq!(cache.generation(), initial_generation);
+
+    // Reordering rebuilds once (exact key), but the resulting plan is still identical.
     let reversed_resources = [res(1, "players")];
     let reversed_systems = [systems[1].clone(), systems[0].clone()];
     cache
         .get_or_build(&reversed_resources, &reversed_systems)
         .unwrap();
-    assert_eq!(cache.generation(), initial_generation);
+    assert_eq!(cache.generation(), initial_generation + 1);
+    assert_eq!(cache.graph().unwrap().plan(), &plan_before);
 
     let changed = [
         systems[0].clone(),
         worker(2, "b", vec![ResourceAccess::write(r(1))], vec![s(1)]),
     ];
     cache.get_or_build(&resources, &changed).unwrap();
-    assert_eq!(cache.generation(), initial_generation + 1);
+    assert_eq!(cache.generation(), initial_generation + 2);
 
     cache.invalidate();
     cache.get_or_build(&resources, &changed).unwrap();
-    assert_eq!(cache.generation(), initial_generation + 2);
+    assert_eq!(cache.generation(), initial_generation + 3);
 }
 
 #[test]
@@ -491,7 +498,8 @@ fn boundary_reports_over_declaration_without_failing() {
     )
     .unwrap();
 
-    let mut scope = OwnerScope::begin(s(1), &graph).unwrap();
+    let token = sl_dependencies::OwnerToken::new();
+    let mut scope = OwnerScope::begin(s(1), &graph, &token).unwrap();
     assert_eq!(scope.read(r(1)), Ok(()));
     let report = scope.finish();
     assert_eq!(report.declared_but_unused, vec![r(2)]);
@@ -521,4 +529,170 @@ fn diagnostics_explain_indirect_serialization() {
         } if caused_by == &[s(1)]
     )));
     assert_eq!(graph.parallelism_report().len(), 2);
+}
+
+#[test]
+fn empty_graph_and_resource_free_systems_are_valid() {
+    let empty = sl_dependencies::DependencyGraph::build(&[], &[]).unwrap();
+    assert!(empty.plan().is_empty());
+    assert_eq!(empty.edge_count(), 0);
+
+    let graph = sl_dependencies::DependencyGraph::build(
+        &[],
+        &[
+            worker(1, "pure_a", vec![], vec![]),
+            worker(2, "pure_b", vec![], vec![s(1)]),
+        ],
+    )
+    .unwrap();
+    assert_eq!(stage_ids(graph.plan()), vec![vec![s(1)], vec![s(2)]]);
+    assert_eq!(graph.parallelism_report().len(), 1);
+}
+
+#[test]
+fn multiple_readers_share_a_stage_but_a_writer_is_separate() {
+    let graph = sl_dependencies::DependencyGraph::build(
+        &[res(1, "players")],
+        &[
+            worker(3, "writer", vec![ResourceAccess::write(r(1))], vec![]),
+            worker(1, "reader_a", vec![ResourceAccess::read(r(1))], vec![]),
+            worker(2, "reader_b", vec![ResourceAccess::read(r(1))], vec![]),
+        ],
+    )
+    .unwrap();
+
+    assert_eq!(stage_ids(graph.plan()), vec![vec![s(1), s(2)], vec![s(3)]]);
+    assert_eq!(graph.block_reasons(s(1), s(2)), Some(vec![]));
+}
+
+#[test]
+fn complex_transitive_dependencies_are_respected() {
+    let graph = sl_dependencies::DependencyGraph::build(
+        &[res(1, "a"), res(2, "b")],
+        &[
+            worker(
+                1,
+                "finish",
+                vec![ResourceAccess::write(r(2))],
+                vec![s(2), s(3)],
+            ),
+            worker(2, "middle", vec![ResourceAccess::read(r(1))], vec![s(4)]),
+            worker(3, "side", vec![ResourceAccess::write(r(1))], vec![s(4)]),
+            worker(4, "start", vec![ResourceAccess::write(r(1))], vec![]),
+        ],
+    )
+    .unwrap();
+
+    let position = |id| {
+        graph
+            .plan()
+            .sequential_order()
+            .iter()
+            .position(|&x| x == id)
+            .unwrap()
+    };
+    assert!(position(s(4)) < position(s(2)));
+    assert!(position(s(4)) < position(s(3)));
+    assert!(position(s(2)) < position(s(1)));
+    assert!(position(s(3)) < position(s(1)));
+}
+
+#[test]
+fn conflicts_do_not_create_extra_dependencies() {
+    // Explicit edges go against numeric id (3 -> 1, 3 -> 2), and all systems write one
+    // resource. The conflict between 1 and 2 is resolved during stage formation instead of
+    // adding a non-mandatory edge to the DAG.
+    let graph = sl_dependencies::DependencyGraph::build(
+        &[res(1, "players")],
+        &[
+            worker(1, "a", vec![ResourceAccess::write(r(1))], vec![s(3)]),
+            worker(2, "b", vec![ResourceAccess::write(r(1))], vec![s(3)]),
+            worker(3, "c", vec![ResourceAccess::write(r(1))], vec![]),
+        ],
+    )
+    .expect("explicit DAG must not be rejected because of a conflict");
+
+    assert_eq!(
+        stage_ids(graph.plan()),
+        vec![vec![s(3)], vec![s(1)], vec![s(2)]]
+    );
+}
+
+#[test]
+fn scope_is_bound_to_one_graph_build() {
+    let first = sl_dependencies::DependencyGraph::build(
+        &[res(1, "players")],
+        &[worker(1, "a", vec![ResourceAccess::read(r(1))], vec![])],
+    )
+    .unwrap();
+    let second = sl_dependencies::DependencyGraph::build(
+        &[res(1, "players")],
+        &[worker(1, "a", vec![ResourceAccess::write(r(1))], vec![])],
+    )
+    .unwrap();
+
+    let scope = AccessScope::begin(s(1), &first).unwrap();
+    assert!(scope.is_valid_for(&first));
+    assert!(!scope.is_valid_for(&second));
+    assert_eq!(scope.graph_id(), first.id());
+    assert_ne!(scope.graph_id(), second.id());
+}
+
+#[test]
+fn transitive_dependents_support_failure_handling() {
+    let graph = sl_dependencies::DependencyGraph::build(
+        &[res(1, "a"), res(2, "b")],
+        &[
+            worker(1, "root", vec![ResourceAccess::write(r(1))], vec![]),
+            worker(2, "child", vec![ResourceAccess::read(r(2))], vec![s(1)]),
+            worker(3, "grandchild", vec![], vec![s(2)]),
+            worker(4, "independent", vec![], vec![]),
+        ],
+    )
+    .unwrap();
+
+    let dependents = graph.transitive_dependents(s(1)).unwrap();
+    assert_eq!(dependents, [s(2), s(3)].into_iter().collect());
+    assert!(graph.transitive_dependents(s(3)).unwrap().is_empty());
+    assert_eq!(graph.transitive_dependents(s(9)), None);
+}
+
+#[test]
+fn failed_cache_build_keeps_the_previous_graph() {
+    let resources = [res(1, "players")];
+    let good = [worker(1, "a", vec![ResourceAccess::read(r(1))], vec![])];
+    let bad = [worker(1, "a", vec![ResourceAccess::read(r(1))], vec![s(9)])];
+
+    let mut cache = GraphCache::new();
+    cache.get_or_build(&resources, &good).unwrap();
+    let generation = cache.generation();
+    let graph_id = cache.graph().unwrap().id();
+
+    assert!(cache.get_or_build(&resources, &bad).is_err());
+    assert_eq!(cache.generation(), generation);
+    assert_eq!(cache.graph().unwrap().id(), graph_id);
+}
+
+#[test]
+fn block_reasons_rejects_unknown_ids() {
+    let graph = sl_dependencies::DependencyGraph::build(
+        &[res(1, "players")],
+        &[worker(1, "a", vec![ResourceAccess::read(r(1))], vec![])],
+    )
+    .unwrap();
+    assert_eq!(graph.block_reasons(s(1), s(9)), None);
+    assert_eq!(graph.block_reasons(s(9), s(1)), None);
+}
+
+#[test]
+fn owner_token_binds_to_the_current_thread() {
+    let token = sl_dependencies::OwnerToken::new();
+    assert!(token.is_current_thread());
+    let graph = sl_dependencies::DependencyGraph::build(
+        &[res(1, "players")],
+        &[owner(1, "plugin", vec![ResourceAccess::read(r(1))], vec![])],
+    )
+    .unwrap();
+    let scope = OwnerScope::begin(s(1), &graph, &token).unwrap();
+    assert!(std::ptr::eq(scope.token(), &token));
 }
