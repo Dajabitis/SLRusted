@@ -512,6 +512,33 @@ struct PanelGroup {
     body: Option<u32>,
 }
 
+/// Extra half-width needed between two sampled poses of a rotating panel. Every motion in
+/// `panel_motion_affine` is rigid, so a point entering motion `j` at distance `reach` from its
+/// pivot moves at most `delta + angle * reach` per unit progress; `radius` tracks a bound on that
+/// point's distance from the origin through the outer motions. Sliding panels need no margin: a
+/// translated box's AABB is linear in progress, so the sampled union already covers the sweep.
+fn panel_sweep_margin(motions: &[PanelMotion], bounds: &Aabb, samples: usize) -> f32 {
+    if motions
+        .iter()
+        .all(|m| (m.rotation[3].abs() - 1.0).abs() < 1e-6)
+    {
+        return 0.0;
+    }
+    let half = scale(sub(bounds.max, bounds.min), 0.5);
+    let mut radius = length(bounds.center()) + length(half);
+    let mut speed = 0.0;
+    for m in motions {
+        let shift = length(m.base).max(length(add(m.base, m.delta)));
+        let angle = 2.0 * m.rotation[3].abs().clamp(-1.0, 1.0).acos();
+        let reach = radius + length(m.pivot);
+        radius += shift + 2.0 * reach;
+        speed += length(m.delta) + angle * reach;
+    }
+    // The rotation is compounded with slerp at constant angular speed; `speed` bounds the path
+    // of every collider point. `1e-4` covers f32 rounding in the sampled transforms.
+    speed / samples as f32 + 1e-4
+}
+
 /// A placed collider with its bounds, or `None` when its transform cannot be inverted or its
 /// mesh is missing. Animated door panels get bounds covering their whole closed-to-open sweep.
 fn make_instance(meshes: &[TriangleMesh], placement: &ColliderPlacement) -> Option<Instance> {
@@ -539,11 +566,13 @@ fn make_instance(meshes: &[TriangleMesh], placement: &ColliderPlacement) -> Opti
         // Union the whole sweep of the panel motion: a rotating leaf traces an arc, so its closed
         // and open boxes alone would leave the hierarchy blind between them.
         let center_world = transform.vector(placement.panel_center);
+        let margin = panel_sweep_margin(&placement.panel_motions, &bounds, PANEL_BOUNDS_SAMPLES);
+        let pad = [margin; 3];
         let mut swept = Aabb::EMPTY;
         for step in 0..=PANEL_BOUNDS_SAMPLES {
             let progress = step as f32 / PANEL_BOUNDS_SAMPLES as f32;
             let motion = panel_motion_affine(&placement.panel_motions, center_world, progress);
-            swept = swept.union(&bounds.transformed(&motion));
+            swept = swept.union(&bounds.transformed(&motion).padded(pad));
         }
         swept
     };
@@ -1917,6 +1946,9 @@ fn ray_primitive(
         Shape::Mesh(_) => None,
     }
 }
+
+#[cfg(test)]
+mod differential;
 
 #[cfg(test)]
 mod tests {
