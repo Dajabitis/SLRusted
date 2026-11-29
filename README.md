@@ -47,7 +47,7 @@ Mirror connection events and the `Session::deal_damage` pre-application hook. It
 handler priorities and explicit group cleanup. The optional experimental [SLForge in-process host](docs/slforge-architecture.md) loads C# SDK
 plugins and modules in the same process through `nethost`/hostfxr and direct unmanaged
 callbacks. It forwards player lifecycle and `BeforeDamage` events; `BeforeDamage` supports
-modify/cancel with a timeout that preserves the original action. There is no child .NET host,
+modify/cancel synchronously; it has no enforced callback timeout. There is no child .NET host,
 no JSON/stdin-stdout/IPC bridge, and no fallback transport on the active runtime path. Plugin
 JSON manifests/config files remain file-based.
 When enabled, the server console supports `slforge list`, `slforge load <directory>`,
@@ -66,6 +66,12 @@ lifecycle/version/dependency contracts are incomplete; generic binary ABI still 
 intermediate buffers/copies; generational handles need additional lifecycle checks; game API is
 minimal; Linux runtime is untested; there are no real performance benchmarks. EXILED/LabAPI
 compatibility requires a separate audit against read-only sources.
+
+The night optimization integration is still under review. Profiling and Rapier parallelism
+are optional; the default build keeps sequential physics. Dirty tracking and the proposed
+SLForge safety changes are deferred. The existing SLForge path is experimental and has
+unresolved ownership and lifecycle risks. See the [source review](docs/night-optimization/integration/source-review.md)
+and [remaining work](docs/night-optimization/integration/round-1-5-backlog.md).
 
 ## Legal
 
