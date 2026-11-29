@@ -2055,6 +2055,10 @@ name = "sl-metrics"
 version = "0.1.0"
 
 [[package]]
+name = "sl-multirate"
+version = "0.1.0"
+
+[[package]]
 name = "sl-net"
 version = "0.1.0"
 dependencies = [

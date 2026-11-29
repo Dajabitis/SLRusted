@@ -119,6 +119,14 @@ snapshot incomplete. A leaked span can prevent further collections until process
 Door and Tesla idle SyncVar
 comparisons avoid allocating temporary byte buffers when values remain unchanged.
 
+An isolated experimental `sl-multirate` crate provides independent monotonic subsystem clocks,
+exact fixed timesteps with bounded catch-up, event-driven systems, timers and per-system
+target/actual/deadline/backlog metrics. It is **not** connected to the server loop: the default
+runtime still runs the original sequential tick. See the
+[Round 2 multi-rate report](docs/round-2/05-multi-rate.md) and the
+[deep audit](docs/round-2/05-multi-rate-audit.md) (ready for opt-in integration, not for
+production default).
+
 ## Legal
 
 The game's code and assets are owned by Northwood Studios and are not covered by CC-BY-SA
