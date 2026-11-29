@@ -41,6 +41,12 @@ pub trait GameplayPreparation {
 
     fn encode_positions(&mut self, _packets: &mut [crate::fpc::PositionPacket]) {}
 
+    fn parallel_motor_sweeps(&self, _candidates: usize) -> bool {
+        false
+    }
+
+    fn solve_motors(&mut self, _jobs: &mut [MotorSolveJob<'_>]) {}
+
     fn parallel_hitboxes(&self, _players: usize) -> bool {
         false
     }
@@ -50,6 +56,7 @@ pub trait GameplayPreparation {
 
 pub use GameplayPreparation as LineOfSightBatch;
 pub use hitreg::HitboxMotionJob;
+pub use movement::MotorSolveJob;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
