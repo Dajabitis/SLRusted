@@ -410,7 +410,7 @@ impl Round {
             position.x = position.x.saturating_add(dx);
             position.z = position.z.saturating_add(dz);
             let data = SyncData {
-                movement_state: if crouch && (tick / 15) % 2 == 0 {
+                movement_state: if crouch && (tick / 15).is_multiple_of(2) {
                     sl_game::motor::state::CROUCHING
                 } else {
                     sl_game::motor::state::WALKING
