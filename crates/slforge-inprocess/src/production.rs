@@ -110,14 +110,21 @@ pub struct GameApi {
     pub object_handle: GameObjectHandleFn,
 }
 
-const REENTRANT_ALLOWED: u8 = 0;
-const REENTRANT_EVENT_ONLY: u8 = 1;
+const MAX_CALL_DEPTH: u8 = 8;
+
+/// Decrements the managed-callback depth even when managed code throws or Rust returns early.
+struct CallbackGuard<'a>(&'a std::sync::atomic::AtomicU8);
+impl Drop for CallbackGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
 
 /// Direct managed callbacks. Calls from any thread other than the owner are rejected.
 pub struct Host {
     owner: ThreadId,
     active: AtomicBool,
-    reentrancy: std::sync::atomic::AtomicU8,
+    depth: std::sync::atomic::AtomicU8,
     command: ManagedFunction<ManagedCommand>,
     player: ManagedFunction<ManagedPlayer>,
     connection: ManagedFunction<ManagedConnection>,
@@ -212,7 +219,7 @@ impl Host {
         Ok(Arc::new(Self {
             owner: std::thread::current().id(),
             active: AtomicBool::new(true),
-            reentrancy: std::sync::atomic::AtomicU8::new(REENTRANT_ALLOWED),
+            depth: std::sync::atomic::AtomicU8::new(0),
             command,
             player,
             connection,
@@ -224,7 +231,7 @@ impl Host {
         }))
     }
 
-    fn check(&self) -> Result<(), String> {
+    pub fn check(&self) -> Result<(), String> {
         if !self.active.load(Ordering::Acquire) {
             return Err("managed host stopped".into());
         }
@@ -234,9 +241,20 @@ impl Host {
         Ok(())
     }
 
+    /// Enter a managed callback. Reentrancy is bounded and never leaves game-state FFI enabled.
+    fn enter_callback(&self) -> Result<CallbackGuard<'_>, String> {
+        self.check()?;
+        self.depth
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |depth| {
+                (depth < MAX_CALL_DEPTH).then_some(depth + 1)
+            })
+            .map_err(|_| "SLForge nested callback limit exceeded".to_string())?;
+        Ok(CallbackGuard(&self.depth))
+    }
+
     /// Commands: 1 load directory, 2 unload ID, 3 reload ID.
     pub fn command(&self, command: i32, text: &str) -> Result<(), String> {
-        self.check()?;
+        let _guard = self.enter_callback()?;
         let size = i32::try_from(text.len()).map_err(|e| e.to_string())?;
         if size == 0 || size > 32768 {
             return Err("invalid command argument".into());
@@ -256,7 +274,7 @@ impl Host {
         net_id: u32,
         player_id: i32,
     ) -> Result<(), String> {
-        self.check()?;
+        let _guard = self.enter_callback()?;
         // SAFETY: all fields are plain values and the signature matches the managed entry.
         let status = unsafe { (self.player)(kind, connection, net_id, player_id) };
         if status != 0 {
@@ -266,7 +284,7 @@ impl Host {
     }
 
     fn connection(&self, kind: i32, connection_id: i32) -> Result<(), String> {
-        self.check()?;
+        let _guard = self.enter_callback()?;
         // SAFETY: plain integer arguments match the managed entry signature.
         let status = unsafe { (self.connection)(kind, connection_id) };
         if status != 0 {
@@ -276,7 +294,7 @@ impl Host {
     }
 
     fn connection_opening(&self, event: &mut ConnectionOpening) -> Result<(), String> {
-        self.check()?;
+        let _guard = self.enter_callback()?;
         let mut value = NativeConnectionOpening {
             connection_id: event.connection_id(),
             cancelled: i32::from(event.is_cancelled()),
@@ -293,7 +311,7 @@ impl Host {
     }
 
     fn damage(&self, event: &mut BeforeDamage) -> Result<(), String> {
-        self.check()?;
+        let _guard = self.enter_callback()?;
         let original = event.damage();
         let mut value = NativeDamage {
             victim: event.victim(),
@@ -302,15 +320,6 @@ impl Host {
             cancelled: i32::from(event.is_cancelled()),
             damage: f64::from(original),
         };
-        struct Guard<'a>(&'a std::sync::atomic::AtomicU8);
-        impl Drop for Guard<'_> {
-            fn drop(&mut self) {
-                self.0.store(REENTRANT_ALLOWED, Ordering::Release);
-            }
-        }
-        self.reentrancy
-            .store(REENTRANT_EVENT_ONLY, Ordering::Release);
-        let _guard = Guard(&self.reentrancy);
         // SAFETY: the value is a C-layout stack object borrowed for the synchronous call.
         let status = unsafe { (self.damage)(&mut value) };
         if status != 0 || !(0..=1).contains(&value.cancelled) || !value.damage.is_finite() {
@@ -328,9 +337,9 @@ impl Host {
         Ok(())
     }
 
+    /// Game-state FFI is only available while a managed callback is on this thread's stack.
     pub fn game_state_allowed(&self) -> bool {
-        self.active.load(Ordering::Acquire)
-            && self.reentrancy.load(Ordering::Acquire) == REENTRANT_ALLOWED
+        self.active.load(Ordering::Acquire) && self.depth.load(Ordering::Acquire) > 0
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -347,6 +356,10 @@ impl Host {
         out_len: i32,
         out_written: *mut i32,
     ) -> i32 {
+        let _guard = match self.enter_callback() {
+            Ok(guard) => guard,
+            Err(_) => return 2,
+        };
         let mut args = ManagedServiceCallArgs {
             service_ptr,
             service_len,
@@ -364,7 +377,7 @@ impl Host {
 
     /// Install or replace the game-state API exposed to managed plugins.
     pub fn set_game_api(&self, api: GameApi) -> Result<(), String> {
-        self.check()?;
+        let _guard = self.enter_callback()?;
         // SAFETY: the managed host checks thread affinity and catches exceptions.
         let status = unsafe { (self.set_game_api)(&api as *const GameApi) };
         if status != 0 {
@@ -374,7 +387,12 @@ impl Host {
     }
 
     pub fn shutdown(&self) -> Result<(), String> {
-        self.check()?;
+        if self.owner != std::thread::current().id() {
+            return Err("managed host called from the wrong thread".into());
+        }
+        if !self.active.load(Ordering::Acquire) {
+            return Ok(());
+        }
         // SAFETY: the managed host checks thread affinity and catches exceptions.
         let status = unsafe { (self.stop)() };
         if status != 0 {
@@ -432,6 +450,16 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn callback_guard_restores_depth() {
+        let depth = std::sync::atomic::AtomicU8::new(1);
+        {
+            let _guard = CallbackGuard(&depth);
+            assert_eq!(depth.load(Ordering::Acquire), 1);
+        }
+        assert_eq!(depth.load(Ordering::Acquire), 0);
+    }
+
     #[test]
     fn damage_abi_layout() {
         assert_eq!(std::mem::size_of::<NativeDamage>(), 24);

@@ -92,6 +92,9 @@ pub struct World {
     players: HashMap<ConnectionId, u32>,
     plan: TickPlan,
     tick_time: Option<f64>,
+    /// Bumped whenever identities are removed, so stale plugin handles can be rejected
+    /// without an intervening lookup.
+    lifecycle_epoch: u64,
 }
 
 impl World {
@@ -99,8 +102,14 @@ impl World {
         Self::default()
     }
 
+    /// Bumped on identity removal; external handle caches compare this value.
+    pub fn lifecycle_epoch(&self) -> u64 {
+        self.lifecycle_epoch
+    }
+
     /// The scene reload removes these identities on each client. Net IDs remain monotonic.
     pub fn clear_scene(&mut self) {
+        self.lifecycle_epoch = self.lifecycle_epoch.wrapping_add(1);
         self.objects.clear();
         self.players.clear();
         self.tick_time = None;
@@ -267,6 +276,7 @@ impl World {
         let Some(object) = self.objects.remove(&net_id) else {
             return;
         };
+        self.lifecycle_epoch = self.lifecycle_epoch.wrapping_add(1);
         // An in-flight send tick must not emit a state for an object that no longer exists.
         for states in self.plan.visible.values_mut() {
             states.retain(|state| state.net_id != net_id);
@@ -514,6 +524,19 @@ mod tests {
             Message::Spawn(s) => (s.net_id, s.is_local_player, s.is_owner, s.scene_id),
             other => panic!("expected a spawn, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn identity_removal_bumps_lifecycle_epoch() {
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let mut world = World::new();
+        let net_id = world.spawn(&mut server, NetObject::new(0, 7, vec![]), None, 0.0);
+        let epoch = world.lifecycle_epoch();
+        world.destroy(&mut server, net_id, 0.0);
+        assert_eq!(world.lifecycle_epoch(), epoch + 1);
+        let epoch = world.lifecycle_epoch();
+        world.clear_scene();
+        assert_eq!(world.lifecycle_epoch(), epoch + 1);
     }
 
     #[test]

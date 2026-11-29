@@ -58,19 +58,29 @@ dispatch path exists for `ISlForgeAbiService`, but service lifecycle/version/dep
 contracts are incomplete. The included counter and weather examples demonstrate the service
 path, not game mechanics.
 
+Round 1.5 hardens this experimental path: only one runtime may be active per process; managed
+callbacks require the owner thread and are depth-limited; contexts are reached through opaque
+tokens that reject stale or unknown addresses before dereference; native input spans, UTF-8
+strings and output buffers are validated; shutdown is idempotent and drops the managed host and
+game-state contexts. World object handles and player handles are invalidated immediately on
+destruction, scene clear and disconnect/reconnect. See the
+[Round 1.5 SLForge report](docs/round-1-5/01-slforge.md) for the exact checks and remaining gaps.
+
 The integrated workspace passed its Rust checks and isolated SLForge smoke tests; conditional
 skips and client checks are listed in the [integrated QA report](docs/qa-round2-slforge-integrated.md).
+The Round 1.5 safety changes were verified with CLR fixtures and an embedded-CLR server smoke
+run, but not with the real game client.
 
-Remaining SLForge limitations: Game API is blocked/restricted inside `BeforeDamage`; service
-lifecycle/version/dependency contracts are incomplete; generic binary ABI still uses
-intermediate buffers/copies; generational handles need additional lifecycle checks; game API is
-minimal; Linux runtime is untested; there are no real performance benchmarks. EXILED/LabAPI
-compatibility requires a separate audit against read-only sources.
+Remaining SLForge limitations: service lifecycle/version/dependency contracts are incomplete;
+the generic binary ABI still uses intermediate buffers/copies; game-state access is limited to a
+synchronous managed callback on the owner thread and the exposed API is minimal; there is no
+enforced callback timeout; Linux runtime is untested; there are no real performance benchmarks.
+EXILED/LabAPI compatibility requires a separate audit against read-only sources.
 
 The night optimization integration is still under review. Profiling and Rapier parallelism
-are optional; the default build keeps sequential physics. Dirty tracking and the proposed
-SLForge safety changes are deferred. The existing SLForge path is experimental and has
-unresolved ownership and lifecycle risks. See the [source review](docs/night-optimization/integration/source-review.md)
+are optional; the default build keeps sequential physics. Dirty tracking remains deferred.
+The Round 1.5 SLForge safety work is implemented and locally verified, but the path stays
+experimental until real-client QA. See the [source review](docs/night-optimization/integration/source-review.md)
 and [remaining work](docs/night-optimization/integration/round-1-5-backlog.md).
 
 ## Legal

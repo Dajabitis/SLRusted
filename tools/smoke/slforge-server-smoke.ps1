@@ -81,7 +81,7 @@ try {
     if ($BotBinary) {
         $botInfo = [Diagnostics.ProcessStartInfo]::new()
         $botInfo.FileName = $botPath
-        $botInfo.Arguments = '"{0}" 127.0.0.1:{1}' -f $dataPath, $port
+        $botInfo.Arguments = 'join --data "{0}" --server 127.0.0.1:{1} --seconds {2}' -f $dataPath, $port, [Math]::Max(1, $RunSeconds - 1)
         $botInfo.UseShellExecute = $false
         $botInfo.CreateNoWindow = $true
         $bot = [Diagnostics.Process]::Start($botInfo)
