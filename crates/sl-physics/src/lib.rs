@@ -16,6 +16,7 @@ pub mod bvh;
 pub mod data;
 pub mod dynamics;
 pub mod math;
+pub mod query_batch;
 
 use std::collections::{HashMap, HashSet};
 
@@ -484,6 +485,9 @@ pub struct PhysicsWorld {
     /// Shared meshes built from `ColliderFile.meshes` on demand (admin toy bodies).
     shared_data_meshes: HashMap<usize, u32>,
     dynamics: Option<Box<Dynamics>>,
+    /// Incremented by every mutation that can change query results. A `query_batch::QueryView`
+    /// records it so callers can prove that results belong to the frame they prepared.
+    revision: u64,
 }
 
 /// One collider of an animated panel group: its index, closed-pose geometry and the motions it
@@ -712,7 +716,13 @@ impl PhysicsWorld {
             dynamic: Vec::new(),
             shared_data_meshes: HashMap::new(),
             dynamics: None,
+            revision: 0,
         }
+    }
+
+    /// Monotonic counter of geometry-changing operations (see `query_batch::QueryView`).
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// The static colliders.
@@ -825,12 +835,14 @@ impl PhysicsWorld {
             let body = &self.bodies[self.bodies.len() - 1];
             dynamics.insert_chamber(body, &self.layers, &self.meshes);
         }
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Adds a shared triangle mesh (Unity's built-in primitive meshes for admin toys), returning
     /// its index for `Shape::Mesh`.
     pub fn add_mesh(&mut self, mesh: TriangleMesh) -> u32 {
         self.meshes.push(mesh);
+        self.revision = self.revision.wrapping_add(1);
         self.meshes.len() as u32 - 1
     }
 
@@ -891,6 +903,7 @@ impl PhysicsWorld {
             dynamics.remove_chamber(id);
         }
         self.rebuild_dynamic();
+        self.revision = self.revision.wrapping_add(1);
         true
     }
 
@@ -973,6 +986,7 @@ impl PhysicsWorld {
             }
         }
         self.update_body_bounds(index);
+        self.revision = self.revision.wrapping_add(1);
         true
     }
 
@@ -988,8 +1002,11 @@ impl PhysicsWorld {
         } else {
             self.disabled.insert(group)
         };
-        if changed && let Some(dynamics) = self.dynamics.as_deref_mut() {
-            dynamics.set_group_enabled(group, enabled);
+        if changed {
+            self.revision = self.revision.wrapping_add(1);
+            if let Some(dynamics) = self.dynamics.as_deref_mut() {
+                dynamics.set_group_enabled(group, enabled);
+            }
         }
     }
 
@@ -1027,6 +1044,7 @@ impl PhysicsWorld {
                 },
             );
         }
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Registers the inner-door panels of a moving body (an elevator chamber) under the body's
@@ -1068,6 +1086,7 @@ impl PhysicsWorld {
                 },
             );
         }
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Moves a group's animated panels to `progress` (0 = closed pose, 1 = open pose), translating
@@ -1084,6 +1103,7 @@ impl PhysicsWorld {
             return;
         }
         panel.progress = progress;
+        self.revision = self.revision.wrapping_add(1);
         let body_id = panel.body;
         let mut moved: Vec<(usize, Vec3, [f32; 4])> = Vec::new();
         for entry in &panel.entries {
@@ -1243,8 +1263,11 @@ impl PhysicsWorld {
         } else {
             self.triggers.remove(&group)
         };
-        if changed && let Some(dynamics) = self.dynamics.as_deref_mut() {
-            dynamics.set_group_trigger(group, trigger);
+        if changed {
+            self.revision = self.revision.wrapping_add(1);
+            if let Some(dynamics) = self.dynamics.as_deref_mut() {
+                dynamics.set_group_trigger(group, trigger);
+            }
         }
     }
 
@@ -1258,6 +1281,9 @@ impl PhysicsWorld {
     }
 
     pub fn dynamics_mut(&mut self) -> Option<&mut Dynamics> {
+        // The caller can mutate rigid bodies through the returned handle. Conservatively retire any
+        // view made before this call, even if the caller only reads.
+        self.revision = self.revision.wrapping_add(1);
         self.dynamics.as_deref_mut()
     }
 

@@ -96,6 +96,12 @@ and outstanding verification.
 The Mirror message-size calculation avoids intermediate underflow, and `MirrorServer::try_new`
 rejects MTUs that cannot carry a timestamped message or exceed the fixed transport MTU.
 
+The experimental `sl_physics::query_batch` API prepares immutable, order-preserving query batches
+for an external executor. It borrows the single authoritative `PhysicsWorld` read-only, records its
+geometry revision as an epoch, validates inputs and has a sequential fallback. It creates no worker
+pool and does not change the Rapier step, protocol or production call sites. See the
+[Round 2 physics query report](docs/round-2/06-physics-queries.md); integration is a separate change.
+
 Optional profiling is capability-only: `cargo build --release -p slrusted --features profiling`
 compiles spans, but the server records nothing unless `SLRUSTED_PROFILE_OUT` points to an
 output directory. `SLRUSTED_PROFILE_MAX_SAMPLES` caps retained samples at 100,000 by default
@@ -574,7 +580,8 @@ approximates the client-side announcement length).
 
 Not yet: the remaining specialized item and SCP voice mechanics, the Halloween lantern in
 lockers, exact Pocket Dimension exit triggers and item return, and the remaining Marshmallow
-effect removal, friendly-fire and audio rules. Pickup physics and workstations are implemented,
+effect removal, friendly-fire and audio rules. The batched physics query API is not yet wired
+into gameplay. Pickup physics and workstations are implemented,
 but still need broader official-client verification. `sl_physics::sphere_cast` now sweeps even
 radii below 0.05 m, but SCP-018 still rounds its radius up to 0.05 m and has no
 `_lastSafeOrigin` recovery, so exact bounce geometry remains an open item. The round 2 sound
