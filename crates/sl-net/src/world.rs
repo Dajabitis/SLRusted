@@ -6,7 +6,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use mirror_proto::component::{Component, SerializationScratch, serialize_server_with};
+use mirror_proto::component::{
+    Component, SerializationScratch, serialize_server_into, serialize_server_with,
+};
 use mirror_proto::messages::{SpawnRef, write_entity_state, write_spawn};
 use mirror_proto::{Message, NetworkWriter, RemoteCall};
 
@@ -103,14 +105,9 @@ impl TickEntry {
         }
     }
 
-    fn reset(&mut self, net_id: u32, owner: Vec<u8>, observers: Vec<u8>) {
+    fn activate(&mut self, net_id: u32) {
         self.net_id = net_id;
         self.active = true;
-        self.owner_payload = owner;
-        self.observers_payload = observers;
-        self.owner_packed.clear();
-        self.observers_packed.clear();
-        self.uncached = false;
     }
 
     fn invalidate(&mut self) {
@@ -185,9 +182,9 @@ impl PackedStateJob<'_> {
     /// Repeated calls are counted so the caller can fall back instead of trusting a duplicate.
     pub fn encode(&mut self) {
         self.encoded = self.encoded.saturating_add(1);
-        self.owner_packed.clear();
-        self.observers_packed.clear();
         if self.uncached {
+            self.owner_packed.clear();
+            self.observers_packed.clear();
             return;
         }
         pack_into(self.net_id, self.owner_payload, self.owner_packed);
@@ -262,7 +259,7 @@ struct TickPlan {
     scratch: SerializationScratch,
     /// Writer used for the on-emit fallback and for `SpawnMessage`s.
     pack_writer: NetworkWriter,
-    executor: Box<dyn EntityStateExecutor>,
+    executor: Option<Box<dyn EntityStateExecutor>>,
 }
 
 impl Default for TickPlan {
@@ -275,7 +272,7 @@ impl Default for TickPlan {
             packed_time: None,
             scratch: SerializationScratch::new(),
             pack_writer: NetworkWriter::new(),
-            executor: Box::new(SequentialEntityStateExecutor),
+            executor: None,
         }
     }
 }
@@ -305,7 +302,7 @@ impl World {
     /// Replaces the message-building executor. Sequential by default; an external executor must
     /// preserve net-id order per connection and must never emit an object×observer pair twice.
     pub fn set_entity_state_executor(&mut self, executor: Box<dyn EntityStateExecutor>) {
-        self.plan.executor = executor;
+        self.plan.executor = Some(executor);
     }
 
     /// Bumped on identity removal; external handle caches compare this value.
@@ -707,8 +704,15 @@ impl World {
         }
         let Self { objects, plan, .. } = self;
         // Invalidate (rather than drop) slots: their Vec capacities are reused by the next tick.
+        let mut retention = MAX_PACKED_CACHE_BYTES;
         for entry in &mut plan.entries {
             entry.invalidate();
+            for payload in [&mut entry.owner_payload, &mut entry.observers_payload] {
+                if payload.capacity() > retention || payload.capacity() > MAX_CACHED_PACKED_BYTES {
+                    *payload = Vec::new();
+                }
+                retention -= payload.capacity();
+            }
         }
         plan.slot_by_id.clear();
         // Reuse the reference vector across objects: `serialize_server_with` needs a slice of
@@ -728,15 +732,21 @@ impl World {
                     .iter_mut()
                     .map(|c| &mut **c as &mut dyn Component),
             );
-            let (owner, observers) =
-                serialize_server_with(&mut plan.scratch, &mut components, false, now);
-            if owner.is_empty() && observers.is_empty() {
-                continue;
-            }
             if slot == plan.entries.len() {
                 plan.entries.push(TickEntry::new(*net_id));
             }
-            plan.entries[slot].reset(*net_id, owner, observers);
+            let entry = &mut plan.entries[slot];
+            serialize_server_into(
+                &mut plan.scratch,
+                &mut components,
+                now,
+                &mut entry.owner_payload,
+                &mut entry.observers_payload,
+            );
+            if entry.owner_payload.is_empty() && entry.observers_payload.is_empty() {
+                continue;
+            }
+            entry.activate(*net_id);
             plan.slot_by_id.insert(*net_id, slot);
             slot += 1;
         }
@@ -778,6 +788,12 @@ impl World {
         if self.plan.packed_time == Some(now) {
             return;
         }
+        let executor = executor.or_else(|| {
+            self.plan
+                .executor
+                .as_mut()
+                .map(|executor| executor.as_mut() as &mut dyn EntityStateExecutor)
+        });
         let mut budget = MAX_PACKED_CACHE_BYTES;
         let mut jobs: Vec<PackedStateJob<'_>> = Vec::new();
         for entry in &mut self.plan.entries {
@@ -805,7 +821,7 @@ impl World {
             }
             entry.uncached = false;
             budget -= needed;
-            jobs.push(PackedStateJob {
+            let mut job = PackedStateJob {
                 net_id: entry.net_id,
                 owner_payload: &entry.owner_payload,
                 observers_payload: &entry.observers_payload,
@@ -813,16 +829,21 @@ impl World {
                 observers_packed: &mut entry.observers_packed,
                 uncached: false,
                 encoded: 0,
-            });
+            };
+            if executor.is_some() {
+                jobs.push(job);
+            } else {
+                job.encode();
+            }
         }
-        let executor = executor.unwrap_or(&mut *self.plan.executor);
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            executor.build_packed(&mut jobs)
-        }));
-        let valid = match result {
-            Ok(processed) => processed == jobs.len() && jobs.iter().all(PackedStateJob::is_valid),
-            Err(_) => false,
-        };
+        let valid = executor.is_none_or(|executor| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                executor.build_packed(&mut jobs)
+            }))
+            .is_ok_and(|processed| {
+                processed == jobs.len() && jobs.iter().all(PackedStateJob::is_valid)
+            })
+        });
         if !valid {
             // A failed executor must not cause a missing or partially encoded message. Re-encode
             // from the authoritative payloads on emit, in exactly the same order as before.

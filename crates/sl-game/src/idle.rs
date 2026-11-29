@@ -93,7 +93,8 @@ impl IdleMode {
 
     /// `Application.targetFrameRate = ServerStatic.ServerTickrate` outside idle mode.
     pub fn set_normal_tickrate(&mut self, tickrate: u32) {
-        self.normal_interval = Duration::from_secs_f64(1.0 / f64::from(tickrate.max(1)));
+        self.normal_interval =
+            Duration::from_secs_f64(1.0 / f64::from(tickrate.max(1))).max(Duration::from_nanos(1));
     }
 
     /// `ConfigFile.ReloadGameConfigs`: the idle settings are re-read live. An active idle
@@ -176,7 +177,15 @@ impl IdleMode {
         } else {
             self.normal_interval
         };
-        self.next_gameplay_tick = now + interval;
+        if self.active {
+            self.next_gameplay_tick = now + interval;
+        } else {
+            // Keep the phase through polling jitter. The caller advances simulation by real
+            // elapsed time, including a stall. One poll still issues at most one update.
+            let lateness = now.duration_since(self.next_gameplay_tick);
+            let remaining = interval.as_nanos() - lateness.as_nanos() % interval.as_nanos();
+            self.next_gameplay_tick = now + Duration::from_nanos(remaining as u64);
+        }
         true
     }
 
@@ -327,5 +336,31 @@ mod tests {
         let mut idle = IdleMode::new(settings, start);
         assert_eq!(idle.update(start + Duration::from_secs(60), 0), None);
         assert_eq!(idle.peers_empty(start), None);
+    }
+
+    #[test]
+    fn active_tick_phase_survives_polling_jitter_at_supported_rates() {
+        let start = Instant::now();
+        for rate in [60, 100, 128] {
+            let mut idle = IdleMode::new(config(), start);
+            idle.set_normal_tickrate(rate);
+            let ticks = (0..10_000)
+                .filter(|ms| idle.gameplay_due(start + Duration::from_millis(*ms)))
+                .count();
+            assert_eq!(ticks, rate as usize * 10);
+        }
+    }
+
+    #[test]
+    fn overdue_tick_preserves_elapsed_time_and_does_not_burst() {
+        let start = Instant::now();
+        let mut idle = IdleMode::new(config(), start);
+        idle.set_normal_tickrate(100);
+        assert!(idle.gameplay_due(start));
+        let late = start + Duration::from_millis(74);
+        assert!(idle.gameplay_due(late));
+        assert_eq!(idle.simulation_time(late), 0.074);
+        assert!(!idle.gameplay_due(late));
+        assert!(idle.gameplay_due(start + Duration::from_millis(80)));
     }
 }

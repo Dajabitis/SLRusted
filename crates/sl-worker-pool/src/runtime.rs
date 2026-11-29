@@ -1390,16 +1390,27 @@ impl RuntimeHandle {
     }
 
     fn scope_wait(&self, state: &ScopeState) {
+        if !self.is_current_worker() {
+            let mut guard = state.lock();
+            while *guard > 0 {
+                guard = state
+                    .wake
+                    .wait(guard)
+                    .unwrap_or_else(|error| error.into_inner());
+            }
+            return;
+        }
         let _wait = WaitGuard::new(&self.shared, None).expect("scope wait has no target");
         let mut guard = state.lock();
         while *guard > 0 {
-            if self.is_current_worker() {
-                drop(guard);
-                if self.execute_one_available() {
-                    guard = state.lock();
-                    continue;
-                }
+            drop(guard);
+            if self.execute_one_available() {
                 guard = state.lock();
+                continue;
+            }
+            guard = state.lock();
+            if *guard == 0 {
+                break;
             }
             let (next, _) = state
                 .wake
@@ -1479,7 +1490,11 @@ impl RuntimeHandle {
             if state.shutdown {
                 return Err(SubmitError::Shutdown);
             }
-            state.active_worker_budget = active.min(self.shared.worker_count);
+            let active = active.min(self.shared.worker_count);
+            if state.active_worker_budget == active {
+                return Ok(());
+            }
+            state.active_worker_budget = active;
         }
         self.shared.wake.notify_all();
         Ok(())

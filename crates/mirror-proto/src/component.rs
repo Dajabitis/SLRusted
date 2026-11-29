@@ -335,6 +335,34 @@ pub fn serialize_server_with(
     initial: bool,
     now: f64,
 ) -> (Vec<u8>, Vec<u8>) {
+    serialize_server_writers(scratch, components, initial, now);
+    (
+        scratch.owner.as_bytes().to_vec(),
+        scratch.observers.as_bytes().to_vec(),
+    )
+}
+
+/// Serialize directly into the tick plan's retained payload buffers.
+pub fn serialize_server_into(
+    scratch: &mut SerializationScratch,
+    components: &mut [&mut dyn Component],
+    now: f64,
+    owner: &mut Vec<u8>,
+    observers: &mut Vec<u8>,
+) {
+    scratch.owner = NetworkWriter::from_buffer(std::mem::take(owner));
+    scratch.observers = NetworkWriter::from_buffer(std::mem::take(observers));
+    serialize_server_writers(scratch, components, false, now);
+    *owner = std::mem::take(&mut scratch.owner).into_bytes();
+    *observers = std::mem::take(&mut scratch.observers).into_bytes();
+}
+
+fn serialize_server_writers(
+    scratch: &mut SerializationScratch,
+    components: &mut [&mut dyn Component],
+    initial: bool,
+    now: f64,
+) {
     let (mut owner_mask, mut observers_mask) = (0u64, 0u64);
     for (i, c) in components.iter().enumerate() {
         let s = c.state();
@@ -377,10 +405,6 @@ pub fn serialize_server_with(
             }
         }
     }
-    (
-        scratch.owner.as_bytes().to_vec(),
-        scratch.observers.as_bytes().to_vec(),
-    )
 }
 
 /// `NetworkIdentity.SerializeServer`: the payloads for the owner and for other observers.
@@ -404,6 +428,31 @@ mod tests {
             SyncVars::new(vec![5, 3], (0..8u8).map(|i| vec![i]).collect()),
             0,
         )
+    }
+
+    #[test]
+    fn delta_serialization_keeps_caller_buffers_and_wire_bytes() {
+        let mut expected = toy();
+        let mut actual = toy();
+        expected.sync_vars.set(1, vec![11]);
+        actual.sync_vars.set(1, vec![11]);
+        let bytes = serialize_server(&mut [&mut expected], false, 1.0);
+        let mut owner = Vec::with_capacity(128);
+        let mut observers = Vec::with_capacity(128);
+        let owner_ptr = owner.as_ptr();
+        let observers_ptr = observers.as_ptr();
+        serialize_server_into(
+            &mut SerializationScratch::new(),
+            &mut [&mut actual],
+            1.0,
+            &mut owner,
+            &mut observers,
+        );
+        assert_eq!(
+            (owner.as_ptr(), observers.as_ptr()),
+            (owner_ptr, observers_ptr)
+        );
+        assert_eq!((owner, observers), bytes);
     }
 
     #[test]

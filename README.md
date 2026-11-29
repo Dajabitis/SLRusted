@@ -1096,3 +1096,12 @@ frequency require further integration. The local comparison found gains in dirty
 and a higher idle CPU cost. Worker-assisted packing results varied by workload. See the
 [benchmark report](docs/round-2/integration/benchmark-comparison.md) and
 [remaining work](docs/round-2/integration/remaining-backlog.md).
+
+## Round 2.5 runtime
+
+The active gameplay timer follows a stable deadline phase at the configured TPS. Each
+update still receives its actual elapsed simulation time. The existing idle cadence stays
+independent. Mirror reuses serialized delta buffers under a retention budget, and the
+worker scope waits for completion without polling on the owner thread.
+
+See the [Round 2.5 checkpoint](docs/round-2-5/CHECKPOINT.md) for verification status.
