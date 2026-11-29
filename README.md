@@ -1042,3 +1042,18 @@ typed owners, fixes lifecycle recording and adds prepared-work epochs, but most 
 operations still require `&mut Session` plus `World`/`MirrorServer`/`Players`. No competing worker
 pool is connected to the production path. The full audit, ownership map and integration order are
 in [docs/round-2/01-resources-audit.md](docs/round-2/01-resources-audit.md).
+## Adaptive scheduler policy engine (isolated)
+
+`crates/sl-scheduler` contains a deterministic, thread-free policy engine for a future bounded
+scheduler. It takes owner-supplied timestamps, queue snapshots, measured completions and worker
+availability, then returns an ordered admission plan with budget/quota advisories and
+diagnostics. It is not connected to the server loop: no worker pool is created, no task is
+started or stopped, and no physics cadence, gameplay rule or network format changes.
+The audited version also models dependencies/conflict keys/epochs, splits CPU and wall cost,
+confirms pressure over two windows, stages config/capacity/external changes to decision boundaries,
+diagnoses a stale coordinator lease and exports Runtime Monitor fields in `Decision`. It includes
+virtual-clock simulation tests and a benchmark harness for 10–1000 systems; the harness is not run
+by the test suite. No console commands are added. See
+[docs/round-2/04-scheduler.md](docs/round-2/04-scheduler.md) for the original interfaces and
+[docs/round-2/04-scheduler-audit.md](docs/round-2/04-scheduler-audit.md) for confirmed defects,
+fixes, integration contract and status.
