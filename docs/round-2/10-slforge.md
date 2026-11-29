@@ -1,9 +1,9 @@
 # Round 2 — Agent 10: SLForge multicore/resource-safety preparation
 
-**Date:** 2026-11-29  
-**Branch:** `arch/round2-10-slforge`  
-**Base:** `8543b9b3852277b30321ed0a0b20803c8413e80c`  
-**Status:** implemented and locally verified; local commits only, no push, merge or rebase.  
+**Date:** 2026-11-29\
+**Branch:** `arch/round2-10-slforge`\
+**Base:** `8543b9b3852277b30321ed0a0b20803c8413e80c`\
+**Status:** implemented and locally verified; local commits only, no push, merge or rebase.\
 **Final implementation commit:** `451de934081279b29962218f749b747f6a6d78ee`
 
 This change prepares the experimental embedded-CLR plugin path for the Round 2 multicore and
@@ -27,7 +27,7 @@ implementation commit.
 ## Implemented changes
 
 ### `crates/slforge-inprocess/src/resources.rs` (new)
- 
+
 An inert declaration module. It starts no workers, owns no game state and performs no FFI. It gives
 the resource, dependency, scheduling and worker-pool agents one typed vocabulary:
 

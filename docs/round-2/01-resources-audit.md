@@ -1,10 +1,10 @@
 # Round 2 — Agent 01: глубокий аудит Resource Architecture
 
-**Дата:** 2026-11-29  
-**Ветка:** `arch/round2-01-resources`  
-**База:** `8543b9b3852277b30321ed0a0b20803c8413e80c`  
-**Начальный HEAD аудита:** `756c8c0eeb560b1e387b58bb44ffdfdc8fcbe7c4`  
-**Агент 02 (read-only):** `D:\SLRusted-round2\02-dependencies`, commit `eb570f0`  
+**Дата:** 2026-11-29\
+**Ветка:** `arch/round2-01-resources`\
+**База:** `8543b9b3852277b30321ed0a0b20803c8413e80c`\
+**Начальный HEAD аудита:** `756c8c0eeb560b1e387b58bb44ffdfdc8fcbe7c4`\
+**Агент 02 (read-only):** `D:\SLRusted-round2\02-dependencies`, commit `eb570f0`\
 **Итоговый статус:** **NOT_READY_FOR_INTEGRATION**
 
 ---
