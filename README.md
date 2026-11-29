@@ -53,8 +53,8 @@ callbacks. It forwards player lifecycle and `BeforeDamage` events; `BeforeDamage
 modify/cancel synchronously; it has no enforced callback timeout. There is no child .NET host,
 no JSON/stdin-stdout/IPC bridge, and no fallback transport on the active runtime path. Plugin
 JSON manifests/config files remain file-based.
-When enabled, the server console supports `slforge list`, `slforge load <directory>`,
-`slforge reload <id>` and `slforge unload <id>`.
+When enabled, the server console supports `slforge list`, `slforge costs`,
+`slforge load <directory>`, `slforge reload <id>` and `slforge unload <id>`.
 Experimental C# modules and statically linked Rust modules can register services; explicitly
 declared Rust service contracts can produce a typed .NET SDK. A minimal Rust→C# ABI service
 dispatch path exists for `ISlForgeAbiService`, but service lifecycle/version/dependency
@@ -68,6 +68,15 @@ strings and output buffers are validated; shutdown is idempotent and drops the m
 game-state contexts. World object handles and player handles are invalidated immediately on
 destruction, scene clear and disconnect/reconnect. See the
 [Round 1.5 SLForge report](docs/round-1-5/01-slforge.md) for the exact checks and remaining gaps.
+
+Round 2 adds inert, typed resource-access contracts and optional per-plugin cost attribution.
+The Game API is now gated by owner-command permits: CLR events, foreign threads and conflicting
+nested borrows are rejected before any game pointer is dereferenced. Resource commands, plugin
+epochs, patch declarations and background results are declared for a future integrator, but no
+worker pool, second world or Native Patching implementation is enabled. `slforge costs` drains
+bounded cost aggregates; older managed assemblies start without attribution. See the
+[Round 2 SLForge report](docs/round-2/10-slforge.md) for the invariants, integrator actions and
+verification results.
 
 The integrated workspace passed its Rust checks and isolated SLForge smoke tests; conditional
 skips and client checks are listed in the [integrated QA report](docs/qa-round2-slforge-integrated.md).
