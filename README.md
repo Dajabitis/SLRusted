@@ -1115,9 +1115,16 @@ worker packing over a measured byte range. The default upper bound of zero keeps
 sequential.
 
 The worker runtime can batch independent ceiling casts for crouching players and
-visibility casts for bodies inside an HE blast. It checks the physics revision and
+visibility casts for bodies inside an HE blast with `physics_min_queries` set to a
+positive threshold. It checks the physics revision and
 the relevant player inputs before applying results. The owner retains the existing
 movement, impulse, damage, plugin and message order.
+
+Set `motor_min_players` to try worker execution of horizontal collision sweeps and
+vertical integration for eligible motors. Zero keeps the sweep on the owner. The
+owner checks the live solver input before using each result and finishes any work
+the scheduler leaves on the sequential path. Runtime diagnostics report both the
+completed worker work and the results the owner accepted.
 
 Build `slrusted` with `--features rapier-parallel` and set `[runtime] rapier_workers = 2`
 to try adaptive Rapier execution. A load window and cooldown govern backend changes.

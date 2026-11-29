@@ -453,6 +453,10 @@ pub struct RuntimeSettings {
     pub positions_min_entries: usize,
     /// Minimum players for worker locomotion classification. Zero disables it.
     pub hitboxes_min_players: usize,
+    /// Minimum eligible motors for speculative worker sweeps. Zero disables it.
+    pub motor_min_players: usize,
+    /// Minimum independent clearance or blast casts before batching. Zero disables it.
+    pub physics_min_queries: usize,
     /// Workers reserved for Rapier in a parallel-feature build. Zero selects one worker.
     pub rapier_workers: usize,
 }
@@ -466,6 +470,8 @@ impl Default for RuntimeSettings {
             packing_max_bytes: 0,
             positions_min_entries: 0,
             hitboxes_min_players: 0,
+            motor_min_players: 0,
+            physics_min_queries: 0,
             rapier_workers: 0,
         }
     }
@@ -882,6 +888,12 @@ impl Config {
         if self.runtime.hitboxes_min_players > 128 {
             return Err("runtime.hitboxes_min_players must be in 0..=128".into());
         }
+        if self.runtime.motor_min_players > 128 {
+            return Err("runtime.motor_min_players must be in 0..=128".into());
+        }
+        if self.runtime.physics_min_queries > 128 {
+            return Err("runtime.physics_min_queries must be in 0..=128".into());
+        }
         if self.runtime.rapier_workers > 64 {
             return Err("runtime.rapier_workers must be in 0..=64".into());
         }
@@ -1012,6 +1024,9 @@ mod tests {
         assert_eq!(hybrid.runtime.packing_max_bytes, 0);
         assert_eq!(hybrid.runtime.positions_min_entries, 0);
         assert_eq!(hybrid.runtime.hitboxes_min_players, 0);
+        assert_eq!(hybrid.runtime.motor_min_players, 0);
+        assert_eq!(hybrid.runtime.physics_min_queries, 0);
+        assert_eq!(hybrid.runtime.rapier_workers, 0);
         assert!(Config::parse("[runtime]\nmode = 'invalid'", "test").is_err());
         assert!(Config::parse("[runtime]\nworkers = 65", "test").is_err());
         assert!(
@@ -1022,6 +1037,8 @@ mod tests {
             .is_err()
         );
         assert!(Config::parse("[runtime]\npositions_min_entries = 16385", "test").is_err());
+        assert!(Config::parse("[runtime]\nmotor_min_players = 129", "test").is_err());
+        assert!(Config::parse("[runtime]\nphysics_min_queries = 129", "test").is_err());
     }
 
     #[test]

@@ -2171,8 +2171,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mapgen = MapGenData::load(config.world.data.join("world/mapgen.json"))?;
     let mut world = World::new();
     let runtime_owner = sl_dependencies::OwnerToken::new();
+    let capacity = sl_scheduler::CpuCapacity::detect_with_limitations();
     let (physics_executor, rapier_reserved_cores) =
-        tick_runtime::start_rapier(config.runtime, sl_scheduler::CpuCapacity::detect())?;
+        tick_runtime::start_rapier(config.runtime, capacity.capacity)?;
     if let Some(executor) = &physics_executor {
         log(format!(
             "Rapier executor {:?}, {rapier_reserved_cores} reserved CPU slots",
@@ -2183,6 +2184,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         config.runtime,
         config.network.tickrate,
         rapier_reserved_cores,
+        capacity,
         slforge::command_graph_accesses,
     ) {
         Ok(runtime) => runtime,

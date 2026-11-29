@@ -7,12 +7,12 @@ use std::{
 
 use sl_config::{RuntimeMode, RuntimeSettings};
 use sl_dependencies::{
-    AccessMode, AccessScope, DependencyGraph, ExecutionContext, OwnerScope, OwnerToken,
-    ResourceAccess, ResourceDecl, ResourceId, SystemDecl, SystemId,
+    AccessMode, DependencyGraph, ExecutionContext, OwnerScope, OwnerToken, ResourceAccess,
+    ResourceDecl, ResourceId, SystemDecl, SystemId,
 };
 use sl_game::fpc::{PositionPacket, SyncData};
 use sl_game::resources::ResourceGroup;
-use sl_game::session::{HitboxMotionJob, LineOfSightBatch, PhysicsQueryPhase};
+use sl_game::session::{HitboxMotionJob, LineOfSightBatch, MotorSolveJob, PhysicsQueryPhase};
 use sl_multirate::{ClockDomain, Due, DueReason, Schedule, Timeline, Timestamp as TimelineTime};
 use sl_net::world::{EntityStateExecutor, PackedStateJob, SequentialEntityStateExecutor};
 use sl_physics::dynamics::{PhysicsExecutor, PhysicsMode};
@@ -31,6 +31,7 @@ const PHYSICS: ResourceId = ResourceId::new(ResourceGroup::Physics.id());
 const EFFECTS: ResourceId = ResourceId::new(ResourceGroup::Effect.id());
 const PLAYERS: ResourceId = ResourceId::new(ResourceGroup::Player.id());
 const SCP: ResourceId = ResourceId::new(ResourceGroup::Scp.id());
+const INVENTORY: ResourceId = ResourceId::new(ResourceGroup::Inventory.id());
 const EMIT: SystemId = SystemId::new(2);
 const APPLY_LOS: SystemId = SystemId::new(4);
 const PLUGIN_COMMAND: SystemId = SystemId::new(5);
@@ -38,7 +39,35 @@ const EMIT_POSITIONS: SystemId = SystemId::new(7);
 const APPLY_HITBOXES: SystemId = SystemId::new(9);
 const APPLY_EXPLOSION: SystemId = SystemId::new(11);
 const APPLY_CLEARANCE: SystemId = SystemId::new(13);
+const APPLY_MOTORS: SystemId = SystemId::new(15);
 const QUEUE_BYTES: usize = 16 * 1024 * 1024;
+const CLEARANCE_ACCESSES: [ResourceAccess; 2] =
+    [ResourceAccess::read(PHYSICS), ResourceAccess::read(PLAYERS)];
+const MOTOR_APPLY_ACCESSES: [ResourceAccess; 6] = [
+    ResourceAccess::write(PHYSICS),
+    ResourceAccess::write(PLAYERS),
+    ResourceAccess::write(INVENTORY),
+    ResourceAccess::write(EFFECTS),
+    ResourceAccess::write(SCP),
+    ResourceAccess::write(NETWORK),
+];
+
+fn declared_accesses(
+    graph: &DependencyGraph,
+    system: SystemId,
+    context: ExecutionContext,
+    requested: &[ResourceAccess],
+) -> bool {
+    graph.system(system).is_some_and(|declaration| {
+        declaration.context == context
+            && requested.iter().all(|request| {
+                declaration.accesses.iter().any(|access| {
+                    access.resource == request.resource
+                        && (access.mode == request.mode || access.mode == AccessMode::Write)
+                })
+            })
+    })
+}
 
 /// Selects the process-wide Rapier executor and its fixed reservation from the same
 /// physical-core estimate used for the Rust worker pool.
@@ -78,6 +107,7 @@ struct Preparation {
     kind: TaskKind,
     resource: ResourceId,
     group: GroupId,
+    speculative: bool,
 }
 
 const PACK: Preparation = Preparation {
@@ -87,6 +117,7 @@ const PACK: Preparation = Preparation {
     kind: TaskKind::new(1),
     resource: NETWORK,
     group: GroupId::REPLICATION,
+    speculative: false,
 };
 
 const LOS: Preparation = Preparation {
@@ -96,6 +127,7 @@ const LOS: Preparation = Preparation {
     kind: TaskKind::new(2),
     resource: PHYSICS,
     group: GroupId::PHYSICS,
+    speculative: false,
 };
 
 const POSITION_PACK: Preparation = Preparation {
@@ -105,6 +137,7 @@ const POSITION_PACK: Preparation = Preparation {
     kind: TaskKind::new(3),
     resource: NETWORK,
     group: GroupId::REPLICATION,
+    speculative: false,
 };
 
 const HITBOXES: Preparation = Preparation {
@@ -114,6 +147,7 @@ const HITBOXES: Preparation = Preparation {
     kind: TaskKind::new(4),
     resource: PLAYERS,
     group: GroupId::PHYSICS,
+    speculative: false,
 };
 
 const EXPLOSION: Preparation = Preparation {
@@ -127,6 +161,14 @@ const CLEARANCE: Preparation = Preparation {
     system: SystemId::new(12),
     clock: sl_multirate::SystemId::new(12),
     kind: TaskKind::new(6),
+    ..LOS
+};
+
+const MOTOR_SWEEPS: Preparation = Preparation {
+    system: SystemId::new(14),
+    clock: sl_multirate::SystemId::new(14),
+    kind: TaskKind::new(7),
+    speculative: true,
     ..LOS
 };
 
@@ -148,6 +190,9 @@ pub(crate) struct TickRuntime {
     last_decision: Option<Decision>,
     parallel_batches: u64,
     query_batches: [u64; 3],
+    motor_batches: u64,
+    motor_prepared: u64,
+    motor_accepted: u64,
     fallback_batches: u64,
     pack_wall: Duration,
     last_pack_bytes: usize,
@@ -158,6 +203,7 @@ impl TickRuntime {
         settings: RuntimeSettings,
         tickrate: u32,
         rapier_reserved_cores: usize,
+        detected: sl_scheduler::DetectedCapacity,
         plugin_accesses: impl FnOnce() -> Vec<ResourceAccess>,
     ) -> Result<Option<Self>, Box<dyn std::error::Error>> {
         let mode = match settings.mode {
@@ -172,7 +218,6 @@ impl TickRuntime {
             decision_interval: target_period,
             ..PolicyConfig::default()
         };
-        let detected = sl_scheduler::CpuCapacity::detect_with_limitations();
         let reserved_micros = (rapier_reserved_cores as u32).saturating_mul(1_000_000);
         let owner_micros = detected
             .capacity
@@ -280,20 +325,31 @@ impl TickRuntime {
                 ),
                 SystemDecl::new(
                     APPLY_CLEARANCE,
-                    "validate clearance and apply movement",
+                    "validate motor clearance",
                     ExecutionContext::Owner,
-                    vec![
-                        ResourceAccess::read(PHYSICS),
-                        ResourceAccess::write(PLAYERS),
-                    ],
+                    CLEARANCE_ACCESSES.to_vec(),
                     vec![CLEARANCE.system],
+                ),
+                SystemDecl::new(
+                    MOTOR_SWEEPS.system,
+                    "solve speculative motor contacts",
+                    ExecutionContext::Worker,
+                    vec![ResourceAccess::read(PHYSICS)],
+                    vec![APPLY_CLEARANCE],
+                ),
+                SystemDecl::new(
+                    APPLY_MOTORS,
+                    "validate and apply motor contacts",
+                    ExecutionContext::Owner,
+                    MOTOR_APPLY_ACCESSES.to_vec(),
+                    vec![MOTOR_SWEEPS.system],
                 ),
                 SystemDecl::new(
                     HITBOXES.system,
                     "classify captured locomotion poses",
                     ExecutionContext::Worker,
                     vec![ResourceAccess::read(PLAYERS)],
-                    vec![APPLY_CLEARANCE],
+                    vec![APPLY_MOTORS],
                 ),
                 SystemDecl::new(
                     APPLY_HITBOXES,
@@ -319,7 +375,15 @@ impl TickRuntime {
             ],
         )?;
         let mut timeline = Timeline::new(TimelineTime::ZERO);
-        for system in [PACK, LOS, EXPLOSION, CLEARANCE, HITBOXES, POSITION_PACK] {
+        for system in [
+            PACK,
+            LOS,
+            EXPLOSION,
+            CLEARANCE,
+            MOTOR_SWEEPS,
+            HITBOXES,
+            POSITION_PACK,
+        ] {
             timeline.register(
                 system.clock,
                 Schedule::EventDriven {
@@ -345,6 +409,9 @@ impl TickRuntime {
             last_decision: None,
             parallel_batches: 0,
             query_batches: [0; 3],
+            motor_batches: 0,
+            motor_prepared: 0,
+            motor_accepted: 0,
             fallback_batches: 0,
             pack_wall: Duration::ZERO,
             last_pack_bytes: 0,
@@ -375,31 +442,28 @@ impl TickRuntime {
     }
 
     pub(crate) fn query_executor(&mut self, token: &OwnerToken) -> Option<QueryWorker<'_>> {
-        OwnerScope::begin(APPLY_LOS, &self.graph, token)
-            .and_then(|mut scope| {
-                scope.read(PHYSICS)?;
-                scope.read(PLAYERS)?;
-                scope.write(SCP)?;
-                scope.write(EFFECTS)?;
-                scope.write(NETWORK)
-            })
-            .ok()?;
-        OwnerScope::begin(EMIT_POSITIONS, &self.graph, token)
-            .and_then(|mut scope| scope.write(NETWORK))
-            .ok()?;
-        OwnerScope::begin(APPLY_HITBOXES, &self.graph, token)
-            .and_then(|mut scope| scope.write(PLAYERS))
-            .ok()?;
-        OwnerScope::begin(APPLY_EXPLOSION, &self.graph, token)
-            .and_then(|mut scope| scope.write(PHYSICS))
-            .ok()?;
-        OwnerScope::begin(APPLY_CLEARANCE, &self.graph, token)
-            .and_then(|mut scope| {
-                scope.read(PHYSICS)?;
-                scope.write(PLAYERS)
-            })
-            .ok()?;
-        Some(QueryWorker(RefCell::new(self), Cell::new(LOS)))
+        let required: &[(SystemId, &[ResourceAccess])] = &[
+            (
+                APPLY_LOS,
+                &[
+                    ResourceAccess::read(PHYSICS),
+                    ResourceAccess::read(PLAYERS),
+                    ResourceAccess::write(SCP),
+                    ResourceAccess::write(EFFECTS),
+                    ResourceAccess::write(NETWORK),
+                ],
+            ),
+            (EMIT_POSITIONS, &[ResourceAccess::write(NETWORK)]),
+            (APPLY_HITBOXES, &[ResourceAccess::write(PLAYERS)]),
+            (APPLY_EXPLOSION, &[ResourceAccess::write(PHYSICS)]),
+            (APPLY_CLEARANCE, &CLEARANCE_ACCESSES),
+            (APPLY_MOTORS, &MOTOR_APPLY_ACCESSES),
+        ];
+        (token.is_current_thread()
+            && required.iter().all(|&(system, accesses)| {
+                declared_accesses(&self.graph, system, ExecutionContext::Owner, accesses)
+            }))
+        .then(|| QueryWorker(RefCell::new(self), Cell::new(LOS)))
     }
 
     pub(crate) fn observe_frame(&mut self, elapsed: Duration) {
@@ -426,7 +490,7 @@ impl TickRuntime {
                 )
             });
         format!(
-            "worker runtime {mode}, {} total/{} active/{} parked, quota {}, queue {}/{}, {} jobs executed, {} rejected, {} parallel batches ({} charged-player visibility, {} explosion occlusion, {} motor clearance), {} fallback batches, {} us packing wall time, last packing payload {} bytes{decision}",
+            "worker runtime {mode}, {} total/{} active/{} parked, quota {}, queue {}/{}, {} jobs executed, {} rejected, {} parallel batches ({} charged-player visibility, {} explosion occlusion, {} motor clearance, {} motor sweeps), {} accepted of {} prepared motor sweeps, {} fallback batches, {} us packing wall time, last packing payload {} bytes{decision}",
             workers.workers_total,
             workers.workers_active,
             workers.workers_parked,
@@ -439,6 +503,9 @@ impl TickRuntime {
             self.query_batches[0],
             self.query_batches[1],
             self.query_batches[2],
+            self.motor_batches,
+            self.motor_accepted,
+            self.motor_prepared,
             self.fallback_batches,
             self.pack_wall.as_micros(),
             self.last_pack_bytes,
@@ -460,7 +527,9 @@ impl TickRuntime {
         let handle = self.pool.handle();
         let stats = handle.stats();
         if stats.workers_total < 2 || items.len() < 2 {
-            work(items, 0);
+            if !preparation.speculative {
+                work(items, 0);
+            }
             return true;
         }
         let expected_quota = self
@@ -482,7 +551,9 @@ impl TickRuntime {
             .is_err()
         {
             self.fallback_batches += 1;
-            work(items, 0);
+            if !preparation.speculative {
+                work(items, 0);
+            }
             return true;
         }
         self.timeline.advance(wall, &mut self.due);
@@ -491,7 +562,9 @@ impl TickRuntime {
         }] if *system == preparation.clock && *payload == first)
         {
             self.fallback_batches += 1;
-            work(items, 0);
+            if !preparation.speculative {
+                work(items, 0);
+            }
             return true;
         }
 
@@ -534,13 +607,18 @@ impl TickRuntime {
         let allowed = decision.worker_quota.min(stats.workers_total);
         let dispatch = handle.set_active_workers(allowed).is_ok()
             && allowed > 1
-            && decision.admissions.len() > 1;
+            && decision.admissions.len() > 1
+            && declared_accesses(
+                &self.graph,
+                preparation.system,
+                ExecutionContext::Worker,
+                &[ResourceAccess::read(preparation.resource)],
+            );
         let mut admitted = [false; sl_worker_pool::MAX_WORKERS];
         for admission in &decision.admissions {
             admitted[(admission.request.id.0 - first) as usize] = true;
         }
         let mut samples = [None; sl_worker_pool::MAX_WORKERS];
-        let graph = &self.graph;
         let work = &work;
         let scoped_ok = !dispatch
             || handle
@@ -560,14 +638,9 @@ impl TickRuntime {
                             ..TaskSpec::default()
                         };
                         let _ = scope.spawn_with(spec, move || {
-                            if AccessScope::begin(preparation.system, graph)
-                                .and_then(|mut access| access.read(preparation.resource))
-                                .is_ok()
-                            {
-                                let start = Instant::now();
-                                work(chunk, index * size);
-                                *sample = Some((start.elapsed(), start - started));
-                            }
+                            let start = Instant::now();
+                            work(chunk, index * size);
+                            *sample = Some((start.elapsed(), start - started));
                         });
                     }
                 })
@@ -581,6 +654,7 @@ impl TickRuntime {
                 system if system == LOS.system => self.query_batches[0] += 1,
                 system if system == EXPLOSION.system => self.query_batches[1] += 1,
                 system if system == CLEARANCE.system => self.query_batches[2] += 1,
+                system if system == MOTOR_SWEEPS.system => self.motor_batches += 1,
                 _ => {}
             }
         }
@@ -591,11 +665,17 @@ impl TickRuntime {
                     .saturating_add(duration.as_nanos().min(u128::from(u64::MAX)) as u64);
                 (duration, wait)
             } else {
+                if preparation.speculative {
+                    continue;
+                }
                 let start = Instant::now();
                 work(chunk, index * size);
                 (start.elapsed(), start - started)
             };
             let id = queue[index].id;
+            if preparation.system == MOTOR_SWEEPS.system {
+                self.motor_prepared += chunk.len() as u64;
+            }
             if admitted[index] {
                 self.completions.push(Completion {
                     id,
@@ -657,8 +737,35 @@ pub(crate) struct QueryWorker<'a>(RefCell<&'a mut TickRuntime>, Cell<Preparation
 
 impl LineOfSightBatch for QueryWorker<'_> {
     fn parallel_physics_queries(&self, candidates: usize) -> bool {
-        candidates >= sl_physics::query_batch::DEFAULT_PARALLEL_THRESHOLD
-            && self.0.borrow().pool.handle().stats().workers_total > 1
+        let runtime = self.0.borrow();
+        let minimum = runtime.settings.physics_min_queries;
+        minimum != 0
+            && candidates >= minimum.max(2)
+            && runtime.pool.handle().stats().workers_total > 1
+    }
+
+    fn parallel_motor_sweeps(&self, candidates: usize) -> bool {
+        let runtime = self.0.borrow();
+        let minimum = runtime.settings.motor_min_players;
+        minimum != 0
+            && candidates >= minimum.max(2)
+            && runtime.pool.handle().stats().workers_total > 1
+    }
+
+    fn solve_motors(&mut self, jobs: &mut [MotorSolveJob<'_>]) {
+        let valid =
+            self.0
+                .get_mut()
+                .run_batch(MOTOR_SWEEPS, jobs, std::mem::size_of_val, |chunk, _| {
+                    chunk.iter_mut().for_each(MotorSolveJob::solve)
+                });
+        if !valid {
+            jobs.iter_mut().for_each(MotorSolveJob::discard);
+        }
+    }
+
+    fn observe_motor_sweeps(&mut self, accepted: usize) {
+        self.0.get_mut().motor_accepted += accepted as u64;
     }
 
     fn run(
@@ -680,7 +787,11 @@ impl LineOfSightBatch for QueryWorker<'_> {
             PhysicsQueryPhase::MotorClearance => CLEARANCE,
             PhysicsQueryPhase::ExplosionOcclusion => EXPLOSION,
         });
-        QueryBatch::new(view, self).run_indexed(queries)
+        let config = sl_physics::query_batch::BatchConfig {
+            parallel_at: self.0.borrow().settings.physics_min_queries.max(2),
+            ..Default::default()
+        };
+        QueryBatch::with_config(view, self, config).run_indexed(queries)
     }
 
     fn parallel_positions(&self, recipients: usize, targets: usize) -> bool {
@@ -771,6 +882,7 @@ mod tests {
             },
             60,
             0,
+            sl_scheduler::CpuCapacity::detect_with_limitations(),
             Vec::new,
         )
         .unwrap()
@@ -865,5 +977,20 @@ mod tests {
                 .enumerate()
                 .all(|(index, item)| index == item)
         );
+    }
+
+    #[test]
+    fn rejected_speculation_leaves_the_authoritative_work_to_the_owner() {
+        let mut runtime = fixed_runtime();
+        let mut items = [false; 16];
+        runtime.run_batch(
+            MOTOR_SWEEPS,
+            &mut items,
+            |_| QUEUE_BYTES + 1,
+            |chunk, _| chunk.fill(true),
+        );
+        assert_eq!(items, [false; 16]);
+        assert_eq!(runtime.motor_prepared, 0);
+        assert!(runtime.fallback_batches > 0);
     }
 }

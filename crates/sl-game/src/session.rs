@@ -47,6 +47,8 @@ pub trait GameplayPreparation {
 
     fn solve_motors(&mut self, _jobs: &mut [MotorSolveJob<'_>]) {}
 
+    fn observe_motor_sweeps(&mut self, _accepted: usize) {}
+
     fn parallel_hitboxes(&self, _players: usize) -> bool {
         false
     }

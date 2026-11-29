@@ -46,6 +46,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         60,
         0,
+        sl_scheduler::CpuCapacity::detect_with_limitations(),
         Vec::new,
     )?;
     let mut world = workload::Workload::new(objects, observers, 0);

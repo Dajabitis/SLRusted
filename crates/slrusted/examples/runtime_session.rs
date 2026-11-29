@@ -46,12 +46,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         rapier_workers,
         positions_min_entries: 4096,
         hitboxes_min_players: 64,
+        physics_min_queries: sl_physics::query_batch::DEFAULT_PARALLEL_THRESHOLD,
+        motor_min_players: std::env::var("SLRUSTED_BENCH_MOTOR_MIN_PLAYERS")
+            .ok()
+            .map(|n| n.parse::<usize>())
+            .transpose()?
+            .unwrap_or(0),
         ..RuntimeSettings::default()
     };
-    let (physics, reserved) =
-        tick_runtime::start_rapier(settings, sl_scheduler::CpuCapacity::detect())?;
+    let capacity = sl_scheduler::CpuCapacity::detect_with_limitations();
+    let (physics, reserved) = tick_runtime::start_rapier(settings, capacity.capacity)?;
     let mut runtime =
-        tick_runtime::TickRuntime::start(settings, args.tickrate, reserved, Vec::new)?;
+        tick_runtime::TickRuntime::start(settings, args.tickrate, reserved, capacity, Vec::new)?;
     let owner = OwnerToken::new();
     let mut preparation = runtime
         .as_mut()

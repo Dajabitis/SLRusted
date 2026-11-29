@@ -193,7 +193,7 @@ impl Motor {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct MotorSolveInput {
     start: Vec3,
-    target: Vec3,
+    target: Option<Vec3>,
     capsule: Capsule,
     center: f32,
     max_speed: f32,
@@ -240,11 +240,19 @@ pub struct MotorSolveJob<'a> {
 impl MotorSolveJob<'_> {
     /// Compute only collision response; this does not mutate gameplay state or invoke callbacks.
     pub fn solve(&mut self) {
-        self.output = Some(solve_motor(self.physics, self.input));
+        self.output = Some(solve_motor(self.physics, self.input, |_| {}));
+    }
+
+    pub fn discard(&mut self) {
+        self.output = None;
     }
 }
 
-fn solve_motor(physics: &sl_physics::PhysicsWorld, input: MotorSolveInput) -> MotorSolveOutput {
+fn solve_motor(
+    physics: &sl_physics::PhysicsWorld,
+    input: MotorSolveInput,
+    mut contact: impl FnMut(&sl_physics::Hit),
+) -> MotorSolveOutput {
     let MotorSolveInput {
         start,
         target,
@@ -259,14 +267,19 @@ fn solve_motor(physics: &sl_physics::PhysicsWorld, input: MotorSolveInput) -> Mo
         mask,
     } = input;
     let solid = Filter::solid(mask);
-    let rise = target[1] - start[1];
-    let limit = jump_speed.max(vertical.speed_for(rise));
+    let rise = target.map_or(0.0, |p| p[1] - start[1]);
     let step = capsule.step_offset(rise, jump_speed);
-    let followed = follow(start, target, max_speed, limit, dt, |from, to| {
-        sweep(from, to, &capsule, step, slope_limit, |origin, dir, max| {
-            physics
-                .sphere_cast(origin, capsule.radius, dir, max, solid)
-                .map(|hit| (hit.distance, hit.normal))
+    let followed = target.map_or(Follow::Moved(start), |target| {
+        let limit = jump_speed.max(vertical.speed_for(rise));
+        follow(start, target, max_speed, limit, dt, |from, to| {
+            sweep(from, to, &capsule, step, slope_limit, |origin, dir, max| {
+                physics
+                    .sphere_cast(origin, capsule.radius, dir, max, solid)
+                    .map(|hit| {
+                        contact(&hit);
+                        (hit.distance, hit.normal)
+                    })
+            })
         })
     });
     let mut position = match followed {
@@ -613,7 +626,7 @@ impl Session {
                         physics,
                         input: MotorSolveInput {
                             start,
-                            target,
+                            target: Some(target),
                             capsule,
                             center: 0.0,
                             max_speed,
@@ -637,6 +650,8 @@ impl Session {
                 }
             }
         }
+        let observe_sweeps = !solved.is_empty();
+        let mut accepted_sweeps = 0;
         for conn in conns {
             let cached = prepared.remove(&conn).filter(|(stamp, probe, _)| {
                 self.physics
@@ -654,7 +669,11 @@ impl Session {
                 trace,
                 cached,
                 solved.remove(&conn),
+                &mut accepted_sweeps,
             );
+        }
+        if observe_sweeps && let Some(executor) = preparation {
+            executor.observe_motor_sweeps(accepted_sweeps);
         }
     }
 
@@ -670,6 +689,7 @@ impl Session {
         trace: bool,
         prepared_crouch: Option<(BatchStamp, CrouchProbe, Option<f32>)>,
         prepared_solve: Option<(QueryOwner, BatchStamp, MotorSolveInput, MotorSolveOutput)>,
+        accepted_sweeps: &mut usize,
     ) {
         let Some(role) = self.roles.get(&conn).map(|r| r.role) else {
             return;
@@ -995,150 +1015,103 @@ impl Session {
             // Motor.ResetFallDamageCooldown runs every frame while noclip is on.
             motor.immunity_since = now;
         } else if let (Some(physics), Some(mask)) = (&self.physics, player_mask) {
-            let solid = Filter::solid(mask);
             let capsule = Capsule {
                 radius,
                 height: capsule_height,
                 step_offset: stats.step_offset,
                 skin_width: stats.skin_width,
             };
-            let computed = prepared_solve.and_then(|(owner, stamp, input, output)| {
-                let current_owner = players
-                    .get(conn)
-                    .map(|p| QueryOwner::new(p.net_id, p.player_id as u32));
-                if trace || lock_grace || jailbird_override {
-                    return None;
-                }
-                let target = self.waypoints.world(&motor.received?);
-                let current = MotorSolveInput {
-                    start,
-                    target,
-                    capsule,
-                    center: capsule_center,
-                    max_speed: max_horiz_speed,
-                    jump_speed,
-                    slope_limit: stats.slope_limit,
-                    gravity,
-                    dt,
-                    vertical: motor.vertical,
-                    mask,
-                };
-                matching_motor_result(
-                    owner,
-                    stamp,
-                    input,
-                    current_owner,
-                    physics.batch_stamp(),
-                    current,
-                )
-                .then_some(output)
-            });
-            if let Some(result) = computed {
-                position = result.position;
-                motor.vertical = result.vertical;
-                fpc.grounded = result.vertical.grounded;
-                landing = result
-                    .landed
-                    .zip(stats.fall_damage)
-                    .and_then(|(speed, fall)| fall.on_landing(speed, now - motor.immunity_since));
-                if result.follow == Follow::Rejected && motor.override_cooldown.is_ready(now) {
-                    motor.override_cooldown.trigger(now);
-                    rejected = true;
-                }
+            let received_target = motor
+                .received
+                .map(|received| self.waypoints.world(&received));
+            let target = if lock_grace {
+                // FpcMotor.DesiredMove holds position and overrides drift without a cooldown.
+                rejected = received_target.is_some_and(|target| {
+                    crate::geometry::length(crate::geometry::sub(target, position)) >= 0.1
+                });
+                None
             } else {
-                let mut rise = 0.0;
-                if lock_grace {
-                    // `FpcMotor.DesiredMove` while movement-locked: no horizontal movement, and a
-                    // client that drifted 0.1 m away is overridden back (no override cooldown).
-                    if let Some(received) = motor.received {
-                        let target = self.waypoints.world(&received);
-                        if crate::geometry::length(crate::geometry::sub(target, position)) >= 0.1 {
-                            rejected = true;
-                        }
-                    }
-                } else if let Some(received) = motor.received {
-                    let mut target = self.waypoints.world(&received);
-                    // `IMovementInputOverride` (the Jailbird charge): the horizontal input is
-                    // replaced by the owner's forward, so the server simulates the charge dash
-                    // instead of trusting the client's claimed position.
+                received_target.map(|target| {
                     if jailbird_override {
                         let reach = max_horiz_speed * dt;
-                        target = [
+                        [
                             position[0] + jailbird_forward[0] * reach,
                             target[1],
                             position[2] + jailbird_forward[2] * reach,
-                        ];
+                        ]
+                    } else {
+                        target
                     }
-                    rise = target[1] - position[1];
-                    let limit = jump_speed.max(motor.vertical.speed_for(rise));
-                    let step = capsule.step_offset(rise, jump_speed);
-                    let result =
-                        follow(position, target, max_horiz_speed, limit, dt, |from, to| {
-                            sweep(
-                                from,
-                                to,
-                                &capsule,
-                                step,
-                                stats.slope_limit,
-                                |o, dir, max| {
-                                    let hit =
-                                        physics.sphere_cast(o, capsule.radius, dir, max, solid);
-                                    if trace && let Some(h) = &hit {
-                                        let path = physics
-                                            .instance(h.instance)
-                                            .map(|i| i.path.clone())
-                                            .unwrap_or_default();
-                                        contact = Some((h.normal, h.group, h.instance, path));
-                                    }
-                                    hit.map(|h| (h.distance, h.normal))
-                                },
-                            )
-                        });
-                    match result {
-                        Follow::Moved(p) => position = p,
-                        Follow::Rejected => {
-                            if trace {
-                                let dx = target[0] - position[0];
-                                let dz = target[2] - position[2];
-                                eprintln!(
-                                    "motor trace conn={conn} now={now:.3} reject client={target:?} server={position:?} \
-                                 horiz={:.3} rise={rise:.3} speed_limit={max_horiz_speed:.3} \
-                                 vertical_limit={limit:.3} waypoint={}",
-                                    (dx * dx + dz * dz).sqrt(),
-                                    received.waypoint
-                                );
-                            }
-                            if motor.override_cooldown.is_ready(now) {
-                                motor.override_cooldown.trigger(now);
-                                rejected = true;
-                            }
-                        }
+                })
+            };
+            let input = MotorSolveInput {
+                start,
+                target,
+                capsule,
+                center: capsule_center,
+                max_speed: max_horiz_speed,
+                jump_speed,
+                slope_limit: stats.slope_limit,
+                gravity,
+                dt,
+                vertical: motor.vertical,
+                mask,
+            };
+            let cached = prepared_solve.filter(|(owner, stamp, prepared, _)| {
+                !trace
+                    && !lock_grace
+                    && !jailbird_override
+                    && matching_motor_result(
+                        *owner,
+                        *stamp,
+                        *prepared,
+                        players
+                            .get(conn)
+                            .map(|p| QueryOwner::new(p.net_id, p.player_id as u32)),
+                        physics.batch_stamp(),
+                        input,
+                    )
+            });
+            let solved = if let Some((_, _, _, result)) = cached {
+                *accepted_sweeps += 1;
+                result
+            } else {
+                solve_motor(physics, input, |hit| {
+                    if trace {
+                        let path = physics
+                            .instance(hit.instance)
+                            .map(|instance| instance.path.clone())
+                            .unwrap_or_default();
+                        contact = Some((hit.normal, hit.group, hit.instance, path));
                     }
+                })
+            };
+            if solved.follow == Follow::Rejected {
+                if trace && let (Some(target), Some(received)) = (target, motor.received) {
+                    let dx = target[0] - start[0];
+                    let dz = target[2] - start[2];
+                    let rise = target[1] - start[1];
+                    let limit = jump_speed.max(input.vertical.speed_for(rise));
+                    eprintln!(
+                        "motor trace conn={conn} now={now:.3} reject client={target:?} server={start:?} \
+                         horiz={:.3} rise={rise:.3} speed_limit={max_horiz_speed:.3} \
+                         vertical_limit={limit:.3} waypoint={}",
+                        (dx * dx + dz * dz).sqrt(),
+                        received.waypoint
+                    );
                 }
-                // FpcMotor.UpdatePosition: gravity, jumps and the ground. The capsule's center
-                // drops below the transform as the character crouches.
-                let mut body = position;
-                body[1] -= capsule_center;
-                let step = motor.vertical.step(
-                    body,
-                    &capsule,
-                    capsule.step_offset(rise, jump_speed),
-                    jump_speed,
-                    gravity,
-                    dt,
-                    |origin, dir, max| {
-                        physics
-                            .sphere_cast(origin, capsule.radius, [0.0, dir, 0.0], max, solid)
-                            .map(|h| h.distance)
-                    },
-                );
-                position[1] = step.y + capsule_center;
-                fpc.grounded = motor.vertical.grounded;
-                landing = step
-                    .landed
-                    .zip(stats.fall_damage)
-                    .and_then(|(speed, fall)| fall.on_landing(speed, now - motor.immunity_since));
+                if motor.override_cooldown.is_ready(now) {
+                    motor.override_cooldown.trigger(now);
+                    rejected = true;
+                }
             }
+            position = solved.position;
+            motor.vertical = solved.vertical;
+            fpc.grounded = motor.vertical.grounded;
+            landing = solved
+                .landed
+                .zip(stats.fall_damage)
+                .and_then(|(speed, fall)| fall.on_landing(speed, now - motor.immunity_since));
         } else if lock_grace {
             // `FpcMotor.DesiredMove` while movement-locked: the server's position holds and a
             // client that drifted 0.1 m away is overridden back to it.
@@ -1367,7 +1340,7 @@ mod tests {
         for target in [[0.5, 1.0, 0.0], [3.0, 1.0, 0.0], [0.0, 1.0, 8.0]] {
             let input = MotorSolveInput {
                 start: [0.0, 1.0, 0.0],
-                target,
+                target: Some(target),
                 capsule: Capsule {
                     radius: 0.3,
                     height: 1.8,
