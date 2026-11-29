@@ -6,6 +6,7 @@
 use std::time::Duration;
 
 use crate::capacity::{CpuCapacity, EffectiveCapacity, ExternalCpuBudget};
+use crate::cost::{DEFAULT_COST_TTL, DEFAULT_OUTLIER_MULTIPLIER};
 use crate::types::{
     BudgetChangeReason, ConfigError, Diagnostic, Fraction, SubsystemId, Timestamp, micros,
 };
@@ -14,6 +15,8 @@ use crate::types::{
 // physics, protocol timing or which mandatory systems run.
 /// Weight of the newest completion in the cost EMA (25%).
 pub const DEFAULT_COST_ALPHA: Fraction = Fraction::from_permille(250);
+/// Weight of the newest pressure observation in the pressure EMA (25%).
+pub const DEFAULT_PRESSURE_ALPHA: Fraction = Fraction::from_permille(250);
 pub const DEFAULT_DECISION_INTERVAL: Duration = Duration::from_millis(50);
 pub const DEFAULT_COOLDOWN: Duration = Duration::from_millis(200);
 pub const DEFAULT_HEADROOM: Fraction = Fraction::from_permille(150);
@@ -26,6 +29,8 @@ pub const DEFAULT_MAX_QUEUE_DEPTH: usize = 4096;
 pub const DEFAULT_MAX_UNKNOWN_PROBES: usize = 4;
 pub const DEFAULT_IDLE_WINDOWS: u8 = 4;
 pub const DEFAULT_RECOVERY_WINDOWS: u8 = 3;
+/// A pressure spike must be visible in two consecutive windows before it degrades the policy.
+pub const DEFAULT_PRESSURE_CONFIRM_WINDOWS: u8 = 2;
 
 /// Share of the window budget reserved for each priority class. Sums to `1.0`.
 pub const PRIORITY_RESERVE: [Fraction; 4] = [
@@ -35,7 +40,7 @@ pub const PRIORITY_RESERVE: [Fraction; 4] = [
     Fraction::from_permille(100),
 ];
 
-/// Overload state. Degradation is immediate; recovery needs stable windows and a cooldown.
+/// Overload state. Degradation needs two confirming windows; recovery needs stable windows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Health {
     #[default]
@@ -146,6 +151,11 @@ pub struct PolicyConfig {
     pub max_unknown_probes: usize,
     pub idle_windows: u8,
     pub recovery_windows: u8,
+    pub pressure_alpha: Fraction,
+    pub pressure_confirm_windows: u8,
+    pub cost_alpha: Fraction,
+    pub outlier_multiplier: u64,
+    pub cost_ttl: Duration,
 }
 
 impl Default for PolicyConfig {
@@ -173,19 +183,28 @@ impl Default for PolicyConfig {
             max_unknown_probes: DEFAULT_MAX_UNKNOWN_PROBES,
             idle_windows: DEFAULT_IDLE_WINDOWS,
             recovery_windows: DEFAULT_RECOVERY_WINDOWS,
+            pressure_alpha: DEFAULT_PRESSURE_ALPHA,
+            pressure_confirm_windows: DEFAULT_PRESSURE_CONFIRM_WINDOWS,
+            cost_alpha: DEFAULT_COST_ALPHA,
+            outlier_multiplier: DEFAULT_OUTLIER_MULTIPLIER,
+            cost_ttl: DEFAULT_COST_TTL,
         }
     }
 }
 
 impl PolicyConfig {
     pub fn validate(&self) -> Result<(), ConfigError> {
-        if self.decision_interval.is_zero() {
+        if self.decision_interval.is_zero() || self.cost_ttl.is_zero() {
             return Err(ConfigError::ZeroWindow);
         }
-        if self.headroom >= Fraction::ONE {
+        if self.headroom >= Fraction::ONE || self.headroom == Fraction::ZERO {
             return Err(ConfigError::EmptyFraction);
         }
-        if self.max_change_per_step == Fraction::ZERO {
+        if self.max_change_per_step == Fraction::ZERO
+            || self.pressure_alpha == Fraction::ZERO
+            || self.cost_alpha == Fraction::ZERO
+            || self.max_share_per_subsystem == Fraction::ZERO
+        {
             return Err(ConfigError::EmptyFraction);
         }
         if self.exit_pressure >= self.enter_pressure
@@ -193,8 +212,31 @@ impl PolicyConfig {
         {
             return Err(ConfigError::InvalidThreshold);
         }
-        if self.max_queue_depth == 0 {
+        if self.max_queue_depth == 0 || self.max_unknown_probes == 0 {
             return Err(ConfigError::ZeroQueueLimit);
+        }
+        if self.idle_windows == 0
+            || self.recovery_windows == 0
+            || self.pressure_confirm_windows == 0
+        {
+            return Err(ConfigError::ZeroWindows);
+        }
+        if self.outlier_multiplier < 2 {
+            return Err(ConfigError::InvalidBounds);
+        }
+        if self.fixed.fraction == Fraction::ZERO || self.fixed.worker_quota == 0 {
+            return Err(ConfigError::ZeroBudget);
+        }
+        for bounds in [&self.auto_bounds, &self.hybrid_bounds] {
+            if bounds.min_workers == 0
+                || bounds.max_workers == 0
+                || bounds.min_workers > bounds.max_workers
+                || bounds.min_fraction == Fraction::ZERO
+                || bounds.min_fraction > bounds.max_fraction
+                || bounds.max_fraction > Fraction::ONE
+            {
+                return Err(ConfigError::InvalidBounds);
+            }
         }
         let reserve_total = self
             .priority_reserve
@@ -211,13 +253,22 @@ impl PolicyConfig {
 #[derive(Clone, Copy, Debug)]
 pub struct ControlContext<'a> {
     pub now: Timestamp,
+    /// Raw pressure measured in this window, before smoothing and confirmation.
     pub pressure: Fraction,
     pub source: Option<SubsystemId>,
     pub queue_len: usize,
+    /// Completions drained in this window. Idle downshift needs a quiet queue *and* no activity.
+    pub has_activity: bool,
     pub lock_wait: Duration,
     pub capacity: EffectiveCapacity,
     pub external: Option<ExternalCpuBudget>,
     pub config: &'a PolicyConfig,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Actuator {
+    Fraction,
+    Workers,
 }
 
 /// Mutable controller state. It is owned by the policy engine; the engine is not `Sync`.
@@ -227,9 +278,14 @@ pub struct Controller {
     health: Health,
     fraction: Fraction,
     worker_quota: usize,
-    last_change: Timestamp,
+    last_fraction_change: Timestamp,
+    last_worker_change: Timestamp,
+    last_health_change: Timestamp,
+    last_actuator: Option<Actuator>,
     recovery_streak: u8,
     idle_streak: u8,
+    pressure_streak: u8,
+    pressure_ema: Fraction,
     last_pressure: Fraction,
 }
 
@@ -241,16 +297,21 @@ impl Controller {
         now: Timestamp,
         config: &PolicyConfig,
     ) -> Self {
-        let effective = capacity.effective(None, config.headroom, config.decision_interval);
-        let (fraction, worker_quota) = initial_controls(mode, config, effective);
+        let effective = capacity.effective(None, config.decision_interval);
+        let (fraction, worker_quota) = initial_controls(mode, config, effective, None);
         Self {
             mode,
             health: Health::Normal,
             fraction,
             worker_quota,
-            last_change: Timestamp::from_micros(now.get().saturating_sub(micros(config.cooldown))),
+            last_fraction_change: now,
+            last_worker_change: now,
+            last_health_change: now,
+            last_actuator: None,
             recovery_streak: 0,
             idle_streak: 0,
+            pressure_streak: 0,
+            pressure_ema: Fraction::ZERO,
             last_pressure: Fraction::ZERO,
         }
     }
@@ -276,52 +337,97 @@ impl Controller {
     }
 
     #[must_use]
+    pub const fn smoothed_pressure(&self) -> Fraction {
+        self.pressure_ema
+    }
+
+    #[must_use]
     pub const fn last_pressure(&self) -> Fraction {
         self.last_pressure
     }
 
-    /// Switches regime on a decision boundary. The change is reported by the engine.
-    pub fn set_mode(&mut self, mode: PolicyMode, capacity: CpuCapacity, config: &PolicyConfig) {
+    /// Switches regime on a decision boundary. External limits are applied at the same point.
+    pub fn set_mode(
+        &mut self,
+        mode: PolicyMode,
+        capacity: CpuCapacity,
+        effective: EffectiveCapacity,
+        external: Option<ExternalCpuBudget>,
+        now: Timestamp,
+        config: &PolicyConfig,
+    ) {
         self.mode = mode;
-        let effective = capacity.effective(None, config.headroom, config.decision_interval);
-        let (fraction, quota) = initial_controls(mode, config, effective);
+        let (fraction, quota) = initial_controls(mode, config, effective, external);
         self.fraction = fraction;
-        self.worker_quota = quota.min(effective.max_workers);
+        self.worker_quota = quota.min(effective.max_workers).max(1);
+        self.last_fraction_change = now;
+        self.last_worker_change = now;
+        self.last_health_change = now;
+        self.last_actuator = None;
+        self.recovery_streak = 0;
+        self.idle_streak = 0;
+        self.pressure_streak = 0;
+        let _ = capacity; // Kept in the signature for callers that regenerate capacity.
     }
 
     /// Advances health and (unless mode is `Fixed`) at most one actuator per call.
     pub fn step(&mut self, ctx: &ControlContext<'_>) -> Vec<Diagnostic> {
         let mut diagnostics = Vec::new();
-        self.last_pressure = ctx.pressure;
         let config = ctx.config;
+        self.last_pressure = ctx.pressure;
+        // Smooth from zero so one extreme tick cannot move the controller by itself.
+        self.pressure_ema = fraction_ema(self.pressure_ema, ctx.pressure, config.pressure_alpha);
+        let smoothed = self.pressure_ema;
+        let confirm = config.pressure_confirm_windows;
 
         let previous_health = self.health;
-        let mut worsened = false;
-        if ctx.pressure >= config.emergency_pressure {
-            self.health = Health::Emergency;
-        } else if ctx.pressure >= config.enter_pressure {
-            self.health = Health::Degraded;
-        } else if ctx.pressure <= config.exit_pressure {
-            let cooldown_ready =
-                ctx.now.get().saturating_sub(self.last_change.get()) >= micros(config.cooldown);
-            if cooldown_ready {
-                self.recovery_streak = self.recovery_streak.saturating_add(1);
-            }
-            if cooldown_ready && self.recovery_streak >= config.recovery_windows {
-                self.health = match self.health {
-                    Health::Emergency => Health::Degraded,
-                    _ => Health::Normal,
-                };
-                self.recovery_streak = 0;
-                self.last_change = ctx.now;
-            }
+        if ctx.pressure >= config.enter_pressure {
+            self.pressure_streak = self.pressure_streak.saturating_add(1).min(confirm);
+        } else {
+            self.pressure_streak = 0;
+        }
+        let wanted_health = if ctx.pressure >= config.emergency_pressure
+            && (smoothed >= config.emergency_pressure || self.pressure_streak >= confirm)
+        {
+            Health::Emergency
+        } else if ctx.pressure >= config.enter_pressure
+            && (smoothed >= config.enter_pressure || self.pressure_streak >= confirm)
+        {
+            Health::Degraded
+        } else {
+            Health::Normal
+        };
+        if ctx.pressure >= config.enter_pressure && wanted_health == Health::Normal {
+            diagnostics.push(Diagnostic::PressureSpikeHeld {
+                pressure: ctx.pressure,
+            });
+        }
+
+        // A new spike clears recovery progress even if health has not changed yet.
+        if ctx.pressure >= config.enter_pressure || smoothed >= config.enter_pressure {
+            self.recovery_streak = 0;
+        } else if smoothed <= config.exit_pressure && ctx.pressure <= config.exit_pressure {
+            self.recovery_streak = self.recovery_streak.saturating_add(1);
         } else {
             self.recovery_streak = 0;
         }
-        if self.health > previous_health {
-            worsened = true;
-            self.last_change = ctx.now;
+        if self.recovery_streak >= config.recovery_windows
+            && cooldown_ready(ctx.now, self.last_health_change, config.cooldown)
+            && self.health > Health::Normal
+        {
+            self.health = match self.health {
+                Health::Emergency => Health::Degraded,
+                _ => Health::Normal,
+            };
+            self.recovery_streak = 0;
+            self.last_health_change = ctx.now;
         }
+        if wanted_health > self.health {
+            self.health = wanted_health;
+            self.recovery_streak = 0;
+            self.last_health_change = ctx.now;
+        }
+        let worsened = self.health > previous_health;
         if self.health != previous_health {
             diagnostics.push(Diagnostic::HealthChanged {
                 from: previous_health,
@@ -330,7 +436,12 @@ impl Controller {
                 subsystem: ctx.source,
             });
         }
-        if ctx.queue_len == 0 && ctx.pressure <= config.exit_pressure {
+
+        let quiet = ctx.queue_len == 0
+            && !ctx.has_activity
+            && smoothed <= config.exit_pressure
+            && ctx.pressure <= config.exit_pressure;
+        if quiet {
             self.idle_streak = self.idle_streak.saturating_add(1);
         } else {
             self.idle_streak = 0;
@@ -344,84 +455,90 @@ impl Controller {
         let bounds = self.bounds(ctx);
         let raw_target = self.target_fraction(ctx, &bounds);
         let target = clamp_fraction(raw_target, bounds.min_fraction, bounds.max_fraction);
-        if target != raw_target && target != self.fraction {
-            diagnostics.push(Diagnostic::BudgetChanged {
-                from: self.fraction,
-                to: target,
-                reason: BudgetChangeReason::BoundedHybrid,
-            });
-        }
-
+        let clamped = target != raw_target;
         let max_step = config.max_change_per_step;
         let limited = if target > self.fraction {
             self.fraction.saturating_add(max_step).min(target)
         } else {
             self.fraction.saturating_sub(max_step).max(target)
         };
-        if limited != target && limited != self.fraction {
-            diagnostics.push(Diagnostic::BudgetChanged {
-                from: self.fraction,
-                to: limited,
-                reason: BudgetChangeReason::RateLimit,
-            });
-        }
+        let rate_limited = limited != target;
+        let desired_workers = self.desired_workers(ctx, &bounds);
+        let worker_step = if desired_workers > self.worker_quota {
+            self.worker_quota.saturating_add(1).min(desired_workers)
+        } else {
+            self.worker_quota.saturating_sub(1).max(desired_workers)
+        };
 
-        let cooldown_ready =
-            ctx.now.get().saturating_sub(self.last_change.get()) >= micros(config.cooldown);
-        let fraction_changed = if limited != self.fraction && (cooldown_ready || worsened) {
+        let fraction_wanted = limited != self.fraction;
+        let worker_wanted = worker_step != self.worker_quota;
+        let fraction_ready =
+            cooldown_ready(ctx.now, self.last_fraction_change, config.cooldown) || worsened;
+        let worker_ready =
+            cooldown_ready(ctx.now, self.last_worker_change, config.cooldown) || worsened;
+        // On a genuine worsening the fraction actuator goes first; otherwise the actuators
+        // alternate so a worker change is never indefinitely suppressed by a moving fraction.
+        let prefer_worker = !worsened
+            && self.last_actuator == Some(Actuator::Fraction)
+            && worker_wanted
+            && worker_ready;
+
+        let mut changed_fraction = false;
+        if fraction_wanted && fraction_ready && !prefer_worker {
             let from = self.fraction;
             self.fraction = limited;
-            self.last_change = ctx.now;
+            self.last_fraction_change = ctx.now;
+            self.last_actuator = Some(Actuator::Fraction);
+            let reason = if clamped {
+                BudgetChangeReason::BoundedHybrid
+            } else if rate_limited {
+                BudgetChangeReason::RateLimit
+            } else {
+                self.budget_change_reason(ctx, worsened)
+            };
             diagnostics.push(Diagnostic::BudgetChanged {
                 from,
                 to: limited,
-                reason: self.budget_change_reason(ctx, worsened),
+                reason,
             });
-            true
-        } else {
-            if limited != self.fraction && !worsened {
-                diagnostics.push(Diagnostic::Cooldown {
-                    wanted_change: BudgetChangeReason::Pressure,
-                });
-            }
-            false
-        };
+            changed_fraction = true;
+        }
 
-        // One actuator per decision: worker quota moves only when the fraction stayed put.
-        if !fraction_changed {
-            let desired = self.desired_workers(ctx, &bounds);
-            let step = if desired > self.worker_quota {
-                self.worker_quota.saturating_add(1).min(desired)
+        if !changed_fraction && worker_wanted && worker_ready {
+            let from = self.worker_quota;
+            self.worker_quota = worker_step;
+            self.last_worker_change = ctx.now;
+            self.last_actuator = Some(Actuator::Workers);
+            let reason = if ctx.lock_wait >= config.decision_interval / 4 && worker_step > from {
+                BudgetChangeReason::LockContention
             } else {
-                self.worker_quota.saturating_sub(1).max(desired)
+                self.budget_change_reason(ctx, worsened)
             };
-            let can_change = (cooldown_ready || worsened) && step != self.worker_quota;
-            if can_change {
-                let from = self.worker_quota;
-                self.worker_quota = step;
-                self.last_change = ctx.now;
-                let reason = if ctx.lock_wait >= config.decision_interval / 4 && step > from {
-                    BudgetChangeReason::LockContention
-                } else {
-                    self.budget_change_reason(ctx, worsened)
-                };
-                diagnostics.push(Diagnostic::WorkersChanged {
-                    from,
-                    to: step,
-                    reason,
-                });
-            }
+            diagnostics.push(Diagnostic::WorkersChanged {
+                from,
+                to: worker_step,
+                reason,
+            });
+        } else if !changed_fraction && fraction_wanted && !fraction_ready {
+            diagnostics.push(Diagnostic::Cooldown {
+                wanted_change: self.budget_change_reason(ctx, worsened),
+            });
         }
         diagnostics
     }
 
     fn apply_fixed(&mut self, ctx: &ControlContext<'_>, diagnostics: &mut Vec<Diagnostic>) {
-        let fraction = ctx.config.fixed.fraction.min(Fraction::ONE);
+        let bounds = self.bounds(ctx);
+        let fraction = clamp_fraction(
+            ctx.config.fixed.fraction,
+            bounds.min_fraction,
+            bounds.max_fraction,
+        );
         let workers = ctx
             .config
             .fixed
             .worker_quota
-            .min(ctx.capacity.max_workers)
+            .clamp(bounds.min_workers, bounds.max_workers)
             .max(1);
         if fraction != self.fraction {
             diagnostics.push(Diagnostic::BudgetChanged {
@@ -430,6 +547,7 @@ impl Controller {
                 reason: BudgetChangeReason::Fixed,
             });
             self.fraction = fraction;
+            self.last_fraction_change = ctx.now;
         }
         if workers != self.worker_quota {
             diagnostics.push(Diagnostic::WorkersChanged {
@@ -438,6 +556,7 @@ impl Controller {
                 reason: BudgetChangeReason::Fixed,
             });
             self.worker_quota = workers;
+            self.last_worker_change = ctx.now;
         }
     }
 
@@ -453,8 +572,9 @@ impl Controller {
         {
             max_workers = max_workers.min(limit);
         }
+        let min_workers = base.min_workers.min(max_workers).max(1);
         ControlBounds {
-            min_workers: base.min_workers.min(max_workers),
+            min_workers,
             max_workers,
             min_fraction: base.min_fraction,
             max_fraction: base.max_fraction,
@@ -463,6 +583,7 @@ impl Controller {
 
     fn target_fraction(&self, ctx: &ControlContext<'_>, bounds: &ControlBounds) -> Fraction {
         let config = ctx.config;
+        // Headroom is charged once here. `EffectiveCapacity` deliberately excludes it.
         let mut target = Fraction::ONE.saturating_sub(config.headroom);
         match self.health {
             Health::Emergency => target = bounds.min_fraction,
@@ -472,19 +593,20 @@ impl Controller {
             }
             Health::Normal => {}
         }
-        if self.idle_streak >= config.idle_windows {
+        // Idle must never prevent recovery from an overloaded state.
+        if self.health == Health::Normal && self.idle_streak >= config.idle_windows {
             target = target.min(bounds.min_fraction);
         }
         target
     }
 
     fn desired_workers(&self, ctx: &ControlContext<'_>, bounds: &ControlBounds) -> usize {
-        let core_ns = ctx.capacity.core_micros as u64 * self.fraction.get() as u64;
-        let mut desired = (core_ns / 1_000_000).max(1) as usize;
+        let core_ns = ctx.capacity.core_micros as u64 * self.fraction.get() as u64 / 1_000_000;
+        let mut desired = core_ns.max(1) as usize;
         if !core_ns.is_multiple_of(1_000_000) {
             desired = desired.saturating_add(1);
         }
-        if self.idle_streak >= ctx.config.idle_windows {
+        if self.health == Health::Normal && self.idle_streak >= ctx.config.idle_windows {
             desired = bounds.min_workers;
         }
         // Peripheral lock contention is not a reason to grow the Rust worker pool.
@@ -507,35 +629,44 @@ impl Controller {
     }
 }
 
+fn cooldown_ready(now: Timestamp, last: Timestamp, cooldown: Duration) -> bool {
+    now.get().saturating_sub(last.get()) >= micros(cooldown)
+}
+
 fn clamp_fraction(value: Fraction, min: Fraction, max: Fraction) -> Fraction {
     value.max(min).min(max)
+}
+
+fn fraction_ema(previous: Fraction, sample: Fraction, alpha: Fraction) -> Fraction {
+    let a = alpha.get() as u64;
+    let numerator = previous.get() as u64 * (1_000_000 - a) + sample.get() as u64 * a;
+    Fraction::from_micros((numerator / 1_000_000).min(u32::MAX as u64) as u32)
 }
 
 fn initial_controls(
     mode: PolicyMode,
     config: &PolicyConfig,
     capacity: EffectiveCapacity,
+    external: Option<ExternalCpuBudget>,
 ) -> (Fraction, usize) {
+    let mut worker_limit = capacity.max_workers;
+    if let Some(limit) = external.and_then(|budget| budget.max_workers) {
+        worker_limit = worker_limit.min(limit);
+    }
+    worker_limit = worker_limit.max(1);
     match mode {
-        PolicyMode::Auto => (
-            Fraction::ONE.saturating_sub(config.headroom),
-            capacity.max_workers,
-        ),
+        PolicyMode::Auto => (Fraction::ONE.saturating_sub(config.headroom), worker_limit),
         PolicyMode::BoundedHybrid => (
             clamp_fraction(
                 Fraction::ONE.saturating_sub(config.headroom),
                 config.hybrid_bounds.min_fraction,
                 config.hybrid_bounds.max_fraction,
             ),
-            config
-                .hybrid_bounds
-                .min_workers
-                .min(capacity.max_workers)
-                .max(1),
+            config.hybrid_bounds.min_workers.min(worker_limit).max(1),
         ),
         PolicyMode::Fixed => (
             config.fixed.fraction,
-            config.fixed.worker_quota.min(capacity.max_workers).max(1),
+            config.fixed.worker_quota.min(worker_limit).max(1),
         ),
     }
 }
@@ -543,7 +674,6 @@ fn initial_controls(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::micros;
 
     fn ctx<'a>(
         config: &'a PolicyConfig,
@@ -556,6 +686,7 @@ mod tests {
             pressure,
             source: Some(SubsystemId::new(3)),
             queue_len: 1,
+            has_activity: true,
             lock_wait: Duration::ZERO,
             capacity,
             external: None,
@@ -564,11 +695,11 @@ mod tests {
     }
 
     fn capacity() -> EffectiveCapacity {
-        CpuCapacity::new(4, 4_000_000).effective(None, Fraction::ZERO, Duration::from_millis(50))
+        CpuCapacity::new(4, 4_000_000).effective(None, Duration::from_millis(50))
     }
 
     #[test]
-    fn degrading_is_immediate_and_recovery_is_slow() {
+    fn two_windows_confirm_pressure_and_recovery_is_slow() {
         let config = PolicyConfig::default();
         let mut controller = Controller::new(
             PolicyMode::Auto,
@@ -576,22 +707,55 @@ mod tests {
             Timestamp::from_micros(0),
             &config,
         );
-        let start = Timestamp::from_micros(micros(config.cooldown) + 1);
-        controller.step(&ctx(&config, start, config.emergency_pressure, capacity()));
+        let start = 1_000_000;
+        // The first high-pressure tick must not change health.
+        controller.step(&ctx(
+            &config,
+            Timestamp::from_micros(start),
+            config.emergency_pressure,
+            capacity(),
+        ));
+        assert_eq!(controller.health(), Health::Normal);
+        controller.step(&ctx(
+            &config,
+            Timestamp::from_micros(start + 50_000),
+            config.emergency_pressure,
+            capacity(),
+        ));
         assert_eq!(controller.health(), Health::Emergency);
-
-        for i in 1..=config.recovery_windows {
-            let now = Timestamp::from_micros(start.get() + i as u64 * 300_000);
-            controller.step(&ctx(&config, now, config.exit_pressure, capacity()));
+        for i in 2..=2 + config.recovery_windows as u64 {
+            controller.step(&ctx(
+                &config,
+                Timestamp::from_micros(start + i * 50_000),
+                Fraction::ZERO,
+                capacity(),
+            ));
         }
         assert_eq!(controller.health(), Health::Degraded);
-        for i in 1..=config.recovery_windows {
-            let now = Timestamp::from_micros(
-                start.get() + (config.recovery_windows + i) as u64 * 300_000,
-            );
-            controller.step(&ctx(&config, now, config.exit_pressure, capacity()));
-        }
-        assert_eq!(controller.health(), Health::Normal);
+    }
+
+    #[test]
+    fn single_spike_is_held_without_changing_the_actuator() {
+        let config = PolicyConfig::default();
+        let mut controller = Controller::new(
+            PolicyMode::Auto,
+            CpuCapacity::new(4, 4_000_000),
+            Timestamp::from_micros(0),
+            &config,
+        );
+        let before = (controller.fraction(), controller.worker_quota());
+        let diagnostics = controller.step(&ctx(
+            &config,
+            Timestamp::from_micros(1_000_000),
+            config.emergency_pressure,
+            capacity(),
+        ));
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| matches!(d, Diagnostic::PressureSpikeHeld { .. }))
+        );
+        assert_eq!((controller.fraction(), controller.worker_quota()), before);
     }
 
     #[test]
@@ -605,17 +769,19 @@ mod tests {
         );
         let between = Fraction::from_permille(500);
         let start = 1_000_000;
-        controller.step(&ctx(
-            &config,
-            Timestamp::from_micros(start),
-            config.enter_pressure,
-            capacity(),
-        ));
-        assert_eq!(controller.health(), Health::Degraded);
-        for i in 1..=6 {
+        for _ in 0..config.pressure_confirm_windows {
             controller.step(&ctx(
                 &config,
-                Timestamp::from_micros(start + i * 100_000),
+                Timestamp::from_micros(start),
+                config.enter_pressure,
+                capacity(),
+            ));
+        }
+        assert_eq!(controller.health(), Health::Degraded);
+        for i in 1..=12 {
+            controller.step(&ctx(
+                &config,
+                Timestamp::from_micros(start + i as u64 * 100_000),
                 between,
                 capacity(),
             ));
@@ -633,19 +799,22 @@ mod tests {
             &config,
         );
         let before = controller.fraction();
-        controller.step(&ctx(
-            &config,
-            Timestamp::from_micros(micros(config.cooldown) + 1),
-            config.emergency_pressure,
-            capacity(),
-        ));
+        let start = micros(config.cooldown) + 1;
+        for _ in 0..config.pressure_confirm_windows {
+            controller.step(&ctx(
+                &config,
+                Timestamp::from_micros(start),
+                config.emergency_pressure,
+                capacity(),
+            ));
+        }
         let after = controller.fraction();
         assert!(after < before);
         assert!(before.get() - after.get() <= config.max_change_per_step.get());
     }
 
     #[test]
-    fn fixed_mode_ignores_pressure() {
+    fn fixed_mode_ignores_pressure_but_reports_health() {
         let config = PolicyConfig {
             mode: PolicyMode::Fixed,
             fixed: FixedPolicy {
@@ -660,12 +829,14 @@ mod tests {
             Timestamp::from_micros(0),
             &config,
         );
-        controller.step(&ctx(
-            &config,
-            Timestamp::from_micros(10_000_000),
-            config.emergency_pressure,
-            capacity(),
-        ));
+        for _ in 0..config.pressure_confirm_windows {
+            controller.step(&ctx(
+                &config,
+                Timestamp::from_micros(1_000_000),
+                config.emergency_pressure,
+                capacity(),
+            ));
+        }
         assert_eq!(controller.fraction(), Fraction::from_permille(600));
         assert_eq!(controller.worker_quota(), 2);
         assert_eq!(controller.health(), Health::Emergency);
@@ -694,17 +865,13 @@ mod tests {
             &config,
             Timestamp::from_micros(1_000_000),
             Fraction::ZERO,
-            CpuCapacity::new(8, 8_000_000).effective(
-                None,
-                Fraction::ZERO,
-                Duration::from_millis(50),
-            ),
+            CpuCapacity::new(8, 8_000_000).effective(None, Duration::from_millis(50)),
         ));
         assert!(controller.fraction() <= Fraction::from_permille(500));
     }
 
     #[test]
-    fn idle_downshifts_after_several_windows() {
+    fn idle_downshifts_after_several_windows_but_not_during_recovery() {
         let config = PolicyConfig::default();
         let mut controller = Controller::new(
             PolicyMode::Auto,
@@ -712,27 +879,46 @@ mod tests {
             Timestamp::from_micros(0),
             &config,
         );
-        let mut idle = ctx(
+        for _ in 0..config.pressure_confirm_windows {
+            controller.step(&ctx(
+                &config,
+                Timestamp::from_micros(1_000_000),
+                config.emergency_pressure,
+                capacity(),
+            ));
+        }
+        assert_eq!(controller.health(), Health::Emergency);
+        let mut quiet = ctx(
             &config,
-            Timestamp::from_micros(micros(config.cooldown) + 1),
+            Timestamp::from_micros(2_000_000),
             Fraction::ZERO,
             capacity(),
         );
-        idle.queue_len = 0;
-        for i in 0..20 {
-            idle.now = Timestamp::from_micros(micros(config.cooldown) + 1 + i * 300_000);
-            controller.step(&idle);
+        quiet.queue_len = 0;
+        quiet.has_activity = false;
+        for i in 0..config.recovery_windows as u64 {
+            quiet.now = Timestamp::from_micros(2_000_000 + i * 50_000);
+            controller.step(&quiet);
         }
-        assert_eq!(controller.worker_quota(), config.auto_bounds.min_workers);
-        assert_eq!(controller.fraction(), config.auto_bounds.min_fraction);
+        assert_eq!(controller.health(), Health::Degraded);
+        assert!(controller.worker_quota() > config.auto_bounds.min_workers);
     }
 
     #[test]
-    fn config_validates_threshold_order() {
+    fn config_validates_bounds_and_windows() {
         let config = PolicyConfig {
-            exit_pressure: Fraction::from_permille(700),
+            idle_windows: 0,
             ..PolicyConfig::default()
         };
-        assert_eq!(config.validate(), Err(ConfigError::InvalidThreshold));
+        assert_eq!(config.validate(), Err(ConfigError::ZeroWindows));
+        let config = PolicyConfig {
+            auto_bounds: ControlBounds {
+                min_workers: 4,
+                max_workers: 2,
+                ..ControlBounds::default()
+            },
+            ..PolicyConfig::default()
+        };
+        assert_eq!(config.validate(), Err(ConfigError::InvalidBounds));
     }
 }

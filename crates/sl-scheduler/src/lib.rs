@@ -6,9 +6,10 @@
 //!
 //! Invariants:
 //! - no task is skipped, dropped or force-stopped;
-//! - mandatory tasks are always admitted when a worker slot exists;
+//! - mandatory tasks are admitted before optional work when a worker slot exists;
+//! - dependency order always wins over priority order;
 //! - at most one control actuator changes per decision window;
-//! - admission order is deterministic and must be committed by `sequence`.
+//! - external capacity and policy changes are applied only on decision boundaries.
 
 pub mod capacity;
 pub mod cost;
@@ -16,7 +17,11 @@ pub mod engine;
 pub mod policy;
 pub mod types;
 
-pub use capacity::{CpuCapacity, EffectiveCapacity, ExternalCpuBudget};
+pub use capacity::{
+    CpuCapacity, DetectedCapacity, EffectiveCapacity, ExternalCpuBudget,
+    LIMIT_AFFINITY_APPROXIMATE, LIMIT_CGROUP_UNREADABLE, LIMIT_HYBRID_WEIGHTS_UNKNOWN,
+    LIMIT_SMT_TOPOLOGY_UNKNOWN, LIMIT_TOPOLOGY_UNREADABLE,
+};
 pub use cost::{CostEstimate, CostModel};
 pub use engine::{AdaptiveScheduler, Decision};
 pub use policy::{ControlBounds, Controller, FixedPolicy, Health, PolicyConfig, PolicyMode};

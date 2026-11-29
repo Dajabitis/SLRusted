@@ -1,4 +1,4 @@
-//! The policy engine. It turns declarations and measurements into an ordered admission list.
+//! The policy engine. It turns declarations and measurements into an ordered admission plan.
 //!
 //! Contract with the integrator:
 //! - call [`AdaptiveScheduler::schedule`] once per decision opportunity with a snapshot of the
@@ -10,9 +10,9 @@
 //!
 //! The engine never calls `Instant::now()`, spawns a thread, touches game state or cancels work.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-use crate::capacity::{CpuCapacity, EffectiveCapacity, ExternalCpuBudget};
+use crate::capacity::{CpuCapacity, DetectedCapacity, EffectiveCapacity, ExternalCpuBudget};
 use crate::cost::CostModel;
 use crate::policy::{ControlContext, Controller, Health, PolicyConfig, PolicyMode};
 use crate::types::{
@@ -22,18 +22,23 @@ use crate::types::{
 
 /// Number of deadline misses that saturates the pressure input in one decision window.
 const PRESSURE_MISS_CAP: u64 = 4;
-/// A task is aged after waiting longer than twice its measured cost (or twice the decision
-/// interval while its cost is still unknown).
+/// A task is aged one rank after every multiple of its measured cost beyond this threshold.
 const AGING_COST_MULTIPLIER: u64 = 2;
+const MAX_AGING_STEPS: u8 = 3;
 /// A hard deadline closer than one measured cost is reported as at risk.
 const DEADLINE_RISK_MULTIPLIER: u64 = 1;
-/// Queue wait becomes full pressure only after eight measured costs. This leaves room for the
-/// starvation guard (four costs) to act while health is still `Normal`.
+/// Queue wait becomes full pressure only after eight measured costs.
 const PRESSURE_WAIT_HORIZON_MULTIPLIER: u64 = 8;
-/// Upper bound on forced admissions of starving optional tasks per window.
+/// Upper bound on forced admissions of starving tasks per window.
 const MAX_STARVATION_ADMISSIONS: usize = 2;
+/// Low-priority mandatory work is promoted at most to High; dependencies can promote it further.
+const MANDATORY_FLOOR: Priority = Priority::High;
+/// Optional work can never outrank a Critical mandatory task.
+const OPTIONAL_FLOOR: Priority = Priority::High;
+/// Caps the in-flight id ledger independently of an operator's queue limit.
+const MAX_INFLIGHT_IDS: usize = 8_192;
 /// Bounds the diagnostic vector; `Decision::suppressed_diagnostics` reports the remainder.
-const MAX_DIAGNOSTICS: usize = 64;
+const MAX_DIAGNOSTICS: usize = 96;
 
 /// Result of one policy pass. Every list is deterministic for the same inputs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -47,10 +52,22 @@ pub struct Decision {
     pub worker_quota: usize,
     pub mode: PolicyMode,
     pub health: Health,
+    /// Raw measurement from this window, before smoothing and confirmation.
+    pub raw_pressure: Fraction,
+    /// Controller input after EMA smoothing; authoritative for health decisions.
     pub pressure: Fraction,
     pub overload_subsystem: Option<SubsystemId>,
     pub queue_limit_exceeded: bool,
+    pub mandatory_deferred: usize,
     pub suppressed_diagnostics: usize,
+    // Runtime Monitor fields. All are derived from owner-supplied inputs, never invented.
+    pub available_core_micros: u32,
+    pub allocated_core_micros: u32,
+    pub workers_total: usize,
+    pub workers_busy: usize,
+    pub scheduling_delay_micros: u64,
+    pub deadline_misses: u32,
+    pub lock_wait_micros: u64,
 }
 
 impl Decision {
@@ -69,9 +86,18 @@ pub struct AdaptiveScheduler {
     last_schedule: Option<Timestamp>,
     last_decision: Option<Timestamp>,
     external: Option<ExternalCpuBudget>,
-    pending_external: Option<ExternalCpuBudget>,
+    external_revision: Option<u64>,
+    last_external_update: Option<Timestamp>,
+    external_stale_reported: bool,
+    pending_external: PendingExternal,
+    pending_capacity: Option<CpuCapacity>,
+    pending_config: Option<PolicyConfig>,
     pending_mode_change: Option<(PolicyMode, PolicyMode)>,
+    capacity_limitations: Vec<&'static str>,
+    limitations_emitted: bool,
     overload_subsystem: Option<SubsystemId>,
+    inflight_ids: HashSet<TaskId>,
+    inflight_order: VecDeque<(TaskId, Timestamp)>,
 }
 
 impl AdaptiveScheduler {
@@ -81,19 +107,53 @@ impl AdaptiveScheduler {
         now: Timestamp,
     ) -> Result<Self, crate::types::ConfigError> {
         config.validate()?;
+        let cost = Self::configured_cost(&config);
         let controller = Controller::new(config.mode, capacity, now, &config);
         Ok(Self {
             capacity,
             config,
-            cost: CostModel::new(crate::policy::DEFAULT_COST_ALPHA),
+            cost,
             controller,
             last_schedule: None,
             last_decision: None,
             external: None,
-            pending_external: None,
+            external_revision: None,
+            last_external_update: None,
+            external_stale_reported: false,
+            pending_external: PendingExternal::Unchanged,
+            pending_capacity: None,
+            pending_config: None,
             pending_mode_change: None,
+            capacity_limitations: Vec::new(),
+            limitations_emitted: false,
             overload_subsystem: None,
+            inflight_ids: HashSet::new(),
+            inflight_order: VecDeque::new(),
         })
+    }
+
+    /// Constructs a scheduler from platform detection and keeps its limitations for diagnostics.
+    pub fn with_detected_capacity(
+        config: PolicyConfig,
+        now: Timestamp,
+    ) -> Result<Self, crate::types::ConfigError> {
+        let DetectedCapacity {
+            capacity,
+            limitations,
+        } = CpuCapacity::detect_with_limitations();
+        let mut scheduler = Self::new(capacity, config, now)?;
+        scheduler.capacity_limitations = limitations;
+        Ok(scheduler)
+    }
+
+    fn configured_cost(config: &PolicyConfig) -> CostModel {
+        let mut cost = CostModel::new(config.cost_alpha);
+        cost.configure(
+            config.cost_alpha,
+            config.outlier_multiplier,
+            config.cost_ttl,
+        );
+        cost
     }
 
     #[must_use]
@@ -107,8 +167,18 @@ impl AdaptiveScheduler {
     }
 
     #[must_use]
+    pub const fn capacity(&self) -> CpuCapacity {
+        self.capacity
+    }
+
+    #[must_use]
     pub const fn mode(&self) -> PolicyMode {
         self.controller.mode()
+    }
+
+    #[must_use]
+    pub fn pending_mode(&self) -> Option<PolicyMode> {
+        self.pending_config.map(|config| config.mode)
     }
 
     #[must_use]
@@ -126,23 +196,36 @@ impl AdaptiveScheduler {
         self.controller.worker_quota()
     }
 
-    /// Applies a new operator configuration. The owner must call this at a safe boundary
-    /// (outside plugin dispatch, replication serialization and a damage commit).
+    /// Stages an operator configuration. It is applied on the next decision boundary.
     pub fn set_config(&mut self, config: PolicyConfig) -> Result<(), crate::types::ConfigError> {
         config.validate()?;
-        if config.mode != self.config.mode {
-            self.pending_mode_change = Some((self.config.mode, config.mode));
-            self.controller
-                .set_mode(config.mode, self.capacity, &config);
-        }
-        self.config = config;
+        self.pending_config = Some(config);
         Ok(())
+    }
+
+    /// Stages a policy-mode change through the same boundary as any other config change.
+    pub fn set_mode(&mut self, mode: PolicyMode) -> Result<(), crate::types::ConfigError> {
+        let source = self.pending_config.unwrap_or(self.config);
+        self.set_config(PolicyConfig { mode, ..source })
     }
 
     /// Publishes a host-coordinator budget. It is applied on the next decision boundary, never
     /// while a task is running. `None` removes the override.
     pub fn set_external_budget(&mut self, budget: Option<ExternalCpuBudget>) {
-        self.pending_external = budget;
+        self.pending_external = match budget {
+            Some(budget) => PendingExternal::Set(budget),
+            None => PendingExternal::Remove,
+        };
+    }
+
+    /// Stages a refreshed capacity estimate from agent 01. No I/O happens in `schedule`.
+    pub fn set_capacity(&mut self, capacity: CpuCapacity) {
+        self.pending_capacity = Some(capacity);
+    }
+
+    /// Re-reads platform capacity and stages it for the next decision boundary.
+    pub fn refresh_capacity(&mut self) {
+        self.pending_capacity = Some(CpuCapacity::detect());
     }
 
     /// Produces an ordered admission plan. No task is started here.
@@ -156,29 +239,57 @@ impl AdaptiveScheduler {
                 from: self.last_schedule.unwrap_or(input.now),
                 to: input.now,
             });
+            self.last_schedule = Some(input.now);
+            return self.empty_decision(&input, diagnostics, DeferReason::ClockRegression);
         }
         self.last_schedule = Some(input.now);
 
         let decision_due = self
             .last_decision
             .is_none_or(|last| input.now.elapsed_since(last) >= self.config.decision_interval);
-        if decision_due && !regressed {
-            self.apply_pending_external(&mut diagnostics);
-            self.emit_mode_change(&mut diagnostics);
-            let effective = self.effective_capacity();
-            for completion in input.completions {
-                self.cost.observe(completion);
+        if decision_due {
+            self.apply_pending_capacity(&mut diagnostics);
+            self.apply_pending_external(&mut diagnostics, input.now);
+            self.check_external_lease(input.now, &mut diagnostics);
+            self.apply_pending_config();
+            self.emit_mode_change(&mut diagnostics, input.now);
+            self.emit_capability_limitations(&mut diagnostics);
+            diagnostics.extend(self.cost.expire(input.now));
+        }
+
+        // Completions feed the cost model even when the controller is between decision windows.
+        // Only ids admitted by this engine are trusted; duplicates inside one window are ignored.
+        let mut accepted = Vec::with_capacity(input.completions.len());
+        let mut seen_completions = HashSet::with_capacity(input.completions.len());
+        for completion in input.completions {
+            if !seen_completions.insert(completion.id) {
+                diagnostics.push(Diagnostic::UnknownCompletion { id: completion.id });
+                continue;
             }
-            let (pressure, source, source_diagnostic) = self.measure_pressure(&input, effective);
+            if self.consume_completion(completion.id) {
+                if let Some(diagnostic) = self.cost.observe(completion, input.now) {
+                    diagnostics.push(diagnostic);
+                }
+                accepted.push(*completion);
+            } else {
+                diagnostics.push(Diagnostic::UnknownCompletion { id: completion.id });
+            }
+        }
+
+        let effective = self.effective_capacity();
+        let (raw_pressure, source, source_diagnostic) =
+            self.measure_pressure(&input, &accepted, effective);
+        if decision_due {
             self.overload_subsystem = source;
             if let Some(diagnostic) = source_diagnostic {
                 diagnostics.push(diagnostic);
             }
             let ctx = ControlContext {
                 now: input.now,
-                pressure,
+                pressure: raw_pressure,
                 source,
                 queue_len: input.queue.len(),
+                has_activity: !input.completions.is_empty(),
                 lock_wait: input.lock_wait,
                 capacity: effective,
                 external: self.external,
@@ -186,58 +297,68 @@ impl AdaptiveScheduler {
             };
             diagnostics.extend(self.controller.step(&ctx));
             self.last_decision = Some(input.now);
-        } else if !regressed {
-            // Completions still feed the cost model even if the controller is in cooldown:
-            // measured cost must not wait for an actuator step.
-            for completion in input.completions {
-                self.cost.observe(completion);
-            }
         }
 
-        let effective = self.effective_capacity();
+        self.build_decision(&input, diagnostics, effective, raw_pressure)
+    }
+
+    fn empty_decision(
+        &self,
+        input: &SchedulerInput<'_>,
+        diagnostics: Vec<Diagnostic>,
+        reason: DeferReason,
+    ) -> Decision {
+        let deferrals = input
+            .queue
+            .iter()
+            .map(|request| Deferral {
+                id: request.id,
+                subsystem: request.subsystem,
+                reason,
+            })
+            .collect();
+        let (diagnostics, suppressed) = cap_diagnostics(diagnostics);
+        Decision {
+            at: input.now,
+            admissions: Vec::new(),
+            deferrals,
+            diagnostics,
+            budget_ns: 0,
+            budget_fraction: self.controller.fraction(),
+            worker_quota: self.controller.worker_quota(),
+            mode: self.controller.mode(),
+            health: self.controller.health(),
+            raw_pressure: Fraction::ZERO,
+            pressure: self.controller.smoothed_pressure(),
+            overload_subsystem: self.overload_subsystem,
+            queue_limit_exceeded: input.queue.len() > self.config.max_queue_depth,
+            mandatory_deferred: input.queue.iter().filter(|r| r.mandatory).count(),
+            suppressed_diagnostics: suppressed,
+            available_core_micros: self.capacity.core_micros,
+            allocated_core_micros: 0,
+            workers_total: input.workers.total,
+            workers_busy: input.workers.busy,
+            scheduling_delay_micros: max_wait(input.queue, input.now),
+            deadline_misses: input.deadline_misses,
+            lock_wait_micros: micros(input.lock_wait),
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn build_decision(
+        &mut self,
+        input: &SchedulerInput<'_>,
+        mut diagnostics: Vec<Diagnostic>,
+        effective: EffectiveCapacity,
+        raw_pressure: Fraction,
+    ) -> Decision {
         let fraction = self.controller.fraction();
         let budget_ns = fraction.mul_u64(effective.budget_ns);
-        let pressure = self.controller.last_pressure();
-
-        let mut duplicates = HashSet::new();
-        let mut ranked = Vec::with_capacity(input.queue.len());
-        for (position, request) in input.queue.iter().enumerate() {
-            if !duplicates.insert(request.id) {
-                diagnostics.push(Diagnostic::DuplicateTask { id: request.id });
-                ranked.push(AdmissionCandidate {
-                    request: request.clone(),
-                    rank: request.priority,
-                    rank_value: request.priority.rank().min(3),
-                    wait_ns: micros(request.wait(input.now)).saturating_mul(1_000),
-                    reference_ns: self.reference_cost_ns(request),
-                    position,
-                    duplicate: true,
-                });
-                continue;
-            }
-            let (rank, wait_ns, reference_ns) = self.effective_priority(request, input.now);
-            if rank != request.priority
-                && let Some(deadline) = request.deadline
-            {
-                diagnostics.push(Diagnostic::DeadlineAtRisk {
-                    id: request.id,
-                    subsystem: request.subsystem,
-                    remaining_micros: deadline.slack(input.now).as_micros().min(u64::MAX as u128)
-                        as u64,
-                });
-            }
-            ranked.push(AdmissionCandidate {
-                request: request.clone(),
-                rank,
-                rank_value: rank.rank().min(3),
-                wait_ns,
-                reference_ns,
-                position,
-                duplicate: false,
-            });
-        }
-        ranked.sort_by_key(candidate_key);
-
+        let allocated = fraction
+            .mul_u64(effective.core_micros as u64)
+            .min(u32::MAX as u64) as u32;
+        let queue_limit_exceeded = input.queue.len() > self.config.max_queue_depth;
+        let committed: HashSet<TaskId> = input.committed.iter().copied().collect();
         let mut slots = if input.workers.busy > input.workers.total {
             diagnostics.push(Diagnostic::InvalidWorkerCount {
                 total: input.workers.total,
@@ -247,147 +368,425 @@ impl AdaptiveScheduler {
         } else {
             input.workers.free().min(self.controller.worker_quota())
         };
-        if regressed {
-            slots = 0;
+
+        let mut candidates = Vec::with_capacity(input.queue.len());
+        let mut by_id = HashMap::with_capacity(input.queue.len());
+        let mut duplicates = vec![false; input.queue.len()];
+        for (position, request) in input.queue.iter().enumerate() {
+            if by_id.insert(request.id, position).is_some() {
+                duplicates[position] = true;
+                diagnostics.push(Diagnostic::DuplicateTask { id: request.id });
+            }
         }
+        for (position, request) in input.queue.iter().enumerate() {
+            let (rank, wait_ns, reference_ns) = self.effective_priority(request, input.now);
+            let rank = if request.mandatory {
+                rank.min(MANDATORY_FLOOR)
+            } else {
+                rank.max(OPTIONAL_FLOOR)
+            };
+            if deadline_at_risk(request, reference_ns, input.now) {
+                diagnostics.push(Diagnostic::DeadlineAtRisk {
+                    id: request.id,
+                    subsystem: request.subsystem,
+                    remaining_micros: request
+                        .deadline
+                        .map_or(0, |deadline| micros(deadline.slack(input.now))),
+                });
+            }
+            candidates.push(AdmissionCandidate {
+                request,
+                rank,
+                wait_ns,
+                reference_ns,
+                position,
+                duplicate: duplicates[position],
+                cycle: false,
+            });
+        }
+
+        // Priority inheritance: a high-priority task can never be admitted before a lower-
+        // priority dependency in the same window. Committed dependencies are already satisfied.
+        let mut visiting = HashSet::new();
+        let mut memo = HashMap::new();
+        let inherited: Vec<(Priority, bool)> = (0..candidates.len())
+            .map(|index| self.inherited_rank(index, &candidates, &by_id, &mut visiting, &mut memo))
+            .collect();
+        for (candidate, &(rank, cycle)) in candidates.iter_mut().zip(inherited.iter()) {
+            // A dependent must never be more urgent than its dependency. Lower rank runs first,
+            // so inheritance takes the numerically larger (less urgent) rank.
+            candidate.rank = candidate.rank.max(rank);
+            candidate.cycle = candidate.cycle || cycle;
+        }
+        candidates.sort_by_key(candidate_key);
 
         let mut class_budget = [0u64; 4];
         for (index, &reserve) in self.config.priority_reserve.iter().enumerate() {
             class_budget[index] = reserve.mul_u64(budget_ns);
         }
-        let mut class_spent = [0u64; 4];
-        let mut subsystem_optional_spent = BTreeMap::new();
+        let mut state = AdmissionState::new(input.queue.len(), self.config.max_queue_depth);
+        state.mandatory_remaining = candidates
+            .iter()
+            .filter(|candidate| candidate.request.mandatory && !candidate.duplicate)
+            .count();
         let subsystem_cap = self.config.max_share_per_subsystem.mul_u64(budget_ns);
-        let mut total_spent = 0u64;
-        let mut probes = 0usize;
-        let mut starvation_admissions = 0usize;
-        let mut admissions = Vec::new();
-        let mut deferrals = Vec::new();
-        let queue_limit_exceeded = input.queue.len() > self.config.max_queue_depth;
-        if queue_limit_exceeded {
-            diagnostics.push(Diagnostic::QueueOverflow {
-                depth: input.queue.len(),
-                limit: self.config.max_queue_depth,
-            });
-        }
+        let mut mandatory_deferred = 0usize;
 
-        // Mandatory work first: it is never dropped for a TPS metric, even during overload.
-        for candidate in ranked.iter().filter(|c| c.request.mandatory) {
-            self.admit_mandatory(
-                candidate,
-                &mut slots,
-                budget_ns,
-                &mut total_spent,
-                &mut class_spent,
-                &mut admissions,
-                &mut deferrals,
-                &mut diagnostics,
-            );
-        }
-
-        for (queue_index, candidate) in ranked.iter().filter(|c| !c.request.mandatory).enumerate() {
+        for candidate in &candidates {
+            let request = candidate.request;
             let reason = if candidate.duplicate {
                 Some(DeferReason::DuplicateTaskId)
+            } else if effective.suspended {
+                Some(DeferReason::Suspended)
+            } else if candidate.cycle {
+                Some(DeferReason::DependencyCycle)
+            } else if !dependencies_ready(request, &committed, &state.admitted) {
+                Some(DeferReason::DependencyUnavailable)
+            } else if request
+                .conflict_key
+                .is_some_and(|key| state.admitted_keys.contains(&key))
+            {
+                Some(DeferReason::ConflictKey)
             } else if slots == 0 {
                 Some(DeferReason::WorkerLimit)
-            } else if self.controller.health() == Health::Emergency {
-                Some(DeferReason::Emergency)
-            } else if queue_limit_exceeded && queue_index >= self.config.max_queue_depth {
+            } else if !request.mandatory
+                && state.mandatory_remaining > 0
+                && slots <= state.mandatory_remaining
+            {
+                // Reserve worker slots for mandatory work before optional work can consume them.
+                Some(DeferReason::WorkerLimit)
+            } else if queue_limit_exceeded && candidate.position >= self.config.max_queue_depth {
                 Some(DeferReason::QueueOverflow)
-            } else if self.controller.health() == Health::Degraded
-                && candidate.request.priority == Priority::Background
+            } else if !request.mandatory && self.controller.health() == Health::Emergency {
+                Some(DeferReason::Emergency)
+            } else if !request.mandatory
+                && self.controller.health() == Health::Degraded
+                && request.priority == Priority::Background
             {
                 Some(DeferReason::Degraded)
             } else {
-                self.admit_optional(
+                self.admit_candidate(
                     candidate,
                     &mut slots,
+                    &mut state,
                     budget_ns,
                     class_budget,
-                    &mut class_spent,
                     subsystem_cap,
-                    &mut subsystem_optional_spent,
-                    &mut total_spent,
-                    &mut probes,
-                    &mut starvation_admissions,
-                    &mut admissions,
                     &mut diagnostics,
                 )
             };
+
             if let Some(reason) = reason {
-                deferrals.push(Deferral {
-                    id: candidate.request.id,
-                    subsystem: candidate.request.subsystem,
+                state.deferrals.push(Deferral {
+                    id: request.id,
+                    subsystem: request.subsystem,
                     reason,
                 });
+                if reason == DeferReason::DependencyCycle {
+                    diagnostics.push(Diagnostic::DependencyCycle { id: request.id });
+                }
+                if request.mandatory {
+                    mandatory_deferred += 1;
+                    diagnostics.push(Diagnostic::MandatoryDeferred {
+                        id: request.id,
+                        subsystem: request.subsystem,
+                        reason,
+                    });
+                }
             }
         }
 
-        admissions.sort_by(|a, b| {
-            (
-                a.effective_priority.rank(),
-                a.request.deadline.map(|d| d.at.get()).unwrap_or(u64::MAX),
-                a.request.priority.rank(),
-                a.request.subsystem.get(),
-                a.request.kind.get(),
-                a.request.id.get(),
-            )
-                .cmp(&(
-                    b.effective_priority.rank(),
-                    b.request.deadline.map(|d| d.at.get()).unwrap_or(u64::MAX),
-                    b.request.priority.rank(),
-                    b.request.subsystem.get(),
-                    b.request.kind.get(),
-                    b.request.id.get(),
-                ))
-        });
+        let mut admissions = state.admissions;
         for (index, admission) in admissions.iter_mut().enumerate() {
             admission.sequence = index + 1;
         }
+        self.remember_admissions(&admissions, input.now);
 
         let (diagnostics, suppressed) = cap_diagnostics(diagnostics);
         Decision {
             at: input.now,
             admissions,
-            deferrals,
+            deferrals: state.deferrals,
             diagnostics,
             budget_ns,
             budget_fraction: fraction,
             worker_quota: self.controller.worker_quota(),
             mode: self.controller.mode(),
             health: self.controller.health(),
-            pressure,
+            raw_pressure,
+            pressure: self.controller.smoothed_pressure(),
             overload_subsystem: self.overload_subsystem,
             queue_limit_exceeded,
+            mandatory_deferred,
             suppressed_diagnostics: suppressed,
+            available_core_micros: self.capacity.core_micros,
+            allocated_core_micros: allocated,
+            workers_total: input.workers.total,
+            workers_busy: input.workers.busy,
+            scheduling_delay_micros: max_wait(input.queue, input.now),
+            deadline_misses: input.deadline_misses,
+            lock_wait_micros: micros(input.lock_wait),
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn admit_candidate(
+        &self,
+        candidate: &AdmissionCandidate<'_>,
+        slots: &mut usize,
+        state: &mut AdmissionState,
+        budget_ns: u64,
+        class_budget: [u64; 4],
+        subsystem_cap: u64,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Option<DeferReason> {
+        let request = candidate.request;
+        let subsystem = request.subsystem;
+        let rank = candidate.rank_value();
+        let spent = state.subsystem_spent.get(&subsystem).copied().unwrap_or(0);
+        if spent >= subsystem_cap {
+            return Some(DeferReason::SubsystemCap);
+        }
+        let estimated_ns = if let Some(cost) = self.cost.known_ns(request.kind) {
+            cost
+        } else if request.mandatory {
+            // Cold start: reserve the decision-interval estimate, capped at one window, and
+            // report the overrun explicitly instead of silently treating the task as free.
+            candidate.reference_ns.min(budget_ns)
+        } else {
+            if state.probes >= self.config.max_unknown_probes {
+                return Some(DeferReason::UnknownCostProbeLimit);
+            }
+            state.probes += 1;
+            diagnostics.push(Diagnostic::UnknownCostProbe {
+                id: request.id,
+                kind: request.kind,
+            });
+            0
+        };
+
+        let starving = candidate.wait_ns
+            >= candidate
+                .reference_ns
+                .saturating_mul(AGING_COST_MULTIPLIER.saturating_mul(2))
+            && self.controller.health() != Health::Emergency
+            && state.starvation_admissions < MAX_STARVATION_ADMISSIONS;
+        let class_remaining = class_budget[rank].saturating_sub(state.class_spent[rank]);
+        let total_remaining = budget_ns.saturating_sub(state.total_spent);
+        if !request.mandatory
+            && estimated_ns > 0
+            && (class_remaining < estimated_ns || total_remaining < estimated_ns)
+            && !starving
+        {
+            return Some(DeferReason::BudgetExhausted);
+        }
+        if request.mandatory && estimated_ns > total_remaining {
+            diagnostics.push(Diagnostic::MandatoryOverrun {
+                id: request.id,
+                subsystem,
+                estimated_ns: estimated_ns.saturating_sub(total_remaining),
+            });
+        }
+        if starving && estimated_ns > 0 {
+            state.starvation_admissions += 1;
+            diagnostics.push(Diagnostic::StarvationGuard {
+                id: request.id,
+                subsystem,
+                wait_micros: candidate.wait_ns / 1_000,
+            });
+        }
+
+        *slots = slots.saturating_sub(1);
+        state.total_spent = state.total_spent.saturating_add(estimated_ns);
+        state.class_spent[rank] = state.class_spent[rank].saturating_add(estimated_ns);
+        state
+            .subsystem_spent
+            .insert(subsystem, spent.saturating_add(estimated_ns));
+        state.admitted.insert(request.id);
+        if let Some(key) = request.conflict_key {
+            state.admitted_keys.insert(key);
+        }
+        if request.mandatory {
+            state.mandatory_remaining = state.mandatory_remaining.saturating_sub(1);
+        }
+        state.admissions.push(Admission {
+            request: request.clone(),
+            effective_priority: candidate.rank,
+            estimated_ns,
+            sequence: 0,
+        });
+        None
     }
 
     fn effective_capacity(&self) -> EffectiveCapacity {
-        self.capacity.effective(
-            self.external,
-            self.config.headroom,
-            self.config.decision_interval,
-        )
+        self.capacity
+            .effective(self.external, self.config.decision_interval)
     }
 
-    fn apply_pending_external(&mut self, diagnostics: &mut Vec<Diagnostic>) {
-        if self.pending_external == self.external {
+    fn apply_pending_capacity(&mut self, diagnostics: &mut Vec<Diagnostic>) {
+        let Some(capacity) = self.pending_capacity.take() else {
+            return;
+        };
+        if capacity == self.capacity {
             return;
         }
-        self.external = self.pending_external;
-        if let Some(budget) = self.external {
-            diagnostics.push(Diagnostic::ExternalBudget {
+        diagnostics.push(Diagnostic::CapacityChanged {
+            from_core_micros: self.capacity.core_micros,
+            to_core_micros: capacity.core_micros,
+        });
+        self.capacity = capacity;
+    }
+
+    fn apply_pending_external(&mut self, diagnostics: &mut Vec<Diagnostic>, now: Timestamp) {
+        let pending = std::mem::replace(&mut self.pending_external, PendingExternal::Unchanged);
+        match pending {
+            PendingExternal::Unchanged => {}
+            PendingExternal::Set(budget) => {
+                if self
+                    .external_revision
+                    .is_some_and(|revision| budget.revision <= revision)
+                {
+                    return;
+                }
+                self.external_revision = Some(budget.revision);
+                self.external = Some(budget);
+                self.last_external_update = Some(now);
+                self.external_stale_reported = false;
+                diagnostics.push(Diagnostic::ExternalBudget {
+                    revision: budget.revision,
+                    fraction: budget.fraction,
+                });
+            }
+            PendingExternal::Remove => {
+                if self.external.is_some() {
+                    let revision = self.external_revision.unwrap_or(0).saturating_add(1);
+                    self.external_revision = Some(revision);
+                    self.external = None;
+                    self.last_external_update = None;
+                    self.external_stale_reported = false;
+                    diagnostics.push(Diagnostic::ExternalBudgetRemoved { revision });
+                }
+            }
+        }
+    }
+
+    /// A missing coordinator heartbeat is reported once. The last known budget stays in force:
+    /// silently dropping it could oversubscribe a shared host.
+    fn check_external_lease(&mut self, now: Timestamp, diagnostics: &mut Vec<Diagnostic>) {
+        if self.external_stale_reported || self.last_external_update.is_none() {
+            return;
+        }
+        let Some(budget) = self.external else {
+            return;
+        };
+        let Some(lease) = budget.lease else {
+            return;
+        };
+        let age = now.elapsed_since(self.last_external_update.unwrap_or(now));
+        if age >= lease {
+            self.external_stale_reported = true;
+            diagnostics.push(Diagnostic::ExternalBudgetStale {
                 revision: budget.revision,
-                fraction: budget.fraction,
+                age_micros: micros(age),
             });
         }
     }
 
-    fn emit_mode_change(&mut self, diagnostics: &mut Vec<Diagnostic>) {
+    fn apply_pending_config(&mut self) {
+        let Some(config) = self.pending_config.take() else {
+            return;
+        };
+        if config.mode != self.config.mode {
+            self.pending_mode_change = Some((self.config.mode, config.mode));
+        }
+        self.config = config;
+        // Keep learned costs across operator changes; only the control parameters are replaced.
+        self.cost.configure(
+            config.cost_alpha,
+            config.outlier_multiplier,
+            config.cost_ttl,
+        );
+    }
+
+    fn emit_mode_change(&mut self, diagnostics: &mut Vec<Diagnostic>, now: Timestamp) {
         if let Some((from, to)) = self.pending_mode_change.take() {
+            let effective = self.effective_capacity();
+            self.controller.set_mode(
+                to,
+                self.capacity,
+                effective,
+                self.external,
+                now,
+                &self.config,
+            );
             diagnostics.push(Diagnostic::ModeChanged { from, to });
         }
+    }
+
+    fn emit_capability_limitations(&mut self, diagnostics: &mut Vec<Diagnostic>) {
+        if self.limitations_emitted {
+            return;
+        }
+        self.limitations_emitted = true;
+        for &reason in &self.capacity_limitations {
+            diagnostics.push(Diagnostic::CapacityLimited { reason });
+        }
+    }
+
+    fn consume_completion(&mut self, id: TaskId) -> bool {
+        self.inflight_ids.remove(&id)
+    }
+
+    fn remember_admissions(&mut self, admissions: &[Admission], now: Timestamp) {
+        let limit = self
+            .config
+            .max_queue_depth
+            .saturating_mul(2)
+            .clamp(1, MAX_INFLIGHT_IDS);
+        for admission in admissions {
+            let id = admission.request.id;
+            if !self.inflight_ids.insert(id) {
+                continue;
+            }
+            self.inflight_order.push_back((id, now));
+        }
+        while self.inflight_order.len() > limit {
+            if let Some((id, _)) = self.inflight_order.pop_front() {
+                self.inflight_ids.remove(&id);
+            }
+        }
+    }
+
+    fn effective_priority(&self, request: &TaskRequest, now: Timestamp) -> (Priority, u64, u64) {
+        let wait_ns = micros(request.wait(now)).saturating_mul(1_000);
+        let reference_ns = self.reference_cost_ns(request);
+        let mut rank = request.priority.rank();
+        let mut aged = 0u8;
+        while aged < MAX_AGING_STEPS
+            && rank > Priority::Critical.rank()
+            && wait_ns
+                >= reference_ns
+                    .saturating_mul(AGING_COST_MULTIPLIER)
+                    .saturating_mul(u64::from(aged) + 1)
+        {
+            rank -= 1;
+            aged += 1;
+        }
+        if let Some(deadline) = request.deadline {
+            let slack_ns = micros(deadline.slack(now)).saturating_mul(1_000);
+            if slack_ns <= reference_ns.saturating_mul(DEADLINE_RISK_MULTIPLIER) {
+                if deadline.is_hard() && request.mandatory {
+                    rank = Priority::Critical.rank();
+                } else {
+                    rank = rank.saturating_sub(1);
+                }
+            }
+        }
+        (
+            Priority::from_rank(rank).unwrap_or(Priority::Background),
+            wait_ns,
+            reference_ns,
+        )
     }
 
     fn reference_cost_ns(&self, request: &TaskRequest) -> u64 {
@@ -398,37 +797,44 @@ impl AdaptiveScheduler {
         })
     }
 
-    fn effective_priority(&self, request: &TaskRequest, now: Timestamp) -> (Priority, u64, u64) {
-        let wait_ns = micros(request.wait(now)).saturating_mul(1_000);
-        let reference_ns = self.reference_cost_ns(request);
-        let mut rank = request.priority.rank();
-        if wait_ns >= reference_ns.saturating_mul(AGING_COST_MULTIPLIER) {
-            rank = rank.saturating_sub(1);
+    fn inherited_rank(
+        &self,
+        index: usize,
+        candidates: &[AdmissionCandidate<'_>],
+        by_id: &HashMap<TaskId, usize>,
+        visiting: &mut HashSet<TaskId>,
+        memo: &mut HashMap<TaskId, (Priority, bool)>,
+    ) -> (Priority, bool) {
+        let request = candidates[index].request;
+        if let Some(cached) = memo.get(&request.id) {
+            return *cached;
         }
-        if let Some(deadline) = request.deadline {
-            let slack_ns = micros(deadline.slack(now)).saturating_mul(1_000);
-            let risk = slack_ns <= reference_ns.saturating_mul(DEADLINE_RISK_MULTIPLIER);
-            if risk {
-                if deadline.is_hard() && request.mandatory {
-                    rank = 0;
-                } else {
-                    rank = rank.saturating_sub(1);
-                }
+        if !visiting.insert(request.id) {
+            return (request.priority, true);
+        }
+        let mut rank = candidates[index].rank;
+        let mut cycle = false;
+        for dependency in &request.depends_on {
+            if !dependency_in_queue(dependency, request, by_id, candidates) {
+                continue;
+            }
+            if let Some(&dep_index) = by_id.get(dependency) {
+                let (dep_rank, dep_cycle) =
+                    self.inherited_rank(dep_index, candidates, by_id, visiting, memo);
+                rank = rank.max(dep_rank);
+                cycle = cycle || dep_cycle;
             }
         }
-        if !request.mandatory {
-            rank = rank.max(1);
-        }
-        (
-            Priority::from_rank(rank).unwrap_or(Priority::Background),
-            wait_ns,
-            reference_ns,
-        )
+        visiting.remove(&request.id);
+        let result = (rank, cycle);
+        memo.insert(request.id, result);
+        result
     }
 
     fn measure_pressure(
         &self,
         input: &SchedulerInput<'_>,
+        completions: &[crate::types::Completion],
         effective: EffectiveCapacity,
     ) -> (Fraction, Option<SubsystemId>, Option<Diagnostic>) {
         let window_ns = effective.budget_ns.max(1);
@@ -441,18 +847,22 @@ impl AdaptiveScheduler {
         let mut wait_pressure = Fraction::ZERO;
         let mut sources: BTreeMap<SubsystemId, (u64, u64, u64)> = BTreeMap::new();
 
-        for completion in input.completions {
-            let duration_ns = micros(completion.duration).saturating_mul(1_000);
+        for completion in completions {
+            let cpu_ns = completion
+                .cpu_duration
+                .map_or_else(
+                    || micros(completion.duration).saturating_mul(1_000),
+                    |duration| micros(duration).saturating_mul(1_000),
+                )
+                .max(1);
             let wait_ns = micros(completion.wait).saturating_mul(1_000);
-            let measured = self.cost.known_ns(completion.kind).unwrap_or(duration_ns);
-            let overrun_ns = duration_ns.saturating_sub(measured);
+            let measured = self.cost.known_ns(completion.kind).unwrap_or(cpu_ns);
+            let overrun_ns = cpu_ns.saturating_sub(measured);
             let entry = sources.entry(completion.subsystem).or_default();
             entry.0 = entry.0.saturating_add(overrun_ns);
             entry.1 = entry.1.saturating_add(wait_ns);
             entry.2 = entry.2.saturating_add(1);
-            let wait_horizon = duration_ns
-                .max(1)
-                .saturating_mul(PRESSURE_WAIT_HORIZON_MULTIPLIER);
+            let wait_horizon = cpu_ns.saturating_mul(PRESSURE_WAIT_HORIZON_MULTIPLIER);
             wait_pressure = wait_pressure.max(Fraction::from_ratio(wait_ns, wait_horizon));
         }
 
@@ -477,7 +887,6 @@ impl AdaptiveScheduler {
         let mut overload = None;
         let mut best_score = 0u64;
         for (&subsystem, &(overrun_ns, wait_ns, samples)) in &sources {
-            // Bias by measured overrun first, then accumulated wait; id tie-break is stable.
             let score = overrun_ns.saturating_add(wait_ns / samples.max(1));
             if score > best_score {
                 best_score = score;
@@ -498,149 +907,76 @@ impl AdaptiveScheduler {
         };
         (pressure, source, diagnostic)
     }
+}
 
-    #[allow(clippy::too_many_arguments)]
-    fn admit_mandatory(
-        &self,
-        candidate: &AdmissionCandidate,
-        slots: &mut usize,
-        budget_ns: u64,
-        total_spent: &mut u64,
-        class_spent: &mut [u64; 4],
-        admissions: &mut Vec<Admission>,
-        deferrals: &mut Vec<Deferral>,
-        diagnostics: &mut Vec<Diagnostic>,
-    ) {
-        if candidate.duplicate {
-            deferrals.push(Deferral {
-                id: candidate.request.id,
-                subsystem: candidate.request.subsystem,
-                reason: DeferReason::DuplicateTaskId,
-            });
-            return;
-        }
-        if *slots == 0 {
-            deferrals.push(Deferral {
-                id: candidate.request.id,
-                subsystem: candidate.request.subsystem,
-                reason: DeferReason::WorkerLimit,
-            });
-            return;
-        }
-        let estimated_ns = self.cost.known_ns(candidate.request.kind).unwrap_or(0);
-        let remaining = budget_ns.saturating_sub(*total_spent);
-        if estimated_ns > remaining {
-            diagnostics.push(Diagnostic::MandatoryOverrun {
-                id: candidate.request.id,
-                subsystem: candidate.request.subsystem,
-                estimated_ns: estimated_ns.saturating_sub(remaining),
-            });
-        }
-        *slots -= 1;
-        *total_spent = total_spent.saturating_add(estimated_ns);
-        class_spent[candidate.rank_value] =
-            class_spent[candidate.rank_value].saturating_add(estimated_ns);
-        admissions.push(Admission {
-            request: candidate.request.clone(),
-            effective_priority: candidate.rank,
-            estimated_ns,
-            sequence: 0,
-        });
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingExternal {
+    Unchanged,
+    Set(ExternalCpuBudget),
+    Remove,
+}
 
-    #[allow(clippy::too_many_arguments)]
-    fn admit_optional(
-        &self,
-        candidate: &AdmissionCandidate,
-        slots: &mut usize,
-        budget_ns: u64,
-        class_budget: [u64; 4],
-        class_spent: &mut [u64; 4],
-        subsystem_cap: u64,
-        subsystem_spent: &mut BTreeMap<SubsystemId, u64>,
-        total_spent: &mut u64,
-        probes: &mut usize,
-        starvation_admissions: &mut usize,
-        admissions: &mut Vec<Admission>,
-        diagnostics: &mut Vec<Diagnostic>,
-    ) -> Option<DeferReason> {
-        let subsystem = candidate.request.subsystem;
-        let spent = subsystem_spent.get(&subsystem).copied().unwrap_or(0);
-        if spent >= subsystem_cap {
-            return Some(DeferReason::SubsystemCap);
+struct AdmissionState {
+    mandatory_remaining: usize,
+    total_spent: u64,
+    class_spent: [u64; 4],
+    subsystem_spent: BTreeMap<SubsystemId, u64>,
+    probes: usize,
+    starvation_admissions: usize,
+    admitted: HashSet<TaskId>,
+    admitted_keys: HashSet<u64>,
+    admissions: Vec<Admission>,
+    deferrals: Vec<Deferral>,
+}
+
+impl AdmissionState {
+    fn new(queue_len: usize, queue_limit: usize) -> Self {
+        Self {
+            mandatory_remaining: 0,
+            total_spent: 0,
+            class_spent: [0; 4],
+            subsystem_spent: BTreeMap::new(),
+            probes: 0,
+            starvation_admissions: 0,
+            admitted: HashSet::with_capacity(queue_len),
+            admitted_keys: HashSet::new(),
+            admissions: Vec::with_capacity(queue_len),
+            deferrals: Vec::with_capacity(queue_len.min(queue_limit)),
         }
-        let estimated_ns = match self.cost.known_ns(candidate.request.kind) {
-            Some(cost) => cost,
-            None => {
-                if *probes >= self.config.max_unknown_probes {
-                    return Some(DeferReason::UnknownCostProbeLimit);
-                }
-                *probes += 1;
-                diagnostics.push(Diagnostic::UnknownCostProbe {
-                    id: candidate.request.id,
-                    kind: candidate.request.kind,
-                });
-                0
-            }
-        };
-        let class_remaining =
-            class_budget[candidate.rank_value].saturating_sub(class_spent[candidate.rank_value]);
-        let total_remaining = budget_ns.saturating_sub(*total_spent);
-        let starving = candidate.wait_ns
-            >= candidate
-                .reference_ns
-                .saturating_mul(AGING_COST_MULTIPLIER.saturating_mul(2))
-            && self.controller.health() == Health::Normal
-            && *starvation_admissions < MAX_STARVATION_ADMISSIONS;
-        if estimated_ns > 0
-            && (class_remaining < estimated_ns || total_remaining < estimated_ns)
-            && !starving
-        {
-            return Some(DeferReason::BudgetExhausted);
-        }
-        if starving && estimated_ns > 0 {
-            *starvation_admissions += 1;
-            diagnostics.push(Diagnostic::StarvationGuard {
-                id: candidate.request.id,
-                subsystem,
-                wait_micros: micros_from_ns(candidate.wait_ns),
-            });
-        }
-        *slots -= 1;
-        *total_spent = total_spent.saturating_add(estimated_ns);
-        class_spent[candidate.rank_value] =
-            class_spent[candidate.rank_value].saturating_add(estimated_ns);
-        subsystem_spent.insert(subsystem, spent.saturating_add(estimated_ns));
-        admissions.push(Admission {
-            request: candidate.request.clone(),
-            effective_priority: candidate.rank,
-            estimated_ns,
-            sequence: 0,
-        });
-        None
     }
 }
 
-#[derive(Clone, Debug)]
-struct AdmissionCandidate {
-    request: TaskRequest,
+#[derive(Clone, Copy, Debug)]
+struct AdmissionCandidate<'a> {
+    request: &'a TaskRequest,
     rank: Priority,
-    rank_value: usize,
     wait_ns: u64,
     reference_ns: u64,
     position: usize,
     duplicate: bool,
+    cycle: bool,
 }
 
-fn candidate_key(candidate: &AdmissionCandidate) -> (usize, u64, usize, u16, u16, u64, usize) {
+impl AdmissionCandidate<'_> {
+    fn rank_value(self) -> usize {
+        self.rank.rank().min(3)
+    }
+}
+
+fn candidate_key(
+    candidate: &AdmissionCandidate<'_>,
+) -> (usize, u64, usize, usize, usize, u16, u16, u64, usize) {
     (
-        candidate.rank_value,
+        candidate.rank_value(),
         candidate
             .request
             .deadline
             .map(|d| d.at.get())
             .unwrap_or(u64::MAX),
+        // A task with queued dependencies never preempts one of its dependencies at equal rank.
+        usize::from(!candidate.request.depends_on.is_empty()),
         candidate.request.priority.rank(),
+        usize::from(!candidate.request.mandatory),
         candidate.request.subsystem.get(),
         candidate.request.kind.get(),
         candidate.request.id.get(),
@@ -648,8 +984,43 @@ fn candidate_key(candidate: &AdmissionCandidate) -> (usize, u64, usize, u16, u16
     )
 }
 
-fn micros_from_ns(ns: u64) -> u64 {
-    ns / 1_000
+/// A dependency can only be ordered if it is queued in the same owner epoch. A missing or
+/// stale-epoch dependency is diagnosed as unavailable, never silently treated as satisfied.
+fn dependency_in_queue(
+    dependency: &TaskId,
+    request: &TaskRequest,
+    by_id: &HashMap<TaskId, usize>,
+    candidates: &[AdmissionCandidate<'_>],
+) -> bool {
+    by_id.get(dependency).is_some_and(|&index| {
+        candidates
+            .get(index)
+            .is_some_and(|candidate| candidate.request.epoch == request.epoch)
+    })
+}
+
+fn dependencies_ready(
+    request: &TaskRequest,
+    committed: &HashSet<TaskId>,
+    admitted: &HashSet<TaskId>,
+) -> bool {
+    request
+        .depends_on
+        .iter()
+        .all(|dependency| committed.contains(dependency) || admitted.contains(dependency))
+}
+
+fn deadline_at_risk(request: &TaskRequest, reference_ns: u64, now: Timestamp) -> bool {
+    request.deadline.is_some_and(|deadline| {
+        micros(deadline.slack(now)).saturating_mul(1_000)
+            <= reference_ns.saturating_mul(DEADLINE_RISK_MULTIPLIER)
+    })
+}
+
+fn max_wait(queue: &[TaskRequest], now: Timestamp) -> u64 {
+    queue
+        .iter()
+        .fold(0u64, |max, request| max.max(micros(request.wait(now))))
 }
 
 fn cap_diagnostics(diagnostics: Vec<Diagnostic>) -> (Vec<Diagnostic>, usize) {

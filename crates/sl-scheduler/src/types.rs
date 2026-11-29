@@ -281,6 +281,10 @@ impl Deadline {
 }
 
 /// A queued task declaration. The engine never holds the task's data or state snapshot.
+///
+/// `depends_on` and `conflict_key` encode the owner's dependency graph. The engine only orders
+/// declarations; the owner still owns all state mutations and must reject a task whose
+/// serialized phase forbids execution.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TaskRequest {
     pub id: TaskId,
@@ -291,9 +295,39 @@ pub struct TaskRequest {
     pub mandatory: bool,
     pub deadline: Option<Deadline>,
     pub enqueued_at: Timestamp,
+    /// Tasks that must be admitted earlier in the same window, or already committed.
+    pub depends_on: Vec<TaskId>,
+    /// Tasks with the same non-null key are never admitted in the same window.
+    pub conflict_key: Option<u64>,
+    /// Owner-owned epoch/phase; the engine compares it for equality, never interprets it.
+    pub epoch: u64,
 }
 
 impl TaskRequest {
+    #[must_use]
+    pub fn new(
+        id: TaskId,
+        subsystem: SubsystemId,
+        kind: TaskKind,
+        priority: Priority,
+        mandatory: bool,
+        deadline: Option<Deadline>,
+        enqueued_at: Timestamp,
+    ) -> Self {
+        Self {
+            id,
+            subsystem,
+            kind,
+            priority,
+            mandatory,
+            deadline,
+            enqueued_at,
+            depends_on: Vec::new(),
+            conflict_key: None,
+            epoch: 0,
+        }
+    }
+
     #[must_use]
     pub fn wait(&self, now: Timestamp) -> Duration {
         now.elapsed_since(self.enqueued_at)
@@ -308,6 +342,9 @@ pub struct Completion {
     pub kind: TaskKind,
     /// Wall time spent executing the task, not a prediction.
     pub duration: Duration,
+    /// CPU time consumed by the task across all workers. `None` means the owner could not
+    /// measure it; the wall duration is then used as a conservative upper bound.
+    pub cpu_duration: Option<Duration>,
     /// Wall time the task spent waiting in the owner's queue before it started.
     pub wait: Duration,
 }
@@ -338,6 +375,8 @@ pub struct SchedulerInput<'a> {
     pub now: Timestamp,
     pub queue: &'a [TaskRequest],
     pub completions: &'a [Completion],
+    /// Task ids whose state changes were already committed before this window.
+    pub committed: &'a [TaskId],
     pub workers: WorkerSnapshot,
     /// Owner-loop busy time since the previous decision, used only as pressure evidence.
     pub tick_duration: Duration,
@@ -358,6 +397,10 @@ pub enum DeferReason {
     UnknownCostProbeLimit,
     ClockRegression,
     DuplicateTaskId,
+    DependencyUnavailable,
+    DependencyCycle,
+    ConflictKey,
+    Suspended,
 }
 
 impl fmt::Display for DeferReason {
@@ -372,6 +415,10 @@ impl fmt::Display for DeferReason {
             Self::UnknownCostProbeLimit => "probe budget for unmeasured tasks exhausted",
             Self::ClockRegression => "owner clock moved backwards",
             Self::DuplicateTaskId => "duplicate task id in queue snapshot",
+            Self::DependencyUnavailable => "dependency is neither queued nor committed",
+            Self::DependencyCycle => "dependency cycle in queue snapshot",
+            Self::ConflictKey => "conflicting task already admitted in this window",
+            Self::Suspended => "external coordinator suspended this instance",
         };
         f.write_str(text)
     }
@@ -390,7 +437,7 @@ pub struct Deferral {
 pub struct Admission {
     pub request: TaskRequest,
     pub effective_priority: Priority,
-    /// Measured estimated cost, or zero for a bounded unknown-cost probe.
+    /// Measured CPU-cost estimate, or zero for a bounded unknown-cost probe.
     pub estimated_ns: u64,
     pub sequence: usize,
 }
@@ -411,7 +458,7 @@ pub enum BudgetChangeReason {
 impl fmt::Display for BudgetChangeReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let text = match self {
-            Self::Pressure => "measured pressure exceeded the degradation threshold",
+            Self::Pressure => "confirmed pressure exceeded the degradation threshold",
             Self::Recovery => "pressure stayed below the recovery threshold",
             Self::Idle => "no demand during the idle window",
             Self::RateLimit => "rate limiter capped the actuator step",
@@ -462,6 +509,11 @@ pub enum Diagnostic {
         subsystem: SubsystemId,
         estimated_ns: u64,
     },
+    MandatoryDeferred {
+        id: TaskId,
+        subsystem: SubsystemId,
+        reason: DeferReason,
+    },
     StarvationGuard {
         id: TaskId,
         subsystem: SubsystemId,
@@ -471,12 +523,45 @@ pub enum Diagnostic {
         id: TaskId,
         kind: TaskKind,
     },
+    CostOutlierClamped {
+        id: TaskId,
+        kind: TaskKind,
+        measured_ns: u64,
+        accepted_ns: u64,
+    },
+    CostExpired {
+        kind: TaskKind,
+        last_observed_ns: u64,
+    },
+    DependencyCycle {
+        id: TaskId,
+    },
+    UnknownCompletion {
+        id: TaskId,
+    },
     Cooldown {
         wanted_change: BudgetChangeReason,
+    },
+    PressureSpikeHeld {
+        pressure: Fraction,
     },
     ExternalBudget {
         revision: u64,
         fraction: Fraction,
+    },
+    ExternalBudgetRemoved {
+        revision: u64,
+    },
+    ExternalBudgetStale {
+        revision: u64,
+        age_micros: u64,
+    },
+    CapacityChanged {
+        from_core_micros: u32,
+        to_core_micros: u32,
+    },
+    CapacityLimited {
+        reason: &'static str,
     },
     QueueOverflow {
         depth: usize,
@@ -539,6 +624,11 @@ impl fmt::Display for Diagnostic {
                 f,
                 "mandatory {id} in {subsystem} admitted with {estimated_ns} ns overrun"
             ),
+            Self::MandatoryDeferred {
+                id,
+                subsystem,
+                reason,
+            } => write!(f, "mandatory {id} in {subsystem} deferred: {reason}"),
             Self::StarvationGuard {
                 id,
                 subsystem,
@@ -550,12 +640,48 @@ impl fmt::Display for Diagnostic {
             Self::UnknownCostProbe { id, kind } => {
                 write!(f, "bounded unknown-cost probe for {id} ({kind})")
             }
+            Self::CostOutlierClamped {
+                id,
+                kind,
+                measured_ns,
+                accepted_ns,
+            } => write!(
+                f,
+                "clamped outlier for {id} ({kind}) from {measured_ns} ns to {accepted_ns} ns"
+            ),
+            Self::CostExpired {
+                kind,
+                last_observed_ns,
+            } => write!(f, "cost for {kind} expired since {last_observed_ns} ns"),
+            Self::DependencyCycle { id } => write!(f, "dependency cycle near {id}"),
+            Self::UnknownCompletion { id } => write!(f, "completion for unknown {id} ignored"),
             Self::Cooldown { wanted_change } => {
                 write!(f, "change held by cooldown: {wanted_change}")
+            }
+            Self::PressureSpikeHeld { pressure } => {
+                write!(f, "single pressure spike {pressure} held for confirmation")
             }
             Self::ExternalBudget { revision, fraction } => {
                 write!(f, "external CPU budget revision {revision} = {fraction}")
             }
+            Self::ExternalBudgetRemoved { revision } => {
+                write!(f, "external CPU budget removed at revision {revision}")
+            }
+            Self::ExternalBudgetStale {
+                revision,
+                age_micros,
+            } => write!(
+                f,
+                "external CPU budget revision {revision} has not been refreshed for {age_micros} us"
+            ),
+            Self::CapacityChanged {
+                from_core_micros,
+                to_core_micros,
+            } => write!(
+                f,
+                "capacity {from_core_micros} -> {to_core_micros} core microunits"
+            ),
+            Self::CapacityLimited { reason } => write!(f, "capacity detection limited: {reason}"),
             Self::QueueOverflow { depth, limit } => {
                 write!(f, "queue depth {depth} exceeds limit {limit}")
             }
@@ -583,6 +709,8 @@ pub enum ConfigError {
     ZeroBudget,
     InvalidThreshold,
     ZeroQueueLimit,
+    InvalidBounds,
+    ZeroWindows,
 }
 
 impl fmt::Display for ConfigError {
@@ -593,6 +721,8 @@ impl fmt::Display for ConfigError {
             Self::ZeroBudget => "budget must be greater than zero",
             Self::InvalidThreshold => "recovery threshold must be below degradation threshold",
             Self::ZeroQueueLimit => "queue limit must be greater than zero",
+            Self::InvalidBounds => "actuator bounds or cost limits are inconsistent",
+            Self::ZeroWindows => "idle and recovery windows must be greater than zero",
         };
         f.write_str(text)
     }
