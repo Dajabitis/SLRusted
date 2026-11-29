@@ -1092,5 +1092,7 @@ packet bytes to 8 MiB per peer and 64 MiB across the host. A peer whose required
 cannot be admitted is disconnected and the overflow counter increases.
 
 Movement and hitbox preparation still run on the owner. Spawn pacing and variable physics
-frequency require further integration. See the [remaining work](docs/round-2/integration/remaining-backlog.md)
-and the [resource](docs/round-2/01-resources-audit.md) and [scheduler](docs/round-2/04-scheduler-audit.md) audits.
+frequency require further integration. The local comparison found gains in dirty replication
+and a higher idle CPU cost. Worker-assisted packing results varied by workload. See the
+[benchmark report](docs/round-2/integration/benchmark-comparison.md) and
+[remaining work](docs/round-2/integration/remaining-backlog.md).

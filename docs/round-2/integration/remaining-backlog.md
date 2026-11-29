@@ -22,5 +22,6 @@
   allocator overhead and simultaneous-client behavior. Audit higher-level Mirror buffering limits
   separately from LiteNetLib. The Micro-HID memory growth still needs a heap and workload trace.
 - **Performance.** Confirm measured tail improvements with sustained equivalent mixed workloads,
-  real clients and higher target rates after gameplay clocks are validated. Runtime Monitor can
+  real clients and higher target rates after gameplay clocks are validated. Profile the idle CPU
+  regression and 20/64-player session tails before changing worker defaults. Runtime Monitor can
   consume the sources listed in the architecture document as Phase I gains coverage.

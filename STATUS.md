@@ -8,6 +8,8 @@
 адаптивные частоты и проверка официальным клиентом остаются открытыми.
 
 [Архитектура](docs/round-2/integration/architecture.md) ·
+[Проверки](docs/round-2/integration/test-results.md) ·
+[Замеры A/B](docs/round-2/integration/benchmark-comparison.md) ·
 [Оставшаяся работа](docs/round-2/integration/remaining-backlog.md) ·
 [Клиентская проверка](docs/round-2/integration/client-qa.md)
 
