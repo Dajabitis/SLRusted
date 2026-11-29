@@ -2445,6 +2445,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         if console.local_admin_lost().is_some() {
             // ServerStatic.OnConsoleExited.
             log("LocalAdmin closed the console connection; shutting down.");
+            session.note_shutdown();
             shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
             if let Ok(lines) = admin_data.logs.flush() {
                 forward_query_logs(query_server.as_ref(), &lines);
@@ -3422,8 +3423,11 @@ fn run() -> Result<(), Box<dyn Error>> {
                 let build_start = Instant::now();
                 #[cfg(feature = "profiling")]
                 let _profile_round_build = sl_profiling::begin(sl_profiling::scopes::ROUND_BUILD);
-                assets.ensure(&config.world.data)?;
-                let mut next = build_round(
+                if let Err(e) = assets.ensure(&config.world.data) {
+                    session.note_shutdown();
+                    return Err(e);
+                }
+                let mut next = match build_round(
                     &config,
                     &schema,
                     &templates,
@@ -3433,12 +3437,22 @@ fn run() -> Result<(), Box<dyn Error>> {
                     &mut driver.mirror,
                     seed,
                     now,
-                )?;
+                ) {
+                    Ok(scene) => scene,
+                    Err(e) => {
+                        // A failed rebuild leaves the old scene authoritative;
+                        // close its ledger before returning.
+                        session.note_shutdown();
+                        return Err(e);
+                    }
+                };
                 metrics.record(Probe::RoundBuild, build_start.elapsed());
                 #[cfg(feature = "profiling")]
                 drop(_profile_round_build);
                 metrics.round_restarts.inc();
                 next.session.carry_role_history(&mut session);
+                next.session.carry_resource_lifecycle(&session);
+                next.session.note_round_restarted();
                 // RoundSummary.RoundLock and RoundStart.LobbyLock are static: they outlive
                 // the round.
                 next.session.set_round_locked(session.round_locked());
@@ -3741,6 +3755,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 query.stop();
             }
             log("Shutting down the server...");
+            session.note_shutdown();
             return Ok(());
         }
         if std::mem::take(&mut requests.restart_round) && restart_at.is_none() {
@@ -3806,6 +3821,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 if let Ok(lines) = admin_data.logs.flush() {
                     forward_query_logs(query_server.as_ref(), &lines);
                 }
+                session.note_shutdown();
                 shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
                 if let Some(query) = query_server.take() {
                     query.stop();

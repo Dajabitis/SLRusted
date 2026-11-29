@@ -334,6 +334,10 @@ pub struct Session {
     pub(crate) network: crate::resources::NetworkIds,
     /// Lifecycle ledger and generation used to reject stale prepared work.
     pub(crate) lifecycle: crate::resources::ResourceLifecycle,
+    /// Process-wide identity of this world instance. Never reused, so work
+    /// prepared against a previous `Session` is rejected even after a fast
+    /// restart reuses the same connection ids.
+    pub(crate) world_id: u64,
     /// `DrawableLine.DrawableLines`: the debug line system's server-side statics.
     pub drawable_lines: crate::drawable_lines::DrawableLines,
     /// The spawned `ServerConfigSynchronizer` (`setconfig` refreshes its SyncVars live).
@@ -647,9 +651,11 @@ impl Session {
             network: crate::resources::NetworkIds::new(),
             lifecycle: {
                 let mut lifecycle = crate::resources::ResourceLifecycle::default();
-                debug_assert!(lifecycle.record(crate::resources::LifecycleEvent::SessionCreated));
+                // The ledger must be authoritative in release builds too.
+                lifecycle.record(crate::resources::LifecycleEvent::SessionCreated);
                 lifecycle
             },
+            world_id: crate::resources::next_world_id(),
             drawable_lines: crate::drawable_lines::DrawableLines::default(),
             config_synchronizer: None,
             waypoints,
@@ -884,14 +890,14 @@ impl Session {
                 shields,
             },
             network: r::NetworkResources {
-                ids: network,
+                ids: &*network,
                 sent,
                 reserve_last_sent,
             },
             runtime: r::RuntimeResources {
                 scratch: runtime,
                 simulation_now,
-                lifecycle,
+                lifecycle: &*lifecycle,
             },
         }
     }
@@ -907,6 +913,77 @@ impl Session {
     pub fn note_shutdown(&mut self) -> bool {
         self.lifecycle
             .record(crate::resources::LifecycleEvent::Shutdown)
+    }
+
+    /// Marks that a restart request was accepted but the new world is not built
+    /// yet. Cached plans are invalidated immediately; the round generation is
+    /// advanced only after [`Self::note_round_restarted`].
+    pub fn note_round_restart_requested(&mut self) -> bool {
+        self.lifecycle
+            .record(crate::resources::LifecycleEvent::RoundRestartRequested)
+    }
+
+    /// Marks a successfully rebuilt world. Must be called by the integrator
+    /// after the replacement `Session` is ready, before any prepared work is
+    /// accepted for the new round.
+    pub fn note_round_restarted(&mut self) -> bool {
+        self.lifecycle
+            .record(crate::resources::LifecycleEvent::RoundRestarted)
+    }
+
+    /// Identity of this world instance; never reused during the process.
+    pub fn world_id(&self) -> u64 {
+        self.world_id
+    }
+
+    /// Carries monotonic lifecycle epochs into the `Session` built for the
+    /// next round. The world id is deliberately *not* inherited: the rebuilt
+    /// scene is a different instance.
+    pub fn carry_resource_lifecycle(&mut self, previous: &Self) {
+        self.lifecycle.inherit(&previous.lifecycle);
+    }
+
+    /// Captures the full validity stamp for prepared work. `player` is the
+    /// connection whose identity/role the task reads, `object` is an optional
+    /// net id, and `input_epoch` is supplied by the system that produced the
+    /// input snapshot.
+    pub fn work_epoch(
+        &self,
+        player: Option<sl_net::ConnectionId>,
+        object: Option<u32>,
+        input_epoch: u64,
+    ) -> crate::resources::WorkEpoch {
+        crate::resources::WorkEpoch {
+            world_id: self.world_id,
+            generation: self.lifecycle.generation(),
+            plan_revision: self.lifecycle.plan_revision(),
+            player_epoch: player
+                .and_then(|conn| self.player_meta.incarnation(conn))
+                .unwrap_or(0),
+            object_epoch: object.unwrap_or(0) as u64,
+            input_epoch,
+        }
+    }
+
+    /// Validates a prepared result against the current epoch. Returns the
+    /// payload only when every component still matches; otherwise the caller
+    /// should count a rejected result and drop it.
+    pub fn accept_work<T>(
+        &self,
+        work: crate::resources::PreparedWork<T>,
+        current: crate::resources::WorkEpoch,
+    ) -> Option<T> {
+        // The world/round/plan components are owned by the session and must
+        // not be supplied by the caller: a stale result cannot be rescued by
+        // passing a stale "current" stamp.
+        let session_current = current.world_id == self.world_id
+            && current.generation == self.lifecycle.generation()
+            && current.plan_revision == self.lifecycle.plan_revision();
+        if session_current && work.epoch().matches(current) {
+            Some(work.into_payload())
+        } else {
+            None
+        }
     }
 
     /// Enables SCP-173's abilities.
@@ -1892,6 +1969,9 @@ impl Session {
     }
 
     pub fn on_player_added(&mut self, conn: ConnectionId) {
+        // Connection ids are reused by LiteNetLib's free list; a fresh incarnation
+        // prevents prepared work from the previous owner being applied here.
+        self.player_meta.touch(conn);
         self.roles.insert(conn, PlayerRole::default());
         self.friendly_fire
             .on_player_added(conn, self.simulation_now);
@@ -2535,10 +2615,8 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> Option<String> {
-        debug_assert!(
-            self.lifecycle
-                .record(crate::resources::LifecycleEvent::ObjectDestroyed)
-        );
+        self.lifecycle
+            .record(crate::resources::LifecycleEvent::ObjectDestroyed);
         let camera_sync_id = self
             .admin_toys
             .camera_toys()
@@ -3786,10 +3864,8 @@ impl Session {
     }
 
     pub fn on_disconnected(&mut self, conn: ConnectionId, net_id: Option<u32>) {
-        debug_assert!(
-            self.lifecycle
-                .record(crate::resources::LifecycleEvent::PlayerDisconnected)
-        );
+        self.lifecycle
+            .record(crate::resources::LifecycleEvent::PlayerDisconnected);
         self.dummy_followers
             .retain(|dummy, target| *dummy != conn && *target != conn);
         self.forget_dummy_keys(conn);
@@ -3887,6 +3963,13 @@ impl Session {
         self.scp3114.remove(&conn);
         self.scp1507.remove(&conn);
         self.pending_actions.retain(|(c, _)| *c != conn);
+        self.pending_scp049_actions.retain(|(c, _)| *c != conn);
+        self.scp079_pending_signal_loss.retain(|(c, _)| *c != conn);
+        self.motor_trace_last.remove(&conn);
+        for damaged in self.scp018_damaged.values_mut() {
+            damaged.remove(&conn);
+        }
+        self.scp018_damaged.retain(|_, damaged| !damaged.is_empty());
         self.pending_scp3114_actions.retain(|(c, _)| *c != conn);
         self.history.remove(&conn);
         self.hitbox_motion.remove(&conn);
@@ -4522,10 +4605,8 @@ impl Session {
                     now,
                 )
             {
-                debug_assert!(
-                    self.lifecycle
-                        .record(crate::resources::LifecycleEvent::RoundEnded)
-                );
+                self.lifecycle
+                    .record(crate::resources::LifecycleEvent::RoundEnded);
                 log = Some(format!("round finished: {winner:?}"));
             }
         }
@@ -4535,10 +4616,7 @@ impl Session {
             Some(round_end::Action::Dim) => (round_end::DIM, Vec::new()),
             Some(round_end::Action::Restart) => {
                 self.restart_requested = true;
-                debug_assert!(
-                    self.lifecycle
-                        .record(crate::resources::LifecycleEvent::RoundRestarted)
-                );
+                self.note_round_restart_requested();
                 return log;
             }
             None => return log,
@@ -5214,10 +5292,11 @@ impl Session {
         source: &'static str,
         reason: &'static str,
     ) {
-        debug_assert!(
-            self.lifecycle
-                .record(crate::resources::LifecycleEvent::RoleChanged)
-        );
+        self.lifecycle
+            .record(crate::resources::LifecycleEvent::RoleChanged);
+        // A role change replaces the player's authoritative state; work prepared
+        // against the previous role must be rejected at commit.
+        self.player_meta.touch(conn);
         self.facility.forget(conn);
         self.forget_dummy_keys(conn);
         self.disarming.release(conn);
@@ -6528,6 +6607,9 @@ impl Session {
     /// `authManager.UserId` and `connectionToClient.address`: what a `Footprint` of this player
     /// carries, kept for the detector's explosion-after-disconnection bans.
     pub fn set_player_identity(&mut self, conn: ConnectionId, user_id: Option<String>, ip: String) {
+        // The detector footprint and any prepared identity-dependent work both
+        // follow the newest identity for this connection id.
+        self.player_meta.touch(conn);
         self.player_meta
             .player_identities
             .insert(conn, (user_id, ip));
@@ -7616,13 +7698,125 @@ mod view_yaw_tests {
         assert!(session.note_shutdown());
         assert_eq!(
             session.resource_lifecycle().generation(),
-            generation.wrapping_add(1)
+            generation.saturating_add(1)
         );
         assert_eq!(
             session
                 .resource_lifecycle()
                 .count(crate::resources::LifecycleEvent::Shutdown),
             1
+        );
+    }
+
+    #[test]
+    fn lifecycle_hooks_are_recorded_without_debug_assertions() {
+        let mut session = test_session();
+        assert_eq!(
+            session
+                .resource_lifecycle()
+                .count(crate::resources::LifecycleEvent::SessionCreated),
+            1,
+            "the constructor hook must be authoritative in release builds"
+        );
+        session.on_disconnected(9, Some(90));
+        assert_eq!(
+            session
+                .resource_lifecycle()
+                .count(crate::resources::LifecycleEvent::PlayerDisconnected),
+            1
+        );
+        assert!(session.note_round_restart_requested());
+        assert_eq!(
+            session
+                .resource_lifecycle()
+                .count(crate::resources::LifecycleEvent::RoundRestartRequested),
+            1
+        );
+        assert_eq!(
+            session
+                .resource_lifecycle()
+                .count(crate::resources::LifecycleEvent::RoundRestarted),
+            0,
+            "a request is not a completed restart"
+        );
+    }
+
+    #[test]
+    fn fast_restart_keeps_epochs_but_changes_world_identity() {
+        let mut previous = test_session();
+        let conn: sl_net::ConnectionId = 5;
+        previous.on_player_added(conn);
+        let stale_epoch = previous.work_epoch(Some(conn), Some(101), 7);
+        assert!(previous.note_round_restart_requested());
+        let inherited_epoch = previous.work_epoch(Some(conn), Some(101), 7);
+
+        let mut next = test_session();
+        next.carry_resource_lifecycle(&previous);
+        assert_eq!(
+            next.resource_lifecycle().generation(),
+            inherited_epoch.generation
+        );
+        assert_eq!(
+            next.resource_lifecycle().plan_revision(),
+            inherited_epoch.plan_revision
+        );
+        assert!(next.note_round_restarted());
+        assert_ne!(next.world_id(), previous.world_id());
+        assert_eq!(
+            next.resource_lifecycle().generation(),
+            inherited_epoch.generation + 1
+        );
+
+        let stale = crate::resources::PreparedWork::new(stale_epoch, 0, 1, 42);
+        assert_eq!(next.accept_work(stale, inherited_epoch), None);
+        let current = next.work_epoch(Some(conn), Some(101), 7);
+        assert_eq!(
+            next.accept_work(
+                crate::resources::PreparedWork::new(current, 1, 1, 7),
+                current
+            ),
+            Some(7)
+        );
+    }
+
+    #[test]
+    fn reconnect_changes_player_epoch_and_rejects_prepared_work() {
+        let mut session = test_session();
+        let conn: sl_net::ConnectionId = 6;
+        session.on_player_added(conn);
+        let epoch = session.work_epoch(Some(conn), None, 0);
+        session.on_disconnected(conn, Some(606));
+        session.on_player_added(conn);
+        let after = session.work_epoch(Some(conn), None, 0);
+        assert_ne!(epoch.player_epoch, after.player_epoch);
+        let stale = crate::resources::PreparedWork::new(epoch, 0, 1, 1);
+        assert_eq!(session.accept_work(stale, after), None);
+    }
+
+    #[test]
+    fn disconnect_clears_every_per_connection_pending_table() {
+        let mut session = test_session();
+        let conn: sl_net::ConnectionId = 7;
+        session.motor_trace_last.insert(conn, (Some(1), 2));
+        session.scp018_damaged.entry(900).or_default().insert(conn);
+        session
+            .pending_scp049_actions
+            .push((conn, crate::scp049::Action::Hitmarker));
+        session.scp079_pending_signal_loss.push((conn, 12.0));
+        session.on_disconnected(conn, Some(707));
+        assert!(!session.motor_trace_last.contains_key(&conn));
+        assert!(session.scp018_damaged.is_empty());
+        assert!(
+            session
+                .pending_scp049_actions
+                .iter()
+                .all(|(c, _)| *c != conn)
+        );
+        assert!(
+            session
+                .scp079_pending_signal_loss
+                .iter()
+                .all(|(c, _)| *c != conn)
         );
     }
 }

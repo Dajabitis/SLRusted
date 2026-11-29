@@ -7,6 +7,7 @@
 //! and the prepared data it needs, never the whole `Session`.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use mirror_proto::{NetworkWriter, message_id};
 use sl_net::ConnectionId;
@@ -19,6 +20,18 @@ use crate::fpc::{FpcState, SyncData};
 use crate::roles::PlayerRole;
 use crate::round::Round;
 use crate::scp173::Scp173;
+
+/// Stable ids for the dependency graph. They are assigned by this module and
+/// must not be renumbered; zero is reserved by `sl-dependencies` as invalid.
+pub const RESOURCE_ID_PLAYER: u32 = 1;
+pub const RESOURCE_ID_INVENTORY: u32 = 2;
+pub const RESOURCE_ID_PHYSICS: u32 = 3;
+pub const RESOURCE_ID_SCP: u32 = 4;
+pub const RESOURCE_ID_FACILITY: u32 = 5;
+pub const RESOURCE_ID_ROUND: u32 = 6;
+pub const RESOURCE_ID_EFFECT: u32 = 7;
+pub const RESOURCE_ID_NETWORK: u32 = 8;
+pub const RESOURCE_ID_RUNTIME: u32 = 9;
 
 /// The nine logical owners of authoritative state.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -59,6 +72,21 @@ impl ResourceGroup {
             Self::Effect => "effect",
             Self::Network => "network",
             Self::Runtime => "runtime",
+        }
+    }
+
+    /// Stable numeric id handed to the dependency graph.
+    pub const fn id(self) -> u32 {
+        match self {
+            Self::Player => RESOURCE_ID_PLAYER,
+            Self::Inventory => RESOURCE_ID_INVENTORY,
+            Self::Physics => RESOURCE_ID_PHYSICS,
+            Self::Scp => RESOURCE_ID_SCP,
+            Self::Facility => RESOURCE_ID_FACILITY,
+            Self::Round => RESOURCE_ID_ROUND,
+            Self::Effect => RESOURCE_ID_EFFECT,
+            Self::Network => RESOURCE_ID_NETWORK,
+            Self::Runtime => RESOURCE_ID_RUNTIME,
         }
     }
 }
@@ -135,8 +163,10 @@ pub static RESOURCE_DECLARATIONS: &[ResourceDeclaration] = &[
         reads: &[ResourceGroup::Round, ResourceGroup::Runtime],
         writes: &[ResourceGroup::Player],
         invalidated_by: &[
+            LifecycleEvent::SessionCreated,
             LifecycleEvent::RoleChanged,
             LifecycleEvent::PlayerDisconnected,
+            LifecycleEvent::RoundRestartRequested,
             LifecycleEvent::RoundRestarted,
             LifecycleEvent::Shutdown,
         ],
@@ -147,8 +177,11 @@ pub static RESOURCE_DECLARATIONS: &[ResourceDeclaration] = &[
         reads: &[ResourceGroup::Player, ResourceGroup::Facility],
         writes: &[ResourceGroup::Inventory],
         invalidated_by: &[
+            LifecycleEvent::SessionCreated,
             LifecycleEvent::RoleChanged,
             LifecycleEvent::PlayerDisconnected,
+            LifecycleEvent::ObjectDestroyed,
+            LifecycleEvent::RoundRestartRequested,
             LifecycleEvent::RoundRestarted,
             LifecycleEvent::Shutdown,
         ],
@@ -159,7 +192,10 @@ pub static RESOURCE_DECLARATIONS: &[ResourceDeclaration] = &[
         reads: &[ResourceGroup::Facility, ResourceGroup::Player],
         writes: &[ResourceGroup::Physics],
         invalidated_by: &[
+            LifecycleEvent::SessionCreated,
+            LifecycleEvent::RoleChanged,
             LifecycleEvent::ObjectDestroyed,
+            LifecycleEvent::RoundRestartRequested,
             LifecycleEvent::RoundRestarted,
             LifecycleEvent::Shutdown,
         ],
@@ -176,9 +212,12 @@ pub static RESOURCE_DECLARATIONS: &[ResourceDeclaration] = &[
         ],
         writes: &[ResourceGroup::Scp],
         invalidated_by: &[
+            LifecycleEvent::SessionCreated,
             LifecycleEvent::RoleChanged,
             LifecycleEvent::PlayerDisconnected,
+            LifecycleEvent::ObjectDestroyed,
             LifecycleEvent::RoundEnded,
+            LifecycleEvent::RoundRestartRequested,
             LifecycleEvent::RoundRestarted,
             LifecycleEvent::Shutdown,
         ],
@@ -189,7 +228,11 @@ pub static RESOURCE_DECLARATIONS: &[ResourceDeclaration] = &[
         reads: &[ResourceGroup::Physics, ResourceGroup::Runtime],
         writes: &[ResourceGroup::Facility],
         invalidated_by: &[
+            LifecycleEvent::SessionCreated,
+            LifecycleEvent::RoleChanged,
+            LifecycleEvent::PlayerDisconnected,
             LifecycleEvent::ObjectDestroyed,
+            LifecycleEvent::RoundRestartRequested,
             LifecycleEvent::RoundRestarted,
             LifecycleEvent::Shutdown,
         ],
@@ -200,7 +243,10 @@ pub static RESOURCE_DECLARATIONS: &[ResourceDeclaration] = &[
         reads: &[ResourceGroup::Player, ResourceGroup::Runtime],
         writes: &[ResourceGroup::Round],
         invalidated_by: &[
+            LifecycleEvent::SessionCreated,
+            LifecycleEvent::PlayerDisconnected,
             LifecycleEvent::RoundEnded,
+            LifecycleEvent::RoundRestartRequested,
             LifecycleEvent::RoundRestarted,
             LifecycleEvent::Shutdown,
         ],
@@ -211,8 +257,11 @@ pub static RESOURCE_DECLARATIONS: &[ResourceDeclaration] = &[
         reads: &[ResourceGroup::Player, ResourceGroup::Scp],
         writes: &[ResourceGroup::Effect],
         invalidated_by: &[
+            LifecycleEvent::SessionCreated,
             LifecycleEvent::RoleChanged,
             LifecycleEvent::PlayerDisconnected,
+            LifecycleEvent::ObjectDestroyed,
+            LifecycleEvent::RoundRestartRequested,
             LifecycleEvent::RoundRestarted,
             LifecycleEvent::Shutdown,
         ],
@@ -228,8 +277,11 @@ pub static RESOURCE_DECLARATIONS: &[ResourceDeclaration] = &[
         ],
         writes: &[ResourceGroup::Network],
         invalidated_by: &[
+            LifecycleEvent::SessionCreated,
+            LifecycleEvent::RoleChanged,
             LifecycleEvent::PlayerDisconnected,
             LifecycleEvent::ObjectDestroyed,
+            LifecycleEvent::RoundRestartRequested,
             LifecycleEvent::RoundRestarted,
             LifecycleEvent::Shutdown,
         ],
@@ -239,7 +291,13 @@ pub static RESOURCE_DECLARATIONS: &[ResourceDeclaration] = &[
         owner: ResourceOwner::Session,
         reads: &[],
         writes: &[ResourceGroup::Runtime],
-        invalidated_by: &[LifecycleEvent::RoundRestarted, LifecycleEvent::Shutdown],
+        invalidated_by: &[
+            LifecycleEvent::SessionCreated,
+            LifecycleEvent::ObjectDestroyed,
+            LifecycleEvent::RoundRestartRequested,
+            LifecycleEvent::RoundRestarted,
+            LifecycleEvent::Shutdown,
+        ],
     },
 ];
 
@@ -251,17 +309,21 @@ pub enum LifecycleEvent {
     PlayerDisconnected,
     ObjectDestroyed,
     RoundEnded,
+    /// Restart was requested but the new world is not built yet.
+    RoundRestartRequested,
+    /// New world was built successfully and inherited the round epoch.
     RoundRestarted,
     Shutdown,
 }
 
 impl LifecycleEvent {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::SessionCreated,
         Self::RoleChanged,
         Self::PlayerDisconnected,
         Self::ObjectDestroyed,
         Self::RoundEnded,
+        Self::RoundRestartRequested,
         Self::RoundRestarted,
         Self::Shutdown,
     ];
@@ -273,6 +335,7 @@ impl LifecycleEvent {
             Self::PlayerDisconnected => "player_disconnected",
             Self::ObjectDestroyed => "object_destroyed",
             Self::RoundEnded => "round_ended",
+            Self::RoundRestartRequested => "round_restart_requested",
             Self::RoundRestarted => "round_restarted",
             Self::Shutdown => "shutdown",
         }
@@ -290,16 +353,26 @@ impl LifecycleEvent {
 
 const MAX_LIFECYCLE_HISTORY: usize = 64;
 
+static NEXT_WORLD_ID: AtomicU64 = AtomicU64::new(1);
+
+/// A process-wide session identity. It is never reused, so prepared work from
+/// a previous `Session` cannot be accepted by a recreated one.
+pub(crate) fn next_world_id() -> u64 {
+    NEXT_WORLD_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 /// Explicit, bounded lifecycle ledger. It records *when* cleanup happened;
 /// the cleanup itself stays in the existing gameplay code so behaviour does
-/// not change. `generation` changes on restart/shutdown so prepared work from
-/// a previous round can be rejected before it is applied.
+/// not change. `generation` changes only after a successful round restart or
+/// shutdown; `plan_revision` changes on every completed event so a prepared
+/// plan can be invalidated immediately.
 #[derive(Debug, Default)]
 pub struct ResourceLifecycle {
-    generation: u32,
+    generation: u64,
+    plan_revision: u64,
     active: Option<LifecycleEvent>,
     history: VecDeque<LifecycleEvent>,
-    counts: [u32; LifecycleEvent::ALL.len()],
+    counts: [u64; LifecycleEvent::ALL.len()],
 }
 
 impl ResourceLifecycle {
@@ -332,29 +405,43 @@ impl ResourceLifecycle {
     }
 
     fn complete(&mut self, event: LifecycleEvent) {
+        self.plan_revision = self.plan_revision.saturating_add(1);
         if event == LifecycleEvent::RoundRestarted || event == LifecycleEvent::Shutdown {
-            self.generation = self.generation.wrapping_add(1);
+            self.generation = self.generation.saturating_add(1);
         }
         if self.history.len() == MAX_LIFECYCLE_HISTORY {
             self.history.pop_front();
         }
         self.history.push_back(event);
-        self.counts[event as usize] += 1;
+        self.counts[event as usize] = self.counts[event as usize].saturating_add(1);
+    }
+
+    /// Carries monotonic epochs into the `Session` built for the next round.
+    pub(crate) fn inherit(&mut self, previous: &Self) {
+        self.generation = previous.generation;
+        self.plan_revision = previous.plan_revision;
+        self.history = previous.history.clone();
+        self.counts = previous.counts;
+        self.active = None;
     }
 
     pub fn active(&self) -> Option<LifecycleEvent> {
         self.active
     }
 
-    pub fn generation(&self) -> u32 {
+    pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    pub fn plan_revision(&self) -> u64 {
+        self.plan_revision
     }
 
     pub fn history(&self) -> &VecDeque<LifecycleEvent> {
         &self.history
     }
 
-    pub fn count(&self, event: LifecycleEvent) -> u32 {
+    pub fn count(&self, event: LifecycleEvent) -> u64 {
         self.counts[event as usize]
     }
 }
@@ -471,7 +558,6 @@ impl RuntimeScratch {
 const MAX_RETIRED_IDENTITIES: usize = 4096;
 
 /// Player-owned metadata that does not belong to roles, health or movement.
-#[derive(Default)]
 pub struct PlayerIdentityResources {
     pub(crate) display_names: HashMap<ConnectionId, String>,
     pub(crate) custom_infos: HashMap<ConnectionId, String>,
@@ -479,9 +565,48 @@ pub struct PlayerIdentityResources {
     pub(crate) player_identities: HashMap<ConnectionId, (Option<String>, String)>,
     pub(crate) retired_identities: HashMap<u32, (Option<String>, String)>,
     pub(crate) death_screens: HashMap<ConnectionId, Vec<u8>>,
+    /// Incremented when a connection is reused. Prepared work must match the
+    /// exact incarnation, not only the current role or net id.
+    incarnation: HashMap<ConnectionId, u64>,
+    next_incarnation: u64,
+    retired_incarnations: HashMap<u32, u64>,
+}
+
+impl Default for PlayerIdentityResources {
+    fn default() -> Self {
+        Self {
+            display_names: HashMap::new(),
+            custom_infos: HashMap::new(),
+            vc_privacy: HashMap::new(),
+            player_identities: HashMap::new(),
+            retired_identities: HashMap::new(),
+            death_screens: HashMap::new(),
+            incarnation: HashMap::new(),
+            next_incarnation: 1,
+            retired_incarnations: HashMap::new(),
+        }
+    }
 }
 
 impl PlayerIdentityResources {
+    /// Records a fresh identity for a connection (connect, identity update or
+    /// reconnect) and returns the incarnation prepared work must carry.
+    pub(crate) fn touch(&mut self, conn: ConnectionId) -> u64 {
+        let epoch = self.next_incarnation;
+        self.next_incarnation = self.next_incarnation.saturating_add(1);
+        self.incarnation.insert(conn, epoch);
+        epoch
+    }
+
+    pub(crate) fn incarnation(&self, conn: ConnectionId) -> Option<u64> {
+        self.incarnation.get(&conn).copied()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn retired_incarnation(&self, net_id: u32) -> Option<u64> {
+        self.retired_incarnations.get(&net_id).copied()
+    }
+
     /// Disconnect cleanup: names and flags go away, the footprint is retired
     /// by net id with the same bounded table as before.
     pub(crate) fn forget(&mut self, conn: ConnectionId, net_id: Option<u32>) {
@@ -489,13 +614,18 @@ impl PlayerIdentityResources {
         self.custom_infos.remove(&conn);
         self.vc_privacy.remove(&conn);
         self.death_screens.remove(&conn);
+        let epoch = self.incarnation.remove(&conn);
         if let Some(identity) = self.player_identities.remove(&conn)
             && let Some(net_id) = net_id
         {
             if self.retired_identities.len() >= MAX_RETIRED_IDENTITIES {
                 self.retired_identities.clear();
+                self.retired_incarnations.clear();
             }
             self.retired_identities.insert(net_id, identity);
+            if let Some(epoch) = epoch {
+                self.retired_incarnations.insert(net_id, epoch);
+            }
         }
     }
 }
@@ -518,7 +648,19 @@ impl ShieldResources {
 /// Disjoint mutable projections of the authoritative state.
 ///
 /// Constructed only by [`crate::session::Session::resources_mut`]. Each view
-/// holds references, not copies, and no field appears in two views.
+/// holds references, not copies, and no field appears in two views. The
+/// projections are tied to the lifetime of the single `&mut Session`, cannot
+/// be cloned, and cannot outlive the call that produced them.
+///
+/// ```compile_fail
+/// use sl_game::resources::{PlayerIdentityResources, SessionViews};
+///
+/// fn duplicate<'a>(views: SessionViews<'a>)
+///     -> (&'a mut PlayerIdentityResources, &'a mut PlayerIdentityResources)
+/// {
+///     (views.player.identity, views.player.identity)
+/// }
+/// ```
 pub struct SessionViews<'a> {
     pub player: PlayerResources<'a>,
     pub inventory: InventoryResources<'a>,
@@ -578,7 +720,16 @@ pub struct EffectResources<'a> {
 }
 
 pub struct NetworkResources<'a> {
-    pub ids: &'a mut NetworkIds,
+    /// Message ids are immutable for the session: no view can rewrite them.
+    ///
+    /// ```compile_fail
+    /// use sl_game::resources::{NetworkIds, SessionViews};
+    ///
+    /// fn rewrite_ids<'a>(views: SessionViews<'a>) -> &'a mut NetworkIds {
+    ///     views.network.ids
+    /// }
+    /// ```
+    pub ids: &'a NetworkIds,
     pub sent: &'a mut HashMap<(ConnectionId, ConnectionId), FpcState>,
     pub reserve_last_sent: &'a mut HashMap<ConnectionId, (i32, u16)>,
 }
@@ -586,51 +737,127 @@ pub struct NetworkResources<'a> {
 pub struct RuntimeResources<'a> {
     pub scratch: &'a mut RuntimeScratch,
     pub simulation_now: &'a mut f64,
-    pub lifecycle: &'a mut ResourceLifecycle,
+    /// The ledger is append-only through views; only `Session` may record.
+    ///
+    /// ```compile_fail
+    /// use sl_game::resources::{LifecycleEvent, SessionViews};
+    ///
+    /// fn fake_lifecycle<'a>(views: SessionViews<'a>) -> bool {
+    ///     views.runtime.lifecycle.record(LifecycleEvent::Shutdown)
+    /// }
+    /// ```
+    pub lifecycle: &'a ResourceLifecycle,
 }
 
-/// Input for a worker task. It carries the lifecycle generation so a result
-/// computed across a round restart can be discarded at apply time.
+/// Identity of a computation result in space and time. A single counter is not
+/// enough: world, round, player incarnation, object and input can change
+/// independently.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub struct WorkEpoch {
+    pub world_id: u64,
+    pub generation: u64,
+    pub plan_revision: u64,
+    pub player_epoch: u64,
+    pub object_epoch: u64,
+    pub input_epoch: u64,
+}
+
+impl WorkEpoch {
+    pub fn matches(self, other: Self) -> bool {
+        self == other
+    }
+}
+
+/// Input for a worker task. The epoch is captured on the owner thread; the
+/// result can only be applied if every component still matches. Fields are
+/// private so a producer cannot forge a valid-looking result.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PreparedWork<T> {
-    pub generation: u32,
-    pub sequence: u64,
-    pub payload: T,
+    epoch: WorkEpoch,
+    sequence: u64,
+    size: usize,
+    payload: T,
 }
 
 impl<T> PreparedWork<T> {
-    pub fn new(generation: u32, sequence: u64, payload: T) -> Self {
+    pub(crate) fn new(epoch: WorkEpoch, sequence: u64, size: usize, payload: T) -> Self {
         Self {
-            generation,
+            epoch,
             sequence,
+            size,
             payload,
         }
     }
 
-    pub fn into_payload(self) -> T {
+    pub fn epoch(&self) -> WorkEpoch {
+        self.epoch
+    }
+
+    pub fn sequence(&self) -> u64 {
+        self.sequence
+    }
+
+    pub fn size(&self) -> usize {
+        self.size
+    }
+
+    pub fn payload(&self) -> &T {
+        &self.payload
+    }
+
+    /// Consumes the result after the owner has validated the epoch.
+    pub(crate) fn into_payload(self) -> T {
         self.payload
     }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum QueueError {
+    /// The item count limit would be exceeded.
     Full,
+    /// The payload does not fit into the remaining byte budget.
+    ByteBudget,
+    /// The caller supplied a payload whose measured size is invalid.
+    InvalidSize,
 }
 
-/// Bounded FIFO for prepared results. Push allocates at construction only;
-/// an overfull queue is rejected instead of growing without limit. The owner
-/// thread drains it in sequence order.
+impl std::fmt::Display for QueueError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Full => write!(f, "work queue is full"),
+            Self::ByteBudget => write!(f, "work queue byte budget exceeded"),
+            Self::InvalidSize => write!(f, "invalid work payload size"),
+        }
+    }
+}
+
+impl std::error::Error for QueueError {}
+
+/// Bounded FIFO for prepared results. Both the element count and the total
+/// payload size are limited: a single huge buffer must not bypass the item
+/// limit. This is *not* a worker pool: scheduling belongs to agent 03. It is a
+/// hand-off point owned by the simulation thread.
 #[derive(Debug)]
 pub struct BoundedWorkQueue<T> {
     capacity: usize,
+    byte_budget: usize,
+    bytes: usize,
     next_sequence: u64,
     items: VecDeque<PreparedWork<T>>,
 }
 
 impl<T> BoundedWorkQueue<T> {
+    /// Creates an empty queue. `capacity == 0` is a valid, permanently full
+    /// queue; callers that require progress should assert a non-zero budget.
     pub fn with_capacity(capacity: usize) -> Self {
+        Self::with_limits(capacity, usize::MAX)
+    }
+
+    pub fn with_limits(capacity: usize, byte_budget: usize) -> Self {
         Self {
             capacity,
+            byte_budget,
+            bytes: 0,
             next_sequence: 0,
             items: VecDeque::with_capacity(capacity),
         }
@@ -638,6 +865,14 @@ impl<T> BoundedWorkQueue<T> {
 
     pub fn capacity(&self) -> usize {
         self.capacity
+    }
+
+    pub fn byte_budget(&self) -> usize {
+        self.byte_budget
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.bytes
     }
 
     pub fn len(&self) -> usize {
@@ -648,22 +883,45 @@ impl<T> BoundedWorkQueue<T> {
         self.items.is_empty()
     }
 
-    /// Assigns the next monotonically increasing sequence number.
-    pub fn push(&mut self, generation: u32, payload: T) -> Result<u64, QueueError> {
+    /// Assigns the next monotonically increasing sequence number. `size` is
+    /// supplied by the caller because `T` may own heap buffers; the caller is
+    /// the byte-budget authority for its payload type.
+    pub fn push(&mut self, epoch: WorkEpoch, size: usize, payload: T) -> Result<u64, QueueError> {
+        if size > self.byte_budget.saturating_sub(self.bytes) {
+            return Err(QueueError::ByteBudget);
+        }
         if self.items.len() >= self.capacity {
             return Err(QueueError::Full);
         }
         let sequence = self.next_sequence;
         self.next_sequence = self.next_sequence.wrapping_add(1);
         self.items
-            .push_back(PreparedWork::new(generation, sequence, payload));
+            .push_back(PreparedWork::new(epoch, sequence, size, payload));
+        self.bytes = self.bytes.saturating_add(size);
         Ok(sequence)
     }
 
     /// Drains everything currently queued, oldest first. Callers must apply
-    /// the batch on the owner thread and skip entries from an old generation.
+    /// the batch on the owner thread and skip entries whose epoch is stale.
     pub fn drain_in_order(&mut self) -> impl Iterator<Item = PreparedWork<T>> + '_ {
+        self.bytes = 0;
         self.items.drain(..)
+    }
+
+    /// Removes entries whose epoch no longer matches, preserving FIFO order
+    /// of the survivors and returning the number of rejected results.
+    pub fn retain_valid(&mut self, current: WorkEpoch) -> usize {
+        let before = self.items.len();
+        self.items.retain(|work| work.epoch.matches(current));
+        let rejected = before - self.items.len();
+        self.bytes = self.items.iter().map(PreparedWork::size).sum();
+        rejected
+    }
+
+    /// Drops pending work, e.g. during shutdown or a failed world rebuild.
+    pub fn clear(&mut self) {
+        self.items.clear();
+        self.bytes = 0;
     }
 }
 
@@ -808,17 +1066,138 @@ mod tests {
     }
 
     #[test]
+    fn stable_resource_ids_match_declarations() {
+        let mut seen = std::collections::HashSet::new();
+        for group in ResourceGroup::ALL {
+            let id = group.id();
+            assert!(id > 0, "zero is reserved as invalid");
+            assert!(seen.insert(id), "duplicate id for {group:?}");
+            assert_eq!(
+                RESOURCE_DECLARATIONS
+                    .iter()
+                    .find(|declaration| declaration.group == group)
+                    .map(|_| id),
+                Some(id)
+            );
+        }
+    }
+
+    #[test]
     fn work_queue_is_bounded_and_applies_in_sequence() {
+        let epoch = WorkEpoch {
+            world_id: 7,
+            generation: 3,
+            ..Default::default()
+        };
         let mut queue = BoundedWorkQueue::with_capacity(2);
-        assert_eq!(queue.push(3, "a"), Ok(0));
-        assert_eq!(queue.push(3, "b"), Ok(1));
-        assert_eq!(queue.push(3, "c"), Err(QueueError::Full));
+        assert_eq!(queue.push(epoch, 1, "a"), Ok(0));
+        assert_eq!(queue.push(epoch, 1, "b"), Ok(1));
+        assert_eq!(queue.push(epoch, 1, "c"), Err(QueueError::Full));
         let batch: Vec<_> = queue.drain_in_order().collect();
         assert_eq!(batch.len(), 2);
-        assert_eq!(batch[0].sequence, 0);
-        assert_eq!(batch[1].sequence, 1);
-        assert!(batch.iter().all(|work| work.generation == 3));
+        assert_eq!(batch[0].sequence(), 0);
+        assert_eq!(batch[1].sequence(), 1);
+        assert!(batch.iter().all(|work| work.epoch() == epoch));
         assert!(queue.is_empty());
-        assert_eq!(queue.push(4, "d"), Ok(2));
+        assert_eq!(queue.bytes(), 0);
+        assert_eq!(queue.push(epoch, 1, "d"), Ok(2));
+    }
+
+    #[test]
+    fn work_queue_enforces_byte_budget_and_refills_after_clear() {
+        let mut queue = BoundedWorkQueue::with_limits(4, 8);
+        assert_eq!(queue.push(WorkEpoch::default(), 5, vec![0; 5]), Ok(0));
+        assert_eq!(
+            queue.push(WorkEpoch::default(), 5, vec![0; 5]),
+            Err(QueueError::ByteBudget)
+        );
+        assert_eq!(queue.bytes(), 5);
+        assert_eq!(queue.push(WorkEpoch::default(), 3, vec![0; 3]), Ok(1));
+        assert_eq!(queue.bytes(), 8);
+        queue.clear();
+        assert!(queue.is_empty());
+        assert_eq!(queue.bytes(), 0);
+        assert_eq!(queue.push(WorkEpoch::default(), 8, vec![0; 8]), Ok(2));
+    }
+
+    #[test]
+    fn work_queue_zero_capacity_rejects_everything() {
+        let mut queue = BoundedWorkQueue::with_capacity(0);
+        assert_eq!(
+            queue.push(WorkEpoch::default(), 0, 1),
+            Err(QueueError::Full)
+        );
+    }
+
+    #[test]
+    fn stale_work_is_rejected_on_every_epoch_component() {
+        let current = WorkEpoch {
+            world_id: 1,
+            generation: 2,
+            plan_revision: 3,
+            player_epoch: 4,
+            object_epoch: 5,
+            input_epoch: 6,
+        };
+        let fields = [
+            WorkEpoch {
+                world_id: 2,
+                ..current
+            },
+            WorkEpoch {
+                generation: 3,
+                ..current
+            },
+            WorkEpoch {
+                plan_revision: 4,
+                ..current
+            },
+            WorkEpoch {
+                player_epoch: 5,
+                ..current
+            },
+            WorkEpoch {
+                object_epoch: 6,
+                ..current
+            },
+            WorkEpoch {
+                input_epoch: 7,
+                ..current
+            },
+        ];
+        for stale in fields {
+            assert!(!stale.matches(current));
+            let mut queue = BoundedWorkQueue::with_capacity(2);
+            queue.push(stale, 0, 1).unwrap();
+            queue.push(current, 0, 2).unwrap();
+            assert_eq!(queue.retain_valid(current), 1);
+            let batch: Vec<_> = queue.drain_in_order().collect();
+            assert_eq!(batch.len(), 1);
+            assert_eq!(batch[0].payload(), &2);
+        }
+    }
+
+    #[test]
+    fn repeated_apply_is_prevented_by_drain() {
+        let mut queue = BoundedWorkQueue::with_capacity(1);
+        queue.push(WorkEpoch::default(), 0, 42).unwrap();
+        let first: Vec<_> = queue.drain_in_order().collect();
+        let second: Vec<_> = queue.drain_in_order().collect();
+        assert_eq!(first.len(), 1);
+        assert!(second.is_empty());
+    }
+
+    #[test]
+    fn incarnation_changes_on_touch_and_retirement() {
+        let mut identities = PlayerIdentityResources::default();
+        let first = identities.touch(1);
+        assert_eq!(identities.incarnation(1), Some(first));
+        assert_eq!(identities.touch(1), first + 1);
+        identities
+            .player_identities
+            .insert(1, (Some("u".into()), "ip".into()));
+        identities.forget(1, Some(77));
+        assert_eq!(identities.incarnation(1), None);
+        assert_eq!(identities.retired_incarnation(77), Some(first + 1));
     }
 }

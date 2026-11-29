@@ -1025,3 +1025,11 @@ still need their own announcement overrides.
 Regenerate both `data/world/identities.json` (`extract.py ... identities`) and
 `data/world/items.json` (`extract.py ... items`) for the new settings/recipes. Generated game
 data stays local. See [STATUS.md](STATUS.md), section 5, for the remaining checklist.
+
+## Round 2 resource architecture
+
+Not yet: the resource split is **NOT_READY_FOR_INTEGRATION**. It moves 35 `Session` fields into
+typed owners, fixes lifecycle recording and adds prepared-work epochs, but most gameplay
+operations still require `&mut Session` plus `World`/`MirrorServer`/`Players`. No competing worker
+pool is connected to the production path. The full audit, ownership map and integration order are
+in [docs/round-2/01-resources-audit.md](docs/round-2/01-resources-audit.md).
