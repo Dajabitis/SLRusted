@@ -26,6 +26,9 @@ pub(crate) struct ThreadCollector {
 #[cfg(feature = "profiling")]
 static REGISTRY: Mutex<Vec<Arc<ThreadCollector>>> = Mutex::new(Vec::new());
 
+#[cfg(all(test, feature = "profiling"))]
+pub(crate) static TEST_COLLECTION_LOCK: Mutex<()> = Mutex::new(());
+
 #[cfg(feature = "profiling")]
 thread_local! {
     static LOCAL: Arc<ThreadCollector> = {
@@ -77,10 +80,13 @@ mod tests {
 
     #[test]
     fn completed_thread_records_remain_available_after_join() {
+        let _test_guard = TEST_COLLECTION_LOCK.lock().unwrap();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let (finish_tx, finish_rx) = std::sync::mpsc::channel();
         let thread = std::thread::spawn(move || {
             let collector = local_collector();
+            ready_tx.send(Arc::downgrade(&collector)).unwrap();
+            finish_rx.recv().unwrap();
             collector.records.lock().unwrap().push(SpanRecord {
                 name: "completed-thread".into(),
                 category: "test".into(),
@@ -92,8 +98,6 @@ mod tests {
                 deadline_ns: None,
                 deadline_missed: false,
             });
-            ready_tx.send(Arc::downgrade(&collector)).unwrap();
-            finish_rx.recv().unwrap();
         });
         let collector = ready_rx.recv().unwrap();
         // Keep another test from draining the global registry during this assertion.

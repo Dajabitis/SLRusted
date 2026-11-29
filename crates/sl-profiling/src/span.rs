@@ -167,6 +167,7 @@ mod tests {
 
     #[test]
     fn nested_spans_record_inclusive_and_exclusive_cpu() {
+        let _test_guard = collector::TEST_COLLECTION_LOCK.lock().unwrap();
         let outer = Scope::new("outer", "test");
         let inner = Scope::new("inner", "test");
         {
@@ -193,6 +194,7 @@ mod tests {
 
     #[test]
     fn sleeping_span_reports_wait_separately_from_cpu() {
+        let _test_guard = collector::TEST_COLLECTION_LOCK.lock().unwrap();
         {
             let _span = begin(Scope::new("sleeping", "test"));
             sleep(Duration::from_millis(2));
@@ -206,6 +208,7 @@ mod tests {
 
     #[test]
     fn deadline_miss_is_recorded_only_when_exceeded() {
+        let _test_guard = collector::TEST_COLLECTION_LOCK.lock().unwrap();
         {
             let _fast = begin(Scope::new("no_deadline_miss", "test").with_deadline(u64::MAX));
             let _slow = begin(Scope::new("deadline_miss", "test").with_deadline(1));

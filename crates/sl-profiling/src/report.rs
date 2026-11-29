@@ -384,6 +384,7 @@ mod tests {
     #[cfg(feature = "profiling")]
     #[test]
     fn report_guard_writes_on_drop() {
+        let _test_guard = crate::collector::TEST_COLLECTION_LOCK.lock().unwrap();
         let root = std::env::temp_dir().join(format!("sl-profiling-guard-{}", std::process::id()));
         {
             let _guard = ReportGuard::new(Some(root.clone()), "guard_test");
