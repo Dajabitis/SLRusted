@@ -99,18 +99,18 @@ fn requested_physics_mode(
     Ok(Some(mode))
 }
 
-/// FNV-1a over the final body state. Identical hashes mean identical bit patterns, so this is a
-/// stricter check than a positional tolerance when comparing sequential and parallel steps.
-fn state_fingerprint(sim: &Dynamics, ids: &[u32]) -> u64 {
+/// FNV-1a over the final state of the listed dynamic bodies and of any extra kinematic bodies.
+/// Identical hashes mean identical bit patterns for these bodies, a stricter check than a
+/// positional tolerance when comparing sequential and parallel steps. It is a smoke signal, not
+/// proof of equivalence: unlisted bodies, the static hierarchy and intermediate steps are not
+/// covered, and a hash collision is possible.
+fn state_fingerprint(sim: &Dynamics, ids: &[u32], extra: &[(u32, Motion)]) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     let mut eat = |bits: u32| {
         hash ^= u64::from(bits);
         hash = hash.wrapping_mul(0x100_0000_01b3);
     };
-    for &id in ids {
-        let Some(motion) = sim.motion(id) else {
-            continue;
-        };
+    let mut fold = |id: u32, motion: &Motion| {
         eat(id);
         for value in motion
             .position
@@ -122,6 +122,14 @@ fn state_fingerprint(sim: &Dynamics, ids: &[u32]) -> u64 {
             eat(value.to_bits());
         }
         eat(u32::from(motion.sleeping));
+    };
+    for &id in ids {
+        if let Some(motion) = sim.motion(id) {
+            fold(id, &motion);
+        }
+    }
+    for &(id, motion) in extra {
+        fold(id, &motion);
     }
     hash
 }
@@ -531,7 +539,7 @@ impl Scenario<'_> {
             );
         }
         if let Some(sim) = sim.as_ref() {
-            println!("state hash {:016x}", state_fingerprint(sim, &ids));
+            println!("state hash {:016x}", state_fingerprint(sim, &ids, &[]));
         }
         report_process(before, &steps);
         if let Some(sim) = sim {
@@ -593,9 +601,14 @@ fn measure_chamber(
         (traveled - 5.0).abs() < 0.2,
         "lift carried the pickup {traveled} m"
     );
+    // The old label said "chamber" but hashed BODY (the pickup). Include the chamber's own
+    // kinematic motion as well, so the value can detect a dropped or late piston step.
+    let chamber = sim
+        .chamber_motion(CHAMBER)
+        .expect("the elevator chamber is a kinematic body");
     println!(
-        "chamber state hash {:016x}",
-        state_fingerprint(sim, &[BODY])
+        "chamber+item state hash {:016x}",
+        state_fingerprint(sim, &[BODY], &[(CHAMBER, chamber)])
     );
     timings(
         "door toggles and moving elevator carrying a pickup",
