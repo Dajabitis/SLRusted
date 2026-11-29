@@ -331,10 +331,9 @@ fn broadcast_tick(server: &mut MirrorServer, world: &mut World, packed_path: boo
 }
 
 fn run_broadcast(packed_path: bool) -> Vec<Transmit> {
-    // `mtu: 12` keeps the unreliable size math valid while capping the reliable channel at
-    // ~393 KB, below the deliberately oversized 500 KB SyncVar.
+    // The minimum supported MTU caps the reliable channel below the 700 KB SyncVar.
     let mut server = MirrorServer::new(ServerConfig {
-        mtu: 12,
+        mtu: sl_net::server::MIN_SERVER_MTU,
         ..ServerConfig::default()
     });
     let mut world = World::new();
@@ -346,7 +345,7 @@ fn run_broadcast(packed_path: bool) -> Vec<Transmit> {
     );
     let oversized = world.spawn(
         &mut server,
-        NetObject::new(0, 7, vec![large_component(0xAB, 500_000)]),
+        NetObject::new(0, 7, vec![large_component(0xAB, 700_000)]),
         None,
         0.0,
     );
@@ -362,7 +361,7 @@ fn run_broadcast(packed_path: bool) -> Vec<Transmit> {
     world.get_mut(oversized).unwrap().components[0]
         .state_mut()
         .sync_vars
-        .set(0, vec![0xAC; 500_000]);
+        .set(0, vec![0xAC; 700_000]);
     broadcast_tick(&mut server, &mut world, packed_path, 1.0);
     let mut out: Vec<Transmit> = std::iter::from_fn(|| server.poll_transmit()).collect();
 
@@ -381,7 +380,7 @@ fn run_broadcast(packed_path: bool) -> Vec<Transmit> {
     world.get_mut(oversized).unwrap().components[0]
         .state_mut()
         .sync_vars
-        .set(0, vec![0xAD; 500_000]);
+        .set(0, vec![0xAD; 700_000]);
     broadcast_tick(&mut server, &mut world, packed_path, 2.0);
     out.extend(std::iter::from_fn(|| server.poll_transmit()));
     out

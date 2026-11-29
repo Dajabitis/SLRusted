@@ -30,6 +30,12 @@ pub const UNRELIABLE: u8 = 1;
 /// `NetworkTime.PingInterval`, seconds.
 pub const PING_INTERVAL: f64 = 2.0;
 
+/// Smallest MTU that can carry a timestamped, length-prefixed Mirror message on every channel.
+pub const MIN_SERVER_MTU: usize = litenet::packet::CHANNELED_HEADER_SIZE
+    + mirror_proto::batch::TIMESTAMP_SIZE
+    + 1 // minimum variable-length size prefix
+    + std::mem::size_of::<u16>(); // Mirror message ID
+
 #[derive(Clone, Debug)]
 pub struct ServerConfig {
     /// `server_tickrate` (Mirror's `sendRate`).
@@ -52,7 +58,7 @@ impl Default for ServerConfig {
         Self {
             send_rate: 60,
             scene_name: "Facility".into(),
-            mtu: 1024,
+            mtu: litenet::packet::MTU,
             max_connections: usize::MAX,
             inactive_timeout: None,
             message_rate_limit: 4096,
@@ -61,14 +67,25 @@ impl Default for ServerConfig {
 }
 
 impl ServerConfig {
+    /// Validate the Mirror threshold against the fixed LiteNetLib transport MTU.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !(MIN_SERVER_MTU..=litenet::packet::MTU).contains(&self.mtu) {
+            return Err("Mirror MTU must fit a message and not exceed the transport MTU");
+        }
+        Ok(())
+    }
+
     /// `LiteNetLib4MirrorCore.GetMaxPacketSize`, which is also the batch threshold.
     pub fn max_packet_size(&self, channel: u8) -> usize {
-        match CHANNELS[channel as usize] {
-            DeliveryMethod::ReliableUnordered | DeliveryMethod::ReliableOrdered => {
-                65535 * (self.mtu - 6)
+        match CHANNELS.get(channel as usize) {
+            Some(DeliveryMethod::ReliableUnordered | DeliveryMethod::ReliableOrdered) => {
+                65535usize.saturating_mul(self.mtu.saturating_sub(6))
             }
-            DeliveryMethod::Sequenced | DeliveryMethod::ReliableSequenced => self.mtu - 4,
-            DeliveryMethod::Unreliable => self.mtu - 1,
+            Some(DeliveryMethod::Sequenced | DeliveryMethod::ReliableSequenced) => {
+                self.mtu.saturating_sub(4)
+            }
+            Some(DeliveryMethod::Unreliable) => self.mtu.saturating_sub(1),
+            None => 0,
         }
     }
 
@@ -152,7 +169,13 @@ pub struct MirrorServer {
 
 impl MirrorServer {
     pub fn new(config: ServerConfig) -> Self {
-        Self {
+        Self::try_new(config).expect("invalid Mirror server configuration")
+    }
+
+    /// Reject invalid thresholds before creating any connection or batcher.
+    pub fn try_new(config: ServerConfig) -> Result<Self, &'static str> {
+        config.validate()?;
+        Ok(Self {
             config,
             scene_loading: false,
             connections: BTreeMap::new(),
@@ -163,7 +186,7 @@ impl MirrorServer {
             disconnects: VecDeque::new(),
             metrics: None,
             plugin_events: EventBus::default(),
-        }
+        })
     }
 
     /// Attaches the metric registry (message/batch counters).
@@ -483,7 +506,10 @@ impl MirrorServer {
         channel: u8,
         now: f64,
     ) -> bool {
-        if packed.len() > self.config.max_message_size(channel) {
+        if CHANNELS.get(channel as usize).is_none()
+            || packed.len() < std::mem::size_of::<u16>()
+            || packed.len() > self.config.max_message_size(channel)
+        {
             return false;
         }
         let threshold = self.config.max_packet_size(channel);
@@ -824,6 +850,50 @@ mod tests {
             ..ServerConfig::default()
         };
         assert_eq!(config.max_message_size(UNRELIABLE), 1);
+    }
+
+    #[test]
+    fn invalid_mtu_and_channel_do_not_overflow_size_calculation() {
+        let config = ServerConfig {
+            mtu: 0,
+            ..ServerConfig::default()
+        };
+        assert_eq!(config.max_packet_size(RELIABLE), 0);
+        assert_eq!(config.max_message_size(UNRELIABLE), 0);
+        assert_eq!(config.max_packet_size(u8::MAX), 0);
+        let huge = ServerConfig {
+            mtu: usize::MAX,
+            ..ServerConfig::default()
+        };
+        assert!(huge.max_packet_size(RELIABLE) > 0);
+    }
+
+    #[test]
+    fn server_rejects_mtu_outside_transport_and_batch_limits() {
+        for mtu in [0, MIN_SERVER_MTU - 1, litenet::packet::MTU + 1, usize::MAX] {
+            assert!(
+                MirrorServer::try_new(ServerConfig {
+                    mtu,
+                    ..ServerConfig::default()
+                })
+                .is_err()
+            );
+        }
+        for mtu in [MIN_SERVER_MTU, litenet::packet::MTU] {
+            let config = ServerConfig {
+                mtu,
+                ..ServerConfig::default()
+            };
+            assert!(
+                CHANNELS
+                    .iter()
+                    .enumerate()
+                    .all(|(channel, _)| config.max_message_size(channel as u8)
+                        >= std::mem::size_of::<u16>())
+            );
+            let mut server = MirrorServer::try_new(config).unwrap();
+            assert!(!server.send_packed(1, &[0, 0], u8::MAX, 0.0));
+        }
     }
 
     #[test]
