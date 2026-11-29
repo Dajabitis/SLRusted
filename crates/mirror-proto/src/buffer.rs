@@ -36,8 +36,21 @@ impl NetworkWriter {
         self.buffer
     }
 
+    /// Wraps an existing buffer so a cached message can be rebuilt without copying its bytes.
+    pub fn from_buffer(buffer: Vec<u8>) -> Self {
+        Self { buffer }
+    }
+
     pub fn clear(&mut self) {
         self.buffer.clear();
+    }
+
+    /// Replaces a byte already written at `index`. Used for Mirror's one-byte component length,
+    /// whose value is known only after the body has been written into the same buffer.
+    pub fn patch_u8(&mut self, index: usize, v: u8) {
+        if let Some(byte) = self.buffer.get_mut(index) {
+            *byte = v;
+        }
     }
 
     pub fn write_bytes(&mut self, bytes: &[u8]) -> &mut Self {

@@ -287,11 +287,14 @@ impl Component for ComponentState {
 }
 
 /// `NetworkBehaviour.Serialize`: a placeholder byte, the body, then the byte becomes the body
-/// length's low 8 bits (the receiver's safety check).
+/// length's low 8 bits (the receiver's safety check). The body is written straight into `w`, so
+/// neither the body nor its writer has to be allocated for every component.
 pub fn serialize_component(c: &dyn Component, w: &mut NetworkWriter, initial: bool) {
-    let mut body = NetworkWriter::new();
-    c.on_serialize(&mut body, initial);
-    w.write_u8(body.len() as u8).write_bytes(body.as_bytes());
+    let start = w.len();
+    w.write_u8(0);
+    c.on_serialize(w, initial);
+    let body_len = w.len() - start - 1;
+    w.patch_u8(start, body_len as u8);
 }
 
 /// `(uint)(1 << i)` as C# computes it (the shift count is masked to 5 bits).
@@ -299,9 +302,27 @@ fn component_bit(i: usize) -> u64 {
     (1u32 << (i & 31)) as u64
 }
 
-/// `NetworkIdentity.SerializeServer`: the payloads for the owner and for other observers.
-/// Either is empty when nothing is dirty for it.
-pub fn serialize_server(
+/// Reusable writers for [`serialize_server_with`]. A replication loop keeps one of these instead
+/// of allocating three `NetworkWriter`s per object (and one per component before the in-place
+/// form of [`serialize_component`]).
+#[derive(Default)]
+pub struct SerializationScratch {
+    owner: NetworkWriter,
+    observers: NetworkWriter,
+    component: NetworkWriter,
+}
+
+impl SerializationScratch {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+/// `NetworkIdentity.SerializeServer` with caller-owned scratch buffers. Writer capacities survive
+/// between calls; only the returned payloads are owned, once per object instead of once per
+/// component or observer.
+pub fn serialize_server_with(
+    scratch: &mut SerializationScratch,
     components: &mut [&mut dyn Component],
     initial: bool,
     now: f64,
@@ -317,12 +338,14 @@ pub fn serialize_server(
             observers_mask |= component_bit(i);
         }
     }
-    let (mut owner, mut observers) = (NetworkWriter::new(), NetworkWriter::new());
+    scratch.owner.clear();
+    scratch.observers.clear();
+    scratch.component.clear();
     if owner_mask != 0 {
-        owner.write_var_u64(owner_mask);
+        scratch.owner.write_var_u64(owner_mask);
     }
     if observers_mask != 0 {
-        observers.write_var_u64(observers_mask);
+        scratch.observers.write_var_u64(observers_mask);
     }
     if owner_mask | observers_mask != 0 {
         for (i, c) in components.iter_mut().enumerate() {
@@ -333,20 +356,34 @@ pub fn serialize_server(
             if !to_owner && !to_observers {
                 continue;
             }
-            let mut bytes = NetworkWriter::new();
-            serialize_component(&**c, &mut bytes, initial);
+            scratch.component.clear();
+            serialize_component(&**c, &mut scratch.component, initial);
             if to_owner {
-                owner.write_bytes(bytes.as_bytes());
+                scratch.owner.write_bytes(scratch.component.as_bytes());
             }
             if to_observers {
-                observers.write_bytes(bytes.as_bytes());
+                scratch.observers.write_bytes(scratch.component.as_bytes());
             }
             if !initial {
                 c.state_mut().clear_dirty(now);
             }
         }
     }
-    (owner.into_bytes(), observers.into_bytes())
+    (
+        scratch.owner.as_bytes().to_vec(),
+        scratch.observers.as_bytes().to_vec(),
+    )
+}
+
+/// `NetworkIdentity.SerializeServer`: the payloads for the owner and for other observers.
+/// Either is empty when nothing is dirty for it.
+pub fn serialize_server(
+    components: &mut [&mut dyn Component],
+    initial: bool,
+    now: f64,
+) -> (Vec<u8>, Vec<u8>) {
+    let mut scratch = SerializationScratch::new();
+    serialize_server_with(&mut scratch, components, initial, now)
 }
 
 #[cfg(test)]
@@ -393,5 +430,42 @@ mod tests {
         assert_eq!(owner[0], 0b10);
         assert!(observers.is_empty());
         assert!(!b.is_dirty(1.0));
+    }
+
+    #[test]
+    fn in_place_component_serialization_preserves_the_prefix() {
+        let c = toy();
+        let mut prefixed = NetworkWriter::new();
+        prefixed.write_u8(0xAA);
+        serialize_component(&c, &mut prefixed, true);
+        let mut plain = NetworkWriter::new();
+        serialize_component(&c, &mut plain, true);
+        assert_eq!(prefixed.as_bytes()[0], 0xAA);
+        assert_eq!(&prefixed.as_bytes()[1..], plain.as_bytes());
+    }
+
+    #[test]
+    fn scratch_serialization_is_byte_identical_and_reusable() {
+        fn dirty_components() -> (ComponentState, ComponentState) {
+            let mut a = toy();
+            let mut b = toy();
+            b.sync_mode = SyncMode::Owner;
+            a.sync_vars.set(0, vec![0xA1]);
+            b.sync_vars.set(0, vec![0xB1]);
+            (a, b)
+        }
+
+        let (mut a, mut b) = dirty_components();
+        let expected = serialize_server(&mut [&mut a, &mut b], false, 1.0);
+        let mut scratch = SerializationScratch::new();
+        for now in [1.0, 2.0, 3.0] {
+            let (mut a, mut b) = dirty_components();
+            let actual = serialize_server_with(&mut scratch, &mut [&mut a, &mut b], false, now);
+            assert_eq!(
+                actual, expected,
+                "reused writers must not leak earlier state"
+            );
+        }
+        assert!(!scratch.owner.is_empty() || !scratch.observers.is_empty());
     }
 }
