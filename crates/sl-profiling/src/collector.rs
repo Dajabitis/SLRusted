@@ -8,9 +8,11 @@
 //! early never reopens capacity.
 
 #[cfg(feature = "profiling")]
+use std::collections::HashMap;
+#[cfg(feature = "profiling")]
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 #[cfg(feature = "profiling")]
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 /// Default cap on spans retained by one collection session.
 pub const DEFAULT_SAMPLE_LIMIT: usize = 100_000;
@@ -62,12 +64,19 @@ pub(crate) struct ThreadCollector {
 }
 
 #[cfg(feature = "profiling")]
-static REGISTRY: Mutex<Vec<Arc<ThreadCollector>>> = Mutex::new(Vec::new());
+static REGISTRY: LazyLock<Mutex<HashMap<usize, Arc<ThreadCollector>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+// Protected by REGISTRY. Unlike the per-session reservation counter, this counts
+// records not yet drained across all sessions.
+#[cfg(feature = "profiling")]
+static OUTSTANDING_SAMPLES: AtomicUsize = AtomicUsize::new(0);
 
 #[cfg(feature = "profiling")]
 static COLLECTION_ENABLED: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "profiling")]
 static COLLECTION_DEPTH: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "profiling")]
+static COLLECTION_LIFECYCLE: Mutex<()> = Mutex::new(());
 #[cfg(feature = "profiling")]
 static SAMPLE_LIMIT: AtomicUsize = AtomicUsize::new(DEFAULT_SAMPLE_LIMIT);
 #[cfg(feature = "profiling")]
@@ -83,14 +92,10 @@ pub(crate) static TEST_COLLECTION_LOCK: Mutex<()> = Mutex::new(());
 #[cfg(feature = "profiling")]
 thread_local! {
     static LOCAL: Arc<ThreadCollector> = {
-        let collector = Arc::new(ThreadCollector {
+        Arc::new(ThreadCollector {
             thread: format!("{:?}", std::thread::current().id()),
             records: Mutex::new(Vec::new()),
-        });
-        if let Ok(mut registry) = REGISTRY.lock() {
-            registry.push(Arc::clone(&collector));
-        }
-        collector
+        })
     };
 }
 
@@ -108,8 +113,13 @@ pub struct CollectionGuard {
 impl Drop for CollectionGuard {
     fn drop(&mut self) {
         #[cfg(feature = "profiling")]
-        if self.active && COLLECTION_DEPTH.fetch_sub(1, Ordering::AcqRel) == 1 {
-            COLLECTION_ENABLED.store(false, Ordering::Release);
+        if self.active {
+            let _lock = COLLECTION_LIFECYCLE
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if COLLECTION_DEPTH.fetch_sub(1, Ordering::AcqRel) == 1 {
+                COLLECTION_ENABLED.store(false, Ordering::Release);
+            }
         }
         #[cfg(not(feature = "profiling"))]
         let _ = self;
@@ -123,6 +133,9 @@ impl Drop for CollectionGuard {
 pub fn start_collection(max_samples: usize) -> CollectionGuard {
     #[cfg(feature = "profiling")]
     {
+        let _lock = COLLECTION_LIFECYCLE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let limit = max_samples.min(MAX_SAMPLE_LIMIT);
         let depth = COLLECTION_DEPTH.fetch_add(1, Ordering::AcqRel) + 1;
         if depth == 1 {
@@ -208,7 +221,7 @@ pub(crate) fn local_collector() -> Arc<ThreadCollector> {
 }
 
 #[cfg(feature = "profiling")]
-pub(crate) fn push_record(collector: &ThreadCollector, record: SpanRecord) {
+pub(crate) fn push_record(collector: &Arc<ThreadCollector>, record: SpanRecord) {
     if !collection_enabled() {
         note_dropped_sample();
         return;
@@ -223,11 +236,21 @@ pub(crate) fn push_record(collector: &ThreadCollector, record: SpanRecord) {
         note_dropped_sample();
         return;
     }
+    let mut registry = REGISTRY
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if OUTSTANDING_SAMPLES.load(Ordering::Relaxed) >= MAX_SAMPLE_LIMIT {
+        note_dropped_sample();
+        return;
+    }
+    let key = Arc::as_ptr(collector) as usize;
+    registry.entry(key).or_insert_with(|| Arc::clone(collector));
     let mut records = collector
         .records
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     records.push(record);
+    OUTSTANDING_SAMPLES.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Drains all completed spans from all threads that recorded anything.
@@ -251,14 +274,17 @@ pub fn collect_records() -> RecordBatch {
         let mut registry = REGISTRY
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for collector in registry.iter() {
+        for collector in registry.values() {
             let mut records = collector
                 .records
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             result.records.append(&mut records);
         }
-        registry.retain(|collector| Arc::strong_count(collector) > 1);
+        // Only collectors with undrained records are registered. Live threads keep their
+        // TLS collector and register it again when they produce another retained record.
+        registry.clear();
+        OUTSTANDING_SAMPLES.store(0, Ordering::Relaxed);
         result
     }
 }
@@ -266,6 +292,24 @@ pub fn collect_records() -> RecordBatch {
 #[cfg(all(test, feature = "profiling"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exited_threads_after_sample_limit_do_not_accumulate_registry_entries() {
+        let _test_guard = TEST_COLLECTION_LOCK.lock().unwrap();
+        let _ = collect_records();
+        let _session = start_collection(4);
+        for _ in 0..128 {
+            std::thread::spawn(|| {
+                let _span = crate::begin(crate::Scope::new("thread-churn", "test"));
+            })
+            .join()
+            .unwrap();
+        }
+        assert!(REGISTRY.lock().unwrap().len() <= 4);
+        let batch = collect_records();
+        assert_eq!(batch.records.len(), 4);
+        assert_eq!(batch.dropped_samples, 124);
+    }
 
     #[test]
     fn completed_thread_records_remain_available_after_join() {
@@ -294,21 +338,18 @@ mod tests {
             );
         });
         let collector = ready_rx.recv().unwrap();
-        {
-            // Keep another test from draining the global registry during this assertion.
-            let _registry = REGISTRY.lock().unwrap();
-            finish_tx.send(()).unwrap();
-            thread.join().unwrap();
-            let collector = collector.upgrade().expect("records survive thread exit");
-            assert!(
-                collector
-                    .records
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .any(|r| r.name == "completed-thread")
-            );
-        }
+        finish_tx.send(()).unwrap();
+        thread.join().unwrap();
+        let collector = collector.upgrade().expect("records survive thread exit");
+        assert!(
+            collector
+                .records
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|r| r.name == "completed-thread")
+        );
+        drop(collector);
         // This test owns the record it created; leave no sample for the next one.
         let _ = collect_records();
     }
@@ -381,6 +422,29 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_collection_guards_stay_enabled_until_every_owner_stops() {
+        let _test_guard = TEST_COLLECTION_LOCK.lock().unwrap();
+        for _ in 0..100 {
+            let outer = start_collection(8);
+            let (started_tx, started_rx) = std::sync::mpsc::channel();
+            let (finish_tx, finish_rx) = std::sync::mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                let guard = start_collection(4);
+                started_tx.send(()).unwrap();
+                finish_rx.recv().unwrap();
+                assert!(collection_enabled());
+                drop(guard);
+            });
+            started_rx.recv().unwrap();
+            drop(outer);
+            assert!(collection_enabled());
+            finish_tx.send(()).unwrap();
+            worker.join().unwrap();
+            assert!(!collection_enabled());
+        }
+    }
+
+    #[test]
     fn finished_threads_are_pruned_after_drain() {
         let _test_guard = TEST_COLLECTION_LOCK.lock().unwrap();
         let _session = start_collection(16);
@@ -391,7 +455,7 @@ mod tests {
         });
         let weak = rx.recv().unwrap();
         thread.join().unwrap();
-        assert!(weak.strong_count() > 0);
+        assert_eq!(weak.strong_count(), 0);
         let batch = collect_records();
         assert!(batch.records.is_empty());
         assert_eq!(weak.strong_count(), 0);

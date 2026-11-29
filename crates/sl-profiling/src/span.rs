@@ -85,6 +85,11 @@ pub mod scopes {
 }
 
 #[cfg(feature = "profiling")]
+const MAX_NESTED_SPANS: usize = 1024;
+#[cfg(feature = "profiling")]
+const MAX_SCOPE_NAME_BYTES: usize = 256;
+
+#[cfg(feature = "profiling")]
 struct Frame {
     id: u64,
     scope: Scope,
@@ -125,6 +130,14 @@ pub fn begin(scope: Scope) -> SpanGuard {
             _thread_bound: std::marker::PhantomData,
         };
     }
+    if scope.name.len() > MAX_SCOPE_NAME_BYTES || scope.category.len() > MAX_SCOPE_NAME_BYTES {
+        collector::note_dropped_sample();
+        return SpanGuard {
+            collector: None,
+            span_id: 0,
+            _thread_bound: std::marker::PhantomData,
+        };
+    }
     let frame = Frame {
         id: collector::next_span_id(),
         scope,
@@ -139,6 +152,9 @@ pub fn begin(scope: Scope) -> SpanGuard {
         let Ok(mut stack) = stack.try_borrow_mut() else {
             return false;
         };
+        if stack.len() >= MAX_NESTED_SPANS {
+            return false;
+        }
         if let Some(parent) = stack.last_mut() {
             parent.open_children = parent.open_children.saturating_add(1);
         }
@@ -167,7 +183,11 @@ pub fn begin(_scope: Scope) -> SpanGuard {
 }
 
 #[cfg(feature = "profiling")]
-fn finish_from(stack: &mut Vec<Frame>, collector: &collector::ThreadCollector, id: u64) -> bool {
+fn finish_from(
+    stack: &mut Vec<Frame>,
+    collector: &Arc<collector::ThreadCollector>,
+    id: u64,
+) -> bool {
     let Some(index) = stack.iter().position(|frame| frame.id == id) else {
         return false;
     };
@@ -254,6 +274,36 @@ mod tests {
     use super::*;
     use std::thread::sleep;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn excessive_nesting_is_counted_and_stack_recovers() {
+        let _test_guard = collector::TEST_COLLECTION_LOCK.lock().unwrap();
+        let _ = collector::collect_records();
+        let _session = collector::start_collection(2048);
+        let guards: Vec<_> = (0..1100).map(|_| begin(scopes::FRAME)).collect();
+        assert!(collector::dropped_samples() > 0);
+        drop(guards);
+        let _ = collector::collect_records();
+        assert!(STACK.with(|stack| stack.borrow().is_empty()));
+    }
+
+    #[test]
+    fn oversized_scope_names_are_rejected_and_counted() {
+        let _test_guard = collector::TEST_COLLECTION_LOCK.lock().unwrap();
+        let _ = collector::collect_records();
+        let _session = collector::start_collection(2);
+        static LONG_NAME: &str = concat!(
+            "0123456789012345678901234567890123456789012345678901234567890123",
+            "0123456789012345678901234567890123456789012345678901234567890123",
+            "0123456789012345678901234567890123456789012345678901234567890123",
+            "0123456789012345678901234567890123456789012345678901234567890123",
+            "0"
+        );
+        drop(begin(Scope::new(LONG_NAME, "test")));
+        let result = collector::collect_records();
+        assert!(result.records.is_empty());
+        assert_eq!(result.dropped_samples, 1);
+    }
 
     #[test]
     fn collection_is_not_implied_by_the_feature() {
