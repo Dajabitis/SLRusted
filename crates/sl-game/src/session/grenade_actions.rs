@@ -2,7 +2,7 @@ use mirror_proto::{NetworkWriter, message_id, pack};
 use sl_net::{ConnectionId, MirrorServer, server::RELIABLE, world::World};
 use sl_proto::Templates;
 
-use super::Session;
+use super::{GameplayPreparation, Session};
 use crate::damage::{
     Attacker, DamageHandler, Kind, Outcome, armored, explosion_type, write_hitmarker,
 };
@@ -11,6 +11,7 @@ use crate::geometry::{Vec3, add, dot, euler, length, normalized, scale, sqr_dist
 use crate::grenades::{Blast, Held, Projectile, Request};
 use crate::players::Players;
 use crate::roles::{is_enemy, is_human, is_scp};
+use sl_physics::query_batch::{IndexedQuery, Query, QueryOwner, QueryResult, QueryView};
 
 impl Session {
     /// Resolve the registered projectile identities against the extracted throw and fuse data.
@@ -281,6 +282,19 @@ impl Session {
         now: f64,
         simulation_scale: f32,
     ) {
+        self.update_grenades_prepared(players, world, server, now, simulation_scale, None);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn update_grenades_prepared(
+        &mut self,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+        simulation_scale: f32,
+        mut preparation: Option<&mut dyn GameplayPreparation>,
+    ) {
         let finished: Vec<_> = self
             .grenades
             .held
@@ -345,7 +359,16 @@ impl Session {
                 );
             }
             projectile.destroy(world, server, now);
-            self.explode_grenade(projectile, players, world, server, now);
+            self.explode_grenade(
+                projectile,
+                players,
+                world,
+                server,
+                now,
+                preparation
+                    .as_mut()
+                    .map(|p| &mut **p as &mut dyn GameplayPreparation),
+            );
         }
     }
 
@@ -357,6 +380,7 @@ impl Session {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn explode_grenade(
         &mut self,
         projectile: Projectile,
@@ -364,6 +388,7 @@ impl Session {
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
+        preparation: Option<&mut dyn GameplayPreparation>,
     ) {
         let config = self.grenades.configs[&projectile.item].clone();
         let attacker = players
@@ -371,7 +396,7 @@ impl Session {
             .filter(|p| p.net_id == projectile.attacker.net_id)
             .map(|_| projectile.owner);
         if let Blast::He(he) = &config.blast {
-            self.explode_blast(
+            self.explode_blast_prepared(
                 he,
                 projectile.position,
                 explosion_type::GRENADE,
@@ -381,6 +406,7 @@ impl Session {
                 world,
                 server,
                 now,
+                preparation,
             );
             return;
         }
@@ -527,7 +553,35 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) {
-        self.explode_rigidbodies(he, center);
+        self.explode_blast_prepared(
+            he,
+            center,
+            explosion_kind,
+            attacker,
+            attacker_role,
+            players,
+            world,
+            server,
+            now,
+            None,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn explode_blast_prepared(
+        &mut self,
+        he: &crate::grenades::He,
+        center: Vec3,
+        explosion_kind: u8,
+        attacker: Option<ConnectionId>,
+        attacker_role: &Attacker,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+        preparation: Option<&mut dyn GameplayPreparation>,
+    ) {
+        self.explode_rigidbodies(he, center, preparation);
         self.searches
             .explode_jars(he, center, world, server, self.physics.as_ref(), now);
         self.explode_destructibles(
@@ -617,7 +671,12 @@ impl Session {
 
     /// `ExplosionGrenade.ExplodeRigidbody`: one force application per overlapping collider,
     /// gated by the same linecast and mass curve as the official server.
-    fn explode_rigidbodies(&mut self, he: &crate::grenades::He, center: Vec3) {
+    fn explode_rigidbodies(
+        &mut self,
+        he: &crate::grenades::He,
+        center: Vec3,
+        mut preparation: Option<&mut dyn GameplayPreparation>,
+    ) {
         let Some(physics) = self.physics.as_mut() else {
             return;
         };
@@ -633,6 +692,7 @@ impl Session {
                 [0.0, 0.0, 0.0, 1.0],
             ))
             .position;
+        let mut candidates = Vec::with_capacity(EXPLOSION_QUERY_CHUNK);
         dynamics.overlap_sphere(
             solver_center,
             he.radius,
@@ -644,20 +704,33 @@ impl Session {
                         position,
                         [0.0, 0.0, 0.0, 1.0],
                     ));
-                if !physics.linecast(motion.position, center, mask) {
-                    let change = explosion_velocity_change(
+                candidates.push((id, motion.position, closest, mass));
+                if candidates.len() == EXPLOSION_QUERY_CHUNK {
+                    explosion_chunk(
+                        physics,
+                        he,
+                        center,
                         solver_center,
-                        closest,
-                        mass,
-                        he.radius,
-                        he.force,
-                        he.lift,
+                        mask,
+                        &candidates,
+                        &mut impulses,
+                        preparation
+                            .as_mut()
+                            .map(|p| &mut **p as &mut dyn GameplayPreparation),
                     );
-                    if change != [0.0; 3] {
-                        impulses.push((id, change, closest));
-                    }
+                    candidates.clear();
                 }
             },
+        );
+        explosion_chunk(
+            physics,
+            he,
+            center,
+            solver_center,
+            mask,
+            &candidates,
+            &mut impulses,
+            preparation,
         );
         if let Some(dynamics) = physics.dynamics_mut() {
             for (id, change, at) in impulses {
@@ -728,6 +801,98 @@ impl Session {
     }
 }
 
+// Bounded independently of the number of colliders returned by the physics engine.
+const EXPLOSION_QUERY_CHUNK: usize = 128;
+type ExplosionCandidate = (u32, Vec3, Vec3, f32);
+type ExplosionImpulse = (u32, Vec3, Vec3);
+
+fn explosion_blocked(
+    physics: &sl_physics::PhysicsWorld,
+    center: Vec3,
+    mask: u32,
+    candidates: &[ExplosionCandidate],
+    preparation: Option<&mut dyn GameplayPreparation>,
+) -> Vec<bool> {
+    let sequential = || {
+        candidates
+            .iter()
+            .map(|(_, position, _, _)| physics.linecast(*position, center, mask))
+            .collect()
+    };
+    let Some(executor) = preparation.filter(|_| candidates.len() > 1) else {
+        return sequential();
+    };
+    let queries: Vec<_> = candidates
+        .iter()
+        .enumerate()
+        .map(|(index, (_, position, _, _))| IndexedQuery {
+            owner: QueryOwner::from_id(index as u32),
+            query: Query::Line {
+                from: *position,
+                to: center,
+                filter: mask.into(),
+            },
+        })
+        .collect();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        executor.run(QueryView::new(physics), &queries)
+    }))
+    .ok()
+    .and_then(Result::ok)
+    .and_then(|batch| batch.commit(physics, |results| results).ok())
+    .filter(|results| results.len() == queries.len())
+    .and_then(|results| {
+        results
+            .into_iter()
+            .zip(&queries)
+            .map(|(result, query)| {
+                if result.owner != query.owner {
+                    return None;
+                }
+                match result.result {
+                    QueryResult::Flag(blocked) => Some(blocked),
+                    _ => None,
+                }
+            })
+            .collect()
+    });
+    result.unwrap_or_else(sequential)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn explosion_chunk(
+    physics: &sl_physics::PhysicsWorld,
+    he: &crate::grenades::He,
+    center: Vec3,
+    solver_center: Vec3,
+    mask: u32,
+    candidates: &[ExplosionCandidate],
+    impulses: &mut Vec<ExplosionImpulse>,
+    preparation: Option<&mut dyn GameplayPreparation>,
+) {
+    for (&(id, _, closest, mass), blocked) in candidates.iter().zip(explosion_blocked(
+        physics,
+        center,
+        mask,
+        candidates,
+        preparation,
+    )) {
+        if !blocked {
+            let change = explosion_velocity_change(
+                solver_center,
+                closest,
+                mass,
+                he.radius,
+                he.force,
+                he.lift,
+            );
+            if change != [0.0; 3] {
+                impulses.push((id, change, closest));
+            }
+        }
+    }
+}
+
 fn hit_blocker_mask(world: &sl_physics::PhysicsWorld) -> u32 {
     world.layers().mask(&["Default", "Glass", "CCTV", "Door"])
 }
@@ -750,4 +915,77 @@ fn explosion_velocity_change(
     let falloff = (1.0 - length(delta) / radius).clamp(0.0, 1.0);
     let direction = normalized(add(delta, [0.0, lift / mass_factor, 0.0]));
     scale(direction, force / mass_factor * falloff)
+}
+
+#[cfg(test)]
+mod explosion_query_tests {
+    use super::*;
+    use sl_physics::math::Affine;
+    use sl_physics::query_batch::{
+        Batch, IndexedResult, QueryBatch, QueryBatchError, SequentialExecutor,
+    };
+    use sl_physics::{Layers, PhysicsWorld, Shape};
+
+    struct Executor {
+        bad: bool,
+        calls: usize,
+    }
+    impl GameplayPreparation for Executor {
+        fn run(
+            &mut self,
+            view: QueryView<'_>,
+            queries: &[IndexedQuery],
+        ) -> Result<Batch<Vec<IndexedResult>>, QueryBatchError> {
+            self.calls += 1;
+            let mut results = QueryBatch::new(view, &SequentialExecutor)
+                .run_indexed(queries)?
+                .commit(view.world(), |results| results)?;
+            if self.bad {
+                results.reverse();
+            }
+            Ok(Batch::new(view.stamp(), results))
+        }
+    }
+    #[test]
+    fn batches_match_direct_and_reject_reordered_results() {
+        let physics = PhysicsWorld::new(
+            Layers {
+                names: vec!["Default".into()],
+                collision_matrix: vec![1],
+            },
+            Vec::new(),
+            vec![(
+                Shape::Box,
+                Affine::from_pose([0.0, 0.0, 3.0], [0.0, 0.0, 0.0, 1.0])
+                    .then(&Affine::scaling([1.0, 2.0, 1.0])),
+                0,
+                true,
+                0,
+                0,
+            )],
+        );
+        let candidates = vec![
+            (7, [0.0, 0.0, 6.0], [0.0; 3], 1.0),
+            (7, [4.0, 0.0, 6.0], [1.0; 3], 2.0),
+            (9, [0.0, 0.0, -6.0], [2.0; 3], 3.0),
+        ];
+        let expected = explosion_blocked(&physics, [0.0; 3], 1, &candidates, None);
+        assert_eq!(expected, vec![true, false, false]);
+        for bad in [false, true] {
+            let mut executor = Executor { bad, calls: 0 };
+            assert_eq!(
+                explosion_blocked(&physics, [0.0; 3], 1, &candidates, Some(&mut executor)),
+                expected
+            );
+            assert_eq!(executor.calls, 1);
+        }
+        let mut executor = Executor {
+            bad: false,
+            calls: 0,
+        };
+        assert_eq!(
+            explosion_blocked(&physics, [0.0; 3], 0, &candidates, Some(&mut executor)),
+            vec![false; 3]
+        );
+    }
 }
