@@ -147,6 +147,19 @@ Push, merge и rebase не выполнялись. Реальный игрово
 - cold/warm cache измеряются как первый и второй `entity_states_packed` в одном tick-е;
 - `--features profiling` включает `CountingAllocator` и печатает число аллокаций/байт.
 
+Команды запуска подготовленных бенчмарков:
+
+```sh
+cargo run --release -p sl-net --example replication_audit -- bench 100 20 10 0 30
+cargo run --release -p sl-net --example replication_audit -- bench 100 20 10 10 30
+cargo run --release -p sl-net --example replication_audit -- bench 950 40 100 0 40
+cargo run --release -p sl-net --example replication_audit -- grid
+cargo run --release -p sl-net --features profiling --example replication_audit -- microhid
+```
+
+`bench` принимает `<objects> <observers> <dirty%> <churn%> <ticks>`; `grid` — полная сетка,
+`microhid` — ограниченные сценарии. Счётчики аллокаций доступны с `--features profiling`.
+
 Сопоставимые A/B-замеры Round 1.5 **не запускались**, пока активны другие агенты. Локальные
 sanity-прогоны (debug build, без сравнения с baseline):
 
@@ -167,8 +180,8 @@ sanity-прогоны (debug build, без сравнения с baseline):
 | Регистрация объекта | `world.rs`: `objects: BTreeMap`, `plan` | `plan_slots=0` во время массового spawn-а: delta-план не растёт, пока объекты не помечены dirty. |
 | TickPlan / packed cache | `TickPlan`, `MAX_PACKED_CACHE_BYTES` | Два байтовых лимита, fallback без потери сообщений. Не источник 10 GB. |
 | Mirror batching | `mirror_proto::Batcher` | `current` удерживает сообщения до send tick-а. Порог надёжного канала — `65535 * (MTU - 6)`, то есть несколько МБ; 200 объектов × 2 observers дают 30 016 байт в батчерах. Рост линейный. |
-| Reliable outgoing | `litenet/src/channel.rs`: `ReliableChannel::outgoing` | **Подтверждённая неограниченная структура.** `add_to_queue` делает `push_back` без лимита; `send_next_packets` переносит в `pending` не более `WINDOW_SIZE` пакетов. Остаток растёт, если клиент не успевает ack-ать или сокет не успевает опустошаться. Каждая посылка — отдельный `Packet(Vec<u8>)`, фрагменты клонируются. |
-| Fragmentation | `litenet/src/host.rs`: `Host::send` | Большой batch режется на фрагменты и каждый попадает в тот же unbounded `outgoing`. Лимит `max_transmit_queue` ограничивает только датаграммы к сокету, не outgoing reliable. |
+| Reliable outgoing | `crates/litenet/src/channel.rs`: `ReliableChannel::outgoing`, `add_to_queue`, `send_next_packets` | **Подтверждённая неограниченная структура.** `add_to_queue` делает `push_back` без лимита; `send_next_packets` переносит в `pending` не более `WINDOW_SIZE` пакетов. Остаток растёт, если клиент не успевает ack-ать или сокет не успевает опустошаться. Каждая посылка — отдельный `Packet(Vec<u8>)`, фрагменты клонируются. |
+| Fragmentation | `crates/litenet/src/host.rs`: `Host::send` | Большой batch режется на фрагменты и каждый попадает в тот же unbounded `outgoing`. Лимит `max_transmit_queue` ограничивает только датаграммы к сокету, не outgoing reliable. |
 | Повторная отправка | `ReliableChannel::pending`, `try_send` | `pending` ограничен окном, но retransmissions клонируют пакеты и усиливают давление на сокет и Ack. |
 | Disconnect cleanup | `Host::remove_peer` | Удаление peer-а роняет весь `Peer` вместе с каналами и очередями. Это объясняет восстановление после отключения клиента. |
 
@@ -182,12 +195,25 @@ replication_audit -- microhid`) показал:
 | 100 | 15 016 | 67 336 | 0 |
 | 200 | 30 016 | 132 096 | 0 |
 
-Причину роста до ~10 GB нельзя установить с достоверностью без клиента и heap snapshot-а.
-Наиболее вероятная цепочка: рост `Batcher` до send tick-а →
-fragmentation → unbounded `ReliableChannel::outgoing` → retransmissions. Исправление требует
-изменения `litenet` (bounded outgoing с backpressure или отказом от новых не-обязательных
-данных), а также решения интегратора, какие именно надёжные сообщения можно отложить.
-Произвольное удаление обязательных reliable-сообщений не вводилось.
+Причину роста до ~10 GB нельзя установить с достоверностью без клиента, heap snapshot-а и
+измерения самой очереди: цепочка `Batcher` до send tick-а → fragmentation → unbounded
+`ReliableChannel::outgoing` → retransmissions — непроверенная гипотеза, а не доказанный диагноз.
+
+Рекомендации интегратору (без изменения протокола и без потери обязательных сообщений):
+
+- **Byte budget:** ввести настраиваемый per-peer бюджет в байтах для `outgoing`, считая не только
+  число `Packet`, но и длину каждого пакета и созданные фрагменты; `max_transmit_queue` сюда не
+  входит. При превышении бюджета сначала уплотнять или откладывать заменяемые не-обязательные
+  данные, а не удалять уже принятые к отправке обязательные сообщения.
+- **Backpressure:** публиковать заполнение бюджета как метрику и сигнал планировщику/driver-у;
+  для перегруженного peer-а пропускать новые state-обновления, продолжая отправлять `Spawn`,
+  `Scene`, `ObjectDestroy`, `ChangeOwner` и RPC. Классификация `EntityState` как заменяемого
+  сообщения остаётся за интегратором.
+- **Медленные клиенты:** отслеживать ack latency, outstanding bytes и retransmissions; при
+  устойчивом превышении бюджета не накапливать очередь неограниченно, а применять указанный
+  backpressure и, если обязательные сообщения нельзя доставить в рамках бюджета, выполнять
+  управляемый disconnect с метрикой вместо тихой потери. Произвольное удаление обязательных
+  reliable-сообщений не вводилось.
 
 ## 8. Интеграционный контракт
 
@@ -245,6 +271,20 @@ fragmentation → unbounded `ReliableChannel::outgoing` → retransmissions. И�
 3. Параллельный executor не используется в production; безопасность конкретной worker pool
    реализации должна быть проверена отдельно.
 4. Wire parity проверена байт-в-байт на модельных входах, но не на реальном клиенте.
+
+### 10.1. Оставшиеся проверки с официальным клиентом
+
+Не выполнялись; их должен провести интегратор или владелец:
+
+1. Подключить официальный клиент 14.2.9 и подтвердить приём `Spawn`, `Scene`, `EntityState`,
+   `ChangeOwner`, `ObjectDestroy` и RPC без desync и disconnect.
+2. На воспроизводимом массовом spawn-е снять heap snapshot до и после, сравнить RSS/heap и
+   подтвердить или опровергнуть гипотезу роста до ~10 GB.
+3. Измерить per-peer `outgoing` bytes/packets, ack latency, retransmissions и фрагменты при
+   обычном и искусственно медленном клиенте; проверить, что byte budget и backpressure не теряют
+   обязательные reliable-сообщения.
+4. Повторить release A/B `8543b9b` против кандидата на той же машине и без чужих сборок, особенно
+   для full-dirty p50 и нестабильного p99.
 
 ## 11. Реальные проверки
 
