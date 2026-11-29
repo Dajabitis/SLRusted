@@ -64,9 +64,15 @@ pub fn advance(input: StaminaInput<'_>) -> StaminaOutput {
     }
 
     if output.value < 1.0 {
-        let regen = AnimationCurve::new(input.curve).map_or(0.0, |curve| {
-            curve.evaluate((input.now - input.regen_since) as f32)
-        }) * input.regen_multiplier;
+        // The sequential code passed a NaN elapsed time straight into the curve, where the
+        // interpolation search panicked. A pure helper must stay total for malformed inputs;
+        // finite and infinite clocks keep byte-for-byte the same evaluation and operations.
+        let elapsed = input.now - input.regen_since;
+        let regen = if elapsed.is_nan() {
+            0.0
+        } else {
+            AnimationCurve::new(input.curve).map_or(0.0, |curve| curve.evaluate(elapsed as f32))
+        } * input.regen_multiplier;
         output.value = (output.value + regen * input.dt).clamp(0.0, 1.0);
     }
     output
@@ -166,6 +172,90 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    fn next(state: &mut u64) -> u64 {
+        *state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        *state >> 33
+    }
+
+    #[test]
+    fn generated_steps_match_the_sequential_formula() {
+        let curve = curve(1.0, 1.3);
+        let mut state = 0x51f0_9d2b_aaaa_5555u64;
+        let values = [0.0, 0.05, 0.25, 0.9, 1.0];
+        let states = [
+            state::CROUCHING,
+            state::SNEAKING,
+            state::WALKING,
+            state::SPRINTING,
+        ];
+        let dts = [0.0, 1e-6, 1.0 / 60.0, 0.5, 1.0];
+
+        for _ in 0..512 {
+            let value = values[(next(&mut state) as usize) % values.len()];
+            let movement = states[(next(&mut state) as usize) % states.len()];
+            let dt = dts[(next(&mut state) as usize) % dts.len()];
+            let use_rate = if next(&mut state).is_multiple_of(7) {
+                0.0
+            } else {
+                0.05
+            };
+            let input = StaminaInput {
+                value,
+                curve: &curve,
+                state: movement,
+                dt,
+                active_time: if next(&mut state).is_multiple_of(2) {
+                    1.0
+                } else {
+                    100.0
+                },
+                usage_multiplier: 1.3,
+                regen_multiplier: (next(&mut state) % 5) as f32 / 4.0,
+                sprinting_disabled: next(&mut state).is_multiple_of(3),
+                use_rate,
+                spawn_immunity: 3.0,
+                regen_since: 100.0 - (next(&mut state) % 5) as f64,
+                now: 100.0,
+            };
+            assert_eq!(advance(input), legacy(input), "input={input:?}");
+        }
+    }
+
+    #[test]
+    fn non_finite_elapsed_time_does_not_panic_and_keeps_infinite_clocks() {
+        let curve = curve(1.0, 1.0);
+        let base = StaminaInput {
+            value: 0.5,
+            curve: &curve,
+            state: state::WALKING,
+            dt: 1.0 / 60.0,
+            active_time: 100.0,
+            usage_multiplier: 1.3,
+            regen_multiplier: 1.0,
+            sprinting_disabled: false,
+            use_rate: 0.05,
+            spawn_immunity: 3.0,
+            regen_since: 0.0,
+            now: f64::NAN,
+        };
+        assert_eq!(
+            advance(base),
+            StaminaOutput {
+                value: 0.5,
+                state: state::WALKING
+            }
+        );
+
+        for now in [f64::INFINITY, f64::NEG_INFINITY, 1e300] {
+            let input = StaminaInput { now, ..base };
+            // The base curve clamps infinite elapsed time to its last key, so this comparison is
+            // still a differential check; only NaN needed a total result.
+            assert_eq!(advance(input), legacy(input), "now={now}");
         }
     }
 

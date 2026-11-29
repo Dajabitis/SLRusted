@@ -55,6 +55,19 @@ pub(crate) fn plan_into(
     }
 }
 
+/// Re-check a planned expiry against authoritative state at commit time. The current caller
+/// plans and applies in the same scope, so this only guards a future split of the two stages:
+/// a removed or extended effect must not be applied from a stale plan.
+pub(crate) fn still_expired(
+    expires: &HashMap<(ConnectionId, Effect), f64>,
+    expiry: Expiry,
+    now: f64,
+) -> bool {
+    expires
+        .get(&(expiry.connection, expiry.effect))
+        .is_some_and(|expires_at| *expires_at <= now)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,6 +103,81 @@ mod tests {
             connection: 3,
             effect: Effect::Flashed
         }));
+    }
+
+    #[test]
+    fn simultaneous_expiries_keep_the_sequential_map_iteration_order() {
+        let mut expires = HashMap::with_capacity(12);
+        for conn in [1, 2, 3] {
+            expires.insert((conn, Effect::Bleeding), 5.0);
+            expires.insert((conn, Effect::WhiteCandy), 5.0);
+            expires.insert((conn, Effect::Scp956Target), 5.0);
+        }
+        let mut plan = ExpiryPlan::default();
+        plan_into(&expires, 5.0, &mut plan);
+
+        let expected: Vec<_> = expires
+            .iter()
+            .map(|(&(connection, effect), _)| Expiry { connection, effect })
+            .collect();
+        assert_eq!(plan.expired, expected);
+        let candy: Vec<_> = expires
+            .iter()
+            .filter(|((_, effect), _)| *effect == Effect::WhiteCandy)
+            .map(|((connection, _), _)| *connection)
+            .collect();
+        assert_eq!(plan.white_candy, candy);
+        assert_eq!(plan.expired.len(), 9);
+    }
+
+    #[test]
+    fn plan_contents_do_not_depend_on_insertion_order() {
+        let entries = [
+            (1, Effect::Bleeding, 1.0),
+            (2, Effect::WhiteCandy, 1.0),
+            (3, Effect::Flashed, 1.0),
+            (4, Effect::Scp956Target, 2.0),
+        ];
+        let mut forward = HashMap::new();
+        for (conn, effect, at) in entries {
+            forward.insert((conn, effect), at);
+        }
+        let mut reverse = HashMap::new();
+        for (conn, effect, at) in entries.into_iter().rev() {
+            reverse.insert((conn, effect), at);
+        }
+        let mut first = ExpiryPlan::default();
+        let mut second = ExpiryPlan::default();
+        plan_into(&forward, 1.0, &mut first);
+        plan_into(&reverse, 1.0, &mut second);
+
+        assert_eq!(first.expired.len(), second.expired.len());
+        for expiry in &first.expired {
+            assert!(second.expired.contains(expiry), "missing {expiry:?}");
+        }
+    }
+
+    #[test]
+    fn stale_expiry_is_rejected_at_commit_time() {
+        let mut expires = HashMap::new();
+        let removed = Expiry {
+            connection: 1,
+            effect: Effect::Bleeding,
+        };
+        let extended = Expiry {
+            connection: 2,
+            effect: Effect::WhiteCandy,
+        };
+        expires.insert((removed.connection, removed.effect), 1.0);
+        expires.insert((extended.connection, extended.effect), 1.0);
+        let mut plan = ExpiryPlan::default();
+        plan_into(&expires, 1.0, &mut plan);
+        assert_eq!(plan.expired.len(), 2);
+
+        expires.remove(&(removed.connection, removed.effect));
+        expires.insert((extended.connection, extended.effect), 10.0);
+        assert!(!still_expired(&expires, removed, 1.0));
+        assert!(!still_expired(&expires, extended, 1.0));
     }
 
     #[test]

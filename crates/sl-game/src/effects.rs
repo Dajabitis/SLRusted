@@ -1245,6 +1245,9 @@ impl Effects {
         let mut plan = std::mem::take(&mut self.expiry_plan_scratch);
         crate::systems::effect_plan::plan_into(&self.expires, now, &mut plan);
         for expiry in &plan.expired {
+            if !crate::systems::effect_plan::still_expired(&self.expires, *expiry, now) {
+                continue;
+            }
             let (conn, effect) = (expiry.connection, expiry.effect);
             self.ticks.remove(&(conn, effect));
             self.intensities.remove(&(conn, effect));

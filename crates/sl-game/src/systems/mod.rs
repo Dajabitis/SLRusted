@@ -9,6 +9,9 @@ pub mod cooldown;
 pub(crate) mod effect_plan;
 pub mod stamina;
 
+#[cfg(test)]
+mod benchmark;
+
 /// Simulation rate targets. A target rate never implies that the whole server runs at it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TargetRate(pub u16);
@@ -31,11 +34,13 @@ pub enum Rate {
     PerGameplayFrame,
     /// Driven by `Session::send_cooldown`; only network work belongs here.
     ReplicationTick,
-    /// An explicit target for this subsystem after the scheduler is integrated.
+    /// An explicit target for this subsystem after the scheduler is integrated; it is not the
+    /// current call frequency of the system in `Session`.
     Fixed(TargetRate),
     /// Native lobby countdown: one second per step.
     EverySecond,
-    /// Runs only in reaction to an input, lifecycle or state transition.
+    /// The work happens only when an input, lifecycle or state queue is non-empty; the check for
+    /// queued work itself still happens on each gameplay frame.
     Event,
 }
 
@@ -112,6 +117,8 @@ pub enum GameplayResource {
     AdminToys,
     Physics,
     NetworkOutbox,
+    /// `Session::last_update`, `send_cooldown` and `sent` deltas; not replicated itself.
+    ReplicationState,
     Statistics,
     Spawnpoints,
     DamageIntents,
@@ -186,6 +193,12 @@ pub enum SystemId {
     RadioPositionSync,
     DeferredActions,
     NetworkGatedAbilities,
+    // Also gated by `send_cooldown`, but absent from the first registry revision.
+    Scp0492,
+    Scp096,
+    Scp106,
+    Scp939,
+    Tantrums,
     Escapes,
     Scp079,
     Tesla,
@@ -323,6 +336,8 @@ pub const SYSTEMS: &[SystemSpec] = &[
         &[
             GameplayResource::Pickups,
             GameplayResource::Objectives,
+            GameplayResource::Inventory,
+            GameplayResource::Lockers,
             GameplayResource::NetworkOutbox,
         ],
         NO_RESOURCES,
@@ -345,8 +360,16 @@ pub const SYSTEMS: &[SystemSpec] = &[
     spec(
         SystemId::Sss,
         Phase::World,
-        &[GameplayResource::Players, GameplayResource::Sss],
-        &[GameplayResource::Sss, GameplayResource::NetworkOutbox],
+        &[
+            GameplayResource::Players,
+            GameplayResource::Health,
+            GameplayResource::Sss,
+        ],
+        &[
+            GameplayResource::Sss,
+            GameplayResource::Health,
+            GameplayResource::NetworkOutbox,
+        ],
         NO_RESOURCES,
         Rate::PerGameplayFrame,
         &[Lifecycle::NetworkObject],
@@ -373,7 +396,8 @@ pub const SYSTEMS: &[SystemSpec] = &[
         Rate::Fixed(HZ_60),
         &[Lifecycle::Effect, Lifecycle::Player],
         EventSource::TimerDeadline,
-        true,
+        // The scan is pure; removal and SyncVar writes are still applied inline by `Effects`.
+        false,
     ),
     spec(
         SystemId::EffectSideEffects,
@@ -404,8 +428,19 @@ pub const SYSTEMS: &[SystemSpec] = &[
     spec(
         SystemId::EffectTicks,
         Phase::Hazards,
-        &[GameplayResource::Effects],
-        &[GameplayResource::Health, GameplayResource::Effects],
+        &[
+            GameplayResource::Effects,
+            GameplayResource::Health,
+            GameplayResource::Inventory,
+            GameplayResource::Players,
+        ],
+        &[
+            GameplayResource::Health,
+            GameplayResource::Effects,
+            GameplayResource::Roles,
+            GameplayResource::Inventory,
+            GameplayResource::NetworkOutbox,
+        ],
         NO_RESOURCES,
         Rate::Fixed(HZ_60),
         &[Lifecycle::Effect],
@@ -430,8 +465,17 @@ pub const SYSTEMS: &[SystemSpec] = &[
     spec(
         SystemId::MedicineTimers,
         Phase::Hazards,
-        &[GameplayResource::Inventory, GameplayResource::Effects],
-        &[GameplayResource::Health, GameplayResource::Effects],
+        &[
+            GameplayResource::Inventory,
+            GameplayResource::Effects,
+            GameplayResource::Players,
+        ],
+        &[
+            GameplayResource::Health,
+            GameplayResource::Effects,
+            GameplayResource::Inventory,
+            GameplayResource::NetworkOutbox,
+        ],
         NO_RESOURCES,
         Rate::Fixed(HZ_60),
         &[Lifecycle::Item, Lifecycle::Player],
@@ -441,19 +485,37 @@ pub const SYSTEMS: &[SystemSpec] = &[
     spec(
         SystemId::InventoryTimers,
         Phase::Hazards,
-        &[GameplayResource::Inventory, GameplayResource::Voice],
+        &[
+            GameplayResource::Inventory,
+            GameplayResource::Voice,
+            GameplayResource::Roles,
+            GameplayResource::Effects,
+            GameplayResource::Facility,
+        ],
         &[GameplayResource::Inventory, GameplayResource::NetworkOutbox],
-        &[GameplayResource::InventoryPlan],
+        NO_RESOURCES,
         Rate::Fixed(HZ_60),
         &[Lifecycle::Item, Lifecycle::Player],
         EventSource::TimerDeadline,
-        true,
+        // The real update mutates inventory and sends sync messages inline.
+        false,
     ),
     spec(
         SystemId::ItemMechanics,
         Phase::Hazards,
-        &[GameplayResource::Inventory, GameplayResource::Roles],
-        &[GameplayResource::Inventory, GameplayResource::Health],
+        &[
+            GameplayResource::Inventory,
+            GameplayResource::Roles,
+            GameplayResource::Effects,
+            GameplayResource::Physics,
+        ],
+        &[
+            GameplayResource::Inventory,
+            GameplayResource::Health,
+            GameplayResource::Effects,
+            GameplayResource::NetworkOutbox,
+            GameplayResource::Physics,
+        ],
         NO_RESOURCES,
         Rate::Fixed(HZ_60),
         &[Lifecycle::Item],
@@ -463,7 +525,11 @@ pub const SYSTEMS: &[SystemSpec] = &[
     spec(
         SystemId::HumeShields,
         Phase::Hazards,
-        &[GameplayResource::Roles, GameplayResource::Health],
+        &[
+            GameplayResource::Roles,
+            GameplayResource::Health,
+            GameplayResource::Effects,
+        ],
         &[GameplayResource::Health, GameplayResource::NetworkOutbox],
         NO_RESOURCES,
         Rate::Fixed(HZ_60),
@@ -475,7 +541,13 @@ pub const SYSTEMS: &[SystemSpec] = &[
         SystemId::PocketDimension,
         Phase::Hazards,
         &[GameplayResource::Roles, GameplayResource::Facility],
-        &[GameplayResource::Health, GameplayResource::Roles],
+        &[
+            GameplayResource::Health,
+            GameplayResource::Roles,
+            GameplayResource::Inventory,
+            GameplayResource::Effects,
+            GameplayResource::NetworkOutbox,
+        ],
         NO_RESOURCES,
         Rate::Fixed(HZ_60),
         &[Lifecycle::Player, Lifecycle::NetworkObject],
@@ -497,12 +569,20 @@ pub const SYSTEMS: &[SystemSpec] = &[
         SystemId::Grenades,
         Phase::Dynamics,
         &[GameplayResource::Grenades, GameplayResource::Physics],
-        &[GameplayResource::Grenades, GameplayResource::Health],
-        &[GameplayResource::GrenadePlan],
+        &[
+            GameplayResource::Grenades,
+            GameplayResource::Health,
+            GameplayResource::Effects,
+            GameplayResource::Inventory,
+            GameplayResource::Physics,
+            GameplayResource::NetworkOutbox,
+        ],
+        NO_RESOURCES,
         Rate::Fixed(HZ_50),
         &[Lifecycle::Item],
         EventSource::TimerDeadline,
-        true,
+        // Detonation calls the damage pipeline and mutates world/physics inline.
+        false,
     ),
     spec(
         SystemId::Firearms,
@@ -511,11 +591,23 @@ pub const SYSTEMS: &[SystemSpec] = &[
             GameplayResource::Firearms,
             GameplayResource::Inventory,
             GameplayResource::Roles,
+            GameplayResource::Players,
+            GameplayResource::Effects,
             GameplayResource::Physics,
         ],
-        &[GameplayResource::Firearms, GameplayResource::DamageIntents],
+        &[
+            GameplayResource::Firearms,
+            GameplayResource::DamageIntents,
+            GameplayResource::Health,
+            GameplayResource::Roles,
+            GameplayResource::Inventory,
+            GameplayResource::NetworkOutbox,
+            GameplayResource::Statistics,
+        ],
         NO_RESOURCES,
-        Rate::Event,
+        // `process_firearms` drains the outbox every gameplay frame; the client command is only
+        // the source of the shot.
+        Rate::PerGameplayFrame,
         &[Lifecycle::Item, Lifecycle::Player],
         EventSource::ClientCommand,
         false,
@@ -523,7 +615,12 @@ pub const SYSTEMS: &[SystemSpec] = &[
     spec(
         SystemId::StatsFlush,
         Phase::Dynamics,
-        &[GameplayResource::Players],
+        &[
+            GameplayResource::Players,
+            GameplayResource::Roles,
+            GameplayResource::Health,
+            GameplayResource::Statistics,
+        ],
         &[GameplayResource::NetworkOutbox],
         NO_RESOURCES,
         Rate::Event,
@@ -539,7 +636,11 @@ pub const SYSTEMS: &[SystemSpec] = &[
             GameplayResource::Lockers,
             GameplayResource::Facility,
         ],
-        &[GameplayResource::Physics],
+        &[
+            GameplayResource::Physics,
+            GameplayResource::Doors,
+            GameplayResource::Lockers,
+        ],
         NO_RESOURCES,
         Rate::PerGameplayFrame,
         &[Lifecycle::NetworkObject],
@@ -553,14 +654,23 @@ pub const SYSTEMS: &[SystemSpec] = &[
             GameplayResource::Roles,
             GameplayResource::StaminaState,
             GameplayResource::Effects,
+            GameplayResource::Inventory,
+            GameplayResource::Health,
             GameplayResource::Physics,
         ],
-        &[GameplayResource::Roles, GameplayResource::StaminaState],
-        &[GameplayResource::MovementPlan],
+        &[
+            GameplayResource::Roles,
+            GameplayResource::StaminaState,
+            GameplayResource::Inventory,
+            GameplayResource::Health,
+            GameplayResource::NetworkOutbox,
+        ],
+        NO_RESOURCES,
         Rate::Fixed(HZ_128),
         &[Lifecycle::Player, Lifecycle::Round],
         EventSource::ClientCommand,
-        true,
+        // The motor updates positions, sends gravity/override packets and may apply fall damage.
+        false,
     ),
     spec(
         SystemId::HitboxPose,
@@ -576,8 +686,18 @@ pub const SYSTEMS: &[SystemSpec] = &[
     spec(
         SystemId::PerFrameSubroutines,
         Phase::Physics,
-        &[GameplayResource::Subroutines, GameplayResource::Roles],
-        &[GameplayResource::Subroutines, GameplayResource::Health],
+        &[
+            GameplayResource::Subroutines,
+            GameplayResource::Roles,
+            GameplayResource::Pickups,
+        ],
+        &[
+            GameplayResource::Subroutines,
+            GameplayResource::Health,
+            GameplayResource::Pickups,
+            GameplayResource::Roles,
+            GameplayResource::NetworkOutbox,
+        ],
         NO_RESOURCES,
         Rate::PerGameplayFrame,
         &[Lifecycle::Player, Lifecycle::Round],
@@ -587,8 +707,15 @@ pub const SYSTEMS: &[SystemSpec] = &[
     spec(
         SystemId::PositionReplication,
         Phase::Replication,
-        &[GameplayResource::Roles, GameplayResource::Players],
-        &[GameplayResource::NetworkOutbox],
+        &[
+            GameplayResource::Roles,
+            GameplayResource::Players,
+            GameplayResource::ReplicationState,
+        ],
+        &[
+            GameplayResource::NetworkOutbox,
+            GameplayResource::ReplicationState,
+        ],
         NO_RESOURCES,
         Rate::ReplicationTick,
         &[Lifecycle::Player],
@@ -609,8 +736,21 @@ pub const SYSTEMS: &[SystemSpec] = &[
     spec(
         SystemId::DeferredActions,
         Phase::Deferred,
-        &[GameplayResource::Inventory, GameplayResource::Roles],
-        &[GameplayResource::Inventory, GameplayResource::Health],
+        &[
+            GameplayResource::Inventory,
+            GameplayResource::Roles,
+            GameplayResource::Health,
+            GameplayResource::Effects,
+        ],
+        &[
+            GameplayResource::Inventory,
+            GameplayResource::Health,
+            GameplayResource::Roles,
+            GameplayResource::Effects,
+            GameplayResource::Pickups,
+            GameplayResource::NetworkOutbox,
+            GameplayResource::Statistics,
+        ],
         NO_RESOURCES,
         Rate::Event,
         &[Lifecycle::Player, Lifecycle::Item],
@@ -621,28 +761,153 @@ pub const SYSTEMS: &[SystemSpec] = &[
         SystemId::NetworkGatedAbilities,
         Phase::NetworkGated,
         &[
+            GameplayResource::Players,
             GameplayResource::Roles,
             GameplayResource::Effects,
+            GameplayResource::Inventory,
             GameplayResource::AiState,
+            GameplayResource::Physics,
         ],
         &[
             GameplayResource::AiState,
             GameplayResource::Health,
+            GameplayResource::Roles,
+            GameplayResource::Inventory,
+            GameplayResource::Effects,
             GameplayResource::NetworkOutbox,
+            GameplayResource::Statistics,
         ],
-        &[GameplayResource::LegacyAiPlan],
-        Rate::Fixed(HZ_60),
+        NO_RESOURCES,
+        // The current call site is inside `if tick`: the rate is the server send rate, not 60 Hz.
+        Rate::ReplicationTick,
         &[Lifecycle::Player, Lifecycle::Round],
         EventSource::ClientCommand,
-        true,
+        false,
+    ),
+    spec(
+        SystemId::Scp0492,
+        Phase::NetworkGated,
+        &[
+            GameplayResource::Players,
+            GameplayResource::Roles,
+            GameplayResource::AiState,
+            GameplayResource::Facility,
+        ],
+        &[
+            GameplayResource::AiState,
+            GameplayResource::Health,
+            GameplayResource::Roles,
+            GameplayResource::NetworkOutbox,
+        ],
+        NO_RESOURCES,
+        Rate::ReplicationTick,
+        &[Lifecycle::Player, Lifecycle::Round],
+        EventSource::NetworkSend,
+        false,
+    ),
+    spec(
+        SystemId::Scp096,
+        Phase::NetworkGated,
+        &[
+            GameplayResource::Players,
+            GameplayResource::Roles,
+            GameplayResource::AiState,
+            GameplayResource::Physics,
+        ],
+        &[
+            GameplayResource::AiState,
+            GameplayResource::Health,
+            GameplayResource::Roles,
+            GameplayResource::Effects,
+            GameplayResource::NetworkOutbox,
+        ],
+        NO_RESOURCES,
+        Rate::ReplicationTick,
+        &[Lifecycle::Player, Lifecycle::Round],
+        EventSource::NetworkSend,
+        false,
+    ),
+    spec(
+        SystemId::Scp106,
+        Phase::NetworkGated,
+        &[
+            GameplayResource::Players,
+            GameplayResource::Roles,
+            GameplayResource::AiState,
+            GameplayResource::Doors,
+            GameplayResource::Facility,
+        ],
+        &[
+            GameplayResource::AiState,
+            GameplayResource::Health,
+            GameplayResource::Roles,
+            GameplayResource::Effects,
+            GameplayResource::NetworkOutbox,
+        ],
+        NO_RESOURCES,
+        Rate::ReplicationTick,
+        &[Lifecycle::Player, Lifecycle::Round],
+        EventSource::NetworkSend,
+        false,
+    ),
+    spec(
+        SystemId::Scp939,
+        Phase::NetworkGated,
+        &[
+            GameplayResource::Players,
+            GameplayResource::Roles,
+            GameplayResource::AiState,
+            GameplayResource::Effects,
+            GameplayResource::Physics,
+        ],
+        &[
+            GameplayResource::AiState,
+            GameplayResource::Health,
+            GameplayResource::Roles,
+            GameplayResource::Effects,
+            GameplayResource::NetworkOutbox,
+        ],
+        NO_RESOURCES,
+        Rate::ReplicationTick,
+        &[Lifecycle::Player, Lifecycle::Round],
+        EventSource::NetworkSend,
+        false,
+    ),
+    spec(
+        SystemId::Tantrums,
+        Phase::NetworkGated,
+        &[
+            GameplayResource::Players,
+            GameplayResource::Roles,
+            GameplayResource::AiState,
+            GameplayResource::Facility,
+        ],
+        &[
+            GameplayResource::AiState,
+            GameplayResource::Health,
+            GameplayResource::Effects,
+            GameplayResource::NetworkOutbox,
+        ],
+        NO_RESOURCES,
+        Rate::ReplicationTick,
+        &[Lifecycle::Player, Lifecycle::Round],
+        EventSource::NetworkSend,
+        false,
     ),
     spec(
         SystemId::Escapes,
         Phase::NetworkGated,
         &[GameplayResource::Roles, GameplayResource::Inventory],
-        &[GameplayResource::Roles, GameplayResource::RoundEnd],
+        &[
+            GameplayResource::Roles,
+            GameplayResource::Inventory,
+            GameplayResource::RoundEnd,
+            GameplayResource::Waves,
+            GameplayResource::Objectives,
+            GameplayResource::NetworkOutbox,
+        ],
         NO_RESOURCES,
-        Rate::Fixed(HZ_60),
+        Rate::ReplicationTick,
         &[Lifecycle::Player, Lifecycle::Round],
         EventSource::StateChange,
         false,
@@ -674,11 +939,12 @@ pub const SYSTEMS: &[SystemSpec] = &[
         Phase::Close,
         &[GameplayResource::Players, GameplayResource::Round],
         &[GameplayResource::Round, GameplayResource::NetworkOutbox],
-        &[GameplayResource::RoundPlan],
+        NO_RESOURCES,
         Rate::EverySecond,
         &[Lifecycle::Round],
         EventSource::TimerDeadline,
-        true,
+        // `Round::update` mutates its state and emits events inline.
+        false,
     ),
     spec(
         SystemId::RoundEnd,
@@ -733,11 +999,19 @@ pub const SYSTEMS: &[SystemSpec] = &[
             GameplayResource::Decontamination,
             GameplayResource::Warhead,
             GameplayResource::Doors,
+            GameplayResource::Players,
+            GameplayResource::Roles,
+            GameplayResource::Pickups,
         ],
         &[
             GameplayResource::Elevators,
             GameplayResource::Lockers,
+            GameplayResource::Doors,
+            GameplayResource::Players,
+            GameplayResource::Roles,
+            GameplayResource::Pickups,
             GameplayResource::Physics,
+            GameplayResource::NetworkOutbox,
         ],
         NO_RESOURCES,
         Rate::PerGameplayFrame,
@@ -749,7 +1023,11 @@ pub const SYSTEMS: &[SystemSpec] = &[
         SystemId::DoorAnimation,
         Phase::Outer,
         &[GameplayResource::Doors, GameplayResource::Facility],
-        &[GameplayResource::Physics, GameplayResource::NetworkOutbox],
+        &[
+            GameplayResource::Doors,
+            GameplayResource::Physics,
+            GameplayResource::NetworkOutbox,
+        ],
         NO_RESOURCES,
         Rate::PerGameplayFrame,
         &[Lifecycle::NetworkObject],
@@ -839,6 +1117,11 @@ pub const LEGACY_ORDER: &[SystemId] = &[
     SystemId::RadioPositionSync,
     SystemId::DeferredActions,
     SystemId::NetworkGatedAbilities,
+    SystemId::Scp0492,
+    SystemId::Scp096,
+    SystemId::Scp106,
+    SystemId::Scp939,
+    SystemId::Tantrums,
     SystemId::Escapes,
     SystemId::Scp079,
     SystemId::Tesla,
@@ -850,9 +1133,17 @@ pub const LEGACY_ORDER: &[SystemId] = &[
 ];
 
 /// Gameplay work currently hidden behind `Session::distribute_positions`'s network cooldown.
-/// Only the two replication systems legitimately belong there.
-pub const NETWORK_TICK_GATED_GAMEPLAY: &[SystemId] =
-    &[SystemId::NetworkGatedAbilities, SystemId::Escapes];
+/// `PositionReplication` and `RadioPositionSync` legitimately belong there and are excluded;
+/// the seven systems below do not change replication state and are listed for the integrator.
+pub const NETWORK_TICK_GATED_GAMEPLAY: &[SystemId] = &[
+    SystemId::NetworkGatedAbilities,
+    SystemId::Scp0492,
+    SystemId::Scp096,
+    SystemId::Scp106,
+    SystemId::Scp939,
+    SystemId::Tantrums,
+    SystemId::Escapes,
+];
 
 /// A proposed order for the combat pipeline. It is not wired into `Session`: the move from
 /// pre-movement shots to post-movement hit validation changes observable behaviour and needs
@@ -935,14 +1226,44 @@ mod tests {
     }
 
     #[test]
+    fn active_systems_do_not_claim_parallel_execution() {
+        // Only computation buffers may be planned away from the owner. Every active spec still
+        // mutates authoritative state inline, so none of them is an independent unit of work.
+        for system in SYSTEMS {
+            if system.phase == Phase::Proposed {
+                continue;
+            }
+            assert!(
+                !system.parallel_plan,
+                "{:?} claims a parallel plan but mutates state inline",
+                system.id
+            );
+        }
+        assert!(
+            by_id(SystemId::EffectsExpiry).is_some_and(|system| {
+                system.plan_writes.contains(&GameplayResource::EffectsPlan)
+            })
+        );
+    }
+
+    #[test]
     fn network_gating_marks_only_gameplay_systems() {
-        assert!(erroneously_network_gated(SystemId::NetworkGatedAbilities));
-        assert!(erroneously_network_gated(SystemId::Escapes));
+        for id in NETWORK_TICK_GATED_GAMEPLAY {
+            assert!(erroneously_network_gated(*id));
+            let system = by_id(*id).expect("gated system has a spec");
+            assert_eq!(system.rate, Rate::ReplicationTick);
+        }
+        assert_eq!(NETWORK_TICK_GATED_GAMEPLAY.len(), 7);
         assert!(!erroneously_network_gated(SystemId::PositionReplication));
         assert!(!erroneously_network_gated(SystemId::RadioPositionSync));
         assert!(by_id(SystemId::PositionReplication).is_some_and(|system| {
             system.rate == Rate::ReplicationTick && system.event == EventSource::NetworkSend
         }));
+        assert!(
+            by_id(SystemId::PositionReplication).is_some_and(|system| {
+                system.writes.contains(&GameplayResource::ReplicationState)
+            })
+        );
     }
 
     #[test]
