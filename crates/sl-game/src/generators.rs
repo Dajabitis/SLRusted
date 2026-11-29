@@ -78,8 +78,6 @@ struct Generator {
 #[derive(Default)]
 pub struct Generators {
     entries: HashMap<u32, Generator>,
-    /// Number of generators visited by `update_inner`; an idle generator must not be counted.
-    update_steps: u64,
 }
 
 fn setting_f32(b: &BehaviourTemplate, key: &str) -> Option<f32> {
@@ -389,16 +387,6 @@ impl Generators {
     ) -> Vec<Activated> {
         let mut events = Vec::new();
         for (&net_id, g) in &mut self.entries {
-            // No activation, no retracting progress and an already published SyncTime: the only
-            // remaining per-tick job was advancing `last_update`, which the next activation uses.
-            if g.flags & ACTIVATING == 0
-                && g.progress <= 0.0
-                && g.sync_time == g.total_activation as i16
-            {
-                g.last_update = now;
-                continue;
-            }
-            self.update_steps += 1;
             let previous_update = g.last_update;
             let dt = simulation_dt.unwrap_or((now - previous_update).max(0.0) as f32);
             g.last_update = now;
@@ -444,12 +432,6 @@ impl Generators {
             }
         }
         events
-    }
-
-    /// How many generator updates have been executed. The idle regression test uses this to
-    /// prove that settled generators are not revisited every tick.
-    pub fn update_steps(&self) -> u64 {
-        self.update_steps
     }
 
     /// `Scp079Generator.Engaged` of every generator, and the total count
@@ -528,40 +510,5 @@ mod tests {
         generators.entries.insert(7, generator(0, 50.0));
         generators.update_with_simulation(&mut world, 2.0, 0.01);
         assert!((generators.entries[&7].progress - 49.99).abs() < 1e-4);
-    }
-
-    /// An idle generator may skip the activation/retraction math, but it must still advance its
-    /// wall-clock timestamp: the next activation scales `simulation_dt` by that interval.
-    #[test]
-    fn idle_generator_keeps_its_timestamp_before_reactivation() {
-        let mut generators = Generators::default();
-        let mut idle = generator(0, 0.0);
-        idle.last_update = 1.0;
-        generators.entries.insert(7, idle);
-        let mut world = World::default();
-
-        generators.update_with_simulation(&mut world, 100.0, 0.25);
-        let after_register = generators.update_steps();
-        for tick in 1..=600 {
-            generators.update_with_simulation(&mut world, 100.0 + tick as f64 / 60.0, 0.25);
-        }
-        assert_eq!(
-            generators.update_steps(),
-            after_register,
-            "an idle generator must not be stepped on later ticks"
-        );
-        assert_eq!(generators.entries[&7].last_update, 110.0);
-        assert_eq!(generators.entries[&7].progress, 0.0);
-
-        {
-            let g = &mut generators.entries.get_mut(&7).unwrap();
-            g.flags |= ACTIVATING;
-            g.activation_started = Some(110.0);
-        }
-        generators.update_with_simulation(&mut world, 111.0, 0.25);
-        assert!(
-            (generators.entries[&7].progress - 0.25).abs() < 1e-6,
-            "the skipped idle interval must not stretch the next activation"
-        );
     }
 }
