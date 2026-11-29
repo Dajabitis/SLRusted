@@ -306,6 +306,7 @@ impl PhysicsPolicy {
     /// Feeds one elapsed simulation interval and returns the decision for the next dispatch.
     pub fn update(&mut self, load: PhysicsLoad, elapsed: Duration) -> PhysicsDecision {
         self.update_cost(load.step_cost);
+        self.cooldown = self.cooldown.saturating_sub(elapsed);
 
         // Safety overrides are immediate and are never delayed by a cooldown. The two constraints
         // are independent: a static kinematic body does not require stable dispatch, and a caller
@@ -333,9 +334,6 @@ impl PhysicsPolicy {
                 (false, false) => PhysicsDecisionReason::Constrained,
             };
             self.window = Duration::ZERO;
-            if self.cooldown > Duration::ZERO {
-                self.cooldown = self.cooldown.saturating_sub(elapsed);
-            }
             if changed {
                 self.cooldown = self.config.cooldown;
             }
@@ -364,9 +362,6 @@ impl PhysicsPolicy {
             self.backend = backend;
             self.reason = reason;
             self.window = Duration::ZERO;
-            if self.cooldown > Duration::ZERO {
-                self.cooldown = self.cooldown.saturating_sub(elapsed);
-            }
             if changed {
                 self.cooldown = self.config.cooldown;
             }
@@ -381,11 +376,8 @@ impl PhysicsPolicy {
         self.window = Duration::ZERO;
 
         if self.cooldown > Duration::ZERO {
-            self.cooldown = self.cooldown.saturating_sub(elapsed);
-            if self.cooldown > Duration::ZERO {
-                self.reason = PhysicsDecisionReason::Cooldown;
-                return self.decision(false);
-            }
+            self.reason = PhysicsDecisionReason::Cooldown;
+            return self.decision(false);
         }
 
         let (rate, backend, reason) = self.select(load);
@@ -493,6 +485,7 @@ impl PhysicsPolicy {
         match (self.rate, self.backend) {
             (PhysicsRate::Hz30, _) => Regime::Heavy,
             (PhysicsRate::Hz128, _) => Regime::Light,
+            (_, PhysicsBackend::Parallel) if self.config.auto_backend => Regime::Heavy,
             _ => Regime::Balanced,
         }
     }
@@ -772,6 +765,43 @@ mod tests {
         assert_eq!(balanced.rate, PhysicsRate::Hz60);
         assert_eq!(balanced.backend, PhysicsBackend::Sequential);
         assert_eq!(balanced.reason, PhysicsDecisionReason::Balanced);
+    }
+
+    #[test]
+    fn fixed_rate_backend_uses_hysteresis_and_counts_every_step_toward_cooldown() {
+        let mut policy = PhysicsPolicy::new(PhysicsPolicyConfig {
+            enabled: true,
+            auto_backend: true,
+            decision_window: Duration::from_millis(100),
+            cooldown: Duration::from_millis(200),
+            ..Default::default()
+        });
+        let heavy = PhysicsLoad {
+            awake: 64,
+            ..PhysicsLoad::default()
+        };
+        assert_eq!(
+            policy.update(heavy, Duration::from_millis(100)).backend,
+            PhysicsBackend::Parallel
+        );
+        let held = PhysicsLoad {
+            awake: 48,
+            ..PhysicsLoad::default()
+        };
+        for _ in 0..4 {
+            assert_eq!(
+                policy.update(held, Duration::from_millis(50)).backend,
+                PhysicsBackend::Parallel
+            );
+        }
+        let light = PhysicsLoad::default();
+        assert_eq!(
+            policy.update(light, Duration::from_millis(50)).backend,
+            PhysicsBackend::Parallel
+        );
+        let final_decision = policy.update(light, Duration::from_millis(50));
+        assert_eq!(final_decision.backend, PhysicsBackend::Sequential);
+        assert_eq!(final_decision.rate, PhysicsRate::Stable);
     }
 
     #[test]

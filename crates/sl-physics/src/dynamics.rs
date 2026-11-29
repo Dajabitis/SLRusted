@@ -197,8 +197,8 @@ struct AdaptiveSolver {
     policy: PhysicsPolicy,
     stable: parallel::PhysicsPool,
     parallel: parallel::PhysicsPool,
-    kinematics: HashMap<r::RigidBodyHandle, r::Pose>,
-    live_kinematics: HashMap<r::RigidBodyHandle, r::Pose>,
+    ccd_bodies: usize,
+    kinematics: HashMap<r::RigidBodyHandle, Option<r::Pose>>,
     step_cost: Duration,
 }
 
@@ -307,8 +307,8 @@ impl Dynamics {
                 }),
                 stable: pool.clone(),
                 parallel,
+                ccd_bodies: 0,
                 kinematics: HashMap::new(),
-                live_kinematics: HashMap::new(),
                 step_cost: Duration::ZERO,
             });
         let mut sim = Self {
@@ -927,6 +927,13 @@ impl Dynamics {
             );
         }
         self.items.insert(net_id, body);
+        if let Some(adaptive) = &mut self.adaptive_solver {
+            if settings.kinematic {
+                adaptive.kinematics.insert(body, None);
+            } else if ccd {
+                adaptive.ccd_bodies += 1;
+            }
+        }
         self.dirty = true;
         true
     }
@@ -935,6 +942,13 @@ impl Dynamics {
         let Some(handle) = self.items.remove(&net_id) else {
             return false;
         };
+        if let Some(adaptive) = &mut self.adaptive_solver {
+            adaptive.kinematics.remove(&handle);
+            if self.world.bodies[handle].is_dynamic() && self.world.bodies[handle].is_ccd_enabled()
+            {
+                adaptive.ccd_bodies -= 1;
+            }
+        }
         self.world.remove_body(handle);
         self.dirty = true;
         true
@@ -1160,7 +1174,7 @@ impl Dynamics {
                 .active_bodies()
                 .filter_map(|(handle, b)| b.is_dynamic().then_some(handle)),
         );
-        self.select_adaptive_solver(frame_dt);
+        self.select_adaptive_solver(self.fixed_step * f64::from(steps));
         match self.pool.mode() {
             PhysicsMode::Sequential => self.step_counts.sequential += u64::from(steps),
             PhysicsMode::Parallel { .. } => self.step_counts.parallel += u64::from(steps),
@@ -1290,14 +1304,16 @@ impl Dynamics {
         Ok(())
     }
 
-    fn select_adaptive_solver(&mut self, frame_dt: f64) {
+    fn select_adaptive_solver(&mut self, stepped_time: f64) {
         let Some(adaptive) = &mut self.adaptive_solver else {
             return;
         };
-        let interval = Duration::from_secs_f64(frame_dt);
+        let interval = Duration::from_secs_f64(stepped_time);
         let workers = adaptive.parallel.mode().workers() as u32;
         let mut load = PhysicsLoad {
             awake: self.previously_active.len(),
+            // Include sleeping CCD bodies, which a contact may wake in this step.
+            ccd: adaptive.ccd_bodies,
             moving_chambers: self
                 .chambers
                 .values()
@@ -1310,23 +1326,13 @@ impl Dynamics {
             cpu_budget: interval.saturating_mul(workers),
             ..PhysicsLoad::default()
         };
-        adaptive.live_kinematics.clear();
-        for &handle in self.items.values() {
-            let Some(body) = self.world.bodies.get(handle) else {
-                continue;
-            };
-            // Include sleeping CCD bodies because another contact may wake them this step.
-            load.ccd += usize::from(body.is_dynamic() && body.is_ccd_enabled());
-            if body.is_kinematic() {
-                let pose = *body.position();
-                load.moving_kinematic += usize::from(
-                    adaptive.kinematics.get(&handle) != Some(&pose)
-                        || body.next_position() != &pose,
-                );
-                adaptive.live_kinematics.insert(handle, pose);
-            }
+        for (&handle, previous) in &mut adaptive.kinematics {
+            let body = &self.world.bodies[handle];
+            let pose = *body.position();
+            load.moving_kinematic +=
+                usize::from(*previous != Some(pose) || body.next_position() != &pose);
+            *previous = Some(pose);
         }
-        std::mem::swap(&mut adaptive.kinematics, &mut adaptive.live_kinematics);
         let decision = adaptive.policy.update(load, interval);
         let next = match decision.backend {
             PhysicsBackend::Sequential => &adaptive.stable,
