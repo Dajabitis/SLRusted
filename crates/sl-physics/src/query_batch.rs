@@ -381,7 +381,7 @@ impl Batch<Vec<IndexedResult>> {
     pub fn commit_indexed<R>(
         self,
         world: &PhysicsWorld,
-        current_owner: impl Fn(QueryOwner) -> bool,
+        mut current_owner: impl FnMut(QueryOwner) -> bool,
         apply: impl FnOnce(Vec<IndexedResult>) -> R,
     ) -> Result<R, QueryBatchError> {
         self.validate_against(world)?;

@@ -267,122 +267,72 @@ impl Session {
             let mut scp_encounters = Vec::new();
             let mut zombies = Vec::new();
             let mut armed = Vec::new();
-            // Keep the original order and all inexpensive vision/fog gates on the owner thread.
-            let candidates: Vec<&VisionTarget> = targets
-                .iter()
-                .filter(|target| {
-                    target.conn != conn
-                        && is_in_view(
-                            &camera,
-                            x_screen_edge,
-                            target.position,
-                            target.radius,
-                            target.on_surface,
-                            None,
-                            vision_mask,
-                            self.searches
-                                .fog_blocks_sight(camera.position, target.position, world),
-                        )
-                })
-                .collect();
-            // Limit each submitted batch independently of the number of connected players.
-            for chunk in candidates.chunks(128) {
-                let direct = || {
-                    chunk
-                        .iter()
-                        .map(|target| {
-                            self.physics.as_ref().is_none_or(|physics| {
-                                !physics.linecast(camera.position, target.position, vision_mask)
-                            })
-                        })
-                        .collect::<Vec<_>>()
-                };
-                let visible = if let (Some(physics), Some(executor), Some(actor)) =
-                    (self.physics.as_ref(), los.as_deref_mut(), players.get(conn))
+            let mut classify = |target: &VisionTarget| {
+                if target.role == role::SCP_049_2 {
+                    zombies.push(target.conn);
+                } else if target.team == 0 {
+                    // `Team.SCPs` without the zombies.
+                    scp_encounters.push(target.conn);
+                } else if is_human(target.role)
+                    && is_enemy(team, target.team)
+                    && self.is_armed(target.conn)
                 {
-                    let snapshots: Option<Vec<_>> = chunk
-                        .iter()
-                        .map(|target| players.get(target.conn).map(|player| (target.conn, player)))
-                        .collect();
-                    if let Some(snapshots) = snapshots {
-                        let queries: Vec<_> = chunk
-                            .iter()
-                            .zip(&snapshots)
-                            .map(|(target, (_, player))| IndexedQuery {
-                                owner: QueryOwner::new(player.net_id, player.player_id as u32),
-                                query: Query::Line {
-                                    from: camera.position,
-                                    to: target.position,
-                                    filter: vision_mask.into(),
-                                },
-                            })
-                            .collect();
-                        executor
-                            .run(QueryView::new(physics), &queries)
-                            .ok()
-                            .and_then(|batch| {
-                                batch
-                                    .commit_indexed(
-                                        physics,
-                                        |owner| {
-                                            players
-                                                .get(conn)
-                                                .is_some_and(|current| current == actor)
-                                                && snapshots.iter().any(|(target, snapshot)| {
-                                                    owner
-                                                        == QueryOwner::new(
-                                                            snapshot.net_id,
-                                                            snapshot.player_id as u32,
-                                                        )
-                                                        && players.get(*target).is_some_and(
-                                                            |current| current == *snapshot,
-                                                        )
-                                                })
-                                        },
-                                        |results| results,
-                                    )
-                                    .ok()
-                            })
-                            .and_then(|results| {
-                                if results.len() != queries.len() {
-                                    return None;
-                                }
-                                results
-                                    .into_iter()
-                                    .zip(&queries)
-                                    .map(|(result, query)| {
-                                        if result.owner != query.owner {
-                                            return None;
-                                        }
-                                        match result.result {
-                                            QueryResult::Flag(blocked) => Some(!blocked),
-                                            _ => None,
-                                        }
-                                    })
-                                    .collect::<Option<Vec<_>>>()
-                            })
-                            .unwrap_or_else(direct)
-                    } else {
-                        direct()
+                    armed.push(target.conn);
+                }
+            };
+            let in_view = |target: &VisionTarget, physics| {
+                target.conn != conn
+                    && is_in_view(
+                        &camera,
+                        x_screen_edge,
+                        target.position,
+                        target.radius,
+                        target.on_surface,
+                        physics,
+                        vision_mask,
+                        self.searches
+                            .fog_blocks_sight(camera.position, target.position, world),
+                    )
+            };
+            if let (Some(physics), Some(executor)) = (self.physics.as_ref(), los.as_deref_mut()) {
+                let mut candidates = targets.iter().filter(|target| in_view(target, None));
+                let mut chunk = Vec::with_capacity(128.min(targets.len()));
+                loop {
+                    chunk.clear();
+                    chunk.extend(candidates.by_ref().take(128));
+                    if chunk.is_empty() {
+                        break;
                     }
-                } else {
-                    direct()
-                };
-                for (target, visible) in chunk.iter().zip(visible) {
-                    if !visible {
-                        continue;
+                    // Direct linecasts avoid scope and allocation overhead on small groups.
+                    let visible =
+                        if chunk.len() >= sl_physics::query_batch::DEFAULT_PARALLEL_THRESHOLD {
+                            self.batch_visibility(
+                                conn,
+                                players,
+                                executor,
+                                &chunk,
+                                camera.position,
+                                vision_mask,
+                            )
+                        } else {
+                            None
+                        };
+                    for (index, target) in chunk.iter().enumerate() {
+                        let is_visible = visible.as_ref().map_or_else(
+                            || !physics.linecast(camera.position, target.position, vision_mask),
+                            |flags| flags[index],
+                        );
+                        if is_visible {
+                            classify(target);
+                        }
                     }
-                    if target.role == role::SCP_049_2 {
-                        zombies.push(target.conn);
-                    } else if target.team == 0 {
-                        // `Team.SCPs` without the zombies.
-                        scp_encounters.push(target.conn);
-                    } else if is_human(target.role)
-                        && is_enemy(team, target.team)
-                        && self.is_armed(target.conn)
-                    {
-                        armed.push(target.conn);
-                    }
+                }
+            } else {
+                for target in targets
+                    .iter()
+                    .filter(|target| in_view(target, self.physics.as_ref()))
+                {
+                    classify(target);
                 }
             }
             // `CorrodingDanger` watches `Corroding` and `PocketCorroding`; only the pocket
@@ -434,6 +384,67 @@ impl Session {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn batch_visibility(
+        &self,
+        actor: ConnectionId,
+        players: &Players,
+        executor: &mut dyn LineOfSightBatch,
+        candidates: &[&VisionTarget],
+        from: Vec3,
+        mask: u32,
+    ) -> Option<Vec<bool>> {
+        let physics = self.physics.as_ref()?;
+        let owner_for = |conn| {
+            let id = players.get(conn)?.net_id;
+            let generation = u32::try_from(self.player_meta.incarnation(conn)?).ok()?;
+            Some(QueryOwner::new(id, generation))
+        };
+        let actor_stamp = owner_for(actor)?;
+        let queries: Vec<_> = candidates
+            .iter()
+            .map(|target| {
+                Some(IndexedQuery {
+                    owner: owner_for(target.conn)?,
+                    query: Query::Line {
+                        from,
+                        to: target.position,
+                        filter: mask.into(),
+                    },
+                })
+            })
+            .collect::<Option<_>>()?;
+        let batch = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            executor.run(QueryView::new(physics), &queries)
+        }))
+        .ok()?
+        .ok()?;
+        if owner_for(actor) != Some(actor_stamp) {
+            return None;
+        }
+        let mut current = candidates.iter();
+        let results = batch
+            .commit_indexed(
+                physics,
+                |owner| {
+                    current
+                        .next()
+                        .is_some_and(|target| owner_for(target.conn) == Some(owner))
+                },
+                |results| results,
+            )
+            .ok()?;
+        if results.len() != candidates.len() {
+            return None;
+        }
+        results
+            .into_iter()
+            .map(|result| match result.result {
+                QueryResult::Flag(blocked) => Some(!blocked),
+                _ => None,
+            })
+            .collect()
+    }
     /// RemoteAdmin `danger` command report (`None` when `Scp1853` is not active on `target`).
     pub fn danger_info(
         &self,

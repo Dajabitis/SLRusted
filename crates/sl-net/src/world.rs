@@ -774,7 +774,7 @@ impl World {
     /// Encodes each distinct payload once per send tick. The bytes are identical to
     /// `Message::EntityState { net_id, payload }.encode()`, including the Mirror message id.
     /// Oversized states are left uncached and encoded again on emit; no message is dropped.
-    fn ensure_packed(&mut self, now: f64) {
+    fn ensure_packed(&mut self, now: f64, executor: Option<&mut dyn EntityStateExecutor>) {
         if self.plan.packed_time == Some(now) {
             return;
         }
@@ -815,7 +815,7 @@ impl World {
                 encoded: 0,
             });
         }
-        let executor = &mut self.plan.executor;
+        let executor = executor.unwrap_or(&mut *self.plan.executor);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             executor.build_packed(&mut jobs)
         }));
@@ -874,8 +874,20 @@ impl World {
         now: f64,
         emit: &mut dyn FnMut(&[u8]),
     ) {
+        self.entity_states_packed_with(conn, now, None, emit);
+    }
+
+    /// Uses the supplied executor for this send tick's preparation. Jobs complete before any
+    /// message is emitted, and the owner retains exclusive access to the tick plan.
+    pub fn entity_states_packed_with(
+        &mut self,
+        conn: ConnectionId,
+        now: f64,
+        executor: Option<&mut dyn EntityStateExecutor>,
+        emit: &mut dyn FnMut(&[u8]),
+    ) {
         self.prepare_tick(now);
-        self.ensure_packed(now);
+        self.ensure_packed(now, executor);
         let Self { plan, .. } = self;
         let TickPlan {
             entries,

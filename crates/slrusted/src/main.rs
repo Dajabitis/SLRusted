@@ -57,6 +57,7 @@ use sl_physics::data::ColliderFile;
 use sl_proto::{Schema, Templates};
 
 mod slforge;
+mod tick_runtime;
 
 const SEED_MESSAGE: &str = "MapGeneration.SeedSynchronizer+SeedMessage";
 const ROUND_RESTART_MESSAGE: &str = "RoundRestarting.RoundRestartMessage";
@@ -1207,6 +1208,7 @@ impl NetHandler for Frame<'_> {
 /// The send tick's view: only the entity states (no connection requests arrive here).
 struct SendFrame<'a> {
     world: &'a mut World,
+    runtime: Option<&'a mut tick_runtime::TickRuntime>,
 }
 
 impl NetHandler for SendFrame<'_> {
@@ -1224,7 +1226,12 @@ impl NetHandler for SendFrame<'_> {
     }
 
     fn entity_states_packed(&mut self, conn: ConnectionId, now: f64, emit: &mut dyn FnMut(&[u8])) {
-        self.world.entity_states_packed(conn, now, emit);
+        let executor = self
+            .runtime
+            .as_deref_mut()
+            .map(|runtime| runtime as &mut dyn sl_net::world::EntityStateExecutor);
+        self.world
+            .entity_states_packed_with(conn, now, executor, emit);
     }
 }
 
@@ -2157,6 +2164,23 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     let mapgen = MapGenData::load(config.world.data.join("world/mapgen.json"))?;
     let mut world = World::new();
+    let runtime_owner = sl_dependencies::OwnerToken::new();
+    let mut tick_runtime = match tick_runtime::TickRuntime::start(
+        config.runtime,
+        config.network.tickrate,
+        slforge::command_graph_accesses,
+    ) {
+        Ok(runtime) => runtime,
+        Err(err) => {
+            log(format!(
+                "worker runtime unavailable, using sequential preparation: {err}"
+            ));
+            None
+        }
+    };
+    if let Some(runtime) = &tick_runtime {
+        log(runtime.report());
+    }
     let mut assets = RoundAssets::load(&config.world.data)?;
     let now = driver.now();
     let RoundScene {
@@ -2404,6 +2428,17 @@ fn run() -> Result<(), Box<dyn Error>> {
                 let trimmed = line.trim();
                 let handled = if trimmed.starts_with("slforge") {
                     if let Some(sf) = slforge.as_mut() {
+                        let _owner_scope = match tick_runtime
+                            .as_ref()
+                            .map(|runtime| runtime.plugin_command_scope(&runtime_owner))
+                            .transpose()
+                        {
+                            Ok(scope) => scope,
+                            Err(err) => {
+                                log(format!("SLForge command refused by the owner scope: {err}"));
+                                continue;
+                            }
+                        };
                         #[cfg(feature = "profiling")]
                         let _plugin_span =
                             sl_profiling::begin(sl_profiling::scopes::PLUGIN_DISPATCH);
@@ -2434,6 +2469,9 @@ fn run() -> Result<(), Box<dyn Error>> {
                     } else {
                         for l in metrics_report(&metrics) {
                             log(l);
+                        }
+                        if let Some(runtime) = &tick_runtime {
+                            log(runtime.report());
                         }
                     }
                     continue;
@@ -3364,7 +3402,12 @@ fn run() -> Result<(), Box<dyn Error>> {
         let phase_start = Instant::now();
         #[cfg(feature = "profiling")]
         let _profile_net_send = sl_profiling::begin(sl_profiling::scopes::NET_SEND);
-        driver.poll_send(&mut SendFrame { world: &mut world })?;
+        driver.poll_send(&mut SendFrame {
+            world: &mut world,
+            runtime: tick_runtime
+                .as_mut()
+                .filter(|runtime| runtime.allow_publish(&runtime_owner)),
+        })?;
         metrics.record(Probe::NetSend, phase_start.elapsed());
         #[cfg(feature = "profiling")]
         drop(_profile_net_send);
@@ -3626,12 +3669,17 @@ fn run() -> Result<(), Box<dyn Error>> {
                             .map(|c| (*c, roles.get(*c).map_or(0, |p| p.permissions)))
                             .collect(),
                     );
-                    for l in session.update_with_doors(
+                    let mut los = tick_runtime
+                        .as_mut()
+                        .and_then(|runtime| runtime.query_executor(&runtime_owner));
+                    for l in session.update_with_doors_and_los(
                         &players,
                         &mut world,
                         &mut driver.mirror,
                         &ready_clients,
                         Some(&doors),
+                        los.as_mut()
+                            .map(|worker| worker as &mut dyn sl_game::session::LineOfSightBatch),
                         now,
                         simulation_now,
                         simulation_dt,
@@ -3760,6 +3808,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         if std::mem::take(&mut requests.restart_round) && restart_at.is_none() {
             restart_by_admin = true;
+            session.note_round_restart_requested();
         }
         if last_logs_flush.elapsed() >= SERVER_LOGS_FLUSH_INTERVAL {
             last_logs_flush = Instant::now();
@@ -3841,6 +3890,9 @@ fn run() -> Result<(), Box<dyn Error>> {
                 }
             }
             driver.mirror.begin_scene_reload(now);
+            if let Some(runtime) = &mut tick_runtime {
+                runtime.reset_round();
+            }
             preauth.delay_connections = true;
             restart_at = Some(now + FAST_RESTART_DELAY);
         }
@@ -3853,7 +3905,11 @@ fn run() -> Result<(), Box<dyn Error>> {
         #[cfg(feature = "profiling")]
         drop(_profile_preauth);
         last_tick = tick;
-        metrics.record(Probe::Frame, frame_start.elapsed());
+        let frame_elapsed = frame_start.elapsed();
+        if let Some(runtime) = &mut tick_runtime {
+            runtime.observe_frame(frame_elapsed);
+        }
+        metrics.record(Probe::Frame, frame_elapsed);
         #[cfg(feature = "profiling")]
         drop(_profile_frame);
         refresh_gauges(&metrics, &driver, &world, &session, join_order.len() + 1);
@@ -3865,6 +3921,9 @@ fn run() -> Result<(), Box<dyn Error>> {
             last_metrics_report = Instant::now();
             for l in metrics_report(&metrics) {
                 log(l);
+            }
+            if let Some(runtime) = &tick_runtime {
+                log(runtime.report());
             }
         }
         std::thread::sleep(if idle.active() {
@@ -3894,6 +3953,9 @@ fn refresh_gauges(
     let (datagrams, bytes) = driver.udp.host.transmit_queue();
     metrics.send_queue_datagrams.set(datagrams as u64);
     metrics.send_queue_bytes.set(bytes as u64);
+    metrics
+        .reliable_queue_bytes
+        .set(driver.udp.host.reliable_bytes() as u64);
     metrics
         .pending_requests
         .set(driver.udp.host.pending_requests() as u64);

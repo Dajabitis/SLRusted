@@ -55,6 +55,43 @@ fn game_write_declaration() -> &'static AccessDeclaration {
     })
 }
 
+/// Coalesce the command gate's coarse resources into authoritative graph groups. The runtime
+/// group also contains the owner-only plugin registry and service state used by console commands.
+pub(crate) fn command_graph_accesses() -> Vec<sl_dependencies::ResourceAccess> {
+    use sl_dependencies::{ResourceAccess, ResourceId as GraphId};
+    use sl_game::resources::ResourceGroup;
+
+    let groups = |resource| -> &'static [ResourceGroup] {
+        match resource {
+            ResourceId::Session => &ResourceGroup::ALL,
+            ResourceId::World | ResourceId::MirrorServer => &[ResourceGroup::Network],
+            ResourceId::Players => &[ResourceGroup::Player],
+            ResourceId::GameApp
+            | ResourceId::PluginRegistry
+            | ResourceId::Config
+            | ResourceId::PatchRegistry => &[ResourceGroup::Runtime],
+        }
+    };
+    let mut accesses = std::collections::BTreeMap::new();
+    for resource in game_read_declaration().reads.iter() {
+        for group in groups(resource) {
+            let id = GraphId::new(group.id());
+            accesses.insert(id, ResourceAccess::read(id));
+        }
+    }
+    for resource in game_write_declaration()
+        .writes
+        .iter()
+        .chain([ResourceId::GameApp, ResourceId::PluginRegistry])
+    {
+        for group in groups(resource) {
+            let id = GraphId::new(group.id());
+            accesses.insert(id, ResourceAccess::write(id));
+        }
+    }
+    accesses.into_values().collect()
+}
+
 /// A single SLForge runtime may exist per process. A second live `Runtime::start`
 /// is rejected instead of replacing borrowed game-state pointers underneath it.
 static RUNTIME_ACTIVE: AtomicBool = AtomicBool::new(false);

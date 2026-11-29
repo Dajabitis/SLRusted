@@ -214,6 +214,49 @@ fn missing_and_stale_epoch_dependencies_are_never_silently_ignored() {
 }
 
 #[test]
+fn admitted_dependency_from_another_epoch_is_unavailable() {
+    let capacity = CpuCapacity::new(4, 4_000_000);
+    let mut engine = scheduler(PolicyConfig::default(), capacity);
+    let now = t(1_000);
+    let source = task(1, Priority::Critical, KIND_A, true, now);
+    let mut dependent = task(2, Priority::High, KIND_B, true, now);
+    dependent.epoch = 1;
+    dependent.depends_on = vec![source.id];
+    let decision = engine.schedule(input(
+        now,
+        &[source.clone(), dependent.clone()],
+        &[],
+        WorkerSnapshot::new(4, 0),
+    ));
+    assert!(decision.admitted(source.id));
+    assert!(decision.deferrals.iter().any(|deferred| {
+        deferred.id == dependent.id && deferred.reason == DeferReason::DependencyUnavailable
+    }));
+}
+
+#[test]
+fn busy_workers_count_against_quota_and_phases_share_budget() {
+    let mut engine = scheduler(
+        PolicyConfig {
+            mode: PolicyMode::Fixed,
+            ..PolicyConfig::default()
+        },
+        CpuCapacity::new(4, 4_000_000),
+    );
+    let now = t(1_000);
+    let queue = [task(1, Priority::High, KIND_A, false, now)];
+    let busy = engine.schedule(input(now, &queue, &[], WorkerSnapshot::new(4, 1)));
+    assert_eq!(busy.worker_quota, 1);
+    assert_eq!(busy.deferrals[0].reason, DeferReason::WorkerLimit);
+    let spent = engine.schedule_with_spent_budget(
+        input(now, &queue, &[], WorkerSnapshot::new(4, 0)),
+        busy.budget_ns,
+    );
+    assert!(spent.admissions.is_empty());
+    assert_eq!(spent.budget_ns, 0);
+}
+
+#[test]
 fn conflict_keys_and_cycles_are_diagnosed_without_dropping_tasks() {
     let workers = WorkerSnapshot::new(4, 0);
     let mut engine = scheduler(PolicyConfig::default(), CpuCapacity::new(4, 4_000_000));

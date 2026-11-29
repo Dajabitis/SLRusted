@@ -435,7 +435,27 @@ pub struct Config {
     pub inventory: Inventory,
     pub ff_detector: FriendlyFire,
     pub metrics: MetricsSettings,
+    pub runtime: RuntimeSettings,
     pub slforge: SlForgeSettings,
+}
+
+/// Startup-only policy for worker-assisted preparation.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct RuntimeSettings {
+    pub mode: RuntimeMode,
+    /// Maximum persistent worker count. Zero uses conservative capacity detection.
+    pub workers: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeMode {
+    #[default]
+    Sequential,
+    Fixed,
+    Auto,
+    BoundedHybrid,
 }
 
 /// Startup-only settings for the optional in-process managed plugin host.
@@ -825,6 +845,9 @@ impl Config {
         if self.network.tickrate == 0 {
             return Err("network.tickrate must be at least 1".into());
         }
+        if self.runtime.workers > 64 {
+            return Err("runtime.workers must be between 0 and 64".into());
+        }
         if !self
             .roles
             .team_queue
@@ -938,6 +961,20 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_runtime_is_opt_in_and_validates_modes_and_bounds() {
+        assert_eq!(
+            Config::parse("", "test").unwrap().runtime.mode,
+            RuntimeMode::Sequential
+        );
+        let hybrid =
+            Config::parse("[runtime]\nmode = 'bounded_hybrid'\nworkers = 4", "test").unwrap();
+        assert_eq!(hybrid.runtime.mode, RuntimeMode::BoundedHybrid);
+        assert_eq!(hybrid.runtime.workers, 4);
+        assert!(Config::parse("[runtime]\nmode = 'invalid'", "test").is_err());
+        assert!(Config::parse("[runtime]\nworkers = 65", "test").is_err());
+    }
 
     #[test]
     fn slforge_is_opt_in_and_configures_native_host() {

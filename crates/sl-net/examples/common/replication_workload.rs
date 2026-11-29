@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use mirror_proto::component::{Component, ComponentState, SyncVars};
 use mirror_proto::{Message, unbatch};
-use sl_net::world::{NetObject, World};
+use sl_net::world::{EntityStateExecutor, NetObject, World};
 use sl_net::{ConnectionId, MirrorServer, ServerConfig};
 
 pub const WARMUP: usize = 20;
@@ -131,6 +131,12 @@ impl Workload {
 
     /// Marks an exact percentage of the currently visible objects and returns that count.
     pub fn mark_dirty(&mut self, percent: usize, tick: usize) -> usize {
+        self.mark_dirty_with_size(percent, tick, 8)
+    }
+
+    pub fn mark_dirty_with_size(&mut self, percent: usize, tick: usize, bytes: usize) -> usize {
+        let mut value = vec![0; bytes.max(8)];
+        value[..8].copy_from_slice(&(tick as u64 + 2).to_le_bytes());
         let len = self.visible_ids.len();
         if percent == 0 || len == 0 {
             return 0;
@@ -143,7 +149,7 @@ impl Workload {
                     self.world.get_mut(id).unwrap().components[0]
                         .state_mut()
                         .sync_vars
-                        .set(0, (tick as u64 + 2).to_le_bytes().to_vec());
+                        .set(0, value.clone());
                     selected += 1;
                 }
             }
@@ -156,7 +162,7 @@ impl Workload {
             self.world.get_mut(id).unwrap().components[0]
                 .state_mut()
                 .sync_vars
-                .set(0, (tick as u64 + 2).to_le_bytes().to_vec());
+                .set(0, value.clone());
         }
         count
     }
@@ -209,9 +215,21 @@ impl Workload {
 
     /// The production `broadcast_packed` path, including batching and size checks but no UDP.
     pub fn collect_broadcast(&mut self, now: f64) -> Metrics {
+        self.collect_broadcast_with(now, None)
+    }
+
+    pub fn collect_broadcast_with(
+        &mut self,
+        now: f64,
+        mut executor: Option<&mut dyn EntityStateExecutor>,
+    ) -> Metrics {
         let mut metrics = Metrics::new();
         let sent = self.server.broadcast_packed(now, |conn, emit| {
-            self.world.entity_states_packed(conn, now, emit)
+            let executor = executor
+                .as_mut()
+                .map(|executor| &mut **executor as &mut dyn EntityStateExecutor);
+            self.world
+                .entity_states_packed_with(conn, now, executor, emit)
         });
         assert!(sent, "broadcast_packed must run on a fresh send tick");
         while let Some(transmit) = self.server.poll_transmit() {

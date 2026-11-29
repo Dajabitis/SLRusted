@@ -37,7 +37,7 @@ pub fn prometheus(m: &Metrics) -> String {
             v = snap.max_ns as f64 / 1e9
         );
     }
-    let counters: [(&str, u64); 23] = [
+    let counters = [
         ("slrusted_datagrams_received_total", m.datagrams_in.get()),
         ("slrusted_datagrams_sent_total", m.datagrams_out.get()),
         ("slrusted_bytes_received_total", m.bytes_in.get()),
@@ -63,6 +63,10 @@ pub fn prometheus(m: &Metrics) -> String {
             m.fragment_timeouts.get(),
         ),
         ("slrusted_send_queue_drops_total", m.send_queue_drops.get()),
+        (
+            "slrusted_reliable_queue_overflows_total",
+            m.reliable_queue_overflows.get(),
+        ),
         ("slrusted_preauth_rejected_total", m.preauth_rejected.get()),
         (
             "slrusted_preauth_challenges_total",
@@ -85,7 +89,7 @@ pub fn prometheus(m: &Metrics) -> String {
         };
         let _ = writeln!(out, "# TYPE {name} {kind}\n{name} {value}");
     }
-    let gauges: [(&str, u64); 7] = [
+    let gauges = [
         ("slrusted_active_connections", m.active_connections.get()),
         ("slrusted_physics_bodies", m.physics_bodies.get()),
         (
@@ -93,6 +97,10 @@ pub fn prometheus(m: &Metrics) -> String {
             m.send_queue_datagrams.get(),
         ),
         ("slrusted_send_queue_bytes", m.send_queue_bytes.get()),
+        (
+            "slrusted_reliable_queue_bytes",
+            m.reliable_queue_bytes.get(),
+        ),
         ("slrusted_pending_requests", m.pending_requests.get()),
         ("slrusted_fragment_assemblies", m.fragment_assemblies.get()),
         ("slrusted_resident_bytes", m.resident_bytes.get()),

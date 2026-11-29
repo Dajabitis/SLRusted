@@ -1,0 +1,609 @@
+//! Owner-thread scheduling of scoped, disjoint preparations.
+
+use std::{
+    cell::RefCell,
+    time::{Duration, Instant},
+};
+
+use sl_config::{RuntimeMode, RuntimeSettings};
+use sl_dependencies::{
+    AccessMode, AccessScope, DependencyGraph, ExecutionContext, OwnerScope, OwnerToken,
+    ResourceAccess, ResourceDecl, ResourceId, SystemDecl, SystemId,
+};
+use sl_game::resources::ResourceGroup;
+use sl_game::session::LineOfSightBatch;
+use sl_multirate::{ClockDomain, Due, DueReason, Schedule, Timeline, Timestamp as TimelineTime};
+use sl_net::world::{EntityStateExecutor, PackedStateJob, SequentialEntityStateExecutor};
+use sl_physics::query_batch::{
+    Batch, IndexedQuery, IndexedResult, QueryBatch, QueryBatchError, QueryExecutor, QueryView,
+    SequentialExecutor,
+};
+use sl_scheduler::{
+    AdaptiveScheduler, Completion, Decision, Fraction, PolicyConfig, PolicyMode, Priority,
+    SchedulerInput, SubsystemId, TaskId, TaskKind, TaskRequest, Timestamp, WorkerSnapshot,
+};
+use sl_worker_pool::{GroupId, Runtime, RuntimeConfig, TaskSpec};
+
+const NETWORK: ResourceId = ResourceId::new(ResourceGroup::Network.id());
+const PHYSICS: ResourceId = ResourceId::new(ResourceGroup::Physics.id());
+const EFFECTS: ResourceId = ResourceId::new(ResourceGroup::Effect.id());
+const PLAYERS: ResourceId = ResourceId::new(ResourceGroup::Player.id());
+const SCP: ResourceId = ResourceId::new(ResourceGroup::Scp.id());
+const EMIT: SystemId = SystemId::new(2);
+const APPLY_LOS: SystemId = SystemId::new(4);
+const PLUGIN_COMMAND: SystemId = SystemId::new(5);
+const MIN_PACKED_BYTES: usize = 64 * 1024;
+const QUEUE_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+struct Preparation {
+    system: SystemId,
+    clock: sl_multirate::SystemId,
+    subsystem: SubsystemId,
+    kind: TaskKind,
+    resource: ResourceId,
+    group: GroupId,
+}
+
+const PACK: Preparation = Preparation {
+    system: SystemId::new(1),
+    clock: sl_multirate::SystemId::new(1),
+    subsystem: SubsystemId::new(1),
+    kind: TaskKind::new(1),
+    resource: NETWORK,
+    group: GroupId::REPLICATION,
+};
+
+const LOS: Preparation = Preparation {
+    system: SystemId::new(3),
+    clock: sl_multirate::SystemId::new(3),
+    subsystem: SubsystemId::new(2),
+    kind: TaskKind::new(2),
+    resource: PHYSICS,
+    group: GroupId::PHYSICS,
+};
+
+pub(crate) struct TickRuntime {
+    graph: DependencyGraph,
+    timeline: Timeline,
+    due: Vec<Due>,
+    scheduler: AdaptiveScheduler,
+    pool: Runtime,
+    origin: Instant,
+    target_period: Duration,
+    previous_frame: Duration,
+    cpu_window: u128,
+    spent_ns: u64,
+    next_task: u64,
+    completions: Vec<Completion>,
+    last_decision: Option<Decision>,
+    parallel_batches: u64,
+    fallback_batches: u64,
+    pack_wall: Duration,
+}
+
+impl TickRuntime {
+    pub(crate) fn start(
+        settings: RuntimeSettings,
+        tickrate: u32,
+        plugin_accesses: impl FnOnce() -> Vec<ResourceAccess>,
+    ) -> Result<Option<Self>, Box<dyn std::error::Error>> {
+        let mode = match settings.mode {
+            RuntimeMode::Sequential => return Ok(None),
+            RuntimeMode::Fixed => PolicyMode::Fixed,
+            RuntimeMode::Auto => PolicyMode::Auto,
+            RuntimeMode::BoundedHybrid => PolicyMode::BoundedHybrid,
+        };
+        let target_period = Duration::from_secs_f64(1.0 / f64::from(tickrate));
+        let mut policy = PolicyConfig {
+            mode,
+            decision_interval: target_period,
+            ..PolicyConfig::default()
+        };
+        let detected = sl_scheduler::CpuCapacity::detect_with_limitations();
+        let core_slots = (detected.capacity.core_micros as usize / 1_000_000).max(1);
+        let workers = if settings.workers == 0 {
+            core_slots.saturating_sub(1).clamp(1, 4)
+        } else {
+            settings.workers.min(detected.capacity.logical_cpus)
+        };
+        policy.auto_bounds.max_workers = workers;
+        policy.hybrid_bounds.max_workers = policy.hybrid_bounds.max_workers.min(workers);
+        policy.fixed.worker_quota = workers;
+        policy.fixed.fraction = Fraction::ONE;
+        let scheduler = AdaptiveScheduler::new(detected.capacity, policy, Timestamp::default())?;
+        for limitation in detected.limitations {
+            crate::log(format!("worker runtime capacity: {limitation}"));
+        }
+        let pool = Runtime::new(
+            RuntimeConfig::default()
+                .with_workers(workers)
+                .with_queue_capacity(workers)
+                .with_queue_byte_budget(QUEUE_BYTES),
+        )?;
+        let resources = ResourceGroup::ALL
+            .map(|group| ResourceDecl::new(ResourceId::new(group.id()), group.label()));
+        let graph = DependencyGraph::build(
+            &resources,
+            &[
+                SystemDecl::new(
+                    PLUGIN_COMMAND,
+                    "SLForge console command",
+                    ExecutionContext::Owner,
+                    plugin_accesses(),
+                    vec![],
+                ),
+                SystemDecl::new(
+                    PACK.system,
+                    "pack entity state",
+                    ExecutionContext::Worker,
+                    vec![ResourceAccess::read(NETWORK)],
+                    vec![PLUGIN_COMMAND],
+                ),
+                SystemDecl::new(
+                    EMIT,
+                    "publish entity state",
+                    ExecutionContext::Owner,
+                    vec![ResourceAccess::write(NETWORK)],
+                    vec![PACK.system],
+                ),
+                SystemDecl::new(
+                    LOS.system,
+                    "query line of sight",
+                    ExecutionContext::Worker,
+                    vec![ResourceAccess::read(PHYSICS)],
+                    vec![EMIT],
+                ),
+                SystemDecl::new(
+                    APPLY_LOS,
+                    "validate line of sight and update effects",
+                    ExecutionContext::Owner,
+                    vec![
+                        ResourceAccess::read(PHYSICS),
+                        ResourceAccess::read(PLAYERS),
+                        ResourceAccess::write(SCP),
+                        ResourceAccess::write(EFFECTS),
+                        ResourceAccess::write(NETWORK),
+                    ],
+                    vec![LOS.system],
+                ),
+            ],
+        )?;
+        let mut timeline = Timeline::new(TimelineTime::ZERO);
+        for system in [PACK, LOS] {
+            timeline.register(
+                system.clock,
+                Schedule::EventDriven {
+                    domain: ClockDomain::Wall,
+                },
+            )?;
+        }
+        Ok(Some(Self {
+            graph,
+            timeline,
+            due: Vec::with_capacity(1),
+            scheduler,
+            pool,
+            origin: Instant::now(),
+            target_period,
+            previous_frame: Duration::ZERO,
+            cpu_window: 0,
+            spent_ns: 0,
+            next_task: 0,
+            completions: Vec::with_capacity(workers),
+            last_decision: None,
+            parallel_batches: 0,
+            fallback_batches: 0,
+            pack_wall: Duration::ZERO,
+        }))
+    }
+
+    pub(crate) fn allow_publish(&self, token: &OwnerToken) -> bool {
+        OwnerScope::begin(EMIT, &self.graph, token)
+            .and_then(|mut scope| scope.write(NETWORK))
+            .is_ok()
+    }
+
+    pub(crate) fn plugin_command_scope<'a>(
+        &'a self,
+        token: &'a OwnerToken,
+    ) -> Result<OwnerScope<'a>, sl_dependencies::AccessViolation> {
+        let mut scope = OwnerScope::begin(PLUGIN_COMMAND, &self.graph, token)?;
+        if let Some(system) = self.graph.system(PLUGIN_COMMAND) {
+            for access in &system.accesses {
+                match access.mode {
+                    AccessMode::Read => scope.read(access.resource)?,
+                    AccessMode::Write => scope.write(access.resource)?,
+                }
+            }
+        }
+        Ok(scope)
+    }
+
+    pub(crate) fn query_executor(&mut self, token: &OwnerToken) -> Option<QueryWorker<'_>> {
+        OwnerScope::begin(APPLY_LOS, &self.graph, token)
+            .and_then(|mut scope| {
+                scope.read(PHYSICS)?;
+                scope.read(PLAYERS)?;
+                scope.write(SCP)?;
+                scope.write(EFFECTS)?;
+                scope.write(NETWORK)
+            })
+            .ok()?;
+        Some(QueryWorker(RefCell::new(self)))
+    }
+
+    pub(crate) fn observe_frame(&mut self, elapsed: Duration) {
+        self.previous_frame = elapsed;
+    }
+
+    pub(crate) fn reset_round(&mut self) {
+        self.timeline.reset_round();
+    }
+
+    pub(crate) fn report(&self) -> String {
+        let workers = self.pool.handle().stats();
+        let mode = self.scheduler.mode();
+        let decision = self
+            .last_decision
+            .as_ref()
+            .map_or_else(String::new, |last| {
+                format!(
+                    ", pressure {:?}, remaining admission budget {} ns, admitted {}, deferred {}",
+                    last.health,
+                    last.budget_ns,
+                    last.admissions.len(),
+                    last.deferrals.len(),
+                )
+            });
+        format!(
+            "worker runtime {mode}, {} total/{} active/{} parked, quota {}, queue {}/{},              {} jobs executed, {} rejected, {} parallel batches, {} fallback batches,              {} us packing wall time{decision}",
+            workers.workers_total,
+            workers.workers_active,
+            workers.workers_parked,
+            workers.active_worker_budget,
+            workers.queue_depth,
+            workers.queued_bytes,
+            workers.tasks_executed,
+            workers.tasks_rejected,
+            self.parallel_batches,
+            self.fallback_batches,
+            self.pack_wall.as_micros(),
+        )
+    }
+
+    /// Splits only batch-owned inputs/outputs. The graph describes the borrowed source and the
+    /// owner-side consumer. Results stay in their original slices regardless of completion order.
+    fn run_batch<T: Send>(
+        &mut self,
+        preparation: Preparation,
+        items: &mut [T],
+        bytes: impl Fn(&[T]) -> usize,
+        work: impl Fn(&mut [T], usize) + Sync,
+    ) -> bool {
+        let started = Instant::now();
+        let elapsed = started.saturating_duration_since(self.origin);
+        let wall = TimelineTime::from_duration(elapsed);
+        let handle = self.pool.handle();
+        let stats = handle.stats();
+        let size = items.len().div_ceil(stats.workers_total.max(1));
+        let count = items.len().div_ceil(size);
+        let first = self.next_task + 1;
+        self.next_task += count as u64;
+
+        // A legacy call site issues readiness only when work is currently needed. These events
+        // cannot advance simulation or trigger another network tick.
+        self.due.clear();
+        if self
+            .timeline
+            .push_mandatory_event(preparation.clock, first, wall)
+            .is_err()
+        {
+            self.fallback_batches += 1;
+            work(items, 0);
+            return true;
+        }
+        self.timeline.advance(wall, &mut self.due);
+        if !matches!(self.due.as_slice(), [Due {
+            system, reason: DueReason::Event { payload, .. }, ..
+        }] if *system == preparation.clock && *payload == first)
+        {
+            self.fallback_batches += 1;
+            work(items, 0);
+            return true;
+        }
+
+        let window = elapsed.as_nanos() / self.target_period.as_nanos();
+        if window != self.cpu_window {
+            self.cpu_window = window;
+            self.spent_ns = 0;
+        }
+        let now = Timestamp::from_micros(sl_scheduler::types::micros(elapsed));
+        let queue: Vec<_> = (0..count)
+            .map(|index| {
+                let mut task = TaskRequest::new(
+                    TaskId(first + index as u64),
+                    preparation.subsystem,
+                    preparation.kind,
+                    Priority::High,
+                    false,
+                    None,
+                    now,
+                );
+                task.epoch = self.graph.id();
+                task
+            })
+            .collect();
+        let decision = self.scheduler.schedule_with_spent_budget(
+            SchedulerInput {
+                now,
+                queue: &queue,
+                completions: &self.completions,
+                committed: &[],
+                workers: WorkerSnapshot::new(stats.workers_total, stats.workers_active),
+                tick_duration: self.previous_frame,
+                deadline_misses: u32::from(self.previous_frame > self.target_period),
+                lock_wait: Duration::ZERO,
+            },
+            self.spent_ns,
+        );
+        self.completions.clear();
+
+        let allowed = decision.worker_quota.min(stats.workers_total);
+        let dispatch = handle.set_active_workers(allowed).is_ok() && allowed > 0;
+        let mut samples = vec![None; count];
+        let graph = &self.graph;
+        let work = &work;
+        let scoped = handle.scope(|scope| {
+            for (index, (chunk, sample)) in items.chunks_mut(size).zip(&mut samples).enumerate() {
+                if !dispatch || !decision.admitted(queue[index].id) {
+                    continue;
+                }
+                let spec = TaskSpec {
+                    group: preparation.group,
+                    estimated_bytes: bytes(chunk),
+                    reads: vec![sl_worker_pool::ResourceId(u64::from(
+                        preparation.resource.get(),
+                    ))],
+                    ..TaskSpec::default()
+                };
+                let _ = scope.spawn_with(spec, move || {
+                    if AccessScope::begin(preparation.system, graph)
+                        .and_then(|mut access| access.read(preparation.resource))
+                        .is_ok()
+                    {
+                        let start = Instant::now();
+                        work(chunk, index * size);
+                        *sample = Some((start.elapsed(), start - started));
+                    }
+                });
+            }
+        });
+        if scoped.is_err() || samples.iter().any(Option::is_none) {
+            self.fallback_batches += 1;
+        }
+        if samples.iter().any(Option::is_some) {
+            self.parallel_batches += 1;
+        }
+        for (index, (chunk, sample)) in items.chunks_mut(size).zip(samples).enumerate() {
+            let (duration, wait) = if let Some((duration, wait)) = sample {
+                self.spent_ns = self
+                    .spent_ns
+                    .saturating_add(duration.as_nanos().min(u128::from(u64::MAX)) as u64);
+                (duration, wait)
+            } else {
+                let start = Instant::now();
+                work(chunk, index * size);
+                (start.elapsed(), start - started)
+            };
+            let id = queue[index].id;
+            if decision.admitted(id) {
+                self.completions.push(Completion {
+                    id,
+                    subsystem: preparation.subsystem,
+                    kind: preparation.kind,
+                    duration,
+                    cpu_duration: None,
+                    wait,
+                });
+            }
+        }
+        self.timeline
+            .record_execution(preparation.clock, started.elapsed());
+        self.last_decision = Some(decision);
+        scoped.is_ok()
+    }
+}
+
+fn payload_bytes(job: &PackedStateJob<'_>) -> usize {
+    job.owner_payload().len() + job.observers_payload().len()
+}
+
+impl EntityStateExecutor for TickRuntime {
+    fn build_packed(&mut self, jobs: &mut [PackedStateJob<'_>]) -> usize {
+        if jobs.len() < 2 || jobs.iter().map(payload_bytes).sum::<usize>() < MIN_PACKED_BYTES {
+            return SequentialEntityStateExecutor.build_packed(jobs);
+        }
+        let started = Instant::now();
+        let valid = self.run_batch(
+            PACK,
+            jobs,
+            |chunk| chunk.iter().map(payload_bytes).sum(),
+            |chunk, _| {
+                for job in chunk {
+                    if !job.is_done() {
+                        job.encode();
+                    }
+                }
+            },
+        );
+        self.pack_wall += started.elapsed();
+        // World validates exact coverage before exposing bytes. After a panic a job might have
+        // marked its buffer encoded; require complete authoritative re-encoding in World.
+        if valid { jobs.len() } else { 0 }
+    }
+}
+
+/// The generic physics contract takes `&self`. The borrow of the owner-side scheduler lasts
+/// for one synchronous batch. Worker closures receive only the physics view and output slots.
+pub(crate) struct QueryWorker<'a>(RefCell<&'a mut TickRuntime>);
+
+impl LineOfSightBatch for QueryWorker<'_> {
+    fn run(
+        &mut self,
+        view: QueryView<'_>,
+        queries: &[IndexedQuery],
+    ) -> Result<Batch<Vec<IndexedResult>>, QueryBatchError> {
+        QueryBatch::new(view, self).run_indexed(queries)
+    }
+}
+
+impl QueryExecutor for QueryWorker<'_> {
+    fn is_parallel(&self) -> bool {
+        true
+    }
+
+    fn map_indexed<T, F>(&self, count: usize, work: F) -> Vec<(usize, T)>
+    where
+        T: Send,
+        F: Fn(usize) -> T + Sync + Send,
+    {
+        if count < 2 {
+            return SequentialExecutor.map_indexed(count, work);
+        }
+        let mut results: Vec<Option<T>> = std::iter::repeat_with(|| None).take(count).collect();
+        let valid = self.0.borrow_mut().run_batch(
+            LOS,
+            &mut results,
+            std::mem::size_of_val,
+            |chunk, offset| {
+                for (index, result) in chunk.iter_mut().enumerate() {
+                    if result.is_none() {
+                        *result = Some(work(offset + index));
+                    }
+                }
+            },
+        );
+        if !valid || results.iter().any(Option::is_none) {
+            return SequentialExecutor.map_indexed(count, work);
+        }
+        results
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, result)| result.map(|value| (index, value)))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mirror_proto::component::{ComponentState, SyncVars};
+    use sl_net::{
+        MirrorServer,
+        world::{NetObject, World},
+    };
+
+    fn fixed_runtime() -> TickRuntime {
+        TickRuntime::start(
+            RuntimeSettings {
+                mode: RuntimeMode::Fixed,
+                workers: 2,
+            },
+            60,
+            Vec::new,
+        )
+        .unwrap()
+        .unwrap()
+    }
+
+    fn world_with_dirty_state() -> World {
+        let mut server = MirrorServer::new(Default::default());
+        let mut world = World::new();
+        let ids: Vec<_> = (0..64)
+            .map(|_| {
+                let state = ComponentState::new(SyncVars::new(vec![1], vec![vec![0; 1024]]), 0);
+                world.spawn(
+                    &mut server,
+                    NetObject::new(0, 1, vec![Box::new(state)]),
+                    None,
+                    0.0,
+                )
+            })
+            .collect();
+        for conn in [1, 2] {
+            server.on_connected(conn, 0.0);
+            world
+                .add_player(&mut server, conn, NetObject::new(0, 2, vec![]), 0.0)
+                .unwrap();
+        }
+        for (value, id) in ids.into_iter().enumerate() {
+            world.get_mut(id).unwrap().components[0]
+                .state_mut()
+                .sync_vars
+                .set(0, vec![value as u8 + 1; 1024]);
+        }
+        world
+    }
+
+    #[test]
+    fn real_pool_prepares_packed_states_without_changing_wire_order() {
+        let mut runtime = fixed_runtime();
+        let mut sequential = world_with_dirty_state();
+        let mut parallel = world_with_dirty_state();
+        for conn in [1, 2] {
+            let mut expected = Vec::new();
+            sequential.entity_states_packed(conn, 1.0, &mut |bytes| expected.push(bytes.to_vec()));
+            let mut actual = Vec::new();
+            parallel.entity_states_packed_with(conn, 1.0, Some(&mut runtime), &mut |bytes| {
+                actual.push(bytes.to_vec())
+            });
+            assert_eq!(actual.len(), 64);
+            assert_eq!(actual, expected);
+        }
+        assert_eq!(runtime.parallel_batches, 1);
+        let stages = runtime.graph.plan();
+        assert!(stages.stage_of(PACK.system) < stages.stage_of(EMIT));
+        assert!(stages.stage_of(EMIT) < stages.stage_of(LOS.system));
+        assert!(stages.stage_of(LOS.system) < stages.stage_of(APPLY_LOS));
+    }
+
+    #[test]
+    fn indexed_executor_preserves_order_and_falls_back_when_queue_cannot_admit() {
+        let mut runtime = fixed_runtime();
+        let owner = OwnerToken::new();
+        let owner_thread = std::thread::current().id();
+        let results = runtime
+            .query_executor(&owner)
+            .unwrap()
+            .map_indexed(128, |index| (index * 2, std::thread::current().id()));
+        assert!(
+            results
+                .iter()
+                .any(|(_, (_, thread))| *thread != owner_thread)
+        );
+        for (expected, (index, (value, _))) in results.into_iter().enumerate() {
+            assert_eq!((index, value), (expected, expected * 2));
+        }
+
+        let mut items = [0; 128];
+        assert!(runtime.run_batch(
+            LOS,
+            &mut items,
+            |_| QUEUE_BYTES + 1,
+            |chunk, offset| {
+                for (index, item) in chunk.iter_mut().enumerate() {
+                    *item = offset + index;
+                }
+            },
+        ));
+        assert!(runtime.pool.handle().stats().tasks_rejected > 0);
+        assert!(runtime.fallback_batches > 0);
+        assert!(
+            items
+                .into_iter()
+                .enumerate()
+                .all(|(index, item)| index == item)
+        );
+    }
+}

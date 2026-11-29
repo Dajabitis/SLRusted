@@ -230,6 +230,16 @@ impl AdaptiveScheduler {
 
     /// Produces an ordered admission plan. No task is started here.
     pub fn schedule(&mut self, input: SchedulerInput<'_>) -> Decision {
+        self.schedule_with_spent_budget(input, 0)
+    }
+
+    /// The owner may call this for several drained phases in one CPU window. Charge the
+    /// measured CPU cost (or a conservative wall-time bound) spent by earlier phases.
+    pub fn schedule_with_spent_budget(
+        &mut self,
+        input: SchedulerInput<'_>,
+        spent_ns: u64,
+    ) -> Decision {
         let mut diagnostics = Vec::new();
         let regressed = self
             .last_schedule
@@ -299,7 +309,7 @@ impl AdaptiveScheduler {
             self.last_decision = Some(input.now);
         }
 
-        self.build_decision(&input, diagnostics, effective, raw_pressure)
+        self.build_decision(&input, diagnostics, effective, raw_pressure, spent_ns)
     }
 
     fn empty_decision(
@@ -351,9 +361,12 @@ impl AdaptiveScheduler {
         mut diagnostics: Vec<Diagnostic>,
         effective: EffectiveCapacity,
         raw_pressure: Fraction,
+        spent_ns: u64,
     ) -> Decision {
         let fraction = self.controller.fraction();
-        let budget_ns = fraction.mul_u64(effective.budget_ns);
+        let budget_ns = fraction
+            .mul_u64(effective.budget_ns)
+            .saturating_sub(spent_ns);
         let allocated = fraction
             .mul_u64(effective.core_micros as u64)
             .min(u32::MAX as u64) as u32;
@@ -366,7 +379,11 @@ impl AdaptiveScheduler {
             });
             0
         } else {
-            input.workers.free().min(self.controller.worker_quota())
+            input
+                .workers
+                .total
+                .min(self.controller.worker_quota())
+                .saturating_sub(input.workers.busy)
         };
 
         let mut candidates = Vec::with_capacity(input.queue.len());
@@ -602,7 +619,7 @@ impl AdaptiveScheduler {
         state
             .subsystem_spent
             .insert(subsystem, spent.saturating_add(estimated_ns));
-        state.admitted.insert(request.id);
+        state.admitted.insert(request.id, request.epoch);
         if let Some(key) = request.conflict_key {
             state.admitted_keys.insert(key);
         }
@@ -923,7 +940,7 @@ struct AdmissionState {
     subsystem_spent: BTreeMap<SubsystemId, u64>,
     probes: usize,
     starvation_admissions: usize,
-    admitted: HashSet<TaskId>,
+    admitted: HashMap<TaskId, u64>,
     admitted_keys: HashSet<u64>,
     admissions: Vec<Admission>,
     deferrals: Vec<Deferral>,
@@ -938,7 +955,7 @@ impl AdmissionState {
             subsystem_spent: BTreeMap::new(),
             probes: 0,
             starvation_admissions: 0,
-            admitted: HashSet::with_capacity(queue_len),
+            admitted: HashMap::with_capacity(queue_len),
             admitted_keys: HashSet::new(),
             admissions: Vec::with_capacity(queue_len),
             deferrals: Vec::with_capacity(queue_len.min(queue_limit)),
@@ -1002,12 +1019,11 @@ fn dependency_in_queue(
 fn dependencies_ready(
     request: &TaskRequest,
     committed: &HashSet<TaskId>,
-    admitted: &HashSet<TaskId>,
+    admitted: &HashMap<TaskId, u64>,
 ) -> bool {
-    request
-        .depends_on
-        .iter()
-        .all(|dependency| committed.contains(dependency) || admitted.contains(dependency))
+    request.depends_on.iter().all(|dependency| {
+        committed.contains(dependency) || admitted.get(dependency) == Some(&request.epoch)
+    })
 }
 
 fn deadline_at_risk(request: &TaskRequest, reference_ns: u64, now: Timestamp) -> bool {

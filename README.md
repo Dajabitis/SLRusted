@@ -97,20 +97,16 @@ client acceptance and investigation of performance regressions are still outstan
 [SLForge report](docs/round-1-5/01-slforge.md), [dirty tracking report](docs/round-1-5/02-dirty-tracking.md),
 and [replication report](docs/round-1-5/03-replication.md).
 The Round 2 replication pass split the send tick into slot-indexed authoritative payloads,
-recipient lists, independent message-building jobs, bounded packed caches and the existing ordered
-transport path; no parallel executor is enabled in production. See the
-[Round 2 replication report](docs/round-2/07-replication.md). The deep audit adds executor
-failure fallbacks, byte-level baseline parity tests and a reproducible harness; it remains
-`NOT_READY_FOR_INTEGRATION` because the unbounded reliable outgoing queue belongs to `litenet`
-and comparative benchmarks were not run. See the
-[Round 2 replication audit](docs/round-2/07-replication-audit.md).
+recipient lists, independent message-building jobs and bounded packed caches. The integration
+adds an opt-in executor with an owner-side fallback and limits LiteNetLib's reliable backlog.
+The sequential executor remains the default. See the
+[Round 2 integration report](docs/round-2/integration/architecture.md) and the
+[original replication audit](docs/round-2/07-replication-audit.md).
 
 Round 2 adds an opt-in `sl-worker-pool` crate: a fixed set of long-lived workers with work
 stealing, task-count and byte-budget queues, group budgets, scoped jobs, a sequential fallback,
-explicit wait-cycle diagnostics, telemetry and a dependency-free benchmark harness. The audit
-result is `READY_FOR_INTEGRATION` as an opt-in backend: the crate is still not wired into the
-server, game state, physics or Rapier, and its benchmark is a local wall-clock smoke test rather
-than a performance claim. See the
+explicit wait-cycle diagnostics, telemetry and a dependency-free benchmark harness.
+One optional runtime serves packed replication and SCP-1853 visibility batches. See the
 [Round 2 worker pool report](docs/round-2/03-worker-pool.md) and the
 [worker pool audit](docs/round-2/03-worker-pool-audit.md). Shutdown drains accepted work and rejects later submissions; concurrent waits detect cycles atomically.
 
@@ -125,10 +121,9 @@ rejects MTUs that cannot carry a timestamped message or exceed the fixed transpo
 The experimental `sl_physics::query_batch` API prepares immutable, order-preserving query batches
 for an external executor. It borrows the single authoritative `PhysicsWorld` read-only, stamps
 results with the world instance and revision, validates inputs and executor index coverage, and has
-a sequential fallback. It creates no worker pool and does not change the Rapier step, protocol or
-production call sites. See the [Round 2 physics query report](docs/round-2/06-physics-queries.md)
-and the [stamped batch audit](docs/round-2/06-physics-queries-audit.md); integration is a separate
-change.
+a sequential fallback. In worker modes, SCP-1853 uses it for independent linecasts. The Rapier
+step remains stable. See the [Round 2 physics query report](docs/round-2/06-physics-queries.md)
+and the [stamped batch audit](docs/round-2/06-physics-queries-audit.md).
 
 Optional profiling is capability-only: `cargo build --release -p slrusted --features profiling`
 compiles spans, but the server records nothing unless `SLRUSTED_PROFILE_OUT` points to an
@@ -144,18 +139,17 @@ snapshot incomplete. A leaked span can prevent further collections until process
 Door and Tesla idle SyncVar
 comparisons avoid allocating temporary byte buffers when values remain unchanged.
 
-An isolated experimental `sl-multirate` crate provides independent monotonic subsystem clocks,
+The experimental `sl-multirate` crate provides independent monotonic subsystem clocks,
 exact fixed timesteps with bounded catch-up, event-driven systems, timers and per-system
-target/actual/deadline/backlog metrics. It is **not** connected to the server loop: the default
-runtime still runs the original sequential tick. See the
+target/actual/deadline/backlog metrics. The worker runtime consumes wall-domain readiness events
+from existing call sites and preserves their timing. See the
 [Round 2 multi-rate report](docs/round-2/05-multi-rate.md) and the
 [deep audit](docs/round-2/05-multi-rate-audit.md) (ready for opt-in integration, not for
 production default).
 Gameplay systems now have a declarative registry in `sl-game::systems`: it records resource
 reads/writes, phases, rates, lifecycle scope and gameplay incorrectly gated by the network send
 tick. Stamina, cooldown and status-effect expiry have pure planning helpers with explicit inputs
-and outputs. The production path stays sequential; no second runtime, worker pool or
-network-protocol change is introduced. A follow-up audit corrected the cooldown boundary to the
+and outputs. The registry records the legacy order. A follow-up audit corrected the cooldown boundary to the
 original expression, registered five SCP/tantrum systems hidden behind the send tick, removed
 parallel-plan claims from systems that mutate state inline, and added generated differential tests
 and a manual 20/64/100-player harness. See the
@@ -626,8 +620,7 @@ approximates the client-side announcement length).
 
 Not yet: the remaining specialized item and SCP voice mechanics, the Halloween lantern in
 lockers, exact Pocket Dimension exit triggers and item return, and the remaining Marshmallow
-effect removal, friendly-fire and audio rules. The batched physics query API is not yet wired
-into gameplay. Pickup physics and workstations are implemented,
+effect removal, friendly-fire and audio rules. Pickup physics and workstations are implemented,
 but still need broader official-client verification. `sl_physics::sphere_cast` now sweeps even
 radii below 0.05 m, but SCP-018 still rounds its radius up to 0.05 m and has no
 `_lastSafeOrigin` recovery, so exact bounce geometry remains an open item. The round 2 sound
@@ -1079,25 +1072,25 @@ Regenerate both `data/world/identities.json` (`extract.py ... identities`) and
 `data/world/items.json` (`extract.py ... items`) for the new settings/recipes. Generated game
 data stays local. See [STATUS.md](STATUS.md), section 5, for the remaining checklist.
 
-## Round 2 resource architecture
+## Round 2 worker runtime
 
-Not yet: the resource split is **NOT_READY_FOR_INTEGRATION**. It moves 35 `Session` fields into
-typed owners, fixes lifecycle recording and adds prepared-work epochs, but most gameplay
-operations still require `&mut Session` plus `World`/`MirrorServer`/`Players`. No competing worker
-pool is connected to the production path. The full audit, ownership map and integration order are
-in [docs/round-2/01-resources-audit.md](docs/round-2/01-resources-audit.md).
-## Adaptive scheduler policy engine (isolated)
+The default server uses the legacy sequential path. The experimental worker modes use one
+persistent pool for large Mirror packing batches and independent SCP-1853 linecasts. The owner
+applies results and publishes network state in order. Stable physics and gameplay cadence remain
+the default. Read the [architecture and metrics contract](docs/round-2/integration/architecture.md)
+and [client QA checklist](docs/round-2/integration/client-qa.md) before evaluating opt-in modes.
 
-`crates/sl-scheduler` contains a deterministic, thread-free policy engine for a future bounded
-scheduler. It takes owner-supplied timestamps, queue snapshots, measured completions and worker
-availability, then returns an ordered admission plan with budget/quota advisories and
-diagnostics. It is not connected to the server loop: no worker pool is created, no task is
-started or stopped, and no physics cadence, gameplay rule or network format changes.
-The audited version also models dependencies/conflict keys/epochs, splits CPU and wall cost,
-confirms pressure over two windows, stages config/capacity/external changes to decision boundaries,
-diagnoses a stale coordinator lease and exports Runtime Monitor fields in `Decision`. It includes
-virtual-clock simulation tests and a benchmark harness for 10–1000 systems; the harness is not run
-by the test suite. No console commands are added. See
-[docs/round-2/04-scheduler.md](docs/round-2/04-scheduler.md) for the original interfaces and
-[docs/round-2/04-scheduler-audit.md](docs/round-2/04-scheduler-audit.md) for confirmed defects,
-fixes, integration contract and status.
+```toml
+[runtime]
+mode = "bounded_hybrid" # sequential, fixed, auto, or bounded_hybrid
+workers = 4             # persistent ceiling; 0 uses conservative CPU capacity
+```
+
+The runtime configuration is startup-only. The `metrics` console report includes worker
+and admission counters when a worker mode is enabled. LiteNetLib limits admitted reliable
+packet bytes to 8 MiB per peer and 64 MiB across the host. A peer whose required message
+cannot be admitted is disconnected and the overflow counter increases.
+
+Movement and hitbox preparation still run on the owner. Spawn pacing and variable physics
+frequency require further integration. See the [remaining work](docs/round-2/integration/remaining-backlog.md)
+and the [resource](docs/round-2/01-resources-audit.md) and [scheduler](docs/round-2/04-scheduler-audit.md) audits.

@@ -17,12 +17,16 @@ sl-config = { path = "../sl-config" }
 sl-console = { path = "../sl-console" }
 sl-auth = { path = "../sl-auth" }
 sl-crypto = { path = "../sl-crypto" }
+sl-dependencies = { path = "../sl-dependencies" }
 sl-game = { path = "../sl-game" }
 sl-mapgen = { path = "../sl-mapgen" }
 sl-net = { path = "../sl-net" }
+sl-multirate = { path = "../sl-multirate" }
 sl-physics = { path = "../sl-physics" }
 sl-profiling = { path = "../sl-profiling", optional = true }
 sl-proto = { path = "../sl-proto" }
+sl-scheduler = { path = "../sl-scheduler" }
+sl-worker-pool = { path = "../sl-worker-pool" }
 sl-world = { path = "../sl-world" }
 sl-metrics = { path = "../sl-metrics" }
 sl-plugin-api = { path = "../sl-plugin-api" }

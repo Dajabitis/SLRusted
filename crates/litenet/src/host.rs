@@ -613,6 +613,9 @@ impl Host {
             && (charge > peer_limit.saturating_sub(peer.reliable_bytes())
                 || charge > global_limit.saturating_sub(self.reliable_bytes))
         {
+            if let Some(metrics) = &self.metrics {
+                metrics.reliable_queue_overflows.inc();
+            }
             self.disconnect_peer(
                 peer_id,
                 DisconnectReason::ReliableQueueOverflow,
@@ -625,23 +628,13 @@ impl Host {
         if reliable {
             self.reliable_bytes += charge;
         }
-        if data.len() + header > MTU {
-            if !matches!(
-                delivery,
-                DeliveryMethod::ReliableOrdered | DeliveryMethod::ReliableUnordered
-            ) {
-                return Err(SendError::TooBig);
-            }
+        if fragment_count > 1 {
             let per_fragment = MTU - header - FRAGMENT_HEADER_SIZE;
-            let count = data.len().div_ceil(per_fragment);
-            if count > max_fragments as usize {
-                return Err(SendError::TooBig);
-            }
             peer.fragment_id = peer.fragment_id.wrapping_add(1);
             let fragment_id = peer.fragment_id;
             for (part, chunk) in data.chunks(per_fragment).enumerate() {
                 let mut p = Packet::new(Property::Channeled, FRAGMENT_HEADER_SIZE + chunk.len());
-                p.set_fragment(fragment_id, part as u16, count as u16);
+                p.set_fragment(fragment_id, part as u16, fragment_count as u16);
                 p.0[header + FRAGMENT_HEADER_SIZE..].copy_from_slice(chunk);
                 peer.channel(idx).add_to_queue(p);
             }
