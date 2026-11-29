@@ -112,7 +112,7 @@ result is `READY_FOR_INTEGRATION` as an opt-in backend: the crate is still not w
 server, game state, physics or Rapier, and its benchmark is a local wall-clock smoke test rather
 than a performance claim. See the
 [Round 2 worker pool report](docs/round-2/03-worker-pool.md) and the
-[worker pool audit](docs/round-2/03-worker-pool-audit.md).
+[worker pool audit](docs/round-2/03-worker-pool-audit.md). Shutdown drains accepted work and rejects later submissions; concurrent waits detect cycles atomically.
 
 The Round 1.5 integration remains under validation. The managed host and SDK require ABI version 2;
 rebuild both together. Service requests carry distinct IDs, retries retain their original response,

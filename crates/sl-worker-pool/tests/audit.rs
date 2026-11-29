@@ -1104,3 +1104,28 @@ fn catch_unwind_around_a_scope_still_drains_jobs() {
     assert_eq!(done.load(Ordering::SeqCst), 4);
     runtime.shutdown().expect("runtime shuts down");
 }
+
+#[test]
+fn dropping_last_runtime_inside_job_does_not_join_siblings() {
+    let _watchdog = Watchdog::new(
+        "dropping_last_runtime_inside_job_does_not_join_siblings",
+        Duration::from_secs(5),
+    );
+    let runtime = Arc::new(Runtime::new(config(2)).unwrap());
+    let handle = runtime.handle();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (go_tx, go_rx) = std::sync::mpsc::channel();
+    let owner = runtime.clone();
+    let job = handle
+        .spawn(move || {
+            ready_tx.send(()).unwrap();
+            go_rx.recv().unwrap();
+            drop(owner);
+        })
+        .unwrap();
+    ready_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    drop(runtime);
+    go_tx.send(()).unwrap();
+    job.wait().unwrap();
+    handle.shutdown().unwrap();
+}

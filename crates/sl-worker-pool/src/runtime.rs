@@ -162,10 +162,10 @@ impl Signal {
     }
 
     fn complete(&self, outcome: JobOutcome) {
-        *self.state.lock().unwrap_or_else(|error| error.into_inner()) = SignalState {
-            outcome: Some(outcome),
-        };
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.outcome = Some(outcome);
         self.done.store(true, Ordering::Release);
+        drop(state);
         self.wake.notify_all();
     }
 
@@ -305,21 +305,23 @@ struct WaitGuard<'a> {
 }
 
 impl<'a> WaitGuard<'a> {
-    fn new(shared: &'a Shared, target: Option<TaskId>) -> Self {
-        let permits = SuspendedPermits::current(shared);
+    fn new(shared: &'a Shared, target: Option<TaskId>) -> Result<Self, TaskFailure> {
         let waiter = shared.current_task_id();
-        if let (Some(waiter), Some(target)) = (waiter, target) {
-            shared.record_wait(waiter, target);
+        if let (Some(waiter), Some(target)) = (waiter, target)
+            && !shared.record_wait(waiter, target)
+        {
+            return Err(TaskFailure::CyclicWait(target));
         }
+        let permits = SuspendedPermits::current(shared);
         if let Some(id) = target {
             CURRENT.with(|slot| slot.borrow_mut().wait_stack.push(id));
         }
-        Self {
+        Ok(Self {
             permits,
             shared,
             waiter,
             target,
-        }
+        })
     }
 }
 
@@ -367,13 +369,10 @@ impl<T: Send + 'static> JoinHandle<T> {
     /// while waiting, so nested joins cannot deadlock a fully busy pool.
     pub fn wait(self) -> Result<T, TaskFailure> {
         let waiter = self.runtime.shared.current_task_id();
-        if waiter == Some(self.task_id)
-            || self.runtime.shared.wait_cycle(waiter, self.task_id)
-            || self.runtime.shared.is_waiting_on(self.task_id)
-        {
+        if waiter == Some(self.task_id) || self.runtime.shared.is_waiting_on(self.task_id) {
             return Err(TaskFailure::CyclicWait(self.task_id));
         }
-        let _wait = WaitGuard::new(&self.runtime.shared, Some(self.task_id));
+        let _wait = WaitGuard::new(&self.runtime.shared, Some(self.task_id))?;
         loop {
             if self.completion.signal.is_done() {
                 break;
@@ -652,7 +651,7 @@ impl Shared {
         let active: Vec<QueueKey> = state
             .queued_by_key
             .iter()
-            .filter(|(_, count)| **count > 0)
+            .filter(|(key, count)| **count > 0 && Self::can_run_group(state, key.group))
             .map(|(key, _)| *key)
             .collect();
         if active.is_empty() {
@@ -902,6 +901,9 @@ impl Shared {
         let mut state = self.lock();
 
         while let Some(mut full_error) = self.admission_error(&state, estimated_bytes) {
+            if full_error == SubmitError::Shutdown {
+                return Err(full_error);
+            }
             match policy {
                 SubmitPolicy::Reject => {
                     self.metrics.add(Metric::Overloads, 1);
@@ -975,9 +977,16 @@ impl Shared {
         let group = job.spec.group;
         let task_id = job.task_id;
         let permit = if self.config.mode.is_sequential() {
+            let state = self.lock();
+            if state.shutdown {
+                return Err(SubmitError::Shutdown);
+            }
             None
         } else {
             let mut state = self.lock();
+            if state.shutdown {
+                return Err(SubmitError::Shutdown);
+            }
             let key = QueueKey::from(&job.spec);
             Self::refill_if_needed(&mut state);
             if !Self::take_permit(&mut state, key, usize::MAX, false) {
@@ -988,7 +997,15 @@ impl Shared {
         };
         self.metrics.add(Metric::InlineExecutions, 1);
         self.run_call(
-            group, task_id, job.call, job.signal, 0, false, job.depth, None, permit,
+            group,
+            task_id,
+            job.call,
+            job.signal,
+            0,
+            false,
+            job.depth,
+            current_worker_index(self.id),
+            permit,
         );
         Ok(())
     }
@@ -1066,11 +1083,30 @@ impl Shared {
         let id = TaskId(self.next_task_id.fetch_add(1, Ordering::Relaxed));
 
         if self.config.mode.is_sequential() {
+            {
+                let mut state = self.lock();
+                if state.shutdown {
+                    return Err(SubmitError::Shutdown);
+                }
+                state.running += 1;
+                *state.running_by_group.entry(spec.group).or_insert(0) += 1;
+            }
+            let permit = self.begin_execution(spec.group, None);
             self.metrics.add(Metric::Submitted, 1);
             if depth > 1 {
                 self.metrics.add(Metric::NestedTasks, 1);
             }
-            self.run_call(spec.group, id, call, signal, 0, false, depth, None, None);
+            self.run_call(
+                spec.group,
+                id,
+                call,
+                signal,
+                0,
+                false,
+                depth,
+                None,
+                Some(permit),
+            );
             return Ok(id);
         }
 
@@ -1154,34 +1190,21 @@ impl Shared {
     ///
     /// Nested jobs can assist on a different worker, so a thread-local stack alone cannot detect
     /// `A -> B -> A`. Every join records its edge here and removes it on every exit path.
-    fn wait_cycle(&self, waiter: Option<TaskId>, target: TaskId) -> bool {
-        let Some(waiter) = waiter else {
-            return false;
-        };
-        let state = self.lock();
+    fn record_wait(&self, waiter: TaskId, target: TaskId) -> bool {
+        let mut state = self.lock();
         let mut current = Some(target);
         let mut seen = HashSet::new();
-        for _ in 0..=state.wait_edges.len() {
-            let Some(id) = current else {
-                return false;
-            };
+        while let Some(id) = current {
             if id == waiter {
-                return true;
+                return false;
             }
             if !seen.insert(id) {
-                return false;
+                break;
             }
             current = state.wait_edges.get(&id).copied();
         }
-        false
-    }
-
-    fn record_wait(&self, waiter: TaskId, target: TaskId) {
-        {
-            let mut state = self.lock();
-            state.wait_edges.insert(waiter, target);
-        }
-        self.wake.notify_all();
+        state.wait_edges.insert(waiter, target);
+        true
     }
 
     fn clear_wait(&self, waiter: TaskId, target: TaskId) {
@@ -1361,7 +1384,7 @@ impl RuntimeHandle {
     }
 
     fn scope_wait(&self, state: &ScopeState) {
-        let _wait = WaitGuard::new(&self.shared, None);
+        let _wait = WaitGuard::new(&self.shared, None).expect("scope wait has no target");
         let mut guard = state.lock();
         while *guard > 0 {
             if self.is_current_worker() {
@@ -1500,12 +1523,12 @@ impl RuntimeHandle {
             state.active_worker_budget = self.shared.worker_count;
         }
         self.shared.wake.notify_all();
-        if self.is_current_worker() {
+        if self.shared.current_task_id().is_some() {
             return Ok(());
         }
         loop {
             let state = self.shared.lock();
-            if state.finished_workers == self.shared.worker_count {
+            if state.finished_workers == self.shared.worker_count && state.running == 0 {
                 return Ok(());
             }
             let (next, _) = self
@@ -1599,13 +1622,12 @@ impl fmt::Debug for Runtime {
 impl Drop for Runtime {
     fn drop(&mut self) {
         let _ = self.handle.shutdown();
-        let owner = std::thread::current().id();
-        for worker in self.workers.drain(..) {
-            // A last Arc dropped inside a job must not join itself.
-            if worker.thread().id() != owner {
+        if self.handle.is_current_worker() {
+            // Siblings can depend on the permit held by this job. They drain after it returns.
+            self.workers.clear();
+        } else {
+            for worker in self.workers.drain(..) {
                 let _ = worker.join();
-            } else {
-                drop(worker);
             }
         }
     }
@@ -1722,5 +1744,84 @@ impl<'scope> Scope<'scope> {
             .shared
             .submit_call(spec, signal, call, policy)
             .map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+    use std::sync::Barrier;
+
+    #[test]
+    fn concurrent_wait_edges_cannot_form_a_cycle() {
+        let shared = Arc::new(Shared::new(RuntimeConfig::default(), 0));
+        let barrier = Arc::new(Barrier::new(3));
+        let threads: Vec<_> = [(TaskId(1), TaskId(2)), (TaskId(2), TaskId(1))]
+            .into_iter()
+            .map(|(a, b)| {
+                let shared = shared.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    shared.record_wait(a, b)
+                })
+            })
+            .collect();
+        barrier.wait();
+        assert_eq!(
+            threads
+                .into_iter()
+                .map(|t| t.join().unwrap())
+                .filter(|ok| *ok)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn refill_ignores_unrunnable_group_credits() {
+        let runnable = QueueKey {
+            group: GroupId(1),
+            lane: Lane::Mandatory,
+        };
+        let paused = QueueKey {
+            group: GroupId(2),
+            lane: Lane::Mandatory,
+        };
+        let mut state = State::default();
+        state.queued_by_key.insert(runnable, 1);
+        state.queued_by_key.insert(paused, 1);
+        state.credits.insert(runnable, 0);
+        state.credits.insert(paused, 5);
+        state.budgets.insert(
+            paused.group,
+            GroupBudget {
+                shares: 0,
+                max_in_flight: 0,
+            },
+        );
+        Shared::refill_if_needed(&mut state);
+        assert!(state.credits[&runnable] > 0);
+    }
+
+    #[test]
+    fn submission_after_shutdown_is_rejected_for_all_policies() {
+        for config in [
+            RuntimeConfig::default().with_workers(1),
+            RuntimeConfig::sequential(),
+        ] {
+            let runtime = Runtime::new(config).unwrap();
+            runtime.shutdown().unwrap();
+            for policy in [
+                SubmitPolicy::Block,
+                SubmitPolicy::RunInline,
+                SubmitPolicy::Reject,
+            ] {
+                assert!(matches!(
+                    runtime.spawn_with_policy(TaskSpec::default(), policy, || ()),
+                    Err(SubmitError::Shutdown)
+                ));
+            }
+        }
     }
 }
