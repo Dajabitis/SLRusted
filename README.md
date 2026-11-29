@@ -88,6 +88,11 @@ client acceptance and investigation of performance regressions are still outstan
 [SLForge report](docs/round-1-5/01-slforge.md), [dirty tracking report](docs/round-1-5/02-dirty-tracking.md),
 and [replication report](docs/round-1-5/03-replication.md).
 
+Round 2 adds an opt-in `sl-worker-pool` crate: a fixed set of long-lived workers with work
+stealing, bounded queues, group budgets, scoped jobs, a sequential fallback and telemetry. It is
+not wired into the server, game state or physics yet. See the
+[Round 2 worker pool report](docs/round-2/03-worker-pool.md).
+
 The Round 1.5 integration remains under validation. The managed host and SDK require ABI version 2;
 rebuild both together. Service requests carry distinct IDs, retries retain their original response,
 and profiling bounds retained records across sessions. See the
