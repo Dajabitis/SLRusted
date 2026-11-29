@@ -1033,5 +1033,11 @@ scheduler. It takes owner-supplied timestamps, queue snapshots, measured complet
 availability, then returns an ordered admission plan with budget/quota advisories and
 diagnostics. It is not connected to the server loop: no worker pool is created, no task is
 started or stopped, and no physics cadence, gameplay rule or network format changes.
-No console commands are added. See [docs/round-2/04-scheduler.md](docs/round-2/04-scheduler.md)
-for the interfaces, invariants, integrator actions, tests and risks.
+The audited version also models dependencies/conflict keys/epochs, splits CPU and wall cost,
+confirms pressure over two windows, stages config/capacity/external changes to decision boundaries,
+diagnoses a stale coordinator lease and exports Runtime Monitor fields in `Decision`. It includes
+virtual-clock simulation tests and a benchmark harness for 10–1000 systems; the harness is not run
+by the test suite. No console commands are added. See
+[docs/round-2/04-scheduler.md](docs/round-2/04-scheduler.md) for the original interfaces and
+[docs/round-2/04-scheduler-audit.md](docs/round-2/04-scheduler-audit.md) for confirmed defects,
+fixes, integration contract and status.

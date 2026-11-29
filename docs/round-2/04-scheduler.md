@@ -1,9 +1,10 @@
 # Round 2 — Agent 04: adaptive scheduler policy engine
 
 Branch: `arch/round2-04-scheduler`. Base: `8543b9b3852277b30321ed0a0b20803c8413e80c`.
-Final implementation/test SHA: `91db28518deb24b36827e989e097c95056c72484`.
-This document is added by a documentation-only commit on top of that SHA; no code changes
-are made after it.
+Original implementation/test SHA: `91db28518deb24b36827e989e097c95056c72484`.
+A later audit hardening pass changed the crate on top of `8b5f8ba`; the confirmed defects, fixes,
+tests and integration contract are documented in [04-scheduler-audit.md](04-scheduler-audit.md).
+Where this document describes the pre-audit API, the audit report takes precedence.
 
 ## Scope and result
 
