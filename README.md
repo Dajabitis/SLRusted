@@ -87,6 +87,10 @@ SLForge safety changes and replication differential tests. These changes remain 
 client acceptance and investigation of performance regressions are still outstanding. See the
 [SLForge report](docs/round-1-5/01-slforge.md), [dirty tracking report](docs/round-1-5/02-dirty-tracking.md),
 and [replication report](docs/round-1-5/03-replication.md).
+The Round 2 replication pass split the send tick into slot-indexed authoritative payloads,
+recipient lists, independent message-building jobs, bounded packed caches and the existing ordered
+transport path; no parallel executor is enabled in production. See the
+[Round 2 replication report](docs/round-2/07-replication.md).
 
 The Round 1.5 integration remains under validation. The managed host and SDK require ABI version 2;
 rebuild both together. Service requests carry distinct IDs, retries retain their original response,
