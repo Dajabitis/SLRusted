@@ -4,7 +4,7 @@
 //!
 //! Permissions come from the keycard the player holds; bypass mode opens everything.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use mirror_proto::{NetworkReader, NetworkWriter, RemoteCall, function_hash};
 use sl_net::server::RELIABLE;
@@ -218,6 +218,17 @@ struct Door {
     progress: f32,
     /// The pose the animation is heading to (`TargetState`), or `None` before the first change.
     anim_target: Option<bool>,
+    /// SyncVar indices of the two values the idle cache watches. `None` when the prefab has no
+    /// such SyncVar (for example a non-breakable door has no `_destroyed`).
+    target_state_index: Option<usize>,
+    destroyed_index: Option<usize>,
+    /// Last encoded SyncVar bytes observed in the world. Compared by value every tick so an
+    /// external mutation through `SyncVars::set` or a direct `sync_vars` replacement is detected.
+    cached_target_bytes: Option<Vec<u8>>,
+    cached_destroyed_bytes: Option<Vec<u8>>,
+    /// Values decoded from those bytes. Kept in sync by the mutators and by `poll_sync_state`.
+    target: bool,
+    destroyed: bool,
     /// `DoorVariant._collidersActivationPending`: closing keeps the colliders triggers until
     /// `AnticheatPassageApproved` stops approving passage.
     closing_trigger: bool,
@@ -321,6 +332,27 @@ impl Door {
         if self.closing_trigger && !self.passage_approved(false) {
             self.closing_trigger = false;
         }
+    }
+
+    /// Whether `Update` still has animation work for this door. Timers are advanced for every
+    /// door in `Doors::update`, so a settled door only has to skip `step_animation` here.
+    fn needs_update(&self) -> bool {
+        if self.destroyed {
+            // BreakableDoor.TargetStateChanged does nothing while destroyed. Ignoring the pose
+            // mismatch here prevents a destroyed closed door from staying active forever.
+            return self.anim_cooldown > 0.0 || self.denied_cooldown > 0.0;
+        }
+        let target = self.anim_target.unwrap_or(self.target);
+        let goal = self
+            .anim
+            .as_ref()
+            .map_or(if target { 1.0 } else { 0.0 }, |a| a.pose(target));
+        self.anim_cooldown > 0.0
+            || self.denied_cooldown > 0.0
+            || self.anim_pending
+            || self.closing_trigger
+            || self.anim_target != Some(self.target)
+            || self.progress != goal
     }
 
     /// Whether the door's colliders are triggers right now (`DoorVariant.SetColliders`).
@@ -474,6 +506,11 @@ pub struct Doors {
     templates: HashMap<u32, ObjectTemplate>,
     checkpoints: HashMap<(u32, usize), Checkpoint>,
     hash: u16,
+    /// How many animation visits `update` has performed. Diagnostic for the idle regression test.
+    door_update_steps: u64,
+    /// Doors with pending animation work. Sorted by `(net_id, component)` so physics writes keep
+    /// the same stable order as `Session::sync_door_physics`.
+    active_doors: BTreeSet<(u32, usize)>,
     /// Door objects whose `TargetState` changed since `take_changed`.
     changed: Vec<u32>,
     /// The two leaf identities of an airlock; parent copies share the same scene components.
@@ -696,6 +733,8 @@ impl Doors {
             templates: HashMap::new(),
             checkpoints: HashMap::new(),
             hash: function_hash(CMD_SERVER_INTERACT),
+            door_update_steps: 0,
+            active_doors: BTreeSet::new(),
             changed: Vec::new(),
             airlocks: Vec::new(),
             names: HashMap::new(),
@@ -876,10 +915,20 @@ impl Doors {
             any = true;
             // `BasicDoor.Start` applies the serialized TargetState to the Animator immediately,
             // so a door spawns settled at its initial pose (no opening animation on spawn).
-            let initial_open = b
-                .sync_var_index("TargetState")
-                .and_then(|idx| b.state.sync_vars.get(idx).first().copied())
-                .is_some_and(|v| v != 0);
+            let target_state_index = b.sync_var_index("TargetState");
+            let destroyed_index = b.sync_var_index("_destroyed");
+            let cached_target_bytes = target_state_index
+                .filter(|&idx| idx < b.state.sync_vars.len())
+                .map(|idx| b.state.sync_vars.get(idx).to_vec());
+            let cached_destroyed_bytes = destroyed_index
+                .filter(|&idx| idx < b.state.sync_vars.len())
+                .map(|idx| b.state.sync_vars.get(idx).to_vec());
+            let initial_open = cached_target_bytes
+                .as_deref()
+                .is_some_and(|bytes| bytes.first().is_some_and(|v| *v != 0));
+            let initial_destroyed = cached_destroyed_bytes
+                .as_deref()
+                .is_some_and(|bytes| bytes.first() == Some(&1));
             let anim = build_anim(
                 &self.schema,
                 &b.script,
@@ -916,6 +965,12 @@ impl Doors {
                     spawn_open: initial_open,
                     progress: if initial_open { 1.0 } else { 0.0 },
                     anim_target: Some(initial_open),
+                    target_state_index,
+                    destroyed_index,
+                    cached_target_bytes,
+                    cached_destroyed_bytes,
+                    target: initial_open,
+                    destroyed: initial_destroyed,
                     closing_trigger: false,
                     anim_pending: false,
                 },
@@ -1145,11 +1200,8 @@ impl Doors {
             self.changed.push(key.0);
         }
         // The broken door's panels are gone: the pose reads fully open and nothing triggers.
-        if let Some(d) = self.doors.get_mut(&key) {
-            d.progress = d.anim.as_ref().map_or(1.0, |a| a.pose(true));
-            d.closing_trigger = false;
-            d.anim_pending = false;
-        }
+        // `poll_sync_state` mirrors the byte into the cache and applies exactly those rules.
+        self.poll_sync_state(world, key);
         for airlock in &mut self.airlocks {
             if airlock.doors.iter().flatten().any(|&door| door == key) {
                 airlock.disabled = true;
@@ -1219,16 +1271,9 @@ impl Doors {
             self.changed.push(key.0);
         }
         self.remaining_health.insert(key, max_health);
-        // The repaired door returns to its target pose; a closing target re-arms the trigger
-        // phase through the next animation application.
-        if let Some(d) = self.doors.get_mut(&key) {
-            let target = d.anim_target.unwrap_or(false);
-            d.progress = d
-                .anim
-                .as_ref()
-                .map_or(if target { 1.0 } else { 0.0 }, |a| a.pose(target));
-            d.closing_trigger = false;
-        }
+        // The repaired door returns to its target pose; a target that was ignored while broken
+        // is retried by `poll_sync_state` re-arming `anim_pending`.
+        self.poll_sync_state(world, key);
     }
 
     /// Damage the root `IDamageableDoor` component on `net_id` (used by physics collider `owner`
@@ -2331,8 +2376,86 @@ impl Doors {
         self.doors.get(&key)?.anim.as_ref()
     }
 
+    /// Diagnostic counter: how many doors were visited for animation work by `update`.
+    pub fn door_update_steps(&self) -> u64 {
+        self.door_update_steps
+    }
+
     pub fn is_empty(&self) -> bool {
         self.doors.is_empty()
+    }
+
+    /// Refresh the cached `TargetState`/`_destroyed` from encoded SyncVar bytes. Comparing bytes
+    /// rather than dirty bits covers every mutation path: the generated setters, direct writes to
+    /// the public `sync_vars` field and a full `SyncVars` replacement all change the bytes.
+    fn poll_sync_state(&mut self, world: &World, key: (u32, usize)) -> bool {
+        let indices = self
+            .doors
+            .get(&key)
+            .map(|d| (d.target_state_index, d.destroyed_index));
+        let (Some((target_index, destroyed_index)), Some(object)) = (indices, world.get(key.0))
+        else {
+            return false;
+        };
+        let Some(component) = object.components.get(key.1) else {
+            return false;
+        };
+        let vars = &component.state().sync_vars;
+        let target_bytes = target_index
+            .filter(|&i| i < vars.len())
+            .map(|i| vars.get(i).to_vec());
+        let destroyed_bytes = destroyed_index
+            .filter(|&i| i < vars.len())
+            .map(|i| vars.get(i).to_vec());
+        let target = target_bytes
+            .as_deref()
+            .is_some_and(|b| b.first().is_some_and(|v| *v != 0));
+        let destroyed = destroyed_bytes
+            .as_deref()
+            .is_some_and(|b| b.first() == Some(&1));
+
+        let mut woke = false;
+        if let Some(d) = self.doors.get_mut(&key) {
+            if d.cached_target_bytes != target_bytes {
+                d.cached_target_bytes = target_bytes;
+            }
+            if d.cached_destroyed_bytes != destroyed_bytes {
+                d.cached_destroyed_bytes = destroyed_bytes;
+            }
+            if d.target != target {
+                d.target = target;
+                woke = true;
+                d.open_for = target.then_some(0.0);
+                if d.anim_target != Some(target) {
+                    d.anim_pending = true;
+                }
+            }
+            if d.destroyed != destroyed {
+                d.destroyed = destroyed;
+                woke = true;
+                if destroyed {
+                    // BreakableDoor.TargetStateChanged ignores changes while destroyed.
+                    d.progress = d.anim.as_ref().map_or(1.0, |a| a.pose(true));
+                    d.closing_trigger = false;
+                    d.anim_pending = false;
+                } else {
+                    // Back from the dead: retry a target that was ignored during destruction.
+                    let pose = d.anim_target.unwrap_or(false);
+                    d.progress = d
+                        .anim
+                        .as_ref()
+                        .map_or(if pose { 1.0 } else { 0.0 }, |a| a.pose(pose));
+                    d.closing_trigger = false;
+                    if d.anim_target != Some(d.target) {
+                        d.anim_pending = true;
+                    }
+                }
+            }
+        }
+        if woke {
+            self.active_doors.insert(key);
+        }
+        woke
     }
 
     /// Timers (`Update`): scheduled unlocks, animation and denial cooldowns.
@@ -2353,17 +2476,39 @@ impl Doors {
                 self.change_lock_of(world, key, flags, false);
             }
         }
-        let anim_keys: Vec<(u32, usize)> = self.doors.keys().copied().collect();
-        for key in anim_keys {
-            let target = self.target_state(world, key);
-            let destroyed = self.destroyed(world, key);
-            let d = self.doors.get_mut(&key).unwrap();
+        let keys: Vec<(u32, usize)> = self.doors.keys().copied().collect();
+        for key in keys {
+            self.poll_sync_state(world, key);
+            let Some(d) = self.doors.get_mut(&key) else {
+                continue;
+            };
+            // Timers keep running for every door: a cooldown or `open_for` must not freeze just
+            // because the animation has settled.
             d.anim_cooldown = (d.anim_cooldown - dt).max(0.0);
             d.denied_cooldown = (d.denied_cooldown - dt).max(0.0);
             if let Some(t) = &mut d.open_for {
                 *t += dt;
             }
-            d.step_animation(dt, Some(target), destroyed);
+            if d.needs_update() {
+                self.active_doors.insert(key);
+            } else {
+                self.active_doors.remove(&key);
+            }
+        }
+        let anim_keys: Vec<(u32, usize)> = self.active_doors.iter().copied().collect();
+        for key in anim_keys {
+            self.door_update_steps += 1;
+            let Some(d) = self.doors.get_mut(&key) else {
+                self.active_doors.remove(&key);
+                continue;
+            };
+            let (target, destroyed) = (d.target, d.destroyed);
+            if !destroyed {
+                d.step_animation(dt, Some(target), destroyed);
+            }
+            if !d.needs_update() {
+                self.active_doors.remove(&key);
+            }
         }
         // `BlastDoor` has no `TargetState`: its leaves move whenever `_isOpen` differs from the
         // pose they reached. The warhead only ever shuts them (until the round restarts).
@@ -2441,21 +2586,22 @@ impl Doors {
         value: bool,
     ) {
         if self.target_state(world, (net_id, component)) == value {
+            // A no-op still has to notice an external write that changed only the cached bytes.
+            self.poll_sync_state(world, (net_id, component));
             return;
         }
         self.set_var(world, net_id, component, "TargetState", vec![value as u8]);
         if !self.changed.contains(&net_id) {
             self.changed.push(net_id);
         }
-        let destroyed = self.destroyed(world, (net_id, component));
+        self.poll_sync_state(world, (net_id, component));
         if let Some(d) = self.doors.get_mut(&(net_id, component)) {
-            d.open_for = value.then_some(0.0);
             // `BasicDoor.TargetStateChanged` defers to Update's TryApplyNewStateAnimation;
-            // applying it here matches the same-frame Update order.
-            if !d.try_apply_animation(value, destroyed) {
-                d.anim_pending = true;
-            }
+            // applying it here matches the same-frame Update order. `poll_sync_state` armed
+            // `anim_pending`; a successful application consumes it.
+            d.anim_pending = !d.try_apply_animation(value, d.destroyed);
         }
+        self.active_doors.insert((net_id, component));
     }
 
     /// `CheckpointSequenceController.UpdateSequence`.
@@ -2932,7 +3078,106 @@ fn lock_allows(locks: u16, open: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use mirror_proto::component::{ComponentState, SyncVars};
+    use sl_net::ServerConfig;
+    use sl_proto::templates::{BehaviourTemplate, DoorData};
+    use sl_proto::{ObjectTemplate, Schema};
+
     use super::*;
+
+    fn test_schema() -> Arc<Schema> {
+        Arc::new(Schema {
+            game_version: None,
+            messages: Vec::new(),
+            behaviours: Vec::new(),
+            writers: HashMap::new(),
+            generated_writers: HashMap::new(),
+            status_effects: HashMap::new(),
+            central_master_key_pem: None,
+            enums: Vec::new(),
+        })
+    }
+
+    /// A synthetic `BasicDoor` with no extracted animation: one step reaches the target pose.
+    fn test_template() -> ObjectTemplate {
+        let sync_vars = vec![
+            ("TargetState".to_owned(), "bool".to_owned()),
+            ("ActiveLocks".to_owned(), "ushort".to_owned()),
+            ("_destroyed".to_owned(), "bool".to_owned()),
+        ];
+        let values = vec![vec![0], vec![0, 0], vec![0]];
+        let behaviour = BehaviourTemplate {
+            script: "TestDoor".to_owned(),
+            path: "Door".to_owned(),
+            enabled: true,
+            state: ComponentState::new(SyncVars::new(vec![3], values), 0),
+            custom_serialize: None,
+            unset: Vec::new(),
+            sync_vars,
+            effects: Vec::new(),
+            settings: HashMap::new(),
+            door: Some(DoorData {
+                max_health: Some(100.0),
+                ignored_damage_sources: 0,
+                damageable: true,
+                permissions: 0,
+                require_all: false,
+                cooldown: 1.0,
+                local_position: [0.0; 3],
+                open_loop_time: 0.0,
+                warning_time: 0.0,
+                sub_doors: Vec::new(),
+                event_opener: false,
+                bypass_2176: false,
+                ignore_lockdowns: false,
+                animation: None,
+                scp106_passable: false,
+                scp106_restrict_locked: false,
+            }),
+            blast: None,
+            elevator: None,
+            airlock: None,
+            decontamination: Vec::new(),
+        };
+        ObjectTemplate {
+            scene_id: 0,
+            asset_id: 0,
+            server_only: false,
+            object: "TestDoor".to_owned(),
+            local_scale: [1.0; 3],
+            local_position: [0.0; 3],
+            local_rotation: [0.0, 0.0, 0.0, 1.0],
+            net_id_waypoint: false,
+            colliders: Vec::new(),
+            behaviours: vec![behaviour],
+        }
+    }
+
+    fn fixture() -> (Doors, World, u32, (u32, usize)) {
+        let schema = test_schema();
+        let template = test_template();
+        let mut server = sl_net::MirrorServer::new(ServerConfig::default());
+        let mut world = World::new();
+        let id = world.spawn(
+            &mut server,
+            crate::objects::instantiate(&template),
+            None,
+            0.0,
+        );
+        let mut doors = Doors::new(schema);
+        doors.add(id, &template, [0.0; 3], [0.0, 0.0, 0.0, 1.0]);
+        (doors, world, id, (id, 0))
+    }
+
+    /// Direct replacement of the whole `SyncVars` value: no generated setter, no dirty bit.
+    fn replace_sync_vars(world: &mut World, id: u32, target: u8, destroyed: u8) {
+        let vars = SyncVars::new(vec![3], vec![vec![target], vec![0, 0], vec![destroyed]]);
+        world.get_mut(id).unwrap().components[0]
+            .state_mut()
+            .sync_vars = vars;
+    }
 
     #[test]
     fn lock_modes() {
@@ -2945,5 +3190,139 @@ mod tests {
         assert!(lock_allows(lock::DECONT_EVACUATE, false));
         assert!(!lock_allows(lock::DECONT_EVACUATE, true));
         assert!(!lock_allows(lock::DECONT_LOCKDOWN, false));
+    }
+
+    /// A settled door must cost no animation steps on later ticks. Each legitimate state change
+    /// (target, destruction, repair) wakes it before the next update.
+    #[test]
+    fn settled_doors_skip_updates_until_a_state_change_wakes_them() {
+        let (mut doors, mut world, id, key) = fixture();
+
+        doors.update(&mut world, 10.0);
+        let settled = doors.door_update_steps();
+        assert!(doors.active_doors.is_empty());
+        for _ in 0..600 {
+            doors.update(&mut world, 1.0 / 60.0);
+        }
+        assert_eq!(
+            doors.door_update_steps(),
+            settled,
+            "a settled door must not be stepped on idle ticks"
+        );
+
+        doors.set_open(&mut world, id, true);
+        assert!(
+            doors.active_doors.contains(&key),
+            "TargetState must wake the door"
+        );
+        assert_eq!(doors.target_states(&world, id), vec![true]);
+        doors.update(&mut world, 10.0);
+        let after_target = doors.door_update_steps();
+        assert!(after_target > settled);
+        for _ in 0..600 {
+            doors.update(&mut world, 1.0 / 60.0);
+        }
+        assert_eq!(doors.door_update_steps(), after_target);
+
+        assert_eq!(
+            doors.apply_damage(&mut world, id, 0, 100.0, damage_type::PARTICLE_DISRUPTOR),
+            DoorDamageResult::Destroyed
+        );
+        assert!(
+            doors.active_doors.contains(&key),
+            "destruction must wake the door"
+        );
+        doors.update(&mut world, 10.0);
+        assert!(
+            doors.active_doors.is_empty(),
+            "a destroyed door settles too"
+        );
+
+        assert!(doors.repair(&mut world, id, 0));
+        assert!(
+            doors.active_doors.contains(&key),
+            "repair must wake the door"
+        );
+        doors.update(&mut world, 10.0);
+        assert!(doors.active_doors.is_empty());
+    }
+
+    /// Cached `TargetState`/`_destroyed` must follow every public mutation.
+    #[test]
+    fn cached_door_state_follows_the_network_state() {
+        let (mut doors, mut world, id, key) = fixture();
+
+        assert!(!doors.doors[&key].target);
+        assert!(!doors.doors[&key].destroyed);
+        doors.set_open(&mut world, id, true);
+        assert!(doors.doors[&key].target);
+        assert!(doors.target_state(&world, key));
+        assert_eq!(doors.take_changed(&world), vec![(id, true)]);
+
+        doors.apply_damage(&mut world, id, 0, 100.0, damage_type::WEAPON);
+        assert!(doors.doors[&key].destroyed);
+        assert!(doors.destroyed(&world, key));
+        assert_eq!(doors.take_changed(&world), vec![(id, true)]);
+
+        doors.repair(&mut world, id, 0);
+        assert!(!doors.doors[&key].destroyed);
+        assert!(!doors.destroyed(&world, key));
+        assert_eq!(doors.take_changed(&world), vec![(id, true)]);
+    }
+
+    /// A destroyed closed door has a pose mismatch (broken panels read fully open) but no
+    /// animation work to do. Treating that mismatch as pending would keep it active forever.
+    #[test]
+    fn destroyed_closed_door_does_not_stay_active() {
+        let (mut doors, mut world, id, key) = fixture();
+        assert_eq!(
+            doors.apply_damage(&mut world, id, 0, 100.0, damage_type::WEAPON),
+            DoorDamageResult::Destroyed
+        );
+        doors.update(&mut world, 10.0);
+        let settled = doors.door_update_steps();
+        assert!(doors.active_doors.is_empty());
+        for _ in 0..600 {
+            doors.update(&mut world, 1.0 / 60.0);
+        }
+        assert_eq!(doors.door_update_steps(), settled);
+        assert!(!doors.doors[&key].closing_trigger);
+    }
+
+    /// External SyncVar writes must wake a settled door. Replacing the whole `SyncVars` value
+    /// bypasses dirty bits, so only byte polling can see it.
+    #[test]
+    fn external_door_syncvar_changes_wake_the_cache() {
+        let (mut doors, mut world, id, key) = fixture();
+        doors.update(&mut world, 10.0);
+        let settled = doors.door_update_steps();
+
+        replace_sync_vars(&mut world, id, 1, 0);
+        doors.update(&mut world, 0.1);
+        assert!(doors.doors[&key].target);
+        assert_eq!(doors.target_states(&world, id), vec![true]);
+        assert!(doors.door_update_steps() > settled);
+        for _ in 0..600 {
+            doors.update(&mut world, 1.0 / 60.0);
+        }
+        assert!(doors.active_doors.is_empty());
+
+        // A closed door ignores a target change while broken; the external repair must retry it.
+        let (mut doors, mut world, id, key) = fixture();
+        doors.update(&mut world, 10.0);
+        replace_sync_vars(&mut world, id, 0, 1);
+        doors.update(&mut world, 0.1);
+        assert!(doors.doors[&key].destroyed);
+        assert!(!doors.physics_state(&world, id).enabled);
+        replace_sync_vars(&mut world, id, 1, 1);
+        doors.update(&mut world, 0.1);
+        assert!(doors.doors[&key].target);
+        assert_eq!(doors.doors[&key].anim_target, Some(false));
+        let before_repair = doors.door_update_steps();
+        replace_sync_vars(&mut world, id, 1, 0);
+        doors.update(&mut world, 0.1);
+        assert!(!doors.doors[&key].destroyed);
+        assert_eq!(doors.doors[&key].anim_target, Some(true));
+        assert!(doors.door_update_steps() > before_repair);
     }
 }
