@@ -1,0 +1,17 @@
+[package]
+name = "sl-profiling"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Exact opt-in CPU/wall profiling, span accounting and reproducible benchmark export"
+
+[features]
+default = []
+# All span recording, per-thread collectors and the counting allocator are compiled
+# out unless this feature is enabled. Normal production builds have no hot-path cost.
+profiling = []
+
+[[example]]
+name = "profiling_demo"
+required-features = ["profiling"]

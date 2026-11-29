@@ -2376,8 +2376,24 @@ fn run() -> Result<(), Box<dyn Error>> {
         };
     }
 
+    #[cfg(feature = "profiling")]
+    let _profile_report = sl_profiling::ReportGuard::new(
+        std::env::var_os("SLRUSTED_PROFILE_OUT").map(PathBuf::from),
+        "slrusted",
+    );
+    #[cfg(feature = "profiling")]
+    let frame_scope = std::env::var("SLRUSTED_PROFILE_FRAME_DEADLINE_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .map_or(sl_profiling::scopes::FRAME, |milliseconds| {
+            // Convert the operator-provided millisecond deadline to nanoseconds.
+            sl_profiling::scopes::FRAME.with_deadline(milliseconds.saturating_mul(1_000_000))
+        });
+
     loop {
         let frame_start = Instant::now();
+        #[cfg(feature = "profiling")]
+        let _profile_frame = sl_profiling::begin(frame_scope);
         if let Some(rx) = &key_updates {
             while let Ok(key) = rx.try_recv() {
                 preauth.central_key = Some(key.key.clone());
@@ -2551,6 +2567,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
 
         let phase_start = Instant::now();
+        #[cfg(feature = "profiling")]
+        let _profile_net_poll = sl_profiling::begin(sl_profiling::scopes::NET_POLL);
         {
             let view = View {
                 peers: addresses.len(),
@@ -2571,9 +2589,13 @@ fn run() -> Result<(), Box<dyn Error>> {
             driver.poll_receive(&mut frame)?;
         }
         metrics.record(Probe::NetPoll, phase_start.elapsed());
+        #[cfg(feature = "profiling")]
+        drop(_profile_net_poll);
         let now = driver.now();
 
         let phase_start = Instant::now();
+        #[cfg(feature = "profiling")]
+        let _profile_events = sl_profiling::begin(sl_profiling::scopes::EVENTS);
         while let Some(event) = driver.mirror.poll_event() {
             if restart_at.is_some()
                 && !matches!(
@@ -3374,9 +3396,15 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
 
         metrics.record(Probe::Events, phase_start.elapsed());
+        #[cfg(feature = "profiling")]
+        drop(_profile_events);
         let phase_start = Instant::now();
+        #[cfg(feature = "profiling")]
+        let _profile_net_send = sl_profiling::begin(sl_profiling::scopes::NET_SEND);
         driver.poll_send(&mut SendFrame { world: &mut world })?;
         metrics.record(Probe::NetSend, phase_start.elapsed());
+        #[cfg(feature = "profiling")]
+        drop(_profile_net_send);
 
         if std::mem::take(&mut requests.dummy_hub_added)
             && let Some(transition) = idle.player_added(Instant::now())
@@ -3440,6 +3468,8 @@ fn run() -> Result<(), Box<dyn Error>> {
                 join_order.clear();
                 seen.clear();
                 let build_start = Instant::now();
+                #[cfg(feature = "profiling")]
+                let _profile_round_build = sl_profiling::begin(sl_profiling::scopes::ROUND_BUILD);
                 assets.ensure(&config.world.data)?;
                 let mut next = build_round(
                     &config,
@@ -3453,6 +3483,8 @@ fn run() -> Result<(), Box<dyn Error>> {
                     now,
                 )?;
                 metrics.record(Probe::RoundBuild, build_start.elapsed());
+                #[cfg(feature = "profiling")]
+                drop(_profile_round_build);
                 metrics.round_restarts.inc();
                 next.session.carry_role_history(&mut session);
                 // RoundSummary.RoundLock and RoundStart.LobbyLock are static: they outlive
@@ -3508,13 +3540,19 @@ fn run() -> Result<(), Box<dyn Error>> {
             continue;
         }
 
+        #[cfg(feature = "profiling")]
+        let _profile_auth_fixed = sl_profiling::begin(sl_profiling::scopes::AUTH_FIXED);
         while fixed_time + FIXED_DELTA_TIME as f64 <= now {
             fixed_time += FIXED_DELTA_TIME as f64;
             auth.fixed_update(&players, &world, &mut driver.mirror, now);
         }
+        #[cfg(feature = "profiling")]
+        drop(_profile_auth_fixed);
         let gameplay_due = idle.gameplay_due(Instant::now());
         let simulation_dt = (simulation_now - last_gameplay_simulation_time).max(0.0);
         let game_start = Instant::now();
+        #[cfg(feature = "profiling")]
+        let _profile_game_tick = sl_profiling::begin(sl_profiling::scopes::GAME_TICK);
         if gameplay_due {
             // Time.smoothDeltaTime, roughly: an average over the last few frames.
             if simulation_dt > 0.0 {
@@ -3647,6 +3685,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         if gameplay_due {
             metrics.record(Probe::GameTick, game_start.elapsed());
         }
+        #[cfg(feature = "profiling")]
+        drop(_profile_game_tick);
         // `FriendlyFireDetector.TakeAction`: the bans, kicks and kills the detector decided on
         // while the session was counting.
         for trigger in session.take_friendly_fire_triggers() {
@@ -3836,10 +3876,16 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
 
         let tick = Instant::now();
+        #[cfg(feature = "profiling")]
+        let _profile_preauth = sl_profiling::begin(sl_profiling::scopes::PREAUTH);
         preauth.tick(tick - last_tick, tick);
         metrics.record(Probe::Preauth, tick.elapsed());
+        #[cfg(feature = "profiling")]
+        drop(_profile_preauth);
         last_tick = tick;
         metrics.record(Probe::Frame, frame_start.elapsed());
+        #[cfg(feature = "profiling")]
+        drop(_profile_frame);
         refresh_gauges(&metrics, &driver, &world, &session, join_order.len() + 1);
         if config.metrics.enabled
             && config.metrics.report_interval > 0

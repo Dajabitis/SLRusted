@@ -2026,6 +2026,10 @@ name = "sl-plugin-api"
 version = "0.1.0"
 
 [[package]]
+name = "sl-profiling"
+version = "0.1.0"
+
+[[package]]
 name = "sl-proto"
 version = "0.1.0"
 dependencies = [
@@ -2091,6 +2095,7 @@ dependencies = [
  "sl-net",
  "sl-physics",
  "sl-plugin-api",
+ "sl-profiling",
  "sl-proto",
  "sl-world",
  "slforge-inprocess",
