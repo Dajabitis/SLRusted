@@ -686,7 +686,7 @@ impl Scp3114 {
         let radius = p.slap_detection_radius;
         let mut object_groups = Vec::new();
         if let Some(c) = ctx.collisions {
-            let mask = c.world.layers.mask(&["Glass", "Door"]);
+            let mask = c.world.layers().mask(&["Glass", "Door"]);
             for overlap in c.world.overlap_sphere(origin, radius, mask) {
                 if overlap.group != 0 && !object_groups.contains(&overlap.group) {
                     object_groups.push(overlap.group);

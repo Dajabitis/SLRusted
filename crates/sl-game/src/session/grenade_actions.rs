@@ -724,7 +724,7 @@ impl Session {
 }
 
 fn hit_blocker_mask(world: &sl_physics::PhysicsWorld) -> u32 {
-    world.layers.mask(&["Default", "Glass", "CCTV", "Door"])
+    world.layers().mask(&["Default", "Glass", "CCTV", "Door"])
 }
 
 fn explosion_velocity_change(

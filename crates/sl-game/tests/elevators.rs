@@ -166,7 +166,7 @@ fn real_elevator_round_trips_keep_pickups_and_grenade_in_their_waypoint() {
     );
 
     let physics = session.physics().unwrap();
-    let solid = Filter::solid(physics.layers.mask(&["Default"]));
+    let solid = Filter::solid(physics.layers().mask(&["Default"]));
     let hits = physics.raycast_all(inside, [0.0, -1.0, 0.0], 1.5, solid);
     let floor = hits.first().unwrap();
     assert_eq!(floor.owner, ELEVATOR_OWNER);

@@ -654,7 +654,7 @@ impl Session {
         let Some(physics) = self.physics.as_ref() else {
             return;
         };
-        let mask = physics.layers.mask(&["Default"]);
+        let mask = physics.layers().mask(&["Default"]);
         let Some(hit) =
             physics.raycast(self.position_of(conn), [0.0, -1.0, 0.0], RAY_DISTANCE, mask)
         else {
@@ -865,7 +865,7 @@ impl Session {
         let Some(physics) = self.physics.as_ref() else {
             return;
         };
-        let mask = physics.layers.mask(&["Default"]);
+        let mask = physics.layers().mask(&["Default"]);
         let Some(hit) = physics.raycast(role.position, [0.0, -1.0, 0.0], RAY_DISTANCE, mask) else {
             return;
         };
@@ -1209,7 +1209,7 @@ impl Session {
         let Some(physics) = self.physics.as_ref() else {
             return;
         };
-        let mask = physics.layers.mask(&["Default", "Glass", "CCTV", "Door"]);
+        let mask = physics.layers().mask(&["Default", "Glass", "CCTV", "Door"]);
         let targets: Vec<ConnectionId> = self.order.clone();
         let mut hits = Vec::new();
         for target in targets {

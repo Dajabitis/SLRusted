@@ -94,7 +94,7 @@ fn chopper_colliders_follow_the_animation_and_honour_activation() {
     assert!(bodies.iter().all(|(id, _, _)| *id >= body_id(0)));
     assert_eq!(dynamic.len(), 3 * bodies.len());
 
-    let mask = Filter::solid(physics.layers.mask(&["Default"]));
+    let mask = Filter::solid(physics.layers().mask(&["Default"]));
     let inside = |physics: &sl_physics::PhysicsWorld, index: usize| {
         let point = physics.instance_interior_point(index).unwrap();
         physics

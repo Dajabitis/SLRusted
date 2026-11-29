@@ -248,7 +248,7 @@ impl Session {
         let vision_mask = self
             .physics
             .as_ref()
-            .map_or(0, |physics| physics.layers.mask(&["Door", "Default"]));
+            .map_or(0, |physics| physics.layers().mask(&["Door", "Default"]));
         let targets = self.vision_targets();
         let mut updates = Vec::with_capacity(enabled.len());
         for &conn in &enabled {

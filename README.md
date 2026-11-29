@@ -97,10 +97,12 @@ The Mirror message-size calculation avoids intermediate underflow, and `MirrorSe
 rejects MTUs that cannot carry a timestamped message or exceed the fixed transport MTU.
 
 The experimental `sl_physics::query_batch` API prepares immutable, order-preserving query batches
-for an external executor. It borrows the single authoritative `PhysicsWorld` read-only, records its
-geometry revision as an epoch, validates inputs and has a sequential fallback. It creates no worker
-pool and does not change the Rapier step, protocol or production call sites. See the
-[Round 2 physics query report](docs/round-2/06-physics-queries.md); integration is a separate change.
+for an external executor. It borrows the single authoritative `PhysicsWorld` read-only, stamps
+results with the world instance and revision, validates inputs and executor index coverage, and has
+a sequential fallback. It creates no worker pool and does not change the Rapier step, protocol or
+production call sites. See the [Round 2 physics query report](docs/round-2/06-physics-queries.md)
+and the [stamped batch audit](docs/round-2/06-physics-queries-audit.md); integration is a separate
+change.
 
 Optional profiling is capability-only: `cargo build --release -p slrusted --features profiling`
 compiles spans, but the server records nothing unless `SLRUSTED_PROFILE_OUT` points to an

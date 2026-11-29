@@ -6,6 +6,11 @@
 `sl_physics::query_batch` and is deliberately not called from `sl-game`, `slrusted` or any other
 production path. Rapier's mode, fixed step and the network protocol are unchanged.
 
+> A later audit tightened this API: `map_indexed`, `BatchStamp { world_id, revision }`,
+> `QueryOwner` generations and stamped commit are documented in
+> [06-physics-queries-audit.md](06-physics-queries-audit.md). The tables below describe the first
+> implementation and are kept as history; use the audit for integration.
+
 - Branch: `arch/round2-06-physics-queries`
 - Base SHA: `8543b9b3852277b30321ed0a0b20803c8413e80c`
 - Implementation SHA: `7a21d738e7ec7633eee2228dacbc683c21964734`

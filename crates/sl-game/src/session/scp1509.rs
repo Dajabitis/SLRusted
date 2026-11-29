@@ -173,7 +173,7 @@ impl Session {
         };
         let center = add(camera, scale(forward, HITREG_OFFSET));
         let linecast_mask = self.physics.as_ref().map(|p| {
-            p.layers
+            p.layers()
                 .mask(&["Default", "InvisibleCollider", "Fence", "Door", "Glass"])
         });
         let ff_on = self.config.friendly_fire;
@@ -243,7 +243,7 @@ impl Session {
         if !result.hit_player
             && let Some(p) = &self.physics
         {
-            let mask = p.layers.mask(&["Default", "Glass"]);
+            let mask = p.layers().mask(&["Default", "Glass"]);
             if p.raycast(camera, forward, HITREG_RADIUS, mask).is_some() {
                 result.hit_wall = true;
             }
@@ -419,7 +419,7 @@ impl Session {
         let position = match (victim_position, killer_position) {
             (Some(vp), kp) => {
                 let ground = self.physics.as_ref().is_some_and(|p| {
-                    let mask = p.layers.mask(&["Default"]);
+                    let mask = p.layers().mask(&["Default"]);
                     p.raycast(vp, [0.0, -1.0, 0.0], 1.0, mask).is_some()
                 });
                 if ground { vp } else { kp.unwrap_or(vp) }

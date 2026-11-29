@@ -102,8 +102,8 @@ fn server_motor_on_the_facility() {
     )
     .unwrap();
     let mask = physics
-        .layers
-        .colliding_with(physics.layers.index("Player").unwrap());
+        .layers()
+        .colliding_with(physics.layers().index("Player").unwrap());
     let waypoints = Waypoints::from_net_ids(
         objects
             .iter()

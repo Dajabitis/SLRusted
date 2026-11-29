@@ -130,7 +130,7 @@ pub struct Collisions<'a> {
 
 impl<'a> Collisions<'a> {
     pub fn new(world: &'a sl_physics::PhysicsWorld) -> Self {
-        let l = &world.layers;
+        let l = &world.layers();
         let player = l
             .index("Player")
             .map_or(l.mask(&["Default"]), |p| l.colliding_with(p));

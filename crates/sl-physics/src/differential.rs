@@ -936,7 +936,7 @@ mod tests {
         for seed in [1u64, 7, 12345, 0x5eed_1234] {
             let mut rng = Rng(seed ^ 0xa5a5_a5a5);
             let mut w = fixture(seed);
-            let all = w.layers.mask(&["Default", "Door", "Glass"]);
+            let all = w.layers().mask(&["Default", "Door", "Glass"]);
             for progress in [0.0, 0.375, 1.0] {
                 w.set_group_progress(50, progress);
                 w.set_group_progress(2, progress);
@@ -958,8 +958,8 @@ mod tests {
                     let mask = match step % 4 {
                         0 => Filter::from(all),
                         1 => Filter::solid(all),
-                        2 => Filter::from(w.layers.mask(&["Door"])),
-                        _ => Filter::solid(w.layers.mask(&["Default", "Glass"])),
+                        2 => Filter::from(w.layers().mask(&["Door"])),
+                        _ => Filter::solid(w.layers().mask(&["Default", "Glass"])),
                     };
                     let tag = format!("seed={seed:x} progress={progress} step={step}");
                     compare(&w, &tag, origin, dir, max, radius, mask);
@@ -971,8 +971,8 @@ mod tests {
     #[test]
     fn dynamic_updates_and_removal_match_pre_optimization_queries() {
         let mut w = fixture(42);
-        let all = Filter::from(w.layers.mask(&["Default", "Door", "Glass"]));
-        let solid = Filter::solid(w.layers.mask(&["Default", "Door", "Glass"]));
+        let all = Filter::from(w.layers().mask(&["Default", "Door", "Glass"]));
+        let solid = Filter::solid(w.layers().mask(&["Default", "Door", "Glass"]));
         let origin = [-4.0, 1.5, 1.0];
         let dir = [0.0, 0.0, 1.0];
         for (i, pose) in [[-4.0, 1.5, -2.0], [-4.0, 1.5, 1.0], [-4.0, 1.5, 4.0]]
@@ -1014,7 +1014,7 @@ mod tests {
     fn callback_early_exit_and_equal_distance_order_match() {
         let mut w = fixture(99);
         w.set_group_progress(50, 1.0);
-        let all = w.layers.mask(&["Default", "Door", "Glass"]);
+        let all = w.layers().mask(&["Default", "Door", "Glass"]);
         let origin = [0.0, 2.0, -10.0];
         let dir = [0.0, 0.0, 1.0];
         compare(

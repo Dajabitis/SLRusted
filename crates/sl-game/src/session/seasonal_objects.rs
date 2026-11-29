@@ -690,7 +690,7 @@ impl Session {
         let Some(physics) = self.physics.as_ref() else {
             return;
         };
-        let mask = physics.layers.mask(&["Default", "Door"]);
+        let mask = physics.layers().mask(&["Default", "Door"]);
         let Some(hit) = physics.raycast(camera.position, camera.forward(), 6.05, mask) else {
             return;
         };
@@ -969,7 +969,7 @@ impl Session {
             .map(|s| (s.room, s.spot))
             .collect();
         let checker_mask = self.physics.as_ref().and_then(|p| {
-            let layers = &p.layers;
+            let layers = &p.layers();
             let pickup = layers.index("Pickup")?;
             let mut mask = layers.colliding_with(pickup);
             if let Some(hitbox) = layers.index("Hitbox") {
@@ -1207,10 +1207,10 @@ impl Session {
         let Some(physics) = self.physics.as_ref() else {
             return true;
         };
-        let Some(player) = physics.layers.index("Player") else {
+        let Some(player) = physics.layers().index("Player") else {
             return true;
         };
-        let mask = physics.layers.colliding_with(player);
+        let mask = physics.layers().colliding_with(player);
         let delta = sub(to, from);
         let distance = length(delta);
         let dir = normalized(delta);
@@ -1376,7 +1376,7 @@ fn pinata_spawn_position(
     rng: &mut impl Rng,
 ) -> Option<Vec3> {
     let physics = physics?;
-    let mask = physics.layers.mask(&["Default"]);
+    let mask = physics.layers().mask(&["Default"]);
     let mut candidates: Vec<&PinataDoor> = doors.iter().filter(|d| d.zone == zone).collect();
     while !candidates.is_empty() {
         let index = rng.gen_range(0..candidates.len());

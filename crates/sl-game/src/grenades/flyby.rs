@@ -351,7 +351,7 @@ mod tests {
                 0,
             )],
         );
-        let mask = physics.layers.colliding_with(0);
+        let mask = physics.layers().colliding_with(0);
         let (end, duration, vertical) = flight(
             &physics,
             mask,

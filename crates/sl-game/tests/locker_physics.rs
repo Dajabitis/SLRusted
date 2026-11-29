@@ -1,4 +1,4 @@
-﻿//! Locker and SCP pedestal flaps: `LockerChamber._animator` swings the chamber's door, and its
+//! Locker and SCP pedestal flaps: `LockerChamber._animator` swings the chamber's door, and its
 //! colliders must travel with it - solid where the flap is, out of the way where it was. The
 //! server used to leave them at the authored closed pose, so an opened locker still blocked the
 //! player and the items behind it. Needs the extracted data (skipped otherwise).
@@ -146,7 +146,7 @@ impl Fixture {
         )
         .unwrap();
         assert!(missing.is_empty(), "{missing:?}");
-        let mask = physics.layers.mask(&["Default", "Glass", "Door"]);
+        let mask = physics.layers().mask(&["Default", "Glass", "Door"]);
         let panels = panels.panels().to_vec();
         // The first animated chamber of the map, with its prefab for the failure messages.
         let first = panels.first().expect("an animated chamber");

@@ -315,7 +315,7 @@ impl Dynamics {
                 }
                 let Some(builder) = sim.shapes.collider(
                     &part,
-                    &map.layers,
+                    map.layers(),
                     &map.meshes,
                     true,
                     sim.contacts.legacy_patch_friction,
@@ -330,7 +330,7 @@ impl Dynamics {
                         volume,
                         attachments: placement.attachments,
                     });
-                    layers |= map.layers.colliding_with(part.layer);
+                    layers |= map.layers().colliding_with(part.layer);
                 }
             }
             if !parts.is_empty() {
@@ -347,7 +347,7 @@ impl Dynamics {
             }
             let Some(builder) = sim
                 .shapes
-                .collider(inst, &map.layers, &map.meshes, false, false)
+                .collider(inst, map.layers(), &map.meshes, false, false)
             else {
                 sim.skipped_shapes += 1;
                 continue;
@@ -364,7 +364,7 @@ impl Dynamics {
             sim.collider_instance.insert(handle, index);
         }
         for body in &map.bodies {
-            sim.insert_chamber(body, &map.layers, &map.meshes);
+            sim.insert_chamber(body, map.layers(), &map.meshes);
         }
         // Populate the BVH off the gameplay thread, so the first pickup does not trigger a map rebuild.
         sim.world.detect_collisions(&(), &());
@@ -372,7 +372,10 @@ impl Dynamics {
     }
 
     fn needs_map_collider(&self, inst: &crate::Instance) -> bool {
-        !inst.trigger && self.map_layers & (1 << inst.layer) != 0
+        let Some(bit) = 1u32.checked_shl(u32::from(inst.layer)) else {
+            return false;
+        };
+        !inst.trigger && self.map_layers & bit != 0
     }
 
     pub(super) fn insert_chamber(&mut self, body: &Body, layers: &Layers, meshes: &[TriangleMesh]) {
@@ -1597,7 +1600,7 @@ mod tests {
                 rotation.to_array(),
             ));
         }
-        let map = PhysicsWorld::from_placements(map.layers, vec![], floors);
+        let map = PhysicsWorld::from_placements(map.layers().clone(), vec![], floors);
         let data = DynamicsData {
             gravity: old.world.gravity.to_array(),
             fixed_step: STEP,
@@ -1690,7 +1693,7 @@ mod tests {
     fn pickup_collisions_transfer_momentum_and_rotation_settles() {
         let mut map = world();
         let old = map.dynamics.take().unwrap();
-        map.layers.collision_matrix[PICKUP as usize] |= MASK;
+        assert!(map.set_layer_collision(PICKUP, PICKUP, true));
         let mut spec = old.prototypes[&(ASSET, None)].body;
         spec.gravity = false;
         let ball = (

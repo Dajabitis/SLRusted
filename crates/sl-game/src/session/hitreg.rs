@@ -158,7 +158,7 @@ impl Session {
         // by object net id, so a group is the door or window it belongs to.
         let (blocker, door_groups) = match self.physics.as_ref() {
             Some(physics) => {
-                let blocker = physics.layers.mask(&["Default", "Glass", "CCTV", "Door"]);
+                let blocker = physics.layers().mask(&["Default", "Glass", "CCTV", "Door"]);
                 let mut groups: Vec<u32> = physics
                     .overlap_sphere(center, he.radius, he.detection_mask)
                     .into_iter()
@@ -301,12 +301,15 @@ impl Session {
         let walls = self
             .physics
             .as_ref()
-            .map(|p| p.layers.mask(&["Default", "Glass", "CCTV", "Door"]));
+            .map(|p| p.layers().mask(&["Default", "Glass", "CCTV", "Door"]));
         let direction = [
             (forward[0] * 127.0).round_ties_even() as i8,
             (forward[2] * 127.0).round_ties_even() as i8,
         ];
-        let glass = self.physics.as_ref().and_then(|p| p.layers.index("Glass"));
+        let glass = self
+            .physics
+            .as_ref()
+            .and_then(|p| p.layers().index("Glass"));
         let attacker_is_scp = self.roles.get(&owner).is_some_and(|r| is_scp(r.role));
         let mut rng = rand::thread_rng();
         let mut dealt: Vec<(ConnectionId, f32)> = Vec::new();
@@ -606,7 +609,7 @@ impl Session {
         let walls = self
             .physics
             .as_ref()
-            .map(|p| p.layers.mask(&["Default", "Glass", "CCTV", "Door"]));
+            .map(|p| p.layers().mask(&["Default", "Glass", "CCTV", "Door"]));
         // Collect every wall hit along the beam, sorted by distance.
         let wall_hits: Vec<sl_physics::Hit> = match (&self.physics, walls) {
             (Some(p), Some(mask)) => p.sphere_cast_all(camera, radius, dir, max, mask),
@@ -627,7 +630,10 @@ impl Session {
         let mut dealt: Vec<(ConnectionId, f32)> = Vec::new();
         let mut hitmarker = 0.0f32;
         let mut impacts = Vec::new();
-        let glass = self.physics.as_ref().and_then(|p| p.layers.index("Glass"));
+        let glass = self
+            .physics
+            .as_ref()
+            .and_then(|p| p.layers().index("Glass"));
         let attacker_is_scp = self.roles.get(&owner).is_some_and(|r| is_scp(r.role));
         let damage_at = |distance: f32| -> f32 {
             let beyond = distance - shot.full_damage_distance;

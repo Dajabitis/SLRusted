@@ -19,6 +19,8 @@ pub mod math;
 pub mod query_batch;
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Deref;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use bvh::Bvh;
 use dynamics::{Dynamics, Material};
@@ -288,16 +290,24 @@ pub struct Layers {
 }
 
 impl Layers {
-    /// `LayerMask.GetMask`: unknown names are left out.
+    /// `LayerMask.GetMask`: unknown names and indices outside the 32 Unity layers are left out.
     pub fn mask(&self, names: &[&str]) -> u32 {
         names
             .iter()
             .filter_map(|n| self.names.iter().position(|l| l == n))
-            .fold(0, |m, i| m | (1 << i))
+            .fold(0, |m, i| {
+                let Some(bit) = u32::try_from(i).ok().and_then(|i| 1u32.checked_shl(i)) else {
+                    return m;
+                };
+                m | bit
+            })
     }
 
     pub fn index(&self, name: &str) -> Option<u8> {
-        self.names.iter().position(|l| l == name).map(|i| i as u8)
+        self.names
+            .iter()
+            .position(|l| l == name)
+            .and_then(|i| u8::try_from(i).ok())
     }
 
     /// The layers that collide with `layer`.
@@ -306,6 +316,33 @@ impl Layers {
             .get(layer as usize)
             .copied()
             .unwrap_or(u32::MAX)
+    }
+}
+
+/// Read-only view of a world's layer configuration. It dereferences to [`Layers`] for the existing
+/// `mask`/`index`/`colliding_with` call sites but deliberately has no `DerefMut`: layer collisions
+/// change query results, so they can only be edited through `PhysicsWorld::set_layer_collision`.
+#[derive(Clone, Debug)]
+pub struct LayersView(Layers);
+
+impl LayersView {
+    /// Consumes the view, for rebuilding a world inside this crate.
+    pub fn into_inner(self) -> Layers {
+        self.0
+    }
+}
+
+impl Deref for LayersView {
+    type Target = Layers;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl From<Layers> for LayersView {
+    fn from(layers: Layers) -> Self {
+        Self(layers)
     }
 }
 
@@ -464,10 +501,27 @@ fn sphere_triangle(
     best
 }
 
+/// Process-wide identity source for independent collision worlds. A clone or a second facility is
+/// never allowed to validate a batch prepared for another instance, even at the same revision.
+static NEXT_WORLD_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_world_id() -> u64 {
+    let mut id = NEXT_WORLD_ID.fetch_add(1, Ordering::Relaxed);
+    if id == 0 {
+        // Zero is reserved as "no world": the only way to reach it is a full u64 wrap.
+        id = NEXT_WORLD_ID.fetch_add(1, Ordering::Relaxed).max(1);
+    }
+    id
+}
+
 /// The collision world: static colliders in a hierarchy, and moving bodies.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct PhysicsWorld {
-    pub layers: Layers,
+    /// Layer data is read through [`PhysicsWorld::layers`]; edits go through
+    /// [`PhysicsWorld::set_layer_collision`] so they bump the revision.
+    layers: LayersView,
+    /// Identity of this world instance. A result carries it together with `revision`.
+    world_id: u64,
     meshes: Vec<TriangleMesh>,
     instances: Vec<Instance>,
     tlas: Bvh,
@@ -488,6 +542,29 @@ pub struct PhysicsWorld {
     /// Incremented by every mutation that can change query results. A `query_batch::QueryView`
     /// records it so callers can prove that results belong to the frame they prepared.
     revision: u64,
+}
+
+impl Clone for PhysicsWorld {
+    /// A clone is a distinct world: it gets a new identity, so an uncommitted batch from the source
+    /// world cannot be applied to it even though the geometry is initially identical.
+    fn clone(&self) -> Self {
+        Self {
+            layers: self.layers.clone(),
+            world_id: next_world_id(),
+            meshes: self.meshes.clone(),
+            instances: self.instances.clone(),
+            tlas: self.tlas.clone(),
+            disabled: self.disabled.clone(),
+            triggers: self.triggers.clone(),
+            panels: self.panels.clone(),
+            bodies: self.bodies.clone(),
+            body_bounds: self.body_bounds.clone(),
+            dynamic: self.dynamic.clone(),
+            shared_data_meshes: self.shared_data_meshes.clone(),
+            dynamics: self.dynamics.clone(),
+            revision: self.revision,
+        }
+    }
 }
 
 /// One collider of an animated panel group: its index, closed-pose geometry and the motions it
@@ -704,7 +781,8 @@ impl PhysicsWorld {
             .map(|&i| instances[i as usize].clone())
             .collect();
         Self {
-            layers,
+            layers: LayersView::from(layers),
+            world_id: next_world_id(),
             meshes,
             tlas,
             instances,
@@ -723,6 +801,61 @@ impl PhysicsWorld {
     /// Monotonic counter of geometry-changing operations (see `query_batch::QueryView`).
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Identity of this world instance, independent of its geometry version.
+    pub fn world_id(&self) -> u64 {
+        self.world_id
+    }
+
+    /// The complete identity a batch result must carry: world instance plus geometry version.
+    pub fn batch_stamp(&self) -> query_batch::BatchStamp {
+        query_batch::BatchStamp::new(self.world_id, self.revision)
+    }
+
+    /// Read-only layer configuration. Use `set_layer_collision` to edit it.
+    pub fn layers(&self) -> &Layers {
+        &self.layers
+    }
+
+    /// Symmetric `Physics.IgnoreLayerCollision` edit. Returns false for an unknown layer and does
+    /// not bump the revision when the matrix already has the requested state.
+    pub fn set_layer_collision(&mut self, a: u8, b: u8, collide: bool) -> bool {
+        let (Some(bit_b), Some(bit_a)) = (
+            1u32.checked_shl(u32::from(b)),
+            1u32.checked_shl(u32::from(a)),
+        ) else {
+            return false;
+        };
+        let (a, b) = (usize::from(a), usize::from(b));
+        let matrix = &mut self.layers.0.collision_matrix;
+        if a >= matrix.len() || b >= matrix.len() {
+            return false;
+        }
+        let (before_a, before_b) = (matrix[a], matrix[b]);
+        let (after_a, after_b) = if collide {
+            (before_a | bit_b, before_b | bit_a)
+        } else {
+            (before_a & !bit_b, before_b & !bit_a)
+        };
+        if (before_a, before_b) == (after_a, after_b) {
+            return false;
+        }
+        matrix[a] = after_a;
+        matrix[b] = after_b;
+        Self::bump_revision(&mut self.world_id, &mut self.revision);
+        true
+    }
+
+    /// Increments the revision. On overflow the world gets a fresh identity, so a batch prepared
+    /// against `u64::MAX` can never validate against revision zero of the same object.
+    fn bump_revision(world_id: &mut u64, revision: &mut u64) {
+        if *revision == u64::MAX {
+            *world_id = next_world_id();
+            *revision = 0;
+        } else {
+            *revision += 1;
+        }
     }
 
     /// The static colliders.
@@ -835,14 +968,14 @@ impl PhysicsWorld {
             let body = &self.bodies[self.bodies.len() - 1];
             dynamics.insert_chamber(body, &self.layers, &self.meshes);
         }
-        self.revision = self.revision.wrapping_add(1);
+        Self::bump_revision(&mut self.world_id, &mut self.revision);
     }
 
     /// Adds a shared triangle mesh (Unity's built-in primitive meshes for admin toys), returning
     /// its index for `Shape::Mesh`.
     pub fn add_mesh(&mut self, mesh: TriangleMesh) -> u32 {
         self.meshes.push(mesh);
-        self.revision = self.revision.wrapping_add(1);
+        Self::bump_revision(&mut self.world_id, &mut self.revision);
         self.meshes.len() as u32 - 1
     }
 
@@ -903,7 +1036,7 @@ impl PhysicsWorld {
             dynamics.remove_chamber(id);
         }
         self.rebuild_dynamic();
-        self.revision = self.revision.wrapping_add(1);
+        Self::bump_revision(&mut self.world_id, &mut self.revision);
         true
     }
 
@@ -986,7 +1119,7 @@ impl PhysicsWorld {
             }
         }
         self.update_body_bounds(index);
-        self.revision = self.revision.wrapping_add(1);
+        Self::bump_revision(&mut self.world_id, &mut self.revision);
         true
     }
 
@@ -1003,7 +1136,7 @@ impl PhysicsWorld {
             self.disabled.insert(group)
         };
         if changed {
-            self.revision = self.revision.wrapping_add(1);
+            Self::bump_revision(&mut self.world_id, &mut self.revision);
             if let Some(dynamics) = self.dynamics.as_deref_mut() {
                 dynamics.set_group_enabled(group, enabled);
             }
@@ -1044,7 +1177,7 @@ impl PhysicsWorld {
                 },
             );
         }
-        self.revision = self.revision.wrapping_add(1);
+        Self::bump_revision(&mut self.world_id, &mut self.revision);
     }
 
     /// Registers the inner-door panels of a moving body (an elevator chamber) under the body's
@@ -1086,7 +1219,7 @@ impl PhysicsWorld {
                 },
             );
         }
-        self.revision = self.revision.wrapping_add(1);
+        Self::bump_revision(&mut self.world_id, &mut self.revision);
     }
 
     /// Moves a group's animated panels to `progress` (0 = closed pose, 1 = open pose), translating
@@ -1103,7 +1236,7 @@ impl PhysicsWorld {
             return;
         }
         panel.progress = progress;
-        self.revision = self.revision.wrapping_add(1);
+        Self::bump_revision(&mut self.world_id, &mut self.revision);
         let body_id = panel.body;
         let mut moved: Vec<(usize, Vec3, [f32; 4])> = Vec::new();
         for entry in &panel.entries {
@@ -1264,7 +1397,7 @@ impl PhysicsWorld {
             self.triggers.remove(&group)
         };
         if changed {
-            self.revision = self.revision.wrapping_add(1);
+            Self::bump_revision(&mut self.world_id, &mut self.revision);
             if let Some(dynamics) = self.dynamics.as_deref_mut() {
                 dynamics.set_group_trigger(group, trigger);
             }
@@ -1283,12 +1416,16 @@ impl PhysicsWorld {
     pub fn dynamics_mut(&mut self) -> Option<&mut Dynamics> {
         // The caller can mutate rigid bodies through the returned handle. Conservatively retire any
         // view made before this call, even if the caller only reads.
-        self.revision = self.revision.wrapping_add(1);
+        Self::bump_revision(&mut self.world_id, &mut self.revision);
         self.dynamics.as_deref_mut()
     }
 
     fn active(&self, i: &Instance, filter: Filter) -> bool {
-        filter.layers & (1 << i.layer) != 0
+        // Layer indices outside Unity's 32-bit mask cannot be selected by a filter.
+        let Some(bit) = 1u32.checked_shl(u32::from(i.layer)) else {
+            return false;
+        };
+        filter.layers & bit != 0
             && (filter.triggers || (!i.trigger && !self.triggers.contains(&i.group)))
             && (i.group == 0 || !self.disabled.contains(&i.group))
     }
@@ -2059,7 +2196,7 @@ mod tests {
     #[test]
     fn rays_and_lines() {
         let mut w = world();
-        let all = w.layers.mask(&["Default", "Door"]);
+        let all = w.layers().mask(&["Default", "Door"]);
         let hit = w
             .raycast([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], 10.0, all)
             .unwrap();
@@ -2071,7 +2208,7 @@ mod tests {
                 [0.0, 1.0, 0.0],
                 [0.0, 0.0, 1.0],
                 10.0,
-                w.layers.mask(&["Default"])
+                w.layers().mask(&["Default"])
             )
             .is_none()
         );
@@ -2466,9 +2603,9 @@ mod tests {
     #[test]
     fn raycast_all_and_sphere_cast_all_order_and_filter() {
         let mut w = corridor_world();
-        let all = w.layers.mask(&["Default", "Door", "Glass"]);
+        let all = w.layers().mask(&["Default", "Door", "Glass"]);
         let solid = Filter::solid(all);
-        let door_glass = w.layers.mask(&["Door", "Glass"]);
+        let door_glass = w.layers().mask(&["Door", "Glass"]);
 
         // Center ray hits window (2.95), trigger (4.1), door (5.9), body (6.9), mesh wall (10.0),
         // skipping the off-axis capsule at x = 0.45.
@@ -2558,7 +2695,7 @@ mod tests {
     #[test]
     fn sphere_cast_all_reports_initial_overlap_at_zero() {
         let w = corridor_world();
-        let solid = Filter::solid(w.layers.mask(&["Default", "Door", "Glass"]));
+        let solid = Filter::solid(w.layers().mask(&["Default", "Door", "Glass"]));
 
         // Origin at z = 2.6 with radius = 0.5 overlaps the window at z = [2.95, 3.05] (dist 0.35).
         // `sphere_cast` ignores the initial overlap and hits the door at z = 5.9 (5.9 - 0.5 = 5.4 -> d = 2.8).
@@ -2591,8 +2728,8 @@ mod tests {
     #[test]
     fn sphere_cast_sweeps_radii_below_005_meters() {
         let w = corridor_world();
-        let all = Filter::solid(w.layers.mask(&["Default", "Door", "Glass"]));
-        let default = Filter::solid(w.layers.mask(&["Default"]));
+        let all = Filter::solid(w.layers().mask(&["Default", "Door", "Glass"]));
+        let default = Filter::solid(w.layers().mask(&["Default"]));
 
         // The window's front face is at z = 2.95: the center ray reaches it at 0.06, the sphere
         // at 0.06 - radius. 0.05 is the old threshold, so the two sides must meet continuously.
@@ -2689,9 +2826,9 @@ mod tests {
     #[test]
     fn overlap_sphere_deduplicates_and_filters() {
         let mut w = corridor_world();
-        let all = w.layers.mask(&["Default", "Door", "Glass"]);
+        let all = w.layers().mask(&["Default", "Door", "Glass"]);
         let solid = Filter::solid(all);
-        let door_only = w.layers.mask(&["Door"]);
+        let door_only = w.layers().mask(&["Door"]);
 
         // Sphere centered at z = 6.5 with radius = 4.0 reaches:
         // window (z = 3.05, d = 3.45), trigger (z = 4.5, d = 2.0), door (z = 6.0, d = 0.4),
