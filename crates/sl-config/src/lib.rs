@@ -446,7 +446,7 @@ pub struct RuntimeSettings {
     pub mode: RuntimeMode,
     /// Maximum persistent worker count. Zero uses conservative capacity detection.
     pub workers: usize,
-    /// Inclusive total entity-state payload sizes eligible for worker packing.
+    /// Inclusive total entity-state payload sizes eligible for worker packing. Zero max disables it.
     pub packing_min_bytes: usize,
     pub packing_max_bytes: usize,
     /// Minimum recipient × target pairs for worker movement packet encoding. Zero disables it.
@@ -460,10 +460,10 @@ impl Default for RuntimeSettings {
         Self {
             mode: RuntimeMode::Sequential,
             workers: 0,
-            packing_min_bytes: 384 * 1024,
-            packing_max_bytes: 1536 * 1024,
-            positions_min_entries: 4096,
-            hitboxes_min_players: 64,
+            packing_min_bytes: 0,
+            packing_max_bytes: 0,
+            positions_min_entries: 0,
+            hitboxes_min_players: 0,
         }
     }
 }
@@ -1003,8 +1003,19 @@ mod tests {
             Config::parse("[runtime]\nmode = 'bounded_hybrid'\nworkers = 4", "test").unwrap();
         assert_eq!(hybrid.runtime.mode, RuntimeMode::BoundedHybrid);
         assert_eq!(hybrid.runtime.workers, 4);
+        assert_eq!(hybrid.runtime.packing_max_bytes, 0);
+        assert_eq!(hybrid.runtime.positions_min_entries, 0);
+        assert_eq!(hybrid.runtime.hitboxes_min_players, 0);
         assert!(Config::parse("[runtime]\nmode = 'invalid'", "test").is_err());
         assert!(Config::parse("[runtime]\nworkers = 65", "test").is_err());
+        assert!(
+            Config::parse(
+                "[runtime]\npacking_min_bytes = 10\npacking_max_bytes = 5",
+                "test"
+            )
+            .is_err()
+        );
+        assert!(Config::parse("[runtime]\npositions_min_entries = 16385", "test").is_err());
     }
 
     #[test]

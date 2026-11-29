@@ -23,16 +23,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let objects: usize = args.next().as_deref().unwrap_or("128").parse()?;
     let observers = args.next().as_deref().unwrap_or("1").parse()?;
     let defaults = RuntimeSettings::default();
-    let packing_min_bytes = args
-        .next()
-        .map(|arg| arg.parse())
-        .transpose()?
-        .unwrap_or(defaults.packing_min_bytes);
+    let packing_min_bytes = args.next().map(|arg| arg.parse()).transpose()?.unwrap_or(0);
     let packing_max_bytes = args
         .next()
         .map(|arg| arg.parse())
         .transpose()?
-        .unwrap_or(defaults.packing_max_bytes);
+        .unwrap_or(4 * 1024 * 1024);
     if packing_min_bytes > packing_max_bytes || packing_max_bytes > 4 * 1024 * 1024 {
         return Err("packing bounds must be ordered and at most 4 MiB".into());
     }

@@ -253,9 +253,10 @@ impl TickRuntime {
     }
 
     pub(crate) fn allow_publish(&self, token: &OwnerToken) -> bool {
-        OwnerScope::begin(EMIT, &self.graph, token)
-            .and_then(|mut scope| scope.write(NETWORK))
-            .is_ok()
+        self.settings.packing_max_bytes != 0
+            && OwnerScope::begin(EMIT, &self.graph, token)
+                .and_then(|mut scope| scope.write(NETWORK))
+                .is_ok()
     }
 
     pub(crate) fn plugin_command_scope<'a>(
@@ -502,6 +503,9 @@ fn payload_bytes(job: &PackedStateJob<'_>) -> usize {
 
 impl EntityStateExecutor for TickRuntime {
     fn build_packed(&mut self, jobs: &mut [PackedStateJob<'_>]) -> usize {
+        if self.settings.packing_max_bytes == 0 {
+            return SequentialEntityStateExecutor.build_packed(jobs);
+        }
         let bytes: usize = jobs.iter().map(payload_bytes).sum();
         self.last_pack_bytes = bytes;
         if jobs.len() < 2
@@ -626,6 +630,7 @@ mod tests {
                 mode: RuntimeMode::Fixed,
                 workers: 2,
                 packing_min_bytes: 64 * 1024,
+                packing_max_bytes: 1536 * 1024,
                 ..RuntimeSettings::default()
             },
             60,

@@ -1108,10 +1108,11 @@ See the [Round 2.5 checkpoint](docs/round-2-5/CHECKPOINT.md) for verification st
 
 Worker modes can also encode movement updates per recipient and classify captured
 locomotion poses. The owner prepares their inputs and applies the results in original
-order. The startup-only `[runtime]` settings `positions_min_entries` (default 4096)
-and `hitboxes_min_players` (default 64) set the offload thresholds. Zero disables the
-corresponding preparation. `packing_min_bytes` and `packing_max_bytes` default to
-393216 and 1572864. They limit worker packing to the specified byte range.
+order. The startup-only `[runtime]` settings `positions_min_entries` and
+`hitboxes_min_players` set the offload thresholds. Both default to zero, which selects
+owner-thread execution. Set `packing_min_bytes` and `packing_max_bytes` to opt into
+worker packing over a measured byte range. The default upper bound of zero keeps it
+sequential.
 
 For offline packing calibration, build `runtime_packing` in release and run
 `python -I tools/calibrate-runtime.py PATH_TO_RUNTIME_PACKING --physical-cores 6

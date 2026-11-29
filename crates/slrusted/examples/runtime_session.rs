@@ -34,6 +34,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 RuntimeMode::Fixed
             },
             workers,
+            positions_min_entries: 4096,
+            hitboxes_min_players: 64,
             ..RuntimeSettings::default()
         },
         args.tickrate,
