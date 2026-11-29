@@ -209,9 +209,9 @@ impl Session {
         };
         let stats = self.spawnpoints.stats(i32::from(role::SCP_106));
         let (radius, height) = stats.map_or((0.36, 1.8), |s| (s.radius, s.height));
-        let mask = physics.layers.mask(&["Door", "Glass"]);
+        let mask = physics.layers().mask(&["Door", "Glass"]);
         let overlaps = physics.overlap_sphere(me.position, radius.max(height / 2.0), mask);
-        let glass = physics.layers.index("Glass");
+        let glass = physics.layers().index("Glass");
         let mut target = 0.0f32;
         for overlap in overlaps {
             if glass == Some(overlap.layer) {

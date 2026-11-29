@@ -208,7 +208,7 @@ impl Session {
                 p.linecast(
                     role.position,
                     station.intake_position,
-                    p.layers.mask(&["Default", "Door"]),
+                    p.layers().mask(&["Default", "Door"]),
                 )
             }) {
                 continue;

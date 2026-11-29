@@ -173,11 +173,11 @@ impl Session {
         let center = add(camera, scale(forward, tmpl.hitreg_offset));
         let radius = tmpl.hitreg_radius;
         let linecast_mask = self.physics.as_ref().map(|p| {
-            p.layers
+            p.layers()
                 .mask(&["Default", "InvisibleCollider", "Fence", "Door", "Glass"])
         });
         let breakable_mask = self.physics.as_ref().map(|p| {
-            p.layers
+            p.layers()
                 .mask(&["Default", "InvisibleCollider", "Fence", "Door"])
         });
         let ff_on = self.config.friendly_fire;

@@ -208,8 +208,8 @@ impl Harness {
         )
         .unwrap();
         let layer_mask = physics
-            .layers
-            .colliding_with(physics.layers.index("Player").unwrap());
+            .layers()
+            .colliding_with(physics.layers().index("Player").unwrap());
         let solid = Filter::solid(layer_mask);
         let waypoints = Waypoints::from_net_ids(
             objects

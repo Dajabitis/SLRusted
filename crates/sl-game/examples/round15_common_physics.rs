@@ -223,11 +223,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("physics execution: {:?}", sim.physics_mode());
     }
     let positions: Vec<_> = facility.rooms.iter().map(|r| r.position).collect();
-    let natural = Filter::solid(world.layers.mask(&["Default", "Door", "Glass"]));
+    let natural = Filter::solid(world.layers().mask(&["Default", "Door", "Glass"]));
     let grenade = Filter::solid(
         world
-            .layers
-            .colliding_with(world.layers.index("Grenade").unwrap()),
+            .layers()
+            .colliding_with(world.layers().index("Grenade").unwrap()),
     );
     let groups: Vec<_> = world
         .instances()

@@ -280,7 +280,7 @@ impl Scp1507 {
                 me.camera.position,
                 me.camera.forward(),
                 PECK_ATTACK_DISTANCE,
-                c.world.layers.mask(&["Default", "Door", "Glass"]),
+                c.world.layers().mask(&["Default", "Door", "Glass"]),
             )
             && hit.group != 0
         {

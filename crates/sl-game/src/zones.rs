@@ -164,7 +164,7 @@ impl Rooms {
             return Some(index);
         }
         let physics = physics?;
-        let mask = physics.layers.mask(&DETECTION_LAYERS);
+        let mask = physics.layers().mask(&DETECTION_LAYERS);
         for dir in [[0.0, 1.0, 0.0], [0.0, -1.0, 0.0]] {
             let Some(hit) = physics.raycast(position, dir, RAYCAST_DISTANCE, mask) else {
                 continue;
@@ -212,7 +212,7 @@ impl Rooms {
         let Some(physics) = physics else {
             return zone::NONE;
         };
-        let mask = physics.layers.mask(&DETECTION_LAYERS);
+        let mask = physics.layers().mask(&DETECTION_LAYERS);
         for dir in [[0.0, 1.0, 0.0], [0.0, -1.0, 0.0]] {
             let Some(hit) = physics.raycast(position, dir, RAYCAST_DISTANCE, mask) else {
                 continue;

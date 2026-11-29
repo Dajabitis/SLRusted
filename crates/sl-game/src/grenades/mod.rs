@@ -470,9 +470,9 @@ pub(crate) struct FlybyEvent {
 /// The layers a thrown projectile flies through: `Grenade`'s collision matrix row.
 pub(crate) fn flight_mask(physics: &PhysicsWorld) -> u32 {
     physics
-        .layers
+        .layers()
         .index("Grenade")
-        .map(|i| physics.layers.colliding_with(i))
+        .map(|i| physics.layers().colliding_with(i))
         .unwrap_or(u32::MAX)
 }
 

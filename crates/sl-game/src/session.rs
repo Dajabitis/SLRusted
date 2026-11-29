@@ -5532,9 +5532,9 @@ impl Session {
             if let Some(physics) = self.physics.as_ref()
                 && let Some(stats) = self.spawnpoints.stats(r as i32)
                 && let Some(mask) = physics
-                    .layers
+                    .layers()
                     .index("Player")
-                    .map(|l| physics.layers.colliding_with(l))
+                    .map(|l| physics.layers().colliding_with(l))
             {
                 let half = (stats.height / 2.0 - stats.radius).max(0.0);
                 let origin = [

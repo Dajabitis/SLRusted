@@ -81,7 +81,7 @@ impl Session {
             let Some(physics) = self.physics.as_ref() else {
                 return;
             };
-            let mask = physics.layers.mask(&["Door", "Glass"]);
+            let mask = physics.layers().mask(&["Door", "Glass"]);
             let mut groups: Vec<u32> = physics
                 .overlap_sphere(point, cfg.bounce_hitreg_radius, mask)
                 .into_iter()

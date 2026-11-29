@@ -487,8 +487,8 @@ fn fpc_ray_and_pickup_agree_on_an_open_door() {
     f.doors.set_component_open(&mut f.world, key, true);
     f.step(200, 0.02);
     // The player's collision mask ray passes the open doorway.
-    let player = f.physics.layers.index("Player").unwrap();
-    let mask = f.physics.layers.colliding_with(player);
+    let player = f.physics.layers().index("Player").unwrap();
+    let mask = f.physics.layers().colliding_with(player);
     let from = [
         center[0] - forward[0] * 1.0,
         center[1] + 1.0,

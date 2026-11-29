@@ -195,7 +195,7 @@ impl Fixture {
 }
 
 fn mask(physics: &PhysicsWorld) -> u32 {
-    physics.layers.mask(&["Door", "Glass", "Default"])
+    physics.layers().mask(&["Door", "Glass", "Default"])
 }
 
 fn blocks_point(physics: &PhysicsWorld, id: u32, point: [f32; 3]) -> bool {

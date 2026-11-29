@@ -58,7 +58,7 @@ fn structures_chambers_and_room_lookup() {
     )
     .unwrap();
     assert!(missing.is_empty(), "{missing:?}");
-    let solid = Filter::solid(world.layers.mask(&["Default"]));
+    let solid = Filter::solid(world.layers().mask(&["Default"]));
 
     // A structure stands where it was spawned: something solid of its room at its position.
     let mut found = 0;

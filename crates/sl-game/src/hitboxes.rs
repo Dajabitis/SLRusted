@@ -370,8 +370,8 @@ mod tests {
     #[test]
     fn hitbox_world_is_query_only_and_separate_from_player_collision() {
         let m = model();
-        assert_eq!(m.world.layers.names, ["Hitbox"]);
-        assert_eq!(m.world.layers.collision_matrix, [1]);
+        assert_eq!(m.world.layers().names, ["Hitbox"]);
+        assert_eq!(m.world.layers().collision_matrix, [1]);
         assert!(m.world.dynamics().is_none());
         assert!(m.world.instances().iter().all(|c| c.layer == 0));
     }

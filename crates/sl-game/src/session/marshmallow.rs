@@ -318,7 +318,7 @@ impl Session {
         let los_mask = self
             .physics
             .as_ref()
-            .map(|p| p.layers.mask(&["Default", "Door", "Glass"]));
+            .map(|p| p.layers().mask(&["Default", "Door", "Glass"]));
         // `reader.TryReadReferenceHub(out syncTarget)`: an unresolvable id is treated as no
         // target at all. `ServerAttack` only damages the claimed hub's hitbox; without one the
         // swing can still break glass, but no player is hit.

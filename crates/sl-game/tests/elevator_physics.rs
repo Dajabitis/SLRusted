@@ -228,7 +228,7 @@ impl Fixture {
         assert_ne!(chamber_waypoint, 0);
         assert!(session.waypoints.is_movable(chamber_waypoint));
         let physics = session.physics().unwrap();
-        let solid = Filter::solid(physics.layers.mask(&["Default"]));
+        let solid = Filter::solid(physics.layers().mask(&["Default"]));
         let floor = *physics
             .raycast_all(inside, [0.0, -1.0, 0.0], 1.5, solid)
             .first()
@@ -279,8 +279,8 @@ impl Fixture {
     fn door_blocks(&self, door: u32, chamber_position: [f32; 3], rotation: [f32; 4]) -> bool {
         let physics = self.session.physics().unwrap();
         let mask = physics
-            .layers
-            .colliding_with(physics.layers.index("Player").unwrap());
+            .layers()
+            .colliding_with(physics.layers().index("Player").unwrap());
         let origin = add(chamber_position, rotate(rotation, [0.0, 1.0, 0.0]));
         let direction = rotate(rotation, [0.0, 0.0, 1.0]);
         physics
@@ -296,8 +296,8 @@ impl Fixture {
         let net_id = self.chamber_net_id();
         let physics = self.session.physics().unwrap();
         let mask = physics
-            .layers
-            .colliding_with(physics.layers.index("Player").unwrap());
+            .layers()
+            .colliding_with(physics.layers().index("Player").unwrap());
         // The leaves sit below the player's eye height: aim at their extracted centre, not at the
         // camera, or the ray passes over the closed door.
         let inverse = sl_game::geometry::conjugate(self.chamber_rotation());
@@ -762,8 +762,8 @@ fn surface_elevator_door_and_cabin_colliders_follow_the_trip() {
         "the Gate A cabin has no inner-door collider"
     );
     let mask = physics
-        .layers
-        .colliding_with(physics.layers.index("Player").unwrap());
+        .layers()
+        .colliding_with(physics.layers().index("Player").unwrap());
     for direction in [
         [-1.0, 0.0, 0.0],
         [1.0, 0.0, 0.0],

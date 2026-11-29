@@ -270,7 +270,7 @@ fn open_doors_clear_their_doorway_against_probuilder_walls() {
         };
         probes.push((id, center));
     }
-    let mask = f.physics.layers.mask(&["Door", "Glass", "Default"]);
+    let mask = f.physics.layers().mask(&["Door", "Glass", "Default"]);
     let overlaps = |physics: &PhysicsWorld, id: u32, center: [f32; 3]| {
         physics
             .overlap_sphere(center, 0.02, Filter::solid(mask))
@@ -338,7 +338,7 @@ fn hcz_wall_panels_stay_static_beside_animated_doors() {
             );
             // Enabled exactly when the detection activated the panel: probe the box center
             // (wall panels are MeshColliders/boxes; a point inside overlaps only when enabled).
-            let mask = f.physics.layers.mask(&["Default"]);
+            let mask = f.physics.layers().mask(&["Default"]);
             let center = colliders[0].bounds.center();
             let hits = f.physics.overlap_sphere(center, 0.3, Filter::solid(mask));
             let enabled = hits.iter().any(|h| h.group == group);
@@ -516,7 +516,7 @@ fn scp914_doors_animate_and_the_controller_has_both_colliders() {
             f.physics.has_group_panels(id),
             "914 door {id} has no registered panels (embedded path rebasing broken)"
         );
-        let mask = f.physics.layers.mask(&["Door", "Glass", "Default"]);
+        let mask = f.physics.layers().mask(&["Door", "Glass", "Default"]);
         let overlaps = |physics: &PhysicsWorld, center: [f32; 3]| {
             physics
                 .overlap_sphere(center, 0.02, Filter::solid(mask))
@@ -705,7 +705,7 @@ fn probuilder_walls_present_and_seasonal_colliders_absent() {
     );
     // A horizontal ray from the room's center hits one of those walls (they are solid).
     let center = add(room.position, [0.0, 1.5, 0.0]);
-    let mask = f.physics.layers.mask(&["Default"]);
+    let mask = f.physics.layers().mask(&["Default"]);
     let mut hit_walls = 0;
     for k in 0..8 {
         let a = k as f32 * std::f32::consts::FRAC_PI_4;
@@ -757,7 +757,7 @@ fn pickups_rest_on_probuilder_floors() {
         eprintln!("skipped: no rigid-body data; regenerate colliders.json");
         return;
     }
-    let mask = physics.layers.mask(&["Default"]);
+    let mask = physics.layers().mask(&["Default"]);
     // Drop above the floor of every spawned room that has ProBuilder architecture (HCZ_939
     // first), plus a few ordinary rooms: the pickup must come to rest on the floor, not fall
     // through the world.

@@ -139,7 +139,7 @@ impl DoorFixture {
 
     /// Whether a solid ray from `from` along `dir` hits the door's group within `max`.
     fn door_blocks(&self, id: u32, from: [f32; 3], dir: [f32; 3], max: f32) -> bool {
-        let mask = self.physics.layers.mask(&["Door", "Glass", "Default"]);
+        let mask = self.physics.layers().mask(&["Door", "Glass", "Default"]);
         self.physics
             .raycast_all(from, dir, max, Filter::solid(mask))
             .iter()
@@ -638,7 +638,7 @@ fn walk_door_scenario_in(room: Option<&str>, object_name: &str, room_embedded: b
     ];
     let floor_y = {
         let physics = session.physics().unwrap();
-        let mask = physics.layers.mask(&["Default", "Door"]);
+        let mask = physics.layers().mask(&["Default", "Door"]);
         physics
             .raycast(probe, [0.0, -1.0, 0.0], 6.0, Filter::solid(mask))
             .map(|h| h.point[1])

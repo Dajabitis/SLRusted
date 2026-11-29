@@ -165,8 +165,9 @@ impl Shapes {
         } else {
             r::ActiveHooks::empty()
         };
+        let membership = 1u32.checked_shl(u32::from(inst.layer))?;
         let group = r::InteractionGroups::new(
-            r::Group::from_bits_retain(1 << inst.layer),
+            r::Group::from_bits_retain(membership),
             r::Group::from_bits_retain(layers.colliding_with(inst.layer)),
             r::InteractionTestMode::And,
         );

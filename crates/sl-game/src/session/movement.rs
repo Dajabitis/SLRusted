@@ -521,9 +521,9 @@ impl Session {
             false
         };
         let player_mask = self.physics.as_ref().and_then(|p| {
-            p.layers
+            p.layers()
                 .index("Player")
-                .map(|layer| p.layers.colliding_with(layer))
+                .map(|layer| p.layers().colliding_with(layer))
         });
         let noclip = self.has_admin_flag(conn, super::admin::admin_flag::NOCLIP);
         // `FpcMotor.Position` (`MainModule.Position`) is the server's own continuous pose; the
