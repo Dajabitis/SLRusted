@@ -9,10 +9,9 @@
 //!
 //! Filesystem events are debounced ([`Watcher`]): editors write a file in several steps
 //! (truncate, write, rename), so a change is acted on only after the file has been quiet for
-//! a moment and its identity has stopped changing. Identity is mtime plus size, and the reload
-//! compares the bytes around the read, so same-size replacements and edits during a read are
-//! retried instead of applied. A partially written file that fails to parse is simply retried
-//! on the next event; the previous settings stay in force.
+//! a moment and its observed identity has stopped changing. Polling compares mtime, size and
+//! contents; the reload also compares bytes around the read. A partially written file that fails
+//! to parse is retried on the next event; the previous settings stay in force.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -58,13 +57,13 @@ pub fn mtimes(files: &[PathBuf]) -> Vec<Option<SystemTime>> {
         .collect()
 }
 
-/// The cheap part of a file's identity, sampled at 10 Hz in the main loop. Length catches a
-/// rewrite that keeps the mtime; the reload itself verifies the bytes around the read and
-/// catches a same-size replacement whose mtime did not change.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// A file's observed identity, sampled at 10 Hz in the main loop. Comparing contents also
+/// detects same-size rewrites that preserve modification time.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SourceStamp {
     pub modified: Option<SystemTime>,
     pub len: Option<u64>,
+    pub contents: Option<Vec<u8>>,
 }
 
 fn stamp(path: &Path) -> SourceStamp {
@@ -72,6 +71,7 @@ fn stamp(path: &Path) -> SourceStamp {
         Ok(meta) => SourceStamp {
             modified: meta.modified().ok(),
             len: Some(meta.len()),
+            contents: std::fs::read(path).ok(),
         },
         Err(_) => SourceStamp::default(),
     }
@@ -686,6 +686,27 @@ mod tests {
                 with_sharing.sharing.clone().unwrap()
             ]
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn polling_detects_same_size_rewrite_with_unchanged_mtime() {
+        let dir = temp_dir("same_stamp_content");
+        let path = dir.join("config.toml");
+        std::fs::write(&path, b"value = 1\n").unwrap();
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let before = stamps(std::slice::from_ref(&path));
+        std::fs::write(&path, b"value = 2\n").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        let after = stamps(std::slice::from_ref(&path));
+        assert_eq!(before[0].modified, after[0].modified);
+        assert_eq!(before[0].len, after[0].len);
+        assert_ne!(before, after, "content changes must trigger a reload");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

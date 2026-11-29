@@ -87,6 +87,10 @@ client acceptance and independent performance comparisons are still outstanding.
 [SLForge report](docs/round-1-5/01-slforge.md), [dirty tracking report](docs/round-1-5/02-dirty-tracking.md),
 and [replication report](docs/round-1-5/03-replication.md).
 
+The Round 1.5 integration is not accepted: source review has found unresolved SLForge aliasing
+and service retry issues and unbounded profiling thread-registry growth. See the
+[integration review checkpoint](docs/round-1-5/integration/source-review.md).
+
 Optional profiling is capability-only: `cargo build --release -p slrusted --features profiling`
 compiles spans, but the server records nothing unless `SLRUSTED_PROFILE_OUT` points to an
 output directory. `SLRUSTED_PROFILE_MAX_SAMPLES` caps retained samples at 100,000 by default
