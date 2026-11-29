@@ -302,11 +302,7 @@ impl Session {
                 {
                     let snapshots: Option<Vec<_>> = chunk
                         .iter()
-                        .map(|target| {
-                            players
-                                .get(target.conn)
-                                .map(|player| (target.conn, player))
-                        })
+                        .map(|target| players.get(target.conn).map(|player| (target.conn, player)))
                         .collect();
                     if let Some(snapshots) = snapshots {
                         let queries: Vec<_> = chunk
@@ -465,5 +461,72 @@ impl Session {
             }
         }
         Some(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sl_physics::math::Affine;
+    use sl_physics::query_batch::{QueryBatch, SequentialExecutor};
+    use sl_physics::{Layers, PhysicsWorld, Shape};
+
+    #[test]
+    fn visibility_gates_and_batched_linecasts_match_direct_checks() {
+        let physics = PhysicsWorld::new(
+            Layers {
+                names: vec!["Default".into()],
+                collision_matrix: vec![1],
+            },
+            Vec::new(),
+            vec![(
+                Shape::Box,
+                Affine::from_pose([0.0, 0.0, 3.0], [0.0, 0.0, 0.0, 1.0])
+                    .then(&Affine::scaling([1.0, 2.0, 1.0])),
+                0,
+                true,
+                0,
+                0,
+            )],
+        );
+        let camera = Camera {
+            position: [0.0, 0.0, 0.0],
+            yaw: 0.0,
+            pitch: 0.0,
+        };
+        let cases = [
+            ([0.0, 0.0, 6.0], false),
+            ([3.0, 0.0, 6.0], false),
+            ([0.0, 0.0, -6.0], false),
+            ([0.0, 50.0, 6.0], false),
+            ([0.0, 0.0, 6.0], true),
+        ];
+        assert!(physics.linecast(camera.position, cases[0].0, 1u32));
+        assert!(!physics.linecast(camera.position, cases[1].0, 1u32));
+        let queries: Vec<_> = cases
+            .iter()
+            .enumerate()
+            .map(|(index, (target, _))| IndexedQuery {
+                owner: QueryOwner::new(index as u32, 1),
+                query: Query::Line {
+                    from: camera.position,
+                    to: *target,
+                    filter: 1u32.into(),
+                },
+            })
+            .collect();
+        let results = QueryBatch::new(QueryView::new(&physics), &SequentialExecutor)
+            .run_indexed(&queries)
+            .unwrap()
+            .commit_indexed(&physics, |_| true, |results| results)
+            .unwrap();
+        for ((target, fog), result) in cases.into_iter().zip(results) {
+            let direct = is_in_view(&camera, 60.0, target, 0.3, false, Some(&physics), 1, fog);
+            let gate = is_in_view(&camera, 60.0, target, 0.3, false, None, 1, fog);
+            let QueryResult::Flag(blocked) = result.result else {
+                panic!("expected line result")
+            };
+            assert_eq!(direct, gate && !blocked);
+        }
     }
 }
