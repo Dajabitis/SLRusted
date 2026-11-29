@@ -1025,3 +1025,13 @@ still need their own announcement overrides.
 Regenerate both `data/world/identities.json` (`extract.py ... identities`) and
 `data/world/items.json` (`extract.py ... items`) for the new settings/recipes. Generated game
 data stays local. See [STATUS.md](STATUS.md), section 5, for the remaining checklist.
+
+## Adaptive scheduler policy engine (isolated)
+
+`crates/sl-scheduler` contains a deterministic, thread-free policy engine for a future bounded
+scheduler. It takes owner-supplied timestamps, queue snapshots, measured completions and worker
+availability, then returns an ordered admission plan with budget/quota advisories and
+diagnostics. It is not connected to the server loop: no worker pool is created, no task is
+started or stopped, and no physics cadence, gameplay rule or network format changes.
+No console commands are added. See [docs/round-2/04-scheduler.md](docs/round-2/04-scheduler.md)
+for the interfaces, invariants, integrator actions, tests and risks.
