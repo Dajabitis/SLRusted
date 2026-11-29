@@ -78,10 +78,11 @@ enforced callback timeout; Linux runtime is untested; there are no real performa
 EXILED/LabAPI compatibility requires a separate audit against read-only sources.
 
 The night optimization integration is still under review. Profiling and Rapier parallelism
-are optional; the default build keeps sequential physics. Dirty tracking remains deferred.
-The Round 1.5 SLForge safety work is implemented and locally verified, but the path stays
-experimental until real-client QA. See the [source review](docs/night-optimization/integration/source-review.md)
-and [remaining work](docs/night-optimization/integration/round-1-5-backlog.md).
+are optional; the default build keeps sequential physics. Round 1.5 integrates dirty tracking,
+SLForge safety changes and replication differential tests. These changes remain under review;
+client acceptance and independent performance comparisons are still outstanding. See the
+[SLForge report](docs/round-1-5/01-slforge.md), [dirty tracking report](docs/round-1-5/02-dirty-tracking.md),
+and [replication report](docs/round-1-5/03-replication.md).
 
 ## Legal
 
