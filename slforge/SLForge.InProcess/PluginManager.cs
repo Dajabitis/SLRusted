@@ -10,7 +10,7 @@ sealed record Manifest(string Id, string EntryAssembly, string EntryType, int Ap
     string[]? Dependencies, string[]? SharedAssemblies);
 
 /// Runs only on the thread that created it. Plugin methods may not reenter lifecycle operations.
-sealed class PluginManager : IDisposable
+sealed unsafe class PluginManager : IDisposable
 {
     readonly int thread = Environment.CurrentManagedThreadId;
     readonly Dictionary<string, Loaded> plugins = new(StringComparer.Ordinal);
@@ -18,7 +18,40 @@ sealed class PluginManager : IDisposable
     readonly Dictionary<(string Id, uint Version), (Context Owner, ISlForgeAbiService Service)> abiServices = new();
     readonly Dictionary<string, (Assembly Assembly, string Hash)> shared = new(StringComparer.OrdinalIgnoreCase);
     int dispatchDepth;
+    IntPtr costContext;
+    delegate* unmanaged[Cdecl]<IntPtr, byte*, int, byte*, int, ulong, void> costSink;
     internal string[] Ids => plugins.Keys.Order(StringComparer.Ordinal).ToArray();
+
+    internal void SetCostSink(IntPtr context, delegate* unmanaged[Cdecl]<IntPtr, byte*, int, byte*, int, ulong, void> sink)
+    {
+        CheckThread();
+        if (dispatchDepth != 0) throw new InvalidOperationException("Cost sink setup during a callback is not allowed");
+        costContext = context;
+        costSink = sink;
+    }
+
+    internal void ClearCostSink()
+    {
+        CheckThread();
+        costContext = IntPtr.Zero;
+        costSink = null;
+    }
+
+    void Measure(string id, string operation, long started)
+    {
+        var sink = costSink;
+        if (sink == null) return;
+        try
+        {
+            long elapsed = System.Diagnostics.Stopwatch.GetTimestamp() - started;
+            ulong nanos = elapsed <= 0 ? 0 : (ulong)((elapsed * 1_000_000_000L) / System.Diagnostics.Stopwatch.Frequency);
+            var pluginBytes = System.Text.Encoding.UTF8.GetBytes(id);
+            var operationBytes = System.Text.Encoding.UTF8.GetBytes(operation);
+            fixed (byte* plugin = pluginBytes, name = operationBytes)
+                sink(costContext, plugin, pluginBytes.Length, name, operationBytes.Length, nanos);
+        }
+        catch { }
+    }
 
     void CheckThread()
     {
@@ -30,13 +63,25 @@ sealed class PluginManager : IDisposable
         if (dispatchDepth != 0) throw new InvalidOperationException("Lifecycle changes during a callback are not allowed");
     }
 
+    // Mirrors slforge_inprocess::resources::is_valid_plugin_id: one short UTF-8 token.
+    static bool IsValidId(string? id)
+    {
+        if (string.IsNullOrEmpty(id) || id is "." or "..") return false;
+        if (System.Text.Encoding.UTF8.GetByteCount(id) > 128) return false;
+        foreach (var character in id)
+        {
+            if (char.IsWhiteSpace(character) || char.IsControl(character) || character is '/' or '\\') return false;
+        }
+        return true;
+    }
+
     internal void Load(string directory)
     {
         CheckLifecycle();
         var dir = Path.GetFullPath(directory);
         var manifest = JsonSerializer.Deserialize<Manifest>(File.ReadAllText(Path.Combine(dir, "plugin.json")),
             new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? throw new InvalidDataException("Empty manifest");
-        if (string.IsNullOrWhiteSpace(manifest.Id) || string.IsNullOrWhiteSpace(manifest.EntryAssembly) || string.IsNullOrWhiteSpace(manifest.EntryType)) throw new InvalidDataException("Invalid manifest");
+        if (!IsValidId(manifest.Id) || string.IsNullOrWhiteSpace(manifest.EntryAssembly) || string.IsNullOrWhiteSpace(manifest.EntryType)) throw new InvalidDataException("Invalid manifest");
         if (manifest.ApiVersion != 1 || plugins.ContainsKey(manifest.Id)) throw new InvalidOperationException("Unsupported API version or duplicate ID");
         var dependencies = manifest.Dependencies ?? [];
         foreach (var id in dependencies) if (!plugins.ContainsKey(id)) throw new InvalidOperationException($"Missing plugin dependency: {id}");
@@ -91,14 +136,19 @@ sealed class PluginManager : IDisposable
         try
         {
             var value = new ConnectionEvent(connectionId);
-            foreach (var id in Ids) try
+            foreach (var id in Ids)
             {
-                var plugin = plugins[id].Instance;
-                if (kind == 1) plugin.OnConnectionOpened(value);
-                else if (kind == 2) plugin.OnConnectionClosed(value);
-                else throw new ArgumentOutOfRangeException(nameof(kind));
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    var plugin = plugins[id].Instance;
+                    if (kind == 1) plugin.OnConnectionOpened(value);
+                    else if (kind == 2) plugin.OnConnectionClosed(value);
+                    else throw new ArgumentOutOfRangeException(nameof(kind));
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} connection event: {error}"); }
+                finally { Measure(id, kind == 1 ? "connection_opened" : "connection_closed", started); }
             }
-            catch (Exception error) { Console.Error.WriteLine($"Plugin {id} connection event: {error}"); }
         }
         finally { dispatchDepth--; }
     }
@@ -109,16 +159,20 @@ sealed class PluginManager : IDisposable
         dispatchDepth++;
         try
         {
+            var staged = value;
             foreach (var id in Ids)
             {
-                var args = new ConnectionOpeningEvent(value.ConnectionId, value.Cancelled != 0);
+                var args = new ConnectionOpeningEvent(staged.ConnectionId, staged.Cancelled != 0);
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     plugins[id].Instance.OnConnectionOpening(args);
-                    value.Cancelled = args.IsCancelled ? 1 : 0;
+                    staged.Cancelled = args.IsCancelled ? 1 : 0;
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} connection opening: {error}"); }
+                finally { Measure(id, "connection_opening", started); }
             }
+            value = staged;
         }
         finally { dispatchDepth--; }
     }
@@ -130,15 +184,20 @@ sealed class PluginManager : IDisposable
         try
         {
             var value = new PlayerEvent(connection, netId, playerId);
-            foreach (var id in Ids) try
+            foreach (var id in Ids)
             {
-                var plugin = plugins[id].Instance;
-                if (kind == 1) plugin.OnPlayerAdded(value);
-                else if (kind == 2) plugin.OnPlayerJoined(value);
-                else if (kind == 3) plugin.OnPlayerLeaving(value);
-                else throw new ArgumentOutOfRangeException(nameof(kind));
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    var plugin = plugins[id].Instance;
+                    if (kind == 1) plugin.OnPlayerAdded(value);
+                    else if (kind == 2) plugin.OnPlayerJoined(value);
+                    else if (kind == 3) plugin.OnPlayerLeaving(value);
+                    else throw new ArgumentOutOfRangeException(nameof(kind));
+                }
+                catch (Exception error) { Console.Error.WriteLine($"Plugin {id} player event: {error}"); }
+                finally { Measure(id, kind switch { 1 => "player_added", 2 => "player_joined", 3 => "player_leaving", _ => "player_event" }, started); }
             }
-            catch (Exception error) { Console.Error.WriteLine($"Plugin {id} player event: {error}"); }
         }
         finally { dispatchDepth--; }
     }
@@ -149,17 +208,23 @@ sealed class PluginManager : IDisposable
         dispatchDepth++;
         try
         {
+            var staged = value;
             foreach (var id in Ids)
             {
-                var args = new BeforeDamageEvent(value.Victim, value.HasAttacker != 0 ? value.Attacker : null, value.Damage, value.Cancelled != 0);
+                var args = new BeforeDamageEvent(staged.Victim, staged.HasAttacker != 0 ? staged.Attacker : null, staged.Damage, staged.Cancelled != 0);
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     plugins[id].Instance.OnBeforeDamage(args);
-                    value.Damage = args.Damage;
-                    value.Cancelled = args.IsCancelled ? 1 : 0;
+                    if (!double.IsFinite(args.Damage) || args.Damage < 0 || args.Damage > BeforeDamageEvent.MaxDamage)
+                        throw new ArgumentOutOfRangeException(nameof(args.Damage), "Invalid damage value");
+                    staged.Damage = args.Damage;
+                    staged.Cancelled = args.IsCancelled ? 1 : 0;
                 }
                 catch (Exception error) { Console.Error.WriteLine($"Plugin {id} damage event: {error}"); }
+                finally { Measure(id, "before_damage", started); }
             }
+            value = staged;
         }
         finally { dispatchDepth--; }
     }
@@ -176,7 +241,9 @@ sealed class PluginManager : IDisposable
         CheckThread();
         if (!abiServices.TryGetValue((serviceId, version), out var entry) || !entry.Owner.Active)
             throw new KeyNotFoundException("service not found");
-        return entry.Service.Call(method, args);
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        try { return entry.Service.Call(method, args); }
+        finally { Measure(entry.Owner.Id, "abi_service", started); }
     }
 
     Dictionary<string, Assembly> LoadShared(string dir, string[] files)
@@ -215,6 +282,7 @@ sealed class PluginManager : IDisposable
 
     sealed class Context(PluginManager host, string id, bool isModule) : IModuleContext, IServiceAccess
     {
+        internal string Id => id;
         internal bool Active = true;
         internal bool Registering;
         public IServiceAccess Services => this;

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::ThreadId;
 
 use sl_config::SlForgeSettings;
@@ -15,6 +15,9 @@ use sl_net::world::World;
 use slforge_inprocess::production::{
     GameApi, Handle, Host, PlayerInfo, ServiceCallFn, ServiceDrainFn, attach,
 };
+use slforge_inprocess::resources::{
+    AccessDeclaration, AccessPermit, DispatchPhase, ResourceGate, ResourceId, is_valid_plugin_id,
+};
 use slforge_modules::{GameApp, abi};
 
 #[repr(u8)]
@@ -22,6 +25,34 @@ use slforge_modules::{GameApp, abi};
 enum ApiState {
     Unavailable = 0,
     Ready = 1,
+}
+
+fn game_read_declaration() -> &'static AccessDeclaration {
+    static DECL: OnceLock<AccessDeclaration> = OnceLock::new();
+    DECL.get_or_init(|| {
+        AccessDeclaration::read(
+            DispatchPhase::OwnerCommand,
+            "game_api_read",
+            &[
+                ResourceId::Session,
+                ResourceId::World,
+                ResourceId::Players,
+                ResourceId::MirrorServer,
+            ],
+        )
+    })
+}
+
+fn game_write_declaration() -> &'static AccessDeclaration {
+    static DECL: OnceLock<AccessDeclaration> = OnceLock::new();
+    DECL.get_or_init(|| {
+        AccessDeclaration::read_write(
+            DispatchPhase::OwnerCommand,
+            "game_api_write",
+            &[ResourceId::World, ResourceId::Players],
+            &[ResourceId::Session, ResourceId::MirrorServer],
+        )
+    })
 }
 
 /// A single SLForge runtime may exist per process. A second live `Runtime::start`
@@ -216,6 +247,7 @@ pub struct GameApiContext {
     players: *const Players,
     now: f64,
     handles: HandleTable,
+    gate: ResourceGate,
 }
 
 impl GameApiContext {
@@ -229,6 +261,7 @@ impl GameApiContext {
             players: std::ptr::null(),
             now: 0.0,
             handles: HandleTable::default(),
+            gate: ResourceGate::new(DispatchPhase::Dispatch),
         }
     }
 
@@ -239,16 +272,25 @@ impl GameApiContext {
         server: &mut MirrorServer,
         players: &Players,
         now: f64,
-    ) {
+    ) -> Result<(), ()> {
+        if self.gate.phase() != DispatchPhase::Dispatch {
+            return Err(());
+        }
+        self.gate
+            .set_phase(DispatchPhase::OwnerCommand)
+            .map_err(|_| ())?;
         self.session = session as *mut Session;
         self.world = world as *mut World;
         self.server = server as *mut MirrorServer;
         self.players = players as *const Players;
         self.now = now;
         self.state.store(ApiState::Ready as u8, Ordering::Release);
+        Ok(())
     }
 
-    fn clear(&mut self) {
+    fn clear(&mut self) -> Result<(), ()> {
+        // Hide pointers first: even if a stray permit blocks the phase change, no later FFI call
+        // can pass `check_ready` before the owner republishes a live context.
         self.state
             .store(ApiState::Unavailable as u8, Ordering::Release);
         self.session = std::ptr::null_mut();
@@ -256,6 +298,17 @@ impl GameApiContext {
         self.server = std::ptr::null_mut();
         self.players = std::ptr::null();
         self.now = 0.0;
+        self.gate.set_phase(DispatchPhase::Dispatch).map_err(|_| ())
+    }
+
+    /// Resource permit for one FFI operation. It rejects wrong-thread calls, wrong phases and
+    /// a conflicting nested borrow before any game pointer is dereferenced.
+    fn permit(&self, write: bool) -> Option<AccessPermit> {
+        self.gate.try_access(if write {
+            game_write_declaration()
+        } else {
+            game_read_declaration()
+        })
     }
 
     /// # Safety
@@ -308,6 +361,9 @@ unsafe extern "C" fn player_info(ctx: *mut (), handle: Handle, out: *mut PlayerI
         if rc != 0 {
             return rc;
         }
+        let Some(_permit) = api.permit(false) else {
+            return 1;
+        };
         if out.is_null() {
             return 3;
         }
@@ -353,6 +409,9 @@ unsafe extern "C" fn player_get_health(ctx: *mut (), handle: Handle, out: *mut f
         if rc != 0 {
             return rc;
         }
+        let Some(_permit) = api.permit(false) else {
+            return 1;
+        };
         if out.is_null() {
             return 3;
         }
@@ -397,6 +456,9 @@ unsafe extern "C" fn player_set_health(ctx: *mut (), handle: Handle, value: f32)
         if rc != 0 {
             return rc;
         }
+        let Some(_permit) = api.permit(true) else {
+            return 1;
+        };
         if !value.is_finite() || value < 0.0 {
             return 3;
         }
@@ -443,6 +505,9 @@ unsafe extern "C" fn object_exists(ctx: *mut (), handle: Handle, out: *mut i32) 
         if rc != 0 {
             return rc;
         }
+        let Some(_permit) = api.permit(false) else {
+            return 1;
+        };
         if out.is_null() {
             return 3;
         }
@@ -472,6 +537,9 @@ unsafe extern "C" fn player_handle(ctx: *mut (), connection_id: i32, out: *mut H
         if rc != 0 {
             return rc;
         }
+        let Some(_permit) = api.permit(false) else {
+            return 1;
+        };
         if out.is_null() || connection_id < 0 {
             return 3;
         }
@@ -509,6 +577,9 @@ unsafe extern "C" fn object_handle(ctx: *mut (), net_id: u32, out: *mut Handle) 
         if rc != 0 {
             return rc;
         }
+        let Some(_permit) = api.permit(false) else {
+            return 1;
+        };
         if out.is_null() || net_id == 0 {
             return 3;
         }
@@ -997,26 +1068,44 @@ impl Runtime {
         })
     }
 
-    /// Idempotent. Dropping the runtime, a failed reload and an explicit command all take
-    /// the same path, leaving no live token or game-state pointer behind.
+    /// Idempotent after success. If the managed host refuses to stop, tokens and the runtime
+    /// claim stay live so a retry can still clean up; only game pointers are hidden immediately.
     pub fn shutdown(&mut self) {
         if self.shutdown {
             return;
         }
-        self.shutdown = true;
-        if let Some(game_api) = self.game_api.take() {
-            game_api.borrow_mut().clear();
-        }
-        invalidate_tokens();
-        if let Some(host) = self.host.as_ref()
-            && let Err(error) = host.shutdown()
+        // Hide authoritative pointers before calling into managed code, but keep the contexts
+        // alive until `Host::shutdown` has actually succeeded.
+        if let Some(game_api) = self.game_api.as_ref()
+            && let Ok(mut game_api) = game_api.try_borrow_mut()
         {
-            crate::log(format!("SLForge shutdown: {error}"));
+            let _ = game_api.clear();
         }
+        let Some(host) = self.host.as_ref() else {
+            self.shutdown = true;
+            invalidate_tokens();
+            release_runtime();
+            return;
+        };
+        if let Err(error) = host.shutdown() {
+            crate::log(format!("SLForge shutdown: {error}"));
+            return;
+        }
+        self.shutdown = true;
+        self.game_api = None;
+        invalidate_tokens();
         // Dropping these ends every borrow of game state and releases the managed host graph.
         self.service_ctx = None;
         self.host = None;
         release_runtime();
+    }
+
+    /// Drain per-plugin call costs for the adaptive scheduler. No game state is exposed here.
+    pub fn take_cost_snapshot(&self) -> Vec<slforge_inprocess::cost::CostSnapshot> {
+        self.host
+            .as_ref()
+            .map(|host| host.take_cost_snapshot())
+            .unwrap_or_default()
     }
 
     pub fn command(&self, command: &str) -> bool {
@@ -1029,12 +1118,38 @@ impl Runtime {
             return true;
         }
         let request = match (words.next(), words.next(), words.next()) {
+            (Some("costs"), None, None) => {
+                let costs = self.take_cost_snapshot();
+                if costs.is_empty() {
+                    crate::log("SLForge cost attribution is empty or unavailable");
+                }
+                for sample in costs {
+                    crate::log(format!(
+                        "SLForge cost {}/{}: calls={} total_ns={} max_ns={} rejected={} dropped={}",
+                        sample.plugin_id,
+                        sample.operation,
+                        sample.calls,
+                        sample.total_ns,
+                        sample.max_ns,
+                        sample.rejections,
+                        sample.dropped_records
+                    ));
+                }
+                return true;
+            }
             (Some("list"), None, None) => Ok((4, ".".to_string())),
             (Some("reload"), Some(id), None) => module_id(id).map(|id| (3, id.to_string())),
             (Some("unload"), Some(id), None) => module_id(id).map(|id| (2, id.to_string())),
-            (Some("load"), Some(name), None) => plugin_directory(&self.plugins, name)
-                .and_then(|path| path.to_str().map(|s| (1, s.to_string())).ok_or("plugin path is not UTF-8".into())),
-            _ => Err("Usage: slforge list | slforge load <directory> | slforge reload <id> | slforge unload <id>".into()),
+            (Some("load"), Some(name), None) => {
+                plugin_directory(&self.plugins, name).and_then(|path| {
+                    path.to_str()
+                        .map(|s| (1, s.to_string()))
+                        .ok_or("plugin path is not UTF-8".into())
+                })
+            }
+            _ => Err(
+                "Usage: slforge list | costs | load <directory> | reload <id> | unload <id>".into(),
+            ),
         };
         let result = self
             .host
@@ -1059,15 +1174,19 @@ impl Runtime {
         players: &Players,
         now: f64,
     ) -> bool {
-        if let Some(game_api) = self.game_api.as_ref() {
-            game_api
-                .borrow_mut()
-                .set(session, world, server, players, now);
+        let mut published = false;
+        if let Some(game_api) = self.game_api.as_ref()
+            && let Ok(mut game_api) = game_api.try_borrow_mut()
+        {
+            published = game_api.set(session, world, server, players, now).is_ok();
         }
         let result =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.command(command)));
-        if let Some(game_api) = self.game_api.as_ref() {
-            game_api.borrow_mut().clear();
+        if published
+            && let Some(game_api) = self.game_api.as_ref()
+            && let Ok(mut game_api) = game_api.try_borrow_mut()
+        {
+            let _ = game_api.clear();
         }
         match result {
             Ok(handled) => handled,
@@ -1093,7 +1212,7 @@ impl Drop for Runtime {
 }
 
 fn module_id(id: &str) -> Result<&str, String> {
-    if id.is_empty() || id.len() > 128 || id.chars().any(char::is_whitespace) {
+    if !is_valid_plugin_id(id) {
         return Err("module ID must be a non-empty single token".into());
     }
     Ok(id)
@@ -1115,6 +1234,10 @@ fn plugin_directory(root: &Path, name: &str) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use slforge_inprocess::resources::ResourceSet;
+
+    // Both tests below mutate the process-wide runtime claim and token table.
+    static TEST_RUNTIME_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn handles_do_not_recur_on_reconnect_epoch_wrap_or_runtime_restart() {
@@ -1137,7 +1260,57 @@ mod tests {
     }
 
     #[test]
+    fn console_plugin_ids_use_the_shared_validation_rule() {
+        assert_eq!(module_id("fixture"), Ok("fixture"));
+        assert!(module_id("a b").is_err());
+        assert!(module_id("..").is_err());
+        assert!(module_id("a/b").is_err());
+    }
+
+    #[test]
+    fn game_api_is_owner_command_only_and_conflicts_are_rejected() {
+        let read = game_read_declaration();
+        let write = game_write_declaration();
+        assert_eq!(read.phase, DispatchPhase::OwnerCommand);
+        assert_eq!(write.phase, DispatchPhase::OwnerCommand);
+        assert_eq!(
+            read.reads,
+            ResourceSet::new(&[
+                ResourceId::Session,
+                ResourceId::World,
+                ResourceId::Players,
+                ResourceId::MirrorServer,
+            ])
+        );
+        assert!(read.writes.is_empty());
+        assert_eq!(
+            write.reads,
+            ResourceSet::new(&[ResourceId::World, ResourceId::Players])
+        );
+        assert_eq!(
+            write.writes,
+            ResourceSet::new(&[ResourceId::Session, ResourceId::MirrorServer])
+        );
+        let dispatch = ResourceGate::new(DispatchPhase::Dispatch);
+        assert!(dispatch.try_access(read).is_none());
+        assert!(dispatch.try_access(write).is_none());
+        let gate = ResourceGate::new(DispatchPhase::OwnerCommand);
+        let first = gate.try_access(read).expect("owner read");
+        assert!(
+            gate.try_access(write).is_none(),
+            "write conflicts with read"
+        );
+        assert!(
+            gate.try_access(read).is_some(),
+            "shared reads are compatible"
+        );
+        drop(first);
+        assert!(gate.try_access(write).is_some(), "borrow released");
+    }
+
+    #[test]
     fn runtime_can_restart_repeatedly_without_retaining_hosts_or_tokens() {
+        let _test_guard = TEST_RUNTIME_LOCK.lock().unwrap();
         let (Some(dir), Some(nethost)) = (
             std::env::var_os("SLFORGE_INPROCESS_DIR"),
             std::env::var_os("SLFORGE_NETHOST"),
@@ -1179,6 +1352,7 @@ mod tests {
 
     #[test]
     fn native_callbacks_reject_foreign_threads_and_same_context_reentry() {
+        let _test_guard = TEST_RUNTIME_LOCK.lock().unwrap();
         assert!(claim_runtime());
         let guard = enter_native_call(NativeCallKind::Service).expect("owner enters");
         assert!(enter_native_call(NativeCallKind::Service).is_none());
