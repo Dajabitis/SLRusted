@@ -2098,6 +2098,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sl-scheduler"
+version = "0.1.0"
+
+[[package]]
 name = "sl-voice"
 version = "0.1.0"
 
