@@ -94,6 +94,9 @@ pub(crate) struct PhysicsPool {
 
 impl PhysicsPool {
     pub(crate) fn new(mode: PhysicsMode) -> Result<Self, PhysicsModeError> {
+        if matches!(mode, PhysicsMode::Parallel { workers: 0 }) {
+            return Err(PhysicsModeError::ZeroWorkers);
+        }
         #[cfg(feature = "rapier-parallel")]
         {
             use rapier3d::rayon::ThreadPoolBuilder;
@@ -149,6 +152,10 @@ mod tests {
     #[test]
     fn sequential_is_the_default_and_zero_workers_is_rejected() {
         assert_eq!(PhysicsMode::default(), PhysicsMode::Sequential);
+        assert!(matches!(
+            PhysicsPool::new(PhysicsMode::Parallel { workers: 0 }),
+            Err(PhysicsModeError::ZeroWorkers)
+        ));
         assert_eq!(
             PhysicsMode::with_workers(0),
             Err(PhysicsModeError::ZeroWorkers)
