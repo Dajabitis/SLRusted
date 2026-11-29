@@ -1,0 +1,17 @@
+[package]
+name = "sl-worker-pool"
+description = "One shared long-lived work-stealing compute runtime for SLRusted subsystems."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+crossbeam-deque = "0.8"
+thiserror = { workspace = true }
+# Optional only: the bridge is an integration point for Rapier/Rayon, not a production default.
+rayon = { version = "1.12", optional = true }
+
+[features]
+default = []
+rayon-bridge = ["dep:rayon"]
