@@ -44,14 +44,14 @@ pub struct SpanRecord {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RecordBatch {
     pub records: Vec<SpanRecord>,
-    /// Spans that were completed but not retained because the cap was reached,
-    /// or that could not be finalized at all. Cumulative since session start.
+    /// Completed spans that were not retained, plus spans still open at this snapshot.
+    /// The completed-loss count is cumulative since session start.
     pub dropped_samples: u64,
     pub sample_limit: usize,
 }
 
 impl RecordBatch {
-    /// True only when no completed sample was lost.
+    /// True only when no sample was lost or still open at the snapshot.
     pub const fn complete(&self) -> bool {
         self.dropped_samples == 0
     }
@@ -77,6 +77,12 @@ static COLLECTION_ENABLED: AtomicBool = AtomicBool::new(false);
 static COLLECTION_DEPTH: AtomicUsize = AtomicUsize::new(0);
 #[cfg(feature = "profiling")]
 static COLLECTION_LIFECYCLE: Mutex<()> = Mutex::new(());
+#[cfg(feature = "profiling")]
+static OPEN_SPANS: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "profiling")]
+static UNREPORTED_SESSION: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "profiling")]
+static REPORTED_DROPS: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "profiling")]
 static SAMPLE_LIMIT: AtomicUsize = AtomicUsize::new(DEFAULT_SAMPLE_LIMIT);
 #[cfg(feature = "profiling")]
@@ -110,6 +116,44 @@ pub struct CollectionGuard {
     _private: (),
 }
 
+impl CollectionGuard {
+    /// Whether recording was started or joined. A previous undrained session prevents a new one.
+    pub const fn is_active(&self) -> bool {
+        #[cfg(feature = "profiling")]
+        {
+            self.active
+        }
+        #[cfg(not(feature = "profiling"))]
+        {
+            false
+        }
+    }
+
+    #[cfg(feature = "profiling")]
+    pub(crate) fn finish_and_collect(mut self) -> (RecordBatch, bool) {
+        let _lock = COLLECTION_LIFECYCLE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if self.active {
+            stop_collection();
+            self.active = false;
+        }
+        let active = collection_enabled();
+        (collect_records_locked(), active)
+    }
+}
+
+#[cfg(feature = "profiling")]
+fn stop_collection() {
+    if COLLECTION_DEPTH.fetch_sub(1, Ordering::AcqRel) == 1 {
+        COLLECTION_ENABLED.store(false, Ordering::Release);
+        let pending = OPEN_SPANS.load(Ordering::Relaxed) != 0
+            || OUTSTANDING_SAMPLES.load(Ordering::Relaxed) != 0
+            || DROPPED_SAMPLES.load(Ordering::Relaxed) > REPORTED_DROPS.load(Ordering::Relaxed);
+        UNREPORTED_SESSION.store(pending, Ordering::Relaxed);
+    }
+}
+
 impl Drop for CollectionGuard {
     fn drop(&mut self) {
         #[cfg(feature = "profiling")]
@@ -117,9 +161,7 @@ impl Drop for CollectionGuard {
             let _lock = COLLECTION_LIFECYCLE
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            if COLLECTION_DEPTH.fetch_sub(1, Ordering::AcqRel) == 1 {
-                COLLECTION_ENABLED.store(false, Ordering::Release);
-            }
+            stop_collection();
         }
         #[cfg(not(feature = "profiling"))]
         let _ = self;
@@ -128,7 +170,10 @@ impl Drop for CollectionGuard {
 
 /// Starts span recording with a hard cap on retained samples.
 ///
-/// With the `profiling` feature disabled this is a no-op token.
+/// An undrained earlier session or one with open spans prevents a new session; the
+/// returned token then has [`CollectionGuard::is_active`] equal to false. Drain the
+/// previous session after its open spans close before retrying. With the `profiling`
+/// feature disabled this is a no-op token.
 #[inline]
 pub fn start_collection(max_samples: usize) -> CollectionGuard {
     #[cfg(feature = "profiling")]
@@ -137,11 +182,22 @@ pub fn start_collection(max_samples: usize) -> CollectionGuard {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let limit = max_samples.min(MAX_SAMPLE_LIMIT);
+        if COLLECTION_DEPTH.load(Ordering::Relaxed) == 0
+            && (UNREPORTED_SESSION.load(Ordering::Relaxed)
+                || OPEN_SPANS.load(Ordering::Relaxed) != 0
+                || OUTSTANDING_SAMPLES.load(Ordering::Relaxed) != 0)
+        {
+            eprintln!(
+                "profiling session refused: finish open spans and drain the previous session"
+            );
+            return CollectionGuard { active: false };
+        }
         let depth = COLLECTION_DEPTH.fetch_add(1, Ordering::AcqRel) + 1;
         if depth == 1 {
             SAMPLE_LIMIT.store(limit, Ordering::Relaxed);
             RESERVED_SAMPLES.store(0, Ordering::Relaxed);
             DROPPED_SAMPLES.store(0, Ordering::Relaxed);
+            REPORTED_DROPS.store(0, Ordering::Relaxed);
             COLLECTION_ENABLED.store(true, Ordering::Release);
         }
         CollectionGuard { active: true }
@@ -220,6 +276,43 @@ pub(crate) fn local_collector() -> Arc<ThreadCollector> {
     LOCAL.with(Arc::clone)
 }
 
+/// Reserve one frame while transitions are serialized with session shutdown.
+#[cfg(feature = "profiling")]
+pub(crate) fn open_span() -> bool {
+    let _lock = COLLECTION_LIFECYCLE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if !collection_enabled() {
+        return false;
+    }
+    OPEN_SPANS.fetch_add(1, Ordering::Relaxed);
+    true
+}
+
+#[cfg(feature = "profiling")]
+pub(crate) fn cancel_open_span() {
+    let _lock = COLLECTION_LIFECYCLE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    OPEN_SPANS.fetch_sub(1, Ordering::Relaxed);
+    DROPPED_SAMPLES.fetch_add(1, Ordering::Relaxed);
+}
+
+#[cfg(feature = "profiling")]
+pub(crate) fn finish_span(collector: &Arc<ThreadCollector>, record: SpanRecord) {
+    let _lock = COLLECTION_LIFECYCLE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if collection_enabled() {
+        push_record(collector, record);
+    } else {
+        // The report may already have counted this open frame as missing.
+        DROPPED_SAMPLES.fetch_add(1, Ordering::Relaxed);
+        UNREPORTED_SESSION.store(true, Ordering::Relaxed);
+    }
+    OPEN_SPANS.fetch_sub(1, Ordering::Relaxed);
+}
+
 #[cfg(feature = "profiling")]
 pub(crate) fn push_record(collector: &Arc<ThreadCollector>, record: SpanRecord) {
     if !collection_enabled() {
@@ -266,32 +359,118 @@ pub fn collect_records() -> RecordBatch {
     }
     #[cfg(feature = "profiling")]
     {
-        let mut result = RecordBatch {
-            records: Vec::new(),
-            dropped_samples: DROPPED_SAMPLES.load(Ordering::Relaxed),
-            sample_limit: sample_limit(),
-        };
-        let mut registry = REGISTRY
+        let _lifecycle = COLLECTION_LIFECYCLE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        collect_records_locked()
+    }
+}
+
+#[cfg(feature = "profiling")]
+fn collect_records_locked() -> RecordBatch {
+    let dropped = DROPPED_SAMPLES.load(Ordering::Relaxed);
+    let mut result = RecordBatch {
+        records: Vec::new(),
+        // An open span is absent from this snapshot, even if it completes later.
+        dropped_samples: dropped.saturating_add(OPEN_SPANS.load(Ordering::Relaxed) as u64),
+        sample_limit: sample_limit(),
+    };
+    let mut registry = REGISTRY
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    for collector in registry.values() {
+        let mut records = collector
+            .records
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for collector in registry.values() {
-            let mut records = collector
-                .records
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            result.records.append(&mut records);
-        }
-        // Only collectors with undrained records are registered. Live threads keep their
-        // TLS collector and register it again when they produce another retained record.
-        registry.clear();
-        OUTSTANDING_SAMPLES.store(0, Ordering::Relaxed);
-        result
+        result.records.append(&mut records);
     }
+    // Only collectors with undrained records are registered. Live threads keep their
+    // TLS collector and register it again when they produce another retained record.
+    registry.clear();
+    OUTSTANDING_SAMPLES.store(0, Ordering::Relaxed);
+    REPORTED_DROPS.store(dropped, Ordering::Relaxed);
+    if !collection_enabled() && OPEN_SPANS.load(Ordering::Relaxed) == 0 {
+        UNREPORTED_SESSION.store(false, Ordering::Relaxed);
+    }
+    result
 }
 
 #[cfg(all(test, feature = "profiling"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn undrained_records_cannot_be_attributed_to_a_new_session() {
+        let _test_guard = TEST_COLLECTION_LOCK.lock().unwrap();
+        let _ = collect_records();
+        let first = start_collection(10);
+        assert!(first.is_active());
+        drop(crate::begin(crate::Scope::new("first-session", "test")));
+        drop(first);
+        let refused = start_collection(10);
+        assert!(!refused.is_active());
+        let first_batch = collect_records();
+        assert_eq!(first_batch.records.len(), 1);
+        assert_eq!(first_batch.records[0].name, "first-session");
+        let second = start_collection(10);
+        assert!(second.is_active());
+        drop(crate::begin(crate::Scope::new("second-session", "test")));
+        drop(second);
+        let second_batch = collect_records();
+        assert_eq!(second_batch.records.len(), 1);
+        assert_eq!(second_batch.records[0].name, "second-session");
+    }
+
+    #[test]
+    fn open_span_at_shutdown_is_incomplete_and_blocks_the_next_session() {
+        let _test_guard = TEST_COLLECTION_LOCK.lock().unwrap();
+        let _ = collect_records();
+        let first = start_collection(10);
+        let span = crate::begin(crate::Scope::new("open", "test"));
+        drop(first);
+        let snapshot = collect_records();
+        assert!(snapshot.records.is_empty());
+        assert_eq!(snapshot.dropped_samples, 1);
+        assert!(!start_collection(10).is_active());
+        drop(span);
+        let final_batch = collect_records();
+        assert!(final_batch.records.is_empty());
+        assert_eq!(final_batch.dropped_samples, 1);
+        let next = start_collection(10);
+        assert!(next.is_active());
+        drop(next);
+    }
+
+    #[test]
+    fn worker_span_crossing_shutdown_cannot_enter_a_new_session() {
+        let _test_guard = TEST_COLLECTION_LOCK.lock().unwrap();
+        let _ = collect_records();
+        let session = start_collection(10);
+        let (opened_tx, opened_rx) = std::sync::mpsc::channel();
+        let (close_tx, close_rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let span = crate::begin(crate::Scope::new("worker", "test"));
+            opened_tx.send(()).unwrap();
+            close_rx.recv().unwrap();
+            drop(span);
+        });
+        opened_rx.recv().unwrap();
+        drop(session);
+        assert_eq!(collect_records().dropped_samples, 1);
+        assert!(!start_collection(10).is_active());
+        close_tx.send(()).unwrap();
+        worker.join().unwrap();
+        assert_eq!(collect_records().dropped_samples, 1);
+        let next = start_collection(10);
+        assert!(next.is_active());
+        drop(crate::begin(crate::Scope::new("next", "test")));
+        let batch = collect_records();
+        assert_eq!(batch.records.len(), 1);
+        assert_eq!(batch.records[0].name, "next");
+        assert_eq!(batch.dropped_samples, 0);
+        drop(next);
+    }
 
     #[test]
     fn exited_threads_after_sample_limit_do_not_accumulate_registry_entries() {

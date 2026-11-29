@@ -130,8 +130,15 @@ pub fn begin(scope: Scope) -> SpanGuard {
             _thread_bound: std::marker::PhantomData,
         };
     }
+    if !collector::open_span() {
+        return SpanGuard {
+            collector: None,
+            span_id: 0,
+            _thread_bound: std::marker::PhantomData,
+        };
+    }
     if scope.name.len() > MAX_SCOPE_NAME_BYTES || scope.category.len() > MAX_SCOPE_NAME_BYTES {
-        collector::note_dropped_sample();
+        collector::cancel_open_span();
         return SpanGuard {
             collector: None,
             span_id: 0,
@@ -162,7 +169,7 @@ pub fn begin(scope: Scope) -> SpanGuard {
         true
     });
     if !pushed {
-        collector::note_dropped_sample();
+        collector::cancel_open_span();
         return SpanGuard {
             collector: None,
             span_id: 0,
@@ -209,7 +216,7 @@ fn finish_from(
             .map(|(start, end)| end.saturating_sub(start));
         let exclusive_cpu_ns = inclusive_cpu_ns.map(|cpu| cpu.saturating_sub(frame.child_cpu_ns));
         let wait_ns = inclusive_cpu_ns.map(|cpu| wall_ns.saturating_sub(cpu));
-        collector::push_record(
+        collector::finish_span(
             collector,
             collector::SpanRecord {
                 name: frame.scope.name.to_owned(),

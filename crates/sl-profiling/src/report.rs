@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 ///
 /// Creating a guard with an output directory starts a bounded collection
 /// session; without a directory (the production default) no spans are recorded
-/// at all. Dropping the guard collects the retained spans and then ends the
-/// session, so every exit path from the server loop still produces a report.
+/// at all. Dropping the guard ends its session and then collects retained spans,
+/// so every exit path from the server loop still produces a report.
 pub struct ReportGuard {
     #[cfg(feature = "profiling")]
     dir: Option<PathBuf>,
@@ -34,7 +34,8 @@ impl ReportGuard {
         {
             let collection = dir
                 .as_ref()
-                .map(|_| collector::start_collection(collector::configured_sample_limit()));
+                .map(|_| collector::start_collection(collector::configured_sample_limit()))
+                .filter(collector::CollectionGuard::is_active);
             Self {
                 dir,
                 prefix: prefix.to_owned(),
@@ -65,8 +66,17 @@ impl ReportGuard {
 impl Drop for ReportGuard {
     fn drop(&mut self) {
         #[cfg(feature = "profiling")]
-        if let Some(dir) = &self.dir {
-            let data = ProfileData::collect();
+        if let Some(dir) = &self.dir
+            && let Some(collection) = self.collection.take()
+        {
+            let (batch, collection_active) = collection.finish_and_collect();
+            let data = ProfileData {
+                records: batch.records,
+                dropped_samples: batch.dropped_samples,
+                sample_limit: batch.sample_limit,
+                collection_active,
+                allocator: alloc::allocation_snapshot(),
+            };
             match data.write_files(dir, &self.prefix, true) {
                 Ok((json, csv)) => eprintln!(
                     "profiling report: {} (JSON), {} (CSV)",
@@ -86,7 +96,7 @@ impl Drop for ReportGuard {
 pub struct ProfileData {
     pub records: Vec<SpanRecord>,
     pub allocator: AllocSnapshot,
-    /// Samples completed but not retained because the session cap was reached.
+    /// Samples lost or still open when this snapshot was collected.
     pub dropped_samples: u64,
     pub sample_limit: usize,
     pub collection_active: bool,
@@ -105,7 +115,7 @@ impl ProfileData {
         }
     }
 
-    /// True only when every completed span was retained.
+    /// True only when no sample was lost or still open at collection time.
     pub const fn complete(&self) -> bool {
         self.dropped_samples == 0
     }
@@ -523,5 +533,25 @@ mod tests {
         assert!(!root.join("guard_test.json").exists());
         assert!(!root.join("guard_test.csv").exists());
         assert!(!crate::collection_enabled());
+    }
+
+    #[cfg(feature = "profiling")]
+    #[test]
+    fn report_marks_still_open_spans_as_incomplete() {
+        let _test_guard = crate::collector::TEST_COLLECTION_LOCK.lock().unwrap();
+        let _ = crate::collector::collect_records();
+        let root = std::env::temp_dir().join(format!("sl-profiling-open-{}", std::process::id()));
+        let guard = ReportGuard::new(Some(root.clone()), "open");
+        let span = crate::begin(crate::Scope::new("open", "test"));
+        drop(guard);
+        let report = std::fs::read_to_string(root.join("open.json")).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(value["completeness"]["dropped_samples"], 1);
+        assert_eq!(value["completeness"]["complete"], false);
+        assert!(!crate::start_collection(10).is_active());
+        drop(span);
+        assert_eq!(crate::collect_records().dropped_samples, 1);
+        assert!(crate::start_collection(10).is_active());
+        let _ = std::fs::remove_dir_all(root);
     }
 }
