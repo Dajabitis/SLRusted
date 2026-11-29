@@ -3,12 +3,15 @@
 
 mod contacts;
 mod geometry;
+mod parallel;
 
 use std::collections::{HashMap, HashSet};
 use std::{fmt, sync::OnceLock, time::Duration};
 
 use rapier3d::prelude as r;
 use serde::Deserialize;
+
+pub use parallel::{PhysicsMode, PhysicsModeError};
 
 use crate::data::{DataError, DynamicsData, TerrainData};
 use crate::math::Vec3;
@@ -159,6 +162,7 @@ fn trace_elevator() -> bool {
 /// Damage/despawn, item ownership, and replication are managed by the game using net IDs.
 pub struct Dynamics {
     world: r::PhysicsWorld,
+    pool: parallel::PhysicsPool,
     prototypes: HashMap<PrototypeKey, Prototype>,
     items: HashMap<u32, r::RigidBodyHandle>,
     groups: HashMap<u32, Vec<r::ColliderHandle>>,
@@ -188,6 +192,7 @@ impl fmt::Debug for Dynamics {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Dynamics")
+            .field("mode", &self.pool.mode())
             .field("pickup_prefabs", &self.prototypes.len())
             .field("items", &self.items.len())
             .field("colliders", &self.world.colliders.len())
@@ -200,7 +205,7 @@ impl Clone for Dynamics {
     fn clone(&self) -> Self {
         // Rapier's pipelines and CCD solver are workspaces. Clone the snapshot state, including
         // its generational handles and contact graph, and allocate fresh scratch space on use.
-        let world = r::PhysicsWorld {
+        let mut world = r::PhysicsWorld {
             gravity: self.world.gravity,
             integration_parameters: self.world.integration_parameters,
             islands: self.world.islands.clone(),
@@ -210,8 +215,10 @@ impl Clone for Dynamics {
             colliders: self.world.colliders.clone(),
             ..Default::default()
         };
+        self.pool.attach(&mut world);
         Self {
             world,
+            pool: self.pool.clone(),
             prototypes: self.prototypes.clone(),
             items: self.items.clone(),
             groups: self.groups.clone(),
@@ -257,8 +264,15 @@ impl Dynamics {
             ..Default::default()
         };
         world.integration_parameters.dt = data.fixed_step as f32;
+        let pool = parallel::PhysicsPool::new(PhysicsMode::Sequential).map_err(|error| {
+            DataError::Invalid(format!(
+                "cannot create the sequential physics pool: {error}"
+            ))
+        })?;
+        pool.attach(&mut world);
         let mut sim = Self {
             world,
+            pool,
             prototypes: HashMap::new(),
             items: HashMap::new(),
             groups: HashMap::new(),
@@ -1204,6 +1218,20 @@ impl Dynamics {
 
     pub fn skipped_shape_count(&self) -> usize {
         self.skipped_shapes
+    }
+
+    /// Selects the experimental execution backend. The pool is built once here and reused by
+    /// every subsequent step; the default remains sequential in every build.
+    pub fn set_physics_mode(&mut self, mode: PhysicsMode) -> Result<(), PhysicsModeError> {
+        let pool = parallel::PhysicsPool::new(mode)?;
+        pool.attach(&mut self.world);
+        self.pool = pool;
+        Ok(())
+    }
+
+    /// Execution backend used by the current pipeline.
+    pub fn physics_mode(&self) -> PhysicsMode {
+        self.pool.mode()
     }
 
     pub fn enable_profiling(&mut self) {

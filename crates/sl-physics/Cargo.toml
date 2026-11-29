@@ -15,3 +15,6 @@ rapier3d = "0.36.1"
 
 [features]
 physics-profiler = ["rapier3d/profiler"]
+# Experimental only. Cargo unifies features, so enabling this changes every Rapier build
+# in the same invocation; keep it off for the production server until owner approval.
+rapier-parallel = ["rapier3d/parallel"]
