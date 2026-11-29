@@ -6,9 +6,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use mirror_proto::component::{Component, serialize_server};
-use mirror_proto::messages::write_entity_state;
-use mirror_proto::{Message, NetworkWriter, RemoteCall, Spawn};
+use mirror_proto::component::{Component, SerializationScratch, serialize_server_with};
+use mirror_proto::messages::{SpawnRef, write_entity_state, write_spawn};
+use mirror_proto::{Message, NetworkWriter, RemoteCall};
 
 use crate::server::{ConnectionId, MirrorServer, RELIABLE};
 
@@ -62,34 +62,182 @@ impl NetObject {
     }
 }
 
-/// Delta serialization of one send tick: (owner, observers) payloads per net id. `BTreeMap`
-/// keeps emission in net-id order, exactly like the legacy `World::entity_states` walk over
-/// `objects`.
-type TickSerialization = BTreeMap<u32, (Vec<u8>, Vec<u8>)>;
+/// A packed `EntityState` larger than this is not cached. It is encoded on emit instead, so one
+/// adversarial SyncVar cannot monopolise the cache. No message is dropped: the fallback writes
+/// exactly the same bytes.
+pub const MAX_CACHED_PACKED_BYTES: usize = 256 * 1024;
 
-/// One object visible to one connection in the current send tick. The owner flag is cached in
-/// the plan; every owner mutation goes through [`World::set_owner`], which invalidates `visible`
-/// so the next emit uses the live value without another object lookup or serialization.
+/// Total bytes retained for packed entity states in one prepared tick. Entries are considered in
+/// net-id order until the budget is spent; the rest use the same on-emit fallback. Mandatory
+/// messages are never dropped to stay under this bound.
+pub const MAX_PACKED_CACHE_BYTES: usize = 4 * 1024 * 1024;
+
+/// `u16 message id + u32 net id + u32 byte-array length`, as written by `write_entity_state`.
+const ENTITY_STATE_OVERHEAD: usize = 2 + 4 + 4;
+
+/// One object's contribution to the current send tick. Slots stay in net-id order and are reused
+/// between ticks, so a recipient can index them directly instead of looking up a `BTreeMap` once
+/// per object × observer. A destroyed object only invalidates its slot: indices never shift in the
+/// middle of a prepared tick, which is what makes stale net ids impossible to emit.
+struct TickEntry {
+    net_id: u32,
+    active: bool,
+    owner_payload: Vec<u8>,
+    observers_payload: Vec<u8>,
+    owner_packed: Vec<u8>,
+    observers_packed: Vec<u8>,
+    /// The payload exceeded [`MAX_CACHED_PACKED_BYTES`]; encode it during emit instead.
+    uncached: bool,
+}
+
+impl TickEntry {
+    fn new(net_id: u32) -> Self {
+        Self {
+            net_id,
+            active: false,
+            owner_payload: Vec::new(),
+            observers_payload: Vec::new(),
+            owner_packed: Vec::new(),
+            observers_packed: Vec::new(),
+            uncached: false,
+        }
+    }
+
+    fn reset(&mut self, net_id: u32, owner: Vec<u8>, observers: Vec<u8>) {
+        self.net_id = net_id;
+        self.active = true;
+        self.owner_payload = owner;
+        self.observers_payload = observers;
+        self.owner_packed.clear();
+        self.observers_packed.clear();
+        self.uncached = false;
+    }
+
+    fn invalidate(&mut self) {
+        self.active = false;
+        self.uncached = false;
+        self.owner_payload.clear();
+        self.observers_payload.clear();
+        self.owner_packed.clear();
+        self.observers_packed.clear();
+    }
+
+    fn payload(&self, owner: bool) -> &[u8] {
+        if owner {
+            &self.owner_payload
+        } else {
+            &self.observers_payload
+        }
+    }
+
+    fn packed(&self, owner: bool) -> &[u8] {
+        if owner {
+            &self.owner_packed
+        } else {
+            &self.observers_packed
+        }
+    }
+}
+
+/// One independent unit of message building: a distinct entity state, never an object×observer
+/// pair. The payloads are borrowed from the authoritative plan and the packed buffers are owned by
+/// that plan, so an executor can build several jobs concurrently without sharing output buffers.
+#[derive(Debug)]
+pub struct PackedStateJob<'a> {
+    pub net_id: u32,
+    pub owner_payload: &'a [u8],
+    pub observers_payload: &'a [u8],
+    pub owner_packed: &'a mut Vec<u8>,
+    pub observers_packed: &'a mut Vec<u8>,
+    /// The payload exceeded the cache bound; leave the buffers empty so emit uses the fallback.
+    pub uncached: bool,
+}
+
+impl PackedStateJob<'_> {
+    fn encode(&mut self) {
+        self.owner_packed.clear();
+        self.observers_packed.clear();
+        if self.uncached {
+            return;
+        }
+        pack_into(self.net_id, self.owner_payload, self.owner_packed);
+        pack_into(self.net_id, self.observers_payload, self.observers_packed);
+    }
+}
+
+fn pack_into(net_id: u32, payload: &[u8], target: &mut Vec<u8>) {
+    if payload.is_empty() {
+        target.clear();
+        return;
+    }
+    // Move the cached buffer into the writer and back: the job does not copy the payload twice
+    // and the buffer keeps its capacity for the next tick.
+    let mut writer = NetworkWriter::from_buffer(std::mem::take(target));
+    write_entity_state(&mut writer, net_id, payload);
+    *target = writer.into_bytes();
+}
+
+/// Builds the packed `EntityState` messages of one send tick. Production uses the sequential
+/// implementation; this trait only describes the parallelisable stage so an executor can be
+/// supplied by an integrator once its ordering and ownership guarantees are proven.
+pub trait EntityStateExecutor: Send {
+    fn build_packed(&mut self, jobs: &mut [PackedStateJob<'_>]) -> usize;
+}
+
+/// The production executor: one job at a time, in net-id order, with one reusable writer per job.
+#[derive(Debug, Default)]
+pub struct SequentialEntityStateExecutor;
+
+impl EntityStateExecutor for SequentialEntityStateExecutor {
+    fn build_packed(&mut self, jobs: &mut [PackedStateJob<'_>]) -> usize {
+        let count = jobs.len();
+        for job in jobs.iter_mut() {
+            job.encode();
+        }
+        count
+    }
+}
+
+/// One object visible to one connection in the current send tick. `slot` indexes
+/// [`TickPlan::entries`]; the owner flag is re-derived whenever ownership changes, because every
+/// mutation goes through [`World::set_owner`] and invalidates `visible`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct VisibleState {
-    net_id: u32,
+    slot: usize,
     owner: bool,
 }
 
 type VisibleIds = Vec<VisibleState>;
 
-/// Reused per-tick replication plan. `payloads` keeps the raw Mirror payloads for the legacy
-/// [`World::entity_states`] API, `packed` keeps the same states as complete Mirror messages so
-/// identical bytes are encoded only once per tick, and `visible` indexes the objects each
-/// connection observes. Payloads and packed bytes are rebuilt when the send-tick time changes;
-/// `visible` is also rebuilt when the observer set changes within the same tick.
-#[derive(Default)]
+/// Reused per-tick replication plan, split along the pipeline stages: authoritative payloads
+/// (serialization), recipient lists (selection), packed messages (parallelisable building) and the
+/// ordered per-connection emit performed by `MirrorServer`. Buffers keep their capacity across
+/// ticks but not their contents; oversized packed messages use the on-emit fallback.
 struct TickPlan {
-    payloads: TickSerialization,
-    packed: TickSerialization,
+    entries: Vec<TickEntry>,
+    slot_by_id: HashMap<u32, usize>,
     visible: HashMap<ConnectionId, VisibleIds>,
     visible_revision: u64,
     packed_time: Option<f64>,
+    scratch: SerializationScratch,
+    /// Writer used for the on-emit fallback and for `SpawnMessage`s.
+    pack_writer: NetworkWriter,
+    executor: Box<dyn EntityStateExecutor>,
+}
+
+impl Default for TickPlan {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            slot_by_id: HashMap::new(),
+            visible: HashMap::new(),
+            visible_revision: 0,
+            packed_time: None,
+            scratch: SerializationScratch::new(),
+            pack_writer: NetworkWriter::new(),
+            executor: Box::new(SequentialEntityStateExecutor),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -105,11 +253,19 @@ pub struct World {
     /// Bumped whenever an observer set or the object set changes. Used to rebuild only `visible`
     /// when a late observer would otherwise miss an already prepared tick.
     revision: u64,
+    /// Reused to encode `SpawnMessage` without cloning the initial payload per observer.
+    spawn_writer: NetworkWriter,
 }
 
 impl World {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Replaces the message-building executor. Sequential by default; an external executor must
+    /// preserve net-id order per connection and must never emit an object×observer pair twice.
+    pub fn set_entity_state_executor(&mut self, executor: Box<dyn EntityStateExecutor>) {
+        self.plan.executor = executor;
     }
 
     /// Bumped on identity removal; external handle caches compare this value.
@@ -123,10 +279,13 @@ impl World {
         self.objects.clear();
         self.players.clear();
         self.tick_time = None;
-        self.plan.payloads.clear();
-        self.plan.packed.clear();
+        for entry in &mut self.plan.entries {
+            entry.invalidate();
+        }
+        self.plan.slot_by_id.clear();
         self.plan.visible.clear();
         self.plan.packed_time = None;
+        self.plan.pack_writer.clear();
         self.bump_revision();
         self.plan.visible_revision = self.revision;
     }
@@ -168,8 +327,26 @@ impl World {
         self.players.get(&conn).copied()
     }
 
+    /// Serializes the initial state of one object exactly once, including the unused owner half
+    /// for owner-only components: the owner may be selected later as observers are added.
+    fn serialize_initial(&mut self, net_id: u32, now: f64) -> Option<(Vec<u8>, Vec<u8>)> {
+        let Self { objects, plan, .. } = self;
+        let object = objects.get_mut(&net_id)?;
+        if object.server_only || object.components.is_empty() {
+            return None;
+        }
+        let mut components = object.components_mut();
+        Some(serialize_server_with(
+            &mut plan.scratch,
+            &mut components,
+            true,
+            now,
+        ))
+    }
+
     /// `NetworkServer.Spawn`: assigns the next netId and shows the object to every ready
-    /// connection.
+    /// connection. The initial payload is serialized once for the whole observer set; only the
+    /// final `SpawnMessage` bytes are written per recipient.
     pub fn spawn(
         &mut self,
         server: &mut MirrorServer,
@@ -189,8 +366,13 @@ impl World {
                 .connections()
                 .filter(|c| server.is_ready(*c))
                 .collect();
+            let initial = if ready.is_empty() {
+                None
+            } else {
+                self.serialize_initial(net_id, now)
+            };
             for conn in ready {
-                self.add_observer(server, net_id, conn, now);
+                self.add_observer(server, net_id, conn, now, initial.as_ref());
             }
         }
         net_id
@@ -259,18 +441,20 @@ impl World {
             .map(|(id, _)| *id)
             .collect();
         for net_id in ids {
-            self.add_observer(server, net_id, conn, now);
+            self.add_observer(server, net_id, conn, now, None);
         }
         server.send(conn, &Message::ObjectSpawnFinished, RELIABLE, now);
     }
 
-    /// `NetworkIdentity.AddObserver` + `ShowForConnection`.
+    /// `NetworkIdentity.AddObserver` + `ShowForConnection`. `initial` lets a mass spawn share one
+    /// serialization across all ready connections; late joins compute it here instead.
     fn add_observer(
         &mut self,
         server: &mut MirrorServer,
         net_id: u32,
         conn: ConnectionId,
         now: f64,
+        initial: Option<&(Vec<u8>, Vec<u8>)>,
     ) {
         let first_observer = {
             let object = self.objects.get_mut(&net_id).unwrap();
@@ -286,35 +470,57 @@ impl World {
                 c.state_mut().clear_dirty(now);
             }
         }
-        self.send_spawn(server, net_id, conn, now);
+        let fallback = if initial.is_none() {
+            self.serialize_initial(net_id, now)
+        } else {
+            None
+        };
+        self.send_spawn(server, net_id, conn, now, initial.or(fallback.as_ref()));
     }
 
-    /// `SendSpawnMessage`.
-    fn send_spawn(&mut self, server: &mut MirrorServer, net_id: u32, conn: ConnectionId, now: f64) {
+    /// `SendSpawnMessage`. The initial payload stays borrowed: one serialized state can feed any
+    /// number of observers without copying it into an owned `Spawn` for each of them.
+    fn send_spawn(
+        &mut self,
+        server: &mut MirrorServer,
+        net_id: u32,
+        conn: ConnectionId,
+        now: f64,
+        initial: Option<&(Vec<u8>, Vec<u8>)>,
+    ) {
         let is_local_player = self.players.get(&conn) == Some(&net_id);
-        let object = self.objects.get_mut(&net_id).unwrap();
+        let Self {
+            objects,
+            spawn_writer,
+            ..
+        } = self;
+        let Some(object) = objects.get(&net_id) else {
+            return;
+        };
         if object.server_only {
             return;
         }
         let is_owner = object.owner == Some(conn);
-        let payload = if object.components.is_empty() {
-            None
-        } else {
-            let (owner, observers) = serialize_server(&mut object.components_mut(), true, now);
-            Some(if is_owner { owner } else { observers })
-        };
-        let spawn = Spawn {
-            net_id,
-            is_local_player,
-            is_owner,
-            scene_id: object.scene_id,
-            asset_id: object.asset_id,
-            position: object.position,
-            rotation: object.rotation,
-            scale: object.scale,
-            payload,
-        };
-        server.send(conn, &Message::Spawn(spawn), RELIABLE, now);
+        let payload = initial.map(|(owner, observers)| {
+            let bytes = if is_owner { owner } else { observers };
+            bytes.as_slice()
+        });
+        spawn_writer.clear();
+        write_spawn(
+            spawn_writer,
+            SpawnRef {
+                net_id,
+                is_local_player,
+                is_owner,
+                scene_id: object.scene_id,
+                asset_id: object.asset_id,
+                position: object.position,
+                rotation: object.rotation,
+                scale: object.scale,
+                payload,
+            },
+        );
+        server.send_packed(conn, spawn_writer.as_bytes(), RELIABLE, now);
     }
 
     /// `NetworkServer.Destroy`: observers get `ObjectDestroyMessage`.
@@ -324,12 +530,15 @@ impl World {
         };
         self.lifecycle_epoch = self.lifecycle_epoch.wrapping_add(1);
         // An in-flight send tick must not emit a state for an object that no longer exists.
-        // Drop the cached bytes too so a later `ensure_packed` cannot resurrect a destroyed id.
-        for states in self.plan.visible.values_mut() {
-            states.retain(|state| state.net_id != net_id);
+        // Invalidating the slot drops the cached bytes without shifting other slots, so no later
+        // emit can resurrect the destroyed id.
+        if let Some(&slot) = self.plan.slot_by_id.get(&net_id) {
+            self.plan.entries[slot].invalidate();
+            self.plan.slot_by_id.remove(&net_id);
+            for states in self.plan.visible.values_mut() {
+                states.retain(|state| state.slot != slot);
+            }
         }
-        self.plan.payloads.remove(&net_id);
-        self.plan.packed.remove(&net_id);
         self.bump_revision();
         for conn in object.observers {
             server.send(conn, &Message::ObjectDestroy { net_id }, RELIABLE, now);
@@ -401,8 +610,8 @@ impl World {
 
     /// Builds one replication plan for the whole send tick. Serialization (and the dirty-bit
     /// clear it performs) happens exactly as before: once per observed object, on the first
-    /// entity-state request for this `now`. A clean object is skipped entirely: `serialize_server`
-    /// would neither produce bytes nor clear any bits for it.
+    /// entity-state request for this `now`. A clean object is skipped entirely: it would neither
+    /// produce bytes nor clear any bits.
     fn prepare_tick(&mut self, now: f64) {
         #[cfg(feature = "profiling")]
         let _span = sl_profiling::begin(sl_profiling::scopes::REPLICATION);
@@ -412,11 +621,17 @@ impl World {
             }
             return;
         }
-        self.plan.payloads.clear();
-        // Reuse the reference vector across objects: `serialize_server` needs a slice of trait
-        // objects, but object component storage should not be reallocated 950 times per tick.
+        let Self { objects, plan, .. } = self;
+        // Invalidate (rather than drop) slots: their Vec capacities are reused by the next tick.
+        for entry in &mut plan.entries {
+            entry.invalidate();
+        }
+        plan.slot_by_id.clear();
+        // Reuse the reference vector across objects: `serialize_server_with` needs a slice of
+        // trait objects, but the component storage must not be reallocated for every object.
         let mut components: Vec<&mut dyn Component> = Vec::new();
-        for (net_id, object) in &mut self.objects {
+        let mut slot = 0usize;
+        for (net_id, object) in objects.iter_mut() {
             if object.observers.is_empty()
                 || !object.components.iter().any(|c| c.state().is_dirty(now))
             {
@@ -429,67 +644,94 @@ impl World {
                     .iter_mut()
                     .map(|c| &mut **c as &mut dyn Component),
             );
-            let (owner, observers) = serialize_server(&mut components, false, now);
-            if !owner.is_empty() || !observers.is_empty() {
-                self.plan.payloads.insert(*net_id, (owner, observers));
+            let (owner, observers) =
+                serialize_server_with(&mut plan.scratch, &mut components, false, now);
+            if owner.is_empty() && observers.is_empty() {
+                continue;
             }
+            if slot == plan.entries.len() {
+                plan.entries.push(TickEntry::new(*net_id));
+            }
+            plan.entries[slot].reset(*net_id, owner, observers);
+            plan.slot_by_id.insert(*net_id, slot);
+            slot += 1;
         }
         self.tick_time = Some(now);
         self.rebuild_visible();
     }
 
-    /// Rebuilds only the per-connection index from cached payloads and live observer sets.
-    /// Needed when an observer is added after `prepare_tick`: no component is serialized again
-    /// and no dirty bit is cleared twice.
+    /// Rebuilds only the per-connection index from the slot-indexed payloads and live observer
+    /// sets. Needed when an observer is added after `prepare_tick`: no component is serialized
+    /// again and no dirty bit is cleared twice. There is one object lookup per state, not one per
+    /// object×observer pair as in the `BTreeMap` implementation this replaced.
     fn rebuild_visible(&mut self) {
-        for states in self.plan.visible.values_mut() {
+        let revision = self.revision;
+        let Self { objects, plan, .. } = self;
+        for states in plan.visible.values_mut() {
             states.clear();
         }
-        for &net_id in self.plan.payloads.keys() {
-            let Some(object) = self.objects.get(&net_id) else {
+        for (slot, entry) in plan.entries.iter().enumerate() {
+            if !entry.active {
+                continue;
+            }
+            let Some(object) = objects.get(&entry.net_id) else {
                 continue;
             };
             for conn in object.observers.iter().copied() {
-                self.plan
-                    .visible
-                    .entry(conn)
-                    .or_default()
-                    .push(VisibleState {
-                        net_id,
-                        owner: object.owner == Some(conn),
-                    });
+                plan.visible.entry(conn).or_default().push(VisibleState {
+                    slot,
+                    owner: object.owner == Some(conn),
+                });
             }
         }
-        self.plan.visible_revision = self.revision;
+        plan.visible_revision = revision;
     }
 
     /// Encodes each distinct payload once per send tick. The bytes are identical to
     /// `Message::EntityState { net_id, payload }.encode()`, including the Mirror message id.
+    /// Oversized states are left uncached and encoded again on emit; no message is dropped.
     fn ensure_packed(&mut self, now: f64) {
         if self.plan.packed_time == Some(now) {
             return;
         }
-        self.plan.packed.clear();
-        let payloads = &self.plan.payloads;
-        let packed = &mut self.plan.packed;
-        for (&net_id, (owner, observers)) in payloads {
-            let pack = |payload: &[u8]| {
-                let mut w = NetworkWriter::new();
-                write_entity_state(&mut w, net_id, payload);
-                w.into_bytes()
-            };
-            let owner_packed = if owner.is_empty() {
-                Vec::new()
+        let mut budget = MAX_PACKED_CACHE_BYTES;
+        let mut jobs: Vec<PackedStateJob<'_>> = Vec::new();
+        for entry in &mut self.plan.entries {
+            if !entry.active {
+                continue;
+            }
+            entry.owner_packed.clear();
+            entry.observers_packed.clear();
+            let owner_bytes = if entry.owner_payload.is_empty() {
+                0
             } else {
-                pack(owner)
+                ENTITY_STATE_OVERHEAD + entry.owner_payload.len()
             };
-            let observers_packed = if observers.is_empty() {
-                Vec::new()
+            let observers_bytes = if entry.observers_payload.is_empty() {
+                0
             } else {
-                pack(observers)
+                ENTITY_STATE_OVERHEAD + entry.observers_payload.len()
             };
-            packed.insert(net_id, (owner_packed, observers_packed));
+            let too_large =
+                owner_bytes > MAX_CACHED_PACKED_BYTES || observers_bytes > MAX_CACHED_PACKED_BYTES;
+            let needed = owner_bytes.saturating_add(observers_bytes);
+            if too_large || needed > budget {
+                entry.uncached = true;
+                continue;
+            }
+            entry.uncached = false;
+            budget -= needed;
+            jobs.push(PackedStateJob {
+                net_id: entry.net_id,
+                owner_payload: &entry.owner_payload,
+                observers_payload: &entry.observers_payload,
+                owner_packed: &mut entry.owner_packed,
+                observers_packed: &mut entry.observers_packed,
+                uncached: false,
+            });
         }
+        let processed = self.plan.executor.build_packed(&mut jobs);
+        debug_assert_eq!(processed, jobs.len(), "executors must process every job");
         self.plan.packed_time = Some(now);
     }
 
@@ -503,23 +745,27 @@ impl World {
         };
         messages.reserve(visible.len());
         for &state in visible {
-            let Some((owner, observers)) = self.plan.payloads.get(&state.net_id) else {
+            let Some(entry) = self.plan.entries.get(state.slot) else {
                 continue;
             };
-            let payload = if state.owner { owner } else { observers };
+            if !entry.active {
+                continue;
+            }
+            let payload = entry.payload(state.owner);
             if payload.is_empty() {
                 continue;
             }
             messages.push(Message::EntityState {
-                net_id: state.net_id,
-                payload: payload.clone(),
+                net_id: entry.net_id,
+                payload: payload.to_vec(),
             });
         }
         messages
     }
 
     /// The wire-identical fast path: emits already packed `EntityState` messages for `conn`
-    /// without cloning a payload or encoding the same state for every recipient.
+    /// without cloning a payload or encoding the same state for every recipient. Uncached states
+    /// are encoded into a shared writer on emit, so they still reach every observer.
     pub fn entity_states_packed(
         &mut self,
         conn: ConnectionId,
@@ -528,14 +774,32 @@ impl World {
     ) {
         self.prepare_tick(now);
         self.ensure_packed(now);
-        let Some(visible) = self.plan.visible.get(&conn) else {
+        let Self { plan, .. } = self;
+        let TickPlan {
+            entries,
+            visible,
+            pack_writer,
+            ..
+        } = plan;
+        let Some(states) = visible.get(&conn) else {
             return;
         };
-        for &state in visible {
-            let Some((owner, observers)) = self.plan.packed.get(&state.net_id) else {
+        for &state in states {
+            let Some(entry) = entries.get(state.slot) else {
                 continue;
             };
-            let packed = if state.owner { owner } else { observers };
+            if !entry.active {
+                continue;
+            }
+            if entry.uncached {
+                pack_writer.clear();
+                write_entity_state(pack_writer, entry.net_id, entry.payload(state.owner));
+                if !pack_writer.is_empty() {
+                    emit(pack_writer.as_bytes());
+                }
+                continue;
+            }
+            let packed = entry.packed(state.owner);
             if !packed.is_empty() {
                 emit(packed);
             }
@@ -545,6 +809,9 @@ impl World {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
     use crate::server::ServerConfig;
     use mirror_proto::component::{ComponentState, SyncMode, SyncVars};
@@ -555,6 +822,53 @@ mod tests {
             SyncVars::new(vec![1], vec![vec![value]]),
             0,
         ))
+    }
+
+    fn large_component(value: u8, len: usize) -> Box<dyn Component> {
+        Box::new(ComponentState::new(
+            SyncVars::new(vec![1], vec![vec![value; len]]),
+            0,
+        ))
+    }
+
+    struct CountingComponent {
+        state: ComponentState,
+        serializations: Arc<AtomicUsize>,
+    }
+
+    impl Component for CountingComponent {
+        fn state(&self) -> &ComponentState {
+            &self.state
+        }
+
+        fn state_mut(&mut self) -> &mut ComponentState {
+            &mut self.state
+        }
+
+        fn on_serialize(&self, w: &mut NetworkWriter, initial: bool) {
+            self.serializations.fetch_add(1, Ordering::Relaxed);
+            self.state.on_serialize(w, initial);
+        }
+    }
+
+    fn counting_component(serializations: &Arc<AtomicUsize>) -> Box<dyn Component> {
+        Box::new(CountingComponent {
+            state: ComponentState::new(SyncVars::new(vec![1], vec![vec![1]]), 0),
+            serializations: Arc::clone(serializations),
+        })
+    }
+
+    #[derive(Default)]
+    struct CountingExecutor {
+        jobs: Arc<AtomicUsize>,
+        inner: SequentialEntityStateExecutor,
+    }
+
+    impl EntityStateExecutor for CountingExecutor {
+        fn build_packed(&mut self, jobs: &mut [PackedStateJob<'_>]) -> usize {
+            self.jobs.fetch_add(jobs.len(), Ordering::Relaxed);
+            self.inner.build_packed(jobs)
+        }
     }
 
     fn packed_states(world: &mut World, conn: ConnectionId, now: f64) -> Vec<Vec<u8>> {
@@ -918,8 +1232,15 @@ mod tests {
 
         for &id in &ids[..32] {
             world.destroy(&mut server, id, 1.0);
-            assert!(!world.plan.payloads.contains_key(&id));
-            assert!(!world.plan.packed.contains_key(&id));
+            assert!(!world.plan.slot_by_id.contains_key(&id));
+            assert!(
+                world
+                    .plan
+                    .entries
+                    .iter()
+                    .all(|entry| entry.net_id != id || !entry.active),
+                "destroyed net id must not keep an active slot"
+            );
         }
         for &id in &ids[32..] {
             world.get_mut(id).unwrap().components[0]
@@ -933,8 +1254,15 @@ mod tests {
         server.on_disconnected(3);
         assert!(!world.plan.visible.contains_key(&3));
         world.clear_scene();
-        assert!(world.plan.payloads.is_empty());
-        assert!(world.plan.packed.is_empty());
+        assert!(world.plan.slot_by_id.is_empty());
+        assert!(world.plan.entries.iter().all(|entry| !entry.active));
+        assert!(
+            world
+                .plan
+                .entries
+                .iter()
+                .all(|entry| entry.owner_packed.is_empty() && entry.observers_packed.is_empty())
+        );
         assert!(world.plan.visible.values().all(Vec::is_empty));
 
         world
@@ -971,5 +1299,206 @@ mod tests {
         world.clear_scene();
         let third = world.spawn(&mut server, NetObject::new(0, 7, vec![]), None, 0.0);
         assert!(third > second);
+    }
+
+    #[test]
+    fn executor_builds_one_job_per_distinct_payload_not_per_observer() {
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let mut world = World::new();
+        let ids: Vec<u32> = (0..3)
+            .map(|value| {
+                world.spawn(
+                    &mut server,
+                    NetObject::new(0, 7, vec![component(value)]),
+                    None,
+                    0.0,
+                )
+            })
+            .collect();
+        ready_observers(&mut server, &mut world, 2);
+        for &id in &ids {
+            world.get_mut(id).unwrap().components[0]
+                .state_mut()
+                .sync_vars
+                .set(0, vec![0x77]);
+        }
+
+        let jobs = Arc::new(AtomicUsize::new(0));
+        world.set_entity_state_executor(Box::new(CountingExecutor {
+            jobs: Arc::clone(&jobs),
+            ..CountingExecutor::default()
+        }));
+        let expected = encode_all(&world.entity_states(1, 1.0));
+        assert_eq!(packed_states(&mut world, 1, 1.0), expected);
+        assert_eq!(jobs.load(Ordering::Relaxed), ids.len());
+
+        // A second observer and a repeated request in the same tick add no serialization work.
+        assert_eq!(packed_states(&mut world, 2, 1.0), expected);
+        assert_eq!(packed_states(&mut world, 1, 1.0), expected);
+        assert_eq!(jobs.load(Ordering::Relaxed), ids.len());
+
+        for &id in &ids {
+            world.get_mut(id).unwrap().components[0]
+                .state_mut()
+                .sync_vars
+                .set(0, vec![0x88]);
+        }
+        assert_eq!(packed_states(&mut world, 1, 2.0).len(), ids.len());
+        assert_eq!(jobs.load(Ordering::Relaxed), ids.len() * 2);
+    }
+
+    #[test]
+    fn oversized_payload_is_uncached_but_still_emitted_byte_identically() {
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let mut world = World::new();
+        let id = world.spawn(
+            &mut server,
+            NetObject::new(0, 7, vec![component(1)]),
+            None,
+            0.0,
+        );
+        ready_observers(&mut server, &mut world, 1);
+        while server.poll_transmit().is_some() {}
+
+        world.get_mut(id).unwrap().components[0]
+            .state_mut()
+            .sync_vars
+            .set(0, vec![0xAB; MAX_CACHED_PACKED_BYTES]);
+        let expected = encode_all(&world.entity_states(1, 1.0));
+        let actual = packed_states(&mut world, 1, 1.0);
+        assert_eq!(actual, expected);
+        assert!(expected[0].len() > MAX_CACHED_PACKED_BYTES);
+        assert!(
+            world
+                .plan
+                .entries
+                .iter()
+                .any(|entry| entry.uncached && entry.owner_packed.is_empty()),
+            "an oversized state must not retain a packed copy"
+        );
+    }
+
+    #[test]
+    fn packed_cache_budget_never_drops_states() {
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let mut world = World::new();
+        let payload_len = 200 * 1024;
+        let count = MAX_PACKED_CACHE_BYTES / payload_len + 1;
+        let ids: Vec<u32> = (0..count)
+            .map(|_| {
+                world.spawn(
+                    &mut server,
+                    NetObject::new(0, 7, vec![large_component(1, payload_len)]),
+                    None,
+                    0.0,
+                )
+            })
+            .collect();
+        ready_observers(&mut server, &mut world, 1);
+        while server.poll_transmit().is_some() {}
+        for &id in &ids {
+            world.get_mut(id).unwrap().components[0]
+                .state_mut()
+                .sync_vars
+                .set(0, vec![0xCD; payload_len]);
+        }
+
+        let expected = encode_all(&world.entity_states(1, 1.0));
+        let actual = packed_states(&mut world, 1, 1.0);
+        assert_eq!(actual, expected);
+        assert_eq!(actual.len(), count);
+        let cached: usize = world
+            .plan
+            .entries
+            .iter()
+            .map(|entry| entry.owner_packed.len() + entry.observers_packed.len())
+            .sum();
+        assert!(cached <= MAX_PACKED_CACHE_BYTES);
+        assert!(
+            world.plan.entries.iter().any(|entry| entry.uncached),
+            "the total cache bound must leave at least one state uncached"
+        );
+    }
+
+    #[test]
+    fn dirty_grid_and_observer_counts_keep_both_paths_identical() {
+        for &observers in &[20, 40, 50, 100] {
+            for &dirty_percent in &[0, 1, 10, 50, 100] {
+                let mut server = MirrorServer::new(ServerConfig::default());
+                let mut world = World::new();
+                let ids: Vec<u32> = (0..40)
+                    .map(|value| {
+                        world.spawn(
+                            &mut server,
+                            NetObject::new(0, 7, vec![component(value)]),
+                            None,
+                            0.0,
+                        )
+                    })
+                    .collect();
+                for conn in 1..=observers {
+                    server.on_connected(conn, 0.0);
+                    world.add_player(&mut server, conn, NetObject::new(0, 99, vec![]), 0.0);
+                }
+                while server.poll_transmit().is_some() {}
+
+                let dirty_count = (ids.len() * dirty_percent).div_ceil(100);
+                for &id in &ids[..dirty_count] {
+                    world.get_mut(id).unwrap().components[0]
+                        .state_mut()
+                        .sync_vars
+                        .set(0, vec![0x5A]);
+                }
+                let owned = world.entity_states(1, 1.0);
+                let expected = encode_all(&owned);
+                assert_eq!(owned.len(), dirty_count);
+                assert_eq!(packed_states(&mut world, 1, 1.0), expected);
+                for conn in [observers / 2, observers] {
+                    assert_eq!(packed_states(&mut world, conn, 1.0), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mass_spawn_with_two_observers_serializes_initial_state_once_per_object() {
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let mut world = World::new();
+        for conn in 1..=2 {
+            server.on_connected(conn, 0.0);
+            world.add_player(&mut server, conn, NetObject::new(0, 99, vec![]), 0.0);
+        }
+        server.flush(0.0);
+        while server.poll_transmit().is_some() {}
+
+        let serializations = Arc::new(AtomicUsize::new(0));
+        for _ in 0..800 {
+            world.spawn(
+                &mut server,
+                NetObject::new(0, 7, vec![counting_component(&serializations)]),
+                None,
+                0.0,
+            );
+        }
+        assert_eq!(
+            serializations.load(Ordering::Relaxed),
+            800,
+            "initial state must be serialized per object, not per observer"
+        );
+
+        server.flush(0.0);
+        let mut spawns = 0usize;
+        while let Some(transmit) = server.poll_transmit() {
+            for message in unbatch(&transmit.data).unwrap().1 {
+                if matches!(
+                    Message::decode(message).unwrap().unwrap(),
+                    Message::Spawn(_)
+                ) {
+                    spawns += 1;
+                }
+            }
+        }
+        assert_eq!(spawns, 800 * 2, "every observer still gets every object");
+        assert!(server.poll_transmit().is_none(), "outgoing queue drained");
     }
 }
