@@ -94,3 +94,17 @@ public sealed class FailingFixture : Plugin
     public override void OnEnabled() => throw new System.InvalidOperationException("enable failed");
     public override void OnDisabled() { }
 }
+
+/// Writes an invalid value through reflection to bypass the SDK setter. The host must discard
+/// only this plugin's mutation and keep mutations made by earlier plugins in the same event.
+public sealed class CorruptFixture : Plugin
+{
+    public override void OnEnabled() { }
+    public override void OnDisabled() { }
+    public override void OnBeforeDamage(BeforeDamageEvent damage)
+    {
+        typeof(BeforeDamageEvent).GetProperty(nameof(BeforeDamageEvent.Damage))!
+            .GetSetMethod(nonPublic: true)!
+            .Invoke(damage, new object[] { double.NaN });
+    }
+}

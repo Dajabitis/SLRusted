@@ -83,7 +83,17 @@ impl CostRegistry {
             inner.dropped_records += 1;
             return;
         }
-        inner.entries.entry(key).or_default().rejections += 1;
+        let stat = inner.entries.entry(key).or_default();
+        stat.rejections = stat.rejections.saturating_add(1);
+    }
+
+    /// Drop every aggregate belonging to one plugin. The integrator calls this after a successful
+    /// unload so retired plugin IDs cannot keep reporting old measurements.
+    pub fn discard_plugin(&self, plugin_id: &str) -> usize {
+        let mut inner = lock(&self.inner);
+        let before = inner.entries.len();
+        inner.entries.retain(|(id, _), _| id != plugin_id);
+        before - inner.entries.len()
     }
 
     pub fn snapshot(&self) -> Vec<CostSnapshot> {
@@ -103,15 +113,12 @@ impl CostRegistry {
             .collect()
     }
 
-    /// Return and clear all measurements. Dropped-record accounting is returned with every row
-    /// so a caller that drains an empty registry still sees the loss count in the next snapshot.
+    /// Return and clear all measurements, including the dropped-record counter. A drain is a
+    /// boundary: a later snapshot reports only losses that happened after this one.
     pub fn take_snapshot(&self) -> Vec<CostSnapshot> {
         let mut inner = lock(&self.inner);
-        let dropped = inner.dropped_records;
+        let dropped = std::mem::take(&mut inner.dropped_records);
         let entries = std::mem::take(&mut inner.entries);
-        if dropped != 0 {
-            inner.dropped_records = dropped;
-        }
         entries
             .into_iter()
             .map(|((plugin_id, operation), stat)| CostSnapshot {
@@ -220,6 +227,28 @@ mod tests {
         assert!(registry.snapshot().is_empty());
         registry.record_rejection("fixture", "before_damage");
         assert_eq!(registry.snapshot()[0].rejections, 1);
+        assert_eq!(registry.discard_plugin("fixture"), 1);
+        assert!(registry.snapshot().is_empty());
+    }
+
+    #[test]
+    fn take_snapshot_clears_dropped_record_accounting() {
+        let registry = CostRegistry::default();
+        for index in 0..MAX_KEYS {
+            assert!(registry.record(&format!("plugin-{index}"), "op", 1));
+        }
+        assert!(!registry.record(&format!("plugin-{}", MAX_KEYS), "op", 1));
+        let first = registry.take_snapshot();
+        assert!(first.iter().all(|row| row.dropped_records == 1));
+        assert!(registry.snapshot().is_empty());
+        assert!(registry.record("fresh", "op", 1));
+        let second = registry.take_snapshot();
+        assert_eq!(second.len(), 1);
+        assert_eq!(
+            second[0].dropped_records, 0,
+            "loss was reported by the first drain"
+        );
+        assert!(registry.snapshot().is_empty());
     }
 
     #[test]

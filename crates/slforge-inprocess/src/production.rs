@@ -1,7 +1,7 @@
 //! Direct synchronous managed plugin dispatch. Game state is never passed across this ABI.
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread::ThreadId;
 
 use netcorehost::{hostfxr::ManagedFunction, pdcstr};
@@ -142,7 +142,7 @@ pub struct Host {
     owner: ThreadId,
     active: AtomicBool,
     depth: std::sync::atomic::AtomicU8,
-    subscription_lifetime: Arc<()>,
+    subscription_lifetime: Mutex<Option<Arc<()>>>,
     command: ManagedFunction<ManagedCommand>,
     player: ManagedFunction<ManagedPlayer>,
     connection: ManagedFunction<ManagedConnection>,
@@ -272,7 +272,7 @@ impl Host {
             owner: std::thread::current().id(),
             active: AtomicBool::new(true),
             depth: std::sync::atomic::AtomicU8::new(0),
-            subscription_lifetime: Arc::new(()),
+            subscription_lifetime: Mutex::new(Some(Arc::new(()))),
             command,
             player,
             connection,
@@ -287,8 +287,25 @@ impl Host {
         }))
     }
 
+    /// Whether the managed host is still accepting callbacks. Event subscriptions consult this
+    /// so a stopped `Host` held by another `Arc` is skipped without entering the CLR.
+    pub fn is_active(&self) -> bool {
+        self.active.load(Ordering::Acquire)
+    }
+
+    /// Lifetime token for event subscriptions. Dropping the host's strong token on shutdown
+    /// expires every installed scoped handler, even while another `Arc<Host>` still exists.
+    fn subscription_lifetime(&self) -> Weak<()> {
+        self.subscription_lifetime
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .map(Arc::downgrade)
+            .unwrap_or_default()
+    }
+
     pub fn check(&self) -> Result<(), String> {
-        if !self.active.load(Ordering::Acquire) {
+        if !self.is_active() {
             return Err("managed host stopped".into());
         }
         if self.owner != std::thread::current().id() {
@@ -456,8 +473,18 @@ impl Host {
         if self.owner != std::thread::current().id() {
             return Err("managed host called from the wrong thread".into());
         }
+        if self.depth.load(Ordering::Acquire) != 0 {
+            return Err("managed shutdown called during a callback".into());
+        }
         if !self.active.load(Ordering::Acquire) {
             return Ok(());
+        }
+        // SAFETY: the managed host checks thread affinity and catches exceptions. Stopping first
+        // keeps the cost sink alive if the managed side refuses to shut down; the token must not
+        // be retired while a failed stop may still dispatch callbacks that measure costs.
+        let status = unsafe { (self.stop)() };
+        if status != 0 {
+            return Err(format!("managed shutdown failed: {status}"));
         }
         if let Some(setter) = &self.set_cost_sink {
             // SAFETY: a zero context tells the managed host to forget the sink; `no_cost_sink`
@@ -465,12 +492,11 @@ impl Host {
             let _ = unsafe { (setter)(0, no_cost_sink as CostSinkFn) };
         }
         cost::release_sink(self.cost_sink_token);
-        // SAFETY: the managed host checks thread affinity and catches exceptions.
-        let status = unsafe { (self.stop)() };
-        if status != 0 {
-            return Err(format!("managed shutdown failed: {status}"));
-        }
         self.active.store(false, Ordering::Release);
+        *self
+            .subscription_lifetime
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
         Ok(())
     }
 }
@@ -481,10 +507,11 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
     macro_rules! subscribe {
         ($ty:ty, $body:expr) => {{
             let host_ref = Arc::downgrade(host);
-            let lifetime = Arc::downgrade(&host.subscription_lifetime);
+            let lifetime = host.subscription_lifetime();
             if let Err(error) =
                 bus.subscribe_scoped::<$ty>(Some(group), 0, lifetime, move |event| {
                     if let Some(host) = host_ref.upgrade()
+                        && host.is_active()
                         && let Err(error) = $body(&host, event)
                     {
                         eprintln!("SLForge: {error}");
@@ -567,6 +594,19 @@ mod tests {
     }
 
     #[test]
+    fn game_api_layout_matches_the_managed_struct() {
+        // `SLForge.SDK.GameApiNative` is one pointer plus six function pointers.
+        assert_eq!(
+            std::mem::size_of::<GameApi>(),
+            7 * std::mem::size_of::<usize>()
+        );
+        assert_eq!(
+            std::mem::align_of::<GameApi>(),
+            std::mem::align_of::<usize>()
+        );
+    }
+
+    #[test]
     fn managed_plugin_lifecycle_and_real_event_bus() {
         let (Some(dir), Some(nethost), Some(plugin), Some(log)) = (
             std::env::var_os("SLFORGE_INPROCESS_DIR"),
@@ -593,6 +633,24 @@ mod tests {
         .unwrap();
         host.command(1, plugin.to_str().unwrap()).unwrap();
         assert!(host.command(1, plugin.to_str().unwrap()).is_err());
+
+        // The native console and the managed manifest loader share one plugin ID rule.
+        let invalid_dir =
+            std::env::temp_dir().join(format!("slforge-invalid-id-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&invalid_dir);
+        std::fs::create_dir_all(&invalid_dir).unwrap();
+        std::fs::copy(
+            plugin.join("FixturePlugin.dll"),
+            invalid_dir.join("FixturePlugin.dll"),
+        )
+        .unwrap();
+        std::fs::write(
+            invalid_dir.join("plugin.json"),
+            r#"{"id":"a b","entryAssembly":"FixturePlugin.dll","entryType":"Fixture","apiVersion":1}"#,
+        )
+        .unwrap();
+        assert!(host.command(1, invalid_dir.to_str().unwrap()).is_err());
+
         let mut bus = EventBus::default();
         attach(&mut bus, &host).unwrap();
         bus.dispatch(&mut PlayerAdded {
@@ -605,6 +663,23 @@ mod tests {
             net_id: 12,
             player_id: 3,
         });
+        // A later plugin that writes an invalid value must not erase an earlier valid mutation.
+        let corrupt_dir =
+            std::env::temp_dir().join(format!("slforge-corrupt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&corrupt_dir);
+        std::fs::create_dir_all(&corrupt_dir).unwrap();
+        std::fs::copy(
+            plugin.join("FixturePlugin.dll"),
+            corrupt_dir.join("FixturePlugin.dll"),
+        )
+        .unwrap();
+        std::fs::write(
+            corrupt_dir.join("plugin.json"),
+            r#"{"id":"zz-corrupt","entryAssembly":"FixturePlugin.dll","entryType":"CorruptFixture","apiVersion":1}"#,
+        )
+        .unwrap();
+        host.command(1, corrupt_dir.to_str().unwrap()).unwrap();
+
         let mut hit = BeforeDamage::new(7, None, 10.0);
         bus.dispatch(&mut hit);
         assert_eq!(hit.damage(), 5.0);
@@ -614,6 +689,9 @@ mod tests {
         let mut invalid = BeforeDamage::new(7, None, 40.0);
         bus.dispatch(&mut invalid);
         assert_eq!(invalid.damage(), 40.0);
+        host.command(2, "zz-corrupt").unwrap();
+        let _ = std::fs::remove_dir_all(&corrupt_dir);
+        let _ = std::fs::remove_dir_all(&invalid_dir);
         bus.dispatch(&mut PlayerLeaving {
             connection_id: 7,
             net_id: 12,
@@ -640,11 +718,39 @@ mod tests {
                 "missing cost attribution for {operation}"
             );
         }
+        // A shutdown attempted from inside a callback is rejected and leaves the sink alive.
+        let guard = host.enter_callback().unwrap();
+        assert!(host.shutdown().is_err());
+        drop(guard);
+        let before_probe = host
+            .cost_snapshot()
+            .iter()
+            .find(|sample| sample.plugin_id == "fixture" && sample.operation == "player_added")
+            .map(|sample| sample.calls)
+            .unwrap_or(0);
+        bus.dispatch(&mut PlayerAdded {
+            connection_id: 9,
+            net_id: 14,
+            player_id: 5,
+        });
+        let after_probe = host
+            .cost_snapshot()
+            .iter()
+            .find(|sample| sample.plugin_id == "fixture" && sample.operation == "player_added")
+            .map(|sample| sample.calls)
+            .unwrap_or(0);
+        assert!(
+            after_probe > before_probe,
+            "cost sink was lost by failed shutdown"
+        );
+
         host.command(3, "fixture").unwrap();
         host.command(2, "fixture").unwrap();
         host.command(1, plugin.to_str().unwrap()).unwrap();
         host.shutdown().unwrap();
         assert!(host.command(2, "fixture").is_err());
+        // A stopped host held elsewhere must not keep dispatching managed handlers.
+        assert_eq!(bus.dispatch(&mut ConnectionOpened { connection_id: 7 }), 0);
         let weak_host = Arc::downgrade(&host);
         drop(host);
         assert!(weak_host.upgrade().is_none());
