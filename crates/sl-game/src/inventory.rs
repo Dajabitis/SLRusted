@@ -2749,6 +2749,8 @@ impl Inventories {
         transmitters: impl Iterator<Item = ConnectionId>,
         context_of: impl Fn(ConnectionId) -> OwnerContext,
     ) {
+        #[cfg(feature = "profiling")]
+        let _span = sl_profiling::begin(sl_profiling::scopes::INVENTORY);
         let mut transmitting = std::mem::take(&mut self.update_transmitting);
         transmitting.clear();
         transmitting.extend(transmitters.filter(|c| self.radio_usable(*c)));

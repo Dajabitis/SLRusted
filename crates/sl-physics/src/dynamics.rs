@@ -1140,6 +1140,8 @@ impl Dynamics {
                     }
                 }
             }
+            #[cfg(feature = "profiling")]
+            let _step_span = sl_profiling::begin(sl_profiling::scopes::RAPIER_STEP);
             self.world.step_with_events(&self.contacts, &());
             if let Some(net_id) = trace {
                 self.trace_step += 1;

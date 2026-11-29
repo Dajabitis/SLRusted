@@ -568,6 +568,8 @@ impl Elevators {
         waypoints: &mut Waypoints,
         now: f64,
     ) {
+        #[cfg(feature = "profiling")]
+        let _span = sl_profiling::begin(sl_profiling::scopes::ELEVATORS);
         for c in &mut self.chambers {
             // UpdateDestination.
             if c.last_set != Some(c.destination) {

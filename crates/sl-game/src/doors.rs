@@ -2460,6 +2460,8 @@ impl Doors {
 
     /// Timers (`Update`): scheduled unlocks, animation and denial cooldowns.
     pub fn update(&mut self, world: &mut World, dt: f32) {
+        #[cfg(feature = "profiling")]
+        let _span = sl_profiling::begin(sl_profiling::scopes::DOORS);
         if !self.scheduled_unlocks.is_empty() {
             let mut due = Vec::new();
             self.scheduled_unlocks.retain(|&key, (remaining, flags)| {

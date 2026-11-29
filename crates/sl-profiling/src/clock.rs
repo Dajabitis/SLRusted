@@ -275,7 +275,10 @@ mod tests {
         let Some(before) = process_cpu_ns_by_pid(pid) else {
             return; // Unsupported platform: wall measurements still work.
         };
-        let until = Instant::now() + Duration::from_millis(25);
+        // Windows updates process times in scheduler ticks (~15.625 ms), so a
+        // short spin can see the same value twice. A longer spin keeps the
+        // assertion meaningful without depending on a single tick boundary.
+        let until = Instant::now() + Duration::from_millis(250);
         let mut work = 0_u64;
         while Instant::now() < until {
             work = work.wrapping_add(std::hint::black_box(1));

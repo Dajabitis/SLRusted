@@ -2403,6 +2403,9 @@ fn run() -> Result<(), Box<dyn Error>> {
                 let trimmed = line.trim();
                 let handled = if trimmed.starts_with("slforge") {
                     if let Some(sf) = slforge.as_mut() {
+                        #[cfg(feature = "profiling")]
+                        let _plugin_span =
+                            sl_profiling::begin(sl_profiling::scopes::PLUGIN_DISPATCH);
                         let now = driver.now();
                         sf.enter_game_api(
                             &mut session,

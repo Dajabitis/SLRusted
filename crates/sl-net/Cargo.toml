@@ -11,3 +11,7 @@ litenet = { path = "../litenet" }
 mirror-proto = { path = "../mirror-proto" }
 sl-metrics = { path = "../sl-metrics" }
 sl-plugin-api = { path = "../sl-plugin-api" }
+sl-profiling = { workspace = true, optional = true }
+
+[features]
+profiling = ["dep:sl-profiling", "sl-profiling/profiling"]

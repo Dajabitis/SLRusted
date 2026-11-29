@@ -404,6 +404,8 @@ impl World {
     /// entity-state request for this `now`. A clean object is skipped entirely: `serialize_server`
     /// would neither produce bytes nor clear any bits for it.
     fn prepare_tick(&mut self, now: f64) {
+        #[cfg(feature = "profiling")]
+        let _span = sl_profiling::begin(sl_profiling::scopes::REPLICATION);
         if self.tick_time == Some(now) {
             if self.plan.visible_revision != self.revision {
                 self.rebuild_visible();

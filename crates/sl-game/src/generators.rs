@@ -388,6 +388,8 @@ impl Generators {
         now: f64,
         simulation_dt: Option<f32>,
     ) -> Vec<Activated> {
+        #[cfg(feature = "profiling")]
+        let _span = sl_profiling::begin(sl_profiling::scopes::GENERATORS);
         let mut events = Vec::new();
         for (&net_id, g) in &mut self.entries {
             // Any external write to `_flags`/`_syncTime` (generated setter, generic

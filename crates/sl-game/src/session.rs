@@ -4729,6 +4729,8 @@ impl Session {
         simulation_now: f64,
         simulation_dt: f64,
     ) -> Vec<Log> {
+        #[cfg(feature = "profiling")]
+        let _span = sl_profiling::begin(sl_profiling::scopes::GAMEPLAY);
         self.simulation_now = simulation_now;
         let wall_dt = self
             .last_update

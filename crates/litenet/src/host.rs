@@ -635,6 +635,8 @@ impl Host {
 
     /// Handles one received datagram.
     pub fn receive(&mut self, from: SocketAddr, data: &[u8], now: Instant) {
+        #[cfg(feature = "profiling")]
+        let _span = sl_profiling::begin(sl_profiling::scopes::NET_RECEIVE);
         if let Some(m) = &self.metrics {
             m.datagrams_in.inc();
             m.bytes_in.add(data.len() as u64);
@@ -812,6 +814,8 @@ impl Host {
     }
 
     fn process_packet(&mut self, id: PeerId, packet: Packet, now: Instant) {
+        #[cfg(feature = "profiling")]
+        let _span = sl_profiling::begin(sl_profiling::scopes::PACKET_PARSE);
         let ticks = self.ticks(now);
         let channels = self.config.channels;
         let max_fragments = self.config.max_fragments;

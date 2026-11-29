@@ -148,6 +148,8 @@ impl EventBus {
 
     /// Dispatch to all handlers for this type, even if an earlier handler cancelled the event.
     pub fn dispatch<E: Any + Send>(&mut self, event: &mut E) -> usize {
+        #[cfg(feature = "profiling")]
+        let _span = sl_profiling::begin(sl_profiling::scopes::EVENT_DISPATCH);
         let Some(handlers) = self.handlers.get_mut(&TypeId::of::<E>()) else {
             return 0;
         };

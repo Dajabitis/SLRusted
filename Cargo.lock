@@ -1078,6 +1078,7 @@ version = "0.1.0"
 dependencies = [
  "proptest",
  "sl-metrics",
+ "sl-profiling",
  "socket2",
  "thiserror",
 ]
@@ -1129,6 +1130,7 @@ name = "mirror-proto"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+ "sl-profiling",
  "thiserror",
 ]
 
@@ -2026,6 +2028,7 @@ dependencies = [
  "sl-net",
  "sl-physics",
  "sl-plugin-api",
+ "sl-profiling",
  "sl-proto",
  "sl-world",
  "slforge-inprocess",
@@ -2055,6 +2058,7 @@ dependencies = [
  "mirror-proto",
  "sl-metrics",
  "sl-plugin-api",
+ "sl-profiling",
 ]
 
 [[package]]
@@ -2065,16 +2069,23 @@ dependencies = [
  "rapier3d",
  "serde",
  "serde_json",
+ "sl-profiling",
  "thiserror",
 ]
 
 [[package]]
 name = "sl-plugin-api"
 version = "0.1.0"
+dependencies = [
+ "sl-profiling",
+]
 
 [[package]]
 name = "sl-profiling"
 version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "sl-proto"

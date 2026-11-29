@@ -84,6 +84,15 @@ client acceptance and independent performance comparisons are still outstanding.
 [SLForge report](docs/round-1-5/01-slforge.md), [dirty tracking report](docs/round-1-5/02-dirty-tracking.md),
 and [replication report](docs/round-1-5/03-replication.md).
 
+Optional profiling is capability-only: `cargo build --release -p slrusted --features profiling`
+compiles spans, but the server records nothing unless `SLRUSTED_PROFILE_OUT` points to an
+output directory. `SLRUSTED_PROFILE_MAX_SAMPLES` caps retained samples at 100,000 by default
+(hard cap 1,000,000) and dropped samples are exported explicitly. Reports contain exact
+nearest-rank percentiles over retained samples only; they are not managed/native allocation
+census or process-wide wait measurements. See the
+[Round 1.5 profiling report](docs/round-1-5/04-profiling.md) for the instrumented scopes,
+overhead measurements, reproduction commands and client QA scenarios.
+
 ## Legal
 
 The game's code and assets are owned by Northwood Studios and are not covered by CC-BY-SA
