@@ -7,6 +7,56 @@ use std::time::{Duration, Instant};
 
 use litenet::{Config, DeliveryMethod, Event, Host, Limits, PeerId};
 
+#[test]
+fn udp_poll_limits_each_burst_and_services_the_remainder() {
+    use litenet::packet::{Packet, Property};
+    use std::net::UdpSocket;
+    use std::sync::Arc;
+
+    let mut udp = litenet::UdpHost::bind(
+        "127.0.0.1:0".parse().unwrap(),
+        Config {
+            limits: Limits {
+                max_receive_per_poll: 2,
+                ..Limits::default()
+            },
+            ..Config::default()
+        },
+    )
+    .unwrap();
+    let metrics = Arc::new(sl_metrics::Metrics::default());
+    metrics.set_enabled(true);
+    udp.host.set_metrics(metrics.clone());
+    let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+    sender.set_nonblocking(true).unwrap();
+    let packet = Packet::new(Property::ConnectRequest, 0);
+    for _ in 0..5 {
+        sender
+            .send_to(&packet.0, udp.local_addr().unwrap())
+            .unwrap();
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut previous = 0;
+    let mut saw_full_poll = false;
+    let mut replies = 0;
+    let mut buffer = [0; 64];
+    while Instant::now() < deadline && (previous < 5 || replies < 5) {
+        udp.poll().unwrap();
+        let current = metrics.datagrams_in.get();
+        assert!(current - previous <= 2);
+        saw_full_poll |= current - previous == 2;
+        previous = current;
+        while let Ok((size, _)) = sender.recv_from(&mut buffer) {
+            assert_eq!(&buffer[..size], &[Property::InvalidProtocol as u8]);
+            replies += 1;
+        }
+        std::thread::yield_now();
+    }
+    assert!(saw_full_poll);
+    assert_eq!(previous, 5);
+    assert_eq!(replies, 5);
+}
+
 struct Net {
     start: Instant,
     now_ms: u64,

@@ -112,8 +112,8 @@ pub struct Limits {
     /// data (movement, voice) is superseded by the next packet, so dropping the backlog is
     /// safe; 4096 covers a long stall.
     pub max_unreliable_queue: usize,
-    /// Most datagrams read from the socket in one [`UdpHost::poll`] call. Bounds per-iteration
-    /// work under receive floods; 0 means unlimited. Defaults to 4096.
+    /// Maximum successful receives and connection resets combined per [`UdpHost::poll`].
+    /// Bounds receive work under floods; 0 means unlimited. Defaults to 4096.
     pub max_receive_per_poll: usize,
 }
 

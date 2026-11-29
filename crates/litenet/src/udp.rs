@@ -54,7 +54,7 @@ impl UdpHost {
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 // ICMP port unreachable surfaces as a reset on Windows; the peer will time out.
-                Err(e) if e.kind() == io::ErrorKind::ConnectionReset => continue,
+                Err(e) if e.kind() == io::ErrorKind::ConnectionReset => count += 1,
                 Err(e) => return Err(e),
             }
         }
