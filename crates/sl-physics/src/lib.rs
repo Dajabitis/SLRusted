@@ -1400,6 +1400,9 @@ impl PhysicsWorld {
             );
             keep_going
         });
+        if !keep_going {
+            return;
+        }
         self.walk_dynamic(
             0.0,
             |bounds, _| bounds.overlaps(&query),
@@ -2240,6 +2243,18 @@ mod tests {
             w.raycast([30.0, 5.0, 0.5], [0.0, 0.0, -1.0], 10.0, all)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn sphere_contacts_stops_before_dynamic_bodies() {
+        let mut w = world();
+        w.add_body(9, vec![(Shape::Box, Affine::IDENTITY, 0, false, 9, 9)]);
+        let mut visits = 0;
+        w.sphere_contacts([0.0, 0.3, 0.0], 0.36, u32::MAX.into(), |_, _, _, _| {
+            visits += 1;
+            false
+        });
+        assert_eq!(visits, 1);
     }
 
     #[test]
