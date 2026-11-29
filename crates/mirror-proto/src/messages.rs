@@ -138,6 +138,8 @@ impl Message {
 
     /// The packed message: id, then payload.
     pub fn encode(&self) -> Vec<u8> {
+        #[cfg(feature = "profiling")]
+        let _span = sl_profiling::begin(sl_profiling::scopes::SERIALIZATION);
         let mut w = NetworkWriter::new();
         w.write_u16(self.id());
         match self {
@@ -197,6 +199,8 @@ impl Message {
 
     /// Decodes a packed Mirror message; `Ok(None)` when the id is not one of Mirror's own.
     pub fn decode(packed: &[u8]) -> ReadResult<Option<Message>> {
+        #[cfg(feature = "profiling")]
+        let _span = sl_profiling::begin(sl_profiling::scopes::PACKET_PARSE);
         use names::*;
         let mut r = NetworkReader::new(packed);
         let id = r.read_u16()?;

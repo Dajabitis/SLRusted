@@ -347,6 +347,8 @@ impl Session {
         dt: f32,
         now: f64,
     ) {
+        #[cfg(feature = "profiling")]
+        let _span = sl_profiling::begin(sl_profiling::scopes::MOVEMENT);
         let mut conns: Vec<ConnectionId> = self.motors.keys().copied().collect();
         // The motor order is part of the simulation order; keep the sort. The trace flag is
         // read once for the tick instead of once per player.

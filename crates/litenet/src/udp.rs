@@ -64,6 +64,8 @@ impl UdpHost {
 
     /// Sends every queued datagram.
     pub fn flush(&mut self) -> io::Result<()> {
+        #[cfg(feature = "profiling")]
+        let _span = sl_profiling::begin(sl_profiling::scopes::NET_SEND);
         while let Some((to, data)) = self.host.poll_transmit() {
             match self.socket.send_to(&data, to) {
                 Ok(_) => {}

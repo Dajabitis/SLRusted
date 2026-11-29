@@ -1236,6 +1236,8 @@ impl Effects {
     }
 
     pub(crate) fn advance(&mut self, now: f64, players: &Players, world: &mut World) {
+        #[cfg(feature = "profiling")]
+        let _span = sl_profiling::begin(sl_profiling::scopes::EFFECTS);
         self.clock = now;
         // `WhiteCandy.Disabled` runs on expiry too, not only on an explicit `DisableEffect`.
         let mut expired_white = std::mem::take(&mut self.expired_white_scratch);

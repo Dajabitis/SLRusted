@@ -32,4 +32,13 @@ slforge-modules = { path = "../slforge-modules" }
 [features]
 default = []
 # Enables exact opt-in spans and report export. Normal server builds stay unaffected.
-profiling = ["dep:sl-profiling", "sl-profiling/profiling"]
+profiling = [
+    "dep:sl-profiling",
+    "sl-profiling/profiling",
+    "litenet/profiling",
+    "mirror-proto/profiling",
+    "sl-net/profiling",
+    "sl-game/profiling",
+    "sl-physics/profiling",
+    "sl-plugin-api/profiling",
+]

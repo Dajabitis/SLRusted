@@ -340,6 +340,8 @@ impl World {
     /// entity-state request for this `now`. The same pass records which payload each observer
     /// receives, so later connections do not rescan the object tree or look up observer sets.
     fn prepare_tick(&mut self, now: f64) {
+        #[cfg(feature = "profiling")]
+        let _span = sl_profiling::begin(sl_profiling::scopes::REPLICATION);
         if self.tick_time == Some(now) {
             return;
         }

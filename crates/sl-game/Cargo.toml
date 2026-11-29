@@ -26,6 +26,7 @@ sl-console = { path = "../sl-console" }
 sl-crypto = { path = "../sl-crypto" }
 sl-metrics = { path = "../sl-metrics" }
 unicode-general-category = { workspace = true }
+sl-profiling = { workspace = true, optional = true }
 
 [dev-dependencies]
 base64 = { workspace = true }
@@ -34,3 +35,4 @@ slforge-inprocess = { path = "../slforge-inprocess" }
 
 [features]
 physics-profiler = ["sl-physics/physics-profiler"]
+profiling = ["dep:sl-profiling", "sl-profiling/profiling"]

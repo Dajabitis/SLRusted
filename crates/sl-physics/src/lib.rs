@@ -1331,6 +1331,8 @@ impl PhysicsWorld {
         max: f32,
         filter: impl Into<Filter>,
     ) -> Option<Hit> {
+        #[cfg(feature = "profiling")]
+        let _span = sl_profiling::begin(sl_profiling::scopes::PHYSICS_QUERY);
         let mut best: Option<Hit> = None;
         self.walk_ray(origin, normalized(dir), max, filter.into(), |hit| {
             let d = hit.distance;
@@ -1351,6 +1353,8 @@ impl PhysicsWorld {
         max: f32,
         filter: impl Into<Filter>,
     ) -> Vec<Hit> {
+        #[cfg(feature = "profiling")]
+        let _span = sl_profiling::begin(sl_profiling::scopes::PHYSICS_QUERY);
         let mut hits = Vec::new();
         self.walk_ray(origin, normalized(dir), max, filter.into(), |hit| {
             hits.push(hit);
@@ -1514,6 +1518,8 @@ impl PhysicsWorld {
 
     /// `Physics.CheckSphere`.
     pub fn check_sphere(&self, center: Vec3, radius: f32, mask: impl Into<Filter>) -> bool {
+        #[cfg(feature = "profiling")]
+        let _span = sl_profiling::begin(sl_profiling::scopes::PHYSICS_QUERY);
         let mut any = false;
         self.sphere_contacts(center, radius, mask.into(), |_, _, _, _| {
             any = true;
@@ -1529,6 +1535,8 @@ impl PhysicsWorld {
         radius: f32,
         filter: impl Into<Filter>,
     ) -> Vec<Overlap> {
+        #[cfg(feature = "profiling")]
+        let _span = sl_profiling::begin(sl_profiling::scopes::PHYSICS_QUERY);
         if radius < 0.0 {
             return Vec::new();
         }
@@ -1825,6 +1833,8 @@ impl PhysicsWorld {
         max: f32,
         filter: impl Into<Filter>,
     ) -> Option<Hit> {
+        #[cfg(feature = "profiling")]
+        let _span = sl_profiling::begin(sl_profiling::scopes::PHYSICS_QUERY);
         let mask = filter.into();
         if radius <= 0.0 {
             return self.raycast(origin, dir, max, mask);
@@ -1851,6 +1861,8 @@ impl PhysicsWorld {
         max: f32,
         filter: impl Into<Filter>,
     ) -> Vec<Hit> {
+        #[cfg(feature = "profiling")]
+        let _span = sl_profiling::begin(sl_profiling::scopes::PHYSICS_QUERY);
         let mask = filter.into();
         if radius <= 0.0 {
             return self.raycast_all(origin, dir, max, mask);

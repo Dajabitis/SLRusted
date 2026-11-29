@@ -1,7 +1,14 @@
 //! RAII scopes measuring wall time, inclusive/exclusive thread CPU time and wait.
+//!
+//! Spans are kept in a per-thread stack. A guard destroyed out of lexical order
+//! is deferred until its still-open children close; its record is then marked
+//! `out_of_order` instead of corrupting the parent/child accounting of another
+//! span.
 
 #[cfg(feature = "profiling")]
 use crate::{clock, collector};
+#[cfg(feature = "profiling")]
+use std::sync::Arc;
 
 /// A named measurement point. Names and categories are static strings to keep
 /// span creation allocation-free; record strings are allocated only on completion
@@ -43,16 +50,32 @@ impl Scope {
     }
 }
 
-/// Canonical point names used by the server harness. Other agents can add their
-/// own scopes without changing this crate; grouping is by name and category.
+/// Canonical measurement points. Other crates can define their own scopes;
+/// grouping is by name and category.
 pub mod scopes {
     use super::Scope;
 
     pub const FRAME: Scope = Scope::new("frame", "main-loop");
     pub const NET_POLL: Scope = Scope::new("net_poll", "network");
+    pub const NET_RECEIVE: Scope = Scope::new("network_receive", "network");
+    pub const PACKET_PARSE: Scope = Scope::new("packet_parse", "network");
+    pub const EVENT_DISPATCH: Scope = Scope::new("event_dispatch", "network");
     pub const NET_SEND: Scope = Scope::new("net_send", "network");
     pub const EVENTS: Scope = Scope::new("events", "network");
     pub const GAME_TICK: Scope = Scope::new("game_tick", "gameplay");
+    pub const GAMEPLAY: Scope = Scope::new("gameplay", "gameplay");
+    pub const MOVEMENT: Scope = Scope::new("movement", "gameplay");
+    pub const WEAPONS: Scope = Scope::new("weapons", "gameplay");
+    pub const INVENTORY: Scope = Scope::new("inventory", "gameplay");
+    pub const EFFECTS: Scope = Scope::new("effects", "gameplay");
+    pub const DOORS: Scope = Scope::new("doors", "gameplay");
+    pub const ELEVATORS: Scope = Scope::new("elevators", "gameplay");
+    pub const GENERATORS: Scope = Scope::new("generators", "gameplay");
+    pub const PHYSICS_QUERY: Scope = Scope::new("physics_query", "physics");
+    pub const RAPIER_STEP: Scope = Scope::new("rapier_step", "physics");
+    pub const REPLICATION: Scope = Scope::new("replication_prepare", "replication");
+    pub const SERIALIZATION: Scope = Scope::new("serialization", "replication");
+    pub const PLUGIN_DISPATCH: Scope = Scope::new("plugin_dispatch", "slforge");
     pub const ROUND_BUILD: Scope = Scope::new("round_build", "main-loop");
     pub const AUTH_FIXED: Scope = Scope::new("auth_fixed", "network");
     pub const PREAUTH: Scope = Scope::new("preauth", "network");
@@ -63,10 +86,13 @@ pub mod scopes {
 
 #[cfg(feature = "profiling")]
 struct Frame {
+    id: u64,
     scope: Scope,
     wall_start: std::time::Instant,
     cpu_start: Option<u64>,
     child_cpu_ns: u64,
+    open_children: usize,
+    closed_early: bool,
 }
 
 #[cfg(feature = "profiling")]
@@ -77,7 +103,9 @@ thread_local! {
 /// Active span. Does nothing and occupies no memory in non-profiling builds.
 #[cfg(feature = "profiling")]
 pub struct SpanGuard {
-    collector: std::sync::Arc<collector::ThreadCollector>,
+    collector: Option<Arc<collector::ThreadCollector>>,
+    span_id: u64,
+    // A guard must be dropped on the thread that created its stack frame.
     _thread_bound: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
@@ -90,15 +118,44 @@ pub struct SpanGuard {
 #[cfg(feature = "profiling")]
 #[inline]
 pub fn begin(scope: Scope) -> SpanGuard {
+    if !collector::collection_enabled() {
+        return SpanGuard {
+            collector: None,
+            span_id: 0,
+            _thread_bound: std::marker::PhantomData,
+        };
+    }
     let frame = Frame {
+        id: collector::next_span_id(),
         scope,
         wall_start: clock::wall_now(),
         cpu_start: clock::thread_cpu_ns(),
         child_cpu_ns: 0,
+        open_children: 0,
+        closed_early: false,
     };
-    STACK.with(|stack| stack.borrow_mut().push(frame));
+    let span_id = frame.id;
+    let pushed = STACK.with(|stack| {
+        let Ok(mut stack) = stack.try_borrow_mut() else {
+            return false;
+        };
+        if let Some(parent) = stack.last_mut() {
+            parent.open_children = parent.open_children.saturating_add(1);
+        }
+        stack.push(frame);
+        true
+    });
+    if !pushed {
+        collector::note_dropped_sample();
+        return SpanGuard {
+            collector: None,
+            span_id: 0,
+            _thread_bound: std::marker::PhantomData,
+        };
+    }
     SpanGuard {
-        collector: collector::local_collector(),
+        collector: Some(collector::local_collector()),
+        span_id,
         _thread_bound: std::marker::PhantomData,
     }
 }
@@ -110,35 +167,34 @@ pub fn begin(_scope: Scope) -> SpanGuard {
 }
 
 #[cfg(feature = "profiling")]
-impl Drop for SpanGuard {
-    fn drop(&mut self) {
-        // Never panic in Drop: TLS may be tearing down, or logging may have
-        // reentered instrumentation. In either case the sample is discarded.
-        let _ = STACK.try_with(|stack| {
-            let Ok(mut stack) = stack.try_borrow_mut() else {
-                return;
-            };
-            let Some(frame) = stack.pop() else {
-                return;
-            };
-            let wall_ns = clock::wall_ns_since(frame.wall_start);
-            let cpu_end = clock::thread_cpu_ns();
-            let inclusive_cpu_ns = frame
-                .cpu_start
-                .zip(cpu_end)
-                .map(|(start, end)| end.saturating_sub(start));
-            let exclusive_cpu_ns =
-                inclusive_cpu_ns.map(|cpu| cpu.saturating_sub(frame.child_cpu_ns));
-            let wait_ns = inclusive_cpu_ns.map(|cpu| wall_ns.saturating_sub(cpu));
+fn finish_from(stack: &mut Vec<Frame>, collector: &collector::ThreadCollector, id: u64) -> bool {
+    let Some(index) = stack.iter().position(|frame| frame.id == id) else {
+        return false;
+    };
+    if stack[index].open_children > 0 {
+        // Late destruction: keep the frame in place so its children still see a
+        // parent. The record is emitted when the last child closes.
+        stack[index].closed_early = true;
+        return true;
+    }
 
-            if let (Some(parent), Some(cpu)) = (stack.last_mut(), inclusive_cpu_ns) {
-                parent.child_cpu_ns = parent.child_cpu_ns.saturating_add(cpu);
-            }
-
-            let record = collector::SpanRecord {
+    let mut index = index;
+    loop {
+        let frame = stack.remove(index);
+        let wall_ns = clock::wall_ns_since(frame.wall_start);
+        let cpu_end = clock::thread_cpu_ns();
+        let inclusive_cpu_ns = frame
+            .cpu_start
+            .zip(cpu_end)
+            .map(|(start, end)| end.saturating_sub(start));
+        let exclusive_cpu_ns = inclusive_cpu_ns.map(|cpu| cpu.saturating_sub(frame.child_cpu_ns));
+        let wait_ns = inclusive_cpu_ns.map(|cpu| wall_ns.saturating_sub(cpu));
+        collector::push_record(
+            collector,
+            collector::SpanRecord {
                 name: frame.scope.name.to_owned(),
                 category: frame.scope.category.to_owned(),
-                thread: self.collector.thread.clone(),
+                thread: collector.thread.clone(),
                 wall_ns,
                 inclusive_cpu_ns,
                 exclusive_cpu_ns,
@@ -148,14 +204,48 @@ impl Drop for SpanGuard {
                     .scope
                     .deadline_ns
                     .is_some_and(|deadline| wall_ns > deadline),
-            };
-            let mut records = self
-                .collector
-                .records
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            records.push(record);
-        });
+                out_of_order: frame.closed_early,
+            },
+        );
+
+        if index == 0 {
+            return true;
+        }
+        let parent_index = index - 1;
+        let Some(parent) = stack.get_mut(parent_index) else {
+            return false;
+        };
+        if let Some(cpu) = inclusive_cpu_ns {
+            parent.child_cpu_ns = parent.child_cpu_ns.saturating_add(cpu);
+        }
+        parent.open_children = parent.open_children.saturating_sub(1);
+        if parent.open_children == 0 && parent.closed_early {
+            index = parent_index;
+            continue;
+        }
+        return true;
+    }
+}
+
+#[cfg(feature = "profiling")]
+impl Drop for SpanGuard {
+    fn drop(&mut self) {
+        let Some((collector, span_id)) = self.collector.as_ref().map(|c| (c, self.span_id)) else {
+            return;
+        };
+        let finished = STACK
+            .try_with(|stack| {
+                let Ok(mut stack) = stack.try_borrow_mut() else {
+                    return false;
+                };
+                finish_from(&mut stack, collector, span_id)
+            })
+            .unwrap_or(false);
+        if !finished {
+            // TLS is tearing down or the stack was reentered while dropping.
+            // Do not panic or guess a parent; account for the lost sample.
+            collector::note_dropped_sample();
+        }
     }
 }
 
@@ -166,8 +256,19 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
+    fn collection_is_not_implied_by_the_feature() {
+        let _test_guard = collector::TEST_COLLECTION_LOCK.lock().unwrap();
+        assert!(!collector::collection_enabled());
+        {
+            let _span = begin(Scope::new("not-requested", "test"));
+        }
+        assert!(collector::collect_records().records.is_empty());
+    }
+
+    #[test]
     fn nested_spans_record_inclusive_and_exclusive_cpu() {
         let _test_guard = collector::TEST_COLLECTION_LOCK.lock().unwrap();
+        let _session = collector::start_collection(64);
         let outer = Scope::new("outer", "test");
         let inner = Scope::new("inner", "test");
         {
@@ -182,7 +283,8 @@ mod tests {
                 std::hint::black_box(work);
             }
         }
-        let records = collector::collect_records();
+        let batch = collector::collect_records();
+        let records = batch.records;
         let outer_record = records.iter().rev().find(|r| r.name == "outer").unwrap();
         let inner_record = records.iter().rev().find(|r| r.name == "inner").unwrap();
         assert!(inner_record.inclusive_cpu_ns.unwrap_or(0) > 0);
@@ -190,17 +292,25 @@ mod tests {
             outer_record.exclusive_cpu_ns.unwrap_or(0) + inner_record.inclusive_cpu_ns.unwrap_or(0)
                 <= outer_record.inclusive_cpu_ns.unwrap_or(0)
         );
+        assert!(!outer_record.out_of_order);
+        assert!(!inner_record.out_of_order);
     }
 
     #[test]
     fn sleeping_span_reports_wait_separately_from_cpu() {
         let _test_guard = collector::TEST_COLLECTION_LOCK.lock().unwrap();
+        let _session = collector::start_collection(16);
         {
             let _span = begin(Scope::new("sleeping", "test"));
             sleep(Duration::from_millis(2));
         }
-        let records = collector::collect_records();
-        let record = records.iter().rev().find(|r| r.name == "sleeping").unwrap();
+        let batch = collector::collect_records();
+        let record = batch
+            .records
+            .iter()
+            .rev()
+            .find(|r| r.name == "sleeping")
+            .unwrap();
         assert!(record.wall_ns >= 1_000_000);
         assert!(record.wait_ns.unwrap_or(0) > 0);
         assert!(record.inclusive_cpu_ns.unwrap_or(0) * 10 < record.wall_ns);
@@ -209,18 +319,21 @@ mod tests {
     #[test]
     fn deadline_miss_is_recorded_only_when_exceeded() {
         let _test_guard = collector::TEST_COLLECTION_LOCK.lock().unwrap();
+        let _session = collector::start_collection(16);
         {
             let _fast = begin(Scope::new("no_deadline_miss", "test").with_deadline(u64::MAX));
             let _slow = begin(Scope::new("deadline_miss", "test").with_deadline(1));
             sleep(Duration::from_millis(1));
         }
-        let records = collector::collect_records();
-        let miss = records
+        let batch = collector::collect_records();
+        let miss = batch
+            .records
             .iter()
             .rev()
             .find(|r| r.name == "deadline_miss")
             .unwrap();
-        let ok = records
+        let ok = batch
+            .records
             .iter()
             .rev()
             .find(|r| r.name == "no_deadline_miss")
@@ -228,14 +341,53 @@ mod tests {
         assert!(miss.deadline_missed);
         assert!(!ok.deadline_missed);
         assert_eq!(ok.deadline_ns, Some(u64::MAX));
-        assert!(!ok.deadline_missed);
+    }
+
+    #[test]
+    fn out_of_order_guard_does_not_corrupt_the_stack() {
+        let _test_guard = collector::TEST_COLLECTION_LOCK.lock().unwrap();
+        let _session = collector::start_collection(16);
+        let mut outer = Some(begin(Scope::new("outer", "test")));
+        let inner = begin(Scope::new("inner", "test"));
+        // Inner is still open: the outer guard must defer its record.
+        drop(outer.take());
+        assert!(collector::collect_records().records.is_empty());
+        drop(inner);
+        let batch = collector::collect_records();
+        assert_eq!(batch.records.len(), 2);
+        let outer_record = batch.records.iter().find(|r| r.name == "outer").unwrap();
+        let inner_record = batch.records.iter().find(|r| r.name == "inner").unwrap();
+        assert!(outer_record.out_of_order);
+        assert!(!inner_record.out_of_order);
+        assert_eq!(batch.dropped_samples, 0);
+    }
+
+    #[test]
+    fn unwind_drops_nested_spans_and_keeps_the_stack_usable() {
+        let _test_guard = collector::TEST_COLLECTION_LOCK.lock().unwrap();
+        let _session = collector::start_collection(16);
+        let attempt = std::panic::catch_unwind(|| {
+            let _outer = begin(Scope::new("unwind_outer", "test"));
+            let _inner = begin(Scope::new("unwind_inner", "test"));
+            panic!("profiling unwind regression");
+        });
+        assert!(attempt.is_err());
+        {
+            let _after = begin(Scope::new("after_unwind", "test"));
+        }
+        let batch = collector::collect_records();
+        assert_eq!(batch.records.len(), 3);
+        assert!(batch.records.iter().any(|r| r.name == "unwind_outer"));
+        assert!(batch.records.iter().any(|r| r.name == "unwind_inner"));
+        assert!(batch.records.iter().any(|r| r.name == "after_unwind"));
     }
 }
 
 #[cfg(not(feature = "profiling"))]
 #[test]
 fn disabled_build_has_no_collected_records() {
-    assert!(crate::collector::collect_records().is_empty());
+    assert!(crate::collector::collect_records().records.is_empty());
     let _guard = begin(Scope::new("disabled", "test"));
-    assert!(crate::collector::collect_records().is_empty());
+    assert!(crate::collector::collect_records().records.is_empty());
+    assert!(!crate::collection_enabled());
 }
