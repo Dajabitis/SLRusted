@@ -140,6 +140,7 @@ type JobCall = Box<dyn FnOnce() -> JobOutcome + Send + 'static>;
 
 struct SignalState {
     outcome: Option<JobOutcome>,
+    scope_finish: Option<ScopeFinish>,
 }
 
 struct Signal {
@@ -149,10 +150,13 @@ struct Signal {
 }
 
 impl Signal {
-    fn new() -> Arc<Self> {
+    fn new(scope_finish: Option<ScopeFinish>) -> Arc<Self> {
         Arc::new(Self {
             done: std::sync::atomic::AtomicBool::new(false),
-            state: Mutex::new(SignalState { outcome: None }),
+            state: Mutex::new(SignalState {
+                outcome: None,
+                scope_finish,
+            }),
             wake: Condvar::new(),
         })
     }
@@ -164,8 +168,10 @@ impl Signal {
     fn complete(&self, outcome: JobOutcome) {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         state.outcome = Some(outcome);
+        let scope_finish = state.scope_finish.take();
         self.done.store(true, Ordering::Release);
         drop(state);
+        drop(scope_finish);
         self.wake.notify_all();
     }
 
@@ -434,8 +440,8 @@ struct Job {
     spec: TaskSpec,
     depth: usize,
     enqueued: Instant,
-    signal: Arc<Signal>,
     call: JobCall,
+    signal: Arc<Signal>,
 }
 
 #[derive(Default)]
@@ -1327,7 +1333,7 @@ impl RuntimeHandle {
         F: FnOnce() -> T + Send + 'static,
         T: Send + 'static,
     {
-        let signal = Signal::new();
+        let signal = Signal::new(None);
         let completion = Arc::new(TypedCompletion {
             signal: signal.clone(),
             result: Mutex::new(None),
@@ -1716,7 +1722,6 @@ impl<'scope> Scope<'scope> {
             if let Err(payload) = result {
                 inner.record_panic(panic_message(payload.as_ref()));
             }
-            drop(finish);
             JobOutcome {
                 failed,
                 ..JobOutcome::default()
@@ -1724,10 +1729,10 @@ impl<'scope> Scope<'scope> {
         });
         // SAFETY: this transmute only erases `'scope` into `'static`, so it is valid when the
         // closure cannot execute after `scope` returns. The invariant holds on every path:
-        // 1. `ScopeFinish` is moved into the closure and decrements the counter when the closure
-        //    returns or unwinds; the pool catches user panics before that drop runs.
-        // 2. If submission fails (shutdown, nesting limit, full queue, exhausted group budget or
-        //    cyclic nested budget), `submit_call` drops `call`, which drops `ScopeFinish` once.
+        // 1. Accepted jobs complete their signal after the closure is consumed and the permit
+        //    is released. The signal releases `ScopeFinish` only at this completion point.
+        // 2. If submission fails, `submit_call` destroys the rejected closure. This function
+        //    holds its own signal reference until then, so it releases `ScopeFinish` afterward.
         // 3. If `RunInline` executes the job, it still runs through `run_call` before `scope`
         //    can return.
         // 4. `RuntimeHandle::scope` waits for the counter to reach zero and `Scope` is
@@ -1736,13 +1741,11 @@ impl<'scope> Scope<'scope> {
         // 5. `ScopeState` is held by `Arc`, so all workers keep a live state even if the caller
         //    panics before the wait; the caller's panic is resumed only after draining.
         let call: JobCall = unsafe { std::mem::transmute(erased) };
-        let signal = Signal::new();
+        let signal = Signal::new(Some(finish));
         let policy = self.runtime.shared.config.submit_policy;
-        // `finish` moves into `call`. If submission fails, the rejected call is dropped
-        // immediately, which decrements the same counter exactly once.
         self.runtime
             .shared
-            .submit_call(spec, signal, call, policy)
+            .submit_call(spec, signal.clone(), call, policy)
             .map(|_| ())
     }
 }
