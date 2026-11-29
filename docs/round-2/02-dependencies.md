@@ -5,6 +5,7 @@
 - Рабочая папка: `D:\SLRusted-round2\02-dependencies`.
 - Push, merge, rebase и изменение `main` не выполнялись.
 - Игровой клиент не запускался; production-путь сервера не изменён.
+- Результат глубокого аудита и контракт интеграции: [02-dependencies-audit.md](02-dependencies-audit.md).
 
 ## Реализованные изменения
 
@@ -19,22 +20,28 @@
    `SystemDecl::dependencies` и ограничение на поток-владелец.
 3. Валидация деклараций: дубликаты ID/имён, неизвестные ресурсы и зависимости,
    self-dependency, повторные и противоречащие записи доступа, нулевые ID.
-4. Проверка конфликтов: `Read + Read` совместимы; `Read + Write` и `Write + Write` создают
-   порядок. Явные зависимости всегда имеют приоритет над стабильным ID-разрешением
+4. Проверка конфликтов: `Read + Read` совместимы; `Read + Write` и `Write + Write` запрещают
+   общий этап. Явные зависимости всегда имеют приоритет над стабильным ID-разрешением
    конфликта.
-5. DAG из явных рёбер и рёбер конфликтов, детерминированное обнаружение цикла с возвратом
-   пути цикла.
-6. Жадное, стабильное формирование этапов: в worker-этап попадают только системы без путей
-   и конфликтов между ними; owner-системы никогда не смешиваются с worker.
+5. DAG содержит только явные `depends_on`‑рёбра; конфликты — парное ограничение этапа, а не
+   синтетические рёбра. Детерминированное обнаружение цикла возвращает путь цикла.
+6. Жадное, стабильное формирование этапов: в worker-этап попадают только системы без явного
+   пути и конфликтов между ними; owner-системы никогда не смешиваются с worker.
 7. Заранее вычисленный `ExecutionPlan`: `Stage::systems` для параллельного выполнения и
    `Stage::commit_order` (отсортирован по `SystemId`) для упорядоченного применения
    результатов. `sequential_order` даёт корректный последовательный режим.
-8. Границы executor: `AccessScope` (worker) и `OwnerScope` (owner thread, `!Send`) проверяют
-   фактические read/write против декларации и выявляют Undeclared/ModeMismatch.
+8. Границы executor: `AccessScope` (worker) и `OwnerScope` (owner thread, `!Send`, с
+   `OwnerToken`) проверяют фактические read/write против декларации и выявляют
+   Undeclared/ModeMismatch/WrongContext/WrongOwnerThread. Scope связан с конкретной сборкой
+   графа через время жизни и `graph_id`.
 9. Диагностика `BlockReason`/`PairDiagnostic`: прямой и транзитивный путь зависимости,
    конфликт ресурса, owner-thread ограничение, косвенная сериализация через третью систему.
-10. `GraphCache` переиспользует граф, пока канонический набор деклараций не изменился;
-    порядок деклараций не вызывает перестройку.
+10. `GraphCache` переиспользует граф при точном совпадении срезов деклараций: cache hit не
+    выделяет память и не сортирует. Перестановка деклараций вызывает одну перестройку, но план
+    остаётся тем же.
+11. `DependencyGraph::transitive_dependents()` отдаёт транзитивных потребителей результата для
+    пропуска зависимых систем при ошибке.
+12. Воспроизводимый harness `examples/plan_benchmark.rs` для 10/50/100/250/500/1000 систем.
 
 ## Изменённые файлы
 
@@ -47,8 +54,11 @@
 - `crates/sl-dependencies/src/graph.rs` — валидация, DAG, этапы, кэш, диагностика.
 - `crates/sl-dependencies/src/boundary.rs` — scope-проверки на границе executor.
 - `crates/sl-dependencies/src/diagnostics.rs` — причины блокировки параллелизма.
-- `crates/sl-dependencies/tests/graph.rs` — 17 integration-тестов.
+- `crates/sl-dependencies/tests/graph.rs` — 26 integration-тестов.
+- `crates/sl-dependencies/tests/property.rs` — 3 генеративных теста (1–1000 систем).
+- `crates/sl-dependencies/examples/plan_benchmark.rs` — воспроизводимый benchmark harness.
 - `docs/round-2/02-dependencies.md` — этот отчёт.
+- `docs/round-2/02-dependencies-audit.md` — отчёт глубокого аудита.
 
 ## Архитектурные решения и инварианты
 
@@ -57,21 +67,24 @@
 - Владение ресурсами остаётся в Resource Architecture. Граф лишь решает, какие системы
   могут исполняться одновременно; реальная память должна защищаться типизированными
   заимствованиями или подготовленными данными.
-- Конфликт без явной зависимости разрешается по возрастанию `SystemId`. Если игровая
-  логика требует иного порядка, интегратор обязан объявить `depends_on`; граф не угадывает
-  игровую семантику.
-- Явный путь зависимости проверяется до добавления конфликтных рёбер, поэтому существующий
-  обязательный порядок никогда не переворачивается правилом стабильного ID.
-- Все рёбра (явные и конфликтные) направлены от предшественника к последователю. Цикл —
-  ошибка сборки графа, а не ошибочно «разрешённый» план.
+- Конфликт без явной зависимости разрешается по возрастанию `SystemId` на этапе формирования
+  этапа. Если игровая логика требует иного порядка, интегратор обязан объявить `depends_on`;
+  граф не угадывает игровую семантику.
+- DAG содержит только обязательные зависимости. Конфликт не превращается в ребро, поэтому
+  сочетание явного порядка и автоматического разрешения не может создать синтетический цикл.
+- Все рёбра направлены от предшественника к последователю. Цикл явных зависимостей — ошибка
+  сборки графа, а не ошибочно «разрешённый» план.
 - Worker-этап безопасен для параллелизма по декларациям: между любыми его системами нет
-  пути в DAG и нет конфликтующего доступа. Порядок применения результатов фиксирован и не
+  явного пути и нет конфликтующего доступа. Порядок применения результатов фиксирован и не
   зависит от скорости завершения задач.
 - Owner-этап может содержать несколько независимых owner-систем, но помечается как
   последовательный; CLR/плагины не попадают в worker-пул. `OwnerScope` имеет
-  `PhantomData<*mut ()>` и не является `Send`.
-- `GraphCache` сравнивает точные канонические декларации, а не хэш, поэтому коллизия хэша
-  не может незаметно вернуть устаревший план.
+  `PhantomData<*mut ()>` и не является `Send`; `OwnerToken` привязан к потоку создания.
+- Scope заимствует граф, на котором создан: компилятор не даёт использовать его после
+  исчезновения графа, а `graph_id()` / `is_valid_for()` дополнительно отличают сборки.
+- `AccessScope` намеренно не `Clone`: один запуск системы даёт один 보고чий `UsageReport`.
+- `GraphCache` сравнивает срезы деклараций поэлементно, а не хэш: на hit нет аллокаций,
+  сортировки и риска коллизии. Перестановка деклараций перестраивает граф, но план стабилен.
 - План immutable и вычисляется один раз; на тике только читается. Очереди задач и буферы
   результатов в этом crate не растут: их максимальный размер равен числу деклараций.
 
@@ -170,7 +183,7 @@ pub enum GraphError {
     UnknownDependency { system: SystemId, dependency: SystemId },
     SelfDependency(SystemId),
     DuplicateDependency { system: SystemId, dependency: SystemId },
-    Cycle(Vec<SystemId>), // путь с повторной замыкающей вершиной
+    Cycle(Vec<SystemId>), // цикл явных зависимостей с повторной замыкающей вершиной
 }
 
 pub struct DependencyGraph { /* private */ }
@@ -179,12 +192,15 @@ impl DependencyGraph {
         resources: &[ResourceDecl],
         systems: &[SystemDecl],
     ) -> Result<Self, GraphError>;
+    pub fn id(&self) -> u64;
+    pub fn edge_count(&self) -> usize;
     pub fn resource(&self, id: ResourceId) -> Option<&'static str>;
     pub fn system(&self, id: SystemId) -> Option<&SystemDecl>;
     pub fn systems(&self) -> impl Iterator<Item = &SystemDecl>;
     pub fn plan(&self) -> &ExecutionPlan;
     pub fn explicit_prerequisites(&self, id: SystemId) -> Option<&BTreeSet<SystemId>>;
     pub fn prerequisites(&self, id: SystemId) -> Option<&BTreeSet<SystemId>>;
+    pub fn transitive_dependents(&self, id: SystemId) -> Option<BTreeSet<SystemId>>;
     pub fn block_reasons(&self, first: SystemId, second: SystemId) -> Option<Vec<BlockReason>>;
     pub fn parallelism_report(&self) -> Vec<PairDiagnostic>;
 }
@@ -228,6 +244,7 @@ pub fn describe_context(context: ExecutionContext) -> &'static str;
 pub enum AccessViolation {
     UnknownSystem(SystemId),
     WrongContext { system: SystemId, required: ExecutionContext, attempted: ExecutionContext },
+    WrongOwnerThread { system: SystemId },
     Undeclared { system: SystemId, resource: ResourceId, attempt: AccessMode },
     ModeMismatch {
         system: SystemId,
@@ -243,19 +260,36 @@ pub struct UsageReport {
 }
 impl UsageReport { pub fn all_declared_used(&self) -> bool; }
 
-pub struct AccessScope { /* private */ }
-impl AccessScope {
-    pub fn begin(system: SystemId, graph: &DependencyGraph) -> Result<Self, AccessViolation>;
+pub struct OwnerToken { /* private; !Send/!Sync */ }
+impl OwnerToken {
+    pub fn new() -> Self;
+    pub fn is_current_thread(&self) -> bool;
+}
+impl Default for OwnerToken { fn default() -> Self; }
+
+pub struct AccessScope<'g> { /* private; не Clone */ }
+impl<'g> AccessScope<'g> {
+    pub fn begin(system: SystemId, graph: &'g DependencyGraph) -> Result<Self, AccessViolation>;
     pub fn system(&self) -> SystemId;
+    pub fn graph(&self) -> &'g DependencyGraph;
+    pub fn graph_id(&self) -> u64;
+    pub fn is_valid_for(&self, graph: &DependencyGraph) -> bool;
     pub fn read(&mut self, resource: ResourceId) -> Result<(), AccessViolation>;
     pub fn write(&mut self, resource: ResourceId) -> Result<(), AccessViolation>;
     pub fn finish(self) -> UsageReport;
 }
 
-pub struct OwnerScope { /* private; !Send/!Sync */ }
-impl OwnerScope {
-    pub fn begin(system: SystemId, graph: &DependencyGraph) -> Result<Self, AccessViolation>;
+pub struct OwnerScope<'g> { /* private; !Send/!Sync */ }
+impl<'g> OwnerScope<'g> {
+    pub fn begin(
+        system: SystemId,
+        graph: &'g DependencyGraph,
+        token: &'g OwnerToken,
+    ) -> Result<Self, AccessViolation>;
     pub fn system(&self) -> SystemId;
+    pub fn token(&self) -> &OwnerToken;
+    pub fn graph_id(&self) -> u64;
+    pub fn is_valid_for(&self, graph: &DependencyGraph) -> bool;
     pub fn read(&mut self, resource: ResourceId) -> Result<(), AccessViolation>;
     pub fn write(&mut self, resource: ResourceId) -> Result<(), AccessViolation>;
     pub fn finish(self) -> UsageReport;
@@ -273,6 +307,7 @@ impl OwnerScope {
    сборками; при смене ID меняется и план.
 2. **Agent 05 / 04 (Multi-Rate Runtime, Adaptive Scheduler):** после выбора частот
    подсистем сформировать `&[SystemDecl]` и один раз построить граф через `GraphCache`.
+   Передавать один и тот же срез деклараций на тик: его перестановка вызовет перестройку.
    Граф не знает про TPS: для разных частотных групп нужно строить отдельные графы из
    соответствующих подмножеств деклараций, не создавая копий игрового состояния.
 3. **Agent 03 (Worker Pool):** брать в работу только `Stage::systems()` этапов с
@@ -282,8 +317,9 @@ impl OwnerScope {
    `Stage::commit_order()`, никогда в порядке завершения потоков. Для последовательного
    режима достаточно пройти `ExecutionPlan::sequential_order()` на owner-потоке.
 5. **Границы доступа:** обернуть каждую систему в `AccessScope` или `OwnerScope` и направлять
-   все реальные чтения/записи через `read`/`write`. Проверка — дополнительная; типизированные
-   заимствования ресурсов обязательны. CLR/плагины — только `OwnerScope`.
+   все реальные чтения/записи через `read`/`write`. `OwnerToken` создаётся один раз на
+   потоке-владельце и хранится только там; CLR/плагины — только `OwnerScope` с этим токеном.
+   Проверка — дополнительная; типизированные заимствования ресурсов обязательны.
 6. Если подсистема может работать с подмножеством ресурсов, декларировать именно его:
    лишняя `Write`-декларация безопасно снизит параллелизм, но не вызовет гонку.
 7. При появлении требования к нестандартному порядку добавить `depends_on`, а не полагаться
@@ -303,15 +339,19 @@ cargo test -p sl-dependencies
 cargo clippy -p sl-dependencies --all-targets -- -D warnings
 ```
 
-- `cargo test -p sl-dependencies`: **17 passed, 0 failed**, doc-tests 0 failed.
+- `cargo test -p sl-dependencies`: **29 passed, 0 failed** (26 integration + 3 генеративных),
+  doc-tests 0 failed (3 генеративных теста).
 - `cargo clippy -p sl-dependencies --all-targets -- -D warnings`: **`Finished` без warning**.
+- `cargo fmt -p sl-dependencies`: без изменений после финального прогона.
 - Покрытые сценарии: независимые чтения, чтение одного ресурса двумя системами,
   конфликт `Write+Write`, конфликт `Read+Write`, транзитивные зависимости и путь цикла,
   приоритет явного порядка над ID-разрешением конфликта, owner-thread системы (включая две
   независимые в одном последовательном этапе), детерминированность плана и commit order при
-  перестановке деклараций, инкрементальный `GraphCache` (включая `invalidate`), ошибочные
-  декларации (8 видов), проверки границы доступа, косвенная сериализация через третью
-  систему, корректность последовательного порядка.
+  перестановке деклараций, точный `GraphCache` hit (включая `invalidate` и сохранение старого
+  графа при ошибке сборки), ошибочные декларации (8 видов), проверки границы доступа,
+  косвенная сериализация через третью систему, корректность последовательного порядка,
+  пустой граф, системы без ресурсов, `transitive_dependents`, привязка scope к графу,
+  owner-token, генеративные графы 1–1000 систем с перестановками и циклами.
 
 Не выполнялись: полная сборка workspace, бенчмарки, сетевые/клиентские тесты, запуск сервера
 или игры. Отдельный target-каталог локальный и в коммит не попал.
@@ -327,12 +367,15 @@ cargo clippy -p sl-dependencies --all-targets -- -D warnings
   не определяется графом автоматически.
 - Жадная группировка может разнести две независимые системы по разным этапам из-за третьей
   системы; это не гонка. Причина видна в `BlockReason::StageSeparation`.
-- `parallelism_report()` — O(n²) диагностика, не для горячего тика.
-- `GraphCache` сравнивает декларации, а не семантику объектов. Если тип или владелец ресурса
-  изменился без смены ID/декларации, интегратор обязан вызвать `invalidate()`.
+- `parallelism_report()` и `block_reasons()` — диагностика, не для горячего тика: в худшем
+  случае стоимость близка к кубической из-за поиска пути для каждой пары.
+- `GraphCache` сравнивает декларации, а не семантику объектов, и только в порядке срезов.
+  Если тип или владелец ресурса изменился без смены ID/декларации, интегратор обязан вызвать
+  `invalidate()`; перестановка деклараций перестраивает граф, но план остаётся тем же.
 - Owner-этап последователен по конструкции; ускорение за счёт параллельного CLR не предоставляется.
-- Нет измерений производительности: компонент ещё не подключён к production-пути, поэтому
-  выигрыш в TPS не заявлен.
+- Измерения производительности не запускались: подготовлен только воспроизводимый harness
+  `cargo run --release -p sl-dependencies --example plan_benchmark -- --all`. Компонент ещё не
+  подключён к production-пути, поэтому выигрыш в TPS не заявлен.
 - Клиентская совместимость не проверялась; сетевой протокол не изменялся.
 - SHA самого отчётного коммита не может быть записан внутрь этого же коммита: изменение файла
   изменило бы SHA. Ниже указан SHA коммита реализации; SHA финального HEAD можно получить
