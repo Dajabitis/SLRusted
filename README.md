@@ -114,7 +114,9 @@ An isolated experimental `sl-multirate` crate provides independent monotonic sub
 exact fixed timesteps with bounded catch-up, event-driven systems, timers and per-system
 target/actual/deadline/backlog metrics. It is **not** connected to the server loop: the default
 runtime still runs the original sequential tick. See the
-[Round 2 multi-rate report](docs/round-2/05-multi-rate.md).
+[Round 2 multi-rate report](docs/round-2/05-multi-rate.md) and the
+[deep audit](docs/round-2/05-multi-rate-audit.md) (ready for opt-in integration, not for
+production default).
 
 ## Legal
 

@@ -4,7 +4,10 @@
 - База: `8543b9b3852277b30321ed0a0b20803c8413e80c`
 - Статус: **EXPERIMENTAL / NOT INTEGRATED**. Новый код не подключён к `slrusted`, `Session` и
   игровым механикам; production-путь по умолчанию остаётся прежним последовательным циклом.
-- Клиент 14.2.9 не запускался. Бенчмарки и сравнительные замеры не проводились.
+- Клиент 14.2.9 не запускался. Полный критический аудит и список исправлений:
+  [`05-multi-rate-audit.md`](05-multi-rate-audit.md).
+- Воспроизводимый benchmark harness подготовлен (`examples/multirate_bench.rs`), но comparative
+  замеры не запускались: во время аудита шли активные сборки других агентов.
 
 ## 1. Реализованные изменения
 
@@ -21,26 +24,31 @@
    считает `wall_delta × Scale` целочисленно; `Scale::IDLE = 1/100` повторяет коэффициент 0.01
    из `IdleMode` (`crates/sl-game/src/idle.rs:27-33`). Смена масштаба применяется на границе
    `advance`, а не в середине дельты.
-3. `Rate` (1..=1000 Гц) и `SystemClock` с тремя режимами:
+3. `Rate` (1..=1000 Гц) и `SystemClock` с четырьмя режимами:
    - `Schedule::Fixed` — точная целочисленная сетка `anchor + ceil(step × 1e9 / hz)`,
      накопление времени и **ограниченное** число шагов за опрос (`CatchUp::max_steps`);
    - `Schedule::Legacy` — точная эмуляция прежнего гейта `next = now + Duration::from_secs_f64(1/hz)`,
      один шаг максимум, без догоняющего выполнения;
-   - `Schedule::EventDriven` — не генерирует тики вообще, работает только от `push_event`.
+   - `Schedule::EventDriven` — не генерирует тики вообще, работает только от `push_event`;
+   - `Schedule::Always` — один шаг на опрос, аналог `tickrate == -1` без временной сетки.
 4. `DeadlineQueue` — одноразовые таймеры с ключом `TimerId`; повторная установка заменяет
    запись, отмена удаляет. Просроченные таймеры **не теряются** и срабатывают один раз,
    упорядоченные по `(deadline, insertion)`; фиксируется `late_ns`.
-5. `EventQueue` — FIFO с фиксированной ёмкостью. Переполнение — `QueueError`, а не молчаливое
-   удаление; необработанные события остаются в очереди (backlog как `len()`).
+5. `EventQueue` — FIFO с фиксированной ёмкостью и отдельной приоритетной очередью mandatory.
+   Переполнение — `QueueError`, а не молчаливое удаление: событие не принято и остаётся у producer
+   для повтора. Принятое mandatory-событие выдаётся раньше обычных; будущие arrival не блокируют
+   уже готовые события.
 6. `Timeline::advance` — продвигает обе шкалы, опрашивает часы, события и таймеры, затем
    сортирует **только новые** записи по `(domain, deadline/arrival, sequence, system)`.
    Идентичные дедлайны разрешаются в порядке регистрации/вставки.
-7. `ClockMetrics` — `target_hz`, `actual_hz`, `missed_deadlines`, `late_deliveries`, `backlog`,
-   `delivered_steps`, `resyncs` отдельно для каждого clock.
+7. `ClockMetrics` разделяет пропущенные дедлайны (`missed_deadlines`), накопленные отложенные
+   шаги (`deferred_steps`, `backlog`), реально выданные (`delivered_steps`, `catch_up_steps`),
+   явно отброшенные на границе раунда (`dropped_steps`), задержку выдачи, время исполнения,
+   отставание simulation от wall и число смен частоты.
 8. Безопасная смена частоты: `Timeline::set_rate` только помечает новую частоту; она ставится
-   на границе шага и **откладывается**, если у fixed clock ещё есть непогашенный backlog.
-   `Timeline::resync` — явный сброс счётчика только на безопасной границе (рестарт раунда),
-   потерянные шаги учитываются метрикой `resyncs`.
+   после погашения backlog и якортся на текущем времени домена. `set_rate_at` переустанавливает
+   legacy-гейт с момента вызова. `Timeline::resync`/`reset_round` — явный сброс только на границе
+   раунда; отброшенные шаги учитываются отдельной метрикой `dropped_steps`.
 9. `Schedule::Legacy` + `Scale::IDLE` сохраняют исходную семантику: тест сравнивает последовательность
    решений с эталонным гейтом, повторяющим `IdleMode::gameplay_due`.
 
@@ -109,7 +117,7 @@ pub struct WallTime;                      // TimeSource, Instant-origin
 pub struct VirtualTime;                   // new, now, set -> bool, advance; TimeSource
 pub struct Monotonic<T: TimeSource>;      // new, now -> Timestamp, into_inner
 pub struct Scale;                         // ONE, IDLE (1/100), new(num, den) -> Option, scaled_nanos
-pub struct SimulationTime;                // new, now, scale, set_scale, advance
+pub struct SimulationTime;                // new, now, scale, set_scale, set_scale_at, advance
 
 pub struct SystemId(u16);                 // new, get; TIMERS зарезервирован
 pub enum ClockDomain { Wall, Simulation }
@@ -119,42 +127,58 @@ pub enum Schedule {
     Fixed { domain: ClockDomain, rate: Rate, catch_up: CatchUp },
     Legacy { domain: ClockDomain, rate: Rate },
     EventDriven { domain: ClockDomain },
+    Always { domain: ClockDomain },
 }
 pub struct TimerId(u64);                  // new, get
 
 pub enum DueReason {
     FixedStep { deadline: Timestamp, step: u64 },
-    Event { event_seq: u64, payload: u64 },
+    Event { event_seq: u128, payload: u64 },
     Timer { timer: TimerId, due: Timestamp, late_ns: u128 },
 }
 pub struct Due {
     pub system: SystemId,
     pub domain: ClockDomain,
     pub order_time: Timestamp,
-    pub order_seq: u64,
+    pub order_seq: u128,
     pub sim_time: Timestamp,              // сэмпл на момент выдачи
     pub reason: DueReason,
 }
 pub struct ClockMetrics {
     pub target_hz: f64,
     pub actual_hz: f64,                   // среднее с construction/reset, по шкале clock'а
-    pub missed_deadlines: u64,            // опоздание >= одного периода
-    pub late_deliveries: u64,             // любое опоздание > 0
-    pub backlog: u64,
-    pub delivered_steps: u64,
+    pub missed_deadlines: u64,            // дедлайны, не выданные в опросе их появления
+    pub late_deliveries: u64,             // выданные шаги с опозданием > 0
+    pub backlog: u64,                     // 현재 отложенные шаги
+    pub deferred_steps: u64,              // накопленные приращения backlog
     pub resyncs: u64,
+    pub dropped_steps: u64,               // явно отброшенные resync/reset_round
+    pub delivered_steps: u64,
+    pub catch_up_steps: u64,
+    pub total_scheduling_delay_ns: u128,
+    pub max_scheduling_delay_ns: u128,
+    pub execution_time_ns: u128,
+    pub simulation_lag_ns: u128,
+    pub frequency_changes: u64,
 }
 
 pub struct Timeline;                      // new(start), with_limits(...)
 impl Timeline {
     pub fn register(&mut self, id: SystemId, schedule: Schedule) -> Result<(), TimelineError>;
     pub fn set_rate(&mut self, id: SystemId, rate: Rate) -> Result<(), TimelineError>;
+    pub fn set_rate_at(&mut self, id: SystemId, rate: Rate, wall_now: Timestamp) -> Result<(), TimelineError>;
     pub fn set_scale(&mut self, scale: Scale);
+    pub fn set_scale_at(&mut self, scale: Scale, wall_when: Timestamp);
     pub fn schedule_timer(&mut self, id: TimerId, due: Timestamp, domain: ClockDomain) -> Result<(), TimelineError>;
     pub fn cancel_timer(&mut self, id: TimerId) -> bool;
     pub fn push_event(&mut self, system: SystemId, payload: u64) -> Result<(), TimelineError>;
+    pub fn push_event_at(&mut self, system: SystemId, payload: u64, arrival: Timestamp) -> Result<(), TimelineError>;
+    pub fn push_mandatory_event(&mut self, system: SystemId, payload: u64, arrival: Timestamp) -> Result<(), TimelineError>;
     pub fn advance(&mut self, wall_now: Timestamp, out: &mut Vec<Due>) -> Advance;
     pub fn resync(&mut self, id: SystemId) -> Option<()>;
+    pub fn reset_round(&mut self);
+    pub fn record_execution(&mut self, id: SystemId, elapsed: Duration) -> bool;
+    pub fn with_timer_limit(self, max_timers_per_poll: usize) -> Self;
     pub fn clock(&self, id: SystemId) -> Option<&SystemClock>;
     pub fn metrics(&self, id: SystemId) -> Option<ClockMetrics>;
     pub fn reset_metrics(&mut self, id: SystemId) -> Option<()>;
@@ -239,7 +263,7 @@ dues.clear();
 Команды выполнялись в этом worktree с отдельным `CARGO_TARGET_DIR` и `CARGO_BUILD_JOBS=2`:
 
 ```sh
-$env:CARGO_TARGET_DIR='C:\Users\Finor\AppData\Local\Temp\slrusted-05-target'
+$env:CARGO_TARGET_DIR='C:\Users\Finor\AppData\Local\Temp\slrusted-05-audit-target'
 $env:CARGO_BUILD_JOBS='2'
 cargo fmt -p sl-multirate
 cargo test -p sl-multirate
@@ -248,16 +272,16 @@ cargo clippy -p sl-multirate --all-targets -- -D warnings
 
 Результат:
 
-- `cargo test -p sl-multirate` — **24 теста прошли** (13 модульных + 11 интеграционных), 0
-  провалов; из них часовый прогон на 60 Hz (216 000 шагов, последний дедлайн ровно 3600 с),
-  скачок нагрузки с `max_steps=2` и полное погашение backlog, смена 60→128→255 Гц на границах
-  и отложенная смена при backlog, просроченные таймеры, событийные системы, legacy-эквивалентность
-  на 5000 интервалах, два домена времени, backward time, `resync`.
+- `cargo test -p sl-multirate` — **49 тестов прошли** (18 модульных, 6 accuracy, 5 property,
+  20 integration), 0 провалов. Добавлены независимый эталон дедлайнов на 10–255 Гц, прогоны
+  1/24/168 ч, property-тесты монотонности/детерминизма/перегрузки/1000 систем, регрессионы на
+  все найденные при аудете дефекты.
 - `cargo clippy -p sl-multirate --all-targets -- -D warnings` — **чисто**.
 - `cargo fmt -p sl-multirate` — применён.
 - Полный `cargo test --workspace` / `cargo clippy --workspace` **не запускались**: изменение
-  изолировано, тяжёлые сборки других агентов не блокировались. Клиент и oracle не запускались;
-  бенчмарки и замеры producer-performance не проводились (`NOT_MEASURED`).
+  изолировано, тяжёлые сборки других агентов не блокировались. Клиент и oracle не запускались.
+  `cargo check -p sl-multirate --examples` прошёл; harness собран, но comparative-замеры не
+  проводились (`NOT_MEASURED`).
 
 Тесты, которые упали бы до исправления: счётчик backlog при скачке нагрузки (была ошибка
 пере-anchoring и неверный счёт шагов), отложенная смена частоты при ненулевом backlog, порядок
@@ -270,7 +294,9 @@ cargo clippy -p sl-multirate --all-targets -- -D warnings
   детерминизма.
 - Постоянная перегрузка при `max_steps` сохраняет backlog неограниченно долго (но как счётчик,
   без роста памяти). Политика «догнать всё» выбрана сознательно, чтобы не потерять обязательные
-  шаги; решение о resync принимает интегратор только на границе раунда.
+  шаги. Если догнать физически невозможно, перегрузка остаётся видимой в `backlog`,
+  `total_scheduling_delay_ns` и `execution_time_ns`; явный `resync`/`reset_round` допустим
+  только на границе раунда, тихий сброс запрещён.
 - `actual_hz` — среднее за интервал с создания/reset, а не скользящее окно; для alpha-метрик
   достаточно, для production-дашбордов интегратору стоит завести окно в `sl-metrics`.
 - `Due.sim_time` — сэмпл симуляционного времени в момент выдачи; для всех шагов одного опроса
