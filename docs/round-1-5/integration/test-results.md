@@ -10,8 +10,10 @@ following commands were run on the resulting code unless otherwise stated.
 | `cargo test -p sl-config` | 39 passed, 0 ignored; doc tests: 0 |
 | `cargo test -p sl-net` | 29 passed, 0 ignored; 1 doc test passed |
 | `cargo test -p sl-profiling --all-targets --features profiling` | 34 passed, 0 ignored; other targets ran 0 tests |
+| `cargo test -p sl-physics --features rapier-parallel` | 45 passed, 0 ignored; doc tests: 0 |
 | `cargo check --workspace --all-targets --features slrusted/profiling,sl-physics/rapier-parallel` | Passed; compile check only |
-| `cargo test --workspace` | Started before the two fixes; its output cannot establish final-HEAD validation. A repeat is required. |
+| `cargo test -p slforge-inprocess -- --test-threads=1`, with freshly built CLR fixture | 5 passed, 0 ignored; lifecycle log includes added/joined/leaving and three enable/disable pairs |
+| `cargo test --workspace` | First run: 1,475 passed, 1 ignored (`live_central_server_token_key`), 0 failed across 180 suites. It started before the two fixes and cannot establish final-HEAD validation. A repeat is in progress. |
 
 The MTU 11 regression test was run before its fix and failed on unsigned subtraction overflow;
 it passed afterward. The new config timestamp regression passed after its fix, but no red run
@@ -19,6 +21,6 @@ was recorded. Tests can conditionally return when locally extracted data or CLR 
 missing; ordinary test totals do not expose every such return. Only `data/schema` and
 `data/world` were copied locally for the workspace run, and neither is tracked by Git.
 
-Not yet run at final HEAD: full workspace tests, separate and combined feature tests, release
-build, actual CLR fixture and lifecycle/reconnect/shutdown smoke, client QA, and isolated
+Not yet completed at final HEAD: full workspace tests, combined feature tests, release
+build, server lifecycle/reconnect/shutdown smoke, client QA, and isolated
 baseline-versus-integration benchmarks. See `source-review.md` for acceptance blockers.
