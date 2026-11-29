@@ -2,6 +2,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
@@ -99,20 +100,34 @@ enum TokenKind {
     Game,
 }
 
+#[derive(Clone)]
+enum TokenContext {
+    Service(Rc<RefCell<ServiceContext>>),
+    Game(Rc<RefCell<GameApiContext>>),
+}
+
+impl TokenContext {
+    fn kind(&self) -> TokenKind {
+        match self {
+            Self::Service(_) => TokenKind::Service,
+            Self::Game(_) => TokenKind::Game,
+        }
+    }
+}
+
 struct TokenRecord {
     id: usize,
-    context_ptr: *mut (),
-    kind: TokenKind,
+    context: TokenContext,
 }
 
 thread_local! {
-    // Context pointers never leave the owner thread. Wrong-thread calls are rejected before lookup.
+    // Context ownership never leaves the owner thread. Callbacks use checked dynamic borrows.
     static TOKENS: RefCell<Vec<TokenRecord>> = const { RefCell::new(Vec::new()) };
 }
 static NEXT_TOKEN_ID: AtomicUsize = AtomicUsize::new(1);
 const MAX_TOKENS: usize = 16;
 
-fn issue_token(kind: TokenKind, ptr: *mut ()) -> Result<*mut (), String> {
+fn issue_token(context: TokenContext) -> Result<*mut (), String> {
     TOKENS.with(|tokens| {
         let mut tokens = tokens.borrow_mut();
         if tokens.len() >= MAX_TOKENS {
@@ -121,18 +136,14 @@ fn issue_token(kind: TokenKind, ptr: *mut ()) -> Result<*mut (), String> {
         let id = NEXT_TOKEN_ID
             .try_update(Ordering::AcqRel, Ordering::Acquire, |id| id.checked_add(1))
             .map_err(|_| "SLForge token IDs exhausted".to_string())?;
-        tokens.push(TokenRecord {
-            id,
-            context_ptr: ptr,
-            kind,
-        });
+        tokens.push(TokenRecord { id, context });
         // A token is an opaque integer carried in the ABI pointer slot; it is never dereferenced.
         Ok(std::ptr::without_provenance_mut(id))
     })
 }
 
 /// Resolve a token without dereferencing it first. Stale pointers are rejected by address.
-fn resolve_token(token: *mut (), kind: TokenKind) -> Option<*mut ()> {
+fn resolve_token(token: *mut (), kind: TokenKind) -> Option<TokenContext> {
     if token.is_null() {
         return None;
     }
@@ -141,8 +152,8 @@ fn resolve_token(token: *mut (), kind: TokenKind) -> Option<*mut ()> {
         tokens
             .borrow()
             .iter()
-            .find(|entry| entry.id == address && entry.kind == kind)
-            .map(|record| record.context_ptr)
+            .find(|entry| entry.id == address && entry.context.kind() == kind)
+            .map(|record| record.context.clone())
     })
 }
 
@@ -265,16 +276,11 @@ impl GameApiContext {
 }
 
 /// `ctx` is an opaque token, never a raw game-state pointer.
-unsafe fn game_ctx(ctx: *mut (), guard: &mut NativeCallGuard) -> Option<&mut GameApiContext> {
-    if !matches!(guard.0, NativeCallKind::Game) {
-        return None;
+fn game_ctx(ctx: *mut ()) -> Option<Rc<RefCell<GameApiContext>>> {
+    match resolve_token(ctx, TokenKind::Game)? {
+        TokenContext::Game(context) => Some(context),
+        TokenContext::Service(_) => None,
     }
-    let ptr = resolve_token(ctx, TokenKind::Game)?;
-    if ptr.is_null() {
-        return None;
-    }
-    // SAFETY: the token is live, and the guard establishes owner-thread exclusivity.
-    Some(unsafe { &mut *ptr.cast::<GameApiContext>() })
 }
 
 fn check_ready(api: &GameApiContext) -> i32 {
@@ -289,13 +295,16 @@ fn check_ready(api: &GameApiContext) -> i32 {
 
 unsafe extern "C" fn player_info(ctx: *mut (), handle: Handle, out: *mut PlayerInfo) -> i32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        let Some(mut guard) = enter_native_call(NativeCallKind::Game) else {
+        let Some(_guard) = enter_native_call(NativeCallKind::Game) else {
             return 1;
         };
-        let Some(api) = game_ctx(ctx, &mut guard) else {
+        let Some(context) = game_ctx(ctx) else {
             return 2;
         };
-        let rc = check_ready(api);
+        let Ok(mut api) = context.try_borrow_mut() else {
+            return 1;
+        };
+        let rc = check_ready(&api);
         if rc != 0 {
             return rc;
         }
@@ -331,13 +340,16 @@ unsafe extern "C" fn player_info(ctx: *mut (), handle: Handle, out: *mut PlayerI
 
 unsafe extern "C" fn player_get_health(ctx: *mut (), handle: Handle, out: *mut f32) -> i32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        let Some(mut guard) = enter_native_call(NativeCallKind::Game) else {
+        let Some(_guard) = enter_native_call(NativeCallKind::Game) else {
             return 1;
         };
-        let Some(api) = game_ctx(ctx, &mut guard) else {
+        let Some(context) = game_ctx(ctx) else {
             return 2;
         };
-        let rc = check_ready(api);
+        let Ok(mut api) = context.try_borrow_mut() else {
+            return 1;
+        };
+        let rc = check_ready(&api);
         if rc != 0 {
             return rc;
         }
@@ -372,13 +384,16 @@ unsafe extern "C" fn player_get_health(ctx: *mut (), handle: Handle, out: *mut f
 
 unsafe extern "C" fn player_set_health(ctx: *mut (), handle: Handle, value: f32) -> i32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        let Some(mut guard) = enter_native_call(NativeCallKind::Game) else {
+        let Some(_guard) = enter_native_call(NativeCallKind::Game) else {
             return 1;
         };
-        let Some(api) = game_ctx(ctx, &mut guard) else {
+        let Some(context) = game_ctx(ctx) else {
             return 2;
         };
-        let rc = check_ready(api);
+        let Ok(mut api) = context.try_borrow_mut() else {
+            return 1;
+        };
+        let rc = check_ready(&api);
         if rc != 0 {
             return rc;
         }
@@ -415,13 +430,16 @@ unsafe extern "C" fn player_set_health(ctx: *mut (), handle: Handle, value: f32)
 
 unsafe extern "C" fn object_exists(ctx: *mut (), handle: Handle, out: *mut i32) -> i32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        let Some(mut guard) = enter_native_call(NativeCallKind::Game) else {
+        let Some(_guard) = enter_native_call(NativeCallKind::Game) else {
             return 1;
         };
-        let Some(api) = game_ctx(ctx, &mut guard) else {
+        let Some(context) = game_ctx(ctx) else {
             return 2;
         };
-        let rc = check_ready(api);
+        let Ok(mut api) = context.try_borrow_mut() else {
+            return 1;
+        };
+        let rc = check_ready(&api);
         if rc != 0 {
             return rc;
         }
@@ -441,13 +459,16 @@ unsafe extern "C" fn object_exists(ctx: *mut (), handle: Handle, out: *mut i32) 
 
 unsafe extern "C" fn player_handle(ctx: *mut (), connection_id: i32, out: *mut Handle) -> i32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        let Some(mut guard) = enter_native_call(NativeCallKind::Game) else {
+        let Some(_guard) = enter_native_call(NativeCallKind::Game) else {
             return 1;
         };
-        let Some(api) = game_ctx(ctx, &mut guard) else {
+        let Some(context) = game_ctx(ctx) else {
             return 2;
         };
-        let rc = check_ready(api);
+        let Ok(mut api) = context.try_borrow_mut() else {
+            return 1;
+        };
+        let rc = check_ready(&api);
         if rc != 0 {
             return rc;
         }
@@ -475,13 +496,16 @@ unsafe extern "C" fn player_handle(ctx: *mut (), connection_id: i32, out: *mut H
 
 unsafe extern "C" fn object_handle(ctx: *mut (), net_id: u32, out: *mut Handle) -> i32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        let Some(mut guard) = enter_native_call(NativeCallKind::Game) else {
+        let Some(_guard) = enter_native_call(NativeCallKind::Game) else {
             return 1;
         };
-        let Some(api) = game_ctx(ctx, &mut guard) else {
+        let Some(context) = game_ctx(ctx) else {
             return 2;
         };
-        let rc = check_ready(api);
+        let Ok(mut api) = context.try_borrow_mut() else {
+            return 1;
+        };
+        let rc = check_ready(&api);
         if rc != 0 {
             return rc;
         }
@@ -505,39 +529,24 @@ unsafe extern "C" fn object_handle(ctx: *mut (), net_id: u32, out: *mut Handle) 
     .unwrap_or(3)
 }
 
+#[derive(Default)]
 struct ServiceContext {
-    app: *mut GameApp,
+    app: GameApp,
     host: Option<Arc<Host>>,
     /// One response awaiting retry; a new operation cannot displace it.
     pending: Option<(u64, Vec<u8>, i32, Vec<u8>)>,
     last_request_id: u64,
 }
 
-impl Default for ServiceContext {
-    fn default() -> Self {
-        Self {
-            app: std::ptr::null_mut(),
-            host: None,
-            pending: None,
-            last_request_id: 0,
-        }
-    }
-}
-
 const MAX_INPUT: usize = 1024 * 1024;
 const MANAGED_OUTPUT_MAX: usize = 1024 * 1024;
 
-/// Resolve the opaque service token before touching any raw pointer.
-unsafe fn service_ctx(token: *mut (), guard: &mut NativeCallGuard) -> Option<&mut ServiceContext> {
-    if !matches!(guard.0, NativeCallKind::Service) {
-        return None;
+/// Resolve the opaque token into an owner-thread context with checked reentrancy.
+fn service_ctx(token: *mut ()) -> Option<Rc<RefCell<ServiceContext>>> {
+    match resolve_token(token, TokenKind::Service)? {
+        TokenContext::Service(context) => Some(context),
+        TokenContext::Game(_) => None,
     }
-    let ptr = resolve_token(token, TokenKind::Service)?;
-    if ptr.is_null() {
-        return None;
-    }
-    // SAFETY: the token is live, and the guard establishes owner-thread exclusivity.
-    Some(unsafe { &mut *ptr.cast::<ServiceContext>() })
 }
 
 /// Validate a native byte span. Empty spans use a dangling-but-aligned slice, never a null one.
@@ -634,16 +643,20 @@ unsafe extern "C" fn service_call(
     out_written: *mut i32,
 ) -> i32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        let Some(mut guard) = enter_native_call(NativeCallKind::Service) else {
+        let Some(_guard) = enter_native_call(NativeCallKind::Service) else {
             return 2;
         };
         if out_written.is_null() || out_len < 0 || (out_len > 0 && out_ptr.is_null()) {
             return 2;
         }
         *out_written = 0;
-        let Some(ctx) = service_ctx(token, &mut guard) else {
+        let Some(context) = service_ctx(token) else {
             return 2;
         };
+        let Ok(mut borrowed) = context.try_borrow_mut() else {
+            return 2;
+        };
+        let ctx = &mut *borrowed;
         if ctx
             .host
             .as_ref()
@@ -690,8 +703,7 @@ unsafe extern "C" fn service_call(
             Err(()) => return 2,
         }
 
-        let app = &mut *ctx.app;
-        match app.call(service, version, method, args) {
+        match ctx.app.call(service, version, method, args) {
             Ok(bytes) => finish_service(
                 ctx,
                 request_id,
@@ -768,16 +780,20 @@ unsafe extern "C" fn service_drain(
     out_written: *mut i32,
 ) -> i32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        let Some(mut guard) = enter_native_call(NativeCallKind::Service) else {
+        let Some(_guard) = enter_native_call(NativeCallKind::Service) else {
             return 2;
         };
         if out_written.is_null() || out_len < 0 || (out_len > 0 && out_ptr.is_null()) {
             return 2;
         }
         *out_written = 0;
-        let Some(ctx) = service_ctx(token, &mut guard) else {
+        let Some(context) = service_ctx(token) else {
             return 2;
         };
+        let Ok(mut borrowed) = context.try_borrow_mut() else {
+            return 2;
+        };
+        let ctx = &mut *borrowed;
         if ctx
             .host
             .as_ref()
@@ -817,10 +833,8 @@ unsafe fn drain_service_events(
         Ok(None) => {}
         Err(()) => return 2,
     }
-    // SAFETY: the owner-thread guard holds exclusive access to the live GameApp.
-    let app = unsafe { &mut *ctx.app };
-    let events = app.drain_events();
-    let dropped = app.take_dropped_events();
+    let events = ctx.app.drain_events();
+    let dropped = ctx.app.take_dropped_events();
     if dropped != 0 {
         crate::log(format!("SLForge dropped {dropped} service events"));
     }
@@ -851,9 +865,8 @@ unsafe fn drain_service_events(
 pub struct Runtime {
     host: Option<Arc<Host>>,
     plugins: PathBuf,
-    app: Option<Box<GameApp>>,
-    service_ctx: Option<Box<ServiceContext>>,
-    game_api: Option<Box<GameApiContext>>,
+    service_ctx: Option<Rc<RefCell<ServiceContext>>>,
+    game_api: Option<Rc<RefCell<GameApiContext>>>,
     shutdown: bool,
 }
 
@@ -866,20 +879,19 @@ impl Runtime {
             crate::log("SLForge disabled: a runtime is already active");
             return None;
         }
-        let mut app = Box::new(GameApp::default());
+        let mut app = GameApp::default();
         if let Err(error) = slforge_modules::register_builtin_modules(&mut app) {
             crate::log(format!("SLForge disabled: {error}"));
             release_runtime();
             return None;
         }
-        let mut service_ctx = Box::new(ServiceContext {
-            app: (&mut *app as *mut GameApp),
+        let service_ctx = Rc::new(RefCell::new(ServiceContext {
+            app,
             host: None,
             pending: None,
             last_request_id: 0,
-        });
-        let service_ptr = (&mut *service_ctx as *mut ServiceContext).cast::<()>();
-        let service_token = match issue_token(TokenKind::Service, service_ptr) {
+        }));
+        let service_token = match issue_token(TokenContext::Service(Rc::clone(&service_ctx))) {
             Ok(token) => token,
             Err(error) => {
                 crate::log(format!("SLForge disabled: {error}"));
@@ -912,10 +924,9 @@ impl Runtime {
                 return None;
             }
         };
-        service_ctx.host = Some(Arc::clone(&host));
-        let mut game_api = Box::new(GameApiContext::new(Arc::clone(&host)));
-        let game_ptr = (&mut *game_api as *mut GameApiContext).cast::<()>();
-        let game_token = match issue_token(TokenKind::Game, game_ptr) {
+        service_ctx.borrow_mut().host = Some(Arc::clone(&host));
+        let game_api = Rc::new(RefCell::new(GameApiContext::new(Arc::clone(&host))));
+        let game_token = match issue_token(TokenContext::Game(Rc::clone(&game_api))) {
             Ok(token) => token,
             Err(error) => {
                 crate::log(format!("SLForge disabled: {error}"));
@@ -980,7 +991,6 @@ impl Runtime {
         Some(Self {
             host: Some(host),
             plugins: settings.plugins.clone(),
-            app: Some(app),
             service_ctx: Some(service_ctx),
             game_api: Some(game_api),
             shutdown: false,
@@ -994,8 +1004,8 @@ impl Runtime {
             return;
         }
         self.shutdown = true;
-        if let Some(mut game_api) = self.game_api.take() {
-            game_api.clear();
+        if let Some(game_api) = self.game_api.take() {
+            game_api.borrow_mut().clear();
         }
         invalidate_tokens();
         if let Some(host) = self.host.as_ref()
@@ -1006,7 +1016,6 @@ impl Runtime {
         // Dropping these ends every borrow of game state and releases the managed host graph.
         self.service_ctx = None;
         self.host = None;
-        self.app = None;
         release_runtime();
     }
 
@@ -1050,13 +1059,15 @@ impl Runtime {
         players: &Players,
         now: f64,
     ) -> bool {
-        if let Some(game_api) = self.game_api.as_mut() {
-            game_api.set(session, world, server, players, now);
+        if let Some(game_api) = self.game_api.as_ref() {
+            game_api
+                .borrow_mut()
+                .set(session, world, server, players, now);
         }
         let result =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.command(command)));
-        if let Some(game_api) = self.game_api.as_mut() {
-            game_api.clear();
+        if let Some(game_api) = self.game_api.as_ref() {
+            game_api.borrow_mut().clear();
         }
         match result {
             Ok(handled) => handled,
@@ -1064,13 +1075,13 @@ impl Runtime {
         }
     }
     pub fn note_player_added(&mut self, conn: i32) {
-        if let Some(api) = self.game_api.as_mut() {
-            api.handles.players.remove(&(conn as u32));
+        if let Some(api) = self.game_api.as_ref() {
+            api.borrow_mut().handles.players.remove(&(conn as u32));
         }
     }
     pub fn note_player_removed(&mut self, conn: i32) {
-        if let Some(game_api) = self.game_api.as_mut() {
-            game_api.handles.players.remove(&(conn as u32));
+        if let Some(game_api) = self.game_api.as_ref() {
+            game_api.borrow_mut().handles.players.remove(&(conn as u32));
         }
     }
 }
@@ -1196,7 +1207,7 @@ mod tests {
             .increment(1)
             .unwrap();
         let mut ctx = ServiceContext {
-            app: &mut app,
+            app,
             ..ServiceContext::default()
         };
         let mut written = 0;
@@ -1206,7 +1217,8 @@ mod tests {
             3
         );
         let required = written;
-        app.service_mut::<slforge_modules::CounterService>("slforge.example.counter")
+        ctx.app
+            .service_mut::<slforge_modules::CounterService>("slforge.example.counter")
             .unwrap()
             .increment(1)
             .unwrap();
@@ -1302,18 +1314,28 @@ mod tests {
         assert!(resolve_token(std::ptr::null_mut(), TokenKind::Game).is_none());
         let bogus = std::ptr::dangling_mut::<()>();
         assert!(resolve_token(bogus, TokenKind::Service).is_none());
-        let context = std::ptr::without_provenance_mut(2);
-        let token = issue_token(TokenKind::Game, context).expect("token");
-        assert_eq!(resolve_token(token, TokenKind::Game), Some(context));
-        assert!(resolve_token(token, TokenKind::Service).is_none());
-        invalidate_tokens();
+        let context = Rc::new(RefCell::new(ServiceContext::default()));
+        let weak = Rc::downgrade(&context);
+        let token = issue_token(TokenContext::Service(Rc::clone(&context))).expect("token");
+        let Some(TokenContext::Service(resolved)) = resolve_token(token, TokenKind::Service) else {
+            panic!("service token did not resolve");
+        };
+        let borrow = context.borrow_mut();
+        assert!(resolved.try_borrow_mut().is_err());
+        drop(borrow);
+        drop(resolved);
         assert!(resolve_token(token, TokenKind::Game).is_none());
+        invalidate_tokens();
+        assert!(resolve_token(token, TokenKind::Service).is_none());
         for _ in 0..32 {
-            let next = issue_token(TokenKind::Game, context).expect("runtime restart token");
+            let next = issue_token(TokenContext::Service(Rc::clone(&context)))
+                .expect("runtime restart token");
             assert_ne!(next, token);
             invalidate_tokens();
-            assert!(resolve_token(next, TokenKind::Game).is_none());
+            assert!(resolve_token(next, TokenKind::Service).is_none());
         }
+        drop(context);
+        assert!(weak.upgrade().is_none());
     }
 
     #[test]
@@ -1328,7 +1350,7 @@ mod tests {
     #[test]
     fn insufficient_response_is_cached_instead_of_reapplying_the_mutation() {
         let mut ctx = ServiceContext {
-            app: std::ptr::null_mut(),
+            app: GameApp::default(),
             host: None,
             pending: None,
             last_request_id: 1,
