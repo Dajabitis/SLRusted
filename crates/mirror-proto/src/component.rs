@@ -288,11 +288,19 @@ impl Component for ComponentState {
 
 /// `NetworkBehaviour.Serialize`: a placeholder byte, the body, then the byte becomes the body
 /// length's low 8 bits (the receiver's safety check). The body is written straight into `w`, so
-/// neither the body nor its writer has to be allocated for every component.
+/// neither the body nor its writer has to be allocated for every component. If `on_serialize`
+/// panics, the writer is rolled back to `start` and the panic is resumed: no partial component may
+/// be emitted as if it were complete.
 pub fn serialize_component(c: &dyn Component, w: &mut NetworkWriter, initial: bool) {
     let start = w.len();
     w.write_u8(0);
-    c.on_serialize(w, initial);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        c.on_serialize(w, initial);
+    }));
+    if let Err(payload) = result {
+        w.truncate(start);
+        std::panic::resume_unwind(payload);
+    }
     let body_len = w.len() - start - 1;
     w.patch_u8(start, body_len as u8);
 }
@@ -442,6 +450,62 @@ mod tests {
         serialize_component(&c, &mut plain, true);
         assert_eq!(prefixed.as_bytes()[0], 0xAA);
         assert_eq!(&prefixed.as_bytes()[1..], plain.as_bytes());
+    }
+
+    #[test]
+    fn safety_byte_keeps_the_legacy_low_byte_semantics_for_long_bodies() {
+        let c = ComponentState::new(SyncVars::new(vec![1], vec![vec![0x5A; 300]]), 0);
+        let mut w = NetworkWriter::new();
+        serialize_component(&c, &mut w, true);
+        assert_eq!(w.as_bytes()[0], (300 & 0xFF) as u8);
+        assert_eq!(w.len(), 301);
+    }
+
+    #[test]
+    fn panicking_serialization_leaves_no_partial_component() {
+        struct PanickingComponent {
+            state: ComponentState,
+            fail: bool,
+        }
+
+        impl Component for PanickingComponent {
+            fn state(&self) -> &ComponentState {
+                &self.state
+            }
+
+            fn state_mut(&mut self) -> &mut ComponentState {
+                &mut self.state
+            }
+
+            fn on_serialize(&self, w: &mut NetworkWriter, initial: bool) {
+                w.write_u8(0x11);
+                if self.fail {
+                    panic!("serialization failed");
+                }
+                self.state.on_serialize(w, initial);
+            }
+        }
+
+        let mut w = NetworkWriter::new();
+        w.write_u8(0xAA);
+        let failing = PanickingComponent {
+            state: toy(),
+            fail: true,
+        };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            serialize_component(&failing, &mut w, true);
+        }));
+        assert!(result.is_err());
+        assert_eq!(w.as_bytes(), &[0xAA], "partial bytes must be rolled back");
+
+        let working = PanickingComponent {
+            state: toy(),
+            fail: false,
+        };
+        serialize_component(&working, &mut w, true);
+        let mut expected = NetworkWriter::new();
+        serialize_component(&working, &mut expected, true);
+        assert_eq!(&w.as_bytes()[1..], expected.as_bytes());
     }
 
     #[test]

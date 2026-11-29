@@ -195,6 +195,18 @@ impl Workload {
         metrics
     }
 
+    /// Direct packed path with no batching: lets a harness distinguish cold and warm cache use
+    /// inside the same send tick.
+    pub fn collect_packed(&mut self, now: f64) -> Metrics {
+        let mut metrics = Metrics::new();
+        for conn in 1..=self.observers {
+            self.world.entity_states_packed(conn, now, &mut |bytes| {
+                metrics.add(bytes, true);
+            });
+        }
+        metrics
+    }
+
     /// The production `broadcast_packed` path, including batching and size checks but no UDP.
     pub fn collect_broadcast(&mut self, now: f64) -> Metrics {
         let mut metrics = Metrics::new();

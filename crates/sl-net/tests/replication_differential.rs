@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use mirror_proto::component::{Component, ComponentState, SyncMode, SyncVars, serialize_server};
 use mirror_proto::messages::write_entity_state;
 use mirror_proto::{Message, NetworkWriter};
-use sl_net::world::{NetObject, World};
+use sl_net::world::{EntityStateExecutor, NetObject, PackedStateJob, World};
 use sl_net::{ConnectionId, MirrorServer, ServerConfig, Transmit};
 
 fn component(value: u8) -> Box<dyn Component> {
@@ -186,10 +186,12 @@ impl Pair {
 
     fn set_value(&mut self, id: u32, value: u8) {
         for world in [&mut self.optimized, &mut self.reference] {
-            world.get_mut(id).unwrap().components[0]
-                .state_mut()
-                .sync_vars
-                .set(0, vec![value]);
+            if let Some(object) = world.get_mut(id) {
+                object.components[0]
+                    .state_mut()
+                    .sync_vars
+                    .set(0, vec![value]);
+            }
         }
     }
 
@@ -209,6 +211,13 @@ impl Pair {
             object.scene_id = scene_id;
             object.asset_id = asset_id;
         }
+    }
+
+    fn transfer_owner(&mut self, id: u32, owner: Option<ConnectionId>, now: f64) {
+        self.optimized
+            .set_owner(&mut self.optimized_server, id, owner, now);
+        self.reference
+            .set_owner(&mut self.reference_server, id, owner, now);
     }
 
     fn assert_tick(&mut self, conns: &[ConnectionId], now: f64) {
@@ -397,4 +406,101 @@ fn broadcast_paths_match_with_churn_and_oversized_messages() {
     );
     let bytes: usize = legacy.iter().map(|t| t.data.len()).sum();
     assert!(bytes > 0, "at least the small state must fit the MTU");
+}
+
+/// Deterministic xorshift source: the generated sequences are reproducible without a dependency.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+}
+
+#[derive(Default)]
+struct ReverseExecutor;
+
+impl EntityStateExecutor for ReverseExecutor {
+    fn build_packed(&mut self, jobs: &mut [PackedStateJob<'_>]) -> usize {
+        for job in jobs.iter_mut().rev() {
+            job.encode();
+        }
+        jobs.len()
+    }
+}
+
+#[test]
+fn random_lifecycles_match_the_legacy_model() {
+    for seed in 1..=8u64 {
+        let mut rng = Rng(seed);
+        let mut pair = Pair::new();
+        if seed % 2 == 0 {
+            pair.optimized
+                .set_entity_state_executor(Box::new(ReverseExecutor));
+        }
+        let mut ids: Vec<u32> = Vec::new();
+        let mut conns: Vec<ConnectionId> = vec![1, 2];
+        for conn in &conns {
+            pair.add_player(*conn, 0.0);
+        }
+
+        for step in 1..=60usize {
+            let now = step as f64;
+            match rng.below(7) {
+                0 => {
+                    let id = pair.spawn(rng.below(256) as u8, None, now);
+                    ids.push(id);
+                }
+                1 => {
+                    let owner = conns.get(rng.below(conns.len())).copied();
+                    let id = pair.spawn(rng.below(256) as u8, owner, now);
+                    ids.push(id);
+                }
+                2 if !ids.is_empty() => {
+                    let index = rng.below(ids.len());
+                    let id = ids[index];
+                    pair.set_value(id, rng.below(256) as u8);
+                }
+                3 if !ids.is_empty() => {
+                    let index = rng.below(ids.len());
+                    let id = ids.remove(index);
+                    pair.destroy(id, now);
+                }
+                4 if conns.len() < 6 => {
+                    let conn = conns.len() as ConnectionId + 1;
+                    pair.add_player(conn, now);
+                    conns.push(conn);
+                }
+                5 if conns.len() > 1 => {
+                    let index = rng.below(conns.len());
+                    let conn = conns.remove(index);
+                    pair.disconnect(conn, now);
+                }
+                6 if !ids.is_empty() => {
+                    let id = ids[rng.below(ids.len())];
+                    let owner = conns.get(rng.below(conns.len())).copied();
+                    pair.transfer_owner(id, owner, now);
+                }
+                _ => {}
+            }
+            pair.assert_tick(&conns, now);
+            if seed % 3 == 0 {
+                pair.assert_tick(&conns, now);
+            }
+            if step % 17 == 0 {
+                pair.clear_scene();
+                ids.clear();
+                pair.assert_tick(&conns, now);
+            }
+        }
+    }
 }

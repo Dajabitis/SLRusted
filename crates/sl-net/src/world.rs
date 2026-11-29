@@ -142,19 +142,49 @@ impl TickEntry {
 /// One independent unit of message building: a distinct entity state, never an object×observer
 /// pair. The payloads are borrowed from the authoritative plan and the packed buffers are owned by
 /// that plan, so an executor can build several jobs concurrently without sharing output buffers.
+///
+/// Every field that describes the authoritative state is private. An executor may reorder jobs
+/// freely, but it must call [`PackedStateJob::encode`] exactly once per job. Skipping, duplicating,
+/// panicking or returning a wrong count makes the replication path rebuild every state on emit
+/// from the authoritative payloads, so a faulty executor cannot emit stale or partial bytes.
 #[derive(Debug)]
 pub struct PackedStateJob<'a> {
-    pub net_id: u32,
-    pub owner_payload: &'a [u8],
-    pub observers_payload: &'a [u8],
-    pub owner_packed: &'a mut Vec<u8>,
-    pub observers_packed: &'a mut Vec<u8>,
+    net_id: u32,
+    owner_payload: &'a [u8],
+    observers_payload: &'a [u8],
+    owner_packed: &'a mut Vec<u8>,
+    observers_packed: &'a mut Vec<u8>,
     /// The payload exceeded the cache bound; leave the buffers empty so emit uses the fallback.
-    pub uncached: bool,
+    uncached: bool,
+    encoded: usize,
 }
 
 impl PackedStateJob<'_> {
-    fn encode(&mut self) {
+    pub fn net_id(&self) -> u32 {
+        self.net_id
+    }
+
+    pub fn owner_payload(&self) -> &[u8] {
+        self.owner_payload
+    }
+
+    pub fn observers_payload(&self) -> &[u8] {
+        self.observers_payload
+    }
+
+    pub fn is_uncached(&self) -> bool {
+        self.uncached
+    }
+
+    /// Whether this job has already been encoded. Executors can use this to avoid duplicates.
+    pub fn is_done(&self) -> bool {
+        self.encoded == 1
+    }
+
+    /// Writes both variants of this object's `EntityStateMessage` into the job's own buffers.
+    /// Repeated calls are counted so the caller can fall back instead of trusting a duplicate.
+    pub fn encode(&mut self) {
+        self.encoded = self.encoded.saturating_add(1);
         self.owner_packed.clear();
         self.observers_packed.clear();
         if self.uncached {
@@ -162,6 +192,10 @@ impl PackedStateJob<'_> {
         }
         pack_into(self.net_id, self.owner_payload, self.owner_packed);
         pack_into(self.net_id, self.observers_payload, self.observers_packed);
+    }
+
+    fn is_valid(&self) -> bool {
+        self.encoded == 1
     }
 }
 
@@ -180,7 +214,13 @@ fn pack_into(net_id: u32, payload: &[u8], target: &mut Vec<u8>) {
 /// Builds the packed `EntityState` messages of one send tick. Production uses the sequential
 /// implementation; this trait only describes the parallelisable stage so an executor can be
 /// supplied by an integrator once its ordering and ownership guarantees are proven.
+///
+/// The executor is `Send` so a worker-pool owner can move it between threads, but it is
+/// deliberately not `Sync`: jobs contain `&mut Vec<u8>` and must be split into disjoint slices
+/// before being handed to workers. It never receives a reference to `World`.
 pub trait EntityStateExecutor: Send {
+    /// Returns the number of jobs it believes it completed. The caller validates that every job
+    /// was encoded exactly once and falls back on any mismatch or panic.
     fn build_packed(&mut self, jobs: &mut [PackedStateJob<'_>]) -> usize;
 }
 
@@ -273,6 +313,22 @@ impl World {
         self.lifecycle_epoch
     }
 
+    /// Bytes retained by the prepared packed-state cache. Bounded by
+    /// [`MAX_PACKED_CACHE_BYTES`]; messages over the bound are encoded on emit instead.
+    pub fn packed_cache_bytes(&self) -> usize {
+        self.plan
+            .entries
+            .iter()
+            .map(|entry| entry.owner_packed.len() + entry.observers_packed.len())
+            .sum()
+    }
+
+    /// Number of reusable slots in the current replication plan. Diagnostic for churn: a stable
+    /// world reaches a steady state and does not allocate a new slot every tick.
+    pub fn plan_slots(&self) -> usize {
+        self.plan.entries.len()
+    }
+
     /// The scene reload removes these identities on each client. Net IDs remain monotonic.
     pub fn clear_scene(&mut self) {
         self.lifecycle_epoch = self.lifecycle_epoch.wrapping_add(1);
@@ -302,10 +358,9 @@ impl World {
         self.objects.get_mut(&net_id)
     }
 
-    /// Ownership changes are rare and always invalidate the per-connection owner flags. The
-    /// payloads stay cached: like the legacy path, the owner receives the owner superset and
-    /// every other observer receives the observer payload.
-    fn set_owner(&mut self, net_id: u32, owner: Option<ConnectionId>) {
+    /// Internal ownership mutation. Spawn uses it because the `SpawnMessage` itself carries the
+    /// owner flag; later transfers must go through [`World::set_owner`] to notify observers.
+    fn set_owner_internal(&mut self, net_id: u32, owner: Option<ConnectionId>) -> bool {
         let changed = match self.objects.get_mut(&net_id) {
             Some(object) if object.owner != owner => {
                 object.owner = owner;
@@ -316,6 +371,35 @@ impl World {
         if changed {
             self.bump_revision();
         }
+        changed
+    }
+
+    /// `NetworkIdentity.SetOwner` / `SendChangeOwnerMessage`. Every observer learns the new owner
+    /// flag on the reliable channel; the payloads stay cached and recipient lists are rebuilt, so
+    /// the new owner receives the owner superset in the currently prepared tick.
+    pub fn set_owner(
+        &mut self,
+        server: &mut MirrorServer,
+        net_id: u32,
+        owner: Option<ConnectionId>,
+        now: f64,
+    ) -> bool {
+        if !self.set_owner_internal(net_id, owner) {
+            return false;
+        }
+        let Some(object) = self.objects.get(&net_id) else {
+            return false;
+        };
+        let observers: Vec<ConnectionId> = object.observers.iter().copied().collect();
+        for conn in observers {
+            let message = Message::ChangeOwner {
+                net_id,
+                is_owner: object.owner == Some(conn),
+                is_local_player: self.players.get(&conn) == Some(&net_id),
+            };
+            server.send(conn, &message, RELIABLE, now);
+        }
+        true
     }
 
     pub fn objects(&self) -> impl Iterator<Item = (u32, &NetObject)> {
@@ -360,7 +444,7 @@ impl World {
             .expect("net id space exhausted (u32 overflow)");
         let net_id = self.next_net_id;
         self.objects.insert(net_id, object);
-        self.set_owner(net_id, owner);
+        self.set_owner_internal(net_id, owner);
         if !self.objects[&net_id].force_hidden {
             let ready: Vec<ConnectionId> = server
                 .connections()
@@ -728,10 +812,28 @@ impl World {
                 owner_packed: &mut entry.owner_packed,
                 observers_packed: &mut entry.observers_packed,
                 uncached: false,
+                encoded: 0,
             });
         }
-        let processed = self.plan.executor.build_packed(&mut jobs);
-        debug_assert_eq!(processed, jobs.len(), "executors must process every job");
+        let executor = &mut self.plan.executor;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            executor.build_packed(&mut jobs)
+        }));
+        let valid = match result {
+            Ok(processed) => processed == jobs.len() && jobs.iter().all(PackedStateJob::is_valid),
+            Err(_) => false,
+        };
+        if !valid {
+            // A failed executor must not cause a missing or partially encoded message. Re-encode
+            // from the authoritative payloads on emit, in exactly the same order as before.
+            for entry in &mut self.plan.entries {
+                if entry.active {
+                    entry.uncached = true;
+                    entry.owner_packed.clear();
+                    entry.observers_packed.clear();
+                }
+            }
+        }
         self.plan.packed_time = Some(now);
     }
 
@@ -792,11 +894,13 @@ impl World {
                 continue;
             }
             if entry.uncached {
-                pack_writer.clear();
-                write_entity_state(pack_writer, entry.net_id, entry.payload(state.owner));
-                if !pack_writer.is_empty() {
-                    emit(pack_writer.as_bytes());
+                let payload = entry.payload(state.owner);
+                if payload.is_empty() {
+                    continue;
                 }
+                pack_writer.clear();
+                write_entity_state(pack_writer, entry.net_id, payload);
+                emit(pack_writer.as_bytes());
                 continue;
             }
             let packed = entry.packed(state.owner);
@@ -814,7 +918,7 @@ mod tests {
 
     use super::*;
     use crate::server::ServerConfig;
-    use mirror_proto::component::{ComponentState, SyncMode, SyncVars};
+    use mirror_proto::component::{ComponentState, SyncDirection, SyncMode, SyncVars};
     use mirror_proto::unbatch;
 
     fn component(value: u8) -> Box<dyn Component> {
@@ -869,6 +973,74 @@ mod tests {
             self.jobs.fetch_add(jobs.len(), Ordering::Relaxed);
             self.inner.build_packed(jobs)
         }
+    }
+
+    #[derive(Default)]
+    struct SkipExecutor;
+
+    impl EntityStateExecutor for SkipExecutor {
+        fn build_packed(&mut self, jobs: &mut [PackedStateJob<'_>]) -> usize {
+            jobs.len()
+        }
+    }
+
+    #[derive(Default)]
+    struct ReverseExecutor;
+
+    impl EntityStateExecutor for ReverseExecutor {
+        fn build_packed(&mut self, jobs: &mut [PackedStateJob<'_>]) -> usize {
+            for job in jobs.iter_mut().rev() {
+                job.encode();
+            }
+            jobs.len()
+        }
+    }
+
+    #[derive(Default)]
+    struct DuplicateExecutor;
+
+    impl EntityStateExecutor for DuplicateExecutor {
+        fn build_packed(&mut self, jobs: &mut [PackedStateJob<'_>]) -> usize {
+            for job in jobs.iter_mut() {
+                job.encode();
+                job.encode();
+            }
+            jobs.len()
+        }
+    }
+
+    #[derive(Default)]
+    struct PanickingExecutor;
+
+    impl EntityStateExecutor for PanickingExecutor {
+        fn build_packed(&mut self, _jobs: &mut [PackedStateJob<'_>]) -> usize {
+            panic!("executor failed");
+        }
+    }
+
+    fn dirty_world() -> (MirrorServer, World, Vec<u32>) {
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let mut world = World::new();
+        let ids: Vec<u32> = (0..3)
+            .map(|value| {
+                world.spawn(
+                    &mut server,
+                    NetObject::new(0, 7, vec![component(value)]),
+                    None,
+                    0.0,
+                )
+            })
+            .collect();
+        ready_observers(&mut server, &mut world, 2);
+        server.flush(0.0);
+        while server.poll_transmit().is_some() {}
+        for &id in &ids {
+            world.get_mut(id).unwrap().components[0]
+                .state_mut()
+                .sync_vars
+                .set(0, vec![0x77]);
+        }
+        (server, world, ids)
     }
 
     fn packed_states(world: &mut World, conn: ConnectionId, now: f64) -> Vec<Vec<u8>> {
@@ -1201,10 +1373,48 @@ mod tests {
         assert_eq!(packed_states(&mut world, 1, 1.0).len(), 1);
         assert!(packed_states(&mut world, 2, 1.0).is_empty());
 
-        // No public ownership-transfer API exists yet; the private setter models a future one.
-        world.set_owner(id, Some(2));
+        let changed = world.set_owner(&mut server, id, Some(2), 1.0);
+        assert!(changed);
         assert!(packed_states(&mut world, 1, 1.0).is_empty());
         assert_eq!(packed_states(&mut world, 2, 1.0).len(), 1);
+    }
+
+    #[test]
+    fn uncached_fallback_skips_empty_owner_payload() {
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let mut world = World::new();
+        ready_observers(&mut server, &mut world, 2);
+        server.flush(0.0);
+        while server.poll_transmit().is_some() {}
+
+        // Client-to-server SyncVars are never sent to the owner, but an observer-only component
+        // still produces an observer payload. The fallback must match the owned path exactly.
+        let mut state = ComponentState::new(SyncVars::new(vec![1], vec![vec![1]]), 0);
+        state.sync_mode = SyncMode::Observers;
+        state.sync_direction = SyncDirection::ClientToServer;
+        let id = world.spawn(
+            &mut server,
+            NetObject::new(0, 7, vec![Box::new(state)]),
+            Some(1),
+            0.0,
+        );
+        world.get_mut(id).unwrap().components[0]
+            .state_mut()
+            .sync_vars
+            .set(0, vec![2]);
+
+        let expected_owner = encode_all(&world.entity_states(1, 1.0));
+        let expected_observer = encode_all(&world.entity_states(2, 1.0));
+        assert!(
+            expected_owner.is_empty(),
+            "owner has no ServerToClient state"
+        );
+        assert_eq!(expected_observer.len(), 1);
+
+        world.set_entity_state_executor(Box::new(SkipExecutor));
+        world.plan.packed_time = None;
+        assert_eq!(packed_states(&mut world, 1, 1.0), expected_owner);
+        assert_eq!(packed_states(&mut world, 2, 1.0), expected_observer);
     }
 
     #[test]
@@ -1500,5 +1710,168 @@ mod tests {
         }
         assert_eq!(spawns, 800 * 2, "every observer still gets every object");
         assert!(server.poll_transmit().is_none(), "outgoing queue drained");
+    }
+
+    #[test]
+    fn executor_jobs_are_send_and_executors_are_send() {
+        fn assert_send<T: Send>() {}
+        assert_send::<PackedStateJob<'static>>();
+        assert_send::<Box<dyn EntityStateExecutor>>();
+    }
+
+    #[test]
+    fn reversed_completion_order_still_emits_slot_order() {
+        let (mut server, mut world, ids) = dirty_world();
+        let expected = encode_all(&world.entity_states(1, 1.0));
+        world.set_entity_state_executor(Box::new(ReverseExecutor));
+        world.plan.packed_time = None;
+        assert_eq!(packed_states(&mut world, 1, 1.0), expected);
+        assert_eq!(ids.len(), 3);
+        let _ = &mut server;
+    }
+
+    #[test]
+    fn faulty_executors_fall_back_without_losing_or_corrupting_states() {
+        let executors: Vec<Box<dyn EntityStateExecutor>> = vec![
+            Box::new(SkipExecutor),
+            Box::new(DuplicateExecutor),
+            Box::new(PanickingExecutor),
+        ];
+        for executor in executors {
+            let (_server, mut world, ids) = dirty_world();
+            let expected = encode_all(&world.entity_states(1, 1.0));
+            world.set_entity_state_executor(executor);
+            world.plan.packed_time = None;
+            assert_eq!(
+                packed_states(&mut world, 1, 1.0),
+                expected,
+                "a faulty executor must not change the wire bytes"
+            );
+            assert_eq!(packed_states(&mut world, 2, 1.0), expected);
+            assert!(world.plan.entries.iter().all(|entry| entry.uncached));
+            assert_eq!(ids.len(), expected.len());
+        }
+    }
+
+    #[test]
+    fn ownership_transfer_notifies_observers_and_switches_payloads() {
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let mut world = World::new();
+        let id = world.spawn(
+            &mut server,
+            NetObject::new(0, 7, vec![component(1)]),
+            Some(1),
+            0.0,
+        );
+        ready_observers(&mut server, &mut world, 2);
+        server.flush(0.0);
+        while server.poll_transmit().is_some() {}
+
+        world.get_mut(id).unwrap().components[0]
+            .state_mut()
+            .sync_mode = SyncMode::Owner;
+        world.get_mut(id).unwrap().components[0]
+            .state_mut()
+            .sync_vars
+            .set(0, vec![9]);
+        assert_eq!(packed_states(&mut world, 1, 1.0).len(), 1);
+        assert!(packed_states(&mut world, 2, 1.0).is_empty());
+
+        assert!(world.set_owner(&mut server, id, Some(2), 1.0));
+        let queued = sent(&mut server, 1.0);
+        for conn in [1, 2] {
+            assert_eq!(
+                queued[&conn],
+                vec![Message::ChangeOwner {
+                    net_id: id,
+                    is_owner: conn == 2,
+                    is_local_player: false,
+                }]
+            );
+        }
+        assert!(packed_states(&mut world, 1, 1.0).is_empty());
+        assert_eq!(packed_states(&mut world, 2, 1.0).len(), 1);
+        assert!(!world.set_owner(&mut server, id, Some(2), 1.0));
+    }
+
+    #[test]
+    fn rpcs_respect_observers_ownership_and_destroyed_objects() {
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let mut world = World::new();
+        let shared = world.spawn(&mut server, NetObject::new(0, 7, vec![]), None, 0.0);
+        let owned = world.spawn(&mut server, NetObject::new(0, 7, vec![]), Some(1), 0.0);
+        ready_observers(&mut server, &mut world, 2);
+        server.flush(0.0);
+        while server.poll_transmit().is_some() {}
+
+        let call = || RemoteCall {
+            net_id: shared,
+            component_index: 3,
+            function_hash: 0x1234,
+            payload: vec![1, 2, 3],
+        };
+        world.send_rpc(&mut server, call(), true, RELIABLE, 1.0);
+        let queued = sent(&mut server, 1.0);
+        assert_eq!(queued[&1].len(), 1);
+        assert_eq!(queued[&2].len(), 1);
+
+        world.send_rpc(
+            &mut server,
+            RemoteCall {
+                net_id: owned,
+                component_index: 0,
+                function_hash: 7,
+                payload: vec![],
+            },
+            false,
+            RELIABLE,
+            2.0,
+        );
+        let queued = sent(&mut server, 2.0);
+        assert!(!queued.contains_key(&1), "owner is excluded from this RPC");
+        assert_eq!(queued[&2].len(), 1);
+
+        world.send_target_rpc(
+            &mut server,
+            RemoteCall {
+                net_id: owned,
+                component_index: 0,
+                function_hash: 9,
+                payload: vec![0xAA],
+            },
+            None,
+            RELIABLE,
+            3.0,
+        );
+        let queued = sent(&mut server, 3.0);
+        assert_eq!(queued[&1].len(), 1);
+        assert!(!queued.contains_key(&2));
+
+        world.send_rpc(
+            &mut server,
+            RemoteCall {
+                net_id: u32::MAX,
+                component_index: 0,
+                function_hash: 0,
+                payload: vec![],
+            },
+            true,
+            RELIABLE,
+            4.0,
+        );
+        assert!(
+            sent(&mut server, 4.0).is_empty(),
+            "unknown object gets no RPC"
+        );
+
+        world.destroy(&mut server, shared, 5.0);
+        world.send_rpc(&mut server, call(), true, RELIABLE, 5.0);
+        let queued = sent(&mut server, 5.0);
+        assert!(
+            queued.values().all(|messages| messages
+                .iter()
+                .all(|m| matches!(m, Message::ObjectDestroy { net_id } if *net_id == shared))),
+            "no RPC may be sent to a destroyed object"
+        );
     }
 }

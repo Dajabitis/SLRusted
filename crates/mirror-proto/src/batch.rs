@@ -45,6 +45,13 @@ impl Batcher {
         batch.write_bytes(header.as_bytes()).write_bytes(message);
     }
 
+    /// Bytes currently retained by finished and in-progress batches. Diagnostic only; taking a
+    /// batch transfers these bytes to the caller without copying.
+    pub fn buffered_bytes(&self) -> usize {
+        self.full.iter().map(NetworkWriter::len).sum::<usize>()
+            + self.current.as_ref().map_or(0, NetworkWriter::len)
+    }
+
     /// `Batcher.GetBatch`: the next finished batch, then the one being filled.
     pub fn take_batch(&mut self) -> Option<Vec<u8>> {
         self.full
