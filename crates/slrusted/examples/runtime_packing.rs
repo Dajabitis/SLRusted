@@ -1,5 +1,6 @@
 //! Measures the production EntityState adapter with the existing synthetic replication workload.
-//! Run in release with `runtime_packing <workers> [objects] [observers]`; zero uses sequential mode.
+//! Run in release with `runtime_packing <workers> [objects] [observers] [min-bytes] [max-bytes]`.
+//! Zero workers uses the sequential path.
 
 #[allow(dead_code)]
 #[path = "../src/tick_runtime.rs"]
@@ -21,6 +22,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let workers: usize = args.next().as_deref().unwrap_or("0").parse()?;
     let objects: usize = args.next().as_deref().unwrap_or("128").parse()?;
     let observers = args.next().as_deref().unwrap_or("1").parse()?;
+    let defaults = RuntimeSettings::default();
+    let packing_min_bytes = args
+        .next()
+        .map(|arg| arg.parse())
+        .transpose()?
+        .unwrap_or(defaults.packing_min_bytes);
+    let packing_max_bytes = args
+        .next()
+        .map(|arg| arg.parse())
+        .transpose()?
+        .unwrap_or(defaults.packing_max_bytes);
+    if packing_min_bytes > packing_max_bytes || packing_max_bytes > 4 * 1024 * 1024 {
+        return Err("packing bounds must be ordered and at most 4 MiB".into());
+    }
     let mut runtime = tick_runtime::TickRuntime::start(
         RuntimeSettings {
             mode: if workers == 0 {
@@ -29,6 +44,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 RuntimeMode::Fixed
             },
             workers,
+            packing_min_bytes,
+            packing_max_bytes,
+            ..defaults
         },
         60,
         Vec::new,

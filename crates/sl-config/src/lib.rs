@@ -440,12 +440,32 @@ pub struct Config {
 }
 
 /// Startup-only policy for worker-assisted preparation.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct RuntimeSettings {
     pub mode: RuntimeMode,
     /// Maximum persistent worker count. Zero uses conservative capacity detection.
     pub workers: usize,
+    /// Inclusive total entity-state payload sizes eligible for worker packing.
+    pub packing_min_bytes: usize,
+    pub packing_max_bytes: usize,
+    /// Minimum recipient × target pairs for worker movement packet encoding. Zero disables it.
+    pub positions_min_entries: usize,
+    /// Minimum players for worker locomotion classification. Zero disables it.
+    pub hitboxes_min_players: usize,
+}
+
+impl Default for RuntimeSettings {
+    fn default() -> Self {
+        Self {
+            mode: RuntimeMode::Sequential,
+            workers: 0,
+            packing_min_bytes: 384 * 1024,
+            packing_max_bytes: 1536 * 1024,
+            positions_min_entries: 4096,
+            hitboxes_min_players: 64,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
@@ -847,6 +867,17 @@ impl Config {
         }
         if self.runtime.workers > 64 {
             return Err("runtime.workers must be between 0 and 64".into());
+        }
+        if self.runtime.packing_min_bytes > self.runtime.packing_max_bytes
+            || self.runtime.packing_max_bytes > 4 * 1024 * 1024
+        {
+            return Err("runtime packing bounds must be ordered and at most 4 MiB".into());
+        }
+        if self.runtime.positions_min_entries > 128 * 128 {
+            return Err("runtime.positions_min_entries must be in 0..=16384".into());
+        }
+        if self.runtime.hitboxes_min_players > 128 {
+            return Err("runtime.hitboxes_min_players must be in 0..=128".into());
         }
         if !self
             .roles

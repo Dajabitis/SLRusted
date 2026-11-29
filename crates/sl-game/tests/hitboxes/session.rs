@@ -68,7 +68,7 @@ fn hitscan_uses_locomotion_poses_and_resets_on_teleport() {
         let time = f64::from(frame) / 60.0;
         session.record_position(2, [0.0, center[1], walk * (time - now) as f32], time);
         session.simulation_now = time;
-        session.update_hitbox_motion(time);
+        session.update_hitbox_motion(time, None);
     }
     session.roles.get_mut(&2).unwrap().position = center;
     let model = session.spawnpoints.model(i32::from(role::CLASS_D)).unwrap();
@@ -122,7 +122,7 @@ fn hitscan_uses_locomotion_poses_and_resets_on_teleport() {
         session.fpc.get_mut(&2).unwrap().grounded = grounded;
         session.record_position(2, center, now);
         session.simulation_now = now;
-        session.update_hitbox_motion(now);
+        session.update_hitbox_motion(now, None);
     };
     update_pose(&mut session, 2.0, true);
     update_pose(&mut session, 3.0, true);

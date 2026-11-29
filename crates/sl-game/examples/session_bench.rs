@@ -29,7 +29,7 @@ use sl_game::map::{apply_spawn_state, map_objects};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
 use sl_game::roles::role;
-use sl_game::session::{Session, SessionConfig};
+use sl_game::session::{GameplayPreparation, Session, SessionConfig};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
 use sl_game::waypoints::Waypoints;
 use sl_mapgen::pickups::{PickupSource, SpawnedPickup};
@@ -43,17 +43,17 @@ use sl_proto::{Schema, Templates};
 const SEED: i32 = 12345;
 const ROTATION: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
-struct Args {
+pub(crate) struct Args {
     players: usize,
     ticks: usize,
     pickups: usize,
     physics: bool,
     scenario: String,
-    tickrate: u32,
+    pub(crate) tickrate: u32,
 }
 
 impl Args {
-    fn parse() -> Result<Self, String> {
+    pub(crate) fn parse() -> Result<Self, String> {
         let mut a = Self {
             players: 10,
             ticks: 1200,
@@ -330,7 +330,13 @@ impl Round {
     }
 
     /// One gameplay frame at `now` with step `dt`, the way the server's main loop runs it.
-    fn step(&mut self, now: f64, dt: f64, metrics: &Metrics) {
+    fn step(
+        &mut self,
+        now: f64,
+        dt: f64,
+        metrics: &Metrics,
+        preparation: &mut Option<&mut dyn GameplayPreparation>,
+    ) {
         let start = Instant::now();
         self.players.update(&mut self.world, now).unwrap();
         self.doors.update(&mut self.world, dt as f32);
@@ -340,12 +346,15 @@ impl Round {
         if !changed.is_empty() {
             self.session.sync_doors(changed);
         }
-        for l in self.session.update_with_doors(
+        for l in self.session.update_with_doors_and_los(
             &self.players,
             &mut self.world,
             &mut self.server,
             &self.ready,
             Some(&self.doors),
+            preparation
+                .as_mut()
+                .map(|executor| &mut **executor as &mut dyn GameplayPreparation),
             now,
             now,
             dt,
@@ -417,7 +426,13 @@ fn report(name: &str, h: &Histogram) {
 }
 
 fn main() -> Result<(), String> {
-    let args = Args::parse()?;
+    run(Args::parse()?, None)
+}
+
+pub(crate) fn run(
+    args: Args,
+    mut preparation: Option<&mut dyn GameplayPreparation>,
+) -> Result<(), String> {
     let f = Fixture::load()?;
     println!(
         "session_bench: scenario={} players={} ticks={} pickups={} physics={} tickrate={} seed={SEED}",
@@ -446,7 +461,7 @@ fn main() -> Result<(), String> {
                 let start = Instant::now();
                 t += dt;
                 round.move_players(tick);
-                round.step(t, dt, &metrics);
+                round.step(t, dt, &metrics, &mut preparation);
                 frame.record(start.elapsed());
                 bytes_total += round.send_tick(t, &metrics);
             }
@@ -480,7 +495,7 @@ fn main() -> Result<(), String> {
                         std::hint::black_box(result);
                     }
                 }
-                round.step(t, dt, &metrics);
+                round.step(t, dt, &metrics, &mut preparation);
                 frame.record(start.elapsed());
                 bytes_total += round.send_tick(t, &metrics);
             }
@@ -516,7 +531,7 @@ fn main() -> Result<(), String> {
                 if accepted {
                     calls += 1;
                 }
-                round.step(t, dt, &metrics);
+                round.step(t, dt, &metrics, &mut preparation);
                 let sequence = round.session.elevators().states()[0].1;
                 if sequence == sl_game::elevators::Sequence::MovingAway {
                     moving_frames += 1;
@@ -537,7 +552,7 @@ fn main() -> Result<(), String> {
             for _tick in 0..args.ticks {
                 let start = Instant::now();
                 t += dt;
-                round.step(t, dt, &metrics);
+                round.step(t, dt, &metrics, &mut preparation);
                 frame.record(start.elapsed());
                 bytes_total += round.send_tick(t, &metrics);
             }

@@ -2,8 +2,8 @@
 //! objects that show them (`RoundStart.Timer`, the host's `CharacterClassManager.RoundStarted`,
 //! `RpcRoundStarted`, `RoleSyncInfo`).
 
-/// Synchronous, ordered physics line-of-sight batch execution for gameplay.
-pub trait LineOfSightBatch {
+/// Synchronous preparation of read-only queries and disjoint output buffers.
+pub trait GameplayPreparation {
     fn run(
         &mut self,
         view: sl_physics::query_batch::QueryView<'_>,
@@ -12,7 +12,22 @@ pub trait LineOfSightBatch {
         sl_physics::query_batch::Batch<Vec<sl_physics::query_batch::IndexedResult>>,
         sl_physics::query_batch::QueryBatchError,
     >;
+
+    fn parallel_positions(&self, _recipients: usize, _targets: usize) -> bool {
+        false
+    }
+
+    fn encode_positions(&mut self, _packets: &mut [crate::fpc::PositionPacket]) {}
+
+    fn parallel_hitboxes(&self, _players: usize) -> bool {
+        false
+    }
+
+    fn classify_hitboxes(&mut self, _jobs: &mut [HitboxMotionJob<'_>]) {}
 }
+
+pub use GameplayPreparation as LineOfSightBatch;
+pub use hitreg::HitboxMotionJob;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -39,7 +54,7 @@ use crate::doors::{Doors, lock};
 use crate::effects::{Effect as Status, Effects};
 use crate::elevators::{ChamberFrame, Elevators};
 use crate::escape::Scenario;
-use crate::fpc::{FpcState, SyncData, write_positions};
+use crate::fpc::{FpcState, PositionHistory, SyncData};
 use crate::geometry::{Bounds, Camera, Vec3, add, euler, scale, sqr_distance, sub};
 use crate::grenades::Grenades;
 use crate::inventory::{Inventories, item};
@@ -417,7 +432,7 @@ pub struct Session {
     /// `FpcGravityController.SyncedValues`: the gravity of each player it was changed for.
     pub(crate) gravities: HashMap<ConnectionId, Vec3>,
     /// `FpcServerPositionDistributor.PreviouslySent`: (receiver, target) → what it last got.
-    sent: HashMap<(ConnectionId, ConnectionId), FpcState>,
+    sent: PositionHistory,
     /// Per-tick buffers and network cadence, owned by the runtime.
     pub(crate) runtime: crate::resources::RuntimeScratch,
     last_update: Option<f64>,
@@ -3997,7 +4012,8 @@ impl Session {
         self.fpc.remove(&conn);
         self.motors.remove(&conn);
         self.gravities.remove(&conn);
-        self.sent.retain(|(r, t), _| *r != conn && *t != conn);
+        self.sent.remove(&conn);
+        self.clear_sent_position(conn);
         self.roles.remove(&conn);
         self.role_started_at.remove(&conn);
         self.previous_wave.remove(&conn);
@@ -4865,7 +4881,7 @@ impl Session {
         server: &mut MirrorServer,
         ready_clients: &[(ConnectionId, String)],
         doors: Option<&Doors>,
-        los: Option<&mut dyn LineOfSightBatch>,
+        mut los: Option<&mut dyn LineOfSightBatch>,
         now: f64,
         simulation_now: f64,
         simulation_dt: f64,
@@ -4962,7 +4978,14 @@ impl Session {
             });
         }
         self.update_cola(players, world, server, now, simulation_now);
-        self.update_scp1853(players, world, simulation_now, simulation_dt as f32, los);
+        self.update_scp1853(
+            players,
+            world,
+            simulation_now,
+            simulation_dt as f32,
+            los.as_mut()
+                .map(|executor| &mut **executor as &mut dyn LineOfSightBatch),
+        );
         logs.extend(self.update_microhid(players, world, server, now, simulation_dt as f32));
         logs.extend(self.update_jailbird(players, world, server, now, simulation_dt as f32));
         logs.extend(self.update_marshmallow(players, world, server, now, simulation_dt as f32));
@@ -5002,7 +5025,11 @@ impl Session {
         // `PlayerFollower.Update` uses the same scaled `Time.deltaTime` as the motor.
         self.update_dummy_followers(server, motor_dt, now);
         self.update_movement(players, world, server, motor_dt, now);
-        self.update_hitbox_motion(now);
+        self.update_hitbox_motion(
+            now,
+            los.as_mut()
+                .map(|executor| &mut **executor as &mut dyn LineOfSightBatch),
+        );
         // SCP-3114's subroutines run every frame (the strangle damage is per-frame).
         logs.extend(self.update_scp3114(players, world, server, now, dt));
         logs.extend(self.update_scp1507(players, world, server, now, dt));
@@ -5011,7 +5038,7 @@ impl Session {
             logs.push(l);
         }
         logs.extend(self.update_seasonal_objects(players, world, server, now, dt));
-        let tick = self.distribute_positions(players, server, ready_clients, now);
+        let tick = self.distribute_positions(players, server, ready_clients, now, los);
         for (owner, a) in std::mem::take(&mut self.pending_actions) {
             logs.extend(self.run_action(owner, a, players, world, server, now));
         }
@@ -5058,6 +5085,7 @@ impl Session {
         server: &mut MirrorServer,
         ready_clients: &[(ConnectionId, String)],
         now: f64,
+        preparation: Option<&mut dyn LineOfSightBatch>,
     ) -> bool {
         let dt = self.last_update.map_or(0.0, |t| now - t);
         self.last_update = Some(now);
@@ -5066,42 +5094,80 @@ impl Session {
             return false;
         }
         self.runtime.send_cooldown -= self.runtime.send_rate;
-        for &(receiver, _) in ready_clients {
-            self.runtime.position_entries.clear();
-            for &target in &self.order {
-                if target == HOST_CONNECTION || target == receiver {
-                    continue;
-                }
-                let (Some(state), Some(handle)) = (self.fpc.get(&target), players.get(target))
-                else {
-                    continue;
-                };
-                let prev = self
-                    .sent
-                    .insert((receiver, target), *state)
-                    .unwrap_or_default();
-                self.runtime
-                    .position_entries
-                    .push((handle.player_id, SyncData::delta(&prev, state)));
+        if ready_clients.is_empty() {
+            return true;
+        }
+        let targets = &mut self.runtime.position_targets;
+        targets.clear();
+        targets.extend(self.order.iter().copied().filter_map(|conn| {
+            if conn == HOST_CONNECTION {
+                return None;
             }
-            self.runtime.position_writer.clear();
-            write_positions(
-                &mut self.runtime.position_writer,
-                &self.runtime.position_entries,
-            );
-            self.runtime.position_packet.clear();
-            self.runtime
-                .position_packet
-                .write_u16(self.network.fpc_position_id)
-                .write_bytes(self.runtime.position_writer.as_bytes());
-            server.send_packed(
-                receiver,
-                self.runtime.position_packet.as_bytes(),
-                RELIABLE,
-                now,
-            );
+            Some((conn, players.get(conn)?.player_id, *self.fpc.get(&conn)?))
+        }));
+        if let Some(preparation) = preparation.filter(|executor| {
+            // A bounded staging area. Larger games use the same immediate owner path.
+            ready_clients.len() <= 128
+                && targets.len() <= 128
+                && executor.parallel_positions(ready_clients.len(), targets.len())
+        }) {
+            let packets = &mut self.runtime.position_batches;
+            packets.resize_with(ready_clients.len(), crate::fpc::PositionPacket::new);
+            for (ordinal, ((receiver, _), packet)) in
+                ready_clients.iter().zip(packets.iter_mut()).enumerate()
+            {
+                Self::prepare_position_packet(
+                    &mut self.sent,
+                    *receiver,
+                    targets,
+                    packet.reset(self.network.fpc_position_id, ordinal),
+                );
+            }
+            preparation.encode_positions(packets);
+            if packets
+                .iter()
+                .enumerate()
+                .any(|(ordinal, packet)| ordinal != packet.ordinal())
+            {
+                packets.sort_unstable_by_key(crate::fpc::PositionPacket::ordinal);
+            }
+            for ((receiver, _), packet) in ready_clients.iter().zip(packets) {
+                server.send_packed(*receiver, packet.bytes(), RELIABLE, now);
+            }
+        } else {
+            for &(receiver, _) in ready_clients {
+                let packet = &mut self.runtime.position_packet;
+                Self::prepare_position_packet(
+                    &mut self.sent,
+                    receiver,
+                    targets,
+                    packet.reset(self.network.fpc_position_id, 0),
+                );
+                server.send_packed(receiver, packet.bytes(), RELIABLE, now);
+            }
         }
         true
+    }
+
+    fn prepare_position_packet(
+        sent: &mut PositionHistory,
+        receiver: ConnectionId,
+        targets: &[(ConnectionId, i32, FpcState)],
+        entries: &mut Vec<(i32, SyncData)>,
+    ) {
+        let history = sent.entry(receiver).or_default();
+        for &(target, player_id, state) in targets {
+            if target != receiver {
+                let previous = history.insert(target, state).unwrap_or_default();
+                entries.push((player_id, SyncData::delta(&previous, &state)));
+            }
+        }
+    }
+
+    fn clear_sent_position(&mut self, conn: ConnectionId) {
+        for history in self.sent.values_mut() {
+            history.remove(&conn);
+        }
     }
 
     fn start_round(
@@ -5553,7 +5619,7 @@ impl Session {
         // The movement module of the new role, at the spawnpoint; what others were sent about the
         // old one is forgotten (ResetPlayer). SCP-079 has no first person body: its hub parks
         // at y 6000 (Scp079Role.SpawnObject) and the client renders through its camera.
-        self.sent.retain(|(_, t), _| *t != conn);
+        self.clear_sent_position(conn);
         if state.is_alive() && crate::roles::is_fpc(r) {
             let relative = self.waypoints.relative(state.position);
             let fpc = FpcState {
@@ -7569,6 +7635,31 @@ mod view_yaw_tests {
             &mut rand::thread_rng(),
         );
         Session::new(Default::default(), schema, roles, waypoints, None, 20)
+    }
+
+    #[test]
+    fn movement_history_omits_self_and_restarts_after_role_change() {
+        let mut session = test_session();
+        let mut entries = Vec::new();
+        let receiver = 10;
+        let target = 20;
+        let state = FpcState {
+            rot_h: 22,
+            ..Default::default()
+        };
+        let targets = [(receiver, 1, FpcState::default()), (target, 2, state)];
+        Session::prepare_position_packet(&mut session.sent, receiver, &targets, &mut entries);
+        assert_eq!(
+            entries,
+            [(2, SyncData::delta(&FpcState::default(), &state))]
+        );
+        entries.clear();
+        Session::prepare_position_packet(&mut session.sent, receiver, &targets, &mut entries);
+        assert_eq!(entries, [(2, SyncData::delta(&state, &state))]);
+        session.clear_sent_position(target);
+        entries.clear();
+        Session::prepare_position_packet(&mut session.sent, receiver, &targets, &mut entries);
+        assert_eq!(entries[0].1.rotation, Some((22, 0)));
     }
 
     #[test]

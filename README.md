@@ -1105,3 +1105,17 @@ independent. Mirror reuses serialized delta buffers under a retention budget, an
 worker scope waits for completion without polling on the owner thread.
 
 See the [Round 2.5 checkpoint](docs/round-2-5/CHECKPOINT.md) for verification status.
+
+Worker modes can also encode movement updates per recipient and classify captured
+locomotion poses. The owner prepares their inputs and applies the results in original
+order. The startup-only `[runtime]` settings `positions_min_entries` (default 4096)
+and `hitboxes_min_players` (default 64) set the offload thresholds. Zero disables the
+corresponding preparation. `packing_min_bytes` and `packing_max_bytes` default to
+393216 and 1572864. They limit worker packing to the specified byte range.
+
+For offline packing calibration, build `runtime_packing` in release and run
+`python -I tools/calibrate-runtime.py PATH_TO_RUNTIME_PACKING --physical-cores 6
+--output runtime-calibration.toml` on a quiet machine. The new file contains a
+validated `[runtime]` fragment and measured p95/p99 results. Apply it explicitly
+when deploying the server. The tool selects sequential mode if no measured range
+passes its parity and latency criteria.

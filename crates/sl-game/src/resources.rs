@@ -9,14 +9,14 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use mirror_proto::{NetworkWriter, message_id};
+use mirror_proto::message_id;
 use sl_net::ConnectionId;
 use sl_physics::PhysicsWorld;
 use sl_physics::dynamics::Motion;
 
 use crate::damage::Health;
 use crate::effects::{Effect, Effects};
-use crate::fpc::{FpcState, SyncData};
+use crate::fpc::{FpcState, PositionHistory, PositionPacket};
 use crate::roles::PlayerRole;
 use crate::round::Round;
 use crate::scp173::Scp173;
@@ -514,9 +514,9 @@ impl NetworkIds {
 /// Scratch buffers and timing owned by the runtime. They are reused between
 /// ticks, never shared with workers, and can be handed out as one borrow.
 pub struct RuntimeScratch {
-    pub(crate) position_entries: Vec<(i32, SyncData)>,
-    pub(crate) position_writer: NetworkWriter,
-    pub(crate) position_packet: NetworkWriter,
+    pub(crate) position_targets: Vec<(ConnectionId, i32, FpcState)>,
+    pub(crate) position_packet: PositionPacket,
+    pub(crate) position_batches: Vec<PositionPacket>,
     pub(crate) firearm_context_scratch: HashMap<ConnectionId, crate::firearms::OwnerContext>,
     pub(crate) effect_ticks_scratch: Vec<(ConnectionId, Effect, u32)>,
     pub(crate) physics_updates: Vec<(u32, Motion)>,
@@ -527,9 +527,9 @@ pub struct RuntimeScratch {
 impl Default for RuntimeScratch {
     fn default() -> Self {
         Self {
-            position_entries: Vec::new(),
-            position_writer: NetworkWriter::new(),
-            position_packet: NetworkWriter::new(),
+            position_targets: Vec::new(),
+            position_packet: PositionPacket::new(),
+            position_batches: Vec::new(),
             firearm_context_scratch: HashMap::new(),
             effect_ticks_scratch: Vec::new(),
             physics_updates: Vec::new(),
@@ -547,9 +547,8 @@ impl RuntimeScratch {
 
     /// Empties per-tick buffers while keeping their allocations.
     pub fn reset_for_tick(&mut self) {
-        self.position_entries.clear();
-        self.position_writer.clear();
-        self.position_packet.clear();
+        self.position_targets.clear();
+        self.position_packet.reset(0, 0);
         self.effect_ticks_scratch.clear();
         self.physics_updates.clear();
     }
@@ -730,7 +729,7 @@ pub struct NetworkResources<'a> {
     /// }
     /// ```
     pub ids: &'a NetworkIds,
-    pub sent: &'a mut HashMap<(ConnectionId, ConnectionId), FpcState>,
+    pub sent: &'a mut PositionHistory,
     pub reserve_last_sent: &'a mut HashMap<ConnectionId, (i32, u16)>,
 }
 
@@ -999,27 +998,19 @@ mod tests {
     #[test]
     fn runtime_scratch_keeps_capacity_but_drops_stale_entries() {
         let mut scratch = RuntimeScratch::default();
-        scratch.position_entries.reserve(8);
-        scratch.position_entries.push((
-            1,
-            SyncData {
-                movement_state: 0,
-                position: None,
-                rotation: None,
-                custom: false,
-            },
-        ));
+        scratch.position_targets.reserve(8);
+        scratch.position_targets.push((1, 2, FpcState::default()));
         scratch.effect_ticks_scratch.push((1, Effect::Bleeding, 1));
         scratch
             .physics_updates
             .push((1, Motion::at([0.0; 3], [0.0, 0.0, 0.0, 1.0])));
         scratch.send_cooldown = 0.25;
-        let capacity = scratch.position_entries.capacity();
+        let capacity = scratch.position_targets.capacity();
         scratch.reset_for_tick();
-        assert!(scratch.position_entries.is_empty());
+        assert!(scratch.position_targets.is_empty());
         assert!(scratch.effect_ticks_scratch.is_empty());
         assert!(scratch.physics_updates.is_empty());
-        assert!(scratch.position_entries.capacity() >= capacity);
+        assert!(scratch.position_targets.capacity() >= capacity);
         assert_eq!(scratch.send_cooldown, 0.25);
         scratch.set_send_rate(300);
         assert!((scratch.send_rate - 1.0 / 60.0).abs() < f64::EPSILON);

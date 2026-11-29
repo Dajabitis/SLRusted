@@ -10,8 +10,9 @@ use sl_dependencies::{
     AccessMode, AccessScope, DependencyGraph, ExecutionContext, OwnerScope, OwnerToken,
     ResourceAccess, ResourceDecl, ResourceId, SystemDecl, SystemId,
 };
+use sl_game::fpc::{PositionPacket, SyncData};
 use sl_game::resources::ResourceGroup;
-use sl_game::session::LineOfSightBatch;
+use sl_game::session::{HitboxMotionJob, LineOfSightBatch};
 use sl_multirate::{ClockDomain, Due, DueReason, Schedule, Timeline, Timestamp as TimelineTime};
 use sl_net::world::{EntityStateExecutor, PackedStateJob, SequentialEntityStateExecutor};
 use sl_physics::query_batch::{
@@ -32,7 +33,8 @@ const SCP: ResourceId = ResourceId::new(ResourceGroup::Scp.id());
 const EMIT: SystemId = SystemId::new(2);
 const APPLY_LOS: SystemId = SystemId::new(4);
 const PLUGIN_COMMAND: SystemId = SystemId::new(5);
-const MIN_PACKED_BYTES: usize = 64 * 1024;
+const EMIT_POSITIONS: SystemId = SystemId::new(7);
+const APPLY_HITBOXES: SystemId = SystemId::new(9);
 const QUEUE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
@@ -63,6 +65,24 @@ const LOS: Preparation = Preparation {
     group: GroupId::PHYSICS,
 };
 
+const POSITION_PACK: Preparation = Preparation {
+    system: SystemId::new(6),
+    clock: sl_multirate::SystemId::new(6),
+    subsystem: PACK.subsystem,
+    kind: TaskKind::new(3),
+    resource: NETWORK,
+    group: GroupId::REPLICATION,
+};
+
+const HITBOXES: Preparation = Preparation {
+    system: SystemId::new(8),
+    clock: sl_multirate::SystemId::new(8),
+    subsystem: LOS.subsystem,
+    kind: TaskKind::new(4),
+    resource: PLAYERS,
+    group: GroupId::PHYSICS,
+};
+
 pub(crate) struct TickRuntime {
     graph: DependencyGraph,
     timeline: Timeline,
@@ -76,10 +96,13 @@ pub(crate) struct TickRuntime {
     spent_ns: u64,
     next_task: u64,
     completions: Vec<Completion>,
+    requests: Vec<TaskRequest>,
+    settings: RuntimeSettings,
     last_decision: Option<Decision>,
     parallel_batches: u64,
     fallback_batches: u64,
     pack_wall: Duration,
+    last_pack_bytes: usize,
 }
 
 impl TickRuntime {
@@ -167,10 +190,38 @@ impl TickRuntime {
                     ],
                     vec![LOS.system],
                 ),
+                SystemDecl::new(
+                    HITBOXES.system,
+                    "classify captured locomotion poses",
+                    ExecutionContext::Worker,
+                    vec![ResourceAccess::read(PLAYERS)],
+                    vec![APPLY_LOS],
+                ),
+                SystemDecl::new(
+                    APPLY_HITBOXES,
+                    "apply locomotion classification",
+                    ExecutionContext::Owner,
+                    vec![ResourceAccess::write(PLAYERS)],
+                    vec![HITBOXES.system],
+                ),
+                SystemDecl::new(
+                    POSITION_PACK.system,
+                    "encode player movement deltas",
+                    ExecutionContext::Worker,
+                    vec![ResourceAccess::read(NETWORK)],
+                    vec![APPLY_HITBOXES],
+                ),
+                SystemDecl::new(
+                    EMIT_POSITIONS,
+                    "publish player movement deltas",
+                    ExecutionContext::Owner,
+                    vec![ResourceAccess::write(NETWORK)],
+                    vec![POSITION_PACK.system],
+                ),
             ],
         )?;
         let mut timeline = Timeline::new(TimelineTime::ZERO);
-        for system in [PACK, LOS] {
+        for system in [PACK, LOS, HITBOXES, POSITION_PACK] {
             timeline.register(
                 system.clock,
                 Schedule::EventDriven {
@@ -191,10 +242,13 @@ impl TickRuntime {
             spent_ns: 0,
             next_task: 0,
             completions: Vec::with_capacity(workers),
+            requests: Vec::with_capacity(workers),
+            settings,
             last_decision: None,
             parallel_batches: 0,
             fallback_batches: 0,
             pack_wall: Duration::ZERO,
+            last_pack_bytes: 0,
         }))
     }
 
@@ -230,6 +284,12 @@ impl TickRuntime {
                 scope.write(NETWORK)
             })
             .ok()?;
+        OwnerScope::begin(EMIT_POSITIONS, &self.graph, token)
+            .and_then(|mut scope| scope.write(NETWORK))
+            .ok()?;
+        OwnerScope::begin(APPLY_HITBOXES, &self.graph, token)
+            .and_then(|mut scope| scope.write(PLAYERS))
+            .ok()?;
         Some(QueryWorker(RefCell::new(self)))
     }
 
@@ -257,7 +317,7 @@ impl TickRuntime {
                 )
             });
         format!(
-            "worker runtime {mode}, {} total/{} active/{} parked, quota {}, queue {}/{},              {} jobs executed, {} rejected, {} parallel batches, {} fallback batches,              {} us packing wall time{decision}",
+            "worker runtime {mode}, {} total/{} active/{} parked, quota {}, queue {}/{}, {} jobs executed, {} rejected, {} parallel batches, {} fallback batches, {} us packing wall time, last packing payload {} bytes{decision}",
             workers.workers_total,
             workers.workers_active,
             workers.workers_parked,
@@ -269,6 +329,7 @@ impl TickRuntime {
             self.parallel_batches,
             self.fallback_batches,
             self.pack_wall.as_micros(),
+            self.last_pack_bytes,
         )
     }
 
@@ -286,7 +347,16 @@ impl TickRuntime {
         let wall = TimelineTime::from_duration(elapsed);
         let handle = self.pool.handle();
         let stats = handle.stats();
-        let size = items.len().div_ceil(stats.workers_total.max(1));
+        if stats.workers_total < 2 || items.len() < 2 {
+            work(items, 0);
+            return true;
+        }
+        let expected_quota = self
+            .last_decision
+            .as_ref()
+            .map_or(stats.workers_total, |decision| decision.worker_quota)
+            .clamp(2, stats.workers_total);
+        let size = items.len().div_ceil(expected_quota);
         let count = items.len().div_ceil(size);
         let first = self.next_task + 1;
         self.next_task += count as u64;
@@ -319,25 +389,25 @@ impl TickRuntime {
             self.spent_ns = 0;
         }
         let now = Timestamp::from_micros(sl_scheduler::types::micros(elapsed));
-        let queue: Vec<_> = (0..count)
-            .map(|index| {
-                let mut task = TaskRequest::new(
-                    TaskId(first + index as u64),
-                    preparation.subsystem,
-                    preparation.kind,
-                    Priority::High,
-                    false,
-                    None,
-                    now,
-                );
-                task.epoch = self.graph.id();
-                task
-            })
-            .collect();
+        let queue = &mut self.requests;
+        queue.clear();
+        queue.extend((0..count).map(|index| {
+            let mut task = TaskRequest::new(
+                TaskId(first + index as u64),
+                preparation.subsystem,
+                preparation.kind,
+                Priority::High,
+                false,
+                None,
+                now,
+            );
+            task.epoch = self.graph.id();
+            task
+        }));
         let decision = self.scheduler.schedule_with_spent_budget(
             SchedulerInput {
                 now,
-                queue: &queue,
+                queue,
                 completions: &self.completions,
                 committed: &[],
                 workers: WorkerSnapshot::new(stats.workers_total, stats.workers_active),
@@ -350,36 +420,47 @@ impl TickRuntime {
         self.completions.clear();
 
         let allowed = decision.worker_quota.min(stats.workers_total);
-        let dispatch = handle.set_active_workers(allowed).is_ok() && allowed > 0;
-        let mut samples = vec![None; count];
+        let dispatch = handle.set_active_workers(allowed).is_ok()
+            && allowed > 1
+            && decision.admissions.len() > 1;
+        let mut admitted = [false; sl_worker_pool::MAX_WORKERS];
+        for admission in &decision.admissions {
+            admitted[(admission.request.id.0 - first) as usize] = true;
+        }
+        let mut samples = [None; sl_worker_pool::MAX_WORKERS];
         let graph = &self.graph;
         let work = &work;
-        let scoped = handle.scope(|scope| {
-            for (index, (chunk, sample)) in items.chunks_mut(size).zip(&mut samples).enumerate() {
-                if !dispatch || !decision.admitted(queue[index].id) {
-                    continue;
-                }
-                let spec = TaskSpec {
-                    group: preparation.group,
-                    estimated_bytes: bytes(chunk),
-                    reads: vec![sl_worker_pool::ResourceId(u64::from(
-                        preparation.resource.get(),
-                    ))],
-                    ..TaskSpec::default()
-                };
-                let _ = scope.spawn_with(spec, move || {
-                    if AccessScope::begin(preparation.system, graph)
-                        .and_then(|mut access| access.read(preparation.resource))
-                        .is_ok()
+        let scoped_ok = !dispatch
+            || handle
+                .scope(|scope| {
+                    for (index, (chunk, sample)) in
+                        items.chunks_mut(size).zip(&mut samples).enumerate()
                     {
-                        let start = Instant::now();
-                        work(chunk, index * size);
-                        *sample = Some((start.elapsed(), start - started));
+                        if !admitted[index] {
+                            continue;
+                        }
+                        let spec = TaskSpec {
+                            group: preparation.group,
+                            estimated_bytes: bytes(chunk),
+                            reads: vec![sl_worker_pool::ResourceId(u64::from(
+                                preparation.resource.get(),
+                            ))],
+                            ..TaskSpec::default()
+                        };
+                        let _ = scope.spawn_with(spec, move || {
+                            if AccessScope::begin(preparation.system, graph)
+                                .and_then(|mut access| access.read(preparation.resource))
+                                .is_ok()
+                            {
+                                let start = Instant::now();
+                                work(chunk, index * size);
+                                *sample = Some((start.elapsed(), start - started));
+                            }
+                        });
                     }
-                });
-            }
-        });
-        if scoped.is_err() || samples.iter().any(Option::is_none) {
+                })
+                .is_ok();
+        if !scoped_ok || samples[..count].iter().any(Option::is_none) {
             self.fallback_batches += 1;
         }
         if samples.iter().any(Option::is_some) {
@@ -397,7 +478,7 @@ impl TickRuntime {
                 (start.elapsed(), start - started)
             };
             let id = queue[index].id;
-            if decision.admitted(id) {
+            if admitted[index] {
                 self.completions.push(Completion {
                     id,
                     subsystem: preparation.subsystem,
@@ -411,7 +492,7 @@ impl TickRuntime {
         self.timeline
             .record_execution(preparation.clock, started.elapsed());
         self.last_decision = Some(decision);
-        scoped.is_ok()
+        scoped_ok
     }
 }
 
@@ -421,7 +502,12 @@ fn payload_bytes(job: &PackedStateJob<'_>) -> usize {
 
 impl EntityStateExecutor for TickRuntime {
     fn build_packed(&mut self, jobs: &mut [PackedStateJob<'_>]) -> usize {
-        if jobs.len() < 2 || jobs.iter().map(payload_bytes).sum::<usize>() < MIN_PACKED_BYTES {
+        let bytes: usize = jobs.iter().map(payload_bytes).sum();
+        self.last_pack_bytes = bytes;
+        if jobs.len() < 2
+            || bytes < self.settings.packing_min_bytes
+            || bytes > self.settings.packing_max_bytes
+        {
             return SequentialEntityStateExecutor.build_packed(jobs);
         }
         let started = Instant::now();
@@ -455,6 +541,36 @@ impl LineOfSightBatch for QueryWorker<'_> {
         queries: &[IndexedQuery],
     ) -> Result<Batch<Vec<IndexedResult>>, QueryBatchError> {
         QueryBatch::new(view, self).run_indexed(queries)
+    }
+
+    fn parallel_positions(&self, recipients: usize, targets: usize) -> bool {
+        let minimum = self.0.borrow().settings.positions_min_entries;
+        recipients >= 2 && minimum != 0 && recipients.saturating_mul(targets) >= minimum
+    }
+
+    fn encode_positions(&mut self, packets: &mut [PositionPacket]) {
+        self.0.get_mut().run_batch(
+            POSITION_PACK,
+            packets,
+            |chunk| {
+                chunk.iter().map(PositionPacket::entry_count).sum::<usize>()
+                    * size_of::<(i32, SyncData)>()
+            },
+            |chunk, _| chunk.iter_mut().for_each(PositionPacket::encode),
+        );
+    }
+
+    fn parallel_hitboxes(&self, players: usize) -> bool {
+        let minimum = self.0.borrow().settings.hitboxes_min_players;
+        minimum != 0 && players >= minimum
+    }
+
+    fn classify_hitboxes(&mut self, jobs: &mut [HitboxMotionJob<'_>]) {
+        self.0
+            .get_mut()
+            .run_batch(HITBOXES, jobs, std::mem::size_of_val, |chunk, _| {
+                chunk.iter_mut().for_each(HitboxMotionJob::classify)
+            });
     }
 }
 
@@ -509,6 +625,8 @@ mod tests {
             RuntimeSettings {
                 mode: RuntimeMode::Fixed,
                 workers: 2,
+                packing_min_bytes: 64 * 1024,
+                ..RuntimeSettings::default()
             },
             60,
             Vec::new,
