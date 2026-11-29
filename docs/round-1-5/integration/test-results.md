@@ -12,6 +12,7 @@ following commands were run on the resulting code unless otherwise stated.
 | `cargo test -p sl-profiling --all-targets --features profiling` | 34 passed, 0 ignored; other targets ran 0 tests |
 | `cargo test -p sl-physics --features rapier-parallel` | 45 passed, 0 ignored; doc tests: 0 |
 | `cargo check --workspace --all-targets --features slrusted/profiling,sl-physics/rapier-parallel` | Passed; compile check only |
+| `cargo build --release -p slrusted` | Passed; SHA-256 of `slrusted.exe`: `b7a38e6fb83a4e579057db541f2e59eb1fbb9195d494bdf6010d079642449eeb` |
 | `cargo test -p slforge-inprocess -- --test-threads=1`, with freshly built CLR fixture | 5 passed, 0 ignored; lifecycle log includes added/joined/leaving and three enable/disable pairs |
 | `cargo test --workspace` | First run: 1,475 passed, 1 ignored (`live_central_server_token_key`), 0 failed across 180 suites. It started before the two fixes and cannot establish final-HEAD validation. A repeat is in progress. |
 
@@ -21,6 +22,6 @@ was recorded. Tests can conditionally return when locally extracted data or CLR 
 missing; ordinary test totals do not expose every such return. Only `data/schema` and
 `data/world` were copied locally for the workspace run, and neither is tracked by Git.
 
-Not yet completed at final HEAD: full workspace tests, combined feature tests, release
-build, server lifecycle/reconnect/shutdown smoke, client QA, and isolated
+Not yet completed at final HEAD: full workspace tests, combined feature tests,
+server lifecycle/reconnect/shutdown smoke, client QA, and isolated
 baseline-versus-integration benchmarks. See `source-review.md` for acceptance blockers.
