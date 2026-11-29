@@ -678,6 +678,8 @@ pub(crate) struct Effects {
     /// `Prismatic._lastSaveTime`: the last death save, used for the 0.25 s damage immunity and
     /// the 2 s tesla immunity. Kept after the effect is disabled, as in the C# component.
     prismatic_saves: HashMap<ConnectionId, f64>,
+    /// Reused scratch for `advance`, so a tick with no expired white candy does not allocate.
+    expired_white_scratch: Vec<ConnectionId>,
 }
 
 impl Effects {
@@ -1155,8 +1157,16 @@ impl Effects {
 
     /// `TickingEffectBase.OnEffectUpdate`: at most one tick per frame per effect, even when the
     /// simulation clock skipped several intervals. Disabled effects never tick.
+    #[cfg(test)]
     pub(crate) fn take_ticks(&mut self, now: f64) -> Vec<(ConnectionId, Effect, u32)> {
         let mut due = Vec::new();
+        self.take_ticks_into(now, &mut due);
+        due
+    }
+
+    /// Like [`Self::take_ticks`], but writes into a caller-provided buffer so hot paths can
+    /// reuse its allocation.
+    pub(crate) fn take_ticks_into(&mut self, now: f64, due: &mut Vec<(ConnectionId, Effect, u32)>) {
         for (&(conn, effect), t) in &mut self.ticks {
             // Read the two maps directly: `active` would immutably borrow all of `self` while
             // `ticks` is already mutably borrowed.
@@ -1172,7 +1182,6 @@ impl Effects {
             }
         }
         due.sort_by_key(|(conn, _, count)| (*conn, *count));
-        due
     }
 
     /// `StatusEffectBase.IsEnabled` together with a still-running `TimeLeft`. A timed effect whose
@@ -1229,12 +1238,14 @@ impl Effects {
     pub(crate) fn advance(&mut self, now: f64, players: &Players, world: &mut World) {
         self.clock = now;
         // `WhiteCandy.Disabled` runs on expiry too, not only on an explicit `DisableEffect`.
-        let expired_white: Vec<ConnectionId> = self
-            .expires
-            .iter()
-            .filter(|&(&(_, effect), expires)| effect == Effect::WhiteCandy && *expires <= now)
-            .map(|(&(conn, _), _)| conn)
-            .collect();
+        let mut expired_white = std::mem::take(&mut self.expired_white_scratch);
+        expired_white.clear();
+        expired_white.extend(
+            self.expires
+                .iter()
+                .filter(|&(&(_, effect), expires)| effect == Effect::WhiteCandy && *expires <= now)
+                .map(|(&(conn, _), _)| conn),
+        );
         self.expires.retain(|&(conn, effect), expires| {
             if *expires > now {
                 return true;
@@ -1250,9 +1261,10 @@ impl Effects {
             Self::sync(conn, effect, 0, players, world);
             false
         });
-        for conn in expired_white {
+        for &conn in &expired_white {
             self.set_state(conn, Effect::TemporaryBypass, 2, 3.0, now, players, world);
         }
+        self.expired_white_scratch = expired_white;
     }
 
     pub(crate) fn use_medicine(

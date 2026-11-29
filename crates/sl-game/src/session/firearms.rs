@@ -53,6 +53,20 @@ impl Session {
         }
     }
 
+    /// Rebuilds the per-tick firearm owner context cache from the current connection order. The
+    /// scratch `HashMap` is cleared and refilled so disconnected players never leave stale entries,
+    /// while its allocation is reused across ticks.
+    pub(crate) fn rebuild_firearm_context_scratch(&mut self, now: f64) {
+        let mut firearm_contexts = std::mem::take(&mut self.firearm_context_scratch);
+        firearm_contexts.clear();
+        for &conn in &self.order {
+            if conn != HOST_CONNECTION {
+                firearm_contexts.insert(conn, self.firearm_owner_context(conn, now));
+            }
+        }
+        self.firearm_context_scratch = firearm_contexts;
+    }
+
     /// A new player gets every firearm's, Micro-HID's, Jailbird's and SCP-1509's state.
     pub(crate) fn send_firearm_sync(
         &self,

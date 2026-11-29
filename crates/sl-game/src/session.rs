@@ -428,6 +428,12 @@ pub struct Session {
     position_entries: Vec<(i32, SyncData)>,
     position_writer: NetworkWriter,
     position_packet: NetworkWriter,
+    /// Reused scratch for the per-tick firearm owner contexts, so the gameplay tick does not
+    /// allocate a fresh `HashMap` for every player each frame.
+    firearm_context_scratch: HashMap<ConnectionId, crate::firearms::OwnerContext>,
+    /// Reused scratch for due status-effect ticks, so the gameplay tick does not allocate a fresh
+    /// Vec every frame.
+    effect_ticks_scratch: Vec<(ConnectionId, Status, u32)>,
     /// Seconds per position message (`1 / clamp(server_tickrate, 10, 60)`).
     send_rate: f64,
     send_cooldown: f64,
@@ -740,6 +746,8 @@ impl Session {
             position_entries: Vec::new(),
             position_writer: NetworkWriter::new(),
             position_packet: NetworkWriter::new(),
+            firearm_context_scratch: HashMap::new(),
+            effect_ticks_scratch: Vec::new(),
             send_rate: 1.0 / 60.0,
             send_cooldown: 0.0,
             last_update: None,
@@ -4538,7 +4546,11 @@ impl Session {
         now: f64,
         simulation_now: f64,
     ) {
-        for (conn, effect, ticks) in self.effects.take_ticks(simulation_now) {
+        let mut effect_ticks = std::mem::take(&mut self.effect_ticks_scratch);
+        effect_ticks.clear();
+        self.effects
+            .take_ticks_into(simulation_now, &mut effect_ticks);
+        for &(conn, effect, ticks) in &effect_ticks {
             match effect {
                 Status::Decontaminating => {
                     // Decontaminating.OnTick: a tenth of the max health, 5 more every tick.
@@ -4663,6 +4675,7 @@ impl Session {
                 _ => {}
             }
         }
+        self.effect_ticks_scratch = effect_ticks;
     }
 
     /// The frame update: role packs for players who just started, and the lobby.
@@ -4797,17 +4810,12 @@ impl Session {
         self.update_cold(players, world, server, doors, now, simulation_dt as f32);
         self.update_dummy_keys(players, now);
         self.update_dummy_role_keys(players, world, server, now);
-        let firearm_contexts: HashMap<ConnectionId, crate::firearms::OwnerContext> = self
-            .order
-            .iter()
-            .copied()
-            .filter(|&c| c != HOST_CONNECTION)
-            .map(|c| (c, self.firearm_owner_context(c, now)))
-            .collect();
+        self.rebuild_firearm_context_scratch(now);
+        let contexts = &self.firearm_context_scratch;
         if let Some(inv) = &mut self.inventories {
             inv.expire_single_use_keycards(simulation_dt as f32, players, world, server, now);
             inv.update_with_contexts(now, self.voice.radio_speakers(now), |c| {
-                firearm_contexts.get(&c).copied().unwrap_or_default()
+                contexts.get(&c).copied().unwrap_or_default()
             });
         }
         self.update_cola(players, world, server, now, simulation_now);
@@ -7347,5 +7355,97 @@ mod view_yaw_tests {
 
         // The helper used by the assertion is the same one the production path uses.
         assert!((yaw_of(yaw_rotation(yaw)) - 90.0).abs() < 0.01);
+    }
+
+    fn test_session() -> Session {
+        let waypoints = Waypoints::from_net_ids(Vec::new());
+        let schema = Arc::new(
+            serde_json::from_value(serde_json::json!({
+                "messages": [], "behaviours": [], "writers": {}, "generated_writers": {}
+            }))
+            .unwrap(),
+        );
+        let roles = crate::spawnpoints::RoleSpawnpoints::new(
+            &[],
+            &Default::default(),
+            &mut rand::thread_rng(),
+        );
+        Session::new(Default::default(), schema, roles, waypoints, None, 20)
+    }
+
+    #[test]
+    fn firearm_context_scratch_rebuild_drops_disconnected_players() {
+        let mut session = test_session();
+        let a: sl_net::ConnectionId = 1;
+        let b: sl_net::ConnectionId = 2;
+        session.order.extend([a, b]);
+        session.roles.insert(
+            a,
+            PlayerRole {
+                role: role::CLASS_D,
+                ..Default::default()
+            },
+        );
+        session.roles.insert(
+            b,
+            PlayerRole {
+                role: role::SCIENTIST,
+                ..Default::default()
+            },
+        );
+
+        session.rebuild_firearm_context_scratch(1.0);
+        assert_eq!(session.firearm_context_scratch.len(), 2);
+        assert_eq!(
+            session.firearm_context_scratch.get(&a).unwrap().role,
+            role::CLASS_D
+        );
+        assert_eq!(
+            session.firearm_context_scratch.get(&b).unwrap().role,
+            role::SCIENTIST
+        );
+
+        session.order.retain(|&c| c != a);
+        session.roles.remove(&a);
+        session.rebuild_firearm_context_scratch(2.0);
+        assert_eq!(session.firearm_context_scratch.len(), 1);
+        assert!(!session.firearm_context_scratch.contains_key(&a));
+        assert_eq!(
+            session.firearm_context_scratch.get(&b).unwrap().role,
+            role::SCIENTIST
+        );
+    }
+
+    #[test]
+    fn firearm_context_scratch_rebuild_refreshes_reused_connection_id() {
+        let mut session = test_session();
+        let conn: sl_net::ConnectionId = 7;
+        session.order.push(conn);
+        session.roles.insert(
+            conn,
+            PlayerRole {
+                role: role::CLASS_D,
+                ..Default::default()
+            },
+        );
+        session.rebuild_firearm_context_scratch(1.0);
+        assert_eq!(
+            session.firearm_context_scratch.get(&conn).unwrap().role,
+            role::CLASS_D
+        );
+
+        // Simulate connection id reuse with a different role before the next tick rebuild.
+        session.roles.insert(
+            conn,
+            PlayerRole {
+                role: role::FACILITY_GUARD,
+                ..Default::default()
+            },
+        );
+        session.rebuild_firearm_context_scratch(2.0);
+        assert_eq!(
+            session.firearm_context_scratch.get(&conn).unwrap().role,
+            role::FACILITY_GUARD
+        );
     }
 }
