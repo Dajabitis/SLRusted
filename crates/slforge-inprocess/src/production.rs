@@ -10,7 +10,7 @@ use sl_plugin_api::{
     PlayerAdded, PlayerJoined, PlayerLeaving, RegistrationExhausted,
 };
 
-use crate::{Version, managed_loader};
+use crate::{MANAGED_ABI_VERSION, Version, managed_loader};
 
 #[repr(C)]
 struct NativeDamage {
@@ -45,6 +45,7 @@ type ManagedSetGameApi = unsafe extern "system" fn(*const GameApi) -> i32;
 
 pub type ServiceCallFn = unsafe extern "C" fn(
     *mut (),
+    u64,
     *const u8,
     i32,
     u32,
@@ -57,7 +58,7 @@ pub type ServiceCallFn = unsafe extern "C" fn(
     *mut i32,
 ) -> i32;
 
-pub type ServiceDrainFn = unsafe extern "C" fn(*mut (), *mut u8, i32, *mut i32) -> i32;
+pub type ServiceDrainFn = unsafe extern "C" fn(*mut (), u64, *mut u8, i32, *mut i32) -> i32;
 
 #[repr(C)]
 pub struct ManagedServiceCallArgs {
@@ -125,6 +126,7 @@ pub struct Host {
     owner: ThreadId,
     active: AtomicBool,
     depth: std::sync::atomic::AtomicU8,
+    subscription_lifetime: Arc<()>,
     command: ManagedFunction<ManagedCommand>,
     player: ManagedFunction<ManagedPlayer>,
     connection: ManagedFunction<ManagedConnection>,
@@ -155,7 +157,7 @@ impl Host {
             .get_function_with_unmanaged_callers_only::<Version>(name, pdcstr!("AbiVersion"))
             .map_err(|e| e.to_string())?;
         // SAFETY: guaranteed by the caller's assembly contract.
-        if unsafe { version() } != 1 {
+        if unsafe { version() } != MANAGED_ABI_VERSION {
             return Err("unsupported managed ABI version".into());
         }
         let start = loader
@@ -207,19 +209,26 @@ impl Host {
             let status =
                 unsafe { (set_dispatch)(call as *const (), drain as *const (), ctx as *const ()) };
             if status != 0 {
-                return Err(format!("managed service dispatch setup failed: {status}"));
+                let stop_status = unsafe { stop() };
+                return Err(format!(
+                    "managed service dispatch setup failed: {status}; cleanup: {stop_status}"
+                ));
             }
         }
         if let Some(api) = game_api {
             let status = unsafe { (set_game_api)(&api as *const GameApi) };
             if status != 0 {
-                return Err(format!("managed game API setup failed: {status}"));
+                let stop_status = unsafe { stop() };
+                return Err(format!(
+                    "managed game API setup failed: {status}; cleanup: {stop_status}"
+                ));
             }
         }
         Ok(Arc::new(Self {
             owner: std::thread::current().id(),
             active: AtomicBool::new(true),
             depth: std::sync::atomic::AtomicU8::new(0),
+            subscription_lifetime: Arc::new(()),
             command,
             player,
             connection,
@@ -339,7 +348,7 @@ impl Host {
 
     /// Game-state FFI is only available while a managed callback is on this thread's stack.
     pub fn game_state_allowed(&self) -> bool {
-        self.active.load(Ordering::Acquire) && self.depth.load(Ordering::Acquire) > 0
+        self.active.load(Ordering::Acquire) && self.depth.load(Ordering::Acquire) == 1
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -408,12 +417,17 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
     let group = bus.new_group()?;
     macro_rules! subscribe {
         ($ty:ty, $body:expr) => {{
-            let host = Arc::clone(host);
-            if let Err(error) = bus.subscribe_with_priority::<$ty>(Some(group), 0, move |event| {
-                if let Err(error) = $body(&host, event) {
-                    eprintln!("SLForge: {error}");
-                }
-            }) {
+            let host_ref = Arc::downgrade(host);
+            let lifetime = Arc::downgrade(&host.subscription_lifetime);
+            if let Err(error) =
+                bus.subscribe_scoped::<$ty>(Some(group), 0, lifetime, move |event| {
+                    if let Some(host) = host_ref.upgrade()
+                        && let Err(error) = $body(&host, event)
+                    {
+                        eprintln!("SLForge: {error}");
+                    }
+                })
+            {
                 bus.unsubscribe_group(group);
                 return Err(error);
             }
@@ -450,6 +464,29 @@ pub fn attach(bus: &mut EventBus, host: &Arc<Host>) -> Result<(), RegistrationEx
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_managed_abi_is_rejected_before_dispatch_setup() {
+        let (Some(dir), Some(nethost)) = (
+            std::env::var_os("SLFORGE_LEGACY_DIR"),
+            std::env::var_os("SLFORGE_NETHOST"),
+        ) else {
+            eprintln!("skipped: configure the legacy managed fixture");
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        let result = unsafe {
+            Host::start(
+                Path::new(&nethost),
+                &dir.join("SLForge.InProcess.dll"),
+                &dir.join("SLForge.InProcess.runtimeconfig.json"),
+                None,
+                None,
+            )
+        };
+        assert!(
+            matches!(result, Err(message) if message.contains("unsupported managed ABI version"))
+        );
+    }
     #[test]
     fn callback_guard_restores_depth() {
         let depth = std::sync::atomic::AtomicU8::new(1);
@@ -531,11 +568,28 @@ mod tests {
         host.command(1, plugin.to_str().unwrap()).unwrap();
         host.shutdown().unwrap();
         assert!(host.command(2, "fixture").is_err());
+        let weak_host = Arc::downgrade(&host);
+        drop(host);
+        assert!(weak_host.upgrade().is_none());
+        assert_eq!(bus.dispatch(&mut ConnectionOpened { connection_id: 8 }), 0);
+        // The CLR is process-wide, but its managed host can be stopped and started again.
+        let restarted = unsafe {
+            Host::start(
+                Path::new(&nethost),
+                &dir.join("SLForge.InProcess.dll"),
+                &dir.join("SLForge.InProcess.runtimeconfig.json"),
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        restarted.command(1, plugin.to_str().unwrap()).unwrap();
+        restarted.shutdown().unwrap();
         let log = std::fs::read_to_string(log).unwrap();
         for text in ["added:7", "joined:7", "leaving:7"] {
             assert!(log.contains(text));
         }
-        assert_eq!(log.matches("enabled").count(), 3);
-        assert_eq!(log.matches("disabled").count(), 3);
+        assert_eq!(log.matches("enabled").count(), 4);
+        assert_eq!(log.matches("disabled").count(), 4);
     }
 }

@@ -52,6 +52,7 @@ type Benchmark = unsafe extern "C" fn(i32, i32, Add, *mut BenchmarkResult) -> i3
 type ManagedBenchmark = unsafe extern "system" fn(i32, i32, Add, *mut BenchmarkResult) -> i32;
 type Damage = unsafe extern "C" fn(*mut DamageProbe, Add) -> i32;
 type ManagedDamage = unsafe extern "system" fn(*mut DamageProbe, Add) -> i32;
+const MANAGED_ABI_VERSION: i32 = 2;
 
 /// A pre-resolved managed entry point. The hosting libraries live until process exit.
 pub struct Runtime {
@@ -140,7 +141,7 @@ impl Runtime {
             .map_err(|e| e.to_string())?;
         // SAFETY: the fixture exposes this no-argument version function with the declared ABI.
         let abi_version = unsafe { version() };
-        if abi_version != 1 {
+        if abi_version != MANAGED_ABI_VERSION {
             return Err(format!("unsupported prototype ABI version: {abi_version}"));
         }
         let probe = loader

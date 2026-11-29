@@ -1,7 +1,8 @@
 //! In-process managed plugin lifecycle; game state remains owned by Rust.
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 
@@ -49,76 +50,149 @@ fn release_runtime() {
     *owner = None;
 }
 
+#[derive(Clone, Copy)]
+enum NativeCallKind {
+    Game,
+    Service,
+}
+
+thread_local! {
+    static GAME_CALL_ACTIVE: Cell<bool> = const { Cell::new(false) };
+    static SERVICE_CALL_ACTIVE: Cell<bool> = const { Cell::new(false) };
+}
+
+struct NativeCallGuard(NativeCallKind);
+
+impl Drop for NativeCallGuard {
+    fn drop(&mut self) {
+        let flag = match self.0 {
+            NativeCallKind::Game => &GAME_CALL_ACTIVE,
+            NativeCallKind::Service => &SERVICE_CALL_ACTIVE,
+        };
+        let _ = flag.try_with(|active| active.set(false));
+    }
+}
+
+/// Check thread ownership and reject reentry before creating any context reference.
+fn enter_native_call(kind: NativeCallKind) -> Option<NativeCallGuard> {
+    if *lock(&RUNTIME_OWNER) != Some(std::thread::current().id()) {
+        return None;
+    }
+    let flag = match kind {
+        NativeCallKind::Game => &GAME_CALL_ACTIVE,
+        NativeCallKind::Service => &SERVICE_CALL_ACTIVE,
+    };
+    flag.try_with(|active| {
+        if active.replace(true) {
+            None
+        } else {
+            Some(NativeCallGuard(kind))
+        }
+    })
+    .ok()
+    .flatten()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TokenKind {
     Service,
     Game,
 }
 
-/// Small opaque ABI token. It holds no game graph: only a pointer and a generation.
-struct ContextToken {
-    kind: TokenKind,
-    ptr: usize,
-    generation: u64,
-}
-
 struct TokenRecord {
-    ptr: usize,
-    context_ptr: usize,
-    generation: u64,
+    id: usize,
+    context_ptr: *mut (),
     kind: TokenKind,
-    valid: bool,
 }
 
-static TOKENS: Mutex<Vec<TokenRecord>> = Mutex::new(Vec::new());
-static TOKEN_GENERATION: AtomicU64 = AtomicU64::new(1);
+thread_local! {
+    // Context pointers never leave the owner thread. Wrong-thread calls are rejected before lookup.
+    static TOKENS: RefCell<Vec<TokenRecord>> = const { RefCell::new(Vec::new()) };
+}
+static NEXT_TOKEN_ID: AtomicUsize = AtomicUsize::new(1);
 const MAX_TOKENS: usize = 16;
 
-fn issue_token(kind: TokenKind, ptr: usize) -> Result<*mut (), String> {
-    let mut tokens = lock(&TOKENS);
-    if tokens.len() >= MAX_TOKENS {
-        return Err("SLForge token table exhausted".into());
-    }
-    let generation = TOKEN_GENERATION.fetch_add(1, Ordering::AcqRel);
-    let token = Box::into_raw(Box::new(ContextToken {
-        kind,
-        ptr,
-        generation,
-    }));
-    tokens.push(TokenRecord {
-        ptr: token as usize,
-        context_ptr: ptr,
-        generation,
-        kind,
-        valid: true,
-    });
-    Ok(token.cast::<()>())
+fn issue_token(kind: TokenKind, ptr: *mut ()) -> Result<*mut (), String> {
+    TOKENS.with(|tokens| {
+        let mut tokens = tokens.borrow_mut();
+        if tokens.len() >= MAX_TOKENS {
+            return Err("SLForge token table exhausted".into());
+        }
+        let id = NEXT_TOKEN_ID
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |id| id.checked_add(1))
+            .map_err(|_| "SLForge token IDs exhausted".to_string())?;
+        tokens.push(TokenRecord {
+            id,
+            context_ptr: ptr,
+            kind,
+        });
+        // A token is an opaque integer carried in the ABI pointer slot; it is never dereferenced.
+        Ok(std::ptr::without_provenance_mut(id))
+    })
 }
 
 /// Resolve a token without dereferencing it first. Stale pointers are rejected by address.
-fn resolve_token(token: *mut (), kind: TokenKind) -> Option<usize> {
+fn resolve_token(token: *mut (), kind: TokenKind) -> Option<*mut ()> {
     if token.is_null() {
         return None;
     }
-    let address = token as usize;
-    let tokens = lock(&TOKENS);
-    let record = tokens
-        .iter()
-        .find(|entry| entry.ptr == address && entry.valid && entry.kind == kind)?;
-    // SAFETY: `issue_token` allocated this address and a valid record keeps it alive.
-    let value = unsafe { &*(token as *const ContextToken) };
-    (value.kind == kind && value.generation == record.generation && value.ptr == record.context_ptr)
-        .then_some(value.ptr)
+    let address = token.addr();
+    TOKENS.with(|tokens| {
+        tokens
+            .borrow()
+            .iter()
+            .find(|entry| entry.id == address && entry.kind == kind)
+            .map(|record| record.context_ptr)
+    })
 }
 
 fn invalidate_tokens() {
-    let mut tokens = lock(&TOKENS);
-    for record in tokens.iter_mut() {
-        record.valid = false;
-        // SAFETY: every record was allocated by `issue_token` and stays allocated so that a
-        // stale managed pointer can be rejected by address instead of being dereferenced.
-        let value = unsafe { &mut *(record.ptr as *mut ContextToken) };
-        value.ptr = 0;
+    TOKENS.with(|tokens| tokens.borrow_mut().clear());
+}
+
+// Never reuse an externally visible handle generation, including across runtime restarts.
+static NEXT_HANDLE_GENERATION: AtomicU32 = AtomicU32::new(1);
+
+#[derive(Default)]
+struct HandleTable {
+    epoch: Option<u64>,
+    players: HashMap<u32, (u32, u32)>, // connection -> (network ID, generation)
+    objects: HashMap<u32, u32>,
+}
+
+impl HandleTable {
+    fn observe_epoch(&mut self, epoch: u64) {
+        if self.epoch != Some(epoch) {
+            self.players.clear();
+            self.objects.clear();
+            self.epoch = Some(epoch);
+        }
+    }
+
+    fn next_generation() -> Option<u32> {
+        NEXT_HANDLE_GENERATION
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |id| id.checked_add(1))
+            .ok()
+    }
+
+    fn player(&mut self, conn: u32, net_id: u32) -> Option<u32> {
+        if let Some(&(existing_id, generation)) = self.players.get(&conn)
+            && existing_id == net_id
+        {
+            return Some(generation);
+        }
+        let generation = Self::next_generation()?;
+        self.players.insert(conn, (net_id, generation));
+        Some(generation)
+    }
+
+    fn object(&mut self, net_id: u32) -> Option<u32> {
+        if let Some(&generation) = self.objects.get(&net_id) {
+            return Some(generation);
+        }
+        let generation = Self::next_generation()?;
+        self.objects.insert(net_id, generation);
+        Some(generation)
     }
 }
 
@@ -130,7 +204,7 @@ pub struct GameApiContext {
     server: *mut MirrorServer,
     players: *const Players,
     now: f64,
-    player_generations: HashMap<u32, u32>,
+    handles: HandleTable,
 }
 
 impl GameApiContext {
@@ -143,7 +217,7 @@ impl GameApiContext {
             server: std::ptr::null_mut(),
             players: std::ptr::null(),
             now: 0.0,
-            player_generations: HashMap::new(),
+            handles: HandleTable::default(),
         }
     }
 
@@ -173,13 +247,6 @@ impl GameApiContext {
         self.now = 0.0;
     }
 
-    /// Combines the world identity epoch with a per-connection disconnect counter.
-    fn player_generation(&mut self, conn: i32) -> u32 {
-        let epoch = unsafe { self.world_epoch() };
-        let bump = *self.player_generations.entry(conn as u32).or_insert(1);
-        (epoch as u32).wrapping_add(bump)
-    }
-
     /// # Safety
     /// The owner thread must have published a live `World` via `set`.
     unsafe fn world_epoch(&self) -> u64 {
@@ -190,20 +257,24 @@ impl GameApiContext {
         unsafe { (*self.world).lifecycle_epoch() }
     }
 
-    fn bump_player(&mut self, conn: i32) {
-        let entry = self.player_generations.entry(conn as u32).or_insert(1);
-        *entry = entry.saturating_add(1).max(1);
+    fn observe_world(&mut self) {
+        // SAFETY: called only after `check_ready` under the owner-thread game guard.
+        let epoch = unsafe { self.world_epoch() };
+        self.handles.observe_epoch(epoch);
     }
 }
 
 /// `ctx` is an opaque token, never a raw game-state pointer.
-fn game_ctx<'a>(ctx: *mut ()) -> Option<&'a mut GameApiContext> {
-    let ptr = resolve_token(ctx, TokenKind::Game)?;
-    if ptr == 0 {
+unsafe fn game_ctx(ctx: *mut (), guard: &mut NativeCallGuard) -> Option<&mut GameApiContext> {
+    if !matches!(guard.0, NativeCallKind::Game) {
         return None;
     }
-    // SAFETY: the token registry proves this pointer belongs to a live GameApiContext.
-    Some(unsafe { &mut *(ptr as *mut GameApiContext) })
+    let ptr = resolve_token(ctx, TokenKind::Game)?;
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: the token is live, and the guard establishes owner-thread exclusivity.
+    Some(unsafe { &mut *ptr.cast::<GameApiContext>() })
 }
 
 fn check_ready(api: &GameApiContext) -> i32 {
@@ -218,7 +289,10 @@ fn check_ready(api: &GameApiContext) -> i32 {
 
 unsafe extern "C" fn player_info(ctx: *mut (), handle: Handle, out: *mut PlayerInfo) -> i32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        let Some(api) = game_ctx(ctx) else {
+        let Some(mut guard) = enter_native_call(NativeCallKind::Game) else {
+            return 1;
+        };
+        let Some(api) = game_ctx(ctx, &mut guard) else {
             return 2;
         };
         let rc = check_ready(api);
@@ -229,7 +303,7 @@ unsafe extern "C" fn player_info(ctx: *mut (), handle: Handle, out: *mut PlayerI
             return 3;
         }
         let conn = handle.id as i32;
-        if conn < 0 || api.player_generation(conn) != handle.generation {
+        if conn < 0 {
             return 2;
         }
         let players = &*api.players;
@@ -238,6 +312,10 @@ unsafe extern "C" fn player_info(ctx: *mut (), handle: Handle, out: *mut PlayerI
         };
         let world = &*api.world;
         if world.player(conn) != Some(ph.net_id) {
+            return 2;
+        }
+        api.observe_world();
+        if api.handles.players.get(&handle.id) != Some(&(ph.net_id, handle.generation)) {
             return 2;
         }
         *out = PlayerInfo {
@@ -253,7 +331,10 @@ unsafe extern "C" fn player_info(ctx: *mut (), handle: Handle, out: *mut PlayerI
 
 unsafe extern "C" fn player_get_health(ctx: *mut (), handle: Handle, out: *mut f32) -> i32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        let Some(api) = game_ctx(ctx) else {
+        let Some(mut guard) = enter_native_call(NativeCallKind::Game) else {
+            return 1;
+        };
+        let Some(api) = game_ctx(ctx, &mut guard) else {
             return 2;
         };
         let rc = check_ready(api);
@@ -264,7 +345,7 @@ unsafe extern "C" fn player_get_health(ctx: *mut (), handle: Handle, out: *mut f
             return 3;
         }
         let conn = handle.id as i32;
-        if conn < 0 || api.player_generation(conn) != handle.generation {
+        if conn < 0 {
             return 2;
         }
         let world = &*api.world;
@@ -273,6 +354,10 @@ unsafe extern "C" fn player_get_health(ctx: *mut (), handle: Handle, out: *mut f
             return 2;
         };
         if players.get(conn).map(|player| player.net_id) != Some(net_id) {
+            return 2;
+        }
+        api.observe_world();
+        if api.handles.players.get(&handle.id) != Some(&(net_id, handle.generation)) {
             return 2;
         }
         let session = &*api.session;
@@ -287,7 +372,10 @@ unsafe extern "C" fn player_get_health(ctx: *mut (), handle: Handle, out: *mut f
 
 unsafe extern "C" fn player_set_health(ctx: *mut (), handle: Handle, value: f32) -> i32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        let Some(api) = game_ctx(ctx) else {
+        let Some(mut guard) = enter_native_call(NativeCallKind::Game) else {
+            return 1;
+        };
+        let Some(api) = game_ctx(ctx, &mut guard) else {
             return 2;
         };
         let rc = check_ready(api);
@@ -298,7 +386,7 @@ unsafe extern "C" fn player_set_health(ctx: *mut (), handle: Handle, value: f32)
             return 3;
         }
         let conn = handle.id as i32;
-        if conn < 0 || api.player_generation(conn) != handle.generation {
+        if conn < 0 {
             return 2;
         }
         let world = &*api.world;
@@ -307,6 +395,10 @@ unsafe extern "C" fn player_set_health(ctx: *mut (), handle: Handle, value: f32)
             return 2;
         };
         if players.get(conn).map(|player| player.net_id) != Some(net_id) {
+            return 2;
+        }
+        api.observe_world();
+        if api.handles.players.get(&handle.id) != Some(&(net_id, handle.generation)) {
             return 2;
         }
         let session = &mut *api.session;
@@ -323,7 +415,10 @@ unsafe extern "C" fn player_set_health(ctx: *mut (), handle: Handle, value: f32)
 
 unsafe extern "C" fn object_exists(ctx: *mut (), handle: Handle, out: *mut i32) -> i32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        let Some(api) = game_ctx(ctx) else {
+        let Some(mut guard) = enter_native_call(NativeCallKind::Game) else {
+            return 1;
+        };
+        let Some(api) = game_ctx(ctx, &mut guard) else {
             return 2;
         };
         let rc = check_ready(api);
@@ -334,11 +429,11 @@ unsafe extern "C" fn object_exists(ctx: *mut (), handle: Handle, out: *mut i32) 
             return 3;
         }
         let world = &*api.world;
-        if (world.lifecycle_epoch() as u32) != handle.generation {
-            *out = 0;
-            return 0;
-        }
-        *out = i32::from(world.get(handle.id).is_some());
+        api.observe_world();
+        *out = i32::from(
+            api.handles.objects.get(&handle.id) == Some(&handle.generation)
+                && world.get(handle.id).is_some(),
+        );
         0
     }))
     .unwrap_or(3)
@@ -346,7 +441,10 @@ unsafe extern "C" fn object_exists(ctx: *mut (), handle: Handle, out: *mut i32) 
 
 unsafe extern "C" fn player_handle(ctx: *mut (), connection_id: i32, out: *mut Handle) -> i32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        let Some(api) = game_ctx(ctx) else {
+        let Some(mut guard) = enter_native_call(NativeCallKind::Game) else {
+            return 1;
+        };
+        let Some(api) = game_ctx(ctx, &mut guard) else {
             return 2;
         };
         let rc = check_ready(api);
@@ -359,10 +457,16 @@ unsafe extern "C" fn player_handle(ctx: *mut (), connection_id: i32, out: *mut H
         let id = connection_id as u32;
         let world = &*api.world;
         let players = &*api.players;
-        if world.player(connection_id).is_none() || players.get(connection_id).is_none() {
+        let Some(net_id) = world.player(connection_id) else {
+            return 2;
+        };
+        if players.get(connection_id).map(|p| p.net_id) != Some(net_id) {
             return 2;
         }
-        let generation = api.player_generation(connection_id);
+        api.observe_world();
+        let Some(generation) = api.handles.player(id, net_id) else {
+            return 2;
+        };
         *out = Handle { id, generation };
         0
     }))
@@ -371,7 +475,10 @@ unsafe extern "C" fn player_handle(ctx: *mut (), connection_id: i32, out: *mut H
 
 unsafe extern "C" fn object_handle(ctx: *mut (), net_id: u32, out: *mut Handle) -> i32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        let Some(api) = game_ctx(ctx) else {
+        let Some(mut guard) = enter_native_call(NativeCallKind::Game) else {
+            return 1;
+        };
+        let Some(api) = game_ctx(ctx, &mut guard) else {
             return 2;
         };
         let rc = check_ready(api);
@@ -385,9 +492,13 @@ unsafe extern "C" fn object_handle(ctx: *mut (), net_id: u32, out: *mut Handle) 
         if world.get(net_id).is_none() {
             return 2;
         }
+        api.observe_world();
+        let Some(generation) = api.handles.object(net_id) else {
+            return 2;
+        };
         *out = Handle {
             id: net_id,
-            generation: world.lifecycle_epoch() as u32,
+            generation,
         };
         0
     }))
@@ -397,9 +508,9 @@ unsafe extern "C" fn object_handle(ctx: *mut (), net_id: u32, out: *mut Handle) 
 struct ServiceContext {
     app: *mut GameApp,
     host: Option<Arc<Host>>,
-    /// A mutation that returned "output too small". The retry returns these bytes instead of
-    /// calling the service again. Keyed by the exact validated input.
-    pending: Option<(Vec<u8>, i32, Vec<u8>)>,
+    /// One response awaiting retry; a new operation cannot displace it.
+    pending: Option<(u64, Vec<u8>, i32, Vec<u8>)>,
+    last_request_id: u64,
 }
 
 impl Default for ServiceContext {
@@ -408,6 +519,7 @@ impl Default for ServiceContext {
             app: std::ptr::null_mut(),
             host: None,
             pending: None,
+            last_request_id: 0,
         }
     }
 }
@@ -416,13 +528,16 @@ const MAX_INPUT: usize = 1024 * 1024;
 const MANAGED_OUTPUT_MAX: usize = 1024 * 1024;
 
 /// Resolve the opaque service token before touching any raw pointer.
-fn service_ctx(token: *mut ()) -> Option<&'static mut ServiceContext> {
-    let ptr = resolve_token(token, TokenKind::Service)?;
-    if ptr == 0 {
+unsafe fn service_ctx(token: *mut (), guard: &mut NativeCallGuard) -> Option<&mut ServiceContext> {
+    if !matches!(guard.0, NativeCallKind::Service) {
         return None;
     }
-    // SAFETY: the token registry proves this pointer belongs to a live ServiceContext.
-    Some(unsafe { &mut *(ptr as *mut ServiceContext) })
+    let ptr = resolve_token(token, TokenKind::Service)?;
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: the token is live, and the guard establishes owner-thread exclusivity.
+    Some(unsafe { &mut *ptr.cast::<ServiceContext>() })
 }
 
 /// Validate a native byte span. Empty spans use a dangling-but-aligned slice, never a null one.
@@ -452,8 +567,10 @@ fn service_key(service: &str, version: u32, method: &str, args: &[u8]) -> Vec<u8
 }
 
 /// Copy a response to the managed buffer, or cache it for the retry after status 3.
+#[allow(clippy::too_many_arguments)]
 unsafe fn finish_service(
     ctx: &mut ServiceContext,
+    request_id: u64,
     key: Vec<u8>,
     out_ptr: *mut u8,
     out_len: i32,
@@ -461,11 +578,14 @@ unsafe fn finish_service(
     bytes: &[u8],
     status: i32,
 ) -> i32 {
+    if bytes.len() > MANAGED_OUTPUT_MAX {
+        return 2;
+    }
     let required = bytes.len() as i32;
     if out_len < 0 || (!bytes.is_empty() && out_ptr.is_null()) || out_len < required {
         // SAFETY: the caller checked that out_written is a live writable i32.
         unsafe { *out_written = required };
-        ctx.pending = Some((key, status, bytes.to_vec()));
+        ctx.pending = Some((request_id, key, status, bytes.to_vec()));
         return 3;
     }
     if !bytes.is_empty() {
@@ -478,8 +598,30 @@ unsafe fn finish_service(
     status
 }
 
+/// A retry must have the same explicit ID and request bytes. Completed IDs cannot be replayed,
+/// and a different operation cannot evict a response awaiting a larger buffer.
+fn begin_service_request(
+    ctx: &mut ServiceContext,
+    request_id: u64,
+    key: &[u8],
+) -> Result<Option<(i32, Vec<u8>)>, ()> {
+    if let Some((pending_id, pending_key, _, _)) = ctx.pending.as_ref() {
+        if *pending_id != request_id || pending_key != key {
+            return Err(());
+        }
+        let (_, _, status, bytes) = ctx.pending.take().ok_or(())?;
+        return Ok(Some((status, bytes)));
+    }
+    if request_id == 0 || request_id <= ctx.last_request_id {
+        return Err(());
+    }
+    ctx.last_request_id = request_id;
+    Ok(None)
+}
+
 unsafe extern "C" fn service_call(
     token: *mut (),
+    request_id: u64,
     service_ptr: *const u8,
     service_len: i32,
     version: u32,
@@ -492,11 +634,14 @@ unsafe extern "C" fn service_call(
     out_written: *mut i32,
 ) -> i32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        if out_written.is_null() {
+        let Some(mut guard) = enter_native_call(NativeCallKind::Service) else {
+            return 2;
+        };
+        if out_written.is_null() || out_len < 0 || (out_len > 0 && out_ptr.is_null()) {
             return 2;
         }
         *out_written = 0;
-        let Some(ctx) = service_ctx(token) else {
+        let Some(ctx) = service_ctx(token, &mut guard) else {
             return 2;
         };
         if ctx
@@ -528,19 +673,35 @@ unsafe extern "C" fn service_call(
         };
         let key = service_key(service, version, method, args);
 
-        // Managed SDK retries status 3 with a larger buffer. Applying the service twice would
-        // duplicate mutations, so a retry with the identical input only copies the cached bytes.
-        if let Some((pending_key, pending_status, pending_bytes)) = ctx.pending.as_ref() {
-            if *pending_key == key {
-                let (status, bytes) = (*pending_status, pending_bytes.clone());
-                return finish_service(ctx, key, out_ptr, out_len, out_written, &bytes, status);
+        match begin_service_request(ctx, request_id, &key) {
+            Ok(Some((status, bytes))) => {
+                return finish_service(
+                    ctx,
+                    request_id,
+                    key,
+                    out_ptr,
+                    out_len,
+                    out_written,
+                    &bytes,
+                    status,
+                );
             }
-            ctx.pending = None;
+            Ok(None) => {}
+            Err(()) => return 2,
         }
 
         let app = &mut *ctx.app;
         match app.call(service, version, method, args) {
-            Ok(bytes) => finish_service(ctx, key, out_ptr, out_len, out_written, &bytes, 0),
+            Ok(bytes) => finish_service(
+                ctx,
+                request_id,
+                key,
+                out_ptr,
+                out_len,
+                out_written,
+                &bytes,
+                0,
+            ),
             Err(error) if error.code == "not_found" => {
                 let Some(host) = ctx.host.as_ref() else {
                     return 2;
@@ -564,6 +725,7 @@ unsafe extern "C" fn service_call(
                 if status == 0 || status == 1 {
                     finish_service(
                         ctx,
+                        request_id,
                         key,
                         out_ptr,
                         out_len,
@@ -582,7 +744,16 @@ unsafe extern "C" fn service_call(
                 let _ = out.string(&error.code);
                 let _ = out.string(&error.message);
                 let bytes = out.into_bytes();
-                finish_service(ctx, key, out_ptr, out_len, out_written, &bytes, 1)
+                finish_service(
+                    ctx,
+                    request_id,
+                    key,
+                    out_ptr,
+                    out_len,
+                    out_written,
+                    &bytes,
+                    1,
+                )
             }
         }
     }))
@@ -591,16 +762,20 @@ unsafe extern "C" fn service_call(
 
 unsafe extern "C" fn service_drain(
     token: *mut (),
+    request_id: u64,
     out_ptr: *mut u8,
     out_len: i32,
     out_written: *mut i32,
 ) -> i32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        if out_written.is_null() {
+        let Some(mut guard) = enter_native_call(NativeCallKind::Service) else {
+            return 2;
+        };
+        if out_written.is_null() || out_len < 0 || (out_len > 0 && out_ptr.is_null()) {
             return 2;
         }
         *out_written = 0;
-        let Some(ctx) = service_ctx(token) else {
+        let Some(ctx) = service_ctx(token, &mut guard) else {
             return 2;
         };
         if ctx
@@ -611,22 +786,66 @@ unsafe extern "C" fn service_drain(
         {
             return 2;
         }
-        let app = &mut *ctx.app;
-        let events = app.drain_events();
-        let mut out = abi::Writer::default();
-        out.u32(events.len() as u32);
-        for event in events {
-            let _ = out.string(&event.service);
-            out.u32(event.version);
-            let _ = out.string(&event.name);
-            out.u32(event.payload.len() as u32);
-            out.bytes_mut_extend(&event.payload);
-        }
-        let bytes = out.into_bytes();
-        let key = Vec::new();
-        finish_service(ctx, key, out_ptr, out_len, out_written, &bytes, 0)
+        drain_service_events(ctx, request_id, out_ptr, out_len, out_written)
     }))
     .unwrap_or(2)
+}
+
+unsafe fn drain_service_events(
+    ctx: &mut ServiceContext,
+    request_id: u64,
+    out_ptr: *mut u8,
+    out_len: i32,
+    out_written: *mut i32,
+) -> i32 {
+    let key = Vec::new();
+    match begin_service_request(ctx, request_id, &key) {
+        Ok(Some((status, bytes))) => {
+            return unsafe {
+                finish_service(
+                    ctx,
+                    request_id,
+                    key,
+                    out_ptr,
+                    out_len,
+                    out_written,
+                    &bytes,
+                    status,
+                )
+            };
+        }
+        Ok(None) => {}
+        Err(()) => return 2,
+    }
+    // SAFETY: the owner-thread guard holds exclusive access to the live GameApp.
+    let app = unsafe { &mut *ctx.app };
+    let events = app.drain_events();
+    let dropped = app.take_dropped_events();
+    if dropped != 0 {
+        crate::log(format!("SLForge dropped {dropped} service events"));
+    }
+    let mut out = abi::Writer::default();
+    out.u32(events.len() as u32);
+    for event in events {
+        let _ = out.string(&event.service);
+        out.u32(event.version);
+        let _ = out.string(&event.name);
+        out.u32(event.payload.len() as u32);
+        out.bytes_mut_extend(&event.payload);
+    }
+    let bytes = out.into_bytes();
+    unsafe {
+        finish_service(
+            ctx,
+            request_id,
+            key,
+            out_ptr,
+            out_len,
+            out_written,
+            &bytes,
+            0,
+        )
+    }
 }
 
 pub struct Runtime {
@@ -657,8 +876,9 @@ impl Runtime {
             app: (&mut *app as *mut GameApp),
             host: None,
             pending: None,
+            last_request_id: 0,
         });
-        let service_ptr = (&mut *service_ctx as *mut ServiceContext) as usize;
+        let service_ptr = (&mut *service_ctx as *mut ServiceContext).cast::<()>();
         let service_token = match issue_token(TokenKind::Service, service_ptr) {
             Ok(token) => token,
             Err(error) => {
@@ -694,7 +914,7 @@ impl Runtime {
         };
         service_ctx.host = Some(Arc::clone(&host));
         let mut game_api = Box::new(GameApiContext::new(Arc::clone(&host)));
-        let game_ptr = (&mut *game_api as *mut GameApiContext) as usize;
+        let game_ptr = (&mut *game_api as *mut GameApiContext).cast::<()>();
         let game_token = match issue_token(TokenKind::Game, game_ptr) {
             Ok(token) => token,
             Err(error) => {
@@ -819,33 +1039,38 @@ impl Runtime {
         true
     }
 
-    pub fn enter_game_api(
+    /// Game state is published only for this direct console command, never while the
+    /// server's event bus or a gameplay system is borrowed for event dispatch.
+    pub fn command_with_game_api(
         &mut self,
+        command: &str,
         session: &mut Session,
         world: &mut World,
         server: &mut MirrorServer,
         players: &Players,
         now: f64,
-    ) {
+    ) -> bool {
         if let Some(game_api) = self.game_api.as_mut() {
             game_api.set(session, world, server, players, now);
         }
-    }
-
-    pub fn exit_game_api(&mut self) {
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.command(command)));
         if let Some(game_api) = self.game_api.as_mut() {
             game_api.clear();
         }
+        match result {
+            Ok(handled) => handled,
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
     }
-    pub fn note_player_added(&mut self, conn: i32) -> u32 {
-        self.game_api
-            .as_mut()
-            .map(|api| api.player_generation(conn))
-            .unwrap_or(1)
+    pub fn note_player_added(&mut self, conn: i32) {
+        if let Some(api) = self.game_api.as_mut() {
+            api.handles.players.remove(&(conn as u32));
+        }
     }
     pub fn note_player_removed(&mut self, conn: i32) {
         if let Some(game_api) = self.game_api.as_mut() {
-            game_api.bump_player(conn);
+            game_api.handles.players.remove(&(conn as u32));
         }
     }
 }
@@ -879,6 +1104,191 @@ fn plugin_directory(root: &Path, name: &str) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handles_do_not_recur_on_reconnect_epoch_wrap_or_runtime_restart() {
+        let mut handles = HandleTable::default();
+        handles.observe_epoch(0);
+        let player = handles.player(7, 42).unwrap();
+        let object = handles.object(42).unwrap();
+        assert_eq!(handles.player(7, 42), Some(player));
+        let replacement = handles.player(7, 43).unwrap();
+        assert_ne!(player, replacement);
+        handles.observe_epoch(1u64 << 32);
+        assert!(handles.players.is_empty());
+        assert!(handles.objects.is_empty());
+        assert_ne!(handles.player(7, 42), Some(player));
+        assert_ne!(handles.object(42), Some(object));
+        let mut restarted = HandleTable::default();
+        restarted.observe_epoch(0);
+        assert_ne!(restarted.player(7, 42), Some(player));
+        assert_ne!(restarted.object(42), Some(object));
+    }
+
+    #[test]
+    fn runtime_can_restart_repeatedly_without_retaining_hosts_or_tokens() {
+        let (Some(dir), Some(nethost)) = (
+            std::env::var_os("SLFORGE_INPROCESS_DIR"),
+            std::env::var_os("SLFORGE_NETHOST"),
+        ) else {
+            eprintln!("skipped: configure the managed fixture");
+            return;
+        };
+        let dir = PathBuf::from(dir);
+        let plugin_dir = std::env::temp_dir().join(format!("slforge-empty-{}", std::process::id()));
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        let settings = SlForgeSettings {
+            enabled: true,
+            host: dir.join("SLForge.InProcess.dll"),
+            nethost: nethost.into(),
+            plugins: plugin_dir.clone(),
+        };
+        let mut server = MirrorServer::new(Default::default());
+        for _ in 0..20 {
+            let mut runtime = Runtime::start(&settings, &mut server).expect("runtime starts");
+            assert!(Runtime::start(&settings, &mut server).is_none());
+            let weak = Arc::downgrade(runtime.host.as_ref().unwrap());
+            let token = TOKENS.with(|entries| entries.borrow()[0].id);
+            runtime.shutdown();
+            runtime.shutdown();
+            assert!(weak.upgrade().is_none());
+            assert!(
+                resolve_token(std::ptr::without_provenance_mut(token), TokenKind::Service)
+                    .is_none()
+            );
+            assert_eq!(
+                server
+                    .plugin_events()
+                    .dispatch(&mut sl_plugin_api::ConnectionOpened { connection_id: 1 }),
+                0
+            );
+        }
+        std::fs::remove_dir(plugin_dir).unwrap();
+    }
+
+    #[test]
+    fn native_callbacks_reject_foreign_threads_and_same_context_reentry() {
+        assert!(claim_runtime());
+        let guard = enter_native_call(NativeCallKind::Service).expect("owner enters");
+        assert!(enter_native_call(NativeCallKind::Service).is_none());
+        assert!(
+            std::thread::spawn(|| enter_native_call(NativeCallKind::Service).is_none())
+                .join()
+                .unwrap()
+        );
+        drop(guard);
+        assert!(enter_native_call(NativeCallKind::Service).is_some());
+        let unwind = std::panic::catch_unwind(|| {
+            let _guard = enter_native_call(NativeCallKind::Game).unwrap();
+            panic!("fixture unwind");
+        });
+        assert!(unwind.is_err());
+        assert!(enter_native_call(NativeCallKind::Game).is_some());
+        release_runtime();
+    }
+
+    #[test]
+    fn drain_retry_preserves_response_and_new_events_for_the_next_request() {
+        let mut app = GameApp::default();
+        slforge_modules::register_builtin_modules(&mut app).unwrap();
+        app.service_mut::<slforge_modules::CounterService>("slforge.example.counter")
+            .unwrap()
+            .increment(1)
+            .unwrap();
+        let mut ctx = ServiceContext {
+            app: &mut app,
+            ..ServiceContext::default()
+        };
+        let mut written = 0;
+        let mut small = [0u8; 1];
+        assert_eq!(
+            unsafe { drain_service_events(&mut ctx, 1, small.as_mut_ptr(), 1, &mut written) },
+            3
+        );
+        let required = written;
+        app.service_mut::<slforge_modules::CounterService>("slforge.example.counter")
+            .unwrap()
+            .increment(1)
+            .unwrap();
+        assert_eq!(
+            unsafe { drain_service_events(&mut ctx, 2, small.as_mut_ptr(), 1, &mut written) },
+            2
+        );
+        assert_eq!(
+            unsafe { drain_service_events(&mut ctx, 1, small.as_mut_ptr(), 1, &mut written) },
+            3
+        );
+        assert_eq!(written, required);
+        let mut bytes = vec![0; required as usize];
+        assert_eq!(
+            unsafe {
+                drain_service_events(&mut ctx, 1, bytes.as_mut_ptr(), required, &mut written)
+            },
+            0
+        );
+        assert_eq!(u32::from_le_bytes(bytes[..4].try_into().unwrap()), 1);
+        assert_eq!(
+            unsafe {
+                drain_service_events(&mut ctx, 1, bytes.as_mut_ptr(), required, &mut written)
+            },
+            2
+        );
+        assert_eq!(
+            unsafe {
+                drain_service_events(&mut ctx, 2, bytes.as_mut_ptr(), required, &mut written)
+            },
+            0
+        );
+        assert_eq!(u32::from_le_bytes(bytes[..4].try_into().unwrap()), 1);
+        assert!(ctx.pending.is_none());
+    }
+
+    #[test]
+    fn pending_service_response_cannot_be_replayed_or_replaced() {
+        let mut ctx = ServiceContext::default();
+        let key = service_key("s", 1, "m", b"args");
+        assert!(matches!(begin_service_request(&mut ctx, 1, &key), Ok(None)));
+        let mut written = 0;
+        let mut buffer = [0u8; 1];
+        assert_eq!(
+            unsafe {
+                finish_service(
+                    &mut ctx,
+                    1,
+                    key.clone(),
+                    buffer.as_mut_ptr(),
+                    1,
+                    &mut written,
+                    b"abc",
+                    0,
+                )
+            },
+            3
+        );
+        assert!(begin_service_request(&mut ctx, 2, &key).is_err());
+        assert!(begin_service_request(&mut ctx, 1, b"different").is_err());
+        let (status, bytes) = begin_service_request(&mut ctx, 1, &key).unwrap().unwrap();
+        assert_eq!(status, 0);
+        assert_eq!(bytes, b"abc");
+        let mut output = [0u8; 3];
+        assert_eq!(
+            unsafe {
+                finish_service(
+                    &mut ctx,
+                    1,
+                    key.clone(),
+                    output.as_mut_ptr(),
+                    3,
+                    &mut written,
+                    &bytes,
+                    status,
+                )
+            },
+            0
+        );
+        assert!(begin_service_request(&mut ctx, 1, &key).is_err());
+        assert!(matches!(begin_service_request(&mut ctx, 2, &key), Ok(None)));
+    }
     #[test]
     fn plugin_load_rejects_paths_instead_of_single_directory_names() {
         let root = Path::new(".");
@@ -892,9 +1302,18 @@ mod tests {
         assert!(resolve_token(std::ptr::null_mut(), TokenKind::Game).is_none());
         let bogus = std::ptr::dangling_mut::<()>();
         assert!(resolve_token(bogus, TokenKind::Service).is_none());
-        let token = issue_token(TokenKind::Game, 0x2).expect("token");
-        assert_eq!(resolve_token(token, TokenKind::Game), Some(0x2));
+        let context = std::ptr::without_provenance_mut(2);
+        let token = issue_token(TokenKind::Game, context).expect("token");
+        assert_eq!(resolve_token(token, TokenKind::Game), Some(context));
         assert!(resolve_token(token, TokenKind::Service).is_none());
+        invalidate_tokens();
+        assert!(resolve_token(token, TokenKind::Game).is_none());
+        for _ in 0..32 {
+            let next = issue_token(TokenKind::Game, context).expect("runtime restart token");
+            assert_ne!(next, token);
+            invalidate_tokens();
+            assert!(resolve_token(next, TokenKind::Game).is_none());
+        }
     }
 
     #[test]
@@ -912,6 +1331,7 @@ mod tests {
             app: std::ptr::null_mut(),
             host: None,
             pending: None,
+            last_request_id: 1,
         };
         let key = service_key("s", 1, "m", &[]);
         let mut written = 0i32;
@@ -919,6 +1339,7 @@ mod tests {
         let status = unsafe {
             finish_service(
                 &mut ctx,
+                1,
                 key.clone(),
                 small.as_mut_ptr(),
                 small.len() as i32,
@@ -934,6 +1355,7 @@ mod tests {
         let status = unsafe {
             finish_service(
                 &mut ctx,
+                1,
                 key,
                 exact.as_mut_ptr(),
                 exact.len() as i32,

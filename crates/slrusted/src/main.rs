@@ -2408,16 +2408,14 @@ fn run() -> Result<(), Box<dyn Error>> {
                         let _plugin_span =
                             sl_profiling::begin(sl_profiling::scopes::PLUGIN_DISPATCH);
                         let now = driver.now();
-                        sf.enter_game_api(
+                        sf.command_with_game_api(
+                            trimmed,
                             &mut session,
                             &mut world,
                             &mut driver.mirror,
                             &players,
                             now,
-                        );
-                        let handled = sf.command(trimmed);
-                        sf.exit_game_api();
-                        handled
+                        )
                     } else {
                         false
                     }
@@ -2652,13 +2650,6 @@ fn run() -> Result<(), Box<dyn Error>> {
                             join_order.push(conn);
                             if let Some(sf) = slforge.as_mut() {
                                 sf.note_player_added(conn);
-                                sf.enter_game_api(
-                                    &mut session,
-                                    &mut world,
-                                    &mut driver.mirror,
-                                    &players,
-                                    now,
-                                );
                             }
                             driver.mirror.plugin_events().dispatch(
                                 &mut sl_plugin_api::PlayerAdded {
@@ -2667,9 +2658,6 @@ fn run() -> Result<(), Box<dyn Error>> {
                                     player_id: handle.player_id,
                                 },
                             );
-                            if let Some(sf) = slforge.as_mut() {
-                                sf.exit_game_api();
-                            }
                             if !config.network.online {
                                 // PlayerAuthenticationManager.Start: offline players are ready clients.
                                 if let Some(l) = session.on_ready_client(
@@ -2681,15 +2669,6 @@ fn run() -> Result<(), Box<dyn Error>> {
                                 ) {
                                     log(l);
                                 }
-                                if let Some(sf) = slforge.as_mut() {
-                                    sf.enter_game_api(
-                                        &mut session,
-                                        &mut world,
-                                        &mut driver.mirror,
-                                        &players,
-                                        now,
-                                    );
-                                }
                                 driver.mirror.plugin_events().dispatch(
                                     &mut sl_plugin_api::PlayerJoined {
                                         connection_id: conn,
@@ -2697,9 +2676,6 @@ fn run() -> Result<(), Box<dyn Error>> {
                                         player_id: handle.player_id,
                                     },
                                 );
-                                if let Some(sf) = slforge.as_mut() {
-                                    sf.exit_game_api();
-                                }
                             }
                             log(format!(
                                 "player {} joined on connection {conn} (net id {})",
@@ -3009,15 +2985,6 @@ fn run() -> Result<(), Box<dyn Error>> {
                             log(l);
                         }
                         if let Some(handle) = players.get(j.conn) {
-                            if let Some(sf) = slforge.as_mut() {
-                                sf.enter_game_api(
-                                    &mut session,
-                                    &mut world,
-                                    &mut driver.mirror,
-                                    &players,
-                                    now,
-                                );
-                            }
                             driver.mirror.plugin_events().dispatch(
                                 &mut sl_plugin_api::PlayerJoined {
                                     connection_id: j.conn,
@@ -3025,9 +2992,6 @@ fn run() -> Result<(), Box<dyn Error>> {
                                     player_id: handle.player_id,
                                 },
                             );
-                            if let Some(sf) = slforge.as_mut() {
-                                sf.exit_game_api();
-                            }
                         }
                     }
                 }
@@ -3345,15 +3309,6 @@ fn run() -> Result<(), Box<dyn Error>> {
                 ServerEvent::Disconnected(conn) => {
                     metrics.disconnections.inc();
                     if let Some(handle) = players.get(conn) {
-                        if let Some(sf) = slforge.as_mut() {
-                            sf.enter_game_api(
-                                &mut session,
-                                &mut world,
-                                &mut driver.mirror,
-                                &players,
-                                now,
-                            );
-                        }
                         driver
                             .mirror
                             .plugin_events()
@@ -3363,7 +3318,6 @@ fn run() -> Result<(), Box<dyn Error>> {
                                 player_id: handle.player_id,
                             });
                         if let Some(sf) = slforge.as_mut() {
-                            sf.exit_game_api();
                             sf.note_player_removed(conn);
                         }
                     }
@@ -3447,15 +3401,6 @@ fn run() -> Result<(), Box<dyn Error>> {
                 }
                 for &conn in &join_order {
                     if let Some(handle) = players.get(conn) {
-                        if let Some(sf) = slforge.as_mut() {
-                            sf.enter_game_api(
-                                &mut session,
-                                &mut world,
-                                &mut driver.mirror,
-                                &players,
-                                now,
-                            );
-                        }
                         driver
                             .mirror
                             .plugin_events()
@@ -3465,7 +3410,6 @@ fn run() -> Result<(), Box<dyn Error>> {
                                 player_id: handle.player_id,
                             });
                         if let Some(sf) = slforge.as_mut() {
-                            sf.exit_game_api();
                             sf.note_player_removed(conn);
                         }
                     }

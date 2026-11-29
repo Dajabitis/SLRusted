@@ -9,6 +9,7 @@
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::Weak;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// An event whose default action can be suppressed by a handler.
@@ -57,6 +58,7 @@ struct Subscription {
     id: u64,
     group: Option<SubscriptionGroup>,
     priority: i32,
+    lifetime: Option<Weak<()>>,
     callback: Callback,
 }
 
@@ -97,8 +99,39 @@ impl EventBus {
         &mut self,
         group: Option<SubscriptionGroup>,
         priority: i32,
+        handler: impl FnMut(&mut E) + Send + Sync + 'static,
+    ) -> Result<SubscriptionId, RegistrationExhausted> {
+        self.subscribe_inner(group, priority, None, handler)
+    }
+
+    /// The handler expires when its owner drops the last strong lifetime token.
+    pub fn subscribe_scoped<E: Any + Send>(
+        &mut self,
+        group: Option<SubscriptionGroup>,
+        priority: i32,
+        lifetime: Weak<()>,
+        handler: impl FnMut(&mut E) + Send + Sync + 'static,
+    ) -> Result<SubscriptionId, RegistrationExhausted> {
+        self.subscribe_inner(group, priority, Some(lifetime), handler)
+    }
+
+    fn subscribe_inner<E: Any + Send>(
+        &mut self,
+        group: Option<SubscriptionGroup>,
+        priority: i32,
+        lifetime: Option<Weak<()>>,
         mut handler: impl FnMut(&mut E) + Send + Sync + 'static,
     ) -> Result<SubscriptionId, RegistrationExhausted> {
+        // Repeated owner startup cannot accumulate subscriptions after previous owners stop.
+        self.handlers.retain(|_, handlers| {
+            handlers.retain(|handler| {
+                handler
+                    .lifetime
+                    .as_ref()
+                    .is_none_or(|life| life.strong_count() != 0)
+            });
+            !handlers.is_empty()
+        });
         let id = next_subscription(&NEXT_SUBSCRIPTION)?;
         let event_type = TypeId::of::<E>();
         let handlers = self.handlers.entry(event_type).or_default();
@@ -109,6 +142,7 @@ impl EventBus {
                 id,
                 group,
                 priority,
+                lifetime,
                 callback: Box::new(move |value| {
                     if let Some(event) = value.downcast_mut::<E>() {
                         handler(event);
@@ -153,6 +187,12 @@ impl EventBus {
         let Some(handlers) = self.handlers.get_mut(&TypeId::of::<E>()) else {
             return 0;
         };
+        handlers.retain(|handler| {
+            handler
+                .lifetime
+                .as_ref()
+                .is_none_or(|life| life.strong_count() != 0)
+        });
         for handler in handlers.iter_mut() {
             (handler.callback)(event);
         }
@@ -289,6 +329,19 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
+    #[test]
+    fn scoped_subscriptions_expire_and_do_not_accumulate_on_restarts() {
+        let mut bus = EventBus::default();
+        for _ in 0..128 {
+            let owner = Arc::new(());
+            bus.subscribe_scoped::<ConnectionOpened>(None, 0, Arc::downgrade(&owner), |_| {})
+                .unwrap();
+            assert_eq!(bus.dispatch(&mut ConnectionOpened { connection_id: 1 }), 1);
+            drop(owner);
+        }
+        assert_eq!(bus.handlers.values().map(Vec::len).sum::<usize>(), 1);
+        assert_eq!(bus.dispatch(&mut ConnectionOpened { connection_id: 1 }), 0);
+    }
     #[test]
     fn handlers_run_in_order_and_cancellation_is_visible_to_later_handlers() {
         let mut bus = EventBus::default();

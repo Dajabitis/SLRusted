@@ -86,9 +86,7 @@ public static unsafe class EntryPoint
     {
         try
         {
-            SLForge.SDK.SlForgeNative.Call = (delegate* unmanaged[Cdecl]<IntPtr, byte*, int, uint, byte*, int, byte*, int, byte*, int, int*, int>)call;
-            SLForge.SDK.SlForgeNative.Drain = (delegate* unmanaged[Cdecl]<IntPtr, byte*, int, int*, int>)drain;
-            SLForge.SDK.SlForgeNative.CallContext = context;
+            SLForge.SDK.SlForgeNative.Configure(call, drain, context);
             return 0;
         }
         catch (Exception) { return 2; }
@@ -239,7 +237,7 @@ public static unsafe class EntryPoint
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    public static int AbiVersion() => 1;
+    public static int AbiVersion() => 2;
 
     // This fixture only touches a borrowed event and a separate native counter.
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
