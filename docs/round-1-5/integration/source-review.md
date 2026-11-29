@@ -20,7 +20,10 @@ Do not treat the merged branch as a verified server foundation.
   so an equal-size rewrite with the same timestamp could not trigger reload. The integration
   branch compares observed contents as well; this adds file reads at the polling interval and
   needs an isolated performance measurement. A focused regression passed locally.
-- The reported MTU 11 overflow still needs reproduction and a fix or validated lower bound.
+- MTU 11 caused an intermediate unsigned subtraction overflow in `max_message_size`, even
+  though the final result is positive. A focused test failed before the arithmetic fix and passed
+  afterward. This does not validate arbitrary small MTUs throughout the transport stack; those
+  boundaries still require a separate audit.
 
 The agent reports in the parent directory are historical reports for separate branches; their
 test, smoke and benchmark results do not establish the state of this integration.

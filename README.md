@@ -90,6 +90,8 @@ and [replication report](docs/round-1-5/03-replication.md).
 The Round 1.5 integration is not accepted: source review has found unresolved SLForge aliasing
 and service retry issues and unbounded profiling thread-registry growth. See the
 [integration review checkpoint](docs/round-1-5/integration/source-review.md).
+The Mirror message-size calculation also avoids an intermediate underflow at MTU 11; arbitrary
+small transport MTUs are not validated by this fix.
 
 Optional profiling is capability-only: `cargo build --release -p slrusted --features profiling`
 compiles spans, but the server records nothing unless `SLRUSTED_PROFILE_OUT` points to an

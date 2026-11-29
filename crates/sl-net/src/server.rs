@@ -76,7 +76,7 @@ impl ServerConfig {
     pub fn max_message_size(&self, channel: u8) -> usize {
         let max = self.max_packet_size(channel);
         let overhead = mirror_proto::batch::TIMESTAMP_SIZE + var_uint_size(max as u64);
-        max - 2 - overhead + 2
+        max.saturating_sub(overhead)
     }
 }
 
@@ -815,6 +815,15 @@ mod tests {
         assert_eq!(c.max_packet_size(UNRELIABLE), 1023);
         assert_eq!(c.max_packet_size(RELIABLE), 65535 * 1018);
         assert_eq!(c.max_message_size(UNRELIABLE), 1023 - 8 - 2);
+    }
+
+    #[test]
+    fn small_mtu_message_size_does_not_underflow_intermediate_arithmetic() {
+        let config = ServerConfig {
+            mtu: 11,
+            ..ServerConfig::default()
+        };
+        assert_eq!(config.max_message_size(UNRELIABLE), 1);
     }
 
     #[test]
