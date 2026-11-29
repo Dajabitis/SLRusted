@@ -70,8 +70,11 @@ compatibility requires a separate audit against read-only sources.
 The night optimization integration is still under review. Profiling and Rapier parallelism
 are optional; the default build keeps sequential physics. Dirty tracking and the proposed
 SLForge safety changes are deferred. The existing SLForge path is experimental and has
-unresolved ownership and lifecycle risks. See the [source review](docs/night-optimization/integration/source-review.md)
-and [remaining work](docs/night-optimization/integration/round-1-5-backlog.md).
+unresolved ownership and lifecycle risks. The optimized replication plan now has byte-level
+differential tests against the legacy send tick and skips observer fan-out on clean ticks;
+see the [Round 1.5 replication report](docs/round-1-5/03-replication.md). See also the
+[source review](docs/night-optimization/integration/source-review.md) and
+[remaining work](docs/night-optimization/integration/round-1-5-backlog.md).
 
 ## Legal
 
