@@ -5,7 +5,7 @@
 use sl_net::world::HOST_CONNECTION;
 use sl_net::{ConnectionId, MirrorServer, world::World};
 
-use super::Session;
+use super::{LineOfSightBatch, Session};
 use crate::damage::{DamageHandler, Kind, translation};
 use crate::effects::Effect;
 use crate::geometry::{Camera, Vec3, angle_2d, dot, length, move_towards, normalized, sub};
@@ -14,6 +14,7 @@ use crate::players::Players;
 use crate::roles::{is_enemy, is_fpc, is_human, role};
 use crate::scp1853::{self, PlayerDanger};
 use crate::zones::zone;
+use sl_physics::query_batch::{IndexedQuery, Query, QueryOwner, QueryResult, QueryView};
 
 /// `VisionInformation.TargetOnTheSameFloor`'s threshold.
 const SAME_FLOOR: f32 = 50.0;
@@ -234,6 +235,7 @@ impl Session {
         world: &mut World,
         now: f64,
         _dt: f32,
+        mut los: Option<&mut dyn LineOfSightBatch>,
     ) {
         let enabled = self.effects.owners(Effect::Scp1853, now);
         self.scp1853.retain_enabled(&enabled);
@@ -265,32 +267,126 @@ impl Session {
             let mut scp_encounters = Vec::new();
             let mut zombies = Vec::new();
             let mut armed = Vec::new();
-            for target in &targets {
-                if target.conn == conn
-                    || !is_in_view(
-                        &camera,
-                        x_screen_edge,
-                        target.position,
-                        target.radius,
-                        target.on_surface,
-                        self.physics.as_ref(),
-                        vision_mask,
-                        self.searches
-                            .fog_blocks_sight(camera.position, target.position, world),
-                    )
+            // Keep the original order and all inexpensive vision/fog gates on the owner thread.
+            let candidates: Vec<&VisionTarget> = targets
+                .iter()
+                .filter(|target| {
+                    target.conn != conn
+                        && is_in_view(
+                            &camera,
+                            x_screen_edge,
+                            target.position,
+                            target.radius,
+                            target.on_surface,
+                            None,
+                            vision_mask,
+                            self.searches
+                                .fog_blocks_sight(camera.position, target.position, world),
+                        )
+                })
+                .collect();
+            // Limit each submitted batch independently of the number of connected players.
+            for chunk in candidates.chunks(128) {
+                let direct = || {
+                    chunk
+                        .iter()
+                        .map(|target| {
+                            self.physics.as_ref().is_none_or(|physics| {
+                                !physics.linecast(camera.position, target.position, vision_mask)
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let visible = if let (Some(physics), Some(executor), Some(actor)) =
+                    (self.physics.as_ref(), los.as_deref_mut(), players.get(conn))
                 {
-                    continue;
-                }
-                if target.role == role::SCP_049_2 {
-                    zombies.push(target.conn);
-                } else if target.team == 0 {
-                    // `Team.SCPs` without the zombies.
-                    scp_encounters.push(target.conn);
-                } else if is_human(target.role)
-                    && is_enemy(team, target.team)
-                    && self.is_armed(target.conn)
-                {
-                    armed.push(target.conn);
+                    let snapshots: Option<Vec<_>> = chunk
+                        .iter()
+                        .map(|target| {
+                            players
+                                .get(target.conn)
+                                .map(|player| (target.conn, player))
+                        })
+                        .collect();
+                    if let Some(snapshots) = snapshots {
+                        let queries: Vec<_> = chunk
+                            .iter()
+                            .zip(&snapshots)
+                            .map(|(target, (_, player))| IndexedQuery {
+                                owner: QueryOwner::new(player.net_id, player.player_id as u32),
+                                query: Query::Line {
+                                    from: camera.position,
+                                    to: target.position,
+                                    filter: vision_mask.into(),
+                                },
+                            })
+                            .collect();
+                        executor
+                            .run(QueryView::new(physics), &queries)
+                            .ok()
+                            .and_then(|batch| {
+                                batch
+                                    .commit_indexed(
+                                        physics,
+                                        |owner| {
+                                            players
+                                                .get(conn)
+                                                .is_some_and(|current| current == actor)
+                                                && snapshots.iter().any(|(target, snapshot)| {
+                                                    owner
+                                                        == QueryOwner::new(
+                                                            snapshot.net_id,
+                                                            snapshot.player_id as u32,
+                                                        )
+                                                        && players.get(*target).is_some_and(
+                                                            |current| current == *snapshot,
+                                                        )
+                                                })
+                                        },
+                                        |results| results,
+                                    )
+                                    .ok()
+                            })
+                            .and_then(|results| {
+                                if results.len() != queries.len() {
+                                    return None;
+                                }
+                                results
+                                    .into_iter()
+                                    .zip(&queries)
+                                    .map(|(result, query)| {
+                                        if result.owner != query.owner {
+                                            return None;
+                                        }
+                                        match result.result {
+                                            QueryResult::Flag(blocked) => Some(!blocked),
+                                            _ => None,
+                                        }
+                                    })
+                                    .collect::<Option<Vec<_>>>()
+                            })
+                            .unwrap_or_else(direct)
+                    } else {
+                        direct()
+                    }
+                } else {
+                    direct()
+                };
+                for (target, visible) in chunk.iter().zip(visible) {
+                    if !visible {
+                        continue;
+                    }
+                    if target.role == role::SCP_049_2 {
+                        zombies.push(target.conn);
+                    } else if target.team == 0 {
+                        // `Team.SCPs` without the zombies.
+                        scp_encounters.push(target.conn);
+                    } else if is_human(target.role)
+                        && is_enemy(team, target.team)
+                        && self.is_armed(target.conn)
+                    {
+                        armed.push(target.conn);
+                    }
                 }
             }
             // `CorrodingDanger` watches `Corroding` and `PocketCorroding`; only the pocket

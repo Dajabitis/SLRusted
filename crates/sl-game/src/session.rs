@@ -2,6 +2,18 @@
 //! objects that show them (`RoundStart.Timer`, the host's `CharacterClassManager.RoundStarted`,
 //! `RpcRoundStarted`, `RoleSyncInfo`).
 
+/// Synchronous, ordered physics line-of-sight batch execution for gameplay.
+pub trait LineOfSightBatch {
+    fn run(
+        &mut self,
+        view: sl_physics::query_batch::QueryView<'_>,
+        queries: &[sl_physics::query_batch::IndexedQuery],
+    ) -> Result<
+        sl_physics::query_batch::Batch<Vec<sl_physics::query_batch::IndexedResult>>,
+        sl_physics::query_batch::QueryBatchError,
+    >;
+}
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -4831,6 +4843,33 @@ impl Session {
         simulation_now: f64,
         simulation_dt: f64,
     ) -> Vec<Log> {
+        self.update_with_doors_and_los(
+            players,
+            world,
+            server,
+            ready_clients,
+            doors,
+            None,
+            now,
+            simulation_now,
+            simulation_dt,
+        )
+    }
+
+    /// Updates gameplay with an optional synchronous line-of-sight batch executor.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_with_doors_and_los(
+        &mut self,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        ready_clients: &[(ConnectionId, String)],
+        doors: Option<&Doors>,
+        los: Option<&mut dyn LineOfSightBatch>,
+        now: f64,
+        simulation_now: f64,
+        simulation_dt: f64,
+    ) -> Vec<Log> {
         #[cfg(feature = "profiling")]
         let _span = sl_profiling::begin(sl_profiling::scopes::GAMEPLAY);
         self.simulation_now = simulation_now;
@@ -4923,7 +4962,7 @@ impl Session {
             });
         }
         self.update_cola(players, world, server, now, simulation_now);
-        self.update_scp1853(players, world, simulation_now, simulation_dt as f32);
+        self.update_scp1853(players, world, simulation_now, simulation_dt as f32, los);
         logs.extend(self.update_microhid(players, world, server, now, simulation_dt as f32));
         logs.extend(self.update_jailbird(players, world, server, now, simulation_dt as f32));
         logs.extend(self.update_marshmallow(players, world, server, now, simulation_dt as f32));
