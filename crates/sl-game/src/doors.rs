@@ -2403,24 +2403,20 @@ impl Doors {
         let vars = &component.state().sync_vars;
         let target_bytes = target_index
             .filter(|&i| i < vars.len())
-            .map(|i| vars.get(i).to_vec());
+            .map(|i| vars.get(i));
         let destroyed_bytes = destroyed_index
             .filter(|&i| i < vars.len())
-            .map(|i| vars.get(i).to_vec());
-        let target = target_bytes
-            .as_deref()
-            .is_some_and(|b| b.first().is_some_and(|v| *v != 0));
-        let destroyed = destroyed_bytes
-            .as_deref()
-            .is_some_and(|b| b.first() == Some(&1));
+            .map(|i| vars.get(i));
+        let target = target_bytes.is_some_and(|b| b.first().is_some_and(|v| *v != 0));
+        let destroyed = destroyed_bytes.is_some_and(|b| b.first() == Some(&1));
 
         let mut woke = false;
         if let Some(d) = self.doors.get_mut(&key) {
-            if d.cached_target_bytes != target_bytes {
-                d.cached_target_bytes = target_bytes;
+            if d.cached_target_bytes.as_deref() != target_bytes {
+                d.cached_target_bytes = target_bytes.map(<[u8]>::to_vec);
             }
-            if d.cached_destroyed_bytes != destroyed_bytes {
-                d.cached_destroyed_bytes = destroyed_bytes;
+            if d.cached_destroyed_bytes.as_deref() != destroyed_bytes {
+                d.cached_destroyed_bytes = destroyed_bytes.map(<[u8]>::to_vec);
             }
             if d.target != target {
                 d.target = target;

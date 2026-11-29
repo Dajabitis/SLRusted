@@ -450,10 +450,12 @@ fn locking_one_door_leaves_the_other_doors_of_the_room_unlocked() {
         .scp079_doors(&f.world, |p| rooms.room_at(p, None))
         .into_iter()
         .fold(
-            HashMap::new(),
-            |mut by_room: HashMap<usize, Vec<u32>>, (id, view, _)| {
-                for room in view.rooms {
-                    by_room.entry(room).or_default().push(id);
+            std::collections::BTreeMap::new(),
+            |mut by_room: std::collections::BTreeMap<usize, Vec<u32>>, (id, view, _)| {
+                for &room in &view.rooms {
+                    if scp079::validate_door(scp079::DoorAction::Locked, view.view_in(Some(room))) {
+                        by_room.entry(room).or_default().push(id);
+                    }
                 }
                 by_room
             },

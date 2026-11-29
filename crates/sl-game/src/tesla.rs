@@ -235,16 +235,16 @@ impl TeslaGates {
             return false;
         };
         let inactive = self.gates[i].1.inactive;
-        let expected = inactive.to_le_bytes().to_vec();
+        let expected = inactive.to_le_bytes();
         let published = world
             .get(id)
             .and_then(|object| object.components.get(usize::from(component)))
             .and_then(|component| {
                 let vars = &component.state().sync_vars;
-                (sync_index < vars.len()).then(|| vars.get(sync_index).to_vec())
+                (sync_index < vars.len()).then(|| vars.get(sync_index))
             });
         if self.gates[i].1.synced_inactive.as_deref() == Some(expected.as_slice())
-            && published.as_deref() == Some(expected.as_slice())
+            && published == Some(expected.as_slice())
         {
             return false;
         }
@@ -264,7 +264,7 @@ impl TeslaGates {
         };
         // The first sync is due even when the world already holds the same bytes: after it the
         // gate is known to be published and the per-tick encode can be skipped.
-        self.gates[i].1.synced_inactive = Some(expected);
+        self.gates[i].1.synced_inactive = Some(expected.to_vec());
         self.sync_calls += 1;
         changed
     }
