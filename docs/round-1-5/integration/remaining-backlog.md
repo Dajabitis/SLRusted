@@ -1,6 +1,7 @@
-# Remaining acceptance work
+# Next-stage backlog
 
-This integration is not ready for Resource Architecture or multicore runtime work.
+Round 1.5 results have been accepted with the limitations below. They remain open for the next
+stage; readiness for Resource Architecture or multicore runtime is not established.
 
 1. Independently review the restricted SLForge command-scope ownership contract and its unsafe
    invariants. Restoring Game API access from event handlers requires a safe redesign. Verify
