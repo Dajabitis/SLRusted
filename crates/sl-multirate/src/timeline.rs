@@ -15,6 +15,7 @@ use crate::time::{Scale, SimulationTime, Timestamp};
 pub const DEFAULT_EVENT_CAPACITY: usize = 4_096;
 pub const DEFAULT_TIMER_CAPACITY: usize = 4_096;
 pub const DEFAULT_MAX_EVENTS_PER_POLL: usize = 256;
+pub const DEFAULT_MAX_TIMERS_PER_POLL: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TimelineError {
@@ -69,8 +70,9 @@ pub struct Timeline {
     clocks: Vec<SystemClock>,
     events: EventQueue,
     timers: DeadlineQueue,
-    sequence: u64,
+    sequence: u128,
     max_events_per_poll: usize,
+    max_timers_per_poll: usize,
 }
 
 impl Timeline {
@@ -81,6 +83,12 @@ impl Timeline {
             DEFAULT_TIMER_CAPACITY,
             DEFAULT_MAX_EVENTS_PER_POLL,
         )
+    }
+
+    /// Adds a separate per-domain limit for timer delivery without changing `with_limits`.
+    pub fn with_timer_limit(mut self, max_timers_per_poll: usize) -> Self {
+        self.max_timers_per_poll = max_timers_per_poll.max(1);
+        self
     }
 
     pub fn with_limits(
@@ -97,6 +105,7 @@ impl Timeline {
             timers: DeadlineQueue::new(timer_capacity),
             sequence: 0,
             max_events_per_poll: max_events_per_poll.max(1),
+            max_timers_per_poll: DEFAULT_MAX_TIMERS_PER_POLL,
         }
     }
 
@@ -107,7 +116,8 @@ impl Timeline {
         if self.clocks.iter().any(|clock| clock.id() == id) {
             return Err(TimelineError::AlreadyRegistered(id));
         }
-        self.clocks.push(SystemClock::new(id, schedule, self.wall));
+        let anchor = self.domain_now(schedule.domain());
+        self.clocks.push(SystemClock::new(id, schedule, anchor));
         Ok(())
     }
 
@@ -123,9 +133,37 @@ impl Timeline {
         Ok(())
     }
 
+    /// Legacy variant of `set_rate`: re-arms the gate from `wall_now`, matching the idle-mode
+    /// transition in the original server. Fixed clocks keep the boundary-deferred behaviour.
+    pub fn set_rate_at(
+        &mut self,
+        id: SystemId,
+        rate: Rate,
+        wall_now: Timestamp,
+    ) -> Result<(), TimelineError> {
+        let domain = self
+            .clock(id)
+            .map(|clock| clock.schedule().domain())
+            .ok_or(TimelineError::UnknownSystem(id))?;
+        let now = Self::domain_value(domain, wall_now, self.simulation.now());
+        let clock = self
+            .clocks
+            .iter_mut()
+            .find(|clock| clock.id() == id)
+            .ok_or(TimelineError::UnknownSystem(id))?;
+        clock.set_rate_at(rate, now)?;
+        Ok(())
+    }
+
     /// Changes the simulation/wall ratio at the next update boundary.
     pub fn set_scale(&mut self, scale: Scale) {
         self.simulation.set_scale(scale);
+    }
+
+    /// Changes the simulation/wall ratio at an explicit wall timestamp. The delta is split so
+    /// the old scale is honoured up to `wall_when`.
+    pub fn set_scale_at(&mut self, scale: Scale, wall_when: Timestamp) {
+        self.simulation.set_scale_at(scale, wall_when);
     }
 
     pub fn schedule_timer(
@@ -145,18 +183,50 @@ impl Timeline {
     /// Pushes an event for an event-driven system with the current time of its domain as the
     /// arrival stamp. A full queue reports an error; the event is never silently discarded.
     pub fn push_event(&mut self, system: SystemId, payload: u64) -> Result<(), TimelineError> {
+        let domain = self.event_domain(system)?;
+        let arrival = self.domain_now(domain);
+        self.events.push(system, domain, arrival, payload)?;
+        Ok(())
+    }
+
+    /// Pushes an event with an explicit arrival time on the target clock's domain. Use this when
+    /// input was received between two `advance` calls and must not be back-dated.
+    pub fn push_event_at(
+        &mut self,
+        system: SystemId,
+        payload: u64,
+        arrival: Timestamp,
+    ) -> Result<(), TimelineError> {
+        let domain = self.event_domain(system)?;
+        self.events.push(system, domain, arrival, payload)?;
+        Ok(())
+    }
+
+    /// Mandatory events use a priority lane; an accepted event is never dropped. On overflow the
+    /// producer receives `QueueError` and must retry with the same payload.
+    pub fn push_mandatory_event(
+        &mut self,
+        system: SystemId,
+        payload: u64,
+        arrival: Timestamp,
+    ) -> Result<(), TimelineError> {
+        let domain = self.event_domain(system)?;
+        self.events
+            .push_mandatory(system, domain, arrival, payload)?;
+        Ok(())
+    }
+
+    fn event_domain(&self, system: SystemId) -> Result<ClockDomain, TimelineError> {
         let schedule = self
             .clocks
             .iter()
             .find(|clock| clock.id() == system)
             .map(SystemClock::schedule)
             .ok_or(TimelineError::UnknownSystem(system))?;
-        let Schedule::EventDriven { domain } = schedule else {
-            return Err(TimelineError::NotEventDriven(system));
-        };
-        let arrival = self.domain_now(domain);
-        self.events.push(system, domain, arrival, payload)?;
-        Ok(())
+        match schedule {
+            Schedule::EventDriven { domain } => Ok(domain),
+            _ => Err(TimelineError::NotEventDriven(system)),
+        }
     }
 
     /// Advances both clocks to `wall_now` and appends all due work to `out`, ordered by
@@ -177,8 +247,13 @@ impl Timeline {
             &mut self.sequence,
             out,
         );
-        self.timers
-            .poll(self.wall, sim_now, &mut self.sequence, out);
+        self.timers.poll_limited(
+            self.max_timers_per_poll,
+            self.wall,
+            sim_now,
+            &mut self.sequence,
+            out,
+        );
         out[start..].sort_by_key(Due::sort_key);
         Advance {
             wall: self.wall,
@@ -193,19 +268,51 @@ impl Timeline {
 
     pub fn metrics(&self, id: SystemId) -> Option<ClockMetrics> {
         let clock = self.clock(id)?;
-        let now = self.domain_now(clock.schedule().domain());
-        Some(clock.metrics(now))
+        let domain = clock.schedule().domain();
+        let now = self.domain_now(domain);
+        let mut metrics = clock.metrics(now);
+        if domain == ClockDomain::Simulation {
+            metrics.simulation_lag_ns = self
+                .wall
+                .as_nanos()
+                .saturating_sub(self.simulation.now().as_nanos());
+        }
+        Some(metrics)
     }
 
-    /// Re-anchors a clock after a round restart. Discards its pending fixed steps and is
-    /// recorded in `ClockMetrics::resyncs`; not for ordinary frames.
+    /// Records actual execution time for a due entry on the owner thread.
+    pub fn record_execution(&mut self, id: SystemId, elapsed: std::time::Duration) -> bool {
+        let Some(clock) = self.clocks.iter_mut().find(|clock| clock.id() == id) else {
+            return false;
+        };
+        clock.record_execution(elapsed);
+        true
+    }
+
+    /// Re-anchors one clock after a safe boundary. Discarded steps are counted in
+    /// `ClockMetrics::dropped_steps`; not for ordinary frames.
     pub fn resync(&mut self, id: SystemId) -> Option<()> {
-        let now = self.domain_now(self.clock(id)?.schedule().domain());
+        let now = self.clock(id).map(|clock| {
+            let domain = clock.schedule().domain();
+            Self::domain_value(domain, self.wall, self.simulation.now())
+        })?;
         self.clocks
             .iter_mut()
             .find(|clock| clock.id() == id)?
             .resync(now);
         Some(())
+    }
+
+    /// Full round-restart boundary: clears pending work and re-anchors every clock. Keep wall
+    /// and simulation time running; only the schedule is reset.
+    pub fn reset_round(&mut self) {
+        self.events.clear();
+        self.timers.clear();
+        let wall = self.wall;
+        let sim = self.simulation.now();
+        for clock in &mut self.clocks {
+            clock.resync(Self::domain_value(clock.schedule().domain(), wall, sim));
+        }
     }
 
     pub fn reset_metrics(&mut self, id: SystemId) -> Option<()> {
@@ -241,10 +348,26 @@ impl Timeline {
         self.timers.late_fires()
     }
 
+    pub fn rejected_events(&self) -> u64 {
+        self.events.rejected()
+    }
+
+    pub fn rejected_mandatory_events(&self) -> u64 {
+        self.events.rejected_mandatory()
+    }
+
+    pub fn rejected_timers(&self) -> u64 {
+        self.timers.rejected()
+    }
+
     fn domain_now(&self, domain: ClockDomain) -> Timestamp {
+        Self::domain_value(domain, self.wall, self.simulation.now())
+    }
+
+    fn domain_value(domain: ClockDomain, wall: Timestamp, sim: Timestamp) -> Timestamp {
         match domain {
-            ClockDomain::Wall => self.wall,
-            ClockDomain::Simulation => self.simulation.now(),
+            ClockDomain::Wall => wall,
+            ClockDomain::Simulation => sim,
         }
     }
 }

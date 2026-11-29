@@ -128,10 +128,11 @@ fn rate_changes_apply_at_boundaries_and_wait_out_backlog() {
         }
     }
     assert_eq!(timeline.clock(id).unwrap().pending_rate(), None);
+    // A new grid is anchored at the installation time, not at the previous deadline.
     let anchor_255 = timeline.clock(id).unwrap().last_deadline().unwrap();
-    assert_eq!(anchor_255, first_128);
+    assert_eq!(anchor_255, ns(110));
     out.clear();
-    timeline.advance(ns(112), &mut out);
+    timeline.advance(ns(114), &mut out);
     assert_eq!(out.len(), 1);
     let first_255 = anchor_255 + Duration::from_nanos(ceil_div(1_000_000_000, 255) as u64);
     assert_eq!(deadline_of(&out[0]), first_255);
@@ -149,7 +150,7 @@ fn rate_changes_apply_at_boundaries_and_wait_out_backlog() {
     assert_eq!(slow_due.len(), 1);
     assert_eq!(
         deadline_of(slow_due[0]),
-        ns(112).saturating_add(Timestamp::from_nanos(33_333_334))
+        ns(114).saturating_add(Timestamp::from_nanos(33_333_334))
     );
     assert_eq!(timeline.clock(slow).unwrap().pending_rate(), Rate::new(128));
     for _ in 0..100 {
@@ -446,7 +447,8 @@ fn explicit_resync_clears_backlog_only_at_a_safe_boundary() {
     out.clear();
     timeline.advance(ns(1_017), &mut out);
     assert_eq!(out.len(), 1);
-    assert_eq!(step_of(&out[0]), 1);
+    // `step` is monotonic for the lifetime of the clock, including across a resync.
+    assert_eq!(step_of(&out[0]), 2);
     assert_eq!(
         deadline_of(&out[0]),
         ns(1_000).saturating_add(Timestamp::from_nanos(16_666_667))
@@ -467,4 +469,248 @@ fn equal_deadlines_are_applied_in_registration_order() {
     assert_eq!(out.len(), 10);
     let systems: Vec<_> = out.iter().map(|due| due.system.get()).collect();
     assert_eq!(systems, vec![1, 2, 1, 2, 1, 2, 1, 2, 1, 2]);
+}
+
+#[test]
+fn simulation_clocks_are_anchored_on_simulation_time() {
+    let mut timeline = Timeline::new(Timestamp::ZERO);
+    timeline.set_scale(Scale::IDLE);
+    timeline.advance(ns(1_000), &mut Vec::new());
+    assert_eq!(timeline.simulation_now(), Timestamp::from_nanos(10_000_000));
+
+    let id = SystemId::new(1);
+    timeline
+        .register(id, fixed(1, 100, 4, ClockDomain::Simulation))
+        .unwrap();
+    let mut out = Vec::new();
+    timeline.advance(ns(2_000), &mut out);
+
+    assert_eq!(out.len(), 1);
+    assert_eq!(
+        deadline_of(&out[0]),
+        Timestamp::from_nanos(20_000_000),
+        "the simulation grid must not be anchored at wall time"
+    );
+}
+
+#[test]
+fn next_deadline_never_reports_a_stale_pending_grid() {
+    let mut timeline = Timeline::new(Timestamp::ZERO);
+    let id = SystemId::new(1);
+    timeline
+        .register(id, fixed(1, 60, 4, ClockDomain::Wall))
+        .unwrap();
+    let mut out = Vec::new();
+
+    timeline.advance(ns(95), &mut out);
+    assert_eq!(timeline.metrics(id).unwrap().backlog, 1);
+    timeline.set_rate(id, Rate::new(128).unwrap()).unwrap();
+    assert_eq!(
+        timeline.clock(id).unwrap().next_deadline(),
+        Some(Timestamp::from_nanos(83_333_334))
+    );
+
+    out.clear();
+    timeline.advance(ns(95), &mut out);
+    assert_eq!(timeline.metrics(id).unwrap().backlog, 0);
+    assert_eq!(
+        timeline.clock(id).unwrap().next_deadline(),
+        Some(Timestamp::from_nanos(102_812_500))
+    );
+}
+
+#[test]
+fn rate_changes_keep_step_numbers_monotonic() {
+    let mut timeline = Timeline::new(Timestamp::ZERO);
+    let id = SystemId::new(1);
+    timeline
+        .register(id, fixed(1, 60, 4, ClockDomain::Wall))
+        .unwrap();
+    let mut out = Vec::new();
+
+    timeline.advance(ns(100), &mut out);
+    assert_eq!(out.len(), 4);
+    assert_eq!(step_of(&out[3]), 4);
+    timeline.set_rate(id, Rate::new(128).unwrap()).unwrap();
+
+    // The rate cannot be installed while old-rate steps are still deferred. Drain them first.
+    let mut next_steps = Vec::new();
+    for _ in 0..16 {
+        out.clear();
+        timeline.advance(ns(100), &mut out);
+        next_steps.extend(out.iter().map(step_of));
+        if timeline.clock(id).unwrap().pending_rate().is_none() {
+            break;
+        }
+    }
+    assert_eq!(next_steps, vec![5, 6]);
+    assert_eq!(timeline.metrics(id).unwrap().frequency_changes, 1);
+
+    out.clear();
+    timeline.advance(ns(200), &mut out);
+    let steps: Vec<_> = out.iter().map(step_of).collect();
+    assert_eq!(steps, vec![7, 8, 9, 10]);
+}
+
+#[test]
+fn explicit_resync_accounts_for_discarded_steps() {
+    let mut timeline = Timeline::new(Timestamp::ZERO);
+    let id = SystemId::new(1);
+    timeline
+        .register(id, fixed(1, 60, 1, ClockDomain::Wall))
+        .unwrap();
+    let mut out = Vec::new();
+    timeline.advance(ns(1_000), &mut out);
+
+    assert!(timeline.resync(id).is_some());
+    let metrics = timeline.metrics(id).unwrap();
+    assert_eq!(metrics.dropped_steps, 59);
+    assert_eq!(metrics.missed_deadlines, 59);
+}
+
+#[test]
+fn legacy_rate_change_rearms_the_gate_at_the_call_time() {
+    let mut timeline = Timeline::new(Timestamp::ZERO);
+    let id = SystemId::new(1);
+    timeline
+        .register(
+            id,
+            Schedule::Legacy {
+                domain: ClockDomain::Wall,
+                rate: Rate::new(60).unwrap(),
+            },
+        )
+        .unwrap();
+    let mut out = Vec::new();
+
+    timeline.advance(ns(16), &mut out);
+    assert_eq!(out.len(), 1);
+    out.clear();
+
+    timeline
+        .set_rate_at(id, Rate::new(1).unwrap(), ns(20))
+        .unwrap();
+    timeline.advance(ns(20), &mut out);
+    assert_eq!(out.len(), 1);
+    assert_eq!(deadline_of(&out[0]), ns(20));
+}
+
+#[test]
+fn always_schedule_reproduces_a_tickrate_minus_one_gate() {
+    let mut timeline = Timeline::new(Timestamp::ZERO);
+    let id = SystemId::new(1);
+    timeline
+        .register(
+            id,
+            Schedule::Always {
+                domain: ClockDomain::Wall,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        timeline.set_rate(id, Rate::new(60).unwrap()),
+        Err(sl_multirate::TimelineError::Clock(
+            sl_multirate::ClockError::AlwaysHasNoRate
+        ))
+    );
+    let mut out = Vec::new();
+    timeline.advance(ns(1), &mut out);
+    timeline.advance(ns(2), &mut out);
+    assert_eq!(out.len(), 2);
+    assert_eq!(step_of(&out[1]), 2);
+}
+
+#[test]
+fn round_reset_clears_events_and_timers_from_the_previous_round() {
+    let mut timeline = Timeline::new(Timestamp::ZERO);
+    let event_system = SystemId::new(1);
+    timeline
+        .register(
+            event_system,
+            Schedule::EventDriven {
+                domain: ClockDomain::Wall,
+            },
+        )
+        .unwrap();
+    timeline.push_event(event_system, 7).unwrap();
+    timeline
+        .schedule_timer(TimerId::new(9), ns(100), ClockDomain::Wall)
+        .unwrap();
+    assert_eq!(timeline.pending_events(), 1);
+    assert_eq!(timeline.pending_timers(), 1);
+
+    timeline.reset_round();
+    assert_eq!(timeline.pending_events(), 0);
+    assert_eq!(timeline.pending_timers(), 0);
+
+    let mut out = Vec::new();
+    timeline.advance(ns(200), &mut out);
+    assert!(out.is_empty());
+}
+
+#[test]
+fn explicit_event_arrival_is_not_back_dated() {
+    let mut timeline = Timeline::new(Timestamp::ZERO);
+    let id = SystemId::new(1);
+    timeline
+        .register(
+            id,
+            Schedule::EventDriven {
+                domain: ClockDomain::Wall,
+            },
+        )
+        .unwrap();
+    timeline.push_event_at(id, 1, ns(50)).unwrap();
+    let mut out = Vec::new();
+    timeline.advance(ns(10), &mut out);
+    assert!(out.is_empty());
+    timeline.advance(ns(50), &mut out);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].order_time, ns(50));
+}
+
+#[test]
+fn mandatory_event_is_not_lost_when_the_ordinary_queue_is_full() {
+    let mut timeline = Timeline::with_limits(Timestamp::ZERO, 1, 4, 1);
+    let id = SystemId::new(1);
+    timeline
+        .register(
+            id,
+            Schedule::EventDriven {
+                domain: ClockDomain::Wall,
+            },
+        )
+        .unwrap();
+    timeline.push_event(id, 1).unwrap();
+    timeline
+        .push_mandatory_event(id, 2, Timestamp::ZERO)
+        .unwrap();
+    // A rejected event stays with the producer; it is never silently dropped.
+    assert!(
+        timeline
+            .push_mandatory_event(id, 3, Timestamp::ZERO)
+            .is_err()
+    );
+    assert_eq!(timeline.rejected_mandatory_events(), 1);
+
+    let mut out = Vec::new();
+    timeline.advance(Timestamp::ZERO, &mut out);
+    assert_eq!(out.len(), 1);
+    assert_eq!(
+        out[0].reason,
+        DueReason::Event {
+            event_seq: 1,
+            payload: 2
+        }
+    );
+    assert_eq!(timeline.pending_events(), 1);
+    timeline.advance(Timestamp::ZERO, &mut out);
+    assert_eq!(out.len(), 2);
+    assert_eq!(
+        out[1].reason,
+        DueReason::Event {
+            event_seq: 0,
+            payload: 1
+        }
+    );
 }

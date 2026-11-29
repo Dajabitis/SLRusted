@@ -198,7 +198,8 @@ pub struct SimulationTime {
     last_wall: Timestamp,
     elapsed: Timestamp,
     scale: Scale,
-    pending_scale: Option<Scale>,
+    /// New scale and the wall timestamp at which it takes effect.
+    pending_scale: Option<(Scale, Timestamp)>,
 }
 
 impl SimulationTime {
@@ -219,21 +220,40 @@ impl SimulationTime {
         self.scale
     }
 
+    /// Applies the scale at the current wall boundary. Call this immediately after `advance`;
+    /// use `set_scale_at` when the change happens in the middle of a wall interval.
     pub fn set_scale(&mut self, scale: Scale) {
-        self.pending_scale = Some(scale);
+        self.set_scale_at(scale, self.last_wall);
+    }
+
+    /// Queues a scale change at an explicit wall timestamp. The delta is split, so the old scale
+    /// is honoured up to `wall_when` and the new scale only affects the remainder.
+    pub fn set_scale_at(&mut self, scale: Scale, wall_when: Timestamp) {
+        self.pending_scale = Some((scale, wall_when));
     }
 
     pub fn advance(&mut self, wall_now: Timestamp) -> Timestamp {
         if wall_now <= self.last_wall {
             return self.elapsed;
         }
-        if let Some(scale) = self.pending_scale.take() {
+        let mut cursor = self.last_wall;
+        if let Some((scale, change_at)) = self.pending_scale.take() {
+            let change_at = change_at.max(cursor).min(wall_now);
+            if change_at > cursor {
+                let delta = change_at.as_nanos() - cursor.as_nanos();
+                self.elapsed = self
+                    .elapsed
+                    .saturating_add(Timestamp::from_nanos(self.scale.scaled_nanos(delta)));
+                cursor = change_at;
+            }
             self.scale = scale;
         }
-        let delta = wall_now.as_nanos() - self.last_wall.as_nanos();
-        self.elapsed = self
-            .elapsed
-            .saturating_add(Timestamp::from_nanos(self.scale.scaled_nanos(delta)));
+        if wall_now > cursor {
+            let delta = wall_now.as_nanos() - cursor.as_nanos();
+            self.elapsed = self
+                .elapsed
+                .saturating_add(Timestamp::from_nanos(self.scale.scaled_nanos(delta)));
+        }
         self.last_wall = wall_now;
         self.elapsed
     }
@@ -292,6 +312,23 @@ mod tests {
         assert_eq!(
             sim.advance(Timestamp::from_duration(Duration::from_secs(20))),
             Timestamp::from_duration(Duration::from_millis(11_100))
+        );
+    }
+
+    #[test]
+    fn scale_changes_inside_a_delta_do_not_rewrite_the_past() {
+        let mut sim = SimulationTime::new(Timestamp::ZERO, Scale::ONE);
+        assert_eq!(
+            sim.advance(Timestamp::from_duration(Duration::from_millis(5))),
+            Timestamp::from_duration(Duration::from_millis(5))
+        );
+        sim.set_scale_at(
+            Scale::IDLE,
+            Timestamp::from_duration(Duration::from_millis(8)),
+        );
+        assert_eq!(
+            sim.advance(Timestamp::from_duration(Duration::from_millis(10))),
+            Timestamp::from_duration(Duration::from_micros(8_020))
         );
     }
 

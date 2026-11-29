@@ -107,6 +107,8 @@ pub enum Schedule {
     Legacy { domain: ClockDomain, rate: Rate },
     /// Runs only when an event is pushed; polling never generates work for it.
     EventDriven { domain: ClockDomain },
+    /// One step per poll, reproducing a legacy `tickrate == -1` gate with no timing grid.
+    Always { domain: ClockDomain },
 }
 
 impl Schedule {
@@ -114,7 +116,8 @@ impl Schedule {
         match self {
             Self::Fixed { domain, .. }
             | Self::Legacy { domain, .. }
-            | Self::EventDriven { domain } => *domain,
+            | Self::EventDriven { domain }
+            | Self::Always { domain } => *domain,
         }
     }
 }
@@ -143,7 +146,7 @@ pub enum DueReason {
     },
     Event {
         /// Insertion sequence of the event in the event queue.
-        event_seq: u64,
+        event_seq: u128,
         /// Opaque payload supplied by the caller; the scheduler never interprets it.
         payload: u64,
     },
@@ -162,7 +165,7 @@ pub struct Due {
     /// Deadline (fixed/timer) or arrival (event) on `domain`'s time scale.
     pub order_time: Timestamp,
     /// Stable tie-break assigned by the scheduler; earlier registration/insertion wins.
-    pub order_seq: u64,
+    pub order_seq: u128,
     /// Simulation time sampled when the work was issued.
     pub sim_time: Timestamp,
     pub reason: DueReason,
@@ -170,7 +173,7 @@ pub struct Due {
 
 impl Due {
     /// Wall and simulation times are separate scales and are never compared to each other.
-    pub(crate) fn sort_key(&self) -> (u8, u128, u64, u16) {
+    pub(crate) fn sort_key(&self) -> (u8, u128, u128, u16) {
         (
             self.domain.rank(),
             self.order_time.as_nanos(),
@@ -186,22 +189,41 @@ impl Due {
 pub struct ClockMetrics {
     pub target_hz: f64,
     pub actual_hz: f64,
+    /// Deadlines that elapsed without being issued in the poll where they became due.
     pub missed_deadlines: u64,
+    /// Issued steps whose deadline was already in the past.
     pub late_deliveries: u64,
+    /// Fixed steps still waiting for a future poll. A counter, not a queue.
     pub backlog: u64,
-    pub delivered_steps: u64,
+    /// Cumulative newly-deferred deadlines; equal to the lifetime sum of backlog increments.
+    pub deferred_steps: u64,
+    /// Cumulative resyncs of this clock.
     pub resyncs: u64,
+    /// Steps intentionally discarded by an explicit resync (round restart).
+    pub dropped_steps: u64,
+    pub delivered_steps: u64,
+    /// Extra steps issued beyond the first one in a single poll.
+    pub catch_up_steps: u64,
+    pub total_scheduling_delay_ns: u128,
+    pub max_scheduling_delay_ns: u128,
+    /// Execution time reported by the integrator with `record_execution`.
+    pub execution_time_ns: u128,
+    /// Wall-minus-simulation lag for simulation clocks, zero for wall clocks.
+    pub simulation_lag_ns: u128,
+    pub frequency_changes: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClockError {
     EventDrivenHasNoRate,
+    AlwaysHasNoRate,
 }
 
 impl fmt::Display for ClockError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::EventDrivenHasNoRate => write!(f, "event-driven clocks have no tick rate"),
+            Self::AlwaysHasNoRate => write!(f, "always-on clocks have no tick rate"),
         }
     }
 }
@@ -218,20 +240,32 @@ pub struct SystemClock {
     /// Fixed: immutable origin of the current grid. Legacy: next gate timestamp.
     anchor: Timestamp,
     last_deadline: Option<Timestamp>,
+    /// Index on the current fixed grid. Reset when the rate is installed or on resync.
     tick: u64,
     total_ticks: u64,
     missed_deadlines: u64,
     late_deliveries: u64,
+    deferred_steps: u64,
+    dropped_steps: u64,
+    catch_up_steps: u64,
+    total_scheduling_delay_ns: u128,
+    max_scheduling_delay_ns: u128,
+    execution_time_ns: u128,
+    /// Ideal step count observed at the previous poll, used to count new deferrals once.
+    last_due_total: u128,
+    frequency_changes: u64,
     window_start: Timestamp,
     window_ticks: u64,
     resyncs: u64,
+    /// Domain time of the most recent poll, used by the no-argument `next_deadline`.
+    last_now: Option<Timestamp>,
 }
 
 impl SystemClock {
     pub(crate) fn new(id: SystemId, schedule: Schedule, now: Timestamp) -> Self {
         let active_rate = match schedule {
             Schedule::Fixed { rate, .. } | Schedule::Legacy { rate, .. } => Some(rate),
-            Schedule::EventDriven { .. } => None,
+            Schedule::EventDriven { .. } | Schedule::Always { .. } => None,
         };
         Self {
             id,
@@ -244,9 +278,18 @@ impl SystemClock {
             total_ticks: 0,
             missed_deadlines: 0,
             late_deliveries: 0,
+            deferred_steps: 0,
+            dropped_steps: 0,
+            catch_up_steps: 0,
+            total_scheduling_delay_ns: 0,
+            max_scheduling_delay_ns: 0,
+            execution_time_ns: 0,
+            last_due_total: 0,
+            frequency_changes: 0,
             window_start: now,
             window_ticks: 0,
             resyncs: 0,
+            last_now: None,
         }
     }
 
@@ -261,9 +304,7 @@ impl SystemClock {
     /// Change rate safely: the new rate is installed only at a step boundary, and never while
     /// earlier fixed steps are still backlogged.
     pub fn set_rate(&mut self, rate: Rate) -> Result<(), ClockError> {
-        if matches!(self.schedule, Schedule::EventDriven { .. }) {
-            return Err(ClockError::EventDrivenHasNoRate);
-        }
+        self.check_rate_change()?;
         if self.active_rate == Some(rate) {
             self.pending_rate = None;
         } else {
@@ -272,16 +313,58 @@ impl SystemClock {
         Ok(())
     }
 
+    /// Legacy gates are re-armed from the moment of the change, matching
+    /// `IdleMode::set_active`'s `next_gameplay_tick = Time.time`. Fixed clocks keep the safe
+    /// boundary-deferred path.
+    pub fn set_rate_at(&mut self, rate: Rate, now: Timestamp) -> Result<(), ClockError> {
+        self.check_rate_change()?;
+        if matches!(self.schedule, Schedule::Legacy { .. }) {
+            self.active_rate = Some(rate);
+            self.pending_rate = None;
+            self.anchor = now;
+            self.last_deadline = None;
+            self.frequency_changes = self.frequency_changes.saturating_add(1);
+            return Ok(());
+        }
+        self.set_rate(rate)
+    }
+
+    fn check_rate_change(&self) -> Result<(), ClockError> {
+        match self.schedule {
+            Schedule::EventDriven { .. } => Err(ClockError::EventDrivenHasNoRate),
+            Schedule::Always { .. } => Err(ClockError::AlwaysHasNoRate),
+            Schedule::Fixed { .. } | Schedule::Legacy { .. } => Ok(()),
+        }
+    }
+
     pub fn pending_rate(&self) -> Option<Rate> {
         self.pending_rate
     }
 
-    /// Next deadline on this clock's time scale, if it has one.
+    /// Next deadline on this clock's time scale, using the most recently polled domain time.
     pub fn next_deadline(&self) -> Option<Timestamp> {
-        let rate = self.pending_rate.or(self.active_rate)?;
+        self.next_deadline_at(self.last_now?)
+    }
+
+    /// Next deadline on this clock's time scale at an explicit domain timestamp.
+    ///
+    /// A deferred rate change is not applied here: the returned deadline always belongs to the
+    /// rate that will actually issue the next step.
+    pub fn next_deadline_at(&self, now: Timestamp) -> Option<Timestamp> {
         match self.schedule {
-            Schedule::Fixed { .. } => Some(self.deadline(self.tick + 1, rate)),
+            Schedule::Fixed { .. } => {
+                let active = self.active_rate?;
+                if self.pending_rate.is_some() && self.backlog(now) == 0 {
+                    let rate = self.pending_rate?;
+                    let origin = now.max(self.last_deadline.unwrap_or(self.anchor));
+                    return Some(
+                        origin.saturating_add(Timestamp::from_nanos(Self::ceil_period_ns(rate))),
+                    );
+                }
+                Some(self.deadline(self.tick.saturating_add(1), active))
+            }
             Schedule::Legacy { .. } => Some(self.anchor),
+            Schedule::Always { .. } => Some(now),
             Schedule::EventDriven { .. } => None,
         }
     }
@@ -295,14 +378,11 @@ impl SystemClock {
         match self.schedule {
             Schedule::Fixed { .. } => {
                 let rate = self.active_rate.expect("fixed clock always has a rate");
-                let elapsed = now.as_nanos().saturating_sub(self.anchor.as_nanos());
-                let due = elapsed
-                    .saturating_mul(u128::from(rate.hz()))
-                    .saturating_div(NANOS_PER_SECOND);
-                due.saturating_sub(u128::from(self.tick))
+                Self::due_steps(now, self.anchor, rate)
+                    .saturating_sub(u128::from(self.tick))
                     .min(u64::MAX as u128) as u64
             }
-            Schedule::Legacy { .. } | Schedule::EventDriven { .. } => 0,
+            Schedule::Legacy { .. } | Schedule::EventDriven { .. } | Schedule::Always { .. } => 0,
         }
     }
 
@@ -319,20 +399,42 @@ impl SystemClock {
             missed_deadlines: self.missed_deadlines,
             late_deliveries: self.late_deliveries,
             backlog: self.backlog(now),
-            delivered_steps: self.total_ticks,
+            deferred_steps: self.deferred_steps,
             resyncs: self.resyncs,
+            dropped_steps: self.dropped_steps,
+            delivered_steps: self.total_ticks,
+            catch_up_steps: self.catch_up_steps,
+            total_scheduling_delay_ns: self.total_scheduling_delay_ns,
+            max_scheduling_delay_ns: self.max_scheduling_delay_ns,
+            execution_time_ns: self.execution_time_ns,
+            simulation_lag_ns: 0,
+            frequency_changes: self.frequency_changes,
         }
     }
 
     /// Explicitly re-anchors the grid at a safe boundary (round restart). Pending fixed steps
-    /// are intentionally discarded and counted; never call this from an ordinary frame.
+    /// are intentionally discarded and counted in `dropped_steps` and `missed_deadlines`; never
+    /// call this from an ordinary frame.
     pub fn resync(&mut self, now: Timestamp) {
+        // The discarded deadlines were already counted as `missed_deadlines` when they first
+        // went overdue; counting them here again would double-report the same loss.
+        let discarded = self.backlog(now);
+        self.dropped_steps = self.dropped_steps.saturating_add(discarded);
         self.anchor = now;
         self.last_deadline = None;
         self.tick = 0;
+        self.last_due_total = 0;
         self.pending_rate = None;
         self.resyncs = self.resyncs.saturating_add(1);
-        self.reset_metrics(now);
+        self.window_start = now;
+        self.window_ticks = 0;
+        self.last_now = Some(now);
+    }
+
+    /// Records actual execution time reported by the owner thread. The clock only stores it;
+    /// the integrator decides whether to shrink `CatchUp` budgets in response.
+    pub fn record_execution(&mut self, elapsed: Duration) {
+        self.execution_time_ns = self.execution_time_ns.saturating_add(elapsed.as_nanos());
     }
 
     pub fn reset_metrics(&mut self, now: Timestamp) {
@@ -344,16 +446,34 @@ impl SystemClock {
         &mut self,
         wall: Timestamp,
         sim: Timestamp,
-        sequence: &mut u64,
+        sequence: &mut u128,
         out: &mut Vec<Due>,
     ) {
         let domain = self.schedule.domain();
         let now = Self::domain_now(domain, wall, sim);
+        self.last_now = Some(now);
         match self.schedule {
             Schedule::Fixed { catch_up, .. } => self.poll_fixed(now, sim, catch_up, sequence, out),
             Schedule::Legacy { .. } => self.poll_legacy(now, sim, sequence, out),
+            Schedule::Always { .. } => self.emit(
+                out,
+                sequence,
+                sim,
+                now,
+                DueReason::FixedStep {
+                    deadline: now,
+                    step: self.total_ticks.saturating_add(1),
+                },
+            ),
             Schedule::EventDriven { .. } => {}
         }
+        if !matches!(self.schedule, Schedule::Always { .. }) {
+            return;
+        }
+        self.last_deadline = Some(now);
+        self.tick = self.tick.saturating_add(1);
+        self.total_ticks = self.total_ticks.saturating_add(1);
+        self.window_ticks = self.window_ticks.saturating_add(1);
     }
 
     fn domain_now(domain: ClockDomain, wall: Timestamp, sim: Timestamp) -> Timestamp {
@@ -368,16 +488,19 @@ impl SystemClock {
         now: Timestamp,
         sim: Timestamp,
         catch_up: CatchUp,
-        sequence: &mut u64,
+        sequence: &mut u128,
         out: &mut Vec<Due>,
     ) {
         self.apply_pending_rate(now);
         let rate = self.active_rate.expect("fixed clock always has a rate");
-        let mut issued = 0;
-        while issued < catch_up.max_steps() && self.deadline_reached(now, rate) {
-            let deadline = self.deadline(self.tick + 1, rate);
+        let due_total = Self::due_steps(now, self.anchor, rate);
+        let mut issued = 0_u64;
+
+        while (issued as usize) < catch_up.max_steps() && self.deadline_reached(now, rate) {
+            let grid_step = self.tick.saturating_add(1);
+            let deadline = self.deadline(grid_step, rate);
             let late_ns = now.as_nanos().saturating_sub(deadline.as_nanos());
-            let step = self.tick.saturating_add(1);
+            let step = self.total_ticks.saturating_add(1);
             self.emit(
                 out,
                 sequence,
@@ -386,17 +509,27 @@ impl SystemClock {
                 DueReason::FixedStep { deadline, step },
             );
             self.last_deadline = Some(deadline);
-            self.tick = step;
-            self.total_ticks = self.total_ticks.saturating_add(1);
+            self.tick = grid_step;
+            self.total_ticks = step;
             self.window_ticks = self.window_ticks.saturating_add(1);
+            self.total_scheduling_delay_ns = self.total_scheduling_delay_ns.saturating_add(late_ns);
+            self.max_scheduling_delay_ns = self.max_scheduling_delay_ns.max(late_ns);
             if late_ns > 0 {
                 self.late_deliveries = self.late_deliveries.saturating_add(1);
             }
-            if late_ns >= rate.period_ns() {
-                self.missed_deadlines = self.missed_deadlines.saturating_add(1);
-            }
             issued += 1;
         }
+
+        let newly_deferred = due_total
+            .saturating_sub(self.last_due_total)
+            .saturating_sub(u128::from(issued));
+        self.last_due_total = due_total;
+        if newly_deferred > 0 {
+            let newly_deferred = newly_deferred.min(u64::MAX as u128) as u64;
+            self.missed_deadlines = self.missed_deadlines.saturating_add(newly_deferred);
+            self.deferred_steps = self.deferred_steps.saturating_add(newly_deferred);
+        }
+        self.catch_up_steps = self.catch_up_steps.saturating_add(issued.saturating_sub(1));
         if issued > 0 {
             self.apply_pending_rate(now);
         }
@@ -406,7 +539,7 @@ impl SystemClock {
         &mut self,
         now: Timestamp,
         sim: Timestamp,
-        sequence: &mut u64,
+        sequence: &mut u128,
         out: &mut Vec<Due>,
     ) {
         if now < self.anchor {
@@ -416,16 +549,17 @@ impl SystemClock {
             .pending_rate
             .or(self.active_rate)
             .expect("legacy clock has a rate");
+        if self.pending_rate.is_some() {
+            self.frequency_changes = self.frequency_changes.saturating_add(1);
+        }
         let deadline = self.anchor;
+        let step = self.total_ticks.saturating_add(1);
         self.emit(
             out,
             sequence,
             sim,
             deadline,
-            DueReason::FixedStep {
-                deadline,
-                step: self.tick.saturating_add(1),
-            },
+            DueReason::FixedStep { deadline, step },
         );
         self.last_deadline = Some(deadline);
         self.tick = self.tick.saturating_add(1);
@@ -447,33 +581,66 @@ impl SystemClock {
         if self.backlog(now) != 0 {
             return;
         }
-        self.anchor = self.last_deadline().unwrap_or(self.anchor);
-        self.last_deadline = Some(self.anchor);
+        // Start the new grid at the current domain time. All old-rate steps up to `now`
+        // have already been issued, so reusing the old deadline as an origin would emit a
+        // past-dated new-rate tick and look like a duplicate update.
+        self.anchor = now;
+        self.last_deadline = Some(now);
         self.tick = 0;
+        self.last_due_total = 0;
         self.active_rate = Some(rate);
         self.pending_rate = None;
+        self.frequency_changes = self.frequency_changes.saturating_add(1);
     }
 
-    /// Exact integer grid test: tick `k` is due when `elapsed * hz >= k * 1e9`.
+    /// Number of ideal grid points that have elapsed on the current rate. Splitting seconds
+    /// from the remainder avoids the saturating multiplication that a `u128::MAX` timestamp
+    /// would otherwise turn into a false "always due" result.
+    fn due_steps(now: Timestamp, anchor: Timestamp, rate: Rate) -> u128 {
+        let elapsed = now.as_nanos().saturating_sub(anchor.as_nanos());
+        let hz = u128::from(rate.hz());
+        let seconds = elapsed / NANOS_PER_SECOND;
+        let remainder = elapsed % NANOS_PER_SECOND;
+        seconds
+            .saturating_mul(hz)
+            .saturating_add(remainder.saturating_mul(hz) / NANOS_PER_SECOND)
+    }
+
+    /// Exact integer grid test: tick `k` is due when `elapsed >= ceil(k * 1e9 / hz)`.
     fn deadline_reached(&self, now: Timestamp, rate: Rate) -> bool {
-        let elapsed = now.as_nanos().saturating_sub(self.anchor.as_nanos());
-        let target = u128::from(self.tick.saturating_add(1)).saturating_mul(NANOS_PER_SECOND);
-        elapsed.saturating_mul(u128::from(rate.hz())) >= target
+        if now < self.anchor {
+            return false;
+        }
+        let elapsed = now.as_nanos() - self.anchor.as_nanos();
+        elapsed >= Self::deadline_offset(self.tick.saturating_add(1), rate)
+    }
+
+    fn ceil_period_ns(rate: Rate) -> u128 {
+        let nanos = NANOS_PER_SECOND;
+        let hz = u128::from(rate.hz());
+        nanos / hz + u128::from(!nanos.is_multiple_of(hz))
     }
 
     /// Ceiling of the ideal deadline, so the reported time is never earlier than the exact
     /// grid point at which the step became due.
-    fn deadline(&self, step: u64, rate: Rate) -> Timestamp {
+    fn deadline_offset(step: u64, rate: Rate) -> u128 {
         let numerator = u128::from(step).saturating_mul(NANOS_PER_SECOND);
         let hz = u128::from(rate.hz());
-        let offset = numerator.saturating_add(hz - 1) / hz;
-        Timestamp::from_nanos(self.anchor.as_nanos().saturating_add(offset))
+        numerator.saturating_add(hz - 1) / hz
+    }
+
+    fn deadline(&self, step: u64, rate: Rate) -> Timestamp {
+        Timestamp::from_nanos(
+            self.anchor
+                .as_nanos()
+                .saturating_add(Self::deadline_offset(step, rate)),
+        )
     }
 
     fn emit(
         &self,
         out: &mut Vec<Due>,
-        sequence: &mut u64,
+        sequence: &mut u128,
         sim: Timestamp,
         order_time: Timestamp,
         reason: DueReason,
@@ -539,6 +706,20 @@ mod tests {
                 step: 1,
             }
         );
+    }
+
+    #[test]
+    fn deadline_offset_matches_an_absolute_reference_for_week_scale_steps() {
+        // The deadline is a pure function of `(step, rate)`, so a week-sized step number is as
+        // exact as step 1. This catches any hidden accumulation in the grid arithmetic.
+        for hz in [10_u32, 60, 144, 255] {
+            let rate = Rate::new(hz).unwrap();
+            for step in [1_u64, 86_400 * 10, 604_800 * 255, u64::MAX / 2] {
+                let expected =
+                    (u128::from(step) * NANOS_PER_SECOND + u128::from(hz) - 1) / u128::from(hz);
+                assert_eq!(SystemClock::deadline_offset(step, rate), expected);
+            }
+        }
     }
 
     #[test]

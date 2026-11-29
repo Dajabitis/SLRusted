@@ -27,6 +27,6 @@ pub use clock::{
 pub use deadlines::{DeadlineQueue, Event, EventQueue, QueueError};
 pub use time::{Monotonic, Scale, SimulationTime, TimeSource, Timestamp, VirtualTime, WallTime};
 pub use timeline::{
-    Advance, DEFAULT_EVENT_CAPACITY, DEFAULT_MAX_EVENTS_PER_POLL, DEFAULT_TIMER_CAPACITY, Timeline,
-    TimelineError,
+    Advance, DEFAULT_EVENT_CAPACITY, DEFAULT_MAX_EVENTS_PER_POLL, DEFAULT_MAX_TIMERS_PER_POLL,
+    DEFAULT_TIMER_CAPACITY, Timeline, TimelineError,
 };
