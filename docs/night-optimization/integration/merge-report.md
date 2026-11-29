@@ -27,4 +27,26 @@ commit updates documentation only. The original worktrees and branches were not
 deleted. For changed files see `git diff --stat 7956bc3 <branch>`; source review,
 test evidence and measurement limitations are documented separately.
 
-No reliable integrated performance or RAM comparison has yet been established.
+The measured synthetic comparisons are documented separately; no whole-server
+performance or memory comparison has been established.
+
+## Scope, checks and attribution
+
+The combined workload measurements in `benchmark-comparison.md` and
+`physics-comparison.md` compare revisions containing several changes at once.
+They cannot attribute a speedup, CPU delta or RAM delta to an individual branch;
+those per-branch values remain **NOT_MEASURED**. The original branch reports list
+their complete changed files and standalone results, whose limitations are noted
+in this integration review.
+
+| Direction | Main changed files or areas | Integration check and remaining risk |
+|---|---|---|
+| 01 profiling | `crates/sl-profiling/`, server feature and spans | Feature tests and Clippy pass; CPU-unit and thread-exit fixes added. Unbounded samples and misleading allocator/process-wait fields require fixes. |
+| 02 SLForge safety | `slforge-inprocess/src/production.rs`, `slrusted/src/slforge.rs`, dependency | Source changes deferred; actual CLR and release lifecycle fixtures passed on the prior implementation, which still has unproven ownership and handle safety. |
+| 03 infrastructure | `sl-config/src/reload.rs`, `session/movement.rs`, server loop, config example | Config and movement tests pass; initial poll spacing fixed. Same-size edit near reload remains a timing risk. |
+| 04 replication | `mirror-proto/messages.rs`, `sl-net/{driver,server,world}.rs`, benchmark and server call site | Unit and common-workload checks pass; disconnect cache retention fixed. Full lifecycle and baseline-to-packed byte identity remain unproven. |
+| 05 transport | `litenet/{host,udp}.rs`, `litenet/tests/limits.rs` | Limits suite and burst regression pass; resets count against the cap, but deterministic error injection and full burst/reliable coverage remain. |
+| 06 physics queries | `sl-physics/{lib,bvh,math}.rs` | Physics unit suites pass; early-stop regression fixed. Boundary differential and official-client checks remain. |
+| 07 Rapier parallel | `sl-physics/{Cargo.toml,dynamics.rs,dynamics/parallel.rs}`, physics example | Feature tests and same-binary mode measurements pass; zero-worker validation fixed. Experimental, disabled by default; CPU cost rises with workers. |
+| 08 gameplay allocations | `sl-game/{effects,inventory,session}.rs`, `session/firearms.rs` | 462 library tests passed after merge and full workspace passed later. Scratch capacity after peak and lifecycle edge cases remain to be profiled. |
+| 09 dirty tracking | `sl-game/{doors,generators,tesla}.rs` | Source changes deferred due to external mutation invalidation; original report and merge history are retained. |

@@ -13,9 +13,9 @@ form that can lose `--`, and points every worktree at one target directory. The
 integration checkout provides `tools/run-locked.ps1` with an explicit argument
 array and optional target directory; a literal `--` was verified with Python and
 `dotnet --version` was invoked successfully. The wrapper also passed Cargo's `--`
-and `-D warnings` to feature-specific Clippy and ran the replication example with
-the separator. Measurements must use isolated target directories even when the
-mutex is used.
+and `-D warnings` to feature-specific Clippy. A config polling example received
+its argument `20` through Cargo's separator. Measurements must use isolated
+target directories even when the mutex is used.
 
 The original replication benchmark is invalid for observer fan-out because it
 never registers players. `replication_compare` is a common owned-message workload

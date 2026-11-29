@@ -1,0 +1,221 @@
+case,build,run,scenario,cpu_s,work_s,rss_mib,peak_mib
+plain,baseline,1,queries + kinematic pose + 0 legacy sweeps,0.172,0.152,138.8,139.0
+plain,baseline,1,queries + kinematic pose + 100 legacy sweeps,1.141,1.090,138.8,139.0
+plain,baseline,1,bodies 0 settled,0.000,0.000,146.2,146.2
+plain,baseline,1,bodies 50 settled,0.000,0.000,148.4,148.4
+plain,baseline,1,bodies 200 settled,0.016,0.000,151.4,151.4
+plain,baseline,1,bodies 500 settled,0.031,0.007,159.3,159.3
+plain,baseline,1,bodies 100 moving,0.562,0.546,159.4,159.4
+plain,baseline,1,bodies 100 impulse,0.031,0.035,159.4,159.4
+plain,baseline,1,bodies 50 moving,0.281,0.274,159.4,159.4
+plain,baseline,1,bodies 200 moving,1.156,1.103,159.4,159.4
+plain,baseline,1,bodies 500 moving,2.625,2.518,159.8,159.8
+plain,baseline,2,queries + kinematic pose + 0 legacy sweeps,0.156,0.149,138.6,138.6
+plain,baseline,2,queries + kinematic pose + 100 legacy sweeps,1.125,1.074,138.6,138.6
+plain,baseline,2,bodies 0 settled,0.000,0.000,146.0,146.0
+plain,baseline,2,bodies 50 settled,0.016,0.000,148.1,148.1
+plain,baseline,2,bodies 200 settled,0.016,0.000,151.2,151.2
+plain,baseline,2,bodies 500 settled,0.031,0.007,159.0,159.0
+plain,baseline,2,bodies 100 moving,0.594,0.550,159.1,159.1
+plain,baseline,2,bodies 100 impulse,0.047,0.036,159.1,159.1
+plain,baseline,2,bodies 50 moving,0.281,0.277,159.1,159.1
+plain,baseline,2,bodies 200 moving,1.172,1.113,159.2,159.2
+plain,baseline,2,bodies 500 moving,2.609,2.484,159.7,159.7
+plain,baseline,3,queries + kinematic pose + 0 legacy sweeps,0.156,0.143,138.7,138.8
+plain,baseline,3,queries + kinematic pose + 100 legacy sweeps,1.141,1.092,138.7,138.8
+plain,baseline,3,bodies 0 settled,0.000,0.000,146.0,146.0
+plain,baseline,3,bodies 50 settled,0.016,0.000,148.0,148.0
+plain,baseline,3,bodies 200 settled,0.016,0.000,151.1,151.1
+plain,baseline,3,bodies 500 settled,0.031,0.007,159.0,159.0
+plain,baseline,3,bodies 100 moving,0.562,0.542,159.1,159.1
+plain,baseline,3,bodies 100 impulse,0.031,0.035,159.1,159.1
+plain,baseline,3,bodies 50 moving,0.281,0.272,159.1,159.1
+plain,baseline,3,bodies 200 moving,1.109,1.077,159.1,159.1
+plain,baseline,3,bodies 500 moving,2.484,2.397,159.4,159.4
+plain,baseline,4,queries + kinematic pose + 0 legacy sweeps,0.156,0.143,138.8,138.8
+plain,baseline,4,queries + kinematic pose + 100 legacy sweeps,1.141,1.070,138.8,138.8
+plain,baseline,4,bodies 0 settled,0.000,0.000,146.1,146.1
+plain,baseline,4,bodies 50 settled,0.000,0.000,148.2,148.2
+plain,baseline,4,bodies 200 settled,0.016,0.000,151.3,151.3
+plain,baseline,4,bodies 500 settled,0.031,0.007,159.1,159.1
+plain,baseline,4,bodies 100 moving,0.562,0.538,159.1,159.1
+plain,baseline,4,bodies 100 impulse,0.031,0.037,159.1,159.1
+plain,baseline,4,bodies 50 moving,0.281,0.274,159.1,159.1
+plain,baseline,4,bodies 200 moving,1.141,1.101,159.1,159.1
+plain,baseline,4,bodies 500 moving,2.516,2.383,159.6,159.6
+plain,baseline,5,queries + kinematic pose + 0 legacy sweeps,0.172,0.156,138.6,138.6
+plain,baseline,5,queries + kinematic pose + 100 legacy sweeps,1.141,1.075,138.6,138.6
+plain,baseline,5,bodies 0 settled,0.000,0.000,146.2,146.2
+plain,baseline,5,bodies 50 settled,0.000,0.000,148.2,148.2
+plain,baseline,5,bodies 200 settled,0.016,0.000,151.3,151.3
+plain,baseline,5,bodies 500 settled,0.031,0.007,159.2,159.2
+plain,baseline,5,bodies 100 moving,0.594,0.570,159.3,159.3
+plain,baseline,5,bodies 100 impulse,0.047,0.035,159.3,159.3
+plain,baseline,5,bodies 50 moving,0.297,0.273,159.3,159.3
+plain,baseline,5,bodies 200 moving,1.141,1.117,159.3,159.3
+plain,baseline,5,bodies 500 moving,2.562,2.433,159.8,159.8
+plain,optimized,1,queries + kinematic pose + 0 legacy sweeps,0.156,0.145,138.4,138.6
+plain,optimized,1,queries + kinematic pose + 100 legacy sweeps,0.734,0.706,138.4,138.6
+plain,optimized,1,bodies 0 settled,0.000,0.000,145.9,145.9
+plain,optimized,1,bodies 50 settled,0.000,0.000,147.9,147.9
+plain,optimized,1,bodies 200 settled,0.016,0.000,151.2,151.2
+plain,optimized,1,bodies 500 settled,0.016,0.007,159.0,159.0
+plain,optimized,1,bodies 100 moving,0.562,0.544,159.0,159.0
+plain,optimized,1,bodies 100 impulse,0.031,0.035,159.1,159.1
+plain,optimized,1,bodies 50 moving,0.281,0.279,159.1,159.1
+plain,optimized,1,bodies 200 moving,1.141,1.087,159.1,159.1
+plain,optimized,1,bodies 500 moving,2.562,2.453,159.9,159.9
+plain,optimized,2,queries + kinematic pose + 0 legacy sweeps,0.141,0.144,138.8,139.1
+plain,optimized,2,queries + kinematic pose + 100 legacy sweeps,0.797,0.743,138.8,139.1
+plain,optimized,2,bodies 0 settled,0.000,0.000,146.1,146.1
+plain,optimized,2,bodies 50 settled,0.000,0.000,148.2,148.2
+plain,optimized,2,bodies 200 settled,0.000,0.000,151.4,151.4
+plain,optimized,2,bodies 500 settled,0.031,0.007,159.1,159.1
+plain,optimized,2,bodies 100 moving,0.578,0.552,159.2,159.2
+plain,optimized,2,bodies 100 impulse,0.047,0.036,159.2,159.2
+plain,optimized,2,bodies 50 moving,0.297,0.275,159.2,159.2
+plain,optimized,2,bodies 200 moving,1.109,1.093,159.2,159.2
+plain,optimized,2,bodies 500 moving,2.516,2.434,159.7,159.7
+plain,optimized,3,queries + kinematic pose + 0 legacy sweeps,0.141,0.143,139.0,139.3
+plain,optimized,3,queries + kinematic pose + 100 legacy sweeps,0.750,0.722,139.0,139.3
+plain,optimized,3,bodies 0 settled,0.000,0.000,146.2,146.2
+plain,optimized,3,bodies 50 settled,0.000,0.000,148.4,148.4
+plain,optimized,3,bodies 200 settled,0.016,0.000,151.6,151.6
+plain,optimized,3,bodies 500 settled,0.016,0.007,159.3,159.3
+plain,optimized,3,bodies 100 moving,0.578,0.556,159.3,159.3
+plain,optimized,3,bodies 100 impulse,0.047,0.035,159.4,159.4
+plain,optimized,3,bodies 50 moving,0.281,0.277,159.4,159.4
+plain,optimized,3,bodies 200 moving,1.250,1.211,159.4,159.4
+plain,optimized,3,bodies 500 moving,2.500,2.397,160.1,160.1
+plain,optimized,4,queries + kinematic pose + 0 legacy sweeps,0.156,0.143,138.5,138.5
+plain,optimized,4,queries + kinematic pose + 100 legacy sweeps,0.734,0.699,138.5,138.5
+plain,optimized,4,bodies 0 settled,0.000,0.000,145.8,145.8
+plain,optimized,4,bodies 50 settled,0.000,0.000,148.0,148.0
+plain,optimized,4,bodies 200 settled,0.000,0.000,151.2,151.2
+plain,optimized,4,bodies 500 settled,0.031,0.006,158.9,158.9
+plain,optimized,4,bodies 100 moving,0.562,0.542,159.0,159.0
+plain,optimized,4,bodies 100 impulse,0.047,0.034,159.0,159.0
+plain,optimized,4,bodies 50 moving,0.281,0.269,159.0,159.0
+plain,optimized,4,bodies 200 moving,1.188,1.161,159.0,159.0
+plain,optimized,4,bodies 500 moving,2.578,2.486,159.4,159.4
+plain,optimized,5,queries + kinematic pose + 0 legacy sweeps,0.172,0.172,138.9,139.4
+plain,optimized,5,queries + kinematic pose + 100 legacy sweeps,0.734,0.709,138.9,139.4
+plain,optimized,5,bodies 0 settled,0.000,0.000,146.4,146.4
+plain,optimized,5,bodies 50 settled,0.000,0.000,148.5,148.5
+plain,optimized,5,bodies 200 settled,0.000,0.000,151.6,151.6
+plain,optimized,5,bodies 500 settled,0.031,0.007,159.1,159.1
+plain,optimized,5,bodies 100 moving,0.594,0.577,159.1,159.1
+plain,optimized,5,bodies 100 impulse,0.031,0.038,159.2,159.2
+plain,optimized,5,bodies 50 moving,0.281,0.274,159.2,159.2
+plain,optimized,5,bodies 200 moving,1.125,1.083,159.2,159.2
+plain,optimized,5,bodies 500 moving,2.484,2.374,160.0,160.0
+doors,baseline,1,queries + kinematic pose + 0 legacy sweeps,0.516,0.490,140.2,140.4
+doors,baseline,1,queries + kinematic pose + 100 legacy sweeps,1.562,1.474,140.2,140.4
+doors,baseline,1,bodies 0 settled,0.000,0.000,147.7,147.7
+doors,baseline,1,bodies 50 settled,0.000,0.000,149.7,149.7
+doors,baseline,1,bodies 200 settled,0.031,0.000,152.9,152.9
+doors,baseline,1,bodies 500 settled,0.031,0.007,160.8,160.8
+doors,baseline,1,bodies 100 moving,0.562,0.540,160.8,160.8
+doors,baseline,1,bodies 100 impulse,0.031,0.036,160.8,160.8
+doors,baseline,1,bodies 50 moving,0.297,0.274,160.8,160.8
+doors,baseline,1,bodies 200 moving,1.156,1.116,160.9,160.9
+doors,baseline,1,bodies 500 moving,2.625,2.492,161.6,161.6
+doors,baseline,2,queries + kinematic pose + 0 legacy sweeps,0.516,0.495,139.9,140.4
+doors,baseline,2,queries + kinematic pose + 100 legacy sweeps,1.547,1.478,139.9,140.4
+doors,baseline,2,bodies 0 settled,0.000,0.000,147.4,147.4
+doors,baseline,2,bodies 50 settled,0.000,0.000,149.5,149.5
+doors,baseline,2,bodies 200 settled,0.016,0.000,152.7,152.7
+doors,baseline,2,bodies 500 settled,0.047,0.007,160.3,160.3
+doors,baseline,2,bodies 100 moving,0.562,0.533,160.3,160.3
+doors,baseline,2,bodies 100 impulse,0.031,0.035,160.3,160.3
+doors,baseline,2,bodies 50 moving,0.297,0.278,160.3,160.3
+doors,baseline,2,bodies 200 moving,1.141,1.093,160.3,160.3
+doors,baseline,2,bodies 500 moving,2.531,2.415,161.2,161.2
+doors,baseline,3,queries + kinematic pose + 0 legacy sweeps,0.516,0.491,139.9,140.3
+doors,baseline,3,queries + kinematic pose + 100 legacy sweeps,1.562,1.492,139.9,140.3
+doors,baseline,3,bodies 0 settled,0.000,0.000,147.4,147.4
+doors,baseline,3,bodies 50 settled,0.000,0.000,149.3,149.3
+doors,baseline,3,bodies 200 settled,0.016,0.000,152.6,152.6
+doors,baseline,3,bodies 500 settled,0.047,0.006,160.6,160.6
+doors,baseline,3,bodies 100 moving,0.547,0.535,160.6,160.6
+doors,baseline,3,bodies 100 impulse,0.047,0.036,160.6,160.6
+doors,baseline,3,bodies 50 moving,0.297,0.274,160.6,160.6
+doors,baseline,3,bodies 200 moving,1.125,1.094,160.7,160.7
+doors,baseline,3,bodies 500 moving,2.516,2.398,161.4,161.4
+doors,baseline,4,queries + kinematic pose + 0 legacy sweeps,0.516,0.495,139.4,139.6
+doors,baseline,4,queries + kinematic pose + 100 legacy sweeps,1.578,1.500,139.4,139.6
+doors,baseline,4,bodies 0 settled,0.000,0.000,147.0,147.0
+doors,baseline,4,bodies 50 settled,0.016,0.000,149.1,149.1
+doors,baseline,4,bodies 200 settled,0.016,0.000,152.4,152.4
+doors,baseline,4,bodies 500 settled,0.031,0.007,160.2,160.2
+doors,baseline,4,bodies 100 moving,0.547,0.533,160.3,160.3
+doors,baseline,4,bodies 100 impulse,0.031,0.036,160.3,160.3
+doors,baseline,4,bodies 50 moving,0.281,0.273,160.3,160.3
+doors,baseline,4,bodies 200 moving,1.141,1.089,160.3,160.3
+doors,baseline,4,bodies 500 moving,2.547,2.413,161.0,161.0
+doors,baseline,5,queries + kinematic pose + 0 legacy sweeps,0.562,0.550,139.8,140.2
+doors,baseline,5,queries + kinematic pose + 100 legacy sweeps,1.594,1.517,139.8,140.2
+doors,baseline,5,bodies 0 settled,0.000,0.000,147.5,147.5
+doors,baseline,5,bodies 50 settled,0.000,0.000,149.5,149.5
+doors,baseline,5,bodies 200 settled,0.016,0.000,152.8,152.8
+doors,baseline,5,bodies 500 settled,0.031,0.006,160.9,160.9
+doors,baseline,5,bodies 100 moving,0.547,0.536,161.0,161.0
+doors,baseline,5,bodies 100 impulse,0.047,0.035,161.0,161.0
+doors,baseline,5,bodies 50 moving,0.297,0.276,161.0,161.0
+doors,baseline,5,bodies 200 moving,1.312,1.259,161.0,161.0
+doors,baseline,5,bodies 500 moving,2.547,2.429,161.6,161.6
+doors,optimized,1,queries + kinematic pose + 0 legacy sweeps,0.516,0.487,140.0,140.5
+doors,optimized,1,queries + kinematic pose + 100 legacy sweeps,1.172,1.110,140.0,140.5
+doors,optimized,1,bodies 0 settled,0.000,0.000,147.6,147.6
+doors,optimized,1,bodies 50 settled,0.000,0.000,149.6,149.6
+doors,optimized,1,bodies 200 settled,0.016,0.000,152.9,152.9
+doors,optimized,1,bodies 500 settled,0.031,0.007,160.9,160.9
+doors,optimized,1,bodies 100 moving,0.609,0.595,160.9,160.9
+doors,optimized,1,bodies 100 impulse,0.031,0.040,160.9,160.9
+doors,optimized,1,bodies 50 moving,0.281,0.280,160.9,160.9
+doors,optimized,1,bodies 200 moving,1.109,1.080,161.0,161.0
+doors,optimized,1,bodies 500 moving,2.562,2.444,161.5,161.5
+doors,optimized,2,queries + kinematic pose + 0 legacy sweeps,0.531,0.503,139.9,140.4
+doors,optimized,2,queries + kinematic pose + 100 legacy sweeps,1.203,1.157,139.9,140.4
+doors,optimized,2,bodies 0 settled,0.000,0.000,147.4,147.4
+doors,optimized,2,bodies 50 settled,0.016,0.000,149.4,149.4
+doors,optimized,2,bodies 200 settled,0.000,0.000,152.5,152.5
+doors,optimized,2,bodies 500 settled,0.016,0.007,160.7,160.7
+doors,optimized,2,bodies 100 moving,0.594,0.568,160.7,160.7
+doors,optimized,2,bodies 100 impulse,0.047,0.043,160.7,160.7
+doors,optimized,2,bodies 50 moving,0.312,0.299,160.7,160.7
+doors,optimized,2,bodies 200 moving,1.125,1.079,160.7,160.7
+doors,optimized,2,bodies 500 moving,2.547,2.456,161.2,161.2
+doors,optimized,3,queries + kinematic pose + 0 legacy sweeps,0.516,0.483,139.5,139.6
+doors,optimized,3,queries + kinematic pose + 100 legacy sweeps,1.141,1.088,139.5,139.6
+doors,optimized,3,bodies 0 settled,0.000,0.000,147.2,147.2
+doors,optimized,3,bodies 50 settled,0.016,0.000,149.4,149.4
+doors,optimized,3,bodies 200 settled,0.000,0.000,152.6,152.6
+doors,optimized,3,bodies 500 settled,0.031,0.007,160.5,160.5
+doors,optimized,3,bodies 100 moving,0.578,0.555,160.5,160.5
+doors,optimized,3,bodies 100 impulse,0.047,0.035,160.5,160.5
+doors,optimized,3,bodies 50 moving,0.281,0.271,160.5,160.5
+doors,optimized,3,bodies 200 moving,1.125,1.086,160.5,160.5
+doors,optimized,3,bodies 500 moving,2.516,2.429,161.5,161.5
+doors,optimized,4,queries + kinematic pose + 0 legacy sweeps,0.516,0.482,140.0,140.5
+doors,optimized,4,queries + kinematic pose + 100 legacy sweeps,1.141,1.104,140.0,140.5
+doors,optimized,4,bodies 0 settled,0.000,0.000,147.4,147.4
+doors,optimized,4,bodies 50 settled,0.000,0.000,149.6,149.6
+doors,optimized,4,bodies 200 settled,0.016,0.000,152.6,152.6
+doors,optimized,4,bodies 500 settled,0.016,0.007,160.2,160.2
+doors,optimized,4,bodies 100 moving,0.547,0.533,160.2,160.2
+doors,optimized,4,bodies 100 impulse,0.047,0.035,160.3,160.3
+doors,optimized,4,bodies 50 moving,0.281,0.282,160.3,160.3
+doors,optimized,4,bodies 200 moving,1.109,1.085,160.3,160.3
+doors,optimized,4,bodies 500 moving,2.484,2.402,161.5,161.5
+doors,optimized,5,queries + kinematic pose + 0 legacy sweeps,0.516,0.484,139.8,140.1
+doors,optimized,5,queries + kinematic pose + 100 legacy sweeps,1.438,1.372,139.8,140.1
+doors,optimized,5,bodies 0 settled,0.000,0.000,147.3,147.3
+doors,optimized,5,bodies 50 settled,0.016,0.000,149.4,149.4
+doors,optimized,5,bodies 200 settled,0.000,0.000,152.6,152.6
+doors,optimized,5,bodies 500 settled,0.016,0.007,160.5,160.5
+doors,optimized,5,bodies 100 moving,0.562,0.529,160.6,160.6
+doors,optimized,5,bodies 100 impulse,0.031,0.035,160.6,160.6
+doors,optimized,5,bodies 50 moving,0.281,0.271,160.6,160.6
+doors,optimized,5,bodies 200 moving,1.141,1.122,160.6,160.6
+doors,optimized,5,bodies 500 moving,2.625,2.529,161.1,161.1

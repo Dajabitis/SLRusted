@@ -9,7 +9,7 @@
 2. Add invalidation for external door and Tesla state mutations, then restore
    dirty tracking only with regressions for every mutation path and timer semantics.
 3. Differentially test TickPlan invalidation and wire bytes across lifecycle,
-   visibility, ownership and repeated preparation; release disconnected capacity.
+   visibility, ownership and repeated preparation; quantify retained capacity.
 4. Compare physics broad phase with the prior path on transformed and boundary
    geometry, dynamic updates, layer masks and triggers; run real client QA.
 5. Add deterministic reset/WouldBlock tests and exercise burst handling together
@@ -30,3 +30,9 @@
    after measurements justify the work.
 
 Client QA, unchanged game timestep and wire compatibility remain release gates.
+P0 items are required before accepting the corresponding unsafe or unverified
+paths. In particular, restore dirty tracking only after its invalidation tests,
+and activate the deferred SLForge safety implementation only after its ownership,
+reentrancy and lifecycle issues are resolved. P1 items are optional optimization
+work unless measurements or correctness findings raise their priority; reliable
+benchmark instrumentation must precede performance claims.

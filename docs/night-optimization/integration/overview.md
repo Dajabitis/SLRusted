@@ -21,5 +21,10 @@ its night results. Profiling records remain unbounded and several fields are not
 yet trustworthy. The Rapier feature is experimental and is disabled by default.
 The original client has not been run; use `client-qa-checklist.md` for owner QA.
 
-The full test, Release, smoke and isolated comparison results are not implied by
-this preliminary overview. See the individual validation reports when available.
+Workspace tests, Release, selected CLR fixtures and two smoke scenarios passed;
+see `test-results.md` and `slforge-validation.md` for scope and skips. Isolated
+synthetic session and common owned-replication comparisons are in
+`benchmark-comparison.md`; they include a clean-replication regression and a
+non-identical 40-player workload. Sequential physics measurements are in
+`physics-comparison.md`, including a separate Rapier pool experiment. Full
+SLForge safety and official-client QA remain open.

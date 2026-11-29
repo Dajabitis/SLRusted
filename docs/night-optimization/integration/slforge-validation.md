@@ -16,9 +16,14 @@ With those fixture variables and local data available, the separate
 `managed_plugin_changes_real_session_damage` test also passed (one test). This
 exercises a real `Session` damage path under a fixture, not client-originated damage.
 Release smoke with SLForge disabled and the unified module smoke with embedded CLR
-both passed. The latter verifies its example service interaction and shutdown order;
-it does not cover every requested player lifecycle or stale-handle scenario.
-Nested callback cases, repeated runtime start, same-ID object recreation, and
-complete wrong-thread and reentrancy safety still need verification.
+both passed on the rebuilt final-code binary. A separate fixture smoke passed on
+retry with two bot connections, PlayerAdded/Joined/Leaving, stale player and object
+handles after reconnect, reload, unload, load and shutdown. The first attempt failed
+because it supplied an absolute plugin directory where the command requires a single
+directory name; its reconnect checks passed, but its lifecycle result was a failure.
+The retry used `plugin` as the load argument. Neither reconnect check tests an
+object destroyed and recreated with the same ID without an intervening lookup.
+Nested callback cases, repeated runtime start and complete wrong-thread and
+reentrancy safety still need verification.
 `BeforeDamage` is synchronous. See
 `source-review.md` for the issues preventing a safety acceptance.

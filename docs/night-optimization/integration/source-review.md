@@ -19,10 +19,10 @@ safety claims must be read together with the corrections below.
 - The replication benchmark does not add players before calling `on_ready`; it
   therefore does not exercise actual observer fan-out. This applies to both the
   baseline and the night branch. Its published ratios are not evidence of server
-  acceleration. TickPlan retains disconnected connection vector capacity until
-  scene clear; peer IDs are reused, so this is retention up to historical peaks,
-  not a proven unbounded sequential-churn leak. Observer changes after plan
-  preparation and lifecycle cases need further byte-level tests.
+  acceleration. TickPlan previously retained disconnected connection vector
+  capacity until scene clear; integration removes that entry on disconnect, with
+  a regression that failed before the fix. Observer changes after plan preparation
+  and lifecycle cases still need further byte-level tests.
 - Physics `sphere_contacts` failed to stop before dynamic traversal after a
   static callback returned false. Integration adds a regression that failed before
   the fix. Conservative broad-phase behavior still needs differential tests for
@@ -42,9 +42,10 @@ safety claims must be read together with the corrections below.
   an intervening observation. The source changes were deferred; this does not
   establish that the pre-existing SLForge implementation is safe. Reentrancy,
   context ownership and lifecycle require further work before a safety claim.
-- Config polling's initial snapshot and first gated poll can occur less than
-  100 ms apart. A same-size edit between a gated mtime check and reload can extend
-  the existing race window. Movement trace's expensive lookup remains conditional.
+- Config polling now counts the initial snapshot as the first gated poll, avoiding
+  a second immediate stat. A same-size edit between a gated mtime check and reload
+  can extend the existing race window. Movement trace's expensive lookup remains
+  conditional.
 - `ConnectionReset` now consumes a receive-budget slot; a loopback regression
   verifies the cap, subsequent service, and reply flush. Deterministic injected
   reset and WouldBlock coverage remains outstanding. The cap does not guarantee a
