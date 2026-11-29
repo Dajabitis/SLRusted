@@ -678,8 +678,9 @@ pub(crate) struct Effects {
     /// `Prismatic._lastSaveTime`: the last death save, used for the 0.25 s damage immunity and
     /// the 2 s tesla immunity. Kept after the effect is disabled, as in the C# component.
     prismatic_saves: HashMap<ConnectionId, f64>,
-    /// Reused scratch for `advance`, so a tick with no expired white candy does not allocate.
-    expired_white_scratch: Vec<ConnectionId>,
+    /// Reused plan for `advance`: ordered expiry work plus the white-candy follow-up. Computing
+    /// it does not mutate the state, so it can later be prepared away from the owner.
+    expiry_plan_scratch: crate::systems::effect_plan::ExpiryPlan,
 }
 
 impl Effects {
@@ -1235,23 +1236,16 @@ impl Effects {
         }
     }
 
+    /// `StatusEffectBase.Update` for every timed effect. The scan is a pure plan; removal and
+    /// SyncVar writes remain here in the plan's order, so the sequential wire order is unchanged.
     pub(crate) fn advance(&mut self, now: f64, players: &Players, world: &mut World) {
         #[cfg(feature = "profiling")]
         let _span = sl_profiling::begin(sl_profiling::scopes::EFFECTS);
         self.clock = now;
-        // `WhiteCandy.Disabled` runs on expiry too, not only on an explicit `DisableEffect`.
-        let mut expired_white = std::mem::take(&mut self.expired_white_scratch);
-        expired_white.clear();
-        expired_white.extend(
-            self.expires
-                .iter()
-                .filter(|&(&(_, effect), expires)| effect == Effect::WhiteCandy && *expires <= now)
-                .map(|(&(conn, _), _)| conn),
-        );
-        self.expires.retain(|&(conn, effect), expires| {
-            if *expires > now {
-                return true;
-            }
+        let mut plan = std::mem::take(&mut self.expiry_plan_scratch);
+        crate::systems::effect_plan::plan_into(&self.expires, now, &mut plan);
+        for expiry in &plan.expired {
+            let (conn, effect) = (expiry.connection, expiry.effect);
             self.ticks.remove(&(conn, effect));
             self.intensities.remove(&(conn, effect));
             if effect == Effect::Bleeding {
@@ -1261,12 +1255,13 @@ impl Effects {
                 self.scp956_enabled_at.remove(&conn);
             }
             Self::sync(conn, effect, 0, players, world);
-            false
-        });
-        for &conn in &expired_white {
+        }
+        self.expires.retain(|_, expires_at| *expires_at > now);
+        // `WhiteCandy.Disabled` runs on expiry too, not only on an explicit `DisableEffect`.
+        for &conn in &plan.white_candy {
             self.set_state(conn, Effect::TemporaryBypass, 2, 3.0, now, players, world);
         }
-        self.expired_white_scratch = expired_white;
+        self.expiry_plan_scratch = plan;
     }
 
     pub(crate) fn use_medicine(
