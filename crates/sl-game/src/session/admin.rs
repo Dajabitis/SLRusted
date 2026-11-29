@@ -101,7 +101,7 @@ impl Session {
         };
         let mut w = NetworkWriter::new();
         write_stat(&mut w, target.net_id, &stat, false);
-        let packed = pack(self.stat_id, w.as_bytes());
+        let packed = pack(self.network.stat_id, w.as_bytes());
         for &receiver in self.order.iter().filter(|c| **c != HOST_CONNECTION) {
             server.send_packed(receiver, &packed, RELIABLE, now);
         }
@@ -214,7 +214,7 @@ impl Session {
         let mut w = NetworkWriter::new();
         write_player_id(&mut w, handle.player_id);
         w.write_bool(hidden);
-        let packed = pack(self.spectatable_visibility_id, w.as_bytes());
+        let packed = pack(self.network.spectatable_visibility_id, w.as_bytes());
         for &conn in &self.order {
             if conn != HOST_CONNECTION && server.is_ready(conn) {
                 server.send_packed(conn, &packed, RELIABLE, now);
@@ -239,7 +239,7 @@ impl Session {
             w.write_bool(true);
             server.send_packed(
                 conn,
-                &pack(self.spectatable_visibility_id, w.as_bytes()),
+                &pack(self.network.spectatable_visibility_id, w.as_bytes()),
                 RELIABLE,
                 now,
             );

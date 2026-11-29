@@ -280,7 +280,7 @@ impl Session {
             Action::Hitmarker(size) => {
                 let mut w = mirror_proto::NetworkWriter::new();
                 crate::damage::write_hitmarker(&mut w, size);
-                let packed = mirror_proto::pack(self.hitmarker_id, w.as_bytes());
+                let packed = mirror_proto::pack(self.network.hitmarker_id, w.as_bytes());
                 server.send_packed(owner, &packed, sl_net::server::RELIABLE, now);
                 if let Some(target) = players.get(owner) {
                     for &spec in &self.order {

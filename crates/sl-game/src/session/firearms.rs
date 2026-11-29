@@ -57,14 +57,14 @@ impl Session {
     /// scratch `HashMap` is cleared and refilled so disconnected players never leave stale entries,
     /// while its allocation is reused across ticks.
     pub(crate) fn rebuild_firearm_context_scratch(&mut self, now: f64) {
-        let mut firearm_contexts = std::mem::take(&mut self.firearm_context_scratch);
+        let mut firearm_contexts = std::mem::take(&mut self.runtime.firearm_context_scratch);
         firearm_contexts.clear();
         for &conn in &self.order {
             if conn != HOST_CONNECTION {
                 firearm_contexts.insert(conn, self.firearm_owner_context(conn, now));
             }
         }
-        self.firearm_context_scratch = firearm_contexts;
+        self.runtime.firearm_context_scratch = firearm_contexts;
     }
 
     /// A new player gets every firearm's, Micro-HID's, Jailbird's and SCP-1509's state.
@@ -88,7 +88,7 @@ impl Session {
         }
         server.send_packed(
             conn,
-            &pack(self.attachment_pack_id, w.as_bytes()),
+            &pack(self.network.attachment_pack_id, w.as_bytes()),
             RELIABLE,
             now,
         );
@@ -103,7 +103,12 @@ impl Session {
         {
             let mut w = NetworkWriter::new();
             write_autosync(&mut w, serial, item_type, &payload);
-            server.send_packed(conn, &pack(self.autosync_id, w.as_bytes()), RELIABLE, now);
+            server.send_packed(
+                conn,
+                &pack(self.network.autosync_id, w.as_bytes()),
+                RELIABLE,
+                now,
+            );
         }
     }
 
@@ -159,7 +164,7 @@ impl Session {
                 Effect::AttachmentCode(code) => {
                     let mut w = NetworkWriter::new();
                     w.write_u16(o.serial).write_u32(code);
-                    let packed = pack(self.attachment_code_id, w.as_bytes());
+                    let packed = pack(self.network.attachment_code_id, w.as_bytes());
                     for &receiver in self.order.iter().filter(|c| **c != HOST_CONNECTION) {
                         server.send_packed(receiver, &packed, RELIABLE, now);
                     }
@@ -195,7 +200,7 @@ impl Session {
                         );
                     let mut payload = NetworkWriter::new();
                     write_autosync(&mut payload, o.serial, o.item_type, w.as_bytes());
-                    let packed = pack(self.autosync_id, payload.as_bytes());
+                    let packed = pack(self.network.autosync_id, payload.as_bytes());
                     for &receiver in self.order.iter().filter(|&&c| {
                         c != HOST_CONNECTION
                             && c != o.owner
@@ -271,7 +276,7 @@ impl Session {
             let mut w = NetworkWriter::new();
             w.write_i8(ammo_type as i8).write_u8(amount.min(255) as u8);
             crate::fpc::write_player_id(&mut w, handle.player_id);
-            let packed = pack(self.reserve_ammo_id, w.as_bytes());
+            let packed = pack(self.network.reserve_ammo_id, w.as_bytes());
             for &receiver in &spectators {
                 server.send_packed(receiver, &packed, RELIABLE, now);
             }
@@ -304,7 +309,7 @@ impl Session {
             crate::fpc::write_player_id(&mut w, handle.player_id);
             server.send_packed(
                 spectator,
-                &pack(self.reserve_ammo_id, w.as_bytes()),
+                &pack(self.network.reserve_ammo_id, w.as_bytes()),
                 RELIABLE,
                 now,
             );
@@ -325,7 +330,7 @@ impl Session {
     ) {
         let mut w = NetworkWriter::new();
         write_autosync(&mut w, serial, item_type, payload);
-        let packed = pack(self.autosync_id, w.as_bytes());
+        let packed = pack(self.network.autosync_id, w.as_bytes());
         let owner_net_id = players.get(owner).map(|p| p.net_id);
         let spectating = |receiver: ConnectionId| {
             owner_net_id.is_some_and(|net_id| self.spectating.is_spectating(receiver, net_id))

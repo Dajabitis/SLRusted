@@ -114,7 +114,12 @@ impl Session {
         if outcome.hit_player {
             let mut w = NetworkWriter::new();
             write_hitmarker(&mut w, 1.0);
-            server.send_packed(owner, &pack(self.hitmarker_id, w.as_bytes()), RELIABLE, now);
+            server.send_packed(
+                owner,
+                &pack(self.network.hitmarker_id, w.as_bytes()),
+                RELIABLE,
+                now,
+            );
             logs.push(format!(
                 "connection {owner} struck with SCP-1509 (serial {serial})"
             ));

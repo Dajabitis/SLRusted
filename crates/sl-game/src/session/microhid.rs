@@ -264,7 +264,7 @@ impl Session {
                 world,
                 self.physics.as_mut(),
             ) {
-                send_hitmarker(server, owner, self.hitmarker_id, now);
+                send_hitmarker(server, owner, self.network.hitmarker_id, now);
             }
         }
         // The beam: a sphere cast along the camera; the nearest player hit takes the damage.
@@ -322,7 +322,7 @@ impl Session {
             if outcome != crate::damage::Outcome::Nothing {
                 // `HitregUtils.ServerDealDamage`: `SendHitmarkerConditionally(1f, ...)` for a
                 // `HitboxIdentity` (the player hit here).
-                send_hitmarker(server, owner, self.hitmarker_id, now);
+                send_hitmarker(server, owner, self.network.hitmarker_id, now);
                 logs.push(format!(
                     "connection {owner} fried connection {victim} with the Micro-HID ({applied:.1} damage)"
                 ));

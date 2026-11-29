@@ -20,17 +20,14 @@ use sl_proto::{ObjectTemplate, Schema};
 
 use crate::announcements::Part;
 use crate::damage::{
-    Attacker, DAMAGE_INDICATOR, DamageHandler, DeadPlayer, HITMARKER, Health, Hitbox, Kind,
-    Outcome, Ragdolls, Victim, apply_damage, cassie_death, translation, write_hitmarker,
+    Attacker, DamageHandler, DeadPlayer, Health, Hitbox, Kind, Outcome, Ragdolls, Victim,
+    apply_damage, cassie_death, translation, write_hitmarker,
 };
 use crate::doors::{Doors, lock};
 use crate::effects::{Effect as Status, Effects};
 use crate::elevators::{ChamberFrame, Elevators};
 use crate::escape::Scenario;
-use crate::firearms::{
-    ATTACHMENT_CODE, ATTACHMENT_CODE_PACK, ATTACHMENTS_PREFERENCE, AUTOSYNC_MESSAGE,
-};
-use crate::fpc::{FPC_FROM_CLIENT, FPC_POSITION, FpcState, SyncData, write_positions};
+use crate::fpc::{FpcState, SyncData, write_positions};
 use crate::geometry::{Bounds, Camera, Vec3, add, euler, scale, sqr_distance, sub};
 use crate::grenades::Grenades;
 use crate::inventory::{Inventories, item};
@@ -39,10 +36,7 @@ use crate::nickname::{Nickname, clean_nick_command};
 use crate::objects::set_sync_var;
 use crate::players::Players;
 use crate::respawn::{self, UnitNames, Wave, Waves};
-use crate::roles::{
-    PlayerRole, ROLE_SYNC_INFO, ROLE_SYNC_INFO_PACK, RoleAssigner, role, write_role_pack,
-    write_role_sync,
-};
+use crate::roles::{PlayerRole, RoleAssigner, role, write_role_pack, write_role_sync};
 use crate::roles::{is_enemy, is_flamingo, is_scp, role_name, team};
 use crate::round::{Round, RoundEvent};
 use crate::round_end::{self, ClassList, RoundEnd};
@@ -52,27 +46,16 @@ use crate::scp173::{
     Scp173, Scp173Params, TARGET_BACKTRACKING, Viewer,
 };
 use crate::spawnpoints::RoleSpawnpoints;
-use crate::stats::{STAT_MESSAGE, StatValues, SyncMode, can_receive, class_changed, write_stat};
-use crate::subroutines::{SUBROUTINE_MESSAGE, SubroutineMessage};
+use crate::stats::{StatValues, SyncMode, can_receive, class_changed, write_stat};
+use crate::subroutines::SubroutineMessage;
 use crate::subtitles::ty;
 use crate::voice::{self, Voice, VoiceRole};
 use crate::waypoints::Waypoints;
 
-const SPAWN_PREFERENCES: &str = "PlayerRoles.RoleAssign.ScpSpawnPreferences+SpawnPreferences";
-/// `ReserveAmmoSync.ReserveAmmoMessage`.
-const RESERVE_AMMO_MESSAGE: &str =
-    "InventorySystem.Items.Firearms.Ammo.ReserveAmmoSync+ReserveAmmoMessage";
 const NICKNAME: &str = "NicknameSync";
 const RPC_ROUND_STARTED: &str = "System.Void CharacterClassManager::RpcRoundStarted()";
 const ROUND_START: &str = "GameCore.RoundStart";
 const CLASS_MANAGER: &str = "CharacterClassManager";
-const POSITION_OVERRIDE: &str =
-    "PlayerRoles.FirstPersonControl.NetworkMessages.FpcPositionOverrideMessage";
-const ROTATION_OVERRIDE: &str =
-    "PlayerRoles.FirstPersonControl.NetworkMessages.FpcRotationOverrideMessage";
-/// `SyncedGravityMessages.GravityMessage`.
-const GRAVITY_MESSAGE: &str = "PlayerRoles.FirstPersonControl.SyncedGravityMessages+GravityMessage";
-const SCALE_MESSAGE: &str = "PlayerRoles.FirstPersonControl.SyncedScaleMessages+ScaleMessage";
 /// How long positions are kept for backtracking (`FpcBacktracker`).
 const HISTORY_SECONDS: f64 = 1.0;
 
@@ -347,6 +330,10 @@ pub struct Session {
     deadman: crate::deadman::DeadmanSwitch,
     pub config: SessionConfig,
     pub round: Round,
+    /// Message ids: one immutable owner, no loose numbers in the tick loop.
+    pub(crate) network: crate::resources::NetworkIds,
+    /// Lifecycle ledger and generation used to reject stale prepared work.
+    pub(crate) lifecycle: crate::resources::ResourceLifecycle,
     /// `DrawableLine.DrawableLines`: the debug line system's server-side statics.
     pub drawable_lines: crate::drawable_lines::DrawableLines,
     /// The spawned `ServerConfigSynchronizer` (`setconfig` refreshes its SyncVars live).
@@ -395,23 +382,15 @@ pub struct Session {
     /// Players whose `Start` has not sent them the role pack yet.
     pending_pack: Vec<ConnectionId>,
     started_at: Option<f64>,
-    role_sync_id: u16,
-    role_pack_id: u16,
-    stat_id: u16,
-    /// `InventorySystem.Items.Firearms.Ammo.ReserveAmmoSync+ReserveAmmoMessage`.
-    reserve_ammo_id: u16,
     /// `ReserveAmmoSync.ServerLastSent`: the last (ammo type, reserve) told per owner.
     reserve_last_sent: HashMap<ConnectionId, (i32, u16)>,
     /// `ScpSpawnPreferences.Preferences`, by connection.
     preferences: HashMap<ConnectionId, Preferences>,
-    preferences_id: u16,
     /// `RoleAssigner.ScpsOverflowing` for this round.
     scps_overflowing: bool,
     scp_shield_overflow_bonus: f32,
     /// Players whose stats changed role this frame (sent on the next update).
     pending_stats: Vec<ConnectionId>,
-    fpc_position_id: u16,
-    fpc_from_client_id: u16,
     /// The movement of every player with a first person role.
     pub(crate) fpc: HashMap<ConnectionId, FpcState>,
     /// The server side of each first person player's movement module.
@@ -423,20 +402,8 @@ pub struct Session {
     pub(crate) gravities: HashMap<ConnectionId, Vec3>,
     /// `FpcServerPositionDistributor.PreviouslySent`: (receiver, target) → what it last got.
     sent: HashMap<(ConnectionId, ConnectionId), FpcState>,
-    /// Reused scratch for `distribute_positions` (the per-receiver entry list and writers),
-    /// so the O(players²) send tick does not allocate a Vec and two buffers per receiver.
-    position_entries: Vec<(i32, SyncData)>,
-    position_writer: NetworkWriter,
-    position_packet: NetworkWriter,
-    /// Reused scratch for the per-tick firearm owner contexts, so the gameplay tick does not
-    /// allocate a fresh `HashMap` for every player each frame.
-    firearm_context_scratch: HashMap<ConnectionId, crate::firearms::OwnerContext>,
-    /// Reused scratch for due status-effect ticks, so the gameplay tick does not allocate a fresh
-    /// Vec every frame.
-    effect_ticks_scratch: Vec<(ConnectionId, Status, u32)>,
-    /// Seconds per position message (`1 / clamp(server_tickrate, 10, 60)`).
-    send_rate: f64,
-    send_cooldown: f64,
+    /// Per-tick buffers and network cadence, owned by the runtime.
+    pub(crate) runtime: crate::resources::RuntimeScratch,
     last_update: Option<f64>,
     pub(crate) simulation_now: f64,
     /// Inventories, when item data is available.
@@ -454,13 +421,10 @@ pub struct Session {
     /// The detector actions waiting for the main loop.
     pub(crate) friendly_fire_triggers: Vec<crate::friendly_fire::Trigger>,
     /// `Footprint.LogUserID` and `IpAddress` of every connection for the detector's bans.
-    pub(crate) player_identities: HashMap<ConnectionId, (Option<String>, String)>,
     /// The identities of players who already left, by net id (`Footprint` keeps them).
-    pub(crate) retired_identities: HashMap<u32, (Option<String>, String)>,
     candy: scp330::State,
     cold: HashMap<ConnectionId, scp244::Cold>,
     fog_layout: crate::scp244::transfer::Layout,
-    physics_updates: Vec<(u32, Motion)>,
     generators: crate::generators::Generators,
     pub(crate) medicines: crate::medicines::Medicines,
     /// `Scp1576Item`: the headset use, its transmission and the validated receivers.
@@ -468,8 +432,8 @@ pub struct Session {
     pub(crate) scp268: crate::scp268::Scp268,
     pub(crate) effects: Effects,
     pub(crate) hume_shield: crate::hume_shield::HumanHumeShield,
-    scp_shield_regen_at: HashMap<ConnectionId, f64>,
-    scp_shield_sent_max: HashMap<ConnectionId, f32>,
+    /// Private SCP shield timing caches, separate from the public effect owners.
+    pub(crate) shields: crate::resources::ShieldResources,
     pub(crate) scp1853: crate::scp1853::Scp1853s,
     pub(crate) grenades: Grenades,
     /// `Scp018Projectile._damagedPlayersSinceLastBounce`, keyed by projectile net id.
@@ -582,14 +546,10 @@ pub struct Session {
     x_screen_edges: HashMap<ConnectionId, f32>,
     /// `NicknameSync.MyNick`.
     pub(crate) nicknames: HashMap<ConnectionId, String>,
-    /// `NicknameSync._displayName`: the raw custom name (`setname`), `None` when reset.
-    display_names: HashMap<ConnectionId, String>,
-    /// `NicknameSync._customPlayerInfoString` (`custominfo`).
-    custom_infos: HashMap<ConnectionId, String>,
+    /// Player metadata with its own disconnect lifecycle.
+    pub(crate) player_meta: crate::resources::PlayerIdentityResources,
     /// `FpcScaleController.SyncedValues`: the scale of each player it was changed for.
     pub(crate) scales: HashMap<ConnectionId, Vec3>,
-    /// `VoiceChatPrivacySettings.FlagsOfPlayers`: the last `VcPrivacyMessage` of each client.
-    vc_privacy: HashMap<ConnectionId, u8>,
     /// `Scp1344NetworkHandler.AlreadySyncedJoinNetIds`.
     scp1344_synced: std::collections::HashSet<u32>,
     scp1344: scp1344::State,
@@ -623,7 +583,6 @@ pub struct Session {
     /// measures the distance to `DoorVariant.transform.position`).
     pub(crate) door_targets: HashMap<u32, [f32; 3]>,
     /// Death screens for the spectator spawn data a player gets next.
-    death_screens: HashMap<ConnectionId, Vec<u8>>,
     /// Health of living players.
     pub(crate) health: HashMap<ConnectionId, Health>,
     pub(crate) elevators: Elevators,
@@ -647,18 +606,6 @@ pub struct Session {
     lockdown_unlock: Option<(Option<i32>, f64)>,
     /// Players who still need the firearm state of everyone (`ServerOnPlayerConnected`).
     pending_firearm_sync: Vec<ConnectionId>,
-    pub(crate) damage_indicator_id: u16,
-    pub(crate) autosync_id: u16,
-    pub(crate) attachment_code_id: u16,
-    pub(crate) attachment_pack_id: u16,
-    attachment_preference_id: u16,
-    subroutine_id: u16,
-    pub(crate) hitmarker_id: u16,
-    position_override_id: u16,
-    rotation_override_id: u16,
-    spectatable_visibility_id: u16,
-    gravity_id: u16,
-    scale_id: u16,
 }
 
 struct RoundSummary {
@@ -697,6 +644,12 @@ impl Session {
             deadman: crate::deadman::DeadmanSwitch::new(config.dms_activation_time),
             config,
             round,
+            network: crate::resources::NetworkIds::new(),
+            lifecycle: {
+                let mut lifecycle = crate::resources::ResourceLifecycle::default();
+                debug_assert!(lifecycle.record(crate::resources::LifecycleEvent::SessionCreated));
+                lifecycle
+            },
             drawable_lines: crate::drawable_lines::DrawableLines::default(),
             config_synchronizer: None,
             waypoints,
@@ -726,32 +679,19 @@ impl Session {
             order: vec![HOST_CONNECTION],
             pending_pack: Vec::new(),
             started_at: None,
-            role_sync_id: message_id(ROLE_SYNC_INFO),
-            role_pack_id: message_id(ROLE_SYNC_INFO_PACK),
-            stat_id: message_id(STAT_MESSAGE),
-            reserve_ammo_id: message_id(RESERVE_AMMO_MESSAGE),
             reserve_last_sent: HashMap::new(),
             preferences: HashMap::new(),
-            preferences_id: message_id(SPAWN_PREFERENCES),
             scps_overflowing: false,
             scp_shield_overflow_bonus: 0.0,
             pending_stats: Vec::new(),
-            fpc_position_id: message_id(FPC_POSITION),
-            fpc_from_client_id: message_id(FPC_FROM_CLIENT),
             fpc: HashMap::new(),
             motors: HashMap::new(),
             motor_trace_last: HashMap::new(),
             gravities: HashMap::new(),
             sent: HashMap::new(),
-            position_entries: Vec::new(),
-            position_writer: NetworkWriter::new(),
-            position_packet: NetworkWriter::new(),
-            firearm_context_scratch: HashMap::new(),
-            effect_ticks_scratch: Vec::new(),
-            send_rate: 1.0 / 60.0,
-            send_cooldown: 0.0,
             last_update: None,
             simulation_now: 0.0,
+            runtime: crate::resources::RuntimeScratch::default(),
             inventories: None,
             searches: crate::pickups::Searches::with_schema(schema.clone()),
             admin_toys: crate::admin_toys::AdminToys::with_schema(schema),
@@ -759,20 +699,16 @@ impl Session {
             sss_permission_cache: HashMap::new(),
             friendly_fire,
             friendly_fire_triggers: Vec::new(),
-            player_identities: HashMap::new(),
-            retired_identities: HashMap::new(),
             candy: Default::default(),
             cold: HashMap::new(),
             fog_layout: Default::default(),
-            physics_updates: Vec::new(),
             generators: crate::generators::Generators::default(),
             medicines: Default::default(),
             scp1576: Default::default(),
             scp268: Default::default(),
             effects: Effects::default(),
             hume_shield: Default::default(),
-            scp_shield_regen_at: HashMap::new(),
-            scp_shield_sent_max: HashMap::new(),
+            shields: crate::resources::ShieldResources::default(),
             scp1853: Default::default(),
             grenades: Grenades::default(),
             scp018_damaged: HashMap::new(),
@@ -840,11 +776,9 @@ impl Session {
             locomotion_poses: Default::default(),
             hitbox_motion: HashMap::new(),
             x_screen_edges: HashMap::new(),
+            player_meta: crate::resources::PlayerIdentityResources::default(),
             nicknames: HashMap::new(),
-            display_names: HashMap::new(),
-            custom_infos: HashMap::new(),
             scales: HashMap::new(),
-            vc_privacy: HashMap::new(),
             scp1344_synced: std::collections::HashSet::new(),
             scp1344: Default::default(),
             admin_flags: HashMap::new(),
@@ -861,7 +795,6 @@ impl Session {
             chamber_states: HashMap::new(),
             pending_door_ops: Vec::new(),
             door_targets: HashMap::new(),
-            death_screens: HashMap::new(),
             health: HashMap::new(),
             elevators: Elevators::default(),
             decontamination: None,
@@ -876,19 +809,104 @@ impl Session {
             timed_173_done: false,
             lockdown_unlock: None,
             pending_firearm_sync: Vec::new(),
-            damage_indicator_id: message_id(DAMAGE_INDICATOR),
-            autosync_id: message_id(AUTOSYNC_MESSAGE),
-            attachment_code_id: message_id(ATTACHMENT_CODE),
-            attachment_pack_id: message_id(ATTACHMENT_CODE_PACK),
-            attachment_preference_id: message_id(ATTACHMENTS_PREFERENCE),
-            subroutine_id: message_id(SUBROUTINE_MESSAGE),
-            hitmarker_id: message_id(HITMARKER),
-            position_override_id: message_id(POSITION_OVERRIDE),
-            rotation_override_id: message_id(ROTATION_OVERRIDE),
-            spectatable_visibility_id: message_id(spectating::SPECTATABLE_VISIBILITY_MESSAGE),
-            gravity_id: message_id(GRAVITY_MESSAGE),
-            scale_id: message_id(SCALE_MESSAGE),
         }
+    }
+
+    /// Disjoint mutable projections of one authoritative world. This is the
+    /// only API that hands out several resource groups at once; no field is
+    /// borrowed twice and nothing is copied.
+    pub fn resources_mut(&mut self) -> crate::resources::SessionViews<'_> {
+        use crate::resources as r;
+        let Self {
+            roles,
+            health,
+            player_meta,
+            inventories,
+            searches,
+            medicines,
+            physics,
+            waypoints,
+            pending_door_ops,
+            scp173,
+            scp079,
+            grenades,
+            facility,
+            elevators,
+            rooms,
+            round,
+            waves,
+            cassie,
+            effects,
+            hume_shield,
+            shields,
+            network,
+            sent,
+            reserve_last_sent,
+            runtime,
+            simulation_now,
+            lifecycle,
+            ..
+        } = self;
+        r::SessionViews {
+            player: r::PlayerResources {
+                roles,
+                health,
+                identity: player_meta,
+            },
+            inventory: r::InventoryResources {
+                inventories,
+                searches,
+                medicines,
+            },
+            physics: r::PhysicsResources {
+                physics,
+                waypoints,
+                pending_door_ops,
+            },
+            scp: r::ScpResources {
+                scp173,
+                scp079,
+                grenades,
+            },
+            facility: r::FacilityResources {
+                facility,
+                elevators,
+                rooms,
+            },
+            round: r::RoundResources {
+                round,
+                waves,
+                cassie,
+            },
+            effect: r::EffectResources {
+                effects,
+                hume_shield,
+                shields,
+            },
+            network: r::NetworkResources {
+                ids: network,
+                sent,
+                reserve_last_sent,
+            },
+            runtime: r::RuntimeResources {
+                scratch: runtime,
+                simulation_now,
+                lifecycle,
+            },
+        }
+    }
+
+    /// Read-only lifecycle ledger for diagnostics and prepared-work epochs.
+    pub fn resource_lifecycle(&self) -> &crate::resources::ResourceLifecycle {
+        &self.lifecycle
+    }
+
+    /// Marks the final lifecycle transition. The integrator calls this once
+    /// when the runtime stops before dropping the session; it returns `false`
+    /// if a transition is already in progress.
+    pub fn note_shutdown(&mut self) -> bool {
+        self.lifecycle
+            .record(crate::resources::LifecycleEvent::Shutdown)
     }
 
     /// Enables SCP-173's abilities.
@@ -1166,9 +1184,9 @@ impl Session {
             return;
         };
         self.searches.sync_bodies(dynamics, world, &self.waypoints);
-        dynamics.advance(simulation_dt, &mut self.physics_updates);
+        dynamics.advance(simulation_dt, &mut self.runtime.physics_updates);
         Self::sample_chambers(&self.elevators, dynamics, &mut self.waypoints);
-        for (id, motion) in self.physics_updates.drain(..) {
+        for (id, motion) in self.runtime.physics_updates.drain(..) {
             self.searches
                 .sync_motion(id, motion, &self.waypoints, world, server, now);
         }
@@ -1390,7 +1408,8 @@ impl Session {
 
     /// `NicknameSync.DisplayName`: the cleaned custom name, or `MyNick` when none is set.
     pub fn display_name(&self, conn: ConnectionId) -> Option<String> {
-        self.display_names
+        self.player_meta
+            .display_names
             .get(&conn)
             .and_then(|raw| Self::clean_display_name(raw))
             .or_else(|| self.nicknames.get(&conn).cloned())
@@ -1437,10 +1456,10 @@ impl Session {
     ) {
         match name {
             Some(name) => {
-                self.display_names.insert(conn, name.to_owned());
+                self.player_meta.display_names.insert(conn, name.to_owned());
             }
             None => {
-                self.display_names.remove(&conn);
+                self.player_meta.display_names.remove(&conn);
             }
         }
         if let Some(handle) = players.get(conn)
@@ -1463,10 +1482,10 @@ impl Session {
     ) {
         match info {
             Some(info) => {
-                self.custom_infos.insert(conn, info.to_owned());
+                self.player_meta.custom_infos.insert(conn, info.to_owned());
             }
             None => {
-                self.custom_infos.remove(&conn);
+                self.player_meta.custom_infos.remove(&conn);
             }
         }
         if let Some(handle) = players.get(conn)
@@ -1482,6 +1501,7 @@ impl Session {
     pub fn combined_name(&self, conn: ConnectionId) -> String {
         let nick = self.nickname(conn).unwrap_or("(null)");
         match self
+            .player_meta
             .display_names
             .get(&conn)
             .and_then(|raw| Self::clean_display_name(raw))
@@ -1493,12 +1513,12 @@ impl Session {
 
     /// The message ids of `AutosyncMessage` and `AttachmentsSetupPreference`.
     pub fn autosync_id(&self) -> u16 {
-        self.autosync_id
+        self.network.autosync_id
     }
 
     /// The message id of `ReserveAmmoSync.ReserveAmmoMessage`.
     pub fn reserve_ammo_message_id(&self) -> u16 {
-        self.reserve_ammo_id
+        self.network.reserve_ammo_id
     }
 
     /// `(ammo type, reserve)` of every firearm the connection carries (`ReserveAmmoSync`).
@@ -1513,7 +1533,7 @@ impl Session {
     }
 
     pub fn attachment_preference_id(&self) -> u16 {
-        self.attachment_preference_id
+        self.network.attachment_preference_id
     }
 
     /// An `AutosyncMessage` from a client (its items' subcomponents).
@@ -1688,7 +1708,7 @@ impl Session {
 
     /// The message id of `SubroutineMessage`.
     pub fn subroutine_id(&self) -> u16 {
-        self.subroutine_id
+        self.network.subroutine_id
     }
 
     /// `VoiceChatPrivacySettings.VcPrivacyMessage`: the client's consent flags. Their only
@@ -1700,14 +1720,14 @@ impl Session {
         };
         // `ReferenceHub.TryGetHub(conn, out hub)`: a connection without a player is ignored.
         if players.get(conn).is_some() {
-            self.vc_privacy.insert(conn, flags);
+            self.player_meta.vc_privacy.insert(conn, flags);
         }
         true
     }
 
     /// `VoiceChatPrivacySettings.FlagsOfPlayers[hub]`: `None` until the client sent a message.
     pub fn vc_privacy_flags(&self, conn: ConnectionId) -> Option<u8> {
-        self.vc_privacy.get(&conn).copied()
+        self.player_meta.vc_privacy.get(&conn).copied()
     }
 
     /// `NicknameSync.UserCode_CmdSetNick__String`. Returns `None` when the payload does not
@@ -2515,6 +2535,10 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> Option<String> {
+        debug_assert!(
+            self.lifecycle
+                .record(crate::resources::LifecycleEvent::ObjectDestroyed)
+        );
         let camera_sync_id = self
             .admin_toys
             .camera_toys()
@@ -3499,7 +3523,7 @@ impl Session {
 
     /// `server_tickrate`: positions go out at this rate, between 10 and 60 per second.
     pub fn set_tickrate(&mut self, tickrate: u32) {
-        self.send_rate = 1.0 / tickrate.clamp(10, 60) as f64;
+        self.runtime.set_send_rate(tickrate);
     }
 
     /// Enables or disables the local diagnostic role trace. Off by default.
@@ -3627,7 +3651,7 @@ impl Session {
 
     /// The message id of `ScpSpawnPreferences.SpawnPreferences`.
     pub fn preferences_id(&self) -> u16 {
-        self.preferences_id
+        self.network.preferences_id
     }
 
     /// `ScpSpawnPreferences.OnMessageReceived`.
@@ -3643,7 +3667,7 @@ impl Session {
 
     /// The message id of a player's own movement.
     pub fn fpc_from_client_id(&self) -> u16 {
-        self.fpc_from_client_id
+        self.network.fpc_from_client_id
     }
 
     /// The server's copy of a player's movement sync state, for inspection and tests.
@@ -3762,6 +3786,10 @@ impl Session {
     }
 
     pub fn on_disconnected(&mut self, conn: ConnectionId, net_id: Option<u32>) {
+        debug_assert!(
+            self.lifecycle
+                .record(crate::resources::LifecycleEvent::PlayerDisconnected)
+        );
         self.dummy_followers
             .retain(|dummy, target| *dummy != conn && *target != conn);
         self.forget_dummy_keys(conn);
@@ -3787,18 +3815,10 @@ impl Session {
         self.scp268.reset(conn);
         self.effects.forget(conn);
         self.hume_shield.forget(conn);
-        self.scp_shield_regen_at.remove(&conn);
-        self.scp_shield_sent_max.remove(&conn);
+        self.shields.forget(conn);
         self.scp1853.reset(conn);
         self.friendly_fire.forget(conn);
-        if let Some(identity) = self.player_identities.remove(&conn)
-            && let Some(net_id) = net_id
-        {
-            if self.retired_identities.len() >= 4096 {
-                self.retired_identities.clear();
-            }
-            self.retired_identities.insert(net_id, identity);
-        }
+        self.player_meta.forget(conn, net_id);
         self.rooms.forget(conn);
         self.grenades.held.remove(&conn);
         self.voice.on_disconnected(conn);
@@ -3872,15 +3892,11 @@ impl Session {
         self.hitbox_motion.remove(&conn);
         self.x_screen_edges.remove(&conn);
         self.nicknames.remove(&conn);
-        self.display_names.remove(&conn);
-        self.custom_infos.remove(&conn);
         self.scales.remove(&conn);
-        self.vc_privacy.remove(&conn);
         self.admin_flags.remove(&conn);
         self.mute_flags.remove(&conn);
         self.remove_intercom_override(conn);
         self.noclip_permitted.remove(&conn);
-        self.death_screens.remove(&conn);
         self.health.remove(&conn);
         self.pending_firearm_sync.retain(|c| *c != conn);
         self.fpc.remove(&conn);
@@ -4506,6 +4522,10 @@ impl Session {
                     now,
                 )
             {
+                debug_assert!(
+                    self.lifecycle
+                        .record(crate::resources::LifecycleEvent::RoundEnded)
+                );
                 log = Some(format!("round finished: {winner:?}"));
             }
         }
@@ -4515,6 +4535,10 @@ impl Session {
             Some(round_end::Action::Dim) => (round_end::DIM, Vec::new()),
             Some(round_end::Action::Restart) => {
                 self.restart_requested = true;
+                debug_assert!(
+                    self.lifecycle
+                        .record(crate::resources::LifecycleEvent::RoundRestarted)
+                );
                 return log;
             }
             None => return log,
@@ -4546,7 +4570,7 @@ impl Session {
         now: f64,
         simulation_now: f64,
     ) {
-        let mut effect_ticks = std::mem::take(&mut self.effect_ticks_scratch);
+        let mut effect_ticks = std::mem::take(&mut self.runtime.effect_ticks_scratch);
         effect_ticks.clear();
         self.effects
             .take_ticks_into(simulation_now, &mut effect_ticks);
@@ -4675,7 +4699,7 @@ impl Session {
                 _ => {}
             }
         }
-        self.effect_ticks_scratch = effect_ticks;
+        self.runtime.effect_ticks_scratch = effect_ticks;
     }
 
     /// The frame update: role packs for players who just started, and the lobby.
@@ -4813,7 +4837,7 @@ impl Session {
         self.update_dummy_keys(players, now);
         self.update_dummy_role_keys(players, world, server, now);
         self.rebuild_firearm_context_scratch(now);
-        let contexts = &self.firearm_context_scratch;
+        let contexts = &self.runtime.firearm_context_scratch;
         if let Some(inv) = &mut self.inventories {
             inv.expire_single_use_keycards(simulation_dt as f32, players, world, server, now);
             inv.update_with_contexts(now, self.voice.radio_speakers(now), |c| {
@@ -4920,13 +4944,13 @@ impl Session {
     ) -> bool {
         let dt = self.last_update.map_or(0.0, |t| now - t);
         self.last_update = Some(now);
-        self.send_cooldown += dt;
-        if self.send_cooldown < self.send_rate {
+        self.runtime.send_cooldown += dt;
+        if self.runtime.send_cooldown < self.runtime.send_rate {
             return false;
         }
-        self.send_cooldown -= self.send_rate;
+        self.runtime.send_cooldown -= self.runtime.send_rate;
         for &(receiver, _) in ready_clients {
-            self.position_entries.clear();
+            self.runtime.position_entries.clear();
             for &target in &self.order {
                 if target == HOST_CONNECTION || target == receiver {
                     continue;
@@ -4939,16 +4963,26 @@ impl Session {
                     .sent
                     .insert((receiver, target), *state)
                     .unwrap_or_default();
-                self.position_entries
+                self.runtime
+                    .position_entries
                     .push((handle.player_id, SyncData::delta(&prev, state)));
             }
-            self.position_writer.clear();
-            write_positions(&mut self.position_writer, &self.position_entries);
-            self.position_packet.clear();
-            self.position_packet
-                .write_u16(self.fpc_position_id)
-                .write_bytes(self.position_writer.as_bytes());
-            server.send_packed(receiver, self.position_packet.as_bytes(), RELIABLE, now);
+            self.runtime.position_writer.clear();
+            write_positions(
+                &mut self.runtime.position_writer,
+                &self.runtime.position_entries,
+            );
+            self.runtime.position_packet.clear();
+            self.runtime
+                .position_packet
+                .write_u16(self.network.fpc_position_id)
+                .write_bytes(self.runtime.position_writer.as_bytes());
+            server.send_packed(
+                receiver,
+                self.runtime.position_packet.as_bytes(),
+                RELIABLE,
+                now,
+            );
         }
         true
     }
@@ -5180,6 +5214,10 @@ impl Session {
         source: &'static str,
         reason: &'static str,
     ) {
+        debug_assert!(
+            self.lifecycle
+                .record(crate::resources::LifecycleEvent::RoleChanged)
+        );
         self.facility.forget(conn);
         self.forget_dummy_keys(conn);
         self.disarming.release(conn);
@@ -5200,8 +5238,7 @@ impl Session {
         self.sugar_high.remove(&conn);
         self.scp1509_save_at.remove(&conn);
         self.hume_shield.reset(conn);
-        self.scp_shield_regen_at.remove(&conn);
-        self.scp_shield_sent_max.remove(&conn);
+        self.shields.forget(conn);
         self.scp1853.reset(conn);
         // PlayerRoleManager.OnRoleChanged: a strangle hold on this player ends.
         if let Some(p) = self.scp3114_params.clone() {
@@ -5377,7 +5414,7 @@ impl Session {
         if state.is_alive() {
             self.record_position(conn, state.position, now);
         }
-        let death_screen = self.death_screens.remove(&conn);
+        let death_screen = self.player_meta.death_screens.remove(&conn);
         match self.spawn_health(&state) {
             Some(mut h) => {
                 // `ZombieRole.SpawnObject` sets HsCurrent = 0; the shield regenerates only near
@@ -5467,7 +5504,7 @@ impl Session {
             }
             server.send_packed(
                 receiver,
-                &pack(self.role_sync_id, w.as_bytes()),
+                &pack(self.network.role_sync_id, w.as_bytes()),
                 RELIABLE,
                 now,
             );
@@ -5869,7 +5906,7 @@ impl Session {
         };
         let mut w = NetworkWriter::new();
         msg.write(&mut w);
-        let packed = pack(self.subroutine_id, w.as_bytes());
+        let packed = pack(self.network.subroutine_id, w.as_bytes());
         for &receiver in &self.order {
             if receiver == HOST_CONNECTION {
                 continue;
@@ -5910,7 +5947,12 @@ impl Session {
             Action::Hitmarker => {
                 let mut w = NetworkWriter::new();
                 write_hitmarker(&mut w, 1.0);
-                server.send_packed(owner, &pack(self.hitmarker_id, w.as_bytes()), RELIABLE, now);
+                server.send_packed(
+                    owner,
+                    &pack(self.network.hitmarker_id, w.as_bytes()),
+                    RELIABLE,
+                    now,
+                );
                 Vec::new()
             }
             Action::Kill(victim) => {
@@ -6180,7 +6222,9 @@ impl Session {
         }
         let mut screen = NetworkWriter::new();
         kill.write_death_screen(&mut screen, dead.velocity);
-        self.death_screens.insert(victim, screen.into_bytes());
+        self.player_meta
+            .death_screens
+            .insert(victim, screen.into_bytes());
         self.set_role_with_context(
             victim,
             role::SPECTATOR,
@@ -6484,7 +6528,9 @@ impl Session {
     /// `authManager.UserId` and `connectionToClient.address`: what a `Footprint` of this player
     /// carries, kept for the detector's explosion-after-disconnection bans.
     pub fn set_player_identity(&mut self, conn: ConnectionId, user_id: Option<String>, ip: String) {
-        self.player_identities.insert(conn, (user_id, ip));
+        self.player_meta
+            .player_identities
+            .insert(conn, (user_id, ip));
     }
 
     /// The identity the detector's `Footprint` would have captured.
@@ -6494,9 +6540,9 @@ impl Session {
         net_id: u32,
     ) -> Option<(Option<String>, String)> {
         if let Some(conn) = conn {
-            return self.player_identities.get(&conn).cloned();
+            return self.player_meta.player_identities.get(&conn).cloned();
         }
-        self.retired_identities.get(&net_id).cloned()
+        self.player_meta.retired_identities.get(&net_id).cloned()
     }
 
     /// `PlayerStats.DealDamage`: the handler applied to the victim's health; a death runs
@@ -6696,7 +6742,8 @@ impl Session {
                 }
                 self.hume_shield.on_damaged(victim, self.simulation_now);
                 if let Some(shield) = self.spawnpoints.shield(role).filter(|s| s.dynamic()) {
-                    self.scp_shield_regen_at
+                    self.shields
+                        .scp_shield_regen_at
                         .insert(victim, now + f64::from(shield.regeneration_cooldown));
                 }
                 self.on_scp1853_damaged(
@@ -6903,7 +6950,7 @@ impl Session {
             let Some(target) = players.get(conn) else {
                 continue;
             };
-            if self.scp_shield_sent_max.insert(conn, max) != Some(max)
+            if self.shields.scp_shield_sent_max.insert(conn, max) != Some(max)
                 && !self.pending_stats.contains(&conn)
             {
                 let stat = StatValues {
@@ -6925,7 +6972,14 @@ impl Session {
                             .get(&doctor)
                             .is_some_and(|d| sqr_distance(d.position, zombie_pos) <= 100.0)
                 });
-                if !near_call || now <= self.scp_shield_regen_at.get(&conn).copied().unwrap_or(0.0)
+                if !near_call
+                    || now
+                        <= self
+                            .shields
+                            .scp_shield_regen_at
+                            .get(&conn)
+                            .copied()
+                            .unwrap_or(0.0)
                 {
                     continue;
                 }
@@ -6943,7 +6997,13 @@ impl Session {
             // stalking and hidden (fully submerged).
             if role.role == role::SCP_106 {
                 if !self.scp106_shield_regenerating(conn, now)
-                    || now <= self.scp_shield_regen_at.get(&conn).copied().unwrap_or(0.0)
+                    || now
+                        <= self
+                            .shields
+                            .scp_shield_regen_at
+                            .get(&conn)
+                            .copied()
+                            .unwrap_or(0.0)
                 {
                     continue;
                 }
@@ -6958,7 +7018,7 @@ impl Session {
                 continue;
             }
             if !shield.percentage()
-                || (now <= self.scp_shield_regen_at.get(&conn).copied().unwrap_or(0.0)
+                || (now <= self.shields.scp_shield_regen_at.get(&conn).copied().unwrap_or(0.0)
                     // AnomalousRegeneration.HumeRegenCooldownEnabled = false.
                     && !self.effects.active(
                         conn,
@@ -7103,7 +7163,7 @@ impl Session {
     ) {
         let mut w = NetworkWriter::new();
         write_stat(&mut w, net_id, stat, max);
-        let packed = pack(self.stat_id, w.as_bytes());
+        let packed = pack(self.network.stat_id, w.as_bytes());
         for &receiver in &self.order {
             let Some(receiver_role) = self.roles.get(&receiver) else {
                 continue;
@@ -7141,7 +7201,12 @@ impl Session {
                 for max in [false, true] {
                     let mut w = NetworkWriter::new();
                     write_stat(&mut w, target.net_id, &stat, max);
-                    server.send_packed(receiver, &pack(self.stat_id, w.as_bytes()), RELIABLE, now);
+                    server.send_packed(
+                        receiver,
+                        &pack(self.network.stat_id, w.as_bytes()),
+                        RELIABLE,
+                        now,
+                    );
                 }
             }
         }
@@ -7244,7 +7309,12 @@ impl Session {
                 for max in [false, true] {
                     let mut w = NetworkWriter::new();
                     write_stat(&mut w, target.net_id, &stat, max);
-                    server.send_packed(observer, &pack(self.stat_id, w.as_bytes()), RELIABLE, now);
+                    server.send_packed(
+                        observer,
+                        &pack(self.network.stat_id, w.as_bytes()),
+                        RELIABLE,
+                        now,
+                    );
                 }
             }
         }
@@ -7288,7 +7358,12 @@ impl Session {
             &self.waypoints,
             &zombie_health,
         );
-        server.send_packed(conn, &pack(self.role_pack_id, w.as_bytes()), RELIABLE, now);
+        server.send_packed(
+            conn,
+            &pack(self.network.role_pack_id, w.as_bytes()),
+            RELIABLE,
+            now,
+        );
     }
 }
 
@@ -7397,23 +7472,38 @@ mod view_yaw_tests {
         );
 
         session.rebuild_firearm_context_scratch(1.0);
-        assert_eq!(session.firearm_context_scratch.len(), 2);
+        assert_eq!(session.runtime.firearm_context_scratch.len(), 2);
         assert_eq!(
-            session.firearm_context_scratch.get(&a).unwrap().role,
+            session
+                .runtime
+                .firearm_context_scratch
+                .get(&a)
+                .unwrap()
+                .role,
             role::CLASS_D
         );
         assert_eq!(
-            session.firearm_context_scratch.get(&b).unwrap().role,
+            session
+                .runtime
+                .firearm_context_scratch
+                .get(&b)
+                .unwrap()
+                .role,
             role::SCIENTIST
         );
 
         session.order.retain(|&c| c != a);
         session.roles.remove(&a);
         session.rebuild_firearm_context_scratch(2.0);
-        assert_eq!(session.firearm_context_scratch.len(), 1);
-        assert!(!session.firearm_context_scratch.contains_key(&a));
+        assert_eq!(session.runtime.firearm_context_scratch.len(), 1);
+        assert!(!session.runtime.firearm_context_scratch.contains_key(&a));
         assert_eq!(
-            session.firearm_context_scratch.get(&b).unwrap().role,
+            session
+                .runtime
+                .firearm_context_scratch
+                .get(&b)
+                .unwrap()
+                .role,
             role::SCIENTIST
         );
     }
@@ -7432,7 +7522,12 @@ mod view_yaw_tests {
         );
         session.rebuild_firearm_context_scratch(1.0);
         assert_eq!(
-            session.firearm_context_scratch.get(&conn).unwrap().role,
+            session
+                .runtime
+                .firearm_context_scratch
+                .get(&conn)
+                .unwrap()
+                .role,
             role::CLASS_D
         );
 
@@ -7446,8 +7541,88 @@ mod view_yaw_tests {
         );
         session.rebuild_firearm_context_scratch(2.0);
         assert_eq!(
-            session.firearm_context_scratch.get(&conn).unwrap().role,
+            session
+                .runtime
+                .firearm_context_scratch
+                .get(&conn)
+                .unwrap()
+                .role,
             role::FACILITY_GUARD
+        );
+    }
+
+    #[test]
+    fn resource_views_mutate_the_same_authoritative_state() {
+        let mut session = test_session();
+        let conn: sl_net::ConnectionId = 3;
+        let generation = session.resource_lifecycle().generation();
+        {
+            let views = session.resources_mut();
+            views.player.roles.insert(
+                conn,
+                PlayerRole {
+                    role: role::CLASS_D,
+                    ..Default::default()
+                },
+            );
+            views
+                .player
+                .identity
+                .display_names
+                .insert(conn, "changed".into());
+            views.network.reserve_last_sent.insert(conn, (8, 12));
+            views.runtime.scratch.set_send_rate(128);
+            *views.runtime.simulation_now = 42.0;
+        }
+        assert_eq!(session.roles[&conn].role, role::CLASS_D);
+        assert_eq!(session.player_meta.display_names[&conn], "changed");
+        assert_eq!(session.reserve_last_sent[&conn], (8, 12));
+        assert!((session.runtime.send_rate - 1.0 / 60.0).abs() < f64::EPSILON);
+        assert_eq!(session.simulation_now, 42.0);
+        assert_eq!(session.resource_lifecycle().generation(), generation);
+    }
+
+    #[test]
+    fn disconnect_records_the_lifecycle_and_cleans_owned_resources() {
+        let mut session = test_session();
+        let conn: sl_net::ConnectionId = 4;
+        let net_id = 77;
+        session.set_player_identity(conn, Some("user-4".into()), "127.0.0.4".into());
+        session
+            .player_meta
+            .display_names
+            .insert(conn, "named".into());
+        session.shields.scp_shield_regen_at.insert(conn, 9.0);
+        session.on_disconnected(conn, Some(net_id));
+
+        let lifecycle = session.resource_lifecycle();
+        assert_eq!(
+            lifecycle.count(crate::resources::LifecycleEvent::PlayerDisconnected),
+            1
+        );
+        assert_eq!(lifecycle.active(), None);
+        assert_eq!(
+            session.friendly_fire_identity(None, net_id).unwrap().1,
+            "127.0.0.4"
+        );
+        assert!(!session.player_meta.display_names.contains_key(&conn));
+        assert!(!session.shields.scp_shield_regen_at.contains_key(&conn));
+    }
+
+    #[test]
+    fn shutdown_marks_a_new_generation() {
+        let mut session = test_session();
+        let generation = session.resource_lifecycle().generation();
+        assert!(session.note_shutdown());
+        assert_eq!(
+            session.resource_lifecycle().generation(),
+            generation.wrapping_add(1)
+        );
+        assert_eq!(
+            session
+                .resource_lifecycle()
+                .count(crate::resources::LifecycleEvent::Shutdown),
+            1
         );
     }
 }

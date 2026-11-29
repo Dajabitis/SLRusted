@@ -566,7 +566,7 @@ impl Session {
             from.write(&mut w);
             server.send_packed(
                 victim,
-                &pack(self.damage_indicator_id, w.as_bytes()),
+                &pack(self.network.damage_indicator_id, w.as_bytes()),
                 RELIABLE,
                 now,
             );
@@ -574,7 +574,12 @@ impl Session {
         if hitmarker > 0.0 && shot.damage > 0.0 {
             let mut w = NetworkWriter::new();
             write_hitmarker(&mut w, hitmarker / shot.damage);
-            server.send_packed(owner, &pack(self.hitmarker_id, w.as_bytes()), RELIABLE, now);
+            server.send_packed(
+                owner,
+                &pack(self.network.hitmarker_id, w.as_bytes()),
+                RELIABLE,
+                now,
+            );
         }
         logs
     }
@@ -804,7 +809,7 @@ impl Session {
             from.write(&mut w);
             server.send_packed(
                 victim,
-                &pack(self.damage_indicator_id, w.as_bytes()),
+                &pack(self.network.damage_indicator_id, w.as_bytes()),
                 RELIABLE,
                 now,
             );
@@ -812,7 +817,12 @@ impl Session {
         if hitmarker > 0.0 && shot.damage > 0.0 {
             let mut w = NetworkWriter::new();
             write_hitmarker(&mut w, hitmarker / shot.damage);
-            server.send_packed(owner, &pack(self.hitmarker_id, w.as_bytes()), RELIABLE, now);
+            server.send_packed(
+                owner,
+                &pack(self.network.hitmarker_id, w.as_bytes()),
+                RELIABLE,
+                now,
+            );
         }
         logs
     }
@@ -939,7 +949,7 @@ impl Session {
         for payload in payloads {
             let mut w = NetworkWriter::new();
             write_autosync(&mut w, shot.serial, shot.item_type, &payload);
-            let packed = pack(self.autosync_id, w.as_bytes());
+            let packed = pack(self.network.autosync_id, w.as_bytes());
             for &receiver in self.order.iter().filter(|c| **c != HOST_CONNECTION) {
                 server.send_packed(receiver, &packed, RELIABLE, now);
             }
