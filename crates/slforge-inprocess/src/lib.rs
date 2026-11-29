@@ -312,16 +312,19 @@ mod tests {
             return;
         };
         let dir = std::path::PathBuf::from(dir);
-        let missing = dir
-            .join("__slforge_missing_host__")
-            .join(format!("{}", std::process::id()));
+        let missing = dir.join(format!(
+            "__slforge_missing_assembly_{}.dll",
+            std::process::id()
+        ));
         assert!(!missing.exists());
-        // SAFETY: loading a nonexistent file fails before any code is executed.
+        // SAFETY: loading a nonexistent assembly fails before any managed code is executed.
+        // The nethost path is intentionally valid: the host handle is cached process-wide, so
+        // a missing nethost path would only fail until another fixture initializes the CLR.
         assert!(
             unsafe {
                 Runtime::load(
+                    Path::new(&nethost),
                     &missing,
-                    &dir.join("SLForge.InProcess.dll"),
                     &dir.join("SLForge.InProcess.runtimeconfig.json"),
                 )
             }

@@ -9,11 +9,16 @@
 
 ## Проверка совместимости — текущее состояние
 
-Интеграция ночных оптимизаций находится на проверке: dirty tracking и изменения
-безопасности SLForge отложены, параллельный Rapier экспериментален и выключен по
-умолчанию. Нерешённые риски владения SLForge, проверки сетевой репликации и физики,
-а также задачи замеров перечислены в [ревью](docs/night-optimization/integration/source-review.md)
-и [backlog Round 1.5](docs/night-optimization/integration/round-1-5-backlog.md).
+Интеграция ночных оптимизаций находится на проверке: dirty tracking отложен,
+параллельный Rapier экспериментален и выключен по умолчанию. Безопасность SLForge
+Round 1.5 реализована и проверена локально: один активный runtime, owner-thread,
+непрозрачные токены вместо сырых указателей контекста, ограниченная реентрация,
+идемпотентное завершение и немедленная инвалидация хендлов. Путь остаётся
+экспериментальным до клиентской приёмки. Остальные проверки сетевой репликации и
+физики, а также задачи замеров перечислены в
+[ревью](docs/night-optimization/integration/source-review.md),
+[backlog Round 1.5](docs/night-optimization/integration/round-1-5-backlog.md) и
+[отчёте по SLForge](docs/round-1-5/01-slforge.md).
 Клиентская приёмка и достоверное сравнение производительности остаются открытыми.
 
 Основной адрес проекта — `https://github.com/klo344343/SLRusted`. В интеграционной ветке
@@ -446,7 +451,9 @@ slrusted/
 - Rust event bus поддерживает события соединения и игрока, а также отменяемый `BeforeDamage`.
 - Экспериментальный SLForge Stage 1 использует встроенный CLR через `nethost`/hostfxr и прямой
   ABI. Поддерживаются C#-плагины и модули, встроенные Rust-модули и сервисы; API и контракты
-  жизненного цикла ещё неполны. Реентерабельность внутри `BeforeDamage` ограничена.
+  жизненного цикла ещё неполны. Round 1.5 добавил owner-thread checks, непрозрачные токены
+  контекстов, ограниченную вложенность managed callbacks, идемпотентный shutdown и epochs
+  для хендлов объектов/игроков.
 - Скриптовый слой для сообщества: **WASM (wasmtime + WIT-интерфейсы)** — изоляция и горячая перезагрузка; альтернатива — Lua (mlua).
 - Опционально (исследование): хостинг CoreCLR (`netcorehost`) с C#-фасадом «LabApi-like» — полной бинарной совместимости не будет (LabApi завязан на UnityEngine/Mirror-типы), только порт исходников плагинов на фасад.
 
@@ -543,6 +550,8 @@ Dimension остаются атака SCP-106 и точные триггеры. 
 
 ## SLForge (Stage 1, фактический срез)
 
-Активный путь SLForge на ветке `codex/slforge-inprocess` — in-process `nethost`/hostfxr с прямыми unmanaged callbacks. Старый bridge/child-host/IPC transport удалён из активного runtime path. Stage 1 проверен 28.11.2026 на Windows x64: fmt/clippy/test/release-build/run-inprocess/run-unified PASS; production smoke на отдельном loopback-порту подтвердил in-process загрузку C# plugin+module, Rust↔C# service dispatch path, reload/unload и чистое завершение без дочернего `dotnet.exe`.
+Активный путь SLForge — in-process `nethost`/hostfxr с прямыми unmanaged callbacks. Старый bridge/child-host/IPC transport удалён из активного runtime path. Stage 1 проверен 28.11.2026 на Windows x64: fmt/clippy/test/release-build/run-inprocess/run-unified PASS; production smoke на отдельном loopback-порту подтвердил in-process загрузку C# plugin+module, Rust↔C# service dispatch path, reload/unload и чистое завершение без дочернего `dotnet.exe`.
 
-Не закрыто (Stage 2+): безопасная модель reentrancy/ограничений Game API в `BeforeDamage`; полные контракты lifecycle/version/dependency сервисов; снижение буферов/копий в generic ABI; generational handle lifecycle checks; расширение минимального Game API; реальный perf benchmark; Linux x64 runtime; аудит EXILED/LabAPI против read-only источников.
+Round 1.5 (29.11.2026, ветка `opt/round15-01-slforge`) закрыл безопасность владения и жизненного цикла: единственный активный runtime с owner-thread, непрозрачные токены для service/game контекстов, проверка всех нативных входных диапазонов и UTF-8, кэш ответа при повторе после `status == 3`, граница глубины managed callbacks, идемпотентный shutdown без удержания графа `GameApp`/Host и инвалидация хендлов через `World::lifecycle_epoch()` плюс disconnect generation. Локальные проверки: fmt, strict clippy, targeted tests, CLR fixture и server smoke с встроенным CLR PASS. Подробности — [отчёт](docs/round-1-5/01-slforge.md). Реальный клиент и сквозной reconnect-fixture не запускались.
+
+Не закрыто (Stage 2+): полные контракты lifecycle/version/dependency сервисов; снижение буферов/копий в generic ABI; расширение минимального Game API и снятие ограничения на синхронный owner-thread доступ; enforced callback timeout; реальный perf benchmark; Linux x64 runtime; аудит EXILED/LabAPI против read-only источников; клиентская приёмка.
