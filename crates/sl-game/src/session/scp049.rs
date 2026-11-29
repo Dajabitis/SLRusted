@@ -310,7 +310,7 @@ impl Session {
                 w.write_u8(100).write_bool(false).write_i32(1);
                 server.send_packed(
                     owner,
-                    &mirror_proto::pack(self.hitmarker_id, w.as_bytes()),
+                    &mirror_proto::pack(self.network.hitmarker_id, w.as_bytes()),
                     sl_net::server::RELIABLE,
                     now,
                 );

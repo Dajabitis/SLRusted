@@ -261,7 +261,12 @@ impl Session {
             // `Hitmarker.SendHitmarkerDirectly(base.Owner, 1f)`.
             let mut w = NetworkWriter::new();
             write_hitmarker(&mut w, 1.0);
-            server.send_packed(owner, &pack(self.hitmarker_id, w.as_bytes()), RELIABLE, now);
+            server.send_packed(
+                owner,
+                &pack(self.network.hitmarker_id, w.as_bytes()),
+                RELIABLE,
+                now,
+            );
             logs.push(format!(
                 "connection {owner} hit with the marshmallow (serial {serial})"
             ));

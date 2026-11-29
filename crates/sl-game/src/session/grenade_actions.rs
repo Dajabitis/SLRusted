@@ -719,7 +719,12 @@ impl Session {
     ) {
         let mut w = NetworkWriter::new();
         write_hitmarker(&mut w, count);
-        server.send_packed(conn, &pack(self.hitmarker_id, w.as_bytes()), RELIABLE, now);
+        server.send_packed(
+            conn,
+            &pack(self.network.hitmarker_id, w.as_bytes()),
+            RELIABLE,
+            now,
+        );
     }
 }
 

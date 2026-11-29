@@ -1133,7 +1133,7 @@ impl Session {
         };
         let mut w = NetworkWriter::new();
         msg.write(&mut w);
-        let packed = mirror_proto::pack(self.subroutine_id, w.as_bytes());
+        let packed = mirror_proto::pack(self.network.subroutine_id, w.as_bytes());
         for &receiver in &self.order {
             if receiver == HOST_CONNECTION || players.get(receiver).is_none() {
                 continue;

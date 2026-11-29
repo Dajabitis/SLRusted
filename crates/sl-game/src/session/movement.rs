@@ -266,7 +266,12 @@ impl Session {
         w.write_f32(scale[0]);
         w.write_f32(scale[1]);
         w.write_f32(scale[2]);
-        server.send_packed(receiver, &pack(self.scale_id, w.as_bytes()), RELIABLE, now);
+        server.send_packed(
+            receiver,
+            &pack(self.network.scale_id, w.as_bytes()),
+            RELIABLE,
+            now,
+        );
     }
 
     /// `FpcGravityController.GetGravity`: the player's gravity, `DefaultGravity` unless changed.
@@ -331,7 +336,7 @@ impl Session {
         w.write_f32(gravity[2]);
         server.send_packed(
             receiver,
-            &pack(self.gravity_id, w.as_bytes()),
+            &pack(self.network.gravity_id, w.as_bytes()),
             RELIABLE,
             now,
         );
@@ -935,7 +940,7 @@ impl Session {
         w.write_vector2([0.0; 2]);
         server.send_packed(
             conn,
-            &pack(self.rotation_override_id, w.as_bytes()),
+            &pack(self.network.rotation_override_id, w.as_bytes()),
             RELIABLE,
             now,
         );
@@ -953,7 +958,7 @@ impl Session {
         position.write(&mut w);
         server.send_packed(
             conn,
-            &pack(self.position_override_id, w.as_bytes()),
+            &pack(self.network.position_override_id, w.as_bytes()),
             RELIABLE,
             now,
         );
