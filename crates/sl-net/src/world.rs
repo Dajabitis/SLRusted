@@ -293,11 +293,8 @@ impl World {
             self.destroy(server, net_id, now);
         }
         self.players.remove(&conn);
-        // A disconnecting connection must never receive a cached state, even inside the same
-        // send tick. The vectors stay allocated for a possible reconnect with the same id.
-        if let Some(states) = self.plan.visible.get_mut(&conn) {
-            states.clear();
-        }
+        // Discard both cached states and retained capacity for a departing connection.
+        self.plan.visible.remove(&conn);
     }
 
     /// `ClientRpc` (`SendToReadyObservers`, owner included unless `include_owner` is false).
@@ -722,7 +719,9 @@ mod tests {
             .set(0, vec![10]);
         assert_eq!(packed_states(&mut world, 2, 4.0).len(), 1);
         assert_eq!(packed_states(&mut world, 1, 4.0).len(), 1);
+        assert!(world.plan.visible.contains_key(&2));
         world.on_disconnected(&mut server, 2, 4.0);
+        assert!(!world.plan.visible.contains_key(&2));
         assert!(packed_states(&mut world, 2, 4.0).is_empty());
         assert_eq!(packed_states(&mut world, 1, 4.0).len(), 1);
 

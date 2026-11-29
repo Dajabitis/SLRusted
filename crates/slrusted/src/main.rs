@@ -2308,8 +2308,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     // Config hot reload: watch the TOML and the game files, debounce, validate, apply.
     let watched_paths = config_sources.paths();
     let mut config_watcher = sl_config::reload::Watcher::new(sl_config::reload::DEBOUNCE);
+    let mut config_poll =
+        sl_config::reload::PollGate::after_initial_poll(CONFIG_POLL_INTERVAL, Instant::now());
     let mut config_mtimes = sl_config::reload::mtimes(&watched_paths);
-    let mut config_poll = sl_config::reload::PollGate::new(CONFIG_POLL_INTERVAL);
     let mut pending_reload: Option<sl_config::reload::Candidate> = None;
 
     // Names for the log: what clients send that is not handled yet.

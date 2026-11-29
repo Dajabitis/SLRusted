@@ -230,6 +230,14 @@ impl PollGate {
         }
     }
 
+    /// Start the gate after an initial snapshot has already been scheduled.
+    pub fn after_initial_poll(interval: Duration, started_at: Instant) -> Self {
+        Self {
+            interval,
+            last: Some(started_at),
+        }
+    }
+
     /// Whether it is time to stat the files again.
     pub fn due(&mut self, now: Instant) -> bool {
         if self
@@ -457,6 +465,15 @@ mod tests {
         // A long stall must not create a burst of catch-up polls.
         assert!(gate.due(start + Duration::from_secs(10)));
         assert!(!gate.due(start + Duration::from_secs(10) + Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn poll_gate_counts_the_initial_snapshot_as_a_poll() {
+        let start = Instant::now();
+        let mut gate = PollGate::after_initial_poll(Duration::from_millis(100), start);
+        assert!(!gate.due(start));
+        assert!(!gate.due(start + Duration::from_millis(99)));
+        assert!(gate.due(start + Duration::from_millis(100)));
     }
 
     #[test]
