@@ -267,6 +267,28 @@ impl MirrorServer {
         self.transmits.pop_front()
     }
 
+    /// Pending Mirror transmits: count and total payload bytes. Diagnostic for backpressure;
+    /// the production driver drains this queue on every send tick.
+    pub fn transmit_queue(&self) -> (usize, usize) {
+        (
+            self.transmits.len(),
+            self.transmits.iter().map(|t| t.data.len()).sum(),
+        )
+    }
+
+    /// Bytes retained by per-connection Mirror batchers before they become transmits.
+    pub fn batcher_buffers(&self) -> (usize, usize) {
+        let mut batches = 0;
+        let mut bytes = 0;
+        for connection in self.connections.values() {
+            for (_, batcher) in &connection.batchers {
+                batches += 1;
+                bytes += batcher.buffered_bytes();
+            }
+        }
+        (batches, bytes)
+    }
+
     /// Connections the transport should disconnect.
     pub fn poll_disconnect(&mut self) -> Option<ConnectionId> {
         self.disconnects.pop_front()

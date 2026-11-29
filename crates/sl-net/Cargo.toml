@@ -13,5 +13,8 @@ sl-metrics = { path = "../sl-metrics" }
 sl-plugin-api = { path = "../sl-plugin-api" }
 sl-profiling = { workspace = true, optional = true }
 
+[dev-dependencies]
+sl-profiling = { workspace = true }
+
 [features]
 profiling = ["dep:sl-profiling", "sl-profiling/profiling"]

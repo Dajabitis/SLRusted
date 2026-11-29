@@ -29,6 +29,37 @@ pub struct Spawn {
     pub payload: Option<Vec<u8>>,
 }
 
+/// Borrowed view of [`Spawn`] for encoders that already hold the initial state bytes. It lets a
+/// server reuse one serialized payload for every observer without cloning it into a `Spawn`.
+#[derive(Clone, Copy, Debug)]
+pub struct SpawnRef<'a> {
+    pub net_id: u32,
+    pub is_local_player: bool,
+    pub is_owner: bool,
+    pub scene_id: u64,
+    pub asset_id: u32,
+    pub position: [f32; 3],
+    pub rotation: [f32; 4],
+    pub scale: [f32; 3],
+    pub payload: Option<&'a [u8]>,
+}
+
+impl<'a> From<&'a Spawn> for SpawnRef<'a> {
+    fn from(value: &'a Spawn) -> Self {
+        Self {
+            net_id: value.net_id,
+            is_local_player: value.is_local_player,
+            is_owner: value.is_owner,
+            scene_id: value.scene_id,
+            asset_id: value.asset_id,
+            position: value.position,
+            rotation: value.rotation,
+            scale: value.scale,
+            payload: value.payload.as_deref(),
+        }
+    }
+}
+
 /// A remote call (`CommandMessage` from clients, `RpcMessage` from the server).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteCall {
@@ -109,6 +140,27 @@ pub fn write_entity_state(w: &mut NetworkWriter, net_id: u32, payload: &[u8]) {
     write_entity_state_body(w, net_id, payload);
 }
 
+/// Writes the `SpawnMessage` body from borrowed fields, in the Weaver-generated order.
+pub fn write_spawn_body(w: &mut NetworkWriter, spawn: SpawnRef<'_>) {
+    w.write_u32(spawn.net_id)
+        .write_bool(spawn.is_local_player)
+        .write_bool(spawn.is_owner)
+        .write_u64(spawn.scene_id)
+        .write_u32(spawn.asset_id)
+        .write_vector3(spawn.position)
+        .write_quaternion(spawn.rotation)
+        .write_vector3(spawn.scale)
+        .write_bytes_and_size(spawn.payload);
+}
+
+/// Writes a complete `SpawnMessage` without cloning its initial payload.
+pub fn write_spawn(w: &mut NetworkWriter, spawn: SpawnRef<'_>) {
+    #[cfg(feature = "profiling")]
+    let _span = sl_profiling::begin(sl_profiling::scopes::SERIALIZATION);
+    w.write_u16(message_id(names::SPAWN));
+    write_spawn_body(w, spawn);
+}
+
 impl Message {
     pub fn type_name(&self) -> &'static str {
         use names::*;
@@ -164,17 +216,7 @@ impl Message {
                     .write_u16(c.function_hash)
                     .write_bytes_and_size(Some(&c.payload));
             }
-            Message::Spawn(s) => {
-                w.write_u32(s.net_id)
-                    .write_bool(s.is_local_player)
-                    .write_bool(s.is_owner)
-                    .write_u64(s.scene_id)
-                    .write_u32(s.asset_id)
-                    .write_vector3(s.position)
-                    .write_quaternion(s.rotation)
-                    .write_vector3(s.scale)
-                    .write_bytes_and_size(s.payload.as_deref());
-            }
+            Message::Spawn(s) => write_spawn_body(&mut w, SpawnRef::from(s)),
             Message::ChangeOwner {
                 net_id,
                 is_owner,
@@ -333,5 +375,23 @@ mod tests {
             );
         }
         assert_eq!(Message::decode(&[1, 2]).unwrap(), None);
+    }
+
+    #[test]
+    fn borrowed_spawn_encoding_matches_owned_message() {
+        let spawn = Spawn {
+            net_id: 42,
+            is_local_player: false,
+            is_owner: true,
+            scene_id: 7,
+            asset_id: 99,
+            position: [1.5, -2.0, 3.25],
+            rotation: [0.1, 0.2, 0.3, 0.9],
+            scale: [2.0; 3],
+            payload: Some(vec![0xA5; 37]),
+        };
+        let mut writer = NetworkWriter::new();
+        write_spawn(&mut writer, SpawnRef::from(&spawn));
+        assert_eq!(writer.as_bytes(), Message::Spawn(spawn).encode().as_slice());
     }
 }

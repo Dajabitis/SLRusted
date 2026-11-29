@@ -87,6 +87,14 @@ SLForge safety changes and replication differential tests. These changes remain 
 client acceptance and investigation of performance regressions are still outstanding. See the
 [SLForge report](docs/round-1-5/01-slforge.md), [dirty tracking report](docs/round-1-5/02-dirty-tracking.md),
 and [replication report](docs/round-1-5/03-replication.md).
+The Round 2 replication pass split the send tick into slot-indexed authoritative payloads,
+recipient lists, independent message-building jobs, bounded packed caches and the existing ordered
+transport path; no parallel executor is enabled in production. See the
+[Round 2 replication report](docs/round-2/07-replication.md). The deep audit adds executor
+failure fallbacks, byte-level baseline parity tests and a reproducible harness; it remains
+`NOT_READY_FOR_INTEGRATION` because the unbounded reliable outgoing queue belongs to `litenet`
+and comparative benchmarks were not run. See the
+[Round 2 replication audit](docs/round-2/07-replication-audit.md).
 
 Round 2 adds an opt-in `sl-worker-pool` crate: a fixed set of long-lived workers with work
 stealing, task-count and byte-budget queues, group budgets, scoped jobs, a sequential fallback,
