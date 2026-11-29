@@ -4,6 +4,7 @@
 //! cargo run --release -p sl-net --example replication_audit -- bench 950 40 100 0 40
 //! cargo run --release -p sl-net --example replication_audit -- grid
 //! cargo run --release -p sl-net --example replication_audit -- microhid
+//! cargo run --release -p sl-net --example replication_audit -- latejoin 2000 40
 //! ```
 //!
 //! `grid` covers 0/1/10/50/100% dirty, 20/40/50/100 observers and
@@ -132,6 +133,51 @@ fn microhid(count: usize) {
     allocation_delta(before, after);
 }
 
+fn latejoin(objects: usize, samples: usize) {
+    let mut w = Workload::new(objects, 1, 0);
+    let mut times = Vec::with_capacity(samples);
+    let mut batcher_bytes = 0;
+    let mut wire_bytes = 0usize;
+    let mut wire_checksum = 0u64;
+    let mut allocations = 0u64;
+    let mut allocated_bytes = 0u64;
+    let mut allocation_available = true;
+    for sample in 0..samples {
+        let now = sample as f64 + 10.0;
+        w.server.on_connected(2, now);
+        let before = sl_profiling::allocation_snapshot();
+        let start = std::time::Instant::now();
+        let player = w.world.add_player(&mut w.server, 2, workload_object(), now);
+        times.push(start.elapsed().as_secs_f64() * 1000.0);
+        let after = sl_profiling::allocation_snapshot();
+        allocation_available &= before.active() && after.active();
+        allocations += after.allocations - before.allocations;
+        allocated_bytes += after.bytes_allocated - before.bytes_allocated;
+        assert!(player.is_some());
+        batcher_bytes = batcher_bytes.max(w.server.batcher_buffers().1);
+        w.server.flush(now);
+        while let Some(transmit) = w.server.poll_transmit() {
+            wire_bytes += transmit.data.len();
+            for byte in transmit.data {
+                wire_checksum = wire_checksum.wrapping_mul(31).wrapping_add(byte as u64);
+            }
+        }
+        w.world.on_disconnected(&mut w.server, 2, now);
+        w.server.on_disconnected(2);
+        w.server.flush(now + 0.1);
+        while w.server.poll_transmit().is_some() {}
+    }
+    println!(
+        "latejoin objects={objects} samples={samples} max_batcher_bytes={batcher_bytes} wire_bytes={wire_bytes} checksum={wire_checksum:016x}"
+    );
+    report("latejoin", &mut times);
+    if allocation_available {
+        println!("allocations={allocations} bytes_allocated={allocated_bytes}");
+    } else {
+        println!("allocations=unavailable (build with --features profiling)");
+    }
+}
+
 fn workload_object() -> sl_net::world::NetObject {
     use mirror_proto::component::{ComponentState, SyncVars};
     use sl_net::world::NetObject;
@@ -148,6 +194,13 @@ fn main() {
             for count in [10, 50, 100, 200] {
                 microhid(count);
             }
+        }
+        Some("latejoin") => {
+            assert_eq!(args.len(), 3, "latejoin <objects> <samples>");
+            latejoin(
+                args[1].parse().expect("objects"),
+                args[2].parse().expect("samples"),
+            );
         }
         Some("bench") => {
             assert_eq!(

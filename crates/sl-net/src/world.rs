@@ -294,6 +294,76 @@ pub struct World {
     spawn_writer: NetworkWriter,
 }
 
+fn serialize_initial_object(
+    object: &mut NetObject,
+    scratch: &mut SerializationScratch,
+    now: f64,
+) -> Option<(Vec<u8>, Vec<u8>)> {
+    if object.server_only || object.components.is_empty() {
+        return None;
+    }
+    let mut components = object.components_mut();
+    Some(serialize_server_with(scratch, &mut components, true, now))
+}
+
+/// Adds one observer and emits its initial state synchronously. The caller advances its
+/// visibility revision on success. All paths use this helper so first-observer dirty clearing,
+/// ownership and serialization stay identical for normal spawns and late joins.
+#[allow(clippy::too_many_arguments)]
+fn add_observer_to_object(
+    server: &mut MirrorServer,
+    object: &mut NetObject,
+    net_id: u32,
+    conn: ConnectionId,
+    now: f64,
+    initial: Option<&(Vec<u8>, Vec<u8>)>,
+    players: &HashMap<ConnectionId, u32>,
+    scratch: &mut SerializationScratch,
+    spawn_writer: &mut NetworkWriter,
+) -> bool {
+    if !object.observers.insert(conn) {
+        return false;
+    }
+    if object.observers.len() == 1 {
+        for component in &mut object.components {
+            component.state_mut().clear_dirty(now);
+        }
+    }
+    let fallback = if initial.is_none() {
+        serialize_initial_object(object, scratch, now)
+    } else {
+        None
+    };
+    if object.server_only {
+        return true;
+    }
+    let is_owner = object.owner == Some(conn);
+    let payload = initial.or(fallback.as_ref()).map(|(owner, observers)| {
+        if is_owner {
+            owner.as_slice()
+        } else {
+            observers.as_slice()
+        }
+    });
+    spawn_writer.clear();
+    write_spawn(
+        spawn_writer,
+        SpawnRef {
+            net_id,
+            is_local_player: players.get(&conn) == Some(&net_id),
+            is_owner,
+            scene_id: object.scene_id,
+            asset_id: object.asset_id,
+            position: object.position,
+            rotation: object.rotation,
+            scale: object.scale,
+            payload,
+        },
+    );
+    server.send_packed(conn, spawn_writer.as_bytes(), RELIABLE, now);
+    true
+}
+
 impl World {
     pub fn new() -> Self {
         Self::default()
@@ -412,17 +482,7 @@ impl World {
     /// for owner-only components: the owner may be selected later as observers are added.
     fn serialize_initial(&mut self, net_id: u32, now: f64) -> Option<(Vec<u8>, Vec<u8>)> {
         let Self { objects, plan, .. } = self;
-        let object = objects.get_mut(&net_id)?;
-        if object.server_only || object.components.is_empty() {
-            return None;
-        }
-        let mut components = object.components_mut();
-        Some(serialize_server_with(
-            &mut plan.scratch,
-            &mut components,
-            true,
-            now,
-        ))
+        serialize_initial_object(objects.get_mut(&net_id)?, &mut plan.scratch, now)
     }
 
     /// `NetworkServer.Spawn`: assigns the next netId and shows the object to every ready
@@ -515,14 +575,32 @@ impl World {
             return;
         }
         server.send(conn, &Message::ObjectSpawnStarted, RELIABLE, now);
-        let ids: Vec<u32> = self
-            .objects
-            .iter()
-            .filter(|(_, o)| !o.force_hidden)
-            .map(|(id, _)| *id)
-            .collect();
-        for net_id in ids {
-            self.add_observer(server, net_id, conn, now, None);
+        // Traverse the authoritative map directly: collecting ids and looking each one up again
+        // adds an allocation and repeated tree searches to every late join.
+        let Self {
+            objects,
+            players,
+            plan,
+            spawn_writer,
+            revision,
+            ..
+        } = self;
+        for (&net_id, object) in objects.iter_mut() {
+            if !object.force_hidden
+                && add_observer_to_object(
+                    server,
+                    object,
+                    net_id,
+                    conn,
+                    now,
+                    None,
+                    players,
+                    &mut plan.scratch,
+                    spawn_writer,
+                )
+            {
+                *revision = revision.wrapping_add(1);
+            }
         }
         server.send(conn, &Message::ObjectSpawnFinished, RELIABLE, now);
     }
@@ -537,71 +615,30 @@ impl World {
         now: f64,
         initial: Option<&(Vec<u8>, Vec<u8>)>,
     ) {
-        let first_observer = {
-            let object = self.objects.get_mut(&net_id).unwrap();
-            if !object.observers.insert(conn) {
-                return;
-            }
-            object.observers.len() == 1
-        };
-        self.bump_revision();
-        if first_observer {
-            // The first observer starts from a clean slate (ClearAllComponentsDirtyBits).
-            for c in &mut self.objects.get_mut(&net_id).unwrap().components {
-                c.state_mut().clear_dirty(now);
-            }
-        }
-        let fallback = if initial.is_none() {
-            self.serialize_initial(net_id, now)
-        } else {
-            None
-        };
-        self.send_spawn(server, net_id, conn, now, initial.or(fallback.as_ref()));
-    }
-
-    /// `SendSpawnMessage`. The initial payload stays borrowed: one serialized state can feed any
-    /// number of observers without copying it into an owned `Spawn` for each of them.
-    fn send_spawn(
-        &mut self,
-        server: &mut MirrorServer,
-        net_id: u32,
-        conn: ConnectionId,
-        now: f64,
-        initial: Option<&(Vec<u8>, Vec<u8>)>,
-    ) {
-        let is_local_player = self.players.get(&conn) == Some(&net_id);
         let Self {
             objects,
+            players,
+            plan,
             spawn_writer,
+            revision,
             ..
         } = self;
-        let Some(object) = objects.get(&net_id) else {
+        let Some(object) = objects.get_mut(&net_id) else {
             return;
         };
-        if object.server_only {
-            return;
-        }
-        let is_owner = object.owner == Some(conn);
-        let payload = initial.map(|(owner, observers)| {
-            let bytes = if is_owner { owner } else { observers };
-            bytes.as_slice()
-        });
-        spawn_writer.clear();
-        write_spawn(
+        if add_observer_to_object(
+            server,
+            object,
+            net_id,
+            conn,
+            now,
+            initial,
+            players,
+            &mut plan.scratch,
             spawn_writer,
-            SpawnRef {
-                net_id,
-                is_local_player,
-                is_owner,
-                scene_id: object.scene_id,
-                asset_id: object.asset_id,
-                position: object.position,
-                rotation: object.rotation,
-                scale: object.scale,
-                payload,
-            },
-        );
-        server.send_packed(conn, spawn_writer.as_bytes(), RELIABLE, now);
+        ) {
+            *revision = revision.wrapping_add(1);
+        }
     }
 
     /// `NetworkServer.Destroy`: observers get `ObjectDestroyMessage`.
@@ -1115,6 +1152,171 @@ mod tests {
             Message::Spawn(s) => (s.net_id, s.is_local_player, s.is_owner, s.scene_id),
             other => panic!("expected a spawn, got {other:?}"),
         }
+    }
+
+    /// Reference implementation of the old late-join traversal and owned spawn encoding.
+    fn legacy_add_player(server: &mut MirrorServer, world: &mut World, conn: ConnectionId) {
+        let reserved = world.next_net_id + 1;
+        world.players.insert(conn, reserved);
+        server.set_ready(conn);
+        server.send(conn, &Message::ObjectSpawnStarted, RELIABLE, 1.0);
+        let ids: Vec<_> = world
+            .objects
+            .iter()
+            .filter_map(|(&id, object)| (!object.force_hidden).then_some(id))
+            .collect();
+        for id in ids {
+            let object = world.objects.get_mut(&id).unwrap();
+            if !object.observers.insert(conn) {
+                continue;
+            }
+            world.revision = world.revision.wrapping_add(1);
+            if object.observers.len() == 1 {
+                for component in &mut object.components {
+                    component.state_mut().clear_dirty(1.0);
+                }
+            }
+            if object.server_only {
+                continue;
+            }
+            let payload = if object.components.is_empty() {
+                None
+            } else {
+                let mut components = object.components_mut();
+                let (owner, observers) =
+                    mirror_proto::component::serialize_server(&mut components, true, 1.0);
+                Some(if object.owner == Some(conn) {
+                    owner
+                } else {
+                    observers
+                })
+            };
+            server.send(
+                conn,
+                &Message::Spawn(mirror_proto::messages::Spawn {
+                    net_id: id,
+                    is_local_player: world.players.get(&conn) == Some(&id),
+                    is_owner: object.owner == Some(conn),
+                    scene_id: object.scene_id,
+                    asset_id: object.asset_id,
+                    position: object.position,
+                    rotation: object.rotation,
+                    scale: object.scale,
+                    payload,
+                }),
+                RELIABLE,
+                1.0,
+            );
+        }
+        server.send(conn, &Message::ObjectSpawnFinished, RELIABLE, 1.0);
+        world.spawn(server, NetObject::new(0, 99, vec![]), Some(conn), 1.0);
+    }
+
+    #[test]
+    fn late_join_overload_matches_legacy_bytes_and_lifecycle_order() {
+        let config = ServerConfig {
+            mtu: crate::server::MIN_SERVER_MTU,
+            ..Default::default()
+        };
+        let mut servers = [MirrorServer::new(config.clone()), MirrorServer::new(config)];
+        let mut worlds = [World::new(), World::new()];
+        for (world, server) in worlds.iter_mut().zip(servers.iter_mut()) {
+            server.on_connected(1, 0.0);
+            world.add_player(server, 1, NetObject::new(0, 99, vec![]), 0.0);
+            for index in 0..800u32 {
+                let mut object = NetObject::new(
+                    index as u64 + 1,
+                    7,
+                    vec![large_component(index as u8, 1024)],
+                );
+                object.force_hidden = index % 97 == 0;
+                object.server_only = index % 89 == 0;
+                if index % 7 == 0 {
+                    object.components[0].state_mut().sync_mode = SyncMode::Owner;
+                }
+                world.spawn(server, object, (index % 3 == 0).then_some(2), 0.0);
+            }
+            server.flush(0.0);
+            while server.poll_transmit().is_some() {}
+            server.on_connected(2, 1.0);
+        }
+        worlds[0].add_player(&mut servers[0], 2, NetObject::new(0, 99, vec![]), 1.0);
+        legacy_add_player(&mut servers[1], &mut worlds[1], 2);
+        for (world, server) in worlds.iter_mut().zip(servers.iter_mut()) {
+            world.set_owner(server, 3, Some(2), 1.0);
+            world.send_target_rpc(
+                server,
+                RemoteCall {
+                    net_id: 3,
+                    component_index: 0,
+                    function_hash: 123,
+                    payload: vec![7],
+                },
+                Some(2),
+                crate::server::UNRELIABLE,
+                1.0,
+            );
+            world.get_mut(3).unwrap().components[0]
+                .state_mut()
+                .sync_vars
+                .set(0, vec![42; 1024]);
+            world.destroy(server, 4, 1.0);
+            server.broadcast_packed(1.0, |conn, emit| {
+                world.entity_states_packed(conn, 1.0, emit)
+            });
+        }
+        let actual: Vec<_> = std::iter::from_fn(|| servers[0].poll_transmit()).collect();
+        let expected: Vec<_> = std::iter::from_fn(|| servers[1].poll_transmit()).collect();
+        assert_eq!(
+            actual, expected,
+            "batch boundaries, bytes and channel order"
+        );
+        let reliable: Vec<_> = actual
+            .iter()
+            .filter(|t| t.conn == 2 && t.channel == RELIABLE)
+            .collect();
+        assert!(
+            reliable.len() > 1,
+            "late join must cross the batch threshold"
+        );
+        let messages: Vec<_> = reliable
+            .iter()
+            .flat_map(|t| unbatch(&t.data).unwrap().1)
+            .map(|bytes| Message::decode(bytes).unwrap().unwrap())
+            .collect();
+        let start = messages
+            .iter()
+            .position(|m| matches!(m, Message::ObjectSpawnStarted))
+            .unwrap();
+        let finish = messages
+            .iter()
+            .position(|m| matches!(m, Message::ObjectSpawnFinished))
+            .unwrap();
+        assert!(start < finish);
+        assert!(
+            messages[start + 1..finish]
+                .iter()
+                .filter_map(|m| match m {
+                    Message::Spawn(s) => Some(s.net_id),
+                    _ => None,
+                })
+                .is_sorted()
+        );
+        assert!(
+            messages[finish + 1..]
+                .iter()
+                .any(|m| matches!(m, Message::ChangeOwner { net_id: 3, .. }))
+        );
+        assert!(
+            messages[finish + 1..]
+                .iter()
+                .any(|m| matches!(m, Message::ObjectDestroy { net_id: 4 }))
+        );
+        assert!(
+            actual
+                .iter()
+                .any(|t| t.conn == 2 && t.channel == crate::server::UNRELIABLE)
+        );
     }
 
     #[test]
