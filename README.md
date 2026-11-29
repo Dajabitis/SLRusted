@@ -111,11 +111,15 @@ Door and Tesla idle SyncVar
 comparisons avoid allocating temporary byte buffers when values remain unchanged.
 
 Gameplay systems now have a declarative registry in `sl-game::systems`: it records resource
-reads/writes, dependencies, rates, lifecycle scope and which abilities are incorrectly gated by
-the network send tick. Stamina, cooldown and status-effect expiry have pure planning helpers with
-explicit inputs and outputs. The production path stays sequential; no second runtime, worker pool
-or network-protocol change is introduced. See the
-[round 2 gameplay report](docs/round-2/08-gameplay.md).
+reads/writes, phases, rates, lifecycle scope and gameplay incorrectly gated by the network send
+tick. Stamina, cooldown and status-effect expiry have pure planning helpers with explicit inputs
+and outputs. The production path stays sequential; no second runtime, worker pool or
+network-protocol change is introduced. A follow-up audit corrected the cooldown boundary to the
+original expression, registered five SCP/tantrum systems hidden behind the send tick, removed
+parallel-plan claims from systems that mutate state inline, and added generated differential tests
+and a manual 20/64/100-player harness. See the
+[round 2 gameplay report](docs/round-2/08-gameplay.md) and the
+[deep audit](docs/round-2/08-gameplay-audit.md).
 
 ## Legal
 
