@@ -27,6 +27,9 @@ def measure(run, binary, arguments, rust, rapier):
     sample["stable_steps"], sample["parallel_steps"] = map(int, steps.groups())
     work = re.search(r"(\d+) jobs executed.*?(\d+) motor clearance", output)
     sample["jobs"], sample["motor_clearance_batches"] = map(int, work.groups()) if work else (0, 0)
+    sweep = re.search(r"(\d+) motor sweeps\), (\d+) accepted of (\d+) prepared motor sweeps", output)
+    keys = ("motor_sweep_batches", "motor_sweeps_accepted", "motor_sweeps_prepared")
+    sample.update(zip(keys, map(int, sweep.groups()) if sweep else (0, 0, 0)))
     return sample
 
 
@@ -36,6 +39,8 @@ def main():
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--rapier-workers", nargs="+", type=int, default=[2, 4])
     parser.add_argument("--gameplay-workers", type=int, default=2)
+    parser.add_argument("--diagnostic", action="store_true",
+                        help="include samples with variable wire counts and mark them unpaired")
     parser.add_argument("--output", type=Path, required=True, help="new aggregate CSV file")
     args = parser.parse_args()
     if args.repeat < 3 or min(args.rapier_workers) < 2 or args.gameplay_workers < 2:
@@ -64,11 +69,14 @@ def main():
                         samples[rust, rapier].append(row)
             signatures = {(m["wire_bytes"], m["stable_steps"] + m["parallel_steps"])
                           for rows in samples.values() for m in rows}
-            if len(signatures) != 1:
+            if len(signatures) != 1 and not args.diagnostic:
                 raise RuntimeError(f"unequal work for {players} players, {pickups} pickups: {signatures}")
             for (rust, rapier), rows in samples.items():
                 combined = dict(players=players, pickups=pickups, tickrate=cadence, crouch=int(crouch),
-                                runs=len(rows), gameplay_workers=rust, rapier_workers=rapier)
+                                runs=len(rows), gameplay_workers=rust, rapier_workers=rapier,
+                                equal_work=int(len(signatures) == 1),
+                                wire_bytes_min=min(row["wire_bytes"] for row in rows),
+                                wire_bytes_max=max(row["wire_bytes"] for row in rows))
                 combined.update((key, round(median(row[key] for row in rows))) for key in rows[0])
                 if writer is None:
                     writer = csv.DictWriter(output, fieldnames=list(combined), lineterminator="\n")

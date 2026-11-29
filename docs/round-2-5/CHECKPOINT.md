@@ -4,7 +4,7 @@ Branch `integration/round-2-5` started at `0206a1dcf27df69316c9e9255ebc9d48ea97a
 That branch is preserved as the Round 2 control. Round 1.5 control is
 `8543b9b3852277b30321ed0a0b20803c8413e80c`.
 
-Code HEAD: `cf0b993d7b9884e6674d482c33335a84f63934a4`. A documentation-only commit may
+Code HEAD: `0895168ecef3e9866dfb51eee54553a87f437dc1`. A documentation-only commit may
 follow this revision. Use `git rev-parse HEAD` to resolve the checkout's current commit.
 
 ## Completed implementation
@@ -38,6 +38,22 @@ follow this revision. Use `git rev-parse HEAD` to resolve the checkout's current
   uses the policy audited at `05f96679e3616d42a0716c31396d450c03b77d09` and selects
   the backend only. CCD, moving chambers and moving kinematics force the safe backend.
   `Dynamics::advance` retains the same fixed step, order and accumulator.
+- `fd3090a` and `0895168` split horizontal sweep and vertical advancement into a
+  common solver in `sl-game/src/session/movement.rs`. Eligible workers use immutable
+  geometry and independent `MotorSolveJob` results. The owner compares identity,
+  geometry revision, dimensions, target, gravity, speed, vertical state and timing
+  after applying the current movement rules. Unmatched and unscheduled players use
+  the same solver in place. Fall damage, inventory, position history and packets
+  maintain their original order. The scheduler verifies the immutable graph contract
+  without rebuilding an access scope per chunk. New offloads default to disabled.
+- `8d6db7b` tracks kinematic and CCD safety membership at body creation/removal in
+  `sl-physics/src/dynamics.rs`. The fixed-step count advances the load controller's
+  independent decision window and cooldown. `adaptive.rs` applies hysteresis while
+  the fixed game cadence remains unchanged.
+- `dc92ae7` replaces late-join repeated tree lookups with one ordered pass in
+  `sl-net/src/world.rs`. Its differential replays an 800-object overload against the
+  old serialization and checks all bytes/channels through Spawn, RPC, owner-change,
+  Despawn and SyncVar. `sl-net/examples/replication_audit.rs` adds the late-join load.
 
 ## Evidence and blockers
 
@@ -53,15 +69,32 @@ Targeted checks have passed for the worker pool, Mirror, config, gameplay and se
 tests. The opt-in physics suite passed 82 tests, including actual parallel steps and
 bit-identical motion for 72 bodies before an immediate CCD fallback. The initial workspace
 test ran while the physics files were being edited and its `sl-game` doctest observed
-mixed revisions. Repeat the full run after the remaining integration. No official client
-has been started.
+mixed revisions. The subsequent opt-in targeted run passed 524 game unit tests with
+one ignored, 31 Mirror, 83 physics and 14 server. Strict workspace Clippy and strict
+profiling plus Rapier Clippy passed on `0895168`. No official client has been started.
 
 ## Next
 
-Build `slrusted` and `runtime_session` with `profiling,rapier-parallel`. Run
-`tools/round25-physics-bench.py` on the same host without competing builds. Compare total
-fixed steps and wire bytes, then inspect separate profiling samples for Rapier and motor
-cost. The motor and replication implementations in the isolated worktrees are in progress.
-Integrate the full sweep cohort with input validation, then recheck it against owner execution.
-General deferred Spawn publication needs explicit observer and RPC ordering across delivery
-channels. Preserve immediate publication unless that ordering can be demonstrated.
+Complete the release benchmark and the full workspace and managed-loopback runs from the
+committed code. Use the new reports for actual worker motor sweeps and accepted results.
+The strict session benchmark currently refuses to compare extracted-physics runs because
+independent processes can emit different byte counts even with the same executable and
+seed. A separate marked diagnostic preserves the variance. General deferred Spawn
+publication requires controlling observer queries, initial and subsequent RPC routes and
+delivery across channels. Immediate publication remains the default and synchronous path.
+
+## Handoff
+
+The release server, runtime session example and replication audit build successfully.
+A 64-player, 300-tick release run executed 300 worker motor batches. The owner accepted
+all 19,200 computed sweeps. The late-join release audit used 2,000 objects and 40
+connections, with p95 0.625 ms and p99 0.678 ms per join. Its largest Mirror batcher
+held 150,252 bytes.
+
+At the user's stop request, the already-started diagnostic matrix was writing to
+`D:/SLRusted-round25-results/physics-final.csv`. Check `physics-final.log` in the same
+directory for completion before using the CSV. The full workspace rerun and the managed
+loopback smoke were not run against this revision. Open acceptance items include
+general adaptive Spawn budgeting, variable simulation cadence, exact mixed-workload
+parity and the low-player-count tail regressions. The next concrete step is to verify
+the diagnostic results and rerun the workspace with the existing managed fixtures.

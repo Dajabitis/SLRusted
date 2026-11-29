@@ -116,3 +116,24 @@ Use `replication_compare_packed 950 64 DIRTY` for the default Mirror A/B. Append
 arguments on Round 2. Check equal bytes, message counts and checksums before using
 these timing comparisons. The calibration command in the README provides a separate
 safe threshold check and produces a config fragment that can be reviewed before use.
+
+## Physics and movement profiling
+
+An exploratory `cf0b993` release profile drove 64 synthetic players and 500 pickups
+at 100 TPS for 500 updates. Both variants integrated 250 fixed steps. The two-worker
+adaptive solver executed 226 of them in its parallel backend. All spans were retained
+in the samples below. CPU attributed to the owner span excludes the Rapier worker
+threads, so the table uses wall time.
+
+| Scope | Sequential p50 / p95 / p99 (ms) | Two gameplay plus two Rapier workers (ms) |
+| --- | ---: | ---: |
+| Movement | 0.667 / 0.842 / 0.970 | 0.651 / 0.912 / 1.132 |
+| Rapier fixed step | 0.430 / 4.034 / 4.946 | 0.419 / 5.134 / 17.464 |
+
+These runs support prioritizing collision work in movement and Rapier. They do not
+support enabling the experimental solver by default. The strict physics-session
+matrix found varying wire bytes even across runs of the same sequential binary.
+It stopped at the first such case. `tools/round25-physics-bench.py --diagnostic`
+is available to retain those cases with `equal_work=0` and the minimum and maximum
+wire totals. The earlier comparison and the bitwise synthetic solver test retain
+their original reported scope.
