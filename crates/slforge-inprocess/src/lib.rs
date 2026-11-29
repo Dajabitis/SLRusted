@@ -286,7 +286,9 @@ fn managed_loader(
         .map_err(|e| e.to_string())
 }
 
+pub mod cost;
 pub mod production;
+pub mod resources;
 
 #[cfg(test)]
 mod tests {

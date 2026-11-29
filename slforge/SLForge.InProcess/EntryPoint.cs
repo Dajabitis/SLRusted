@@ -104,6 +104,20 @@ public static unsafe class EntryPoint
         catch (Exception) { return 2; }
     }
 
+    /// Optional additive export for per-plugin cost attribution. ABI version stays 2.
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe int SetCallCostSink(IntPtr context, delegate* unmanaged[Cdecl]<IntPtr, byte*, int, byte*, int, ulong, void> sink)
+    {
+        try
+        {
+            var host = manager ?? throw new InvalidOperationException("Host is not started");
+            if (context == IntPtr.Zero || sink == null) host.ClearCostSink();
+            else host.SetCostSink(context, sink);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static int HostCommand(int command, byte* text, int length)
     {
@@ -227,6 +241,7 @@ public static unsafe class EntryPoint
         {
             var host = manager;
             if (host is null) return 1;
+            host.ClearCostSink();
             host.Dispose();
             manager = null;
             SLForge.SDK.SlForgeNative.Reset();

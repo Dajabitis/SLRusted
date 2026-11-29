@@ -10,6 +10,7 @@ use sl_plugin_api::{
     PlayerAdded, PlayerJoined, PlayerLeaving, RegistrationExhausted,
 };
 
+use crate::cost::{self, CostRegistry, CostSnapshot};
 use crate::{MANAGED_ABI_VERSION, Version, managed_loader};
 
 #[repr(C)]
@@ -42,6 +43,21 @@ type ManagedDamage = unsafe extern "system" fn(*mut NativeDamage) -> i32;
 type SetDispatch = unsafe extern "C" fn(*const (), *const (), *const ()) -> i32;
 type SetGameApiFn = unsafe extern "C" fn(*const GameApi) -> i32;
 type ManagedSetGameApi = unsafe extern "system" fn(*const GameApi) -> i32;
+
+/// Opaque token plus a native function pointer; managed code never receives a Rust data pointer.
+pub type CostSinkFn = unsafe extern "C" fn(usize, *const u8, i32, *const u8, i32, u64);
+type SetCostSink = unsafe extern "C" fn(usize, CostSinkFn) -> i32;
+type ManagedSetCostSink = unsafe extern "system" fn(usize, CostSinkFn) -> i32;
+
+extern "C" fn no_cost_sink(
+    _token: usize,
+    _plugin: *const u8,
+    _plugin_len: i32,
+    _operation: *const u8,
+    _operation_len: i32,
+    _elapsed_ns: u64,
+) {
+}
 
 pub type ServiceCallFn = unsafe extern "C" fn(
     *mut (),
@@ -135,6 +151,9 @@ pub struct Host {
     set_game_api: ManagedFunction<ManagedSetGameApi>,
     stop: ManagedFunction<ManagedStart>,
     managed_service_call: ManagedFunction<ManagedManagedServiceCall>,
+    set_cost_sink: Option<ManagedFunction<ManagedSetCostSink>>,
+    cost_sink_token: usize,
+    costs: Arc<CostRegistry>,
 }
 
 impl Host {
@@ -199,10 +218,33 @@ impl Host {
                 pdcstr!("ManagedServiceCall"),
             )
             .map_err(|e| e.to_string())?;
+        // The cost sink is an optional, additive entry point: an older managed assembly with ABI
+        // version 2 still starts, it simply has no per-plugin attribution.
+        let set_cost_sink = loader
+            .get_function_with_unmanaged_callers_only::<SetCostSink>(
+                name,
+                pdcstr!("SetCallCostSink"),
+            )
+            .ok();
+        let costs = Arc::new(CostRegistry::default());
+        let cost_sink_token = cost::issue_sink(Arc::clone(&costs))?;
         // SAFETY: managed code exposes the declared signature and contains exceptions.
         let status = unsafe { start() };
         if status != 0 {
+            cost::release_sink(cost_sink_token);
             return Err(format!("managed host start failed: {status}"));
+        }
+        if let Some(setter) = &set_cost_sink {
+            // SAFETY: the token resolves to an Arc owned by this Host; the managed host only
+            // returns the token and short-lived UTF-8 spans in `cost::record_cost`.
+            let status = unsafe { (setter)(cost_sink_token, cost::record_cost as CostSinkFn) };
+            if status != 0 {
+                let stop_status = unsafe { stop() };
+                cost::release_sink(cost_sink_token);
+                return Err(format!(
+                    "managed cost sink setup failed: {status}; cleanup: {stop_status}"
+                ));
+            }
         }
         if let Some((call, drain, ctx)) = service_call {
             // SAFETY: caller guarantees the function pointer and context remain valid.
@@ -210,6 +252,7 @@ impl Host {
                 unsafe { (set_dispatch)(call as *const (), drain as *const (), ctx as *const ()) };
             if status != 0 {
                 let stop_status = unsafe { stop() };
+                cost::release_sink(cost_sink_token);
                 return Err(format!(
                     "managed service dispatch setup failed: {status}; cleanup: {stop_status}"
                 ));
@@ -219,6 +262,7 @@ impl Host {
             let status = unsafe { (set_game_api)(&api as *const GameApi) };
             if status != 0 {
                 let stop_status = unsafe { stop() };
+                cost::release_sink(cost_sink_token);
                 return Err(format!(
                     "managed game API setup failed: {status}; cleanup: {stop_status}"
                 ));
@@ -237,6 +281,9 @@ impl Host {
             set_game_api,
             stop,
             managed_service_call,
+            set_cost_sink,
+            cost_sink_token,
+            costs,
         }))
     }
 
@@ -395,6 +442,16 @@ impl Host {
         Ok(())
     }
 
+    /// Aggregated per-plugin costs accumulated since the last take. Empty when the managed
+    /// assembly predates the optional cost-sink export.
+    pub fn cost_snapshot(&self) -> Vec<CostSnapshot> {
+        self.costs.snapshot()
+    }
+
+    pub fn take_cost_snapshot(&self) -> Vec<CostSnapshot> {
+        self.costs.take_snapshot()
+    }
+
     pub fn shutdown(&self) -> Result<(), String> {
         if self.owner != std::thread::current().id() {
             return Err("managed host called from the wrong thread".into());
@@ -402,6 +459,12 @@ impl Host {
         if !self.active.load(Ordering::Acquire) {
             return Ok(());
         }
+        if let Some(setter) = &self.set_cost_sink {
+            // SAFETY: a zero context tells the managed host to forget the sink; `no_cost_sink`
+            // is a valid function pointer for the duration of this synchronous call.
+            let _ = unsafe { (setter)(0, no_cost_sink as CostSinkFn) };
+        }
+        cost::release_sink(self.cost_sink_token);
         // SAFETY: the managed host checks thread affinity and catches exceptions.
         let status = unsafe { (self.stop)() };
         if status != 0 {
@@ -563,6 +626,20 @@ mod tests {
                 .unwrap()
                 .is_err()
         );
+        let costs = host.cost_snapshot();
+        for operation in [
+            "player_added",
+            "player_joined",
+            "before_damage",
+            "player_leaving",
+        ] {
+            assert!(
+                costs.iter().any(|sample| sample.plugin_id == "fixture"
+                    && sample.operation == operation
+                    && sample.calls != 0),
+                "missing cost attribution for {operation}"
+            );
+        }
         host.command(3, "fixture").unwrap();
         host.command(2, "fixture").unwrap();
         host.command(1, plugin.to_str().unwrap()).unwrap();
@@ -589,7 +666,18 @@ mod tests {
         for text in ["added:7", "joined:7", "leaving:7"] {
             assert!(log.contains(text));
         }
+        let added = log.find("added:7").expect("player added event");
+        let joined = log.find("joined:7").expect("player joined event");
+        let leaving = log.find("leaving:7").expect("player leaving event");
+        assert!(added < joined && joined < leaving, "event order changed");
         assert_eq!(log.matches("enabled").count(), 4);
         assert_eq!(log.matches("disabled").count(), 4);
+        if std::env::var("SLFORGE_TEST_THREAD").as_deref() == Ok("1") {
+            assert!(log.contains("game-thread-rejected"));
+            assert!(log.contains("service-thread-rejected"));
+        }
+        if std::env::var("SLFORGE_TEST_EVENT_GAME_API").as_deref() == Ok("1") {
+            assert!(log.contains("event-game-api-unavailable"));
+        }
     }
 }
