@@ -1042,4 +1042,48 @@ mod tests {
         });
         assert_eq!(seen_new, seen_old);
     }
+
+    #[test]
+    fn rotating_panel_with_offset_center_has_conservative_swept_bounds() {
+        let mut placement = placed(Shape::Box, box_at([0.0; 3], [1.0; 3]), 0, false, 91);
+        placement.panel_center = [1000.0, 0.0, 0.0];
+        let half_angle = std::f32::consts::FRAC_PI_4;
+        placement.panel_motions.push(PanelMotion {
+            delta: [0.0; 3],
+            base: [0.0; 3],
+            rotation: [0.0, 0.0, half_angle.sin(), half_angle.cos()],
+            pivot: [0.0; 3],
+        });
+        let layers = Layers {
+            names: vec!["Default".into()],
+            collision_matrix: vec![u32::MAX],
+        };
+        let world = PhysicsWorld::from_placements(layers, Vec::new(), std::iter::once(placement));
+        let swept = world.instances[0].bounds;
+        let closed = Aabb {
+            min: [-0.5; 3],
+            max: [0.5; 3],
+        };
+        for step in 0..=1000 {
+            let progress = step as f32 / 1000.0;
+            let actual = closed.transformed(&panel_pose(
+                &world.instances[0].panel_motions,
+                [1000.0, 0.0, 0.0],
+                progress,
+            ));
+            assert!(
+                swept
+                    .min
+                    .iter()
+                    .zip(actual.min)
+                    .all(|(s, a)| *s <= a + 1e-5)
+                    && swept
+                        .max
+                        .iter()
+                        .zip(actual.max)
+                        .all(|(s, a)| *s >= a - 1e-5),
+                "sweep {swept:?} misses progress {progress} at {actual:?}"
+            );
+        }
+    }
 }
