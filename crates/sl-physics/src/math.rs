@@ -230,14 +230,23 @@ impl Aabb {
 
     /// The entry distance of a ray (`inv_dir` = 1 / direction) within [0, max].
     pub fn ray(&self, origin: Vec3, inv_dir: Vec3, max: f32) -> Option<f32> {
+        self.ray_padded([0.0; 3], origin, inv_dir, max)
+    }
+
+    /// Like `ray`, with the box grown by `pad` on each side. Padding is applied per axis inside
+    /// the slab test instead of building a temporary box: swept queries do this for every BVH
+    /// node and every triangle bounds test.
+    pub fn ray_padded(&self, pad: Vec3, origin: Vec3, inv_dir: Vec3, max: f32) -> Option<f32> {
         let mut t0 = 0.0f32;
         let mut t1 = max;
         for i in 0..3 {
-            if self.min[i] > self.max[i] {
+            let min = self.min[i] - pad[i];
+            let max_i = self.max[i] + pad[i];
+            if min > max_i {
                 return None;
             }
-            let a = (self.min[i] - origin[i]) * inv_dir[i];
-            let b = (self.max[i] - origin[i]) * inv_dir[i];
+            let a = (min - origin[i]) * inv_dir[i];
+            let b = (max_i - origin[i]) * inv_dir[i];
             // NaN (0 * inf on a slab edge) keeps the current range.
             if a.is_nan() || b.is_nan() {
                 continue;
@@ -502,5 +511,15 @@ mod tests {
             bx.ray([-1.0, 2.0, 0.5], [1.0, f32::INFINITY, f32::INFINITY], 5.0),
             None
         );
+        let inv = [1.0, f32::INFINITY, f32::INFINITY];
+        assert_eq!(
+            bx.ray_padded([0.5; 3], [-1.0, 0.5, 0.5], inv, 5.0),
+            Some(0.5)
+        );
+        assert_eq!(
+            bx.ray_padded([0.25; 3], [-1.0, 1.2, 0.5], inv, 5.0),
+            Some(0.75)
+        );
+        assert_eq!(bx.ray_padded([0.25; 3], [-1.0, 1.3, 0.5], inv, 5.0), None);
     }
 }

@@ -391,6 +391,15 @@ const BOX_TRIANGLES: [[usize; 3]; 12] = [
     [1, 7, 5],
 ];
 
+/// The AABB of one triangle. The mesh BVH culls leaves; this tighter per-triangle test keeps
+/// thin and diagonal triangles out of the exact ray/sphere math inside a visited leaf.
+fn triangle_bounds([a, b, c]: &[Vec3; 3]) -> Aabb {
+    Aabb {
+        min: std::array::from_fn(|i| a[i].min(b[i]).min(c[i])),
+        max: std::array::from_fn(|i| a[i].max(b[i]).max(c[i])),
+    }
+}
+
 /// Entry of a swept sphere (unit `dir`) into one triangle within `limit`: distance, contact point
 /// and world normal.
 #[allow(clippy::too_many_arguments)]
@@ -467,6 +476,9 @@ pub struct PhysicsWorld {
     /// Animated door panel groups: their colliders' closed poses and current progress.
     panels: HashMap<u32, PanelGroup>,
     bodies: Vec<Body>,
+    /// One broad-phase box per body, parallel to `bodies`: the union of its current dynamic
+    /// instances. Keeps queries from testing every body collider in every query.
+    body_bounds: Vec<Aabb>,
     /// The colliders of every body where it is now; hit indices continue after `instances`.
     dynamic: Vec<Instance>,
     /// Shared meshes built from `ColliderFile.meshes` on demand (admin toy bodies).
@@ -651,6 +663,7 @@ impl PhysicsWorld {
             triggers: HashSet::new(),
             panels: HashMap::new(),
             bodies: Vec::new(),
+            body_bounds: Vec::new(),
             dynamic: Vec::new(),
             shared_data_meshes: HashMap::new(),
             dynamics: None,
@@ -695,6 +708,47 @@ impl PhysicsWorld {
                 (a[2] + b[2]) * 0.5,
             ],
         })
+    }
+
+    /// Recomputes one body's broad-phase box from the dynamic instances it owns. Bounds are kept
+    /// in step with every pose, scale and panel change; the static hierarchy is unaffected.
+    fn update_body_bounds(&mut self, index: usize) {
+        let first = self.bodies[index].first;
+        let end = self
+            .bodies
+            .get(index + 1)
+            .map_or(self.dynamic.len(), |next| next.first);
+        let mut bounds = Aabb::EMPTY;
+        for inst in &self.dynamic[first..end] {
+            bounds = bounds.union(&inst.bounds);
+        }
+        self.body_bounds[index] = bounds;
+    }
+
+    /// Visits the colliders of the bodies whose broad-phase box passes `intersects`. `visit`
+    /// returns false to stop early. This replaces a linear walk over every dynamic collider.
+    fn walk_dynamic(
+        &self,
+        limit: f32,
+        intersects: impl Fn(&Aabb, f32) -> bool,
+        mut visit: impl FnMut(usize, &Instance) -> bool,
+    ) {
+        let base = self.instances.len();
+        for (index, bounds) in self.body_bounds.iter().enumerate() {
+            if !intersects(bounds, limit) {
+                continue;
+            }
+            let body = &self.bodies[index];
+            let end = self
+                .bodies
+                .get(index + 1)
+                .map_or(self.dynamic.len(), |next| next.first);
+            for k in body.first..end {
+                if !visit(base + k, &self.dynamic[k]) {
+                    return;
+                }
+            }
+        }
     }
 
     /// Adds a body (replacing one with the same id): colliders in its own space, at the origin
@@ -808,6 +862,11 @@ impl PhysicsWorld {
                 }
             }
         }
+        self.body_bounds.clear();
+        for index in 0..self.bodies.len() {
+            self.body_bounds.push(Aabb::EMPTY);
+            self.update_body_bounds(index);
+        }
     }
 
     /// Current pose of a body, for animators that own no physics state of their own.
@@ -838,37 +897,37 @@ impl PhysicsWorld {
         rotation: [f32; 4],
         scale: Option<Vec3>,
     ) -> bool {
-        let Some(body) = self.bodies.iter_mut().find(|b| b.id == id) else {
+        let Some(index) = self.bodies.iter().position(|b| b.id == id) else {
             return false;
         };
-        let scale = scale.unwrap_or(body.scale);
-        if body.pose == (position, rotation) && body.scale == scale {
+        let scale = scale.unwrap_or(self.bodies[index].scale);
+        if self.bodies[index].pose == (position, rotation) && self.bodies[index].scale == scale {
             return true;
         }
-        body.pose = (position, rotation);
-        let rescaled = body.scale != scale;
-        body.scale = scale;
+        self.bodies[index].pose = (position, rotation);
+        let rescaled = self.bodies[index].scale != scale;
+        self.bodies[index].scale = scale;
         if let Some(dynamics) = self.dynamics.as_deref_mut() {
             dynamics.pose_chamber(id, position, rotation);
-            if rescaled {
+            if rescaled
                 // Rapier colliders cannot rescale in place: reinsert the body's shapes.
-                let body = self.bodies.iter().find(|b| b.id == id).unwrap();
+                && let Some(body) = self.bodies.get(index)
+            {
                 dynamics.insert_chamber(body, &self.layers, &self.meshes);
             }
         }
-        let Some(body) = self.bodies.iter().find(|b| b.id == id) else {
-            return true;
-        };
-        let pose = body_pose(body);
-        for (k, p) in body.local.iter().enumerate() {
-            let p = scaled_placement(body.scale, p);
+        let pose = body_pose(&self.bodies[index]);
+        let first = self.bodies[index].first;
+        for (k, p) in self.bodies[index].local.iter().enumerate() {
+            let p = scaled_placement(self.bodies[index].scale, p);
             if let (Some(i), Some(slot)) = (
                 make_instance(&self.meshes, &posed(&pose, &p)),
-                self.dynamic.get_mut(body.first + k),
+                self.dynamic.get_mut(first + k),
             ) {
                 *slot = i;
             }
         }
+        self.update_body_bounds(index);
         true
     }
 
@@ -1055,8 +1114,9 @@ impl PhysicsWorld {
             }
             // Rebuild only the moved chamber's rendered instances from its baked local poses.
             if let Some(id) = body_id
-                && let Some(body) = self.bodies.iter().find(|b| b.id == id)
+                && let Some(index) = self.bodies.iter().position(|b| b.id == id)
             {
+                let body = &self.bodies[index];
                 let pose = body_pose(body);
                 for (k, local) in body.local.iter().enumerate() {
                     let p = scaled_placement(body.scale, local);
@@ -1067,6 +1127,7 @@ impl PhysicsWorld {
                         *slot = i;
                     }
                 }
+                self.update_body_bounds(index);
             }
         } else if let Some(dynamics) = self.dynamics.as_deref_mut() {
             dynamics.set_group_panel_poses(group, &moved);
@@ -1176,9 +1237,14 @@ impl PhysicsWorld {
                 // is the world distance.
                 let o = inst.inverse.point(origin);
                 let d = inst.inverse.vector(dir);
+                let inv_d = d.map(|v| 1.0 / v);
                 let mut best: Option<(f32, u32)> = None;
                 mesh.bvh.ray(o, d, limit, |t, lim| {
-                    let [a, b, c] = mesh.corners(t);
+                    let corners = mesh.corners(t);
+                    if triangle_bounds(&corners).ray(o, inv_d, lim).is_none() {
+                        return Some(lim);
+                    }
+                    let [a, b, c] = corners;
                     if let Some((dist, true)) = ray_triangle(o, d, a, b, c)
                         && dist <= lim
                     {
@@ -1245,19 +1311,16 @@ impl PhysicsWorld {
             }
             Some(limit)
         });
-        for (k, inst) in self.dynamic.iter().enumerate() {
-            if let Some(hit) = self.hit_ray(
-                self.instances.len() + k,
-                inst,
-                origin,
-                dir,
-                inv_dir,
-                max,
-                mask,
-            ) {
-                max = max.min(visit(hit));
-            }
-        }
+        self.walk_dynamic(
+            max,
+            |bounds, limit| bounds.ray(origin, inv_dir, limit).is_some(),
+            |index, inst| {
+                if let Some(hit) = self.hit_ray(index, inst, origin, dir, inv_dir, max, mask) {
+                    max = max.min(visit(hit));
+                }
+                true
+            },
+        );
     }
 
     /// `Physics.Raycast`: the closest front face along `dir` within `max`.
@@ -1337,20 +1400,15 @@ impl PhysicsWorld {
             );
             keep_going
         });
-        for (k, inst) in self.dynamic.iter().enumerate() {
-            if !keep_going {
-                return;
-            }
-            keep_going = self.instance_contacts(
-                self.instances.len() + k,
-                inst,
-                center,
-                radius,
-                mask,
-                &query,
-                &mut visit,
-            );
-        }
+        self.walk_dynamic(
+            0.0,
+            |bounds, _| bounds.overlaps(&query),
+            |index, inst| {
+                keep_going =
+                    self.instance_contacts(index, inst, center, radius, mask, &query, &mut visit);
+                keep_going
+            },
+        );
     }
 
     /// `sphere_contacts` for one collider; false once `visit` asks to stop.
@@ -1500,9 +1558,14 @@ impl PhysicsWorld {
             push(i, &self.instances[i]);
             true
         });
-        for (k, inst) in self.dynamic.iter().enumerate() {
-            push(self.instances.len() + k, inst);
-        }
+        self.walk_dynamic(
+            0.0,
+            |bounds, _| bounds.overlaps(&query),
+            |index, inst| {
+                push(index, inst);
+                true
+            },
+        );
         out.sort_by_key(|o| o.instance);
         out
     }
@@ -1518,6 +1581,7 @@ impl PhysicsWorld {
         limit: f32,
         initial_overlap: bool,
     ) -> Option<(f32, Vec3, Vec3)> {
+        let inv_dir = dir.map(|v| 1.0 / v);
         match inst.shape {
             Shape::Mesh(m) => {
                 let mesh = &self.meshes[m as usize];
@@ -1527,10 +1591,18 @@ impl PhysicsWorld {
                 let pad: Vec3 = std::array::from_fn(|i| {
                     radius * length([inv_m[i][0], inv_m[i][1], inv_m[i][2]])
                 });
+                let inv_d = d.map(|v| 1.0 / v);
                 let mut best: Option<(f32, Vec3, Vec3)> = None;
                 let mut best_overlap_d2 = f32::INFINITY;
                 mesh.bvh.ray_padded(o, d, pad, limit, |t, lim| {
-                    let [a, b, c] = mesh.corners(t).map(|v| inst.transform.point(v));
+                    let corners = mesh.corners(t);
+                    if triangle_bounds(&corners)
+                        .ray_padded(pad, o, inv_d, lim)
+                        .is_none()
+                    {
+                        return Some(lim);
+                    }
+                    let [a, b, c] = corners.map(|v| inst.transform.point(v));
                     if let Some((dist, point, normal)) = sphere_triangle(
                         origin,
                         radius,
@@ -1578,14 +1650,21 @@ impl PhysicsWorld {
                 let mut best: Option<(f32, Vec3, Vec3)> = None;
                 for [i0, i1, i2] in BOX_TRIANGLES {
                     let lim = best.map_or(limit, |(bt, _, _)| bt);
+                    let tri = [corners[i0], corners[i1], corners[i2]];
+                    if triangle_bounds(&tri)
+                        .ray_padded([radius; 3], origin, inv_dir, lim)
+                        .is_none()
+                    {
+                        continue;
+                    }
                     if let Some(hit) = sphere_triangle(
                         origin,
                         radius,
                         dir,
                         lim,
-                        corners[i0],
-                        corners[i1],
-                        corners[i2],
+                        tri[0],
+                        tri[1],
+                        tri[2],
                         inst.mirrored,
                         initial_overlap,
                     ) && best.is_none_or(|(bt, _, _)| hit.0 < bt)
@@ -1656,8 +1735,7 @@ impl PhysicsWorld {
         if !self.active(inst, mask)
             || inst
                 .bounds
-                .padded([radius; 3])
-                .ray(origin, inv_dir, limit)
+                .ray_padded([radius; 3], origin, inv_dir, limit)
                 .is_none()
         {
             return None;
@@ -1710,21 +1788,26 @@ impl PhysicsWorld {
             }
             Some(limit)
         });
-        for (k, inst) in self.dynamic.iter().enumerate() {
-            if let Some(hit) = self.hit_sphere(
-                self.instances.len() + k,
-                inst,
-                origin,
-                radius,
-                dir,
-                inv_dir,
-                max,
-                mask,
-                initial_overlap,
-            ) {
-                max = max.min(visit(hit));
-            }
-        }
+        self.walk_dynamic(
+            max,
+            |bounds, limit| bounds.ray_padded(pad, origin, inv_dir, limit).is_some(),
+            |index, inst| {
+                if let Some(hit) = self.hit_sphere(
+                    index,
+                    inst,
+                    origin,
+                    radius,
+                    dir,
+                    inv_dir,
+                    max,
+                    mask,
+                    initial_overlap,
+                ) {
+                    max = max.min(visit(hit));
+                }
+                true
+            },
+        );
     }
 
     /// `Physics.SphereCast`: the first front face the sphere touches moving along `dir` within
@@ -2073,6 +2156,92 @@ mod tests {
         w.set_group_enabled(9, true);
     }
 
+    /// The dynamic broad phase must follow poses and scales: a stale body box would make every
+    /// query either miss a moved collider or walk its old colliders needlessly.
+    #[test]
+    fn dynamic_broad_phase_tracks_body_bounds() {
+        let mut w = world();
+        let all = u32::MAX;
+        w.add_body(9, vec![(Shape::Box, Affine::IDENTITY, 0, false, 9, 9)]);
+        let rotation = [0.0, 0.0, 0.0, 1.0];
+        assert!(w.set_body_pose(9, [40.0, 0.0, 0.0], rotation));
+        let far = Aabb {
+            min: [39.0, -1.0, -1.0],
+            max: [41.0, 1.0, 1.0],
+        };
+        assert!(w.body_bounds[0].overlaps(&far));
+        assert_eq!(
+            w.raycast([40.0, 5.0, 0.0], [0.0, -1.0, 0.0], 10.0, all)
+                .unwrap()
+                .owner,
+            9
+        );
+        assert!(w.check_sphere([40.0, 0.0, 0.0], 0.2, all));
+        assert!(
+            w.overlap_sphere([40.0, 0.0, 0.0], 0.2, all)
+                .iter()
+                .any(|o| o.owner == 9)
+        );
+        assert_eq!(
+            w.sphere_cast([40.0, 3.0, 0.0], 0.2, [0.0, -1.0, 0.0], 5.0, all)
+                .unwrap()
+                .owner,
+            9
+        );
+
+        assert!(w.set_body_pose(9, [-40.0, 0.0, 0.0], rotation));
+        assert!(!w.body_bounds[0].overlaps(&far));
+        assert!(
+            w.raycast([40.0, 5.0, 0.0], [0.0, -1.0, 0.0], 10.0, all)
+                .is_none()
+        );
+
+        assert!(w.set_body_transform(9, [40.0, 0.0, 0.0], rotation, Some([4.0, 1.0, 1.0])));
+        assert!(w.body_bounds[0].max[0] > 41.5);
+        assert_eq!(
+            w.raycast([41.5, 5.0, 0.0], [0.0, -1.0, 0.0], 10.0, all)
+                .unwrap()
+                .owner,
+            9
+        );
+    }
+
+    /// A chamber leaf's broad-phase box starts as its whole closed-to-open sweep and shrinks to
+    /// the baked pose once the animation applies; queries must follow it in both states.
+    #[test]
+    fn body_panel_bounds_follow_baked_progress() {
+        let mut w = world();
+        let all = u32::MAX;
+        let mut leaf = ColliderPlacement::from((Shape::Box, Affine::IDENTITY, 0, false, 40, 40));
+        leaf.panel_motions
+            .push(PanelMotion::sliding([0.0, 0.0, 4.0], [0.0; 3]));
+        w.add_body_with_metadata(40, std::iter::once(leaf));
+        assert!(w.set_body_pose(40, [30.0, 5.0, 0.0], [0.0, 0.0, 0.0, 1.0]));
+        w.register_body_panels(40);
+        let swept = w.body_bounds[0];
+        assert!(swept.min[2] < 1.0 && swept.max[2] > 3.0);
+        assert_eq!(
+            w.raycast([30.0, 5.0, -2.0], [0.0, 0.0, 1.0], 10.0, all)
+                .unwrap()
+                .owner,
+            40
+        );
+
+        w.set_group_progress(40, 1.0);
+        let open = w.body_bounds[0];
+        assert!(open.min[2] > swept.min[2] + 3.0);
+        assert_eq!(
+            w.raycast([30.0, 5.0, 8.0], [0.0, 0.0, -1.0], 10.0, all)
+                .unwrap()
+                .owner,
+            40
+        );
+        assert!(
+            w.raycast([30.0, 5.0, 0.5], [0.0, 0.0, -1.0], 10.0, all)
+                .is_none()
+        );
+    }
+
     #[test]
     fn spheres() {
         let w = world();
@@ -2358,6 +2527,62 @@ mod tests {
             "off-axis hit at {}, expected {expected}",
             pillar.distance
         );
+    }
+
+    /// The per-triangle AABB prefilter must stay conservative for thin spheres: face hits,
+    /// off-edge capsule hits and initial overlaps all live at the edge of the padded box.
+    #[test]
+    fn mesh_triangle_prefilter_keeps_thin_face_edge_and_initial_contacts() {
+        let layers = Layers {
+            names: vec!["Default".into()],
+            collision_matrix: vec![1],
+        };
+        let quad = TriangleMesh::new(
+            vec![
+                [-1.0, -1.0, 0.0],
+                [-1.0, 1.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [1.0, -1.0, 0.0],
+            ],
+            vec![[0, 1, 2], [0, 2, 3]],
+        );
+        let w = PhysicsWorld::new(
+            layers,
+            vec![quad],
+            vec![(
+                Shape::Mesh(0),
+                Affine::translation([0.0, 0.0, 10.0]),
+                0,
+                false,
+                1,
+                1,
+            )],
+        );
+        let radius = 0.049;
+        let dir = [0.0, 0.0, 1.0];
+        let face = w
+            .sphere_cast([0.0, 0.0, 9.0], radius, dir, 3.0, 1)
+            .expect("a thin sphere must hit the mesh face");
+        assert!((face.distance - (1.0 - radius)).abs() < 1e-4, "{face:?}");
+
+        // The centre ray passes just outside the quad; only the sphere's edge capsule reaches it.
+        let offset = 0.04;
+        let edge = w
+            .sphere_cast([1.0 + offset, 0.0, 9.0], radius, dir, 3.0, 1)
+            .expect("a thin sphere must hit the quad's edge");
+        let expected = 1.0 - (radius * radius - offset * offset).sqrt();
+        assert!((edge.distance - expected).abs() < 1e-3, "{edge:?}");
+
+        // Starting already inside the padded triangle: `SphereCast` ignores it, `SphereCastAll`
+        // reports distance zero with the normal facing back along the sweep.
+        assert!(
+            w.sphere_cast([0.0, 0.0, 9.97], radius, dir, 3.0, 1)
+                .is_none()
+        );
+        let overlaps = w.sphere_cast_all([0.0, 0.0, 9.97], radius, dir, 3.0, 1);
+        assert_eq!(overlaps.len(), 1, "{overlaps:?}");
+        assert_eq!(overlaps[0].distance, 0.0);
+        assert_eq!(overlaps[0].normal, [0.0, 0.0, -1.0]);
     }
 
     #[test]
