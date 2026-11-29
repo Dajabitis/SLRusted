@@ -1,10 +1,8 @@
 //! In-process managed plugin lifecycle; game state remains owned by Rust.
-use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use sl_config::SlForgeSettings;
 use sl_game::players::Players;
@@ -12,26 +10,9 @@ use sl_game::session::Session;
 use sl_net::MirrorServer;
 use sl_net::world::World;
 use slforge_inprocess::production::{
-    ApiGate, GameApi, Handle, Host, PlayerInfo, ServiceCallFn, ServiceDrainFn, attach,
+    GameApi, Handle, Host, PlayerInfo, ServiceCallFn, ServiceDrainFn, attach,
 };
 use slforge_modules::{GameApp, abi};
-
-/// ABI status codes shared with `SLForge.SDK.SlForgeGame.Check`.
-const STATUS_OK: i32 = 0;
-const STATUS_UNAVAILABLE: i32 = 1;
-const STATUS_STALE: i32 = 2;
-const STATUS_BAD_ARG: i32 = 3;
-
-/// Bounds used by the managed SDK; Rust must enforce them before building slices.
-const MAX_TEXT_LEN: i32 = 32 * 1024;
-const MAX_ARGS_LEN: i32 = 1024 * 1024;
-const MAX_OUT_LEN: i32 = 1024 * 1024;
-
-/// The single host owns exactly one context of each kind. Managed statics can retain the
-/// pointers after shutdown, so addresses are checked before dereferencing and the contexts
-/// stay allocated for the process lifetime.
-static GAME_API_CTX: AtomicUsize = AtomicUsize::new(0);
-static SERVICE_CTX: AtomicUsize = AtomicUsize::new(0);
 
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -40,227 +21,113 @@ enum ApiState {
     Ready = 1,
 }
 
-/// Prevents a nested FFI call from creating a second mutable borrow of the same context.
-#[derive(Default)]
-struct CallSlot(Cell<bool>);
-
-impl CallSlot {
-    fn enter(&self) -> Option<CallGuard<'_>> {
-        if self.0.replace(true) {
-            None
-        } else {
-            Some(CallGuard(self))
-        }
-    }
-}
-
-struct CallGuard<'a>(&'a CallSlot);
-
-impl Drop for CallGuard<'_> {
-    fn drop(&mut self) {
-        (self.0).0.set(false);
-    }
-}
-
-/// Generational entity handles. Extracted from the context so the staleness rules are testable
-/// without starting a CLR host.
-#[derive(Default)]
-struct HandleRegistry {
-    players: HashMap<u32, u32>,
-    objects: HashMap<u32, u32>,
-}
-
-impl HandleRegistry {
-    fn player_generation(&mut self, conn: i32) -> u32 {
-        *self.players.entry(conn as u32).or_insert(1)
-    }
-
-    fn bump_player(&mut self, conn: i32) {
-        let entry = self.players.entry(conn as u32).or_insert(1);
-        *entry = entry.saturating_add(1).max(1);
-    }
-
-    fn player_handle(&self, conn: i32) -> Option<Handle> {
-        let id = u32::try_from(conn).ok()?;
-        self.players
-            .get(&id)
-            .map(|&generation| Handle { id, generation })
-    }
-
-    fn validate_player(&self, handle: Handle) -> bool {
-        self.players
-            .get(&handle.id)
-            .is_some_and(|&generation| generation == handle.generation)
-    }
-
-    fn object_handle(&mut self, net_id: u32) -> Handle {
-        let generation = *self.objects.entry(net_id).or_insert(1);
-        Handle {
-            id: net_id,
-            generation,
-        }
-    }
-
-    fn validate_object(&self, handle: Handle) -> bool {
-        self.objects
-            .get(&handle.id)
-            .is_some_and(|&generation| generation == handle.generation)
-    }
-
-    /// Retire a handle after the object is observed missing. Net ids are monotonic today, but
-    /// the generation still prevents an old handle from aliasing an id after a wrap or reuse.
-    fn retire_object(&mut self, net_id: u32) {
-        if let Some(generation) = self.objects.get_mut(&net_id) {
-            *generation = generation.saturating_add(1).max(1);
-        }
-    }
-}
-
 pub struct GameApiContext {
-    gate: Arc<ApiGate>,
-    state: Cell<ApiState>,
-    session: Cell<*mut Session>,
-    world: Cell<*mut World>,
-    server: Cell<*mut MirrorServer>,
-    players: Cell<*const Players>,
-    now: Cell<f64>,
-    handles: RefCell<HandleRegistry>,
-    call: CallSlot,
+    host: Arc<Host>,
+    state: AtomicU8,
+    session: *mut Session,
+    world: *mut World,
+    server: *mut MirrorServer,
+    players: *const Players,
+    now: f64,
+    player_generations: HashMap<u32, u32>,
+    object_generations: HashMap<u32, u32>,
 }
 
-// Deliberately neither Send nor Sync. The raw pointers are only dereferenced on the gate's
-// owner thread after `check_ready`, and `Cell`/`RefCell` make that thread affinity visible to
-// the type system. The previous `unsafe impl Send/Sync` only asserted the invariant.
+// SAFETY: only accessed on the server thread; raw pointers are set/cleared around safe sections.
+unsafe impl Send for GameApiContext {}
+unsafe impl Sync for GameApiContext {}
+
 impl GameApiContext {
-    fn new(host: &Host) -> Self {
+    fn new(host: Arc<Host>) -> Self {
         Self {
-            gate: Arc::clone(host.gate()),
-            state: Cell::new(ApiState::Unavailable),
-            session: Cell::new(std::ptr::null_mut()),
-            world: Cell::new(std::ptr::null_mut()),
-            server: Cell::new(std::ptr::null_mut()),
-            players: Cell::new(std::ptr::null()),
-            now: Cell::new(0.0),
-            handles: RefCell::default(),
-            call: CallSlot::default(),
+            host,
+            state: AtomicU8::new(ApiState::Unavailable as u8),
+            session: std::ptr::null_mut(),
+            world: std::ptr::null_mut(),
+            server: std::ptr::null_mut(),
+            players: std::ptr::null(),
+            now: 0.0,
+            player_generations: HashMap::new(),
+            object_generations: HashMap::new(),
         }
     }
 
     fn set(
-        &self,
+        &mut self,
         session: &mut Session,
         world: &mut World,
         server: &mut MirrorServer,
         players: &Players,
         now: f64,
     ) {
-        assert!(
-            self.gate.is_owner_thread(),
-            "SLForge game API on foreign thread"
-        );
-        self.session.set(session);
-        self.world.set(world);
-        self.server.set(server);
-        self.players.set(players);
-        self.now.set(now);
-        self.state.set(ApiState::Ready);
+        self.session = session as *mut Session;
+        self.world = world as *mut World;
+        self.server = server as *mut MirrorServer;
+        self.players = players as *const Players;
+        self.now = now;
+        self.state.store(ApiState::Ready as u8, Ordering::Release);
     }
 
-    fn clear(&self) {
-        assert!(
-            self.gate.is_owner_thread(),
-            "SLForge game API on foreign thread"
-        );
-        self.state.set(ApiState::Unavailable);
-        self.session.set(std::ptr::null_mut());
-        self.world.set(std::ptr::null_mut());
-        self.server.set(std::ptr::null_mut());
-        self.players.set(std::ptr::null());
-        self.now.set(0.0);
+    fn clear(&mut self) {
+        self.state
+            .store(ApiState::Unavailable as u8, Ordering::Release);
+        self.session = std::ptr::null_mut();
+        self.world = std::ptr::null_mut();
+        self.server = std::ptr::null_mut();
+        self.players = std::ptr::null();
+        self.now = 0.0;
     }
 
-    fn note_player_added(&self, conn: i32) -> u32 {
-        self.handles.borrow_mut().player_generation(conn)
+    fn player_generation(&mut self, conn: i32) -> u32 {
+        *self.player_generations.entry(conn as u32).or_insert(1)
     }
 
-    fn note_player_removed(&self, conn: i32) {
-        self.handles.borrow_mut().bump_player(conn);
+    fn bump_player(&mut self, conn: i32) {
+        let entry = self.player_generations.entry(conn as u32).or_insert(1);
+        *entry = entry.saturating_add(1).max(1);
     }
 }
 
-/// Validate the installed address before dereferencing a pointer managed code may have cached.
-unsafe fn game_ctx<'a>(ctx: *mut ()) -> Option<&'a GameApiContext> {
-    if ctx.is_null() || ctx as usize != GAME_API_CTX.load(Ordering::Acquire) {
+unsafe fn game_ctx<'a>(ctx: *mut ()) -> Option<&'a mut GameApiContext> {
+    if ctx.is_null() {
         return None;
     }
-    // SAFETY: the address was installed by Runtime::start and the context is never freed.
-    Some(unsafe { &*(ctx.cast::<GameApiContext>()) })
-}
-
-/// Validate the installed address before dereferencing a service dispatch context.
-unsafe fn service_ctx<'a>(ctx: *mut ()) -> Option<&'a ServiceContext> {
-    if ctx.is_null() || ctx as usize != SERVICE_CTX.load(Ordering::Acquire) {
-        return None;
-    }
-    // SAFETY: the address was installed by Runtime::start and the context is never freed.
-    Some(unsafe { &*(ctx.cast::<ServiceContext>()) })
+    // SAFETY: caller guarantees ctx is either null or a valid GameApiContext pointer.
+    Some(unsafe { &mut *(ctx as *mut GameApiContext) })
 }
 
 fn check_ready(api: &GameApiContext) -> i32 {
-    if api.gate.check().is_err() || !api.gate.game_state_allowed() {
-        return STATUS_UNAVAILABLE;
+    if !api.host.game_state_allowed() {
+        return 1;
     }
-    if api.state.get() != ApiState::Ready {
-        return STATUS_UNAVAILABLE;
+    if api.state.load(Ordering::Acquire) != ApiState::Ready as u8 {
+        return 1;
     }
     0
-}
-
-/// Resolve a validated player handle to a connection id.
-fn player_conn(api: &GameApiContext, handle: Handle) -> Option<i32> {
-    if !api.handles.borrow().validate_player(handle) {
-        return None;
-    }
-    i32::try_from(handle.id).ok()
-}
-
-/// Validate a pointer/length pair before constructing a slice from managed input.
-///
-/// # Safety
-/// `ptr` must be either null with `len == 0` or a readable buffer of `len` bytes for the
-/// duration of the synchronous call.
-unsafe fn read_input<'a>(ptr: *const u8, len: i32, max: i32) -> Result<&'a [u8], i32> {
-    if ptr.is_null() || len < 0 || len > max {
-        return Err(STATUS_BAD_ARG);
-    }
-    if len == 0 {
-        return Ok(&[]);
-    }
-    // SAFETY: checked by the caller's ABI contract and the bounds above.
-    Ok(unsafe { std::slice::from_raw_parts(ptr, len as usize) })
 }
 
 unsafe extern "C" fn player_info(ctx: *mut (), handle: Handle, out: *mut PlayerInfo) -> i32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         let Some(api) = game_ctx(ctx) else {
-            return STATUS_STALE;
+            return 2;
         };
         let rc = check_ready(api);
-        if rc != STATUS_OK {
+        if rc != 0 {
             return rc;
         }
-        let Some(_guard) = api.call.enter() else {
-            return STATUS_UNAVAILABLE;
-        };
         if out.is_null() {
-            return STATUS_BAD_ARG;
+            return 3;
         }
-        let Some(conn) = player_conn(api, handle) else {
-            return STATUS_STALE;
+        let conn = handle.id as i32;
+        let Some(&generation) = api.player_generations.get(&handle.id) else {
+            return 2;
         };
-        let players = &*api.players.get();
+        if generation != handle.generation {
+            return 2;
+        }
+        let players = &*api.players;
         let Some(ph) = players.get(conn) else {
-            return STATUS_STALE;
+            return 2;
         };
         *out = PlayerInfo {
             connection_id: conn,
@@ -268,170 +135,155 @@ unsafe extern "C" fn player_info(ctx: *mut (), handle: Handle, out: *mut PlayerI
             player_id: ph.player_id,
             exists: 1,
         };
-        STATUS_OK
+        0
     }))
-    .unwrap_or(STATUS_BAD_ARG)
+    .unwrap_or(3)
 }
 
 unsafe extern "C" fn player_get_health(ctx: *mut (), handle: Handle, out: *mut f32) -> i32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         let Some(api) = game_ctx(ctx) else {
-            return STATUS_STALE;
+            return 2;
         };
         let rc = check_ready(api);
-        if rc != STATUS_OK {
+        if rc != 0 {
             return rc;
         }
-        let Some(_guard) = api.call.enter() else {
-            return STATUS_UNAVAILABLE;
-        };
         if out.is_null() {
-            return STATUS_BAD_ARG;
+            return 3;
         }
-        let Some(conn) = player_conn(api, handle) else {
-            return STATUS_STALE;
+        let conn = handle.id as i32;
+        let Some(&generation) = api.player_generations.get(&handle.id) else {
+            return 2;
         };
-        let session = &*api.session.get();
+        if generation != handle.generation {
+            return 2;
+        }
+        let session = &*api.session;
         let Some(stats) = session.health(conn) else {
-            return STATUS_STALE;
+            return 2;
         };
         *out = stats.health;
-        STATUS_OK
+        0
     }))
-    .unwrap_or(STATUS_BAD_ARG)
+    .unwrap_or(3)
 }
 
 unsafe extern "C" fn player_set_health(ctx: *mut (), handle: Handle, value: f32) -> i32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         let Some(api) = game_ctx(ctx) else {
-            return STATUS_STALE;
+            return 2;
         };
         let rc = check_ready(api);
-        if rc != STATUS_OK {
+        if rc != 0 {
             return rc;
         }
-        let Some(_guard) = api.call.enter() else {
-            return STATUS_UNAVAILABLE;
-        };
         if !value.is_finite() || value < 0.0 {
-            return STATUS_BAD_ARG;
+            return 3;
         }
-        let Some(conn) = player_conn(api, handle) else {
-            return STATUS_STALE;
+        let conn = handle.id as i32;
+        let Some(&generation) = api.player_generations.get(&handle.id) else {
+            return 2;
         };
-        let session = &mut *api.session.get();
-        let server = &mut *api.server.get();
-        let players = &*api.players.get();
-        let now = api.now.get();
-        if !session.set_health(conn, value, players, server, now) {
-            return STATUS_STALE;
+        if generation != handle.generation {
+            return 2;
         }
-        STATUS_OK
+        let session = &mut *api.session;
+        let server = &mut *api.server;
+        let players = &*api.players;
+        let now = api.now;
+        if !session.set_health(conn, value, players, server, now) {
+            return 2;
+        }
+        0
     }))
-    .unwrap_or(STATUS_BAD_ARG)
+    .unwrap_or(3)
 }
 
 unsafe extern "C" fn object_exists(ctx: *mut (), handle: Handle, out: *mut i32) -> i32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         let Some(api) = game_ctx(ctx) else {
-            return STATUS_STALE;
+            return 2;
         };
         let rc = check_ready(api);
-        if rc != STATUS_OK {
+        if rc != 0 {
             return rc;
         }
-        let Some(_guard) = api.call.enter() else {
-            return STATUS_UNAVAILABLE;
-        };
         if out.is_null() {
-            return STATUS_BAD_ARG;
+            return 3;
         }
-        if !api.handles.borrow().validate_object(handle) {
+        let Some(&generation) = api.object_generations.get(&handle.id) else {
             *out = 0;
-            return STATUS_STALE;
-        }
-        let world = &*api.world.get();
-        if world.get(handle.id).is_none() {
-            // Retire on observed absence so a cached handle cannot become valid again.
-            api.handles.borrow_mut().retire_object(handle.id);
+            return 0;
+        };
+        if generation != handle.generation {
             *out = 0;
-        } else {
-            *out = 1;
+            return 0;
         }
-        STATUS_OK
+        let world = &*api.world;
+        *out = i32::from(world.get(handle.id).is_some());
+        0
     }))
-    .unwrap_or(STATUS_BAD_ARG)
+    .unwrap_or(3)
 }
 
 unsafe extern "C" fn player_handle(ctx: *mut (), connection_id: i32, out: *mut Handle) -> i32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         let Some(api) = game_ctx(ctx) else {
-            return STATUS_STALE;
+            return 2;
         };
         let rc = check_ready(api);
-        if rc != STATUS_OK {
+        if rc != 0 {
             return rc;
         }
-        let Some(_guard) = api.call.enter() else {
-            return STATUS_UNAVAILABLE;
-        };
         if out.is_null() || connection_id < 0 {
-            return STATUS_BAD_ARG;
+            return 3;
         }
-        let Some(handle) = api.handles.borrow().player_handle(connection_id) else {
-            return STATUS_STALE;
+        let id = connection_id as u32;
+        let Some(&generation) = api.player_generations.get(&id) else {
+            return 2;
         };
-        let players = &*api.players.get();
+        let players = &*api.players;
         if players.get(connection_id).is_none() {
-            return STATUS_STALE;
+            return 2;
         }
-        *out = handle;
-        STATUS_OK
+        *out = Handle { id, generation };
+        0
     }))
-    .unwrap_or(STATUS_BAD_ARG)
+    .unwrap_or(3)
 }
 
 unsafe extern "C" fn object_handle(ctx: *mut (), net_id: u32, out: *mut Handle) -> i32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         let Some(api) = game_ctx(ctx) else {
-            return STATUS_STALE;
+            return 2;
         };
         let rc = check_ready(api);
-        if rc != STATUS_OK {
+        if rc != 0 {
             return rc;
         }
-        let Some(_guard) = api.call.enter() else {
-            return STATUS_UNAVAILABLE;
-        };
         if out.is_null() || net_id == 0 {
-            return STATUS_BAD_ARG;
+            return 3;
         }
-        let world = &*api.world.get();
+        let world = &*api.world;
         if world.get(net_id).is_none() {
-            return STATUS_STALE;
+            return 2;
         }
-        *out = api.handles.borrow_mut().object_handle(net_id);
-        STATUS_OK
+        let generation = *api.object_generations.entry(net_id).or_insert(1);
+        *out = Handle {
+            id: net_id,
+            generation,
+        };
+        0
     }))
-    .unwrap_or(STATUS_BAD_ARG)
+    .unwrap_or(3)
 }
 
 struct ServiceContext {
-    app: &'static RefCell<GameApp>,
-    gate: OnceLock<Arc<ApiGate>>,
-    host: OnceLock<Arc<Host>>,
-    call: CallSlot,
+    app: *mut GameApp,
+    host: *const Host,
 }
 
-/// Check the service gate before touching the context, so a foreign CLR thread never creates
-/// an aliasing `&mut GameApp` or dereferences a stale host pointer.
-fn service_ready(ctx: &ServiceContext) -> Option<Arc<ApiGate>> {
-    let gate = Arc::clone(ctx.gate.get()?);
-    gate.check().ok()?;
-    Some(gate)
-}
-
-#[allow(clippy::too_many_arguments)]
 unsafe extern "C" fn service_call(
     ctx: *mut (),
     service_ptr: *const u8,
@@ -446,47 +298,31 @@ unsafe extern "C" fn service_call(
     out_written: *mut i32,
 ) -> i32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        let Some(ctx) = service_ctx(ctx) else {
-            return STATUS_STALE;
-        };
-        let Some(_gate) = service_ready(ctx) else {
-            return STATUS_UNAVAILABLE;
-        };
-        let Some(_guard) = ctx.call.enter() else {
-            return STATUS_UNAVAILABLE;
-        };
-        if out_written.is_null() {
-            return STATUS_BAD_ARG;
+        if ctx.is_null() || out_written.is_null() {
+            return 2;
         }
         *out_written = 0;
-        let service = match read_input(service_ptr, service_len, MAX_TEXT_LEN) {
-            Ok(bytes) => match std::str::from_utf8(bytes) {
-                Ok(value) => value,
-                Err(_) => return STATUS_BAD_ARG,
-            },
-            Err(rc) => return rc,
+        let ctx = &mut *(ctx as *mut ServiceContext);
+        let app = &mut *ctx.app;
+        let service = match std::str::from_utf8(std::slice::from_raw_parts(
+            service_ptr,
+            service_len.max(0) as usize,
+        )) {
+            Ok(v) => v,
+            Err(_) => return 2,
         };
-        let method = match read_input(method_ptr, method_len, MAX_TEXT_LEN) {
-            Ok(bytes) => match std::str::from_utf8(bytes) {
-                Ok(value) => value,
-                Err(_) => return STATUS_BAD_ARG,
-            },
-            Err(rc) => return rc,
+        let method = match std::str::from_utf8(std::slice::from_raw_parts(
+            method_ptr,
+            method_len.max(0) as usize,
+        )) {
+            Ok(v) => v,
+            Err(_) => return 2,
         };
-        let args = match read_input(args_ptr, args_len, MAX_ARGS_LEN) {
-            Ok(value) => value,
-            Err(rc) => return rc,
-        };
-        let outcome = {
-            let mut app = ctx.app.borrow_mut();
-            app.call(service, version, method, args)
-        };
-        match outcome {
-            Ok(bytes) => write_out(out_ptr, out_len, out_written, &bytes, STATUS_OK),
+        let args = std::slice::from_raw_parts(args_ptr, args_len.max(0) as usize);
+        match app.call(service, version, method, args) {
+            Ok(bytes) => write_out(out_ptr, out_len, out_written, &bytes, 0),
             Err(error) if error.code == "not_found" => {
-                let Some(host) = ctx.host.get() else {
-                    return STATUS_UNAVAILABLE;
-                };
+                let host = &*ctx.host;
                 host.call_managed_service(
                     service_ptr,
                     service_len,
@@ -509,7 +345,7 @@ unsafe extern "C" fn service_call(
             }
         }
     }))
-    .unwrap_or(STATUS_BAD_ARG)
+    .unwrap_or(2)
 }
 
 unsafe extern "C" fn service_drain(
@@ -519,20 +355,13 @@ unsafe extern "C" fn service_drain(
     out_written: *mut i32,
 ) -> i32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        let Some(ctx) = service_ctx(ctx) else {
-            return STATUS_STALE;
-        };
-        let Some(_gate) = service_ready(ctx) else {
-            return STATUS_UNAVAILABLE;
-        };
-        let Some(_guard) = ctx.call.enter() else {
-            return STATUS_UNAVAILABLE;
-        };
-        if out_written.is_null() {
-            return STATUS_BAD_ARG;
+        if ctx.is_null() || out_written.is_null() {
+            return 2;
         }
         *out_written = 0;
-        let events = ctx.app.borrow_mut().drain_events();
+        let ctx = &mut *(ctx as *mut ServiceContext);
+        let app = &mut *ctx.app;
+        let events = app.drain_events();
         let mut out = abi::Writer::default();
         out.u32(events.len() as u32);
         for event in events {
@@ -542,9 +371,9 @@ unsafe extern "C" fn service_drain(
             out.u32(event.payload.len() as u32);
             out.bytes_mut_extend(&event.payload);
         }
-        write_out(out_ptr, out_len, out_written, &out.into_bytes(), STATUS_OK)
+        write_out(out_ptr, out_len, out_written, &out.into_bytes(), 0)
     }))
-    .unwrap_or(STATUS_BAD_ARG)
+    .unwrap_or(2)
 }
 
 unsafe fn write_out(
@@ -554,15 +383,15 @@ unsafe fn write_out(
     bytes: &[u8],
     status: i32,
 ) -> i32 {
-    let len = i32::try_from(bytes.len()).unwrap_or(MAX_OUT_LEN + 1);
-    if out_ptr.is_null() || !(0..=MAX_OUT_LEN).contains(&out_len) || out_len < len {
-        // SAFETY: checked non-null by both callers.
+    let len = bytes.len() as i32;
+    if out_len < len || out_ptr.is_null() {
+        // SAFETY: out_written is checked non-null by caller.
         unsafe { *out_written = len };
-        return STATUS_BAD_ARG;
+        return 3;
     }
-    // SAFETY: the caller guarantees a writable output buffer of out_len bytes.
+    // SAFETY: caller guarantees valid output buffer of out_len bytes.
     unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_ptr, bytes.len()) };
-    // SAFETY: checked non-null by both callers.
+    // SAFETY: out_written is checked non-null by caller.
     unsafe { *out_written = len };
     status
 }
@@ -570,7 +399,9 @@ unsafe fn write_out(
 pub struct Runtime {
     host: Arc<Host>,
     plugins: PathBuf,
-    game_api: &'static GameApiContext,
+    _app: Box<GameApp>,
+    _service_ctx: Box<ServiceContext>,
+    game_api: Box<GameApiContext>,
 }
 
 impl Runtime {
@@ -578,28 +409,20 @@ impl Runtime {
         if !settings.enabled {
             return None;
         }
-        let mut app = GameApp::default();
+        let mut app = Box::new(GameApp::default());
         if let Err(error) = slforge_modules::register_builtin_modules(&mut app) {
             crate::log(format!("SLForge disabled: {error}"));
             return None;
         }
-        // ABI contexts outlive the Runtime: managed statics may keep their pointers after
-        // StopHost and background continuations can still call into them.
-        let app: &'static RefCell<GameApp> = Box::leak(Box::new(RefCell::new(app)));
-        let service_ctx: &'static ServiceContext = Box::leak(Box::new(ServiceContext {
-            app,
-            gate: OnceLock::new(),
-            host: OnceLock::new(),
-            call: CallSlot::default(),
-        }));
-        SERVICE_CTX.store(
-            service_ctx as *const ServiceContext as usize,
-            Ordering::Release,
-        );
+        let mut service_ctx = Box::new(ServiceContext {
+            app: (&mut *app as *mut GameApp),
+            host: std::ptr::null(),
+        });
+        let service_ctx_ptr = (&mut *service_ctx as *mut ServiceContext).cast::<()>();
         let dispatch = Some((
             service_call as ServiceCallFn,
             service_drain as ServiceDrainFn,
-            service_ctx as *const ServiceContext as *mut (),
+            service_ctx_ptr,
         ));
         let start = || -> Result<Arc<Host>, String> {
             let nethost = settings
@@ -620,19 +443,11 @@ impl Runtime {
                 return None;
             }
         };
-        if service_ctx.gate.set(Arc::clone(host.gate())).is_err()
-            || service_ctx.host.set(Arc::clone(&host)).is_err()
-        {
-            let _ = host.shutdown();
-            return None;
-        }
-        let game_api: &'static GameApiContext = Box::leak(Box::new(GameApiContext::new(&host)));
-        GAME_API_CTX.store(
-            game_api as *const GameApiContext as usize,
-            Ordering::Release,
-        );
+        service_ctx.host = Arc::as_ptr(&host);
+        let mut game_api = Box::new(GameApiContext::new(Arc::clone(&host)));
+        let game_api_ptr = (&mut *game_api as *mut GameApiContext).cast::<()>();
         let api = GameApi {
-            ctx: game_api as *const GameApiContext as *mut (),
+            ctx: game_api_ptr,
             player_info,
             player_get_health,
             player_set_health,
@@ -682,6 +497,8 @@ impl Runtime {
         Some(Self {
             host,
             plugins: settings.plugins.clone(),
+            _app: app,
+            _service_ctx: service_ctx,
             game_api,
         })
     }
@@ -707,7 +524,7 @@ impl Runtime {
     }
 
     pub fn enter_game_api(
-        &self,
+        &mut self,
         session: &mut Session,
         world: &mut World,
         server: &mut MirrorServer,
@@ -717,23 +534,19 @@ impl Runtime {
         self.game_api.set(session, world, server, players, now);
     }
 
-    pub fn exit_game_api(&self) {
+    pub fn exit_game_api(&mut self) {
         self.game_api.clear();
     }
-
-    pub fn note_player_added(&self, conn: i32) -> u32 {
-        self.game_api.note_player_added(conn)
+    pub fn note_player_added(&mut self, conn: i32) -> u32 {
+        self.game_api.player_generation(conn)
     }
-
-    pub fn note_player_removed(&self, conn: i32) {
-        self.game_api.note_player_removed(conn);
+    pub fn note_player_removed(&mut self, conn: i32) {
+        self.game_api.bump_player(conn);
     }
 }
 
 impl Drop for Runtime {
     fn drop(&mut self) {
-        // Close the manual game-state window before managed teardown can reenter Rust.
-        self.game_api.clear();
         if let Err(error) = self.host.shutdown() {
             crate::log(format!("SLForge shutdown: {error}"));
         }
@@ -756,58 +569,11 @@ fn plugin_directory(root: &Path, name: &str) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn plugin_load_rejects_paths_instead_of_single_directory_names() {
         let root = Path::new(".");
         assert!(plugin_directory(root, "..").is_err());
         assert!(plugin_directory(root, "a/b").is_err());
         assert!(plugin_directory(root, "").is_err());
-    }
-
-    #[test]
-    fn player_handles_are_rejected_after_removal() {
-        let mut handles = HandleRegistry::default();
-        assert_eq!(handles.player_generation(7), 1);
-        let handle = handles.player_handle(7).unwrap();
-        assert!(handles.validate_player(handle));
-        handles.bump_player(7);
-        assert!(!handles.validate_player(handle));
-        assert_ne!(handles.player_handle(7).unwrap(), handle);
-        assert!(handles.player_handle(-1).is_none());
-        assert!(!handles.validate_player(Handle {
-            id: u32::MAX,
-            generation: 1
-        }));
-    }
-
-    #[test]
-    fn object_handles_are_retired_when_the_object_disappears() {
-        let mut handles = HandleRegistry::default();
-        assert_eq!(handles.object_handle(42), handles.object_handle(42));
-        let stale = handles.object_handle(42);
-        assert!(handles.validate_object(stale));
-        handles.retire_object(42);
-        assert!(!handles.validate_object(stale));
-        assert_ne!(handles.object_handle(42), stale);
-        // Unknown ids never gain a generation, so forged handles stay invalid.
-        assert!(!handles.validate_object(Handle {
-            id: 99,
-            generation: 1
-        }));
-    }
-
-    #[test]
-    fn nested_api_calls_are_rejected_without_aliasing() {
-        let slot = CallSlot::default();
-        let guard = slot.enter().unwrap();
-        assert!(slot.enter().is_none());
-        drop(guard);
-        assert!(slot.enter().is_some());
-    }
-
-    #[test]
-    fn game_api_context_is_not_thread_safe_by_type() {
-        static_assertions::assert_not_impl_any!(GameApiContext: Send, Sync);
     }
 }

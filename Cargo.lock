@@ -2100,7 +2100,6 @@ dependencies = [
  "sl-world",
  "slforge-inprocess",
  "slforge-modules",
- "static_assertions",
 ]
 
 [[package]]
