@@ -2,94 +2,94 @@
 
 ## Статус
 
-Создан изолированный, опциональный крейт `sl-worker-pool`. Он не подключён к серверу, игровому
-циклу, физике или другим рабочим путям: это готовый backend, который другие агенты могут
-подключить явно. Игровой клиент не запускался, данные из `data/` не использовались и не
-изменялись, экстракторы не правились.
+**`READY_FOR_INTEGRATION`** — как изолированный, опциональный backend. Крейт `sl-worker-pool`
+готов к явному подключению другими агентами; он **не включён** в сервер, игровой цикл, сеть,
+Rapier или production-путь и не создаёт второй пул потоков. Ранее найденные дефекты исправлены,
+регрессионные и property-тесты добавлены. Полный отчёт аудита —
+[`03-worker-pool-audit.md`](03-worker-pool-audit.md).
 
-Финальный коммит реализации: `45793e6c7656d13352b802446cbb9bb22b8bb327`.
-Настоящий отчёт и статусные файлы закоммичены следующим отдельным коммитом; фактический `HEAD`
-ветки можно получить командой `git rev-parse HEAD`. Push, merge и rebase не выполнялись.
+База аудита: `43c0491d6ee7d2880a393aec6b9da0cb9288d497`. Итоговый коммит — HEAD ветки
+`arch/round2-03-worker-pool`; push, merge и rebase не выполнялись. Официальный клиент не
+запускался; `data/`, декомпилированный код, ключи Central Server и артефакты оракула не
+изменялись. Экстракторы не правились, регенерация `data/world` не требуется.
+
+Контракты агента 10 (`D:\SLRusted-round2\10-slforge`, HEAD
+`d4425ad3fdf85bf76bdaf066176c8c03ca7fc9da`) изучены только read-only, без ожидания его
+самоаудита. Расширение объёма задачи — только документирование стыковки; реализация агента 10
+не изменялась.
 
 ## Что реализовано
 
-- Постоянный пул из фиксированного числа долгоживущих потоков. Потоки создаются один раз в
-  `Runtime::new`; `set_active_workers` только приостанавливает и возобновляет уже существующие
-  потоки, не создавая и не убивая их.
-- Надёжная работа с очередями: каждая задача учитывается от приёма до завершения. Задачи,
-  отправленные владельцем, попадают в ограниченные injection-очереди по `(GroupId, Lane)`;
-  вложенные задачи попадают в FIFO-деки конкретных рабочих. Другие рабочие реально крадут
-  задачи из чужих дек (`crossbeam-deque`); счётчик краж подтверждается тестом.
-- Ограничение перегрузки: `queue_capacity` — суммарная ёмкость всех очередей, а политика
-  `SubmitPolicy` определяет, что делать при переполнении: `Reject`, `Block` или `RunInline`.
-  Ни одна политика не теряет уже принятую задачу.
-- Бюджеты групп: `GroupBudget { shares, max_in_flight }` задают взвешенную справедливость и
-  предел одновременно выполняемых задач группы. Бюджет можно менять на ходу, включая паузу
-  через `GroupBudget::PAUSED`; запущенные задачи не отменяются.
-- Вложенные задачи: `JoinHandle::wait`, вызванный внутри рабочего, продолжает выполнять другие
-  доступные задачи вместо блокировки, поэтому вложенный join не парализует заполненный пул.
-  Глубина вложенности ограничена `max_nesting`.
-- Скоупы с заимствованными данными: `RuntimeHandle::scope` принимает замыкания со временем
-  жизни `'scope`, дожидается всех принятых задач и делает это даже при панике вызывающего
-  кода. Паника задачи превращается в `ScopeError::TaskPanic`, паника вызывающего кода
-  перевыбрасывается после дренажа.
+- Постоянный пул из фиксированного числа долгоживущих потоков. `Runtime::new` создаёт их один
+  раз; `set_active_workers` только меняет бюджет выполнения и паркует/будит потоки.
+- Work stealing через `crossbeam-deque`: вложенные задачи попадают в деки рабочего, внешние — в
+  ограниченные injection-очереди по `(GroupId, Lane)`. `Steal::Empty` и `Steal::Retry` различаются
+  и учитываются; `Retry` не превращает idle-поток в горячий spinner.
+- Два лимита перегрузки: `queue_capacity` по числу задач и `queue_byte_budget` по сумме
+  `TaskSpec::estimated_bytes`. Счётчики используют `saturating_add`/`saturating_sub`; задача больше
+  бюджета отклоняется до постановки в очередь. `0` означает только task-count контракт.
+- `SubmitPolicy`: `Reject`, `Block` и `RunInline`. `Block` внутри рабочего сначала помогает
+  очереди в ограниченном окне и возвращает явный reject, если прогресс структурно невозможен;
+  внешний отправитель паркуется на condvar. `RunInline` выполняет задачу на потоке отправителя.
+- Бюджеты групп: `shares` задаёт взвешенную справедливость, `max_in_flight` — предел
+  одновременно выполняемых задач. Бюджет меняется на ходу; уже запущенные задачи не отменяются.
+- Вложенные задачи: `JoinHandle::wait` внутри рабочего помогает выполнять доступную работу.
+  Общий граф `waiter -> target` выявляет как self-wait, так и цикл `A → B → A` между разными
+  потоками.Self-зависимость `depends_on` отклоняется при отправке.
+- `Scope` с заимствованными данными: `Scope: !Send + !Sync`, замыкание не может вынести
+  заимствование из скоупа (проверено `compile_fail`-doctests). Все принятые задачи дренируются
+  при возврате и при unwind вызывающего кода.
 - Последовательный fallback: `Runtime::sequential()` создаёт ноль потоков и выполняет задачи
-  inline в порядке отправки. Он используется тестами эквивалентности и подходит для
-  детерминистических сценариев.
-- Корректная обработка ошибок: конфигурация проверяется до создания потоков; при неудачном
-  запуске одного из потоков уже созданные потоки останавливаются; паника задачи не убивает
-  рабочий и возвращается через `JoinHandle::wait`; текст паники извлекается из payload'а
-  корректно (исправлена ошибка `"unknown panic payload"`).
-- Телеметрия: суммарные счётчики отправки, выполнения, ошибок, отклонений, перегрузок, краж,
-  а также суммарное время ожидания в очереди, выполнения и простоя рабочих. Снимок доступен
-  через `stats()`.
-- Определение ёмкости CPU: `min(available_parallelism, affinity, cgroup quota, cpuset)` минус
-  `reserve_threads`, с ограничением `[1, 64]`. Потоки не привязываются к ядрам.
-- Опциональный `rayon-bridge`: рабочие циклы Rayon отправляются как долгоживущие задачи в тот же
-  пул, не создавая второй пул потоков. Это точка интеграции для Rapier, а не производственное
-  подключение.
+  inline в порядке отправки; используется для сравнения результатов.
+- Shutdown: запрет новых отправок, дренаж принятых задач, идемпотентность, снятие нулевого
+  бюджета рабочих. Permit и busy-счётчик освобождаются RAII-guard на всех путях, включая панику.
+  Permit снимается **до** публикации `Signal`, поэтому завершённый `JoinHandle` не показывает
+  `tasks_in_flight > 0`.
+- Телеметрия разделяет `workers_active` (занятые OS-потоки, включая assist) и `tasks_in_flight`
+  (число permits). Добавлены `failed_steals`, `inline_executions`, `nested_tasks`, `queued_bytes`,
+  `queue_byte_budget`, `shutdown`.
+- Опциональный `rayon-bridge`: циклы Rayon отправляются как долгоживущие задачи в тот же пул.
+  Всегда остаётся минимум один свободный worker; повторное подключение той же группы получает
+  `GroupAlreadyAttached`; `pool()` возвращает `Option`. Worker-задачи используют
+  `SubmitPolicy::Reject`. Это точка подготовки для Rapier, не production-подключение.
 
 ## Изменённые файлы
 
 | Файл | Изменение |
 |---|---|
-| `crates/sl-worker-pool/Cargo.toml` | Новый крейт, `crossbeam-deque`, `thiserror`, опциональный `rayon` и feature `rayon-bridge`. |
-| `crates/sl-worker-pool/src/config.rs` | Конфигурация, валидация, определение CPU/affinity/cgroup, юнит-тесты. |
-| `crates/sl-worker-pool/src/metadata.rs` | `GroupId`, `Lane`, `ResourceId`, `TaskId`, `TaskSpec`, `GroupBudget`. |
-| `crates/sl-worker-pool/src/telemetry.rs` | Lock-free счётчики и `RuntimeStats`. |
-| `crates/sl-worker-pool/src/runtime.rs` | `Runtime`, `RuntimeHandle`, `JoinHandle`, `Scope`, планировщик, кражи, бюджеты, shutdown. |
-| `crates/sl-worker-pool/src/bridge.rs` | `RayonBridge` и `BridgeError` под feature `rayon-bridge`. |
-| `crates/sl-worker-pool/src/lib.rs` | Публичные реэкспорты и пример в документации. |
-| `crates/sl-worker-pool/tests/pool.rs` | 15 регрессионных тестов + 1 тест под `rayon-bridge`. |
-| `Cargo.lock` | Новая запись `sl-worker-pool` с зависимостями. |
-| `.gitignore` | Игнорируется выделенная директория сборки `target-agent03/`. |
-| `README.md`, `PLAN.md` | Краткая статусная заметка об опциональном крейте. |
+| `crates/sl-worker-pool/Cargo.toml` | Новый `[[bench]] name = "runtime" harness = false`. |
+| `crates/sl-worker-pool/src/config.rs` | `queue_byte_budget`, точное описание `Block`, SAFETY-комментарии к FFI affinity. |
+| `crates/sl-worker-pool/src/metadata.rs` | `TaskSpec::estimated_bytes`, `Display for TaskId`. |
+| `crates/sl-worker-pool/src/runtime.rs` | Byte-бюджет, wait-граф, диагностика циклов, Block-assist, запрет send-зависимости, исправление порядка permit/signal, разделённые gauge, bridge-резервация. |
+| `crates/sl-worker-pool/src/telemetry.rs` | Новые поля и счётчики `RuntimeStats`. |
+| `crates/sl-worker-pool/src/bridge.rs` | Резервирование свободного worker, duplicate-group diagnostic, `pool() -> Option`, `Reject` для worker loops. |
+| `crates/sl-worker-pool/src/lib.rs` | Уточнённый progress contract, два `compile_fail`-doctest. |
+| `crates/sl-worker-pool/tests/audit.rs` | 19 аудиторских тестов (20 с `rayon-bridge`) с watchdog и воспроизводимым LCG. |
+| `crates/sl-worker-pool/benches/runtime.rs` | Новый dependency-free wall-clock harness. |
+| `README.md`, `PLAN.md` | Статус аудита и ограничения. |
+| `docs/round-2/03-worker-pool-audit.md` | Полный отчёт аудита. |
 
-Корневой `Cargo.toml` не менялся: workspace уже использует `members = ["crates/*"]`, поэтому
-крейт подхватывается автоматически.
+Корневой `Cargo.toml` не меняется: workspace уже подхватывает `crates/*`.
 
 ## Инварианты и безопасность
 
-1. **Один авторитетный мир.** Пул не хранит и не изменяет `Session`, `World` или сетевые
-   объекты. Вызывающий код обязан отправлять закрытые снимки/чистые данные и применять
-   результаты на потоке-владельце. `Mutex<Session>` и параллельный доступ к игровому состоянию
-   не вводятся.
-2. **Один рантайм.** Все отправки идут через `RuntimeHandle`; `RuntimeHandle::current()` внутри
-   задачи возвращает тот же рантайм, поэтому вложенные задачи не создают второй пул.
-3. **Фиксированный набор потоков.** Число OS-потоков фиксируется при создании. Изменение
-   активности — это только бюджет выполнения и парковка/пробуждение через `Condvar`.
-4. **Учёт lifetimes.** `Scope` — `!Send + !Sync`. Замыкание с заимствованиями превращается в
-   `'static`-вызов только внутри `scope`, а счётчик `Arc<ScopeState>` гарантирует, что все
-   принятые задачи завершатся до возврата из `scope`. Отклонённая отправка тоже уменьшает
-   счётчик: `Drop` фишера вызывается при отбрасывании задачи.
-5. **Нет голодания.** Если все текущие группы приостановлены или бюджет исчерпан, рабочий
-   паркуется с таймаутом и просыпается по `notify_all` при отправке, смене бюджета или shutdown.
-   `JoinHandle::wait` внутри рабочего не ждёт впустую: он выполняет доступную работу.
-6. **Graceful shutdown.** `shutdown` запрещает новые отправки, будит всех рабочих и дожидается
-   дренажа принятых задач. Повторный вызов идемпотентен. `Drop` делает то же самое.
-7. **Валидация и ошибки.** Некорректная конфигурация отвергается до создания потока. Паника
-   задачи перехватывается, сохраняется в `JoinHandle`, увеличивает `tasks_failed` и не выводит
-   рабочий из строя.
+1. **Один авторитетный мир.** Пул не хранит `Session`, `World`, живые игровые ссылки и сетевые
+   объекты. Он принимает только `Send + 'static` замыкания над снимками и возвращает значения;
+   владелец применяет их на своём потоке. `Mutex<Session>` и второй рантайм не вводятся.
+2. **Один раунд владения.** Задачи, результаты и CLR-колбэки не смешиваются: worker не вызывает
+   managed code и не держит raw pointer в `Session`. Это совпадает с контрактами агента 10.
+3. **Фиксированный набор потоков.** Число OS-потоков задаётся при создании; динамический бюджет
+   только включает/выключает взятие новых задач.
+4. **Lifetimes.** `Scope` — `!Send + !Sync`; единственный lifetime-erasing `unsafe` в
+   `Scope::spawn_with` имеет развёрнутый SAFETY-комментарий для всех путей завершения. Два FFI
+   unsafe-блока в affinity-detection документированы. Новых unsafe-обходов архитектуры нет.
+5. **Прогресс.** Wait-граф и thread-local `task_stack` дают явный `CyclicWait` вместо зависания.
+   `depends_on` на самого себя — `SubmitError::CyclicDependency`. Декларации `reads`/`writes`
+   pool **не** планирует; граф зависимостей остаётся ответственностью владельца.
+6. **Graceful shutdown.** `shutdown` и `Drop` запрещают новые задачи и дренируют принятые; вызов
+   изнутри рабочего не ждёт сам себя; нулевой бюджет снимается.
+7. **Валидация.** Конфигурация проверяется до создания потоков. Паника задачи перехватывается и
+   возвращается через `JoinHandle`/`ScopeError`, не убивая рабочий.
 
 ## Точные публичные интерфейсы
 
@@ -103,13 +103,14 @@ pub const DEFAULT_MAX_NESTING: usize;
 pub enum ExecutionMode { Sequential, Parallel }
 pub enum SubmitPolicy { Reject, Block, RunInline }
 
-pub struct RuntimeConfig { /* поля pub(crate), только билдеры */ }
+pub struct RuntimeConfig { /* pub(crate) поля, только билдеры */ }
 impl RuntimeConfig {
     pub fn default() -> Self;
     pub fn sequential() -> Self;
     pub fn with_workers(self, workers: usize) -> Self;
     pub fn with_reserve_threads(self, reserve: usize) -> Self;
     pub fn with_queue_capacity(self, capacity: usize) -> Self;
+    pub fn with_queue_byte_budget(self, bytes: usize) -> Self;
     pub fn with_max_nesting(self, depth: usize) -> Self;
     pub fn with_submit_policy(self, policy: SubmitPolicy) -> Self;
     pub fn with_park_timeout(self, timeout: Duration) -> Self;
@@ -125,10 +126,10 @@ pub fn cgroup_cpuset_count() -> Option<usize>;
 ```
 
 Значения по умолчанию: `Parallel`, автоопределение числа рабочих, `reserve_threads = 2`,
-`queue_capacity = 4096`, `max_nesting = 8`, `SubmitPolicy::Reject`, `park_timeout = 25 мс`,
-`thread_name = "slr-worker"`.
+`queue_capacity = 4096`, `queue_byte_budget = 0`, `max_nesting = 8`, `SubmitPolicy::Reject`,
+`park_timeout = 25 мс`, `thread_name = "slr-worker"`.
 
-### Пул и отправка задач
+### Пул, отправка и скоупы
 
 ```rust
 impl Runtime {
@@ -148,6 +149,15 @@ impl RuntimeHandle {
         &self, spec: TaskSpec, policy: SubmitPolicy, job: F,
     ) -> Result<JoinHandle<T>, SubmitError>
         where F: FnOnce() -> T + Send + 'static, T: Send + 'static;
+    pub fn scope<'scope, F, R>(&'scope self, f: F) -> Result<R, ScopeError>
+        where F: FnOnce(&Scope<'scope>) -> R;
+}
+
+impl<'scope> Scope<'scope> {
+    pub fn spawn<F>(&self, job: F) -> Result<(), SubmitError>
+        where F: FnOnce() + Send + 'scope;
+    pub fn spawn_with<F>(&self, spec: TaskSpec, job: F) -> Result<(), SubmitError>
+        where F: FnOnce() + Send + 'scope;
 }
 
 impl<T: Send + 'static> JoinHandle<T> {
@@ -157,34 +167,20 @@ impl<T: Send + 'static> JoinHandle<T> {
 }
 ```
 
-### Скоупы с заимствованными данными
-
-```rust
-impl RuntimeHandle {
-    pub fn scope<'scope, F, R>(&'scope self, f: F) -> Result<R, ScopeError>
-        where F: FnOnce(&Scope<'scope>) -> R;
-}
-impl<'scope> Scope<'scope> {
-    pub fn spawn<F>(&self, job: F) -> Result<(), SubmitError>
-        where F: FnOnce() + Send + 'scope;
-    pub fn spawn_with<F>(&self, spec: TaskSpec, job: F) -> Result<(), SubmitError>
-        where F: FnOnce() + Send + 'scope;
-}
-```
-
 ### Метаданные, бюджеты и управление
 
 ```rust
 pub struct GroupId(pub u16);       // MANDATORY, OPTIONAL, PHYSICS, REPLICATION
 pub enum Lane { Mandatory, Optional }
 pub struct ResourceId(pub u64);
-pub struct TaskId(pub u64);
+#[derive(Default)] pub struct TaskId(pub u64);
 pub struct TaskSpec {
     pub group: GroupId,
     pub lane: Lane,
     pub reads: Vec<ResourceId>,
     pub writes: Vec<ResourceId>,
     pub depends_on: Vec<TaskId>,
+    pub estimated_bytes: usize,
 }
 pub struct GroupBudget { pub shares: u32, pub max_in_flight: usize }
 impl GroupBudget {
@@ -205,18 +201,22 @@ impl RuntimeHandle {
 }
 ```
 
-`RuntimeStats` содержит `workers_total`, `workers_active`, `workers_parked`,
-`active_worker_budget`, `tasks_submitted`, `tasks_executed`, `tasks_failed`, `tasks_rejected`,
-`overloads`, `steals`, `queue_depth`, `queue_wait_ns_total`, `execution_ns_total`,
-`worker_idle_ns_total`.
+`RuntimeStats`: `workers_total`, `workers_active`, `workers_parked`, `active_worker_budget`,
+`tasks_in_flight`, `tasks_submitted`, `tasks_executed`, `tasks_failed`, `tasks_rejected`,
+`overloads`, `steals`, `failed_steals`, `inline_executions`, `nested_tasks`, `queue_depth`,
+`queued_bytes`, `queue_byte_budget`, `queue_wait_ns_total`, `execution_ns_total`,
+`worker_idle_ns_total`, `shutdown`.
 
 ### Ошибки
 
 ```rust
 pub enum RuntimeError { Config(ConfigError), Thread { index, message } }
 pub enum ConfigError { TooManyWorkers { .. }, ZeroQueueCapacity, ZeroNestingLimit, ZeroParkTimeout }
-pub enum SubmitError { Shutdown, QueueFull, BudgetExhausted, NestingLimit(usize), SequentialMode }
-pub enum TaskFailure { Panic(String), MissingResult }
+pub enum SubmitError {
+    Shutdown, QueueFull, ByteBudget, BudgetExhausted, NestingLimit(usize),
+    CyclicDependency(TaskId), PayloadTooLarge { estimated: usize, budget: usize }, SequentialMode,
+}
+pub enum TaskFailure { Panic(String), CyclicWait(TaskId), MissingResult }
 pub enum ScopeError { Shutdown, TaskPanic(String) }
 ```
 
@@ -226,78 +226,82 @@ pub enum ScopeError { Shutdown, TaskPanic(String) }
 impl RayonBridge {
     pub fn attach(runtime: &RuntimeHandle, group: GroupId, workers: usize)
         -> Result<Self, BridgeError>;
-    pub fn pool(&self) -> Arc<rayon::ThreadPool>;
+    pub fn pool(&self) -> Option<Arc<rayon::ThreadPool>>;
     pub fn install<F, R>(&self, job: F) -> R where F: FnOnce() -> R + Send, R: Send;
 }
 pub enum BridgeError {
-    ZeroWorkers, TooManyWorkers { .. }, SequentialRuntime, Submit(SubmitError), Build(String)
+    ZeroWorkers, TooManyWorkers { .. }, NoSpareWorker { available: usize },
+    SequentialRuntime, GroupAlreadyAttached(GroupId), Submit(SubmitError), Build(String),
 }
 ```
 
-## Что должны сделать интеграторы
+## Интеграционные контракты
 
-1. **Планировщик/адаптивный шедулер.** Добавить опциональную зависимость
-   `sl-worker-pool = { path = "../sl-worker-pool" }`. Отправлять задачи через `spawn_with` с
-   `TaskSpec`: указать группу, lane, наборы `reads`/`writes` и `depends_on`. Пул **не строит DAG**
-   и не выводит порядок из метаданных: владелец графа сам обязан не отправлять конфликтующие
-   записи параллельно и сам должен дожидаться зависимостей. Для изменения приоритета во время
-   раунда использовать `set_group_budget`, для паузы группы — `GroupBudget::PAUSED`.
-2. **Физика/Rapier.** Собрать крейт с feature `rayon-bridge`, подключить (`attach`) мост
-   к уже существующему `RuntimeHandle`, передать `bridge.pool()` в
-   `PhysicsWorld::physics_pipeline.set_thread_pool(Some(pool))` и **удалить `bridge` до**
-   `runtime.shutdown()`. Не отправлять вложенные задачи в тот же насыщенный пул изнутри кода
-   Rayon: это приведёт к взаимной блокировке. Перед подключением нужно проверить точный путь
-   метода в текущей версии `sl-physics`; в этом раунде подключение не делалось.
-3. **Игровой цикл.** Оставить владельцем мира один поток. Пул получает только снимки/значения и
-   возвращает результаты; применение изменений к сессии, инвентарю и сетевым объектам делает
-   владелец. Не заменять главный цикл пулом и не делать `Mutex<Session>`.
-4. **Тесты/детерминизм.** Для сравнения результатов использовать `Runtime::sequential()` — он
-   создаёт ноль потоков и даёт порядок отправки. Переключать активность через
-   `set_active_workers`, а не через создание новых рантаймов.
-5. **Перегрузка.** По умолчанию включён `Reject`: вызывающий обязан обработать
-   `SubmitError::QueueFull`. `Block` намеренно блокирует отправителя; `RunInline` выполняет
-   задачу на потоке отправителя и требует явного согласия. Не включать эти политики
-   глобально без оценки задержек тика.
+1. **Dependency Graph → Scheduler → Worker Pool.** Граф задаёт допустимый порядок и конфликты,
+   Scheduler — бюджет/admission, пул выполняет только уже разрешённые задачи. Пул не строит DAG
+   и не выводит порядок из `reads`/`writes`/`depends_on`.
+2. **Resource Architecture.** `ResourceGate`, `CommandQueue`, `BackgroundResults` агента 10
+   owner-affine (`!Send`/`!Sync`); worker-замыкание не может их захватить. Worker получает только
+   owned snapshot, не live-reference и не CLR-callback. `BackgroundTaskSink`
+   агента 10 ещё не реализован; пул не должен имитировать его без owner-thread completion path.
+3. **Multi-Rate и Commit.** Готовность задач задаётся внешним шедулером; owner проверяет результаты
+   и применяет их строго по `Stage::commit_order()` / `Admission.sequence`, а не по completion
+   order. `JoinHandle::wait` — только синхронизация, не commit.
+4. **SLForge.** `BeforeDamage` остаётся синхронным modifies/cancel event; Game API доступен только
+   в `DispatchPhase::OwnerCommand`. Worker-задачи не вызывают managed code.
+5. **Типовые точки входа.** `QueryExecutor::map_indexed<T, F>(&self, count: usize, work: F)
+   -> Vec<(usize, T)> where T: Send, F: Fn(usize) -> T + Sync + Send` и
+   `EntityStateExecutor::build_packed(&mut self, jobs: &mut [PackedStateJob<'_>]) -> usize`
+   остаются на стороне владельца; пул может выполнять только их чистые `Send`-части с возвратом
+   результатов во владеющий поток.
+6. **Rapier/Rayon.** Мост опционален. Перед подключением надо убедиться в точном API текущей
+   версии `sl-physics`; в этом раунде Rapier не подключался. `RayonBridge` нужно dropping до
+   `runtime.shutdown()`.
 
 ## Результаты проверок
 
-Команды выполнялись через `tools/run-locked.ps1` с отдельной директорией
-`D:\SLRusted-round2\03-worker-pool\target-agent03` и `BuildJobs = 2`.
+Команды выполнялись через `tools/run-locked.ps1` с отдельным target
+`D:\SLRusted-round2\03-worker-pool\target-agent03` и `BuildJobs = 2`. Полный workspace повторно
+не запускался.
 
 | Проверка | Результат |
 |---|---|
-| `cargo fmt --all` | без изменений после форматирования |
-| `cargo check -p sl-worker-pool --all-targets --offline` | успешно |
-| `cargo test -p sl-worker-pool --all-targets --offline` | 5 юнит-тестов + 15 интеграционных тестов, 0 провалов |
-| `cargo test -p sl-worker-pool --doc --offline` | 1 doctest, 0 провалов |
-| `cargo test -p sl-worker-pool --all-targets --all-features --offline` | 5 юнит-тестов + 16 интеграционных тестов (включая Rayon-мост), 0 провалов |
-| `cargo clippy -p sl-worker-pool --all-targets --offline -- -D warnings` | без предупреждений |
-| `cargo clippy -p sl-worker-pool --all-targets --all-features --offline -- -D warnings` | без предупреждений |
-| `cargo clippy --workspace --all-targets --offline` | без предупреждений |
+| `cargo fmt --all` | PASS, форматирование применено |
+| `cargo check -p sl-worker-pool --all-targets --offline` | PASS, без предупреждений |
+| `cargo test -p sl-worker-pool --test audit --offline` | 19 passed, 0 failed |
+| `cargo test -p sl-worker-pool --test pool --offline` | 15 passed, 0 failed |
+| `cargo test -p sl-worker-pool --doc --offline` | 3 passed (1 обычный + 2 `compile_fail`), 0 failed |
+| `cargo test -p sl-worker-pool --all-targets --offline` | 5 unit + 19 audit + 15 pool, 0 failed; bench smoke |
+| `cargo test -p sl-worker-pool --all-targets --all-features --offline` | 5 unit + 20 audit + 16 pool, 0 failed; bench smoke |
+| `cargo clippy -p sl-worker-pool --all-targets --offline -- -D warnings` | PASS, без предупреждений |
+| `cargo clippy -p sl-worker-pool --all-targets --all-features --offline -- -D warnings` | PASS, без предупреждений |
+| `cargo bench -p sl-worker-pool --bench runtime --offline` | PASS, локальный wall-clock smoke |
 
-Интеграционные тесты покрывают числа рабочих `1, 2, 4, 6, 8, 12`, вложенные задачи и предел
-вложенности, заимствованные данные в scope, дренаж scope после паники вызывающего, панику
-задачи, кражи задач между деками, паузу/возобновление рабочих, три политики перегрузки,
-паузу и `max_in_flight` бюджета группы, shutdown с дренажем, эквивалентность последовательного
-режима и телеметрию. Отдельный тест с feature `rayon-bridge` проверяет, что Rayon-работа
-выполняется через задачи общего пула.
+Аудиторские тесты покрывают worker counts `1, 2, 4, 6, 8, 12`, вложенные join, `max_in_flight`,
+self-wait, self-dependency, цикл между worker, scope с заимствованиями, drop handle, shutdown из
+worker, дренаж после shutdown, нулевой активный бюджет, Block-assist, byte budget и насыщение
+`usize::MAX`, разделённые gauge, парковку, Rayon-мост, 32 цикла создания/drop, unwind вокруг scope,
+детерминированный mixed stress и эквивалентность sequential/parallel. Каждый тест имеет watchdog.
+
+Бенчмарх собирается и запускается; он измеряет только `Instant`-время и throughput. Один локальный
+прогон release: `submit_wait` 2048 задач — 2.33 мс на 1 worker и 11.35 мс на 8 workers;
+`sequential_wait` — 1.05 мс; `nested_joins` 256 parents — 1.30 мс на 1 worker. Это смоук-замеры
+на одном хосте, не вывод о масштабируемости. CPU time, аллокации и клиентские замеры не
+собирались.
 
 ## Ограничения и риски
 
-- Пул не знает ничего о зависимостях игрового мира и не проверяет конфликты `reads`/`writes`.
-  Порядок и взаимное исключение остаются на владельце графа.
-- Нет отмены задач, таймаутов, приоритетной вытесняющей планировки и отдельных бюджетов на
-  задачу. Долгая задача задерживает shutdown, пока не завершится.
-- Число потоков фиксируется при создании. Автоподбор — консервативная эвристика по affinity и
-  cgroup; привязки потоков к ядрам и NUMA-учёта нет. Явное число рабочих может превышать число
-  ядер хоста.
-- `Block` может неопределённо долго задержать отправителя при устойчивой перегрузке, а `RunInline`
-  может неожиданно выполнять код на потоке владельца тика. Обе политики включаются явно.
-- Смена `max_in_flight` не останавливает уже запущенные задачи; пауза группы действует на ещё не
-  взятые задачи.
-- Rayon-мост занимает рабочие пула долгоживущими циклами и несовместим с последовательным
-  режимом. Он не подключён к Rapier и не проверен реальной игровой нагрузкой.
-- Нет замеров производительности на реальном сервере и приёмки официальным клиентом: данная
-  работа ограничена изолированными тестами и статическими проверками.
-- `data/`, декомпилированный код, ключи Central Server и артефакты оракула не добавлялись и не
-  изменялись.
+- Пул не проверяет конфликты `reads`/`writes` и не строит DAG. Порядок и взаимное исключение —
+  ответственность владельца графа; completion order не является commit order.
+- Нет отмены задач, таймаутов и вытесняющей приоритетной планировки. Долгая задача задерживает
+  shutdown до своего завершения.
+- `Block` внутри worker помогает только в ограниченном окне; при структурно безвыходной очереди
+  отправка отклоняется. `RunInline` выполняет код на потоке отправителя и требует явного opt-in.
+- Число потоков фиксируется; автоопределение консервативно. Привязки к ядрам и NUMA нет.
+- `submit_wait` в бенчмарке показывает ухудшение на 8 workers на этом хосте; причина не
+  исследовалась, бенчмарк не является обоснованием production-настроек.
+- Rayon-мост не подключён к Rapier и не проверен реальной игровой нагрузкой. Он оставляет один
+  свободный worker и не заменяет owner-thread commit path.
+- Клиентская приёмка и замеры на реальном сервере не проводились. Это не claim о выигрыше
+  производительности.
+- `data/`, декомпилированный код, ключи Central Server и дампы оракула не добавлялись.

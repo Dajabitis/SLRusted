@@ -3,6 +3,8 @@
 //! The worker pool does not build a dependency DAG. It accepts the declarations so that the
 //! scheduler agent can describe reads, writes and dependencies without changing the backend.
 
+use std::fmt;
+
 /// Symbolic group used for budget accounting. Groups do not own CPU cores.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct GroupId(pub u16);
@@ -35,6 +37,12 @@ pub struct ResourceId(pub u64);
 /// Stable identity for a job, assigned by the pool.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct TaskId(pub u64);
+
+impl fmt::Display for TaskId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
 
 /// Weighted execution allowance for a group.
 ///
@@ -92,6 +100,11 @@ pub struct TaskSpec {
     pub writes: Vec<ResourceId>,
     /// Declared dependencies; execution order is the caller's responsibility.
     pub depends_on: Vec<TaskId>,
+    /// Caller's estimate of payload bytes held by this queued job.
+    ///
+    /// The pool never inspects the closure. `0` means the caller accepts the task-count-only
+    /// queue contract; with a configured byte budget a larger estimate is enforced at admission.
+    pub estimated_bytes: usize,
 }
 
 #[cfg(test)]

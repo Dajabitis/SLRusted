@@ -4,11 +4,13 @@
 //! - one authoritative set of job queues; workers never copy or own game state;
 //! - every job is counted from submission until completion, so shutdown can drain safely;
 //! - jobs carry their nesting depth, so a worker can assist nested work instead of blocking;
-//! - scoped jobs are lifetime-erased but cannot outlive the `scope` call.
+//! - scoped jobs are lifetime-erased but cannot outlive the `scope` call;
+//! - cyclic waits are rejected when detectable; broader dependency cycles are forbidden by
+//!   contract and must be broken by the scheduler before submission.
 
 use std::any::Any;
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::ops::Deref;
 use std::panic::{self, AssertUnwindSafe};
@@ -16,13 +18,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
-use crossbeam_deque::{Stealer, Worker as Deque};
+use crossbeam_deque::{Steal, Stealer, Worker as Deque};
 
 use crate::config::{ConfigError, RuntimeConfig, SubmitPolicy};
 use crate::metadata::{GroupBudget, GroupId, Lane, TaskId, TaskSpec, default_group_budget};
 use crate::telemetry::{Metric, Metrics, RuntimeStats};
 
 static NEXT_RUNTIME_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Bounded assistance window for `SubmitPolicy::Block` inside a worker. Without the limit a
+/// worker whose group cannot make progress would wait forever on a job it could never run.
+const BLOCK_ASSIST_LIMIT: Duration = Duration::from_millis(50);
 
 thread_local! {
     static CURRENT: RefCell<Current> = RefCell::new(Current::default());
@@ -34,6 +40,15 @@ struct Current {
     weak: Option<Weak<Shared>>,
     worker: Option<usize>,
     depth: usize,
+    task_id: Option<TaskId>,
+    /// Groups whose admission permits are held by jobs on this thread's stack.
+    held_groups: Vec<GroupId>,
+    /// Permits already excluded from group admission while this thread is waiting.
+    suspended: Vec<(GroupId, usize)>,
+    /// Results this thread is currently waiting for, used to diagnose explicit cycles.
+    wait_stack: Vec<TaskId>,
+    /// Task ids on this thread's job stack. Inherited by nested jobs that assist on this thread.
+    task_stack: Vec<TaskId>,
 }
 
 /// Failure to construct a pool.
@@ -52,10 +67,16 @@ pub enum SubmitError {
     Shutdown,
     #[error("bounded task queue is full")]
     QueueFull,
+    #[error("bounded task queue byte budget is full")]
+    ByteBudget,
     #[error("the task group budget is exhausted")]
     BudgetExhausted,
     #[error("nested job depth {0} exceeds the configured limit")]
     NestingLimit(usize),
+    #[error("task {0} cannot depend on itself")]
+    CyclicDependency(TaskId),
+    #[error("estimated payload of {estimated} bytes exceeds the byte budget {budget}")]
+    PayloadTooLarge { estimated: usize, budget: usize },
     #[error("operation requires the parallel runtime")]
     SequentialMode,
 }
@@ -65,6 +86,8 @@ pub enum SubmitError {
 pub enum TaskFailure {
     #[error("task panicked: {0}")]
     Panic(String),
+    #[error("task {0} waited for itself")]
+    CyclicWait(TaskId),
     #[error("worker did not produce a job result")]
     MissingResult,
 }
@@ -178,6 +201,146 @@ impl Signal {
     }
 }
 
+/// Excludes permits held by the current thread's job stack from group admission.
+///
+/// A parent that is blocked inside `wait` is not executing, so its permit must not prevent a
+/// nested child from starting. The guard restores the exact counts on every exit path.
+struct SuspendedPermits<'a> {
+    shared: &'a Shared,
+    groups: Vec<(GroupId, usize)>,
+    active: bool,
+}
+
+impl<'a> SuspendedPermits<'a> {
+    fn none(shared: &'a Shared) -> Self {
+        Self {
+            shared,
+            groups: Vec::new(),
+            active: false,
+        }
+    }
+
+    fn current(shared: &'a Shared) -> Self {
+        let groups = CURRENT.with(|slot| {
+            let current = slot.borrow();
+            if current.id != Some(shared.id) {
+                return Vec::new();
+            }
+            let mut counts: HashMap<GroupId, usize> = HashMap::new();
+            for group in &current.held_groups {
+                *counts.entry(*group).or_insert(0) += 1;
+            }
+            for (group, count) in &current.suspended {
+                let remaining = counts.entry(*group).or_insert(0);
+                *remaining = remaining.saturating_sub(*count);
+            }
+            counts.retain(|_, count| *count > 0);
+            counts.into_iter().collect()
+        });
+        if groups.is_empty() {
+            return Self::none(shared);
+        }
+        {
+            let mut state = shared.lock();
+            for (group, count) in &groups {
+                let suspended = state.suspended_by_group.entry(*group).or_insert(0);
+                *suspended = suspended.saturating_add(*count);
+            }
+        }
+        CURRENT.with(|slot| {
+            slot.borrow_mut().suspended.extend(groups.iter().copied());
+        });
+        shared.wake.notify_all();
+        Self {
+            shared,
+            groups,
+            active: true,
+        }
+    }
+
+    fn resume(&mut self) {
+        self.restore();
+    }
+
+    fn restore(&mut self) {
+        if !self.active {
+            return;
+        }
+        {
+            let mut state = self.shared.lock();
+            for (group, count) in &self.groups {
+                let suspended = state.suspended_by_group.entry(*group).or_insert(0);
+                *suspended = suspended.saturating_sub(*count);
+            }
+        }
+        CURRENT.with(|slot| {
+            let mut current = slot.borrow_mut();
+            for (group, count) in &self.groups {
+                if let Some(index) = current
+                    .suspended
+                    .iter()
+                    .position(|entry| entry == &(*group, *count))
+                {
+                    current.suspended.remove(index);
+                }
+            }
+        });
+        self.shared.wake.notify_all();
+        self.active = false;
+    }
+}
+
+impl Drop for SuspendedPermits<'_> {
+    fn drop(&mut self) {
+        self.restore();
+    }
+}
+
+/// Suspends the current permits and records a wait edge for cycle detection.
+struct WaitGuard<'a> {
+    permits: SuspendedPermits<'a>,
+    shared: &'a Shared,
+    waiter: Option<TaskId>,
+    target: Option<TaskId>,
+}
+
+impl<'a> WaitGuard<'a> {
+    fn new(shared: &'a Shared, target: Option<TaskId>) -> Self {
+        let permits = SuspendedPermits::current(shared);
+        let waiter = shared.current_task_id();
+        if let (Some(waiter), Some(target)) = (waiter, target) {
+            shared.record_wait(waiter, target);
+        }
+        if let Some(id) = target {
+            CURRENT.with(|slot| slot.borrow_mut().wait_stack.push(id));
+        }
+        Self {
+            permits,
+            shared,
+            waiter,
+            target,
+        }
+    }
+}
+
+impl Drop for WaitGuard<'_> {
+    fn drop(&mut self) {
+        if let (Some(waiter), Some(target)) = (self.waiter, self.target) {
+            self.shared.clear_wait(waiter, target);
+        }
+        if let Some(id) = self.target {
+            CURRENT.with(|slot| {
+                let mut current = slot.borrow_mut();
+                if let Some(index) = current.wait_stack.iter().rposition(|entry| *entry == id) {
+                    current.wait_stack.remove(index);
+                }
+            });
+        }
+        self.permits.resume();
+        self.shared.wake.notify_all();
+    }
+}
+
 struct TypedCompletion<T> {
     signal: Arc<Signal>,
     result: Mutex<Option<Result<T, TaskFailure>>>,
@@ -203,6 +366,14 @@ impl<T: Send + 'static> JoinHandle<T> {
     /// Blocks until the job finishes. If called from a pool worker, other jobs are executed
     /// while waiting, so nested joins cannot deadlock a fully busy pool.
     pub fn wait(self) -> Result<T, TaskFailure> {
+        let waiter = self.runtime.shared.current_task_id();
+        if waiter == Some(self.task_id)
+            || self.runtime.shared.wait_cycle(waiter, self.task_id)
+            || self.runtime.shared.is_waiting_on(self.task_id)
+        {
+            return Err(TaskFailure::CyclicWait(self.task_id));
+        }
+        let _wait = WaitGuard::new(&self.runtime.shared, Some(self.task_id));
         loop {
             if self.completion.signal.is_done() {
                 break;
@@ -260,6 +431,7 @@ impl From<&TaskSpec> for QueueKey {
 }
 
 struct Job {
+    task_id: TaskId,
     spec: TaskSpec,
     depth: usize,
     enqueued: Instant,
@@ -271,14 +443,26 @@ struct Job {
 struct State {
     shutdown: bool,
     queued: usize,
+    queued_bytes: usize,
     running: usize,
+    busy_workers: usize,
+    worker_busy: Vec<usize>,
     finished_workers: usize,
     parked: usize,
     active_worker_budget: usize,
     budgets: HashMap<GroupId, GroupBudget>,
     running_by_group: HashMap<GroupId, usize>,
+    /// Permits held by threads that are waiting, excluded from `max_in_flight` checks.
+    suspended_by_group: HashMap<GroupId, usize>,
+    /// `waiter -> target` edges for nested joins. A cycle among tasks is a caller error.
+    wait_edges: HashMap<TaskId, TaskId>,
     credits: HashMap<QueueKey, u32>,
     queues: HashMap<QueueKey, VecDeque<Job>>,
+    queued_by_key: HashMap<QueueKey, usize>,
+    #[cfg(feature = "rayon-bridge")]
+    bridge_groups: HashSet<GroupId>,
+    #[cfg(feature = "rayon-bridge")]
+    bridge_workers: usize,
 }
 
 struct Shared {
@@ -294,6 +478,19 @@ struct Shared {
     self_weak: std::sync::OnceLock<Weak<Shared>>,
 }
 
+/// Releases a group permit and a worker's busy count on every exit path, including unwind.
+struct ExecutionGuard<'a> {
+    shared: &'a Shared,
+    group: GroupId,
+    worker: Option<usize>,
+}
+
+impl Drop for ExecutionGuard<'_> {
+    fn drop(&mut self) {
+        self.shared.release_execution(self.group, self.worker);
+    }
+}
+
 impl Shared {
     fn new(config: RuntimeConfig, worker_count: usize) -> Self {
         let mut deques = Vec::with_capacity(worker_count);
@@ -305,6 +502,7 @@ impl Shared {
         }
         let state = State {
             active_worker_budget: worker_count,
+            worker_busy: vec![0; worker_count],
             ..State::default()
         };
         Self {
@@ -325,6 +523,104 @@ impl Shared {
         self.state.lock().unwrap_or_else(|error| error.into_inner())
     }
 
+    fn account_enqueue(state: &mut State, job: &Job) {
+        let key = QueueKey::from(&job.spec);
+        state.queued = state.queued.saturating_add(1);
+        state.queued_bytes = state.queued_bytes.saturating_add(job.spec.estimated_bytes);
+        let queued = state.queued_by_key.entry(key).or_insert(0);
+        *queued = queued.saturating_add(1);
+    }
+
+    fn account_dequeue(state: &mut State, job: &Job) {
+        let key = QueueKey::from(&job.spec);
+        state.queued = state.queued.saturating_sub(1);
+        state.queued_bytes = state.queued_bytes.saturating_sub(job.spec.estimated_bytes);
+        if let Some(queued) = state.queued_by_key.get_mut(&key) {
+            *queued = queued.saturating_sub(1);
+            if *queued == 0 {
+                state.queued_by_key.remove(&key);
+            }
+        }
+    }
+
+    /// Checks both injection queues and worker deques while `state` is already held.
+    fn has_pending_work(&self, state: &State) -> bool {
+        Self::select_key(state).is_some()
+            || self.deques.iter().any(|deque| {
+                !deque
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .is_empty()
+            })
+    }
+
+    fn wait_wake<'a>(&self, state: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
+        let (next, _) = self
+            .wake
+            .wait_timeout(state, self.config.park_timeout)
+            .unwrap_or_else(|error| error.into_inner());
+        next
+    }
+
+    fn assist_one(&self, worker: usize) -> bool {
+        let Some((job, stolen)) = self.next_job(worker, false) else {
+            return false;
+        };
+        self.execute_job(worker, job, stolen);
+        true
+    }
+
+    /// Returns the admission failure for a job of `estimated_bytes`, if any.
+    fn admission_error(&self, state: &State, estimated_bytes: usize) -> Option<SubmitError> {
+        if state.shutdown {
+            return Some(SubmitError::Shutdown);
+        }
+        if state.queued >= self.config.queue_capacity {
+            return Some(SubmitError::QueueFull);
+        }
+        if self.config.queue_byte_budget > 0
+            && state
+                .queued_bytes
+                .saturating_add(estimated_bytes)
+                .gt(&self.config.queue_byte_budget)
+        {
+            return Some(SubmitError::ByteBudget);
+        }
+        None
+    }
+
+    /// Keeps one worker free so a bridged job never occupies the entire pool.
+    #[cfg(feature = "rayon-bridge")]
+    fn bridge_group_claimed(&self, group: GroupId) -> bool {
+        self.lock().bridge_groups.contains(&group)
+    }
+
+    #[cfg(feature = "rayon-bridge")]
+    fn reserve_bridge_workers(&self, group: GroupId, workers: usize) -> bool {
+        let mut state = self.lock();
+        if workers == 0 || self.worker_count < 2 {
+            return false;
+        }
+        if state.bridge_workers.saturating_add(workers) >= self.worker_count {
+            return false;
+        }
+        if !state.bridge_groups.insert(group) {
+            return false;
+        }
+        state.bridge_workers = state.bridge_workers.saturating_add(workers);
+        true
+    }
+
+    #[cfg(feature = "rayon-bridge")]
+    fn release_bridge_workers(&self, group: GroupId, workers: usize) {
+        {
+            let mut state = self.lock();
+            state.bridge_workers = state.bridge_workers.saturating_sub(workers);
+            state.bridge_groups.remove(&group);
+        }
+        self.wake.notify_all();
+    }
+
     fn budget(group: GroupId, state: &State) -> GroupBudget {
         state
             .budgets
@@ -341,27 +637,53 @@ impl Shared {
         if budget.shares == 0 {
             return false;
         }
-        budget.max_in_flight == 0
-            || state.running_by_group.get(&group).copied().unwrap_or(0) < budget.max_in_flight
+        let running = state
+            .running_by_group
+            .get(&group)
+            .copied()
+            .unwrap_or(0)
+            .saturating_sub(state.suspended_by_group.get(&group).copied().unwrap_or(0));
+        budget.max_in_flight == 0 || running < budget.max_in_flight
     }
 
-    /// Refills credits only when no group has any left, giving every active group a fair turn.
+    /// Refills credits for keys with queued work only. Empty keys are stale and must not
+    /// prevent another group from being served.
     fn refill_if_needed(state: &mut State) {
-        if state.credits.values().any(|credit| *credit > 0) {
+        let active: Vec<QueueKey> = state
+            .queued_by_key
+            .iter()
+            .filter(|(_, count)| **count > 0)
+            .map(|(key, _)| *key)
+            .collect();
+        if active.is_empty() {
             return;
         }
-        let shares: Vec<u32> = state
+        if active
+            .iter()
+            .any(|key| state.credits.get(key).copied().unwrap_or(0) > 0)
+        {
+            return;
+        }
+        state
             .credits
-            .keys()
-            .map(|key| Self::budget(key.group, state).shares)
-            .collect();
-        for (credit, shares) in state.credits.values_mut().zip(shares) {
-            *credit = shares;
+            .retain(|key, _| state.queued_by_key.get(key).is_some_and(|count| *count > 0));
+        for key in active {
+            let shares = Self::budget(key.group, state).shares;
+            state.credits.insert(key, shares);
         }
     }
 
-    fn take_permit(state: &mut State, key: QueueKey, worker: usize) -> bool {
-        if !state.shutdown && worker != usize::MAX && worker >= state.active_worker_budget {
+    fn take_permit(
+        state: &mut State,
+        key: QueueKey,
+        worker: usize,
+        respect_worker_budget: bool,
+    ) -> bool {
+        if !state.shutdown
+            && respect_worker_budget
+            && worker != usize::MAX
+            && worker >= state.active_worker_budget
+        {
             return false;
         }
         if !Self::can_run_group(state, key.group) {
@@ -380,12 +702,33 @@ impl Shared {
         true
     }
 
-    fn release_permit(&self, group: GroupId) {
+    fn begin_execution(&self, group: GroupId, worker: Option<usize>) -> ExecutionGuard<'_> {
+        if let Some(worker) = worker {
+            let mut state = self.lock();
+            if state.worker_busy[worker] == 0 {
+                state.busy_workers += 1;
+            }
+            state.worker_busy[worker] += 1;
+        }
+        ExecutionGuard {
+            shared: self,
+            group,
+            worker,
+        }
+    }
+
+    fn release_execution(&self, group: GroupId, worker: Option<usize>) {
         {
             let mut state = self.lock();
             state.running = state.running.saturating_sub(1);
             let running = state.running_by_group.entry(group).or_insert(0);
             *running = running.saturating_sub(1);
+            if let Some(worker) = worker {
+                state.worker_busy[worker] = state.worker_busy[worker].saturating_sub(1);
+                if state.worker_busy[worker] == 0 {
+                    state.busy_workers = state.busy_workers.saturating_sub(1);
+                }
+            }
         }
         self.wake.notify_all();
     }
@@ -412,18 +755,16 @@ impl Shared {
         best.map(|(key, _)| key)
     }
 
-    /// Takes one job, then either executes it or parks. `park == false` is used for
-    /// work-assisted joins, which must never block forever on an empty or throttled queue.
+    /// Takes one job, then either executes it or parks. `park == false` is used by work-assisted
+    /// joins: a worker already executing a job may assist even when the active budget dropped
+    /// below its index, because that budget is applied at admission, not by interrupting work.
     fn next_job(&self, worker: usize, park: bool) -> Option<(Job, bool)> {
         loop {
             let mut state = self.lock();
             if state.shutdown && state.queued == 0 && state.running == 0 {
                 return None;
             }
-            if !state.shutdown && worker >= state.active_worker_budget {
-                if !park {
-                    return None;
-                }
+            if park && !state.shutdown && worker >= state.active_worker_budget {
                 let started = Instant::now();
                 state.parked += 1;
                 state = self
@@ -444,8 +785,10 @@ impl Shared {
                     .unwrap_or_else(|error| error.into_inner());
                 if let Some(job) = deque.pop() {
                     let key = QueueKey::from(&job.spec);
-                    if Self::take_permit(&mut state, key, worker) {
-                        state.queued = state.queued.saturating_sub(1);
+                    if Self::take_permit(&mut state, key, worker, park) {
+                        Self::account_dequeue(&mut state, &job);
+                        drop(state);
+                        self.wake.notify_all();
                         return Some((job, false));
                     }
                     state.queues.entry(key).or_default().push_front(job);
@@ -454,29 +797,72 @@ impl Shared {
             }
 
             if let Some(key) = Self::select_key(&state)
-                && Self::take_permit(&mut state, key, worker)
                 && let Some(job) = state
                     .queues
                     .get_mut(&key)
                     .and_then(|queue| queue.pop_front())
             {
-                state.queued = state.queued.saturating_sub(1);
-                return Some((job, false));
+                if Self::take_permit(&mut state, key, worker, park) {
+                    Self::account_dequeue(&mut state, &job);
+                    drop(state);
+                    self.wake.notify_all();
+                    return Some((job, false));
+                }
+                state.queues.entry(key).or_default().push_front(job);
+                requeued = true;
             }
 
-            for offset in 1..self.deques.len() {
+            let mut retry = false;
+            'steal: for offset in 1..self.deques.len() {
                 let victim = (worker + offset) % self.deques.len();
-                if let Some(job) = self.stealers[victim].steal().success() {
-                    let key = QueueKey::from(&job.spec);
-                    if Self::take_permit(&mut state, key, worker) {
-                        state.queued = state.queued.saturating_sub(1);
-                        return Some((job, true));
+                for attempt in 0..2 {
+                    match self.stealers[victim].steal() {
+                        Steal::Success(job) => {
+                            let key = QueueKey::from(&job.spec);
+                            if Self::take_permit(&mut state, key, worker, park) {
+                                Self::account_dequeue(&mut state, &job);
+                                drop(state);
+                                self.wake.notify_all();
+                                return Some((job, true));
+                            }
+                            state.queues.entry(key).or_default().push_front(job);
+                            requeued = true;
+                            break;
+                        }
+                        Steal::Empty => {
+                            self.metrics.add(Metric::FailedSteals, 1);
+                            break;
+                        }
+                        Steal::Retry => {
+                            if attempt == 1 {
+                                self.metrics.add(Metric::FailedSteals, 1);
+                                retry = true;
+                            }
+                        }
                     }
-                    state.queues.entry(key).or_default().push_front(job);
-                    requeued = true;
+                }
+                if retry {
+                    break 'steal;
                 }
             }
-
+            if retry && !park {
+                drop(state);
+                std::thread::yield_now();
+                return None;
+            }
+            if retry {
+                // A contended deque must not turn an idle worker into a busy spinner.
+                let started = Instant::now();
+                state.parked += 1;
+                let (next, _) = self
+                    .wake
+                    .wait_timeout(state, self.config.park_timeout)
+                    .unwrap_or_else(|error| error.into_inner());
+                state = next;
+                state.parked -= 1;
+                self.metrics.add(Metric::WorkerIdleNs, elapsed_ns(started));
+                continue;
+            }
             if requeued {
                 self.wake.notify_all();
             }
@@ -497,26 +883,61 @@ impl Shared {
 
     fn enqueue(&self, job: Job, policy: SubmitPolicy) -> Result<(), SubmitError> {
         let key = QueueKey::from(&job.spec);
+        let estimated_bytes = job.spec.estimated_bytes;
+        // A blocking submission pauses the caller, including its admission permits. This lets a
+        // nested child of the same group run while the parent waits for queue capacity.
+        let _suspended = if policy == SubmitPolicy::Block {
+            SuspendedPermits::current(self)
+        } else {
+            SuspendedPermits::none(self)
+        };
+        if self.config.queue_byte_budget > 0 && estimated_bytes > self.config.queue_byte_budget {
+            self.metrics.add(Metric::Overloads, 1);
+            self.metrics.add(Metric::Rejected, 1);
+            return Err(SubmitError::PayloadTooLarge {
+                estimated: estimated_bytes,
+                budget: self.config.queue_byte_budget,
+            });
+        }
         let mut state = self.lock();
-        loop {
-            if state.shutdown {
-                return Err(SubmitError::Shutdown);
-            }
-            if state.queued < self.config.queue_capacity {
-                break;
-            }
+
+        while let Some(mut full_error) = self.admission_error(&state, estimated_bytes) {
             match policy {
                 SubmitPolicy::Reject => {
                     self.metrics.add(Metric::Overloads, 1);
                     self.metrics.add(Metric::Rejected, 1);
-                    return Err(SubmitError::QueueFull);
+                    return Err(full_error);
                 }
                 SubmitPolicy::Block => {
                     self.metrics.add(Metric::Overloads, 1);
-                    state = self
-                        .wake
-                        .wait(state)
-                        .unwrap_or_else(|error| error.into_inner());
+                    let Some(worker) = current_worker_index(self.id) else {
+                        state = self.wait_wake(state);
+                        continue;
+                    };
+
+                    // A worker cannot wait for queue capacity while it is the only thread that
+                    // can drain it. Assist first; give up explicitly if no progress is possible.
+                    let deadline = Instant::now() + BLOCK_ASSIST_LIMIT;
+                    loop {
+                        drop(state);
+                        let progressed = self.assist_one(worker);
+                        state = self.lock();
+                        match self.admission_error(&state, estimated_bytes) {
+                            None => break,
+                            Some(SubmitError::Shutdown) => return Err(SubmitError::Shutdown),
+                            Some(error) => {
+                                full_error = error;
+                                let has_pending = self.has_pending_work(&state);
+                                drop(state);
+                                if !progressed || !has_pending || Instant::now() >= deadline {
+                                    self.metrics.add(Metric::Rejected, 1);
+                                    return Err(full_error);
+                                }
+                                state = self.lock();
+                            }
+                        }
+                    }
+                    continue;
                 }
                 SubmitPolicy::RunInline => {
                     self.metrics.add(Metric::Overloads, 1);
@@ -529,6 +950,7 @@ impl Shared {
         state.queues.entry(key).or_default();
         let shares = Self::budget(key.group, &state).shares;
         state.credits.entry(key).or_insert(shares);
+        Self::account_enqueue(&mut state, &job);
         if let Some(worker) = current_worker_index(self.id) {
             self.deques[worker]
                 .lock()
@@ -541,46 +963,68 @@ impl Shared {
                 .expect("the queue entry was just inserted")
                 .push_back(job);
         }
-        state.queued += 1;
         drop(state);
         self.wake.notify_all();
         Ok(())
     }
 
     fn run_inline_job(&self, job: Job) -> Result<(), SubmitError> {
+        // The submitting job is paused while its inline child executes, so its permits must not
+        // consume the group's concurrency budget.
+        let _suspended = SuspendedPermits::current(self);
         let group = job.spec.group;
-        if !self.config.mode.is_sequential() {
+        let task_id = job.task_id;
+        let permit = if self.config.mode.is_sequential() {
+            None
+        } else {
             let mut state = self.lock();
             let key = QueueKey::from(&job.spec);
             Self::refill_if_needed(&mut state);
-            if !Self::take_permit(&mut state, key, usize::MAX) {
+            if !Self::take_permit(&mut state, key, usize::MAX, false) {
                 return Err(SubmitError::BudgetExhausted);
             }
-        }
-        self.run_call(job.call, job.signal, 0, false, job.depth, None);
-        if !self.config.mode.is_sequential() {
-            self.release_permit(group);
-        }
+            drop(state);
+            Some(self.begin_execution(group, None))
+        };
+        self.metrics.add(Metric::InlineExecutions, 1);
+        self.run_call(
+            group, task_id, job.call, job.signal, 0, false, job.depth, None, permit,
+        );
         Ok(())
     }
 
     fn execute_job(&self, worker: usize, job: Job, stolen: bool) {
         let group = job.spec.group;
+        let task_id = job.task_id;
         let wait = elapsed_ns(job.enqueued);
-        self.run_call(job.call, job.signal, wait, stolen, job.depth, Some(worker));
-        self.release_permit(group);
+        let permit = self.begin_execution(group, Some(worker));
+        self.run_call(
+            group,
+            task_id,
+            job.call,
+            job.signal,
+            wait,
+            stolen,
+            job.depth,
+            Some(worker),
+            Some(permit),
+        );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_call(
         &self,
+        group: GroupId,
+        task_id: TaskId,
         call: JobCall,
         signal: Arc<Signal>,
         wait_ns: u64,
         stolen: bool,
         depth: usize,
         worker: Option<usize>,
+        permit: Option<ExecutionGuard<'_>>,
     ) {
-        let previous = self.enter_job(depth, worker);
+        let previous = self.enter_job(group, task_id, depth, worker);
         let started = Instant::now();
         let outcome = panic::catch_unwind(AssertUnwindSafe(call))
             .unwrap_or_else(|payload| JobOutcome::from_panic(payload.as_ref()));
@@ -595,6 +1039,9 @@ impl Shared {
         }
         self.metrics.add(Metric::QueueWaitNs, wait_ns);
         self.metrics.add(Metric::ExecutionNs, elapsed_ns(started));
+        // Release the permit before publishing the result: a joiner must never observe a
+        // completed signal while `tasks_in_flight` still counts this job.
+        drop(permit);
         signal.complete(outcome);
     }
 
@@ -610,15 +1057,25 @@ impl Shared {
             self.metrics.add(Metric::Rejected, 1);
             return Err(SubmitError::NestingLimit(self.config.max_nesting));
         }
+        if let Some(current) = self.current_task_id()
+            && spec.depends_on.contains(&current)
+        {
+            self.metrics.add(Metric::Rejected, 1);
+            return Err(SubmitError::CyclicDependency(current));
+        }
         let id = TaskId(self.next_task_id.fetch_add(1, Ordering::Relaxed));
 
         if self.config.mode.is_sequential() {
             self.metrics.add(Metric::Submitted, 1);
-            self.run_call(call, signal, 0, false, depth, None);
+            if depth > 1 {
+                self.metrics.add(Metric::NestedTasks, 1);
+            }
+            self.run_call(spec.group, id, call, signal, 0, false, depth, None, None);
             return Ok(id);
         }
 
         let job = Job {
+            task_id: id,
             spec,
             depth,
             enqueued: Instant::now(),
@@ -627,10 +1084,19 @@ impl Shared {
         };
         self.enqueue(job, policy)?;
         self.metrics.add(Metric::Submitted, 1);
+        if depth > 1 {
+            self.metrics.add(Metric::NestedTasks, 1);
+        }
         Ok(id)
     }
 
-    fn enter_job(&self, depth: usize, worker: Option<usize>) -> Current {
+    fn enter_job(
+        &self,
+        group: GroupId,
+        task_id: TaskId,
+        depth: usize,
+        worker: Option<usize>,
+    ) -> Current {
         CURRENT.with(|slot| {
             let mut current = slot.borrow_mut();
             let previous = current.clone();
@@ -643,6 +1109,9 @@ impl Shared {
             current.weak = Some(weak);
             current.worker = worker;
             current.depth = depth;
+            current.task_id = Some(task_id);
+            current.held_groups.push(group);
+            current.task_stack.push(task_id);
             previous
         })
     }
@@ -660,6 +1129,69 @@ impl Shared {
                 0
             }
         })
+    }
+
+    fn current_task_id(&self) -> Option<TaskId> {
+        CURRENT.with(|slot| {
+            let current = slot.borrow();
+            if current.id == Some(self.id) {
+                current.task_id
+            } else {
+                None
+            }
+        })
+    }
+
+    fn is_waiting_on(&self, task_id: TaskId) -> bool {
+        CURRENT.with(|slot| {
+            let current = slot.borrow();
+            current.id == Some(self.id)
+                && (current.wait_stack.contains(&task_id) || current.task_stack.contains(&task_id))
+        })
+    }
+
+    /// Follows the shared wait graph from `target` back to `waiter`.
+    ///
+    /// Nested jobs can assist on a different worker, so a thread-local stack alone cannot detect
+    /// `A -> B -> A`. Every join records its edge here and removes it on every exit path.
+    fn wait_cycle(&self, waiter: Option<TaskId>, target: TaskId) -> bool {
+        let Some(waiter) = waiter else {
+            return false;
+        };
+        let state = self.lock();
+        let mut current = Some(target);
+        let mut seen = HashSet::new();
+        for _ in 0..=state.wait_edges.len() {
+            let Some(id) = current else {
+                return false;
+            };
+            if id == waiter {
+                return true;
+            }
+            if !seen.insert(id) {
+                return false;
+            }
+            current = state.wait_edges.get(&id).copied();
+        }
+        false
+    }
+
+    fn record_wait(&self, waiter: TaskId, target: TaskId) {
+        {
+            let mut state = self.lock();
+            state.wait_edges.insert(waiter, target);
+        }
+        self.wake.notify_all();
+    }
+
+    fn clear_wait(&self, waiter: TaskId, target: TaskId) {
+        {
+            let mut state = self.lock();
+            if state.wait_edges.get(&waiter) == Some(&target) {
+                state.wait_edges.remove(&waiter);
+            }
+        }
+        self.wake.notify_all();
     }
 
     fn is_current_worker(&self) -> bool {
@@ -685,6 +1217,11 @@ fn set_current_worker(shared: &Arc<Shared>, worker: usize) {
         current.weak = Some(Arc::downgrade(shared));
         current.worker = Some(worker);
         current.depth = 0;
+        current.task_id = None;
+        current.held_groups.clear();
+        current.suspended.clear();
+        current.wait_stack.clear();
+        current.task_stack.clear();
     });
 }
 
@@ -824,6 +1361,7 @@ impl RuntimeHandle {
     }
 
     fn scope_wait(&self, state: &ScopeState) {
+        let _wait = WaitGuard::new(&self.shared, None);
         let mut guard = state.lock();
         while *guard > 0 {
             if self.is_current_worker() {
@@ -846,26 +1384,42 @@ impl RuntimeHandle {
         let Some(worker) = current_worker_index(self.shared.id) else {
             return false;
         };
-        let Some((job, stolen)) = self.shared.next_job(worker, false) else {
-            return false;
-        };
-        self.shared.execute_job(worker, job, stolen);
-        true
+        self.shared.assist_one(worker)
     }
 
     fn is_current_worker(&self) -> bool {
         self.shared.is_current_worker()
     }
 
-    /// Current telemetry snapshot.
+    #[cfg(feature = "rayon-bridge")]
+    pub(crate) fn bridge_group_claimed(&self, group: GroupId) -> bool {
+        self.shared.bridge_group_claimed(group)
+    }
+
+    #[cfg(feature = "rayon-bridge")]
+    pub(crate) fn reserve_bridge_workers(&self, group: GroupId, workers: usize) -> bool {
+        self.shared.reserve_bridge_workers(group, workers)
+    }
+
+    #[cfg(feature = "rayon-bridge")]
+    pub(crate) fn release_bridge_workers(&self, group: GroupId, workers: usize) {
+        self.shared.release_bridge_workers(group, workers);
+    }
+
+    /// Current telemetry snapshot. Gauges are read under one state lock; cumulative counters are
+    /// relaxed atomics and can lag the gauges by a few operations under contention.
     pub fn stats(&self) -> RuntimeStats {
         let state = self.shared.lock();
         let snapshot = RuntimeStats {
             workers_total: self.shared.worker_count,
-            workers_active: state.running,
+            workers_active: state.busy_workers,
             workers_parked: state.parked,
             active_worker_budget: state.active_worker_budget,
+            tasks_in_flight: state.running,
             queue_depth: state.queued,
+            queued_bytes: state.queued_bytes,
+            queue_byte_budget: self.shared.config.queue_byte_budget,
+            shutdown: state.shutdown,
             ..RuntimeStats::default()
         };
         drop(state);
@@ -883,7 +1437,10 @@ impl RuntimeHandle {
     }
 
     /// Changes how many existing workers may execute jobs. No threads are spawned or killed.
-    /// `0` pauses execution; jobs already running finish normally.
+    ///
+    /// `0` pauses new execution; jobs already running finish normally, and a worker that is
+    /// already assisting a nested job may keep draining accepted work. Queued jobs wait until the
+    /// budget is raised again or [`RuntimeHandle::shutdown`] lifts the pause to drain them.
     pub fn set_active_workers(&self, active: usize) -> Result<(), SubmitError> {
         if self.is_sequential() {
             return Err(SubmitError::SequentialMode);
@@ -933,10 +1490,14 @@ impl RuntimeHandle {
     }
 
     /// Stops submissions, drains accepted jobs and wakes every worker. Idempotent.
+    ///
+    /// A zero active-worker budget is lifted here: pausing execution must not turn shutdown into
+    /// an infinite wait for jobs that were already accepted.
     pub fn shutdown(&self) -> Result<(), SubmitError> {
         {
             let mut state = self.shared.lock();
             state.shutdown = true;
+            state.active_worker_budget = self.shared.worker_count;
         }
         self.shared.wake.notify_all();
         if self.is_current_worker() {
@@ -1139,9 +1700,19 @@ impl<'scope> Scope<'scope> {
                 ..JobOutcome::default()
             }
         });
-        // SAFETY: `ScopeFinish` decrements the counter on every completion path, and
-        // `RuntimeHandle::scope` waits for zero before returning. The handle is !Send/!Sync,
-        // so no job can be submitted after the wait. The Arc keeps this state alive.
+        // SAFETY: this transmute only erases `'scope` into `'static`, so it is valid when the
+        // closure cannot execute after `scope` returns. The invariant holds on every path:
+        // 1. `ScopeFinish` is moved into the closure and decrements the counter when the closure
+        //    returns or unwinds; the pool catches user panics before that drop runs.
+        // 2. If submission fails (shutdown, nesting limit, full queue, exhausted group budget or
+        //    cyclic nested budget), `submit_call` drops `call`, which drops `ScopeFinish` once.
+        // 3. If `RunInline` executes the job, it still runs through `run_call` before `scope`
+        //    can return.
+        // 4. `RuntimeHandle::scope` waits for the counter to reach zero and `Scope` is
+        //    !Send + !Sync via `PhantomData<*const ()>`, so no further job can be submitted
+        //    after the wait and no other thread can hold the handle.
+        // 5. `ScopeState` is held by `Arc`, so all workers keep a live state even if the caller
+        //    panics before the wait; the caller's panic is resumed only after draining.
         let call: JobCall = unsafe { std::mem::transmute(erased) };
         let signal = Signal::new();
         let policy = self.runtime.shared.config.submit_policy;

@@ -16,6 +16,41 @@
 //! assert_eq!(first.wait()? + second.wait()?, 42);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+//!
+//! # Progress contract
+//!
+//! The caller owns the dependency graph. A job waiting on its own handle, or a nested wait cycle
+//! spanning different workers, gets [`TaskFailure::CyclicWait`]. A `depends_on` entry naming the
+//! submitting task is rejected with [`SubmitError::CyclicDependency`]; declared `reads`, `writes`
+//! and other dependencies are **not** ordered by the pool. The owner must form a DAG and apply
+//! results in graph order. Completion order is never a commit order.
+//!
+//! # Lifetime and thread-safety limits
+//!
+//! [`Scope`] is neither `Send` nor `Sync`, and a closure borrowing a local value cannot escape
+//! the scope. Both of these are compile errors:
+//!
+//! ```compile_fail
+//! use sl_worker_pool::Scope;
+//! fn assert_send<T: Send>() {}
+//! fn assert_sync<T: Sync>() {}
+//! assert_send::<Scope<'static>>();
+//! assert_sync::<Scope<'static>>();
+//! ```
+//!
+//! ```compile_fail
+//! use sl_worker_pool::{Runtime, RuntimeConfig};
+//! let runtime = Runtime::new(RuntimeConfig::default().with_workers(1)).unwrap();
+//! let mut escaped: Option<Box<dyn FnOnce()>> = None;
+//! runtime
+//!     .scope(|scope| {
+//!         let value = String::from("local");
+//!         let _ = scope.spawn(|| println!("{value}"));
+//!         escaped = Some(Box::new(|| println!("{value}")));
+//!     })
+//!     .unwrap();
+//! drop(escaped);
+//! ```
 
 mod config;
 mod metadata;

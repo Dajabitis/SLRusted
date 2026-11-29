@@ -89,9 +89,13 @@ client acceptance and investigation of performance regressions are still outstan
 and [replication report](docs/round-1-5/03-replication.md).
 
 Round 2 adds an opt-in `sl-worker-pool` crate: a fixed set of long-lived workers with work
-stealing, bounded queues, group budgets, scoped jobs, a sequential fallback and telemetry. It is
-not wired into the server, game state or physics yet. See the
-[Round 2 worker pool report](docs/round-2/03-worker-pool.md).
+stealing, task-count and byte-budget queues, group budgets, scoped jobs, a sequential fallback,
+explicit wait-cycle diagnostics, telemetry and a dependency-free benchmark harness. The audit
+result is `READY_FOR_INTEGRATION` as an opt-in backend: the crate is still not wired into the
+server, game state, physics or Rapier, and its benchmark is a local wall-clock smoke test rather
+than a performance claim. See the
+[Round 2 worker pool report](docs/round-2/03-worker-pool.md) and the
+[worker pool audit](docs/round-2/03-worker-pool-audit.md).
 
 The Round 1.5 integration remains under validation. The managed host and SDK require ABI version 2;
 rebuild both together. Service requests carry distinct IDs, retries retain their original response,

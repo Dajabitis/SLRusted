@@ -37,7 +37,8 @@ pub enum SubmitPolicy {
     /// Refuse the job and return [`SubmitError::QueueFull`](crate::SubmitError::QueueFull).
     #[default]
     Reject,
-    /// Wait on the runtime condvar until capacity appears or shutdown starts.
+    /// A worker assists queued work while waiting; an external submitter parks on the condvar.
+    /// A structurally stuck queue is rejected instead of waiting forever.
     Block,
     /// Run the job on the submitting thread. Callers must opt into this explicitly.
     RunInline,
@@ -52,6 +53,8 @@ pub struct RuntimeConfig {
     /// CPUs kept free for existing server threads and the CLR when auto-detecting.
     pub(crate) reserve_threads: usize,
     pub(crate) queue_capacity: usize,
+    /// `0` disables the byte budget; callers with dynamic payloads must set it explicitly.
+    pub(crate) queue_byte_budget: usize,
     pub(crate) max_nesting: usize,
     pub(crate) submit_policy: SubmitPolicy,
     pub(crate) park_timeout: Duration,
@@ -65,6 +68,7 @@ impl Default for RuntimeConfig {
             workers: 0,
             reserve_threads: 2,
             queue_capacity: DEFAULT_QUEUE_CAPACITY,
+            queue_byte_budget: 0,
             max_nesting: DEFAULT_MAX_NESTING,
             submit_policy: SubmitPolicy::Reject,
             park_timeout: Duration::from_millis(25),
@@ -99,6 +103,16 @@ impl RuntimeConfig {
     /// Maximum number of jobs waiting in all queues combined.
     pub fn with_queue_capacity(mut self, capacity: usize) -> Self {
         self.queue_capacity = capacity;
+        self
+    }
+
+    /// Maximum estimated bytes held in all queues. `0` leaves only the task-count limit active.
+    ///
+    /// The pool does not measure payload size. Subsystems with dynamic payloads must set
+    /// `TaskSpec::estimated_bytes`; a zero estimate means the caller accepts the task-count-only
+    /// contract.
+    pub fn with_queue_byte_budget(mut self, bytes: usize) -> Self {
+        self.queue_byte_budget = bytes;
         self
     }
 
@@ -169,7 +183,7 @@ pub enum ConfigError {
     ZeroParkTimeout,
 }
 
-/// Conservative number of workers from theCPU capacity visible to this process.
+/// Conservative number of workers from the CPU capacity visible to this process.
 ///
 /// The result is `min(available_parallelism, affinity CPUs, cgroup quota, cpuset CPUs)` minus
 /// `reserve_threads`, clamped to `[1, MAX_WORKERS]`. No affinity is applied to spawned workers.
@@ -203,6 +217,8 @@ pub fn affinity_cpu_count() -> Option<usize> {
         let mut set = CpuSet {
             bits: [0; CPU_SETSIZE / 64],
         };
+        // SAFETY: `set` is aligned, zero-initialized and exactly `CPU_SETSIZE` bits long; the FFI
+        // writes only within that buffer and reports failure with a nonzero return value.
         let result = unsafe { sched_getaffinity(0, size_of::<CpuSet>(), &mut set) };
         if result != 0 {
             return None;
@@ -224,6 +240,8 @@ pub fn affinity_cpu_count() -> Option<usize> {
 
         let mut process_mask = 0usize;
         let mut system_mask = 0usize;
+        // SAFETY: `GetCurrentProcess` returns a pseudo-handle that must not be closed, and both
+        // mask pointers reference aligned locals that live for the whole FFI call.
         let result = unsafe {
             GetProcessAffinityMask(GetCurrentProcess(), &mut process_mask, &mut system_mask)
         };
