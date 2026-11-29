@@ -9,7 +9,6 @@
 //! controller's step offset allows.
 
 use serde::Deserialize;
-use sl_mapgen::curve::AnimationCurve;
 use sl_mapgen::data::{AnimationCurveData, KeyframeData};
 
 use crate::geometry::Vec3;
@@ -325,10 +324,14 @@ impl Stamina {
     }
 
     /// `UpdateMovementState` with `IStaminaModifier.StaminaRegenMultiplier`.
+    ///
+    /// The calculation lives in `systems::stamina::advance`; this method only applies the result
+    /// and keeps the regeneration stopwatch. Splitting the two lets the calculation run away
+    /// from the owner without changing the sequential order or the float operations.
     #[allow(clippy::too_many_arguments)]
     pub fn update_with_regen(
         &mut self,
-        mut s: u8,
+        s: u8,
         dt: f32,
         active_time: f64,
         usage_multiplier: f32,
@@ -336,30 +339,31 @@ impl Stamina {
         sprinting_disabled: bool,
         now: f64,
     ) -> u8 {
-        if self.use_rate == 0.0 {
-            return s;
+        // The stopwatch restarts on a sprint with stamina left *before* this frame's drain,
+        // even when that drain empties the stat on this very tick.
+        let sprint_drained = s == state::SPRINTING
+            && self.use_rate != 0.0
+            && self.value > 0.0
+            && !sprinting_disabled;
+        let planned = crate::systems::stamina::advance(crate::systems::stamina::StaminaInput {
+            value: self.value,
+            curve: &self.curve,
+            state: s,
+            dt,
+            active_time,
+            usage_multiplier,
+            regen_multiplier,
+            sprinting_disabled,
+            use_rate: self.use_rate,
+            spawn_immunity: self.spawn_immunity,
+            regen_since: self.regen_since,
+            now,
+        });
+        self.value = planned.value;
+        if sprint_drained {
+            self.regen_since = now;
         }
-        if s == state::SPRINTING {
-            if self.value > 0.0 && !sprinting_disabled {
-                // ServerUseRate: nothing while the spawn immunity lasts.
-                let rate = if active_time <= self.spawn_immunity {
-                    0.0
-                } else {
-                    self.use_rate * usage_multiplier
-                };
-                self.value = (self.value - dt * rate).clamp(0.0, 1.0);
-                self.regen_since = now;
-                return state::SPRINTING;
-            }
-            s = state::WALKING;
-        }
-        if self.value < 1.0 {
-            let regen = AnimationCurve::new(&self.curve)
-                .map_or(0.0, |c| c.evaluate((now - self.regen_since) as f32))
-                * regen_multiplier;
-            self.value = (self.value + regen * dt).clamp(0.0, 1.0);
-        }
-        s
+        planned.state
     }
 }
 
@@ -811,6 +815,24 @@ mod tests {
         assert!((s.value - 0.78).abs() < 1e-5);
         s.update(state::WALKING, 0.5, 20.0, 1.0, false, 20.0);
         assert!((s.value - (0.78 + 0.126)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_sprint_that_empties_stamina_still_restarts_the_regen_stopwatch() {
+        let settings = StaminaSettings {
+            use_rate: 1.0,
+            spawn_immunity: 0.0,
+            regen_cooldown: 1.0,
+            regen_speed: 1.0,
+        };
+        let mut s = Stamina::new(true, &settings, 0.0);
+        assert_eq!(s.update(state::SPRINTING, 1.0, 2.0, 1.0, false, 100.0), 3);
+        assert_eq!(s.value, 0.0);
+        assert_eq!(s.regen_since, 100.0);
+        // One second after that tick is still inside the one-second cooldown; a stale
+        // stopwatch would already have regenerated the full curve.
+        s.update(state::WALKING, 1.0, 200.0, 1.0, false, 101.0);
+        assert_eq!(s.value, 0.0);
     }
 
     #[test]

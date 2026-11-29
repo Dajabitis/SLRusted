@@ -19,6 +19,7 @@ use crate::motor::{
 use crate::players::Players;
 use crate::roles::is_human;
 use crate::stats::{StatValues, SyncMode};
+use crate::systems::cooldown::Cooldown;
 use crate::waypoints::RelativePosition;
 
 pub(super) const FALL_DAMAGE_MESSAGE: &str =
@@ -88,8 +89,8 @@ pub(crate) struct Motor {
     vertical: Vertical,
     /// `_fallDamageImmunity` was started at this time.
     immunity_since: f64,
-    /// `_lastOverrideTime`.
-    last_override: f64,
+    /// `_lastOverrideTime`, expressed as the shared planning `Cooldown`.
+    override_cooldown: Cooldown,
     /// SCP-173: when it was last not observed (`Scp173MovementModule._lookStopwatch`).
     free_at: f64,
     /// `FpcMotor._lastOverrideGracePeriod` for the movement lock (resurrection).
@@ -110,7 +111,7 @@ impl Motor {
             crouch: Crouch::default(),
             vertical: Vertical::default(),
             immunity_since: now,
-            last_override: f64::NEG_INFINITY,
+            override_cooldown: Cooldown::new(OVERRIDE_COOLDOWN),
             free_at: now,
             lock_grace_at: f64::NEG_INFINITY,
         }
@@ -763,8 +764,8 @@ impl Session {
                                 received.waypoint
                             );
                         }
-                        if now - motor.last_override >= OVERRIDE_COOLDOWN {
-                            motor.last_override = now;
+                        if motor.override_cooldown.is_ready(now) {
+                            motor.override_cooldown.trigger(now);
                             rejected = true;
                         }
                     }
