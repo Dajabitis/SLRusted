@@ -38,11 +38,20 @@ impl UdpHost {
         self.socket.local_addr()
     }
 
-    /// Receives everything pending, updates timers and flushes outgoing datagrams.
+    /// Receives pending datagrams (bounded per call by `limits.max_receive_per_poll`), updates
+    /// timers and flushes outgoing datagrams.
     pub fn poll(&mut self) -> io::Result<()> {
+        let max = self.host.config().limits.max_receive_per_poll;
+        let mut count = 0;
         loop {
+            if max != 0 && count >= max {
+                break;
+            }
             match self.socket.recv_from(&mut self.buffer) {
-                Ok((n, from)) => self.host.receive(from, &self.buffer[..n], Instant::now()),
+                Ok((n, from)) => {
+                    count += 1;
+                    self.host.receive(from, &self.buffer[..n], Instant::now())
+                }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 // ICMP port unreachable surfaces as a reset on Windows; the peer will time out.
                 Err(e) if e.kind() == io::ErrorKind::ConnectionReset => continue,
