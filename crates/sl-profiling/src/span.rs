@@ -78,6 +78,7 @@ thread_local! {
 #[cfg(feature = "profiling")]
 pub struct SpanGuard {
     collector: std::sync::Arc<collector::ThreadCollector>,
+    _thread_bound: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
 #[cfg(not(feature = "profiling"))]
@@ -98,6 +99,7 @@ pub fn begin(scope: Scope) -> SpanGuard {
     STACK.with(|stack| stack.borrow_mut().push(frame));
     SpanGuard {
         collector: collector::local_collector(),
+        _thread_bound: std::marker::PhantomData,
     }
 }
 

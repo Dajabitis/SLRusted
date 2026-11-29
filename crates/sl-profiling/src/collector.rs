@@ -1,7 +1,7 @@
 //! Per-thread record buffers. Hot paths never take a global lock.
 
 #[cfg(feature = "profiling")]
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 
 /// One completed span. CPU fields are `None` if the platform has no CPU clock.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,7 +24,7 @@ pub(crate) struct ThreadCollector {
 }
 
 #[cfg(feature = "profiling")]
-static REGISTRY: Mutex<Vec<Weak<ThreadCollector>>> = Mutex::new(Vec::new());
+static REGISTRY: Mutex<Vec<Arc<ThreadCollector>>> = Mutex::new(Vec::new());
 
 #[cfg(feature = "profiling")]
 thread_local! {
@@ -34,7 +34,7 @@ thread_local! {
             records: Mutex::new(Vec::new()),
         });
         if let Ok(mut registry) = REGISTRY.lock() {
-            registry.push(Arc::downgrade(&collector));
+            registry.push(Arc::clone(&collector));
         }
         collector
     };
@@ -59,14 +59,55 @@ pub fn collect_records() -> Vec<SpanRecord> {
         let mut registry = REGISTRY
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        registry.retain(|collector| collector.strong_count() > 0);
-        for collector in registry.iter().filter_map(Weak::upgrade) {
+        for collector in registry.iter() {
             let mut records = collector
                 .records
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             result.append(&mut records);
         }
+        registry.retain(|collector| Arc::strong_count(collector) > 1);
         result
+    }
+}
+
+#[cfg(all(test, feature = "profiling"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn completed_thread_records_remain_available_after_join() {
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (finish_tx, finish_rx) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let collector = local_collector();
+            collector.records.lock().unwrap().push(SpanRecord {
+                name: "completed-thread".into(),
+                category: "test".into(),
+                thread: collector.thread.clone(),
+                wall_ns: 1,
+                inclusive_cpu_ns: None,
+                exclusive_cpu_ns: None,
+                wait_ns: None,
+                deadline_ns: None,
+                deadline_missed: false,
+            });
+            ready_tx.send(Arc::downgrade(&collector)).unwrap();
+            finish_rx.recv().unwrap();
+        });
+        let collector = ready_rx.recv().unwrap();
+        // Keep another test from draining the global registry during this assertion.
+        let _registry = REGISTRY.lock().unwrap();
+        finish_tx.send(()).unwrap();
+        thread.join().unwrap();
+        let collector = collector.upgrade().expect("records survive thread exit");
+        assert!(
+            collector
+                .records
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|r| r.name == "completed-thread")
+        );
     }
 }

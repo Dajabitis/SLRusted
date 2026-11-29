@@ -8,6 +8,11 @@
 
 use std::time::Instant;
 
+#[cfg(target_os = "windows")]
+fn filetime_ns(high: u32, low: u32) -> u64 {
+    ((u64::from(high) << 32) | u64::from(low)).saturating_mul(100)
+}
+
 /// Wall-clock timestamp. `Instant` is monotonic and unaffected by system clock changes.
 #[inline]
 pub fn wall_now() -> Instant {
@@ -65,7 +70,7 @@ pub fn thread_cpu_ns() -> Option<u64> {
 
     impl FileTime {
         fn ns(&self) -> u64 {
-            (u64::from(self.high) << 32) | u64::from(self.low)
+            filetime_ns(self.high, self.low)
         }
     }
 
@@ -116,7 +121,7 @@ pub fn process_cpu_ns_by_pid(pid: u32) -> Option<u64> {
 
     impl FileTime {
         fn ns(&self) -> u64 {
-            (u64::from(self.high) << 32) | u64::from(self.low)
+            filetime_ns(self.high, self.low)
         }
     }
 
@@ -236,6 +241,14 @@ pub fn process_cpu_ns_by_pid(_pid: u32) -> Option<u64> {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn filetime_ticks_are_converted_to_nanoseconds() {
+        assert_eq!(filetime_ns(0, 123), 12_300);
+        assert_eq!(filetime_ns(1, 0), (1_u64 << 32) * 100);
+        assert_eq!(filetime_ns(u32::MAX, u32::MAX), u64::MAX);
+    }
 
     #[test]
     fn wall_clock_is_monotonic() {
