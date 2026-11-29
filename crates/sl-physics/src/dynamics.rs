@@ -1,6 +1,7 @@
 //! Rapier contacts for pickups and projectiles. The Unity-style queries use the query world in
 //! the parent module. Rapier's broad phase serves queries that specifically need rigid bodies.
 
+pub mod adaptive;
 mod contacts;
 mod geometry;
 mod parallel;
@@ -11,7 +12,8 @@ use std::{fmt, sync::OnceLock, time::Duration};
 use rapier3d::prelude as r;
 use serde::Deserialize;
 
-pub use parallel::{PhysicsMode, PhysicsModeError};
+use adaptive::{PhysicsBackend, PhysicsLoad, PhysicsPolicy, PhysicsPolicyConfig, PhysicsRate};
+pub use parallel::{PhysicsExecutor, PhysicsMode, PhysicsModeError};
 
 use crate::data::{DataError, DynamicsData, TerrainData};
 use crate::math::Vec3;
@@ -163,6 +165,8 @@ fn trace_elevator() -> bool {
 pub struct Dynamics {
     world: r::PhysicsWorld,
     pool: parallel::PhysicsPool,
+    adaptive_solver: Option<AdaptiveSolver>,
+    step_counts: StepCounts,
     prototypes: HashMap<PrototypeKey, Prototype>,
     items: HashMap<u32, r::RigidBodyHandle>,
     groups: HashMap<u32, Vec<r::ColliderHandle>>,
@@ -186,6 +190,22 @@ pub struct Dynamics {
     previously_active: Vec<r::RigidBodyHandle>,
     transported: HashSet<r::RigidBodyHandle>,
     pub(crate) skipped_shapes: usize,
+}
+
+#[derive(Clone)]
+struct AdaptiveSolver {
+    policy: PhysicsPolicy,
+    stable: parallel::PhysicsPool,
+    parallel: parallel::PhysicsPool,
+    kinematics: HashMap<r::RigidBodyHandle, r::Pose>,
+    live_kinematics: HashMap<r::RigidBodyHandle, r::Pose>,
+    step_cost: Duration,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct StepCounts {
+    pub sequential: u64,
+    pub parallel: u64,
 }
 
 impl fmt::Debug for Dynamics {
@@ -219,6 +239,8 @@ impl Clone for Dynamics {
         Self {
             world,
             pool: self.pool.clone(),
+            adaptive_solver: self.adaptive_solver.clone(),
+            step_counts: self.step_counts,
             prototypes: self.prototypes.clone(),
             items: self.items.clone(),
             groups: self.groups.clone(),
@@ -249,6 +271,7 @@ impl Dynamics {
         data: &DynamicsData,
         pickups: Vec<PickupGeometry>,
         terrains: Vec<(u32, &TerrainData)>,
+        executor: Option<&PhysicsExecutor>,
     ) -> Result<Self, DataError> {
         if !data.fixed_step.is_finite()
             || !(0.0..=1.0).contains(&data.fixed_step)
@@ -264,15 +287,35 @@ impl Dynamics {
             ..Default::default()
         };
         world.integration_parameters.dt = data.fixed_step as f32;
-        let pool = parallel::PhysicsPool::new(PhysicsMode::Sequential).map_err(|error| {
-            DataError::Invalid(format!(
-                "cannot create the sequential physics pool: {error}"
-            ))
-        })?;
+        let pool = match executor {
+            Some(executor) => executor.pool(),
+            None => parallel::PhysicsPool::new(PhysicsMode::Sequential).map_err(|error| {
+                DataError::Invalid(format!(
+                    "cannot create the sequential physics pool: {error}"
+                ))
+            })?,
+        };
         pool.attach(&mut world);
+        let adaptive_solver = executor
+            .and_then(PhysicsExecutor::parallel_pool)
+            .map(|parallel| AdaptiveSolver {
+                policy: PhysicsPolicy::new(PhysicsPolicyConfig {
+                    enabled: true,
+                    auto_backend: true,
+                    rate: PhysicsRate::Stable,
+                    ..PhysicsPolicyConfig::default()
+                }),
+                stable: pool.clone(),
+                parallel,
+                kinematics: HashMap::new(),
+                live_kinematics: HashMap::new(),
+                step_cost: Duration::ZERO,
+            });
         let mut sim = Self {
             world,
             pool,
+            adaptive_solver,
+            step_counts: StepCounts::default(),
             prototypes: HashMap::new(),
             items: HashMap::new(),
             groups: HashMap::new(),
@@ -1117,6 +1160,15 @@ impl Dynamics {
                 .active_bodies()
                 .filter_map(|(handle, b)| b.is_dynamic().then_some(handle)),
         );
+        self.select_adaptive_solver(frame_dt);
+        match self.pool.mode() {
+            PhysicsMode::Sequential => self.step_counts.sequential += u64::from(steps),
+            PhysicsMode::Parallel { .. } => self.step_counts.parallel += u64::from(steps),
+        }
+        let started = self
+            .adaptive_solver
+            .as_ref()
+            .map(|_| std::time::Instant::now());
         let trace = traced_item();
         for step in 1..=steps {
             let cabin_trace = trace
@@ -1158,6 +1210,9 @@ impl Dynamics {
             if let Some((id, chamber, sleeping)) = cabin_trace {
                 self.trace_elevator_step(id, chamber, sleeping);
             }
+        }
+        if let (Some(adaptive), Some(start)) = (&mut self.adaptive_solver, started) {
+            adaptive.step_cost = start.elapsed() / steps;
         }
         self.dirty = false;
         for chamber in self.chambers.values_mut() {
@@ -1231,12 +1286,66 @@ impl Dynamics {
         let pool = parallel::PhysicsPool::new(mode)?;
         pool.attach(&mut self.world);
         self.pool = pool;
+        self.adaptive_solver = None;
         Ok(())
+    }
+
+    fn select_adaptive_solver(&mut self, frame_dt: f64) {
+        let Some(adaptive) = &mut self.adaptive_solver else {
+            return;
+        };
+        let interval = Duration::from_secs_f64(frame_dt);
+        let workers = adaptive.parallel.mode().workers() as u32;
+        let mut load = PhysicsLoad {
+            awake: self.previously_active.len(),
+            moving_chambers: self
+                .chambers
+                .values()
+                .filter(|chamber| {
+                    chamber.previous != chamber.target
+                        || *self.world.bodies[chamber.body].position() != chamber.target
+                })
+                .count(),
+            step_cost: adaptive.step_cost,
+            cpu_budget: interval.saturating_mul(workers),
+            ..PhysicsLoad::default()
+        };
+        adaptive.live_kinematics.clear();
+        for &handle in self.items.values() {
+            let Some(body) = self.world.bodies.get(handle) else {
+                continue;
+            };
+            // Include sleeping CCD bodies because another contact may wake them this step.
+            load.ccd += usize::from(body.is_dynamic() && body.is_ccd_enabled());
+            if body.is_kinematic() {
+                let pose = *body.position();
+                load.moving_kinematic += usize::from(
+                    adaptive.kinematics.get(&handle) != Some(&pose)
+                        || body.next_position() != &pose,
+                );
+                adaptive.live_kinematics.insert(handle, pose);
+            }
+        }
+        std::mem::swap(&mut adaptive.kinematics, &mut adaptive.live_kinematics);
+        let decision = adaptive.policy.update(load, interval);
+        let next = match decision.backend {
+            PhysicsBackend::Sequential => &adaptive.stable,
+            PhysicsBackend::Parallel => &adaptive.parallel,
+        };
+        if self.pool.mode() != next.mode() {
+            next.attach(&mut self.world);
+            self.pool = next.clone();
+        }
     }
 
     /// Execution backend used by the current pipeline.
     pub fn physics_mode(&self) -> PhysicsMode {
         self.pool.mode()
+    }
+
+    /// Fixed integration steps actually executed since the scene was built.
+    pub fn step_counts(&self) -> StepCounts {
+        self.step_counts
     }
 
     pub fn enable_profiling(&mut self) {
@@ -1280,6 +1389,10 @@ mod tests {
     }
 
     fn world() -> PhysicsWorld {
+        world_with_executor(None)
+    }
+
+    fn world_with_executor(executor: Option<&PhysicsExecutor>) -> PhysicsWorld {
         let layers = Layers {
             names: vec!["Default".into(), "Item".into()],
             collision_matrix: vec![MASK, 1 << DEFAULT],
@@ -1327,20 +1440,69 @@ mod tests {
             variants: HashMap::new(),
             contact_settings: None,
         };
-        attach(&mut map, data, spec, ball);
+        attach_with_executor(&mut map, data, spec, ball, executor);
         map
     }
 
     fn attach(map: &mut PhysicsWorld, data: DynamicsData, spec: RigidBodyData, ball: Placement) {
+        attach_with_executor(map, data, spec, ball, None);
+    }
+
+    fn attach_with_executor(
+        map: &mut PhysicsWorld,
+        data: DynamicsData,
+        spec: RigidBodyData,
+        ball: Placement,
+        executor: Option<&PhysicsExecutor>,
+    ) {
         map.dynamics = Some(Box::new(
             Dynamics::from_map(
                 map,
                 &data,
                 vec![((ASSET, None), spec, vec![ball.into()])],
                 Vec::new(),
+                executor,
             )
             .unwrap(),
         ));
+    }
+
+    #[cfg(feature = "rapier-parallel")]
+    #[test]
+    fn adaptive_executor_runs_fixed_steps_with_parity_and_falls_back_for_ccd() {
+        let executor = PhysicsExecutor::new(PhysicsMode::with_workers(2).unwrap()).unwrap();
+        let mut control = world();
+        let mut adaptive = world_with_executor(Some(&executor));
+        for map in [&mut control, &mut adaptive] {
+            let sim = map.dynamics_mut().unwrap();
+            for i in 0..72 {
+                let position = [(i % 9) as f32 - 4.0, 12.0, (i / 9) as f32 - 4.0];
+                assert!(sim.spawn(1000 + i, ASSET, Motion::at(position, ROTATION), None, false));
+            }
+        }
+        for _ in 0..24 {
+            advance(&mut control, 1);
+            advance(&mut adaptive, 1);
+            for id in 1000..1072 {
+                assert_eq!(
+                    control.dynamics().unwrap().motion(id),
+                    adaptive.dynamics().unwrap().motion(id)
+                );
+            }
+        }
+        let before = adaptive.dynamics().unwrap().step_counts();
+        assert!(before.parallel > 0);
+        assert_eq!(before.sequential + before.parallel, 24);
+        for map in [&mut control, &mut adaptive] {
+            let sim = map.dynamics_mut().unwrap();
+            assert!(sim.spawn(ID, ASSET, Motion::at([0.0, 2.0, 0.0], ROTATION), None, true));
+            advance(map, 1);
+        }
+        let sim = adaptive.dynamics().unwrap();
+        assert_eq!(sim.physics_mode(), PhysicsMode::Sequential);
+        assert_eq!(sim.step_counts().sequential, before.sequential + 1);
+        assert_eq!(sim.step_counts().parallel, before.parallel);
+        assert_eq!(sim.motion(ID), control.dynamics().unwrap().motion(ID));
     }
 
     fn advance(map: &mut PhysicsWorld, ticks: usize) -> bool {
@@ -1623,6 +1785,7 @@ mod tests {
             &data,
             vec![((ASSET, None), spec, vec![slider])],
             vec![],
+            None,
         )
         .unwrap();
         for (i, start) in starts.iter().enumerate() {

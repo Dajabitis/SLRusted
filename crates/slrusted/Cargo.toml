@@ -35,6 +35,7 @@ slforge-modules = { path = "../slforge-modules" }
 
 [features]
 default = []
+rapier-parallel = ["sl-physics/rapier-parallel"]
 # Enables exact opt-in spans and report export. Normal server builds stay unaffected.
 profiling = [
     "dep:sl-profiling",

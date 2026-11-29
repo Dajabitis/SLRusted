@@ -1114,6 +1114,18 @@ owner-thread execution. Set `packing_min_bytes` and `packing_max_bytes` to opt i
 worker packing over a measured byte range. The default upper bound of zero keeps it
 sequential.
 
+The worker runtime can batch independent ceiling casts for crouching players and
+visibility casts for bodies inside an HE blast. It checks the physics revision and
+the relevant player inputs before applying results. The owner retains the existing
+movement, impulse, damage, plugin and message order.
+
+Build `slrusted` with `--features rapier-parallel` and set `[runtime] rapier_workers = 2`
+to try adaptive Rapier execution. A load window and cooldown govern backend changes.
+Moving chambers, moving kinematics and CCD force the stable one-worker solver. Both
+backends run the same fixed integration step. The server creates the bounded executors
+once and reserves their CPU slots before allocating gameplay workers. The default
+`rapier_workers = 0` keeps Rapier sequential.
+
 For offline packing calibration, build `runtime_packing` in release and run
 `python -I tools/calibrate-runtime.py PATH_TO_RUNTIME_PACKING --physical-cores 6
 --output runtime-calibration.toml` on a quiet machine. The new file contains a

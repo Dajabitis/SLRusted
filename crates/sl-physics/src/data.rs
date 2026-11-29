@@ -590,7 +590,15 @@ impl<'a> WorldBuilder<'a> {
     }
 
     /// Builds the query world and, when available, its extracted rigid-body world.
-    pub fn build_with_dynamics(mut self) -> Result<PhysicsWorld, DataError> {
+    pub fn build_with_dynamics(self) -> Result<PhysicsWorld, DataError> {
+        self.build_with_dynamics_executor(None)
+    }
+
+    /// Use the caller's persistent executor for every step of the new world.
+    pub fn build_with_dynamics_executor(
+        mut self,
+        executor: Option<&crate::dynamics::PhysicsExecutor>,
+    ) -> Result<PhysicsWorld, DataError> {
         let Some(data) = self.data.dynamics.as_ref() else {
             return Ok(self.build());
         };
@@ -630,7 +638,7 @@ impl<'a> WorldBuilder<'a> {
             .collect();
         let mut world = self.finish();
         world.dynamics = Some(Box::new(Dynamics::from_map(
-            &world, data, pickups, terrains,
+            &world, data, pickups, terrains, executor,
         )?));
         Ok(world)
     }

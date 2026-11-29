@@ -274,17 +274,6 @@ impl Session {
         }
     }
 
-    pub(super) fn update_grenades(
-        &mut self,
-        players: &Players,
-        world: &mut World,
-        server: &mut MirrorServer,
-        now: f64,
-        simulation_scale: f32,
-    ) {
-        self.update_grenades_prepared(players, world, server, now, simulation_scale, None);
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(super) fn update_grenades_prepared(
         &mut self,
@@ -819,7 +808,8 @@ fn explosion_blocked(
             .map(|(_, position, _, _)| physics.linecast(*position, center, mask))
             .collect()
     };
-    let Some(executor) = preparation.filter(|_| candidates.len() > 1) else {
+    let Some(executor) = preparation.filter(|p| p.parallel_physics_queries(candidates.len()))
+    else {
         return sequential();
     };
     let queries: Vec<_> = candidates
@@ -835,7 +825,11 @@ fn explosion_blocked(
         })
         .collect();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        executor.run(QueryView::new(physics), &queries)
+        executor.run_for(
+            super::PhysicsQueryPhase::ExplosionOcclusion,
+            QueryView::new(physics),
+            &queries,
+        )
     }))
     .ok()
     .and_then(Result::ok)

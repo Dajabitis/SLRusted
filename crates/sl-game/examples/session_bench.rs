@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rand::{SeedableRng, rngs::StdRng};
-use sl_game::collision::{Extras, build_collisions};
+use sl_game::collision::{Extras, build_collisions_with_executor};
 use sl_game::doors::{Doors, Interactor};
 use sl_game::elevators::{ElevatorData, Elevators};
 use sl_game::fpc::SyncData;
@@ -38,6 +38,7 @@ use sl_metrics::{Histogram, Metrics, Probe};
 use sl_net::world::World;
 use sl_net::{ConnectionId, MirrorServer, ServerConfig};
 use sl_physics::data::ColliderFile;
+use sl_physics::dynamics::PhysicsExecutor;
 use sl_proto::{Schema, Templates};
 
 const SEED: i32 = 12345;
@@ -48,6 +49,7 @@ pub(crate) struct Args {
     ticks: usize,
     pickups: usize,
     physics: bool,
+    crouch: bool,
     scenario: String,
     pub(crate) tickrate: u32,
 }
@@ -59,6 +61,7 @@ impl Args {
             ticks: 1200,
             pickups: 0,
             physics: false,
+            crouch: false,
             scenario: "session".into(),
             tickrate: 60,
         };
@@ -72,6 +75,7 @@ impl Args {
                 "--tickrate" => a.tickrate = value()?.parse().map_err(|e| format!("{e}"))?,
                 "--scenario" => a.scenario = value()?,
                 "--physics" => a.physics = true,
+                "--crouch" => a.crouch = true,
                 other => return Err(format!("unknown argument {other}")),
             }
         }
@@ -146,7 +150,11 @@ struct Round {
 }
 
 impl Round {
-    fn build(f: &Fixture, args: &Args) -> Result<Self, String> {
+    fn build(
+        f: &Fixture,
+        args: &Args,
+        physics_executor: Option<&PhysicsExecutor>,
+    ) -> Result<Self, String> {
         let mut rng = StdRng::seed_from_u64(7);
         let mut server = MirrorServer::new(ServerConfig {
             send_rate: args.tickrate,
@@ -241,7 +249,7 @@ impl Round {
 
         if args.physics {
             let data = ColliderFile::load(&f.collider_path).map_err(|e| e.to_string())?;
-            let (physics, missing) = build_collisions(
+            let (physics, missing) = build_collisions_with_executor(
                 &data,
                 &f.facility,
                 &owners,
@@ -250,6 +258,7 @@ impl Round {
                     door_panels: Some(&doors.panel_motions()),
                     ..Extras::default()
                 },
+                physics_executor,
             )
             .map_err(|e| e.to_string())?;
             assert!(missing.is_empty(), "missing colliders: {missing:?}");
@@ -381,7 +390,7 @@ impl Round {
     }
 
     /// Feeds each player a small walking FPC delta around its current relative position.
-    fn move_players(&mut self, tick: usize) {
+    fn move_players(&mut self, tick: usize, crouch: bool) {
         for (i, &(conn, _)) in self.ready.iter().enumerate() {
             let Some(state) = self.session.fpc_state(conn) else {
                 continue;
@@ -401,9 +410,13 @@ impl Round {
             position.x = position.x.saturating_add(dx);
             position.z = position.z.saturating_add(dz);
             let data = SyncData {
-                movement_state: 2, // walking
+                movement_state: if crouch && (tick / 15) % 2 == 0 {
+                    sl_game::motor::state::CROUCHING
+                } else {
+                    sl_game::motor::state::WALKING
+                },
                 position: Some(position),
-                rotation: Some(((tick as u16 * 97) % 65535, 32768)),
+                rotation: Some(((tick as u16).wrapping_mul(97) % 65535, 32768)),
                 custom: false,
             };
             let mut w = mirror_proto::NetworkWriter::new();
@@ -426,12 +439,13 @@ fn report(name: &str, h: &Histogram) {
 }
 
 fn main() -> Result<(), String> {
-    run(Args::parse()?, None)
+    run(Args::parse()?, None, None)
 }
 
 pub(crate) fn run(
     args: Args,
     mut preparation: Option<&mut dyn GameplayPreparation>,
+    physics_executor: Option<&PhysicsExecutor>,
 ) -> Result<(), String> {
     let f = Fixture::load()?;
     println!(
@@ -440,7 +454,7 @@ pub(crate) fn run(
     );
     println!("SIMULATED sessions (no Unity clients, no UDP transport, no authentication)");
     let build_start = Instant::now();
-    let mut round = Round::build(&f, &args)?;
+    let mut round = Round::build(&f, &args, physics_executor)?;
     println!(
         "round built in {:.1} ms: {} net objects, {} doors, {} players",
         build_start.elapsed().as_secs_f64() * 1e3,
@@ -460,7 +474,7 @@ pub(crate) fn run(
             for tick in 0..args.ticks {
                 let start = Instant::now();
                 t += dt;
-                round.move_players(tick);
+                round.move_players(tick, args.crouch);
                 round.step(t, dt, &metrics, &mut preparation);
                 frame.record(start.elapsed());
                 bytes_total += round.send_tick(t, &metrics);
@@ -558,7 +572,7 @@ pub(crate) fn run(
             }
             let start = Instant::now();
             round.world.clear_scene();
-            let rebuilt = Round::build(&f, &args)?;
+            let rebuilt = Round::build(&f, &args, physics_executor)?;
             let build = start.elapsed();
             println!(
                 "scene clear + rebuild: {:.1} ms ({} objects)",
@@ -592,6 +606,9 @@ pub(crate) fn run(
             physics.dynamics().map_or(0, |d| d.body_count()),
             physics.dynamics().map_or(0, |d| d.active_body_count())
         );
+        if let Some(dynamics) = physics.dynamics() {
+            println!("Rapier fixed steps: {:?}", dynamics.step_counts());
+        }
     }
     let _ = Duration::ZERO;
     Ok(())

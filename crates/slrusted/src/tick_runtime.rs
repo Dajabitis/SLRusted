@@ -1,7 +1,7 @@
 //! Owner-thread scheduling of scoped, disjoint preparations.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     time::{Duration, Instant},
 };
 
@@ -12,9 +12,10 @@ use sl_dependencies::{
 };
 use sl_game::fpc::{PositionPacket, SyncData};
 use sl_game::resources::ResourceGroup;
-use sl_game::session::{HitboxMotionJob, LineOfSightBatch};
+use sl_game::session::{HitboxMotionJob, LineOfSightBatch, PhysicsQueryPhase};
 use sl_multirate::{ClockDomain, Due, DueReason, Schedule, Timeline, Timestamp as TimelineTime};
 use sl_net::world::{EntityStateExecutor, PackedStateJob, SequentialEntityStateExecutor};
+use sl_physics::dynamics::{PhysicsExecutor, PhysicsMode};
 use sl_physics::query_batch::{
     Batch, IndexedQuery, IndexedResult, QueryBatch, QueryBatchError, QueryExecutor, QueryView,
     SequentialExecutor,
@@ -35,7 +36,39 @@ const APPLY_LOS: SystemId = SystemId::new(4);
 const PLUGIN_COMMAND: SystemId = SystemId::new(5);
 const EMIT_POSITIONS: SystemId = SystemId::new(7);
 const APPLY_HITBOXES: SystemId = SystemId::new(9);
+const APPLY_EXPLOSION: SystemId = SystemId::new(11);
+const APPLY_CLEARANCE: SystemId = SystemId::new(13);
 const QUEUE_BYTES: usize = 16 * 1024 * 1024;
+
+/// Selects the process-wide Rapier executor and its fixed reservation from the same
+/// physical-core estimate used for the Rust worker pool.
+pub(crate) fn start_rapier(
+    settings: RuntimeSettings,
+    capacity: sl_scheduler::CpuCapacity,
+) -> Result<(Option<PhysicsExecutor>, usize), Box<dyn std::error::Error>> {
+    if !PhysicsExecutor::parallel_compiled() {
+        if settings.rapier_workers > 0 {
+            return Err("runtime.rapier_workers requires the rapier-parallel feature".into());
+        }
+        return Ok((None, 0));
+    }
+    let cores = (capacity.core_micros as usize / 1_000_000).max(1);
+    let maximum = cores.saturating_sub(2).max(1);
+    let workers = settings.rapier_workers.max(1);
+    if workers > maximum {
+        return Err(format!(
+            "Rapier worker request {workers} exceeds the detected limit {maximum}"
+        )
+        .into());
+    }
+    let mode = if workers == 1 {
+        PhysicsMode::Sequential
+    } else {
+        PhysicsMode::with_workers(workers)?
+    };
+    let reserved = workers + usize::from(workers > 1);
+    Ok((Some(PhysicsExecutor::new(mode)?), reserved))
+}
 
 #[derive(Clone, Copy)]
 struct Preparation {
@@ -83,6 +116,20 @@ const HITBOXES: Preparation = Preparation {
     group: GroupId::PHYSICS,
 };
 
+const EXPLOSION: Preparation = Preparation {
+    system: SystemId::new(10),
+    clock: sl_multirate::SystemId::new(10),
+    kind: TaskKind::new(5),
+    ..LOS
+};
+
+const CLEARANCE: Preparation = Preparation {
+    system: SystemId::new(12),
+    clock: sl_multirate::SystemId::new(12),
+    kind: TaskKind::new(6),
+    ..LOS
+};
+
 pub(crate) struct TickRuntime {
     graph: DependencyGraph,
     timeline: Timeline,
@@ -100,6 +147,7 @@ pub(crate) struct TickRuntime {
     settings: RuntimeSettings,
     last_decision: Option<Decision>,
     parallel_batches: u64,
+    query_batches: [u64; 3],
     fallback_batches: u64,
     pack_wall: Duration,
     last_pack_bytes: usize,
@@ -109,6 +157,7 @@ impl TickRuntime {
     pub(crate) fn start(
         settings: RuntimeSettings,
         tickrate: u32,
+        rapier_reserved_cores: usize,
         plugin_accesses: impl FnOnce() -> Vec<ResourceAccess>,
     ) -> Result<Option<Self>, Box<dyn std::error::Error>> {
         let mode = match settings.mode {
@@ -124,17 +173,35 @@ impl TickRuntime {
             ..PolicyConfig::default()
         };
         let detected = sl_scheduler::CpuCapacity::detect_with_limitations();
-        let core_slots = (detected.capacity.core_micros as usize / 1_000_000).max(1);
+        let reserved_micros = (rapier_reserved_cores as u32).saturating_mul(1_000_000);
+        let owner_micros = detected
+            .capacity
+            .core_micros
+            .saturating_sub(reserved_micros);
+        let logical = detected
+            .capacity
+            .logical_cpus
+            .saturating_sub(rapier_reserved_cores);
+        if logical == 0 || (rapier_reserved_cores != 0 && owner_micros < 1_000_000) {
+            return Ok(None);
+        }
+        let capacity = sl_scheduler::CpuCapacity::new(logical, owner_micros);
+        let core_slots = (capacity.core_micros as usize / 1_000_000).max(1);
         let workers = if settings.workers == 0 {
             core_slots.saturating_sub(1).clamp(1, 4)
         } else {
-            settings.workers.min(detected.capacity.logical_cpus)
+            settings.workers.min(capacity.logical_cpus)
+        };
+        let workers = if rapier_reserved_cores == 0 {
+            workers
+        } else {
+            workers.min(core_slots)
         };
         policy.auto_bounds.max_workers = workers;
         policy.hybrid_bounds.max_workers = policy.hybrid_bounds.max_workers.min(workers);
         policy.fixed.worker_quota = workers;
         policy.fixed.fraction = Fraction::ONE;
-        let scheduler = AdaptiveScheduler::new(detected.capacity, policy, Timestamp::default())?;
+        let scheduler = AdaptiveScheduler::new(capacity, policy, Timestamp::default())?;
         for limitation in detected.limitations {
             crate::log(format!("worker runtime capacity: {limitation}"));
         }
@@ -191,11 +258,42 @@ impl TickRuntime {
                     vec![LOS.system],
                 ),
                 SystemDecl::new(
+                    EXPLOSION.system,
+                    "trace explosion occlusion",
+                    ExecutionContext::Worker,
+                    vec![ResourceAccess::read(PHYSICS)],
+                    vec![APPLY_LOS],
+                ),
+                SystemDecl::new(
+                    APPLY_EXPLOSION,
+                    "apply explosion impulses",
+                    ExecutionContext::Owner,
+                    vec![ResourceAccess::write(PHYSICS)],
+                    vec![EXPLOSION.system],
+                ),
+                SystemDecl::new(
+                    CLEARANCE.system,
+                    "cast motor clearance probes",
+                    ExecutionContext::Worker,
+                    vec![ResourceAccess::read(PHYSICS)],
+                    vec![APPLY_EXPLOSION],
+                ),
+                SystemDecl::new(
+                    APPLY_CLEARANCE,
+                    "validate clearance and apply movement",
+                    ExecutionContext::Owner,
+                    vec![
+                        ResourceAccess::read(PHYSICS),
+                        ResourceAccess::write(PLAYERS),
+                    ],
+                    vec![CLEARANCE.system],
+                ),
+                SystemDecl::new(
                     HITBOXES.system,
                     "classify captured locomotion poses",
                     ExecutionContext::Worker,
                     vec![ResourceAccess::read(PLAYERS)],
-                    vec![APPLY_LOS],
+                    vec![APPLY_CLEARANCE],
                 ),
                 SystemDecl::new(
                     APPLY_HITBOXES,
@@ -221,7 +319,7 @@ impl TickRuntime {
             ],
         )?;
         let mut timeline = Timeline::new(TimelineTime::ZERO);
-        for system in [PACK, LOS, HITBOXES, POSITION_PACK] {
+        for system in [PACK, LOS, EXPLOSION, CLEARANCE, HITBOXES, POSITION_PACK] {
             timeline.register(
                 system.clock,
                 Schedule::EventDriven {
@@ -246,6 +344,7 @@ impl TickRuntime {
             settings,
             last_decision: None,
             parallel_batches: 0,
+            query_batches: [0; 3],
             fallback_batches: 0,
             pack_wall: Duration::ZERO,
             last_pack_bytes: 0,
@@ -291,7 +390,16 @@ impl TickRuntime {
         OwnerScope::begin(APPLY_HITBOXES, &self.graph, token)
             .and_then(|mut scope| scope.write(PLAYERS))
             .ok()?;
-        Some(QueryWorker(RefCell::new(self)))
+        OwnerScope::begin(APPLY_EXPLOSION, &self.graph, token)
+            .and_then(|mut scope| scope.write(PHYSICS))
+            .ok()?;
+        OwnerScope::begin(APPLY_CLEARANCE, &self.graph, token)
+            .and_then(|mut scope| {
+                scope.read(PHYSICS)?;
+                scope.write(PLAYERS)
+            })
+            .ok()?;
+        Some(QueryWorker(RefCell::new(self), Cell::new(LOS)))
     }
 
     pub(crate) fn observe_frame(&mut self, elapsed: Duration) {
@@ -318,7 +426,7 @@ impl TickRuntime {
                 )
             });
         format!(
-            "worker runtime {mode}, {} total/{} active/{} parked, quota {}, queue {}/{}, {} jobs executed, {} rejected, {} parallel batches, {} fallback batches, {} us packing wall time, last packing payload {} bytes{decision}",
+            "worker runtime {mode}, {} total/{} active/{} parked, quota {}, queue {}/{}, {} jobs executed, {} rejected, {} parallel batches ({} charged-player visibility, {} explosion occlusion, {} motor clearance), {} fallback batches, {} us packing wall time, last packing payload {} bytes{decision}",
             workers.workers_total,
             workers.workers_active,
             workers.workers_parked,
@@ -328,6 +436,9 @@ impl TickRuntime {
             workers.tasks_executed,
             workers.tasks_rejected,
             self.parallel_batches,
+            self.query_batches[0],
+            self.query_batches[1],
+            self.query_batches[2],
             self.fallback_batches,
             self.pack_wall.as_micros(),
             self.last_pack_bytes,
@@ -466,6 +577,12 @@ impl TickRuntime {
         }
         if samples.iter().any(Option::is_some) {
             self.parallel_batches += 1;
+            match preparation.system {
+                system if system == LOS.system => self.query_batches[0] += 1,
+                system if system == EXPLOSION.system => self.query_batches[1] += 1,
+                system if system == CLEARANCE.system => self.query_batches[2] += 1,
+                _ => {}
+            }
         }
         for (index, (chunk, sample)) in items.chunks_mut(size).zip(samples).enumerate() {
             let (duration, wait) = if let Some((duration, wait)) = sample {
@@ -536,14 +653,33 @@ impl EntityStateExecutor for TickRuntime {
 
 /// The generic physics contract takes `&self`. The borrow of the owner-side scheduler lasts
 /// for one synchronous batch. Worker closures receive only the physics view and output slots.
-pub(crate) struct QueryWorker<'a>(RefCell<&'a mut TickRuntime>);
+pub(crate) struct QueryWorker<'a>(RefCell<&'a mut TickRuntime>, Cell<Preparation>);
 
 impl LineOfSightBatch for QueryWorker<'_> {
+    fn parallel_physics_queries(&self, candidates: usize) -> bool {
+        candidates >= sl_physics::query_batch::DEFAULT_PARALLEL_THRESHOLD
+            && self.0.borrow().pool.handle().stats().workers_total > 1
+    }
+
     fn run(
         &mut self,
         view: QueryView<'_>,
         queries: &[IndexedQuery],
     ) -> Result<Batch<Vec<IndexedResult>>, QueryBatchError> {
+        self.1.set(LOS);
+        QueryBatch::new(view, self).run_indexed(queries)
+    }
+
+    fn run_for(
+        &mut self,
+        phase: PhysicsQueryPhase,
+        view: QueryView<'_>,
+        queries: &[IndexedQuery],
+    ) -> Result<Batch<Vec<IndexedResult>>, QueryBatchError> {
+        self.1.set(match phase {
+            PhysicsQueryPhase::MotorClearance => CLEARANCE,
+            PhysicsQueryPhase::ExplosionOcclusion => EXPLOSION,
+        });
         QueryBatch::new(view, self).run_indexed(queries)
     }
 
@@ -593,7 +729,7 @@ impl QueryExecutor for QueryWorker<'_> {
         }
         let mut results: Vec<Option<T>> = std::iter::repeat_with(|| None).take(count).collect();
         let valid = self.0.borrow_mut().run_batch(
-            LOS,
+            self.1.get(),
             &mut results,
             std::mem::size_of_val,
             |chunk, offset| {
@@ -634,6 +770,7 @@ mod tests {
                 ..RuntimeSettings::default()
             },
             60,
+            0,
             Vec::new,
         )
         .unwrap()

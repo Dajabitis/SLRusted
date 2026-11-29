@@ -31,7 +31,7 @@ use sl_config::Config;
 use sl_console::{Console, ConsoleColor, Logger, OutputCode, ServerArgs};
 use sl_game::admin::{self, Ctx, Handlers, NextRoundAction, Requests, Sender, ServerRoles};
 use sl_game::auth::{AuthSettings, Authentication, ConnectionInfo, FIXED_DELTA_TIME};
-use sl_game::collision::build_collisions;
+use sl_game::collision::build_collisions_with_executor;
 use sl_game::damage::Ragdolls;
 use sl_game::distribution::{Distribution, door_names};
 use sl_game::doors::{Doors, Interactor};
@@ -54,6 +54,7 @@ use sl_net::server::RELIABLE;
 use sl_net::world::World;
 use sl_net::{ConnectionId, MirrorServer, ServerConfig, ServerEvent};
 use sl_physics::data::ColliderFile;
+use sl_physics::dynamics::PhysicsExecutor;
 use sl_proto::{Schema, Templates};
 
 mod slforge;
@@ -191,6 +192,7 @@ fn load_collisions(
     chambers: Vec<(u32, String)>,
     door_panels: sl_game::collision::DoorPanelMap,
     locker_panels: Vec<sl_game::lockers::LockerPanel>,
+    physics_executor: Option<PhysicsExecutor>,
 ) -> Option<mpsc::Receiver<CollisionWorld>> {
     if !path.exists() {
         log("no world/colliders.json: walls do not block sight (re-run tools/asset-extract)");
@@ -220,7 +222,9 @@ fn load_collisions(
             chopper: chopper.as_ref(),
         };
         let built = ColliderFile::load(&path).and_then(|data| {
-            let (mut physics, missing) = build_collisions(&data, &facility, &owners, extras)?;
+            let (mut physics, missing) = build_collisions_with_executor(
+                &data, &facility, &owners, extras, physics_executor.as_ref(),
+            )?;
             let walls =
                 sl_game::collision::detect_connector_walls(&data, &facility, &owners, &mut physics);
             Ok::<_, sl_physics::data::DataError>((physics, missing, walls, data))
@@ -1384,6 +1388,7 @@ fn build_round(
     server: &mut MirrorServer,
     seed: i32,
     now: f64,
+    physics_executor: Option<&PhysicsExecutor>,
 ) -> Result<RoundScene, Box<dyn Error>> {
     let scene_config = scene_config(config);
     let scene = spawn_scene_objects(schema, &templates.scene, &scene_config, world, server, now)?;
@@ -1916,6 +1921,7 @@ fn build_round(
         session.elevators().chamber_prefabs(),
         collision_panels,
         locker_panel_list,
+        physics_executor.cloned(),
     );
     Ok(RoundScene {
         players,
@@ -2165,9 +2171,18 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mapgen = MapGenData::load(config.world.data.join("world/mapgen.json"))?;
     let mut world = World::new();
     let runtime_owner = sl_dependencies::OwnerToken::new();
+    let (physics_executor, rapier_reserved_cores) =
+        tick_runtime::start_rapier(config.runtime, sl_scheduler::CpuCapacity::detect())?;
+    if let Some(executor) = &physics_executor {
+        log(format!(
+            "Rapier executor {:?}, {rapier_reserved_cores} reserved CPU slots",
+            executor.mode()
+        ));
+    }
     let mut tick_runtime = match tick_runtime::TickRuntime::start(
         config.runtime,
         config.network.tickrate,
+        rapier_reserved_cores,
         slforge::command_graph_accesses,
     ) {
         Ok(runtime) => runtime,
@@ -2199,6 +2214,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         &mut driver.mirror,
         seed,
         now,
+        physics_executor.as_ref(),
     )?;
     let monotonic_now = Instant::now();
     let mut idle = IdleMode::new(
@@ -3480,6 +3496,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     &mut driver.mirror,
                     seed,
                     now,
+                    physics_executor.as_ref(),
                 ) {
                     Ok(scene) => scene,
                     Err(e) => {

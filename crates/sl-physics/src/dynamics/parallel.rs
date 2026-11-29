@@ -92,6 +92,42 @@ pub(crate) struct PhysicsPool {
     pool: Option<std::sync::Arc<rapier3d::rayon::ThreadPool>>,
 }
 
+/// Persistent Rapier executor owned by the caller. Reusing it across scene builds
+/// keeps worker count independent of the lifetime of any one collision world.
+#[derive(Clone)]
+pub struct PhysicsExecutor {
+    stable: PhysicsPool,
+    parallel: Option<PhysicsPool>,
+}
+
+impl PhysicsExecutor {
+    /// Checks the feature in this crate, including Cargo feature unification.
+    pub const fn parallel_compiled() -> bool {
+        cfg!(feature = "rapier-parallel")
+    }
+
+    pub fn new(mode: PhysicsMode) -> Result<Self, PhysicsModeError> {
+        let stable = PhysicsPool::new(PhysicsMode::Sequential)?;
+        let parallel = match mode {
+            PhysicsMode::Sequential => None,
+            PhysicsMode::Parallel { .. } => Some(PhysicsPool::new(mode)?),
+        };
+        Ok(Self { stable, parallel })
+    }
+
+    pub fn mode(&self) -> PhysicsMode {
+        self.parallel.as_ref().unwrap_or(&self.stable).mode()
+    }
+
+    pub(crate) fn pool(&self) -> PhysicsPool {
+        self.stable.clone()
+    }
+
+    pub(crate) fn parallel_pool(&self) -> Option<PhysicsPool> {
+        self.parallel.clone()
+    }
+}
+
 impl PhysicsPool {
     pub(crate) fn new(mode: PhysicsMode) -> Result<Self, PhysicsModeError> {
         if matches!(mode, PhysicsMode::Parallel { workers: 0 }) {

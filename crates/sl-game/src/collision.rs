@@ -116,6 +116,16 @@ pub fn build_collisions(
     owners: &HashMap<(usize, String), u32>,
     extras: Extras,
 ) -> Result<(PhysicsWorld, Vec<String>), DataError> {
+    build_collisions_with_executor(data, facility, owners, extras, None)
+}
+
+pub fn build_collisions_with_executor(
+    data: &ColliderFile,
+    facility: &Facility,
+    owners: &HashMap<(usize, String), u32>,
+    extras: Extras,
+    executor: Option<&sl_physics::dynamics::PhysicsExecutor>,
+) -> Result<(PhysicsWorld, Vec<String>), DataError> {
     let layer = |name: &str| data.layers.iter().position(|l| l == name).map(|i| i as u8);
     let door_layer = layer("Door");
     let glass_layer = layer("Glass");
@@ -330,7 +340,7 @@ pub fn build_collisions(
             chamber_panel_ids.push(*net_id);
         }
     }
-    let mut physics = builder.build_with_dynamics()?;
+    let mut physics = builder.build_with_dynamics_executor(executor)?;
     for group in panel_groups {
         physics.register_group_panels(group);
     }

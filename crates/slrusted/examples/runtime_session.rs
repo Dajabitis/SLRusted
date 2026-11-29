@@ -17,6 +17,11 @@ fn log(message: String) {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(feature = "profiling")]
+    let _profile = sl_profiling::ReportGuard::new(
+        std::env::var_os("SLRUSTED_PROFILE_OUT").map(std::path::PathBuf::from),
+        "runtime-session",
+    );
     let args = session_bench::Args::parse()?;
     let workers = std::env::var("SLRUSTED_BENCH_WORKERS")
         .ok()
@@ -26,21 +31,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if workers > sl_worker_pool::MAX_WORKERS {
         return Err("worker limit exceeds the runtime maximum".into());
     }
-    let mut runtime = tick_runtime::TickRuntime::start(
-        RuntimeSettings {
-            mode: if workers == 0 {
-                RuntimeMode::Sequential
-            } else {
-                RuntimeMode::Fixed
-            },
-            workers,
-            positions_min_entries: 4096,
-            hitboxes_min_players: 64,
-            ..RuntimeSettings::default()
+    let rapier_workers = std::env::var("SLRUSTED_BENCH_RAPIER_WORKERS")
+        .ok()
+        .map(|n| n.parse::<usize>())
+        .transpose()?
+        .unwrap_or(0);
+    let settings = RuntimeSettings {
+        mode: if workers == 0 {
+            RuntimeMode::Sequential
+        } else {
+            RuntimeMode::Fixed
         },
-        args.tickrate,
-        Vec::new,
-    )?;
+        workers,
+        rapier_workers,
+        positions_min_entries: 4096,
+        hitboxes_min_players: 64,
+        ..RuntimeSettings::default()
+    };
+    let (physics, reserved) =
+        tick_runtime::start_rapier(settings, sl_scheduler::CpuCapacity::detect())?;
+    let mut runtime =
+        tick_runtime::TickRuntime::start(settings, args.tickrate, reserved, Vec::new)?;
     let owner = OwnerToken::new();
     let mut preparation = runtime
         .as_mut()
@@ -50,6 +61,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         preparation
             .as_mut()
             .map(|worker| worker as &mut dyn GameplayPreparation),
+        physics.as_ref(),
     )?;
     if let Some(runtime) = runtime {
         println!("{}", runtime.report());

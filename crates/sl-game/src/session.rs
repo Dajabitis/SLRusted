@@ -2,8 +2,18 @@
 //! objects that show them (`RoundStart.Timer`, the host's `CharacterClassManager.RoundStarted`,
 //! `RpcRoundStarted`, `RoleSyncInfo`).
 
+#[derive(Clone, Copy)]
+pub enum PhysicsQueryPhase {
+    MotorClearance,
+    ExplosionOcclusion,
+}
+
 /// Synchronous preparation of read-only queries and disjoint output buffers.
 pub trait GameplayPreparation {
+    fn parallel_physics_queries(&self, candidates: usize) -> bool {
+        candidates > 1
+    }
+
     fn run(
         &mut self,
         view: sl_physics::query_batch::QueryView<'_>,
@@ -12,6 +22,18 @@ pub trait GameplayPreparation {
         sl_physics::query_batch::Batch<Vec<sl_physics::query_batch::IndexedResult>>,
         sl_physics::query_batch::QueryBatchError,
     >;
+
+    fn run_for(
+        &mut self,
+        _phase: PhysicsQueryPhase,
+        view: sl_physics::query_batch::QueryView<'_>,
+        queries: &[sl_physics::query_batch::IndexedQuery],
+    ) -> Result<
+        sl_physics::query_batch::Batch<Vec<sl_physics::query_batch::IndexedResult>>,
+        sl_physics::query_batch::QueryBatchError,
+    > {
+        self.run(view, queries)
+    }
 
     fn parallel_positions(&self, _recipients: usize, _targets: usize) -> bool {
         false
@@ -5003,7 +5025,15 @@ impl Session {
             1.0
         };
         self.update_pickup_dynamics(world, server, now, simulation_dt);
-        self.update_grenades(players, world, server, now, simulation_scale);
+        self.update_grenades_prepared(
+            players,
+            world,
+            server,
+            now,
+            simulation_scale,
+            los.as_mut()
+                .map(|executor| &mut **executor as &mut dyn GameplayPreparation),
+        );
         logs.extend(self.process_firearms(players, world, server, now));
         for conn in std::mem::take(&mut self.pending_stats) {
             self.send_stats(conn, players, server, now);
@@ -5024,7 +5054,15 @@ impl Session {
         let motor_dt = simulation_dt.max(0.0) as f32;
         // `PlayerFollower.Update` uses the same scaled `Time.deltaTime` as the motor.
         self.update_dummy_followers(server, motor_dt, now);
-        self.update_movement(players, world, server, motor_dt, now);
+        self.update_movement_with_preparation(
+            players,
+            world,
+            server,
+            motor_dt,
+            now,
+            los.as_mut()
+                .map(|executor| &mut **executor as &mut dyn GameplayPreparation),
+        );
         self.update_hitbox_motion(
             now,
             los.as_mut()

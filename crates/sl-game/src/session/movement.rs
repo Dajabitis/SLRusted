@@ -398,17 +398,6 @@ impl Session {
 
     /// `FirstPersonMovementModule.UpdateMovement` on the server for every player, once per
     /// update before positions are distributed.
-    pub(super) fn update_movement(
-        &mut self,
-        players: &Players,
-        world: &mut World,
-        server: &mut MirrorServer,
-        dt: f32,
-        now: f64,
-    ) {
-        self.update_movement_with_preparation(players, world, server, dt, now, None);
-    }
-
     pub(super) fn update_movement_with_preparation(
         &mut self,
         players: &Players,
@@ -426,7 +415,9 @@ impl Session {
         conns.sort_unstable();
         let trace = motor_trace();
         let mut prepared = std::collections::HashMap::new();
-        if let (Some(executor), Some(physics)) = (preparation, self.physics.as_ref()) {
+        if let (Some(executor), Some(physics)) = (preparation, self.physics.as_ref())
+            && executor.parallel_physics_queries(conns.len())
+        {
             // The query batch is capped and the executor must finish before gameplay resumes.
             for chunk in conns.chunks(128) {
                 let inputs: Vec<_> = chunk
@@ -436,7 +427,7 @@ impl Session {
                             .map(|probe| (conn, probe))
                     })
                     .collect();
-                if inputs.is_empty() {
+                if !executor.parallel_physics_queries(inputs.len()) {
                     continue;
                 }
                 let queries: Vec<_> = inputs
@@ -448,23 +439,13 @@ impl Session {
                     .collect();
                 let stamp = physics.batch_stamp();
                 let result = executor
-                    .run(QueryView::new(physics), &queries)
+                    .run_for(
+                        super::PhysicsQueryPhase::MotorClearance,
+                        QueryView::new(physics),
+                        &queries,
+                    )
                     .ok()
-                    .and_then(|batch| {
-                        batch
-                            .commit_indexed(
-                                physics,
-                                |owner| {
-                                    inputs.iter().any(|(conn, probe)| {
-                                        probe.owner == owner
-                                            && self.crouch_probe_input(*conn, players)
-                                                == Some(*probe)
-                                    })
-                                },
-                                |results| results,
-                            )
-                            .ok()
-                    });
+                    .and_then(|batch| batch.commit(physics, |results| results).ok());
                 if let Some(results) = result
                     && results.len() == inputs.len()
                     && results.iter().zip(&inputs).all(|(result, (_, probe))| {

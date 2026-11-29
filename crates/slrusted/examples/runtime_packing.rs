@@ -45,6 +45,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ..defaults
         },
         60,
+        0,
         Vec::new,
     )?;
     let mut world = workload::Workload::new(objects, observers, 0);
