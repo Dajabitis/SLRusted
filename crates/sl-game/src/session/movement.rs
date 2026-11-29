@@ -8,7 +8,7 @@ use sl_net::world::{HOST_CONNECTION, World};
 use sl_net::{ConnectionId, MirrorServer};
 use sl_physics::Filter;
 
-use super::Session;
+use super::{GameplayPreparation, Session};
 use crate::damage::{DamageHandler, Outcome, translation};
 use crate::effects::Effect as Status;
 use crate::geometry::Vec3;
@@ -21,6 +21,9 @@ use crate::roles::is_human;
 use crate::stats::{StatValues, SyncMode};
 use crate::systems::cooldown::Cooldown;
 use crate::waypoints::RelativePosition;
+use sl_physics::query_batch::{
+    BatchStamp, IndexedQuery, Query, QueryOwner, QueryResult, QueryView,
+};
 
 pub(super) const FALL_DAMAGE_MESSAGE: &str =
     "PlayerRoles.FirstPersonControl.NetworkMessages.FpcFallDamageMessage";
@@ -186,7 +189,57 @@ impl Motor {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CrouchProbe {
+    owner: QueryOwner,
+    query: Query,
+}
+
 impl Session {
+    /// Reconstruct the entire query at commit time; earlier players can change gameplay state.
+    fn crouch_probe_input(&self, conn: ConnectionId, players: &Players) -> Option<CrouchProbe> {
+        let role = self.roles.get(&conn)?.role;
+        let stats = self.spawnpoints.stats(role as i32)?;
+        let motor = self.motors.get(&conn)?;
+        let requested = stats.speeds.validate(motor.requested);
+        if motor.crouch.percent <= 0.0 && requested != movement::CROUCHING {
+            return None;
+        }
+        let physics = self.physics.as_ref()?;
+        let mask = physics
+            .layers()
+            .index("Player")
+            .map(|layer| physics.layers().colliding_with(layer))?;
+        let scale = self.scale(conn);
+        let radius = stats.radius * scale[0].max(scale[2]);
+        let height = stats.height * scale[1];
+        let position = self
+            .roles
+            .get(&conn)
+            .map(|r| r.position)
+            .filter(|p| p.iter().all(|v| v.is_finite()))
+            .or_else(|| {
+                self.fpc
+                    .get(&conn)
+                    .map(|f| self.waypoints.world(&f.position))
+            })?;
+        let player = players.get(conn)?;
+        Some(CrouchProbe {
+            owner: QueryOwner::new(player.net_id, player.player_id as u32),
+            query: Query::SphereCast {
+                origin: [
+                    position[0],
+                    position[1] - (height / 2.0 - radius),
+                    position[2],
+                ],
+                radius,
+                dir: [0.0, 1.0, 0.0],
+                max: height,
+                filter: Filter::solid(mask),
+            },
+        })
+    }
+
     /// `FpcStateProcessor.UpdateMovementState` lowers the camera by both the change in
     /// the capsule's half-height and the shift of its center toward the ground. The camera
     /// pivot is a child of the hub, so the hub's scale multiplies its height.
@@ -353,6 +406,18 @@ impl Session {
         dt: f32,
         now: f64,
     ) {
+        self.update_movement_with_preparation(players, world, server, dt, now, None);
+    }
+
+    pub(super) fn update_movement_with_preparation(
+        &mut self,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        dt: f32,
+        now: f64,
+        preparation: Option<&mut dyn GameplayPreparation>,
+    ) {
         #[cfg(feature = "profiling")]
         let _span = sl_profiling::begin(sl_profiling::scopes::MOVEMENT);
         let mut conns: Vec<ConnectionId> = self.motors.keys().copied().collect();
@@ -360,8 +425,68 @@ impl Session {
         // read once for the tick instead of once per player.
         conns.sort_unstable();
         let trace = motor_trace();
+        let mut prepared = std::collections::HashMap::new();
+        if let (Some(executor), Some(physics)) = (preparation, self.physics.as_ref()) {
+            // The query batch is capped and the executor must finish before gameplay resumes.
+            for chunk in conns.chunks(128) {
+                let inputs: Vec<_> = chunk
+                    .iter()
+                    .filter_map(|&conn| {
+                        self.crouch_probe_input(conn, players)
+                            .map(|probe| (conn, probe))
+                    })
+                    .collect();
+                if inputs.is_empty() {
+                    continue;
+                }
+                let queries: Vec<_> = inputs
+                    .iter()
+                    .map(|(_, probe)| IndexedQuery {
+                        owner: probe.owner,
+                        query: probe.query,
+                    })
+                    .collect();
+                let stamp = physics.batch_stamp();
+                let result = executor
+                    .run(QueryView::new(physics), &queries)
+                    .ok()
+                    .and_then(|batch| {
+                        batch
+                            .commit_indexed(
+                                physics,
+                                |owner| {
+                                    inputs.iter().any(|(conn, probe)| {
+                                        probe.owner == owner
+                                            && self.crouch_probe_input(*conn, players)
+                                                == Some(*probe)
+                                    })
+                                },
+                                |results| results,
+                            )
+                            .ok()
+                    });
+                if let Some(results) = result
+                    && results.len() == inputs.len()
+                    && results.iter().zip(&inputs).all(|(result, (_, probe))| {
+                        result.owner == probe.owner && matches!(result.result, QueryResult::Hit(_))
+                    })
+                {
+                    for ((conn, probe), result) in inputs.into_iter().zip(results) {
+                        if let QueryResult::Hit(hit) = result.result {
+                            prepared.insert(conn, (stamp, probe, hit.map(|h| h.distance)));
+                        }
+                    }
+                }
+            }
+        }
         for conn in conns {
-            self.update_motor(conn, players, world, server, dt, now, trace);
+            let cached = prepared.remove(&conn).filter(|(stamp, probe, _)| {
+                self.physics
+                    .as_ref()
+                    .is_some_and(|physics| physics.batch_stamp() == *stamp)
+                    && self.crouch_probe_input(conn, players) == Some(*probe)
+            });
+            self.update_motor(conn, players, world, server, dt, now, trace, cached);
         }
     }
 
@@ -375,6 +500,7 @@ impl Session {
         dt: f32,
         now: f64,
         trace: bool,
+        prepared_crouch: Option<(BatchStamp, CrouchProbe, Option<f32>)>,
     ) {
         let Some(role) = self.roles.get(&conn).map(|r| r.role) else {
             return;
@@ -559,11 +685,14 @@ impl Session {
                 position[2],
             ];
             let solid = Filter::solid(mask);
-            Some(
-                physics
-                    .sphere_cast(origin, radius, [0.0, 1.0, 0.0], height, solid)
-                    .map_or(height, |h| h.distance + radius),
-            )
+            Some(prepared_crouch.map_or_else(
+                || {
+                    physics
+                        .sphere_cast(origin, radius, [0.0, 1.0, 0.0], height, solid)
+                        .map_or(height, |h| h.distance + radius)
+                },
+                |(_, _, hit)| hit.map_or(height, |distance| distance + radius),
+            ))
         });
         let gravity = self.gravity(conn);
         // `SLRUSTED_MOTOR_TRACE`: the sweep contact that stopped the move, when there was one.
@@ -987,6 +1116,73 @@ fn write_fall_damage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crouch_clearance_batch_matches_direct_sphere_cast() {
+        use sl_physics::math::Affine;
+        use sl_physics::query_batch::{QueryBatch, SequentialExecutor};
+        use sl_physics::{Layers, PhysicsWorld, Shape};
+
+        let physics = PhysicsWorld::new(
+            Layers {
+                names: vec!["Player".into()],
+                collision_matrix: vec![1],
+            },
+            Vec::new(),
+            vec![
+                (
+                    Shape::Box,
+                    Affine::from_pose([0.0, 2.0, 0.0], [0.0, 0.0, 0.0, 1.0])
+                        .then(&Affine::scaling([2.0, 0.2, 2.0])),
+                    0,
+                    false,
+                    0,
+                    0,
+                ),
+                (
+                    Shape::Box,
+                    Affine::from_pose([3.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0])
+                        .then(&Affine::scaling([2.0, 0.2, 2.0])),
+                    0,
+                    true,
+                    0,
+                    0,
+                ),
+            ],
+        );
+        let origins = [[0.0, 0.0, 0.0], [3.0, 0.0, 0.0], [6.0, 0.0, 0.0]];
+        let queries: Vec<_> = origins
+            .iter()
+            .enumerate()
+            .map(|(i, origin)| IndexedQuery {
+                owner: QueryOwner::new(i as u32, 1),
+                query: Query::SphereCast {
+                    origin: *origin,
+                    radius: 0.3,
+                    dir: [0.0, 1.0, 0.0],
+                    max: 3.0,
+                    filter: Filter::solid(1),
+                },
+            })
+            .collect();
+        let batch = QueryBatch::new(QueryView::new(&physics), &SequentialExecutor)
+            .run_indexed(&queries)
+            .unwrap();
+        let results = batch
+            .commit_indexed(&physics, |_| true, |results| results)
+            .unwrap();
+        for (origin, result) in origins.into_iter().zip(results) {
+            let QueryResult::Hit(hit) = result.result else {
+                panic!("expected sphere cast")
+            };
+            assert_eq!(
+                hit.map(|hit| hit.distance),
+                physics
+                    .sphere_cast(origin, 0.3, [0.0, 1.0, 0.0], 3.0, Filter::solid(1))
+                    .map(|hit| hit.distance)
+            );
+        }
+    }
 
     #[test]
     fn fall_damage_message_names_the_living_player_or_the_place() {
