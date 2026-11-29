@@ -77,7 +77,8 @@ const FAST_RESTART_DELAY: f64 = 3.2;
 /// Keep transport and preauthentication responsive while idle without spinning at the game rate.
 const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const POLL_INTERVAL: Duration = Duration::from_millis(1);
-/// Config mtimes are stat'ed at 10 Hz. The reload debounce still governs reload latency.
+/// Config file stamps (mtime + size) are sampled at 10 Hz. The debounce still governs reload
+/// latency, and the reload verifies the bytes around the read.
 const CONFIG_POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// `ServerStatic.ProcessServerArgs` arguments followed by a separate value.
 const OFFICIAL_ARGS_WITH_VALUE: [&str; 4] =
@@ -2310,7 +2311,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut config_watcher = sl_config::reload::Watcher::new(sl_config::reload::DEBOUNCE);
     let mut config_poll =
         sl_config::reload::PollGate::after_initial_poll(CONFIG_POLL_INTERVAL, Instant::now());
-    let mut config_mtimes = sl_config::reload::mtimes(&watched_paths);
+    let mut config_stamps = sl_config::reload::stamps(&watched_paths);
     let mut pending_reload: Option<sl_config::reload::Candidate> = None;
 
     // Names for the log: what clients send that is not handled yet.
@@ -2486,25 +2487,28 @@ fn run() -> Result<(), Box<dyn Error>> {
 
         // Config hot reload: notice file changes, debounce, then load and validate a full
         // candidate before anything is applied. A bad update keeps the running settings.
-        // Only the mtime poll is throttled; `due` still checks every tick once a change is
-        // pending, and `pending_reload` is applied every tick.
+        // Only the stamp poll is throttled; `due` still checks every tick once a change is
+        // pending, and `pending_reload` is applied every tick. If a file changed while it was
+        // being read, the stamps are refreshed and the debounce starts over.
         let config_now = Instant::now();
         if config_poll.due(config_now) {
-            let mtimes = sl_config::reload::mtimes(&watched_paths);
-            if mtimes != config_mtimes {
-                config_mtimes = mtimes;
+            let current = sl_config::reload::stamps(&watched_paths);
+            if current != config_stamps {
+                config_stamps = current;
                 config_watcher.note(config_now);
             }
         }
         if pending_reload.is_none() && config_watcher.due(config_now, &watched_paths) {
-            match sl_config::reload::load_candidate(
+            match sl_config::reload::load_candidate_if_stable(
                 &config_sources,
                 &config.admin.app_folder,
                 config.network.port,
                 config_folder.as_deref(),
                 validate_configs,
+                &config_stamps,
             ) {
-                Ok(mut candidate) => {
+                Ok(sl_config::reload::StableLoad::Loaded(candidate)) => {
+                    let mut candidate = *candidate;
                     report_config_diagnostics(
                         &candidate.settings,
                         config_sources.gameplay.as_deref(),
@@ -2527,6 +2531,10 @@ fn run() -> Result<(), Box<dyn Error>> {
                         candidate.settings.config.admin.app_folder = PathBuf::from(path);
                     }
                     pending_reload = Some(candidate);
+                }
+                Ok(sl_config::reload::StableLoad::Changed(new_stamps)) => {
+                    config_stamps = new_stamps;
+                    config_watcher.note(config_now);
                 }
                 Err(e) => log_color(
                     format!("config reload failed, keeping the current settings: {e}"),
@@ -3730,6 +3738,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         if std::mem::take(&mut requests.reload_game_config) {
             // ConfigCommand.ReloadCommand: the gameplay config too, not just the RA files.
+            // Re-stamp first so a same-size rewrite is not lost by the throttled poll.
+            config_stamps = sl_config::reload::stamps(&watched_paths);
             config_watcher.note(Instant::now());
         }
         if std::mem::take(&mut requests.query_kick_all)

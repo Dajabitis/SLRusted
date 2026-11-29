@@ -40,6 +40,9 @@ The opt-in metrics include current Mirror connections separately from the player
 see [observability](docs/observability.md) for supported measurements and gaps.
 Incomplete transport fragment assemblies are sampled when metrics are enabled.
 Reassembly stores received fragment parts without eagerly reserving all declared slots.
+The UDP receive budget also counts connection resets and interrupted calls; `WouldBlock`
+only ends the drain. `UdpHost::receive_stats()` reports how each poll handled those events,
+but it does not measure packets still queued in the kernel or guarantee a tick deadline.
 Local release archives use deterministic ZIP metadata; see [release process](docs/release-process.md).
 The local bot load guide records short stress and five-minute runs, with their measurement limits.
 A first [Rust event API](docs/plugin-api.md) supports trusted statically linked handlers for
@@ -780,11 +783,14 @@ The game's own `config/<port>/config_gameplay.txt` is read under `slrusted.toml`
 sections present in the file win; the command line wins over both), with the original getter
 defaults and clamps. Unknown, invalid and not-yet-ported keys are reported, never silently
 accepted. `config_sharing.txt` shares bans, mutes, whitelist, reserved slots and groups
-between ports. Config files are watched and hot-reloaded atomically: live settings (server
-name, slots, tickrate, friendly fire, stamina, waves, idle, warhead, inventory limits, query
-permissions...) apply mid-round without regenerating the map or breaking sessions; bind
-address, port, online mode, data dir and app folder need a restart. `config reload` triggers
-the same path; `config path`/`config value` inspect it (the query password is never shown).
+between ports. Config files are watched and hot-reloaded atomically: stamps (mtime and size)
+are polled at 10 Hz, changes are debounced, and the candidate is read twice and validated
+before apply, so a same-size replacement or an edit during the read is retried instead of
+partially applied. Live settings (server name, slots, tickrate, friendly fire, stamina, waves,
+idle, warhead, inventory limits, query permissions...) apply mid-round without regenerating
+the map or breaking sessions; bind address, port, online mode, data dir and app folder need a
+restart. `config reload` triggers the same path and re-stamps the files first;
+`config path`/`config value` inspect it (the query password is never shown).
 The principal gameplay values report their effective source and conflicts in the startup/reload
 log and through `config value`; the configured map seed applies to the next map.
 

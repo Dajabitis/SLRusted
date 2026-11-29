@@ -965,11 +965,12 @@ pub struct Inventories {
     /// the players and world needed to sync the selection are available.
     pending_auto_select: Vec<(ConnectionId, u16)>,
     /// Reused scratch for `update_with_contexts`: the sorted firearm serials, the held firearm
-    /// list and the transmitting-radio set, so the per-tick update does not allocate them fresh
-    /// each call.
+    /// list, the transmitting-radio set and a rebuilt serial-owner index, so the per-tick update
+    /// does not allocate them fresh or rescan every inventory for each serial.
     update_serials: Vec<u16>,
     update_held: Vec<(ConnectionId, u16, i32)>,
     update_transmitting: HashSet<ConnectionId>,
+    update_owner: HashMap<u16, ConnectionId>,
     /// `ServerConfigSynchronizer` limits (`limit_category_*`, `limit_ammo*`): the configured
     /// base per category and ammo type, replacing the standard limits when set.
     config_limits: ConfigLimits,
@@ -1032,6 +1033,7 @@ impl Inventories {
             update_serials: Vec::new(),
             update_held: Vec::new(),
             update_transmitting: HashSet::new(),
+            update_owner: HashMap::new(),
             config_limits: ConfigLimits::default(),
             tape_requests: Vec::new(),
             card_owners: HashMap::new(),
@@ -2753,14 +2755,23 @@ impl Inventories {
         transmitting.clear();
         transmitting.extend(transmitters.filter(|c| self.radio_usable(*c)));
         let dt = (now - self.last_now).max(0.0) as f32;
+        // Rebuild once per update: both the radio battery and firearm instance passes need to
+        // know who holds a serial. Per-inventory state is mutable, so caching across ticks would
+        // need invalidation on every add, drop, transfer and role change; rebuilding is cheaper
+        // and keeps the index correct by construction.
+        self.update_owner.clear();
+        for (&conn, p) in &self.players {
+            for (serial, _) in &p.items {
+                // Serials are unique in normal play; keep the first owner if a corrupt
+                // inventory ever contains a duplicate, like the previous `find_map` did.
+                self.update_owner.entry(*serial).or_insert(conn);
+            }
+        }
         for (&serial, radio) in &mut self.radios {
             if !radio.enabled {
                 continue;
             }
-            let owner = self
-                .players
-                .iter()
-                .find_map(|(&conn, p)| p.items.iter().any(|(s, _)| *s == serial).then_some(conn));
+            let owner = self.update_owner.get(&serial).copied();
             let costs = if owner.is_some_and(|c| transmitting.contains(&c)) {
                 &self.data.radio_talking_costs
             } else {
@@ -2782,10 +2793,7 @@ impl Inventories {
         self.firearms.serials_into(&mut self.update_serials);
         for i in 0..self.update_serials.len() {
             let serial = self.update_serials[i];
-            let owner = self
-                .players
-                .iter()
-                .find_map(|(&c, p)| p.items.iter().any(|(s, _)| *s == serial).then_some(c));
+            let owner = self.update_owner.get(&serial).copied();
             let ctx = owner.map_or_else(OwnerContext::default, &context_of);
             let item_type = self.firearms.get(serial).map_or(-1, |f| f.item_type);
             let effects = self.firearms.always_update_instance(serial, &ctx, dt, now);
@@ -3587,6 +3595,39 @@ mod tests {
         assert!(
             inv.take_outbox().is_empty(),
             "an unselected inventory card is not a provider"
+        );
+    }
+
+    #[test]
+    fn update_rebuilds_the_serial_owner_index_after_item_moves() {
+        let mut inv = Inventories::new(ItemData::default());
+        inv.players.insert(
+            1,
+            PlayerInventory {
+                items: vec![(10, item::RADIO), (11, item::GUN_COM15)],
+                current: 11,
+                ..Default::default()
+            },
+        );
+        inv.players.insert(2, PlayerInventory::default());
+        inv.update(1.0);
+        assert_eq!(inv.update_owner.get(&10), Some(&1));
+        assert_eq!(inv.update_owner.get(&11), Some(&1));
+        let peak_capacity = inv.update_owner.capacity();
+
+        // Transfer one serial and remove the other. A cached index would be stale here.
+        inv.players.get_mut(&1).expect("player 1").items.clear();
+        inv.players
+            .get_mut(&2)
+            .expect("player 2")
+            .items
+            .push((10, item::RADIO));
+        inv.update(2.0);
+        assert_eq!(inv.update_owner.get(&10), Some(&2));
+        assert_eq!(inv.update_owner.get(&11), None);
+        assert!(
+            inv.update_owner.capacity() >= peak_capacity,
+            "scratch capacity is reused, not shrunk on every empty tick"
         );
     }
 
