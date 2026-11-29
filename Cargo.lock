@@ -1994,6 +1994,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sl-dependencies"
+version = "0.1.0"
+
+[[package]]
 name = "sl-fuzz"
 version = "0.1.0"
 dependencies = [
