@@ -77,6 +77,8 @@ const FAST_RESTART_DELAY: f64 = 3.2;
 /// Keep transport and preauthentication responsive while idle without spinning at the game rate.
 const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const POLL_INTERVAL: Duration = Duration::from_millis(1);
+/// Config mtimes are stat'ed at 10 Hz. The reload debounce still governs reload latency.
+const CONFIG_POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// `ServerStatic.ProcessServerArgs` arguments followed by a separate value.
 const OFFICIAL_ARGS_WITH_VALUE: [&str; 4] =
     ["-appdatapath", "-configpath", "-txbuffer", "-rxbuffer"];
@@ -618,22 +620,6 @@ fn load_translations() -> Option<Arc<sl_game::translations::Translations>> {
             None
         }
     }
-}
-
-/// The mtimes of the watched config files (missing files count as `None`).
-fn config_file_mtimes(
-    sources: &sl_config::reload::Sources,
-) -> Vec<(PathBuf, Option<std::time::SystemTime>)> {
-    let mut files = vec![sources.toml.clone()];
-    files.extend(sources.gameplay.iter().cloned());
-    files.extend(sources.sharing.iter().cloned());
-    files
-        .into_iter()
-        .map(|p| {
-            let mtime = std::fs::metadata(&p).and_then(|m| m.modified()).ok();
-            (p, mtime)
-        })
-        .collect()
 }
 
 /// `QueryUser.HandleMessage` → `ServerConsole.EnterCommand(command, QueryCommandSender)`:
@@ -2316,8 +2302,10 @@ fn run() -> Result<(), Box<dyn Error>> {
         requests.query_feeds = query.feed_subscriptions();
     }
     // Config hot reload: watch the TOML and the game files, debounce, validate, apply.
+    let watched_paths = config_sources.paths();
     let mut config_watcher = sl_config::reload::Watcher::new(sl_config::reload::DEBOUNCE);
-    let mut config_mtimes = config_file_mtimes(&config_sources);
+    let mut config_mtimes = sl_config::reload::mtimes(&watched_paths);
+    let mut config_poll = sl_config::reload::PollGate::new(CONFIG_POLL_INTERVAL);
     let mut pending_reload: Option<sl_config::reload::Candidate> = None;
 
     // Names for the log: what clients send that is not handled yet.
@@ -2493,13 +2481,17 @@ fn run() -> Result<(), Box<dyn Error>> {
 
         // Config hot reload: notice file changes, debounce, then load and validate a full
         // candidate before anything is applied. A bad update keeps the running settings.
-        let mtimes = config_file_mtimes(&config_sources);
-        if mtimes != config_mtimes {
-            config_mtimes = mtimes;
-            config_watcher.note(Instant::now());
+        // Only the mtime poll is throttled; `due` still checks every tick once a change is
+        // pending, and `pending_reload` is applied every tick.
+        let config_now = Instant::now();
+        if config_poll.due(config_now) {
+            let mtimes = sl_config::reload::mtimes(&watched_paths);
+            if mtimes != config_mtimes {
+                config_mtimes = mtimes;
+                config_watcher.note(config_now);
+            }
         }
-        let watch_files: Vec<PathBuf> = config_mtimes.iter().map(|(p, _)| p.clone()).collect();
-        if pending_reload.is_none() && config_watcher.due(Instant::now(), &watch_files) {
+        if pending_reload.is_none() && config_watcher.due(config_now, &watched_paths) {
             match sl_config::reload::load_candidate(
                 &config_sources,
                 &config.admin.app_folder,

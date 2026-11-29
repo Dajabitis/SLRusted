@@ -36,6 +36,43 @@ fn motor_trace() -> bool {
     *TRACE.get_or_init(|| std::env::var("SLRUSTED_MOTOR_TRACE").as_deref() == Ok("1"))
 }
 
+/// The values a divergence line needs. Resolving the client's waypoint-relative position scans
+/// `Waypoints`, so it is done only when tracing is enabled; the quiet path does none of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct MotorTraceCapture {
+    client_world: Option<[f32; 3]>,
+    received_waypoint: Option<u8>,
+    delta: [f32; 3],
+}
+
+impl MotorTraceCapture {
+    /// Resolve the trace fields from `received`. `to_world` is never called when `trace` is
+    /// false, so a disabled trace does not pay for the waypoint lookup.
+    fn capture(
+        trace: bool,
+        received: Option<RelativePosition>,
+        server_position: [f32; 3],
+        mut to_world: impl FnMut(RelativePosition) -> [f32; 3],
+    ) -> Self {
+        if !trace {
+            return Self::default();
+        }
+        let client_world = received.map(|r| to_world(r));
+        let delta = client_world.map_or([0.0; 3], |target| {
+            [
+                server_position[0] - target[0],
+                server_position[1] - target[1],
+                server_position[2] - target[2],
+            ]
+        });
+        Self {
+            client_world,
+            received_waypoint: received.map(|r| r.waypoint),
+            delta,
+        }
+    }
+}
+
 /// What the server keeps of a player's movement module besides its synced `FpcState`.
 #[derive(Clone, Debug)]
 pub(crate) struct Motor {
@@ -311,9 +348,12 @@ impl Session {
         now: f64,
     ) {
         let mut conns: Vec<ConnectionId> = self.motors.keys().copied().collect();
+        // The motor order is part of the simulation order; keep the sort. The trace flag is
+        // read once for the tick instead of once per player.
         conns.sort_unstable();
+        let trace = motor_trace();
         for conn in conns {
-            self.update_motor(conn, players, world, server, dt, now);
+            self.update_motor(conn, players, world, server, dt, now, trace);
         }
     }
 
@@ -326,6 +366,7 @@ impl Session {
         server: &mut MirrorServer,
         dt: f32,
         now: f64,
+        trace: bool,
     ) {
         let Some(role) = self.roles.get(&conn).map(|r| r.role) else {
             return;
@@ -520,7 +561,6 @@ impl Session {
         // `SLRUSTED_MOTOR_TRACE`: the sweep contact that stopped the move, when there was one.
         // The look is captured before the motor borrows `fpc`: it is the frame the movement input
         // was resolved in, which is the one a wall-turn report needs.
-        let trace = motor_trace();
         let trace_look = if trace {
             let yaw = self
                 .roles
@@ -761,16 +801,14 @@ impl Session {
                 position = self.waypoints.world(&received);
             }
         }
-        // Capture what the trace needs before the mutable borrows end.
-        let client_world = motor.received.map(|r| self.waypoints.world(&r));
-        let received_waypoint = motor.received.map(|r| r.waypoint);
-        let delta = client_world.map_or([0.0; 3], |target| {
-            [
-                position[0] - target[0],
-                position[1] - target[1],
-                position[2] - target[2],
-            ]
-        });
+        // Capture what the trace needs before the mutable borrows end. With tracing off none
+        // of the waypoint scans run; the same values are only read inside `if trace` branches.
+        let waypoints = &self.waypoints;
+        let MotorTraceCapture {
+            client_world,
+            received_waypoint,
+            delta,
+        } = MotorTraceCapture::capture(trace, motor.received, position, |r| waypoints.world(&r));
         let accepted_waypoint = fpc.position.waypoint;
         let grounded = fpc.grounded;
         let moved = position != start;
@@ -961,6 +999,42 @@ mod tests {
         at.write(&mut expected);
         expected.write_i8(1);
         assert_eq!(w.as_bytes(), expected.as_bytes());
+    }
+
+    #[test]
+    fn trace_capture_avoids_waypoint_lookup_unless_tracing() {
+        let received = RelativePosition {
+            waypoint: 7,
+            x: 1,
+            y: 2,
+            z: 3,
+            out_of_range: false,
+        };
+        let mut calls = 0;
+        let off = MotorTraceCapture::capture(false, Some(received), [10.0, 12.0, 14.0], |r| {
+            calls += 1;
+            [r.x as f32, r.y as f32, r.z as f32]
+        });
+        assert_eq!(calls, 0);
+        assert_eq!(off, MotorTraceCapture::default());
+
+        let on = MotorTraceCapture::capture(true, Some(received), [10.0, 12.0, 14.0], |r| {
+            calls += 1;
+            [r.x as f32, r.y as f32, r.z as f32]
+        });
+        assert_eq!(calls, 1);
+        assert_eq!(on.client_world, Some([1.0, 2.0, 3.0]));
+        assert_eq!(on.received_waypoint, Some(7));
+        assert_eq!(on.delta, [9.0, 10.0, 11.0]);
+
+        let absent = MotorTraceCapture::capture(true, None, [1.0, 2.0, 3.0], |_| {
+            calls += 1;
+            [0.0; 3]
+        });
+        assert_eq!(calls, 1);
+        assert_eq!(absent.client_world, None);
+        assert_eq!(absent.received_waypoint, None);
+        assert_eq!(absent.delta, [0.0; 3]);
     }
 
     #[test]

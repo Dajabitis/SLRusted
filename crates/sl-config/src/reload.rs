@@ -14,7 +14,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::gameplay::{self, GameplaySettings};
 use crate::{Config, ConfigError};
@@ -32,6 +32,26 @@ pub struct Sources {
     pub gameplay: Option<PathBuf>,
     /// `config/<port>/config_sharing.txt`.
     pub sharing: Option<PathBuf>,
+}
+
+impl Sources {
+    /// The paths to poll, in the order a reload reads them. Built once at startup so the
+    /// per-tick poll does not clone them.
+    pub fn paths(&self) -> Vec<PathBuf> {
+        let mut paths = vec![self.toml.clone()];
+        paths.extend(self.gameplay.iter().cloned());
+        paths.extend(self.sharing.iter().cloned());
+        paths
+    }
+}
+
+/// The mtimes of the watched files (missing files count as `None`). The paths are supplied by
+/// the caller so it can reuse one allocation across polls.
+pub fn mtimes(files: &[PathBuf]) -> Vec<Option<SystemTime>> {
+    files
+        .iter()
+        .map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+        .collect()
 }
 
 /// A fully parsed and validated configuration, ready to apply.
@@ -191,6 +211,36 @@ pub fn classify(running: &Config, next: &Config) -> Change {
     live("admin", running.admin != next.admin);
     live("inventory", running.inventory != next.inventory);
     change
+}
+
+/// Limits how often a caller stats the watched files. The first check is immediate; after
+/// that a check runs only once per interval. A long stall does not cause catch-up checks:
+/// the next check is simply the first one after the interval elapsed.
+#[derive(Debug)]
+pub struct PollGate {
+    interval: Duration,
+    last: Option<Instant>,
+}
+
+impl PollGate {
+    pub fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            last: None,
+        }
+    }
+
+    /// Whether it is time to stat the files again.
+    pub fn due(&mut self, now: Instant) -> bool {
+        if self
+            .last
+            .is_some_and(|last| now.duration_since(last) < self.interval)
+        {
+            return false;
+        }
+        self.last = Some(now);
+        true
+    }
 }
 
 /// Debounces filesystem events for the watched files. Feed it every event (or poll tick)
@@ -374,6 +424,39 @@ mod tests {
         assert!(!change.live.contains(&"network.port"));
         // No change at all.
         assert!(classify(&running, &running).is_empty());
+    }
+
+    #[test]
+    fn sources_paths_keep_reload_order_and_skip_absent_files() {
+        let dir = temp_dir("paths");
+        let s = sources(&dir);
+        assert_eq!(s.paths(), vec![s.toml.clone(), s.gameplay.clone().unwrap()]);
+        let with_sharing = Sources {
+            sharing: Some(dir.join("config_sharing.txt")),
+            ..s
+        };
+        assert_eq!(
+            with_sharing.paths(),
+            vec![
+                with_sharing.toml.clone(),
+                with_sharing.gameplay.clone().unwrap(),
+                with_sharing.sharing.clone().unwrap()
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn poll_gate_checks_immediately_then_at_most_once_per_interval() {
+        let mut gate = PollGate::new(Duration::from_millis(100));
+        let start = Instant::now();
+        assert!(gate.due(start));
+        assert!(!gate.due(start + Duration::from_millis(99)));
+        assert!(gate.due(start + Duration::from_millis(100)));
+        assert!(!gate.due(start + Duration::from_millis(199)));
+        // A long stall must not create a burst of catch-up polls.
+        assert!(gate.due(start + Duration::from_secs(10)));
+        assert!(!gate.due(start + Duration::from_secs(10) + Duration::from_millis(1)));
     }
 
     #[test]
