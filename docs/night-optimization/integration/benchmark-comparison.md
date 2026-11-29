@@ -16,6 +16,8 @@ untracked source file, SHA-256
 `aff9995289e1ac8d58fb41fd8478a507f402a85664e9ff6ce91f9e14fbe9da87`.
 The earlier comparison before the final disconnect and config-poll fixes is
 preserved under `raw/prior/`; the figures below use rebuilt final-code binaries.
+Subsequent commits change only test synchronization and documentation, not the
+release code used by these binaries.
 
 | Executable | Baseline SHA-256 | Optimized SHA-256 |
 |---|---|---|
@@ -72,3 +74,14 @@ do not establish an identical workload. These sessions omit real clients, UDP an
 authentication. No process/thread CPU, RSS, peak memory, allocation or real-player
 comparison was measured in these runs. Physics query, process-CPU and sampled
 memory results, with their limitations, are in `physics-comparison.md`.
+
+## Tick-budget context
+
+Nominal whole-tick budgets are 16.667 ms at 60 TPS, 7.8125 ms at 128 TPS and
+3.9216 ms at 255 TPS. In the 40-player synthetic session, the optimized frame
+p99 histogram upper bound is 5.792 ms: it is below the first two budgets, but
+that bound alone cannot establish compliance with the 255 TPS budget. The
+950-object/40-observer/100%-dirty owned-path p99 is 12.300 ms, below the 60 TPS
+budget and above the other two; this is one synthetic subsystem, not a full tick.
+The experimental six-worker 500-moving-body physics p99 is 1.607 ms, also only
+one subsystem. None of these comparisons establishes a supported server tickrate.

@@ -15,3 +15,9 @@ Smoke scripts created uniquely named temporary `slforge-smoke-*` directories und
 the user's temporary directory. Inspect their contents and ownership before
 removal. Do not treat the entire `target/` directory, unrelated temporary files,
 night worktrees or `data/` as cleanup candidates based on this report.
+
+The new-history blob scan examined paths and sizes, plus private-key markers and
+credential-like assignments. It found no prohibited paths, blobs above 2 MB or
+matching secret markers among the 111 blobs present at the initial audit. The
+scan cannot prove the absence of every secret or game-derived value; source and
+report review remains necessary. `data/` remains ignored by Git.

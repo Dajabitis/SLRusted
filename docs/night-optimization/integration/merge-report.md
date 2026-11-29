@@ -27,6 +27,23 @@ commit updates documentation only. The original worktrees and branches were not
 deleted. For changed files see `git diff --stat 7956bc3 <branch>`; source review,
 test evidence and measurement limitations are documented separately.
 
+The complete branch-only commit lists, newest first, are:
+
+- 01: `586bf6c4269e0ad50c2ee9e6a27ecb76bda7bd11`, `c1bd3e13fbe292568bce8de8066dfa60178cf277`.
+- 02: `c0a501934b68947a8dfc279150d45214f5c5c718`, `0c63bf870f4e519cd9170c310587b4b6f859203b`.
+- 03: `67e9aba2334548c02e4c0f963fb6013c0fb0866b`.
+- 04: `c38cc071b7ba1b335e2cfafbb38a04087dc8e93f`.
+- 05: `a50040bd106cfea0452cb387f8de4c7a92af5024`, `05992ca10092d1016ebe98b6f389867d43eff710`.
+- 06: `337cfc3668734a431276a57884cd7ffd063c3415`.
+- 07: `5e0f8fa77f53236808c539841b04d05e71173e5f`, `3351e86761300367cac1eb92af83ba0e2e6a59b6`.
+- 08: `563a44a1d8ef49c2d3d13f27061dce2393a5c34c`, `8fefdfae2d7c2cd08c47bf883533f0d85ee380e2`.
+- 09: `16f382c45d3f54927aa9be60d6ae6c051e704503`.
+
+`git diff --check` against the common base flags Markdown hard breaks consisting
+of two trailing spaces in the original agent reports. These are preserved as
+authored rather than silently rewriting the original reports; no code whitespace
+problems were reported by that check.
+
 The measured synthetic comparisons are documented separately; no whole-server
 performance or memory comparison has been established.
 
