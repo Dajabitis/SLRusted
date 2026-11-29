@@ -359,6 +359,59 @@ fn cloud_amnesias_a_player_inside() {
 }
 
 #[test]
+fn damaging_the_cloud_owner_clears_the_attackers_amnesia() {
+    let Some(mut f) = fixture() else { return };
+    place(&mut f.session, 1, 0.0, 0);
+    place(&mut f.session, 2, 1.0, 32768);
+    f.update(1.0);
+    let mut hold = NetworkWriter::new();
+    hold.write_bool(true);
+    f.command(1, f.params.cloud, hold.as_bytes(), 1.1);
+    let mut now = 1.1;
+    for _ in 0..20 {
+        now += 0.1;
+        f.update(now);
+    }
+    let mut release = NetworkWriter::new();
+    release.write_bool(false);
+    f.command(1, f.params.cloud, release.as_bytes(), now + 0.1);
+    f.update(now + 0.2);
+    f.update(now + 0.3);
+    assert!(
+        f.session.effect_intensity(2, "AmnesiaVision") > 0,
+        "the cloud amnesiaed the attacker before the hit"
+    );
+
+    // `Scp939AmnesticCloudInstance.OnAnyPlayerDamaged`: the attacker is inside the cloud and
+    // damages the cloud's owner, so only that attacker's AmnesiaVision is disabled.
+    let attacker = sl_game::damage::Attacker {
+        net_id: f.players.get(2).unwrap().net_id,
+        player_id: f.players.get(2).unwrap().player_id,
+        nickname: "Victim".into(),
+        role: role::CLASS_D,
+    };
+    let handler = sl_game::damage::DamageHandler::scp049(
+        attacker,
+        10.0,
+        sl_game::damage::scp049_attack::CARDIAC_ARREST,
+    );
+    f.session.deal_damage(
+        1,
+        handler,
+        Some(2),
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        now + 0.4,
+    );
+    assert_eq!(
+        f.session.effect_intensity(2, "AmnesiaVision"),
+        0,
+        "the attacker's amnesia was cleared by the hit"
+    );
+}
+
+#[test]
 fn cloud_places_itself_at_the_max_hold_and_syncs_the_normalized_hold_byte() {
     let Some(mut f) = fixture() else { return };
     place(&mut f.session, 1, 0.0, 0);
