@@ -151,6 +151,8 @@ fn door_template() -> ObjectTemplate {
             animation: None,
             scp106_passable: false,
             scp106_restrict_locked: false,
+            pry_block_mask: 0,
+            pry_anim_duration: 0.0,
         }),
         blast: None,
         elevator: None,

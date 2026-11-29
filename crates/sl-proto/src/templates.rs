@@ -172,6 +172,12 @@ pub struct DoorData {
     /// `BreakableDoor._restrict106WhileLocked`: passable only while unlocked or open.
     #[serde(default)]
     pub scp106_restrict_locked: bool,
+    /// `PryableDoor._blockPryingMask`: lock reasons that stop SCP-096 prying the door.
+    #[serde(default)]
+    pub pry_block_mask: u16,
+    /// `PryableDoor._pryAnimDuration`: the pry animation and door cooldown length.
+    #[serde(default)]
+    pub pry_anim_duration: f32,
 }
 
 /// The interactable an `InteractableCollider` belongs to.

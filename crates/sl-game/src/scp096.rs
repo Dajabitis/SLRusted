@@ -76,6 +76,12 @@ const CHARGE_DAMAGE_TARGET: f32 = 90.0;
 const CHARGE_DAMAGE_NON_TARGET: f32 = 35.0;
 const CHARGE_CONCUSSION_TARGET: f32 = 10.0;
 const CHARGE_CONCUSSION_NON_TARGET: f32 = 4.0;
+/// `Scp096PrygateAbility`.
+const PRY_GATE_DURATION: f64 = 2.0;
+const PRY_DOOR_MAX_DISTANCE_SQR: f32 = 8.12;
+pub const PRY_DOOR_KILL_HEIGHT: f32 = 1.5;
+pub const PRY_DOOR_KILL_RADIUS: f32 = 0.2;
+const PRY_DOOR_KILL_DAMAGE: f32 = 200.0;
 /// `Scp096MovementModule`.
 pub const SLOWED_SPEED: f32 = 3.9;
 pub const NORMAL_SPEED: f32 = 4.2;
@@ -258,6 +264,19 @@ pub struct Destructible {
     pub is_window: bool,
 }
 
+/// The `PryableDoor` a `Scp096PrygateAbility` command referred to, after server-side validation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gate {
+    pub net_id: u32,
+    pub component: u8,
+    /// `DoorVariant.transform.position`.
+    pub position: Vec3,
+    /// `NetworkTargetState`.
+    pub target_state: bool,
+    /// `BasicDoor.GetExactState()` at command time.
+    pub exact_state: f32,
+}
+
 /// What the session does for SCP-096.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
@@ -280,6 +299,8 @@ pub enum Action {
     },
     /// `Hitmarker.SendHitmarkerDirectly(owner, 1)`.
     Hitmarker,
+    /// `PryableDoor.TryPryGate` for the validated door reference.
+    PryGate { gate: Gate },
     /// The hume shield is blocked while enraged (`Scp096RageManager`).
     BlockShield(bool),
 }
@@ -307,6 +328,11 @@ pub struct Scp096 {
     charge_cooldown: AbilityCooldown,
     charge_duration: AbilityCooldown,
     charge_hit: HashSet<u32>,
+    /// `Scp096PrygateAbility._syncDoor` and its 2 s movement-module duration.
+    pry_gate: Option<Gate>,
+    pry_duration: AbilityCooldown,
+    /// `Scp096HitHandler._hitNetIDs` for the gate-kill sphere (players hit this pry).
+    pry_hit: HashSet<ConnectionId>,
     /// `Scp096TryNotToCryAbility._canceled`.
     cry_canceled: bool,
 }
@@ -330,6 +356,9 @@ impl Scp096 {
             charge_cooldown: AbilityCooldown::default(),
             charge_duration: AbilityCooldown::default(),
             charge_hit: HashSet::new(),
+            pry_gate: None,
+            pry_duration: AbilityCooldown::default(),
+            pry_hit: HashSet::new(),
             cry_canceled: false,
         }
     }
@@ -377,6 +406,34 @@ impl Scp096 {
         self.ability == ability_state::TRYING_NOT_TO_CRY
     }
 
+    /// The gate whose kill sphere runs each frame while prying (`Scp096PrygateAbility._syncDoor`).
+    pub fn pry_gate(&self) -> Option<Gate> {
+        if self.ability == ability_state::PRYING_GATE {
+            self.pry_gate
+        } else {
+            None
+        }
+    }
+
+    /// `Scp096MovementModule.SetTargetGate` / `Scp096PrygateAbility.ServerSendRpc`: the door was
+    /// accepted by `TryPryGate`, so enter the pry state and tell every client which gate to use.
+    pub fn confirm_pry_gate(
+        &mut self,
+        p: &Scp096Params,
+        gate: Gate,
+        now: f64,
+        out: &mut Vec<Action>,
+    ) {
+        if self.ability == ability_state::PRYING_GATE {
+            return;
+        }
+        self.pry_gate = Some(gate);
+        self.pry_hit.clear();
+        self.pry_duration.trigger(PRY_GATE_DURATION, now);
+        self.set_ability(p, ability_state::PRYING_GATE, out);
+        out.push(self.pry_rpc(p, gate));
+    }
+
     /// `Scp096MovementModule.UpdateSpeedAndOverrides`.
     pub fn speed(&self) -> f32 {
         match self.ability {
@@ -411,6 +468,13 @@ impl Scp096 {
         let mut w = NetworkWriter::new();
         w.write_u8(self.rage).write_u8(self.ability);
         self.rpc(p.state, w.into_bytes())
+    }
+
+    /// `Scp096PrygateAbility.ServerWriteRpc`: a `WriteNetworkBehaviour` door reference.
+    fn pry_rpc(&self, p: &Scp096Params, gate: Gate) -> Action {
+        let mut w = NetworkWriter::new();
+        w.write_u32(gate.net_id).write_u8(gate.component);
+        self.rpc(p.prygate, w.into_bytes())
     }
 
     fn set_rage(&mut self, p: &Scp096Params, state: u8, now: f64, out: &mut Vec<Action>) {
@@ -773,6 +837,85 @@ impl Scp096 {
         self.rpc(p.charge, w.into_bytes())
     }
 
+    /// `Scp096PrygateAbility.ServerProcessCmd`. The session resolves the door reference to a
+    /// `Gate` snapshot; the door's own `TryPryGate` checks happen after this returns `PryGate`.
+    fn on_pry_gate(
+        &mut self,
+        gate: Option<Gate>,
+        r: &mut NetworkReader,
+        me: &Me,
+        out: &mut Vec<Action>,
+    ) -> Result<(), ReadError> {
+        if self.rage != rage_state::ENRAGED || self.ability == ability_state::PRYING_GATE {
+            return Ok(());
+        }
+        // Mirror's `ReadNetworkBehaviour<T>` writes zero alone for a null reference.
+        let net_id = r.read_u32()?;
+        if net_id == 0 {
+            return Ok(());
+        }
+        let component = r.read_u8()?;
+        if r.remaining() != 0 {
+            return Err(ReadError::InvalidData("trailing bytes in pry gate command"));
+        }
+        let Some(gate) = gate else {
+            return Ok(());
+        };
+        if gate.net_id != net_id || gate.component != component {
+            return Ok(());
+        }
+        if gate.target_state || gate.exact_state > 0.0 {
+            return Ok(());
+        }
+        if sqr_distance(me.position, gate.position) > PRY_DOOR_MAX_DISTANCE_SQR {
+            return Ok(());
+        }
+        out.push(Action::PryGate { gate });
+        Ok(())
+    }
+
+    /// `Scp096PrygateAbility.Update`: the 0.2 m sphere at the gate, `door.transform.position +
+    /// Vector3.up * 1.5`. Its hit handler has 200 damage for both target and non-target humans.
+    fn update_pry_gate(
+        &mut self,
+        ctx: &Context,
+        me: &Me,
+        viewers: &[Target],
+        out: &mut Vec<Action>,
+    ) {
+        if self.pry_gate().is_none() {
+            return;
+        }
+        // The session precomputes `Target::hitbox_hit` at the gate sphere above.
+        let mut hit_any = false;
+        for v in viewers {
+            if !v.fpc
+                || !is_enemy_of_scps(v.team)
+                || !v.hitbox_hit
+                || self.pry_hit.contains(&v.conn)
+            {
+                continue;
+            }
+            let blocked = ctx
+                .collisions
+                .is_some_and(|c| c.world.linecast(me.camera.position, v.position, c.solid));
+            if blocked {
+                continue;
+            }
+            self.pry_hit.insert(v.conn);
+            out.push(Action::Damage {
+                target: v.conn,
+                damage: PRY_DOOR_KILL_DAMAGE,
+                attack_type: scp096_attack::GATE_KILL,
+                concussion: 0.0,
+            });
+            hit_any = true;
+        }
+        if hit_any {
+            out.push(Action::Hitmarker);
+        }
+    }
+
     /// `Scp096ChargeAbility.UpdateServer`: the box damage each frame while charging.
     fn update_charge(
         &mut self,
@@ -1018,6 +1161,14 @@ impl Scp096 {
         if self.ability == ability_state::CHARGING {
             self.update_charge(p, ctx, me, viewers, destructibles, &mut out);
         }
+        if self.ability == ability_state::PRYING_GATE {
+            // Scp096MovementModule.UpdateGatePrying: the server clears the state after 2 s.
+            if self.pry_duration.is_ready(now) {
+                self.set_ability(p, ability_state::NONE, &mut out);
+            } else {
+                self.update_pry_gate(ctx, me, viewers, &mut out);
+            }
+        }
         out
     }
 
@@ -1053,6 +1204,7 @@ impl Scp096 {
         ctx: &Context,
         index: u8,
         payload: &[u8],
+        gate: Option<Gate>,
         me: &Me,
         viewers: &[Target],
         destructibles: &[Destructible],
@@ -1070,6 +1222,8 @@ impl Scp096 {
             self.on_attack(p, ctx, &mut r, me, viewers, destructibles, &mut out)?;
         } else if index == p.charge {
             self.on_charge(p, ctx, &mut out);
+        } else if index == p.prygate {
+            self.on_pry_gate(gate, &mut r, me, &mut out)?;
         } else if index == p.try_not_to_cry {
             self.on_try_not_to_cry(p, ctx, &mut r, me, &mut out)?;
         }
@@ -1219,6 +1373,7 @@ mod tests {
                 &ctx(1.5),
                 p.rage_cycle,
                 &[],
+                None,
                 &me(),
                 std::slice::from_ref(&v),
                 &[],
@@ -1274,6 +1429,7 @@ mod tests {
                 &ctx(1.0),
                 p.attack,
                 payload.as_bytes(),
+                None,
                 &me(),
                 std::slice::from_ref(&v),
                 &[],
@@ -1297,6 +1453,7 @@ mod tests {
                 &ctx(1.0),
                 p.attack,
                 payload.as_bytes(),
+                None,
                 &me(),
                 std::slice::from_ref(&v),
                 &[],
@@ -1312,7 +1469,7 @@ mod tests {
         s.rage = rage_state::ENRAGED;
         s.enraged_time_left = 30.0;
         let out = s
-            .on_command(&p, &ctx(1.0), p.charge, &[], &me(), &[], &[])
+            .on_command(&p, &ctx(1.0), p.charge, &[], None, &me(), &[], &[])
             .unwrap();
         assert_eq!(s.ability, ability_state::CHARGING);
         assert!(
@@ -1322,7 +1479,7 @@ mod tests {
         assert_eq!(s.speed(), CHARGE_SPEED);
         // A second charge is refused.
         assert!(
-            s.on_command(&p, &ctx(1.2), p.charge, &[], &me(), &[], &[])
+            s.on_command(&p, &ctx(1.2), p.charge, &[], None, &me(), &[], &[])
                 .unwrap()
                 .is_empty()
         );
@@ -1334,12 +1491,12 @@ mod tests {
                 .any(|a| matches!(a, Action::Rpc { index: 5, .. }))
         );
         assert!(
-            s.on_command(&p, &ctx(3.0), p.charge, &[], &me(), &[], &[])
+            s.on_command(&p, &ctx(3.0), p.charge, &[], None, &me(), &[], &[])
                 .unwrap()
                 .is_empty()
         );
         assert!(
-            !s.on_command(&p, &ctx(7.2), p.charge, &[], &me(), &[], &[])
+            !s.on_command(&p, &ctx(7.2), p.charge, &[], None, &me(), &[], &[])
                 .unwrap()
                 .is_empty()
         );
@@ -1373,5 +1530,159 @@ mod tests {
         // In front but looking away.
         let away = viewer(5, [0.0, 0.9, 5.0], 0.0);
         assert!(!s.is_observed_by(&p, &ctx(1.0), &me(), &away));
+    }
+
+    fn gate(net_id: u32, component: u8, position: Vec3) -> Gate {
+        Gate {
+            net_id,
+            component,
+            position,
+            target_state: false,
+            exact_state: 0.0,
+        }
+    }
+
+    fn gate_payload(gate: Gate) -> Vec<u8> {
+        let mut w = NetworkWriter::new();
+        w.write_u32(gate.net_id).write_u8(gate.component);
+        w.into_bytes()
+    }
+
+    #[test]
+    fn pry_gate_requires_an_enraged_closed_and_nearby_gate() {
+        let p = params();
+        let g = gate(42, 1, [1.0, 0.0, 0.0]);
+        let payload = gate_payload(g);
+        let mut s = Scp096::spawn();
+        assert!(
+            s.on_command(&p, &ctx(1.0), p.prygate, &payload, Some(g), &me(), &[], &[],)
+                .unwrap()
+                .is_empty(),
+            "a docile 096 cannot pry"
+        );
+
+        s.rage = rage_state::ENRAGED;
+        let out = s
+            .on_command(&p, &ctx(1.1), p.prygate, &payload, Some(g), &me(), &[], &[])
+            .unwrap();
+        assert!(out.iter().any(|a| matches!(
+            a,
+            Action::PryGate { gate } if *gate == g
+        )));
+        assert_eq!(
+            s.ability,
+            ability_state::NONE,
+            "the door still has to accept"
+        );
+
+        let open = Gate {
+            target_state: true,
+            ..g
+        };
+        assert!(
+            s.on_command(
+                &p,
+                &ctx(1.2),
+                p.prygate,
+                &payload,
+                Some(open),
+                &me(),
+                &[],
+                &[],
+            )
+            .unwrap()
+            .is_empty()
+        );
+        let moving = Gate {
+            exact_state: 0.1,
+            ..g
+        };
+        assert!(
+            s.on_command(
+                &p,
+                &ctx(1.3),
+                p.prygate,
+                &payload,
+                Some(moving),
+                &me(),
+                &[],
+                &[],
+            )
+            .unwrap()
+            .is_empty()
+        );
+        let far = gate(42, 1, [100.0, 0.0, 0.0]);
+        assert!(
+            s.on_command(
+                &p,
+                &ctx(1.4),
+                p.prygate,
+                &gate_payload(far),
+                Some(far),
+                &me(),
+                &[],
+                &[],
+            )
+            .unwrap()
+            .is_empty()
+        );
+
+        let mut trailing = NetworkWriter::from_buffer(payload.clone());
+        trailing.write_u8(0);
+        let trailing = trailing.into_bytes();
+        assert!(
+            s.on_command(
+                &p,
+                &ctx(1.5),
+                p.prygate,
+                &trailing,
+                Some(g),
+                &me(),
+                &[],
+                &[],
+            )
+            .is_err(),
+            "a malformed command must be refused"
+        );
+    }
+
+    #[test]
+    fn a_confirmed_pry_gate_hits_each_enemy_once_and_ends_after_two_seconds() {
+        let p = params();
+        let g = gate(42, 1, [0.0, 0.0, 0.0]);
+        let mut s = Scp096::spawn();
+        s.rage = rage_state::ENRAGED;
+        let mut out = Vec::new();
+        s.confirm_pry_gate(&p, g, 1.0, &mut out);
+        assert_eq!(s.ability, ability_state::PRYING_GATE);
+        assert_eq!(s.speed(), NORMAL_SPEED);
+        assert!(out.iter().any(|a| matches!(
+            a,
+            Action::Rpc { index: 7, payload, .. }
+                if payload == &[42, 0, 0, 0, 1]
+        )));
+
+        let mut v = viewer(5, [0.0, 0.9, 0.0], 180.0);
+        v.hitbox_hit = true;
+        let out = s.update(&p, &ctx(1.1), &me(), std::slice::from_ref(&v), &[], 0.1);
+        assert!(out.iter().any(|a| matches!(
+            a,
+            Action::Damage {
+                target: 5,
+                damage: 200.0,
+                attack_type: scp096_attack::GATE_KILL,
+                concussion: 0.0,
+            }
+        )));
+        assert!(out.iter().any(|a| matches!(a, Action::Hitmarker)));
+        let out = s.update(&p, &ctx(1.2), &me(), std::slice::from_ref(&v), &[], 0.1);
+        assert!(!out.iter().any(|a| matches!(a, Action::Damage { .. })));
+
+        let out = s.update(&p, &ctx(3.1), &me(), &[], &[], 0.1);
+        assert_eq!(s.ability, ability_state::NONE);
+        assert!(out.iter().any(|a| matches!(
+            a,
+            Action::Rpc { index: 1, payload, .. } if payload[1] == ability_state::NONE
+        )));
     }
 }

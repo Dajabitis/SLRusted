@@ -244,6 +244,12 @@ impl Session {
                 crate::doors::DoorOp::SetOpen { door, open } => {
                     doors.set_open(world, door, open);
                 }
+                crate::doors::DoorOp::PryGate { door } => {
+                    let Some(server) = server.as_deref_mut() else {
+                        continue;
+                    };
+                    doors.try_pry_gate(world, server, door, now);
+                }
                 crate::doors::DoorOp::Scp079Interact { owner, door } => {
                     let Some(server) = server.as_deref_mut() else {
                         continue;
@@ -281,7 +287,8 @@ impl Session {
         let ops = std::mem::take(&mut self.pending_door_ops);
         for op in ops {
             match op {
-                crate::doors::DoorOp::Scp079Interact { .. } => {
+                crate::doors::DoorOp::Scp079Interact { .. }
+                | crate::doors::DoorOp::PryGate { .. } => {
                     self.pending_door_ops.push(op);
                 }
                 crate::doors::DoorOp::DamageByNetId {
