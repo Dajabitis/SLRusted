@@ -75,23 +75,26 @@ The Round 1.5 safety changes were verified with CLR fixtures and an embedded-CLR
 run, but not with the real game client.
 
 Remaining SLForge limitations: service lifecycle/version/dependency contracts are incomplete;
-the generic binary ABI still uses intermediate buffers/copies; game-state access is limited to a
-synchronous managed callback on the owner thread and the exposed API is minimal; there is no
+the generic binary ABI still uses intermediate buffers/copies; game-state access is restricted to
+direct owner-thread console-command callbacks and is unavailable from player, connection and
+damage callbacks; nested game-state and service calls are rejected. The exposed API is minimal; there is no
 enforced callback timeout; Linux runtime is untested; there are no real performance benchmarks.
 EXILED/LabAPI compatibility requires a separate audit against read-only sources.
 
 The night optimization integration is still under review. Profiling and Rapier parallelism
 are optional; the default build keeps sequential physics. Round 1.5 integrates dirty tracking,
 SLForge safety changes and replication differential tests. These changes remain under review;
-client acceptance and independent performance comparisons are still outstanding. See the
+client acceptance and investigation of performance regressions are still outstanding. See the
 [SLForge report](docs/round-1-5/01-slforge.md), [dirty tracking report](docs/round-1-5/02-dirty-tracking.md),
 and [replication report](docs/round-1-5/03-replication.md).
 
-The Round 1.5 integration is not accepted: source review has found unresolved SLForge aliasing
-and service retry issues and unbounded profiling thread-registry growth. See the
-[integration review checkpoint](docs/round-1-5/integration/source-review.md).
-The Mirror message-size calculation also avoids an intermediate underflow at MTU 11; arbitrary
-small transport MTUs are not validated by this fix.
+The Round 1.5 integration remains under validation. The managed host and SDK require ABI version 2;
+rebuild both together. Service requests carry distinct IDs, retries retain their original response,
+and profiling bounds retained records across sessions. See the
+[integration review checkpoint](docs/round-1-5/integration/source-review.md) for the restrictions
+and outstanding verification.
+The Mirror message-size calculation avoids intermediate underflow, and `MirrorServer::try_new`
+rejects MTUs that cannot carry a timestamped message or exceed the fixed transport MTU.
 
 Optional profiling is capability-only: `cargo build --release -p slrusted --features profiling`
 compiles spans, but the server records nothing unless `SLRUSTED_PROFILE_OUT` points to an
@@ -101,6 +104,11 @@ nearest-rank percentiles over retained samples only; they are not managed/native
 census or process-wide wait measurements. See the
 [Round 1.5 profiling report](docs/round-1-5/04-profiling.md) for the instrumented scopes,
 overhead measurements, reproduction commands and client QA scenarios.
+The integration bounds undrained records, scope name size and nesting depth. A new collection
+session is refused until prior records are drained and open spans finish; open spans make a
+snapshot incomplete. A leaked span can prevent further collections until process restart.
+Door and Tesla idle SyncVar
+comparisons avoid allocating temporary byte buffers when values remain unchanged.
 
 ## Legal
 

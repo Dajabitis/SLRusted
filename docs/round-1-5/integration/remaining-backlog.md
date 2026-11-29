@@ -2,19 +2,22 @@
 
 This integration is not ready for Resource Architecture or multicore runtime work.
 
-1. Resolve the SLForge event-dispatch and nested callback borrowing hazards, then prove the
-   resulting ownership and lifecycle model with targeted regressions and managed fixtures.
-2. Define unambiguous retry identity for service calls and event drains; reproduce and fix the
-   lost drain response and test nested requests, shutdown, reload and reconnect.
-3. Bound every profiling structure across thread churn, active spans and collection restarts;
-   test exit, nested spans, unwind, losses and CPU/wall accounting.
-4. Complete the independent dirty-tracking, replication, physics and runtime source reviews,
-   including their cross-subsystem interactions and tiny transport MTUs.
-5. Complete the requested feature test matrix, CLR server lifecycle, reconnect and restart
-   smoke tests, and record all conditional skips. Owner-run game-client acceptance remains open.
-6. Build equivalent baseline and integrated workloads in isolated target directories and perform
-   the requested alternating paired measurements only when no competing heavy tasks are running.
-   Collect the requested metrics and investigate regressions; existing agent numbers are not an
-   isolated comparison of these two versions.
-7. Complete the integration documents and architecture readiness audit. No new scheduler,
+1. Independently review the restricted SLForge command-scope ownership contract and its unsafe
+   invariants. Restoring Game API access from event handlers requires a safe redesign. Verify
+   abandoned retry handling and ABI evolution before exposing the experimental API more broadly.
+2. Measure profiling overhead under sustained production-like workloads. Session transitions
+   now reject a new session until previous records are drained and open spans finish; a leaked
+   span can consequently prevent a new collection for the rest of the process. Once spans
+   finish, callers must drain the previous results before retrying. Active collection serializes
+   span registration and finalization with session transitions, so contention and its effect on
+   latency still require measurement. A snapshot with open spans is deliberately marked
+   incomplete, and its dropped count includes those unfinished spans.
+3. Extend client-visible and independent physics verification; the differential oracle shares
+   primitive intersection mathematics. The owner must run client acceptance; bot reconnect used
+   different connection IDs, and the exact number of conditional test skips is unavailable.
+4. Investigate the measured full-dirty owned-replication p50 regression and variable packed p99.
+   Session with physics did not have stable matching byte counts. Measure production plugin
+   callbacks, ownership churn, authenticated UDP and missing process-wide allocation metrics.
+5. Design and independently review the resource boundaries and ordering needed for multicore
+   execution. No new scheduler,
    resource architecture, work stealing or native patching is implemented by this checkpoint.

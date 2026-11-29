@@ -1,28 +1,32 @@
-# Validation checkpoint
+# Validation results
 
-This is not final acceptance. The merged code was followed by two integration fixes; the
-following commands were run on the resulting code unless otherwise stated.
+This is an integration report, not client acceptance. The server and bot use locally extracted,
+untracked data; game assets, keys, and oracle dumps are not included in this report.
 
 | Check | Result |
 | --- | --- |
-| `cargo fmt --all -- --check` | Passed |
-| `cargo clippy --workspace --all-targets -- -D warnings` | Passed |
-| `cargo test -p sl-config` | 39 passed, 0 ignored; doc tests: 0 |
-| `cargo test -p sl-net` | 29 passed, 0 ignored; 1 doc test passed |
-| `cargo test -p sl-profiling --all-targets --features profiling` | 34 passed, 0 ignored; other targets ran 0 tests |
-| `cargo test -p sl-physics --features rapier-parallel` | 45 passed, 0 ignored; doc tests: 0 |
-| `cargo check --workspace --all-targets --features slrusted/profiling,sl-physics/rapier-parallel` | Passed; compile check only |
-| `cargo build --release -p slrusted` | Passed; SHA-256 of `slrusted.exe`: `b7a38e6fb83a4e579057db541f2e59eb1fbb9195d494bdf6010d079642449eeb` |
-| `cargo test -p slforge-inprocess -- --test-threads=1`, with freshly built CLR fixture | 5 passed, 0 ignored; lifecycle log includes added/joined/leaving and three enable/disable pairs |
-| `cargo test --workspace` | After both fixes: 1,477 passed, 1 ignored (`live_central_server_token_key`), 0 failed across 180 suites. The fixture environment was not set for this run. |
-| Release server smoke without SLForge | Two separate offline loopback launches reached readiness and exited normally; no reconnect, plugin or persistent restart state was checked. |
+| `cargo fmt --all -- --check` | Passed after the SLForge ownership change. |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Passed after the SLForge ownership change. |
+| `cargo test --workspace` | 1,489 passed, 1 explicitly ignored, 0 failed, across 180 test binaries/doc suites on the integrated production code including the profiling session fix. |
+| `cargo test -p slrusted --bin slrusted` | 9 passed after the derive; the optional real-CLR restart test was also run separately with its fixture enabled. |
+| Real CLR fixture | Production host, plugin lifecycle and real event bus passed with the freshly rebuilt managed assembly. The Rust runtime additionally completed 20 start/shutdown cycles, verifying that host references and tokens are released. |
+| Release server/bot smoke | Passed with a real CLR fixture, two offline connections, reload/unload/load, service calls, wrong-thread rejection, stale player/object handles, and graceful shutdown. This run predates the profiling session fix, which is compiled out in the default server build. Separate repeated server launches also passed. |
+| `cargo test --workspace --features profiling` | 1,510 passed, 1 explicitly ignored, 0 failed across 180 test binaries/doc suites. |
+| `cargo test --workspace --features sl-physics/rapier-parallel` | 1,491 passed, 1 explicitly ignored, 0 failed across 180 test binaries/doc suites. |
+| `cargo test --workspace --features profiling,sl-physics/rapier-parallel` | 1,512 passed, 1 explicitly ignored, 0 failed across 180 test binaries/doc suites. |
+| Release server and profiling Session example | Both built successfully after the profiling session fix. |
 
-The MTU 11 regression test was run before its fix and failed on unsigned subtraction overflow;
-it passed afterward. The new config timestamp regression passed after its fix, but no red run
-was recorded. Tests can conditionally return when locally extracted data or CLR fixtures are
-missing; ordinary test totals do not expose every such return. Only `data/schema` and
-`data/world` were copied locally for the workspace run, and neither is tracked by Git.
+The ignored test is `live_central_server_token_key`, which contacts the real Central Server.
+Tests may also return early when extracted data or fixture environment variables are missing;
+the standard test runner counts these as passed, so an exact conditional-skip total is not
+available from these logs. The workspace runs did not configure the managed fixture, while the
+dedicated CLR tests did. The reconnect smoke used distinct connection IDs; identical-ID reuse is
+covered by a unit regression rather than that smoke. No original game client was launched.
 
-Not yet completed at final HEAD: combined feature tests,
-SLForge server lifecycle/reconnect/shutdown smoke, client QA, and isolated
-baseline-versus-integration benchmarks. See `source-review.md` for acceptance blockers.
+The MTU 11 and zero-MTU regressions failed before their fixes and passed afterward. The
+offset-center rotating-panel regression also failed before its fix. Profiling thread-churn and
+nesting limit regressions reproduce the previously unbounded behavior. A separate reproducer also
+showed that a second session formerly included the first session's records while claiming complete
+results; new tests cover refusal until drain, open spans, worker-thread shutdown, and report
+completeness. A leaked span can block later collection sessions, as documented in
+`remaining-backlog.md`.

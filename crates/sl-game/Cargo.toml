@@ -36,3 +36,7 @@ slforge-inprocess = { path = "../slforge-inprocess" }
 [features]
 physics-profiler = ["sl-physics/physics-profiler"]
 profiling = ["dep:sl-profiling", "sl-profiling/profiling"]
+
+[[example]]
+name = "round15_profile_session"
+required-features = ["profiling"]
