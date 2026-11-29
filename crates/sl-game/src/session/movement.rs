@@ -52,12 +52,12 @@ impl MotorTraceCapture {
         trace: bool,
         received: Option<RelativePosition>,
         server_position: [f32; 3],
-        mut to_world: impl FnMut(RelativePosition) -> [f32; 3],
+        to_world: impl FnMut(RelativePosition) -> [f32; 3],
     ) -> Self {
         if !trace {
             return Self::default();
         }
-        let client_world = received.map(|r| to_world(r));
+        let client_world = received.map(to_world);
         let delta = client_world.map_or([0.0; 3], |target| {
             [
                 server_position[0] - target[0],
