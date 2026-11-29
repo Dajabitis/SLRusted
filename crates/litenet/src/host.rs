@@ -29,6 +29,8 @@ pub enum DisconnectReason {
     Reconnect,
     PeerToPeerConnection,
     PeerNotFound,
+    /// Reliable backlog exceeded a configured limit.
+    ReliableQueueOverflow,
 }
 
 /// Peer id (`NetPeer.Id`); Mirror's connection id is this plus one.
@@ -116,6 +118,10 @@ pub struct Limits {
     /// [`UdpHost::poll`]. `WouldBlock` does not consume a slot. Bounds receive work under
     /// floods; 0 means unlimited. Defaults to 4096.
     pub max_receive_per_poll: usize,
+    /// Maximum queued and in-flight reliable packet bytes per peer.
+    pub max_reliable_bytes_per_peer: usize,
+    /// Maximum queued and in-flight reliable packet bytes across the host.
+    pub max_reliable_bytes_global: usize,
 }
 
 impl Default for Limits {
@@ -128,6 +134,8 @@ impl Default for Limits {
             max_transmit_queue: 65_536,
             max_unreliable_queue: 4096,
             max_receive_per_poll: 4096,
+            max_reliable_bytes_per_peer: 8 * 1024 * 1024,
+            max_reliable_bytes_global: 64 * 1024 * 1024,
         }
     }
 }
@@ -239,6 +247,14 @@ impl Peer {
         }
     }
 
+    fn reliable_bytes(&self) -> usize {
+        self.channels
+            .iter()
+            .flatten()
+            .map(Channel::reliable_bytes)
+            .sum()
+    }
+
     fn update_round_trip_time(&mut self, rtt: i32) {
         self.rtt += rtt;
         self.rtt_count += 1;
@@ -302,6 +318,7 @@ pub struct Host {
     /// Total bytes currently in `transmit`, maintained incrementally so the queue bound is
     /// O(1) to check (the queue can hold tens of thousands of datagrams).
     transmit_bytes: usize,
+    reliable_bytes: usize,
     events: VecDeque<Event>,
     metrics: Option<std::sync::Arc<Metrics>>,
 }
@@ -319,6 +336,7 @@ impl Host {
             requests: HashMap::new(),
             transmit: VecDeque::new(),
             transmit_bytes: 0,
+            reliable_bytes: 0,
             events: VecDeque::new(),
             metrics: None,
         }
@@ -342,6 +360,16 @@ impl Host {
     /// Datagrams queued for the socket, and their total size.
     pub fn transmit_queue(&self) -> (usize, usize) {
         (self.transmit.len(), self.transmit_bytes)
+    }
+
+    /// Queued and in-flight reliable bytes across all peers.
+    pub fn reliable_bytes(&self) -> usize {
+        self.reliable_bytes
+    }
+
+    /// Queued and in-flight reliable bytes for a peer.
+    pub fn peer_reliable_bytes(&self, peer: PeerId) -> Option<usize> {
+        self.peer_ref(peer).map(Peer::reliable_bytes)
     }
 
     /// Next datagram to send.
@@ -414,6 +442,7 @@ impl Host {
 
     fn remove_peer(&mut self, id: PeerId) {
         if let Some(peer) = self.peers.get_mut(id as usize).and_then(Option::take) {
+            self.reliable_bytes -= peer.reliable_bytes();
             if self.by_addr.get(&peer.addr) == Some(&id) {
                 self.by_addr.remove(&peer.addr);
             }
@@ -520,6 +549,9 @@ impl Host {
         let max_fragments = self.config.max_fragments;
         let channels = self.config.channels;
         let max_unreliable = self.config.limits.max_unreliable_queue;
+        let peer_limit = self.config.limits.max_reliable_bytes_per_peer;
+        let global_limit = self.config.limits.max_reliable_bytes_global;
+        let peer_id = peer;
         let peer = self
             .peers
             .get_mut(peer as usize)
@@ -534,6 +566,9 @@ impl Host {
             }
             // Unreliable data (movement, voice) is superseded by the next packet; over the
             // bound, drop the oldest backlog rather than grow it without limit.
+            if max_unreliable == 0 {
+                return Ok(());
+            }
             while peer.unreliable.len() >= max_unreliable {
                 peer.unreliable.remove(0);
                 if let Some(m) = &self.metrics {
@@ -547,6 +582,49 @@ impl Host {
         }
         let idx = channel * 4 + delivery as u8;
         let header = CHANNELED_HEADER_SIZE;
+        let reliable = delivery != DeliveryMethod::Sequenced;
+        let fragment_count = if data.len() > MTU - header {
+            if !matches!(
+                delivery,
+                DeliveryMethod::ReliableOrdered | DeliveryMethod::ReliableUnordered
+            ) {
+                return Err(SendError::TooBig);
+            }
+            let count = data.len().div_ceil(MTU - header - FRAGMENT_HEADER_SIZE);
+            if count > max_fragments as usize {
+                return Err(SendError::TooBig);
+            }
+            count
+        } else {
+            1
+        };
+        let charge = data
+            .len()
+            .checked_add(fragment_count * header)
+            .and_then(|n| {
+                n.checked_add(if fragment_count > 1 {
+                    fragment_count * FRAGMENT_HEADER_SIZE
+                } else {
+                    0
+                })
+            })
+            .ok_or(SendError::TooBig)?;
+        if reliable
+            && (charge > peer_limit.saturating_sub(peer.reliable_bytes())
+                || charge > global_limit.saturating_sub(self.reliable_bytes))
+        {
+            self.disconnect_peer(
+                peer_id,
+                DisconnectReason::ReliableQueueOverflow,
+                false,
+                &[],
+                Vec::new(),
+            );
+            return Err(SendError::ReliableQueueFull);
+        }
+        if reliable {
+            self.reliable_bytes += charge;
+        }
         if data.len() + header > MTU {
             if !matches!(
                 delivery,
@@ -616,6 +694,9 @@ impl Host {
         ) {
             return false;
         }
+        self.reliable_bytes -= peer.reliable_bytes();
+        peer.channels.iter_mut().for_each(|channel| *channel = None);
+        peer.channel_active.fill(false);
         if force {
             peer.state = ConnectionState::Disconnected;
             return true;
@@ -899,6 +980,7 @@ impl Host {
                 let resend_delay = peer.resend_delay;
                 let mut send = Vec::new();
                 let mut received = Vec::new();
+                let before = peer.reliable_bytes();
                 let active = {
                     let mut io = ChannelIo {
                         now_ticks: ticks,
@@ -909,6 +991,7 @@ impl Host {
                     };
                     peer.channel(idx).process_packet(packet, &mut io)
                 };
+                self.reliable_bytes -= before - peer.reliable_bytes();
                 if active {
                     peer.channel_active[idx as usize] = true;
                 }
@@ -1015,6 +1098,7 @@ impl Host {
         // Split borrows: the peer loop mutates `peers` while datagrams go to the transmit
         // queue, so the queue bound is checked against the disjoint queue fields directly.
         let peers = &mut self.peers;
+        let reliable_bytes = &mut self.reliable_bytes;
         let transmit = &mut self.transmit;
         let transmit_bytes = &mut self.transmit_bytes;
         let max_transmit = self.config.limits.max_transmit_queue;
@@ -1114,7 +1198,9 @@ impl Host {
                     send: &mut send,
                     received: &mut received,
                 };
+                let before = channel.reliable_bytes();
                 peer.channel_active[idx] = channel.send_next_packets(&mut io);
+                *reliable_bytes -= before - channel.reliable_bytes();
             }
             for p in send {
                 peer.send_user_data(p, &mut queue);
@@ -1151,6 +1237,8 @@ pub enum SendError {
     NotConnected,
     #[error("packet too big for its delivery method")]
     TooBig,
+    #[error("reliable queue limit exceeded; peer disconnected")]
+    ReliableQueueFull,
 }
 
 /// `AddReliablePacket`: delivers whole packets, reassembles fragments. Returns the delivered
@@ -1362,5 +1450,131 @@ mod fragment_tests {
             );
         }
         assert!(peer.fragments.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod reliable_admission_tests {
+    use super::*;
+
+    fn host(peer_limit: usize, global_limit: usize) -> Host {
+        let mut config = Config::default();
+        config.limits.max_reliable_bytes_per_peer = peer_limit;
+        config.limits.max_reliable_bytes_global = global_limit;
+        let mut host = Host::new(config);
+        for id in 0..2 {
+            host.add_peer(Peer::new(
+                id,
+                format!("127.0.0.1:{}", 7000 + id).parse().unwrap(),
+                ConnectionState::Connected,
+                6,
+            ));
+        }
+        host
+    }
+
+    #[test]
+    fn fragment_admission_is_atomic_and_overflow_disconnects() {
+        let mut host = host(MTU, MTU * 10);
+        assert_eq!(
+            host.send(0, 0, DeliveryMethod::ReliableOrdered, &vec![0; MTU]),
+            Err(SendError::ReliableQueueFull)
+        );
+        assert_eq!(host.reliable_bytes(), 0);
+        assert_eq!(host.peer_reliable_bytes(0), Some(0));
+        assert_eq!(host.peer_state(0), Some(ConnectionState::ShutdownRequested));
+        assert!(matches!(
+            host.poll_event(),
+            Some(Event::Disconnected {
+                reason: DisconnectReason::ReliableQueueOverflow,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn admitted_fragments_are_charged_until_each_ack() {
+        let mut host = host(MTU * 4, MTU * 4);
+        host.send(0, 0, DeliveryMethod::ReliableOrdered, &vec![0; MTU])
+            .unwrap();
+        let overhead = 2 * (CHANNELED_HEADER_SIZE + FRAGMENT_HEADER_SIZE);
+        assert_eq!(host.reliable_bytes(), MTU + overhead);
+        let now = Instant::now();
+        host.update(now);
+        let mut ack = Packet::new(Property::Ack, (crate::packet::WINDOW_SIZE - 1) / 8 + 2);
+        ack.set_channel_id(DeliveryMethod::ReliableOrdered as u8);
+        ack.0[4] = 1;
+        host.process_packet(0, ack.clone(), now);
+        assert_eq!(host.reliable_bytes(), overhead);
+        ack.0[4] = 3;
+        host.process_packet(0, ack, now);
+        assert_eq!(host.reliable_bytes(), 0);
+    }
+
+    #[test]
+    fn removing_peer_releases_queued_bytes() {
+        let mut host = host(100, 100);
+        host.send(0, 0, DeliveryMethod::ReliableOrdered, b"abc")
+            .unwrap();
+        host.remove_peer(0);
+        assert_eq!(host.reliable_bytes(), 0);
+    }
+
+    #[test]
+    fn global_limit_and_shutdown_release_accounting() {
+        let mut host = host(100, 12);
+        assert_eq!(
+            host.send(0, 0, DeliveryMethod::ReliableOrdered, b"abc"),
+            Ok(())
+        );
+        assert_eq!(host.reliable_bytes(), 7);
+        assert_eq!(
+            host.send(1, 0, DeliveryMethod::ReliableOrdered, b"ab"),
+            Err(SendError::ReliableQueueFull)
+        );
+        assert_eq!(host.reliable_bytes(), 7);
+        host.disconnect(0, &[]);
+        assert_eq!(host.reliable_bytes(), 0);
+        host.remove_peer(0);
+        assert_eq!(host.reliable_bytes(), 0);
+    }
+
+    #[test]
+    fn merged_pending_bytes_release_once_on_ack() {
+        let mut host = host(100, 100);
+        host.send(0, 0, DeliveryMethod::ReliableOrdered, b"abc")
+            .unwrap();
+        host.send(0, 0, DeliveryMethod::ReliableOrdered, b"de")
+            .unwrap();
+        assert_eq!(host.reliable_bytes(), 13);
+        let now = Instant::now();
+        host.update(now);
+        assert_eq!(host.reliable_bytes(), 13);
+        let mut ack = Packet::new(Property::Ack, (crate::packet::WINDOW_SIZE - 1) / 8 + 2);
+        ack.set_channel_id(DeliveryMethod::ReliableOrdered as u8);
+        ack.0[4] = 1;
+        host.process_packet(0, ack.clone(), now);
+        assert_eq!(host.reliable_bytes(), 0);
+        host.process_packet(0, ack, now);
+        assert_eq!(host.reliable_bytes(), 0);
+    }
+
+    #[test]
+    fn reliable_sequenced_replaces_pending_and_ack_releases() {
+        let mut host = host(100, 100);
+        let now = Instant::now();
+        host.send(0, 0, DeliveryMethod::ReliableSequenced, b"abc")
+            .unwrap();
+        host.update(now);
+        assert_eq!(host.reliable_bytes(), 7);
+        host.send(0, 0, DeliveryMethod::ReliableSequenced, b"d")
+            .unwrap();
+        host.update(now);
+        assert_eq!(host.reliable_bytes(), 5);
+        let mut ack = Packet::new(Property::Ack, 0);
+        ack.set_channel_id(DeliveryMethod::ReliableSequenced as u8);
+        ack.set_sequence(2);
+        host.process_packet(0, ack, now);
+        assert_eq!(host.reliable_bytes(), 0);
     }
 }
