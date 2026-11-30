@@ -32,9 +32,7 @@ impl SimulationClock {
     /// Advance by scaled Unity time and return the scaled delta for this interval.
     pub fn advance(&mut self, now: Instant, idle: bool) -> f64 {
         let scale = if idle { Scale::IDLE } else { Scale::ONE };
-        if scale != self.time.scale() {
-            self.time.set_scale(scale);
-        }
+        self.time.set_scale(scale);
         let previous = self.time.now();
         self.time
             .advance(Timestamp::from_duration(

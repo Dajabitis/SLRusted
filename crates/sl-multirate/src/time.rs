@@ -241,7 +241,7 @@ impl SimulationTime {
     /// Applies the scale at the current wall boundary. Call this immediately after `advance`;
     /// use `set_scale_at` when the change happens in the middle of a wall interval.
     pub fn set_scale(&mut self, scale: Scale) {
-        self.set_scale_at(scale, self.last_wall);
+        self.pending_scale = (scale != self.scale).then_some((scale, self.last_wall));
     }
 
     /// Queues a scale change at an explicit wall timestamp. The delta is split, so the old scale

@@ -844,7 +844,7 @@ mod tests {
         );
         let mut out = Vec::new();
         let mut sequence = 0;
-        // 50 ms after the origin: Mirror would send at 0 and re-arm at 16.666 ms.
+        // Coalescing the deadlines at 0, 16.667, 33.334 and 50 ms preserves the next grid point.
         clock.poll(
             Timestamp::from_duration(Duration::from_millis(50)),
             Timestamp::from_duration(Duration::from_millis(50)),
@@ -853,9 +853,16 @@ mod tests {
             &mut out,
         );
         assert_eq!(out.len(), 1);
-        let interval = rate.legacy_period().as_nanos();
-        let expected = 50_000_000_u128 + interval - (50_000_000_u128 % interval);
-        assert_eq!(clock.next_deadline(), Some(Timestamp::from_nanos(expected)));
+        assert_eq!(
+            clock.next_deadline(),
+            Some(Timestamp::from_nanos(66_666_667))
+        );
+        assert_eq!(
+            clock
+                .metrics(Timestamp::from_nanos(50_000_000))
+                .missed_deadlines,
+            3
+        );
     }
 
     #[test]

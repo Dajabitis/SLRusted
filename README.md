@@ -1099,10 +1099,14 @@ and a higher idle CPU cost. Worker-assisted packing results varied by workload. 
 
 ## Round 2.5 runtime
 
-The active gameplay timer follows a stable deadline phase at the configured TPS. Each
-update still receives its actual elapsed simulation time. The existing idle cadence stays
-independent. Mirror reuses serialized delta buffers under a retention budget, and the
-worker scope waits for completion without polling on the owner thread.
+The active gameplay timer follows an exact wall-clock rate grid. Each update receives its
+elapsed simulation time, including time between delayed polls. IdleMode scales the
+simulation clock and preserves its independent cadence. Mirror sends on the unscaled
+network clock. Worker preparation uses the corresponding clock from each live caller.
+
+Mirror reuses serialized delta buffers and message length prefixes. Late join sends the
+initial scene in one ordered pass. See the [spawn publication design](docs/night-operation/adaptive-spawn-budget.md)
+for the prerequisites to spreading that work across polls.
 
 See the [Round 2.5 checkpoint](docs/round-2-5/CHECKPOINT.md) for verification status.
 
@@ -1127,10 +1131,12 @@ the scheduler leaves on the sequential path. Runtime diagnostics report both the
 completed worker work and the results the owner accepted.
 
 Build `slrusted` with `--features rapier-parallel` and set `[runtime] rapier_workers = 2`
-to try adaptive Rapier execution. A load window and cooldown govern backend changes.
+to try adaptive Rapier execution. A load window, per-backend timing averages and a
+backoff after a slow parallel step govern backend changes. The owner supplies the
+remaining frame allowance and Rapier divides it among its due steps.
 Moving chambers, moving kinematics and CCD force the stable one-worker solver. Both
 backends run the same fixed integration step. The server creates the bounded executors
-once and reserves their CPU slots before allocating gameplay workers. The default
+once and reserves their CPU slots and the owner slot before allocating gameplay workers. The default
 `rapier_workers = 0` keeps Rapier sequential.
 
 For offline packing calibration, build `runtime_packing` in release and run
