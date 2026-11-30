@@ -3420,6 +3420,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         let phase_start = Instant::now();
         #[cfg(feature = "profiling")]
         let _profile_net_send = sl_profiling::begin(sl_profiling::scopes::NET_SEND);
+        if let Some(runtime) = &mut tick_runtime {
+            runtime.observe_clocks(now, last_gameplay_simulation_time);
+        }
         driver.poll_send(&mut SendFrame {
             world: &mut world,
             runtime: tick_runtime
@@ -3450,6 +3453,9 @@ fn run() -> Result<(), Box<dyn Error>> {
             log_idle_transition(transition);
         }
         let simulation_now = idle.simulation_time(Instant::now());
+        if let Some(runtime) = &mut tick_runtime {
+            runtime.observe_clocks(now, simulation_now);
+        }
 
         if let Some(at) = restart_at {
             if now >= at {

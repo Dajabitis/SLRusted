@@ -1,8 +1,8 @@
-//! Monotonic time sources and the two independent time scales used by the runtime.
+//! Monotonic wall, network and simulation time sources.
 //!
-//! The game server has three different notions of time: transport/command time, Unity-like
-//! simulation time (`IdleMode` scales it by 0.01) and wall-clock UTC for logs. This module only
-//! deals with the first two; UTC stays outside the scheduler.
+//! The game server has four different notions of time: wall/transport time, the unscaled
+//! transport send clock, Unity-like simulation time (`IdleMode` scales it by 0.01) and wall-clock
+//! UTC for logs. This module deals with the monotonic scales; UTC stays outside the scheduler.
 
 use std::ops::Add;
 use std::time::{Duration, Instant};
@@ -198,6 +198,8 @@ pub struct SimulationTime {
     last_wall: Timestamp,
     elapsed: Timestamp,
     scale: Scale,
+    segment_start: Timestamp,
+    segment_elapsed: Timestamp,
     /// New scale and the wall timestamp at which it takes effect.
     pending_scale: Option<(Scale, Timestamp)>,
 }
@@ -208,11 +210,27 @@ impl SimulationTime {
             last_wall: wall,
             elapsed: Timestamp::ZERO,
             scale,
+            segment_start: wall,
+            segment_elapsed: Timestamp::ZERO,
             pending_scale: None,
         }
     }
 
     pub fn now(&self) -> Timestamp {
+        self.elapsed
+    }
+
+    /// Adopts a simulation timestamp owned by the caller. The server's `IdleMode` remains the
+    /// owner of Unity-like time; the scheduler only observes it. Regressions are ignored.
+    pub fn observe(&mut self, wall_now: Timestamp, simulated: Timestamp) -> Timestamp {
+        if wall_now > self.last_wall {
+            self.last_wall = wall_now;
+        }
+        if simulated > self.elapsed {
+            self.elapsed = simulated;
+        }
+        self.segment_start = self.last_wall;
+        self.segment_elapsed = self.elapsed;
         self.elapsed
     }
 
@@ -236,26 +254,26 @@ impl SimulationTime {
         if wall_now <= self.last_wall {
             return self.elapsed;
         }
-        let mut cursor = self.last_wall;
-        if let Some((scale, change_at)) = self.pending_scale.take() {
-            let change_at = change_at.max(cursor).min(wall_now);
-            if change_at > cursor {
-                let delta = change_at.as_nanos() - cursor.as_nanos();
-                self.elapsed = self
-                    .elapsed
-                    .saturating_add(Timestamp::from_nanos(self.scale.scaled_nanos(delta)));
-                cursor = change_at;
-            }
+        if let Some((scale, change_at)) = self.pending_scale
+            && change_at <= wall_now
+        {
+            let boundary = change_at.max(self.last_wall);
+            self.segment_elapsed = self.at(boundary);
+            self.segment_start = boundary;
             self.scale = scale;
+            self.pending_scale = None;
         }
-        if wall_now > cursor {
-            let delta = wall_now.as_nanos() - cursor.as_nanos();
-            self.elapsed = self
-                .elapsed
-                .saturating_add(Timestamp::from_nanos(self.scale.scaled_nanos(delta)));
-        }
+        self.elapsed = self.at(wall_now);
         self.last_wall = wall_now;
         self.elapsed
+    }
+
+    fn at(&self, wall: Timestamp) -> Timestamp {
+        let delta = wall
+            .as_nanos()
+            .saturating_sub(self.segment_start.as_nanos());
+        self.segment_elapsed
+            .saturating_add(Timestamp::from_nanos(self.scale.scaled_nanos(delta)))
     }
 }
 
@@ -337,5 +355,20 @@ mod tests {
         assert!(Scale::new(0, 1).is_none());
         assert!(Scale::new(1, 0).is_none());
         assert_eq!(Scale::new(3, 7).unwrap().scaled_nanos(7), 3);
+    }
+
+    #[test]
+    fn future_scale_changes_keep_their_boundary_and_polling_keeps_fractional_time() {
+        let mut simulation = SimulationTime::new(Timestamp::ZERO, Scale::ONE);
+        simulation.set_scale_at(Scale::IDLE, Timestamp::from_nanos(10));
+        assert_eq!(simulation.advance(Timestamp::from_nanos(5)).as_nanos(), 5);
+        for wall in 6..110 {
+            simulation.advance(Timestamp::from_nanos(wall));
+        }
+        assert_eq!(simulation.now().as_nanos(), 10);
+        assert_eq!(
+            simulation.advance(Timestamp::from_nanos(110)).as_nanos(),
+            11
+        );
     }
 }

@@ -2029,6 +2029,7 @@ dependencies = [
  "sl-crypto",
  "sl-mapgen",
  "sl-metrics",
+ "sl-multirate",
  "sl-net",
  "sl-physics",
  "sl-plugin-api",

@@ -119,6 +119,7 @@ impl EventQueue {
         &mut self,
         max_events: usize,
         wall_now: Timestamp,
+        network_now: Timestamp,
         sim_now: Timestamp,
         sequence: &mut u128,
         out: &mut Vec<Due>,
@@ -127,6 +128,7 @@ impl EventQueue {
             &mut self.mandatory,
             max_events,
             wall_now,
+            network_now,
             sim_now,
             sequence,
             out,
@@ -136,6 +138,7 @@ impl EventQueue {
                 &mut self.events,
                 max_events - delivered,
                 wall_now,
+                network_now,
                 sim_now,
                 sequence,
                 out,
@@ -148,6 +151,7 @@ impl EventQueue {
         lane: &mut VecDeque<Event>,
         max_events: usize,
         wall_now: Timestamp,
+        network_now: Timestamp,
         sim_now: Timestamp,
         sequence: &mut u128,
         out: &mut Vec<Due>,
@@ -157,6 +161,7 @@ impl EventQueue {
         while let Some(event) = lane.pop_front() {
             let now = match event.domain {
                 ClockDomain::Wall => wall_now,
+                ClockDomain::Network => network_now,
                 ClockDomain::Simulation => sim_now,
             };
             if event.arrival > now || delivered == max_events {
@@ -231,6 +236,7 @@ struct TimerEntry {
 pub struct DeadlineQueue {
     capacity: usize,
     wall: BTreeMap<TimerKey, TimerId>,
+    network: BTreeMap<TimerKey, TimerId>,
     simulation: BTreeMap<TimerKey, TimerId>,
     by_id: HashMap<TimerId, TimerEntry>,
     next_seq: u128,
@@ -243,6 +249,7 @@ impl DeadlineQueue {
         Self {
             capacity: capacity.max(1),
             wall: BTreeMap::new(),
+            network: BTreeMap::new(),
             simulation: BTreeMap::new(),
             by_id: HashMap::new(),
             next_seq: 0,
@@ -291,6 +298,7 @@ impl DeadlineQueue {
     fn queue(&self, domain: ClockDomain) -> &BTreeMap<TimerKey, TimerId> {
         match domain {
             ClockDomain::Wall => &self.wall,
+            ClockDomain::Network => &self.network,
             ClockDomain::Simulation => &self.simulation,
         }
     }
@@ -298,6 +306,7 @@ impl DeadlineQueue {
     fn queue_mut(&mut self, domain: ClockDomain) -> &mut BTreeMap<TimerKey, TimerId> {
         match domain {
             ClockDomain::Wall => &mut self.wall,
+            ClockDomain::Network => &mut self.network,
             ClockDomain::Simulation => &mut self.simulation,
         }
     }
@@ -307,11 +316,12 @@ impl DeadlineQueue {
     pub fn poll(
         &mut self,
         wall_now: Timestamp,
+        network_now: Timestamp,
         sim_now: Timestamp,
         sequence: &mut u128,
         out: &mut Vec<Due>,
     ) -> usize {
-        self.poll_limited(usize::MAX, wall_now, sim_now, sequence, out)
+        self.poll_limited(usize::MAX, wall_now, network_now, sim_now, sequence, out)
     }
 
     /// Fires at most `max_timers` due timers; the rest stay queued for the next poll.
@@ -319,14 +329,20 @@ impl DeadlineQueue {
         &mut self,
         max_timers: usize,
         wall_now: Timestamp,
+        network_now: Timestamp,
         sim_now: Timestamp,
         sequence: &mut u128,
         out: &mut Vec<Due>,
     ) -> usize {
         let mut delivered = 0;
-        for domain in [ClockDomain::Wall, ClockDomain::Simulation] {
+        for domain in [
+            ClockDomain::Wall,
+            ClockDomain::Network,
+            ClockDomain::Simulation,
+        ] {
             let now = match domain {
                 ClockDomain::Wall => wall_now,
+                ClockDomain::Network => network_now,
                 ClockDomain::Simulation => sim_now,
             };
             let mut domain_delivered = 0;
@@ -364,11 +380,11 @@ impl DeadlineQueue {
     }
 
     pub fn len(&self) -> usize {
-        self.wall.len() + self.simulation.len()
+        self.wall.len() + self.network.len() + self.simulation.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.wall.is_empty() && self.simulation.is_empty()
+        self.wall.is_empty() && self.network.is_empty() && self.simulation.is_empty()
     }
 
     pub fn capacity(&self) -> usize {
@@ -386,6 +402,7 @@ impl DeadlineQueue {
     /// Round restart: timers from the previous round are intentionally discarded.
     pub fn clear(&mut self) {
         self.wall.clear();
+        self.network.clear();
         self.simulation.clear();
         self.by_id.clear();
     }
@@ -446,12 +463,14 @@ mod tests {
         timers.poll(
             Timestamp::from_nanos(20),
             Timestamp::ZERO,
+            Timestamp::ZERO,
             &mut sequence,
             &mut out,
         );
         assert!(out.is_empty());
         timers.poll(
             Timestamp::from_nanos(30),
+            Timestamp::ZERO,
             Timestamp::ZERO,
             &mut sequence,
             &mut out,
@@ -485,6 +504,7 @@ mod tests {
             4,
             Timestamp::from_nanos(10),
             Timestamp::ZERO,
+            Timestamp::ZERO,
             &mut sequence,
             &mut out,
         );
@@ -504,7 +524,14 @@ mod tests {
             .unwrap();
         let mut out = Vec::new();
         let mut sequence = 0;
-        let delivered = events.drain(1, Timestamp::ZERO, Timestamp::ZERO, &mut sequence, &mut out);
+        let delivered = events.drain(
+            1,
+            Timestamp::ZERO,
+            Timestamp::ZERO,
+            Timestamp::ZERO,
+            &mut sequence,
+            &mut out,
+        );
         assert_eq!(delivered, 1);
         assert_eq!(out[0].system, SystemId::new(2));
         assert_eq!(events.len(), 1);
@@ -531,6 +558,7 @@ mod tests {
         let mut sequence = 0;
         let delivered = timers.poll(
             Timestamp::from_nanos(10),
+            Timestamp::ZERO,
             Timestamp::from_nanos(1),
             &mut sequence,
             &mut out,

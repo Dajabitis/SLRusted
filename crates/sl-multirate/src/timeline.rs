@@ -57,6 +57,7 @@ impl From<QueueError> for TimelineError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Advance {
     pub wall: Timestamp,
+    pub network: Timestamp,
     pub simulation: Timestamp,
     pub delivered: usize,
 }
@@ -66,6 +67,7 @@ pub struct Advance {
 #[derive(Clone, Debug)]
 pub struct Timeline {
     wall: Timestamp,
+    network: Timestamp,
     simulation: SimulationTime,
     clocks: Vec<SystemClock>,
     events: EventQueue,
@@ -99,6 +101,7 @@ impl Timeline {
     ) -> Self {
         Self {
             wall: start,
+            network: start,
             simulation: SimulationTime::new(start, Scale::ONE),
             clocks: Vec::new(),
             events: EventQueue::new(event_capacity),
@@ -141,11 +144,24 @@ impl Timeline {
         rate: Rate,
         wall_now: Timestamp,
     ) -> Result<(), TimelineError> {
+        let network_now = self.network;
+        self.set_rate_at_in(id, rate, wall_now, network_now)
+    }
+
+    /// Same as [`Self::set_rate_at`] with an explicit network timestamp. Use it when the caller
+    /// owns the unscaled transport clock and changes a network-domain rate between polls.
+    pub fn set_rate_at_in(
+        &mut self,
+        id: SystemId,
+        rate: Rate,
+        wall_now: Timestamp,
+        network_now: Timestamp,
+    ) -> Result<(), TimelineError> {
         let domain = self
             .clock(id)
             .map(|clock| clock.schedule().domain())
             .ok_or(TimelineError::UnknownSystem(id))?;
-        let now = Self::domain_value(domain, wall_now, self.simulation.now());
+        let now = Self::domain_value(domain, wall_now, network_now, self.simulation.now());
         let clock = self
             .clocks
             .iter_mut()
@@ -229,35 +245,91 @@ impl Timeline {
         }
     }
 
-    /// Advances both clocks to `wall_now` and appends all due work to `out`, ordered by
+    /// Advances wall and simulation clocks to `wall_now`, keeps the network clock equal to wall
+    /// time for compatibility, and appends all due work to `out`, ordered by
     /// `(domain, deadline, insertion, system)`. Existing entries in `out` are not reordered.
     pub fn advance(&mut self, wall_now: Timestamp, out: &mut Vec<Due>) -> Advance {
+        let wall = self.advance_wall(wall_now);
+        let network = self.advance_network(wall);
+        let simulation = self.simulation.advance(wall);
+        self.poll_due(wall, network, simulation, out)
+    }
+
+    /// Like [`Self::advance`] with an explicit unscaled network timestamp. The network clock
+    /// never follows `Scale::IDLE`, so a transport deadline stays live while gameplay slows down.
+    pub fn advance_with(
+        &mut self,
+        wall_now: Timestamp,
+        network_now: Timestamp,
+        out: &mut Vec<Due>,
+    ) -> Advance {
+        let wall = self.advance_wall(wall_now);
+        let network = self.advance_network(network_now);
+        let simulation = self.simulation.advance(wall);
+        self.poll_due(wall, network, simulation, out)
+    }
+
+    /// Fully explicit variant for an integrator that already owns the `IdleMode` simulation
+    /// clock. No scale is applied twice: the supplied simulation time is simply observed.
+    pub fn advance_at(
+        &mut self,
+        wall_now: Timestamp,
+        network_now: Timestamp,
+        simulation_now: Timestamp,
+        out: &mut Vec<Due>,
+    ) -> Advance {
+        let wall = self.advance_wall(wall_now);
+        let network = self.advance_network(network_now);
+        let simulation = self.simulation.observe(wall, simulation_now);
+        self.poll_due(wall, network, simulation, out)
+    }
+
+    fn advance_wall(&mut self, wall_now: Timestamp) -> Timestamp {
         if wall_now > self.wall {
             self.wall = wall_now;
         }
-        let sim_now = self.simulation.advance(self.wall);
+        self.wall
+    }
+
+    fn advance_network(&mut self, network_now: Timestamp) -> Timestamp {
+        if network_now > self.network {
+            self.network = network_now;
+        }
+        self.network
+    }
+
+    fn poll_due(
+        &mut self,
+        wall: Timestamp,
+        network: Timestamp,
+        simulation: Timestamp,
+        out: &mut Vec<Due>,
+    ) -> Advance {
         let start = out.len();
         for clock in &mut self.clocks {
-            clock.poll(self.wall, sim_now, &mut self.sequence, out);
+            clock.poll(wall, network, simulation, &mut self.sequence, out);
         }
         self.events.drain(
             self.max_events_per_poll,
-            self.wall,
-            sim_now,
+            wall,
+            network,
+            simulation,
             &mut self.sequence,
             out,
         );
         self.timers.poll_limited(
             self.max_timers_per_poll,
-            self.wall,
-            sim_now,
+            wall,
+            network,
+            simulation,
             &mut self.sequence,
             out,
         );
         out[start..].sort_by_key(Due::sort_key);
         Advance {
-            wall: self.wall,
-            simulation: sim_now,
+            wall,
+            network,
+            simulation,
             delivered: out.len() - start,
         }
     }
@@ -294,7 +366,7 @@ impl Timeline {
     pub fn resync(&mut self, id: SystemId) -> Option<()> {
         let now = self.clock(id).map(|clock| {
             let domain = clock.schedule().domain();
-            Self::domain_value(domain, self.wall, self.simulation.now())
+            Self::domain_value(domain, self.wall, self.network, self.simulation.now())
         })?;
         self.clocks
             .iter_mut()
@@ -310,8 +382,14 @@ impl Timeline {
         self.timers.clear();
         let wall = self.wall;
         let sim = self.simulation.now();
+        let network = self.network;
         for clock in &mut self.clocks {
-            clock.resync(Self::domain_value(clock.schedule().domain(), wall, sim));
+            clock.resync(Self::domain_value(
+                clock.schedule().domain(),
+                wall,
+                network,
+                sim,
+            ));
         }
     }
 
@@ -326,6 +404,10 @@ impl Timeline {
 
     pub fn wall_now(&self) -> Timestamp {
         self.wall
+    }
+
+    pub fn network_now(&self) -> Timestamp {
+        self.network
     }
 
     pub fn simulation_now(&self) -> Timestamp {
@@ -361,12 +443,18 @@ impl Timeline {
     }
 
     fn domain_now(&self, domain: ClockDomain) -> Timestamp {
-        Self::domain_value(domain, self.wall, self.simulation.now())
+        Self::domain_value(domain, self.wall, self.network, self.simulation.now())
     }
 
-    fn domain_value(domain: ClockDomain, wall: Timestamp, sim: Timestamp) -> Timestamp {
+    fn domain_value(
+        domain: ClockDomain,
+        wall: Timestamp,
+        network: Timestamp,
+        sim: Timestamp,
+    ) -> Timestamp {
         match domain {
             ClockDomain::Wall => wall,
+            ClockDomain::Network => network,
             ClockDomain::Simulation => sim,
         }
     }

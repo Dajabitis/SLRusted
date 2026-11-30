@@ -13,6 +13,7 @@ regex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sl-mapgen = { path = "../sl-mapgen" }
+sl-multirate = { path = "../sl-multirate" }
 sl-net = { path = "../sl-net" }
 sl-plugin-api = { path = "../sl-plugin-api" }
 sl-physics = { path = "../sl-physics" }

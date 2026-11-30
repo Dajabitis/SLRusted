@@ -29,11 +29,13 @@ impl SystemId {
     }
 }
 
-/// Which time scale drives a clock. Wall time never slows down in idle mode; simulation time
+/// Which time scale drives a clock. Wall time never slows down in idle mode; network time is
+/// the unscaled `NetworkTime.localTime` transport clock used by the send tick; simulation time
 /// follows `IdleMode`'s 0.01 scale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ClockDomain {
     Wall,
+    Network,
     Simulation,
 }
 
@@ -41,7 +43,8 @@ impl ClockDomain {
     pub const fn rank(self) -> u8 {
         match self {
             Self::Wall => 0,
-            Self::Simulation => 1,
+            Self::Network => 1,
+            Self::Simulation => 2,
         }
     }
 }
@@ -94,7 +97,7 @@ impl CatchUp {
     }
 }
 
-/// How a system is woken. Frequencies are experimental; nothing is wired to the server loop.
+/// How a system is woken on its selected clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Schedule {
     /// Exact fixed grid with bounded catch-up. Missing steps are deferred, never skipped.
@@ -105,6 +108,10 @@ pub enum Schedule {
     },
     /// Previous sequential gate: one step at most, `next = now + interval`, no catch-up.
     Legacy { domain: ClockDomain, rate: Rate },
+    /// Phase-preserving gate: one step at most, the next deadline keeps the original phase.
+    /// This is the contract of `IdleMode::gameplay_due` outside idle mode and of Mirror's
+    /// `NetworkServer.broadcast` send tick.
+    PhaseLocked { domain: ClockDomain, rate: Rate },
     /// Runs only when an event is pushed; polling never generates work for it.
     EventDriven { domain: ClockDomain },
     /// One step per poll, reproducing a legacy `tickrate == -1` gate with no timing grid.
@@ -116,6 +123,7 @@ impl Schedule {
         match self {
             Self::Fixed { domain, .. }
             | Self::Legacy { domain, .. }
+            | Self::PhaseLocked { domain, .. }
             | Self::EventDriven { domain }
             | Self::Always { domain } => *domain,
         }
@@ -172,7 +180,7 @@ pub struct Due {
 }
 
 impl Due {
-    /// Wall and simulation times are separate scales and are never compared to each other.
+    /// Wall, network and simulation times are separate scales and are never compared directly.
     pub(crate) fn sort_key(&self) -> (u8, u128, u128, u16) {
         (
             self.domain.rank(),
@@ -264,7 +272,9 @@ pub struct SystemClock {
 impl SystemClock {
     pub(crate) fn new(id: SystemId, schedule: Schedule, now: Timestamp) -> Self {
         let active_rate = match schedule {
-            Schedule::Fixed { rate, .. } | Schedule::Legacy { rate, .. } => Some(rate),
+            Schedule::Fixed { rate, .. }
+            | Schedule::Legacy { rate, .. }
+            | Schedule::PhaseLocked { rate, .. } => Some(rate),
             Schedule::EventDriven { .. } | Schedule::Always { .. } => None,
         };
         Self {
@@ -313,16 +323,20 @@ impl SystemClock {
         Ok(())
     }
 
-    /// Legacy gates are re-armed from the moment of the change, matching
+    /// Legacy and phase-locked gates are re-armed from the moment of the change, matching
     /// `IdleMode::set_active`'s `next_gameplay_tick = Time.time`. Fixed clocks keep the safe
     /// boundary-deferred path.
     pub fn set_rate_at(&mut self, rate: Rate, now: Timestamp) -> Result<(), ClockError> {
         self.check_rate_change()?;
-        if matches!(self.schedule, Schedule::Legacy { .. }) {
+        if matches!(
+            self.schedule,
+            Schedule::Legacy { .. } | Schedule::PhaseLocked { .. }
+        ) {
             self.active_rate = Some(rate);
             self.pending_rate = None;
             self.anchor = now;
             self.last_deadline = None;
+            self.tick = 0;
             self.frequency_changes = self.frequency_changes.saturating_add(1);
             return Ok(());
         }
@@ -333,7 +347,9 @@ impl SystemClock {
         match self.schedule {
             Schedule::EventDriven { .. } => Err(ClockError::EventDrivenHasNoRate),
             Schedule::Always { .. } => Err(ClockError::AlwaysHasNoRate),
-            Schedule::Fixed { .. } | Schedule::Legacy { .. } => Ok(()),
+            Schedule::Fixed { .. } | Schedule::Legacy { .. } | Schedule::PhaseLocked { .. } => {
+                Ok(())
+            }
         }
     }
 
@@ -364,6 +380,7 @@ impl SystemClock {
                 Some(self.deadline(self.tick.saturating_add(1), active))
             }
             Schedule::Legacy { .. } => Some(self.anchor),
+            Schedule::PhaseLocked { .. } => Some(self.deadline(self.tick, self.active_rate?)),
             Schedule::Always { .. } => Some(now),
             Schedule::EventDriven { .. } => None,
         }
@@ -382,7 +399,10 @@ impl SystemClock {
                     .saturating_sub(u128::from(self.tick))
                     .min(u64::MAX as u128) as u64
             }
-            Schedule::Legacy { .. } | Schedule::EventDriven { .. } | Schedule::Always { .. } => 0,
+            Schedule::Legacy { .. }
+            | Schedule::PhaseLocked { .. }
+            | Schedule::EventDriven { .. }
+            | Schedule::Always { .. } => 0,
         }
     }
 
@@ -445,16 +465,18 @@ impl SystemClock {
     pub(crate) fn poll(
         &mut self,
         wall: Timestamp,
+        network: Timestamp,
         sim: Timestamp,
         sequence: &mut u128,
         out: &mut Vec<Due>,
     ) {
         let domain = self.schedule.domain();
-        let now = Self::domain_now(domain, wall, sim);
+        let now = Self::domain_now(domain, wall, network, sim);
         self.last_now = Some(now);
         match self.schedule {
             Schedule::Fixed { catch_up, .. } => self.poll_fixed(now, sim, catch_up, sequence, out),
             Schedule::Legacy { .. } => self.poll_legacy(now, sim, sequence, out),
+            Schedule::PhaseLocked { .. } => self.poll_phase_locked(now, sim, sequence, out),
             Schedule::Always { .. } => self.emit(
                 out,
                 sequence,
@@ -476,9 +498,15 @@ impl SystemClock {
         self.window_ticks = self.window_ticks.saturating_add(1);
     }
 
-    fn domain_now(domain: ClockDomain, wall: Timestamp, sim: Timestamp) -> Timestamp {
+    fn domain_now(
+        domain: ClockDomain,
+        wall: Timestamp,
+        network: Timestamp,
+        sim: Timestamp,
+    ) -> Timestamp {
         match domain {
             ClockDomain::Wall => wall,
+            ClockDomain::Network => network,
             ClockDomain::Simulation => sim,
         }
     }
@@ -572,6 +600,50 @@ impl SystemClock {
         self.anchor = now + rate.legacy_period();
         self.active_rate = Some(rate);
         self.pending_rate = None;
+    }
+
+    /// One coalesced update per poll. The next deadline still comes from the exact rate grid.
+    /// The owner integrates elapsed gameplay time and owns independent mandatory fixed steps.
+    fn poll_phase_locked(
+        &mut self,
+        now: Timestamp,
+        sim: Timestamp,
+        sequence: &mut u128,
+        out: &mut Vec<Due>,
+    ) {
+        let active_rate = self.active_rate.expect("phase-locked clock has a rate");
+        let deadline = self.deadline(self.tick, active_rate);
+        if now < deadline {
+            return;
+        }
+        let rate = if let Some(rate) = self.pending_rate.take() {
+            self.active_rate = Some(rate);
+            self.anchor = deadline;
+            self.tick = 0;
+            self.frequency_changes = self.frequency_changes.saturating_add(1);
+            rate
+        } else {
+            active_rate
+        };
+        let last_due = Self::due_steps(now, self.anchor, rate).min(u128::from(u64::MAX)) as u64;
+        self.missed_deadlines = self
+            .missed_deadlines
+            .saturating_add(last_due.saturating_sub(self.tick));
+        self.tick = last_due.saturating_add(1);
+        let step = self.total_ticks.saturating_add(1);
+        self.emit(
+            out,
+            sequence,
+            sim,
+            deadline,
+            DueReason::FixedStep { deadline, step },
+        );
+        self.last_deadline = Some(deadline);
+        self.total_ticks = step;
+        self.window_ticks = self.window_ticks.saturating_add(1);
+        if lateness > 0 {
+            self.late_deliveries = self.late_deliveries.saturating_add(1);
+        }
     }
 
     fn apply_pending_rate(&mut self, now: Timestamp) {
@@ -688,12 +760,14 @@ mod tests {
         clock.poll(
             Timestamp::from_nanos(16_666_666),
             Timestamp::ZERO,
+            Timestamp::ZERO,
             &mut sequence,
             &mut out,
         );
         assert!(out.is_empty());
         clock.poll(
             Timestamp::from_nanos(16_666_667),
+            Timestamp::ZERO,
             Timestamp::ZERO,
             &mut sequence,
             &mut out,
@@ -730,6 +804,7 @@ mod tests {
         clock.poll(
             Timestamp::from_duration(Duration::from_secs(1)),
             Timestamp::ZERO,
+            Timestamp::ZERO,
             &mut sequence,
             &mut out,
         );
@@ -742,6 +817,7 @@ mod tests {
         clock.poll(
             Timestamp::from_duration(Duration::from_secs(1)),
             Timestamp::ZERO,
+            Timestamp::ZERO,
             &mut sequence,
             &mut out,
         );
@@ -753,6 +829,33 @@ mod tests {
                 step: 3,
             }
         );
+    }
+
+    #[test]
+    fn phase_locked_gate_keeps_the_original_grid_after_a_late_poll() {
+        let rate = Rate::new(60).unwrap();
+        let mut clock = SystemClock::new(
+            SystemId::new(2),
+            Schedule::PhaseLocked {
+                domain: ClockDomain::Network,
+                rate,
+            },
+            Timestamp::ZERO,
+        );
+        let mut out = Vec::new();
+        let mut sequence = 0;
+        // 50 ms after the origin: Mirror would send at 0 and re-arm at 16.666 ms.
+        clock.poll(
+            Timestamp::from_duration(Duration::from_millis(50)),
+            Timestamp::from_duration(Duration::from_millis(50)),
+            Timestamp::ZERO,
+            &mut sequence,
+            &mut out,
+        );
+        assert_eq!(out.len(), 1);
+        let interval = rate.legacy_period().as_nanos();
+        let expected = 50_000_000_u128 + interval - (50_000_000_u128 % interval);
+        assert_eq!(clock.next_deadline(), Some(Timestamp::from_nanos(expected)));
     }
 
     #[test]
@@ -772,6 +875,7 @@ mod tests {
         let mut sequence = 0;
         clock.poll(
             Timestamp::from_duration(Duration::from_secs(60)),
+            Timestamp::ZERO,
             Timestamp::ZERO,
             &mut sequence,
             &mut out,

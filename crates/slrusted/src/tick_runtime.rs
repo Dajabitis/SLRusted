@@ -110,6 +110,20 @@ struct Preparation {
     speculative: bool,
 }
 
+impl Preparation {
+    fn domain(self) -> ClockDomain {
+        match self.system {
+            system if system == PACK.system || system == POSITION_PACK.system => {
+                ClockDomain::Network
+            }
+            system if system == HITBOXES.system || system == MOTOR_SWEEPS.system => {
+                ClockDomain::Simulation
+            }
+            _ => ClockDomain::Wall,
+        }
+    }
+}
+
 const PACK: Preparation = Preparation {
     system: SystemId::new(1),
     clock: sl_multirate::SystemId::new(1),
@@ -179,6 +193,8 @@ pub(crate) struct TickRuntime {
     scheduler: AdaptiveScheduler,
     pool: Runtime,
     origin: Instant,
+    network_time: TimelineTime,
+    simulation_time: TimelineTime,
     target_period: Duration,
     previous_frame: Duration,
     cpu_window: u128,
@@ -389,7 +405,7 @@ impl TickRuntime {
             timeline.register(
                 system.clock,
                 Schedule::EventDriven {
-                    domain: ClockDomain::Wall,
+                    domain: system.domain(),
                 },
             )?;
         }
@@ -400,6 +416,8 @@ impl TickRuntime {
             scheduler,
             pool,
             origin: Instant::now(),
+            network_time: TimelineTime::ZERO,
+            simulation_time: TimelineTime::ZERO,
             target_period,
             previous_frame: Duration::ZERO,
             cpu_window: 0,
@@ -470,6 +488,11 @@ impl TickRuntime {
 
     pub(crate) fn observe_frame(&mut self, elapsed: Duration) {
         self.previous_frame = elapsed;
+    }
+
+    pub(crate) fn observe_clocks(&mut self, network: f64, simulation: f64) {
+        self.network_time = TimelineTime::from_duration(Duration::from_secs_f64(network));
+        self.simulation_time = TimelineTime::from_duration(Duration::from_secs_f64(simulation));
     }
 
     pub(crate) fn reset_round(&mut self) {
@@ -547,9 +570,14 @@ impl TickRuntime {
         // A legacy call site issues readiness only when work is currently needed. These events
         // cannot advance simulation or trigger another network tick.
         self.due.clear();
+        let arrival = match preparation.domain() {
+            ClockDomain::Wall => wall,
+            ClockDomain::Network => self.network_time,
+            ClockDomain::Simulation => self.simulation_time,
+        };
         if self
             .timeline
-            .push_mandatory_event(preparation.clock, first, wall)
+            .push_mandatory_event(preparation.clock, first, arrival)
             .is_err()
         {
             self.fallback_batches += 1;
@@ -558,7 +586,8 @@ impl TickRuntime {
             }
             return true;
         }
-        self.timeline.advance(wall, &mut self.due);
+        self.timeline
+            .advance_at(wall, self.network_time, self.simulation_time, &mut self.due);
         if !matches!(self.due.as_slice(), [Due {
             system, reason: DueReason::Event { payload, .. }, ..
         }] if *system == preparation.clock && *payload == first)

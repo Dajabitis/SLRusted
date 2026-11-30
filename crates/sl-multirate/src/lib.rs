@@ -5,9 +5,10 @@
 //! thread owns `Session`/`World`; it feeds a monotonic wall timestamp to [`Timeline`] and
 //! applies the returned [`Due`] entries in order.
 //!
-//! Two time scales stay separate: wall time for transport/commands/replication deadlines and
-//! simulation time (`IdleMode`'s scaled Unity time) for movement, effects and physics. All
-//! deadlines are computed on an exact integer grid, so they do not drift over long runs.
+//! Three monotonic scales stay separate: wall time for commands and deadlines, network time for
+//! the unscaled Mirror send tick, and simulation time (`IdleMode`'s scaled Unity time) for
+//! movement, effects and physics. All deadlines are computed on an exact integer grid, so they do
+//! not drift over long runs.
 //!
 //! Default behaviour is compatibility: use [`Schedule::Legacy`] with the configured tickrate
 //! to reproduce the previous sequential gate. Fixed clocks, event-driven systems, timers,
