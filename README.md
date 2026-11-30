@@ -1101,6 +1101,9 @@ and a higher idle CPU cost. Worker-assisted packing results varied by workload. 
 
 ## Round 2.5 runtime
 
+The `tps` command reports completed gameplay ticks in the trailing monotonic second,
+followed by the configured target rate.
+
 The active gameplay timer follows an exact wall-clock rate grid. Each update receives its
 elapsed simulation time, including time between delayed polls. IdleMode scales the
 simulation clock and preserves its independent cadence. Mirror sends on the unscaled

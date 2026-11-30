@@ -59,6 +59,7 @@ use sl_proto::{Schema, Templates};
 
 mod slforge;
 mod tick_runtime;
+mod tps;
 
 const SEED_MESSAGE: &str = "MapGeneration.SeedSynchronizer+SeedMessage";
 const ROUND_RESTART_MESSAGE: &str = "RoundRestarting.RoundRestartMessage";
@@ -2285,7 +2286,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut server_info = admin::ServerInfo {
         started: Instant::now(),
         tickrate: config.network.tickrate,
-        tps: f64::from(config.network.tickrate),
+        tps: 0.0,
         port: config.network.port,
         seed,
         online: config.network.online,
@@ -2385,6 +2386,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut restart_at = None;
     let mut fixed_time = now;
     let mut last_tick = Instant::now();
+    let mut measured_tps = tps::TickRate::default();
     let mut last_gameplay_simulation_time = 0.0;
     log(format!(
         "listening on UDP {} ({} slots, tickrate {})",
@@ -2434,6 +2436,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     loop {
         let frame_start = Instant::now();
+        server_info.tps = measured_tps.rate(frame_start);
         #[cfg(feature = "profiling")]
         let _profile_frame = sl_profiling::begin(frame_scope);
         if let Some(rx) = &key_updates {
@@ -3598,10 +3601,6 @@ fn run() -> Result<(), Box<dyn Error>> {
                 let period = Duration::from_secs_f64(1.0 / f64::from(config.network.tickrate));
                 session.set_pickup_physics_deadline(frame_start + period);
             }
-            // Time.smoothDeltaTime, roughly: an average over the last few frames.
-            if simulation_dt > 0.0 {
-                server_info.tps += (1.0 / simulation_dt - server_info.tps) * 0.1;
-            }
             last_gameplay_simulation_time = simulation_now;
             players.update(&mut world, now)?;
             doors.update(&mut world, simulation_dt as f32);
@@ -3732,6 +3731,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             }
         }
         if gameplay_due {
+            measured_tps.record(Instant::now());
             metrics.record(Probe::GameTick, game_start.elapsed());
         }
         #[cfg(feature = "profiling")]
