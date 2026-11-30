@@ -1308,6 +1308,11 @@ impl Session {
         self.physics.as_ref()
     }
 
+    /// The live owner sets this once per frame when adaptive Rapier is enabled.
+    pub fn set_pickup_physics_deadline(&mut self, deadline: std::time::Instant) {
+        self.runtime.pickup_physics_deadline = Some(deadline);
+    }
+
     fn update_pickup_dynamics(
         &mut self,
         world: &mut World,
@@ -1315,10 +1320,18 @@ impl Session {
         now: f64,
         simulation_dt: f64,
     ) {
+        let deadline = self.runtime.pickup_physics_deadline.take();
         let Some(dynamics) = self.physics.as_mut().and_then(PhysicsWorld::dynamics_mut) else {
             return;
         };
         self.searches.sync_bodies(dynamics, world, &self.waypoints);
+        if let Some(deadline) = deadline {
+            dynamics.set_physics_cpu_budget(
+                deadline.saturating_duration_since(std::time::Instant::now()),
+            );
+        } else {
+            dynamics.clear_physics_cpu_budget();
+        }
         dynamics.advance(simulation_dt, &mut self.runtime.physics_updates);
         Self::sample_chambers(&self.elevators, dynamics, &mut self.waypoints);
         for (id, motion) in self.runtime.physics_updates.drain(..) {

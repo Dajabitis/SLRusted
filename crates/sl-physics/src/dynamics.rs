@@ -12,7 +12,11 @@ use std::{fmt, sync::OnceLock, time::Duration};
 use rapier3d::prelude as r;
 use serde::Deserialize;
 
-use adaptive::{PhysicsBackend, PhysicsLoad, PhysicsPolicy, PhysicsPolicyConfig, PhysicsRate};
+pub use adaptive::{
+    PhysicsBackend, PhysicsCostStats, PhysicsDecision, PhysicsDecisionReason, PhysicsLoad,
+    PhysicsRate, PhysicsRateGate,
+};
+use adaptive::{PhysicsPolicy, PhysicsPolicyConfig};
 pub use parallel::{PhysicsExecutor, PhysicsMode, PhysicsModeError};
 
 use crate::data::{DataError, DynamicsData, TerrainData};
@@ -200,6 +204,10 @@ struct AdaptiveSolver {
     ccd_bodies: usize,
     kinematics: HashMap<r::RigidBodyHandle, Option<r::Pose>>,
     step_cost: Duration,
+    /// Budget for one whole `advance` update, supplied by the owner. `None` uses the conservative
+    /// default of half the stepped simulation time.
+    cpu_budget: Option<Duration>,
+    last_decision: PhysicsDecision,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -265,6 +273,11 @@ impl Clone for Dynamics {
 /// Bound catch-up work after a delayed server frame. Game timers still use their own clocks.
 const MAX_STEPS_PER_UPDATE: u32 = 4;
 
+/// Default share of one update's stepped simulation time reserved for Rapier when the owner has
+/// not published a budget. Keeping half of the frame for gameplay is conservative and prevents a
+/// slow parallel step from consuming the whole server tick.
+const DEFAULT_PHYSICS_BUDGET_FRACTION: f64 = 0.5;
+
 impl Dynamics {
     pub(crate) fn from_map(
         map: &PhysicsWorld,
@@ -310,6 +323,8 @@ impl Dynamics {
                 ccd_bodies: 0,
                 kinematics: HashMap::new(),
                 step_cost: Duration::ZERO,
+                cpu_budget: None,
+                last_decision: PhysicsDecision::default(),
             });
         let mut sim = Self {
             world,
@@ -1144,6 +1159,15 @@ impl Dynamics {
         if self.items.is_empty()
             || (!self.dirty && self.world.active_bodies().all(|(_, b)| !b.is_dynamic()))
         {
+            // An empty scene is a restart boundary. Timings from the previous scene must not bias
+            // backend selection after the next spawn.
+            if self.items.is_empty()
+                && let Some(adaptive) = &mut self.adaptive_solver
+            {
+                adaptive.policy.reset();
+                adaptive.step_cost = Duration::ZERO;
+                adaptive.last_decision = PhysicsDecision::default();
+            }
             self.accumulated = 0.0;
             self.transported.clear();
             return;
@@ -1174,7 +1198,7 @@ impl Dynamics {
                 .active_bodies()
                 .filter_map(|(handle, b)| b.is_dynamic().then_some(handle)),
         );
-        self.select_adaptive_solver(self.fixed_step * f64::from(steps));
+        self.select_adaptive_solver(steps);
         match self.pool.mode() {
             PhysicsMode::Sequential => self.step_counts.sequential += u64::from(steps),
             PhysicsMode::Parallel { .. } => self.step_counts.parallel += u64::from(steps),
@@ -1304,12 +1328,19 @@ impl Dynamics {
         Ok(())
     }
 
-    fn select_adaptive_solver(&mut self, stepped_time: f64) {
+    fn select_adaptive_solver(&mut self, steps: u32) {
         let Some(adaptive) = &mut self.adaptive_solver else {
             return;
         };
-        let interval = Duration::from_secs_f64(stepped_time);
-        let workers = adaptive.parallel.mode().workers() as u32;
+        let step_interval = Duration::from_secs_f64(self.fixed_step);
+        let budget = adaptive.cpu_budget.map_or_else(
+            || step_interval.mul_f64(DEFAULT_PHYSICS_BUDGET_FRACTION),
+            |remaining| remaining / steps,
+        );
+        let running_backend = match self.pool.mode() {
+            PhysicsMode::Sequential => PhysicsBackend::Sequential,
+            PhysicsMode::Parallel { .. } => PhysicsBackend::Parallel,
+        };
         let mut load = PhysicsLoad {
             awake: self.previously_active.len(),
             // Include sleeping CCD bodies, which a contact may wake in this step.
@@ -1323,7 +1354,8 @@ impl Dynamics {
                 })
                 .count(),
             step_cost: adaptive.step_cost,
-            cpu_budget: interval.saturating_mul(workers),
+            backend: running_backend,
+            cpu_budget: budget,
             ..PhysicsLoad::default()
         };
         for (&handle, previous) in &mut adaptive.kinematics {
@@ -1333,7 +1365,8 @@ impl Dynamics {
                 usize::from(*previous != Some(pose) || body.next_position() != &pose);
             *previous = Some(pose);
         }
-        let decision = adaptive.policy.update(load, interval);
+        let decision = adaptive.policy.update(load, step_interval * steps);
+        adaptive.last_decision = decision;
         let next = match decision.backend {
             PhysicsBackend::Sequential => &adaptive.stable,
             PhysicsBackend::Parallel => &adaptive.parallel,
@@ -1352,6 +1385,36 @@ impl Dynamics {
     /// Fixed integration steps actually executed since the scene was built.
     pub fn step_counts(&self) -> StepCounts {
         self.step_counts
+    }
+
+    /// Sets the CPU budget for one whole `advance` update. The owner supplies this from its single
+    /// managed CPU budget; physics never starts a second scheduler. `Duration::ZERO` forces the
+    /// stable/sequential path.
+    pub fn set_physics_cpu_budget(&mut self, budget: Duration) {
+        if let Some(adaptive) = &mut self.adaptive_solver {
+            adaptive.cpu_budget = Some(budget);
+        }
+    }
+
+    /// Returns to the conservative default budget of half the stepped simulation time.
+    pub fn clear_physics_cpu_budget(&mut self) {
+        if let Some(adaptive) = &mut self.adaptive_solver {
+            adaptive.cpu_budget = None;
+        }
+    }
+
+    /// Last adaptive decision, when the experimental backend is enabled. Diagnostics only.
+    pub fn physics_decision(&self) -> Option<PhysicsDecision> {
+        self.adaptive_solver
+            .as_ref()
+            .map(|adaptive| adaptive.last_decision)
+    }
+
+    /// Per-backend cost histories, when the experimental backend is enabled. Diagnostics only.
+    pub fn physics_costs(&self) -> Option<PhysicsCostStats> {
+        self.adaptive_solver
+            .as_ref()
+            .map(|adaptive| adaptive.policy.cost_stats())
     }
 
     pub fn enable_profiling(&mut self) {
@@ -1509,6 +1572,83 @@ mod tests {
         assert_eq!(sim.step_counts().sequential, before.sequential + 1);
         assert_eq!(sim.step_counts().parallel, before.parallel);
         assert_eq!(sim.motion(ID), control.dynamics().unwrap().motion(ID));
+    }
+
+    #[cfg(feature = "rapier-parallel")]
+    #[test]
+    fn explicit_zero_cpu_budget_keeps_sequential_and_runs_every_fixed_step() {
+        let executor = PhysicsExecutor::new(PhysicsMode::with_workers(2).unwrap()).unwrap();
+        let mut map = world_with_executor(Some(&executor));
+        let sim = map.dynamics_mut().unwrap();
+        sim.set_physics_cpu_budget(Duration::ZERO);
+        for i in 0..72 {
+            let position = [(i % 9) as f32 - 4.0, 12.0, (i / 9) as f32 - 4.0];
+            assert!(sim.spawn(1000 + i, ASSET, Motion::at(position, ROTATION), None, false));
+        }
+        for _ in 0..24 {
+            advance(&mut map, 1);
+        }
+        let sim = map.dynamics().unwrap();
+        let counts = sim.step_counts();
+        assert_eq!(counts.sequential, 24);
+        assert_eq!(counts.parallel, 0);
+        assert_eq!(sim.physics_mode(), PhysicsMode::Sequential);
+        assert_eq!(
+            sim.physics_decision().map(|d| d.reason),
+            Some(PhysicsDecisionReason::CpuBudgetExhausted)
+        );
+    }
+
+    #[cfg(feature = "rapier-parallel")]
+    #[test]
+    fn explicit_budget_does_not_change_the_fixed_step_accumulator() {
+        let executor = PhysicsExecutor::new(PhysicsMode::with_workers(2).unwrap()).unwrap();
+        let mut map = world_with_executor(Some(&executor));
+        let sim = map.dynamics_mut().unwrap();
+        sim.set_physics_cpu_budget(Duration::from_millis(1));
+        assert!(sim.spawn(
+            ID,
+            ASSET,
+            Motion::at([0.0, 1.5, 0.0], ROTATION),
+            None,
+            false
+        ));
+
+        sim.advance(STEP * 0.5, &mut Vec::new());
+        let counts = sim.step_counts();
+        assert_eq!(counts.sequential + counts.parallel, 0);
+        sim.advance(STEP * 0.5, &mut Vec::new());
+        let counts = sim.step_counts();
+        assert_eq!(counts.sequential + counts.parallel, 1);
+    }
+
+    #[cfg(feature = "rapier-parallel")]
+    #[test]
+    fn removing_the_last_body_resets_adaptive_cost_history() {
+        let executor = PhysicsExecutor::new(PhysicsMode::with_workers(2).unwrap()).unwrap();
+        let mut map = world_with_executor(Some(&executor));
+        let sim = map.dynamics_mut().unwrap();
+        for i in 0..72 {
+            let position = [(i % 9) as f32 - 4.0, 12.0, (i / 9) as f32 - 4.0];
+            assert!(sim.spawn(1000 + i, ASSET, Motion::at(position, ROTATION), None, false));
+        }
+        for _ in 0..24 {
+            advance(&mut map, 1);
+        }
+        let sim = map.dynamics().unwrap();
+        assert!(
+            sim.physics_costs()
+                .is_some_and(|costs| costs.parallel_samples > 0)
+        );
+
+        let sim = map.dynamics_mut().unwrap();
+        for id in 1000..1072 {
+            assert!(sim.remove(id));
+        }
+        advance(&mut map, 1);
+        let sim = map.dynamics().unwrap();
+        assert_eq!(sim.physics_costs(), Some(PhysicsCostStats::default()));
+        assert_eq!(sim.physics_decision(), Some(PhysicsDecision::default()));
     }
 
     fn advance(map: &mut PhysicsWorld, ticks: usize) -> bool {

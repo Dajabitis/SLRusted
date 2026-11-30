@@ -520,6 +520,7 @@ pub struct RuntimeScratch {
     pub(crate) firearm_context_scratch: HashMap<ConnectionId, crate::firearms::OwnerContext>,
     pub(crate) effect_ticks_scratch: Vec<(ConnectionId, Effect, u32)>,
     pub(crate) physics_updates: Vec<(u32, Motion)>,
+    pub(crate) pickup_physics_deadline: Option<std::time::Instant>,
     pub(crate) send_rate: f64,
     pub(crate) send_cooldown: f64,
 }
@@ -533,6 +534,7 @@ impl Default for RuntimeScratch {
             firearm_context_scratch: HashMap::new(),
             effect_ticks_scratch: Vec::new(),
             physics_updates: Vec::new(),
+            pickup_physics_deadline: None,
             send_rate: 1.0 / 60.0,
             send_cooldown: 0.0,
         }

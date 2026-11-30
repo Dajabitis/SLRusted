@@ -60,9 +60,10 @@ pub enum PhysicsBackend {
 }
 
 /// Why the policy produced its last decision.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum PhysicsDecisionReason {
     /// Automatic adaptation is disabled; the configured rate and backend are held.
+    #[default]
     Disabled,
     /// The decision window has not elapsed yet.
     Collecting,
@@ -78,6 +79,8 @@ pub enum PhysicsDecisionReason {
     CpuBudgetExhausted,
     /// The measured step cost exceeds the CPU budget supplied by the Scheduler.
     BudgetExceeded,
+    /// Parallel has been measurably slower than sequential on this scene, so it is held back.
+    ParallelSlower,
     /// Measured load is above the heavy thresholds.
     HeavyLoad,
     /// Measured load is below the light thresholds.
@@ -89,7 +92,7 @@ pub enum PhysicsDecisionReason {
 }
 
 /// One decision produced by [`PhysicsPolicy`].
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PhysicsDecision {
     pub rate: PhysicsRate,
     pub backend: PhysicsBackend,
@@ -133,7 +136,10 @@ pub struct PhysicsLoad {
     pub moving_chambers: usize,
     /// Wall time of the last fixed step, measured only when timing is explicitly enabled.
     pub step_cost: Duration,
-    /// CPU budget for this physics update, supplied by the owner via the Scheduler.
+    /// Backend that produced `step_cost`. The policy keeps one cost history per backend, so it
+    /// must know which history a sample belongs to.
+    pub backend: PhysicsBackend,
+    /// Per-step wall allowance derived from the owner's remaining frame budget.
     /// `ZERO` means no budget; `MAX` means the Scheduler did not publish one.
     pub cpu_budget: Duration,
 }
@@ -149,6 +155,7 @@ impl Default for PhysicsLoad {
             static_colliders: 0,
             moving_chambers: 0,
             step_cost: Duration::ZERO,
+            backend: PhysicsBackend::Sequential,
             cpu_budget: Duration::MAX,
         }
     }
@@ -214,6 +221,13 @@ pub struct PhysicsPolicyConfig {
     pub light_exit_cost: Duration,
     /// Leave the light state at or above this many awake bodies.
     pub light_exit_awake: usize,
+    /// Minimum relative slowdown that disqualifies the parallel backend. Controller parameter,
+    /// **not** game data; it is intentionally conservative so normal measurement jitter does not
+    /// disable the experimental backend.
+    pub parallel_slowdown_percent: u32,
+    /// How long a measured parallel regression holds the sequential backend before one probe is
+    /// allowed. A fresh, slower parallel sample re-arms the hold.
+    pub parallel_backoff: Duration,
 }
 
 impl Default for PhysicsPolicyConfig {
@@ -237,12 +251,25 @@ impl Default for PhysicsPolicyConfig {
             light_awake: 8,
             light_exit_cost: Duration::from_micros(100),
             light_exit_awake: 16,
+            parallel_slowdown_percent: 15,
+            parallel_backoff: Duration::from_secs(5),
         }
     }
 }
 
 /// Exponential moving average weight for the measured step cost.
 const COST_EMA_ALPHA: f64 = 0.25;
+/// Samples required on both backends before their costs can be compared.
+const MIN_COMPARISON_SAMPLES: usize = 4;
+
+/// Cost histories used by the regression guard and by diagnostics.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PhysicsCostStats {
+    pub sequential: Duration,
+    pub parallel: Duration,
+    pub sequential_samples: usize,
+    pub parallel_samples: usize,
+}
 
 /// Load-aware controller with a decision window, cooldown and asymmetric thresholds.
 #[derive(Clone, Debug)]
@@ -250,10 +277,12 @@ pub struct PhysicsPolicy {
     config: PhysicsPolicyConfig,
     rate: PhysicsRate,
     backend: PhysicsBackend,
-    cost_ema: Duration,
-    samples: usize,
+    costs: [Duration; 2],
+    samples: [usize; 2],
     window: Duration,
     cooldown: Duration,
+    parallel_backoff: Duration,
+    regime: Regime,
     reason: PhysicsDecisionReason,
 }
 
@@ -263,12 +292,39 @@ impl PhysicsPolicy {
             rate: config.rate,
             backend: config.backend,
             config,
-            cost_ema: Duration::ZERO,
-            samples: 0,
+            costs: [Duration::ZERO; 2],
+            samples: [0; 2],
             window: Duration::ZERO,
             cooldown: Duration::ZERO,
+            parallel_backoff: Duration::ZERO,
+            regime: Regime::Balanced,
             reason: PhysicsDecisionReason::Disabled,
         }
+    }
+
+    fn slot(backend: PhysicsBackend) -> usize {
+        match backend {
+            PhysicsBackend::Sequential => 0,
+            PhysicsBackend::Parallel => 1,
+        }
+    }
+
+    fn cost(&self, backend: PhysicsBackend) -> Duration {
+        self.costs[Self::slot(backend)]
+    }
+
+    /// Clears all measured history and returns to the configured cadence and backend. Used when
+    /// the scene is rebuilt, so an old scene's timings cannot bias a new one.
+    pub fn reset(&mut self) {
+        self.rate = self.config.rate;
+        self.backend = self.config.backend;
+        self.costs = [Duration::ZERO; 2];
+        self.samples = [0; 2];
+        self.window = Duration::ZERO;
+        self.cooldown = Duration::ZERO;
+        self.parallel_backoff = Duration::ZERO;
+        self.regime = Regime::Balanced;
+        self.reason = PhysicsDecisionReason::Disabled;
     }
 
     pub fn config(&self) -> &PhysicsPolicyConfig {
@@ -280,9 +336,12 @@ impl PhysicsPolicy {
     pub fn set_config(&mut self, config: PhysicsPolicyConfig) {
         self.config = config;
         self.window = Duration::ZERO;
+        self.parallel_backoff = Duration::ZERO;
         if !config.enabled {
             self.rate = config.rate;
             self.backend = config.backend;
+            self.costs = [Duration::ZERO; 2];
+            self.samples = [0; 2];
             self.reason = PhysicsDecisionReason::Disabled;
         }
     }
@@ -295,8 +354,19 @@ impl PhysicsPolicy {
         self.backend
     }
 
+    /// Measured cost of the currently selected backend.
     pub fn cost_ema(&self) -> Duration {
-        self.cost_ema
+        self.cost(self.backend)
+    }
+
+    /// Per-backend cost histories and sample counts, for diagnostics and regression checks.
+    pub fn cost_stats(&self) -> PhysicsCostStats {
+        PhysicsCostStats {
+            sequential: self.cost(PhysicsBackend::Sequential),
+            parallel: self.cost(PhysicsBackend::Parallel),
+            sequential_samples: self.samples[Self::slot(PhysicsBackend::Sequential)],
+            parallel_samples: self.samples[Self::slot(PhysicsBackend::Parallel)],
+        }
     }
 
     pub fn reason(&self) -> PhysicsDecisionReason {
@@ -305,8 +375,9 @@ impl PhysicsPolicy {
 
     /// Feeds one elapsed simulation interval and returns the decision for the next dispatch.
     pub fn update(&mut self, load: PhysicsLoad, elapsed: Duration) -> PhysicsDecision {
-        self.update_cost(load.step_cost);
+        self.update_cost(load.backend, load.step_cost);
         self.cooldown = self.cooldown.saturating_sub(elapsed);
+        self.parallel_backoff = self.parallel_backoff.saturating_sub(elapsed);
 
         // Safety overrides are immediate and are never delayed by a cooldown. The two constraints
         // are independent: a static kinematic body does not require stable dispatch, and a caller
@@ -342,10 +413,17 @@ impl PhysicsPolicy {
 
         // The Scheduler owns the global CPU budget. Physics only enforces safety inside that
         // budget; it must not start a second scheduler or try to make up lost time by speeding up.
+        // The comparison uses the cost of the backend that actually ran, not a shared EMA that
+        // mixes cheap sequential steps with expensive parallel ones.
+        let observed = self.cost(load.backend);
+        let parallel_over_budget = load.backend == PhysicsBackend::Parallel
+            && !load.cpu_budget.is_zero()
+            && load.step_cost.max(observed) > load.cpu_budget;
         if load.cpu_budget.is_zero()
+            || parallel_over_budget
             || (load.cpu_budget != Duration::MAX
-                && !self.cost_ema.is_zero()
-                && self.cost_ema > load.cpu_budget)
+                && !observed.is_zero()
+                && observed > load.cpu_budget)
         {
             let reason = if load.cpu_budget.is_zero() {
                 PhysicsDecisionReason::CpuBudgetExhausted
@@ -362,10 +440,24 @@ impl PhysicsPolicy {
             self.backend = backend;
             self.reason = reason;
             self.window = Duration::ZERO;
+            if parallel_over_budget {
+                self.parallel_backoff = self.config.parallel_backoff;
+            }
             if changed {
                 self.cooldown = self.config.cooldown;
             }
             return self.decision(changed);
+        }
+
+        // A regression is only armed by a fresh parallel sample. While the hold is active the
+        // sequential backend is kept without resetting the timer, so one probe is allowed when it
+        // expires; another slow parallel sample arms it again.
+        if self.parallel_backoff > Duration::ZERO {
+            return self.force_sequential(PhysicsDecisionReason::ParallelSlower);
+        }
+        if load.backend == PhysicsBackend::Parallel && self.parallel_is_slower(load) {
+            self.parallel_backoff = self.config.parallel_backoff;
+            return self.force_sequential(PhysicsDecisionReason::ParallelSlower);
         }
 
         self.window = self.window.saturating_add(elapsed);
@@ -391,22 +483,56 @@ impl PhysicsPolicy {
         self.decision(changed)
     }
 
-    fn update_cost(&mut self, cost: Duration) {
+    fn force_sequential(&mut self, reason: PhysicsDecisionReason) -> PhysicsDecision {
+        let changed = self.backend != PhysicsBackend::Sequential;
+        self.backend = PhysicsBackend::Sequential;
+        self.reason = reason;
+        self.window = Duration::ZERO;
+        if changed {
+            self.cooldown = self.config.cooldown;
+        }
+        self.decision(changed)
+    }
+
+    /// Compares the two cost histories only when both have enough samples and the snapshot is
+    /// still heavy. Without the heavy check, an old slow parallel scene could suppress parallel on
+    /// a later, much lighter scene whose parallel cost was never measured.
+    fn parallel_is_slower(&self, load: PhysicsLoad) -> bool {
+        if !self.config.enabled || !self.config.auto_backend {
+            return false;
+        }
+        if self.samples[0] < MIN_COMPARISON_SAMPLES || self.samples[1] < MIN_COMPARISON_SAMPLES {
+            return false;
+        }
+        if load.awake < self.config.heavy_awake && self.cost(load.backend) < self.config.heavy_cost
+        {
+            return false;
+        }
+        let sequential = self.cost(PhysicsBackend::Sequential).as_secs_f64();
+        let parallel = self.cost(PhysicsBackend::Parallel).as_secs_f64();
+        let allowed = 1.0 + f64::from(self.config.parallel_slowdown_percent) / 100.0;
+        sequential > 0.0 && parallel > sequential * allowed
+    }
+
+    fn update_cost(&mut self, backend: PhysicsBackend, cost: Duration) {
         if cost.is_zero() {
             return;
         }
+        let slot = Self::slot(backend);
         let cost = cost.as_secs_f64();
-        self.cost_ema = if self.samples == 0 {
-            Duration::from_secs_f64(cost)
+        let blended = if self.samples[slot] == 0 {
+            cost
         } else {
-            let blended =
-                COST_EMA_ALPHA * cost + (1.0 - COST_EMA_ALPHA) * self.cost_ema.as_secs_f64();
-            Duration::from_secs_f64(blended)
+            COST_EMA_ALPHA * cost + (1.0 - COST_EMA_ALPHA) * self.costs[slot].as_secs_f64()
         };
-        self.samples += 1;
+        self.costs[slot] = Duration::from_secs_f64(blended);
+        self.samples[slot] += 1;
     }
 
-    fn select(&self, load: PhysicsLoad) -> (PhysicsRate, PhysicsBackend, PhysicsDecisionReason) {
+    fn select(
+        &mut self,
+        load: PhysicsLoad,
+    ) -> (PhysicsRate, PhysicsBackend, PhysicsDecisionReason) {
         if !self.config.enabled {
             return (
                 self.config.rate,
@@ -415,6 +541,7 @@ impl PhysicsPolicy {
             );
         }
         let regime = self.regime(load);
+        self.regime = regime;
         let rate = if self.config.auto_rate {
             match regime {
                 Regime::Heavy => PhysicsRate::Hz30,
@@ -441,10 +568,10 @@ impl PhysicsPolicy {
     }
 
     fn regime(&self, load: PhysicsLoad) -> Regime {
-        let cost = self.cost_ema;
+        let cost = self.cost(load.backend);
         let heavy = cost >= self.config.heavy_cost || load.awake >= self.config.heavy_awake;
         let light = cost <= self.config.light_cost && load.awake <= self.config.light_awake;
-        match self.current_regime() {
+        match self.regime {
             Regime::Heavy => {
                 if cost <= self.config.heavy_exit_cost && load.awake <= self.config.heavy_exit_awake
                 {
@@ -478,15 +605,6 @@ impl PhysicsPolicy {
                     Regime::Balanced
                 }
             }
-        }
-    }
-
-    fn current_regime(&self) -> Regime {
-        match (self.rate, self.backend) {
-            (PhysicsRate::Hz30, _) => Regime::Heavy,
-            (PhysicsRate::Hz128, _) => Regime::Light,
-            (_, PhysicsBackend::Parallel) if self.config.auto_backend => Regime::Heavy,
-            _ => Regime::Balanced,
         }
     }
 
@@ -1092,6 +1210,119 @@ mod tests {
         let decision = policy.update(limited, Duration::ZERO);
         assert_eq!(decision.backend, PhysicsBackend::Sequential);
         assert_eq!(decision.reason, PhysicsDecisionReason::BudgetExceeded);
+    }
+
+    #[test]
+    fn budget_uses_the_cost_of_the_backend_that_ran() {
+        let mut policy = PhysicsPolicy::new(PhysicsPolicyConfig {
+            enabled: true,
+            auto_backend: true,
+            decision_window: Duration::ZERO,
+            cooldown: Duration::ZERO,
+            ..Default::default()
+        });
+        let heavy = PhysicsLoad {
+            awake: 100,
+            step_cost: Duration::from_micros(300),
+            ..Default::default()
+        };
+        assert_eq!(
+            policy.update(heavy, Duration::ZERO).backend,
+            PhysicsBackend::Parallel
+        );
+
+        // The sequential EMA stays cheap; only the parallel sample is over budget.
+        let expensive_parallel = PhysicsLoad {
+            backend: PhysicsBackend::Parallel,
+            step_cost: Duration::from_millis(17),
+            cpu_budget: Duration::from_millis(10),
+            ..heavy
+        };
+        let decision = policy.update(expensive_parallel, Duration::ZERO);
+        assert_eq!(decision.backend, PhysicsBackend::Sequential);
+        assert_eq!(decision.reason, PhysicsDecisionReason::BudgetExceeded);
+    }
+
+    #[test]
+    fn measured_parallel_regression_holds_the_sequential_backend() {
+        let mut policy = PhysicsPolicy::new(PhysicsPolicyConfig {
+            enabled: true,
+            auto_backend: true,
+            decision_window: Duration::ZERO,
+            cooldown: Duration::ZERO,
+            parallel_slowdown_percent: 15,
+            parallel_backoff: Duration::from_millis(100),
+            ..Default::default()
+        });
+        let sequential = PhysicsLoad {
+            awake: 100,
+            backend: PhysicsBackend::Sequential,
+            step_cost: Duration::from_millis(5),
+            ..Default::default()
+        };
+        assert_eq!(
+            policy.update(sequential, Duration::ZERO).backend,
+            PhysicsBackend::Parallel
+        );
+
+        let slow_parallel = PhysicsLoad {
+            backend: PhysicsBackend::Parallel,
+            step_cost: Duration::from_millis(17),
+            ..sequential
+        };
+        let mut decision = PhysicsDecision::default();
+        for _ in 0..=MIN_COMPARISON_SAMPLES {
+            decision = policy.update(slow_parallel, Duration::ZERO);
+        }
+        assert_eq!(decision.backend, PhysicsBackend::Sequential);
+        assert_eq!(decision.reason, PhysicsDecisionReason::ParallelSlower);
+
+        let stats = policy.cost_stats();
+        assert!(stats.parallel > stats.sequential);
+        assert_eq!(stats.parallel_samples, MIN_COMPARISON_SAMPLES);
+
+        // A stale slow history must not re-arm the hold while sequential is running.
+        let held = policy.update(sequential, Duration::ZERO);
+        assert_eq!(held.backend, PhysicsBackend::Sequential);
+        assert_eq!(held.reason, PhysicsDecisionReason::ParallelSlower);
+    }
+
+    #[test]
+    fn regression_backoff_allows_one_probe_and_rearms_on_a_fresh_slow_sample() {
+        let mut policy = PhysicsPolicy::new(PhysicsPolicyConfig {
+            enabled: true,
+            auto_backend: true,
+            decision_window: Duration::ZERO,
+            cooldown: Duration::ZERO,
+            parallel_backoff: Duration::from_millis(100),
+            ..Default::default()
+        });
+        let sequential = PhysicsLoad {
+            awake: 100,
+            backend: PhysicsBackend::Sequential,
+            step_cost: Duration::from_millis(5),
+            ..Default::default()
+        };
+        let slow_parallel = PhysicsLoad {
+            backend: PhysicsBackend::Parallel,
+            step_cost: Duration::from_millis(17),
+            ..sequential
+        };
+        assert_eq!(
+            policy.update(sequential, Duration::ZERO).backend,
+            PhysicsBackend::Parallel
+        );
+        for _ in 0..=MIN_COMPARISON_SAMPLES {
+            policy.update(slow_parallel, Duration::ZERO);
+        }
+
+        let held = policy.update(sequential, Duration::ZERO);
+        assert_eq!(held.backend, PhysicsBackend::Sequential);
+        let probe = policy.update(sequential, Duration::from_millis(100));
+        assert_eq!(probe.backend, PhysicsBackend::Parallel);
+        let rearmed = policy.update(slow_parallel, Duration::ZERO);
+        assert_eq!(rearmed.backend, PhysicsBackend::Sequential);
+        assert_eq!(rearmed.reason, PhysicsDecisionReason::ParallelSlower);
     }
 
     #[test]

@@ -3582,6 +3582,10 @@ fn run() -> Result<(), Box<dyn Error>> {
         #[cfg(feature = "profiling")]
         let _profile_game_tick = sl_profiling::begin(sl_profiling::scopes::GAME_TICK);
         if gameplay_due {
+            if config.runtime.rapier_workers > 1 {
+                let period = Duration::from_secs_f64(1.0 / f64::from(config.network.tickrate));
+                session.set_pickup_physics_deadline(frame_start + period);
+            }
             // Time.smoothDeltaTime, roughly: an average over the last few frames.
             if simulation_dt > 0.0 {
                 server_info.tps += (1.0 / simulation_dt - server_info.tps) * 0.1;
