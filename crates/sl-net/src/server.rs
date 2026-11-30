@@ -152,6 +152,7 @@ pub struct Transmit {
 #[derive(Debug)]
 struct Connection {
     ready: bool,
+    closing: bool,
     /// Batchers in creation order (`Dictionary` enumeration order).
     batchers: Vec<(u8, Batcher)>,
     last_message_time: f64,
@@ -339,6 +340,7 @@ impl MirrorServer {
             conn,
             Connection {
                 ready: false,
+                closing: false,
                 batchers: Vec::new(),
                 last_message_time: now,
                 last_ping_time: 0.0,
@@ -408,8 +410,11 @@ impl MirrorServer {
 
     /// `NetworkConnectionToClient.Disconnect`.
     pub fn disconnect(&mut self, conn: ConnectionId) {
-        if let Some(c) = self.connections.get_mut(&conn) {
+        if let Some(c) = self.connections.get_mut(&conn)
+            && !c.closing
+        {
             c.ready = false;
+            c.closing = true;
             self.disconnects.push_back(conn);
         }
     }
@@ -567,6 +572,9 @@ impl MirrorServer {
         let Some(c) = self.connections.get_mut(&conn) else {
             return false;
         };
+        if c.closing {
+            return false;
+        }
         let batcher = match c.batchers.iter().position(|(ch, _)| *ch == channel) {
             Some(i) => &mut c.batchers[i].1,
             None => {
@@ -583,7 +591,9 @@ impl MirrorServer {
 
     /// `NetworkServer.SetClientReady` (the object spawning part is [`crate::world::World`]'s).
     pub fn set_ready(&mut self, conn: ConnectionId) {
-        if let Some(c) = self.connections.get_mut(&conn) {
+        if let Some(c) = self.connections.get_mut(&conn)
+            && !c.closing
+        {
             c.ready = true;
         }
     }
@@ -963,7 +973,11 @@ mod tests {
         assert!(!server.send_packed(2, &vec![0; unreliable_max + 1], UNRELIABLE, 0.0));
         assert_eq!(server.poll_disconnect(), None);
         assert!(!server.send_packed(1, &vec![0; reliable_max + 1], RELIABLE, 0.0));
+        assert!(!server.send_packed(1, &vec![0; reliable_max + 1], RELIABLE, 0.0));
+        assert!(!server.send_packed(1, &[0, 0], RELIABLE, 0.0));
         assert_eq!(server.poll_disconnect(), Some(1));
+        assert_eq!(server.poll_disconnect(), None);
+        server.set_ready(1);
         assert!(!server.is_ready(1));
         assert!(server.is_ready(2));
     }
