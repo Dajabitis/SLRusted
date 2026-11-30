@@ -1,5 +1,8 @@
 # Night operation checkpoint
 
+This file records the initial launch. See the [recovery inventory](runtime-recovery.md) and
+[integration report](FINAL-REPORT.md) for the preserved commits and current state.
+
 Branch: `integration/night-final-runtime-gameplay` at `103520a5b217072f5c304801994ccc02b63dd9d6`.
 Run: `D:/SLRusted-night/runs/20261130-005049-050` (started 2026-11-30T00:50 MSK).
 Supervisor started at 2026-11-30T00:59 MSK.

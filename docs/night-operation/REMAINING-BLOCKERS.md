@@ -1,20 +1,19 @@
 # Remaining blockers — night operation
 
-Updated 2026-11-30T01:00 MSK.
+Updated 2026-11-30 MSK.
 
-1. **No agent commits yet.** All eight branches still point to the `103520a` baseline. Their
-   source edits are uncommitted; merging is deferred until each branch is clean and has a
-   report.
-2. **Agent reports missing.** `docs/night-operation/<agent>-REPORT.md` has not appeared in
-   any agent worktree. Exact SHAs, test results and skipped data-dependent tests are unknown.
-3. **Benchmark exclusion window.** Concurrent agent builds/tests are active. Timed A/B runs
-   are postponed until all other build/test processes have stopped; workloads must be matched.
-4. **Client acceptance impossible here.** The official Unity client must not be launched by
-   this operation. Network-visible, visual and audio effects require owner QA.
-5. **Extracted data unavailable in supervisor checks.** Data-dependent tests must use the
-   existing `if !path.exists() { return; }` pattern and report skips explicitly.
-6. **Known baseline gaps, unchanged at this checkpoint:** adaptive Spawn budgeting,
-   variable simulation cadence, 20-player/full-dirty tail regressions, exact mixed-workload
-   parity, reliable queue bounds, SCP-079/3114 and several SCP item effects.
-7. **Build contention.** One agent-owned `cargo fmt --all -- --check` was running at the
-   snapshot. The supervisor must use `tools/run-locked.ps1` for every compile-related command.
+1. **Spawn pacing.** TargetRpc and other direct paths can bypass observer membership. Cross-channel
+   delivery has no application-order guarantee. See the [publication design](adaptive-spawn-budget.md)
+   for the inventory and acceptance needed before implementing partial publication.
+2. **Queue pressure.** LiteNetLib bounds datagrams and reliable queued/in-flight bytes. Mirror
+   can materialize a burst in its batchers before LiteNetLib applies its cap. Global fairness under
+   simultaneous slow receivers and a pre-transport memory cap remain open.
+3. **Physics cadence.** Gameplay speed scales with its simulation clock. Rapier still samples the
+   existing fixed step and stall cap. Proving equivalent interactions for a different dispatch
+   cadence requires traces for moving collision geometry, lifts and CCD.
+4. **Capture-backed hitbox validation.** Extracted schema and world assets are available. The
+   optional hitbox pose capture is absent from the tested checkout.
+5. **Client and gameplay handoff.** The official Unity client is reserved for owner QA. The
+   gameplay worktree awaits its final report and acceptance together with the runtime changes.
+
+See the [integration report](FINAL-REPORT.md) for command results and measurement limitations.

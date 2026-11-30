@@ -1,12 +1,9 @@
 # Benchmarks — night operation
 
-Status: **no comparative benchmark run by the supervisor**.
-
-Agents were explicitly told not to run timed benchmarks during concurrent activity. They
-may prepare reproducible harnesses and commands. Comparative measurements will start only
-when other builds/tests have stopped, using the shared build lock
-(`tools/run-locked.ps1`, mutex `Local\SLRustedNightBuild`, target
-`D:/SLRusted-night/shared-target`) and identical workloads, seeds and tick counts.
+Acceptance builds and measurements use `D:/SLRusted-night/target-codex`. The baseline
+executable was copied from the isolated build before rebuilding the integration source.
+Timed measurements use prebuilt binaries, with the build mutex held and a process check
+around each sample for concurrent compilers or test runners.
 
 ## Instruments identified in the baseline
 
