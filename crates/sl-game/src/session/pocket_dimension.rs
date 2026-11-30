@@ -1,6 +1,6 @@
-use std::collections::HashSet;
-
+use mirror_proto::{NetworkWriter, message_id, pack};
 use rand::Rng;
+use sl_net::server::RELIABLE;
 use sl_net::world::World;
 use sl_net::{ConnectionId, MirrorServer};
 
@@ -43,43 +43,51 @@ impl Session {
         self.pocket_dimension.remove_item(net_id);
     }
 
-    /// `Scp106PocketItemManager.OnAdded` / `OnRemoved` / `Update`: track every pickup that sits
-    /// in the Pocket room, drop the track when it leaves or is destroyed, and let the manager
-    /// warn, recycle or return the item on its timer.
+    /// `Scp106PocketItemManager.OnAdded` classifies each new pickup once. Update only visits
+    /// tracked Pocket items and drops tracks when the pickup leaves or is destroyed.
     pub fn update_pocket_item_lifecycle(
         &mut self,
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
     ) {
-        let pocket_rooms = self.rooms_named(room_name::POCKET);
-        let places = self.searches.pickup_places(world);
-        let mut in_pocket = HashSet::new();
-        for (net_id, item_type, position) in &places {
-            let pocket = self
-                .rooms
-                .room_at(*position, self.physics.as_ref())
-                .is_some_and(|room| pocket_rooms.contains(&room));
-            if !pocket {
+        // Collision data is attached asynchronously. Hold new pickups until the fallback
+        // room raycast and the return position search both have the scene geometry.
+        let Some(physics) = self.physics.as_ref() else {
+            return;
+        };
+        let in_pocket = |position| {
+            self.rooms
+                .room_at(position, Some(physics))
+                .and_then(|room| self.rooms.room_name(room))
+                == Some(room_name::POCKET)
+        };
+        self.pocket_dimension.retain_items(|id| {
+            self.searches
+                .pickup_place(world, id)
+                .is_some_and(|(_, position)| in_pocket(position))
+        });
+        while let Some(net_id) = self.searches.take_new_pickup() {
+            let Some((item_type, position)) = self.searches.pickup_place(world, net_id) else {
+                continue;
+            };
+            if !in_pocket(position) || self.pocket_dimension.tracks(net_id) {
                 continue;
             }
-            in_pocket.insert(*net_id);
-            if self.pocket_dimension.tracks(*net_id) {
-                continue;
-            }
-            let rarity = self
+            let flags = self
                 .inventories
                 .as_ref()
-                .map_or(0, |inventories| inventories.tier_flags(*item_type))
-                as usize;
+                .map_or(0, |items| items.tier_flags(item_type));
             if let Some(return_position) = self.pocket_item_return_position() {
+                let rarity = [("Rare", 1), ("MilitaryGrade", 1), ("ExtraRare", 2)]
+                    .into_iter()
+                    .filter_map(|(name, weight)| {
+                        let mask = self.schema.enum_value("ItemTierFlags", name)?;
+                        (i64::from(flags) & mask != 0).then_some(weight)
+                    })
+                    .sum();
                 self.pocket_dimension
-                    .add_item(*net_id, rarity, return_position, now);
-            }
-        }
-        for net_id in self.pocket_dimension.tracked_item_ids() {
-            if !in_pocket.contains(&net_id) {
-                self.pocket_dimension.remove_item(net_id);
+                    .add_item(net_id, rarity, return_position, now);
             }
         }
         self.update_pocket_items(world, server, now);
@@ -98,26 +106,28 @@ impl Session {
             || layers.mask(&["Default"]),
             |player| layers.colliding_with(player),
         );
-        let pocket_rooms = self.rooms_named(room_name::POCKET);
-        let mut positions = Vec::new();
-        for state in self.roles.values() {
+        let mut candidates = [[0.0; 3]; MAX_POSITIONS];
+        let mut count = 0;
+        for state in self.order.iter().filter_map(|conn| self.roles.get(conn)) {
             if !state.is_alive()
                 || self
                     .rooms
                     .room_at(state.position, Some(physics))
-                    .is_some_and(|room| pocket_rooms.contains(&room))
+                    .and_then(|room| self.rooms.room_name(room))
+                    == Some(room_name::POCKET)
             {
                 continue;
             }
             if let Some(hit) = physics.raycast(state.position, [0.0, 1.0, 0.0], RAYCAST_RANGE, mask)
             {
-                positions.push([hit.point[0], hit.point[1] - SPAWN_OFFSET, hit.point[2]]);
-                if positions.len() >= MAX_POSITIONS {
+                candidates[count] = [hit.point[0], hit.point[1] - SPAWN_OFFSET, hit.point[2]];
+                count += 1;
+                if count == MAX_POSITIONS {
                     break;
                 }
             }
         }
-        if positions.is_empty() {
+        if count == 0 {
             for room in 0..self.rooms.count() {
                 if !matches!(
                     self.rooms.room_zone(room),
@@ -132,17 +142,23 @@ impl Session {
                 else {
                     continue;
                 };
-                positions.push([hit.point[0], hit.point[1] - SPAWN_OFFSET, hit.point[2]]);
-                if positions.len() >= MAX_POSITIONS {
+                let roof = [hit.point[0], hit.point[1] - SPAWN_OFFSET, hit.point[2]];
+                if self
+                    .rooms
+                    .room_at(roof, Some(physics))
+                    .and_then(|room| self.rooms.room_name(room))
+                    == Some(room_name::POCKET)
+                {
+                    continue;
+                }
+                candidates[count] = roof;
+                count += 1;
+                if count == MAX_POSITIONS {
                     break;
                 }
             }
         }
-        if positions.is_empty() {
-            return None;
-        }
-        let index = rand::thread_rng().gen_range(0..positions.len());
-        Some(positions[index])
+        (count != 0).then(|| candidates[rand::thread_rng().gen_range(0..count)])
     }
 
     /// Process `Scp106PocketItemManager.Update` recycle/return actions. The pickup position is
@@ -156,7 +172,20 @@ impl Session {
         let actions = self.pocket_dimension.take_item_actions(now);
         for action in &actions {
             match *action {
-                crate::pocket_dimension::ItemAction::Warn { .. } => {}
+                crate::pocket_dimension::ItemAction::Warn { position, .. } => {
+                    const WARNING: &str =
+                        "PlayerRoles.PlayableScps.Scp106.Scp106PocketItemManager+WarningMessage";
+                    let mut writer = NetworkWriter::new();
+                    self.waypoints.relative(position).write(&mut writer);
+                    let packed = pack(message_id(WARNING), writer.as_bytes());
+                    for conn in server
+                        .connections()
+                        .filter(|&conn| server.is_ready(conn))
+                        .collect::<Vec<_>>()
+                    {
+                        server.send_packed(conn, &packed, RELIABLE, now);
+                    }
+                }
                 crate::pocket_dimension::ItemAction::Destroy { net_id } => {
                     self.searches.forget_pickup(net_id);
                     world.destroy(server, net_id, now);

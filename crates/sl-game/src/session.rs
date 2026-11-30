@@ -532,6 +532,7 @@ pub struct Session {
     /// The Amnestic Cloud Hazard prefab and the spawned cloud objects by owner.
     scp939_cloud_template: Option<ObjectTemplate>,
     scp939_cloud_ids: HashMap<ConnectionId, u32>,
+    detached_scp939_clouds: Vec<(u32, crate::scp939::Cloud)>,
     /// The TantrumObj prefab and the spawned tantrums (`TantrumEnvironmentalHazard`).
     tantrum_template: Option<ObjectTemplate>,
     tantrums: Vec<tantrum::Tantrum>,
@@ -800,6 +801,7 @@ impl Session {
             scp939: HashMap::new(),
             scp939_cloud_template: None,
             scp939_cloud_ids: HashMap::new(),
+            detached_scp939_clouds: Vec::new(),
             tantrum_template: None,
             tantrums: Vec::new(),
             prismatic_cloud_template: None,
@@ -1397,11 +1399,12 @@ impl Session {
     /// trigger phase and destroyed-door disabling. Called every gameplay frame; only groups
     /// whose state changed touch the physics world.
     pub fn sync_door_physics(&mut self, world: &World, doors: &Doors) {
-        self.pry_gates = doors
-            .pryable_gates(world)
-            .into_iter()
-            .map(|gate| ((gate.net_id, usize::from(gate.component)), gate))
-            .collect();
+        self.pry_gates.clear();
+        self.pry_gates.extend(
+            doors
+                .pryable_gates(world)
+                .map(|gate| ((gate.net_id, usize::from(gate.component)), gate)),
+        );
         let Some(physics) = &mut self.physics else {
             return;
         };
@@ -4009,8 +4012,15 @@ impl Session {
         self.scp096.remove(&conn);
         self.scp096_shield_blocked.remove(&conn);
         self.scp106.remove(&conn);
-        self.scp939.remove(&conn);
-        self.scp939_cloud_ids.remove(&conn);
+        self.detach_scp939_cloud(conn);
+        for state in self.scp939.values_mut() {
+            if let Some(cloud) = &mut state.cloud {
+                cloud.forget_player(conn);
+            }
+        }
+        for (_, cloud) in &mut self.detached_scp939_clouds {
+            cloud.forget_player(conn);
+        }
         self.resurrections.remove(&conn);
         self.cardiac_attacker.remove(&conn);
         self.corroding_attacker.remove(&conn);
@@ -5130,6 +5140,7 @@ impl Session {
             logs.extend(self.update_tantrums(players, world, server, now, dt));
             logs.extend(self.update_escapes(players, world, server, ready_clients, now));
         }
+        self.update_detached_scp939_clouds(players, world, server, now);
         logs.extend(self.update_scp079(players, world, server, doors, now, simulation_dt as f32));
         // `TeslaGateController.FixedUpdate` reads the roles' current positions and special
         // states (SCP-079's camera, SCP-106's sinkhole), which are refreshed above.
@@ -5632,7 +5643,7 @@ impl Session {
             self.scp106
                 .insert(conn, crate::scp106::Scp106::spawn(p, position));
         }
-        self.scp939.remove(&conn);
+        self.detach_scp939_cloud(conn);
         if r == role::SCP_939 && self.scp939_params.is_some() {
             self.scp939.insert(conn, crate::scp939::Scp939::spawn(now));
         }

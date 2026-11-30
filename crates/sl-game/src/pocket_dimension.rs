@@ -258,9 +258,9 @@ impl PocketDimension {
         self.items.contains_key(&net_id)
     }
 
-    /// The net ids currently tracked (`Scp106PocketItemManager.TrackedItems`).
-    pub fn tracked_item_ids(&self) -> Vec<u32> {
-        self.items.keys().copied().collect()
+    /// `Scp106PocketItemManager.Update` drops tracks that have left Pocket or been destroyed.
+    pub(crate) fn retain_items(&mut self, mut keep: impl FnMut(u32) -> bool) {
+        self.items.retain(|&id, _| keep(id));
     }
 
     /// Emits a one-time warning three seconds before each recycle/return and the due action.
@@ -268,10 +268,7 @@ impl PocketDimension {
         let mut actions = Vec::new();
         for (&net_id, item) in &mut self.items {
             let remaining = item.trigger_time - now;
-            if (0.0..=ITEM_WARNING_SECONDS).contains(&remaining)
-                && !item.remove
-                && !item.warning_sent
-            {
+            if remaining <= ITEM_WARNING_SECONDS && !item.remove && !item.warning_sent {
                 item.warning_sent = true;
                 actions.push(ItemAction::Warn {
                     net_id,
@@ -378,6 +375,10 @@ mod tests {
                 position: [20.0, 1.0, 30.0]
             }
         )));
+        assert!(matches!(
+            actions.first(),
+            Some(ItemAction::Warn { net_id: 77, .. })
+        ));
         assert!(
             !actions
                 .iter()

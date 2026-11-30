@@ -359,6 +359,63 @@ fn cloud_amnesias_a_player_inside() {
 }
 
 #[test]
+fn a_second_failed_cloud_does_not_orphan_the_first_network_identity() {
+    use sl_game::scp939::cloud_state;
+
+    let Some(mut f) = fixture() else { return };
+    let Some(asset) = f.session.scp939_cloud_asset_for_test() else {
+        return;
+    };
+    let mut held = NetworkWriter::new();
+    held.write_bool(true);
+    let mut released = NetworkWriter::new();
+    released.write_bool(false);
+    f.command(1, f.params.cloud, held.as_bytes(), 1.0);
+    f.command(1, f.params.cloud, released.as_bytes(), 1.1);
+    f.update(1.2);
+    assert_eq!(cloud_sync_vars(&f).unwrap().1, cloud_state::DESTROYED);
+    let old = f
+        .world
+        .objects()
+        .find(|(_, obj)| obj.asset_id == asset)
+        .unwrap()
+        .0;
+
+    let next = 1.3 + f64::from(f.params.cloud_failed_cooldown);
+    assert!(next < 1.2 + f64::from(f.params.cloud_destroy_time));
+    f.command(1, f.params.cloud, held.as_bytes(), next);
+    assert_eq!(
+        f.world
+            .objects()
+            .filter(|(_, obj)| obj.asset_id == asset)
+            .count(),
+        2
+    );
+    f.session.set_role(
+        1,
+        role::CLASS_D,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        next + 0.1,
+        &mut f.rng,
+    );
+    f.update(next + 0.2);
+    assert!(
+        f.world.get(old).is_some(),
+        "the previous fade was cut short"
+    );
+    f.update(next + 1.0 + f64::from(f.params.cloud_destroy_time));
+    assert_eq!(
+        f.world
+            .objects()
+            .filter(|(_, obj)| obj.asset_id == asset)
+            .count(),
+        0
+    );
+}
+
+#[test]
 fn damaging_the_cloud_owner_clears_the_attackers_amnesia() {
     let Some(mut f) = fixture() else { return };
     place(&mut f.session, 1, 0.0, 0);

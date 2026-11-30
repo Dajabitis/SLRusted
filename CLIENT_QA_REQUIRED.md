@@ -80,7 +80,8 @@ accepted with the official 14.2.9 client. Use a freshly extracted `data/world` w
 - [ ] Face detection uses the 0.1 dot cone, a 60 m trigger (30 m in fog), the 0.12 head radius
       and the 10 s post-rage cooldown: viewers at the cone edge and near 30 m are detected.
 - [ ] Docile speed 3.9 m/s, distressed/calming 3.3 m/s, enraged 8 m/s, charging 18.5 m/s and
-      3.9 m/s while prying; movement is locked while charging, crying and prying.
+      3.9 m/s while prying. Charging locks ordinary input and still moves the player forward.
+      Check collisions, position corrections and charge hits during a complete dash.
 - [ ] PryGate: the RPC plays the pry animation and sound on clients, the gate opens after the
       extracted duration, the block mask/cooldown refuse locked or moving gates, and a human in
       the 0.2 m sphere at `gate + up * 1.5` takes the 200 gate-kill damage with a hitmarker.
@@ -101,12 +102,13 @@ accepted with the official 14.2.9 client. Use a freshly extracted `data/world` w
 ## SCP-939
 
 - [ ] Claw cadence matches 0.8 s (the 0.2 s tolerance only affects the readiness check).
-- [ ] A destroyed or failed amnestic cloud fades on clients for the prefab `_destroyTime` before
-      the network object disappears; no pop or lingering cloud.
+- [ ] A destroyed or failed amnestic cloud fades on clients for the prefab `_destroyTime`.
+      Start a second attempt while the first fades. Test death, role change and disconnect
+      during spawning and after placement, including an observer who joins mid-fade.
 - [ ] PauseAll clears `AmnesiaVision` for everyone in the cloud; a hit on the cloud owner clears
       only the attacker and does not re-apply amnesia to that attacker during `_pauseDuration`.
-- [ ] Claw and lunge landing pause the cloud as on the official server (the server applies both
-      from its own state, not from the client RPC).
+- [ ] A successful lunge landing pauses the cloud. A claw hit leaves the dedicated server's
+      cloud running. Compare the owner and observer view with the official dedicated server.
 
 ## SCP-3114
 

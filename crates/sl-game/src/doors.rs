@@ -1624,11 +1624,10 @@ impl Doors {
     }
 
     /// Every spawned `PryableDoor`, for the `Session` cache used by SCP-096's pry command.
-    pub fn pryable_gates(&self, world: &World) -> Vec<PryableGate> {
+    pub fn pryable_gates<'a>(&'a self, world: &'a World) -> impl Iterator<Item = PryableGate> + 'a {
         self.doors
             .keys()
             .filter_map(|&key| self.pryable_gate_at(world, key))
-            .collect()
     }
 
     /// Resolve a `PryableDoor` reference written by `NetworkWriterExtensions.WriteNetworkBehaviour`
@@ -3552,7 +3551,7 @@ mod tests {
         assert!(!gate.target_state);
         assert_eq!(gate.exact_state, 0.0);
         assert!(gate.can_pry);
-        assert_eq!(doors.pryable_gates(&world), vec![gate]);
+        assert!(doors.pryable_gates(&world).eq([gate]));
 
         assert!(doors.try_pry_gate(&mut world, &mut server, (id, 0), 1.0));
         assert!(!doors.pryable_gate_at(&world, (id, 0)).unwrap().can_pry);

@@ -193,6 +193,7 @@ pub struct Context<'a> {
     pub waypoints: &'a Waypoints,
     pub collisions: Option<Collisions<'a>>,
     pub now: f64,
+    pub simulation_now: f64,
 }
 
 /// SCP-939 itself.
@@ -278,6 +279,7 @@ pub enum Action {
         hold_byte: u8,
     },
     DestroyCloud,
+    RetireCloud(Box<Cloud>),
 }
 
 /// The server-side state of one SCP-939.
@@ -323,6 +325,7 @@ pub struct Cloud {
     pub range: f32,
     pub duration: f32,
     pub elapsed: f32,
+    last_simulation_time: f64,
     /// The players inside (`AffectedPlayers`).
     pub affected: Vec<ConnectionId>,
     /// `_overallCooldown` (the pause after an attack).
@@ -333,6 +336,64 @@ pub struct Cloud {
     /// `Scp939AmnesticCloudInstance.ServerUpdateDestroyed`: the network object outlives the
     /// hazard by `_destroyTime` while the client fades it.
     pub destroy_at: Option<f64>,
+}
+
+impl Cloud {
+    pub(crate) fn begin_fade(&mut self, simulation_now: f64, duration: f32) {
+        self.state = cloud_state::DESTROYED;
+        self.affected.clear();
+        self.individual_until.clear();
+        self.destroy_at = Some(simulation_now + f64::from(duration));
+    }
+
+    /// `TemporaryHazard.Update`, `Scp939AmnesticCloudInstance.OnStay` and the fade deadline.
+    pub(crate) fn advance(
+        &mut self,
+        p: &Scp939Params,
+        now: f64,
+        simulation_now: f64,
+        targets: &[Target],
+        out: &mut Vec<Action>,
+    ) -> bool {
+        if self.state == cloud_state::CREATED {
+            self.elapsed += (simulation_now - self.last_simulation_time).max(0.0) as f32;
+            self.last_simulation_time = simulation_now;
+            if self.elapsed > self.duration {
+                self.begin_fade(simulation_now, p.cloud_destroy_time);
+            } else {
+                self.affected.clear();
+                self.individual_until.retain(|_, until| now < *until);
+                let source = add(self.position, p.cloud_source_offset);
+                for t in targets {
+                    let dx = t.position[0] - source[0];
+                    let dz = t.position[2] - source[2];
+                    if !t.fpc
+                        || !is_enemy_of_scps(t.team)
+                        || (t.position[1] - source[1]).abs() > p.cloud_max_height_distance
+                        || dx * dx + dz * dz > self.range * self.range
+                    {
+                        continue;
+                    }
+                    self.affected.push(t.conn);
+                    if !t.invigorated
+                        && now >= self.pause_until
+                        && !self.individual_until.contains_key(&t.conn)
+                    {
+                        out.push(Action::Amnesia {
+                            target: t.conn,
+                            duration: p.cloud_amnesia_duration,
+                        });
+                    }
+                }
+            }
+        }
+        self.destroy_at.is_some_and(|at| simulation_now >= at)
+    }
+
+    pub(crate) fn forget_player(&mut self, conn: ConnectionId) {
+        self.affected.retain(|&target| target != conn);
+        self.individual_until.remove(&conn);
+    }
 }
 
 impl Scp939 {
@@ -579,8 +640,7 @@ impl Scp939 {
         out.push(self.claw_rpc(p));
         if self.claw_result != attack_result::NONE {
             out.push(Action::Hitmarker(1.0));
-            // `Scp939ClawAbility.OnAttacked`: `PauseAll` when the claw lands.
-            self.pause_all(p, now, out);
+            // `ScpAttackAbilityBase.OnAttacked` is raised only by ClientProcessRpc.
         }
         Ok(())
     }
@@ -694,7 +754,16 @@ impl Scp939 {
         let now = ctx.now;
         let target = r.read_bool()?;
         if target {
-            if self.cloud_cooldown.is_ready(now) && self.focus_state == 0.0 {
+            if self.cloud_cooldown.is_ready(now)
+                && self.focus_state == 0.0
+                && self
+                    .cloud
+                    .as_ref()
+                    .is_none_or(|c| c.state == cloud_state::DESTROYED)
+            {
+                if let Some(old) = self.cloud.take() {
+                    out.push(Action::RetireCloud(Box::new(old)));
+                }
                 self.cloud_target = true;
                 self.cloud_hold_start = now;
                 self.cloud_cooldown.trigger(p.cloud_failed_cooldown, now);
@@ -706,6 +775,7 @@ impl Scp939 {
                     range: 0.0,
                     duration: 0.0,
                     elapsed: 0.0,
+                    last_simulation_time: ctx.simulation_now,
                     affected: Vec::new(),
                     pause_until: 0.0,
                     individual_until: HashMap::new(),
@@ -734,6 +804,7 @@ impl Scp939 {
         &mut self,
         p: &Scp939Params,
         now: f64,
+        simulation_now: f64,
         me: &Me,
         out: &mut Vec<Action>,
     ) -> bool {
@@ -761,8 +832,7 @@ impl Scp939 {
         // to the max always places (the server just spent the failed cooldown on the key down).
         if hold < p.cloud_min_hold && !self.cloud_cooldown.is_ready(now) {
             if let Some(cloud) = &mut self.cloud {
-                cloud.state = cloud_state::DESTROYED;
-                cloud.destroy_at = Some(now + f64::from(p.cloud_destroy_time));
+                cloud.begin_fade(simulation_now, p.cloud_destroy_time);
             }
             self.cloud_send_duration = -128.0;
             self.cloud_cooldown.trigger(p.cloud_failed_cooldown, now);
@@ -781,6 +851,7 @@ impl Scp939 {
             cloud.duration = duration;
             cloud.range = range;
             cloud.elapsed = 0.0;
+            cloud.last_simulation_time = simulation_now;
         }
         self.cloud_send_duration = duration;
         self.cloud_target = false;
@@ -794,7 +865,11 @@ impl Scp939 {
     /// `Scp939AmnesticCloudInstance.PauseAll`: clear every affected player's `AmnesiaVision` and
     /// trigger `_overallCooldown` for `_pauseDuration`.
     fn pause_all(&mut self, p: &Scp939Params, now: f64, out: &mut Vec<Action>) {
-        let Some(cloud) = &mut self.cloud else {
+        let Some(cloud) = self
+            .cloud
+            .as_mut()
+            .filter(|c| c.state == cloud_state::CREATED)
+        else {
             return;
         };
         cloud.pause_until = now + f64::from(p.cloud_pause_duration);
@@ -812,7 +887,11 @@ impl Scp939 {
         attacker: ConnectionId,
         out: &mut Vec<Action>,
     ) {
-        let Some(cloud) = &mut self.cloud else {
+        let Some(cloud) = self
+            .cloud
+            .as_mut()
+            .filter(|c| c.state == cloud_state::CREATED)
+        else {
             return;
         };
         cloud
@@ -884,51 +963,12 @@ impl Scp939 {
         }
         // Scp939AmnesticCloudInstance.Update -> ServerUpdateSpawning: the instance, not the
         // ability command, decides when the cloud is placed.
-        if self.update_cloud_spawning(p, now, me, out) {
-            // Placed this frame: skip the created-cloud scan for one tick.
-        } else if let Some(cloud) = &mut self.cloud
-            && cloud.state == cloud_state::CREATED
+        if !self.update_cloud_spawning(p, now, ctx.simulation_now, me, out)
+            && self
+                .cloud
+                .as_mut()
+                .is_some_and(|cloud| cloud.advance(p, now, ctx.simulation_now, targets, out))
         {
-            cloud.elapsed += dt;
-            if cloud.elapsed > cloud.duration {
-                cloud.state = cloud_state::DESTROYED;
-                cloud.destroy_at = Some(now + f64::from(p.cloud_destroy_time));
-            } else if now >= cloud.pause_until {
-                let source = add(cloud.position, p.cloud_source_offset);
-                for t in targets {
-                    if !t.fpc || !is_enemy_of_scps(t.team) || t.invigorated {
-                        continue;
-                    }
-                    // `OnStay`: `_individualCooldown` suppresses only the attacker that hit the
-                    // cloud's owner, not everybody inside it.
-                    if cloud
-                        .individual_until
-                        .get(&t.conn)
-                        .is_some_and(|&until| now < until)
-                    {
-                        continue;
-                    }
-                    if (t.position[1] - source[1]).abs() > p.cloud_max_height_distance {
-                        continue;
-                    }
-                    let dx = t.position[0] - source[0];
-                    let dz = t.position[2] - source[2];
-                    if dx * dx + dz * dz > cloud.range * cloud.range {
-                        continue;
-                    }
-                    out.push(Action::Amnesia {
-                        target: t.conn,
-                        duration: p.cloud_amnesia_duration,
-                    });
-                    if !cloud.affected.contains(&t.conn) {
-                        cloud.affected.push(t.conn);
-                    }
-                }
-            }
-        }
-        if self.cloud.as_ref().is_some_and(|c| {
-            c.state == cloud_state::DESTROYED && c.destroy_at.is_some_and(|at| now >= at)
-        }) {
             out.push(Action::DestroyCloud);
             self.cloud = None;
         }
@@ -1104,6 +1144,7 @@ mod tests {
             waypoints: &W,
             collisions: None,
             now,
+            simulation_now: now,
         }
     }
 
@@ -1414,6 +1455,7 @@ mod tests {
             range: 3.0,
             duration: 10.0,
             elapsed: 0.0,
+            last_simulation_time: 0.0,
             affected: affected.to_vec(),
             pause_until: 0.0,
             individual_until: HashMap::new(),

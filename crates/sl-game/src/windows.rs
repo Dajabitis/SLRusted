@@ -12,7 +12,7 @@ use sl_proto::{ObjectTemplate, Schema};
 
 use crate::geometry::{Vec3, sqr_distance};
 
-/// `BreakableWindow.Health`'s initialiser: the field is not serialized, so every window has it.
+/// `BreakableWindow.Health`'s initializer when the prefab has no override.
 const HEALTH: f32 = 30.0;
 
 #[derive(Clone, Debug)]
@@ -59,12 +59,10 @@ impl BreakableWindows {
             .map(|h| h as f32)
             .filter(|h| h.is_finite() && *h > 0.0)
             .unwrap_or(HEALTH);
-        let prevent_scps = b
-            .settings
-            .get("_preventScpDamage")
-            .and_then(serde_json::Value::as_i64)
-            .unwrap_or(0)
-            != 0;
+        let prevent_scps = b.settings.get("_preventScpDamage").is_some_and(|flag| {
+            flag.as_bool()
+                .unwrap_or_else(|| flag.as_i64().unwrap_or(0) != 0)
+        });
         self.windows.insert(
             net_id,
             WindowInstance {

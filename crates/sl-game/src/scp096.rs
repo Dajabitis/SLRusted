@@ -448,12 +448,12 @@ impl Scp096 {
         }
     }
 
-    /// `Scp096MovementModule.LockMovement` (`abilityState - 3 <= TryingNotToCry`, i.e. Charging
-    /// and PryingGate) and `Scp096TryNotToCryAbility.LockMovement` while the cry state is active.
+    /// Whether to hold the server motor. `Scp096Motor.DesiredMove` overrides the local input
+    /// lock during Charging, then the remote server motor follows the received pose at charge speed.
     pub fn movement_locked(&self) -> bool {
         matches!(
             self.ability,
-            ability_state::TRYING_NOT_TO_CRY | ability_state::CHARGING | ability_state::PRYING_GATE
+            ability_state::TRYING_NOT_TO_CRY | ability_state::PRYING_GATE
         )
     }
 
@@ -1739,7 +1739,10 @@ mod tests {
         assert_eq!(s.speed(), RAGE_SPEED);
         s.ability = ability_state::CHARGING;
         assert_eq!(s.speed(), CHARGE_SPEED);
-        assert!(s.movement_locked(), "the charge locks the motor");
+        assert!(
+            !s.movement_locked(),
+            "the client forward override still drives the server motor"
+        );
         s.ability = ability_state::PRYING_GATE;
         assert_eq!(s.speed(), PRYING_SPEED);
         assert!(s.movement_locked());

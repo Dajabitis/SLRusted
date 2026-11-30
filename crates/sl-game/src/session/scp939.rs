@@ -23,6 +23,7 @@ impl Session {
             waypoints: &self.waypoints,
             collisions: self.physics.as_ref().map(Collisions::new),
             now,
+            simulation_now: self.simulation_now,
         }
     }
 
@@ -321,6 +322,12 @@ impl Session {
                 self.destroy_scp939_cloud(owner, world, server, now);
                 Vec::new()
             }
+            Action::RetireCloud(cloud) => {
+                if let Some(net_id) = self.scp939_cloud_ids.remove(&owner) {
+                    self.detached_scp939_clouds.push((net_id, *cloud));
+                }
+                Vec::new()
+            }
         }
     }
 
@@ -367,6 +374,72 @@ impl Session {
     ) {
         if let Some(net_id) = self.scp939_cloud_ids.remove(&owner) {
             world.destroy(server, net_id, now);
+        }
+    }
+
+    /// A pooled role invalidates a spawning cloud. A placed TemporaryHazard keeps its own
+    /// lifetime, and both states leave their network identity alive through the fade.
+    pub(super) fn detach_scp939_cloud(&mut self, owner: ConnectionId) {
+        let Some(state) = self.scp939.remove(&owner) else {
+            return;
+        };
+        let (Some(net_id), Some(mut cloud)) = (self.scp939_cloud_ids.remove(&owner), state.cloud)
+        else {
+            return;
+        };
+        if cloud.state == scp939::cloud_state::SPAWNING {
+            let duration = self
+                .scp939_params
+                .as_ref()
+                .map_or(0.0, |p| p.cloud_destroy_time);
+            cloud.begin_fade(self.simulation_now, duration);
+        }
+        self.detached_scp939_clouds.push((net_id, cloud));
+    }
+
+    pub(super) fn update_detached_scp939_clouds(
+        &mut self,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        if self.detached_scp939_clouds.is_empty() {
+            return;
+        }
+        let Some(params) = self.scp939_params.as_ref() else {
+            return;
+        };
+        let targets = if self
+            .detached_scp939_clouds
+            .iter()
+            .any(|(_, cloud)| cloud.state == scp939::cloud_state::CREATED)
+        {
+            self.scp939_targets(HOST_CONNECTION, players, now, None)
+        } else {
+            Vec::new()
+        };
+        let mut effects = Vec::new();
+        self.detached_scp939_clouds.retain_mut(|(id, cloud)| {
+            if world.get(*id).is_none() {
+                return false;
+            }
+            if cloud.advance(params, now, self.simulation_now, &targets, &mut effects) {
+                world.destroy(server, *id, now);
+                return false;
+            }
+            if let Some(object) = world.get_mut(*id)
+                && let Some(component) = object.components.first_mut()
+            {
+                let sync = &mut component.state_mut().sync_vars;
+                if sync.get(1) != [cloud.state] {
+                    sync.set(1, vec![cloud.state]);
+                }
+            }
+            true
+        });
+        for effect in effects {
+            self.run_scp939_action(HOST_CONNECTION, effect, players, world, server, now);
         }
     }
 

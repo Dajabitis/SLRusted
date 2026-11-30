@@ -180,6 +180,7 @@ pub struct Searches {
     schema: Option<std::sync::Arc<Schema>>,
     catalog: HashMap<i32, (ObjectTemplate, Option<f32>)>,
     pickups: HashMap<u32, Pickup>,
+    new_pickups: BTreeSet<u32>,
     active: HashMap<ConnectionId, Search>,
     last_request: HashMap<ConnectionId, f64>,
     objective_blacklisted_serials: std::collections::HashSet<u16>,
@@ -656,16 +657,12 @@ impl Searches {
         true
     }
 
-    /// The pose of every spawned pickup, without the per-view SyncVar decoding that
-    /// `pickup_views` needs for late-join snapshots. Used by the per-frame Pocket item scan.
-    pub fn pickup_places(&self, world: &World) -> Vec<(u32, i32, [f32; 3])> {
-        self.pickups
-            .iter()
-            .filter_map(|(&net_id, pickup)| {
-                let object = world.get(net_id)?;
-                Some((net_id, pickup.item, object.position))
-            })
-            .collect()
+    pub(crate) fn take_new_pickup(&mut self) -> Option<u32> {
+        self.new_pickups.pop_first()
+    }
+
+    pub(crate) fn pickup_place(&self, world: &World, id: u32) -> Option<(i32, [f32; 3])> {
+        Some((self.pickups.get(&id)?.item, world.get(id)?.position))
     }
 
     pub fn pickup_views(&self, world: &World) -> Vec<PickupView> {
@@ -753,6 +750,7 @@ impl Searches {
     fn untrack_pickup(&mut self, id: u32) {
         self.candy_pickups.remove(&id);
         self.pending_bodies.remove(&id);
+        self.new_pickups.remove(&id);
         if let Some(pickup) = self.pickups.remove(&id)
             && pickup.motion_sync.is_some()
         {
@@ -806,6 +804,7 @@ impl Searches {
             },
         );
         self.pending_bodies.insert(net_id);
+        self.new_pickups.insert(net_id);
         self.register_jar(net_id, item as i32, template, object);
     }
 
