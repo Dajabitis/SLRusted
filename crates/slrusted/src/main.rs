@@ -3942,7 +3942,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         last_tick = tick;
         let frame_elapsed = frame_start.elapsed();
         if let Some(runtime) = &mut tick_runtime {
-            runtime.observe_frame(frame_elapsed);
+            runtime.observe_frame(frame_elapsed, config.network.tickrate);
         }
         metrics.record(Probe::Frame, frame_elapsed);
         #[cfg(feature = "profiling")]

@@ -214,6 +214,18 @@ impl AdaptiveScheduler {
         self.set_config(PolicyConfig { mode, ..source })
     }
 
+    /// Stages a new owner-frame period without replacing the active policy or quotas.
+    pub fn set_decision_interval(
+        &mut self,
+        decision_interval: Duration,
+    ) -> Result<(), crate::types::ConfigError> {
+        let source = self.pending_config.unwrap_or(self.config);
+        self.set_config(PolicyConfig {
+            decision_interval,
+            ..source
+        })
+    }
+
     /// Publishes a host-coordinator budget. It is applied on the next decision boundary, never
     /// while a task is running. `None` removes the override.
     pub fn set_external_budget(&mut self, budget: Option<ExternalCpuBudget>) {

@@ -195,6 +195,7 @@ pub(crate) struct TickRuntime {
     origin: Instant,
     network_time: TimelineTime,
     simulation_time: TimelineTime,
+    target_rate: u32,
     target_period: Duration,
     previous_frame: Duration,
     cpu_window: u128,
@@ -418,6 +419,7 @@ impl TickRuntime {
             origin: Instant::now(),
             network_time: TimelineTime::ZERO,
             simulation_time: TimelineTime::ZERO,
+            target_rate: tickrate,
             target_period,
             previous_frame: Duration::ZERO,
             cpu_window: 0,
@@ -486,8 +488,18 @@ impl TickRuntime {
         .then(|| QueryWorker(RefCell::new(self), Cell::new(LOS)))
     }
 
-    pub(crate) fn observe_frame(&mut self, elapsed: Duration) {
+    pub(crate) fn observe_frame(&mut self, elapsed: Duration, tickrate: u32) {
         self.previous_frame = elapsed;
+        if tickrate == self.target_rate {
+            return;
+        }
+        let period = Duration::from_secs_f64(1.0 / f64::from(tickrate.max(1)));
+        if self.scheduler.set_decision_interval(period).is_ok() {
+            self.target_rate = tickrate;
+            self.target_period = period;
+            self.cpu_window = 0;
+            self.spent_ns = 0;
+        }
     }
 
     pub(crate) fn observe_clocks(&mut self, network: f64, simulation: f64) {
@@ -908,7 +920,10 @@ mod tests {
             },
             60,
             0,
-            sl_scheduler::CpuCapacity::detect_with_limitations(),
+            sl_scheduler::DetectedCapacity {
+                capacity: sl_scheduler::CpuCapacity::new(4, 4_000_000),
+                limitations: Vec::new(),
+            },
             Vec::new,
         )
         .unwrap()
@@ -934,6 +949,16 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(runtime.pool.total_workers(), 2);
+    }
+
+    #[test]
+    fn live_tickrate_change_updates_the_preparation_window() {
+        let mut runtime = fixed_runtime();
+        runtime.spent_ns = 400;
+        runtime.observe_frame(Duration::from_millis(11), 100);
+        assert_eq!(runtime.target_period, Duration::from_millis(10));
+        assert_eq!(runtime.previous_frame, Duration::from_millis(11));
+        assert_eq!(runtime.spent_ns, 0);
     }
 
     fn world_with_dirty_state() -> World {
