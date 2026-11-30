@@ -381,7 +381,7 @@ fn a_second_failed_cloud_does_not_orphan_the_first_network_identity() {
         .unwrap()
         .0;
 
-    let next = 1.3 + f64::from(f.params.cloud_failed_cooldown);
+    let next = 1.3 + f.params.cloud_failed_cooldown;
     assert!(next < 1.2 + f64::from(f.params.cloud_destroy_time));
     f.command(1, f.params.cloud, held.as_bytes(), next);
     assert_eq!(
