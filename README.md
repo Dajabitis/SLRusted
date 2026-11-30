@@ -1150,3 +1150,10 @@ For offline packing calibration, build `runtime_packing` in release and run
 validated `[runtime]` fragment and measured p95/p99 results. Apply it explicitly
 when deploying the server. The tool selects sequential mode if no measured range
 passes its parity and latency criteria.
+
+## Round 3 performance audit
+
+The [Round 3 audit](docs/round3-performance-audit.md) maps the current gameplay phases and
+records synthetic Dummy, projectile and pickup stress runs. The Windows
+`tools/round3-stress-bench.py` harness runs prebuilt `runtime_session` examples on fixed
+workloads. Use `runtime_session_alloc` for a separate allocation census.

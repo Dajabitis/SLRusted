@@ -558,6 +558,8 @@ impl TickRuntime {
         bytes: impl Fn(&[T]) -> usize,
         work: impl Fn(&mut [T], usize) + Sync,
     ) -> bool {
+        #[cfg(feature = "profiling")]
+        let _span = sl_profiling::begin(sl_profiling::scopes::WORKER_BATCH);
         let started = Instant::now();
         let elapsed = started.saturating_duration_since(self.origin);
         let wall = TimelineTime::from_duration(elapsed);
@@ -664,9 +666,13 @@ impl TickRuntime {
         }
         let mut samples = [None; sl_worker_pool::MAX_WORKERS];
         let work = &work;
+        #[cfg(feature = "profiling")]
+        let scope_span = dispatch.then(|| sl_profiling::begin(sl_profiling::scopes::WORKER_SCOPE));
         let scoped_ok = !dispatch
             || handle
                 .scope(|scope| {
+                    #[cfg(feature = "profiling")]
+                    let _span = sl_profiling::begin(sl_profiling::scopes::WORKER_SUBMIT);
                     for (index, (chunk, sample)) in
                         items.chunks_mut(size).zip(&mut samples).enumerate()
                     {
@@ -680,6 +686,8 @@ impl TickRuntime {
                             ..TaskSpec::default()
                         };
                         let _ = scope.spawn_with(spec, move || {
+                            #[cfg(feature = "profiling")]
+                            let _span = sl_profiling::begin(sl_profiling::scopes::WORKER_EXECUTE);
                             let start = Instant::now();
                             work(chunk, index * size);
                             *sample = Some((start.elapsed(), start - started));
@@ -687,6 +695,8 @@ impl TickRuntime {
                     }
                 })
                 .is_ok();
+        #[cfg(feature = "profiling")]
+        drop(scope_span);
         if !scoped_ok || samples[..count].iter().any(Option::is_none) {
             self.fallback_batches += 1;
         }

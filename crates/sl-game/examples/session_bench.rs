@@ -24,7 +24,7 @@ use sl_game::collision::{Extras, build_collisions_with_executor};
 use sl_game::doors::{Doors, Interactor};
 use sl_game::elevators::{ElevatorData, Elevators};
 use sl_game::fpc::SyncData;
-use sl_game::inventory::{Inventories, ItemData};
+use sl_game::inventory::{Inventories, ItemData, item};
 use sl_game::map::{apply_spawn_state, map_objects};
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
@@ -32,6 +32,9 @@ use sl_game::roles::role;
 use sl_game::session::{GameplayPreparation, Session, SessionConfig};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
 use sl_game::waypoints::Waypoints;
+
+#[path = "session_stress/mod.rs"]
+mod stress;
 use sl_mapgen::pickups::{PickupSource, SpawnedPickup};
 use sl_mapgen::{MapGenData, MapGenerator};
 use sl_metrics::{Histogram, Metrics, Probe};
@@ -51,6 +54,7 @@ pub(crate) struct Args {
     physics: bool,
     crouch: bool,
     scenario: String,
+    stress: stress::Settings,
     pub(crate) tickrate: u32,
 }
 
@@ -63,6 +67,7 @@ impl Args {
             physics: false,
             crouch: false,
             scenario: "session".into(),
+            stress: stress::Settings::default(),
             tickrate: 60,
         };
         let mut it = std::env::args().skip(1);
@@ -74,6 +79,21 @@ impl Args {
                 "--pickups" => a.pickups = value()?.parse().map_err(|e| format!("{e}"))?,
                 "--tickrate" => a.tickrate = value()?.parse().map_err(|e| format!("{e}"))?,
                 "--scenario" => a.scenario = value()?,
+                "--dummies" => {
+                    a.stress.dummies = value()?.parse::<usize>().map_err(|e| e.to_string())?
+                }
+                "--scp018" => {
+                    a.stress.scp018 = value()?.parse::<usize>().map_err(|e| e.to_string())?
+                }
+                "--he" => a.stress.he = value()?.parse::<usize>().map_err(|e| e.to_string())?,
+                "--settle-ticks" => {
+                    a.stress.settle = value()?.parse::<usize>().map_err(|e| e.to_string())?
+                }
+                "--recovery-ticks" => {
+                    a.stress.recovery = value()?.parse::<usize>().map_err(|e| e.to_string())?
+                }
+                "--dense" => a.stress.dense = true,
+                "--rapier-counters" => a.stress.rapier_counters = true,
                 "--physics" => a.physics = true,
                 "--crouch" => a.crouch = true,
                 other => return Err(format!("unknown argument {other}")),
@@ -81,12 +101,17 @@ impl Args {
         }
         if !matches!(
             a.scenario.as_str(),
-            "session" | "doors" | "elevator" | "restart"
+            "session" | "doors" | "elevator" | "restart" | "stress"
         ) {
-            return Err("--scenario must be session|doors|elevator|restart".into());
+            return Err("--scenario must be session|doors|elevator|restart|stress".into());
         }
         if a.ticks == 0 || a.tickrate == 0 {
             return Err("--ticks and --tickrate must be positive".into());
+        }
+        if a.scenario == "stress" {
+            a.stress.validate(&a)?;
+        } else if a.stress != stress::Settings::default() {
+            return Err("stress options require --scenario stress".into());
         }
         Ok(a)
     }
@@ -214,6 +239,12 @@ impl Round {
         session.set_inventories(Inventories::new(
             ItemData::parse(&f.items_json).map_err(|e| e.to_string())?,
         ));
+        if args.scenario == "stress"
+            && args.stress.has_projectiles()
+            && session.set_grenade_templates(&f.templates) == 0
+        {
+            return Err("projectile templates are missing, regenerate items.json".into());
+        }
         // Pickup templates for the five representative kinds (as physics_bench).
         let db = sl_world::ItemDatabase::load(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json"),
@@ -308,12 +339,14 @@ impl Round {
                 }),
             rooms,
         };
-        round.place_pickups(args.pickups, 1.02)?;
+        if args.scenario != "stress" {
+            round.place_pickups(args.pickups, 1.02, false)?;
+        }
         round.send_tick(1.02, &Metrics::default());
         Ok(round)
     }
 
-    fn place_pickups(&mut self, count: usize, now: f64) -> Result<(), String> {
+    fn place_pickups(&mut self, count: usize, now: f64, dense: bool) -> Result<(), String> {
         if count == 0 {
             return Ok(());
         }
@@ -325,8 +358,12 @@ impl Round {
             sl_game::inventory::item::GUN_COM15,
         ];
         for i in 0..count {
-            let room = self.rooms[i % self.rooms.len()];
-            let offset = ((i / self.rooms.len()) % 5) as f32 * 0.4 - 0.8;
+            let room = self.rooms[if dense { 0 } else { i % self.rooms.len() }];
+            let offset = if dense {
+                0.0
+            } else {
+                ((i / self.rooms.len()) % 5) as f32 * 0.4 - 0.8
+            };
             let pickup = SpawnedPickup {
                 item_type: kinds[i % kinds.len()],
                 position: [room[0] + offset, room[1] + 0.5, room[2] + offset],
@@ -471,6 +508,9 @@ pub(crate) fn run(
         round.doors.object_ids().count(),
         args.players
     );
+    if args.scenario == "stress" {
+        return stress::run(&mut round, &f, &args, &mut preparation);
+    }
     let metrics = Metrics::default();
     metrics.set_enabled(true);
     let dt = 1.0 / args.tickrate as f64;

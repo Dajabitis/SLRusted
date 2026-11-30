@@ -80,6 +80,15 @@ pub mod scopes {
     pub const AUTH_FIXED: Scope = Scope::new("auth_fixed", "network");
     pub const PREAUTH: Scope = Scope::new("preauth", "network");
     pub const PHYSICS: Scope = Scope::new("physics", "physics");
+    pub const PICKUP_DYNAMICS: Scope = Scope::new("pickup_dynamics", "gameplay");
+    pub const GAMEPLAY_JOIN: Scope = Scope::new("gameplay_join", "gameplay");
+    pub const FIREARM_CONTEXT: Scope = Scope::new("firearm_context", "gameplay");
+    pub const WORKER_BATCH: Scope = Scope::new("worker_batch", "scheduler");
+    pub const WORKER_SCOPE: Scope = Scope::new("worker_scope", "scheduler");
+    pub const WORKER_SUBMIT: Scope = Scope::new("worker_submit", "scheduler");
+    pub const WORKER_EXECUTE: Scope = Scope::new("worker_execute", "scheduler");
+    pub const PROJECTILES: Scope = Scope::new("projectiles", "gameplay");
+    pub const FPC_DISTRIBUTION: Scope = Scope::new("fpc_distribution", "gameplay");
     pub const REPLICA: Scope = Scope::new("entity_states", "replication");
     pub const SLFORGE_EVENT: Scope = Scope::new("plugin_dispatch", "slforge");
 }

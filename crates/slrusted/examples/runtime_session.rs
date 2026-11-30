@@ -12,11 +12,11 @@ use sl_config::{RuntimeMode, RuntimeSettings};
 use sl_dependencies::OwnerToken;
 use sl_game::session::GameplayPreparation;
 
-fn log(message: String) {
+pub(crate) fn log(message: String) {
     println!("{message}");
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "profiling")]
     let _profile = sl_profiling::ReportGuard::new(
         std::env::var_os("SLRUSTED_PROFILE_OUT").map(std::path::PathBuf::from),

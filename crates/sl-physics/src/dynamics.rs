@@ -1299,6 +1299,33 @@ impl Dynamics {
         (handles.len(), enabled)
     }
 
+    /// Diagnostic snapshot of all tracked narrow-phase pairs and pairs with active contacts.
+    /// Call at sample boundaries: counting walks the narrow-phase graph.
+    pub fn contact_pair_counts(&self) -> (usize, usize) {
+        self.world
+            .contact_pairs()
+            .fold((0, 0), |(all, active), pair| {
+                (all + 1, active + usize::from(pair.has_any_active_contact()))
+            })
+    }
+
+    /// Number of persistent islands occupied by tracked dynamic item bodies.
+    pub fn item_island_count(&self) -> usize {
+        self.items
+            .values()
+            .filter_map(|&handle| {
+                self.world
+                    .bodies
+                    .get(handle)
+                    .filter(|body| body.is_dynamic())?;
+                self.world
+                    .islands
+                    .persistent_island_of(&self.world.bodies, handle)
+            })
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+    }
+
     pub fn active_body_count(&self) -> usize {
         self.world
             .active_bodies()
@@ -1419,6 +1446,16 @@ impl Dynamics {
 
     pub fn enable_profiling(&mut self) {
         self.world.physics_pipeline.counters.enable();
+    }
+
+    /// Broad, final broad and narrow phase wall time of the last profiled step.
+    pub fn last_collision_costs(&self) -> [Duration; 3] {
+        let counters = &self.world.physics_pipeline.counters.cd;
+        [
+            counters.broad_phase_time.time(),
+            counters.final_broad_phase_time.time(),
+            counters.narrow_phase_time.time(),
+        ]
     }
 
     pub fn last_step_costs(&self) -> (Duration, Duration) {

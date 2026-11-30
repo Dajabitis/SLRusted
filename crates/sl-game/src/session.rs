@@ -4957,6 +4957,8 @@ impl Session {
             .last_update
             .map_or(0.0, |previous| (now - previous).max(0.0)) as f32;
         let mut logs = Vec::new();
+        #[cfg(feature = "profiling")]
+        let join_span = sl_profiling::begin(sl_profiling::scopes::GAMEPLAY_JOIN);
         for conn in std::mem::take(&mut self.pending_pack) {
             self.sync_deadman_to(conn, server, now);
             self.send_role_pack(conn, players, server, now);
@@ -4973,6 +4975,8 @@ impl Session {
                 }
             }
         }
+        #[cfg(feature = "profiling")]
+        drop(join_span);
         self.facility
             .update(&self.schema, world, simulation_dt as f32);
         self.update_intercom(world, server, now);
@@ -5033,7 +5037,11 @@ impl Session {
         self.update_cold(players, world, server, doors, now, simulation_dt as f32);
         self.update_dummy_keys(players, now);
         self.update_dummy_role_keys(players, world, server, now);
+        #[cfg(feature = "profiling")]
+        let context_span = sl_profiling::begin(sl_profiling::scopes::FIREARM_CONTEXT);
         self.rebuild_firearm_context_scratch(now);
+        #[cfg(feature = "profiling")]
+        drop(context_span);
         let contexts = &self.runtime.firearm_context_scratch;
         if let Some(inv) = &mut self.inventories {
             inv.expire_single_use_keycards(simulation_dt as f32, players, world, server, now);
@@ -5068,7 +5076,13 @@ impl Session {
         } else {
             1.0
         };
+        #[cfg(feature = "profiling")]
+        let pickup_span = sl_profiling::begin(sl_profiling::scopes::PICKUP_DYNAMICS);
         self.update_pickup_dynamics(world, server, now, simulation_dt);
+        #[cfg(feature = "profiling")]
+        drop(pickup_span);
+        #[cfg(feature = "profiling")]
+        let projectile_span = sl_profiling::begin(sl_profiling::scopes::PROJECTILES);
         self.update_grenades_prepared(
             players,
             world,
@@ -5078,6 +5092,8 @@ impl Session {
             los.as_mut()
                 .map(|executor| &mut **executor as &mut dyn GameplayPreparation),
         );
+        #[cfg(feature = "profiling")]
+        drop(projectile_span);
         logs.extend(self.process_firearms(players, world, server, now));
         for conn in std::mem::take(&mut self.pending_stats) {
             self.send_stats(conn, players, server, now);
@@ -5180,6 +5196,8 @@ impl Session {
         if ready_clients.is_empty() {
             return true;
         }
+        #[cfg(feature = "profiling")]
+        let _span = sl_profiling::begin(sl_profiling::scopes::FPC_DISTRIBUTION);
         let targets = &mut self.runtime.position_targets;
         targets.clear();
         targets.extend(self.order.iter().copied().filter_map(|conn| {
