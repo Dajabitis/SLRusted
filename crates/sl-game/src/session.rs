@@ -5033,7 +5033,9 @@ impl Session {
         logs.extend(self.update_scp1509(players, world, server, now, simulation_dt as f32));
         self.update_human_hume_shields(players, server, simulation_now, now, simulation_dt as f32);
         self.update_scp_hume_shields(players, server, now, simulation_dt as f32);
-        // PocketDimensionTeleport.OnTriggerEnter and PocketCorroding.OnTick.
+        // Scp106PocketItemManager.Update and PocketDimensionTeleport.OnTriggerEnter /
+        // PocketCorroding.OnTick.
+        self.update_pocket_item_lifecycle(world, server, now);
         self.update_pocket_dimension(players, world, server, now, doors);
         let wall_dt = self
             .last_update

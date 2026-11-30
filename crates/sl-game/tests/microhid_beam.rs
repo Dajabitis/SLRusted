@@ -95,10 +95,27 @@ fn microhid_beam_uses_backtracked_camera_and_all_victims() {
     // A breakable window behind the victim, within the primary beam's 6 m range. The C#
     // `HitregUtils.DetectionMask` includes `Glass`, so a non-player destructible on the beam
     // must take the frame damage too.
+    // Pick a pane the two 20-damage frames can actually break; `nested` is a HashMap, so an
+    // arbitrary window would make the hitmarker count depend on extraction order and HP.
     let window_template = templates
         .nested
         .values()
-        .find(|t| t.behaviour_index("BreakableWindow").is_some())
+        .find(|t| {
+            t.behaviour_index("BreakableWindow")
+                .is_some_and(|component| {
+                    let settings = &t.behaviours[component].settings;
+                    let hp = settings
+                        .get("Health")
+                        .and_then(serde_json::Value::as_f64)
+                        .unwrap_or(30.0);
+                    let prevent = settings
+                        .get("_preventScpDamage")
+                        .and_then(serde_json::Value::as_i64)
+                        .unwrap_or(0)
+                        != 0;
+                    hp <= 30.0 && !prevent
+                })
+        })
         .unwrap()
         .clone();
     let window_id = world.spawn(
@@ -261,7 +278,7 @@ fn microhid_beam_uses_backtracked_camera_and_all_victims() {
     ));
     let before = session.health(2).unwrap().health;
     // The winding-up phase ends on the first frame here; the next two 0.05 s frames deal 40
-    // damage, enough to break the window (30 HP) and wound the victim without killing them.
+    // damage, enough to break this prefab window and wound the victim without killing them.
     let mut after = before;
     for frame in 1..=3 {
         step(
@@ -294,9 +311,18 @@ fn microhid_beam_uses_backtracked_camera_and_all_victims() {
         .iter()
         .filter(|(conn, m)| *conn == 1 && unpack(m).unwrap().0 == message_id(HITMARKER))
         .count();
+    // The beam deals 20 per 0.05 s frame here. The window breaks on the frame its prefab HP
+    // runs out, so a 10 HP pane takes one window hitmarker; larger panes take both frames.
+    let hp = window_template.behaviours[component]
+        .settings
+        .get("Health")
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(30.0) as f32;
+    let window_hits = ((hp / 20.0).ceil() as usize).clamp(1, 2);
     assert_eq!(
-        hitmarkers, 4,
-        "two window hits and two player hits must each send a hitmarker"
+        hitmarkers,
+        window_hits + 2,
+        "window hits and two player hits must each send a hitmarker"
     );
 
     // `BacktrackerModule.BacktrackAll` calls `TryGetWaypoint` first: a message whose owner

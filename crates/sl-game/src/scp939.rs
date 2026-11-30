@@ -26,7 +26,7 @@ use crate::waypoints::{RelativePosition, Waypoints};
 
 /// `Scp939ClawAbility`.
 const CLAW_DAMAGE: f32 = 40.0;
-const CLAW_COOLDOWN: f64 = 0.72;
+const CLAW_COOLDOWN: f64 = 0.8;
 const ATTACK_TOLERANCE: f64 = 0.2;
 /// `Scp939LungeAbility`.
 pub const LUNGE_DAMAGE: f32 = 120.0;
@@ -330,6 +330,9 @@ pub struct Cloud {
     /// `_individualCooldown`, keyed by `AttackerDamageHandler.Attacker.NetId`. Rust effects are
     /// keyed by connection, so the net id is mapped to its local connection.
     pub individual_until: HashMap<ConnectionId, f64>,
+    /// `Scp939AmnesticCloudInstance.ServerUpdateDestroyed`: the network object outlives the
+    /// hazard by `_destroyTime` while the client fades it.
+    pub destroy_at: Option<f64>,
 }
 
 impl Scp939 {
@@ -706,6 +709,7 @@ impl Scp939 {
                     affected: Vec::new(),
                     pause_until: 0.0,
                     individual_until: HashMap::new(),
+                    destroy_at: None,
                 });
                 out.push(Action::SpawnCloud {
                     position: me.camera.position,
@@ -758,11 +762,10 @@ impl Scp939 {
         if hold < p.cloud_min_hold && !self.cloud_cooldown.is_ready(now) {
             if let Some(cloud) = &mut self.cloud {
                 cloud.state = cloud_state::DESTROYED;
+                cloud.destroy_at = Some(now + f64::from(p.cloud_destroy_time));
             }
             self.cloud_send_duration = -128.0;
             self.cloud_cooldown.trigger(p.cloud_failed_cooldown, now);
-            out.push(Action::DestroyCloud);
-            self.cloud = None;
             out.push(self.cloud_rpc(p));
             return false;
         }
@@ -889,7 +892,7 @@ impl Scp939 {
             cloud.elapsed += dt;
             if cloud.elapsed > cloud.duration {
                 cloud.state = cloud_state::DESTROYED;
-                out.push(Action::DestroyCloud);
+                cloud.destroy_at = Some(now + f64::from(p.cloud_destroy_time));
             } else if now >= cloud.pause_until {
                 let source = add(cloud.position, p.cloud_source_offset);
                 for t in targets {
@@ -923,11 +926,10 @@ impl Scp939 {
                 }
             }
         }
-        if self
-            .cloud
-            .as_ref()
-            .is_some_and(|c| c.state == cloud_state::DESTROYED)
-        {
+        if self.cloud.as_ref().is_some_and(|c| {
+            c.state == cloud_state::DESTROYED && c.destroy_at.is_some_and(|at| now >= at)
+        }) {
+            out.push(Action::DestroyCloud);
             self.cloud = None;
         }
         // Scp939DamagedEffect.Update: the damage total decays.
@@ -1198,6 +1200,20 @@ mod tests {
     }
 
     #[test]
+    fn claw_cooldown_is_the_base_eight_tenths() {
+        // `ScpAttackAbilityBase.BaseCooldown` is 0.8 s; the 0.2 s tolerance belongs to the
+        // readiness check (`TolerantIsReady`), not to the triggered duration.
+        let p = params();
+        let me = me();
+        let ctx = ctx(100.0);
+        let payload = claw_payload(0.0, &[]);
+        let mut s = Scp939::spawn(0.0);
+        s.on_command(&p, &ctx, p.claw, &payload, &me, &[], &[])
+            .unwrap();
+        assert!((s.claw_cooldown.next_use - 100.8).abs() < 1e-9);
+    }
+
+    #[test]
     fn claw_refused_while_focused() {
         let p = params();
         let mut s = Scp939::spawn(0.0);
@@ -1377,6 +1393,14 @@ mod tests {
             .unwrap();
         let mut out = Vec::new();
         s.update(&p, &ctx(1.51), &me(), &[], 0.01, &mut out);
+        // `ServerFailPlacement` + `ServerDestroy`: the instance stays networked for
+        // `_destroyTime` while the client fades it.
+        assert!(s.cloud.is_some());
+        assert_eq!(s.cloud.as_ref().unwrap().state, cloud_state::DESTROYED);
+        assert!(!out.contains(&Action::DestroyCloud));
+        let mut out = Vec::new();
+        let expiry = 1.51 + f64::from(p.cloud_destroy_time);
+        s.update(&p, &ctx(expiry), &me(), &[], 0.01, &mut out);
         assert!(s.cloud.is_none());
         assert!(out.contains(&Action::DestroyCloud));
     }
@@ -1393,6 +1417,7 @@ mod tests {
             affected: affected.to_vec(),
             pause_until: 0.0,
             individual_until: HashMap::new(),
+            destroy_at: None,
         }
     }
 

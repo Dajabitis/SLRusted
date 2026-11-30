@@ -3,8 +3,10 @@
 The primary project repository is [klo344343/SLRusted](https://github.com/klo344343/SLRusted).
 The earlier `Pawmii/SLRusted` repository is a legacy source of development history.
 See the [integration v2 report](docs/integration-v2-report.md) for verification and remaining gaps.
-Known gaps include SCP-096 PryGate, an SCP-106 precondition, incomplete disconnect cleanup,
-and validation of `SubroutineMessage.target` against the sender. Client acceptance remains open.
+Known gaps include SCP-939 mimicry/ripples, SCP-3114's inventory-role limits, several seasonal
+items and full validation of `SubroutineMessage.target` against the sender. The SCP-096 PryGate,
+SCP-106 Pocket item lifecycle and SCP-127 owner cleanup are implemented server-side and await the
+official client. Client acceptance remains open.
 
 SCP: Secret Laboratory dedicated server reimplemented in Rust. The server supports a partial
 gameplay loop, with further mechanics and compatibility checks still in progress.
@@ -260,8 +262,8 @@ as far as the controller's step offset allows; a client more than the jump speed
 is overridden. Walls stop the capsule a skin width short (sphere casts of its end spheres, the
 lower one above the step offset) and it slides along them. SCP movement modules give their own
 speed: SCP-173 its normal or breakneck speed and none once observed for 0.4 s, SCP-049, -049-2
-and -106 their walk speed, SCP-096 its docile 4.2 m/s (the abilities that raise these are not
-ported). The motor uses the role's slope limit and crouch height. Equipped firearms can
+and -106 their walk speed, SCP-096 its docile 3.9 m/s, slowing to 3.3 m/s while distressed or calming, 8 m/s enraged and
+18.5 m/s while charging. The motor uses the role's slope limit and crouch height. Equipped firearms can
 modify sprint speed and stamina cost according to attachment weight. Micro-HID uses its
 prefab's movement cap and stamina penalty. `PocketCorroding` slows movement and disables
 sprinting, and `RainbowTaste` reduces the slowdown from `Disabled`. All 14 firearms sync ADS after

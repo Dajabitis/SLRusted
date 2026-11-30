@@ -393,7 +393,7 @@ fn late_joiner_receives_the_active_identity() {
 }
 
 #[test]
-fn slap_damages_and_kill_rewards_hume_shield() {
+fn slap_damages_and_hit_rewards_hume_shield() {
     let Some(mut f) = fixture() else { return };
     f.spawn_roles(0.5);
     place(&mut f.session, 1, 0.0, 0);
@@ -422,7 +422,7 @@ fn slap_damages_and_kill_rewards_hume_shield() {
     .write(&mut payload);
     f.send(1, f.params.slap, payload.into_bytes(), 2.7);
     let after = f.session.health(2).unwrap().health;
-    assert!((before - after - 20.0).abs() < 0.5, "{before} -> {after}");
+    assert!((before - after - 15.0).abs() < 0.5, "{before} -> {after}");
     let messages = received(&mut f.server, 2.7);
     let rpcs = subroutines(&messages, 2, f.params.slap);
     assert!(!rpcs.is_empty());

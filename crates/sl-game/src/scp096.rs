@@ -48,10 +48,10 @@ pub mod hit_result {
 }
 
 /// `Scp096TargetsTracker`.
-const VISION_INNER_ANGLE: f32 = 0.52;
-const VISION_TRIGGER_DISTANCE: f32 = 50.0;
-const HEAD_SIZE: f32 = 0.02;
-const POST_RAGE_COOLDOWN: f64 = 6.0;
+const VISION_INNER_ANGLE: f32 = 0.1;
+const VISION_TRIGGER_DISTANCE: f32 = 60.0;
+const HEAD_SIZE: f32 = 0.12;
+const POST_RAGE_COOLDOWN: f64 = 10.0;
 /// `Scp096RageManager`.
 const MAX_RAGE_TIME: f32 = 35.0;
 const MINIMUM_ENRAGE_TIME: f32 = 20.0;
@@ -82,11 +82,12 @@ const PRY_DOOR_MAX_DISTANCE_SQR: f32 = 8.12;
 pub const PRY_DOOR_KILL_HEIGHT: f32 = 1.5;
 pub const PRY_DOOR_KILL_RADIUS: f32 = 0.2;
 const PRY_DOOR_KILL_DAMAGE: f32 = 200.0;
-/// `Scp096MovementModule`.
-pub const SLOWED_SPEED: f32 = 3.9;
-pub const NORMAL_SPEED: f32 = 4.2;
+/// `Scp096MovementModule` (`UpdateSpeedAndOverrides`).
+pub const DOCILE_SPEED: f32 = 3.9;
+pub const SLOWED_SPEED: f32 = 3.3;
 pub const RAGE_SPEED: f32 = 8.0;
 pub const CHARGE_SPEED: f32 = 18.5;
+pub const PRYING_SPEED: f32 = 3.9;
 
 /// SCP-096's prefab data: subroutine sync indices and serialized settings.
 #[derive(Clone, Debug, PartialEq)]
@@ -438,20 +439,21 @@ impl Scp096 {
     pub fn speed(&self) -> f32 {
         match self.ability {
             ability_state::CHARGING => CHARGE_SPEED,
-            ability_state::PRYING_GATE => NORMAL_SPEED,
+            ability_state::PRYING_GATE => PRYING_SPEED,
             _ => match self.rage {
                 rage_state::DISTRESSED | rage_state::CALMING => SLOWED_SPEED,
                 rage_state::ENRAGED => RAGE_SPEED,
-                _ => NORMAL_SPEED,
+                _ => DOCILE_SPEED,
             },
         }
     }
 
-    /// `Scp096MovementModule.LockMovement`: TryingNotToCry and PryingGate lock the client.
+    /// `Scp096MovementModule.LockMovement` (`abilityState - 3 <= TryingNotToCry`, i.e. Charging
+    /// and PryingGate) and `Scp096TryNotToCryAbility.LockMovement` while the cry state is active.
     pub fn movement_locked(&self) -> bool {
         matches!(
             self.ability,
-            ability_state::TRYING_NOT_TO_CRY | ability_state::PRYING_GATE
+            ability_state::TRYING_NOT_TO_CRY | ability_state::CHARGING | ability_state::PRYING_GATE
         )
     }
 
@@ -1361,6 +1363,45 @@ mod tests {
     }
 
     #[test]
+    fn face_detection_uses_the_original_angle_and_distance() {
+        let p = params();
+        // `VisionTriggerDistance = 60`; with fog the effective range is 30 m, so 28 m is in.
+        let mut s = Scp096::spawn();
+        let far = viewer(6, [0.0, 0.9, 28.0], 180.0);
+        s.update(&p, &ctx(1.0), &me(), std::slice::from_ref(&far), &[], 0.1);
+        assert!(s.targets.contains(&6), "within the fogged 30 m");
+        let mut s = Scp096::spawn();
+        let too_far = viewer(7, [0.0, 0.9, 32.0], 180.0);
+        s.update(
+            &p,
+            &ctx(1.0),
+            &me(),
+            std::slice::from_ref(&too_far),
+            &[],
+            0.1,
+        );
+        assert!(!s.targets.contains(&7), "beyond the fogged 30 m");
+        // `Vision096InnerAngle = 0.1`: a viewer 80 degrees off the forward axis still sees the
+        // face (dot ~0.16), while the old 0.52 cone would have missed it.
+        let mut s = Scp096::spawn();
+        let wide = viewer(8, [10.0, 0.9, 1.7], 261.0);
+        s.update(&p, &ctx(1.0), &me(), std::slice::from_ref(&wide), &[], 0.1);
+        assert!(s.targets.contains(&8), "inside the 0.1 dot cone");
+        // A viewer behind SCP-096 is not seen.
+        let mut s = Scp096::spawn();
+        let behind = viewer(9, [0.0, 0.9, -5.0], 0.0);
+        s.update(
+            &p,
+            &ctx(1.0),
+            &me(),
+            std::slice::from_ref(&behind),
+            &[],
+            0.1,
+        );
+        assert!(!s.targets.contains(&9));
+    }
+
+    #[test]
     fn the_rage_cycle_runs_distressed_then_enraged_then_calming() {
         let p = params();
         let mut s = Scp096::spawn();
@@ -1655,7 +1696,7 @@ mod tests {
         let mut out = Vec::new();
         s.confirm_pry_gate(&p, g, 1.0, &mut out);
         assert_eq!(s.ability, ability_state::PRYING_GATE);
-        assert_eq!(s.speed(), NORMAL_SPEED);
+        assert_eq!(s.speed(), PRYING_SPEED);
         assert!(out.iter().any(|a| matches!(
             a,
             Action::Rpc { index: 7, payload, .. }
@@ -1684,5 +1725,29 @@ mod tests {
             a,
             Action::Rpc { index: 1, payload, .. } if payload[1] == ability_state::NONE
         )));
+    }
+    #[test]
+    fn movement_speeds_and_locks_match_the_movement_module() {
+        let mut s = Scp096::spawn();
+        assert_eq!(s.speed(), DOCILE_SPEED);
+        assert!(!s.movement_locked());
+        s.rage = rage_state::DISTRESSED;
+        assert_eq!(s.speed(), SLOWED_SPEED);
+        s.rage = rage_state::CALMING;
+        assert_eq!(s.speed(), SLOWED_SPEED);
+        s.rage = rage_state::ENRAGED;
+        assert_eq!(s.speed(), RAGE_SPEED);
+        s.ability = ability_state::CHARGING;
+        assert_eq!(s.speed(), CHARGE_SPEED);
+        assert!(s.movement_locked(), "the charge locks the motor");
+        s.ability = ability_state::PRYING_GATE;
+        assert_eq!(s.speed(), PRYING_SPEED);
+        assert!(s.movement_locked());
+        s.ability = ability_state::TRYING_NOT_TO_CRY;
+        assert!(s.movement_locked(), "the cry ability locks movement");
+        s.ability = ability_state::ATTACKING;
+        s.rage = rage_state::ENRAGED;
+        assert_eq!(s.speed(), RAGE_SPEED);
+        assert!(!s.movement_locked(), "a slap does not lock movement");
     }
 }

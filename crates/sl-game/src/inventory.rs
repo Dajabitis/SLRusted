@@ -995,6 +995,15 @@ pub struct ConfigLimits {
 }
 
 impl Inventories {
+    /// `ItemBase.TierFlags` from the extracted item database (0 for unknown items).
+    pub fn tier_flags(&self, item_type: i32) -> u8 {
+        self.data
+            .tiers
+            .get(&item_type)
+            .copied()
+            .unwrap_or(COMMON_TIER)
+    }
+
     pub fn new(data: ItemData) -> Self {
         let firearms = Firearms::new(data.firearms.clone());
         let microhids = MicroHids::new(data.microhid.clone());

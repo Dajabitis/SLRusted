@@ -656,6 +656,18 @@ impl Searches {
         true
     }
 
+    /// The pose of every spawned pickup, without the per-view SyncVar decoding that
+    /// `pickup_views` needs for late-join snapshots. Used by the per-frame Pocket item scan.
+    pub fn pickup_places(&self, world: &World) -> Vec<(u32, i32, [f32; 3])> {
+        self.pickups
+            .iter()
+            .filter_map(|(&net_id, pickup)| {
+                let object = world.get(net_id)?;
+                Some((net_id, pickup.item, object.position))
+            })
+            .collect()
+    }
+
     pub fn pickup_views(&self, world: &World) -> Vec<PickupView> {
         self.pickups
             .iter()
