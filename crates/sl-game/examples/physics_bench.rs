@@ -176,6 +176,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .transpose()?
         .unwrap_or(3);
     let dense_ccd = arg_value(&args, "--ccd")?.is_none_or(|v| v != "0");
+    let dense_compound = args.iter().any(|a| a == "--compound");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let mut data = ColliderFile::load(&root.join("world/colliders.json"))?;
     let fixed_step = data.dynamics.as_ref().map_or(0.02, |data| data.fixed_step);
@@ -371,7 +372,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let floors = floor_positions(&world, &positions, natural);
     if let Some(count) = dense_count {
-        dense_he(&mut world, &root, floors[0], count, dense_spread, dense_steps, dense_ccd)?;
+        dense_he(
+            &mut world,
+            &root,
+            floors[0],
+            count,
+            dense_spread,
+            dense_steps,
+            dense_ccd,
+            dense_compound,
+        )?;
         return Ok(());
     }
     let step = Scenario {
@@ -413,6 +423,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 /// HE grenades stacked at one point. Reproduces the audit's dense case: every collider pair
 /// becomes a broad-phase candidate, so the narrow phase sees `C(3 * count, 2)` pairs.
+#[allow(clippy::too_many_arguments)]
 fn dense_he(
     world: &mut PhysicsWorld,
     root: &Path,
@@ -421,6 +432,7 @@ fn dense_he(
     spread: f32,
     steps: usize,
     ccd: bool,
+    compound: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let items: serde_json::Value =
         serde_json::from_reader(std::fs::File::open(root.join("world/items.json"))?)?;
@@ -435,8 +447,9 @@ fn dense_he(
         return Err("dense-he requires a Rapier world".into());
     };
     sim.enable_profiling();
+    sim.set_compound_pickups(compound);
     println!(
-        "dense-he: asset {asset}, count {count}, spread {spread}, steps {steps}, ccd {ccd}; start {:?}, live {:.1} MiB",
+        "dense-he: asset {asset}, count {count}, spread {spread}, steps {steps}, ccd {ccd}, compound {compound}; start {:?}, live {:.1} MiB",
         sim.contact_census(),
         live_bytes() as f64 / 1_048_576.0
     );

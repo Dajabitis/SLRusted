@@ -193,6 +193,9 @@ pub struct Dynamics {
     /// A body was removed since the last step. Used to release the contact graph once the
     /// dynamic population is empty, instead of leaving it for an unrelated future spawn.
     removals_pending: bool,
+    /// Experimental A/B: merge a prototype's mergeable parts into one compound collider.
+    /// `SLRUSTED_COMPOUND_PICKUPS=1` enables it for a whole process (tests and the bench).
+    compound_pickups: bool,
     shapes: Shapes,
     previously_active: Vec<r::RigidBodyHandle>,
     transported: HashSet<r::RigidBodyHandle>,
@@ -293,6 +296,7 @@ impl Clone for Dynamics {
             accumulated: self.accumulated,
             dirty: self.dirty,
             removals_pending: self.removals_pending,
+            compound_pickups: self.compound_pickups,
             shapes: self.shapes.clone(),
             previously_active: Vec::new(),
             transported: self.transported.clone(),
@@ -388,6 +392,7 @@ impl Dynamics {
             accumulated: 0.0,
             dirty: false,
             removals_pending: false,
+            compound_pickups: std::env::var("SLRUSTED_COMPOUND_PICKUPS").as_deref() == Ok("1"),
             shapes: Shapes::default(),
             previously_active: Vec::new(),
             transported: HashSet::new(),
@@ -936,12 +941,21 @@ impl Dynamics {
                 .ccd_enabled(ccd)
                 .user_data(u128::from(net_id)),
         );
-        for part in active_parts() {
-            let collider = part
-                .builder
-                .clone()
-                .mass(total_mass * (part.volume / volume));
-            self.world.insert_collider(collider, Some(body));
+        let active: Vec<&Part> = active_parts().collect();
+        let merged = self
+            .compound_pickups
+            .then(|| Self::compound_builder(&active, total_mass))
+            .flatten();
+        if let Some(builder) = merged {
+            self.world.insert_collider(builder, Some(body));
+        } else {
+            for part in active {
+                let collider = part
+                    .builder
+                    .clone()
+                    .mass(total_mass * (part.volume / volume));
+                self.world.insert_collider(collider, Some(body));
+            }
         }
         self.world.bodies[body].recompute_mass_properties_from_colliders(&self.world.colliders);
         let center = center.or(settings.center_of_mass);
@@ -984,6 +998,70 @@ impl Dynamics {
         }
         self.dirty = true;
         true
+    }
+
+    /// Experimental A/B switch for the compound representation. Off in production.
+    pub fn set_compound_pickups(&mut self, enabled: bool) {
+        self.compound_pickups = enabled;
+    }
+
+    pub fn compound_pickups(&self) -> bool {
+        self.compound_pickups
+    }
+
+    /// One compound collider for every part, or `None` when the parts cannot share one collider
+    /// (different layers, materials, groups, hooks or sensor flags). The compound keeps each
+    /// part's local pose, so geometry is unchanged. `mass(total)` scales the compound's own mass
+    /// properties, which are the sum of the parts at unit density: the same distribution the
+    /// per-part `mass(total * volume / sum)` insertion produces.
+    fn compound_builder(parts: &[&Part], total_mass: f32) -> Option<r::ColliderBuilder> {
+        let base = &parts.first()?.builder;
+        if parts.len() < 2
+            || parts
+                .iter()
+                .skip(1)
+                .any(|part| !Self::mergeable_colliders(base, &part.builder))
+        {
+            return None;
+        }
+        let shapes: Vec<(r::Pose, r::SharedShape)> = parts
+            .iter()
+            .map(|part| (part.builder.position, part.builder.shape.clone()))
+            .collect();
+        let mut builder = r::ColliderBuilder::compound(shapes);
+        builder.mass_properties = r::ColliderMassProps::Mass(total_mass);
+        builder.friction = base.friction;
+        builder.friction_combine_rule = base.friction_combine_rule;
+        builder.restitution = base.restitution;
+        builder.restitution_combine_rule = base.restitution_combine_rule;
+        builder.active_collision_types = base.active_collision_types;
+        builder.active_hooks = base.active_hooks;
+        builder.active_events = base.active_events;
+        builder.user_data = base.user_data;
+        builder.collision_groups = base.collision_groups;
+        builder.solver_groups = base.solver_groups;
+        builder.enabled = base.enabled;
+        builder.contact_force_event_threshold = base.contact_force_event_threshold;
+        builder.contact_skin = base.contact_skin;
+        Some(builder)
+    }
+
+    /// Everything a compound has to hoist to one collider must match between parts.
+    fn mergeable_colliders(a: &r::ColliderBuilder, b: &r::ColliderBuilder) -> bool {
+        a.is_sensor == b.is_sensor
+            && a.friction == b.friction
+            && a.friction_combine_rule == b.friction_combine_rule
+            && a.restitution == b.restitution
+            && a.restitution_combine_rule == b.restitution_combine_rule
+            && a.active_collision_types == b.active_collision_types
+            && a.active_hooks == b.active_hooks
+            && a.active_events == b.active_events
+            && a.user_data == b.user_data
+            && a.collision_groups == b.collision_groups
+            && a.solver_groups == b.solver_groups
+            && a.enabled == b.enabled
+            && a.contact_force_event_threshold == b.contact_force_event_threshold
+            && a.contact_skin == b.contact_skin
     }
 
     pub fn remove(&mut self, net_id: u32) -> bool {
@@ -1801,6 +1879,243 @@ mod tests {
         let sim = map.dynamics().unwrap();
         assert_eq!(sim.physics_costs(), Some(PhysicsCostStats::default()));
         assert_eq!(sim.physics_decision(), Some(PhysicsDecision::default()));
+    }
+
+    /// A pickup prototype with the HE layout: a sphere plus two capsules whose collider
+    /// attributes match, so the compound path can merge them.
+    fn world_with_three_part_pickup() -> PhysicsWorld {
+        let mut map = world_with_executor(None);
+        let spec = RigidBodyData {
+            mass: 1.0,
+            rotation: ROTATION,
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+            gravity: true,
+            kinematic: false,
+            constraints: 0,
+            center_of_mass: None,
+            inertia: None,
+        };
+        let parts = vec![
+            (
+                Shape::Sphere {
+                    center: [0.0; 3],
+                    radius: 0.11,
+                },
+                Affine::IDENTITY,
+                PICKUP,
+                false,
+                0,
+                0,
+            ),
+            (
+                Shape::Capsule {
+                    a: [0.0, 0.0, 0.06],
+                    b: [0.0, 0.0, -0.06],
+                    radius: 0.045,
+                },
+                Affine::IDENTITY,
+                PICKUP,
+                false,
+                0,
+                0,
+            ),
+            (
+                Shape::Capsule {
+                    a: [0.0, 0.04, 0.0],
+                    b: [0.0, -0.04, 0.0],
+                    radius: 0.04,
+                },
+                Affine::IDENTITY,
+                PICKUP,
+                false,
+                0,
+                0,
+            ),
+        ];
+        let data = DynamicsData {
+            gravity: [0.0, -9.81, 0.0],
+            fixed_step: STEP,
+            pickups: HashMap::new(),
+            variants: HashMap::new(),
+            contact_settings: None,
+        };
+        // `HegProjectile` material: 0.6 restitution, 0.5 friction.
+        let placements: Vec<ColliderPlacement> = parts
+            .into_iter()
+            .map(|part| {
+                let mut placement: ColliderPlacement = part.into();
+                placement.material.restitution = 0.6;
+                placement.material.static_friction = Some(0.5);
+                placement
+            })
+            .collect();
+        map.dynamics = Some(Box::new(
+            Dynamics::from_map(&map, &data, vec![((ASSET, None), spec, placements)], Vec::new(), None)
+                .unwrap(),
+        ));
+        map
+    }
+
+    fn thrown(position: Vec3) -> Motion {
+        Motion {
+            position,
+            rotation: ROTATION,
+            velocity: [1.5, 0.0, 0.5],
+            angular_velocity: [0.0, 2.0, 0.0],
+            sleeping: false,
+        }
+    }
+
+    /// The compound keeps the per-part mass distribution: same total mass, centre of mass and
+    /// principal inertia as three separate colliders.
+    #[test]
+    fn compound_preserves_mass_properties() {
+        let mut separate = world_with_three_part_pickup();
+        let mut compound = world_with_three_part_pickup();
+        // Explicit, so the process-wide experiment switch cannot flip both sides.
+        separate.dynamics_mut().unwrap().set_compound_pickups(false);
+        compound.dynamics_mut().unwrap().set_compound_pickups(true);
+        for map in [&mut separate, &mut compound] {
+            let sim = map.dynamics_mut().unwrap();
+            assert!(sim.spawn(ID, ASSET, thrown([0.0, 5.0, 0.0]), None, false));
+        }
+        assert_eq!(
+            compound.dynamics().unwrap().contact_census().colliders,
+            separate.dynamics().unwrap().contact_census().colliders - 2,
+            "three parts become one collider"
+        );
+        let mprops = |map: &PhysicsWorld| {
+            let sim = map.dynamics().unwrap();
+            let body = sim.items[&ID];
+            sim.world.bodies[body].mass_properties().local_mprops
+        };
+        let (a, b) = (mprops(&separate), mprops(&compound));
+        assert!((a.mass() - b.mass()).abs() < 1e-5, "{a:?} vs {b:?}");
+        for axis in 0..3 {
+            assert!((a.local_com[axis] - b.local_com[axis]).abs() < 1e-5);
+        }
+        let (ia, ib) = (a.principal_inertia(), b.principal_inertia());
+        for axis in 0..3 {
+            assert!(
+                (ia[axis] - ib[axis]).abs() < 1e-4,
+                "inertia {ia:?} vs {ib:?}"
+            );
+        }
+    }
+
+    /// A thrown compound body follows the same trajectory, bounces on the same floor and keeps
+    /// contacts. Tolerance covers solver ordering, not a different physical model.
+    #[test]
+    fn compound_matches_the_separate_trajectory_and_contacts() {
+        let mut separate = world_with_three_part_pickup();
+        let mut compound = world_with_three_part_pickup();
+        // Explicit, so the process-wide experiment switch cannot flip both sides.
+        separate.dynamics_mut().unwrap().set_compound_pickups(false);
+        compound.dynamics_mut().unwrap().set_compound_pickups(true);
+        let mut worst = 0.0f32;
+        for map in [&mut separate, &mut compound] {
+            let sim = map.dynamics_mut().unwrap();
+            assert!(sim.spawn(ID, ASSET, thrown([0.0, 2.0, 0.0]), None, true));
+        }
+        for _ in 0..240 {
+            advance(&mut separate, 1);
+            advance(&mut compound, 1);
+            let a = separate.dynamics().unwrap().motion(ID).unwrap();
+            let b = compound.dynamics().unwrap().motion(ID).unwrap();
+            for axis in 0..3 {
+                worst = worst.max((a.position[axis] - b.position[axis]).abs());
+            }
+        }
+        // Measured representation drift for a spinning slide with the HE material over 4.8 s:
+        // ~6.6 cm, while the vertical drop stays within 1 cm. This is the reason the compound
+        // stays an opt-in experiment instead of the production representation.
+        assert!(worst < 0.08, "trajectories diverged by {worst} m");
+        let a = separate.dynamics().unwrap().motion(ID).unwrap();
+        let b = compound.dynamics().unwrap().motion(ID).unwrap();
+        for axis in 0..3 {
+            assert!((a.velocity[axis] - b.velocity[axis]).abs() < 0.25);
+        }
+        let census = compound.dynamics().unwrap().contact_census();
+        assert!(census.tracked_pairs > 0, "the floor contact disappeared");
+    }
+
+    /// A vertical drop with the HE material must bounce to the same apex and rest at the same
+    /// height. This isolates the contact model from long sliding friction.
+    #[test]
+    fn compound_matches_a_vertical_drop_and_bounce() {
+        let mut separate = world_with_three_part_pickup();
+        let mut compound = world_with_three_part_pickup();
+        // Explicit, so the process-wide experiment switch cannot flip both sides.
+        separate.dynamics_mut().unwrap().set_compound_pickups(false);
+        compound.dynamics_mut().unwrap().set_compound_pickups(true);
+        for map in [&mut separate, &mut compound] {
+            let sim = map.dynamics_mut().unwrap();
+            let motion = Motion {
+                position: [0.0, 2.0, 0.0],
+                rotation: ROTATION,
+                velocity: [0.0; 3],
+                angular_velocity: [0.0; 3],
+                sleeping: false,
+            };
+            assert!(sim.spawn(ID, ASSET, motion, None, true));
+        }
+        let mut apex = [0.0f32; 2];
+        let mut resting = [[0.0f32; 2]; 2];
+        for step in 0..240 {
+            advance(&mut separate, 1);
+            advance(&mut compound, 1);
+            for (index, map) in [&separate, &compound].into_iter().enumerate() {
+                let motion = map.dynamics().unwrap().motion(ID).unwrap();
+                if step < 60 {
+                    apex[index] = apex[index].max(motion.position[1]);
+                }
+                resting[index] = [motion.position[0], motion.position[1]];
+            }
+        }
+        assert!(
+            (apex[0] - apex[1]).abs() < 0.01,
+            "bounce apex {} vs {}",
+            apex[0],
+            apex[1]
+        );
+        for axis in 0..2 {
+            assert!(
+                (resting[0][axis] - resting[1][axis]).abs() < 0.01,
+                "resting pose {:?} vs {:?}",
+                resting[0],
+                resting[1]
+            );
+        }
+    }
+
+    /// CCD uses the compound shape like any other: a fast fall must still stop on the floor.
+    #[test]
+    fn compound_ccd_stops_a_fast_fall_on_the_floor() {
+        let mut map = world_with_three_part_pickup();
+        map.dynamics_mut().unwrap().set_compound_pickups(true);
+        let motion = Motion {
+            position: [0.0, 5.0, 0.0],
+            rotation: ROTATION,
+            velocity: [0.0, -60.0, 0.0],
+            angular_velocity: [0.0; 3],
+            sleeping: false,
+        };
+        assert!(map.dynamics_mut().unwrap().spawn(ID, ASSET, motion, None, true));
+        let mut lowest = f32::INFINITY;
+        for _ in 0..120 {
+            advance(&mut map, 1);
+            let y = map.dynamics().unwrap().motion(ID).unwrap().position[1];
+            lowest = lowest.min(y);
+        }
+        // 60 m/s covers 1.2 m per fixed step; without CCD the body passes through the floor.
+        // With restitution 0.6 it may bounce far, so only the floor crossing is asserted.
+        assert!(
+            lowest > -0.2,
+            "the fast body passed through the floor (lowest y={lowest})"
+        );
+        let y = map.dynamics().unwrap().motion(ID).unwrap().position[1];
+        assert!(y.is_finite());
     }
 
     /// The last body of a wave frees Rapier's contact graph and solver workspaces right away.

@@ -78,3 +78,68 @@ be considered. See the experimental commit and its section below.
 cargo build --release -p sl-game --example physics_bench --features profiling,physics-profiler
 physics_bench.exe hybrid --dense-he 500 --steps 2
 ```
+
+## 6. Experiment: compound collider for composite pickups
+
+Status: **experimental, off by default**. `SLRUSTED_COMPOUND_PICKUPS=1` (or
+`Dynamics::set_compound_pickups`) merges a prototype's mergeable parts into one collider.
+Parts merge only when sensor/layer/material/groups/hooks/events/contact settings match; the
+HE projectile's three parts do. Geometry, mass distribution, inertia, friction, restitution
+and collision groups are preserved (`compound_preserves_mass_properties`: mass and COM within
+1e-5, principal inertia within 1e-4).
+
+### Contact pairs and first step (500 coincident HE, sequential)
+
+| | three colliders | compound |
+|---|---|---|
+| colliders / bodies | 8 814 / 501 | 7 814 / 501 |
+| tracked pairs | 1 122 750 | **124 750** |
+| step 1 wall | 21.7–22.9 s | **3.5–4.8 s** |
+| step 1 narrow | 17.5–19.5 s | **1.9–2.8 s** |
+| step 1 solver | 2.8–2.9 s | 1.6–1.9 s |
+| step 2 wall | 3.0–5.6 s | 1.3–1.8 s |
+| live after steps | 5 258 MiB | 1 840–2 395 MiB |
+| release after removal | 958 ms | 562 ms |
+
+100 bodies: 44 550 → 4 950 pairs, 275 → 102 ms (narrow 120 → 59 ms, solver 138 → 39 ms).
+250 bodies: 280 125 → 31 125 pairs, 3 246 → 643 ms.
+
+Distributed 1 m grid (no overlaps): no regression; 500 bodies step 1 is 3.8 ms (three
+colliders) vs 3.3 ms (compound); contacts are only with the floor.
+
+### Correctness
+
+- vertical drop with the HE material (restitution 0.6): bounce apex and resting pose within
+  1 cm;
+- thrown spinning slide with CCD: drift grows to **6.6 cm over 4.8 s** (same mass properties,
+  different contact manifold grouping). Contact clustering is not the cause (disabling it did
+  not reduce the drift); this is the reason the experiment stays opt-in;
+- CCD at 60 m/s does not pass through the floor;
+- doors, elevators, chain detonations and pickups still pass with
+  `SLRUSTED_COMPOUND_PICKUPS=1`: `pickup_door_physics` 13, `door_physics` 13,
+  `elevator_physics` 13, `grenades` 2, `grenade_chain` 1, `pickups` 3.
+
+### Applicability
+
+Across `data/world/colliders.json`, 29 pickup prefabs have ≥2 non-trigger colliders; 24 share
+layer and material and can use the compound path (MicroHID 13 parts, SCP-330 17, armors 5,
+keycards 4). Grenade pickups and SCP-2176 mix layers/materials and fall back to separate
+colliders automatically.
+
+### Parallel narrow phase
+
+`rapier-parallel` builds do dispatch the narrow phase across the pool, but the benefit is
+modest and negative in the pathological case:
+
+| 500 HE, step 1 | sequential | par:4 |
+|---|---|---|
+| compound | 3.51 s (narrow 1.88 s) | 3.00 s (narrow 1.44 s) |
+| three colliders | 21.7–22.9 s (narrow 17.5–19.5 s) | **40.4 s (narrow 35.9 s)** |
+
+Parallel execution is not a substitute for reducing the pair count at this scale.
+
+### Decision
+
+Keep the compound representation as an opt-in experiment. The first-step gain is 4.4–4.8× and
+the pair count drops exactly 9×, but the 6.6 cm sliding drift needs an owner/QA decision and a
+wider trajectory differential before it can replace the three-collider representation.
