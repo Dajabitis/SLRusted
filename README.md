@@ -18,6 +18,11 @@ command, alias, permission and its implementation status.
 
 Target game version: **14.2.9** (Unity 6000.0.43f1).
 
+The Round 3 gameplay report tracks the teleport grounding fix, Dummy join snapshots, and
+the offline performance checks. The teleport checklist covers acceptance with the official
+client. [Round 3 report](docs/round3-extended-gameplay-optimization.md) ·
+[Teleport checklist](docs/round3-teleport-qa.md)
+
 Verification tools, local coverage generation and their limitations are documented in
 [verification infrastructure](docs/verification-infrastructure.md). The coverage scanner
 reports static evidence; it does not establish complete or client-verified behaviour.
