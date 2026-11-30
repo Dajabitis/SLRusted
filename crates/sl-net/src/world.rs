@@ -402,13 +402,13 @@ impl World {
         self.objects.clear();
         self.players.clear();
         self.tick_time = None;
-        for entry in &mut self.plan.entries {
-            entry.invalidate();
-        }
-        self.plan.slot_by_id.clear();
-        self.plan.visible.clear();
-        self.plan.packed_time = None;
-        self.plan.pack_writer.clear();
+        // A scene boundary releases the high-water mark of all replication buffers while
+        // retaining the runtime's configured executor for the next scene.
+        let executor = self.plan.executor.take();
+        self.plan = TickPlan {
+            executor,
+            ..TickPlan::default()
+        };
         self.bump_revision();
         self.plan.visible_revision = self.revision;
     }
@@ -1710,7 +1710,20 @@ mod tests {
         world.on_disconnected(&mut server, 3, 2.0);
         server.on_disconnected(3);
         assert!(!world.plan.visible.contains_key(&3));
+        assert!(world.plan.entries.capacity() > 0);
+        assert!(
+            world
+                .plan
+                .entries
+                .iter()
+                .any(|entry| entry.owner_packed.capacity() > 0)
+        );
+        world.set_entity_state_executor(Box::new(SequentialEntityStateExecutor));
         world.clear_scene();
+        assert_eq!(world.plan.entries.capacity(), 0);
+        assert_eq!(world.plan.slot_by_id.capacity(), 0);
+        assert_eq!(world.plan.visible.capacity(), 0);
+        assert!(world.plan.executor.is_some());
         assert!(world.plan.slot_by_id.is_empty());
         assert!(world.plan.entries.iter().all(|entry| !entry.active));
         assert!(
