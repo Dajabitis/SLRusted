@@ -400,9 +400,10 @@ impl World {
     pub fn clear_scene(&mut self) {
         self.lifecycle_epoch = self.lifecycle_epoch.wrapping_add(1);
         self.objects.clear();
-        self.players.clear();
+        self.players = HashMap::new();
+        self.spawn_writer = NetworkWriter::new();
         self.tick_time = None;
-        // A scene boundary releases the high-water mark of all replication buffers while
+        // A scene boundary releases the high-water mark of plan-owned buffers while
         // retaining the runtime's configured executor for the next scene.
         let executor = self.plan.executor.take();
         self.plan = TickPlan {
@@ -1719,7 +1720,16 @@ mod tests {
                 .any(|entry| entry.owner_packed.capacity() > 0)
         );
         world.set_entity_state_executor(Box::new(SequentialEntityStateExecutor));
+        assert!(!world.spawn_writer.is_empty());
+        assert!(world.players.capacity() > 0);
         world.clear_scene();
+        assert_eq!(world.players.capacity(), 0);
+        assert_eq!(
+            std::mem::take(&mut world.spawn_writer)
+                .into_bytes()
+                .capacity(),
+            0
+        );
         assert_eq!(world.plan.entries.capacity(), 0);
         assert_eq!(world.plan.slot_by_id.capacity(), 0);
         assert_eq!(world.plan.visible.capacity(), 0);
