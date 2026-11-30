@@ -200,6 +200,9 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                             )
                         ),
                         "scp106_restrict_locked": bool(tree.get("_restrict106WhileLocked", False)),
+                        # PryableDoor: SCP-096's gate pry checks these serialized fields.
+                        "pry_block_mask": tree.get("_blockPryingMask", 0),
+                        "pry_anim_duration": tree.get("_pryAnimDuration", 0.0),
                     }
                     if anim is not None:
                         entry["door"]["animation"] = anim

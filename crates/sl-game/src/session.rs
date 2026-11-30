@@ -641,6 +641,9 @@ pub struct Session {
     chamber_states: HashMap<u32, f32>,
     /// Queued door operations from firearm/throwable/special-weapon ticks.
     pub(crate) pending_door_ops: Vec<crate::doors::DoorOp>,
+    /// `PryableDoor` snapshots for SCP-096. `Session` never owns `Doors`: the gameplay frame
+    /// refreshes this before movement, and a pry command validates against the snapshot.
+    pry_gates: HashMap<(u32, usize), crate::doors::PryableGate>,
     /// Damageable doors by net id, with the world position of their object (`ExplodeDoor`
     /// measures the distance to `DoorVariant.transform.position`).
     pub(crate) door_targets: HashMap<u32, [f32; 3]>,
@@ -858,6 +861,7 @@ impl Session {
             locker_states: HashMap::new(),
             chamber_states: HashMap::new(),
             pending_door_ops: Vec::new(),
+            pry_gates: HashMap::new(),
             door_targets: HashMap::new(),
             health: HashMap::new(),
             elevators: Elevators::default(),
@@ -1380,6 +1384,11 @@ impl Session {
     /// trigger phase and destroyed-door disabling. Called every gameplay frame; only groups
     /// whose state changed touch the physics world.
     pub fn sync_door_physics(&mut self, world: &World, doors: &Doors) {
+        self.pry_gates = doors
+            .pryable_gates(world)
+            .into_iter()
+            .map(|gate| ((gate.net_id, usize::from(gate.component)), gate))
+            .collect();
         let Some(physics) = &mut self.physics else {
             return;
         };
@@ -7995,5 +8004,149 @@ mod view_yaw_tests {
                 .iter()
                 .all(|(c, _)| *c != conn)
         );
+    }
+}
+
+#[cfg(test)]
+mod pry_gate_tests {
+    use super::*;
+
+    use mirror_proto::component::{ComponentState, SyncVars};
+    use sl_net::ServerConfig;
+    use sl_proto::schema::Behaviour;
+    use sl_proto::templates::{BehaviourTemplate, DoorData};
+
+    fn behaviour(name: &str, base: Option<&str>) -> Behaviour {
+        Behaviour {
+            name: name.to_owned(),
+            base: base.map(str::to_owned),
+            is_abstract: false,
+            overrides_on_serialize: false,
+            overrides_serialize_sync_vars: false,
+            sync_vars: Vec::new(),
+            sync_objects: Vec::new(),
+            remote_calls: Vec::new(),
+        }
+    }
+
+    fn fixture() -> (Session, World, Doors, MirrorServer, (u32, usize)) {
+        let schema = Arc::new(Schema {
+            game_version: None,
+            messages: Vec::new(),
+            behaviours: vec![
+                behaviour("Mirror.NetworkBehaviour", None),
+                behaviour(
+                    "Interactables.Interobjects.BasicDoor",
+                    Some("Mirror.NetworkBehaviour"),
+                ),
+                behaviour(
+                    "Interactables.Interobjects.PryableDoor",
+                    Some("Interactables.Interobjects.BasicDoor"),
+                ),
+            ],
+            writers: HashMap::new(),
+            generated_writers: HashMap::new(),
+            status_effects: HashMap::new(),
+            central_master_key_pem: None,
+            enums: Vec::new(),
+        });
+        let behaviour = BehaviourTemplate {
+            script: "Interactables.Interobjects.PryableDoor".to_owned(),
+            path: "Door".to_owned(),
+            enabled: true,
+            state: ComponentState::new(
+                SyncVars::new(vec![3], vec![vec![0], vec![0, 0], vec![0]]),
+                0,
+            ),
+            custom_serialize: None,
+            unset: Vec::new(),
+            sync_vars: vec![
+                ("TargetState".to_owned(), "bool".to_owned()),
+                ("ActiveLocks".to_owned(), "ushort".to_owned()),
+                ("_destroyed".to_owned(), "bool".to_owned()),
+            ],
+            effects: Vec::new(),
+            settings: HashMap::new(),
+            door: Some(DoorData {
+                max_health: None,
+                ignored_damage_sources: 0,
+                damageable: false,
+                permissions: 0,
+                require_all: false,
+                cooldown: 0.0,
+                local_position: [0.0; 3],
+                open_loop_time: 0.0,
+                warning_time: 0.0,
+                sub_doors: Vec::new(),
+                event_opener: false,
+                bypass_2176: false,
+                ignore_lockdowns: false,
+                animation: None,
+                scp106_passable: false,
+                scp106_restrict_locked: false,
+                pry_block_mask: 0,
+                pry_anim_duration: 2.0,
+            }),
+            blast: None,
+            elevator: None,
+            airlock: None,
+            decontamination: Vec::new(),
+        };
+        let template = ObjectTemplate {
+            scene_id: 0,
+            asset_id: 0,
+            server_only: false,
+            object: "TestDoor".to_owned(),
+            local_scale: [1.0; 3],
+            local_position: [0.0; 3],
+            local_rotation: [0.0, 0.0, 0.0, 1.0],
+            net_id_waypoint: false,
+            colliders: Vec::new(),
+            behaviours: vec![behaviour],
+        };
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let mut world = World::new();
+        let id = world.spawn(
+            &mut server,
+            crate::objects::instantiate(&template),
+            None,
+            0.0,
+        );
+        let mut doors = Doors::new(schema.clone());
+        doors.add(id, &template, [0.0; 3], [0.0, 0.0, 0.0, 1.0]);
+        let roles = crate::spawnpoints::RoleSpawnpoints::new(
+            &[],
+            &Default::default(),
+            &mut rand::thread_rng(),
+        );
+        let session = Session::new(
+            Default::default(),
+            schema,
+            roles,
+            Waypoints::from_net_ids(Vec::new()),
+            None,
+            20,
+        );
+        (session, world, doors, server, (id, 0))
+    }
+
+    /// The pry command validates against the snapshot refreshed by door physics sync, and the
+    /// queued door op starts the door's pry cooldown on the next flush.
+    #[test]
+    fn pry_gate_snapshot_and_queued_door_op() {
+        let (mut session, mut world, mut doors, mut server, key) = fixture();
+        session.sync_door_physics(&world, &doors);
+        let gate = session.pry_gates[&key];
+        assert_eq!(gate.net_id, key.0);
+        assert!(gate.can_pry);
+
+        session
+            .pending_door_ops
+            .push(crate::doors::DoorOp::PryGate { door: key });
+        assert_eq!(session.pending_door_ops.len(), 1);
+
+        session.flush_door_ops_with(&mut world, &mut doors, Some(&mut server), None, 1.0);
+        assert!(session.pending_door_ops.is_empty());
+        assert!(!doors.pryable_gate_at(&world, key).unwrap().can_pry);
     }
 }

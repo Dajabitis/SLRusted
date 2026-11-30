@@ -32,6 +32,7 @@ const CHECKPOINT_BEEP: &str =
     "System.Void Interactables.Interobjects.CheckpointDoor::RpcPlayDeniedBeep()";
 const CHECKPOINT_DENIED_ANIMS: &str = "System.Void Interactables.Interobjects.CheckpointDoor::PlayDeniedButtonAnims(Interactables.Interobjects.DoorUtils.DoorPermissionFlags)";
 const AIRLOCK_ALARM: &str = "System.Void Interactables.Interobjects.AirlockController::RpcAlarm()";
+const PRY_GATE: &str = "System.Void Interactables.Interobjects.PryableDoor::RpcPryGate()";
 const WALLABLE_CONNECTOR: &str = "MapGeneration.RoomConnectors.WallableSmallNodeRoomConnector";
 
 /// `DoorPermissionFlags`.
@@ -189,6 +190,14 @@ struct Door {
     cooldown: f32,
     anim_cooldown: f32,
     denied_cooldown: f32,
+    /// `PryableDoor._blockPryingMask`: lock reasons that refuse a pry attempt.
+    pry_block_mask: u16,
+    /// `PryableDoor._pryAnimDuration`: the pry cooldown and animation length.
+    pry_anim_duration: f32,
+    /// `PryableDoor._remainingPryCooldown`.
+    pry_cooldown: f32,
+    /// `PryableDoor._isBeingPried`.
+    is_being_pried: bool,
     /// Seconds since the door was last told to open, while it stays open.
     open_for: Option<f32>,
     /// Has a `DoorEventOpenerExtension`.
@@ -340,7 +349,10 @@ impl Door {
         if self.destroyed {
             // BreakableDoor.TargetStateChanged does nothing while destroyed. Ignoring the pose
             // mismatch here prevents a destroyed closed door from staying active forever.
-            return self.anim_cooldown > 0.0 || self.denied_cooldown > 0.0;
+            return self.anim_cooldown > 0.0
+                || self.denied_cooldown > 0.0
+                || self.pry_cooldown > 0.0
+                || self.is_being_pried;
         }
         let target = self.anim_target.unwrap_or(self.target);
         let goal = self
@@ -349,6 +361,8 @@ impl Door {
             .map_or(if target { 1.0 } else { 0.0 }, |a| a.pose(target));
         self.anim_cooldown > 0.0
             || self.denied_cooldown > 0.0
+            || self.pry_cooldown > 0.0
+            || self.is_being_pried
             || self.anim_pending
             || self.closing_trigger
             || self.anim_target != Some(self.target)
@@ -382,6 +396,23 @@ struct BlastDoorAnim {
     open_time: f32,
     close_time: f32,
     panels: Vec<PanelMotion>,
+}
+
+/// A `PryableDoor` named by a `WriteNetworkBehaviour` command payload. The command is validated
+/// against the server's door state before the pry is allowed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PryableGate {
+    pub net_id: u32,
+    pub component: u8,
+    /// `DoorVariant.transform.position`.
+    pub position: [f32; 3],
+    /// `NetworkTargetState` (`TargetState`).
+    pub target_state: bool,
+    /// `BasicDoor.GetExactState()` at this instant.
+    pub exact_state: f32,
+    /// `PryableDoor.TryPryGate` would accept this door right now: its block mask allows the
+    /// interaction and neither its pry nor animation cooldown is running.
+    pub can_pry: bool,
 }
 
 /// A door as the Remote Admin door commands see it (`DoorVariant.AllDoors`).
@@ -609,6 +640,10 @@ pub enum DoorOp {
     Scp079Interact {
         owner: ConnectionId,
         door: u32,
+    },
+    /// `PryableDoor.TryPryGate`: start the pry animation and the door's pry cooldown.
+    PryGate {
+        door: (u32, usize),
     },
 }
 
@@ -946,6 +981,10 @@ impl Doors {
                     cooldown: d.cooldown,
                     anim_cooldown: 0.0,
                     denied_cooldown: 0.0,
+                    pry_block_mask: d.pry_block_mask,
+                    pry_anim_duration: d.pry_anim_duration,
+                    pry_cooldown: 0.0,
+                    is_being_pried: false,
                     open_for: initial_open.then_some(f32::INFINITY),
                     event_opener: d.event_opener,
                     bypass_2176: d.bypass_2176,
@@ -1544,6 +1583,95 @@ impl Doors {
     /// registered by the door it targets (diagnostics and tests).
     pub fn interaction_point(&self, net_id: u32, collider_id: u8) -> Option<[f32; 3]> {
         self.colliders_by_door.get(&(net_id, collider_id)).copied()
+    }
+
+    /// Reads the `(net id, component)` written by `NetworkWriterExtensions.WriteNetworkBehaviour`.
+    /// A null reference or trailing bytes are refused.
+    pub fn pry_gate_ref(payload: &[u8]) -> Option<(u32, usize)> {
+        let mut r = NetworkReader::new(payload);
+        let net_id = r.read_u32().ok()?;
+        if net_id == 0 {
+            return None;
+        }
+        let component = r.read_u8().ok()?;
+        if r.remaining() != 0 {
+            return None;
+        }
+        Some((net_id, usize::from(component)))
+    }
+
+    /// Snapshot of a spawned `PryableDoor` for the `Scp096PrygateAbility` command and its
+    /// `TryPryGate` call. The caller holds `Session`, not `Doors`, so it validates against this.
+    pub fn pryable_gate_at(&self, world: &World, key: (u32, usize)) -> Option<PryableGate> {
+        let door = self.doors.get(&key)?;
+        let behaviour = self.templates.get(&key.0)?.behaviours.get(key.1)?;
+        if !self
+            .schema
+            .hierarchy(&behaviour.script)
+            .iter()
+            .any(|c| c.name == "Interactables.Interobjects.PryableDoor")
+        {
+            return None;
+        }
+        Some(PryableGate {
+            net_id: key.0,
+            component: key.1 as u8,
+            position: door.position,
+            target_state: self.target_state(world, key),
+            exact_state: door.exact_state(self.destroyed(world, key)),
+            can_pry: self.can_pry_gate(world, key),
+        })
+    }
+
+    /// Every spawned `PryableDoor`, for the `Session` cache used by SCP-096's pry command.
+    pub fn pryable_gates(&self, world: &World) -> Vec<PryableGate> {
+        self.doors
+            .keys()
+            .filter_map(|&key| self.pryable_gate_at(world, key))
+            .collect()
+    }
+
+    /// Resolve a `PryableDoor` reference written by `NetworkWriterExtensions.WriteNetworkBehaviour`
+    /// and snapshot the state `Scp096PrygateAbility.ServerProcessCmd` validates. A null reference,
+    /// a wrong component index, a non-pryable door or trailing bytes are refused.
+    pub fn pryable_gate(&self, world: &World, payload: &[u8]) -> Option<PryableGate> {
+        Self::pry_gate_ref(payload).and_then(|key| self.pryable_gate_at(world, key))
+    }
+
+    fn can_pry_gate(&self, world: &World, key: (u32, usize)) -> bool {
+        let Some(door) = self.doors.get(&key) else {
+            return false;
+        };
+        if door.pry_block_mask != 0 && self.locks_of(world, key) & door.pry_block_mask != 0 {
+            return false;
+        }
+        // PryableDoor.AllowInteracting defers to BasicDoor while its own cooldown is idle.
+        door.pry_cooldown <= 0.0 && door.anim_cooldown <= 0.0
+    }
+
+    /// `PryableDoor.TryPryGate`: check the serialized block mask and `AllowInteracting(null, 0)`,
+    /// then send `RpcPryGate` and start the door's pry cooldown.
+    pub fn try_pry_gate(
+        &mut self,
+        world: &mut World,
+        server: &mut MirrorServer,
+        key: (u32, usize),
+        now: f64,
+    ) -> bool {
+        if !self.can_pry_gate(world, key) {
+            return false;
+        }
+        let Some(door) = self.doors.get(&key) else {
+            return false;
+        };
+        let duration = door.pry_anim_duration;
+        let Some(door) = self.doors.get_mut(&key) else {
+            return false;
+        };
+        door.pry_cooldown = duration;
+        door.is_being_pried = duration > 0.0;
+        self.rpc(world, server, key, PRY_GATE, Vec::new(), now);
+        true
     }
 
     /// Doors with these permissions: net id, collider id, and verification point.
@@ -2484,6 +2612,10 @@ impl Doors {
             // because the animation has settled.
             d.anim_cooldown = (d.anim_cooldown - dt).max(0.0);
             d.denied_cooldown = (d.denied_cooldown - dt).max(0.0);
+            d.pry_cooldown = (d.pry_cooldown - dt).max(0.0);
+            if d.pry_cooldown == 0.0 {
+                d.is_being_pried = false;
+            }
             if let Some(t) = &mut d.open_for {
                 *t += dt;
             }
@@ -3080,6 +3212,7 @@ mod tests {
 
     use mirror_proto::component::{ComponentState, SyncVars};
     use sl_net::ServerConfig;
+    use sl_proto::schema::Behaviour;
     use sl_proto::templates::{BehaviourTemplate, DoorData};
     use sl_proto::{ObjectTemplate, Schema};
 
@@ -3133,6 +3266,8 @@ mod tests {
                 animation: None,
                 scp106_passable: false,
                 scp106_restrict_locked: false,
+                pry_block_mask: 0,
+                pry_anim_duration: 0.0,
             }),
             blast: None,
             elevator: None,
@@ -3322,5 +3457,119 @@ mod tests {
         assert!(!doors.doors[&key].destroyed);
         assert_eq!(doors.doors[&key].anim_target, Some(true));
         assert!(doors.door_update_steps() > before_repair);
+    }
+
+    /// A schema that lets `pryable_gate` resolve a `PryableDoor` component by class chain.
+    fn pryable_schema() -> Arc<Schema> {
+        let behaviour = |name: &str, base: Option<&str>| Behaviour {
+            name: name.to_owned(),
+            base: base.map(str::to_owned),
+            is_abstract: false,
+            overrides_on_serialize: false,
+            overrides_serialize_sync_vars: false,
+            sync_vars: Vec::new(),
+            sync_objects: Vec::new(),
+            remote_calls: Vec::new(),
+        };
+        Arc::new(Schema {
+            game_version: None,
+            messages: Vec::new(),
+            behaviours: vec![
+                behaviour("Mirror.NetworkBehaviour", None),
+                behaviour(
+                    "Interactables.Interobjects.BasicDoor",
+                    Some("Mirror.NetworkBehaviour"),
+                ),
+                behaviour(
+                    "Interactables.Interobjects.PryableDoor",
+                    Some("Interactables.Interobjects.BasicDoor"),
+                ),
+            ],
+            writers: HashMap::new(),
+            generated_writers: HashMap::new(),
+            status_effects: HashMap::new(),
+            central_master_key_pem: None,
+            enums: Vec::new(),
+        })
+    }
+
+    /// `PryableDoor.TryPryGate`: the serialized block mask and the two cooldowns both refuse.
+    #[test]
+    fn pry_gate_respects_the_block_mask_and_cooldown() {
+        let (mut doors, mut world, _id, key) = fixture();
+        let mut server = sl_net::MirrorServer::new(sl_net::ServerConfig::default());
+        doors.doors.get_mut(&key).unwrap().pry_anim_duration = 2.0;
+
+        assert!(doors.try_pry_gate(&mut world, &mut server, key, 1.0));
+        assert!(doors.doors[&key].is_being_pried);
+        assert_eq!(doors.doors[&key].pry_cooldown, 2.0);
+        assert!(!doors.try_pry_gate(&mut world, &mut server, key, 1.1));
+
+        doors.update(&mut world, 2.0);
+        assert_eq!(doors.doors[&key].pry_cooldown, 0.0);
+        assert!(!doors.doors[&key].is_being_pried);
+        assert!(doors.try_pry_gate(&mut world, &mut server, key, 3.1));
+
+        let (mut doors, mut world, _id, key) = fixture();
+        let mut server = sl_net::MirrorServer::new(sl_net::ServerConfig::default());
+        doors.doors.get_mut(&key).unwrap().pry_block_mask = lock::WARHEAD;
+        doors.change_lock_of(&mut world, key, lock::WARHEAD, true);
+        assert!(!doors.try_pry_gate(&mut world, &mut server, key, 1.0));
+    }
+
+    /// A `WriteNetworkBehaviour` payload must name a live pryable door exactly.
+    #[test]
+    fn pryable_gate_validates_the_network_behaviour_reference() {
+        let schema = pryable_schema();
+        let template = test_template();
+        let mut server = sl_net::MirrorServer::new(sl_net::ServerConfig::default());
+        let mut world = World::new();
+        let id = world.spawn(
+            &mut server,
+            crate::objects::instantiate(&template),
+            None,
+            0.0,
+        );
+        let mut doors = Doors::new(schema);
+        doors.add(id, &template, [1.0, 2.0, 3.0], [0.0, 0.0, 0.0, 1.0]);
+
+        let mut w = NetworkWriter::new();
+        w.write_u32(id).write_u8(0);
+        let payload = w.into_bytes();
+        assert!(
+            doors.pryable_gate(&world, &payload).is_none(),
+            "not a PryableDoor"
+        );
+
+        let mut pry_template = template.clone();
+        pry_template.behaviours[0].script = "Interactables.Interobjects.PryableDoor".to_owned();
+        let mut doors = Doors::new(pryable_schema());
+        doors.add(id, &pry_template, [1.0, 2.0, 3.0], [0.0, 0.0, 0.0, 1.0]);
+        doors.doors.get_mut(&(id, 0)).unwrap().pry_anim_duration = 2.0;
+        let gate = doors.pryable_gate(&world, &payload).unwrap();
+        assert_eq!(gate.net_id, id);
+        assert_eq!(gate.position, [1.0, 2.0, 3.0]);
+        assert!(!gate.target_state);
+        assert_eq!(gate.exact_state, 0.0);
+        assert!(gate.can_pry);
+        assert_eq!(doors.pryable_gates(&world), vec![gate]);
+
+        assert!(doors.try_pry_gate(&mut world, &mut server, (id, 0), 1.0));
+        assert!(!doors.pryable_gate_at(&world, (id, 0)).unwrap().can_pry);
+        doors.update(&mut world, 3.0);
+        assert!(doors.pryable_gate_at(&world, (id, 0)).unwrap().can_pry);
+        doors.doors.get_mut(&(id, 0)).unwrap().pry_block_mask = lock::WARHEAD;
+        doors.change_lock_of(&mut world, (id, 0), lock::WARHEAD, true);
+        assert!(!doors.pryable_gate_at(&world, (id, 0)).unwrap().can_pry);
+
+        let mut wrong = NetworkWriter::new();
+        wrong.write_u32(id).write_u8(1);
+        assert!(doors.pryable_gate(&world, wrong.as_bytes()).is_none());
+        let mut null = NetworkWriter::new();
+        null.write_u32(0);
+        assert!(doors.pryable_gate(&world, null.as_bytes()).is_none());
+        let mut trailing = NetworkWriter::new();
+        trailing.write_u32(id).write_u8(0).write_u8(0);
+        assert!(doors.pryable_gate(&world, trailing.as_bytes()).is_none());
     }
 }
