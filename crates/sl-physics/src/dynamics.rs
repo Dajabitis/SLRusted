@@ -1558,14 +1558,19 @@ impl Dynamics {
     /// Releases the whole contact graph after the last dynamic body was removed, then lets the
     /// collision-only pipeline forget the removed collider proxies. Returns true when it ran.
     ///
-    /// Replacing the narrow phase first is deliberate: with no dynamic bodies every pair in it
-    /// is stale, and dropping the arenas at once is much cheaper than walking one million edges
-    /// through `handle_user_changes`. Only the broad phase still needs the pass.
+    /// Synchronize pending removals with the island manager before dropping contact arenas.
+    /// Rapier's zero-length step updates contact bookkeeping without integrating bodies.
     fn release_empty_population(&mut self) -> bool {
         if !self.removals_pending {
             return false;
         }
         self.removals_pending = false;
+        // The island manager keeps persistent links into the narrow phase. Discarding that
+        // graph before processing removals leaves stale links when elevator bodies survive.
+        let dt = self.world.integration_parameters.dt;
+        self.world.integration_parameters.dt = 0.0;
+        self.world.step_with_events(&self.contacts, &());
+        self.world.integration_parameters.dt = dt;
         // The narrow phase owns the pair graph; the staged solver inside the pipeline owns the
         // largest per-contact arenas. Both are sized by the dead wave and would otherwise stay
         // allocated for the rest of the scene. The island manager is deliberately kept: live

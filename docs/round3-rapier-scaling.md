@@ -143,3 +143,12 @@ Parallel execution is not a substitute for reducing the pair count at this scale
 Keep the compound representation as an opt-in experiment. The first-step gain is 4.4–4.8× and
 the pair count drops exactly 9×, but the 6.6 cm sliding drift needs an owner/QA decision and a
 wider trajectory differential before it can replace the three-collider representation.
+
+Integration correction: Rapier 0.36.1 keeps persistent island links into contact state. The
+first integrated version discarded the narrow phase while removed bodies were still referenced,
+which reproduced an island consistency panic in both elevator grenade tests. Before replacing
+contact and pipeline arenas, the integration now runs Rapier's zero-length step to process
+pending removals and update island bookkeeping without advancing simulation time. The existing
+`elevator_physics` grenade tests failed before this correction and pass afterwards; dynamic
+cleanup tests also pass. The cleanup pass may cost more than dropping the graph directly for a
+dense wave; its performance remains to be measured separately.
