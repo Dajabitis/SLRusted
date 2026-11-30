@@ -10,7 +10,9 @@
 
 use std::any::Any;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+#[cfg(feature = "rayon-bridge")]
+use std::collections::HashSet;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::ops::Deref;
 use std::panic::{self, AssertUnwindSafe};
@@ -34,7 +36,7 @@ thread_local! {
     static CURRENT: RefCell<Current> = RefCell::new(Current::default());
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Current {
     id: Option<u64>,
     weak: Option<Weak<Shared>>,
@@ -49,6 +51,15 @@ struct Current {
     wait_stack: Vec<TaskId>,
     /// Task ids on this thread's job stack. Inherited by nested jobs that assist on this thread.
     task_stack: Vec<TaskId>,
+}
+
+enum JobContext {
+    SameRuntime {
+        worker: Option<usize>,
+        depth: usize,
+        task_id: Option<TaskId>,
+    },
+    OtherRuntime(Current),
 }
 
 /// Failure to construct a pool.
@@ -1158,17 +1169,21 @@ impl Shared {
         task_id: TaskId,
         depth: usize,
         worker: Option<usize>,
-    ) -> Current {
+    ) -> JobContext {
         CURRENT.with(|slot| {
             let mut current = slot.borrow_mut();
-            let previous = current.clone();
-            let weak = self
-                .self_weak
-                .get()
-                .expect("the runtime handle was constructed")
-                .clone();
-            current.id = Some(self.id);
-            current.weak = Some(weak);
+            let previous = if current.id == Some(self.id) {
+                JobContext::SameRuntime {
+                    worker: current.worker,
+                    depth: current.depth,
+                    task_id: current.task_id,
+                }
+            } else {
+                let previous = std::mem::take(&mut *current);
+                current.id = Some(self.id);
+                current.weak = self.self_weak.get().cloned();
+                JobContext::OtherRuntime(previous)
+            };
             current.worker = worker;
             current.depth = depth;
             current.task_id = Some(task_id);
@@ -1178,8 +1193,24 @@ impl Shared {
         })
     }
 
-    fn leave_job(&self, previous: Current) {
-        CURRENT.with(|slot| *slot.borrow_mut() = previous);
+    fn leave_job(&self, previous: JobContext) {
+        CURRENT.with(|slot| {
+            let mut current = slot.borrow_mut();
+            match previous {
+                JobContext::SameRuntime {
+                    worker,
+                    depth,
+                    task_id,
+                } => {
+                    current.worker = worker;
+                    current.depth = depth;
+                    current.task_id = task_id;
+                    current.held_groups.pop();
+                    current.task_stack.pop();
+                }
+                JobContext::OtherRuntime(previous) => *current = previous,
+            }
+        });
     }
 
     fn current_depth(&self) -> usize {
@@ -1218,19 +1249,20 @@ impl Shared {
     /// `A -> B -> A`. Every join records its edge here and removes it on every exit path.
     fn record_wait(&self, waiter: TaskId, target: TaskId) -> bool {
         let mut state = self.lock();
-        let mut current = Some(target);
-        let mut seen = HashSet::new();
-        while let Some(id) = current {
-            if id == waiter {
+        let mut current = target;
+        // There can be at most one outgoing edge per waiter. A valid chain visits no more
+        // nodes than the graph contains, so an allocation is unnecessary.
+        for _ in 0..=state.wait_edges.len() {
+            if current == waiter {
                 return false;
             }
-            if !seen.insert(id) {
-                break;
-            }
-            current = state.wait_edges.get(&id).copied();
+            let Some(next) = state.wait_edges.get(&current).copied() else {
+                state.wait_edges.insert(waiter, target);
+                return true;
+            };
+            current = next;
         }
-        state.wait_edges.insert(waiter, target);
-        true
+        false
     }
 
     fn clear_wait(&self, waiter: TaskId, target: TaskId) {
@@ -1402,7 +1434,8 @@ impl RuntimeHandle {
         let scope = Scope {
             runtime: self,
             state: state.clone(),
-            marker: std::marker::PhantomData,
+            invariant: std::marker::PhantomData,
+            owner_only: std::marker::PhantomData,
         };
         let user = panic::catch_unwind(AssertUnwindSafe(|| f(&scope)));
         self.scope_wait(&state);
@@ -1735,11 +1768,28 @@ impl Drop for ScopeFinish {
     }
 }
 
-/// Borrowed-data scope. The handle is deliberately neither `Send` nor `Sync`.
+/// Borrowed-data scope. The handle is neither `Send` nor `Sync` and its lifetime is invariant.
+///
+/// A callee cannot shorten the scope lifetime to borrow a value that dies before the barrier.
+///
+/// ```compile_fail
+/// use sl_worker_pool::{Runtime, Scope};
+///
+/// fn submit<'short>(scope: &Scope<'short>, value: &'short String) {
+///     scope.spawn(move || assert!(!value.is_empty())).unwrap();
+/// }
+///
+/// let runtime = Runtime::sequential().unwrap();
+/// runtime.scope(|scope| {
+///     let local = String::from("short-lived");
+///     submit(scope, &local);
+/// }).unwrap();
+/// ```
 pub struct Scope<'scope> {
     runtime: &'scope RuntimeHandle,
     state: Arc<ScopeState>,
-    marker: std::marker::PhantomData<*const ()>,
+    invariant: std::marker::PhantomData<&'scope mut &'scope ()>,
+    owner_only: std::marker::PhantomData<*const ()>,
 }
 
 impl<'scope> Scope<'scope> {
@@ -1780,8 +1830,8 @@ impl<'scope> Scope<'scope> {
         // 3. If `RunInline` executes the job, it still runs through `run_call` before `scope`
         //    can return.
         // 4. `RuntimeHandle::scope` waits for the counter to reach zero and `Scope` is
-        //    !Send + !Sync via `PhantomData<*const ()>`, so no further job can be submitted
-        //    after the wait and no other thread can hold the handle.
+        //    !Send + !Sync and invariant in `'scope`. No other thread can hold the handle and a
+        //    callee cannot make a job borrow a value that will expire before the wait.
         // 5. `ScopeState` is held by `Arc`, so all workers keep a live state even if the caller
         //    panics before the wait; the caller's panic is resumed only after draining.
         let call: JobCall = unsafe { std::mem::transmute(erased) };
@@ -1908,6 +1958,52 @@ mod hardening_tests {
         assert_eq!(borrowed, 1);
         assert_eq!(runtime.stats().tasks_in_flight, 0);
         assert_eq!(runtime.spawn(|| 42).unwrap().wait(), Ok(42));
+    }
+
+    #[test]
+    fn an_external_inline_scope_releases_its_groups_permit_while_waiting() {
+        let runtime = Runtime::new(RuntimeConfig::default().with_workers(1)).unwrap();
+        let group = GroupId::PHYSICS;
+        runtime
+            .set_group_budget(group, GroupBudget::with_in_flight(2, 1))
+            .unwrap();
+        let handle = runtime.handle();
+        let nested = handle.clone();
+        let (done, result) = std::sync::mpsc::channel();
+        let caller = std::thread::spawn(move || {
+            let spec = TaskSpec {
+                group,
+                ..TaskSpec::default()
+            };
+            let child_spec = spec.clone();
+            let job = Job {
+                spec,
+                task_id: TaskId(u64::MAX),
+                depth: 1,
+                enqueued: Instant::now(),
+                call: Box::new(move || {
+                    let mut value = 0;
+                    nested
+                        .scope(|scope| {
+                            scope.spawn_with(child_spec, || value = 42).unwrap();
+                        })
+                        .unwrap();
+                    done.send(value).unwrap();
+                    JobOutcome::default()
+                }),
+                completion: SubmissionCompletion::Handle(Signal::new()),
+            };
+            handle.shared.run_inline_job(job).unwrap();
+        });
+        let completed = result.recv_timeout(Duration::from_secs(3));
+        if completed.is_err() {
+            // Let a regression drain before failing the assertion.
+            runtime
+                .set_group_budget(group, GroupBudget::with_in_flight(2, 2))
+                .unwrap();
+        }
+        caller.join().unwrap();
+        assert_eq!(completed, Ok(42));
     }
 
     #[test]
