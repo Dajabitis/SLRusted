@@ -971,6 +971,8 @@ pub struct Inventories {
     update_held: Vec<(ConnectionId, u16, i32)>,
     update_transmitting: HashSet<ConnectionId>,
     update_owner: HashMap<u16, ConnectionId>,
+    /// Reused effects scratch for `update_with_contexts`, drained in place after each `push`.
+    update_effects: Vec<crate::firearms::Effect>,
     /// `ServerConfigSynchronizer` limits (`limit_category_*`, `limit_ammo*`): the configured
     /// base per category and ammo type, replacing the standard limits when set.
     config_limits: ConfigLimits,
@@ -1043,6 +1045,7 @@ impl Inventories {
             update_held: Vec::new(),
             update_transmitting: HashSet::new(),
             update_owner: HashMap::new(),
+            update_effects: Vec::new(),
             config_limits: ConfigLimits::default(),
             tape_requests: Vec::new(),
             card_owners: HashMap::new(),
@@ -1118,6 +1121,17 @@ impl Inventories {
         serial: u16,
         item_type: i32,
         effects: Vec<Effect>,
+    ) {
+        self.push_effects_iter(owner, serial, item_type, effects);
+    }
+
+    /// `push_effects` over any iterator; lets per-tick scratch buffers be drained in place.
+    pub(crate) fn push_effects_iter(
+        &mut self,
+        owner: ConnectionId,
+        serial: u16,
+        item_type: i32,
+        effects: impl IntoIterator<Item = Effect>,
     ) {
         self.outbox
             .extend(effects.into_iter().map(|effect| Outgoing {
@@ -2800,19 +2814,26 @@ impl Inventories {
         for (&conn, p) in &mut self.players {
             p.owner_context = context_of(conn);
         }
-        // Reuse the serial scratch instead of allocating a sorted Vec every tick.
-        self.firearms.serials_into(&mut self.update_serials);
+        // Reuse the serial scratch instead of allocating a sorted Vec every tick. Only serials
+        // `always_update_needed` produces or mutates are visited; `AlwaysUpdate` is a no-op for
+        // every other serial, and emission order among working serials is unchanged (sorted).
+        self.firearms
+            .always_update_serials_into(&mut self.update_serials);
+        // Reuse one effects scratch across serials instead of allocating a `Vec` per serial.
+        let mut effects = std::mem::take(&mut self.update_effects);
         for i in 0..self.update_serials.len() {
             let serial = self.update_serials[i];
             let owner = self.update_owner.get(&serial).copied();
             let ctx = owner.map_or_else(OwnerContext::default, &context_of);
             let item_type = self.firearms.get(serial).map_or(-1, |f| f.item_type);
-            let effects = self.firearms.always_update_instance(serial, &ctx, dt, now);
-            self.push_effects(
+            effects.clear();
+            self.firearms
+                .always_update_into(serial, &ctx, dt, now, &mut effects);
+            self.push_effects_iter(
                 owner.unwrap_or(sl_net::world::HOST_CONNECTION),
                 serial,
                 item_type,
-                effects,
+                effects.drain(..),
             );
         }
         self.update_held.clear();
@@ -2833,9 +2854,12 @@ impl Inventories {
             let Some(inv) = self.players.get_mut(&conn) else {
                 continue;
             };
-            let effects = self.firearms.update_with_context(serial, inv, &ctx, now);
-            self.push_effects(conn, serial, item_type, effects);
+            effects.clear();
+            self.firearms
+                .update_with_context_into(serial, inv, &ctx, now, &mut effects);
+            self.push_effects_iter(conn, serial, item_type, effects.drain(..));
         }
+        self.update_effects = effects;
         self.update_transmitting = transmitting;
     }
 
