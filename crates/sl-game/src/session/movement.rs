@@ -205,6 +205,7 @@ impl Motor {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct MotorSolveInput {
     position_epoch: u64,
+    player_incarnation: Option<u64>,
     start: Vec3,
     target: Option<Vec3>,
     capsule: Capsule,
@@ -268,6 +269,7 @@ fn solve_motor(
 ) -> MotorSolveOutput {
     let MotorSolveInput {
         position_epoch: _,
+        player_incarnation: _,
         start,
         target,
         capsule,
@@ -329,6 +331,7 @@ fn solve_motor(
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct CrouchProbe {
     position_epoch: u64,
+    player_incarnation: Option<u64>,
     owner: QueryOwner,
     query: Query,
 }
@@ -400,6 +403,7 @@ impl Session {
         let player = players.get(conn)?;
         Some(CrouchProbe {
             position_epoch: motor.position_epoch,
+            player_incarnation: self.player_meta.incarnation(conn),
             owner: QueryOwner::new(player.net_id, player.player_id as u32),
             query: Query::SphereCast {
                 origin: [
@@ -680,6 +684,7 @@ impl Session {
                         physics,
                         input: MotorSolveInput {
                             position_epoch: motor.position_epoch,
+                            player_incarnation: self.player_meta.incarnation(conn),
                             start,
                             target: Some(target),
                             capsule,
@@ -1101,6 +1106,9 @@ impl Session {
             };
             let input = MotorSolveInput {
                 position_epoch: motor.position_epoch,
+                player_incarnation: prepared_solve
+                    .as_ref()
+                    .and_then(|_| self.player_meta.incarnation(conn)),
                 start,
                 target,
                 capsule,
@@ -1396,6 +1404,7 @@ mod tests {
         for target in [[0.5, 1.0, 0.0], [3.0, 1.0, 0.0], [0.0, 1.0, 8.0]] {
             let input = MotorSolveInput {
                 position_epoch: 0,
+                player_incarnation: None,
                 start: [0.0, 1.0, 0.0],
                 target: Some(target),
                 capsule: Capsule {
@@ -1736,6 +1745,7 @@ mod tests {
         let epoch = session.motors[&1].position_epoch;
         let mut input = MotorSolveInput {
             position_epoch: epoch,
+            player_incarnation: Some(session.player_meta.touch(1)),
             start: ground,
             target: None,
             capsule: Capsule {
@@ -1775,6 +1785,18 @@ mod tests {
             Some(owner),
             stamp,
             input
+        ));
+        let newer_incarnation = MotorSolveInput {
+            player_incarnation: Some(session.player_meta.touch(1)),
+            ..input
+        };
+        assert!(!matching_motor_result(
+            owner,
+            stamp,
+            input,
+            Some(owner),
+            stamp,
+            newer_incarnation
         ));
         input.vertical = session.motors[&1].vertical;
         let grounded = solve_motor(session.physics().unwrap(), input, |_| {});
