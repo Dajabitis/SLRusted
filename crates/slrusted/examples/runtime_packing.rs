@@ -13,6 +13,8 @@ use std::time::Instant;
 use sl_config::{RuntimeMode, RuntimeSettings};
 use sl_net::world::EntityStateExecutor;
 
+const TICKRATE: u32 = 60;
+
 fn log(message: String) {
     println!("{message}");
 }
@@ -44,7 +46,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             packing_max_bytes,
             ..defaults
         },
-        60,
+        TICKRATE,
         0,
         sl_scheduler::CpuCapacity::detect_with_limitations(),
         Vec::new,
@@ -71,7 +73,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let elapsed = start.elapsed();
         assert_eq!(stats.messages, dirty * observers as usize);
         if let Some(runtime) = &mut runtime {
-            runtime.observe_frame(elapsed);
+            runtime.observe_frame(elapsed, TICKRATE);
         }
         if tick >= workload::WARMUP {
             samples.push(elapsed.as_nanos());
