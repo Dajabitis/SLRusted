@@ -2174,6 +2174,12 @@ fn run() -> Result<(), Box<dyn Error>> {
     let capacity = sl_scheduler::CpuCapacity::detect_with_limitations();
     let (physics_executor, rapier_reserved_cores) =
         tick_runtime::start_rapier(config.runtime, capacity.capacity)?;
+    let adaptive_physics = physics_executor.as_ref().is_some_and(|executor| {
+        matches!(
+            executor.mode(),
+            sl_physics::dynamics::PhysicsMode::Parallel { .. }
+        )
+    });
     if let Some(executor) = &physics_executor {
         log(format!(
             "Rapier executor {:?}, {rapier_reserved_cores} reserved CPU slots",
@@ -3588,7 +3594,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         #[cfg(feature = "profiling")]
         let _profile_game_tick = sl_profiling::begin(sl_profiling::scopes::GAME_TICK);
         if gameplay_due {
-            if config.runtime.rapier_workers > 1 {
+            if adaptive_physics {
                 let period = Duration::from_secs_f64(1.0 / f64::from(config.network.tickrate));
                 session.set_pickup_physics_deadline(frame_start + period);
             }
@@ -3953,6 +3959,16 @@ fn run() -> Result<(), Box<dyn Error>> {
             }
             if let Some(runtime) = &tick_runtime {
                 log(runtime.report());
+            }
+            if adaptive_physics
+                && let Some(dynamics) = session.physics().and_then(|world| world.dynamics())
+            {
+                log(format!(
+                    "Rapier {:?}; steps {:?}; costs {:?}",
+                    dynamics.physics_decision(),
+                    dynamics.step_counts(),
+                    dynamics.physics_costs()
+                ));
             }
         }
         std::thread::sleep(if idle.active() {

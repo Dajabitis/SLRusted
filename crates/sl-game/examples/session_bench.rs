@@ -38,7 +38,7 @@ use sl_metrics::{Histogram, Metrics, Probe};
 use sl_net::world::World;
 use sl_net::{ConnectionId, MirrorServer, ServerConfig};
 use sl_physics::data::ColliderFile;
-use sl_physics::dynamics::PhysicsExecutor;
+use sl_physics::dynamics::{PhysicsExecutor, PhysicsMode};
 use sl_proto::{Schema, Templates};
 
 const SEED: i32 = 12345;
@@ -145,6 +145,7 @@ struct Round {
     players: Players,
     doors: Doors,
     ready: Vec<(ConnectionId, String)>,
+    adaptive_physics: bool,
     /// Room centers, for pickup placement and movement targets.
     rooms: Vec<[f32; 3]>,
 }
@@ -301,6 +302,10 @@ impl Round {
             players,
             doors,
             ready,
+            adaptive_physics: args.physics
+                && physics_executor.is_some_and(|executor| {
+                    matches!(executor.mode(), PhysicsMode::Parallel { .. })
+                }),
             rooms,
         };
         round.place_pickups(args.pickups, 1.02)?;
@@ -347,6 +352,10 @@ impl Round {
         preparation: &mut Option<&mut dyn GameplayPreparation>,
     ) {
         let start = Instant::now();
+        if self.adaptive_physics {
+            self.session
+                .set_pickup_physics_deadline(start + Duration::from_secs_f64(dt));
+        }
         self.players.update(&mut self.world, now).unwrap();
         self.doors.update(&mut self.world, dt as f32);
         self.session
