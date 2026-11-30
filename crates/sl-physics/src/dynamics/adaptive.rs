@@ -1283,10 +1283,11 @@ mod tests {
 
     #[test]
     fn measured_parallel_regression_holds_the_sequential_backend() {
+        let step = Duration::from_millis(20);
         let mut policy = PhysicsPolicy::new(PhysicsPolicyConfig {
             enabled: true,
             auto_backend: true,
-            decision_window: Duration::ZERO,
+            decision_window: step * MIN_COMPARISON_SAMPLES as u32,
             cooldown: Duration::ZERO,
             parallel_slowdown_percent: 15,
             parallel_backoff: Duration::from_millis(100),
@@ -1298,8 +1299,14 @@ mod tests {
             step_cost: Duration::from_millis(5),
             ..Default::default()
         };
+        for _ in 1..MIN_COMPARISON_SAMPLES {
+            assert_eq!(
+                policy.update(sequential, step).backend,
+                PhysicsBackend::Sequential
+            );
+        }
         assert_eq!(
-            policy.update(sequential, Duration::ZERO).backend,
+            policy.update(sequential, step).backend,
             PhysicsBackend::Parallel
         );
 
@@ -1309,7 +1316,7 @@ mod tests {
             ..sequential
         };
         let mut decision = PhysicsDecision::default();
-        for _ in 0..=MIN_COMPARISON_SAMPLES {
+        for _ in 0..MIN_COMPARISON_SAMPLES {
             decision = policy.update(slow_parallel, Duration::ZERO);
         }
         assert_eq!(decision.backend, PhysicsBackend::Sequential);
@@ -1327,10 +1334,11 @@ mod tests {
 
     #[test]
     fn regression_backoff_allows_one_probe_and_rearms_on_a_fresh_slow_sample() {
+        let step = Duration::from_millis(20);
         let mut policy = PhysicsPolicy::new(PhysicsPolicyConfig {
             enabled: true,
             auto_backend: true,
-            decision_window: Duration::ZERO,
+            decision_window: step * MIN_COMPARISON_SAMPLES as u32,
             cooldown: Duration::ZERO,
             parallel_backoff: Duration::from_millis(100),
             ..Default::default()
@@ -1346,11 +1354,17 @@ mod tests {
             step_cost: Duration::from_millis(17),
             ..sequential
         };
+        for _ in 1..MIN_COMPARISON_SAMPLES {
+            assert_eq!(
+                policy.update(sequential, step).backend,
+                PhysicsBackend::Sequential
+            );
+        }
         assert_eq!(
-            policy.update(sequential, Duration::ZERO).backend,
+            policy.update(sequential, step).backend,
             PhysicsBackend::Parallel
         );
-        for _ in 0..=MIN_COMPARISON_SAMPLES {
+        for _ in 0..MIN_COMPARISON_SAMPLES {
             policy.update(slow_parallel, Duration::ZERO);
         }
 
