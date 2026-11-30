@@ -1951,8 +1951,14 @@ mod tests {
             })
             .collect();
         map.dynamics = Some(Box::new(
-            Dynamics::from_map(&map, &data, vec![((ASSET, None), spec, placements)], Vec::new(), None)
-                .unwrap(),
+            Dynamics::from_map(
+                &map,
+                &data,
+                vec![((ASSET, None), spec, placements)],
+                Vec::new(),
+                None,
+            )
+            .unwrap(),
         ));
         map
     }
@@ -2047,10 +2053,7 @@ mod tests {
         let base = map.dynamics().unwrap().contact_census().colliders;
         let sim = map.dynamics_mut().unwrap();
         sim.set_compound_pickups(true);
-        sim.prototypes
-            .get_mut(&(ASSET, None))
-            .unwrap()
-            .parts[1]
+        sim.prototypes.get_mut(&(ASSET, None)).unwrap().parts[1]
             .builder
             .friction = 0.4;
         assert!(sim.spawn(ID, ASSET, thrown([0.0, 5.0, 0.0]), None, false));
@@ -2122,7 +2125,11 @@ mod tests {
             angular_velocity: [0.0; 3],
             sleeping: false,
         };
-        assert!(map.dynamics_mut().unwrap().spawn(ID, ASSET, motion, None, true));
+        assert!(
+            map.dynamics_mut()
+                .unwrap()
+                .spawn(ID, ASSET, motion, None, true)
+        );
         let mut lowest = f32::INFINITY;
         for _ in 0..120 {
             advance(&mut map, 1);
@@ -2183,8 +2190,20 @@ mod tests {
         // A new wave starts from a clean graph and still collides.
         {
             let sim = map.dynamics_mut().unwrap();
-            assert!(sim.spawn(2000, ASSET, Motion::at([0.0, 0.0, 0.0], ROTATION), None, false));
-            assert!(sim.spawn(2001, ASSET, Motion::at([0.1, 0.0, 0.0], ROTATION), None, false));
+            assert!(sim.spawn(
+                2000,
+                ASSET,
+                Motion::at([0.0, 0.0, 0.0], ROTATION),
+                None,
+                false
+            ));
+            assert!(sim.spawn(
+                2001,
+                ASSET,
+                Motion::at([0.1, 0.0, 0.0], ROTATION),
+                None,
+                false
+            ));
         }
         advance(&mut map, 1);
         let wave = map.dynamics().unwrap();
@@ -2226,7 +2245,10 @@ mod tests {
             let released = map.dynamics().unwrap().contact_census();
             assert_eq!(released.tracked_pairs, 0, "cycle {cycle} kept pairs");
             assert_eq!(released.bodies, baseline.bodies);
-            assert_eq!(released.colliders, baseline.colliders, "cycle {cycle} leaked colliders");
+            assert_eq!(
+                released.colliders, baseline.colliders,
+                "cycle {cycle} leaked colliders"
+            );
         }
     }
 
@@ -2236,8 +2258,20 @@ mod tests {
         let mut map = world();
         {
             let sim = map.dynamics_mut().unwrap();
-            assert!(sim.spawn(3000, ASSET, Motion::at([0.0, 0.0, 0.0], ROTATION), None, false));
-            assert!(sim.spawn(3001, ASSET, Motion::at([0.05, 0.0, 0.0], ROTATION), None, false));
+            assert!(sim.spawn(
+                3000,
+                ASSET,
+                Motion::at([0.0, 0.0, 0.0], ROTATION),
+                None,
+                false
+            ));
+            assert!(sim.spawn(
+                3001,
+                ASSET,
+                Motion::at([0.05, 0.0, 0.0], ROTATION),
+                None,
+                false
+            ));
         }
         advance(&mut map, 1);
         let before = map.dynamics().unwrap().contact_census();

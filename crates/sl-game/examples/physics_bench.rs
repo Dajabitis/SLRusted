@@ -555,12 +555,8 @@ fn dense_he(
     let mut respawned = 0;
     for (i, &position) in positions.iter().take(count.min(100)).enumerate() {
         let motion = Motion::at(position, ROTATION);
-        respawned += usize::from(sim.spawn_thrown_projectile(
-            20_000 + i as u32,
-            asset,
-            motion,
-            1.0,
-        ));
+        respawned +=
+            usize::from(sim.spawn_thrown_projectile(20_000 + i as u32, asset, motion, 1.0));
     }
     let spawn_wave = wave_start.elapsed();
     let start = Instant::now();
