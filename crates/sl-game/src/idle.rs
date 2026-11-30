@@ -61,7 +61,8 @@ pub struct IdleMode {
     preauth_since: Option<Instant>,
     origin: Instant,
     next_idle_tick: Instant,
-    normal_rate: Rate,
+    normal_rate: Option<Rate>,
+    normal_interval: Duration,
     normal_cadence: Timeline,
     due: Vec<Due>,
     simulation_clock: SimulationClock,
@@ -104,7 +105,8 @@ impl IdleMode {
             preauth_since: Some(now),
             origin: now,
             next_idle_tick: now,
-            normal_rate,
+            normal_rate: Some(normal_rate),
+            normal_interval: normal_rate.legacy_period(),
             normal_cadence,
             due: Vec::with_capacity(1),
             simulation_clock: SimulationClock::new(now),
@@ -123,11 +125,15 @@ impl IdleMode {
 
     /// `Application.targetFrameRate = ServerStatic.ServerTickrate` outside idle mode.
     pub fn set_normal_tickrate(&mut self, tickrate: u32) {
-        self.normal_rate =
-            Rate::new(tickrate.clamp(1, Rate::MAX_HZ)).expect("clamped server rate is supported");
-        self.normal_cadence
-            .set_rate(ACTIVE_GAMEPLAY, self.normal_rate)
-            .expect("the active gameplay clock has a rate");
+        self.normal_rate = Rate::new(tickrate.max(1));
+        if let Some(rate) = self.normal_rate {
+            self.normal_cadence
+                .set_rate(ACTIVE_GAMEPLAY, rate)
+                .expect("the active gameplay clock has a rate");
+        } else {
+            self.normal_interval =
+                Duration::from_secs_f64(1.0 / f64::from(tickrate)).max(Duration::from_nanos(1));
+        }
     }
 
     /// `ConfigFile.ReloadGameConfigs`: the idle settings are re-read live. An active idle
@@ -209,6 +215,17 @@ impl IdleMode {
             self.next_idle_tick = now + Duration::from_secs_f64(1.0 / f64::from(self.tickrate));
             return true;
         }
+        if self.normal_rate.is_none() {
+            // Retain the legacy gate for configurations outside the scheduler's rate range.
+            if now < self.next_idle_tick {
+                return false;
+            }
+            let lateness = now.duration_since(self.next_idle_tick);
+            let period = self.normal_interval.as_nanos();
+            let remaining = period - lateness.as_nanos() % period;
+            self.next_idle_tick = now + Duration::from_nanos(remaining as u64);
+            return true;
+        }
         let wall = Timestamp::from_duration(now.saturating_duration_since(self.origin));
         self.due.clear();
         self.normal_cadence
@@ -236,10 +253,13 @@ impl IdleMode {
             self.next_idle_tick = now;
             Some(Transition::Entered)
         } else {
-            let wall = Timestamp::from_duration(now.saturating_duration_since(self.origin));
-            self.normal_cadence
-                .set_rate_at(ACTIVE_GAMEPLAY, self.normal_rate, wall)
-                .expect("the active gameplay clock has a rate");
+            self.next_idle_tick = now;
+            if let Some(rate) = self.normal_rate {
+                let wall = Timestamp::from_duration(now.saturating_duration_since(self.origin));
+                self.normal_cadence
+                    .set_rate_at(ACTIVE_GAMEPLAY, rate, wall)
+                    .expect("the active gameplay clock has a rate");
+            }
             Some(Transition::Exited)
         }
     }
@@ -398,5 +418,15 @@ mod tests {
         assert_eq!(idle.simulation_time(late), 0.074);
         assert!(!idle.gameplay_due(late));
         assert!(idle.gameplay_due(start + Duration::from_millis(80)));
+    }
+
+    #[test]
+    fn rates_outside_the_timeline_range_keep_the_previous_gate() {
+        let start = Instant::now();
+        let mut idle = IdleMode::new(config(), start);
+        idle.set_normal_tickrate(2 * Rate::MAX_HZ);
+        assert!(idle.gameplay_due(start));
+        assert!(!idle.gameplay_due(start + Duration::from_micros(499)));
+        assert!(idle.gameplay_due(start + Duration::from_micros(500)));
     }
 }
