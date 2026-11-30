@@ -216,6 +216,66 @@ impl Fixture {
     }
 }
 
+#[test]
+fn goto_uses_the_target_pivot_and_publishes_to_an_observer() {
+    use sl_game::fpc::{FPC_POSITION, SyncData, read_player_id};
+    use sl_game::waypoints::RelativePosition;
+
+    const OVERRIDE: &str =
+        "PlayerRoles.FirstPersonControl.NetworkMessages.FpcPositionOverrideMessage";
+
+    let Some(mut f) = fixture() else { return };
+    f.session.waypoints = Waypoints::from_net_ids(vec![(100, [0.0; 3])]);
+    f.set_role(2, role::SCIENTIST);
+    let ready = [(1, "one".into()), (2, "two".into())];
+    let from = [1.0, 4.0, 1.0];
+    let destination = [4.0, 2.0, 0.0];
+    assert!(f.session.teleport(1, from, &mut f.server, 1.0));
+    assert!(f.session.teleport(2, destination, &mut f.server, 1.0));
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &ready, 1.0);
+    f.server.flush(1.0);
+    while f.server.poll_transmit().is_some() {}
+
+    let target_id = f.players.get(2).unwrap().player_id;
+    let moved_id = f.players.get(1).unwrap().player_id;
+    let reply = f
+        .run(&Sender::Player(1), &format!("goto {target_id}"), 1.1)
+        .unwrap();
+    assert!(reply.contains("Done!"), "{reply}");
+    assert_eq!(f.session.role(1).unwrap().position, destination);
+    let expected = f.session.fpc_state(1).unwrap().position;
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &ready, 1.1);
+    f.server.flush(1.1);
+
+    let mut owner_position = None;
+    let mut observer_position = None;
+    while let Some(tx) = f.server.poll_transmit() {
+        for message in unbatch(&tx.data).unwrap().1 {
+            let (id, payload) = unpack(message).unwrap();
+            let mut reader = NetworkReader::new(payload);
+            if id == mirror_proto::message_id(OVERRIDE) {
+                assert_eq!(tx.conn, 1);
+                assert!(owner_position.is_none());
+                owner_position = Some(RelativePosition::read(&mut reader).unwrap());
+            }
+            if tx.conn != 2 || id != mirror_proto::message_id(FPC_POSITION) {
+                continue;
+            }
+            for _ in 0..reader.read_u16().unwrap() {
+                let player_id = read_player_id(&mut reader).unwrap();
+                let sync = SyncData::read(&mut reader).unwrap();
+                if player_id == moved_id {
+                    observer_position = sync.position;
+                }
+            }
+        }
+    }
+    assert_eq!(owner_position, Some(expected));
+    assert_eq!(observer_position, Some(expected));
+}
+
 /// Load the extracted item prefabs needed by inventory-dependent dummy tests.
 fn install_inventory_data(f: &mut Fixture) -> bool {
     use sl_game::inventory::{Inventories, ItemData};

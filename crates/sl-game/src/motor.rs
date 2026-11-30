@@ -490,6 +490,19 @@ impl Capsule {
         (self.height / 2.0 - self.radius).max(0.0)
     }
 
+    /// Downward stick-to-ground query, starting above the contact so the cast can see a
+    /// surface already touching the bottom sphere.
+    pub(crate) fn ground_probe(&self, position: Vec3, step_offset: f32, dt: f32) -> (Vec3, f32) {
+        (
+            [
+                position[0],
+                position[1] - self.half() + step_offset,
+                position[2],
+            ],
+            step_offset + STICK_TO_GROUND * dt + self.skin_width,
+        )
+    }
+
     /// `FpcMotor.DesiredMove` on the server: the step offset grows while the client is above
     /// the server's position, up to the height.
     pub fn step_offset(&self, target_rise: f32, jump_speed: f32) -> f32 {
@@ -644,8 +657,7 @@ impl Vertical {
                 self.wants_jump = false;
                 // Move with the stick-to-ground speed: the ground below (or a step up to the
                 // step offset) keeps it grounded.
-                let origin = [position[0], position[1] - half + step_offset, position[2]];
-                let reach = step_offset + STICK_TO_GROUND * dt + capsule.skin_width;
+                let (origin, reach) = capsule.ground_probe(position, step_offset, dt);
                 if let Some(t) = cast(origin, -1.0, reach) {
                     out.y = origin[1] - t + half;
                     self.velocity = 0.0;

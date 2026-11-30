@@ -84,6 +84,7 @@ pub(crate) struct Motor {
     requested: u8,
     /// `FpcMotor.ReceivedPosition`.
     received: Option<RelativePosition>,
+    position_epoch: u64,
     stamina: Stamina,
     /// `FpcStateProcessor.CrouchPercent`.
     crouch: Crouch,
@@ -109,6 +110,7 @@ impl Motor {
         Self {
             requested: movement::WALKING,
             received: None,
+            position_epoch: 0,
             sent_stamina: stamina.synced(),
             stamina,
             crouch: Crouch::default(),
@@ -123,7 +125,17 @@ impl Motor {
     /// The server moved the player: what the client sent before no longer applies.
     pub(super) fn on_server_moved(&mut self) {
         self.received = None;
+        self.position_epoch = self.position_epoch.wrapping_add(1);
         self.vertical.reset();
+    }
+
+    /// `ServerOverridePosition`: restart the motor at the authoritative destination.
+    pub(super) fn overwrite_position(&mut self, grounded: Option<bool>, now: f64) {
+        // The native server rebuilds its movement from the rebased position. Discard the
+        // previous client's claim and integrate from the continuous pose, which lives in Session.
+        self.on_server_moved();
+        self.override_cooldown.trigger(now);
+        self.vertical.grounded = grounded.unwrap_or(false);
     }
 
     /// A config reload changed the stamina settings.
@@ -192,6 +204,7 @@ impl Motor {
 /// Immutable collision inputs, checked against the authoritative motor immediately before use.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct MotorSolveInput {
+    position_epoch: u64,
     start: Vec3,
     target: Option<Vec3>,
     capsule: Capsule,
@@ -254,6 +267,7 @@ fn solve_motor(
     mut contact: impl FnMut(&sl_physics::Hit),
 ) -> MotorSolveOutput {
     let MotorSolveInput {
+        position_epoch: _,
         start,
         target,
         capsule,
@@ -314,11 +328,48 @@ fn solve_motor(
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct CrouchProbe {
+    position_epoch: u64,
     owner: QueryOwner,
     query: Query,
 }
 
 impl Session {
+    /// Re-evaluate the controller at the destination of a position override. The raised
+    /// grounded probe also finds floors that already overlap the capsule's lowest sphere.
+    pub(super) fn teleport_grounded(&self, conn: ConnectionId, mut position: Vec3) -> Option<bool> {
+        if self.has_admin_flag(conn, super::admin::admin_flag::NOCLIP) {
+            return Some(false);
+        }
+        let role = self.roles.get(&conn)?.role;
+        let stats = self.spawnpoints.stats(i32::from(role))?;
+        let motor = self.motors.get(&conn)?;
+        let physics = self.physics.as_ref()?;
+        let layer = physics.layers().index("Player")?;
+        let scale = self.scale(conn);
+        let (height, center) = motor
+            .crouch
+            .capsule(stats.height, stats.height * stats.crouch_height_ratio);
+        position[1] -= center * scale[1];
+        let capsule = Capsule {
+            radius: stats.radius * scale[0].max(scale[2]),
+            height: height * scale[1],
+            step_offset: stats.step_offset,
+            skin_width: stats.skin_width,
+        };
+        let (origin, reach) = capsule.ground_probe(position, capsule.step_offset(0.0, 0.0), 0.0);
+        Some(
+            physics
+                .sphere_cast(
+                    origin,
+                    capsule.radius,
+                    [0.0, -1.0, 0.0],
+                    reach,
+                    Filter::solid(physics.layers().colliding_with(layer)),
+                )
+                .is_some(),
+        )
+    }
+
     /// Reconstruct the entire query at commit time; earlier players can change gameplay state.
     fn crouch_probe_input(&self, conn: ConnectionId, players: &Players) -> Option<CrouchProbe> {
         let role = self.roles.get(&conn)?.role;
@@ -348,6 +399,7 @@ impl Session {
             })?;
         let player = players.get(conn)?;
         Some(CrouchProbe {
+            position_epoch: motor.position_epoch,
             owner: QueryOwner::new(player.net_id, player.player_id as u32),
             query: Query::SphereCast {
                 origin: [
@@ -627,6 +679,7 @@ impl Session {
                         stamp: physics.batch_stamp(),
                         physics,
                         input: MotorSolveInput {
+                            position_epoch: motor.position_epoch,
                             start,
                             target: Some(target),
                             capsule,
@@ -1047,6 +1100,7 @@ impl Session {
                 })
             };
             let input = MotorSolveInput {
+                position_epoch: motor.position_epoch,
                 start,
                 target,
                 capsule,
@@ -1341,6 +1395,7 @@ mod tests {
         );
         for target in [[0.5, 1.0, 0.0], [3.0, 1.0, 0.0], [0.0, 1.0, 8.0]] {
             let input = MotorSolveInput {
+                position_epoch: 0,
                 start: [0.0, 1.0, 0.0],
                 target: Some(target),
                 capsule: Capsule {
@@ -1594,6 +1649,168 @@ mod tests {
         assert_eq!(absent.client_world, None);
         assert_eq!(absent.received_waypoint, None);
         assert_eq!(absent.delta, [0.0; 3]);
+    }
+
+    #[test]
+    fn teleport_reacquires_ground_at_pivot_and_rejects_prepared_input() {
+        use crate::fpc::FpcState;
+        use crate::roles::{PlayerRole, role, team};
+        use crate::spawnpoints::{HumanRoleData, RoleSpawnpoints};
+        use crate::waypoints::Waypoints;
+        use serde_json::json;
+        use sl_physics::math::Affine;
+        use sl_physics::{Layers, PhysicsWorld, Shape};
+        use std::sync::Arc;
+
+        let role_data: HumanRoleData = serde_json::from_value(json!({
+            "role": role::CLASS_D, "team": team::CLASS_D, "object": "Test model", "active": true,
+            "movement": {"script": "HumanMovementModule", "height": 1.8, "radius": 0.3,
+                         "skin_width": 0.03, "step_offset": 0.3, "walk_speed": 4.0, "sprint_speed": 6.0}
+        }))
+        .unwrap();
+        let spawns =
+            RoleSpawnpoints::new(&[role_data], &Default::default(), &mut rand::thread_rng());
+        let schema = Arc::new(
+            serde_json::from_value(json!({
+                "messages": [], "behaviours": [], "writers": {}, "generated_writers": {}
+            }))
+            .unwrap(),
+        );
+        let floor = |position, size| {
+            (
+                Shape::Box,
+                Affine::from_pose(position, [0.0, 0.0, 0.0, 1.0]).then(&Affine::scaling(size)),
+                0,
+                false,
+                0,
+                0,
+            )
+        };
+        let physics = PhysicsWorld::new(
+            Layers {
+                names: vec!["Player".into()],
+                collision_matrix: vec![1],
+            },
+            vec![],
+            vec![
+                floor([0.0, -0.5, 0.0], [20.0, 1.0, 20.0]),
+                floor([4.0, 0.125, 0.0], [2.0, 0.25, 2.0]),
+            ],
+        );
+        let mut session = Session::new(
+            Default::default(),
+            schema,
+            spawns,
+            Waypoints::from_net_ids(vec![(100, [0.0; 3])]),
+            None,
+            2,
+        );
+        session.waypoints.set_movable(
+            7,
+            [-4.0, 0.0, 0.0],
+            crate::geometry::yaw_rotation(90.0),
+            [0.0, 0.9, 0.0],
+            [2.0, 4.0, 2.0],
+        );
+        session.set_physics(physics, &World::new());
+        for conn in [1, 2] {
+            session.roles.insert(
+                conn,
+                PlayerRole {
+                    role: role::CLASS_D,
+                    ..Default::default()
+                },
+            );
+            session.fpc.insert(conn, FpcState::default());
+            session
+                .motors
+                .insert(conn, Motor::new(role::CLASS_D, &Default::default(), 0.0));
+        }
+
+        let mut server = MirrorServer::new(Default::default());
+        let ground = [0.0, 0.895, 0.0];
+        let stair = [4.0, 1.145, 0.0];
+        let cabin = [-4.0, 0.895, 0.0];
+        let airborne = [0.0, 3.0, 0.0];
+
+        let epoch = session.motors[&1].position_epoch;
+        let mut input = MotorSolveInput {
+            position_epoch: epoch,
+            start: ground,
+            target: None,
+            capsule: Capsule {
+                radius: 0.3,
+                height: 1.8,
+                step_offset: 0.3,
+                skin_width: 0.03,
+            },
+            center: 0.0,
+            max_speed: 4.0,
+            jump_speed: 5.0,
+            slope_limit: 45.0,
+            gravity: DEFAULT_GRAVITY,
+            dt: 1.0 / 60.0,
+            vertical: Vertical::default(),
+            mask: 1,
+        };
+        // The previous overwrite reset the grounded flag. Its low cast starts inside the
+        // floor, so the mesh query deliberately misses and the motor falls further into it.
+        let legacy = solve_motor(session.physics().unwrap(), input, |_| {});
+        assert!(legacy.position[1] < ground[1] && !legacy.vertical.grounded);
+
+        assert!(session.teleport(2, ground, &mut server, 1.0));
+        let target = session.role(2).unwrap().position;
+        assert!(session.teleport(1, target, &mut server, 1.0));
+        assert_eq!(session.role(1).unwrap().position, target);
+        assert!(session.fpc_state(1).unwrap().grounded);
+
+        let previous = input;
+        input.position_epoch = session.motors[&1].position_epoch;
+        let stamp = session.physics().unwrap().batch_stamp();
+        let owner = QueryOwner::new(1, 1);
+        assert!(!matching_motor_result(
+            owner,
+            stamp,
+            previous,
+            Some(owner),
+            stamp,
+            input
+        ));
+        input.vertical = session.motors[&1].vertical;
+        let grounded = solve_motor(session.physics().unwrap(), input, |_| {});
+        assert!(grounded.vertical.grounded && grounded.position[1] >= ground[1]);
+
+        // A player is never the support collider in the motor query.
+        assert!(session.teleport(2, airborne, &mut server, 2.0));
+        assert!(session.fpc_state(1).unwrap().grounded);
+        assert!(session.teleport(1, stair, &mut server, 2.0));
+        assert!(session.fpc_state(1).unwrap().grounded);
+
+        let motor = session.motors.get_mut(&1).unwrap();
+        motor.vertical.velocity = -5.0;
+        motor.vertical.wants_jump = true;
+        assert!(session.teleport(1, airborne, &mut server, 3.0));
+        assert!(!session.fpc_state(1).unwrap().grounded);
+        assert_eq!(session.motors[&1].vertical.velocity, 0.0);
+        assert!(!session.motors[&1].vertical.wants_jump);
+        let mut after_override = input;
+        after_override.start = airborne;
+        after_override.vertical = session.motors[&1].vertical;
+        let falling = solve_motor(session.physics().unwrap(), after_override, |_| {});
+        assert!(falling.position[1] < airborne[1] && falling.vertical.velocity < 0.0);
+
+        assert!(session.teleport(1, cabin, &mut server, 3.1));
+        assert_eq!(session.fpc_state(1).unwrap().position.waypoint, 7);
+        assert!(session.fpc_state(1).unwrap().grounded);
+        assert_eq!(session.motors[&1].vertical.velocity, 0.0);
+        assert!(
+            session.view_yaw(1, 0.0).abs() < 0.01
+                || (session.view_yaw(1, 0.0) - 360.0).abs() < 0.01
+        );
+        assert!(session.teleport(1, ground, &mut server, 3.1));
+        assert_eq!(session.motors[&1].received(), None);
+        assert_eq!(session.role(1).unwrap().position, ground);
+        assert!(!session.teleport(1, [f32::NAN, 0.0, 0.0], &mut server, 3.2));
     }
 
     #[test]

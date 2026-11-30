@@ -1839,19 +1839,41 @@ impl Session {
         server: &mut MirrorServer,
         now: f64,
     ) -> bool {
-        if !self.roles.get(&conn).is_some_and(|r| r.is_alive()) || !self.fpc.contains_key(&conn) {
+        if !position.iter().all(|coordinate| coordinate.is_finite())
+            || !self.roles.get(&conn).is_some_and(|r| r.is_alive())
+            || !self.fpc.contains_key(&conn)
+        {
             return false;
         }
         // `ServerOverridePosition`: `MainModule.Position` becomes the requested point and the
         // wire copy is its fixed-point encoding. Keeping the server's own pose continuous (not
         // the 1/256 m copy) is what keeps the movement sweep out of walls.
         let relative = self.waypoints.relative(position);
+        let previous_frame = self
+            .motors
+            .get(&conn)
+            .and_then(|motor| motor.received())
+            .map(|received| received.waypoint)
+            .or_else(|| self.fpc.get(&conn).map(|state| state.position.waypoint));
+        let grounded = self.teleport_grounded(conn, position);
+        if let Some(motor) = self.motors.get_mut(&conn) {
+            motor.overwrite_position(grounded, now);
+        }
         if let Some(f) = self.fpc.get_mut(&conn) {
+            if let Some(previous_frame) = previous_frame.filter(|&id| id != relative.waypoint) {
+                let yaw = self
+                    .waypoints
+                    .world_yaw(previous_frame, f.rot_h as f32 / 65535.0 * 360.0);
+                f.rot_h = crate::roles::sync_horizontal(
+                    self.waypoints.relative_yaw(relative.waypoint, yaw),
+                );
+            }
             f.position = relative;
+            if let Some(grounded) = grounded {
+                f.grounded = grounded;
+            }
         }
-        if let Some(m) = self.motors.get_mut(&conn) {
-            m.on_server_moved();
-        }
+        self.rooms.forget(conn);
         self.hitbox_motion.remove(&conn);
         if let Some(r) = self.roles.get_mut(&conn) {
             r.position = position;
