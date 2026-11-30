@@ -145,14 +145,12 @@ fn cancelled_connection_is_disconnected_before_mirror_scene() {
 
 // Each client owns a separate socket and LiteNet host. This exercises the real UDP
 // transport and Mirror batching, but does not emulate gameplay or the Unity client.
-#[test]
-fn many_udp_clients_receive_ordered_reliable_messages() {
-    const CLIENTS: usize = 20;
+fn check_udp_clients_receive_ordered_reliable_messages(client_count: usize) {
     const MESSAGES: usize = 16;
     let any: SocketAddr = "127.0.0.1:0".parse().unwrap();
     let mut server = NetDriver::bind(any, Config::default(), ServerConfig::default()).unwrap();
     let server_addr = server.local_addr().unwrap();
-    let mut clients: Vec<_> = (0..CLIENTS)
+    let mut clients: Vec<_> = (0..client_count)
         .map(|_| {
             let mut client = UdpHost::bind(any, Config::default()).unwrap();
             let peer = client.host.connect(server_addr, b"let me in").unwrap();
@@ -195,7 +193,7 @@ fn many_udp_clients_receive_ordered_reliable_messages() {
             client.flush().unwrap();
         }
         if !sent
-            && server.mirror.connections().count() == CLIENTS
+            && server.mirror.connections().count() == client_count
             && server
                 .mirror
                 .connections()
@@ -229,6 +227,20 @@ fn many_udp_clients_receive_ordered_reliable_messages() {
     assert!(sent, "clients did not all become ready");
     for (_, _, _, received) in clients {
         assert_eq!(received, expected);
+    }
+}
+
+#[test]
+fn many_udp_clients_receive_ordered_reliable_messages() {
+    check_udp_clients_receive_ordered_reliable_messages(20);
+}
+
+/// Opt-in local UDP stress smoke, not an official-client or gameplay benchmark.
+#[test]
+#[ignore = "manual UDP connection-count stress test"]
+fn udp_connection_count_stress() {
+    for count in [1, 20, 50, 64, 100, 200] {
+        check_udp_clients_receive_ordered_reliable_messages(count);
     }
 }
 
