@@ -250,32 +250,37 @@ impl Session {
                 .iter()
                 .copied()
                 .enumerate()
-                .map(|(ordinal, conn)| HitboxMotionJob {
-                    ordinal,
-                    conn,
-                    poses,
-                    input: self.prepare_hitbox_motion(conn, now),
-                    outcome: None,
+                .filter_map(|(ordinal, conn)| {
+                    let input = self.prepare_hitbox_motion(conn, now)?;
+                    Some(HitboxMotionJob {
+                        ordinal,
+                        conn,
+                        poses,
+                        input: Some(input),
+                        outcome: None,
+                    })
                 })
                 .collect();
-            if jobs.iter().filter(|job| job.input.is_some()).count() >= 16 {
+            if jobs.len() >= 16 {
                 preparation.classify_hitboxes(&mut jobs);
             }
-            if jobs
-                .iter()
-                .enumerate()
-                .any(|(ordinal, job)| ordinal != job.ordinal)
-            {
+            if !jobs.is_sorted_by_key(|job| job.ordinal) {
                 jobs.sort_unstable_by_key(|job| job.ordinal);
             }
-            for mut job in jobs {
-                job.classify();
-                commit_motion(
-                    &mut self.hitbox_motion,
-                    job.conn,
-                    job.outcome.flatten(),
-                    self.simulation_now,
-                );
+            let mut jobs = jobs.into_iter().peekable();
+            for (ordinal, &conn) in self.order.iter().enumerate() {
+                let result = if jobs
+                    .peek()
+                    .is_some_and(|job| job.ordinal == ordinal && job.conn == conn)
+                {
+                    jobs.next().and_then(|mut job| {
+                        job.classify();
+                        job.outcome.flatten()
+                    })
+                } else {
+                    None
+                };
+                commit_motion(&mut self.hitbox_motion, conn, result, self.simulation_now);
             }
             return;
         }

@@ -268,6 +268,8 @@ fn solve_motor(
     } = input;
     let solid = Filter::solid(mask);
     let rise = target.map_or(0.0, |p| p[1] - start[1]);
+    // The horizontal sweep and the vertical step must use the same offset for one frame. Compute
+    // it once so a later refactor cannot make the two passes disagree about the step height.
     let step = capsule.step_offset(rise, jump_speed);
     let followed = target.map_or(Follow::Moved(start), |target| {
         let limit = jump_speed.max(vertical.speed_for(rise));
@@ -291,7 +293,7 @@ fn solve_motor(
     let step = vertical.step(
         body,
         &capsule,
-        capsule.step_offset(rise, jump_speed),
+        step,
         jump_speed,
         gravity,
         dt,

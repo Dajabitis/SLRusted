@@ -535,14 +535,16 @@ impl<'a, E: QueryExecutor + ?Sized> QueryBatch<'a, E> {
         self.execute(queries, false)
     }
 
-    /// Runs tagged queries and keeps their owner tags with the ordered results.
+    /// Runs tagged queries and keeps their owner tags with the ordered results. Evaluation works
+    /// directly on the tagged slice, so no temporary plain-query vector is needed.
     pub fn run_indexed(
         &self,
         queries: &[IndexedQuery],
     ) -> Result<Batch<Vec<IndexedResult>>, QueryBatchError> {
-        let plain: Vec<Query> = queries.iter().map(|q| q.query).collect();
-        let batch = self.run(&plain)?;
-        Self::attach_owners(queries, batch)
+        let parallel = self
+            .config
+            .use_parallel(queries.len(), self.executor.is_parallel());
+        self.execute_indexed(queries, parallel)
     }
 
     /// Tagged queries on the calling thread, for equivalence checks.
@@ -550,9 +552,7 @@ impl<'a, E: QueryExecutor + ?Sized> QueryBatch<'a, E> {
         &self,
         queries: &[IndexedQuery],
     ) -> Result<Batch<Vec<IndexedResult>>, QueryBatchError> {
-        let plain: Vec<Query> = queries.iter().map(|q| q.query).collect();
-        let batch = self.run_sequential(&plain)?;
-        Self::attach_owners(queries, batch)
+        self.execute_indexed(queries, false)
     }
 
     fn execute(
@@ -560,13 +560,45 @@ impl<'a, E: QueryExecutor + ?Sized> QueryBatch<'a, E> {
         queries: &[Query],
         parallel: bool,
     ) -> Result<Batch<Vec<QueryResult>>, QueryBatchError> {
-        self.validate(queries)?;
+        self.execute_impl(queries, parallel, Query::is_valid, evaluate)
+    }
+
+    fn execute_indexed(
+        &self,
+        queries: &[IndexedQuery],
+        parallel: bool,
+    ) -> Result<Batch<Vec<IndexedResult>>, QueryBatchError> {
+        self.execute_impl(
+            queries,
+            parallel,
+            |query| query.query.is_valid(),
+            |world, query| IndexedResult {
+                owner: query.owner,
+                result: evaluate(world, query.query),
+            },
+        )
+    }
+
+    fn execute_impl<Q, R>(
+        &self,
+        queries: &[Q],
+        parallel: bool,
+        valid: impl Fn(&Q) -> bool,
+        worker_evaluate: impl Fn(&PhysicsWorld, Q) -> R + Sync + Send,
+    ) -> Result<Batch<Vec<R>>, QueryBatchError>
+    where
+        Q: Copy + Sync,
+        R: Send,
+    {
+        self.validate_impl(queries, valid)?;
         // A panicking query becomes an indexed error; it cannot silently shorten the result set.
         // Copy the view out of `self` so the job closure cannot capture the executor type.
         let view = self.view;
-        let work = move |index: usize| -> Result<QueryResult, QueryBatchError> {
-            catch_unwind(AssertUnwindSafe(|| evaluate(view.world(), queries[index])))
-                .map_err(|_| QueryBatchError::QueryPanic { index })
+        let work = move |index: usize| -> Result<R, QueryBatchError> {
+            catch_unwind(AssertUnwindSafe(|| {
+                worker_evaluate(view.world(), queries[index])
+            }))
+            .map_err(|_| QueryBatchError::QueryPanic { index })
         };
         let indexed = if parallel {
             catch_unwind(AssertUnwindSafe(|| {
@@ -612,32 +644,11 @@ impl<'a, E: QueryExecutor + ?Sized> QueryBatch<'a, E> {
             .collect()
     }
 
-    fn attach_owners(
-        queries: &[IndexedQuery],
-        batch: Batch<Vec<QueryResult>>,
-    ) -> Result<Batch<Vec<IndexedResult>>, QueryBatchError> {
-        let stamp = batch.stamp();
-        let results = batch
-            .results
-            .into_iter()
-            .enumerate()
-            .map(|(index, result)| {
-                let Some(query) = queries.get(index) else {
-                    return Err(QueryBatchError::WrongResultCount {
-                        expected: queries.len(),
-                        actual: index + 1,
-                    });
-                };
-                Ok(IndexedResult {
-                    owner: query.owner,
-                    result,
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Batch::new(stamp, results))
-    }
-
-    fn validate(&self, queries: &[Query]) -> Result<(), QueryBatchError> {
+    fn validate_impl<Q>(
+        &self,
+        queries: &[Q],
+        valid: impl Fn(&Q) -> bool,
+    ) -> Result<(), QueryBatchError> {
         if queries.len() > self.config.max_queries {
             return Err(QueryBatchError::TooManyQueries {
                 len: queries.len(),
@@ -645,7 +656,7 @@ impl<'a, E: QueryExecutor + ?Sized> QueryBatch<'a, E> {
             });
         }
         for (index, query) in queries.iter().enumerate() {
-            if !query.is_valid() {
+            if !valid(query) {
                 return Err(QueryBatchError::InvalidQuery { index });
             }
         }
@@ -1053,6 +1064,32 @@ mod tests {
                 cap: MAX_BATCH_QUERIES,
             })
         );
+    }
+
+    #[test]
+    fn indexed_invalid_query_is_rejected_before_execution() {
+        let world = small_world();
+        // A panicking executor proves validation happens before any job is dispatched.
+        let executor = BrokenExecutor { mode: "panic" };
+        let batch = QueryBatch::new(QueryView::new(&world), &executor);
+        let queries = [
+            IndexedQuery {
+                owner: QueryOwner::new(1, 1),
+                query: ray_at(0.0, 1.0),
+            },
+            IndexedQuery {
+                owner: QueryOwner::new(2, 1),
+                query: Query::Ray {
+                    origin: [f32::NAN, 0.0, 0.0],
+                    dir: [0.0, 0.0, 1.0],
+                    max: 1.0,
+                    filter: Filter::solid(1),
+                },
+            },
+        ];
+        let expected = Some(QueryBatchError::InvalidQuery { index: 1 });
+        assert_eq!(batch.run_indexed(&queries).err(), expected);
+        assert_eq!(batch.run_indexed_sequential(&queries).err(), expected);
     }
 
     #[test]
