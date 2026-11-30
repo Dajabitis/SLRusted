@@ -1907,7 +1907,7 @@ mod hardening_tests {
         );
         assert_eq!(borrowed, 1);
         assert_eq!(runtime.stats().tasks_in_flight, 0);
-        assert_eq!(runtime.submit(|| 42).unwrap().wait(), Ok(42));
+        assert_eq!(runtime.spawn(|| 42).unwrap().wait(), Ok(42));
     }
 
     #[test]
