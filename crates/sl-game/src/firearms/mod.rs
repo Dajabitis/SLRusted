@@ -1553,6 +1553,32 @@ impl Firearms {
         out
     }
 
+    /// `Scp127TierManagerModule.OnAnyPlayerDied`: remove the victim's record from every
+    /// instance, including guns they owned earlier but do not have in their hands now, and
+    /// send the Tier1/0 stats RPC for each record that existed.
+    pub fn scp127_on_player_died(&mut self, net_id: u32) -> Vec<(u16, i32, Effect)> {
+        let mut out = Vec::new();
+        for (&serial, f) in &mut self.instances {
+            let ArchetypeState::Scp127(s) = &mut f.state else {
+                continue;
+            };
+            if !s.forget_owner(net_id) {
+                continue;
+            }
+            let Some(ArchetypeTemplate::Scp127(t)) =
+                self.templates.get(f.item_type).map(|t| &t.archetype)
+            else {
+                continue;
+            };
+            out.push((
+                serial,
+                f.item_type,
+                t.stats_rpc(serial, net_id, scp127::tier::TIER1, 0.0),
+            ));
+        }
+        out
+    }
+
     pub fn on_target_damaged(
         &mut self,
         serial: u16,
@@ -1668,11 +1694,14 @@ impl Firearms {
         }
     }
 
-    /// `ReferenceHub.OnBeforePlayerDestroyed`: forget a departing friend.
+    /// `ReferenceHub.OnBeforePlayerDestroyed` and `Scp127TierManagerModule.OnPlayerRemoved`:
+    /// forget a departing friend and drop their tier record from every instance. The original
+    /// does not send a stats RPC on disconnect, so this only mutates server state.
     pub fn scp127_clear_player(&mut self, net_id: u32) {
         for f in self.instances.values_mut() {
             if let ArchetypeState::Scp127(s) = &mut f.state {
                 s.voice_clear_player(net_id);
+                s.forget_owner(net_id);
             }
         }
     }

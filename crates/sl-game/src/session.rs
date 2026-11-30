@@ -6368,6 +6368,14 @@ impl Session {
                 }
             }
         }
+        // `Scp127TierManagerModule.OnAnyPlayerDied` scans every instance, not just the
+        // victim's equipped weapons: a gun passed to another player still holds their record.
+        if let Some(inv) = &mut self.inventories {
+            for (serial, item_type, effect) in inv.firearms.scp127_on_player_died(victim_ctx.net_id)
+            {
+                inv.push_effects(victim, serial, item_type, vec![effect]);
+            }
+        }
         if let Some(att_conn) = attacker_conn.filter(|&c| c != victim) {
             let att_ctx = self.firearm_owner_context(att_conn, now);
             if let Some(inv) = &mut self.inventories
