@@ -40,3 +40,22 @@ and durations and BreakableWindow HP values 5, 10, 20, 45 and 120. Regenerate
 `data/world/identities.json` in any checkout that predates the PryableDoor fields.
 
 [Official-client checklist](../../CLIENT_QA_REQUIRED.md)
+
+## Acceptance
+
+The combined release source is `9b1646f`. Commit `b32fef8` removes a redundant conversion
+in a regression test. Cargo used two build jobs and the isolated `D:/SLRusted-night/target-codex`.
+
+| Check | Result |
+| --- | --- |
+| Formatting and diff whitespace | Passed |
+| Workspace strict Clippy | Passed in default and all-feature configurations |
+| Workspace tests | Default 1,848 passed. All features 1,877 passed. Both had zero failures and two ignored tests. |
+| Focused gameplay tests | 574 passed across the gameplay library and SCP-096, SCP-106, SCP-939 integration tests |
+| Release builds | Default server and bot, Rapier session example and combined Rapier/profiling server and example |
+| Managed loopback | .NET 8.0.25, two offline connections, reconnect, plugin reload/unload/load, stale-handle and foreign-thread checks, graceful shutdown |
+| Determinism fixtures | Ordered scheduler replay, exact clock grid, bitwise Rapier parity, and differential late-join bytes at 800 and 2,000 objects |
+
+The local hitbox pose oracle capture remains unavailable. The existing stall clamp and
+sequential defaults remain in force. The official client checklist also covers the Pocket item
+return velocity approximation, the dedicated PryGate state and cloud visuals.
