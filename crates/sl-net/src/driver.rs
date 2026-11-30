@@ -4,7 +4,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::time::Instant;
 
-use litenet::{Event, UdpHost};
+use litenet::{DeliveryMethod, Event, UdpHost};
 use mirror_proto::Message;
 
 use crate::server::{ConnectionId, MirrorServer, ServerConfig};
@@ -143,11 +143,21 @@ impl NetDriver {
     /// Hands queued batches and disconnects to the transport.
     fn pump(&mut self) {
         while let Some(t) = self.mirror.poll_transmit() {
-            // A peer that is already gone has nothing left to receive.
-            let _ = self
+            let result = self
                 .udp
                 .host
                 .send(peer_of(t.conn), t.channel, t.delivery, &t.data);
+            if result.is_err()
+                && !matches!(
+                    t.delivery,
+                    DeliveryMethod::Unreliable | DeliveryMethod::Sequenced
+                )
+            {
+                // A reliable batch cannot be silently discarded. Queue overflow already
+                // disconnects in Host::send; for other errors terminate the affected peer too.
+                // If it has already departed, disconnect is a no-op.
+                self.udp.host.disconnect(peer_of(t.conn), &[]);
+            }
         }
         while let Some(conn) = self.mirror.poll_disconnect() {
             self.udp.host.disconnect(peer_of(conn), &[]);
