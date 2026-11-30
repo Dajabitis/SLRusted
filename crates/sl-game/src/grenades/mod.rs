@@ -421,6 +421,10 @@ pub(crate) struct Grenades {
     pub(crate) configs: HashMap<i32, Arc<Config>>,
     pub(crate) held: HashMap<ConnectionId, Held>,
     pub(crate) active: Vec<Projectile>,
+    /// Scratch reused by `Session::scp018_flyby`; taken out while damage is applied.
+    pub(crate) scp018_flyby_scratch: Vec<ConnectionId>,
+    /// Scratch reused by `Session::update_grenades_prepared` for `scp018_damaged` pruning.
+    pub(crate) scp018_active_scratch: std::collections::HashSet<u32>,
 }
 
 #[derive(Clone)]

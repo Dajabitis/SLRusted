@@ -315,15 +315,21 @@ impl Session {
         for event in flyby_events {
             self.apply_flyby_event(event, players, world, server, now);
         }
-        let active_scp018: std::collections::HashSet<u32> = self
-            .grenades
-            .active
-            .iter()
-            .filter(|p| p.scp018.is_some())
-            .map(|p| p.net_id)
-            .collect();
+        // `scp018_damaged` keys are SCP-018 net ids; prune those no longer active. Reuse one
+        // `HashSet` (cleared + refilled + put back) instead of allocating a new one every update.
+        // `retain` membership is order-independent, so the result matches the previous filter.
+        let mut active_scp018 = std::mem::take(&mut self.grenades.scp018_active_scratch);
+        active_scp018.clear();
+        active_scp018.extend(
+            self.grenades
+                .active
+                .iter()
+                .filter(|p| p.scp018.is_some())
+                .map(|p| p.net_id),
+        );
         self.scp018_damaged
             .retain(|net_id, _| active_scp018.contains(net_id));
+        self.grenades.scp018_active_scratch = active_scp018;
         for (projectile, relative) in explosions {
             let is_scp_throwable = self
                 .grenades
