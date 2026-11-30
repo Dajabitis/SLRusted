@@ -1,13 +1,32 @@
-# Final report — night operation
+# Runtime integration report
 
-Status: **IN PROGRESS** at 2026-11-30T01:00 MSK.
+Branch `integration/night-final-runtime-gameplay`. Source baseline `103520a`.
+See [recovered checkpoints](runtime-recovery.md) for the original night work and preserved drafts.
 
-Baseline `103520a`, integration branch `integration/night-final-runtime-gameplay`.
-Eight agents are running in independent worktrees; no commits or reports are available yet.
-The integration branch currently contains only supervisor checkpoint documentation.
+## Integration decisions
 
-This report will be replaced with the exact release-candidate state: merged commits,
-review findings, targeted test results, strict Clippy, release build, managed loopback,
-benchmarks with equal workloads, unresolved conflicts and owner QA items.
+| Area | Candidate behavior |
+| --- | --- |
+| Worker pool | One state lock grants the group permit and records busy depth. Scoped jobs share a completion barrier. Rejected jobs drop their captures, and accepted jobs release the permit before signalling the barrier. Scope lifetime is invariant. Nested inline scopes suspend their permit before waiting. Worker stacks and scheduler scratch reuse memory. |
+| CPU capacity | The owner and Rapier reserve slots from the same detected core estimate before any preparation workers are created. The scheduler uses its quota, measured worker duration and configured stage thresholds. |
+| Rapier | The live frame deadline supplies the remaining allowance at physics dispatch. Per-backend averages, load hysteresis and an immediate overrun guard govern backend selection. CCD, moving kinematics and moving chambers keep the stable solver. The existing fixed timestep, per-update stall clamp and contact sampling are preserved. |
+| Movement | Horizontal and vertical solver inputs remain stamped by geometry and owner state. The owner validates before commit. Indexed query batches avoid an input copy and restore ordinal order. Hitbox jobs contain eligible inputs only. Hits still sample the current pose after the broad-phase test on each ray. |
+| Replication | Batcher length prefixes and the late-join player lookup reuse work. FPC history reserves only for targets that can be inserted. The proposed ACK buffer free list was held outside the candidate because it retained memory outside the reliable queue accounting. |
+| Publication | Spawn stays synchronous. The [Adaptive Spawn Budget design](adaptive-spawn-budget.md) requires complete RPC reference and delivery tracking before any partial publication experiment. |
+| Clocks | Active gameplay is phase-locked to a rational wall grid and integrates elapsed scaled simulation time. Mirror polling and sending follow their existing network clock. Preparation samples the clock appropriate to the caller. Variable Rapier cadence stays experimental. |
 
-No push to a remote and no merge into main will be performed.
+## Acceptance
+
+Validation uses the initially empty `D:/SLRusted-night/target-codex`, two Cargo build
+jobs and temporary paths on D. A fixed-worker debug managed loopback passed with two bot
+connections, reconnect, plugin reload/unload/load, stale handle checks and graceful exit.
+Workspace and release acceptance are in progress.
+
+## Gameplay handoff
+
+Architecture changes and recovery commits are local. The gameplay worktree is separate.
+At the observed gameplay revision `e423b04`, both sides touch `crates/sl-game/src/session.rs`,
+`README.md`, `PLAN.md` and `STATUS.md`. Reconcile the runtime deadline and FPC history
+edits with gameplay lifecycle edits when the final gameplay report is available. Run the
+same clean-target feature and loopback checks on the integrated revision. Official Unity
+client QA is required for the resulting combined build.
