@@ -27,6 +27,16 @@ pub const CHANNELS: [DeliveryMethod; 5] = [
 pub const RELIABLE: u8 = 0;
 pub const UNRELIABLE: u8 = 1;
 
+/// Whether a failed send requires disconnect rather than silently dropping the message.
+pub(crate) fn is_reliable_delivery(delivery: DeliveryMethod) -> bool {
+    matches!(
+        delivery,
+        DeliveryMethod::ReliableOrdered
+            | DeliveryMethod::ReliableUnordered
+            | DeliveryMethod::ReliableSequenced
+    )
+}
+
 /// `NetworkTime.PingInterval`, seconds.
 pub const PING_INTERVAL: f64 = 2.0;
 
@@ -531,7 +541,8 @@ impl MirrorServer {
         true
     }
 
-    /// `NetworkConnection.Send`: packs into the channel's batch. Oversized messages are dropped.
+    /// `NetworkConnection.Send`: packs into the channel's batch. A rejected reliable message
+    /// disconnects its recipient; a rejected unreliable message is dropped.
     pub fn send(&mut self, conn: ConnectionId, message: &Message, channel: u8, now: f64) -> bool {
         self.send_packed(conn, &message.encode(), channel, now)
     }
@@ -548,6 +559,9 @@ impl MirrorServer {
             return false;
         };
         if packed.len() < std::mem::size_of::<u16>() || packed.len() > max_message_size {
+            if is_reliable_delivery(CHANNELS[channel as usize]) {
+                self.disconnect(conn);
+            }
             return false;
         }
         let Some(c) = self.connections.get_mut(&conn) else {
@@ -931,6 +945,27 @@ mod tests {
             let mut server = MirrorServer::try_new(config).unwrap();
             assert!(!server.send_packed(1, &[0, 0], u8::MAX, 0.0));
         }
+    }
+
+    #[test]
+    fn oversized_reliable_message_disconnects_only_its_recipient() {
+        let config = ServerConfig {
+            mtu: MIN_SERVER_MTU,
+            ..ServerConfig::default()
+        };
+        let unreliable_max = config.max_message_size(UNRELIABLE);
+        let reliable_max = config.max_message_size(RELIABLE);
+        let mut server = MirrorServer::new(config);
+        server.on_connected(1, 0.0);
+        server.on_connected(2, 0.0);
+        server.set_ready(1);
+        server.set_ready(2);
+        assert!(!server.send_packed(2, &vec![0; unreliable_max + 1], UNRELIABLE, 0.0));
+        assert_eq!(server.poll_disconnect(), None);
+        assert!(!server.send_packed(1, &vec![0; reliable_max + 1], RELIABLE, 0.0));
+        assert_eq!(server.poll_disconnect(), Some(1));
+        assert!(!server.is_ready(1));
+        assert!(server.is_ready(2));
     }
 
     #[test]

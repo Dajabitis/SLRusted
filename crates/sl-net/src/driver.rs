@@ -4,10 +4,10 @@ use std::io;
 use std::net::SocketAddr;
 use std::time::Instant;
 
-use litenet::{DeliveryMethod, Event, UdpHost};
+use litenet::{Event, UdpHost};
 use mirror_proto::Message;
 
-use crate::server::{ConnectionId, MirrorServer, ServerConfig};
+use crate::server::{ConnectionId, MirrorServer, ServerConfig, is_reliable_delivery};
 
 /// The answer to a LiteNetLib connection request (preauthentication).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -147,12 +147,7 @@ impl NetDriver {
                 .udp
                 .host
                 .send(peer_of(t.conn), t.channel, t.delivery, &t.data);
-            if result.is_err()
-                && !matches!(
-                    t.delivery,
-                    DeliveryMethod::Unreliable | DeliveryMethod::Sequenced
-                )
-            {
+            if result.is_err() && is_reliable_delivery(t.delivery) {
                 // A reliable batch cannot be silently discarded. Queue overflow already
                 // disconnects in Host::send; for other errors terminate the affected peer too.
                 // If it has already departed, disconnect is a no-op.
