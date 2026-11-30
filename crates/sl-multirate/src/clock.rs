@@ -641,7 +641,7 @@ impl SystemClock {
         self.last_deadline = Some(deadline);
         self.total_ticks = step;
         self.window_ticks = self.window_ticks.saturating_add(1);
-        if lateness > 0 {
+        if now > deadline {
             self.late_deliveries = self.late_deliveries.saturating_add(1);
         }
     }
