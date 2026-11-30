@@ -2040,6 +2040,27 @@ mod tests {
         assert!(census.tracked_pairs > 0, "the floor contact disappeared");
     }
 
+    /// Parts that cannot share one collider (different friction here) keep the separate path.
+    #[test]
+    fn compound_falls_back_when_part_attributes_differ() {
+        let mut map = world_with_three_part_pickup();
+        let base = map.dynamics().unwrap().contact_census().colliders;
+        let sim = map.dynamics_mut().unwrap();
+        sim.set_compound_pickups(true);
+        sim.prototypes
+            .get_mut(&(ASSET, None))
+            .unwrap()
+            .parts[1]
+            .builder
+            .friction = 0.4;
+        assert!(sim.spawn(ID, ASSET, thrown([0.0, 5.0, 0.0]), None, false));
+        assert_eq!(
+            sim.contact_census().colliders - base,
+            3,
+            "a mismatched part must not be merged silently"
+        );
+    }
+
     /// A vertical drop with the HE material must bounce to the same apex and rest at the same
     /// height. This isolates the contact model from long sliding friction.
     #[test]
