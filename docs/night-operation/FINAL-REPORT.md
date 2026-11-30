@@ -2,6 +2,8 @@
 
 Branch `integration/night-final-runtime-gameplay`. Source baseline `103520a`.
 See [recovered checkpoints](runtime-recovery.md) for the original night work and preserved drafts.
+The figures below apply to the runtime-only checkpoint. The combined gameplay/runtime audit is
+tracked in the [Round 2.5 final audit](round25-final-audit.md).
 
 ## Integration decisions
 

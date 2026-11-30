@@ -65,6 +65,19 @@ These changes are server-tested (`cargo test -p sl-game --lib/--test ...`) but h
 accepted with the official 14.2.9 client. Use a freshly extracted `data/world` with the updated
 `tools/asset-extract/identities.py` (`Health`, `pry_block_mask`, `pry_anim_duration`).
 
+## Combined runtime and network
+
+- [ ] On the same map seed, repeat join, late join, disconnect/reconnect and three scene restarts.
+      Check Spawn/TargetRpc order, ownership, inventory and entity state after each join.
+- [ ] Walk, sprint, crouch and jump on stairs and in moving lifts. Verify passenger position,
+      carried pickups and grenade trajectories before, during and after shaft transitions.
+- [ ] Fire several pellets at one target before and after teleport, death and role change.
+      Compare local and observer FPC updates and hit feedback.
+- [ ] Repeat at 60 and 120 TPS with idle entry and wakeup. Compare wall-time timers, position
+      replication and CCD. Collect client frame timings and server tick histograms with real players.
+- [ ] Compare sequential and opt-in Rapier on the same seed, pickup count and client actions.
+      Record slow backend transitions and any contact or CCD mismatch.
+
 ## Breakable windows / SCP-173
 
 - [ ] Every window keeps its prefab HP (5/10/20/45/120) and breaks after the same number of hits
