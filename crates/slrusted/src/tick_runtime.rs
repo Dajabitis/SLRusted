@@ -915,6 +915,27 @@ mod tests {
         .unwrap()
     }
 
+    #[test]
+    fn preparation_workers_fit_after_reserving_rapier_and_owner_slots() {
+        let runtime = TickRuntime::start(
+            RuntimeSettings {
+                mode: RuntimeMode::Fixed,
+                workers: 12,
+                ..RuntimeSettings::default()
+            },
+            60,
+            3,
+            sl_scheduler::DetectedCapacity {
+                capacity: sl_scheduler::CpuCapacity::new(12, 6_000_000),
+                limitations: Vec::new(),
+            },
+            Vec::new,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(runtime.pool.total_workers(), 2);
+    }
+
     fn world_with_dirty_state() -> World {
         let mut server = MirrorServer::new(Default::default());
         let mut world = World::new();

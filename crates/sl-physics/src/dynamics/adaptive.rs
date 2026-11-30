@@ -1244,6 +1244,44 @@ mod tests {
     }
 
     #[test]
+    fn a_parallel_tail_overrun_arms_backoff_before_the_ema_exceeds_budget() {
+        let mut policy = PhysicsPolicy::new(PhysicsPolicyConfig {
+            enabled: true,
+            auto_backend: true,
+            backend: PhysicsBackend::Parallel,
+            ..Default::default()
+        });
+        let load = PhysicsLoad {
+            awake: 80,
+            backend: PhysicsBackend::Parallel,
+            step_cost: Duration::from_micros(90),
+            cpu_budget: Duration::from_millis(1),
+            ..Default::default()
+        };
+        let step = Duration::from_millis(20);
+        policy.update(load, step);
+        let overrun = policy.update(
+            PhysicsLoad {
+                step_cost: Duration::from_millis(2),
+                ..load
+            },
+            step,
+        );
+        assert!(policy.cost_stats().parallel < load.cpu_budget);
+        assert_eq!(overrun.backend, PhysicsBackend::Sequential);
+        assert_eq!(overrun.reason, PhysicsDecisionReason::BudgetExceeded);
+        let held = policy.update(
+            PhysicsLoad {
+                backend: PhysicsBackend::Sequential,
+                ..load
+            },
+            step,
+        );
+        assert_eq!(held.backend, PhysicsBackend::Sequential);
+        assert_eq!(held.reason, PhysicsDecisionReason::ParallelSlower);
+    }
+
+    #[test]
     fn measured_parallel_regression_holds_the_sequential_backend() {
         let mut policy = PhysicsPolicy::new(PhysicsPolicyConfig {
             enabled: true,
