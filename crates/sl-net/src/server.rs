@@ -156,6 +156,9 @@ struct Connection {
 #[derive(Debug)]
 pub struct MirrorServer {
     config: ServerConfig,
+    // MTU is immutable after construction. Calculating the varint overhead on every
+    // send would allocate a temporary writer for every recipient and message.
+    channel_limits: [(usize, usize); CHANNELS.len()],
     scene_loading: bool,
     connections: BTreeMap<ConnectionId, Connection>,
     registered: HashSet<u16>,
@@ -175,8 +178,16 @@ impl MirrorServer {
     /// Reject invalid thresholds before creating any connection or batcher.
     pub fn try_new(config: ServerConfig) -> Result<Self, &'static str> {
         config.validate()?;
+        let channel_limits = std::array::from_fn(|channel| {
+            let channel = channel as u8;
+            (
+                config.max_packet_size(channel),
+                config.max_message_size(channel),
+            )
+        });
         Ok(Self {
             config,
+            channel_limits,
             scene_loading: false,
             connections: BTreeMap::new(),
             registered: HashSet::new(),
@@ -533,13 +544,12 @@ impl MirrorServer {
         channel: u8,
         now: f64,
     ) -> bool {
-        if CHANNELS.get(channel as usize).is_none()
-            || packed.len() < std::mem::size_of::<u16>()
-            || packed.len() > self.config.max_message_size(channel)
-        {
+        let Some(&(threshold, max_message_size)) = self.channel_limits.get(channel as usize) else {
+            return false;
+        };
+        if packed.len() < std::mem::size_of::<u16>() || packed.len() > max_message_size {
             return false;
         }
-        let threshold = self.config.max_packet_size(channel);
         let Some(c) = self.connections.get_mut(&conn) else {
             return false;
         };
@@ -920,6 +930,27 @@ mod tests {
             );
             let mut server = MirrorServer::try_new(config).unwrap();
             assert!(!server.send_packed(1, &[0, 0], u8::MAX, 0.0));
+        }
+    }
+
+    #[test]
+    fn cached_channel_limits_match_configuration_across_live_updates() {
+        for mtu in [MIN_SERVER_MTU, 250, 1024] {
+            let config = ServerConfig {
+                mtu,
+                ..ServerConfig::default()
+            };
+            let mut server = MirrorServer::new(config.clone());
+            server.set_live_config(120, 100);
+            for channel in 0..CHANNELS.len() {
+                assert_eq!(
+                    server.channel_limits[channel],
+                    (
+                        config.max_packet_size(channel as u8),
+                        config.max_message_size(channel as u8),
+                    )
+                );
+            }
         }
     }
 
