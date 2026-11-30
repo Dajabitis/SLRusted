@@ -10,7 +10,7 @@ use sl_net::world::World;
 use sl_physics::PhysicsWorld;
 use sl_proto::{ObjectTemplate, Schema};
 
-use crate::geometry::Vec3;
+use crate::geometry::{Vec3, sqr_distance};
 
 /// `BreakableWindow.Health`'s initialiser: the field is not serialized, so every window has it.
 const HEALTH: f32 = 30.0;
@@ -157,6 +157,47 @@ impl BreakableWindows {
         }
         true
     }
+
+    /// Damage every unbroken window whose centre is within `radius` of `position`. Used by
+    /// SCP-173's blink (`Scp173TeleportAbility.ServerProcessCmd`), which calls
+    /// `BreakableWindow.Damage(component.health, ...)` in an `OverlapSphereNonAlloc`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn damage_near(
+        &mut self,
+        position: Vec3,
+        radius: f32,
+        attacker_is_scp: bool,
+        attacker: Option<ConnectionId>,
+        schema: &Schema,
+        world: &mut World,
+        mut physics: Option<&mut PhysicsWorld>,
+    ) -> usize {
+        if !radius.is_finite() || radius < 0.0 {
+            return 0;
+        }
+        let radius_sqr = radius * radius;
+        let near: Vec<(u32, f32)> = self
+            .windows
+            .values()
+            .filter(|w| !w.broken && sqr_distance(w.position, position) <= radius_sqr)
+            .map(|w| (w.net_id, w.health))
+            .collect();
+        let mut damaged = 0;
+        for (net_id, health) in near {
+            if self.apply_damage_by(
+                net_id,
+                health,
+                attacker_is_scp,
+                attacker,
+                schema,
+                world,
+                physics.as_deref_mut(),
+            ) {
+                damaged += 1;
+            }
+        }
+        damaged
+    }
 }
 
 #[cfg(test)]
@@ -266,5 +307,38 @@ mod tests {
         windows.windows.get_mut(&net_id).unwrap().prevent_scps = true;
         assert!(!windows.apply_damage(net_id, 30.0, true, &schema, &mut world, None));
         assert!(!windows.is_broken(net_id));
+    }
+
+    #[test]
+    fn damage_near_only_hits_windows_inside_the_radius() {
+        let Some((schema, template)) = template() else {
+            return;
+        };
+        let mut server = sl_net::MirrorServer::new(sl_net::ServerConfig::default());
+        let mut world = sl_net::world::World::new();
+        let near = world.spawn(
+            &mut server,
+            crate::objects::instantiate(&template),
+            None,
+            0.0,
+        );
+        let far = world.spawn(
+            &mut server,
+            crate::objects::instantiate(&template),
+            None,
+            0.0,
+        );
+        let mut windows = BreakableWindows::default();
+        assert!(windows.add_from_template(near, &template, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]));
+        assert!(windows.add_from_template(far, &template, [5.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]));
+        assert_eq!(
+            windows.damage_near([0.0, 0.0, 0.0], 0.8, false, None, &schema, &mut world, None),
+            1
+        );
+        assert!(windows.is_broken(near), "SCP-173 lands on the glass");
+        assert!(
+            !windows.is_broken(far),
+            "the window outside the radius survives"
+        );
     }
 }

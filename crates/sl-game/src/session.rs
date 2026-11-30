@@ -4028,6 +4028,7 @@ impl Session {
             }
         }
         self.scp3114.remove(&conn);
+        self.scp3114_history.forget(conn);
         self.scp1507.remove(&conn);
         self.pending_actions.retain(|(c, _)| *c != conn);
         self.pending_scp049_actions.retain(|(c, _)| *c != conn);
@@ -6225,6 +6226,24 @@ impl Session {
                     Vec::new()
                 }
             }
+            Action::BreakWindowsNear { position, radius } => {
+                let attacker_is_scp = self
+                    .roles
+                    .get(&owner)
+                    .is_some_and(|state| is_scp(state.role));
+                let broken = self.windows.damage_near(
+                    position,
+                    radius,
+                    attacker_is_scp,
+                    Some(owner),
+                    &self.schema,
+                    world,
+                    self.physics.as_mut(),
+                );
+                vec![format!(
+                    "SCP-173 (connection {owner}) broke {broken} window(s) while blinking"
+                )]
+            }
             Action::Tantrum(position) => {
                 self.spawn_tantrum(position, None, tantrum::SOURCE_OFFSET, world, server, now);
                 vec![format!("SCP-173 (connection {owner}) left a tantrum")]
@@ -7004,6 +7023,7 @@ impl Session {
                 if role == role::SCP_939 && handler.attacker.is_some() {
                     self.on_scp939_damaged(
                         victim,
+                        attacker,
                         health_dealt + hume_dealt,
                         health_dealt,
                         hume_dealt,
@@ -7691,6 +7711,35 @@ mod view_yaw_tests {
             &mut rand::thread_rng(),
         );
         Session::new(Default::default(), schema, roles, waypoints, None, 20)
+    }
+
+    #[test]
+    fn scp3114_history_mapping_is_forgotten_on_disconnect() {
+        let mut session = test_session();
+        let conn = 1;
+        session.scp3114_history.spawn(conn, "Leaver".into(), 1.0);
+        session.scp3114_history.record_status(
+            conn,
+            Some("Victim".into()),
+            Some(role::CLASS_D),
+            2.0,
+        );
+        let before = session
+            .scp3114_history
+            .print(Some(0), 3.0, |_| String::new());
+        assert!(before.contains("Victim"));
+
+        session.on_disconnected(conn, None);
+        session
+            .scp3114_history
+            .record_status(conn, Some("Late".into()), Some(role::CLASS_D), 4.0);
+        let after = session
+            .scp3114_history
+            .print(Some(0), 5.0, |_| String::new());
+        assert!(
+            !after.contains("Late"),
+            "the disconnected SCP-3114 no longer owns a live history entry"
+        );
     }
 
     #[test]
