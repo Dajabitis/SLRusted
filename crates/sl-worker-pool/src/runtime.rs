@@ -93,7 +93,7 @@ pub enum TaskFailure {
 }
 
 impl TaskFailure {
-    fn from_panic(payload: &(dyn Any + Send + 'static)) -> Self {
+    fn from_panic(payload: Box<dyn Any + Send>) -> Self {
         Self::Panic(panic_message(payload))
     }
 
@@ -118,7 +118,7 @@ struct JobOutcome {
 }
 
 impl JobOutcome {
-    fn from_panic(payload: &(dyn Any + Send + 'static)) -> Self {
+    fn from_panic(payload: Box<dyn Any + Send>) -> Self {
         Self {
             panic: Some(panic_message(payload)),
             failed: true,
@@ -126,21 +126,29 @@ impl JobOutcome {
     }
 }
 
-fn panic_message(payload: &(dyn Any + Send + 'static)) -> String {
-    if let Some(text) = payload.downcast_ref::<&str>() {
+fn panic_message(payload: Box<dyn Any + Send>) -> String {
+    let message = if let Some(text) = payload.downcast_ref::<&str>() {
         (*text).to_owned()
     } else if let Some(text) = payload.downcast_ref::<String>() {
         text.clone()
     } else {
         "unknown panic payload".to_owned()
+    };
+    // A custom panic payload can itself panic when dropped. Keep that unwind inside the
+    // runtime, including when a worker must finish a barrier that protects borrowed data.
+    if let Err(second_payload) = panic::catch_unwind(AssertUnwindSafe(|| drop(payload)))
+        && !second_payload.is::<&str>()
+        && !second_payload.is::<String>()
+    {
+        std::mem::forget(second_payload);
     }
+    message
 }
 
 type JobCall = Box<dyn FnOnce() -> JobOutcome + Send + 'static>;
 
 struct SignalState {
     outcome: Option<JobOutcome>,
-    scope_finish: Option<ScopeFinish>,
 }
 
 struct Signal {
@@ -150,13 +158,10 @@ struct Signal {
 }
 
 impl Signal {
-    fn new(scope_finish: Option<ScopeFinish>) -> Arc<Self> {
+    fn new() -> Arc<Self> {
         Arc::new(Self {
             done: std::sync::atomic::AtomicBool::new(false),
-            state: Mutex::new(SignalState {
-                outcome: None,
-                scope_finish,
-            }),
+            state: Mutex::new(SignalState { outcome: None }),
             wake: Condvar::new(),
         })
     }
@@ -168,10 +173,8 @@ impl Signal {
     fn complete(&self, outcome: JobOutcome) {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         state.outcome = Some(outcome);
-        let scope_finish = state.scope_finish.take();
         self.done.store(true, Ordering::Release);
         drop(state);
-        drop(scope_finish);
         self.wake.notify_all();
     }
 
@@ -205,6 +208,15 @@ impl Signal {
         }
         drop(guard);
     }
+}
+
+/// Completion published when a submitted job finishes.
+///
+/// A join handle needs a per-job signal. A scoped batch only needs one shared barrier, so it
+/// avoids the per-job mutex/condvar and uses the scope's own wait state instead.
+enum SubmissionCompletion {
+    Handle(Arc<Signal>),
+    Barrier(ScopeFinish),
 }
 
 /// Excludes permits held by the current thread's job stack from group admission.
@@ -441,7 +453,7 @@ struct Job {
     depth: usize,
     enqueued: Instant,
     call: JobCall,
-    signal: Arc<Signal>,
+    completion: SubmissionCompletion,
 }
 
 #[derive(Default)]
@@ -568,10 +580,10 @@ impl Shared {
     }
 
     fn assist_one(&self, worker: usize) -> bool {
-        let Some((job, stolen)) = self.next_job(worker, false) else {
+        let Some((job, permit, stolen)) = self.next_job(worker, false) else {
             return false;
         };
-        self.execute_job(worker, job, stolen);
+        self.execute_job(worker, job, stolen, permit);
         true
     }
 
@@ -678,38 +690,13 @@ impl Shared {
         }
     }
 
-    fn take_permit(
+    fn begin_execution_locked(
+        &self,
         state: &mut State,
-        key: QueueKey,
-        worker: usize,
-        respect_worker_budget: bool,
-    ) -> bool {
-        if !state.shutdown
-            && respect_worker_budget
-            && worker != usize::MAX
-            && worker >= state.active_worker_budget
-        {
-            return false;
-        }
-        if !Self::can_run_group(state, key.group) {
-            return false;
-        }
-        if !state.shutdown {
-            let shares = Self::budget(key.group, state).shares;
-            let credit = state.credits.entry(key).or_insert(shares);
-            if *credit == 0 {
-                return false;
-            }
-            *credit -= 1;
-        }
-        state.running += 1;
-        *state.running_by_group.entry(key.group).or_insert(0) += 1;
-        true
-    }
-
-    fn begin_execution(&self, group: GroupId, worker: Option<usize>) -> ExecutionGuard<'_> {
+        group: GroupId,
+        worker: Option<usize>,
+    ) -> ExecutionGuard<'_> {
         if let Some(worker) = worker {
-            let mut state = self.lock();
             if state.worker_busy[worker] == 0 {
                 state.busy_workers += 1;
             }
@@ -720,6 +707,44 @@ impl Shared {
             group,
             worker,
         }
+    }
+
+    /// Takes the group permit and records the busy worker under the same state lock.
+    ///
+    /// `worker == usize::MAX` is an inline job without a pool worker. The returned guard releases
+    /// both the group permit and the busy count, so a completed job cannot leave either behind.
+    fn take_permit(
+        &self,
+        state: &mut State,
+        key: QueueKey,
+        worker: usize,
+        respect_worker_budget: bool,
+    ) -> Option<ExecutionGuard<'_>> {
+        if !state.shutdown
+            && respect_worker_budget
+            && worker != usize::MAX
+            && worker >= state.active_worker_budget
+        {
+            return None;
+        }
+        if !Self::can_run_group(state, key.group) {
+            return None;
+        }
+        if !state.shutdown {
+            let shares = Self::budget(key.group, state).shares;
+            let credit = state.credits.entry(key).or_insert(shares);
+            if *credit == 0 {
+                return None;
+            }
+            *credit -= 1;
+        }
+        state.running += 1;
+        *state.running_by_group.entry(key.group).or_insert(0) += 1;
+        Some(self.begin_execution_locked(
+            state,
+            key.group,
+            (worker != usize::MAX).then_some(worker),
+        ))
     }
 
     fn release_execution(&self, group: GroupId, worker: Option<usize>) {
@@ -763,7 +788,7 @@ impl Shared {
     /// Takes one job, then either executes it or parks. `park == false` is used by work-assisted
     /// joins: a worker already executing a job may assist even when the active budget dropped
     /// below its index, because that budget is applied at admission, not by interrupting work.
-    fn next_job(&self, worker: usize, park: bool) -> Option<(Job, bool)> {
+    fn next_job(&self, worker: usize, park: bool) -> Option<(Job, ExecutionGuard<'_>, bool)> {
         loop {
             let mut state = self.lock();
             if state.shutdown && state.queued == 0 && state.running == 0 {
@@ -790,11 +815,11 @@ impl Shared {
                     .unwrap_or_else(|error| error.into_inner());
                 if let Some(job) = deque.pop() {
                     let key = QueueKey::from(&job.spec);
-                    if Self::take_permit(&mut state, key, worker, park) {
+                    if let Some(permit) = self.take_permit(&mut state, key, worker, park) {
                         Self::account_dequeue(&mut state, &job);
                         drop(state);
                         self.wake.notify_all();
-                        return Some((job, false));
+                        return Some((job, permit, false));
                     }
                     state.queues.entry(key).or_default().push_front(job);
                     requeued = true;
@@ -807,11 +832,11 @@ impl Shared {
                     .get_mut(&key)
                     .and_then(|queue| queue.pop_front())
             {
-                if Self::take_permit(&mut state, key, worker, park) {
+                if let Some(permit) = self.take_permit(&mut state, key, worker, park) {
                     Self::account_dequeue(&mut state, &job);
                     drop(state);
                     self.wake.notify_all();
-                    return Some((job, false));
+                    return Some((job, permit, false));
                 }
                 state.queues.entry(key).or_default().push_front(job);
                 requeued = true;
@@ -824,11 +849,11 @@ impl Shared {
                     match self.stealers[victim].steal() {
                         Steal::Success(job) => {
                             let key = QueueKey::from(&job.spec);
-                            if Self::take_permit(&mut state, key, worker, park) {
+                            if let Some(permit) = self.take_permit(&mut state, key, worker, park) {
                                 Self::account_dequeue(&mut state, &job);
                                 drop(state);
                                 self.wake.notify_all();
-                                return Some((job, true));
+                                return Some((job, permit, true));
                             }
                             state.queues.entry(key).or_default().push_front(job);
                             requeued = true;
@@ -983,11 +1008,13 @@ impl Shared {
         let group = job.spec.group;
         let task_id = job.task_id;
         let permit = if self.config.mode.is_sequential() {
-            let state = self.lock();
+            let mut state = self.lock();
             if state.shutdown {
                 return Err(SubmitError::Shutdown);
             }
-            None
+            state.running += 1;
+            *state.running_by_group.entry(group).or_insert(0) += 1;
+            self.begin_execution_locked(&mut state, group, None)
         } else {
             let mut state = self.lock();
             if state.shutdown {
@@ -995,18 +1022,17 @@ impl Shared {
             }
             let key = QueueKey::from(&job.spec);
             Self::refill_if_needed(&mut state);
-            if !Self::take_permit(&mut state, key, usize::MAX, false) {
+            let Some(permit) = self.take_permit(&mut state, key, usize::MAX, false) else {
                 return Err(SubmitError::BudgetExhausted);
-            }
-            drop(state);
-            Some(self.begin_execution(group, None))
+            };
+            permit
         };
         self.metrics.add(Metric::InlineExecutions, 1);
         self.run_call(
             group,
             task_id,
             job.call,
-            job.signal,
+            job.completion,
             0,
             false,
             job.depth,
@@ -1016,21 +1042,20 @@ impl Shared {
         Ok(())
     }
 
-    fn execute_job(&self, worker: usize, job: Job, stolen: bool) {
+    fn execute_job(&self, worker: usize, job: Job, stolen: bool, permit: ExecutionGuard<'_>) {
         let group = job.spec.group;
         let task_id = job.task_id;
         let wait = elapsed_ns(job.enqueued);
-        let permit = self.begin_execution(group, Some(worker));
         self.run_call(
             group,
             task_id,
             job.call,
-            job.signal,
+            job.completion,
             wait,
             stolen,
             job.depth,
             Some(worker),
-            Some(permit),
+            permit,
         );
     }
 
@@ -1040,17 +1065,17 @@ impl Shared {
         group: GroupId,
         task_id: TaskId,
         call: JobCall,
-        signal: Arc<Signal>,
+        completion: SubmissionCompletion,
         wait_ns: u64,
         stolen: bool,
         depth: usize,
         worker: Option<usize>,
-        permit: Option<ExecutionGuard<'_>>,
+        permit: ExecutionGuard<'_>,
     ) {
         let previous = self.enter_job(group, task_id, depth, worker);
         let started = Instant::now();
-        let outcome = panic::catch_unwind(AssertUnwindSafe(call))
-            .unwrap_or_else(|payload| JobOutcome::from_panic(payload.as_ref()));
+        let outcome =
+            panic::catch_unwind(AssertUnwindSafe(call)).unwrap_or_else(JobOutcome::from_panic);
         self.leave_job(previous);
 
         self.metrics.add(Metric::Executed, 1);
@@ -1062,16 +1087,19 @@ impl Shared {
         }
         self.metrics.add(Metric::QueueWaitNs, wait_ns);
         self.metrics.add(Metric::ExecutionNs, elapsed_ns(started));
-        // Release the permit before publishing the result: a joiner must never observe a
-        // completed signal while `tasks_in_flight` still counts this job.
+        // Release the permit before publishing completion: a joiner or a scoped barrier must
+        // never observe a finished job while `tasks_in_flight` still counts it.
         drop(permit);
-        signal.complete(outcome);
+        match completion {
+            SubmissionCompletion::Handle(signal) => signal.complete(outcome),
+            SubmissionCompletion::Barrier(finish) => drop(finish),
+        }
     }
 
     fn submit_call(
         &self,
         spec: TaskSpec,
-        signal: Arc<Signal>,
+        completion: SubmissionCompletion,
         call: JobCall,
         policy: SubmitPolicy,
     ) -> Result<TaskId, SubmitError> {
@@ -1089,29 +1117,21 @@ impl Shared {
         let id = TaskId(self.next_task_id.fetch_add(1, Ordering::Relaxed));
 
         if self.config.mode.is_sequential() {
-            {
+            let permit = {
                 let mut state = self.lock();
                 if state.shutdown {
                     return Err(SubmitError::Shutdown);
                 }
                 state.running += 1;
                 *state.running_by_group.entry(spec.group).or_insert(0) += 1;
-            }
-            let permit = self.begin_execution(spec.group, None);
+                self.begin_execution_locked(&mut state, spec.group, None)
+            };
             self.metrics.add(Metric::Submitted, 1);
             if depth > 1 {
                 self.metrics.add(Metric::NestedTasks, 1);
             }
             self.run_call(
-                spec.group,
-                id,
-                call,
-                signal,
-                0,
-                false,
-                depth,
-                None,
-                Some(permit),
+                spec.group, id, call, completion, 0, false, depth, None, permit,
             );
             return Ok(id);
         }
@@ -1121,8 +1141,8 @@ impl Shared {
             spec,
             depth,
             enqueued: Instant::now(),
-            signal,
             call,
+            completion,
         };
         self.enqueue(job, policy)?;
         self.metrics.add(Metric::Submitted, 1);
@@ -1270,8 +1290,8 @@ struct WorkerLoop {
 impl WorkerLoop {
     fn run(self) {
         set_current_worker(&self.shared, self.index);
-        while let Some((job, stolen)) = self.shared.next_job(self.index, true) {
-            self.shared.execute_job(self.index, job, stolen);
+        while let Some((job, permit, stolen)) = self.shared.next_job(self.index, true) {
+            self.shared.execute_job(self.index, job, stolen, permit);
         }
         clear_current_worker();
         {
@@ -1333,27 +1353,33 @@ impl RuntimeHandle {
         F: FnOnce() -> T + Send + 'static,
         T: Send + 'static,
     {
-        let signal = Signal::new(None);
+        let signal = Signal::new();
         let completion = Arc::new(TypedCompletion {
             signal: signal.clone(),
             result: Mutex::new(None),
         });
         let writer = completion.clone();
         let call: JobCall = Box::new(move || {
-            let result = panic::catch_unwind(AssertUnwindSafe(job));
+            let result =
+                panic::catch_unwind(AssertUnwindSafe(job)).map_err(TaskFailure::from_panic);
             let failed = result.is_err();
             let mut stored = writer
                 .result
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            *stored = Some(result.map_err(|payload| TaskFailure::from_panic(payload.as_ref())));
+            *stored = Some(result);
             drop(stored);
             JobOutcome {
                 failed,
                 ..JobOutcome::default()
             }
         });
-        let task_id = self.shared.submit_call(spec, signal, call, policy)?;
+        let task_id = self.shared.submit_call(
+            spec,
+            SubmissionCompletion::Handle(signal.clone()),
+            call,
+            policy,
+        )?;
         Ok(JoinHandle {
             completion,
             runtime: self.clone(),
@@ -1380,16 +1406,20 @@ impl RuntimeHandle {
         };
         let user = panic::catch_unwind(AssertUnwindSafe(|| f(&scope)));
         self.scope_wait(&state);
+        let result = user.unwrap_or_else(|payload| panic::resume_unwind(payload));
         if let Some(message) = state.take_panic() {
             return Err(ScopeError::TaskPanic(message));
         }
-        match user {
-            Ok(result) => Ok(result),
-            Err(payload) => panic::resume_unwind(payload),
-        }
+        Ok(result)
     }
 
     fn scope_wait(&self, state: &ScopeState) {
+        // RunInline may execute a job on an external caller. Its permit still has to be
+        // suspended while a nested scope waits for an accepted child in the same group.
+        let _wait = self
+            .shared
+            .current_task_id()
+            .map(|_| WaitGuard::new(&self.shared, None).expect("scope wait has no target"));
         if !self.is_current_worker() {
             let mut guard = state.lock();
             while *guard > 0 {
@@ -1400,7 +1430,6 @@ impl RuntimeHandle {
             }
             return;
         }
-        let _wait = WaitGuard::new(&self.shared, None).expect("scope wait has no target");
         let mut guard = state.lock();
         while *guard > 0 {
             drop(guard);
@@ -1643,7 +1672,7 @@ impl fmt::Debug for Runtime {
 impl Drop for Runtime {
     fn drop(&mut self) {
         let _ = self.handle.shutdown();
-        if self.handle.is_current_worker() {
+        if self.handle.shared.current_task_id().is_some() {
             // Siblings can depend on the permit held by this job. They drain after it returns.
             self.workers.clear();
         } else {
@@ -1729,13 +1758,13 @@ impl<'scope> Scope<'scope> {
     {
         let state = self.state.clone();
         state.submitted();
-        let finish = ScopeFinish(state.clone());
+        let completion = SubmissionCompletion::Barrier(ScopeFinish(state.clone()));
         let inner = state.clone();
         let erased: Box<dyn FnOnce() -> JobOutcome + Send + 'scope> = Box::new(move || {
             let result = panic::catch_unwind(AssertUnwindSafe(job));
             let failed = result.is_err();
             if let Err(payload) = result {
-                inner.record_panic(panic_message(payload.as_ref()));
+                inner.record_panic(panic_message(payload));
             }
             JobOutcome {
                 failed,
@@ -1744,10 +1773,10 @@ impl<'scope> Scope<'scope> {
         });
         // SAFETY: this transmute only erases `'scope` into `'static`, so it is valid when the
         // closure cannot execute after `scope` returns. The invariant holds on every path:
-        // 1. Accepted jobs complete their signal after the closure is consumed and the permit
-        //    is released. The signal releases `ScopeFinish` only at this completion point.
-        // 2. If submission fails, `submit_call` destroys the rejected closure. This function
-        //    holds its own signal reference until then, so it releases `ScopeFinish` afterward.
+        // 1. Accepted jobs consume the closure and drop the shared barrier only after `run_call`
+        //    has released the permit, so `scope_wait` cannot return while the job is in flight.
+        // 2. If submission fails, `submit_call` destroys the rejected closure and this function's
+        //    completion drops the barrier before returning the error to the caller.
         // 3. If `RunInline` executes the job, it still runs through `run_call` before `scope`
         //    can return.
         // 4. `RuntimeHandle::scope` waits for the counter to reach zero and `Scope` is
@@ -1756,11 +1785,10 @@ impl<'scope> Scope<'scope> {
         // 5. `ScopeState` is held by `Arc`, so all workers keep a live state even if the caller
         //    panics before the wait; the caller's panic is resumed only after draining.
         let call: JobCall = unsafe { std::mem::transmute(erased) };
-        let signal = Signal::new(Some(finish));
         let policy = self.runtime.shared.config.submit_policy;
         self.runtime
             .shared
-            .submit_call(spec, signal.clone(), call, policy)
+            .submit_call(spec, completion, call, policy)
             .map(|_| ())
     }
 }
@@ -1794,6 +1822,92 @@ mod hardening_tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn permit_grant_records_running_and_busy_counts_under_one_lock() {
+        let shared = Arc::new(Shared::new(RuntimeConfig::default().with_workers(2), 2));
+        let key = QueueKey {
+            group: GroupId::PHYSICS,
+            lane: Lane::Mandatory,
+        };
+
+        let worker_permit = {
+            let mut state = shared.lock();
+            shared
+                .take_permit(&mut state, key, 0, true)
+                .expect("worker permit is granted")
+        };
+        {
+            let state = shared.lock();
+            assert_eq!(state.running, 1);
+            assert_eq!(state.busy_workers, 1);
+            assert_eq!(state.worker_busy[0], 1);
+            assert_eq!(state.running_by_group[&key.group], 1);
+        }
+        drop(worker_permit);
+
+        let inline_permit = {
+            let mut state = shared.lock();
+            shared
+                .take_permit(&mut state, key, usize::MAX, false)
+                .expect("inline permit is granted")
+        };
+        {
+            let state = shared.lock();
+            assert_eq!(state.running, 1);
+            assert_eq!(state.busy_workers, 0);
+            assert_eq!(state.running_by_group[&key.group], 1);
+        }
+        drop(inline_permit);
+        let state = shared.lock();
+        assert_eq!(state.running, 0);
+        assert_eq!(state.running_by_group[&key.group], 0);
+    }
+
+    #[test]
+    fn scoped_barrier_counts_submissions_without_per_job_signals() {
+        let state = Arc::new(ScopeState::default());
+        state.submitted();
+        state.submitted();
+        assert_eq!(*state.lock(), 2);
+
+        let completion = SubmissionCompletion::Barrier(ScopeFinish(state.clone()));
+        drop(completion);
+        assert_eq!(*state.lock(), 1);
+
+        let completion = SubmissionCompletion::Barrier(ScopeFinish(state.clone()));
+        drop(completion);
+        assert_eq!(*state.lock(), 0);
+    }
+
+    #[test]
+    fn a_panicking_payload_destructor_reports_failure_and_keeps_the_worker_alive() {
+        struct PanicOnDrop;
+
+        impl Drop for PanicOnDrop {
+            fn drop(&mut self) {
+                panic!("payload destructor");
+            }
+        }
+
+        let runtime = Runtime::new(RuntimeConfig::default().with_workers(1)).unwrap();
+        let mut borrowed = 0;
+        let result = runtime.scope(|scope| {
+            scope
+                .spawn(|| {
+                    borrowed += 1;
+                    panic::panic_any(PanicOnDrop);
+                })
+                .unwrap();
+        });
+        assert_eq!(
+            result,
+            Err(ScopeError::TaskPanic("unknown panic payload".to_owned()))
+        );
+        assert_eq!(borrowed, 1);
+        assert_eq!(runtime.stats().tasks_in_flight, 0);
+        assert_eq!(runtime.submit(|| 42).unwrap().wait(), Ok(42));
     }
 
     #[test]

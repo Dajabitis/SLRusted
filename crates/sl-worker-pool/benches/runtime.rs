@@ -6,11 +6,14 @@
 
 use std::env;
 use std::hint::black_box;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use sl_worker_pool::{GroupId, Runtime, RuntimeConfig, RuntimeHandle, TaskSpec};
 
 const JOBS: usize = 2_048;
+/// Scoped batches borrow owner memory; keep the harness well below the queue capacity.
+const BATCH: usize = 256;
 
 fn report(name: &str, workers: usize, jobs: usize, completed: usize, started: Instant) {
     assert_eq!(completed, jobs, "benchmark dropped jobs");
@@ -104,6 +107,58 @@ fn nested_joins(workers: usize) {
     runtime.shutdown().expect("runtime drains");
 }
 
+/// Measures a scope that borrows owner memory and submits a batch without per-job handles.
+fn scoped_batch(workers: usize) {
+    let runtime = Runtime::new(config(workers)).expect("parallel runtime starts");
+    let values: Vec<u64> = (0..BATCH as u64).collect();
+    let completed = AtomicUsize::new(0);
+    let started = Instant::now();
+    runtime
+        .handle()
+        .scope(|scope| {
+            for value in &values {
+                let completed = &completed;
+                scope
+                    .spawn(move || {
+                        black_box(value.wrapping_mul(31));
+                        completed.fetch_add(1, Ordering::Relaxed);
+                    })
+                    .expect("scoped job is accepted");
+            }
+        })
+        .expect("scoped batch drains");
+    let accepted = completed.load(Ordering::Relaxed);
+    report("scoped_batch", workers, BATCH, accepted, started);
+    assert_eq!(completed.load(Ordering::Relaxed), BATCH);
+    runtime.shutdown().expect("runtime drains");
+}
+
+/// The sequential fallback uses the same scope API but executes every job inline.
+fn sequential_fallback() {
+    let runtime = Runtime::sequential().expect("sequential runtime starts");
+    let values: Vec<u64> = (0..BATCH as u64).collect();
+    let completed = AtomicUsize::new(0);
+    let started = Instant::now();
+    runtime
+        .handle()
+        .scope(|scope| {
+            for value in &values {
+                let completed = &completed;
+                scope
+                    .spawn(move || {
+                        black_box(value.wrapping_mul(31));
+                        completed.fetch_add(1, Ordering::Relaxed);
+                    })
+                    .expect("scoped job is accepted");
+            }
+        })
+        .expect("scoped batch drains");
+    let accepted = completed.load(Ordering::Relaxed);
+    report("sequential_scope", 0, BATCH, accepted, started);
+    assert_eq!(completed.load(Ordering::Relaxed), BATCH);
+    runtime.shutdown().expect("runtime drains");
+}
+
 fn main() {
     if env::args().skip(1).any(|arg| arg == "--test") {
         return;
@@ -115,4 +170,8 @@ fn main() {
     for workers in [1, 2, 4] {
         nested_joins(workers);
     }
+    for workers in [1, 2, 4, 8] {
+        scoped_batch(workers);
+    }
+    sequential_fallback();
 }

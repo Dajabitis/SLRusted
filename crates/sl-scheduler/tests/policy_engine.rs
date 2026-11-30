@@ -98,6 +98,45 @@ fn diagnostics_contain(decision: &sl_scheduler::Decision, reason: DeferReason) -
 }
 
 #[test]
+fn retained_completion_buffers_do_not_leak_ids_across_windows() {
+    let workers = WorkerSnapshot::new(2, 0);
+    let mut engine = scheduler(PolicyConfig::default(), CpuCapacity::new(2, 2_000_000));
+    let request = task(1, Priority::High, KIND_A, false, t(1_000));
+
+    let first = engine.schedule(input(
+        t(1_000),
+        std::slice::from_ref(&request),
+        &[],
+        workers,
+    ));
+    assert!(first.admitted(request.id));
+    let first_completion = completion(1, KIND_A, Duration::from_millis(2));
+    let _ = engine.schedule(input(
+        t(2_000),
+        &[],
+        std::slice::from_ref(&first_completion),
+        workers,
+    ));
+    assert_eq!(engine.cost_model().known_ns(KIND_A), Some(2_000_000));
+
+    let second = engine.schedule(input(
+        t(3_000),
+        std::slice::from_ref(&request),
+        &[],
+        workers,
+    ));
+    assert!(second.admitted(request.id));
+    let second_completion = completion(1, KIND_A, Duration::from_millis(10));
+    let _ = engine.schedule(input(
+        t(4_000),
+        &[],
+        std::slice::from_ref(&second_completion),
+        workers,
+    ));
+    assert_ne!(engine.cost_model().known_ns(KIND_A), Some(2_000_000));
+}
+
+#[test]
 fn identical_histories_produce_identical_decisions() {
     let config = PolicyConfig::default();
     let capacity = CpuCapacity::new(4, 4_000_000);

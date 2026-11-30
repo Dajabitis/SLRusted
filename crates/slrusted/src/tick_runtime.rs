@@ -218,30 +218,32 @@ impl TickRuntime {
             decision_interval: target_period,
             ..PolicyConfig::default()
         };
-        let reserved_micros = (rapier_reserved_cores as u32).saturating_mul(1_000_000);
-        let owner_micros = detected
+        // Keep one slot for the owner and subtract Rapier's persistent reservation from the
+        // same capacity before configuring the preparation scheduler.
+        let reserved_cores = rapier_reserved_cores.saturating_add(1);
+        let reserved_micros = (reserved_cores as u32).saturating_mul(1_000_000);
+        let worker_micros = detected
             .capacity
             .core_micros
             .saturating_sub(reserved_micros);
         let logical = detected
             .capacity
             .logical_cpus
-            .saturating_sub(rapier_reserved_cores);
-        if logical == 0 || (rapier_reserved_cores != 0 && owner_micros < 1_000_000) {
+            .saturating_sub(reserved_cores);
+        if logical == 0 || worker_micros < 2_000_000 {
             return Ok(None);
         }
-        let capacity = sl_scheduler::CpuCapacity::new(logical, owner_micros);
-        let core_slots = (capacity.core_micros as usize / 1_000_000).max(1);
+        let capacity = sl_scheduler::CpuCapacity::new(logical, worker_micros);
+        let core_slots = capacity.core_micros as usize / 1_000_000;
         let workers = if settings.workers == 0 {
-            core_slots.saturating_sub(1).clamp(1, 4)
+            core_slots.min(4)
         } else {
             settings.workers.min(capacity.logical_cpus)
         };
-        let workers = if rapier_reserved_cores == 0 {
-            workers
-        } else {
-            workers.min(core_slots)
-        };
+        let workers = workers.min(core_slots).min(logical);
+        if workers < 2 {
+            return Ok(None);
+        }
         policy.auto_bounds.max_workers = workers;
         policy.hybrid_bounds.max_workers = policy.hybrid_bounds.max_workers.min(workers);
         policy.fixed.worker_quota = workers;
@@ -525,8 +527,8 @@ impl TickRuntime {
         let elapsed = started.saturating_duration_since(self.origin);
         let wall = TimelineTime::from_duration(elapsed);
         let handle = self.pool.handle();
-        let stats = handle.stats();
-        if stats.workers_total < 2 || items.len() < 2 {
+        let workers = handle.total_workers();
+        if workers < 2 || items.len() < 2 {
             if !preparation.speculative {
                 work(items, 0);
             }
@@ -535,8 +537,8 @@ impl TickRuntime {
         let expected_quota = self
             .last_decision
             .as_ref()
-            .map_or(stats.workers_total, |decision| decision.worker_quota)
-            .clamp(2, stats.workers_total);
+            .map_or(workers, |decision| decision.worker_quota)
+            .clamp(2, workers);
         let size = items.len().div_ceil(expected_quota);
         let count = items.len().div_ceil(size);
         let first = self.next_task + 1;
@@ -595,7 +597,8 @@ impl TickRuntime {
                 queue,
                 completions: &self.completions,
                 committed: &[],
-                workers: WorkerSnapshot::new(stats.workers_total, stats.workers_active),
+                // The owner is the sole submitter and every preceding scope has drained.
+                workers: WorkerSnapshot::new(workers, 0),
                 tick_duration: self.previous_frame,
                 deadline_misses: u32::from(self.previous_frame > self.target_period),
                 lock_wait: Duration::ZERO,
@@ -604,7 +607,7 @@ impl TickRuntime {
         );
         self.completions.clear();
 
-        let allowed = decision.worker_quota.min(stats.workers_total);
+        let allowed = decision.worker_quota.min(workers);
         let dispatch = handle.set_active_workers(allowed).is_ok()
             && allowed > 1
             && decision.admissions.len() > 1
@@ -632,9 +635,7 @@ impl TickRuntime {
                         let spec = TaskSpec {
                             group: preparation.group,
                             estimated_bytes: bytes(chunk),
-                            reads: vec![sl_worker_pool::ResourceId(u64::from(
-                                preparation.resource.get(),
-                            ))],
+                            // The dependency graph checked source access before dispatch.
                             ..TaskSpec::default()
                         };
                         let _ = scope.spawn_with(spec, move || {
@@ -739,17 +740,13 @@ impl LineOfSightBatch for QueryWorker<'_> {
     fn parallel_physics_queries(&self, candidates: usize) -> bool {
         let runtime = self.0.borrow();
         let minimum = runtime.settings.physics_min_queries;
-        minimum != 0
-            && candidates >= minimum.max(2)
-            && runtime.pool.handle().stats().workers_total > 1
+        minimum != 0 && candidates >= minimum.max(2) && runtime.pool.total_workers() > 1
     }
 
     fn parallel_motor_sweeps(&self, candidates: usize) -> bool {
         let runtime = self.0.borrow();
         let minimum = runtime.settings.motor_min_players;
-        minimum != 0
-            && candidates >= minimum.max(2)
-            && runtime.pool.handle().stats().workers_total > 1
+        minimum != 0 && candidates >= minimum.max(2) && runtime.pool.total_workers() > 1
     }
 
     fn solve_motors(&mut self, jobs: &mut [MotorSolveJob<'_>]) {

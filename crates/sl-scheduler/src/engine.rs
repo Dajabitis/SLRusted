@@ -16,8 +16,8 @@ use crate::capacity::{CpuCapacity, DetectedCapacity, EffectiveCapacity, External
 use crate::cost::CostModel;
 use crate::policy::{ControlContext, Controller, Health, PolicyConfig, PolicyMode};
 use crate::types::{
-    Admission, DeferReason, Deferral, Diagnostic, Fraction, Priority, SchedulerInput, SubsystemId,
-    TaskId, TaskRequest, Timestamp, micros,
+    Admission, Completion, DeferReason, Deferral, Diagnostic, Fraction, Priority, SchedulerInput,
+    SubsystemId, TaskId, TaskRequest, Timestamp, micros,
 };
 
 /// Number of deadline misses that saturates the pressure input in one decision window.
@@ -98,6 +98,9 @@ pub struct AdaptiveScheduler {
     overload_subsystem: Option<SubsystemId>,
     inflight_ids: HashSet<TaskId>,
     inflight_order: VecDeque<(TaskId, Timestamp)>,
+    // Scratch buffers are retained between decisions so repeated windows reuse their capacity.
+    completion_scratch: Vec<Completion>,
+    completion_ids: HashSet<TaskId>,
 }
 
 impl AdaptiveScheduler {
@@ -129,6 +132,8 @@ impl AdaptiveScheduler {
             overload_subsystem: None,
             inflight_ids: HashSet::new(),
             inflight_order: VecDeque::new(),
+            completion_scratch: Vec::new(),
+            completion_ids: HashSet::new(),
         })
     }
 
@@ -269,8 +274,11 @@ impl AdaptiveScheduler {
 
         // Completions feed the cost model even when the controller is between decision windows.
         // Only ids admitted by this engine are trusted; duplicates inside one window are ignored.
-        let mut accepted = Vec::with_capacity(input.completions.len());
-        let mut seen_completions = HashSet::with_capacity(input.completions.len());
+        // The buffers are cleared, not reallocated, on every decision window.
+        let mut accepted = std::mem::take(&mut self.completion_scratch);
+        accepted.clear();
+        let mut seen_completions = std::mem::take(&mut self.completion_ids);
+        seen_completions.clear();
         for completion in input.completions {
             if !seen_completions.insert(completion.id) {
                 diagnostics.push(Diagnostic::UnknownCompletion { id: completion.id });
@@ -289,6 +297,8 @@ impl AdaptiveScheduler {
         let effective = self.effective_capacity();
         let (raw_pressure, source, source_diagnostic) =
             self.measure_pressure(&input, &accepted, effective);
+        self.completion_scratch = accepted;
+        self.completion_ids = seen_completions;
         if decision_due {
             self.overload_subsystem = source;
             if let Some(diagnostic) = source_diagnostic {
@@ -424,17 +434,7 @@ impl AdaptiveScheduler {
 
         // Priority inheritance: a high-priority task can never be admitted before a lower-
         // priority dependency in the same window. Committed dependencies are already satisfied.
-        let mut visiting = HashSet::new();
-        let mut memo = HashMap::new();
-        let inherited: Vec<(Priority, bool)> = (0..candidates.len())
-            .map(|index| self.inherited_rank(index, &candidates, &by_id, &mut visiting, &mut memo))
-            .collect();
-        for (candidate, &(rank, cycle)) in candidates.iter_mut().zip(inherited.iter()) {
-            // A dependent must never be more urgent than its dependency. Lower rank runs first,
-            // so inheritance takes the numerically larger (less urgent) rank.
-            candidate.rank = candidate.rank.max(rank);
-            candidate.cycle = candidate.cycle || cycle;
-        }
+        self.apply_inheritance(&mut candidates, &by_id);
         candidates.sort_by_key(candidate_key);
 
         let mut class_budget = [0u64; 4];
@@ -814,6 +814,39 @@ impl AdaptiveScheduler {
         })
     }
 
+    /// Most windows contain no in-queue dependencies. Skip the recursive walk and its scratch
+    /// tables in that case; the inherited rank is the candidate's own rank and no cycle exists.
+    fn apply_inheritance(
+        &self,
+        candidates: &mut [AdmissionCandidate<'_>],
+        by_id: &HashMap<TaskId, usize>,
+    ) {
+        if candidates
+            .iter()
+            .any(|candidate| !candidate.request.depends_on.is_empty())
+        {
+            self.apply_inheritance_walk(candidates, by_id);
+        }
+    }
+
+    fn apply_inheritance_walk(
+        &self,
+        candidates: &mut [AdmissionCandidate<'_>],
+        by_id: &HashMap<TaskId, usize>,
+    ) {
+        let mut visiting = HashSet::new();
+        let mut memo = HashMap::new();
+        let inherited: Vec<(Priority, bool)> = (0..candidates.len())
+            .map(|index| self.inherited_rank(index, candidates, by_id, &mut visiting, &mut memo))
+            .collect();
+        for (candidate, &(rank, cycle)) in candidates.iter_mut().zip(inherited.iter()) {
+            // A dependent must never be more urgent than its dependency. Lower rank runs first,
+            // so inheritance takes the numerically larger (less urgent) rank.
+            candidate.rank = candidate.rank.max(rank);
+            candidate.cycle = candidate.cycle || cycle;
+        }
+    }
+
     fn inherited_rank(
         &self,
         index: usize,
@@ -1044,4 +1077,70 @@ fn cap_diagnostics(diagnostics: Vec<Diagnostic>) -> (Vec<Diagnostic>, usize) {
     let mut kept = diagnostics;
     kept.truncate(MAX_DIAGNOSTICS);
     (kept, suppressed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::TaskKind;
+
+    #[test]
+    fn dependency_free_inheritance_matches_the_full_walk() {
+        let now = Timestamp::from_micros(1_000);
+        let engine =
+            AdaptiveScheduler::new(CpuCapacity::new(2, 2_000_000), PolicyConfig::default(), now)
+                .expect("default config validates");
+        let subsystem = SubsystemId::new(1);
+        let first = TaskRequest::new(
+            TaskId::new(1),
+            subsystem,
+            TaskKind::new(10),
+            Priority::Critical,
+            true,
+            None,
+            now,
+        );
+        let second = TaskRequest::new(
+            TaskId::new(2),
+            subsystem,
+            TaskKind::new(11),
+            Priority::Normal,
+            false,
+            None,
+            now,
+        );
+        let by_id = HashMap::from([(first.id, 0), (second.id, 1)]);
+        let candidates = vec![
+            AdmissionCandidate {
+                request: &first,
+                rank: Priority::Critical,
+                wait_ns: 0,
+                reference_ns: 1_000_000,
+                position: 0,
+                duplicate: false,
+                cycle: false,
+            },
+            AdmissionCandidate {
+                request: &second,
+                rank: Priority::Normal,
+                wait_ns: 0,
+                reference_ns: 1_000_000,
+                position: 1,
+                duplicate: false,
+                cycle: false,
+            },
+        ];
+
+        let mut fast = candidates.clone();
+        let mut full = candidates;
+        engine.apply_inheritance(&mut fast, &by_id);
+        engine.apply_inheritance_walk(&mut full, &by_id);
+
+        for (actual, expected) in fast.iter().zip(full.iter()) {
+            assert_eq!(actual.rank, expected.rank);
+            assert_eq!(actual.cycle, expected.cycle);
+            assert_eq!(actual.position, expected.position);
+        }
+        assert!(fast.iter().all(|candidate| !candidate.cycle));
+    }
 }
