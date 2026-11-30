@@ -61,6 +61,9 @@ impl Session {
         now: f64,
         fixed_delta: f32,
     ) -> Vec<Log> {
+        if self.teslas.gate_ids().next().is_none() {
+            return Vec::new();
+        }
         let mut active = Vec::with_capacity(self.order.len());
         for &conn in &self.order {
             let Some(state) = self.roles.get(&conn) else {

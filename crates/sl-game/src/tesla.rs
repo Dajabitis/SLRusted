@@ -290,12 +290,15 @@ impl TeslaGates {
                     Event::IdleStopped { gate: *id }
                 });
             }
-            let trigger = players.iter().find(|p| {
-                p.alive
-                    && can_shock(gate, p)
-                    && !gate.in_progress
-                    && distance(gate.position, p.position) < gate.config.trigger_radius
-            });
+            let trigger = (!gate.in_progress)
+                .then(|| {
+                    players.iter().find(|p| {
+                        p.alive
+                            && can_shock(gate, p)
+                            && distance(gate.position, p.position) < gate.config.trigger_radius
+                    })
+                })
+                .flatten();
             if let Some(player) = trigger {
                 gate.in_progress = true;
                 gate.windup_left = gate.config.windup_time;

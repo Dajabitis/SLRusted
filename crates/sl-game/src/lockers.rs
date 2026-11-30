@@ -3,7 +3,7 @@
 //! chambers with the chamber's permissions; the items inside stay locked until the chamber is
 //! first opened, and some are only spawned then.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use mirror_proto::{NetworkWriter, RemoteCall, function_hash};
@@ -99,6 +99,8 @@ pub struct Lockers {
     hid_doors: HashMap<u32, u32>,
     /// The animated flaps of the map's lockers (`locker_anim.json`), by prefab and chamber.
     panels: LockerPanelSet,
+    moving_flaps: BTreeSet<(u32, usize)>,
+    changed_flaps: BTreeMap<u32, f32>,
 }
 
 impl Lockers {
@@ -143,7 +145,17 @@ impl Lockers {
                 }
             })
             .collect();
-        let chambers = data
+        if let Some(previous) = self.lockers.get(&net_id) {
+            self.moving_flaps.retain(|&(id, _)| id != net_id);
+            for anim in previous
+                .chambers
+                .iter()
+                .filter_map(|chamber| chamber.anim.as_ref())
+            {
+                self.changed_flaps.remove(&anim.group);
+            }
+        }
+        let chambers: Vec<_> = data
             .chambers
             .iter()
             .enumerate()
@@ -159,6 +171,9 @@ impl Lockers {
                 anim: self.panels.chamber(instance, index),
             })
             .collect();
+        for anim in chambers.iter().filter_map(|chamber| chamber.anim.as_ref()) {
+            self.changed_flaps.insert(anim.group, anim.progress);
+        }
         self.lockers.insert(
             net_id,
             Locker {
@@ -358,6 +373,11 @@ impl Lockers {
         chamber.busy_until = now + chamber.animation_time;
         if let Some(anim) = &mut chamber.anim {
             anim.target = if chamber.open { 1.0 } else { 0.0 };
+            if anim.progress != anim.target {
+                self.moving_flaps.insert((net_id, index));
+            } else {
+                self.moving_flaps.remove(&(net_id, index));
+            }
         }
         let (mut unlock, mut spawn) = (Vec::new(), Vec::new());
         if chamber.open && !chamber.ever_opened {
@@ -427,42 +447,52 @@ impl Lockers {
         Some(pose.point(collider.point))
     }
 
-    /// Advances every chamber's flap animation. The Animator interpolates the clip; the server
-    /// reproduces the same endpoints and timings (`LockerChamber.SetDoor`).
+    /// Advances flaps from `LockerChamber.SetDoor` until the clip reaches its target.
     pub fn update(&mut self, dt: f32) {
-        for locker in self.lockers.values_mut() {
-            for chamber in &mut locker.chambers {
-                let Some(anim) = &mut chamber.anim else {
-                    continue;
-                };
-                let duration = if anim.target >= anim.progress {
-                    anim.open_time
-                } else {
-                    anim.close_time
-                }
-                .max(1e-3);
-                let step = dt / duration;
-                if anim.progress < anim.target {
-                    anim.progress = (anim.progress + step).min(anim.target);
-                } else if anim.progress > anim.target {
-                    anim.progress = (anim.progress - step).max(anim.target);
-                }
+        self.moving_flaps.retain(|&(net_id, index)| {
+            let Some(anim) = self
+                .lockers
+                .get_mut(&net_id)
+                .and_then(|locker| locker.chambers.get_mut(index))
+                .and_then(|chamber| chamber.anim.as_mut())
+            else {
+                return false;
+            };
+            let before = anim.progress;
+            if before < anim.target {
+                anim.progress = (before + dt / anim.open_time.max(1e-3)).min(anim.target);
+            } else if before > anim.target {
+                anim.progress = (before - dt / anim.close_time.max(1e-3)).max(anim.target);
             }
-        }
+            if anim.progress != before {
+                self.changed_flaps.insert(anim.group, anim.progress);
+            }
+            anim.progress != anim.target
+        });
     }
 
-    /// Every animated chamber's collision group and flap progress, for `sync_locker_physics`.
+    /// Ordered progress changes for the query world and rigid bodies.
+    pub(crate) fn take_physics_changes(&mut self) -> BTreeMap<u32, f32> {
+        std::mem::take(&mut self.changed_flaps)
+    }
+
+    pub(crate) fn refresh_physics(&mut self) {
+        self.changed_flaps = self.flap_states().collect();
+    }
+
+    /// Every animated chamber's collision group and flap progress.
     pub fn physics_states(&self) -> Vec<(u32, f32)> {
-        let mut out = Vec::new();
-        for locker in self.lockers.values() {
-            for chamber in &locker.chambers {
-                if let Some(anim) = &chamber.anim {
-                    out.push((anim.group, anim.progress));
-                }
-            }
-        }
+        let mut out: Vec<_> = self.flap_states().collect();
         out.sort_by_key(|(group, _)| *group);
         out
+    }
+
+    fn flap_states(&self) -> impl Iterator<Item = (u32, f32)> + '_ {
+        self.lockers
+            .values()
+            .flat_map(|locker| &locker.chambers)
+            .filter_map(|chamber| chamber.anim.as_ref())
+            .map(|anim| (anim.group, anim.progress))
     }
 
     /// The collision group of a chamber's flap, when its data has one.
@@ -792,6 +822,50 @@ pub(crate) fn matching_motions<'a>(
 mod tests {
     use super::*;
     use sl_mapgen::{DotNetRandom, MapGenerator};
+
+    #[test]
+    fn flap_publishes_changes_through_completion_and_world_rebuild() {
+        let mut lockers = Lockers::default();
+        lockers.lockers.insert(
+            1,
+            Locker {
+                component: 0,
+                opened_index: 0,
+                toggleable: true,
+                chambers: vec![Chamber {
+                    permissions: 0,
+                    has_door: true,
+                    animation_time: 2.0,
+                    open: true,
+                    ever_opened: true,
+                    busy_until: 0.0,
+                    content: Vec::new(),
+                    held_back: Vec::new(),
+                    anim: Some(ChamberAnim {
+                        open_time: 2.0,
+                        close_time: 1.0,
+                        group: 7,
+                        panels: Vec::new(),
+                        progress: 0.0,
+                        target: 1.0,
+                    }),
+                }],
+                colliders: Vec::new(),
+                denied_until: 0.0,
+            },
+        );
+        lockers.moving_flaps.insert((1, 0));
+        lockers.update(0.5);
+        assert_eq!(lockers.take_physics_changes(), BTreeMap::from([(7, 0.25)]));
+        lockers.update(0.5);
+        lockers.update(1.0);
+        assert_eq!(lockers.take_physics_changes(), BTreeMap::from([(7, 1.0)]));
+        assert!(lockers.moving_flaps.is_empty());
+        lockers.update(10.0);
+        assert!(lockers.take_physics_changes().is_empty());
+        lockers.refresh_physics();
+        assert_eq!(lockers.take_physics_changes(), BTreeMap::from([(7, 1.0)]));
+    }
 
     /// The extracted world data on this machine; the tests skip when it is absent.
     fn fixture() -> Option<(

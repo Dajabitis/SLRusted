@@ -1149,6 +1149,8 @@ impl Session {
         }
         self.admin_toys.attach_physics(&mut physics, world);
         self.chamber_states.clear();
+        self.locker_states.clear();
+        self.lockers.refresh_physics();
         if let Some(chopper) = self.chopper.as_mut() {
             chopper.attach(&physics);
         }
@@ -1365,14 +1367,14 @@ impl Session {
         }
     }
 
-    /// Applies every locker chamber's flap animation to the collision world: both the query
-    /// world's colliders and the rigid-body map (pickups collide with the flap where it is now).
+    /// Applies changed locker flaps to the query world and the rigid-body map (pickups
+    /// collide with the flap where it is now).
     /// Called on the same ticks as `sync_door_physics`.
     pub fn sync_locker_physics(&mut self) {
         let Some(physics) = &mut self.physics else {
             return;
         };
-        for (group, progress) in self.lockers.physics_states() {
+        for (group, progress) in self.lockers.take_physics_changes() {
             if self.locker_states.insert(group, progress) == Some(progress) {
                 continue;
             }
@@ -1393,6 +1395,7 @@ impl Session {
     pub fn set_locker_panels(&mut self, panels: crate::lockers::LockerPanelSet) {
         self.lockers.set_panels(panels);
         self.locker_states.clear();
+        self.lockers.refresh_physics();
     }
 
     /// Applies the doors' animation state to the collision world: panel progress, the closing
