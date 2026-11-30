@@ -18,9 +18,22 @@ See [recovered checkpoints](runtime-recovery.md) for the original night work and
 ## Acceptance
 
 Validation uses the initially empty `D:/SLRusted-night/target-codex`, two Cargo build
-jobs and temporary paths on D. A fixed-worker debug managed loopback passed with two bot
-connections, reconnect, plugin reload/unload/load, stale handle checks and graceful exit.
-Workspace and release acceptance are in progress.
+jobs and temporary paths on D. The validated source ends at `499b4bd`. Data-dependent
+tests use local extracted assets. Conditional skips where a capture is missing do not
+appear as ignored in the standard test summary.
+
+| Check | Result |
+| --- | --- |
+| Formatting and whitespace | Passed |
+| Workspace strict Clippy | Passed with default and all features |
+| Workspace default test | 1,828 passed, 0 failed, 2 ignored |
+| Workspace all-features test | 1,857 passed, 0 failed, 2 ignored |
+| Profiling-only and Rapier-only all-target checks | Passed |
+| Release | Default server and bot, Rapier example and combined profiling/Rapier server and example built |
+| Managed release loopback | .NET 8.0.25, two offline connections, reconnect, reload/unload/load, stale handles, foreign-thread rejection and graceful exit |
+| Deterministic behavior | Exact scheduler replay, ordered query results, equal packed bytes, and bit-equal solver fixtures passed. Full mixed-session equality is evaluated in the benchmark. |
+
+Timed acceptance waits for the separate gameplay build/test processes.
 
 ## Gameplay handoff
 
