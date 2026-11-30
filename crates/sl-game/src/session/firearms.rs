@@ -15,6 +15,24 @@ use crate::roles::is_enemy;
 
 impl Session {
     pub(crate) fn firearm_owner_context(&self, conn: ConnectionId, now: f64) -> OwnerContext {
+        self.firearm_owner_context_inner(conn, now, true)
+    }
+
+    /// Like [`Self::firearm_owner_context`] but skips the `AnyWorkstationsNearby` spatial query.
+    /// `near_workstation` is left `false`. Only sound where the context is not consumed by
+    /// `ReflexSightAttachment.ServerProcessCmd` (`reflex_command`), the sole reader of that field:
+    /// the per-tick scratch update feeding `Inventories::update_with_contexts`. Authoritative read
+    /// timing is unchanged; we simply drop a query whose result is never read.
+    pub(crate) fn firearm_owner_context_light(&self, conn: ConnectionId, now: f64) -> OwnerContext {
+        self.firearm_owner_context_inner(conn, now, false)
+    }
+
+    fn firearm_owner_context_inner(
+        &self,
+        conn: ConnectionId,
+        now: f64,
+        check_workstation: bool,
+    ) -> OwnerContext {
         let (role, grounded) = match (self.roles.get(&conn), self.fpc.get(&conn)) {
             (Some(r), Some(f)) => (r.role, f.grounded),
             (Some(r), None) => (r.role, true),
@@ -45,10 +63,13 @@ impl Session {
                 .cold
                 .get(&conn)
                 .map_or_else(Default::default, |cold| cold.weapon_modifiers),
-            near_workstation: self
-                .roles
-                .get(&conn)
-                .is_some_and(|r| self.workstations.any_online_near(r.position)),
+            // The `AnyWorkstationsNearby` scan runs only when a caller can read the field; the
+            // `check_workstation=false` (light) variant skips the spatial query entirely.
+            near_workstation: check_workstation
+                && self
+                    .roles
+                    .get(&conn)
+                    .is_some_and(|r| self.workstations.any_online_near(r.position)),
             item_usage_blocked: self.effects.active(conn, StatusEffect::Strangled, now),
         }
     }
@@ -61,7 +82,7 @@ impl Session {
         firearm_contexts.clear();
         for &conn in &self.order {
             if conn != HOST_CONNECTION {
-                firearm_contexts.insert(conn, self.firearm_owner_context(conn, now));
+                firearm_contexts.insert(conn, self.firearm_owner_context_light(conn, now));
             }
         }
         self.runtime.firearm_context_scratch = firearm_contexts;
@@ -394,5 +415,58 @@ impl Session {
                 world,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use crate::roles::role;
+    use crate::spawnpoints::RoleSpawnpoints;
+    use crate::waypoints::Waypoints;
+
+    use super::*;
+
+    fn test_session() -> Session {
+        let schema = Arc::new(
+            serde_json::from_value(serde_json::json!({
+                "messages": [], "behaviours": [], "writers": {}, "generated_writers": {}
+            }))
+            .unwrap(),
+        );
+        let roles = RoleSpawnpoints::new(&[], &Default::default(), &mut rand::thread_rng());
+        Session::new(
+            Default::default(),
+            schema,
+            roles,
+            Waypoints::from_net_ids(Vec::new()),
+            None,
+            20,
+        )
+    }
+
+    /// `firearm_owner_context_light` is `firearm_owner_context` minus the `AnyWorkstationsNearby`
+    /// spatial query; with no online workstation both read identical authoritative state at the
+    /// same instant, and `near_workstation` (read only by `reflex_command`) is `false`.
+    #[test]
+    fn light_context_matches_full_without_workstations() {
+        let mut session = test_session();
+        let conn = 1;
+        session.order.push(conn);
+        session.roles.insert(
+            conn,
+            crate::session::PlayerRole {
+                role: role::CLASS_D,
+                position: [1.0, 2.0, 3.0],
+                ..Default::default()
+            },
+        );
+        let now = 1.5;
+        let full = session.firearm_owner_context(conn, now);
+        let light = session.firearm_owner_context_light(conn, now);
+        assert!(!full.near_workstation); // no workstations registered
+        assert!(!light.near_workstation);
+        assert_eq!(format!("{full:?}"), format!("{light:?}"));
     }
 }
