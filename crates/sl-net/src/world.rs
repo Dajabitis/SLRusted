@@ -317,7 +317,7 @@ fn add_observer_to_object(
     conn: ConnectionId,
     now: f64,
     initial: Option<&(Vec<u8>, Vec<u8>)>,
-    players: &HashMap<ConnectionId, u32>,
+    is_local_player: bool,
     scratch: &mut SerializationScratch,
     spawn_writer: &mut NetworkWriter,
 ) -> bool {
@@ -350,7 +350,7 @@ fn add_observer_to_object(
         spawn_writer,
         SpawnRef {
             net_id,
-            is_local_player: players.get(&conn) == Some(&net_id),
+            is_local_player,
             is_owner,
             scene_id: object.scene_id,
             asset_id: object.asset_id,
@@ -585,6 +585,9 @@ impl World {
             revision,
             ..
         } = self;
+        // The joining connection's player id is fixed for the whole snapshot. Read it once
+        // instead of hashing `players` for every object in the late-join spawn list.
+        let local_player = players.get(&conn).copied();
         for (&net_id, object) in objects.iter_mut() {
             if !object.force_hidden
                 && add_observer_to_object(
@@ -594,7 +597,7 @@ impl World {
                     conn,
                     now,
                     None,
-                    players,
+                    local_player == Some(net_id),
                     &mut plan.scratch,
                     spawn_writer,
                 )
@@ -633,7 +636,7 @@ impl World {
             conn,
             now,
             initial,
-            players,
+            players.get(&conn) == Some(&net_id),
             &mut plan.scratch,
             spawn_writer,
         ) {
@@ -1212,8 +1215,7 @@ mod tests {
         world.spawn(server, NetObject::new(0, 99, vec![]), Some(conn), 1.0);
     }
 
-    #[test]
-    fn late_join_overload_matches_legacy_bytes_and_lifecycle_order() {
+    fn late_join_overload_matches_legacy(objects: u32) {
         let config = ServerConfig {
             mtu: crate::server::MIN_SERVER_MTU,
             ..Default::default()
@@ -1223,7 +1225,7 @@ mod tests {
         for (world, server) in worlds.iter_mut().zip(servers.iter_mut()) {
             server.on_connected(1, 0.0);
             world.add_player(server, 1, NetObject::new(0, 99, vec![]), 0.0);
-            for index in 0..800u32 {
+            for index in 0..objects {
                 let mut object = NetObject::new(
                     index as u64 + 1,
                     7,
@@ -1317,6 +1319,16 @@ mod tests {
                 .iter()
                 .any(|t| t.conn == 2 && t.channel == crate::server::UNRELIABLE)
         );
+    }
+
+    #[test]
+    fn late_join_800_objects_matches_legacy_bytes_and_lifecycle_order() {
+        late_join_overload_matches_legacy(800);
+    }
+
+    #[test]
+    fn late_join_2000_objects_matches_legacy_bytes_and_lifecycle_order() {
+        late_join_overload_matches_legacy(2000);
     }
 
     #[test]

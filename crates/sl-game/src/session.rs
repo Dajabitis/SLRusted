@@ -5216,6 +5216,15 @@ impl Session {
         entries: &mut Vec<(i32, SyncData)>,
     ) {
         let history = sent.entry(receiver).or_default();
+        // Reserve new target entries together when a recipient first sees a large roster.
+        // HashMap::reserve counts from len, and the receiver is never inserted.
+        if history.capacity() < targets.len() {
+            let additional = targets
+                .iter()
+                .filter(|(target, _, _)| *target != receiver && !history.contains_key(target))
+                .count();
+            history.reserve(additional);
+        }
         for &(target, player_id, state) in targets {
             if target != receiver {
                 let previous = history.insert(target, state).unwrap_or_default();
@@ -7720,6 +7729,20 @@ mod view_yaw_tests {
         entries.clear();
         Session::prepare_position_packet(&mut session.sent, receiver, &targets, &mut entries);
         assert_eq!(entries[0].1.rotation, Some((22, 0)));
+    }
+
+    #[test]
+    fn position_history_keeps_only_other_players() {
+        let mut session = test_session();
+        let receiver: sl_net::ConnectionId = 10;
+        let targets: Vec<(sl_net::ConnectionId, i32, FpcState)> = (0..32)
+            .map(|id| (id as sl_net::ConnectionId, id, FpcState::default()))
+            .collect();
+        let mut entries = Vec::new();
+        Session::prepare_position_packet(&mut session.sent, receiver, &targets, &mut entries);
+        let history = &session.sent[&receiver];
+        assert_eq!(history.len(), targets.len() - 1);
+        assert!(!history.contains_key(&receiver));
     }
 
     #[test]
