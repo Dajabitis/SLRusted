@@ -1168,3 +1168,12 @@ The [Round 3 audit](docs/round3-performance-audit.md) maps the current gameplay 
 records synthetic Dummy, projectile and pickup stress runs. The Windows
 `tools/round3-stress-bench.py` harness runs prebuilt `runtime_session` examples on fixed
 workloads. Use `runtime_session_alloc` for a separate allocation census.
+
+Round 3 + 3.5 integration brings together the gameplay baseline, Rapier contact cleanup,
+SCP-018 conservative flyby filtering, inventory/firearm scratch and active tracking, and the
+network checkpoint. Compound pickup colliders remain experimental and opt-in via
+`SLRUSTED_COMPOUND_PICKUPS=1`; the default uses separate colliders. See the
+[Rapier](docs/round3-rapier-scaling.md), [projectiles](docs/round3-p1a-projectiles.md),
+[inventory](docs/round3-p1c-inventory.md), and [network](docs/round35-network-optimization.md)
+reports. [Round 4 handoff](docs/round4-handoff.md) records independent work boundaries;
+client acceptance and network performance acceptance remain open.
