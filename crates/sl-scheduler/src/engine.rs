@@ -11,6 +11,7 @@
 //! The engine never calls `Instant::now()`, spawns a thread, touches game state or cancels work.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::time::Duration;
 
 use crate::capacity::{CpuCapacity, DetectedCapacity, EffectiveCapacity, ExternalCpuBudget};
 use crate::cost::CostModel;
