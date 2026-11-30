@@ -18,6 +18,12 @@ command, alias, permission and its implementation status.
 
 Target game version: **14.2.9** (Unity 6000.0.43f1).
 
+The preliminary [Round 3.5 network report](docs/round35-network-optimization.md) records
+replication buffer cleanup, cached channel limits, explicit disconnect on rejected reliable
+transport batches and reliable messages rejected by Mirror, plus a UDP ordering test and an
+opt-in 1–200 socket stress smoke. Network backpressure coverage and isolated performance
+acceptance remain incomplete.
+
 The Round 3 gameplay report tracks the teleport grounding fix, Dummy join snapshots, and
 the offline performance checks. The teleport checklist covers acceptance with the official
 client. [Round 3 report](docs/round3-extended-gameplay-optimization.md) ·
