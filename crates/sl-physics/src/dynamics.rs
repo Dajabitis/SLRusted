@@ -190,6 +190,9 @@ pub struct Dynamics {
     fixed_step: f64,
     accumulated: f64,
     dirty: bool,
+    /// A body was removed since the last step. Used to release the contact graph once the
+    /// dynamic population is empty, instead of leaving it for an unrelated future spawn.
+    removals_pending: bool,
     shapes: Shapes,
     previously_active: Vec<r::RigidBodyHandle>,
     transported: HashSet<r::RigidBodyHandle>,
@@ -214,6 +217,33 @@ struct AdaptiveSolver {
 pub struct StepCounts {
     pub sequential: u64,
     pub parallel: u64,
+}
+
+/// Rapier stage timings for the last step. See [`Dynamics::step_profile`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct StepProfile {
+    pub update: Duration,
+    pub collision: Duration,
+    pub broad_phase: Duration,
+    pub narrow_phase: Duration,
+    pub island_construction: Duration,
+    pub island_constraints: Duration,
+    pub solver: Duration,
+    pub ccd: Duration,
+    pub user_changes: Duration,
+    pub contact_pairs: usize,
+}
+
+/// One diagnostic visit over Rapier's contact graph. `tracked` counts every pair the
+/// narrow phase still owns, `active` the pairs with a touching manifold in the last step.
+/// The graph is cleaned during a step, so after removals `tracked` can exceed the number of
+/// live colliders until the pipeline runs again.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ContactCensus {
+    pub bodies: usize,
+    pub colliders: usize,
+    pub tracked_pairs: usize,
+    pub active_pairs: usize,
 }
 
 impl fmt::Debug for Dynamics {
@@ -262,6 +292,7 @@ impl Clone for Dynamics {
             fixed_step: self.fixed_step,
             accumulated: self.accumulated,
             dirty: self.dirty,
+            removals_pending: self.removals_pending,
             shapes: self.shapes.clone(),
             previously_active: Vec::new(),
             transported: self.transported.clone(),
@@ -356,6 +387,7 @@ impl Dynamics {
             fixed_step: data.fixed_step,
             accumulated: 0.0,
             dirty: false,
+            removals_pending: false,
             shapes: Shapes::default(),
             previously_active: Vec::new(),
             transported: HashSet::new(),
@@ -521,6 +553,7 @@ impl Dynamics {
         }
         self.world.remove_body(old.body);
         self.dirty = true;
+        self.removals_pending = true;
     }
 
     pub(super) fn pose_chamber(&mut self, id: u32, position: Vec3, rotation: [f32; 4]) {
@@ -966,6 +999,7 @@ impl Dynamics {
         }
         self.world.remove_body(handle);
         self.dirty = true;
+        self.removals_pending = true;
         true
     }
 
@@ -1156,6 +1190,12 @@ impl Dynamics {
     /// the sleeping population.
     pub fn advance(&mut self, game_dt: f64, updated: &mut Vec<(u32, Motion)>) {
         updated.clear();
+        if self.items.is_empty() {
+            // The last body is gone: drop the contact graph now. Without this the narrow phase
+            // keeps every stale pair (and its allocations) until an unrelated future body forces
+            // a step, because the early return below never drains `ColliderSet::take_removed`.
+            self.release_empty_population();
+        }
         if self.items.is_empty()
             || (!self.dirty && self.world.active_bodies().all(|(_, b)| !b.is_dynamic()))
         {
@@ -1252,6 +1292,9 @@ impl Dynamics {
         if let (Some(adaptive), Some(start)) = (&mut self.adaptive_solver, started) {
             adaptive.step_cost = start.elapsed() / steps;
         }
+        // The first substep drained `ColliderSet::take_removed`, so a later empty state does
+        // not need to release the graph again.
+        self.removals_pending = false;
         self.dirty = false;
         for chamber in self.chambers.values_mut() {
             chamber.previous = chamber.target;
@@ -1412,6 +1455,78 @@ impl Dynamics {
     /// Fixed integration steps actually executed since the scene was built.
     pub fn step_counts(&self) -> StepCounts {
         self.step_counts
+    }
+
+    /// Rapier's own stage timers for the last step. They only record when the crate is built
+    /// with the `profiler` feature (SLRusted's `physics-profiler`); otherwise every duration is
+    /// zero while `contact_pairs` is still exact.
+    pub fn step_profile(&self) -> StepProfile {
+        let stages = &self.world.physics_pipeline.counters.stages;
+        let cd = &self.world.physics_pipeline.counters.cd;
+        StepProfile {
+            update: stages.update_time.time(),
+            collision: stages.collision_detection_time.time(),
+            broad_phase: cd.broad_phase_time.time(),
+            narrow_phase: cd.narrow_phase_time.time(),
+            island_construction: stages.island_construction_time.time(),
+            island_constraints: stages.island_constraints_collection_time.time(),
+            solver: stages.solver_time.time(),
+            ccd: stages.ccd_time.time(),
+            user_changes: stages.user_changes.time(),
+            contact_pairs: cd.ncontact_pairs,
+        }
+    }
+
+    /// Releases the whole contact graph after the last dynamic body was removed, then lets the
+    /// collision-only pipeline forget the removed collider proxies. Returns true when it ran.
+    ///
+    /// Replacing the narrow phase first is deliberate: with no dynamic bodies every pair in it
+    /// is stale, and dropping the arenas at once is much cheaper than walking one million edges
+    /// through `handle_user_changes`. Only the broad phase still needs the pass.
+    fn release_empty_population(&mut self) -> bool {
+        if !self.removals_pending {
+            return false;
+        }
+        self.removals_pending = false;
+        // The narrow phase owns the pair graph; the staged solver inside the pipeline owns the
+        // largest per-contact arenas. Both are sized by the dead wave and would otherwise stay
+        // allocated for the rest of the scene. The island manager is deliberately kept: live
+        // bodies hold island indices that only Rapier can invalidate, and a fresh manager
+        // corrupts kinematic integration (an elevator cabin stops for a step).
+        let counters_enabled = self.world.physics_pipeline.counters.enabled();
+        self.world.narrow_phase = r::NarrowPhase::new();
+        self.world.physics_pipeline = r::PhysicsPipeline::new();
+        // A parallel build configured a persistent Rayon pool on the old pipeline.
+        self.pool.attach(&mut self.world);
+        if counters_enabled {
+            self.world.physics_pipeline.counters.enable();
+        }
+        true
+    }
+
+    /// Applies every pending collider/body removal to the broad and narrow phases without
+    /// integrating or solving. Rapier drains `ColliderSet::take_removed()` only inside a
+    /// pipeline pass, so a removal followed by an early-returning `advance` would keep the
+    /// old contact graph alive until some future body triggers a step.
+    pub fn flush_pending_changes(&mut self) {
+        let contacts = self.contacts;
+        self.world.detect_collisions(&contacts, &());
+    }
+
+    /// O(pairs) diagnostic census of Rapier's rigid-body world. Never call it per tick.
+    pub fn contact_census(&self) -> ContactCensus {
+        let mut census = ContactCensus {
+            bodies: self.world.bodies.len(),
+            colliders: self.world.colliders.len(),
+            ..ContactCensus::default()
+        };
+        for pair in self.world.narrow_phase.contact_pairs() {
+            census.tracked_pairs += 1;
+            if pair.has_any_active_contact() {
+                census.active_pairs += 1;
+            }
+        }
+        census
     }
 
     /// Sets the CPU budget for one whole `advance` update. The owner supplies this from its single
@@ -1686,6 +1801,122 @@ mod tests {
         let sim = map.dynamics().unwrap();
         assert_eq!(sim.physics_costs(), Some(PhysicsCostStats::default()));
         assert_eq!(sim.physics_decision(), Some(PhysicsDecision::default()));
+    }
+
+    /// The last body of a wave frees Rapier's contact graph and solver workspaces right away.
+    /// Before this, the graph of a dead wave stayed allocated until an unrelated spawn stepped
+    /// the pipeline, and `advance` kept reporting the stale pairs.
+    #[test]
+    fn removing_the_last_body_releases_the_contact_graph() {
+        let mut map = world();
+        {
+            let sim = map.dynamics_mut().unwrap();
+            for i in 0..40 {
+                assert!(sim.spawn(
+                    1000 + i,
+                    ASSET,
+                    Motion::at([0.0, 0.0, 0.0], ROTATION),
+                    None,
+                    false
+                ));
+            }
+        }
+        advance(&mut map, 1);
+        let before = map.dynamics().unwrap().contact_census();
+        assert_eq!(before.bodies, 41, "forty pickups and the chamber");
+        assert!(
+            before.tracked_pairs >= 40,
+            "every body pairs with the floor: {before:?}"
+        );
+        assert!(before.active_pairs > 0);
+
+        {
+            let sim = map.dynamics_mut().unwrap();
+            for i in 0..40 {
+                assert!(sim.remove(1000 + i));
+            }
+            assert_eq!(sim.contact_census().tracked_pairs, before.tracked_pairs);
+        }
+        advance(&mut map, 1);
+        let after = map.dynamics().unwrap().contact_census();
+        assert_eq!(after.bodies, 1, "only the chamber body remains");
+        assert_eq!(after.tracked_pairs, 0, "the stale contact graph is gone");
+        assert_eq!(after.active_pairs, 0);
+        assert_eq!(after.colliders, 3, "the map colliders and the chamber stay");
+
+        // A new wave starts from a clean graph and still collides.
+        {
+            let sim = map.dynamics_mut().unwrap();
+            assert!(sim.spawn(2000, ASSET, Motion::at([0.0, 0.0, 0.0], ROTATION), None, false));
+            assert!(sim.spawn(2001, ASSET, Motion::at([0.1, 0.0, 0.0], ROTATION), None, false));
+        }
+        advance(&mut map, 1);
+        let wave = map.dynamics().unwrap();
+        assert!(wave.contact_census().tracked_pairs > 0);
+        assert!(wave.contact_census().active_pairs > 0);
+        let motion = wave.motion(2000).unwrap();
+        assert!(motion.position.iter().all(|v| v.is_finite()));
+    }
+
+    /// Repeated spawn/remove waves must not accumulate collider handles or graph pairs.
+    #[test]
+    fn repeated_waves_release_the_graph_each_cycle() {
+        let mut map = world();
+        let baseline = map.dynamics().unwrap().contact_census();
+        for cycle in 0..3u32 {
+            {
+                let sim = map.dynamics_mut().unwrap();
+                for i in 0..20 {
+                    assert!(sim.spawn(
+                        cycle * 100 + i,
+                        ASSET,
+                        Motion::at([0.0, 0.0, 0.0], ROTATION),
+                        None,
+                        false
+                    ));
+                }
+            }
+            advance(&mut map, 1);
+            let live = map.dynamics().unwrap().contact_census();
+            assert!(live.tracked_pairs > 0, "cycle {cycle} produced no pairs");
+            assert_eq!(live.bodies, baseline.bodies + 20);
+            {
+                let sim = map.dynamics_mut().unwrap();
+                for i in 0..20 {
+                    assert!(sim.remove(cycle * 100 + i));
+                }
+            }
+            advance(&mut map, 1);
+            let released = map.dynamics().unwrap().contact_census();
+            assert_eq!(released.tracked_pairs, 0, "cycle {cycle} kept pairs");
+            assert_eq!(released.bodies, baseline.bodies);
+            assert_eq!(released.colliders, baseline.colliders, "cycle {cycle} leaked colliders");
+        }
+    }
+
+    /// Removing one body out of a live population must not drop warm-start state of the others.
+    #[test]
+    fn partial_removal_keeps_the_live_contact_graph() {
+        let mut map = world();
+        {
+            let sim = map.dynamics_mut().unwrap();
+            assert!(sim.spawn(3000, ASSET, Motion::at([0.0, 0.0, 0.0], ROTATION), None, false));
+            assert!(sim.spawn(3001, ASSET, Motion::at([0.05, 0.0, 0.0], ROTATION), None, false));
+        }
+        advance(&mut map, 1);
+        let before = map.dynamics().unwrap().contact_census();
+        {
+            let sim = map.dynamics_mut().unwrap();
+            assert!(sim.remove(3001));
+            assert_eq!(sim.body_count(), 1);
+        }
+        advance(&mut map, 1);
+        let after = map.dynamics().unwrap().contact_census();
+        assert_eq!(after.bodies, 2, "pickup and chamber");
+        assert!(
+            after.tracked_pairs > 0,
+            "the surviving body keeps its contacts: {before:?} -> {after:?}"
+        );
     }
 
     fn advance(map: &mut PhysicsWorld, ticks: usize) -> bool {
