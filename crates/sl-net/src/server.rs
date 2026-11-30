@@ -237,6 +237,11 @@ impl MirrorServer {
         self.connections.keys().copied()
     }
 
+    /// Whether this recipient has a connection, including before it becomes ready.
+    pub fn has_connection(&self, conn: ConnectionId) -> bool {
+        self.connections.contains_key(&conn)
+    }
+
     pub fn is_ready(&self, conn: ConnectionId) -> bool {
         self.connections.get(&conn).is_some_and(|c| c.ready)
     }

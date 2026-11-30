@@ -4981,11 +4981,19 @@ impl Session {
         let mut logs = Vec::new();
         #[cfg(feature = "profiling")]
         let join_span = sl_profiling::begin(sl_profiling::scopes::GAMEPLAY_JOIN);
+        // Dummies have a PlayerHub but no Mirror recipient. Their server-side setup has
+        // already run; these two queues only prepare messages for the addressed client.
         for conn in std::mem::take(&mut self.pending_pack) {
+            if !server.has_connection(conn) {
+                continue;
+            }
             self.sync_deadman_to(conn, server, now);
             self.send_role_pack(conn, players, server, now);
         }
         for conn in std::mem::take(&mut self.pending_firearm_sync) {
+            if !server.has_connection(conn) {
+                continue;
+            }
             self.send_firearm_sync(conn, server, now);
             server.send_packed(conn, &self.disarming.snapshot(players), RELIABLE, now);
             if let Some(inv) = &self.inventories {

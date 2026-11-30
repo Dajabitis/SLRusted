@@ -2427,10 +2427,30 @@ fn multiple_dummies_share_the_dummy_id_with_distinct_identities() {
 
 #[test]
 fn late_joining_observer_receives_the_existing_dummy() {
+    use sl_game::firearms::ATTACHMENT_CODE_PACK;
+    use sl_game::inventory::item;
+    use sl_game::roles::ROLE_SYNC_INFO_PACK;
+
     let Some(mut f) = fixture() else { return };
+    if !install_inventory_data(&mut f) {
+        return;
+    }
     f.run(&Sender::Console, "dummy spawn LateBot", 1.0).unwrap();
     let dummy = f.players.dummies()[0];
     let net_id = f.players.get(dummy).unwrap().net_id;
+    assert!(!f.server.has_connection(dummy));
+    f.set_role(dummy, role::SCIENTIST);
+    f.session.inventories_mut().unwrap().give(
+        dummy,
+        item::GUN_COM15,
+        1,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        1.0,
+    );
+    let before = f.session.inventories().unwrap().items(dummy);
+    assert!(before.iter().any(|entry| entry.1 == item::GUN_COM15));
     f.server.flush(1.0);
     while f.server.poll_transmit().is_some() {}
 
@@ -2442,8 +2462,13 @@ fn late_joining_observer_receives_the_existing_dummy() {
         .unwrap();
     f.session.on_player_added(late);
     f.roles.on_player_added(late);
+    f.session
+        .update(&f.players, &mut f.world, &mut f.server, &[], 2.0);
     f.server.flush(2.0);
+    assert_eq!(f.session.role(dummy).unwrap().role, role::SCIENTIST);
+    assert_eq!(f.session.inventories().unwrap().items(dummy), before);
     let mut seen = false;
+    let mut snapshots = Vec::new();
     while let Some(tx) = f.server.poll_transmit() {
         if tx.conn != late {
             continue;
@@ -2456,9 +2481,22 @@ fn late_joining_observer_receives_the_existing_dummy() {
                 assert!(!spawn.is_owner && !spawn.is_local_player);
                 seen = true;
             }
+            let (id, _) = unpack(message).unwrap();
+            if id == mirror_proto::message_id(ROLE_SYNC_INFO_PACK)
+                || id == mirror_proto::message_id(ATTACHMENT_CODE_PACK)
+            {
+                snapshots.push(id);
+            }
         }
     }
     assert!(seen, "the late joiner did not receive the dummy spawn");
+    assert_eq!(
+        snapshots,
+        [
+            mirror_proto::message_id(ROLE_SYNC_INFO_PACK),
+            mirror_proto::message_id(ATTACHMENT_CODE_PACK),
+        ]
+    );
 }
 
 #[test]
