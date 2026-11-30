@@ -253,6 +253,16 @@ impl PocketDimension {
         self.items.remove(&net_id);
     }
 
+    /// Whether a pickup is already tracked by the Pocket item manager.
+    pub fn tracks(&self, net_id: u32) -> bool {
+        self.items.contains_key(&net_id)
+    }
+
+    /// The net ids currently tracked (`Scp106PocketItemManager.TrackedItems`).
+    pub fn tracked_item_ids(&self) -> Vec<u32> {
+        self.items.keys().copied().collect()
+    }
+
     /// Emits a one-time warning three seconds before each recycle/return and the due action.
     pub fn take_item_actions(&mut self, now: f64) -> Vec<ItemAction> {
         let mut actions = Vec::new();

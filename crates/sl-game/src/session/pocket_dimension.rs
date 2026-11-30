@@ -1,3 +1,6 @@
+use std::collections::HashSet;
+
+use rand::Rng;
 use sl_net::world::World;
 use sl_net::{ConnectionId, MirrorServer};
 
@@ -5,7 +8,7 @@ use crate::damage::{DamageHandler, Outcome, translation};
 use crate::effects::Effect as Status;
 use crate::players::Players;
 use crate::session::Session;
-use crate::zones::room_name;
+use crate::zones::{room_name, zone};
 
 impl Session {
     /// Register a scene PocketDimensionTeleport after its identity has been instantiated.
@@ -38,6 +41,108 @@ impl Session {
 
     pub fn remove_pocket_item(&mut self, net_id: u32) {
         self.pocket_dimension.remove_item(net_id);
+    }
+
+    /// `Scp106PocketItemManager.OnAdded` / `OnRemoved` / `Update`: track every pickup that sits
+    /// in the Pocket room, drop the track when it leaves or is destroyed, and let the manager
+    /// warn, recycle or return the item on its timer.
+    pub fn update_pocket_item_lifecycle(
+        &mut self,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let pocket_rooms = self.rooms_named(room_name::POCKET);
+        let places = self.searches.pickup_places(world);
+        let mut in_pocket = HashSet::new();
+        for (net_id, item_type, position) in &places {
+            let pocket = self
+                .rooms
+                .room_at(*position, self.physics.as_ref())
+                .is_some_and(|room| pocket_rooms.contains(&room));
+            if !pocket {
+                continue;
+            }
+            in_pocket.insert(*net_id);
+            if self.pocket_dimension.tracks(*net_id) {
+                continue;
+            }
+            let rarity = self
+                .inventories
+                .as_ref()
+                .map_or(0, |inventories| inventories.tier_flags(*item_type))
+                as usize;
+            if let Some(return_position) = self.pocket_item_return_position() {
+                self.pocket_dimension
+                    .add_item(*net_id, rarity, return_position, now);
+            }
+        }
+        for net_id in self.pocket_dimension.tracked_item_ids() {
+            if !in_pocket.contains(&net_id) {
+                self.pocket_dimension.remove_item(net_id);
+            }
+        }
+        self.update_pocket_items(world, server, now);
+    }
+
+    /// `Scp106PocketItemManager.GetRandomValidSpawnPosition`: a roof point above a player
+    /// outside Pocket, else above a Heavy Containment or Entrance room. Random among the first
+    /// 64 valid points, like the original's `ValidPositionsNonAlloc` cap.
+    fn pocket_item_return_position(&self) -> Option<[f32; 3]> {
+        const RAYCAST_RANGE: f32 = 30.0;
+        const SPAWN_OFFSET: f32 = 0.3;
+        const MAX_POSITIONS: usize = 64;
+        let physics = self.physics.as_ref()?;
+        let layers = physics.layers();
+        let mask = layers.index("Player").map_or_else(
+            || layers.mask(&["Default"]),
+            |player| layers.colliding_with(player),
+        );
+        let pocket_rooms = self.rooms_named(room_name::POCKET);
+        let mut positions = Vec::new();
+        for state in self.roles.values() {
+            if !state.is_alive()
+                || self
+                    .rooms
+                    .room_at(state.position, Some(physics))
+                    .is_some_and(|room| pocket_rooms.contains(&room))
+            {
+                continue;
+            }
+            if let Some(hit) = physics.raycast(state.position, [0.0, 1.0, 0.0], RAYCAST_RANGE, mask)
+            {
+                positions.push([hit.point[0], hit.point[1] - SPAWN_OFFSET, hit.point[2]]);
+                if positions.len() >= MAX_POSITIONS {
+                    break;
+                }
+            }
+        }
+        if positions.is_empty() {
+            for room in 0..self.rooms.count() {
+                if !matches!(
+                    self.rooms.room_zone(room),
+                    zone::HEAVY_CONTAINMENT | zone::ENTRANCE
+                ) {
+                    continue;
+                }
+                let Some(origin) = self.rooms.room_position(room) else {
+                    continue;
+                };
+                let Some(hit) = physics.raycast(origin, [0.0, 1.0, 0.0], RAYCAST_RANGE, mask)
+                else {
+                    continue;
+                };
+                positions.push([hit.point[0], hit.point[1] - SPAWN_OFFSET, hit.point[2]]);
+                if positions.len() >= MAX_POSITIONS {
+                    break;
+                }
+            }
+        }
+        if positions.is_empty() {
+            return None;
+        }
+        let index = rand::thread_rng().gen_range(0..positions.len());
+        Some(positions[index])
     }
 
     /// Process `Scp106PocketItemManager.Update` recycle/return actions. The pickup position is

@@ -641,6 +641,9 @@ pub struct Session {
     chamber_states: HashMap<u32, f32>,
     /// Queued door operations from firearm/throwable/special-weapon ticks.
     pub(crate) pending_door_ops: Vec<crate::doors::DoorOp>,
+    /// `PryableDoor` snapshots for SCP-096. `Session` never owns `Doors`: the gameplay frame
+    /// refreshes this before movement, and a pry command validates against the snapshot.
+    pry_gates: HashMap<(u32, usize), crate::doors::PryableGate>,
     /// Damageable doors by net id, with the world position of their object (`ExplodeDoor`
     /// measures the distance to `DoorVariant.transform.position`).
     pub(crate) door_targets: HashMap<u32, [f32; 3]>,
@@ -858,6 +861,7 @@ impl Session {
             locker_states: HashMap::new(),
             chamber_states: HashMap::new(),
             pending_door_ops: Vec::new(),
+            pry_gates: HashMap::new(),
             door_targets: HashMap::new(),
             health: HashMap::new(),
             elevators: Elevators::default(),
@@ -1393,6 +1397,11 @@ impl Session {
     /// trigger phase and destroyed-door disabling. Called every gameplay frame; only groups
     /// whose state changed touch the physics world.
     pub fn sync_door_physics(&mut self, world: &World, doors: &Doors) {
+        self.pry_gates = doors
+            .pryable_gates(world)
+            .into_iter()
+            .map(|gate| ((gate.net_id, usize::from(gate.component)), gate))
+            .collect();
         let Some(physics) = &mut self.physics else {
             return;
         };
@@ -4032,6 +4041,7 @@ impl Session {
             }
         }
         self.scp3114.remove(&conn);
+        self.scp3114_history.forget(conn);
         self.scp1507.remove(&conn);
         self.pending_actions.retain(|(c, _)| *c != conn);
         self.pending_scp049_actions.retain(|(c, _)| *c != conn);
@@ -5036,7 +5046,9 @@ impl Session {
         logs.extend(self.update_scp1509(players, world, server, now, simulation_dt as f32));
         self.update_human_hume_shields(players, server, simulation_now, now, simulation_dt as f32);
         self.update_scp_hume_shields(players, server, now, simulation_dt as f32);
-        // PocketDimensionTeleport.OnTriggerEnter and PocketCorroding.OnTick.
+        // Scp106PocketItemManager.Update and PocketDimensionTeleport.OnTriggerEnter /
+        // PocketCorroding.OnTick.
+        self.update_pocket_item_lifecycle(world, server, now);
         self.update_pocket_dimension(players, world, server, now, doors);
         let wall_dt = self
             .last_update
@@ -6238,6 +6250,24 @@ impl Session {
                     Vec::new()
                 }
             }
+            Action::BreakWindowsNear { position, radius } => {
+                let attacker_is_scp = self
+                    .roles
+                    .get(&owner)
+                    .is_some_and(|state| is_scp(state.role));
+                let broken = self.windows.damage_near(
+                    position,
+                    radius,
+                    attacker_is_scp,
+                    Some(owner),
+                    &self.schema,
+                    world,
+                    self.physics.as_mut(),
+                );
+                vec![format!(
+                    "SCP-173 (connection {owner}) broke {broken} window(s) while blinking"
+                )]
+            }
             Action::Tantrum(position) => {
                 self.spawn_tantrum(position, None, tantrum::SOURCE_OFFSET, world, server, now);
                 vec![format!("SCP-173 (connection {owner}) left a tantrum")]
@@ -6360,6 +6390,14 @@ impl Session {
                     let effects = inv.firearms.on_owner_dying(serial, &victim_ctx, now);
                     inv.push_effects(victim, serial, item_type, effects);
                 }
+            }
+        }
+        // `Scp127TierManagerModule.OnAnyPlayerDied` scans every instance, not just the
+        // victim's equipped weapons: a gun passed to another player still holds their record.
+        if let Some(inv) = &mut self.inventories {
+            for (serial, item_type, effect) in inv.firearms.scp127_on_player_died(victim_ctx.net_id)
+            {
+                inv.push_effects(victim, serial, item_type, vec![effect]);
             }
         }
         if let Some(att_conn) = attacker_conn.filter(|&c| c != victim) {
@@ -7017,6 +7055,7 @@ impl Session {
                 if role == role::SCP_939 && handler.attacker.is_some() {
                     self.on_scp939_damaged(
                         victim,
+                        attacker,
                         health_dealt + hume_dealt,
                         health_dealt,
                         hume_dealt,
@@ -7707,6 +7746,35 @@ mod view_yaw_tests {
     }
 
     #[test]
+    fn scp3114_history_mapping_is_forgotten_on_disconnect() {
+        let mut session = test_session();
+        let conn = 1;
+        session.scp3114_history.spawn(conn, "Leaver".into(), 1.0);
+        session.scp3114_history.record_status(
+            conn,
+            Some("Victim".into()),
+            Some(role::CLASS_D),
+            2.0,
+        );
+        let before = session
+            .scp3114_history
+            .print(Some(0), 3.0, |_| String::new());
+        assert!(before.contains("Victim"));
+
+        session.on_disconnected(conn, None);
+        session
+            .scp3114_history
+            .record_status(conn, Some("Late".into()), Some(role::CLASS_D), 4.0);
+        let after = session
+            .scp3114_history
+            .print(Some(0), 5.0, |_| String::new());
+        assert!(
+            !after.contains("Late"),
+            "the disconnected SCP-3114 no longer owns a live history entry"
+        );
+    }
+
+    #[test]
     fn movement_history_omits_self_and_restarts_after_role_change() {
         let mut session = test_session();
         let mut entries = Vec::new();
@@ -8031,5 +8099,149 @@ mod view_yaw_tests {
                 .iter()
                 .all(|(c, _)| *c != conn)
         );
+    }
+}
+
+#[cfg(test)]
+mod pry_gate_tests {
+    use super::*;
+
+    use mirror_proto::component::{ComponentState, SyncVars};
+    use sl_net::ServerConfig;
+    use sl_proto::schema::Behaviour;
+    use sl_proto::templates::{BehaviourTemplate, DoorData};
+
+    fn behaviour(name: &str, base: Option<&str>) -> Behaviour {
+        Behaviour {
+            name: name.to_owned(),
+            base: base.map(str::to_owned),
+            is_abstract: false,
+            overrides_on_serialize: false,
+            overrides_serialize_sync_vars: false,
+            sync_vars: Vec::new(),
+            sync_objects: Vec::new(),
+            remote_calls: Vec::new(),
+        }
+    }
+
+    fn fixture() -> (Session, World, Doors, MirrorServer, (u32, usize)) {
+        let schema = Arc::new(Schema {
+            game_version: None,
+            messages: Vec::new(),
+            behaviours: vec![
+                behaviour("Mirror.NetworkBehaviour", None),
+                behaviour(
+                    "Interactables.Interobjects.BasicDoor",
+                    Some("Mirror.NetworkBehaviour"),
+                ),
+                behaviour(
+                    "Interactables.Interobjects.PryableDoor",
+                    Some("Interactables.Interobjects.BasicDoor"),
+                ),
+            ],
+            writers: HashMap::new(),
+            generated_writers: HashMap::new(),
+            status_effects: HashMap::new(),
+            central_master_key_pem: None,
+            enums: Vec::new(),
+        });
+        let behaviour = BehaviourTemplate {
+            script: "Interactables.Interobjects.PryableDoor".to_owned(),
+            path: "Door".to_owned(),
+            enabled: true,
+            state: ComponentState::new(
+                SyncVars::new(vec![3], vec![vec![0], vec![0, 0], vec![0]]),
+                0,
+            ),
+            custom_serialize: None,
+            unset: Vec::new(),
+            sync_vars: vec![
+                ("TargetState".to_owned(), "bool".to_owned()),
+                ("ActiveLocks".to_owned(), "ushort".to_owned()),
+                ("_destroyed".to_owned(), "bool".to_owned()),
+            ],
+            effects: Vec::new(),
+            settings: HashMap::new(),
+            door: Some(DoorData {
+                max_health: None,
+                ignored_damage_sources: 0,
+                damageable: false,
+                permissions: 0,
+                require_all: false,
+                cooldown: 0.0,
+                local_position: [0.0; 3],
+                open_loop_time: 0.0,
+                warning_time: 0.0,
+                sub_doors: Vec::new(),
+                event_opener: false,
+                bypass_2176: false,
+                ignore_lockdowns: false,
+                animation: None,
+                scp106_passable: false,
+                scp106_restrict_locked: false,
+                pry_block_mask: 0,
+                pry_anim_duration: 2.0,
+            }),
+            blast: None,
+            elevator: None,
+            airlock: None,
+            decontamination: Vec::new(),
+        };
+        let template = ObjectTemplate {
+            scene_id: 0,
+            asset_id: 0,
+            server_only: false,
+            object: "TestDoor".to_owned(),
+            local_scale: [1.0; 3],
+            local_position: [0.0; 3],
+            local_rotation: [0.0, 0.0, 0.0, 1.0],
+            net_id_waypoint: false,
+            colliders: Vec::new(),
+            behaviours: vec![behaviour],
+        };
+        let mut server = MirrorServer::new(ServerConfig::default());
+        let mut world = World::new();
+        let id = world.spawn(
+            &mut server,
+            crate::objects::instantiate(&template),
+            None,
+            0.0,
+        );
+        let mut doors = Doors::new(schema.clone());
+        doors.add(id, &template, [0.0; 3], [0.0, 0.0, 0.0, 1.0]);
+        let roles = crate::spawnpoints::RoleSpawnpoints::new(
+            &[],
+            &Default::default(),
+            &mut rand::thread_rng(),
+        );
+        let session = Session::new(
+            Default::default(),
+            schema,
+            roles,
+            Waypoints::from_net_ids(Vec::new()),
+            None,
+            20,
+        );
+        (session, world, doors, server, (id, 0))
+    }
+
+    /// The pry command validates against the snapshot refreshed by door physics sync, and the
+    /// queued door op starts the door's pry cooldown on the next flush.
+    #[test]
+    fn pry_gate_snapshot_and_queued_door_op() {
+        let (mut session, mut world, mut doors, mut server, key) = fixture();
+        session.sync_door_physics(&world, &doors);
+        let gate = session.pry_gates[&key];
+        assert_eq!(gate.net_id, key.0);
+        assert!(gate.can_pry);
+
+        session
+            .pending_door_ops
+            .push(crate::doors::DoorOp::PryGate { door: key });
+        assert_eq!(session.pending_door_ops.len(), 1);
+
+        session.flush_door_ops_with(&mut world, &mut doors, Some(&mut server), None, 1.0);
+        assert!(session.pending_door_ops.is_empty());
+        assert!(!doors.pryable_gate_at(&world, key).unwrap().can_pry);
     }
 }

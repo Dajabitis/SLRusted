@@ -148,8 +148,8 @@ impl Speeds {
     }
 }
 
-/// `Scp096MovementModule.NormalSpeed`: SCP-096 while docile.
-const SCP096_NORMAL_SPEED: f32 = 4.2;
+/// `Scp096MovementModule`: SCP-096's docile speed (`UpdateSpeedAndOverrides`, default case).
+const SCP096_NORMAL_SPEED: f32 = 3.9;
 /// `Scp173MovementModule.ServerStopTime`: how long the server still lets SCP-173 move once it
 /// is observed.
 pub const SCP173_STOP_TIME: f64 = 0.4;
@@ -750,7 +750,7 @@ mod tests {
             jump: 4.9,
         };
         assert_eq!(role_speed(role::SCP_049, &scp049, 3, None, 0.0), (4.6, 4.9));
-        assert_eq!(role_speed(role::SCP_096, &scp049, 3, None, 0.0).0, 4.2);
+        assert_eq!(role_speed(role::SCP_096, &scp049, 3, None, 0.0).0, 3.9);
         assert_eq!(role_speed(role::SCP_939, &scp049, 3, None, 0.0).0, 5.8);
         assert_eq!(role_speed(role::CLASS_D, &HUMAN, 3, None, 0.0), (5.4, 4.9));
     }

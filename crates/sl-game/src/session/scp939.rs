@@ -375,6 +375,7 @@ impl Session {
     pub(crate) fn on_scp939_damaged(
         &mut self,
         victim: ConnectionId,
+        attacker: Option<ConnectionId>,
         total_damage: f32,
         health_dealt: f32,
         hume_dealt: f32,
@@ -396,6 +397,7 @@ impl Session {
         s.on_damaged(
             &p,
             now,
+            attacker,
             total_damage,
             health_dealt,
             hume_dealt,

@@ -3,8 +3,10 @@
 The primary project repository is [klo344343/SLRusted](https://github.com/klo344343/SLRusted).
 The earlier `Pawmii/SLRusted` repository is a legacy source of development history.
 See the [integration v2 report](docs/integration-v2-report.md) for verification and remaining gaps.
-Known gaps include SCP-096 PryGate, an SCP-106 precondition, incomplete disconnect cleanup,
-and validation of `SubroutineMessage.target` against the sender. Client acceptance remains open.
+Known gaps include SCP-939 mimicry/ripples, SCP-3114's inventory-role limits, several seasonal
+items and full validation of `SubroutineMessage.target` against the sender. The SCP-096 PryGate,
+SCP-106 Pocket item lifecycle and SCP-127 owner cleanup are implemented server-side and await the
+official client. Client acceptance remains open.
 
 SCP: Secret Laboratory dedicated server reimplemented in Rust. The server supports a partial
 gameplay loop, with further mechanics and compatibility checks still in progress.
@@ -260,15 +262,15 @@ as far as the controller's step offset allows; a client more than the jump speed
 is overridden. Walls stop the capsule a skin width short (sphere casts of its end spheres, the
 lower one above the step offset) and it slides along them. SCP movement modules give their own
 speed: SCP-173 its normal or breakneck speed and none once observed for 0.4 s, SCP-049, -049-2
-and -106 their walk speed, SCP-096 its docile 4.2 m/s (the abilities that raise these are not
-ported). The motor uses the role's slope limit and crouch height. Equipped firearms can
+and -106 their walk speed, SCP-096 its docile 3.9 m/s, slowing to 3.3 m/s while distressed or calming, 8 m/s enraged and
+18.5 m/s while charging. The motor uses the role's slope limit and crouch height. Equipped firearms can
 modify sprint speed and stamina cost according to attachment weight. Micro-HID uses its
 prefab's movement cap and stamina penalty. `PocketCorroding` slows movement and disables
 sprinting, and `RainbowTaste` reduces the slowdown from `Disabled`. All 14 firearms sync ADS after
 the draw animation's `Equip` event. Automatic firearms suppress ADS during reload and unload and
 preserve animation progress when the draw or reload rate changes. Their server-side bullet spread
 uses the ADS transition, movement and subsequent shots. The owning client applies the ADS movement
-limit. The Revolver fires its cylinder double-action or cocked, the Shotgun pumps two barrels and loops its reload, the Particle Disruptor schedules its single and rapid beams from the animation, and SCP-127 regenerates its magazine and levels up with damage. SCP-127 also sends its native owner-registration and voice-line RPCs from the extracted prefab data: all nine triggers, including the Pickup/Chamber animation event, choose a built-in client translation, priority and repetition state. Audible playback and subtitles still require official-client QA.
+limit. The Revolver fires its cylinder double-action or cocked, the Shotgun pumps two barrels and loops its reload, the Particle Disruptor schedules its single and rapid beams from the animation, and SCP-127 regenerates its magazine and levels up with damage. SCP-127 also sends its native owner-registration and voice-line RPCs from the extracted prefab data: all nine triggers, including the Pickup/Chamber animation event, choose a built-in client translation, priority and repetition state. Its per-owner tier record is reset on death or disconnect even when the gun has changed hands, matching `Scp127TierManagerModule`. Audible playback and subtitles still require official-client QA.
 Hitreg uses the prefab's model rotation offset
 and adjusts the firing origin with the camera during supported crouch states.
 Regenerate `identities.json` and `roles.json`

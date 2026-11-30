@@ -520,9 +520,9 @@ fn scp127_owner_death_resets_the_record() {
         0,
         &mut bank,
     );
-    fa.set_scp127_owner(serial, &owner(42, 7));
+    let ctx = owner(42, 7);
+    fa.set_scp127_owner(serial, &ctx);
     fa.on_equipped(serial, 0.0);
-    let ctx = OwnerContext::default();
     fa.on_target_damaged(
         serial,
         &ctx,
@@ -532,10 +532,84 @@ fn scp127_owner_death_resets_the_record() {
         1.0,
     );
     assert_eq!(fa.hume_provider(serial).unwrap().max_shield, 35.0);
-    let out = fa.on_owner_dying(serial, &ctx, 2.0);
+    let out = fa.scp127_on_player_died(ctx.net_id);
     assert!(
-        out.iter().any(|e| matches!(e, Effect::Rpc { .. })),
+        out.iter().any(|(_, _, e)| matches!(e, Effect::Rpc { .. })),
         "the reset stats RPC"
     );
     assert_eq!(fa.hume_provider(serial).unwrap().max_shield, 25.0);
+}
+
+#[test]
+fn scp127_death_resets_a_gun_the_victim_no_longer_holds() {
+    let Some(templates) = templates() else {
+        return;
+    };
+    let mut fa = Firearms::new(templates);
+    let mut bank = Bank(HashMap::new());
+    let serial = 13;
+    fa.on_added(
+        serial,
+        item::GUN_SCP127,
+        AddReason::AdminCommand,
+        0,
+        &mut bank,
+    );
+    let former = owner(42, 7);
+    let current = owner(43, 8);
+    fa.set_scp127_owner(serial, &former);
+    fa.on_equipped(serial, 0.0);
+    fa.on_target_damaged(serial, &former, role::CLASS_D, 1200.0, 0.0, 1.0);
+    fa.set_scp127_owner(serial, &current);
+    fa.on_target_damaged(serial, &current, role::CLASS_D, 1200.0, 0.0, 2.0);
+    assert_eq!(fa.hume_provider(serial).unwrap().max_shield, 35.0);
+
+    let out = fa.scp127_on_player_died(former.net_id);
+    assert!(
+        out.iter().any(|(_, _, e)| matches!(e, Effect::Rpc { .. })),
+        "the former owner's reset stats RPC"
+    );
+    // Only the dead player's record is removed; the new owner keeps their tier.
+    assert_eq!(fa.hume_provider(serial).unwrap().max_shield, 35.0);
+    fa.set_scp127_owner(serial, &former);
+    assert_eq!(fa.hume_provider(serial).unwrap().max_shield, 25.0);
+    fa.set_scp127_owner(serial, &current);
+    assert_eq!(fa.hume_provider(serial).unwrap().max_shield, 35.0);
+}
+
+#[test]
+fn scp127_disconnect_clears_owner_records_from_every_instance() {
+    let Some(templates) = templates() else {
+        return;
+    };
+    let mut fa = Firearms::new(templates);
+    let mut bank = Bank(HashMap::new());
+    let leaving = owner(42, 7);
+    let staying = owner(43, 8);
+    for serial in [13, 14] {
+        fa.on_added(
+            serial,
+            item::GUN_SCP127,
+            AddReason::AdminCommand,
+            0,
+            &mut bank,
+        );
+        fa.set_scp127_owner(serial, &leaving);
+        fa.on_equipped(serial, 0.0);
+        fa.on_target_damaged(serial, &leaving, role::CLASS_D, 1200.0, 0.0, 1.0);
+    }
+    fa.set_scp127_owner(13, &staying);
+    fa.on_target_damaged(13, &staying, role::CLASS_D, 1200.0, 0.0, 2.0);
+
+    fa.scp127_clear_player(leaving.net_id);
+    for serial in [13, 14] {
+        fa.set_scp127_owner(serial, &leaving);
+        assert_eq!(
+            fa.hume_provider(serial).unwrap().max_shield,
+            25.0,
+            "serial {serial} kept the disconnected player's tier"
+        );
+    }
+    fa.set_scp127_owner(13, &staying);
+    assert_eq!(fa.hume_provider(13).unwrap().max_shield, 35.0);
 }

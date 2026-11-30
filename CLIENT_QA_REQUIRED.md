@@ -56,3 +56,61 @@ owner and each observer heard it, and any subtitle or positional-audio mismatch.
 missing, include the server timestamp and the client-side Autosync payload `[sync id, RpcType,
 trigger, translation, priority, extra]`; the server tests already prove the sequence up to that
 envelope.
+
+---
+
+# CLIENT_QA_REQUIRED — 30.11.2026 gameplay audit
+
+These changes are server-tested (`cargo test -p sl-game --lib/--test ...`) but have not been
+accepted with the official 14.2.9 client. Use a freshly extracted `data/world` with the updated
+`tools/asset-extract/identities.py` (`Health`, `pry_block_mask`, `pry_anim_duration`).
+
+## Breakable windows / SCP-173
+
+- [ ] Every window keeps its prefab HP (5/10/20/45/120) and breaks after the same number of hits
+      as the official server.
+- [ ] SCP-173 blinking next to a large pane breaks it when the 0.8 m sphere touches any part of
+      the collider, even if the window pivot is farther away.
+- [ ] The one `_preventScpDamage` window survives SCP-173 and SCP attacks but still takes
+      firearm/explosion damage.
+- [ ] Broken windows stop blocking movement and bullets; the client plays the shard animation.
+
+## SCP-096
+
+- [ ] Face detection uses the 0.1 dot cone, a 60 m trigger (30 m in fog), the 0.12 head radius
+      and the 10 s post-rage cooldown: viewers at the cone edge and near 30 m are detected.
+- [ ] Docile speed 3.9 m/s, distressed/calming 3.3 m/s, enraged 8 m/s, charging 18.5 m/s and
+      3.9 m/s while prying; movement is locked while charging, crying and prying.
+- [ ] PryGate: the RPC plays the pry animation and sound on clients, the gate opens after the
+      extracted duration, the block mask/cooldown refuse locked or moving gates, and a human in
+      the 0.2 m sphere at `gate + up * 1.5` takes the 200 gate-kill damage with a hitmarker.
+- [ ] The client shows `PryingGate` for exactly 2 s and the movement-module animation.
+
+## SCP-106
+
+- [ ] Hunter's Atlas costs `min(estimate, distance * 0.019) + 0.15` vigor on arrival; a long
+      jump can consume more than the estimate but never more than the distance cost plus the
+      base cost.
+- [ ] Emerging after stalk takes 1.9 s, after the atlas 1.0 s, and the x1.2 speed boost lasts the
+      transition plus 5 s.
+- [ ] Pocket items: a pickup dropped in Pocket warns 3 s before it is either destroyed (rarity
+      0.5/0.7/1.0 recycle chance) or returned above a player outside Pocket (HCZ/EZ fallback).
+      Check the pickup pose, physics drop and the warning sound from the SCP-106 prefab.
+- [ ] A returned item is not duplicated and its serial/ammo survive the round trip.
+
+## SCP-939
+
+- [ ] Claw cadence matches 0.8 s (the 0.2 s tolerance only affects the readiness check).
+- [ ] A destroyed or failed amnestic cloud fades on clients for the prefab `_destroyTime` before
+      the network object disappears; no pop or lingering cloud.
+- [ ] PauseAll clears `AmnesiaVision` for everyone in the cloud; a hit on the cloud owner clears
+      only the attacker and does not re-apply amnesia to that attacker during `_pauseDuration`.
+- [ ] Claw and lunge landing pause the cloud as on the official server (the server applies both
+      from its own state, not from the client RPC).
+
+## SCP-3114
+
+- [ ] A slap deals 15 damage and grants 25 Hume Shield on every hit (not only a kill); a kill
+      plays the kill line and a non-lethal hit plays the slap line.
+- [ ] Disguise/reveal, strangle damage, dance and the identity history still behave as before;
+      disconnect drops the live history mapping but keeps the round history.

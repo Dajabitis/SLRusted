@@ -194,6 +194,9 @@ pub const PING_RANGES: [f32; 7] = [90.0, 60.0, 60.0, 60.0, 60.0, 60.0, 60.0];
 const SCAN_COUNTDOWN: f64 = 20.0;
 const SCAN_ADD_ZONE_PENALTY: f64 = 4.0;
 const SCAN_TIME: f64 = 3.2;
+/// `Scp079ScannerSequence.ScannedEffectDuration`. The serialized
+/// `Scp079ScannerTracker._scannedEffectDuration` is not what the sequence uses.
+const SCANNED_EFFECT_DURATION: f32 = 7.5;
 /// `Scp079ScannerTrackedPlayer.EnemyProxSqr`.
 const SCANNER_ENEMY_PROX_SQR: f32 = 22500.0;
 
@@ -288,7 +291,6 @@ pub struct Params {
     pub scanner_max_camping: f32,
     pub scanner_baseline_radius: f32,
     pub scanner_additive_radius: f32,
-    pub scanner_scanned_duration: f32,
 }
 
 impl Params {
@@ -401,7 +403,6 @@ impl Params {
             scanner_max_camping: float(&scanner["_maxCampingTime"])?,
             scanner_baseline_radius: float(&scanner["_areaBaselineRadius"])?,
             scanner_additive_radius: float(&scanner["_areaAdditiveRadius"])?,
-            scanner_scanned_duration: float(&scanner["_scannedEffectDuration"])?,
         })
     }
 
@@ -1938,7 +1939,7 @@ impl Scp079 {
                     if let Some(tracked) = scanner.tracked[pick].as_ref() {
                         return vec![Action::ScanEffect {
                             target: tracked.conn,
-                            duration: p.scanner_scanned_duration,
+                            duration: SCANNED_EFFECT_DURATION,
                         }];
                     }
                 }
@@ -1947,11 +1948,7 @@ impl Scp079 {
                 if now >= scanner.scan_complete {
                     scanner.step = ScanStep::Init;
                     message = tracker_message::NO_RESULTS;
-                    payload = vec![if possible {
-                        p.scanner_sequence_time as u8
-                    } else {
-                        0
-                    }];
+                    payload = vec![if possible { SCAN_COUNTDOWN as u8 } else { 0 }];
                 }
             }
             ScanStep::UpdateTarget => {
@@ -1979,7 +1976,7 @@ impl Scp079 {
                     let target = [center[0], human.position[1], center[2]];
                     let mut w = NetworkWriter::new();
                     write_player_id(&mut w, (ctx.player_of)(tracked.conn));
-                    w.write_u8(p.scanner_sequence_time as u8);
+                    w.write_u8(SCAN_COUNTDOWN as u8);
                     (ctx.relative)(target).write(&mut w);
                     payload = w.into_bytes();
                 }
@@ -2175,8 +2172,58 @@ mod tests {
             scanner_max_camping: 15.0,
             scanner_baseline_radius: 10.0,
             scanner_additive_radius: 40.0,
-            scanner_scanned_duration: 7.0,
         }
+    }
+
+    #[test]
+    fn scanner_uses_the_sequence_constants_not_the_tracker_serialization() {
+        let p = params();
+        let mut s = Scp079::spawn(&p, 1);
+        s.tier = p.scanner_min_tier.max(0) as usize;
+        s.scanner.menu_open = true;
+        s.scanner.zones[crate::zones::zone::HEAVY_CONTAINMENT as usize] = true;
+        let humans = [ScannerHuman {
+            conn: 2,
+            team: crate::roles::team::CLASS_D as i32,
+            position: [0.0, 0.9, 0.0],
+            zone: crate::zones::zone::HEAVY_CONTAINMENT,
+        }];
+        let context = |now: f64| UpdateContext {
+            now,
+            dt: 0.0,
+            camera_room: None,
+            locked_door: None,
+            lockdown_doors: &[],
+            speaking: false,
+            humans: &humans,
+            room_center: &|p| p,
+            player_of: &|_| 0,
+            relative: &|_| RelativePosition::NONE,
+        };
+
+        s.update_scanner(&p, &context(0.0));
+        assert!(s.update_scanner(&p, &context(20.0)).is_empty());
+        assert_eq!(
+            s.update_scanner(&p, &context(20.0)),
+            vec![Action::ScanEffect {
+                target: 2,
+                duration: 7.5
+            }],
+            "Scp079ScannerSequence hardcodes ScannedEffectDuration = 7.5f"
+        );
+        let out = s.update_scanner(&p, &context(24.0));
+        let payload = out
+            .iter()
+            .find_map(|a| match a {
+                Action::Rpc { payload, .. } => Some(payload),
+                _ => None,
+            })
+            .expect("the successful scan sends an RPC");
+        assert_eq!(payload[0], tracker_message::SUCCESSFUL);
+        assert_eq!(
+            payload[2], SCAN_COUNTDOWN as u8,
+            "the RPC carries the hardcoded 20, not an extracted timer"
+        );
     }
 
     #[test]

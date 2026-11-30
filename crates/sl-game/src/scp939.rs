@@ -8,6 +8,8 @@
 //! and the players' hitbox models; without one (no colliders.json) walls do not block them.
 //! Mimicry (the voice recorder/transmitter) and the ripple triggers are not ported.
 
+use std::collections::HashMap;
+
 use mirror_proto::{NetworkReader, NetworkWriter, ReadError};
 use rand::Rng;
 use sl_mapgen::data::AnimationCurveData;
@@ -24,7 +26,7 @@ use crate::waypoints::{RelativePosition, Waypoints};
 
 /// `Scp939ClawAbility`.
 const CLAW_DAMAGE: f32 = 40.0;
-const CLAW_COOLDOWN: f64 = 0.72;
+const CLAW_COOLDOWN: f64 = 0.8;
 const ATTACK_TOLERANCE: f64 = 0.2;
 /// `Scp939LungeAbility`.
 pub const LUNGE_DAMAGE: f32 = 120.0;
@@ -325,6 +327,12 @@ pub struct Cloud {
     pub affected: Vec<ConnectionId>,
     /// `_overallCooldown` (the pause after an attack).
     pub pause_until: f64,
+    /// `_individualCooldown`, keyed by `AttackerDamageHandler.Attacker.NetId`. Rust effects are
+    /// keyed by connection, so the net id is mapped to its local connection.
+    pub individual_until: HashMap<ConnectionId, f64>,
+    /// `Scp939AmnesticCloudInstance.ServerUpdateDestroyed`: the network object outlives the
+    /// hazard by `_destroyTime` while the client fades it.
+    pub destroy_at: Option<f64>,
 }
 
 impl Scp939 {
@@ -571,8 +579,8 @@ impl Scp939 {
         out.push(self.claw_rpc(p));
         if self.claw_result != attack_result::NONE {
             out.push(Action::Hitmarker(1.0));
-            // The cloud pauses when the claw lands.
-            self.pause_cloud(now);
+            // `Scp939ClawAbility.OnAttacked`: `PauseAll` when the claw lands.
+            self.pause_all(p, now, out);
         }
         Ok(())
     }
@@ -666,7 +674,8 @@ impl Scp939 {
         }
         if hit {
             out.push(Action::Hitmarker(hitmarker));
-            self.pause_cloud(now);
+            // `Scp939LungeAbility.OnLungeStateChanged(LandHit)`: `PauseAll`.
+            self.pause_all(p, now, out);
         }
         self.lunge_state = lunge_state::LAND_HIT;
         out.push(self.lunge_rpc(p));
@@ -699,6 +708,8 @@ impl Scp939 {
                     elapsed: 0.0,
                     affected: Vec::new(),
                     pause_until: 0.0,
+                    individual_until: HashMap::new(),
+                    destroy_at: None,
                 });
                 out.push(Action::SpawnCloud {
                     position: me.camera.position,
@@ -751,11 +762,10 @@ impl Scp939 {
         if hold < p.cloud_min_hold && !self.cloud_cooldown.is_ready(now) {
             if let Some(cloud) = &mut self.cloud {
                 cloud.state = cloud_state::DESTROYED;
+                cloud.destroy_at = Some(now + f64::from(p.cloud_destroy_time));
             }
             self.cloud_send_duration = -128.0;
             self.cloud_cooldown.trigger(p.cloud_failed_cooldown, now);
-            out.push(Action::DestroyCloud);
-            self.cloud = None;
             out.push(self.cloud_rpc(p));
             return false;
         }
@@ -781,9 +791,35 @@ impl Scp939 {
         true
     }
 
-    fn pause_cloud(&mut self, now: f64) {
-        if let Some(cloud) = &mut self.cloud {
-            cloud.pause_until = now + 1.2;
+    /// `Scp939AmnesticCloudInstance.PauseAll`: clear every affected player's `AmnesiaVision` and
+    /// trigger `_overallCooldown` for `_pauseDuration`.
+    fn pause_all(&mut self, p: &Scp939Params, now: f64, out: &mut Vec<Action>) {
+        let Some(cloud) = &mut self.cloud else {
+            return;
+        };
+        cloud.pause_until = now + f64::from(p.cloud_pause_duration);
+        for &target in &cloud.affected {
+            out.push(Action::ClearAmnesia { target });
+        }
+    }
+
+    /// `Scp939AmnesticCloudInstance.OnAnyPlayerDamaged`: a hit on the cloud owner pauses only the
+    /// attacker, by `AttackerDamageHandler.Attacker.NetId`, and clears that attacker's amnesia.
+    fn pause_for_attacker(
+        &mut self,
+        p: &Scp939Params,
+        now: f64,
+        attacker: ConnectionId,
+        out: &mut Vec<Action>,
+    ) {
+        let Some(cloud) = &mut self.cloud else {
+            return;
+        };
+        cloud
+            .individual_until
+            .insert(attacker, now + f64::from(p.cloud_pause_duration));
+        if cloud.affected.contains(&attacker) {
+            out.push(Action::ClearAmnesia { target: attacker });
         }
     }
 
@@ -856,11 +892,20 @@ impl Scp939 {
             cloud.elapsed += dt;
             if cloud.elapsed > cloud.duration {
                 cloud.state = cloud_state::DESTROYED;
-                out.push(Action::DestroyCloud);
+                cloud.destroy_at = Some(now + f64::from(p.cloud_destroy_time));
             } else if now >= cloud.pause_until {
                 let source = add(cloud.position, p.cloud_source_offset);
                 for t in targets {
                     if !t.fpc || !is_enemy_of_scps(t.team) || t.invigorated {
+                        continue;
+                    }
+                    // `OnStay`: `_individualCooldown` suppresses only the attacker that hit the
+                    // cloud's owner, not everybody inside it.
+                    if cloud
+                        .individual_until
+                        .get(&t.conn)
+                        .is_some_and(|&until| now < until)
+                    {
                         continue;
                     }
                     if (t.position[1] - source[1]).abs() > p.cloud_max_height_distance {
@@ -881,11 +926,10 @@ impl Scp939 {
                 }
             }
         }
-        if self
-            .cloud
-            .as_ref()
-            .is_some_and(|c| c.state == cloud_state::DESTROYED)
-        {
+        if self.cloud.as_ref().is_some_and(|c| {
+            c.state == cloud_state::DESTROYED && c.destroy_at.is_some_and(|at| now >= at)
+        }) {
+            out.push(Action::DestroyCloud);
             self.cloud = None;
         }
         // Scp939DamagedEffect.Update: the damage total decays.
@@ -903,6 +947,7 @@ impl Scp939 {
         &mut self,
         p: &Scp939Params,
         now: f64,
+        attacker: Option<ConnectionId>,
         total_damage: f32,
         health_dealt: f32,
         hume_dealt: f32,
@@ -910,6 +955,12 @@ impl Scp939 {
         shield_over_health: Option<&AnimationCurveData>,
         out: &mut Vec<Action>,
     ) {
+        // `Scp939AmnesticCloudInstance.OnAnyPlayerDamaged` is a separate subscription: it fires
+        // for every attacker hit on the cloud owner, even on lethal damage or during the damaged
+        // effect's cooldown.
+        if let Some(attacker) = attacker {
+            self.pause_for_attacker(p, now, attacker, out);
+        }
         // _hpStat.CurValue <= 0 after the damage: the effect does not fire on death.
         if me.health - health_dealt <= 0.0 {
             return;
@@ -945,8 +996,6 @@ impl Scp939 {
             out.push(self.rpc(p.damaged, w.into_bytes()));
             self.damaged_last = now;
         }
-        // The cloud pauses for the attacker (OnAnyPlayerDamaged).
-        self.pause_cloud(now);
     }
 
     /// The session marks a claw kill (`AttackResult.KilledPlayer`).
@@ -1151,6 +1200,20 @@ mod tests {
     }
 
     #[test]
+    fn claw_cooldown_is_the_base_eight_tenths() {
+        // `ScpAttackAbilityBase.BaseCooldown` is 0.8 s; the 0.2 s tolerance belongs to the
+        // readiness check (`TolerantIsReady`), not to the triggered duration.
+        let p = params();
+        let me = me();
+        let ctx = ctx(100.0);
+        let payload = claw_payload(0.0, &[]);
+        let mut s = Scp939::spawn(0.0);
+        s.on_command(&p, &ctx, p.claw, &payload, &me, &[], &[])
+            .unwrap();
+        assert!((s.claw_cooldown.next_use - 100.8).abs() < 1e-9);
+    }
+
+    #[test]
     fn claw_refused_while_focused() {
         let p = params();
         let mut s = Scp939::spawn(0.0);
@@ -1330,8 +1393,136 @@ mod tests {
             .unwrap();
         let mut out = Vec::new();
         s.update(&p, &ctx(1.51), &me(), &[], 0.01, &mut out);
+        // `ServerFailPlacement` + `ServerDestroy`: the instance stays networked for
+        // `_destroyTime` while the client fades it.
+        assert!(s.cloud.is_some());
+        assert_eq!(s.cloud.as_ref().unwrap().state, cloud_state::DESTROYED);
+        assert!(!out.contains(&Action::DestroyCloud));
+        let mut out = Vec::new();
+        let expiry = 1.51 + f64::from(p.cloud_destroy_time);
+        s.update(&p, &ctx(expiry), &me(), &[], 0.01, &mut out);
         assert!(s.cloud.is_none());
         assert!(out.contains(&Action::DestroyCloud));
+    }
+
+    fn created_cloud(affected: &[ConnectionId]) -> Cloud {
+        Cloud {
+            position: [0.0, 0.0, 0.0],
+            state: cloud_state::CREATED,
+            hold_byte: 255,
+            hold_time: 3.2,
+            range: 3.0,
+            duration: 10.0,
+            elapsed: 0.0,
+            affected: affected.to_vec(),
+            pause_until: 0.0,
+            individual_until: HashMap::new(),
+            destroy_at: None,
+        }
+    }
+
+    #[test]
+    fn pause_all_clears_every_affected_player_for_the_prefab_duration() {
+        let mut p = params();
+        p.cloud_pause_duration = 1.7;
+        let mut s = Scp939::spawn(0.0);
+        s.cloud = Some(created_cloud(&[2, 3]));
+        let mut out = Vec::new();
+        s.pause_all(&p, 4.0, &mut out);
+        assert_eq!(
+            out,
+            vec![
+                Action::ClearAmnesia { target: 2 },
+                Action::ClearAmnesia { target: 3 }
+            ],
+            "the claw and lunge clear every player inside the cloud"
+        );
+        assert!(
+            (s.cloud.as_ref().unwrap().pause_until - 5.7).abs() < 1e-5,
+            "the pause comes from the cloud instance's _pauseDuration"
+        );
+    }
+
+    #[test]
+    fn damaging_the_cloud_owner_pauses_only_the_attacker() {
+        let p = params();
+        let mut s = Scp939::spawn(0.0);
+        s.cloud = Some(created_cloud(&[2, 3]));
+        let mut out = Vec::new();
+        s.on_damaged(
+            &p,
+            4.0,
+            Some(2),
+            40.0,
+            0.0,
+            40.0,
+            &me(),
+            Some(&curve(vec![(0.0, 0.0), (1.0, 500.0)])),
+            &mut out,
+        );
+        assert!(
+            out.contains(&Action::ClearAmnesia { target: 2 }),
+            "the attacker's amnesia is cleared"
+        );
+        assert!(
+            !out.contains(&Action::ClearAmnesia { target: 3 }),
+            "other players inside the cloud keep their amnesia"
+        );
+        assert_eq!(
+            s.cloud
+                .as_ref()
+                .unwrap()
+                .individual_until
+                .get(&2)
+                .copied()
+                .expect("the attacker got a cooldown"),
+            4.0 + f64::from(p.cloud_pause_duration)
+        );
+
+        let humans = [target(2, [0.0, 0.9, 0.0]), target(3, [0.0, 0.9, 0.0])];
+        let mut out = Vec::new();
+        s.update(&p, &ctx(4.5), &me(), &humans, 0.01, &mut out);
+        assert!(
+            !out.iter()
+                .any(|a| matches!(a, Action::Amnesia { target: 2, .. })),
+            "the attacker is still on its individual cooldown"
+        );
+        assert!(
+            out.iter()
+                .any(|a| matches!(a, Action::Amnesia { target: 3, .. })),
+            "another player inside the cloud is still amnesiaed"
+        );
+    }
+
+    #[test]
+    fn a_hit_on_the_cloud_owner_pauses_the_attacker_even_during_the_damaged_cooldown() {
+        let p = params();
+        let mut s = Scp939::spawn(0.0);
+        s.cloud = Some(created_cloud(&[2]));
+        s.damaged_last = 3.95;
+        let mut victim = me();
+        victim.health = 5.0;
+        let mut out = Vec::new();
+        s.on_damaged(
+            &p,
+            4.0,
+            Some(2),
+            10.0,
+            10.0,
+            0.0,
+            &victim,
+            Some(&curve(vec![(0.0, 0.0), (1.0, 500.0)])),
+            &mut out,
+        );
+        assert!(
+            out.contains(&Action::ClearAmnesia { target: 2 }),
+            "OnAnyPlayerDamaged is independent of CheckDamagedConditions"
+        );
+        assert!(
+            !out.iter()
+                .any(|a| matches!(a, Action::Rpc { index: 5, .. })),
+            "the damaged effect stays silent on lethal damage"
+        );
     }
 
     #[test]
@@ -1343,7 +1534,17 @@ mod tests {
         let mut s = Scp939::spawn(0.0);
         let curve = curve(vec![(0.0, 0.0), (1.0, 500.0)]);
         let mut out = Vec::new();
-        s.on_damaged(&p, 4.0, 40.0, 0.0, 40.0, &me(), Some(&curve), &mut out);
+        s.on_damaged(
+            &p,
+            4.0,
+            None,
+            40.0,
+            0.0,
+            40.0,
+            &me(),
+            Some(&curve),
+            &mut out,
+        );
         assert!(
             out.iter().any(|a| matches!(a, Action::Rpc { index: 5, payload, .. } if payload.len() == 1 && payload[0] < 255)),
             "the damaged RPC fires on the curve match"
@@ -1358,7 +1559,17 @@ mod tests {
         let mut s = Scp939::spawn(0.0);
         let curve = curve(vec![(0.0, 0.0), (1.0, 400.0)]);
         let mut out = Vec::new();
-        s.on_damaged(&p, 4.0, 40.0, 0.0, 40.0, &me(), Some(&curve), &mut out);
+        s.on_damaged(
+            &p,
+            4.0,
+            None,
+            40.0,
+            0.0,
+            40.0,
+            &me(),
+            Some(&curve),
+            &mut out,
+        );
         assert!(
             !out.iter()
                 .any(|a| matches!(a, Action::Rpc { index: 5, .. })),
@@ -1375,7 +1586,7 @@ mod tests {
         let curve = curve(vec![(0.0, 0.0), (1.0, 400.0)]);
         let mut out = Vec::new();
         // 40 damage: 30 absorbed by the shield (it breaks), 10 to health.
-        s.on_damaged(&p, 4.0, 40.0, 10.0, 30.0, &me, Some(&curve), &mut out);
+        s.on_damaged(&p, 4.0, None, 40.0, 10.0, 30.0, &me, Some(&curve), &mut out);
         assert!(
             out.iter()
                 .any(|a| matches!(a, Action::Rpc { index: 5, .. })),
@@ -1392,7 +1603,7 @@ mod tests {
         me.hume_shield = 0.0;
         let curve = curve(vec![(0.0, 0.0), (1.0, 0.0)]);
         let mut out = Vec::new();
-        s.on_damaged(&p, 4.0, 40.0, 30.0, 0.0, &me, Some(&curve), &mut out);
+        s.on_damaged(&p, 4.0, None, 40.0, 30.0, 0.0, &me, Some(&curve), &mut out);
         assert!(
             !out.iter()
                 .any(|a| matches!(a, Action::Rpc { index: 5, .. })),
