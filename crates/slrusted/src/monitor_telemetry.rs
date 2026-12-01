@@ -21,17 +21,28 @@ use sl_net::thread_transport::ThreadNetDriver as NetDriver;
 use sl_net::world::World;
 use sl_physics::dynamics::PhysicsMode;
 use sl_telemetry::{
-    BudgetSection, FallbackSection, GameplaySection, LogRing, MemorySection, NetworkSection,
-    OwnerSection, PhysicsDecisionSection, PhysicsSection, PoolSection, ProfilerRow,
-    ProfilerSection, ReplicationVolume, RuntimeSection, ServerSection, Snapshot, SystemRow,
-    TelemetrySection, TickSection, WorkersSection, now_unix_ms,
+    BudgetSection, FallbackSection, GameplaySection, LogRing, MemorySection,
+    MotorEligibilitySection, NetworkSection, OwnerSection, PhysicsDecisionSection, PhysicsSection,
+    PoolSection, ProfilerRow, ProfilerSection, ReplicationVolume, RuntimeSection, ServerSection,
+    Snapshot, SystemRow, TelemetrySection, TickSection, WorkersSection, now_unix_ms,
 };
 
-use crate::tick_runtime::TickRuntime;
+use crate::tick_runtime::{PREPARATION_COUNT, TickRuntime};
 
 const PUBLISH_INTERVAL: Duration = Duration::from_secs(1);
 const LOG_CAPACITY: usize = 300;
 const DEFAULT_ENDPOINT: &str = "127.0.0.1:9700";
+
+fn timeline_sample(items: &[(u32, &'static str, u64)]) -> Option<[u64; PREPARATION_COUNT]> {
+    let mut counts = [0; PREPARATION_COUNT];
+    if items.len() != counts.len() {
+        return None;
+    }
+    for (count, item) in counts.iter_mut().zip(items) {
+        *count = item.2;
+    }
+    Some(counts)
+}
 
 /// The server's console ring, installed once when telemetry starts.
 static LOG_RING: OnceLock<Arc<LogRing>> = OnceLock::new();
@@ -71,7 +82,7 @@ struct SampleCounters {
     datagrams_in: u64,
     datagrams_out: u64,
     steps: u64,
-    timeline_counts: Option<[u64; 7]>,
+    timeline_counts: Option<[u64; PREPARATION_COUNT]>,
 }
 
 #[derive(Clone, Copy)]
@@ -227,9 +238,7 @@ impl MonitorTelemetry {
             .map(|steps| steps.sequential.saturating_add(steps.parallel))
             .unwrap_or(0);
         let timeline = tick_runtime.map(TickRuntime::timeline_counts);
-        let timeline_counts = timeline.as_ref().and_then(|items| {
-            <[u64; 7]>::try_from(items.iter().map(|item| item.2).collect::<Vec<_>>()).ok()
-        });
+        let timeline_counts = timeline.as_deref().and_then(timeline_sample);
         let counters = SampleCounters {
             timeline_counts,
             bytes_in: metrics.bytes_in.get(),
@@ -403,6 +412,16 @@ impl MonitorTelemetry {
                     scope_failure: Some(runtime_metrics.fallback_scope),
                     measured_cost: Some(runtime_metrics.fallback_cost),
                 },
+                motor_eligibility: Some(MotorEligibilitySection {
+                    trace_enabled: Some(runtime_metrics.motor_gates[0]),
+                    physics_unavailable: Some(runtime_metrics.motor_gates[1]),
+                    candidate_threshold: Some(runtime_metrics.motor_gates[2]),
+                    no_eligible_inputs: Some(runtime_metrics.motor_gates[3]),
+                    eligible_threshold: Some(runtime_metrics.motor_gates[4]),
+                    ready: Some(runtime_metrics.motor_gates[5]),
+                    candidates: Some(runtime_metrics.motor_candidates),
+                    eligible: Some(runtime_metrics.motor_eligible),
+                }),
                 last_decision: decision,
             });
         } else {
@@ -472,7 +491,7 @@ impl MonitorTelemetry {
             if !profile_any {
                 snapshot.note(
                     "physics.stages",
-                    "build slrusted with the physics-profiler feature to collect Rapier stage timers",
+                    "build with physics-profiler and set SLRUSTED_RAPIER_PROFILE=1 to collect Rapier stage timers",
                 );
             }
             snapshot.note(
@@ -591,7 +610,7 @@ impl MonitorTelemetry {
                             *count,
                             previous_counters
                                 .and_then(|sample| sample.timeline_counts)
-                                .map(|values| values[index]),
+                                .and_then(|values| values.get(index).copied()),
                         ),
                         last_due_unix_ms: None,
                     })
@@ -1103,6 +1122,17 @@ fn effective_target_tps(idle: bool, normal: u32, idle_rate: i16) -> Option<f64> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timeline_sample_preserves_all_preparation_counters() {
+        let rows: Vec<_> = (0..PREPARATION_COUNT)
+            .map(|i| (i as u32, "test", i as u64 + 10))
+            .collect();
+        let sample = timeline_sample(&rows).expect("all preparation counters fit");
+        assert_eq!(sample[0], 10);
+        assert_eq!(sample[PREPARATION_COUNT - 1], 18);
+        assert!(timeline_sample(&rows[..rows.len() - 1]).is_none());
+    }
 
     #[test]
     fn one_tick_instrumentation_is_well_below_a_millisecond() {

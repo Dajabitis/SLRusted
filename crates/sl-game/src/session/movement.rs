@@ -640,6 +640,14 @@ impl Session {
             }
         }
         let mut solved = std::collections::HashMap::new();
+        let mut motor_gate = if trace {
+            super::MotorPreparationGate::TraceEnabled
+        } else if self.physics.is_none() {
+            super::MotorPreparationGate::PhysicsUnavailable
+        } else {
+            super::MotorPreparationGate::CandidateThreshold
+        };
+        let mut eligible_motors = 0;
         if !trace
             && let (Some(executor), Some(physics)) =
                 (preparation.as_deref_mut(), self.physics.as_ref())
@@ -701,7 +709,16 @@ impl Session {
                     })
                 })
                 .collect();
-            if executor.parallel_motor_sweeps(jobs.len()) {
+            eligible_motors = jobs.len();
+            let enough_eligible = executor.parallel_motor_sweeps(jobs.len());
+            motor_gate = if jobs.is_empty() {
+                super::MotorPreparationGate::NoEligibleInputs
+            } else if !enough_eligible {
+                super::MotorPreparationGate::EligibleThreshold
+            } else {
+                super::MotorPreparationGate::Ready
+            };
+            if motor_gate == super::MotorPreparationGate::Ready {
                 executor.solve_motors(&mut jobs);
             }
             for job in jobs {
@@ -709,6 +726,9 @@ impl Session {
                     solved.insert(job.conn, (job.owner, job.stamp, job.input, output));
                 }
             }
+        }
+        if let Some(executor) = preparation.as_deref_mut() {
+            executor.observe_motor_gate(motor_gate, conns.len(), eligible_motors);
         }
         let observe_sweeps = !solved.is_empty();
         let mut accepted_sweeps = 0;

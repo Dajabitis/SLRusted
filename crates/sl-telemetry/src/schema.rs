@@ -175,7 +175,22 @@ pub struct WorkersSection {
     pub owner: OwnerSection,
     pub budget: BudgetSection,
     pub fallback: FallbackSection,
+    pub motor_eligibility: Option<MotorEligibilitySection>,
     pub last_decision: Option<String>,
+}
+
+/// Cumulative motor preparation checks before a batch reaches the scheduler.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MotorEligibilitySection {
+    pub trace_enabled: Option<u64>,
+    pub physics_unavailable: Option<u64>,
+    pub candidate_threshold: Option<u64>,
+    pub no_eligible_inputs: Option<u64>,
+    pub eligible_threshold: Option<u64>,
+    pub ready: Option<u64>,
+    pub candidates: Option<u64>,
+    pub eligible: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

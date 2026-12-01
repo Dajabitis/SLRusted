@@ -12,7 +12,9 @@ use sl_dependencies::{
 };
 use sl_game::fpc::{PositionPacket, SyncData};
 use sl_game::resources::ResourceGroup;
-use sl_game::session::{HitboxMotionJob, LineOfSightBatch, MotorSolveJob, PhysicsQueryPhase};
+use sl_game::session::{
+    HitboxMotionJob, LineOfSightBatch, MotorPreparationGate, MotorSolveJob, PhysicsQueryPhase,
+};
 use sl_multirate::{ClockDomain, Due, DueReason, Schedule, Timeline, Timestamp as TimelineTime};
 use sl_net::world::{EntityStateExecutor, PackedStateJob, SequentialEntityStateExecutor};
 use sl_physics::dynamics::{PhysicsExecutor, PhysicsMode};
@@ -55,6 +57,8 @@ const MOTOR_APPLY_ACCESSES: [ResourceAccess; 6] = [
     ResourceAccess::write(NETWORK),
 ];
 
+pub(crate) const PREPARATION_COUNT: usize = 9;
+
 /// Cumulative owner-side batch diagnostics; all durations are wall time, not CPU time.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TickRuntimeMetrics {
@@ -86,7 +90,11 @@ pub(crate) struct TickRuntimeMetrics {
     pub fallback_scope: u64,
     pub fallback_cost: u64,
     /// Events delivered by the Timeline, indexed by preparation kind (1 through 9).
-    pub timeline_delivered: [u64; 9],
+    pub timeline_delivered: [u64; PREPARATION_COUNT],
+    /// Motor-update eligibility by gate, before scheduler admission.
+    pub motor_gates: [u64; 6],
+    pub motor_candidates: u64,
+    pub motor_eligible: u64,
     /// Tagged spatial queries prepared for the SCP-1853 visibility pass.
     pub vision_zone_queries: u64,
     pub vision_line_queries: u64,
@@ -1179,6 +1187,26 @@ impl EntityStateExecutor for TickRuntime {
 pub(crate) struct QueryWorker<'a>(RefCell<&'a mut TickRuntime>, Cell<Preparation>);
 
 impl LineOfSightBatch for QueryWorker<'_> {
+    fn observe_motor_gate(
+        &mut self,
+        gate: MotorPreparationGate,
+        candidates: usize,
+        eligible: usize,
+    ) {
+        let metrics = &mut self.0.get_mut().metrics;
+        let index = match gate {
+            MotorPreparationGate::TraceEnabled => 0,
+            MotorPreparationGate::PhysicsUnavailable => 1,
+            MotorPreparationGate::CandidateThreshold => 2,
+            MotorPreparationGate::NoEligibleInputs => 3,
+            MotorPreparationGate::EligibleThreshold => 4,
+            MotorPreparationGate::Ready => 5,
+        };
+        metrics.motor_gates[index] = metrics.motor_gates[index].saturating_add(1);
+        metrics.motor_candidates = metrics.motor_candidates.saturating_add(candidates as u64);
+        metrics.motor_eligible = metrics.motor_eligible.saturating_add(eligible as u64);
+    }
+
     fn parallel_physics_queries(&self, candidates: usize) -> bool {
         let runtime = self.0.borrow();
         let minimum = runtime.settings.physics_min_queries;
@@ -1522,6 +1550,29 @@ mod tests {
         )
         .unwrap()
         .unwrap()
+    }
+
+    #[test]
+    fn motor_gate_diagnostics_distinguish_early_exits() {
+        let mut runtime = fixed_runtime();
+        {
+            let mut worker = QueryWorker(RefCell::new(&mut runtime), Cell::new(LOS));
+            for gate in [
+                MotorPreparationGate::TraceEnabled,
+                MotorPreparationGate::PhysicsUnavailable,
+                MotorPreparationGate::CandidateThreshold,
+                MotorPreparationGate::NoEligibleInputs,
+                MotorPreparationGate::EligibleThreshold,
+                MotorPreparationGate::Ready,
+            ] {
+                worker.observe_motor_gate(gate, 20, 3);
+            }
+        }
+        let metrics = runtime.metrics();
+        assert_eq!(metrics.motor_gates, [1; 6]);
+        assert_eq!(metrics.motor_candidates, 120);
+        assert_eq!(metrics.motor_eligible, 18);
+        assert_eq!(metrics.pool.tasks_submitted, 0);
     }
 
     #[test]

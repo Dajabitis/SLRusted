@@ -13,6 +13,17 @@ pub enum PhysicsQueryPhase {
 }
 
 /// Synchronous preparation of read-only queries and disjoint output buffers.
+/// Why motor preparation was, or was not, submitted for the current gameplay update.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MotorPreparationGate {
+    TraceEnabled,
+    PhysicsUnavailable,
+    CandidateThreshold,
+    NoEligibleInputs,
+    EligibleThreshold,
+    Ready,
+}
+
 pub trait GameplayPreparation {
     fn parallel_physics_queries(&self, candidates: usize) -> bool {
         candidates > 1
@@ -58,6 +69,15 @@ pub trait GameplayPreparation {
     fn solve_motors(&mut self, _jobs: &mut [MotorSolveJob<'_>]) {}
 
     fn observe_motor_sweeps(&mut self, _accepted: usize) {}
+
+    /// Owner-side eligibility diagnostics, called once per movement update when a backend exists.
+    fn observe_motor_gate(
+        &mut self,
+        _gate: MotorPreparationGate,
+        _candidates: usize,
+        _eligible: usize,
+    ) {
+    }
 
     fn parallel_hitboxes(&self, _players: usize) -> bool {
         false

@@ -420,6 +420,10 @@ impl Dynamics {
             #[cfg(feature = "physics-profiler")]
             advance_phases: AdvancePhases::default(),
         };
+        #[cfg(feature = "physics-profiler")]
+        if std::env::var("SLRUSTED_RAPIER_PROFILE").as_deref() == Ok("1") {
+            sim.enable_profiling();
+        }
         for (id, body, placements) in pickups {
             let mut parts = Vec::new();
             let mut layers = 0;

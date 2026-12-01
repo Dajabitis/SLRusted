@@ -560,7 +560,44 @@ fn render_fallbacks(frame: &mut Frame, area: Rect, app: &App) {
         ),
         ("shutdown", fallback.and_then(|fallback| fallback.shutdown)),
     ];
-    let mut lines = Vec::new();
+    let gate = app
+        .snapshot()
+        .workers
+        .as_ref()
+        .and_then(|w| w.motor_eligibility.as_ref());
+    let mut lines = vec![
+        crate::model::message("motor eligibility (cumulative)", DIM),
+        kv(
+            "no physics / trace",
+            format!(
+                "{} / {}",
+                fmt_count(gate.and_then(|g| g.physics_unavailable)),
+                fmt_count(gate.and_then(|g| g.trace_enabled))
+            ),
+        ),
+        kv(
+            "candidate threshold",
+            fmt_count(gate.and_then(|g| g.candidate_threshold)),
+        ),
+        kv(
+            "no input / threshold",
+            format!(
+                "{} / {}",
+                fmt_count(gate.and_then(|g| g.no_eligible_inputs)),
+                fmt_count(gate.and_then(|g| g.eligible_threshold))
+            ),
+        ),
+        kv("ready", fmt_count(gate.and_then(|g| g.ready))),
+        kv(
+            "candidates / eligible",
+            format!(
+                "{} / {}",
+                fmt_count(gate.and_then(|g| g.candidates)),
+                fmt_count(gate.and_then(|g| g.eligible))
+            ),
+        ),
+        crate::model::message("batch fallbacks (cumulative)", DIM),
+    ];
     for pair in reasons.chunks(2) {
         let mut spans = Vec::new();
         for (label, value) in pair {
@@ -592,6 +629,9 @@ fn render_fallbacks(frame: &mut Frame, area: Rect, app: &App) {
         ),
         DIM,
     ));
+    let visible = area.height.saturating_sub(2) as usize;
+    let offset = (app.scroll[1] as usize).min(lines.len().saturating_sub(visible.max(1)));
+    let lines = lines.into_iter().skip(offset).collect::<Vec<_>>();
     let block = panel(Line::from(crate::locale::tr("SEQUENTIAL FALLBACK")));
     frame.render_widget(
         Paragraph::new(lines)
