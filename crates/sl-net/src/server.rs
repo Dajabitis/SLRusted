@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
 use litenet::DeliveryMethod;
-use mirror_proto::{Batcher, Message, RemoteCall, unbatch, unpack};
+use mirror_proto::{Batcher, Message, NetworkWriter, RemoteCall, unbatch, unpack};
 use sl_metrics::Metrics;
 use sl_plugin_api::{Cancellable, ConnectionClosed, ConnectionOpened, ConnectionOpening, EventBus};
 
@@ -149,6 +149,71 @@ pub struct Transmit {
     pub data: Vec<u8>,
 }
 
+/// What one Mirror send tick put into the batchers, for the Runtime Monitor. Reset at the start
+/// of every send tick; a frame that is not a send tick keeps the previous values. These are
+/// owner-side counts: a batch is not a delivered datagram and `entity_states` counts messages,
+/// not recipients that had already disconnected.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SendTickStats {
+    /// Monotonic send-tick serial. A consumer that reads the stats once per frame can tell an
+    /// unchanged frame from a new tick with an identical shape (for example an empty tick).
+    pub tick: u64,
+    /// Connections visited by the tick (ready or not).
+    pub connections: usize,
+    /// `EntityState` messages added to reliable batchers by ready connections.
+    pub entity_states: u64,
+    /// Batches handed to the transport, all channels.
+    pub batches: u64,
+    /// Bytes of those batches.
+    pub batch_bytes: u64,
+}
+
+/// One connection's reliable batcher for the duration of a send tick. Resolving it once removes a
+/// connection lookup, a channel-limit lookup and a batcher search per entity state, which is the
+/// dominant per-message cost for a large observer set. The size check, disconnect policy and
+/// batch bytes are exactly those of [`MirrorServer::send_packed`].
+struct ConnectionEmit<'a> {
+    batchers: &'a mut Vec<(u8, Batcher)>,
+    /// Index of the reliable batcher, resolved on the first accepted message so a ready
+    /// connection with nothing to send does not gain an empty batcher.
+    batcher: Option<usize>,
+    threshold: usize,
+    max_message_size: usize,
+    timestamp: f64,
+    accepted: u64,
+    rejected: bool,
+}
+
+impl ConnectionEmit<'_> {
+    fn push(&mut self, packed: &[u8]) {
+        if self.rejected {
+            return;
+        }
+        if packed.len() < std::mem::size_of::<u16>() || packed.len() > self.max_message_size {
+            // A rejected reliable message disconnects its recipient; the messages already batched
+            // for it keep their normal flush path.
+            self.rejected = true;
+            return;
+        }
+        let index = match self.batcher {
+            Some(index) => index,
+            None => {
+                let index = match self.batchers.iter().position(|(ch, _)| *ch == RELIABLE) {
+                    Some(index) => index,
+                    None => {
+                        self.batchers.push((RELIABLE, Batcher::new(self.threshold)));
+                        self.batchers.len() - 1
+                    }
+                };
+                self.batcher = Some(index);
+                index
+            }
+        };
+        self.batchers[index].1.add_message(packed, self.timestamp);
+        self.accepted += 1;
+    }
+}
+
 #[derive(Debug)]
 struct Connection {
     ready: bool,
@@ -179,6 +244,12 @@ pub struct MirrorServer {
     disconnects: VecDeque<ConnectionId>,
     metrics: Option<std::sync::Arc<Metrics>>,
     plugin_events: EventBus,
+    /// Reused connection list for the send tick: no allocation per tick.
+    send_conns: Vec<ConnectionId>,
+    /// Reused encoder for the per-tick control messages (time snapshot, ping), which are the
+    /// same bytes for every recipient.
+    control_writer: NetworkWriter,
+    send_stats: SendTickStats,
 }
 
 impl MirrorServer {
@@ -208,6 +279,9 @@ impl MirrorServer {
             disconnects: VecDeque::new(),
             metrics: None,
             plugin_events: EventBus::default(),
+            send_conns: Vec::new(),
+            control_writer: NetworkWriter::new(),
+            send_stats: SendTickStats::default(),
         })
     }
 
@@ -257,6 +331,24 @@ impl MirrorServer {
 
     pub fn connections(&self) -> impl Iterator<Item = ConnectionId> + '_ {
         self.connections.keys().copied()
+    }
+
+    /// Fills `out` with every ready connection id, ascending. One pass over the map: callers
+    /// that used to filter `connections()` with `is_ready` did a second tree lookup per element,
+    /// which a mass spawn repeats for every new object.
+    pub fn ready_connections(&self, out: &mut Vec<ConnectionId>) {
+        out.clear();
+        out.extend(
+            self.connections
+                .iter()
+                .filter(|(_, c)| c.ready)
+                .map(|(&id, _)| id),
+        );
+    }
+
+    /// Counters from the last send tick (see [`SendTickStats`]).
+    pub fn last_send_stats(&self) -> SendTickStats {
+        self.send_stats
     }
 
     /// Whether this recipient has a connection, including before it becomes ready.
@@ -659,23 +751,40 @@ impl MirrorServer {
             return false;
         }
         self.last_send_time = (now / interval).trunc() * interval;
-        let conns: Vec<ConnectionId> = self.connections.keys().copied().collect();
-        for conn in conns {
-            let c = &self.connections[&conn];
-            if let Some(timeout) = self.config.inactive_timeout
-                && now - c.last_message_time >= timeout
-            {
+        // The per-tick control messages are byte-identical for every recipient: encode each once
+        // instead of allocating one message buffer per connection.
+        let mut control = std::mem::take(&mut self.control_writer);
+        control.clear();
+        Message::TimeSnapshot.encode_into(&mut control);
+        let mut ping = NetworkWriter::new();
+        Message::Ping { local_time: now }.encode_into(&mut ping);
+        let mut conns = std::mem::take(&mut self.send_conns);
+        conns.clear();
+        conns.extend(self.connections.keys().copied());
+        self.send_stats = SendTickStats {
+            tick: self.send_stats.tick.wrapping_add(1),
+            connections: conns.len(),
+            ..SendTickStats::default()
+        };
+        for &conn in &conns {
+            let (inactive, ready) = {
+                let c = &self.connections[&conn];
+                let inactive = self
+                    .config
+                    .inactive_timeout
+                    .is_some_and(|timeout| now - c.last_message_time >= timeout);
+                (inactive, c.ready)
+            };
+            if inactive {
                 self.disconnect(conn);
                 continue;
             }
-            if c.ready {
-                self.send(conn, &Message::TimeSnapshot, UNRELIABLE, now);
-                entity_states(conn, &mut |packed| {
-                    self.send_packed(conn, packed, RELIABLE, now);
-                });
+            if ready {
+                self.send_packed(conn, control.as_bytes(), UNRELIABLE, now);
+                self.emit_entity_states(conn, now, &mut entity_states);
             }
             if now >= self.connections[&conn].last_ping_time + PING_INTERVAL {
-                self.send(conn, &Message::Ping { local_time: now }, UNRELIABLE, now);
+                self.send_packed(conn, ping.as_bytes(), UNRELIABLE, now);
                 self.connections.get_mut(&conn).unwrap().last_ping_time = now;
             }
             let c = self.connections.get_mut(&conn).unwrap();
@@ -684,6 +793,8 @@ impl MirrorServer {
                     if let Some(m) = &self.metrics {
                         m.batches_out.inc();
                     }
+                    self.send_stats.batches += 1;
+                    self.send_stats.batch_bytes += data.len() as u64;
                     self.transmits.push_back(Transmit {
                         conn,
                         channel: *channel,
@@ -693,7 +804,49 @@ impl MirrorServer {
                 }
             }
         }
+        self.send_conns = conns;
+        self.control_writer = control;
         true
+    }
+
+    /// Adds one ready connection's entity states to its reliable batcher. The connection, its
+    /// channel limit and the batcher are resolved once for the whole list; the bytes, order,
+    /// refusal and disconnect behaviour are those of [`Self::send_packed`].
+    fn emit_entity_states(
+        &mut self,
+        conn: ConnectionId,
+        now: f64,
+        entity_states: &mut impl FnMut(ConnectionId, &mut dyn FnMut(&[u8])),
+    ) {
+        let (threshold, max_message_size) = self.channel_limits[RELIABLE as usize];
+        let Some(c) = self.connections.get_mut(&conn) else {
+            return;
+        };
+        if c.closing {
+            return;
+        }
+        let rejected = {
+            let mut emitter = ConnectionEmit {
+                batchers: &mut c.batchers,
+                batcher: None,
+                threshold,
+                max_message_size,
+                timestamp: now,
+                accepted: 0,
+                rejected: false,
+            };
+            entity_states(conn, &mut |packed| emitter.push(packed));
+            if emitter.accepted > 0 {
+                if let Some(m) = &self.metrics {
+                    m.messages_out.add(emitter.accepted);
+                }
+                self.send_stats.entity_states += emitter.accepted;
+            }
+            emitter.rejected
+        };
+        if rejected {
+            self.disconnect(conn);
+        }
     }
 }
 
