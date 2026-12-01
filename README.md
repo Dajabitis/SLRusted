@@ -1,5 +1,9 @@
 # SLRusted
 
+Round 4 integration exposes runtime worker wall occupancy, owner assistance, fallback reasons,
+scheduler decisions and last-send replication volume through the opt-in Monitor endpoint.
+Parallel runtime experiments and Rapier remain opt-in; performance and client acceptance remain open.
+
 The Round 4 Monitor follow-up is in progress; localization, visual review and live
 integration acceptance remain open. Diagnostic JSON exports omit logs and redact untrusted
 text, including paths and URLs. See [the monitor report](docs/round4-monitor-report.md).

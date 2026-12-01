@@ -145,7 +145,33 @@ fn render_counters(frame: &mut Frame, area: Rect, app: &App) {
             .collect::<Vec<_>>()
             .join(" · ")
     });
+    let volume = network.and_then(|network| network.replication_volume.as_ref());
     let rows = vec![
+        Row::new([
+            "visibility rebuilds".to_owned(),
+            fmt_count(volume.map(|v| v.visibility_rebuilds)),
+            "total".to_owned(),
+        ]),
+        Row::new([
+            "states / entities".to_owned(),
+            fmt_count(volume.map(|v| v.states)),
+            fmt_count(volume.map(|v| v.entity_states)),
+        ]),
+        Row::new([
+            "payload / packed".to_owned(),
+            fmt_bytes(volume.map(|v| v.payload_bytes)),
+            fmt_bytes(volume.map(|v| v.packed_bytes)),
+        ]),
+        Row::new([
+            "shared / uncached".to_owned(),
+            fmt_count(volume.map(|v| v.shared_states)),
+            fmt_count(volume.map(|v| v.uncached_states)),
+        ]),
+        Row::new([
+            "batches / bytes".to_owned(),
+            fmt_count(volume.map(|v| v.batches)),
+            fmt_bytes(volume.map(|v| v.batch_bytes)),
+        ]),
         Row::new([
             "bytes in".to_owned(),
             fmt_bytes(network.and_then(|network| network.bytes_in_total)),
@@ -190,7 +216,7 @@ fn render_counters(frame: &mut Frame, area: Rect, app: &App) {
             NA.to_owned(),
         ]),
     ];
-    let header = Row::new(["counter", "total", "rate"])
+    let header = Row::new(["counter", "total / last tick", "rate / last tick"])
         .style(Style::default().fg(CYAN).add_modifier(Modifier::BOLD));
     let table = Table::new(
         rows,

@@ -375,8 +375,25 @@ pub struct NetworkSection {
     pub send_queue_datagrams: Option<u64>,
     pub send_queue_bytes: Option<u64>,
     pub pending_requests: Option<u64>,
+    /// Last completed send tick counts; these are not delivered datagrams.
+    pub replication_volume: Option<ReplicationVolume>,
     pub replication: Option<PhaseRow>,
     pub serialization: Option<PhaseRow>,
+}
+
+/// Owner-side volume for the latest send tick and cumulative visibility rebuild count.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReplicationVolume {
+    pub visibility_rebuilds: u64,
+    pub states: u64,
+    pub entity_states: u64,
+    pub payload_bytes: u64,
+    pub packed_bytes: u64,
+    pub shared_states: u64,
+    pub uncached_states: u64,
+    pub batches: u64,
+    pub batch_bytes: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -486,6 +503,30 @@ mod tests {
         });
         let json = serde_json::to_string(&snapshot).unwrap();
         assert!(json.contains("\"datagrams_in_total\":0"));
+    }
+
+    #[test]
+    fn replication_volume_round_trips_and_old_snapshots_remain_unavailable() {
+        let old: NetworkSection = serde_json::from_str("{}").unwrap();
+        assert!(old.replication_volume.is_none());
+        let expected = ReplicationVolume {
+            visibility_rebuilds: 9,
+            states: 3,
+            entity_states: 5,
+            payload_bytes: 123,
+            packed_bytes: 88,
+            shared_states: 2,
+            uncached_states: 1,
+            batches: 4,
+            batch_bytes: 155,
+        };
+        let network = NetworkSection {
+            replication_volume: Some(expected.clone()),
+            ..NetworkSection::default()
+        };
+        let json = serde_json::to_string(&network).unwrap();
+        let decoded: NetworkSection = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.replication_volume, Some(expected));
     }
 
     #[test]

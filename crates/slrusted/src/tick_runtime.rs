@@ -635,11 +635,6 @@ impl TickRuntime {
         self.timeline.reset_round();
     }
 
-    /// Baseline pool snapshot for the monitor bridge. Read-only; no scheduling side effect.
-    pub(crate) fn pool_stats(&self) -> sl_worker_pool::RuntimeStats {
-        self.pool.handle().stats()
-    }
-
     /// Configured execution mode, for labels only.
     pub(crate) fn runtime_mode(&self) -> RuntimeMode {
         self.settings.mode

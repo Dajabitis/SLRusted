@@ -20,8 +20,8 @@ use sl_physics::dynamics::PhysicsMode;
 use sl_telemetry::{
     BudgetSection, FallbackSection, GameplaySection, LogRing, MemorySection, NetworkSection,
     OwnerSection, PhysicsDecisionSection, PhysicsSection, PoolSection, ProfilerRow,
-    ProfilerSection, RuntimeSection, ServerSection, Snapshot, TelemetrySection, TickSection,
-    WorkersSection, now_unix_ms,
+    ProfilerSection, ReplicationVolume, RuntimeSection, ServerSection, Snapshot, TelemetrySection,
+    TickSection, WorkersSection, now_unix_ms,
 };
 
 use crate::tick_runtime::TickRuntime;
@@ -309,7 +309,20 @@ impl MonitorTelemetry {
         };
         let mut pool_bytes = None;
         if let Some(runtime) = tick_runtime {
-            let stats = runtime.pool_stats();
+            let runtime_metrics = runtime.metrics();
+            let stats = &runtime_metrics.pool;
+            let mut budget = budget;
+            budget.capacity_core_micros = Some(runtime_metrics.capacity_core_micros);
+            budget.owner_reserved_core_micros = Some(runtime_metrics.owner_reserved_core_micros);
+            budget.rapier_reserved_core_micros = Some(runtime_metrics.rapier_reserved_core_micros);
+            budget.worker_capacity_core_micros = Some(runtime_metrics.worker_capacity_core_micros);
+            let decision = runtime_metrics
+                .last_decision
+                .as_ref()
+                .map(|value| format!("{value:?}"));
+            if let Some(section) = snapshot.runtime.as_mut() {
+                section.scheduler_decision = decision.clone();
+            }
             pool_bytes = Some(stats.queued_bytes as u64);
             snapshot.workers = Some(WorkersSection {
                 mode: Some(runtime_mode_name(runtime.runtime_mode()).to_owned()),
@@ -317,7 +330,7 @@ impl MonitorTelemetry {
                     total: Some(stats.workers_total as u64),
                     active: Some(stats.workers_active as u64),
                     parked: Some(stats.workers_parked as u64),
-                    waiting: Some(stats.workers_parked as u64),
+                    waiting: None,
                     quota: Some(stats.active_worker_budget as u64),
                     in_flight: Some(stats.tasks_in_flight as u64),
                     queue_depth: Some(stats.queue_depth as u64),
@@ -334,42 +347,41 @@ impl MonitorTelemetry {
                     failed_steals: Some(stats.failed_steals),
                     queue_wait_ns_total: Some(stats.queue_wait_ns_total),
                     execution_ns_total: Some(stats.execution_ns_total),
-                    worker_execution_ns_total: None,
-                    inline_execution_ns_total: None,
-                    scope_join_ns_total: None,
-                    scope_joins: None,
-                    worker_occupied_ns: Vec::new(),
-                    worker_occupied_ns_total: None,
+                    worker_execution_ns_total: Some(stats.worker_execution_ns_total),
+                    inline_execution_ns_total: Some(stats.inline_execution_ns_total),
+                    scope_join_ns_total: Some(stats.scope_join_ns_total),
+                    scope_joins: Some(stats.scope_joins),
+                    worker_occupied_ns: stats.worker_occupied_ns.clone(),
+                    worker_occupied_ns_total: Some(stats.worker_occupied_ns_total),
                     worker_idle_ns_total: Some(stats.worker_idle_ns_total),
                 },
                 owner: OwnerSection {
                     cpu_percent: cpu.owner_percent,
                     cpu_ns_total: cpu.owner_cpu_ns_total,
                     wait_percent: cpu.owner_wait_percent,
-                    assist_chunks: None,
-                    assist_ns: None,
-                    barrier_wait_ns: None,
-                    barriers: None,
+                    assist_chunks: Some(runtime_metrics.owner_assist_chunks),
+                    assist_ns: Some(runtime_metrics.owner_assist_ns),
+                    barrier_wait_ns: Some(runtime_metrics.owner_barrier_wait_ns),
+                    barriers: Some(runtime_metrics.owner_barriers),
                 },
                 budget,
                 fallback: FallbackSection {
                     total: Some(runtime.fallback_batches()),
-                    ..FallbackSection::default()
+                    small_input: Some(runtime_metrics.fallback_small),
+                    timeline: Some(runtime_metrics.fallback_timeline),
+                    admission: Some(runtime_metrics.fallback_admission),
+                    worker_control: Some(runtime_metrics.fallback_worker_control),
+                    undeclared_access: Some(runtime_metrics.fallback_access),
+                    submission: Some(runtime_metrics.fallback_submission),
+                    queue_full: Some(runtime_metrics.fallback_queue_full),
+                    byte_budget: Some(runtime_metrics.fallback_bytes),
+                    shutdown: Some(runtime_metrics.fallback_shutdown),
+                    other_submission: Some(runtime_metrics.fallback_other_submission),
+                    scope_failure: Some(runtime_metrics.fallback_scope),
+                    measured_cost: Some(runtime_metrics.fallback_cost),
                 },
-                last_decision: None,
+                last_decision: decision,
             });
-            snapshot.note(
-                "workers.occupied",
-                "the baseline pool exposes no per-worker occupancy counters; integrate TickRuntime::metrics().pool.worker_occupied_ns",
-            );
-            snapshot.note(
-                "workers.fallback_reasons",
-                "only the aggregate fallback_batches counter exists before the runtime metrics contract is integrated",
-            );
-            snapshot.note(
-                "workers.assist",
-                "owner assistance, barrier time and scope join counters need TickRuntime::metrics()",
-            );
         } else {
             snapshot.workers = Some(WorkersSection {
                 mode: Some(runtime_mode_name(config.runtime.mode).to_owned()),
@@ -414,7 +426,7 @@ impl MonitorTelemetry {
                 solver_ns: profile_any.then(|| duration_ns(profile.solver)),
                 collision_ns: profile_any.then(|| duration_ns(profile.collision)),
                 update_ns: profile_any.then(|| duration_ns(profile.update)),
-                contact_pairs: Some(profile.contact_pairs as u64),
+                contact_pairs: profile_any.then_some(profile.contact_pairs as u64),
                 profile_source: profile_any.then(|| "last Rapier step (physics-profiler)".into()),
                 decision: decision.map(|decision| PhysicsDecisionSection {
                     backend: Some(format!("{:?}", decision.backend)),
@@ -454,6 +466,8 @@ impl MonitorTelemetry {
 
         let (send_datagrams, send_bytes) = driver.udp.host.transmit_queue();
         let reliable_bytes = driver.udp.host.reliable_bytes();
+        let send = driver.mirror.last_send_stats();
+        let replication = world.replication_stats();
         snapshot.network = Some(NetworkSection {
             bytes_in_total: Some(counters.bytes_in),
             bytes_out_total: Some(counters.bytes_out),
@@ -478,6 +492,17 @@ impl MonitorTelemetry {
             send_queue_datagrams: Some(send_datagrams as u64),
             send_queue_bytes: Some(send_bytes as u64),
             pending_requests: Some(driver.udp.host.pending_requests() as u64),
+            replication_volume: (send.tick > 0).then_some(ReplicationVolume {
+                visibility_rebuilds: world.visibility_rebuilds(),
+                states: replication.states as u64,
+                entity_states: send.entity_states,
+                payload_bytes: replication.payload_bytes as u64,
+                packed_bytes: replication.packed_bytes as u64,
+                shared_states: replication.shared_states as u64,
+                uncached_states: replication.uncached_states as u64,
+                batches: send.batches,
+                batch_bytes: send.batch_bytes,
+            }),
             replication: None,
             serialization: None,
         });

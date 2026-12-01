@@ -387,7 +387,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Ordinary pickups are registered as item variants, so the bench spawns them with the
         // item code that has a `pickup-item:<item>` prototype.
         let (code, pickup) = kinds[0];
-        return round4::run(&mut world, &floors, &args, (he, code, pickup)).map_err(Into::into);
+        return round4::run(&mut world, &floors, &args, (he, code, pickup));
     }
     if let Some(count) = dense_count {
         dense_he(

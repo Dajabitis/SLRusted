@@ -284,6 +284,7 @@ fn fill_network(snapshot: &mut Snapshot, readings: &Readings) {
         send_queue_datagrams: get("slrusted_send_queue_datagrams"),
         send_queue_bytes: get("slrusted_send_queue_bytes"),
         pending_requests: get("slrusted_pending_requests"),
+        replication_volume: None,
         replication: None,
         serialization: None,
     };
