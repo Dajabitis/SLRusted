@@ -39,10 +39,12 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or(0);
     let mode = if workers == 0 {
         RuntimeMode::Sequential
-    } else if std::env::var("SLRUSTED_BENCH_MODE").as_deref() == Ok("auto") {
-        RuntimeMode::Auto
     } else {
-        RuntimeMode::Fixed
+        match std::env::var("SLRUSTED_BENCH_MODE").as_deref() {
+            Ok("auto") => RuntimeMode::Auto,
+            Ok("hybrid") => RuntimeMode::BoundedHybrid,
+            _ => RuntimeMode::Fixed,
+        }
     };
     let settings = RuntimeSettings {
         mode,
