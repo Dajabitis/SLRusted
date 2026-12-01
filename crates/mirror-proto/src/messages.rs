@@ -190,9 +190,17 @@ impl Message {
 
     /// The packed message: id, then payload.
     pub fn encode(&self) -> Vec<u8> {
+        let mut w = NetworkWriter::new();
+        self.encode_into(&mut w);
+        w.into_bytes()
+    }
+
+    /// [`Self::encode`] into an existing writer so a caller sending the same message to many
+    /// recipients (or once per tick) does not allocate a buffer per recipient. The writer is
+    /// *appended to*, not cleared; callers that reuse a scratch writer clear it first.
+    pub fn encode_into(&self, w: &mut NetworkWriter) {
         #[cfg(feature = "profiling")]
         let _span = sl_profiling::begin(sl_profiling::scopes::SERIALIZATION);
-        let mut w = NetworkWriter::new();
         w.write_u16(self.id());
         match self {
             Message::Ready
@@ -216,7 +224,7 @@ impl Message {
                     .write_u16(c.function_hash)
                     .write_bytes_and_size(Some(&c.payload));
             }
-            Message::Spawn(s) => write_spawn_body(&mut w, SpawnRef::from(s)),
+            Message::Spawn(s) => write_spawn_body(w, SpawnRef::from(s)),
             Message::ChangeOwner {
                 net_id,
                 is_owner,
@@ -230,13 +238,12 @@ impl Message {
                 w.write_u32(*net_id);
             }
             Message::EntityState { net_id, payload } => {
-                write_entity_state_body(&mut w, *net_id, payload);
+                write_entity_state_body(w, *net_id, payload);
             }
             Message::Ping { local_time } | Message::Pong { local_time } => {
                 w.write_f64(*local_time);
             }
         }
-        w.into_bytes()
     }
 
     /// Decodes a packed Mirror message; `Ok(None)` when the id is not one of Mirror's own.

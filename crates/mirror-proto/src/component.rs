@@ -335,7 +335,7 @@ pub fn serialize_server_with(
     initial: bool,
     now: f64,
 ) -> (Vec<u8>, Vec<u8>) {
-    serialize_server_writers(scratch, components, initial, now);
+    serialize_server_writers(scratch, components, initial, now, false);
     (
         scratch.owner.as_bytes().to_vec(),
         scratch.observers.as_bytes().to_vec(),
@@ -352,17 +352,36 @@ pub fn serialize_server_into(
 ) {
     scratch.owner = NetworkWriter::from_buffer(std::mem::take(owner));
     scratch.observers = NetworkWriter::from_buffer(std::mem::take(observers));
-    serialize_server_writers(scratch, components, false, now);
+    serialize_server_writers(scratch, components, false, now, false);
     *owner = std::mem::take(&mut scratch.owner).into_bytes();
     *observers = std::mem::take(&mut scratch.observers).into_bytes();
 }
 
-fn serialize_server_writers(
+/// [`serialize_server_into`], but reuses one serialization when both recipient variants select
+/// exactly the same components. Returns `true` when the owner and observer payloads are
+/// byte-identical: only `owner` is then filled and the caller must treat the empty `observers`
+/// buffer as equal to it. Mirror's own `SerializeServer` writes the same bodies twice; identical
+/// bytes for an identical dirty mask let one write serve both recipients.
+///
+/// When the selections differ the result is byte-for-byte the same as
+/// [`serialize_server_into`] and the function returns `false`.
+pub fn serialize_server_into_shared(
     scratch: &mut SerializationScratch,
     components: &mut [&mut dyn Component],
-    initial: bool,
     now: f64,
-) {
+    owner: &mut Vec<u8>,
+    observers: &mut Vec<u8>,
+) -> bool {
+    scratch.owner = NetworkWriter::from_buffer(std::mem::take(owner));
+    scratch.observers = NetworkWriter::from_buffer(std::mem::take(observers));
+    let shared = serialize_server_writers(scratch, components, false, now, true);
+    *owner = std::mem::take(&mut scratch.owner).into_bytes();
+    *observers = std::mem::take(&mut scratch.observers).into_bytes();
+    shared
+}
+
+/// The owner and observer dirty masks of one object, in component index order.
+fn component_masks(components: &mut [&mut dyn Component], initial: bool, now: f64) -> (u64, u64) {
     let (mut owner_mask, mut observers_mask) = (0u64, 0u64);
     for (i, c) in components.iter().enumerate() {
         let s = c.state();
@@ -374,9 +393,38 @@ fn serialize_server_writers(
             observers_mask |= component_bit(i);
         }
     }
+    (owner_mask, observers_mask)
+}
+
+/// Writes both payloads. `share_equal_masks` selects the single-payload form: when both masks are
+/// equal the bodies are written once into `owner` and `observers` is left empty. Returns whether
+/// that happened.
+fn serialize_server_writers(
+    scratch: &mut SerializationScratch,
+    components: &mut [&mut dyn Component],
+    initial: bool,
+    now: f64,
+    share_equal_masks: bool,
+) -> bool {
+    let (owner_mask, observers_mask) = component_masks(components, initial, now);
     scratch.owner.clear();
     scratch.observers.clear();
     scratch.component.clear();
+    if share_equal_masks && owner_mask == observers_mask {
+        if owner_mask != 0 {
+            scratch.owner.write_var_u64(owner_mask);
+            for (i, c) in components.iter_mut().enumerate() {
+                if owner_mask & component_bit(i) == 0 {
+                    continue;
+                }
+                serialize_component(&**c, &mut scratch.owner, initial);
+                if !initial {
+                    c.state_mut().clear_dirty(now);
+                }
+            }
+        }
+        return true;
+    }
     if owner_mask != 0 {
         scratch.owner.write_var_u64(owner_mask);
     }
@@ -405,6 +453,7 @@ fn serialize_server_writers(
             }
         }
     }
+    false
 }
 
 /// `NetworkIdentity.SerializeServer`: the payloads for the owner and for other observers.
@@ -580,5 +629,110 @@ mod tests {
             );
         }
         assert!(!scratch.owner.is_empty() || !scratch.observers.is_empty());
+    }
+
+    #[test]
+    fn shared_serialization_matches_the_two_writer_form() {
+        fn check(build: impl Fn() -> Vec<Box<dyn Component>>) {
+            let mut expected_owner = Vec::new();
+            let mut expected_observers = Vec::new();
+            {
+                let mut components = build();
+                let mut refs: Vec<&mut dyn Component> = components
+                    .iter_mut()
+                    .map(|c| &mut **c as &mut dyn Component)
+                    .collect();
+                serialize_server_into(
+                    &mut SerializationScratch::new(),
+                    &mut refs,
+                    1.0,
+                    &mut expected_owner,
+                    &mut expected_observers,
+                );
+            }
+            let mut owner = Vec::with_capacity(64);
+            let mut observers = Vec::with_capacity(64);
+            let shared = {
+                let mut components = build();
+                let mut refs: Vec<&mut dyn Component> = components
+                    .iter_mut()
+                    .map(|c| &mut **c as &mut dyn Component)
+                    .collect();
+                serialize_server_into_shared(
+                    &mut SerializationScratch::new(),
+                    &mut refs,
+                    1.0,
+                    &mut owner,
+                    &mut observers,
+                )
+            };
+            assert_eq!(
+                shared,
+                expected_owner == expected_observers,
+                "sharing is only valid for byte-identical payloads"
+            );
+            assert_eq!(owner, expected_owner);
+            if shared {
+                assert!(observers.is_empty(), "the shared half stays empty");
+                assert_eq!(owner, expected_observers);
+            } else {
+                assert_eq!(observers, expected_observers);
+            }
+        }
+
+        // A default component selects the same mask for owner and observers.
+        check(|| {
+            let mut c = toy();
+            c.sync_vars.set(1, vec![11]);
+            vec![Box::new(c)]
+        });
+        // Owner-only: the observer payload is empty, so the two selections differ.
+        check(|| {
+            let mut c = toy();
+            c.sync_mode = SyncMode::Owner;
+            c.sync_vars.set(1, vec![11]);
+            vec![Box::new(c)]
+        });
+        // One owner-only and one observer component: both payloads are non-empty and differ.
+        check(|| {
+            let mut owned = toy();
+            owned.sync_mode = SyncMode::Owner;
+            owned.sync_vars.set(0, vec![0xB1]);
+            let mut shared = toy();
+            shared.sync_vars.set(3, vec![0xC3]);
+            vec![Box::new(owned), Box::new(shared)]
+        });
+        // Nothing dirty: both payloads are empty, which is trivially shared.
+        check(|| vec![Box::new(toy())]);
+    }
+
+    #[test]
+    fn shared_serialization_clears_dirty_bits_unconditionally() {
+        let mut plain = toy();
+        let mut shared = toy();
+        plain.sync_vars.set(0, vec![1]);
+        shared.sync_vars.set(0, vec![1]);
+        let mut owner = Vec::new();
+        let mut observers = Vec::new();
+        assert!(serialize_server_into_shared(
+            &mut SerializationScratch::new(),
+            &mut [&mut shared],
+            1.0,
+            &mut owner,
+            &mut observers,
+        ));
+        assert!(!shared.is_dirty(1.0));
+        let mut reference_owner = Vec::new();
+        let mut reference_observers = Vec::new();
+        serialize_server_into(
+            &mut SerializationScratch::new(),
+            &mut [&mut plain],
+            1.0,
+            &mut reference_owner,
+            &mut reference_observers,
+        );
+        assert!(!plain.is_dirty(1.0));
+        assert_eq!(owner, reference_owner);
+        assert!(observers.is_empty());
     }
 }
