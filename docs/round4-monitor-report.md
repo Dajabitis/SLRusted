@@ -1,5 +1,23 @@
 # Round 4 — SLRusted runtime monitor
 
+## Follow-up in progress: restart, idle and export
+
+The process start epoch was previously recomputed on every snapshot from wall time and
+monotonic uptime. Rounding and wall-clock changes therefore changed the identity and reset
+history. The bridge now caches the first epoch for its lifetime. The monitor distinguishes
+configured TPS from the additive `effective_target_tps`; idle `-1` is uncapped and has no
+target. Older snapshots in idle mode show an unknown target. Zero current deadline misses
+are no longer colored red. JSON diagnostics omit raw log entries because their contents can
+include secrets. Other text fields still require a security audit.
+
+**Not final integration acceptance:** Russian localization, terminal-size and visual audit,
+neighbor branch contract review, live restart/reconnect testing, comparable-load overhead
+measurement, and complete workspace/release verification remain outstanding. Switching
+between telemetry and Prometheus may provide different start-time precision and requires
+further identity testing. The test suite checks stable samples, disconnection, reconnection,
+and same-PID restart using synthetic snapshots; it is not a live long-running test.
+
+
 Baseline `572d7bb1f0ab8d1851190f61cbe0ec9d6c4694cf`, branch `feature/round4-runtime-monitor`,
 worktree `D:/SLRusted-night/round4-monitor`. This worktree stays independent: the Runtime
 branch (`optimization/round4-runtime`) was read for its contract but not merged.
@@ -294,8 +312,8 @@ Results in this worktree:
   Runtime metrics are integrated.
 * Per-worker occupancy is wall time while a job is held, not CPU time; a worker waiting
   inside a job counts as occupied. The UI says “wall occupancy”.
-* Logs may contain player nicknames or chat text sent by the server console. Export is
-  user-initiated and local; the monitor never writes keys or addresses.
+* Logs may contain player nicknames, chat or secrets. Raw log entries are omitted from
+  diagnostic exports; other free-text fields have not yet been audited for secrets.
 * The monitor assumes a local server. It binds nothing and opens only outbound loopback HTTP.
 * Linux owner-thread CPU is N/A (the process clock is read from `/proc/self/stat`); Windows is
   the target host and uses `GetThreadTimes`.

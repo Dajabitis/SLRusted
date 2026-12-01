@@ -74,9 +74,9 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
             "TPS history".into(),
             tps_color(
                 app.snapshot().server.actual_tps,
-                app.snapshot().server.target_tps,
+                effective_target(&app.snapshot().server),
             ),
-            app.snapshot().server.target_tps,
+            effective_target(&app.snapshot().server),
             "Hz",
         );
     }
@@ -85,14 +85,22 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
 fn render_tps(frame: &mut Frame, area: Rect, app: &App) {
     let snapshot = app.snapshot();
     let actual = snapshot.server.actual_tps.or(app.derived.tick_rate);
-    let target = snapshot.server.target_tps;
+    let target = effective_target(&snapshot.server);
     let ratio = match (actual, target) {
         (Some(actual), Some(target)) if target > 0.0 => Some(actual / target),
         _ => None,
     };
     let label = match (actual, target) {
         (Some(actual), Some(target)) => {
-            format!("{actual:>6.2} / {target:.0} TPS   {}", readiness(ratio))
+            format!(
+                "{actual:>6.2} / {target:.0} TPS   {}{}",
+                readiness(ratio),
+                if snapshot.server.idle == Some(true) {
+                    " · idle"
+                } else {
+                    ""
+                }
+            )
         }
         (Some(actual), None) => format!("{actual:>6.2} TPS"),
         _ => "N/A — no tick measurement".to_owned(),
@@ -105,6 +113,15 @@ fn render_tps(frame: &mut Frame, area: Rect, app: &App) {
         label,
         tps_color(actual, target),
     );
+}
+
+fn effective_target(server: &sl_telemetry::ServerSection) -> Option<f64> {
+    server.effective_target_tps.or_else(|| {
+        // Older servers only expose the normal target, which is invalid in idle mode.
+        (server.idle != Some(true))
+            .then_some(server.target_tps)
+            .flatten()
+    })
 }
 
 fn readiness(ratio: Option<f64>) -> &'static str {
@@ -143,7 +160,11 @@ fn render_tick(frame: &mut Frame, area: Rect, app: &mut App) {
             "missed (interval)",
             tick.missed_deadlines
                 .map_or_else(|| NA.to_owned(), crate::model::format_count),
-            RED,
+            if tick.missed_deadlines.is_some_and(|count| count > 0) {
+                RED
+            } else {
+                DIM
+            },
         ),
         kv(
             "missed (total)",
@@ -382,4 +403,23 @@ fn render_health(frame: &mut Frame, area: Rect, app: &App) {
             .style(Style::default().fg(TEXT)),
         area,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_uses_effective_target_and_old_idle_is_unknown() {
+        let mut server = sl_telemetry::ServerSection {
+            target_tps: Some(60.0),
+            idle: Some(true),
+            effective_target_tps: Some(1.0),
+            ..Default::default()
+        };
+        assert_eq!(effective_target(&server), Some(1.0));
+        assert_eq!(tps_color(Some(1.0), effective_target(&server)), GREEN);
+        server.effective_target_tps = None;
+        assert_eq!(effective_target(&server), None);
+    }
 }

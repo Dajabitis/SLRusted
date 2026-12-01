@@ -1,5 +1,8 @@
 # SLRusted
 
+The Round 4 Monitor follow-up is in progress; localization, visual review and live
+integration acceptance remain open. See [the monitor report](docs/round4-monitor-report.md).
+
 The primary project repository is [klo344343/SLRusted](https://github.com/klo344343/SLRusted).
 The earlier `Pawmii/SLRusted` repository is a legacy source of development history.
 See the [integration v2 report](docs/integration-v2-report.md) for verification and remaining gaps.

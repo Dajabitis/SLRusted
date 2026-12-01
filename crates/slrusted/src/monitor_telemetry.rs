@@ -51,6 +51,7 @@ pub(crate) struct MonitorTelemetry {
     cpu: CpuAccounting,
     previous: Option<PreviousSample>,
     origin: Instant,
+    started_unix_ms: Option<Option<u64>>,
     last_publish: Option<Instant>,
     builds: u64,
     build_ns_total: u64,
@@ -110,6 +111,7 @@ impl MonitorTelemetry {
             cpu: CpuAccounting::default(),
             previous: None,
             origin: Instant::now(),
+            started_unix_ms: None,
             last_publish: None,
             builds: 0,
             build_ns_total: 0,
@@ -234,8 +236,7 @@ impl MonitorTelemetry {
         let mut snapshot = Snapshot::empty();
         snapshot.generated_unix_ms = now_unix_ms();
         let uptime = server_info.started.elapsed();
-        let started_unix_ms = now_unix_ms()
-            .map(|now| now.saturating_sub(u64::try_from(uptime.as_millis()).unwrap_or(u64::MAX)));
+        let started_unix_ms = stable_start_epoch(&mut self.started_unix_ms, now_unix_ms(), uptime);
         snapshot.server = ServerSection {
             pid: Some(std::process::id()),
             name: Some(server_info.server_name.clone()),
@@ -243,6 +244,11 @@ impl MonitorTelemetry {
             started_unix_ms,
             uptime_secs: Some(uptime.as_secs_f64()),
             target_tps: Some(f64::from(server_info.tickrate)),
+            effective_target_tps: effective_target_tps(
+                server_info.idle,
+                server_info.tickrate,
+                config.idle.idle_mode_tickrate,
+            ),
             tickrate: Some(server_info.tickrate),
             actual_tps: Some(server_info.tps),
             idle: Some(server_info.idle),
@@ -949,6 +955,28 @@ fn thread_cpu_ns() -> Option<u64> {
     None
 }
 
+/// Capture once; recomputing mixes adjustable wall time and monotonic uptime.
+fn stable_start_epoch(
+    cached: &mut Option<Option<u64>>,
+    now: Option<u64>,
+    uptime: Duration,
+) -> Option<u64> {
+    *cached.get_or_insert_with(|| {
+        now.map(|value| value.saturating_sub(u64::try_from(uptime.as_millis()).unwrap_or(u64::MAX)))
+    })
+}
+
+/// IdleMode::gameplay_due uses -1 for an uncapped idle cadence.
+fn effective_target_tps(idle: bool, normal: u32, idle_rate: i16) -> Option<f64> {
+    if !idle {
+        Some(f64::from(normal))
+    } else if idle_rate == -1 {
+        None
+    } else {
+        Some(f64::from(idle_rate.max(1)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -967,6 +995,31 @@ mod tests {
         println!("histogram record: {per_record_ns} ns/tick");
         assert!(per_record_ns < 10_000, "{per_record_ns} ns per record");
         assert_eq!(histogram.snapshot().count, u64::from(iterations));
+    }
+
+    #[test]
+    fn start_epoch_is_stable_across_clock_and_rounding_changes() {
+        let mut cached = None;
+        assert_eq!(
+            stable_start_epoch(&mut cached, Some(10_000), Duration::from_millis(100)),
+            Some(9_900)
+        );
+        assert_eq!(
+            stable_start_epoch(&mut cached, Some(11_002), Duration::from_millis(1_100)),
+            Some(9_900)
+        );
+        assert_eq!(
+            stable_start_epoch(&mut cached, Some(5_000), Duration::from_millis(2_100)),
+            Some(9_900)
+        );
+    }
+
+    #[test]
+    fn effective_rate_matches_idle_scheduler() {
+        assert_eq!(effective_target_tps(false, 60, 1), Some(60.0));
+        assert_eq!(effective_target_tps(true, 60, 1), Some(1.0));
+        assert_eq!(effective_target_tps(true, 60, 0), Some(1.0));
+        assert_eq!(effective_target_tps(true, 60, -1), None);
     }
 
     #[test]

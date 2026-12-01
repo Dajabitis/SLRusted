@@ -67,6 +67,8 @@ pub struct ServerSection {
     pub uptime_secs: Option<f64>,
     /// Configured simulation/network rate (`ServerStatic.ServerTickrate`).
     pub target_tps: Option<f64>,
+    /// Current gameplay target; absent when unknown or idle is uncapped.
+    pub effective_target_tps: Option<f64>,
     /// The same value as an integer, for display.
     pub tickrate: Option<u32>,
     /// Completed gameplay ticks in the trailing real-time second.

@@ -942,12 +942,11 @@ struct Export<'a> {
     local: &'a LocalStats,
     derived: &'a Derived,
     history: HistoryExport,
-    logs: Vec<&'a sl_telemetry::LogEntry>,
 }
 
 impl App {
     /// Writes the diagnostic snapshot and returns the path. The file contains only telemetry,
-    /// the server's own console ring and local OS readings; it never contains keys.
+    /// and local OS readings. Raw server logs are omitted because they may contain secrets.
     pub fn export(&self) -> Result<PathBuf, String> {
         let directory = &self.options.export_dir;
         std::fs::create_dir_all(directory)
@@ -975,6 +974,8 @@ impl App {
                 .map(|(name, series)| (name.clone(), series_values(series)))
                 .collect(),
         };
+        let mut snapshot = self.snapshot().clone();
+        snapshot.logs.clear();
         let export = Export {
             monitor: "sl-monitor",
             monitor_version: env!("CARGO_PKG_VERSION"),
@@ -985,11 +986,10 @@ impl App {
             connection_error: self.connection.detail().map(|(error, _)| error),
             tab: self.tab.title(),
             restarts: self.restarts,
-            snapshot: self.snapshot(),
+            snapshot: &snapshot,
             local: &self.local,
             derived: &self.derived,
             history,
-            logs: self.logs.entries.iter().collect(),
         };
         let text = serde_json::to_vec_pretty(&export)
             .map_err(|error| format!("serialize diagnostics: {error}"))?;
@@ -1110,14 +1110,55 @@ mod tests {
     }
 
     #[test]
+    fn same_process_survives_disconnect_and_pid_reuse_resets_history() {
+        let start = Instant::now();
+        let mut app = App::new(options());
+        let mut snapshot = Snapshot::empty();
+        snapshot.server.pid = Some(42);
+        snapshot.server.started_unix_ms = Some(100);
+        for second in 0..600 {
+            app.apply(PollResult::Data(Box::new(data(
+                snapshot.clone(),
+                start + std::time::Duration::from_secs(second),
+            ))));
+        }
+        app.apply(PollResult::Failure {
+            error: "offline".into(),
+            at: start + std::time::Duration::from_secs(600),
+            local: LocalStats::default(),
+            failures: 1,
+        });
+        app.apply(PollResult::Data(Box::new(data(
+            snapshot.clone(),
+            start + std::time::Duration::from_secs(601),
+        ))));
+        assert_eq!(app.restarts, 0);
+        assert_eq!(app.history.tps.len(), HISTORY_CAPACITY);
+        snapshot.server.started_unix_ms = Some(200);
+        app.apply(PollResult::Data(Box::new(data(
+            snapshot,
+            start + std::time::Duration::from_secs(602),
+        ))));
+        assert_eq!(app.restarts, 1);
+        assert_eq!(app.history.tps.len(), 1);
+    }
+
+    #[test]
     fn export_writes_json_without_touching_the_snapshot_file() {
         let mut options = options();
         let directory = std::env::temp_dir().join("sl-monitor-export-test");
         options.export_dir = directory.clone();
-        let app = App::new(options);
+        let mut app = App::new(options);
+        let entry = sl_telemetry::LogEntry {
+            text: "secret-token-example".into(),
+            ..Default::default()
+        };
+        app.telemetry.snapshot.logs.push(entry.clone());
+        app.logs.push(entry);
         let path = app.export().unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("\"monitor\": \"sl-monitor\""));
+        assert!(!text.contains("secret-token-example"));
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_dir(&directory);
     }
