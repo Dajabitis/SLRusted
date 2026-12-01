@@ -18,3 +18,4 @@ sl-profiling = { workspace = true }
 
 [features]
 profiling = ["dep:sl-profiling", "sl-profiling/profiling"]
+network-thread-experiment = ["dep:sl-profiling"]

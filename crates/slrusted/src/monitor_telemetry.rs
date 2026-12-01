@@ -14,7 +14,10 @@ use sl_game::admin;
 use sl_game::players::Players;
 use sl_game::session::Session;
 use sl_metrics::{Histogram, Metrics, Probe};
+#[cfg(not(feature = "network-thread-experiment"))]
 use sl_net::driver::NetDriver;
+#[cfg(feature = "network-thread-experiment")]
+use sl_net::thread_transport::ThreadNetDriver as NetDriver;
 use sl_net::world::World;
 use sl_physics::dynamics::PhysicsMode;
 use sl_telemetry::{
@@ -470,8 +473,9 @@ impl MonitorTelemetry {
             snapshot.note("physics", "this server has no dynamics world");
         }
 
-        let (send_datagrams, send_bytes) = driver.udp.host.transmit_queue();
-        let reliable_bytes = driver.udp.host.reliable_bytes();
+        let transport_snapshot = driver.transport_snapshot();
+        let (send_datagrams, send_bytes) = (transport_snapshot.datagrams, transport_snapshot.bytes);
+        let reliable_bytes = transport_snapshot.reliable_bytes;
         let send = driver.mirror.last_send_stats();
         let replication = world.replication_stats();
         snapshot.network = Some(NetworkSection {
@@ -497,7 +501,7 @@ impl MonitorTelemetry {
             unreliable_messages_total: None,
             send_queue_datagrams: Some(send_datagrams as u64),
             send_queue_bytes: Some(send_bytes as u64),
-            pending_requests: Some(driver.udp.host.pending_requests() as u64),
+            pending_requests: Some(transport_snapshot.pending_requests as u64),
             replication_volume: (send.tick > 0).then_some(ReplicationVolume {
                 visibility_rebuilds: Some(world.visibility_rebuilds()),
                 states: Some(replication.states as u64),

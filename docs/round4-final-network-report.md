@@ -110,3 +110,33 @@ Round 4 on the basis of this checkpoint. Complete the missing baseline, correctn
 pilots and any accepted implementation before final integration. The report commit can be
 identified with `git log -- docs/round4-final-network-report.md`; a Git commit cannot contain its
 own hash.
+
+## Experimental network-thread pilot (work in progress)
+
+An opt-in `network-thread-experiment` candidate moves `UdpHost` and `Host` to a persistent
+thread; the owner retains Mirror and gameplay. Bounded message/byte queues fail the transport
+explicitly on overflow, commands use peer generations, and request decisions check the pending
+request identity. One CPU slot is reserved. Prometheus receives queue, cumulative latency,
+wall-work/wait and sampled thread CPU data. The feature is not accepted: shutdown/restart,
+loss/retransmission, lifecycle ordering, queue saturation and Monitor integration require further
+validation, and no production default changed.
+
+One six-second loopback pair at 120 TPS used distinct loopback IPs and 20/100/200 real protocol
+connections. Frame p95 bucket upper bounds in milliseconds (sequential → threaded) were
+4.096 → 2.896, 8.192 → 4.096, and 23.168 → 11.584. Net-poll p95 was 0.724 → 0.002828,
+2.896 → 0.008, and 8.192 → 0.016. At 200, game ticks sampled 403 → 678 in six seconds;
+neither result establishes stable 120 TPS. These single fixed-order runs lack a benchmark lock,
+continuous competing-load monitoring, repeated pairs, delivery-latency and full equivalence
+checks. They are exploratory, not acceptance. Reports and executable hashes are under
+`D:/SLRusted-night/16-network-parallelism-target/pilot/`.
+
+The earlier 112 preauth rejects were not individually recorded. A new three-client same-IP
+control recorded 12 reason-12 (`RateLimit`) rejections, matching the server count of 12; the
+20-client distinct-IP pilot had zero. The bot now supports distinct local loopback addresses.
+The original count remains unattributed, but the control demonstrates the shared-IP limitation.
+
+Default workspace Clippy passed. Workspace tests with private data passed on rerun after placing
+the test server at the path expected by the fixture; the first attempt failed because the server
+binary was absent there. Targeted threaded tests and the 20-client UDP loopback suite passed.
+Further required work includes 255 TPS, matched repeated pilots, loss and voice workloads,
+feature-combination checks, and integration of queue/CPU telemetry into Monitor.

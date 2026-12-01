@@ -74,6 +74,24 @@ impl NetDriver {
         self.udp.local_addr()
     }
 
+    pub fn set_transport_metrics(
+        &mut self,
+        metrics: std::sync::Arc<sl_metrics::Metrics>,
+    ) -> io::Result<()> {
+        self.udp.host.set_metrics(metrics);
+        Ok(())
+    }
+
+    pub fn transport_snapshot(&self) -> crate::thread_snapshot::TransportSnapshot {
+        let (datagrams, bytes) = self.udp.host.transmit_queue();
+        crate::thread_snapshot::TransportSnapshot {
+            datagrams,
+            bytes,
+            reliable_bytes: self.udp.host.reliable_bytes(),
+            max_peer_reliable_bytes: self.udp.host.max_peer_reliable_bytes(),
+            pending_requests: self.udp.host.pending_requests(),
+        }
+    }
     /// `NetworkTime.localTime`.
     pub fn now(&self) -> f64 {
         self.start.elapsed().as_secs_f64()
@@ -102,7 +120,7 @@ impl NetDriver {
             .count();
         for event in events {
             match event {
-                Event::ConnectionRequest { addr, data } => {
+                Event::ConnectionRequest { addr, data, .. } => {
                     pending -= 1;
                     match handler.connection_request(addr, &data, pending) {
                         RequestAnswer::Accept => {

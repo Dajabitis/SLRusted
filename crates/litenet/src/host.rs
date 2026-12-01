@@ -42,6 +42,7 @@ pub enum Event {
     ConnectionRequest {
         addr: SocketAddr,
         data: Vec<u8>,
+        request_id: (i64, u8, i32),
     },
     Connected {
         peer: PeerId,
@@ -352,6 +353,17 @@ impl Host {
         &self.config
     }
 
+    /// Whether this exact request still occupies the address's pending slot.
+    pub fn request_is_current(&self, addr: SocketAddr, request_id: (i64, u8, i32)) -> bool {
+        self.requests
+            .get(&addr)
+            .is_some_and(|(time, number, remote, _)| (*time, *number, *remote) == request_id)
+    }
+
+    /// Remove an unanswered request so its sender can retry after replacement.
+    pub fn discard_request(&mut self, addr: SocketAddr) {
+        self.requests.remove(&addr);
+    }
     /// Pending unanswered connection requests (`_requestsDict`).
     pub fn pending_requests(&self) -> usize {
         self.requests.len()
@@ -896,6 +908,7 @@ impl Host {
         self.events.push_back(Event::ConnectionRequest {
             addr: from,
             data: payload,
+            request_id: (time, number, remote_id),
         });
     }
 

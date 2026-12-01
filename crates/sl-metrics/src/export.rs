@@ -180,6 +180,45 @@ pub fn prometheus(m: &Metrics) -> String {
     for (name, value) in gauges {
         let _ = writeln!(out, "# TYPE {name} gauge\n{name} {value}");
     }
+    if let Some(snapshot) = m.network_thread() {
+        let values = [
+            ("command_queue_messages", snapshot.commands),
+            ("command_queue_bytes", snapshot.command_bytes),
+            ("event_queue_messages", snapshot.events),
+            ("event_queue_bytes", snapshot.event_bytes),
+            ("commands_processed_total", snapshot.commands_processed),
+            ("events_processed_total", snapshot.events_processed),
+            (
+                "command_queue_latency_nanoseconds_total",
+                snapshot.command_latency_ns,
+            ),
+            (
+                "event_queue_latency_nanoseconds_total",
+                snapshot.event_latency_ns,
+            ),
+            ("work_wall_nanoseconds_total", snapshot.work_ns),
+            ("wait_wall_nanoseconds_total", snapshot.wait_ns),
+            ("stale_commands_total", snapshot.stale_commands),
+            ("queue_overflows_total", snapshot.overflows),
+        ];
+        for (name, value) in values {
+            let kind = if name.ends_with("_total") {
+                "counter"
+            } else {
+                "gauge"
+            };
+            let _ = writeln!(
+                out,
+                "# TYPE slrusted_network_thread_{name} {kind}\nslrusted_network_thread_{name} {value}"
+            );
+        }
+        if let Some(cpu_ns) = snapshot.cpu_ns {
+            let _ = writeln!(
+                out,
+                "# TYPE slrusted_network_thread_cpu_nanoseconds_total counter\nslrusted_network_thread_cpu_nanoseconds_total {cpu_ns}"
+            );
+        }
+    }
     out
 }
 
@@ -189,6 +228,24 @@ mod tests {
     use crate::Probe;
     use std::time::Duration;
 
+    #[test]
+    fn network_thread_metrics_are_absent_until_sampled() {
+        let metrics = Metrics::default();
+        metrics.set_enabled(true);
+        assert!(!prometheus(&metrics).contains("slrusted_network_thread_"));
+        metrics.set_network_thread(crate::NetworkThreadSnapshot {
+            commands: 3,
+            command_latency_ns: 420,
+            cpu_ns: None,
+            ..Default::default()
+        });
+        let text = prometheus(&metrics);
+        assert!(text.contains("slrusted_network_thread_command_queue_messages 3"));
+        assert!(
+            text.contains("slrusted_network_thread_command_queue_latency_nanoseconds_total 420")
+        );
+        assert!(!text.contains("slrusted_network_thread_cpu_nanoseconds_total"));
+    }
     #[test]
     fn exposition_shape() {
         let m = Metrics::default();

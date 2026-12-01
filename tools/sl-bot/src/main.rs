@@ -12,7 +12,7 @@ fn usage() -> ! {
   sl-bot run --data DIR [--binary PATH] [--report DIR] SCENARIO.toml...
   sl-bot join --data DIR [--binary PATH] [--seed N] [--nick NAME] [--seconds N]
   sl-bot load --data DIR [--binary PATH] [--clients N] [--seconds N] [--seed N]
-              [--profile smoke|stress] [--metrics] [--churn] [--restart] [--report DIR]
+              [--profile smoke|stress] [--metrics] [--churn] [--restart] [--report DIR] [--distinct-loopback] [--tickrate N]
 
 All modes start a private offline server on loopback (or join --server ADDR).
 The bot is a protocol test client, not a game client: no rendering, no physics,
@@ -31,6 +31,8 @@ struct Args {
     seconds: f64,
     clients: usize,
     churn: bool,
+    distinct_loopback: bool,
+    tickrate: Option<u32>,
     restart: bool,
     server_addr: Option<String>,
     files: Vec<PathBuf>,
@@ -49,6 +51,8 @@ fn parse_args() -> Args {
         seconds: 30.0,
         clients: 1,
         churn: false,
+        distinct_loopback: false,
+        tickrate: None,
         restart: false,
         server_addr: None,
         files: Vec::new(),
@@ -90,6 +94,15 @@ fn parse_args() -> Args {
                     .unwrap_or_else(|| usage())
             }
             "--churn" => args.churn = true,
+            "--distinct-loopback" => args.distinct_loopback = true,
+            "--tickrate" => {
+                args.tickrate = Some(
+                    it.next()
+                        .and_then(|v| v.parse().ok())
+                        .filter(|v| *v > 0)
+                        .unwrap_or_else(|| usage()),
+                )
+            }
             "--restart" => args.restart = true,
             "--metrics" => args.metrics = true,
             "--profile" => args.profile = Some(it.next().unwrap_or_else(|| usage())),
@@ -120,6 +133,12 @@ fn parse_args() -> Args {
         args.churn |= churn;
         args.restart |= restart;
         args.metrics = true;
+    }
+    if args.distinct_loopback && (args.mode != "load" || args.clients > 253) {
+        usage();
+    }
+    if args.tickrate.is_some() && args.mode != "load" {
+        usage();
     }
     if !args.seconds.is_finite()
         || args.seconds < 0.0
@@ -254,6 +273,7 @@ fn main() {
             let mut options = ServerOptions::new(&args.data);
             options.seed = args.seed;
             options.slots = (args.clients + 2) as u32;
+            options.tickrate = args.tickrate;
             options.binary = args.binary.clone();
             options.settings =
                 "[idle]\nidle_mode_enabled = false\n\n[roles]\nlate_join_time = 3600\n".into();
@@ -315,8 +335,14 @@ fn main() {
                     failures += args.clients - i;
                     break;
                 }
-                match Bot::connect_with(
+                let local = if args.distinct_loopback {
+                    std::net::SocketAddr::from(([127, 0, 0, (i + 2) as u8], 0))
+                } else {
+                    std::net::SocketAddr::from(([127, 0, 0, 1], 0))
+                };
+                match Bot::connect_with_local(
                     server.addr,
+                    local,
                     schema.clone(),
                     templates.clone(),
                     Duration::from_secs(15),
@@ -446,9 +472,15 @@ fn main() {
                     retired_duplicate_spawns =
                         retired_duplicate_spawns.saturating_add(old.world.duplicate_spawns);
                     retired_traffic.add(old.traffic);
+                    let local = old
+                        .host
+                        .local_addr()
+                        .map(|addr| std::net::SocketAddr::new(addr.ip(), 0))
+                        .unwrap_or_else(|_| std::net::SocketAddr::from(([127, 0, 0, 1], 0)));
                     old.disconnect();
-                    match Bot::connect_with(
+                    match Bot::connect_with_local(
                         server.addr,
+                        local,
                         schema.clone(),
                         templates.clone(),
                         Duration::from_secs(10),
@@ -499,6 +531,12 @@ fn main() {
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
+            let mut preauth_reasons = std::collections::BTreeMap::<u8, u64>::new();
+            for bot in &bots {
+                for (&reason, &count) in &bot.preauth_reasons {
+                    *preauth_reasons.entry(reason).or_default() += count;
+                }
+            }
             let alive = bots.iter().filter(|b| b.disconnected.is_none()).count();
             let unexpected: Vec<String> =
                 bots.iter().filter_map(|b| b.disconnected.clone()).collect();
@@ -519,7 +557,7 @@ fn main() {
                 traffic.add(bot.traffic);
             }
             let load_end = sample(started.elapsed().as_millis() as u64);
-            let histogram_intervals = ["frame", "game_tick"]
+            let histogram_intervals = ["frame", "game_tick", "net_poll", "net_send"]
                 .into_iter()
                 .filter_map(|name| {
                     let before = load_start.as_ref()?.histograms.get(name)?;
@@ -571,10 +609,13 @@ fn main() {
                 "ok": !failed,
                 "profile": args.profile,
                 "clients": args.clients,
+                "tickrate": args.tickrate,
                 "seconds": args.seconds,
                 "seed": args.seed,
                 "churn": args.churn,
+                "distinct_loopback": args.distinct_loopback,
                 "joins": joins,
+                "preauth_reasons_active_bots": preauth_reasons,
                 "reconnects": reconnects,
                 "role_change_requests": role_changes,
                 "round_restarts": restarts,

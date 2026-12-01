@@ -5,8 +5,12 @@ use std::time::{Duration, Instant};
 
 use litenet::{Config, DeliveryMethod, Event, UdpHost};
 use mirror_proto::{Batcher, Message, unbatch};
-use sl_net::driver::{NetDriver, NetHandler, RequestAnswer};
+#[cfg(not(feature = "network-thread-experiment"))]
+use sl_net::driver::NetDriver;
+use sl_net::driver::{NetHandler, RequestAnswer};
 use sl_net::server::RELIABLE;
+#[cfg(feature = "network-thread-experiment")]
+use sl_net::thread_transport::ThreadNetDriver as NetDriver;
 use sl_net::{ServerConfig, ServerEvent};
 
 struct AcceptAll;

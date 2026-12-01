@@ -1,0 +1,878 @@
+//! Experimental bounded owner/transport-thread boundary.
+//!
+//! This adapter is not yet wired into `NetDriver`. Queue overflow is fatal to the
+//! transport, rather than silently dropping an event or a reliable command.
+
+use std::collections::{HashMap, VecDeque};
+use std::io;
+use std::net::SocketAddr;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use litenet::{Config, DeliveryMethod, Event, PeerId, UdpHost};
+
+use crate::driver::RequestAnswer;
+use crate::server::is_reliable_delivery;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PeerKey {
+    pub peer: PeerId,
+    pub generation: u64,
+}
+
+#[derive(Debug)]
+pub enum TransportEvent {
+    Request {
+        token: u64,
+        addr: SocketAddr,
+        data: Vec<u8>,
+    },
+    Connected {
+        key: PeerKey,
+        addr: SocketAddr,
+    },
+    Disconnected {
+        key: PeerKey,
+    },
+    Receive {
+        key: PeerKey,
+        data: Vec<u8>,
+    },
+}
+
+#[derive(Debug)]
+pub enum TransportCommand {
+    Decision {
+        token: u64,
+        addr: SocketAddr,
+        answer: RequestAnswer,
+    },
+    Send {
+        key: PeerKey,
+        channel: u8,
+        delivery: DeliveryMethod,
+        data: Vec<u8>,
+    },
+    Disconnect {
+        key: PeerKey,
+    },
+    SetMetrics(Arc<sl_metrics::Metrics>),
+}
+
+impl TransportEvent {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Request { data, .. } | Self::Receive { data, .. } => data.len(),
+            _ => 0,
+        }
+    }
+}
+
+impl TransportCommand {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Send { data, .. }
+            | Self::Decision {
+                answer: RequestAnswer::Reject { data, .. },
+                ..
+            } => data.len(),
+            _ => 0,
+        }
+    }
+}
+
+struct Envelope<T> {
+    value: T,
+    bytes: usize,
+    created: Instant,
+}
+
+struct Queue<T> {
+    entries: VecDeque<Envelope<T>>,
+    bytes: usize,
+}
+
+impl<T> Default for Queue<T> {
+    fn default() -> Self {
+        Self {
+            entries: VecDeque::new(),
+            bytes: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub messages: usize,
+    pub bytes: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            messages: 8192,
+            bytes: 16 * 1024 * 1024,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Stats {
+    pub commands: usize,
+    pub command_bytes: usize,
+    pub events: usize,
+    pub event_bytes: usize,
+    pub commands_processed: u64,
+    pub events_processed: u64,
+    pub command_latency_ns: u128,
+    pub event_latency_ns: u128,
+    pub work_ns: u128,
+    pub wait_ns: u128,
+    pub stale_commands: u64,
+    pub overflows: u64,
+    /// Cumulative CPU time on the network thread, sampled at most once per second.
+    pub cpu_ns: Option<u64>,
+}
+
+#[derive(Default)]
+struct State {
+    commands: Queue<TransportCommand>,
+    events: Queue<TransportEvent>,
+    stats: Stats,
+    stopped: bool,
+    shutdown: bool,
+    error: Option<String>,
+    snapshot: crate::thread_snapshot::TransportSnapshot,
+}
+
+struct Shared {
+    state: Mutex<State>,
+    wake: Condvar,
+    limits: Limits,
+}
+
+fn push<T>(queue: &mut Queue<T>, value: T, bytes: usize, limits: Limits) -> Result<(), T> {
+    if queue.entries.len() >= limits.messages || bytes > limits.bytes.saturating_sub(queue.bytes) {
+        return Err(value);
+    }
+    queue.bytes += bytes;
+    queue.entries.push_back(Envelope {
+        value,
+        bytes,
+        created: Instant::now(),
+    });
+    Ok(())
+}
+
+fn pop<T>(queue: &mut Queue<T>) -> Option<Envelope<T>> {
+    let item = queue.entries.pop_front()?;
+    queue.bytes -= item.bytes;
+    Some(item)
+}
+
+/// The owner never waits on the worker for a command or event. Dropping it requests
+/// shutdown, drains accepted commands and joins the worker.
+pub struct ThreadTransport {
+    shared: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+    addr: SocketAddr,
+}
+
+impl ThreadTransport {
+    pub fn bind(addr: SocketAddr, config: Config, limits: Limits) -> io::Result<Self> {
+        if limits.messages == 0 || limits.bytes == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "zero transport queue limit",
+            ));
+        }
+        let udp = UdpHost::bind(addr, config)?;
+        let addr = udp.local_addr()?;
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State::default()),
+            wake: Condvar::new(),
+            limits,
+        });
+        let thread_shared = shared.clone();
+        let thread = thread::Builder::new()
+            .name("sl-network-experiment".into())
+            .spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run(udp, &thread_shared)
+                }));
+                if result.is_err() {
+                    let mut state = thread_shared
+                        .state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    state.error = Some("network thread panicked".into());
+                    state.stopped = true;
+                    thread_shared.wake.notify_all();
+                }
+            })?;
+        Ok(Self {
+            shared,
+            thread: Some(thread),
+            addr,
+        })
+    }
+
+    pub fn local_addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    pub fn submit(&self, command: TransportCommand) -> io::Result<()> {
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        check(&state)?;
+        let bytes = command.bytes();
+        if push(&mut state.commands, command, bytes, self.shared.limits).is_err() {
+            state.stats.overflows += 1;
+            state.error = Some("transport command queue overflow".into());
+            state.stopped = true;
+            self.shared.wake.notify_one();
+            return Err(io::Error::other("transport command queue overflow"));
+        }
+        self.shared.wake.notify_one();
+        Ok(())
+    }
+
+    pub fn poll_event(&self) -> io::Result<Option<TransportEvent>> {
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        check(&state)?;
+        let Some(item) = pop(&mut state.events) else {
+            return Ok(None);
+        };
+        state.stats.events_processed += 1;
+        state.stats.event_latency_ns += item.created.elapsed().as_nanos();
+        Ok(Some(item.value))
+    }
+
+    pub fn stats(&self) -> Stats {
+        let state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        Stats {
+            commands: state.commands.entries.len(),
+            command_bytes: state.commands.bytes,
+            events: state.events.entries.len(),
+            event_bytes: state.events.bytes,
+            ..state.stats
+        }
+    }
+}
+
+fn check(state: &State) -> io::Result<()> {
+    if let Some(error) = &state.error {
+        return Err(io::Error::other(error.clone()));
+    }
+    if state.stopped || state.shutdown {
+        return Err(io::Error::other("transport stopped"));
+    }
+    Ok(())
+}
+
+impl Drop for ThreadTransport {
+    fn drop(&mut self) {
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.shutdown = true;
+        self.shared.wake.notify_one();
+        drop(state);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn run(mut udp: UdpHost, shared: &Shared) {
+    let mut peers = HashMap::<PeerId, u64>::new();
+    let mut requests = HashMap::<SocketAddr, (u64, Instant, (i64, u8, i32))>::new();
+    let request_timeout =
+        Duration::from_millis(udp.host.config().limits.pending_request_timeout_ms.into());
+    let mut next = 0u64;
+    let cpu_origin = sl_profiling::clock::thread_cpu_ns();
+    let mut last_cpu_sample = Instant::now();
+    let mut metrics: Option<Arc<sl_metrics::Metrics>> = None;
+    loop {
+        let start = Instant::now();
+        let (commands, shutdown) = {
+            let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.stopped {
+                break;
+            }
+            let mut commands = Vec::new();
+            while let Some(item) = pop(&mut state.commands) {
+                state.stats.commands_processed += 1;
+                state.stats.command_latency_ns += item.created.elapsed().as_nanos();
+                commands.push(item.value);
+            }
+            (commands, state.shutdown)
+        };
+        let mut stale = 0;
+        for command in commands {
+            match command {
+                TransportCommand::SetMetrics(value) => {
+                    udp.host.set_metrics(value.clone());
+                    metrics = Some(value);
+                }
+                TransportCommand::Decision {
+                    token,
+                    addr,
+                    answer,
+                } => {
+                    if requests.get(&addr).is_none_or(|(current, started, _)| {
+                        *current != token || started.elapsed() >= request_timeout
+                    }) {
+                        stale += 1;
+                        continue;
+                    }
+                    let Some((_, _, request_id)) = requests.remove(&addr) else {
+                        stale += 1;
+                        continue;
+                    };
+                    if !udp.host.request_is_current(addr, request_id) {
+                        udp.host.discard_request(addr);
+                        stale += 1;
+                        continue;
+                    }
+                    match answer {
+                        RequestAnswer::Accept => {
+                            udp.host.accept(addr);
+                        }
+                        RequestAnswer::Reject { data, force } => {
+                            udp.host.reject(addr, &data, force)
+                        }
+                        RequestAnswer::Ignore => {}
+                    }
+                }
+                TransportCommand::Send {
+                    key,
+                    channel,
+                    delivery,
+                    data,
+                } => {
+                    if peers.get(&key.peer) != Some(&key.generation) {
+                        stale += 1;
+                        continue;
+                    }
+                    if udp.host.send(key.peer, channel, delivery, &data).is_err()
+                        && is_reliable_delivery(delivery)
+                    {
+                        udp.host.disconnect(key.peer, &[]);
+                    }
+                }
+                TransportCommand::Disconnect { key } => {
+                    if peers.get(&key.peer) == Some(&key.generation) {
+                        udp.host.disconnect(key.peer, &[]);
+                    } else {
+                        stale += 1;
+                    }
+                }
+            }
+        }
+        requests.retain(|_, (_, started, _)| started.elapsed() < request_timeout);
+        let result = udp.poll();
+        let mut events = Vec::new();
+        while let Some(event) = udp.host.poll_event() {
+            let event = match event {
+                Event::ConnectionRequest {
+                    addr,
+                    data,
+                    request_id,
+                } => {
+                    next = next.wrapping_add(1);
+                    requests.insert(addr, (next, Instant::now(), request_id));
+                    Some(TransportEvent::Request {
+                        token: next,
+                        addr,
+                        data,
+                    })
+                }
+                Event::Connected { peer, addr } => {
+                    next = next.wrapping_add(1);
+                    peers.insert(peer, next);
+                    Some(TransportEvent::Connected {
+                        key: PeerKey {
+                            peer,
+                            generation: next,
+                        },
+                        addr,
+                    })
+                }
+                Event::Disconnected { peer, .. } => {
+                    peers
+                        .remove(&peer)
+                        .map(|generation| TransportEvent::Disconnected {
+                            key: PeerKey { peer, generation },
+                        })
+                }
+                Event::Receive { peer, data, .. } => {
+                    peers
+                        .get(&peer)
+                        .copied()
+                        .map(|generation| TransportEvent::Receive {
+                            key: PeerKey { peer, generation },
+                            data,
+                        })
+                }
+            };
+            if let Some(event) = event {
+                events.push(event);
+            }
+        }
+        let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        let (datagrams, bytes) = udp.host.transmit_queue();
+        let sample_due = last_cpu_sample.elapsed() >= Duration::from_secs(1);
+        let max_peer_reliable_bytes = if sample_due {
+            udp.host.max_peer_reliable_bytes()
+        } else {
+            state.snapshot.max_peer_reliable_bytes
+        };
+        state.snapshot = crate::thread_snapshot::TransportSnapshot {
+            datagrams,
+            bytes,
+            reliable_bytes: udp.host.reliable_bytes(),
+            max_peer_reliable_bytes,
+            pending_requests: udp.host.pending_requests(),
+        };
+        if sample_due {
+            state.stats.cpu_ns = sl_profiling::clock::thread_cpu_ns()
+                .zip(cpu_origin)
+                .map(|(now, start)| now.saturating_sub(start));
+            last_cpu_sample = Instant::now();
+        }
+        state.stats.stale_commands += stale;
+        state.stats.work_ns += start.elapsed().as_nanos();
+        if let Err(error) = result {
+            state.error = Some(error.to_string());
+            state.stopped = true;
+            break;
+        }
+        for event in events {
+            let bytes = event.bytes();
+            if push(&mut state.events, event, bytes, shared.limits).is_err() {
+                state.stats.overflows += 1;
+                state.error = Some("transport event queue overflow".into());
+                state.stopped = true;
+                break;
+            }
+        }
+        if sample_due && let Some(metrics) = metrics.as_ref() {
+            let stats = state.stats;
+            let sat = |value: u128| u64::try_from(value).unwrap_or(u64::MAX);
+            metrics.set_network_thread(sl_metrics::NetworkThreadSnapshot {
+                commands: state.commands.entries.len() as u64,
+                command_bytes: state.commands.bytes as u64,
+                events: state.events.entries.len() as u64,
+                event_bytes: state.events.bytes as u64,
+                commands_processed: stats.commands_processed,
+                events_processed: stats.events_processed,
+                command_latency_ns: sat(stats.command_latency_ns),
+                event_latency_ns: sat(stats.event_latency_ns),
+                work_ns: sat(stats.work_ns),
+                wait_ns: sat(stats.wait_ns),
+                cpu_ns: stats.cpu_ns,
+                stale_commands: stats.stale_commands,
+                overflows: stats.overflows,
+            });
+        }
+        if state.stopped || shutdown {
+            break;
+        }
+        if state.commands.entries.is_empty() {
+            let wait = Instant::now();
+            let (mut guard, _) = shared
+                .wake
+                .wait_timeout(state, Duration::from_millis(1))
+                .unwrap_or_else(|e| e.into_inner());
+            guard.stats.wait_ns += wait.elapsed().as_nanos();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_queue_rejects_count_and_bytes() {
+        let mut queue = Queue::default();
+        let limits = Limits {
+            messages: 2,
+            bytes: 3,
+        };
+        assert!(push(&mut queue, 1, 2, limits).is_ok());
+        assert!(push(&mut queue, 2, 2, limits).is_err());
+        assert!(push(&mut queue, 3, 1, limits).is_ok());
+        assert!(push(&mut queue, 4, 0, limits).is_err());
+        assert_eq!(pop(&mut queue).unwrap().value, 1);
+        assert_eq!(queue.bytes, 1);
+    }
+
+    #[test]
+    fn overflow_is_explicit_and_stops_transport() {
+        let transport = ThreadTransport::bind(
+            "127.0.0.1:0".parse().unwrap(),
+            Config::default(),
+            Limits {
+                messages: 1,
+                bytes: 1,
+            },
+        )
+        .unwrap();
+        let result = transport.submit(TransportCommand::Send {
+            key: PeerKey {
+                peer: 0,
+                generation: 1,
+            },
+            channel: 0,
+            delivery: DeliveryMethod::ReliableOrdered,
+            data: vec![1, 2],
+        });
+        assert!(result.is_err());
+        assert!(transport.poll_event().is_err());
+        assert_eq!(transport.stats().overflows, 1);
+    }
+
+    #[test]
+    fn full_event_queue_fails_instead_of_dropping_events() {
+        let any = "127.0.0.1:0".parse().unwrap();
+        let transport = ThreadTransport::bind(
+            any,
+            Config::default(),
+            Limits {
+                messages: 1,
+                bytes: 1024,
+            },
+        )
+        .unwrap();
+        let mut a = UdpHost::bind(any, Config::default()).unwrap();
+        let mut b = UdpHost::bind(any, Config::default()).unwrap();
+        a.host.connect(transport.local_addr(), b"a").unwrap();
+        b.host.connect(transport.local_addr(), b"b").unwrap();
+        a.flush().unwrap();
+        b.flush().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while transport.stats().overflows == 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(transport.stats().overflows, 1);
+        assert!(transport.poll_event().is_err());
+    }
+    #[test]
+    fn replaced_request_cannot_use_an_old_decision() {
+        let any = "127.0.0.1:0".parse().unwrap();
+        let transport = ThreadTransport::bind(any, Config::default(), Limits::default()).unwrap();
+        let socket = std::net::UdpSocket::bind(any).unwrap();
+        let mut client = litenet::Host::new(Config::default());
+        client.connect(transport.local_addr(), b"original").unwrap();
+        let (_, mut request) = client.poll_transmit().unwrap();
+        socket.send_to(&request, transport.local_addr()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let (token, addr) = loop {
+            match transport.poll_event().unwrap() {
+                Some(TransportEvent::Request { token, addr, .. }) => break (token, addr),
+                _ if Instant::now() < deadline => thread::sleep(Duration::from_millis(1)),
+                _ => panic!("request was not received"),
+            }
+        };
+        let original = i64::from_le_bytes(request[5..13].try_into().unwrap());
+        request[5..13].copy_from_slice(&(original + 1).to_le_bytes());
+        socket.send_to(&request, transport.local_addr()).unwrap();
+        thread::sleep(Duration::from_millis(20));
+        transport
+            .submit(TransportCommand::Decision {
+                token,
+                addr,
+                answer: RequestAnswer::Accept,
+            })
+            .unwrap();
+        while transport.stats().stale_commands == 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(transport.stats().stale_commands, 1);
+        assert!(!matches!(
+            transport.poll_event().unwrap(),
+            Some(TransportEvent::Connected { .. })
+        ));
+    }
+    #[test]
+    fn udp_handshake_fragmented_delivery_and_stale_generation() {
+        let any = "127.0.0.1:0".parse().unwrap();
+        let transport = ThreadTransport::bind(any, Config::default(), Limits::default()).unwrap();
+        let mut client = UdpHost::bind(any, Config::default()).unwrap();
+        let peer = client
+            .host
+            .connect(transport.local_addr(), b"request")
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut key = None;
+        let mut received = Vec::new();
+        let mut submitted = false;
+        let payload = vec![0x5a; 5000];
+        while Instant::now() < deadline && received.is_empty() {
+            client.poll().unwrap();
+            while let Some(event) = transport.poll_event().unwrap() {
+                match event {
+                    TransportEvent::Request { token, addr, data } => {
+                        assert_eq!(data, b"request");
+                        transport
+                            .submit(TransportCommand::Decision {
+                                token,
+                                addr,
+                                answer: RequestAnswer::Accept,
+                            })
+                            .unwrap();
+                    }
+                    TransportEvent::Connected { key: connected, .. } => key = Some(connected),
+                    _ => {}
+                }
+            }
+            if let Some(key) = key.filter(|_| !submitted) {
+                transport
+                    .submit(TransportCommand::Send {
+                        key: PeerKey {
+                            generation: key.generation.wrapping_add(1),
+                            ..key
+                        },
+                        channel: 0,
+                        delivery: DeliveryMethod::ReliableOrdered,
+                        data: b"stale".to_vec(),
+                    })
+                    .unwrap();
+                transport
+                    .submit(TransportCommand::Send {
+                        key,
+                        channel: 0,
+                        delivery: DeliveryMethod::ReliableOrdered,
+                        data: payload.clone(),
+                    })
+                    .unwrap();
+                submitted = true;
+            }
+            while let Some(event) = client.host.poll_event() {
+                if let Event::Receive {
+                    peer: from, data, ..
+                } = event
+                {
+                    assert_eq!(peer, from);
+                    received.push(data);
+                }
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(received, vec![payload]);
+        assert_eq!(transport.stats().stale_commands, 1);
+    }
+}
+
+/// Experimental Mirror owner backed by the independent transport thread. The
+/// production `NetDriver` remains sequential until this path is integrated and accepted.
+pub struct ThreadNetDriver {
+    transport: ThreadTransport,
+    pub mirror: crate::MirrorServer,
+    start: Instant,
+    peers: HashMap<crate::ConnectionId, (PeerKey, SocketAddr)>,
+}
+
+impl ThreadNetDriver {
+    pub fn bind(
+        addr: SocketAddr,
+        transport: Config,
+        server: crate::ServerConfig,
+    ) -> io::Result<Self> {
+        Self::bind_with_limits(addr, transport, server, Limits::default())
+    }
+
+    pub fn bind_with_limits(
+        addr: SocketAddr,
+        transport: Config,
+        server: crate::ServerConfig,
+        limits: Limits,
+    ) -> io::Result<Self> {
+        Ok(Self {
+            transport: ThreadTransport::bind(addr, transport, limits)?,
+            mirror: crate::MirrorServer::new(server),
+            start: Instant::now(),
+            peers: HashMap::new(),
+        })
+    }
+
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        Ok(self.transport.local_addr())
+    }
+    pub fn set_transport_metrics(&mut self, metrics: Arc<sl_metrics::Metrics>) -> io::Result<()> {
+        self.transport.submit(TransportCommand::SetMetrics(metrics))
+    }
+    pub fn transport_snapshot(&self) -> crate::thread_snapshot::TransportSnapshot {
+        self.transport
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshot
+    }
+    pub fn now(&self) -> f64 {
+        self.start.elapsed().as_secs_f64()
+    }
+    pub fn stats(&self) -> Stats {
+        self.transport.stats()
+    }
+    pub fn peer_addr(&self, conn: crate::ConnectionId) -> Option<SocketAddr> {
+        self.peers.get(&conn).map(|(_, addr)| *addr)
+    }
+
+    pub fn poll(&mut self, handler: &mut impl crate::driver::NetHandler) -> io::Result<()> {
+        self.poll_receive(handler)?;
+        self.poll_send(handler)
+    }
+    pub fn poll_receive(&mut self, handler: &mut impl crate::driver::NetHandler) -> io::Result<()> {
+        let mut events = Vec::new();
+        for _ in 0..self.transport.shared.limits.messages {
+            let Some(event) = self.transport.poll_event()? else {
+                break;
+            };
+            events.push(event);
+        }
+        let mut pending = events
+            .iter()
+            .filter(|event| matches!(event, TransportEvent::Request { .. }))
+            .count();
+        let now = self.now();
+        for event in events {
+            match event {
+                TransportEvent::Request { token, addr, data } => {
+                    pending -= 1;
+                    let answer = handler.connection_request(addr, &data, pending);
+                    self.transport.submit(TransportCommand::Decision {
+                        token,
+                        addr,
+                        answer,
+                    })?;
+                }
+                TransportEvent::Connected { key, addr } => {
+                    let conn = key.peer + 1;
+                    self.peers.insert(conn, (key, addr));
+                    self.mirror.on_connected(conn, now);
+                }
+                TransportEvent::Disconnected { key } => {
+                    let conn = key.peer + 1;
+                    if self
+                        .peers
+                        .get(&conn)
+                        .is_some_and(|(active, _)| *active == key)
+                    {
+                        self.peers.remove(&conn);
+                        self.mirror.on_disconnected(conn);
+                    }
+                }
+                TransportEvent::Receive { key, data } => {
+                    let conn = key.peer + 1;
+                    if self
+                        .peers
+                        .get(&conn)
+                        .is_some_and(|(active, _)| *active == key)
+                    {
+                        self.mirror.on_data(conn, &data, now);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn poll_send(&mut self, handler: &mut impl crate::driver::NetHandler) -> io::Result<()> {
+        let now = self.now();
+        self.mirror.broadcast_packed(now, |conn, emit| {
+            handler.entity_states_packed(conn, now, emit)
+        });
+        self.pump()
+    }
+
+    pub fn flush(&mut self) -> io::Result<()> {
+        self.mirror.flush(self.now());
+        self.pump()
+    }
+
+    fn pump(&mut self) -> io::Result<()> {
+        while let Some(t) = self.mirror.poll_transmit() {
+            if let Some((key, _)) = self.peers.get(&t.conn) {
+                self.transport.submit(TransportCommand::Send {
+                    key: *key,
+                    channel: t.channel,
+                    delivery: t.delivery,
+                    data: t.data,
+                })?;
+            }
+        }
+        while let Some(conn) = self.mirror.poll_disconnect() {
+            if let Some((key, _)) = self.peers.get(&conn) {
+                self.transport
+                    .submit(TransportCommand::Disconnect { key: *key })?;
+            }
+            self.mirror.on_disconnected(conn);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod mirror_tests {
+    use super::*;
+    use crate::driver::NetHandler;
+    use mirror_proto::{Batcher, Message, unbatch};
+
+    struct Handler;
+    impl NetHandler for Handler {
+        fn connection_request(&mut self, _: SocketAddr, data: &[u8], _: usize) -> RequestAnswer {
+            assert_eq!(data, b"hello");
+            RequestAnswer::Accept
+        }
+    }
+
+    #[test]
+    fn threaded_mirror_reaches_ready() {
+        let any = "127.0.0.1:0".parse().unwrap();
+        let mut server =
+            ThreadNetDriver::bind(any, Config::default(), crate::ServerConfig::default()).unwrap();
+        let mut client = UdpHost::bind(any, Config::default()).unwrap();
+        let peer = client
+            .host
+            .connect(server.local_addr().unwrap(), b"hello")
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut sent_ready = false;
+        let mut snapshots = 0;
+        while Instant::now() < deadline && snapshots < 2 {
+            server.poll_receive(&mut Handler).unwrap();
+            server.poll_send(&mut Handler).unwrap();
+            client.poll().unwrap();
+            while let Some(event) = client.host.poll_event() {
+                if let Event::Receive { data, .. } = event {
+                    for bytes in unbatch(&data).unwrap().1 {
+                        match Message::decode(bytes).unwrap().unwrap() {
+                            Message::Scene { .. } if !sent_ready => {
+                                let mut batch = Batcher::new(usize::MAX);
+                                batch.add_message(&Message::Ready.encode(), 0.0);
+                                batch.add_message(&Message::AddPlayer.encode(), 0.0);
+                                client
+                                    .host
+                                    .send(
+                                        peer,
+                                        0,
+                                        DeliveryMethod::ReliableOrdered,
+                                        &batch.take_batch().unwrap(),
+                                    )
+                                    .unwrap();
+                                sent_ready = true;
+                            }
+                            Message::TimeSnapshot => snapshots += 1,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(server.mirror.is_ready(1));
+        assert!(sent_ready && snapshots >= 2);
+    }
+}

@@ -213,6 +213,8 @@ pub struct Bot {
     pub host: UdpHost,
     pub peer: litenet::PeerId,
     pub server_addr: SocketAddr,
+    /// Rejection payload reason bytes observed before the successful challenge.
+    pub preauth_reasons: BTreeMap<u8, u64>,
     pub world: BotWorld,
     /// The bot's own player object net id (0 until it spawns).
     pub net_id: u32,
@@ -286,15 +288,34 @@ impl Bot {
         schema: Schema,
         templates: Templates,
         timeout: Duration,
+        service_others: impl FnMut() -> Result<(), String>,
+    ) -> Result<Self, String> {
+        Self::connect_with_local(
+            server_addr,
+            "127.0.0.1:0".parse().unwrap(),
+            schema,
+            templates,
+            timeout,
+            service_others,
+        )
+    }
+
+    /// Use a distinct loopback source address for local multi-client load testing.
+    pub fn connect_with_local(
+        server_addr: SocketAddr,
+        local_addr: SocketAddr,
+        schema: Schema,
+        templates: Templates,
+        timeout: Duration,
         mut service_others: impl FnMut() -> Result<(), String>,
     ) -> Result<Self, String> {
-        if !server_addr.ip().is_loopback() {
+        if !server_addr.ip().is_loopback() || !local_addr.ip().is_loopback() {
             return Err("sl-bot only connects to loopback test servers".into());
         }
-        let mut host = UdpHost::bind("127.0.0.1:0".parse().unwrap(), Config::default())
-            .map_err(|e| e.to_string())?;
+        let mut host = UdpHost::bind(local_addr, Config::default()).map_err(|e| e.to_string())?;
         let deadline = Instant::now() + timeout;
         let mut challenge = None;
+        let mut preauth_reasons = BTreeMap::new();
         while challenge.is_none() && Instant::now() < deadline {
             service_others()?;
             host.host.connect(server_addr, &request(None));
@@ -310,6 +331,12 @@ impl Bot {
                             let reply = r.get_bytes_with_length().ok()?;
                             Some((id, reply))
                         }
+                        Event::Disconnected { data, .. } => {
+                            if let Some(reason) = data.first() {
+                                *preauth_reasons.entry(*reason).or_insert(0) += 1;
+                            }
+                            None
+                        }
                         _ => None,
                     },
                 )
@@ -324,6 +351,7 @@ impl Bot {
             host,
             peer,
             server_addr,
+            preauth_reasons,
             world: BotWorld::default(),
             net_id: 0,
             player_id: None,
