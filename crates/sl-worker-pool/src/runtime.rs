@@ -475,6 +475,8 @@ struct State {
     running: usize,
     busy_workers: usize,
     worker_busy: Vec<usize>,
+    worker_occupied_since: Vec<Option<Instant>>,
+    worker_occupied_ns: Vec<u64>,
     finished_workers: usize,
     parked: usize,
     active_worker_budget: usize,
@@ -531,6 +533,8 @@ impl Shared {
         let state = State {
             active_worker_budget: worker_count,
             worker_busy: vec![0; worker_count],
+            worker_occupied_since: vec![None; worker_count],
+            worker_occupied_ns: vec![0; worker_count],
             ..State::default()
         };
         Self {
@@ -710,6 +714,7 @@ impl Shared {
         if let Some(worker) = worker {
             if state.worker_busy[worker] == 0 {
                 state.busy_workers += 1;
+                state.worker_occupied_since[worker] = Some(Instant::now());
             }
             state.worker_busy[worker] += 1;
         }
@@ -768,6 +773,10 @@ impl Shared {
                 state.worker_busy[worker] = state.worker_busy[worker].saturating_sub(1);
                 if state.worker_busy[worker] == 0 {
                     state.busy_workers = state.busy_workers.saturating_sub(1);
+                    if let Some(started) = state.worker_occupied_since[worker].take() {
+                        state.worker_occupied_ns[worker] =
+                            state.worker_occupied_ns[worker].saturating_add(elapsed_ns(started));
+                    }
                 }
             }
         }
@@ -1529,6 +1538,19 @@ impl RuntimeHandle {
     /// relaxed atomics and can lag the gauges by a few operations under contention.
     pub fn stats(&self) -> RuntimeStats {
         let state = self.shared.lock();
+        let worker_occupied_ns: Vec<u64> = state
+            .worker_occupied_ns
+            .iter()
+            .zip(&state.worker_occupied_since)
+            .map(|(closed, started)| {
+                started.map_or(*closed, |started| {
+                    closed.saturating_add(elapsed_ns(started))
+                })
+            })
+            .collect();
+        let worker_occupied_ns_total = worker_occupied_ns
+            .iter()
+            .fold(0u64, |total, value| total.saturating_add(*value));
         let snapshot = RuntimeStats {
             workers_total: self.shared.worker_count,
             workers_active: state.busy_workers,
@@ -1538,6 +1560,8 @@ impl RuntimeHandle {
             queue_depth: state.queued,
             queued_bytes: state.queued_bytes,
             queue_byte_budget: self.shared.config.queue_byte_budget,
+            worker_occupied_ns,
+            worker_occupied_ns_total,
             shutdown: state.shutdown,
             ..RuntimeStats::default()
         };

@@ -69,6 +69,8 @@ pub(crate) struct TickRuntimeMetrics {
     pub fallback_small: u64,
     pub fallback_timeline: u64,
     pub fallback_admission: u64,
+    pub fallback_worker_control: u64,
+    pub fallback_access: u64,
     pub fallback_submission: u64,
     pub fallback_queue_full: u64,
     pub fallback_bytes: u64,
@@ -625,7 +627,7 @@ impl TickRuntime {
                 )
             });
         format!(
-            "worker runtime {mode}, {} total/{} active/{} parked, quota {}, queue {}/{}, {} jobs executed, {} rejected, {} parallel batches ({} charged-player visibility, {} explosion occlusion, {} motor clearance, {} motor sweeps), {} accepted of {} prepared motor sweeps, {} fallback batches, owner assists {} chunks/{} us, worker/inline wall {} / {} us, scope join {} us, CPU capacity/owner/Rapier/workers {} / {} / {} / {} core-micros, fallback small/timeline/admission/submission/scope/cost {}/{}/{}/{}/{}/{}, submission queue/bytes/shutdown/other {}/{}/{}/{}, {} us packing wall time, last packing payload {} bytes{decision}",
+            "worker runtime {mode}, {} total/{} active/{} parked, quota {}, queue {}/{}, {} jobs executed, {} rejected, {} parallel batches ({} charged-player visibility, {} explosion occlusion, {} motor clearance, {} motor sweeps), {} accepted of {} prepared motor sweeps, {} fallback batches, owner assists {} chunks/{} us, worker/inline wall {} / {} us, scope join {} us, CPU capacity/owner/Rapier/workers {} / {} / {} / {} core-micros, fallback small/timeline/admission/control/access/submission/scope/cost {}/{}/{}/{}/{}/{}/{}/{}, submission queue/bytes/shutdown/other {}/{}/{}/{}, {} us packing wall time, last packing payload {} bytes{decision}",
             workers.workers_total,
             workers.workers_active,
             workers.workers_parked,
@@ -654,6 +656,8 @@ impl TickRuntime {
             metrics.fallback_small,
             metrics.fallback_timeline,
             metrics.fallback_admission,
+            metrics.fallback_worker_control,
+            metrics.fallback_access,
             metrics.fallback_submission,
             metrics.fallback_scope,
             metrics.fallback_cost,
@@ -792,17 +796,23 @@ impl TickRuntime {
         self.completions.clear();
 
         let allowed = decision.worker_quota.min(workers);
-        let dispatch = handle.set_active_workers(allowed).is_ok()
-            && allowed > 1
-            && decision.admissions.len() > 1
-            && declared_accesses(
-                &self.graph,
-                preparation.system,
-                ExecutionContext::Worker,
-                &[ResourceAccess::read(preparation.resource)],
-            );
-        if !dispatch || decision.admissions.len() < count {
+        let worker_control_ok = handle.set_active_workers(allowed).is_ok();
+        let access_ok = declared_accesses(
+            &self.graph,
+            preparation.system,
+            ExecutionContext::Worker,
+            &[ResourceAccess::read(preparation.resource)],
+        );
+        let dispatch =
+            worker_control_ok && allowed > 1 && decision.admissions.len() > 1 && access_ok;
+        if allowed <= 1 || decision.admissions.len() < count {
             self.metrics.fallback_admission += 1;
+        }
+        if !worker_control_ok {
+            self.metrics.fallback_worker_control += 1;
+        }
+        if !access_ok {
+            self.metrics.fallback_access += 1;
         }
         let mut admitted = [false; sl_worker_pool::MAX_WORKERS];
         for admission in &decision.admissions {
@@ -1425,6 +1435,35 @@ mod tests {
         ));
         assert!(!owner_ran.load(Ordering::Relaxed));
         assert_eq!(runtime.metrics().owner_assist_chunks, 0);
+        assert!(
+            values
+                .iter()
+                .enumerate()
+                .all(|(index, value)| index == *value)
+        );
+    }
+
+    #[test]
+    fn undeclared_worker_access_reports_reason_and_runs_on_owner() {
+        let mut runtime = fixed_runtime();
+        let mut values = [0; 128];
+        let undeclared = Preparation {
+            system: PLUGIN_COMMAND,
+            ..LOS
+        };
+        assert!(runtime.run_batch(
+            undeclared,
+            &mut values,
+            |_| 0,
+            |chunk, offset| {
+                for (index, value) in chunk.iter_mut().enumerate() {
+                    *value = offset + index;
+                }
+            }
+        ));
+        let metrics = runtime.metrics();
+        assert_eq!(metrics.fallback_access, 1);
+        assert_eq!(metrics.pool.tasks_submitted, 0);
         assert!(
             values
                 .iter()

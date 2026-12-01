@@ -41,6 +41,11 @@ pub struct RuntimeStats {
     pub execution_ns_total: u64,
     /// Inclusive wall time of jobs dequeued by workers; nested jobs may overlap their parent.
     pub worker_execution_ns_total: u64,
+    /// Wall time workers held at least one job, including nested waits and in-progress jobs.
+    /// Nested jobs on the same worker are counted once. This is not thread CPU time.
+    pub worker_occupied_ns_total: u64,
+    /// Per-worker cumulative occupied wall time, in stable worker-index order.
+    pub worker_occupied_ns: Vec<u64>,
     /// Inclusive wall time of submissions executed inline, including inline nested jobs.
     pub inline_execution_ns_total: u64,
     /// Wall time inside scoped joins, including worker assistance in nested scopes.
