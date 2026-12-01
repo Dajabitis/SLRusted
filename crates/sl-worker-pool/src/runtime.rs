@@ -681,6 +681,16 @@ impl Shared {
     /// Refills credits for keys with queued work only. Empty keys are stale and must not
     /// prevent another group from being served.
     fn refill_if_needed(state: &mut State) {
+        // Most dispatches already have usable credit. Avoid allocating the temporary list in
+        // that case; this candidate remains opt-in until measured on representative loads.
+        #[cfg(feature = "round4-runtime-experiment")]
+        if state.queued_by_key.iter().any(|(key, count)| {
+            *count > 0
+                && Self::can_run_group(state, key.group)
+                && state.credits.get(key).copied().unwrap_or(0) > 0
+        }) {
+            return;
+        }
         let active: Vec<QueueKey> = state
             .queued_by_key
             .iter()

@@ -57,6 +57,8 @@ const MOTOR_APPLY_ACCESSES: [ResourceAccess; 6] = [
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TickRuntimeMetrics {
     pub pool: sl_worker_pool::RuntimeStats,
+    /// Monotonic wall time since this tick runtime was constructed.
+    pub elapsed_wall_ns: u64,
     /// The last scheduler decision, including individual deferral reasons.
     pub last_decision: Option<Decision>,
     /// Detected total capacity and the static owner/Rapier reservations, in millionths of a core.
@@ -619,7 +621,7 @@ impl TickRuntime {
                 )
             });
         format!(
-            "worker runtime {mode}, {} total/{} active/{} parked, quota {}, queue {}/{}, {} jobs executed, {} rejected, {} parallel batches ({} charged-player visibility, {} explosion occlusion, {} motor clearance, {} motor sweeps), {} accepted of {} prepared motor sweeps, {} fallback batches, owner assists {} chunks/{} us, worker/inline wall {} / {} us, scope join {} us, CPU capacity/owner/Rapier/workers {} / {} / {} / {} core-micros, fallback small/timeline/admission/control/access/submission/scope/cost {}/{}/{}/{}/{}/{}/{}/{}, submission queue/bytes/shutdown/other {}/{}/{}/{}, {} us packing wall time, last packing payload {} bytes{decision}",
+            "worker runtime {mode}, {} total/{} active/{} parked, quota {}, queue {}/{}, {} jobs executed, {} rejected, {} parallel batches ({} charged-player visibility, {} explosion occlusion, {} motor clearance, {} motor sweeps), {} accepted of {} prepared motor sweeps, {} fallback batches, owner assists {} chunks/{} us, worker/inline wall {} / {} us, worker occupied {} us, worker occupied ns {:?}, elapsed {} us, scope join {} us, CPU capacity/owner/Rapier/workers {} / {} / {} / {} core-micros, fallback small/timeline/admission/control/access/submission/scope/cost {}/{}/{}/{}/{}/{}/{}/{}, submission queue/bytes/shutdown/other {}/{}/{}/{}, {} us packing wall time, last packing payload {} bytes{decision}",
             workers.workers_total,
             workers.workers_active,
             workers.workers_parked,
@@ -640,6 +642,9 @@ impl TickRuntime {
             metrics.owner_assist_ns / 1_000,
             workers.worker_execution_ns_total / 1_000,
             workers.inline_execution_ns_total / 1_000,
+            workers.worker_occupied_ns_total / 1_000,
+            workers.worker_occupied_ns,
+            metrics.elapsed_wall_ns / 1_000,
             workers.scope_join_ns_total / 1_000,
             metrics.capacity_core_micros,
             metrics.owner_reserved_core_micros,
@@ -666,6 +671,7 @@ impl TickRuntime {
     pub(crate) fn metrics(&self) -> TickRuntimeMetrics {
         let mut metrics = self.metrics.clone();
         metrics.pool = self.pool.handle().stats();
+        metrics.elapsed_wall_ns = duration_ns(self.origin.elapsed());
         metrics.last_decision = self.last_decision.clone();
         metrics
     }

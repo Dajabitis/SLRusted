@@ -609,6 +609,31 @@ fn scope_and_inline_wall_time_are_reported_separately() {
     assert_eq!(stats.execution_ns_total, stats.inline_execution_ns_total);
 }
 
+#[test]
+fn occupied_wall_does_not_double_count_nested_work() {
+    let runtime = Runtime::new(config(1)).expect("runtime starts");
+    let started = Instant::now();
+    runtime
+        .spawn(|| {
+            RuntimeHandle::current()
+                .unwrap()
+                .spawn(|| {
+                    std::thread::sleep(Duration::from_millis(5));
+                })
+                .unwrap()
+                .wait()
+                .unwrap();
+        })
+        .unwrap()
+        .wait()
+        .unwrap();
+    let elapsed = started.elapsed().as_nanos();
+    let stats = runtime.stats();
+    assert!(stats.worker_occupied_ns_total > 0);
+    assert!(u128::from(stats.worker_occupied_ns_total) <= elapsed);
+    assert_eq!(stats.worker_occupied_ns.len(), 1);
+}
+
 #[cfg(feature = "rayon-bridge")]
 #[test]
 fn rayon_bridge_runs_on_the_shared_pool() {
