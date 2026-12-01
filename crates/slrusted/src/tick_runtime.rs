@@ -24,7 +24,7 @@ use sl_scheduler::{
     AdaptiveScheduler, Completion, Decision, Fraction, PolicyConfig, PolicyMode, Priority,
     SchedulerInput, SubsystemId, TaskId, TaskKind, TaskRequest, Timestamp, WorkerSnapshot,
 };
-use sl_worker_pool::{GroupId, Runtime, RuntimeConfig, TaskSpec};
+use sl_worker_pool::{GroupId, Runtime, RuntimeConfig, SubmitError, TaskSpec};
 
 const NETWORK: ResourceId = ResourceId::new(ResourceGroup::Network.id());
 const PHYSICS: ResourceId = ResourceId::new(ResourceGroup::Physics.id());
@@ -67,6 +67,10 @@ pub(crate) struct TickRuntimeMetrics {
     pub fallback_timeline: u64,
     pub fallback_admission: u64,
     pub fallback_submission: u64,
+    pub fallback_queue_full: u64,
+    pub fallback_bytes: u64,
+    pub fallback_shutdown: u64,
+    pub fallback_other_submission: u64,
     pub fallback_scope: u64,
     pub fallback_cost: u64,
 }
@@ -616,7 +620,7 @@ impl TickRuntime {
                 )
             });
         format!(
-            "worker runtime {mode}, {} total/{} active/{} parked, quota {}, queue {}/{}, {} jobs executed, {} rejected, {} parallel batches ({} charged-player visibility, {} explosion occlusion, {} motor clearance, {} motor sweeps), {} accepted of {} prepared motor sweeps, {} fallback batches, owner assists {} chunks/{} us, scope join {} us, fallback small/timeline/admission/submission/scope/cost {}/{}/{}/{}/{}/{}, {} us packing wall time, last packing payload {} bytes{decision}",
+            "worker runtime {mode}, {} total/{} active/{} parked, quota {}, queue {}/{}, {} jobs executed, {} rejected, {} parallel batches ({} charged-player visibility, {} explosion occlusion, {} motor clearance, {} motor sweeps), {} accepted of {} prepared motor sweeps, {} fallback batches, owner assists {} chunks/{} us, worker/inline wall {} / {} us, scope join {} us, CPU capacity/owner/Rapier/workers {} / {} / {} / {} core-micros, fallback small/timeline/admission/submission/scope/cost {}/{}/{}/{}/{}/{}, submission queue/bytes/shutdown/other {}/{}/{}/{}, {} us packing wall time, last packing payload {} bytes{decision}",
             workers.workers_total,
             workers.workers_active,
             workers.workers_parked,
@@ -635,13 +639,23 @@ impl TickRuntime {
             self.fallback_batches,
             metrics.owner_assist_chunks,
             metrics.owner_assist_ns / 1_000,
+            workers.worker_execution_ns_total / 1_000,
+            workers.inline_execution_ns_total / 1_000,
             workers.scope_join_ns_total / 1_000,
+            metrics.capacity_core_micros,
+            metrics.owner_reserved_core_micros,
+            metrics.rapier_reserved_core_micros,
+            metrics.worker_capacity_core_micros,
             metrics.fallback_small,
             metrics.fallback_timeline,
             metrics.fallback_admission,
             metrics.fallback_submission,
             metrics.fallback_scope,
             metrics.fallback_cost,
+            metrics.fallback_queue_full,
+            metrics.fallback_bytes,
+            metrics.fallback_shutdown,
+            metrics.fallback_other_submission,
             self.pack_wall.as_micros(),
             self.last_pack_bytes,
         )
@@ -791,7 +805,9 @@ impl TickRuntime {
         // The owner has a separately reserved CPU slot. It handles one admitted chunk while
         // workers execute disjoint chunks; it never commits authoritative state here.
         let owner_index = admitted[..count].iter().rposition(|admit| *admit);
-        let mut rejected = false;
+        let mut rejection_reasons = [false; 4];
+        let mut owner_failed = false;
+        let mut owner_assist_duration = None;
         let work = &work;
         #[cfg(feature = "profiling")]
         let scope_span = dispatch.then(|| sl_profiling::begin(sl_profiling::scopes::WORKER_SCOPE));
@@ -818,30 +834,59 @@ impl TickRuntime {
                             // The dependency graph checked source access before dispatch.
                             ..TaskSpec::default()
                         };
+                        let submitted_at = Instant::now();
                         let result = scope.spawn_with(spec, move || {
                             #[cfg(feature = "profiling")]
                             let _span = sl_profiling::begin(sl_profiling::scopes::WORKER_EXECUTE);
                             let start = Instant::now();
                             work(chunk, index * size);
-                            *sample = Some((start.elapsed(), start - started, true));
+                            *sample = Some((start.elapsed(), start - submitted_at, true));
                         });
-                        if result.is_ok() {
-                            submitted = true;
-                        } else {
-                            rejected = true;
+                        match result {
+                            Ok(_) => submitted = true,
+                            Err(error) => {
+                                let reason = match error {
+                                    SubmitError::QueueFull => 0,
+                                    SubmitError::ByteBudget
+                                    | SubmitError::PayloadTooLarge { .. } => 1,
+                                    SubmitError::Shutdown => 2,
+                                    _ => 3,
+                                };
+                                rejection_reasons[reason] = true;
+                            }
                         }
                     }
                     if submitted && let Some((index, chunk, sample)) = owner_chunk {
                         let start = Instant::now();
-                        work(chunk, index * size);
-                        *sample = Some((start.elapsed(), start - started, false));
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            work(chunk, index * size);
+                        }));
+                        let duration = start.elapsed();
+                        owner_assist_duration = Some(duration);
+                        if result.is_ok() {
+                            *sample = Some((duration, Duration::ZERO, false));
+                        } else {
+                            owner_failed = true;
+                        }
                     }
                 })
                 .is_ok();
+        let scoped_ok = scoped_ok && !owner_failed;
         #[cfg(feature = "profiling")]
         drop(scope_span);
-        if rejected {
+        if rejection_reasons.iter().any(|reason| *reason) {
             self.metrics.fallback_submission += 1;
+        }
+        self.metrics.fallback_queue_full += u64::from(rejection_reasons[0]);
+        self.metrics.fallback_bytes += u64::from(rejection_reasons[1]);
+        self.metrics.fallback_shutdown += u64::from(rejection_reasons[2]);
+        self.metrics.fallback_other_submission += u64::from(rejection_reasons[3]);
+        if let Some(duration) = owner_assist_duration {
+            self.metrics.owner_assist_chunks += 1;
+            self.metrics.owner_assist_ns = self
+                .metrics
+                .owner_assist_ns
+                .saturating_add(duration_ns(duration));
         }
         if !scoped_ok {
             self.metrics.fallback_scope += 1;
@@ -874,9 +919,6 @@ impl TickRuntime {
                 let ns = duration.as_nanos().min(u128::from(u64::MAX)) as u64;
                 if worker {
                     self.spent_ns = self.spent_ns.saturating_add(ns);
-                } else {
-                    self.metrics.owner_assist_chunks += 1;
-                    self.metrics.owner_assist_ns = self.metrics.owner_assist_ns.saturating_add(ns);
                 }
                 (duration, wait)
             } else {
@@ -885,7 +927,7 @@ impl TickRuntime {
                 }
                 let start = Instant::now();
                 work(chunk, index * size);
-                (start.elapsed(), start - started)
+                (start.elapsed(), Duration::ZERO)
             };
             let id = queue[index].id;
             if preparation.system == MOTOR_SWEEPS.system {
@@ -1299,6 +1341,7 @@ mod tests {
         assert!(runtime.pool.handle().stats().tasks_rejected > 0);
         assert!(runtime.fallback_batches > 0);
         assert!(runtime.metrics().fallback_submission > 0);
+        assert!(runtime.metrics().fallback_bytes > 0);
         assert!(
             items
                 .into_iter()
@@ -1345,6 +1388,32 @@ mod tests {
         assert_eq!(metrics.owner_assist_chunks, 1);
         assert!(metrics.owner_assist_ns > 0);
         assert_eq!(metrics.pool.scope_joins, 1);
+    }
+
+    #[test]
+    fn owner_assist_panic_drains_workers_and_rejects_speculation() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let mut runtime = fixed_runtime();
+        let owner = std::thread::current().id();
+        let worker_finished = AtomicBool::new(false);
+        let mut values = [false; 128];
+        let valid = runtime.run_batch(
+            MOTOR_SWEEPS,
+            &mut values,
+            |_| 0,
+            |chunk, _| {
+                if std::thread::current().id() == owner {
+                    panic!("owner preparation failed");
+                }
+                chunk.fill(true);
+                worker_finished.store(true, Ordering::Release);
+            },
+        );
+        assert!(!valid);
+        assert!(worker_finished.load(Ordering::Acquire));
+        assert_eq!(runtime.metrics().pool.tasks_in_flight, 0);
+        assert_eq!(runtime.metrics().fallback_scope, 1);
+        assert_eq!(runtime.metrics().owner_assist_chunks, 1);
     }
 
     #[test]

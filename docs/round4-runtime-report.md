@@ -1,12 +1,20 @@
-# Round 4 runtime investigation — incomplete
+# Round 4 runtime implementation — validation in progress
 
 Baseline `572d7bb1f0ab8d1851190f61cbe0ec9d6c4694cf`, branch `optimization/round4-runtime`, worktree `D:/SLRusted-night/round4-runtime`. The worktree was clean at the start. Local `data/world` exists; this investigation did not consume or commit extracted data. No client was launched.
 
-## Findings
+## Implementation and status
+
+An experimental candidate implements owner assistance within the existing scoped pool and a measured-cost choice in Auto/BoundedHybrid modes. A successful worker submission is required before the owner processes one admitted disjoint chunk. The owner has its own existing reservation, the scope drains before commit, and the original result validation and sequential fallback remain in force. Fixed mode does not use the cost choice. The choice compares full parallel batch wall time with summed per-chunk wall time for the same preparation and input count, updates with actual serial timings on fallback, and probes periodically. This is a candidate: summed wall time is an imperfect serial estimate and neither performance nor production thresholds are accepted without real-workload comparison.
+
+The monitor snapshot now reports owner assistance, fallback categories, pool queue state, worker/inline execution wall totals and scoped join wall time. It reports static owner and Rapier reservations in the same core-capacity budget. It does **not** yet measure per-worker CPU utilization, live Rapier CPU, or dynamically rebalance Rapier's separate existing executor. Pool and task wall durations can overlap and are not CPU totals. See [the contract](round4-runtime-contract.md) for units and limitations.
+
+The pool regression suite and ten `TickRuntime` tests passed during development, including owner panic, scope drain and byte-budget rejection. Strict workspace Clippy passed after the changes. Baseline release build completed; a concurrently running physics benchmark was observed during that build. No comparative measurement from that overlap is accepted. `tools/round4-runtime-bench.py` can run the simulated-session matrix using prebuilt baseline and candidate binaries, recording process competition and an estimate of background CPU; it still cannot establish per-worker CPU or full game-state equivalence. The machine was occupied by repeated physics benchmark processes when the candidate was ready for validation.
+
+## Baseline findings
 
 The existing scoped pool is bounded, drains accepted work and has sequential execution. Pool metadata does not enforce dependencies: the graph owner must do so. In `TickRuntime::run_batch`, a non-worker owner waits for the scope, then processes uncompleted chunks. Thus independent owner work could potentially overlap worker work, but any change needs to preserve partial-failure semantics and account for the owner in the shared CPU budget. The current scheduler uses prior frame pressure and conservative worker wall time; the input reports zero lock wait and assumes an empty pool at scoped entry. Existing aggregate pool execution time includes inline execution and does not establish worker CPU utilization. Existing fallback count does not explain reasons. Rapier is not accounted by actual per-thread CPU measurements.
 
-The accompanying [contract proposal](round4-runtime-contract.md) is not an implemented or reviewed shared API. No production runtime optimization, new adaptive policy, owner assistance, or new monitor telemetry is accepted in this investigation. Sequential remains the default. The handoff requires review of shared contract changes and the requested proof of benefit is not yet available.
+The user accepted the [contract](round4-runtime-contract.md) as the implementation basis. Sequential remains the default; the experimental parallel candidate still lacks the required proof of benefit.
 
 ## Diagnostic synthetic comparison
 
@@ -33,4 +41,4 @@ No cargo, rustc or server process was observed immediately before the run, but c
 
 `cargo fmt --all` completed. With the specified target and two build jobs, `cargo test --offline -p sl-worker-pool -p sl-scheduler -p sl-dependencies -p sl-multirate` and `cargo clippy --workspace --all-targets --offline -- -D warnings` passed. Clippy overlapped another physics build; it is a correctness check, not a timing result. The harness was edited while workspace Clippy was running, then checked separately with `cargo clippy --offline -p sl-worker-pool --example round4_matrix -- -D warnings`.
 
-Still required: coordinate and implement the shared telemetry and any execution contract changes; investigate an owner-assist candidate and adaptive CPU allocation including Rapier; instrument actual fallback reasons and barrier wait; establish isolated repeated paired tests for real small/medium/high workloads at all requested rates and worker counts; verify CPU utilization, determinism and tail latency; run applicable server regression tests and workspace checks. Do not accept an optimization from the synthetic pass above.
+Still required: rerun tests and workspace checks on the final candidate; coordinate a quiet measurement window; build the candidate release executable; establish isolated repeated paired tests for real small/medium/high workloads at all requested rates and worker counts; verify actual CPU utilization, determinism and tail latency; independently validate dynamic allocation including Rapier. Do not accept an optimization from the synthetic pass above.
