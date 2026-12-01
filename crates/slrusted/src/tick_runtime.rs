@@ -57,6 +57,8 @@ const MOTOR_APPLY_ACCESSES: [ResourceAccess; 6] = [
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TickRuntimeMetrics {
     pub pool: sl_worker_pool::RuntimeStats,
+    /// The last scheduler decision, including individual deferral reasons.
+    pub last_decision: Option<Decision>,
     /// Detected total capacity and the static owner/Rapier reservations, in millionths of a core.
     pub capacity_core_micros: u32,
     pub owner_reserved_core_micros: u32,
@@ -610,7 +612,7 @@ impl TickRuntime {
         let metrics = self.metrics();
         let workers = &metrics.pool;
         let mode = self.scheduler.mode();
-        let decision = self
+        let decision = metrics
             .last_decision
             .as_ref()
             .map_or_else(String::new, |last| {
@@ -668,6 +670,7 @@ impl TickRuntime {
     pub(crate) fn metrics(&self) -> TickRuntimeMetrics {
         let mut metrics = self.metrics.clone();
         metrics.pool = self.pool.handle().stats();
+        metrics.last_decision = self.last_decision.clone();
         metrics
     }
 
@@ -1396,6 +1399,7 @@ mod tests {
         assert_eq!(metrics.owner_assist_chunks, 1);
         assert!(metrics.owner_assist_ns > 0);
         assert_eq!(metrics.pool.scope_joins, 1);
+        assert!(metrics.last_decision.is_some());
     }
 
     #[test]
