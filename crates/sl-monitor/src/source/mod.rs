@@ -436,6 +436,7 @@ mod tests {
         published.server.name = Some("test server".into());
         server.publish(published);
         let options = Options {
+            language: crate::locale::Language::English,
             telemetry_url: Some(format!("http://{}/v1/snapshot", server.address())),
             metrics_url: None,
             config_path: None,

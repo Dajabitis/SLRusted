@@ -89,7 +89,7 @@ fn render_summary(frame: &mut Frame, area: Rect, app: &App) {
         na_line("physics memory"),
         na_line("network buffers"),
     ];
-    let block = panel(Line::from("MEMORY SUMMARY"));
+    let block = panel(Line::from(crate::locale::tr("MEMORY SUMMARY")));
     frame.render_widget(
         Paragraph::new(lines)
             .block(block)
@@ -102,7 +102,7 @@ fn render_components(frame: &mut Frame, area: Rect, app: &App) {
     let memory = app.snapshot().memory.as_ref();
     let rows = vec![
         Row::new([
-            "Rust live allocations".to_owned(),
+            crate::locale::tr("Rust live allocations").to_owned(),
             fmt_bytes(memory.and_then(|memory| memory.rust_live_bytes)),
             "global allocator census".to_owned(),
         ]),
@@ -116,28 +116,32 @@ fn render_components(frame: &mut Frame, area: Rect, app: &App) {
             "counting allocator only".to_owned(),
         ]),
         Row::new([
-            "Network buffers".to_owned(),
+            crate::locale::tr("Network buffers").to_owned(),
             fmt_bytes(memory.and_then(|memory| memory.network_buffers_bytes)),
             "transport queue + reliable backlog".to_owned(),
         ]),
         Row::new([
-            "Worker queue".to_owned(),
+            crate::locale::tr("Worker queue").to_owned(),
             fmt_bytes(memory.and_then(|memory| memory.worker_queue_bytes)),
             "estimated queued task bytes".to_owned(),
         ]),
         Row::new([
-            "Packed state cache".to_owned(),
+            crate::locale::tr("Packed state cache").to_owned(),
             fmt_bytes(memory.and_then(|memory| memory.packed_cache_bytes)),
             "World packed entity-state cache".to_owned(),
         ]),
         Row::new([
-            "Rapier arenas".to_owned(),
+            crate::locale::tr("Rapier arenas").to_owned(),
             fmt_bytes(memory.and_then(|memory| memory.physics_bytes)),
             "not exported by the baseline".to_owned(),
         ]),
     ];
-    let header = Row::new(["component", "bytes", "scope"])
-        .style(Style::default().fg(CYAN).add_modifier(Modifier::BOLD));
+    let header = Row::new([
+        crate::locale::tr("component"),
+        crate::locale::tr("bytes"),
+        crate::locale::tr("scope"),
+    ])
+    .style(Style::default().fg(CYAN).add_modifier(Modifier::BOLD));
     let table = Table::new(
         rows,
         [
@@ -148,6 +152,6 @@ fn render_components(frame: &mut Frame, area: Rect, app: &App) {
     )
     .header(header)
     .column_spacing(1)
-    .block(panel(Line::from("MEMORY COMPONENTS")));
+    .block(panel(Line::from(crate::locale::tr("MEMORY COMPONENTS"))));
     frame.render_widget(table, area);
 }

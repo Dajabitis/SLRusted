@@ -128,7 +128,7 @@ fn render_summary(frame: &mut Frame, area: Rect, app: &mut App) {
     lines = lines.split_off(offset.min(lines.len()));
     frame.render_widget(
         Paragraph::new(lines)
-            .block(panel(Line::from("NETWORK SUMMARY")))
+            .block(panel(Line::from(crate::locale::tr("NETWORK SUMMARY"))))
             .style(Style::default().fg(TEXT)),
         area,
     );
@@ -148,52 +148,52 @@ fn render_counters(frame: &mut Frame, area: Rect, app: &App) {
     let volume = network.and_then(|network| network.replication_volume.as_ref());
     let rows = vec![
         Row::new([
-            "visibility rebuilds".to_owned(),
-            fmt_count(volume.map(|v| v.visibility_rebuilds)),
-            "total".to_owned(),
+            crate::locale::tr("visibility rebuilds").to_owned(),
+            fmt_count(volume.and_then(|v| v.visibility_rebuilds)),
+            crate::locale::tr("total").to_owned(),
         ]),
         Row::new([
-            "states / entities".to_owned(),
-            fmt_count(volume.map(|v| v.states)),
-            fmt_count(volume.map(|v| v.entity_states)),
+            crate::locale::tr("states / entities").to_owned(),
+            fmt_count(volume.and_then(|v| v.states)),
+            fmt_count(volume.and_then(|v| v.entity_states)),
         ]),
         Row::new([
-            "payload / packed".to_owned(),
-            fmt_bytes(volume.map(|v| v.payload_bytes)),
-            fmt_bytes(volume.map(|v| v.packed_bytes)),
+            crate::locale::tr("payload / packed").to_owned(),
+            fmt_bytes(volume.and_then(|v| v.payload_bytes)),
+            fmt_bytes(volume.and_then(|v| v.packed_bytes)),
         ]),
         Row::new([
-            "shared / uncached".to_owned(),
-            fmt_count(volume.map(|v| v.shared_states)),
-            fmt_count(volume.map(|v| v.uncached_states)),
+            crate::locale::tr("shared / uncached").to_owned(),
+            fmt_count(volume.and_then(|v| v.shared_states)),
+            fmt_count(volume.and_then(|v| v.uncached_states)),
         ]),
         Row::new([
-            "batches / bytes".to_owned(),
-            fmt_count(volume.map(|v| v.batches)),
-            fmt_bytes(volume.map(|v| v.batch_bytes)),
+            crate::locale::tr("batches / bytes").to_owned(),
+            fmt_count(volume.and_then(|v| v.batches)),
+            fmt_bytes(volume.and_then(|v| v.batch_bytes)),
         ]),
         Row::new([
-            "bytes in".to_owned(),
+            crate::locale::tr("bytes in").to_owned(),
             fmt_bytes(network.and_then(|network| network.bytes_in_total)),
             fmt_rate(network.and_then(|network| network.ingress_bytes_per_sec)),
         ]),
         Row::new([
-            "bytes out".to_owned(),
+            crate::locale::tr("bytes out").to_owned(),
             fmt_bytes(network.and_then(|network| network.bytes_out_total)),
             fmt_rate(network.and_then(|network| network.egress_bytes_per_sec)),
         ]),
         Row::new([
-            "datagrams in".to_owned(),
+            crate::locale::tr("datagrams in").to_owned(),
             fmt_count(network.and_then(|network| network.datagrams_in_total)),
             NA.to_owned(),
         ]),
         Row::new([
-            "datagrams out".to_owned(),
+            crate::locale::tr("datagrams out").to_owned(),
             fmt_count(network.and_then(|network| network.datagrams_out_total)),
             NA.to_owned(),
         ]),
         Row::new([
-            "reliable bytes".to_owned(),
+            crate::locale::tr("reliable bytes").to_owned(),
             fmt_bytes(network.and_then(|network| network.reliable_bytes)),
             NA.to_owned(),
         ]),
@@ -211,15 +211,21 @@ fn render_counters(frame: &mut Frame, area: Rect, app: &App) {
             ),
         ]),
         Row::new([
-            "probe p95".to_owned(),
+            crate::locale::tr("probe p95").to_owned(),
             messages.unwrap_or_else(|| NA.to_owned()),
             NA.to_owned(),
         ]),
     ];
-    let header = Row::new(["counter", "total / last tick", "rate / last tick"])
-        .style(Style::default().fg(CYAN).add_modifier(Modifier::BOLD));
+    let header = Row::new([
+        crate::locale::tr("counter"),
+        crate::locale::tr("total / last tick"),
+        crate::locale::tr("rate / last tick"),
+    ])
+    .style(Style::default().fg(CYAN).add_modifier(Modifier::BOLD));
+    let visible = area.height.saturating_sub(3) as usize;
+    let offset = (app.scroll[4] as usize).min(rows.len().saturating_sub(visible.max(1)));
     let table = Table::new(
-        rows,
+        rows.into_iter().skip(offset),
         [
             Constraint::Percentage(34),
             Constraint::Percentage(33),
@@ -228,7 +234,7 @@ fn render_counters(frame: &mut Frame, area: Rect, app: &App) {
     )
     .header(header)
     .column_spacing(1)
-    .block(panel(Line::from("TRANSPORT COUNTERS")));
+    .block(panel(Line::from(crate::locale::tr("TRANSPORT COUNTERS"))));
     frame.render_widget(table, area);
 }
 
@@ -273,7 +279,7 @@ fn render_queues(frame: &mut Frame, area: Rect, app: &App) {
     ];
     frame.render_widget(
         Paragraph::new(lines)
-            .block(panel(Line::from("QUEUES & BACKLOG")))
+            .block(panel(Line::from(crate::locale::tr("QUEUES & BACKLOG"))))
             .style(Style::default().fg(TEXT)),
         area,
     );
@@ -306,8 +312,14 @@ fn render_phases(frame: &mut Frame, area: Rect, app: &App) {
             .style(Style::default().fg(if phase.is_some() { TEXT } else { DIM }))
         })
         .collect();
-    let header = Row::new(["phase", "count", "p50", "p95", "max"])
-        .style(Style::default().fg(MAGENTA).add_modifier(Modifier::BOLD));
+    let header = Row::new([
+        crate::locale::tr("phase"),
+        crate::locale::tr("count"),
+        crate::locale::tr("p50"),
+        crate::locale::tr("p95"),
+        crate::locale::tr("max"),
+    ])
+    .style(Style::default().fg(MAGENTA).add_modifier(Modifier::BOLD));
     let table = Table::new(
         rows,
         [
@@ -320,6 +332,8 @@ fn render_phases(frame: &mut Frame, area: Rect, app: &App) {
     )
     .header(header)
     .column_spacing(1)
-    .block(panel(Line::from("REPLICATION & SERIALIZATION")));
+    .block(panel(Line::from(crate::locale::tr(
+        "REPLICATION & SERIALIZATION",
+    ))));
     frame.render_widget(table, area);
 }

@@ -284,7 +284,19 @@ fn fill_network(snapshot: &mut Snapshot, readings: &Readings) {
         send_queue_datagrams: get("slrusted_send_queue_datagrams"),
         send_queue_bytes: get("slrusted_send_queue_bytes"),
         pending_requests: get("slrusted_pending_requests"),
-        replication_volume: None,
+        replication_volume: get("slrusted_replication_ticks_total")
+            .filter(|ticks| *ticks > 0)
+            .map(|_| sl_telemetry::ReplicationVolume {
+                visibility_rebuilds: None,
+                states: get("slrusted_replication_last_states"),
+                entity_states: get("slrusted_replication_last_entity_states"),
+                payload_bytes: get("slrusted_replication_last_payload_bytes"),
+                packed_bytes: get("slrusted_replication_last_packed_bytes"),
+                shared_states: get("slrusted_replication_last_shared_states"),
+                uncached_states: get("slrusted_replication_last_uncached_states"),
+                batches: get("slrusted_replication_last_batches"),
+                batch_bytes: get("slrusted_replication_last_batch_bytes"),
+            }),
         replication: None,
         serialization: None,
     };
@@ -428,6 +440,23 @@ slrusted_physics_bodies 42
         assert_eq!(snapshot.server.players.connected, Some(3));
         assert_eq!(snapshot.memory.as_ref().unwrap().rss_bytes, Some(1_048_576));
         assert_eq!(snapshot.physics.as_ref().unwrap().colliders, Some(42));
+    }
+
+    #[test]
+    fn replication_metrics_preserve_missing_values_and_require_a_send_tick() {
+        let config = ServerConfigView::default();
+        let no_ticks = snapshot(
+            "slrusted_replication_ticks_total 0\nslrusted_replication_last_states 0\n",
+            &config,
+        )
+        .unwrap();
+        assert!(no_ticks.network.unwrap().replication_volume.is_none());
+        let available = snapshot("slrusted_replication_ticks_total 3\nslrusted_replication_last_states 0\nslrusted_replication_last_batch_bytes 42\n", &config).unwrap();
+        let volume = available.network.unwrap().replication_volume.unwrap();
+        assert_eq!(volume.states, Some(0));
+        assert_eq!(volume.batch_bytes, Some(42));
+        assert_eq!(volume.visibility_rebuilds, None);
+        assert_eq!(volume.shared_states, None);
     }
 
     #[test]

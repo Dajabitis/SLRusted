@@ -385,15 +385,15 @@ pub struct NetworkSection {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ReplicationVolume {
-    pub visibility_rebuilds: u64,
-    pub states: u64,
-    pub entity_states: u64,
-    pub payload_bytes: u64,
-    pub packed_bytes: u64,
-    pub shared_states: u64,
-    pub uncached_states: u64,
-    pub batches: u64,
-    pub batch_bytes: u64,
+    pub visibility_rebuilds: Option<u64>,
+    pub states: Option<u64>,
+    pub entity_states: Option<u64>,
+    pub payload_bytes: Option<u64>,
+    pub packed_bytes: Option<u64>,
+    pub shared_states: Option<u64>,
+    pub uncached_states: Option<u64>,
+    pub batches: Option<u64>,
+    pub batch_bytes: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -510,15 +510,15 @@ mod tests {
         let old: NetworkSection = serde_json::from_str("{}").unwrap();
         assert!(old.replication_volume.is_none());
         let expected = ReplicationVolume {
-            visibility_rebuilds: 9,
-            states: 3,
-            entity_states: 5,
-            payload_bytes: 123,
-            packed_bytes: 88,
-            shared_states: 2,
-            uncached_states: 1,
-            batches: 4,
-            batch_bytes: 155,
+            visibility_rebuilds: Some(9),
+            states: Some(3),
+            entity_states: Some(5),
+            payload_bytes: Some(123),
+            packed_bytes: Some(88),
+            shared_states: Some(2),
+            uncached_states: Some(1),
+            batches: Some(4),
+            batch_bytes: Some(155),
         };
         let network = NetworkSection {
             replication_volume: Some(expected.clone()),

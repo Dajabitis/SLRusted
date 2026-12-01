@@ -23,7 +23,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Clear, rect);
     let lines = vec![
         Line::from(Span::styled(
-            "SL-MONITOR — HELP",
+            crate::locale::tr("SL-MONITOR — HELP"),
             Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
         )),
         Line::from(""),
@@ -60,21 +60,30 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             ),
         ]),
         Line::from(Span::styled(
-            "Wall time and CPU time are separate: a worker holding a task is occupied, not running.",
+            crate::locale::tr(
+                "Wall time and CPU time are separate: a worker holding a task is occupied, not running.",
+            ),
             Style::default().fg(DIM),
         )),
         Line::from(Span::styled(
-            "Percentages are of one logical CPU. Process CPU may exceed 100 % on a multicore host.",
+            crate::locale::tr(
+                "Percentages are of one logical CPU. Process CPU may exceed 100 % on a multicore host.",
+            ),
             Style::default().fg(DIM),
         )),
         Line::from(Span::styled(
-            "History keeps the last 600 one-second samples; logs keep 2000 lines.",
+            crate::locale::tr(
+                "History keeps the last 600 one-second samples; logs keep 2000 lines.",
+            ),
             Style::default().fg(DIM),
         )),
         Line::from(""),
         section("SOURCES"),
         Line::from(vec![
-            Span::styled("structured: ", Style::default().fg(GREEN)),
+            Span::styled(
+                crate::locale::tr("structured: "),
+                Style::default().fg(GREEN),
+            ),
             Span::styled(
                 app.options
                     .telemetry_url
@@ -84,7 +93,10 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             ),
         ]),
         Line::from(vec![
-            Span::styled("prometheus: ", Style::default().fg(GREEN)),
+            Span::styled(
+                crate::locale::tr("prometheus: "),
+                Style::default().fg(GREEN),
+            ),
             Span::styled(
                 app.options
                     .metrics_url
@@ -94,7 +106,10 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             ),
         ]),
         Line::from(vec![
-            Span::styled("config:     ", Style::default().fg(GREEN)),
+            Span::styled(
+                crate::locale::tr("config:     "),
+                Style::default().fg(GREEN),
+            ),
             Span::styled(
                 app.options
                     .config_path
@@ -104,7 +119,10 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             ),
         ]),
         Line::from(vec![
-            Span::styled("log file:   ", Style::default().fg(GREEN)),
+            Span::styled(
+                crate::locale::tr("log file:   "),
+                Style::default().fg(GREEN),
+            ),
             Span::styled(
                 app.options.log_path.as_ref().map_or_else(
                     || "not configured".into(),
@@ -115,11 +133,15 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         ]),
         Line::from(""),
         Line::from(Span::styled(
-            "The monitor only reads: GET /v1/snapshot (or /metrics), local OS counters and an optional log tail.",
+            crate::locale::tr(
+                "The monitor only reads: GET /v1/snapshot (or /metrics), local OS counters and an optional log tail.",
+            ),
             Style::default().fg(DIM),
         )),
         Line::from(Span::styled(
-            "Server telemetry is off by default. Enable it with SLRUSTED_MONITOR_TELEMETRY=127.0.0.1:9700.",
+            crate::locale::tr(
+                "Server telemetry is off by default. Enable it with SLRUSTED_MONITOR_TELEMETRY=127.0.0.1:9700.",
+            ),
             Style::default().fg(DIM),
         )),
     ];
@@ -128,7 +150,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let lines = lines.split_at(offset.min(lines.len())).1.to_vec();
     frame.render_widget(
         Paragraph::new(lines)
-            .block(panel(Line::from("help")))
+            .block(panel(Line::from(crate::locale::tr("help"))))
             .style(Style::default().fg(TEXT)),
         rect,
     );
@@ -136,7 +158,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
 
 fn section(text: &'static str) -> Line<'static> {
     Line::from(Span::styled(
-        text,
+        crate::locale::tr(text),
         Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
     ))
 }
@@ -144,6 +166,6 @@ fn section(text: &'static str) -> Line<'static> {
 fn key(keys: &'static str, text: &'static str) -> Line<'static> {
     Line::from(vec![
         Span::styled(format!("  {keys:<24}"), Style::default().fg(YELLOW)),
-        Span::styled(text, Style::default().fg(TEXT)),
+        Span::styled(crate::locale::tr(text), Style::default().fg(TEXT)),
     ])
 }

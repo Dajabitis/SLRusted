@@ -20,8 +20,8 @@ use sl_physics::dynamics::PhysicsMode;
 use sl_telemetry::{
     BudgetSection, FallbackSection, GameplaySection, LogRing, MemorySection, NetworkSection,
     OwnerSection, PhysicsDecisionSection, PhysicsSection, PoolSection, ProfilerRow,
-    ProfilerSection, ReplicationVolume, RuntimeSection, ServerSection, Snapshot, TelemetrySection,
-    TickSection, WorkersSection, now_unix_ms,
+    ProfilerSection, ReplicationVolume, RuntimeSection, ServerSection, Snapshot, SystemRow,
+    TelemetrySection, TickSection, WorkersSection, now_unix_ms,
 };
 
 use crate::tick_runtime::TickRuntime;
@@ -68,6 +68,7 @@ struct SampleCounters {
     datagrams_in: u64,
     datagrams_out: u64,
     steps: u64,
+    timeline_counts: Option<[u64; 7]>,
 }
 
 #[derive(Clone, Copy)]
@@ -222,7 +223,12 @@ impl MonitorTelemetry {
         let steps_total = steps
             .map(|steps| steps.sequential.saturating_add(steps.parallel))
             .unwrap_or(0);
+        let timeline = tick_runtime.map(TickRuntime::timeline_counts);
+        let timeline_counts = timeline.as_ref().and_then(|items| {
+            <[u64; 7]>::try_from(items.iter().map(|item| item.2).collect::<Vec<_>>()).ok()
+        });
         let counters = SampleCounters {
+            timeline_counts,
             bytes_in: metrics.bytes_in.get(),
             bytes_out: metrics.bytes_out.get(),
             datagrams_in: metrics.datagrams_in.get(),
@@ -493,15 +499,15 @@ impl MonitorTelemetry {
             send_queue_bytes: Some(send_bytes as u64),
             pending_requests: Some(driver.udp.host.pending_requests() as u64),
             replication_volume: (send.tick > 0).then_some(ReplicationVolume {
-                visibility_rebuilds: world.visibility_rebuilds(),
-                states: replication.states as u64,
-                entity_states: send.entity_states,
-                payload_bytes: replication.payload_bytes as u64,
-                packed_bytes: replication.packed_bytes as u64,
-                shared_states: replication.shared_states as u64,
-                uncached_states: replication.uncached_states as u64,
-                batches: send.batches,
-                batch_bytes: send.batch_bytes,
+                visibility_rebuilds: Some(world.visibility_rebuilds()),
+                states: Some(replication.states as u64),
+                entity_states: Some(send.entity_states),
+                payload_bytes: Some(replication.payload_bytes as u64),
+                packed_bytes: Some(replication.packed_bytes as u64),
+                shared_states: Some(replication.shared_states as u64),
+                uncached_states: Some(replication.uncached_states as u64),
+                batches: Some(send.batches),
+                batch_bytes: Some(send.batch_bytes),
             }),
             replication: None,
             serialization: None,
@@ -553,11 +559,36 @@ impl MonitorTelemetry {
         );
         snapshot.memory = Some(memory);
 
-        snapshot.gameplay = Some(GameplaySection::default());
-        snapshot.note(
-            "gameplay.timeline",
-            "TickRuntime owns the Timeline and does not expose per-system clocks to the bridge yet",
-        );
+        snapshot.gameplay = Some(GameplaySection {
+            systems: timeline.as_ref().map_or_else(Vec::new, |items| {
+                items
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (id, name, count))| SystemRow {
+                        id: Some(*id),
+                        name: (*name).to_owned(),
+                        rate_hz: None, // These clocks are event-driven, not periodic.
+                        observed_hz: rate(
+                            *count,
+                            previous_counters
+                                .and_then(|sample| sample.timeline_counts)
+                                .map(|values| values[index]),
+                        ),
+                        last_due_unix_ms: None,
+                    })
+                    .collect()
+            }),
+            source: timeline
+                .as_ref()
+                .map(|_| "event deliveries per wall second".to_owned()),
+            ..GameplaySection::default()
+        });
+        if timeline.is_none() {
+            snapshot.note(
+                "gameplay.timeline",
+                "sequential mode has no TickRuntime preparation clocks",
+            );
+        }
         snapshot.note(
             "gameplay.costs",
             "per-subsystem exact costs need the profiling collector; frame probes are under Profiler",
@@ -1045,6 +1076,13 @@ mod tests {
         assert_eq!(effective_target_tps(true, 60, 1), Some(1.0));
         assert_eq!(effective_target_tps(true, 60, 0), Some(1.0));
         assert_eq!(effective_target_tps(true, 60, -1), None);
+    }
+
+    #[test]
+    fn event_rate_requires_a_valid_previous_sample() {
+        assert_eq!(rate(3, None, Some(1.0)), None);
+        assert_eq!(rate(1, Some(3), Some(1.0)), None);
+        assert_eq!(rate(3, Some(1), Some(0.5)), Some(4.0));
     }
 
     #[test]

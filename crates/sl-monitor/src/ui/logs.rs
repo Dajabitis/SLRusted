@@ -65,7 +65,7 @@ fn render_lines(frame: &mut Frame, area: Rect, app: &mut App) {
     let mut lines = Vec::new();
     if filtered.is_empty() {
         lines.push(Line::from(Span::styled(
-            "No server log lines are available.",
+            crate::locale::tr("No server log lines are available."),
             Style::default().fg(TEXT),
         )));
         lines.push(Line::from(Span::styled(

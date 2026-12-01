@@ -83,6 +83,8 @@ pub(crate) struct TickRuntimeMetrics {
     pub fallback_other_submission: u64,
     pub fallback_scope: u64,
     pub fallback_cost: u64,
+    /// Events delivered by the Timeline, indexed by preparation kind (1 through 7).
+    pub timeline_delivered: [u64; 7],
 }
 
 /// Compares observations for the same preparation and input count. A periodic probe allows
@@ -645,6 +647,29 @@ impl TickRuntime {
         self.fallback_batches
     }
 
+    /// Event-driven preparation clocks and delivered events; rates are computed by the monitor.
+    pub(crate) fn timeline_counts(&self) -> Vec<(u32, &'static str, u64)> {
+        [
+            (PACK, "entity state packing"),
+            (LOS, "line of sight"),
+            (EXPLOSION, "explosion occlusion"),
+            (CLEARANCE, "motor clearance"),
+            (MOTOR_SWEEPS, "motor sweeps"),
+            (HITBOXES, "hitbox motion"),
+            (POSITION_PACK, "position packing"),
+        ]
+        .into_iter()
+        .map(|(preparation, name)| {
+            let index = usize::from(preparation.kind.get() - 1);
+            (
+                u32::from(preparation.clock.get()),
+                name,
+                self.metrics.timeline_delivered[index],
+            )
+        })
+        .collect()
+    }
+
     pub(crate) fn report(&self) -> String {
         let metrics = self.metrics();
         let workers = &metrics.pool;
@@ -803,6 +828,12 @@ impl TickRuntime {
                 work(items, 0);
             }
             return true;
+        }
+
+        if let Some(index) = preparation.kind.get().checked_sub(1).map(usize::from)
+            && let Some(delivered) = self.metrics.timeline_delivered.get_mut(index)
+        {
+            *delivered = delivered.saturating_add(1);
         }
 
         let window = elapsed.as_nanos() / self.target_period.as_nanos();
@@ -1205,6 +1236,33 @@ mod tests {
         MirrorServer,
         world::{NetObject, World},
     };
+
+    #[test]
+    fn timeline_counts_report_delivered_events_by_stable_id() {
+        let mut runtime = fixed_runtime();
+        let initial = runtime.timeline_counts();
+        assert_eq!(initial.len(), 7);
+        assert!(initial.iter().all(|(_, _, count)| *count == 0));
+        let mut input = [0; 128];
+        assert!(runtime.run_batch(LOS, &mut input, |_| 0, |chunk, _| chunk.fill(1)));
+        let after = runtime.timeline_counts();
+        assert_eq!(
+            after
+                .iter()
+                .find(|(id, _, _)| *id == u32::from(LOS.clock.get()))
+                .unwrap()
+                .2,
+            1
+        );
+        assert_eq!(
+            after
+                .iter()
+                .find(|(id, _, _)| *id == u32::from(PACK.clock.get()))
+                .unwrap()
+                .2,
+            0
+        );
+    }
 
     #[test]
     fn measured_cost_choice_probes_again_and_invalidates_changed_size() {

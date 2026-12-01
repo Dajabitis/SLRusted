@@ -4,8 +4,8 @@ Round 4 integration exposes runtime worker wall occupancy, owner assistance, fal
 scheduler decisions and last-send replication volume through the opt-in Monitor endpoint.
 Parallel runtime experiments and Rapier remain opt-in; performance and client acceptance remain open.
 
-The Round 4 Monitor follow-up is in progress; localization, visual review and live
-integration acceptance remain open. Diagnostic JSON exports omit logs and redact untrusted
+The Monitor accepts `--lang en` or `--lang ru` for its main interface labels. Some dynamic
+messages and technical text remain English; visual and live-client acceptance remain open. Diagnostic JSON exports omit logs and redact untrusted
 text, including paths and URLs. See [the monitor report](docs/round4-monitor-report.md).
 
 The primary project repository is [klo344343/SLRusted](https://github.com/klo344343/SLRusted).

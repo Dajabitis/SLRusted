@@ -22,6 +22,7 @@ use crate::model::{Tab, fmt_uptime};
 use widgets::{BG, CYAN, DIM, GREEN, RED, TEXT, YELLOW};
 
 pub fn render(frame: &mut Frame, app: &mut App) {
+    crate::locale::set_language(app.options.language);
     let area = frame.area();
     frame.render_widget(Block::default().style(Style::default().bg(BG)), area);
     if area.width < 60 || area.height < 14 {
@@ -32,14 +33,21 @@ pub fn render(frame: &mut Frame, app: &mut App) {
             )),
             Line::from(""),
             Line::from(Span::styled(
-                format!(
-                    "Terminal too small: {}x{}. Minimum 60x14; recommended 120x32.",
-                    area.width, area.height
-                ),
+                if app.options.language == crate::locale::Language::Russian {
+                    format!(
+                        "Терминал слишком мал: {}x{}. Минимум 60x14; рекомендуется 120x32.",
+                        area.width, area.height
+                    )
+                } else {
+                    format!(
+                        "Terminal too small: {}x{}. Minimum 60x14; recommended 120x32.",
+                        area.width, area.height
+                    )
+                },
                 Style::default().fg(YELLOW),
             )),
             Line::from(Span::styled(
-                "q / F10 exits the monitor.",
+                crate::locale::tr("q / F10 exits the monitor."),
                 Style::default().fg(DIM),
             )),
         ];
@@ -99,7 +107,13 @@ fn render_title(frame: &mut Frame, area: Rect, app: &App) {
     let age = app
         .telemetry
         .received_at
-        .map(|at| format!("{:.1}s ago", at.elapsed().as_secs_f64()))
+        .map(|at| {
+            if app.options.language == crate::locale::Language::Russian {
+                format!("{:.1} с назад", at.elapsed().as_secs_f64())
+            } else {
+                format!("{:.1}s ago", at.elapsed().as_secs_f64())
+            }
+        })
         .unwrap_or_else(|| "never".into());
     let mut spans = vec![
         Span::styled(
@@ -111,7 +125,7 @@ fn render_title(frame: &mut Frame, area: Rect, app: &App) {
         ),
         Span::styled("  ", Style::default()),
         Span::styled(
-            status.to_string(),
+            crate::locale::tr(status).to_string(),
             Style::default().fg(color).add_modifier(Modifier::BOLD),
         ),
         Span::styled(
@@ -119,7 +133,7 @@ fn render_title(frame: &mut Frame, area: Rect, app: &App) {
             Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            format!("source: {}", app.source_label()),
+            format!("{}: {}", crate::locale::tr("source"), app.source_label()),
             Style::default().fg(DIM),
         ),
         Span::styled(
@@ -151,7 +165,7 @@ fn render_tabs(frame: &mut Frame, area: Rect, app: &App) {
         .map(|tab| {
             Line::from(vec![
                 Span::styled(format!(" {} ", tab.number() + 1), Style::default().fg(DIM)),
-                Span::styled(tab.title(), Style::default().fg(TEXT)),
+                Span::styled(crate::locale::tr(tab.title()), Style::default().fg(TEXT)),
                 Span::raw(" "),
             ])
         })
@@ -187,11 +201,23 @@ fn render_notice(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
-    let text = format!(
-        " F1 help · 1-8/Tab tabs · s/S sort · p {} · e export · r refresh · q/F10 quit   {}",
-        if app.paused { "resume" } else { "pause" },
-        app.sources_label()
-    );
+    let text = if app.options.language == crate::locale::Language::Russian {
+        format!(
+            " F1 помощь · 1-8/Tab вкладки · s/S сортировка · p {} · e экспорт · r обновить · q/F10 выход   {}",
+            if app.paused {
+                "продолжить"
+            } else {
+                "пауза"
+            },
+            app.sources_label()
+        )
+    } else {
+        format!(
+            " F1 help · 1-8/Tab tabs · s/S sort · p {} · e export · r refresh · q/F10 quit   {}",
+            if app.paused { "resume" } else { "pause" },
+            app.sources_label()
+        )
+    };
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(text, Style::default().fg(DIM))))
             .style(Style::default().bg(BG)),
@@ -206,24 +232,73 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend};
 
     #[test]
+    fn language_changes_labels_without_mutating_snapshot() {
+        let Parsed::Run(options) = parse(["--lang", "ru"]) else {
+            panic!("options")
+        };
+        let mut app = App::new(*options);
+        let original_name = app.snapshot().server.name.clone();
+        let mut terminal = Terminal::new(TestBackend::new(120, 32)).expect("terminal");
+        terminal
+            .draw(|frame| render(frame, &mut app))
+            .expect("render");
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(screen.contains("Обзор"), "{screen}");
+        assert!(screen.contains("СОСТОЯНИЕ СЕРВЕРА"), "{screen}");
+        assert_eq!(app.snapshot().server.name, original_name);
+        app.options.language = crate::locale::Language::English;
+        terminal
+            .draw(|frame| render(frame, &mut app))
+            .expect("render");
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(screen.contains("Overview"), "{screen}");
+        assert!(screen.contains("SERVER HEALTH"), "{screen}");
+    }
+
+    #[test]
+    fn language_option_rejects_unknown_values() {
+        assert!(matches!(parse(["--lang", "de"]), Parsed::Error(_)));
+        assert!(matches!(parse(["--lang"]), Parsed::Error(_)));
+    }
+
+    #[test]
     fn all_tabs_and_help_render_at_supported_and_small_sizes() {
         let Parsed::Run(options) = parse(["--telemetry", "http://127.0.0.1:9700/v1/snapshot"])
         else {
             panic!("options")
         };
         let mut app = App::new(*options);
-        for (width, height) in [(40, 10), (60, 14), (80, 24), (120, 32), (200, 60)] {
-            let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
-            for tab in Tab::ALL {
-                app.tab = tab;
-                app.help = false;
-                terminal
-                    .draw(|frame| render(frame, &mut app))
-                    .expect("tab render");
-                app.help = true;
-                terminal
-                    .draw(|frame| render(frame, &mut app))
-                    .expect("help render");
+        for language in [
+            crate::locale::Language::English,
+            crate::locale::Language::Russian,
+        ] {
+            app.options.language = language;
+            for (width, height) in [(40, 10), (60, 14), (80, 24), (120, 32), (200, 60)] {
+                let mut terminal =
+                    Terminal::new(TestBackend::new(width, height)).expect("terminal");
+                for tab in Tab::ALL {
+                    app.tab = tab;
+                    app.help = false;
+                    terminal
+                        .draw(|frame| render(frame, &mut app))
+                        .expect("tab render");
+                    app.help = true;
+                    terminal
+                        .draw(|frame| render(frame, &mut app))
+                        .expect("help render");
+                }
             }
         }
     }

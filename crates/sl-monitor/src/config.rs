@@ -16,6 +16,7 @@ pub const DEFAULT_INTERVAL_MS: u64 = 1000;
 /// Fully resolved runtime options.
 #[derive(Clone, Debug)]
 pub struct Options {
+    pub language: crate::locale::Language,
     pub telemetry_url: Option<String>,
     pub metrics_url: Option<String>,
     pub config_path: Option<PathBuf>,
@@ -84,6 +85,7 @@ where
         .ok()
         .and_then(|value| value.parse::<u32>().ok());
     let mut log_path = std::env::var_os("SLRUSTED_MONITOR_LOG").map(PathBuf::from);
+    let mut language = crate::locale::Language::English;
     let mut no_telemetry = false;
     let mut no_metrics = false;
     let mut check = false;
@@ -101,6 +103,12 @@ where
         match arg {
             "--help" | "-h" => return Parsed::Help(usage()),
             "--version" | "-V" => return Parsed::Version(version()),
+            "--lang" => match take_value("--lang") {
+                Ok(value) if value == "en" => language = crate::locale::Language::English,
+                Ok(value) if value == "ru" => language = crate::locale::Language::Russian,
+                Ok(_) => return Parsed::Error("--lang must be en or ru".into()),
+                Err(error) => return Parsed::Error(error),
+            },
             "--telemetry" => match take_value("--telemetry") {
                 Ok(value) => telemetry_url = Some(value),
                 Err(error) => return Parsed::Error(error),
@@ -176,6 +184,7 @@ where
     }
 
     Parsed::Run(Box::new(Options {
+        language,
         telemetry_url,
         metrics_url,
         config_path,
@@ -267,6 +276,7 @@ pub fn usage() -> String {
 Interactive, read-only runtime monitor for a local SLRusted server.\n\n\
 USAGE:\n  sl-monitor [OPTIONS]\n\n\
 OPTIONS:\n\
+  --lang en|ru        Interface language (default en)\n\
   --telemetry URL     Structured telemetry snapshot (default {DEFAULT_TELEMETRY_URL})\n\
   --metrics URL       Prometheus text endpoint used as a fallback\n\
   --no-telemetry      Do not try the structured endpoint\n\

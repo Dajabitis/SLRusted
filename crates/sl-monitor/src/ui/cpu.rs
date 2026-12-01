@@ -68,7 +68,7 @@ fn render_cores(frame: &mut Frame, area: Rect, app: &mut App) {
     let cores = &app.local.cores;
     let inner_height = area.height.saturating_sub(2) as usize;
     if cores.is_empty() {
-        let block = panel(Line::from("LOGICAL CPUS"));
+        let block = panel(Line::from(crate::locale::tr("LOGICAL CPUS")));
         frame.render_widget(
             Paragraph::new(vec![crate::model::message(
                 "N/A — the monitor could not read logical processors",
@@ -213,7 +213,7 @@ fn render_process(frame: &mut Frame, area: Rect, app: &App) {
     let visible = area.height.saturating_sub(2) as usize;
     let offset = (app.scroll[1] as usize).min(lines.len().saturating_sub(visible.max(1)));
     lines = lines.split_off(offset.min(lines.len()));
-    let block = panel(Line::from("PROCESS & OWNER"));
+    let block = panel(Line::from(crate::locale::tr("PROCESS & OWNER")));
     frame.render_widget(
         Paragraph::new(lines)
             .block(block)
@@ -297,7 +297,7 @@ fn render_budget(frame: &mut Frame, area: Rect, app: &App) {
                 .map_or_else(|| NA.to_owned(), |quota| quota.to_string()),
         ),
     ];
-    let block = panel(Line::from("CPU BUDGET & RESERVATIONS"));
+    let block = panel(Line::from(crate::locale::tr("CPU BUDGET & RESERVATIONS")));
     frame.render_widget(
         Paragraph::new(lines)
             .block(block)
@@ -461,7 +461,7 @@ fn render_occupancy(frame: &mut Frame, area: Rect, app: &App) {
     let visible = area.height.saturating_sub(2) as usize;
     let offset = (app.scroll[1] as usize).min(lines.len().saturating_sub(visible.max(1)));
     let lines = lines.split_off(offset.min(lines.len()));
-    let block = panel(Line::from("WORKER OCCUPANCY"));
+    let block = panel(Line::from(crate::locale::tr("WORKER OCCUPANCY")));
     frame.render_widget(
         Paragraph::new(lines)
             .block(block)
@@ -549,7 +549,7 @@ fn render_fallbacks(frame: &mut Frame, area: Rect, app: &App) {
         ),
         DIM,
     ));
-    let block = panel(Line::from("SEQUENTIAL FALLBACK"));
+    let block = panel(Line::from(crate::locale::tr("SEQUENTIAL FALLBACK")));
     frame.render_widget(
         Paragraph::new(lines)
             .block(block)

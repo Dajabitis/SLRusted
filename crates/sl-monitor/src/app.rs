@@ -1083,6 +1083,7 @@ mod tests {
 
     fn options() -> Options {
         Options {
+            language: crate::locale::Language::English,
             telemetry_url: Some("http://127.0.0.1:1/v1/snapshot".into()),
             metrics_url: None,
             config_path: None,

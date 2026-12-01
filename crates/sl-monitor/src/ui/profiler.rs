@@ -62,7 +62,15 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut App) {
             "name", "source", "n", "mean", "p50", "p95", "p99", "max", "total", "trend",
         ])
     } else {
-        Row::new(["name", "n", "p50", "p95", "p99", "max", "trend"])
+        Row::new([
+            crate::locale::tr("name"),
+            crate::locale::tr("n"),
+            crate::locale::tr("p50"),
+            crate::locale::tr("p95"),
+            crate::locale::tr("p99"),
+            crate::locale::tr("max"),
+            crate::locale::tr("trend"),
+        ])
     }
     .style(Style::default().fg(CYAN).add_modifier(Modifier::BOLD));
     let rows: Vec<Row> = rows_data
@@ -191,7 +199,7 @@ fn render_selected_history(frame: &mut Frame, area: Rect, app: &App) {
             "Select a profiler row with Enter to see its p95 history.",
             DIM,
         )])
-        .block(panel(Line::from("HISTORY"))),
+        .block(panel(Line::from(crate::locale::tr("HISTORY")))),
         area,
     );
 }

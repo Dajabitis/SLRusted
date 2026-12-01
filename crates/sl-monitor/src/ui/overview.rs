@@ -188,7 +188,7 @@ fn render_tick(frame: &mut Frame, area: Rect, app: &mut App) {
             Style::default().fg(DIM),
         )),
     ];
-    let block = panel(Line::from("GAME TICK LATENCY"));
+    let block = panel(Line::from(crate::locale::tr("GAME TICK LATENCY")));
     let visible = area.height.saturating_sub(2) as usize;
     let offset = (app.scroll[0] as usize).min(lines.len().saturating_sub(visible.max(1)));
     lines.drain(..offset.min(lines.len()));
@@ -273,7 +273,7 @@ fn render_runtime(frame: &mut Frame, area: Rect, app: &App) {
             snapshot.schema_version
         ),
     ));
-    let block = panel(Line::from("RUNTIME"));
+    let block = panel(Line::from(crate::locale::tr("RUNTIME")));
     let visible = area.height.saturating_sub(2) as usize;
     let offset = (app.scroll[0] as usize).min(lines.len().saturating_sub(visible.max(1)));
     let lines = lines.split_off(offset.min(lines.len()));
@@ -393,7 +393,7 @@ fn render_health(frame: &mut Frame, area: Rect, app: &App) {
             Style::default().fg(memory_color(system_used, system_total)),
         ),
     ]));
-    let block = panel(Line::from("SERVER HEALTH"));
+    let block = panel(Line::from(crate::locale::tr("SERVER HEALTH")));
     let visible = area.height.saturating_sub(2) as usize;
     let offset = (app.scroll[0] as usize).min(lines.len().saturating_sub(visible.max(1)));
     let lines = lines.split_off(offset.min(lines.len()));

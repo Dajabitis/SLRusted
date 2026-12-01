@@ -6,6 +6,7 @@
 pub mod app;
 pub mod config;
 pub mod local;
+pub mod locale;
 pub mod model;
 pub mod source;
 pub mod ui;

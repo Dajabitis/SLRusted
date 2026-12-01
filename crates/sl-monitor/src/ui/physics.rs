@@ -132,7 +132,7 @@ fn render_summary(frame: &mut Frame, area: Rect, app: &mut App) {
     lines = lines.split_off(offset.min(lines.len()));
     frame.render_widget(
         Paragraph::new(lines)
-            .block(panel(Line::from("PHYSICS SUMMARY")))
+            .block(panel(Line::from(crate::locale::tr("PHYSICS SUMMARY"))))
             .style(Style::default().fg(TEXT)),
         area,
     );
@@ -172,8 +172,12 @@ fn render_stages(frame: &mut Frame, area: Rect, app: &App) {
             .style(Style::default().fg(if value.is_some() { TEXT } else { DIM }))
         })
         .collect();
-    let header = Row::new(["stage", "last step", "contact pairs"])
-        .style(Style::default().fg(CYAN).add_modifier(Modifier::BOLD));
+    let header = Row::new([
+        crate::locale::tr("stage"),
+        crate::locale::tr("last step"),
+        crate::locale::tr("contact pairs"),
+    ])
+    .style(Style::default().fg(CYAN).add_modifier(Modifier::BOLD));
     let table = Table::new(
         table_rows,
         [
@@ -184,7 +188,9 @@ fn render_stages(frame: &mut Frame, area: Rect, app: &App) {
     )
     .header(header)
     .column_spacing(1)
-    .block(panel(Line::from("RAPIER STAGES (LAST STEP)")));
+    .block(panel(Line::from(crate::locale::tr(
+        "RAPIER STAGES (LAST STEP)",
+    ))));
     frame.render_widget(table, area);
 }
 
@@ -256,7 +262,9 @@ fn render_decision(frame: &mut Frame, area: Rect, app: &App) {
     lines = lines.split_off(offset.min(lines.len()));
     frame.render_widget(
         Paragraph::new(lines)
-            .block(panel(Line::from("ADAPTIVE BACKEND DECISION")))
+            .block(panel(Line::from(crate::locale::tr(
+                "ADAPTIVE BACKEND DECISION",
+            ))))
             .style(Style::default().fg(TEXT)),
         area,
     );
@@ -303,7 +311,7 @@ fn render_projectiles(frame: &mut Frame, area: Rect, app: &App) {
         "SCP-018 is a custom prediction, not a Rapier body; its flyby cost is the exact ray_capsule test.",
         DIM,
     ));
-    let block = panel(Line::from("PROJECTILES"));
+    let block = panel(Line::from(crate::locale::tr("PROJECTILES")));
     frame.render_widget(
         Paragraph::new(lines)
             .block(block)

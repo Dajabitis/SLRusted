@@ -40,13 +40,19 @@ fn render_systems(frame: &mut Frame, area: Rect, app: &App) {
         .as_ref()
         .map(|gameplay| gameplay.systems.as_slice())
         .unwrap_or(&[]);
-    let header = Row::new(["id", "system", "rate", "observed", "last due"])
-        .style(Style::default().fg(CYAN).add_modifier(Modifier::BOLD));
+    let header = Row::new([
+        crate::locale::tr("id"),
+        crate::locale::tr("system"),
+        crate::locale::tr("rate"),
+        crate::locale::tr("observed"),
+        crate::locale::tr("last due"),
+    ])
+    .style(Style::default().fg(CYAN).add_modifier(Modifier::BOLD));
     let rows: Vec<Row> = if systems.is_empty() {
         vec![
             Row::new([
                 NA.to_owned(),
-                "timeline schedule not exposed".to_owned(),
+                crate::locale::tr("timeline schedule not exposed").to_owned(),
                 NA.to_owned(),
                 NA.to_owned(),
                 NA.to_owned(),
@@ -79,7 +85,7 @@ fn render_systems(frame: &mut Frame, area: Rect, app: &App) {
     let table = Table::new(rows, widths)
         .header(header)
         .column_spacing(1)
-        .block(panel(Line::from("GAMEPLAY SCHEDULE")));
+        .block(panel(Line::from(crate::locale::tr("GAMEPLAY SCHEDULE"))));
     frame.render_widget(table, area);
 }
 
@@ -99,8 +105,8 @@ fn render_subsystems(frame: &mut Frame, area: Rect, app: &mut App) {
             .iter()
             .map(|(name, description)| {
                 Row::new([
-                    (*name).to_owned(),
-                    (*description).to_owned(),
+                    crate::locale::tr(name).to_owned(),
+                    crate::locale::tr(description).to_owned(),
                     NA.to_owned(),
                     NA.to_owned(),
                     NA.to_owned(),
@@ -124,7 +130,10 @@ fn render_subsystems(frame: &mut Frame, area: Rect, app: &mut App) {
                     row.unit.clone().unwrap_or_else(|| NA.to_owned()),
                     row.parallel.map_or_else(
                         || NA.to_owned(),
-                        |parallel| if parallel { "parallel" } else { "sequential" }.to_owned(),
+                        |parallel| {
+                            crate::locale::tr(if parallel { "parallel" } else { "sequential" })
+                                .to_owned()
+                        },
                     ),
                 ])
             })
@@ -142,7 +151,7 @@ fn render_subsystems(frame: &mut Frame, area: Rect, app: &mut App) {
     let table = Table::new(rows, widths)
         .header(header)
         .column_spacing(1)
-        .block(panel(Line::from("SUBSYSTEM COST")));
+        .block(panel(Line::from(crate::locale::tr("SUBSYSTEM COST"))));
     frame.render_widget(table, area);
 }
 
@@ -177,7 +186,7 @@ fn render_note(frame: &mut Frame, area: Rect, app: &App) {
         "TickRuntime::metrics() exposes pool and fallback data; Timeline::clock(id) exposes per-system rates.",
         MAGENTA,
     ));
-    let block = panel(Line::from("DATA AVAILABILITY"));
+    let block = panel(Line::from(crate::locale::tr("DATA AVAILABILITY")));
     frame.render_widget(
         Paragraph::new(lines)
             .block(block)

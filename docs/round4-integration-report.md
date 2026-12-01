@@ -1,6 +1,6 @@
 # Round 4 integration report
 
-Status: integrated locally; **performance and client acceptance remain open**. The Russian Monitor localization and its visual acceptance are incomplete. This is not a claim that the full original specification has been accepted.
+Status: integrated locally; **performance and client acceptance remain open**. The Monitor has English and Russian labels, but some dynamic messages remain English and visual acceptance is incomplete. This is not a claim that the full original specification has been accepted.
 
 ## Sources and commits
 
@@ -49,20 +49,20 @@ ff11e6f3b15de933a941e8ad944623f89e1d5a5a Measure worker inline and scope join wa
 f1a03d3f41c39ba2f499aded2cc999f75ea15170 Add scoped runtime comparison harness
 ```
 
-The commit containing this report is the integration HEAD: use `git rev-parse HEAD` to obtain its exact hash (a Git commit cannot contain its own hash). Both next-stage worktrees are to be created from that same report commit.
+Use `git rev-parse HEAD` to obtain the exact current integration commit (a Git commit cannot contain its own hash). The next-stage worktrees should point to the same final integration commit.
 
 ## Integration decisions
 
 No textual merge conflicts occurred. The physics benchmark had a redundant error conversion rejected by strict Clippy and was corrected. Monitor now reads the existing `TickRuntime::metrics()` pool counters, worker wall occupancy, owner assistance, barrier wait, fallback reasons, last scheduler decision and actual startup capacity reservations. It exposes the latest send tick’s shared/packed payloads, entity states and batches, and the world visibility rebuild count. Network transmit bytes and reliable backlog remain the existing transport counters. Rapier mode, step counts, available stage timings and collider count remain connected. Cumulative wall time is not CPU time; reasons may overlap and are not additive. No new pool was created, defaults stay sequential and experimental features remain opt-in.
 
-Runtime preparation Timeline entries are event-driven and have no configured fixed Hz; observed frequency is not published. Preparation timing, some physics body splits, per-worker CPU and reliable/unreliable message split remain unavailable. In particular profiling-only stage values must not be interpreted as measured zeros. Monitor English UI is present; Russian localization and full visual review are unfinished. Prometheus fallback does not yet expose the new structured replication-volume object. See branch reports for remaining gameplay and network acceptance limitations.
+Runtime preparation Timeline entries are event-driven and have no configured fixed Hz; the monitor now reports delivered events per wall second after two valid samples. Preparation timing, some physics body splits, per-worker CPU and reliable/unreliable message split remain unavailable. In particular profiling-only stage values must not be interpreted as measured zeros. Monitor supports `--lang en|ru` for its main interface labels; some dynamic diagnostic text remains English and full visual review is unfinished. Prometheus fallback exposes last-send replication values where its counters exist; missing values remain unavailable. See branch reports for remaining gameplay and network acceptance limitations.
 
 ## Verification
 
 - `cargo fmt --all --check`: passed.
 - `cargo clippy --workspace --all-targets -- -D warnings`: passed; strict Clippy also passed for `slrusted` with `rapier-parallel,round4-runtime-experiment,round4-pool-experiment`.
 - `cargo test --workspace --jobs 2`: first run failed at the known random-sensitive `guard_shoots_class_d` (three hits instead of glass); isolated rerun and complete second workspace run passed. Do not treat this as fixing the flaky test.
-- Combined-feature `cargo test -p slrusted --bin slrusted --features rapier-parallel,round4-runtime-experiment,round4-pool-experiment`: 33 passed. Each of those three features also passed an individual `cargo check -p slrusted`.
+- Combined-feature `cargo test -p slrusted --bin slrusted --features rapier-parallel,round4-runtime-experiment,round4-pool-experiment`: 35 passed after the follow-up. Each of those three features also passed an individual `cargo check -p slrusted`.
 - Release `slrusted`, `sl-monitor`, `sl-bot` and experimental `runtime_session` built. Server/Monitor smoke: offline loopback server, matching server PID, Monitor `--check --json` exit 0, fixed mode with two workers and populated occupancy fields, graceful server exit 0. No official game client was launched.
 - Workspace tests used locally extracted data through an ignored junction to `14-final-integration/data`. No extracted data or keys were staged. Automated tests provide coverage, not complete real-client confirmation of joins, reconnect, role change, teleport, movement, doors, elevators, hitboxes, inventory, weapons, SCP-018, HE, cleanup, reliable delivery or restarts.
 
@@ -113,3 +113,7 @@ $env:SLRUSTED_MONITOR_TELEMETRY = '127.0.0.1:9700'
 ```
 
 `--offline` is for local testing; production authentication and server settings require the owner’s own configuration. No push or merge into main was made. Next-stage worktrees are local, from the report commit, and contain no further optimization work.
+
+## Follow-up after initial integration
+
+Monitor now supports `--lang en|ru` for main labels and help, retains raw server names and logs, and makes the network counters scrollable. Prometheus last-send volume preserves absent fields as unavailable. Timeline frequency derives from explicitly counted delivered events over a wall-time sampling interval, rather than the periodic-clock counter, which does not count queued events. First samples and counter resets have no derived rate. The final `cargo fmt --all --check`, strict workspace Clippy, full workspace tests, and 35 combined-feature server tests passed. Tests cover language selection, unchanged snapshot data, event delivery counts, rate resets, and partial Prometheus metrics. Some dynamic messages remain English, and a real terminal and client acceptance remain open.

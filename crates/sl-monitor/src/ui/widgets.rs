@@ -22,6 +22,10 @@ pub const MAGENTA: Color = Color::Rgb(221, 132, 222);
 pub const BLUE: Color = Color::Rgb(105, 165, 240);
 
 pub fn panel(title: impl Into<Line<'static>>) -> Block<'static> {
+    let mut title: Line<'static> = title.into();
+    for span in &mut title.spans {
+        span.content = crate::locale::tr(span.content.as_ref()).to_owned().into();
+    }
     Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(BORDER))
@@ -35,6 +39,7 @@ pub fn plain_panel() -> Block<'static> {
 }
 
 pub fn kv(label: &'static str, value: String) -> Line<'static> {
+    let label = crate::locale::tr(label);
     Line::from(vec![
         Span::styled(format!("{label:<18} "), Style::default().fg(DIM)),
         Span::styled(value, Style::default().fg(TEXT)),
@@ -42,6 +47,7 @@ pub fn kv(label: &'static str, value: String) -> Line<'static> {
 }
 
 pub fn kv_colored(label: &'static str, value: String, color: Color) -> Line<'static> {
+    let label = crate::locale::tr(label);
     Line::from(vec![
         Span::styled(format!("{label:<18} "), Style::default().fg(DIM)),
         Span::styled(value, Style::default().fg(color)),
