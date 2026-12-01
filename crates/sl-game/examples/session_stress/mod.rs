@@ -38,9 +38,7 @@ impl Settings {
         if self.scp1853 > self.dummies {
             return Err("--scp1853 cannot exceed --dummies".into());
         }
-        if !self.gun.is_empty()
-            && !matches!(self.gun.as_str(), "shotgun" | "rifle" | "disruptor")
-        {
+        if !self.gun.is_empty() && !matches!(self.gun.as_str(), "shotgun" | "rifle" | "disruptor") {
             return Err("--gun must be shotgun, rifle or disruptor".into());
         }
         if !args.physics && (self.has_projectiles() || args.pickups > 0 || self.rapier_counters) {
@@ -92,6 +90,9 @@ fn arm_shooters(
     gun: &str,
     now: f64,
 ) -> Result<Vec<Shooter>, String> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
     let (item_type, ammo_type) = match gun {
         "rifle" => (item::GUN_FSP9, item::AMMO_9),
         "disruptor" => (item::PARTICLE_DISRUPTOR, item::AMMO_12GAUGE),
@@ -155,41 +156,72 @@ fn arm_shooters(
     Ok(shooters)
 }
 
-/// Sends one shoot command per shooter; the firearm itself still applies its rate limit.
+/// Sends one shoot command per shooter toward another Dummy, so the hitscan reaches the pose
+/// and hitbox path. The firearm itself still applies its own rate limit.
 pub(super) fn fire_shooters(round: &mut Round, shooters: &[Shooter], now: f64) {
-    if std::env::var_os("SLRUSTED_TRACE_SHOTS").is_some() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static TRACE: AtomicUsize = AtomicUsize::new(0);
-        let count = TRACE.fetch_add(1, Ordering::Relaxed);
-        if (count < 2 || count % 100 == 0)
-            && let (Some(shooter), Some(inv)) = (shooters.first(), round.session.inventories())
-        {
-            let firearm = inv.firearms.get(shooter.serial);
-            eprintln!(
-                "TRACE shots n={count} now={now:.3} current={:?} serial={} equipped={:?} mag={:?} chambered={:?} cocked={:?}",
-                inv.current(shooter.conn),
-                shooter.serial,
-                firearm.map(|f| f.equipped),
-                firearm.map(|f| f.magazine_ammo()),
-                firearm.map(|f| f.chambered()),
-                firearm.map(|f| f.cocked()),
-            );
-        }
-    }
     for shooter in shooters {
+        let Some(owner_role) = round.session.role(shooter.conn) else {
+            continue;
+        };
+        let Some(owner_pose) = round.session.fpc_state(shooter.conn) else {
+            continue;
+        };
+        let victim = round
+            .players
+            .dummies()
+            .iter()
+            .copied()
+            .find(|conn| *conn != shooter.conn && round.session.role(*conn).is_some());
+        let (rotation, victim_id, target) = match victim {
+            Some(victim) => {
+                let (Some(victim_role), Some(victim_pose), Some(handle)) = (
+                    round.session.role(victim),
+                    round.session.fpc_state(victim),
+                    round.players.get(victim),
+                ) else {
+                    continue;
+                };
+                let from = [
+                    owner_role.position[0],
+                    owner_role.position[1] + 1.5,
+                    owner_role.position[2],
+                ];
+                let to = [
+                    victim_role.position[0],
+                    victim_role.position[1] + 1.0,
+                    victim_role.position[2],
+                ];
+                let delta = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+                let length = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2])
+                    .sqrt()
+                    .max(1e-5);
+                let yaw = delta[0].atan2(delta[2]).to_degrees();
+                let pitch = (delta[1] / length).asin().to_degrees();
+                (
+                    sl_game::geometry::euler(pitch, yaw, 0.0),
+                    handle.player_id,
+                    victim_pose.position,
+                )
+            }
+            None => (
+                [0.0, 0.0, 0.0, 1.0],
+                0,
+                sl_game::waypoints::RelativePosition::NONE,
+            ),
+        };
         let mut command = mirror_proto::NetworkWriter::new();
-        // AutomaticActionModule.MessageHeader.CmdShoot with an empty target claim.
+        // AutomaticActionModule.MessageHeader.CmdShoot: action, shoot, reserve and correction.
         command
             .write_u8(shooter.action)
             .write_u8(0)
             .write_u8(0)
             .write_u8(0);
-        sl_game::waypoints::RelativePosition::NONE.write(&mut command);
-        for component in [0.0f32, 0.0, 0.0, 1.0] {
+        owner_pose.position.write(&mut command);
+        for component in rotation {
             command.write_f32(component);
         }
-        sl_game::fpc::write_player_id(&mut command, 0);
-        sl_game::waypoints::RelativePosition::NONE.write(&mut command);
+        sl_game::fpc::write_player_id(&mut command, victim_id);
+        target.write(&mut command);
         let mut payload = mirror_proto::NetworkWriter::new();
         sl_game::firearms::write_autosync(
             &mut payload,
@@ -197,8 +229,9 @@ pub(super) fn fire_shooters(round: &mut Round, shooters: &[Shooter], now: f64) {
             shooter.item_type,
             command.as_bytes(),
         );
-        // The item type is not read from this header for command routing; keep the template id.
-        let forwarded = round.session.on_autosync(shooter.conn, payload.as_bytes(), now);
+        let forwarded = round
+            .session
+            .on_autosync(shooter.conn, payload.as_bytes(), now);
         std::hint::black_box(forwarded);
     }
 }
@@ -566,7 +599,15 @@ pub(super) fn run(
         ));
     }
     population(round, "loaded", &probe, now);
-    run_phase(round, "load", args.ticks, dt, &mut now, preparation, &shooters);
+    run_phase(
+        round,
+        "load",
+        args.ticks,
+        dt,
+        &mut now,
+        preparation,
+        &shooters,
+    );
     println!("SHOTS phase=load hitscan_log_lines={}", round.shots);
     population(round, "end_load", &probe, now);
     if args.stress.recovery > 0 {
