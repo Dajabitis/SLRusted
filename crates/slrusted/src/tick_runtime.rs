@@ -68,6 +68,9 @@ pub(crate) struct TickRuntimeMetrics {
     pub worker_capacity_core_micros: u32,
     pub owner_assist_chunks: u64,
     pub owner_assist_ns: u64,
+    /// Owner wall time between finishing submission/assistance and returning from the scope.
+    pub owner_barrier_wait_ns: u64,
+    pub owner_barriers: u64,
     pub fallback_small: u64,
     pub fallback_timeline: u64,
     pub fallback_admission: u64,
@@ -640,7 +643,7 @@ impl TickRuntime {
                 )
             });
         format!(
-            "worker runtime {mode}, {} total/{} active/{} parked, quota {}, queue {}/{}, {} jobs executed, {} rejected, {} parallel batches ({} charged-player visibility, {} explosion occlusion, {} motor clearance, {} motor sweeps), {} accepted of {} prepared motor sweeps, {} fallback batches, owner assists {} chunks/{} us, worker/inline wall {} / {} us, worker occupied {} us, worker occupied ns {:?}, elapsed {} us, scope join {} us, CPU capacity/owner/Rapier/workers {} / {} / {} / {} core-micros, fallback small/timeline/admission/control/access/submission/scope/cost {}/{}/{}/{}/{}/{}/{}/{}, submission queue/bytes/shutdown/other {}/{}/{}/{}, {} us packing wall time, last packing payload {} bytes{decision}",
+            "worker runtime {mode}, {} total/{} active/{} parked, quota {}, queue {}/{}, {} jobs executed, {} rejected, {} parallel batches ({} charged-player visibility, {} explosion occlusion, {} motor clearance, {} motor sweeps), {} accepted of {} prepared motor sweeps, {} fallback batches, owner assists {} chunks/{} us, worker/inline wall {} / {} us, worker occupied {} us, worker occupied ns {:?}, elapsed {} us, owner barrier {} us, scope join {} us, CPU capacity/owner/Rapier/workers {} / {} / {} / {} core-micros, fallback small/timeline/admission/control/access/submission/scope/cost {}/{}/{}/{}/{}/{}/{}/{}, submission queue/bytes/shutdown/other {}/{}/{}/{}, {} us packing wall time, last packing payload {} bytes{decision}",
             workers.workers_total,
             workers.workers_active,
             workers.workers_parked,
@@ -664,6 +667,7 @@ impl TickRuntime {
             workers.worker_occupied_ns_total / 1_000,
             workers.worker_occupied_ns,
             metrics.elapsed_wall_ns / 1_000,
+            metrics.owner_barrier_wait_ns / 1_000,
             workers.scope_join_ns_total / 1_000,
             metrics.capacity_core_micros,
             metrics.owner_reserved_core_micros,
@@ -852,6 +856,7 @@ impl TickRuntime {
         let mut rejection_reasons = [false; 4];
         let mut owner_failed = false;
         let mut owner_assist_duration = None;
+        let mut barrier_started = None;
         let work = &work;
         #[cfg(feature = "profiling")]
         let scope_span = dispatch.then(|| sl_profiling::begin(sl_profiling::scopes::WORKER_SCOPE));
@@ -913,8 +918,16 @@ impl TickRuntime {
                             owner_failed = true;
                         }
                     }
+                    barrier_started = Some(Instant::now());
                 })
                 .is_ok();
+        if let Some(started) = barrier_started {
+            self.metrics.owner_barriers += 1;
+            self.metrics.owner_barrier_wait_ns = self
+                .metrics
+                .owner_barrier_wait_ns
+                .saturating_add(duration_ns(started.elapsed()));
+        }
         let scoped_ok = scoped_ok && !owner_failed;
         #[cfg(feature = "profiling")]
         drop(scope_span);
@@ -1502,7 +1515,51 @@ mod tests {
         assert_eq!(metrics.owner_assist_chunks, 1);
         assert!(metrics.owner_assist_ns > 0);
         assert_eq!(metrics.pool.scope_joins, 1);
+        assert_eq!(metrics.owner_barriers, 1);
+        assert!(metrics.owner_barrier_wait_ns > 0);
         assert!(metrics.last_decision.is_some());
+    }
+
+    #[test]
+    fn owner_assistance_preserves_indexed_results_for_each_worker_count() {
+        for (rate, workers) in [60, 120, 255]
+            .into_iter()
+            .flat_map(|rate| [2, 4, 6].into_iter().map(move |workers| (rate, workers)))
+        {
+            let mut runtime = TickRuntime::start(
+                RuntimeSettings {
+                    mode: RuntimeMode::Fixed,
+                    workers,
+                    ..RuntimeSettings::default()
+                },
+                rate,
+                0,
+                sl_scheduler::DetectedCapacity {
+                    capacity: sl_scheduler::CpuCapacity::new(8, 8_000_000),
+                    limitations: Vec::new(),
+                },
+                Vec::new,
+            )
+            .unwrap()
+            .unwrap();
+            for count in [5, 127, 2048] {
+                let mut values = vec![0u64; count];
+                assert!(runtime.run_batch(
+                    LOS,
+                    &mut values,
+                    std::mem::size_of_val,
+                    |chunk, offset| {
+                        for (index, value) in chunk.iter_mut().enumerate() {
+                            *value = ((offset + index) as u64).wrapping_mul(31).wrapping_add(7);
+                        }
+                    }
+                ));
+                assert!(values.iter().enumerate().all(|(index, value)| {
+                    *value == (index as u64).wrapping_mul(31).wrapping_add(7)
+                }));
+            }
+            assert!(runtime.metrics().owner_assist_chunks > 0);
+        }
     }
 
     #[test]
