@@ -107,10 +107,11 @@ def run(binary, args, env):
         text = output.read().decode("utf-8", errors="replace")
     if code:
         raise RuntimeError(f"benchmark failed ({code}):\n{text[-3000:]}")
-    line = next(line for line in text.splitlines() if line.startswith("frame (total):"))
+    line = next(line for line in text.splitlines() if line.startswith("load frame_with_send:"))
     quantiles = dict(re.findall(r"\b(p50|p95|p99|max) ([0-9.]+)", line))
-    wire = re.search(r"batched bytes total: (\d+)", text)
-    runtime = next((line for line in text.splitlines() if line.startswith("worker runtime ")), "")
+    wire = re.search(r"PHASE load .*?mirror_bytes=(\d+)", text)
+    runtime = next((line for line in text.splitlines()
+                    if re.match(r"worker runtime .*?, \d+ total/", line)), "")
     actual_workers = re.search(r"worker runtime .*?, (\d+) total/", runtime)
     occupancy = re.search(r"worker occupied ns (\[[^]]*\]), elapsed (\d+) us, owner barrier (\d+) us", runtime)
     worker_occupancy = None
@@ -131,35 +132,35 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", type=Path, required=True)
     parser.add_argument("--candidate", type=Path, required=True)
+    parser.add_argument("--new-runtime", type=Path, required=True)
+    parser.add_argument("--both", type=Path, required=True)
     parser.add_argument("--pool-candidate", type=Path,
                         help="optional binary with only the pool experiment enabled")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--repeat", type=int, default=3)
-    parser.add_argument("--ticks", type=int, default=300)
+    parser.add_argument("--ticks", type=int, default=128)
     parser.add_argument("--max-background-cores", type=float, default=0.25,
                         help="abort above this estimated average background CPU usage")
-    parser.add_argument("--rates", type=int, nargs="+", default=[60, 120, 255])
-    parser.add_argument("--players", type=int, nargs="+", default=[20, 64, 100])
+    parser.add_argument("--rates", type=int, nargs="+", default=[120, 255])
+    parser.add_argument("--players", type=int, nargs="+", default=[20, 100, 200])
     args = parser.parse_args()
     if (args.repeat < 1 or args.ticks < 1 or min(args.rates + args.players) < 1
             or args.max_background_cores < 0):
         parser.error("repeat, ticks, rates and players must be positive; background limit must be nonnegative")
-    variants = [("baseline-seq", args.baseline, 0, "fixed"),
-                ("candidate-seq", args.candidate, 0, "fixed"),
-                *((f"{side}-{workers}", binary, workers, "fixed")
-                  for workers in (2, 4, 6)
-                  for side, binary in (("baseline", args.baseline), ("candidate", args.candidate))),
-                *((f"auto-{workers}", args.candidate, workers, "auto")
-                  for workers in (2, 4, 6))]
-    if args.pool_candidate:
-        variants.extend((f"pool-{workers}", args.pool_candidate, workers, "fixed")
-                        for workers in (2, 4, 6))
+    if not args.pool_candidate:
+        parser.error("--pool-candidate is required")
+    variants = [("baseline", args.baseline, 4, "fixed"),
+                ("new", args.new_runtime, 4, "fixed"),
+                ("runtime", args.candidate, 4, "fixed"),
+                ("pool", args.pool_candidate, 4, "fixed"),
+                ("both", args.both, 4, "fixed")]
     binaries = {binary.resolve(strict=True) for _, binary, _, _ in variants}
     hashes = {binary: hashlib.sha256(binary.read_bytes()).hexdigest() for binary in binaries}
     with args.out.open("x", encoding="utf-8") as output:
         for rate in args.rates:
             for players in args.players:
-                cli = ["--scenario", "session", "--physics", "--players", str(players),
+                cli = ["--scenario", "stress", "--physics", "--players", "1",
+                       "--dummies", str(players), "--settle-ticks", str(rate),
                        "--tickrate", str(rate), "--ticks", str(args.ticks)]
                 for repeat in range(-1, args.repeat):
                     ordered = variants if repeat % 2 else list(reversed(variants))

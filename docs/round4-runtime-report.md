@@ -1,5 +1,41 @@
 # Round 4 runtime implementation — validation in progress
 
+## Alternating Dummy comparison
+
+The requested five-way comparison used prebuilt release `runtime_session` examples: baseline `572d7bb`, current runtime without experimental features, `round4-runtime-experiment`, `round4-pool-experiment`, and both features. The baseline uses the original fixed policy; all variants requested four preparation workers, and runtime reports showed four actually created. Rapier ran sequentially. Every case used one simulated observer, 20/100/200 stationary Dummy, 120 or 255 TPS, one warmup, then three alternating forward/reverse passes of 128 measured ticks after a one-second simulated settle. Five complete cases have three observations per variant; the 255 TPS / 200 case was interrupted during its second pass after the watcher detected `rustc.exe`. That run is rejected, and this final case is incomplete. Raw JSONL including binary SHA-256, full outputs, process wall/CPU and competing-process observations is local at `D:/SLRusted-night/round4-runtime-artifacts/dummy-series.jsonl` and is not committed.
+
+The table gives medians of the three run-level histogram p50/p95/p99 values, in microseconds; these are coarse histogram estimates, not exact pooled per-tick percentiles. It is descriptive only, not an accepted comparison: estimated other system CPU varied from 0.37 to 6.65 cores across the run, and varied sharply between adjacent variants. The detector polls process names every 200 ms; a short competitor can be missed. Process CPU and system CPU cover setup and settle as well as the measured phase. Median background CPU by variant is shown in core equivalents; this does not isolate a particular process. Matching phase byte totals held within every case, but bytes alone do not prove state determinism.
+
+| TPS / Dummy | Variant | p50 | p95 | p99 | Background cores |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 120 / 20 | baseline | 362 | 724 | 957 | 2.45 |
+| | new | 362 | 724 | 854 | 4.64 |
+| | runtime | 362 | 512 | 709 | 2.14 |
+| | pool | 512 | 1024 | 1280 | 2.35 |
+| | both | 362 | 667 | 724 | 2.82 |
+| 120 / 100 | baseline | 1024 | 1339 | 1339 | 2.15 |
+| | new | 1024 | 1448 | 1448 | 1.29 |
+| | runtime | 1024 | 1448 | 1666 | 1.13 |
+| | pool | 1024 | 1375 | 1375 | 1.88 |
+| | both | 1024 | 1448 | 1663 | 1.61 |
+| 120 / 200 | baseline | 2048 | 2896 | 2896 | 2.70 |
+| | new | 2048 | 2856 | 2856 | 1.59 |
+| | runtime | 2048 | 2896 | 3301 | 2.53 |
+| | pool | 2048 | 2048 | 2633 | 2.23 |
+| | both | 2048 | 2896 | 3391 | 2.08 |
+| 255 / 20 | baseline | 362 | 512 | 512 | 1.72 |
+| | new | 362 | 512 | 724 | 2.26 |
+| | runtime | 362 | 512 | 724 | 0.96 |
+| | pool | 362 | 501 | 501 | 0.64 |
+| | both | 362 | 512 | 512 | 0.61 |
+| 255 / 100 | baseline | 1448 | 1966 | 1966 | 2.35 |
+| | new | 1448 | 2048 | 2048 | 3.47 |
+| | runtime | 1024 | 1448 | 1812 | 2.50 |
+| | pool | 1024 | 1937 | 1937 | 1.90 |
+| | both | 1024 | 1993 | 1993 | 4.14 |
+
+All 111 completed runtime-report snapshots in this series showed **zero executed worker jobs**, zero parallel batches and zero fallback batches. The new variants reported zero owner barrier time, zero owner assistance and zero occupied worker time; the baseline does not provide an owner barrier counter. The stationary Dummy stress harness never feeds movement inputs to those Dummy, so these rows do not exercise the candidate scheduling or owner-assist path. The runs used Fixed mode; consequently the adaptive cost-selection policy was not exercised either. Results do not prove speedup or lack of regression under actual parallel work. Both experimental features stay disabled by default. A future acceptance run needs moving Dummy or another representative batch that demonstrably dispatches tasks, fixed workload fingerprints, sufficient uncontended repeats and separate measurements of Auto mode and Rapier contention.
+
 Baseline `572d7bb1f0ab8d1851190f61cbe0ec9d6c4694cf`, branch `optimization/round4-runtime`, worktree `D:/SLRusted-night/round4-runtime`. The worktree was clean at the start. Local `data/world` exists; this investigation did not consume or commit extracted data. No client was launched.
 
 ## Implementation and status
