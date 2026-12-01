@@ -723,16 +723,23 @@ impl TickRuntime {
             .as_ref()
             .map_or(workers, |decision| decision.worker_quota)
             .clamp(2, workers);
-        let cost_index = usize::from(preparation.kind.get() - 1);
+        // Unknown future task kinds still execute safely without this optional cost model.
+        let cost_index = usize::from(preparation.kind.get())
+            .checked_sub(1)
+            .filter(|index| *index < self.cost.len());
         if self.experiment
             && self.settings.mode != RuntimeMode::Fixed
-            && self.cost[cost_index].prefer_sequential(items.len(), expected_quota)
+            && cost_index.is_some_and(|index| {
+                self.cost[index].prefer_sequential(items.len(), expected_quota)
+            })
         {
             self.metrics.fallback_cost += 1;
             self.fallback_batches += 1;
             if !preparation.speculative {
                 work(items, 0);
-                self.cost[cost_index].observe_serial(duration_ns(started.elapsed()));
+                if let Some(index) = cost_index {
+                    self.cost[index].observe_serial(duration_ns(started.elapsed()));
+                }
             }
             return true;
         }
@@ -931,12 +938,16 @@ impl TickRuntime {
         if !scoped_ok || samples[..count].iter().any(Option::is_none) {
             self.fallback_batches += 1;
         }
-        if self.experiment && dispatch && scoped_ok && samples[..count].iter().all(Option::is_some)
+        if self.experiment
+            && dispatch
+            && scoped_ok
+            && samples[..count].iter().all(Option::is_some)
+            && let Some(index) = cost_index
         {
             let serial_ns = samples[..count].iter().flatten().fold(0u64, |sum, sample| {
                 sum.saturating_add(duration_ns(sample.0))
             });
-            self.cost[cost_index].observe_parallel(
+            self.cost[index].observe_parallel(
                 items.len(),
                 allowed,
                 serial_ns,
@@ -1213,6 +1224,32 @@ mod tests {
         ));
         assert_eq!(speculative, [false; 64]);
         assert_eq!(runtime.metrics().fallback_cost, 2);
+    }
+
+    #[test]
+    fn unknown_task_kinds_do_not_index_outside_cost_cache() {
+        let mut runtime = fixed_runtime();
+        runtime.settings.mode = RuntimeMode::Auto;
+        for kind in [TaskKind::new(0), TaskKind::new(u16::MAX)] {
+            let preparation = Preparation { kind, ..LOS };
+            let mut values = [0; 128];
+            assert!(runtime.run_batch(
+                preparation,
+                &mut values,
+                |_| 0,
+                |chunk, offset| {
+                    for (index, value) in chunk.iter_mut().enumerate() {
+                        *value = offset + index;
+                    }
+                }
+            ));
+            assert!(
+                values
+                    .iter()
+                    .enumerate()
+                    .all(|(index, value)| index == *value)
+            );
+        }
     }
 
     fn fixed_runtime() -> TickRuntime {

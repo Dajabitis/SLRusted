@@ -119,6 +119,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", type=Path, required=True)
     parser.add_argument("--candidate", type=Path, required=True)
+    parser.add_argument("--pool-candidate", type=Path,
+                        help="optional binary with only the pool experiment enabled")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--ticks", type=int, default=300)
@@ -130,11 +132,16 @@ def main():
     if (args.repeat < 1 or args.ticks < 1 or min(args.rates + args.players) < 1
             or args.max_background_cores < 0):
         parser.error("repeat, ticks, rates and players must be positive; background limit must be nonnegative")
-    variants = [("seq", args.baseline, 0, "fixed"),
+    variants = [("baseline-seq", args.baseline, 0, "fixed"),
+                ("candidate-seq", args.candidate, 0, "fixed"),
                 *((f"{side}-{workers}", binary, workers, "fixed")
                   for workers in (2, 4, 6)
                   for side, binary in (("baseline", args.baseline), ("candidate", args.candidate))),
-                ("auto-4", args.candidate, 4, "auto")]
+                *((f"auto-{workers}", args.candidate, workers, "auto")
+                  for workers in (2, 4, 6))]
+    if args.pool_candidate:
+        variants.extend((f"pool-{workers}", args.pool_candidate, workers, "fixed")
+                        for workers in (2, 4, 6))
     with args.out.open("x", encoding="utf-8") as output:
         for rate in args.rates:
             for players in args.players:
