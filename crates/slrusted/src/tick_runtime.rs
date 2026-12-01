@@ -408,6 +408,15 @@ impl TickRuntime {
         }
         policy.auto_bounds.max_workers = workers;
         policy.hybrid_bounds.max_workers = policy.hybrid_bounds.max_workers.min(workers);
+        #[cfg(feature = "adaptive-fixed-experiment")]
+        if settings.mode == RuntimeMode::BoundedHybrid
+            && std::env::var_os("SLRUSTED_ADAPTIVE_FIXED").as_deref()
+                == Some(std::ffi::OsStr::new("1"))
+        {
+            // Hold the worker quota fixed while retaining Hybrid's adaptive budget and cost gates.
+            constrain_adaptive_fixed(&mut policy, workers);
+            crate::log(format!("experimental adaptive fixed quota: {workers}"));
+        }
         policy.fixed.worker_quota = workers;
         policy.fixed.fraction = Fraction::ONE;
         let scheduler = AdaptiveScheduler::new(capacity, policy, Timestamp::default())?;
@@ -1122,6 +1131,12 @@ impl TickRuntime {
     }
 }
 
+#[cfg(feature = "adaptive-fixed-experiment")]
+fn constrain_adaptive_fixed(policy: &mut PolicyConfig, workers: usize) {
+    policy.hybrid_bounds.min_workers = workers;
+    policy.hybrid_bounds.max_workers = workers;
+}
+
 fn payload_bytes(job: &PackedStateJob<'_>) -> usize {
     job.owner_payload().len() + job.observers_payload().len()
 }
@@ -1320,6 +1335,58 @@ impl QueryExecutor for QueryWorker<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "adaptive-fixed-experiment")]
+    #[test]
+    fn adaptive_fixed_keeps_quota_but_preserves_adaptive_fraction_bounds() {
+        let mut policy = PolicyConfig {
+            mode: PolicyMode::BoundedHybrid,
+            ..PolicyConfig::default()
+        };
+        let fraction_bounds = (
+            policy.hybrid_bounds.min_fraction,
+            policy.hybrid_bounds.max_fraction,
+        );
+        constrain_adaptive_fixed(&mut policy, 3);
+        assert_eq!(
+            (
+                policy.hybrid_bounds.min_workers,
+                policy.hybrid_bounds.max_workers
+            ),
+            (3, 3)
+        );
+        assert_eq!(
+            (
+                policy.hybrid_bounds.min_fraction,
+                policy.hybrid_bounds.max_fraction
+            ),
+            fraction_bounds
+        );
+        assert!(policy.validate().is_ok());
+        let mut scheduler = AdaptiveScheduler::new(
+            sl_scheduler::CpuCapacity::new(8, 4_000_000),
+            policy,
+            Timestamp::default(),
+        )
+        .unwrap();
+        for step in 1..=12 {
+            let decision = scheduler.schedule(SchedulerInput {
+                now: Timestamp::from_micros(step * 50_000),
+                queue: &[],
+                completions: &[],
+                committed: &[],
+                workers: WorkerSnapshot::new(3, 0),
+                tick_duration: if step <= 6 {
+                    Duration::from_millis(100)
+                } else {
+                    Duration::ZERO
+                },
+                deadline_misses: u32::from(step <= 6),
+                lock_wait: Duration::ZERO,
+            });
+            assert_eq!(decision.worker_quota, 3);
+        }
+    }
     use mirror_proto::component::{ComponentState, SyncVars};
     use sl_net::{
         MirrorServer,
@@ -1518,6 +1585,37 @@ mod tests {
         let (rapier, reserved) = start_rapier(sequential, capacity).unwrap();
         assert_eq!(rapier.unwrap().mode(), PhysicsMode::Parallel { workers: 4 });
         assert_eq!(reserved, 5);
+    }
+
+    #[cfg(all(feature = "rapier-parallel", feature = "network-thread-experiment"))]
+    #[test]
+    fn network_rapier_and_owner_share_six_core_budget() {
+        let settings = RuntimeSettings {
+            mode: RuntimeMode::Fixed,
+            workers: 4,
+            rapier_workers: 3,
+            ..RuntimeSettings::default()
+        };
+        let total = sl_scheduler::CpuCapacity::new(12, 6_000_000);
+        let remaining = total.after_reserving(0, 1).unwrap();
+        let (rapier, reserved) = start_rapier(settings, remaining).unwrap();
+        assert_eq!(rapier.unwrap().mode(), PhysicsMode::Sequential);
+        assert_eq!(reserved, 1);
+        let runtime = TickRuntime::start(
+            settings,
+            120,
+            reserved,
+            sl_scheduler::DetectedCapacity {
+                capacity: remaining,
+                limitations: Vec::new(),
+            },
+            Vec::new,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(runtime.pool.total_workers(), 3);
+        assert_eq!(1 + 1 + reserved + runtime.pool.total_workers(), 6);
+        assert_eq!(runtime.metrics().worker_capacity_core_micros, 3_000_000);
     }
 
     #[test]

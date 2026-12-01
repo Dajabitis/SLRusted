@@ -38,6 +38,42 @@ fn deadline_of(due: &Due) -> Timestamp {
 }
 
 #[test]
+fn gameplay_rates_do_not_change_network_or_physics_time() {
+    for gameplay_rate in [60, 120, 255] {
+        let mut timeline = Timeline::new(Timestamp::ZERO);
+        let gameplay = SystemId::new(1);
+        let network = SystemId::new(2);
+        let physics = SystemId::new(3);
+        timeline
+            .register(
+                gameplay,
+                fixed(1, gameplay_rate, 512, ClockDomain::Simulation),
+            )
+            .unwrap();
+        timeline
+            .register(network, fixed(2, 30, 512, ClockDomain::Network))
+            .unwrap();
+        timeline
+            .register(physics, fixed(3, 60, 512, ClockDomain::Simulation))
+            .unwrap();
+        let mut out = Vec::new();
+        let one_second = Timestamp::from_duration(Duration::from_secs(1));
+        timeline.advance_at(one_second, one_second, one_second, &mut out);
+        for (id, expected) in [(gameplay, gameplay_rate), (network, 30), (physics, 60)] {
+            let steps: Vec<_> = out.iter().filter(|due| due.system == id).collect();
+            assert_eq!(steps.len(), expected as usize);
+            assert_eq!(deadline_of(steps.last().unwrap()), one_second);
+            assert!(
+                steps
+                    .windows(2)
+                    .all(|pair| step_of(pair[1]) == step_of(pair[0]) + 1)
+            );
+            assert_eq!(timeline.metrics(id).unwrap().backlog, 0);
+        }
+    }
+}
+
+#[test]
 fn one_hour_at_60_hz_has_exact_deadlines_and_no_drift() {
     let mut timeline = Timeline::new(Timestamp::ZERO);
     timeline

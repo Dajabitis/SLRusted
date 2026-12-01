@@ -601,11 +601,8 @@ impl Controller {
     }
 
     fn desired_workers(&self, ctx: &ControlContext<'_>, bounds: &ControlBounds) -> usize {
-        let core_ns = ctx.capacity.core_micros as u64 * self.fraction.get() as u64 / 1_000_000;
-        let mut desired = core_ns.max(1) as usize;
-        if !core_ns.is_multiple_of(1_000_000) {
-            desired = desired.saturating_add(1);
-        }
+        let core_micros = ctx.capacity.core_micros as u64 * self.fraction.get() as u64 / 1_000_000;
+        let mut desired = core_micros.div_ceil(1_000_000).max(1) as usize;
         if self.health == Health::Normal && self.idle_streak >= ctx.config.idle_windows {
             desired = bounds.min_workers;
         }
@@ -696,6 +693,28 @@ mod tests {
 
     fn capacity() -> EffectiveCapacity {
         CpuCapacity::new(4, 4_000_000).effective(None, Duration::from_millis(50))
+    }
+
+    #[test]
+    fn desired_workers_rounds_core_equivalents_instead_of_microcores() {
+        let config = PolicyConfig::default();
+        let mut controller = Controller::new(
+            PolicyMode::Auto,
+            CpuCapacity::new(4, 4_000_000),
+            Timestamp::from_micros(0),
+            &config,
+        );
+        let context = ctx(
+            &config,
+            Timestamp::from_micros(1_000_000),
+            Fraction::ZERO,
+            capacity(),
+        );
+        let bounds = controller.bounds(&context);
+        for (fraction, expected) in [(0, 1), (250, 1), (500, 2), (501, 3), (1000, 4)] {
+            controller.fraction = Fraction::from_permille(fraction);
+            assert_eq!(controller.desired_workers(&context, &bounds), expected);
+        }
     }
 
     #[test]

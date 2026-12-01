@@ -13,6 +13,7 @@ fn usage() -> ! {
   sl-bot join --data DIR [--binary PATH] [--seed N] [--nick NAME] [--seconds N]
   sl-bot load --data DIR [--binary PATH] [--clients N] [--seconds N] [--seed N]
               [--profile smoke|stress] [--metrics] [--churn] [--restart] [--report DIR] [--distinct-loopback] [--tickrate N] [--voice-speakers N]
+              [--runtime-mode sequential|fixed|auto|bounded_hybrid] [--runtime-workers N] [--rapier-workers N] [--physics-min-queries N] [--settle-seconds N]
 
 All modes start a private offline server on loopback (or join --server ADDR).
 The bot is a protocol test client, not a game client: no rendering, no physics,
@@ -29,11 +30,16 @@ struct Args {
     seed: i32,
     nick: String,
     seconds: f64,
+    settle_seconds: f64,
     clients: usize,
     churn: bool,
     distinct_loopback: bool,
     tickrate: Option<u32>,
     voice_speakers: usize,
+    runtime_mode: Option<String>,
+    runtime_workers: Option<usize>,
+    rapier_workers: Option<usize>,
+    physics_min_queries: Option<usize>,
     restart: bool,
     server_addr: Option<String>,
     files: Vec<PathBuf>,
@@ -50,11 +56,16 @@ fn parse_args() -> Args {
         seed: 12345,
         nick: "SLBot".into(),
         seconds: 30.0,
+        settle_seconds: 0.0,
         clients: 1,
         churn: false,
         distinct_loopback: false,
         tickrate: None,
         voice_speakers: 0,
+        runtime_mode: None,
+        runtime_workers: None,
+        rapier_workers: None,
+        physics_min_queries: None,
         restart: false,
         server_addr: None,
         files: Vec::new(),
@@ -88,6 +99,12 @@ fn parse_args() -> Args {
                     .and_then(|v| v.parse().ok())
                     .unwrap_or_else(|| usage())
             }
+            "--settle-seconds" => {
+                args.settle_seconds = it
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or_else(|| usage());
+            }
             "--clients" => {
                 clients_set = true;
                 args.clients = it
@@ -102,6 +119,28 @@ fn parse_args() -> Args {
                     .next()
                     .and_then(|v| v.parse().ok())
                     .unwrap_or_else(|| usage())
+            }
+            "--runtime-mode" => args.runtime_mode = Some(it.next().unwrap_or_else(|| usage())),
+            "--runtime-workers" => {
+                args.runtime_workers = Some(
+                    it.next()
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or_else(|| usage()),
+                )
+            }
+            "--rapier-workers" => {
+                args.rapier_workers = Some(
+                    it.next()
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or_else(|| usage()),
+                )
+            }
+            "--physics-min-queries" => {
+                args.physics_min_queries = Some(
+                    it.next()
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or_else(|| usage()),
+                )
             }
             "--tickrate" => {
                 args.tickrate = Some(
@@ -148,6 +187,27 @@ fn parse_args() -> Args {
     if args.tickrate.is_some() && args.mode != "load" {
         usage();
     }
+    if args.settle_seconds != 0.0 && args.mode != "load" {
+        usage();
+    }
+    if (args.runtime_mode.is_some()
+        || args.runtime_workers.is_some()
+        || args.rapier_workers.is_some()
+        || args.physics_min_queries.is_some())
+        && args.mode != "load"
+    {
+        usage();
+    }
+    if runtime_settings(
+        args.runtime_mode.as_deref(),
+        args.runtime_workers,
+        args.rapier_workers,
+        args.physics_min_queries,
+    )
+    .is_err()
+    {
+        usage();
+    }
     if args.voice_speakers > 0
         && (args.mode != "load"
             || args.clients > 200
@@ -158,7 +218,8 @@ fn parse_args() -> Args {
     {
         usage();
     }
-    if !args.seconds.is_finite()
+    if !valid_settle_seconds(args.settle_seconds)
+        || !args.seconds.is_finite()
         || args.seconds < 0.0
         || Duration::try_from_secs_f64(args.seconds).is_err()
         || (args.mode == "load" && (args.clients == 0 || args.clients > (u32::MAX as usize - 2)))
@@ -166,6 +227,34 @@ fn parse_args() -> Args {
         usage();
     }
     args
+}
+
+fn valid_settle_seconds(seconds: f64) -> bool {
+    seconds.is_finite() && (0.0..=60.0).contains(&seconds)
+}
+
+fn runtime_settings(
+    mode: Option<&str>,
+    workers: Option<usize>,
+    rapier: Option<usize>,
+    physics_min_queries: Option<usize>,
+) -> Result<String, &'static str> {
+    if mode.is_none() && workers.is_none() && rapier.is_none() && physics_min_queries.is_none() {
+        return Ok(String::new());
+    }
+    let mode = mode.unwrap_or("sequential");
+    if !matches!(mode, "sequential" | "fixed" | "auto" | "bounded_hybrid")
+        || workers.unwrap_or(0) > 64
+        || rapier.unwrap_or(0) > 64
+    {
+        return Err("invalid runtime settings");
+    }
+    Ok(format!(
+        "\n[runtime]\nmode = \"{mode}\"\nworkers = {}\nrapier_workers = {}\nphysics_min_queries = {}\n",
+        workers.unwrap_or(0),
+        rapier.unwrap_or(0),
+        physics_min_queries.unwrap_or(0)
+    ))
 }
 
 fn load_data(data: &std::path::Path) -> (sl_proto::Schema, sl_proto::Templates) {
@@ -295,6 +384,15 @@ fn main() {
             options.binary = args.binary.clone();
             options.settings =
                 "[idle]\nidle_mode_enabled = false\n\n[roles]\nlate_join_time = 3600\n".into();
+            options.settings.push_str(
+                &runtime_settings(
+                    args.runtime_mode.as_deref(),
+                    args.runtime_workers,
+                    args.rapier_workers,
+                    args.physics_min_queries,
+                )
+                .unwrap_or_else(|_| usage()),
+            );
             let metrics_addr = if args.metrics {
                 let listener = std::net::TcpListener::bind("127.0.0.1:0")
                     .unwrap_or_else(|e| panic!("metrics port: {e}"));
@@ -409,6 +507,16 @@ fn main() {
                     "lobby voice"
                 }
             );
+            let settle_until = Instant::now() + Duration::from_secs_f64(args.settle_seconds);
+            while Instant::now() < settle_until {
+                for bot in &mut bots {
+                    if let Err(e) = bot.poll() {
+                        eprintln!("settle poll: {e}");
+                        poll_errors += 1;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
             let load_start = sample(started.elapsed().as_millis() as u64);
             let deadline = Instant::now() + Duration::from_secs_f64(args.seconds);
             let objects_at_start = bots.first().map(|b| b.world.objects.len()).unwrap_or(0);
@@ -692,6 +800,14 @@ fn main() {
                 || stop_error.is_some()
                 || (args.metrics
                     && (baseline.is_none() || load_start.is_none() || load_end.is_none()));
+            let metric_report = args.metrics.then(|| {
+                serde_json::json!({
+                    "baseline": baseline, "load_start": load_start, "load_end": load_end,
+                    "interval_histograms": histogram_intervals, "samples": samples,
+                    "discarded_old_samples": discarded_samples, "scrape_errors": metric_errors,
+                    "recovery_ms": recovery_ms, "recovery_snapshot": recovery_snapshot,
+                })
+            });
             let report = serde_json::json!({
                 "ok": !failed,
                 "profile": args.profile,
@@ -701,7 +817,12 @@ fn main() {
                     "missing": voice_missing, "unexpected": voice_unexpected,
                     "duplicates": voice_duplicates, "overflow": voice_overflow},
                 "tickrate": args.tickrate,
+                "runtime_mode": args.runtime_mode,
+                "runtime_workers": args.runtime_workers,
+                "rapier_workers": args.rapier_workers,
+                "physics_min_queries": args.physics_min_queries,
                 "seconds": args.seconds,
+                "settle_seconds": args.settle_seconds,
                 "seed": args.seed,
                 "churn": args.churn,
                 "distinct_loopback": args.distinct_loopback,
@@ -723,12 +844,7 @@ fn main() {
                 "unexpected_disconnects": unexpected,
                 "duration_ms": started.elapsed().as_millis() as u64,
                 "server_stopped": stop_error.is_none(),
-                "metrics": if args.metrics { Some(serde_json::json!({
-                    "baseline": baseline, "load_start": load_start, "load_end": load_end,
-                    "interval_histograms": histogram_intervals, "samples": samples,
-                    "discarded_old_samples": discarded_samples, "scrape_errors": metric_errors,
-                    "recovery_ms": recovery_ms, "recovery_snapshot": recovery_snapshot,
-                })) } else { None },
+                "metrics": metric_report,
             });
             eprintln!(
                 "load: {alive}/{} connected, {reconnects} reconnects, {restarts} restarts, {failures} failures, {poll_errors} poll errors",
@@ -757,6 +873,30 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runtime_fixture_settings_are_explicit_and_bounded() {
+        assert_eq!(runtime_settings(None, None, None, None).unwrap(), "");
+        let text = runtime_settings(Some("bounded_hybrid"), Some(3), Some(1), Some(16)).unwrap();
+        let config: toml::Value = toml::from_str(&text).unwrap();
+        assert_eq!(config["runtime"]["mode"].as_str(), Some("bounded_hybrid"));
+        assert_eq!(config["runtime"]["workers"].as_integer(), Some(3));
+        assert_eq!(
+            config["runtime"]["physics_min_queries"].as_integer(),
+            Some(16)
+        );
+        assert!(runtime_settings(Some("fixed\"\nmalicious=1"), None, None, None).is_err());
+        assert!(runtime_settings(Some("auto"), Some(65), None, None).is_err());
+    }
+
+    #[test]
+    fn settling_window_is_finite_and_bounded() {
+        assert!(valid_settle_seconds(0.0));
+        assert!(valid_settle_seconds(60.0));
+        assert!(!valid_settle_seconds(-0.1));
+        assert!(!valid_settle_seconds(60.1));
+        assert!(!valid_settle_seconds(f64::NAN));
+    }
 
     #[test]
     fn operation_near_end_gets_time_to_finish_but_no_new_work_starts_afterwards() {

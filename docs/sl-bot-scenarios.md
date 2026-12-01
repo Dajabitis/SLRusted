@@ -169,6 +169,12 @@ load start to 210 MiB at load end; the player gauge recovered in 241 ms. This on
 long enough to establish a leak or prove its absence, and it does not isolate the cause of
 latency during the window with frequent restarts.
 
+`load` accepts `--runtime-mode sequential|fixed|auto|bounded_hybrid`, `--runtime-workers N`,
+`--rapier-workers N` and `--physics-min-queries N` to configure the private test server.
+`--settle-seconds N` services all clients for up to 60 seconds after joins and before the
+measured load window. The selected values are recorded in the JSON report. These options do not
+enable server Cargo features; build the requested server variant explicitly.
+
 The requested duration covers the active window after all joins. A reconnect or restart begun
 within it gets up to 20 or 30 seconds respectively to finish; startup, joins, recovery and
 graceful shutdown add bounded time. Keep reports under `target/`, and avoid running long soak
