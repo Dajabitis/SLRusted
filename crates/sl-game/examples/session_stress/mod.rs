@@ -15,6 +15,12 @@ pub(super) struct Settings {
     pub recovery: usize,
     pub dense: bool,
     pub rapier_counters: bool,
+    /// Dummy shooters driven through the real firearm command path (diagnostic workload).
+    pub shooters: usize,
+    /// Name of the firearm the shooters carry: shotgun, rifle or disruptor.
+    pub gun: String,
+    /// Dummy with SCP-1853 active, which drives the per-tick vision danger checks.
+    pub scp1853: usize,
 }
 
 impl Settings {
@@ -25,6 +31,17 @@ impl Settings {
     pub fn validate(&self, args: &Args) -> Result<(), String> {
         if self.has_projectiles() && args.players == 0 {
             return Err("projectiles require at least one simulated player".into());
+        }
+        if self.shooters > self.dummies {
+            return Err("--shooters cannot exceed --dummies".into());
+        }
+        if self.scp1853 > self.dummies {
+            return Err("--scp1853 cannot exceed --dummies".into());
+        }
+        if !self.gun.is_empty()
+            && !matches!(self.gun.as_str(), "shotgun" | "rifle" | "disruptor")
+        {
+            return Err("--gun must be shotgun, rifle or disruptor".into());
         }
         if !args.physics && (self.has_projectiles() || args.pickups > 0 || self.rapier_counters) {
             return Err("stress pickups and projectiles require --physics".into());
@@ -57,6 +74,133 @@ fn spawn_dummies(round: &mut Round, count: usize, now: f64) -> Result<(), String
         );
     }
     Ok(())
+}
+
+/// A Dummy armed with a firearm; the shot commands go through `Session::on_autosync`.
+#[derive(Clone, Copy)]
+pub(super) struct Shooter {
+    conn: ConnectionId,
+    serial: u16,
+    item_type: i32,
+    action: u8,
+}
+
+/// Gives the first `count` Dummy a firearm and the reserve ammo it needs.
+fn arm_shooters(
+    round: &mut Round,
+    count: usize,
+    gun: &str,
+    now: f64,
+) -> Result<Vec<Shooter>, String> {
+    let (item_type, ammo_type) = match gun {
+        "rifle" => (item::GUN_FSP9, item::AMMO_9),
+        "disruptor" => (item::PARTICLE_DISRUPTOR, item::AMMO_12GAUGE),
+        _ => (item::GUN_SHOTGUN, item::AMMO_12GAUGE),
+    };
+    let templates = sl_game::firearms::FirearmTemplates::parse(
+        &std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json"),
+        )
+        .map_err(|e| format!("items.json: {e}"))?,
+    )
+    .map_err(|e| format!("items.json: {e}"))?;
+    let action = templates
+        .get(item_type)
+        .ok_or_else(|| format!("firearm {item_type} is missing from items.json"))?
+        .action_sync_id();
+    let dummies: Vec<ConnectionId> = round.players.dummies().to_vec();
+    let mut shooters = Vec::with_capacity(count);
+    for &conn in dummies.iter().take(count) {
+        let inventory = round.session.inventories_mut().ok_or("no inventory")?;
+        let serial = inventory
+            .give(
+                conn,
+                item_type,
+                1,
+                &round.players,
+                &mut round.world,
+                &mut round.server,
+                now,
+            )
+            .ok_or("give did not create a firearm")?;
+        for _ in 0..8 {
+            inventory.give(
+                conn,
+                ammo_type,
+                60,
+                &round.players,
+                &mut round.world,
+                &mut round.server,
+                now,
+            );
+        }
+        round
+            .session
+            .on_select_item(
+                conn,
+                &serial.to_le_bytes(),
+                &round.players,
+                &mut round.world,
+                &mut round.server,
+                now,
+            )
+            .ok_or("firearm was not selected")?;
+        shooters.push(Shooter {
+            conn,
+            serial,
+            item_type,
+            action,
+        });
+    }
+    Ok(shooters)
+}
+
+/// Sends one shoot command per shooter; the firearm itself still applies its rate limit.
+pub(super) fn fire_shooters(round: &mut Round, shooters: &[Shooter], now: f64) {
+    if std::env::var_os("SLRUSTED_TRACE_SHOTS").is_some() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static TRACE: AtomicUsize = AtomicUsize::new(0);
+        let count = TRACE.fetch_add(1, Ordering::Relaxed);
+        if (count < 2 || count % 100 == 0)
+            && let (Some(shooter), Some(inv)) = (shooters.first(), round.session.inventories())
+        {
+            let firearm = inv.firearms.get(shooter.serial);
+            eprintln!(
+                "TRACE shots n={count} now={now:.3} current={:?} serial={} equipped={:?} mag={:?} chambered={:?} cocked={:?}",
+                inv.current(shooter.conn),
+                shooter.serial,
+                firearm.map(|f| f.equipped),
+                firearm.map(|f| f.magazine_ammo()),
+                firearm.map(|f| f.chambered()),
+                firearm.map(|f| f.cocked()),
+            );
+        }
+    }
+    for shooter in shooters {
+        let mut command = mirror_proto::NetworkWriter::new();
+        // AutomaticActionModule.MessageHeader.CmdShoot with an empty target claim.
+        command
+            .write_u8(shooter.action)
+            .write_u8(0)
+            .write_u8(0)
+            .write_u8(0);
+        sl_game::waypoints::RelativePosition::NONE.write(&mut command);
+        for component in [0.0f32, 0.0, 0.0, 1.0] {
+            command.write_f32(component);
+        }
+        sl_game::fpc::write_player_id(&mut command, 0);
+        sl_game::waypoints::RelativePosition::NONE.write(&mut command);
+        let mut payload = mirror_proto::NetworkWriter::new();
+        sl_game::firearms::write_autosync(
+            &mut payload,
+            shooter.serial,
+            shooter.item_type,
+            command.as_bytes(),
+        );
+        // The item type is not read from this header for command routing; keep the template id.
+        let forwarded = round.session.on_autosync(shooter.conn, payload.as_bytes(), now);
+        std::hint::black_box(forwarded);
+    }
 }
 
 fn throw_projectiles(
@@ -282,6 +426,7 @@ fn run_phase(
     dt: f64,
     now: &mut f64,
     preparation: &mut Option<&mut dyn GameplayPreparation>,
+    shooters: &[Shooter],
 ) {
     let metrics = Metrics::default();
     metrics.set_enabled(true);
@@ -299,6 +444,9 @@ fn run_phase(
         let frame_start = Instant::now();
         if moving {
             round.move_players(tick, crouch);
+        }
+        if !shooters.is_empty() {
+            fire_shooters(round, shooters, *now);
         }
         round.step(*now, dt, &metrics, preparation);
         bytes += round.send_tick(*now, &metrics);
@@ -377,6 +525,12 @@ pub(super) fn run(
     }
     population(round, "baseline", &probe, now);
     spawn_dummies(round, args.stress.dummies, now)?;
+    let shooters = arm_shooters(round, args.stress.shooters, &args.stress.gun, now)?;
+    for &conn in round.players.dummies().iter().take(args.stress.scp1853) {
+        round
+            .session
+            .enable_effect(conn, "Scp1853", 0.0, &round.players, &mut round.world);
+    }
     round.place_pickups(args.pickups, now, args.stress.dense)?;
     if args.stress.settle > 0 {
         run_phase(
@@ -386,6 +540,7 @@ pub(super) fn run(
             dt,
             &mut now,
             preparation,
+            &shooters,
         );
     }
     // Record a common launch timestamp. Priming timestamps never run in the
@@ -411,7 +566,8 @@ pub(super) fn run(
         ));
     }
     population(round, "loaded", &probe, now);
-    run_phase(round, "load", args.ticks, dt, &mut now, preparation);
+    run_phase(round, "load", args.ticks, dt, &mut now, preparation, &shooters);
+    println!("SHOTS phase=load hitscan_log_lines={}", round.shots);
     population(round, "end_load", &probe, now);
     if args.stress.recovery > 0 {
         for conn in round.players.dummies().to_vec() {
@@ -437,6 +593,7 @@ pub(super) fn run(
             dt,
             &mut now,
             preparation,
+            &[],
         );
         population(round, "end_recovery", &probe, now);
     }
