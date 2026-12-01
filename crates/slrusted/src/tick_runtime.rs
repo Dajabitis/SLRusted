@@ -94,10 +94,17 @@ struct BatchCost {
     serial_ns: u64,
     parallel_ns: u64,
     skipped: u32,
+    last_observed: Option<Instant>,
 }
 
 impl BatchCost {
     fn prefer_sequential(&mut self, items: usize, workers: usize) -> bool {
+        if self
+            .last_observed
+            .is_some_and(|last| last.elapsed() > sl_scheduler::cost::DEFAULT_COST_TTL)
+        {
+            *self = Self::default();
+        }
         if self.items != items
             || self.workers != workers
             || self.parallel_ns == 0
@@ -126,10 +133,12 @@ impl BatchCost {
         }
         self.serial_ns = average(self.serial_ns, serial_ns);
         self.parallel_ns = average(self.parallel_ns, parallel_ns);
+        self.last_observed = Some(Instant::now());
     }
 
     fn observe_serial(&mut self, serial_ns: u64) {
         self.serial_ns = average(self.serial_ns, serial_ns);
+        self.last_observed = Some(Instant::now());
     }
 }
 
@@ -1200,6 +1209,11 @@ mod tests {
         assert!(!cost.prefer_sequential(64, 4));
         cost.observe_serial(1000);
         assert!(!cost.prefer_sequential(64, 2));
+        cost.observe_parallel(64, 2, 1, u64::MAX);
+        cost.last_observed = Instant::now()
+            .checked_sub(sl_scheduler::cost::DEFAULT_COST_TTL + Duration::from_secs(1));
+        assert!(!cost.prefer_sequential(64, 2));
+        assert_eq!(cost.parallel_ns, 0);
     }
 
     #[test]
