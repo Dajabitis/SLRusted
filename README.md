@@ -1,16 +1,15 @@
 # SLRusted
 
-The [final network investigation checkpoint](docs/round4-final-network-report.md) records the
-existing transport ownership and outstanding independent-network measurements. No network thread
-or new performance claim has been accepted.
-
-
-The experimental network thread has targeted reliable-delivery and bounded shutdown checks; delivery and performance acceptance remain open. See [the network report](docs/round4-final-network-report.md).
+The [Round 4 network report](docs/round4-final-network-report.md) records the transport
+experiments, delivery checks and remaining integration limitations. The independent network
+thread remains experimental and disabled by default pending Round 4.5 acceptance.
 
 Voice routing has reproducible synthetic and local UDP load fixtures; the examined cache change was rejected. See [the network report](docs/round4-final-network-report.md).
 
 Round 4 integration exposes runtime worker wall occupancy, owner assistance, fallback reasons,
 scheduler decisions and last-send replication volume through the opt-in Monitor endpoint.
+Monitor also shows the network thread's measured CPU, wall time and bounded queue counters;
+unavailable transport measurements remain N/A.
 Parallel runtime experiments and Rapier remain opt-in; performance and client acceptance remain open.
 
 The Monitor accepts `--lang en` or `--lang ru` for its main interface labels. Some dynamic

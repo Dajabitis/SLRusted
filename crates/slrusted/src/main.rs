@@ -2158,6 +2158,9 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     // Local performance measurement and metrics export (off by default).
     let metrics = Arc::new(Metrics::default());
+    metrics
+        .network_transport_thread
+        .set(u64::from(cfg!(feature = "network-thread-experiment")));
     metrics.set_enabled(config.metrics.enabled);
     driver.set_transport_metrics(metrics.clone())?;
     driver.mirror.set_metrics(metrics.clone());

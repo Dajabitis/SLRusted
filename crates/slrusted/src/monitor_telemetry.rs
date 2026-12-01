@@ -310,6 +310,11 @@ impl MonitorTelemetry {
             worker_capacity_core_micros: Some(
                 self.capacity_core_micros
                     .saturating_sub(self.owner_reserved_core_micros)
+                    .saturating_sub(if cfg!(feature = "network-thread-experiment") {
+                        1_000_000
+                    } else {
+                        0
+                    })
                     .saturating_sub(self.rapier_reserved_core_micros),
             ),
             logical_cpus: Some(self.logical_cpus),
@@ -321,7 +326,16 @@ impl MonitorTelemetry {
             let runtime_metrics = runtime.metrics();
             let stats = &runtime_metrics.pool;
             let mut budget = budget;
-            budget.capacity_core_micros = Some(runtime_metrics.capacity_core_micros);
+            // TickRuntime sees capacity after the network reservation; show the original
+            // capacity alongside the separate reservation in Monitor.
+            budget.capacity_core_micros =
+                Some(runtime_metrics.capacity_core_micros.saturating_add(
+                    if cfg!(feature = "network-thread-experiment") {
+                        1_000_000
+                    } else {
+                        0
+                    },
+                ));
             budget.owner_reserved_core_micros = Some(runtime_metrics.owner_reserved_core_micros);
             budget.rapier_reserved_core_micros = Some(runtime_metrics.rapier_reserved_core_micros);
             budget.worker_capacity_core_micros = Some(runtime_metrics.worker_capacity_core_micros);
@@ -479,6 +493,7 @@ impl MonitorTelemetry {
         let send = driver.mirror.last_send_stats();
         let replication = world.replication_stats();
         snapshot.network = Some(NetworkSection {
+            transport: Some(network_transport(driver)),
             bytes_in_total: Some(counters.bytes_in),
             bytes_out_total: Some(counters.bytes_out),
             datagrams_in_total: Some(counters.datagrams_in),
@@ -702,6 +717,54 @@ impl MonitorTelemetry {
 
         snapshot.logs = self.log_ring.snapshot();
         (snapshot, counters)
+    }
+}
+
+fn network_transport(_driver: &NetDriver) -> sl_telemetry::schema::NetworkTransportSection {
+    #[cfg(feature = "network-thread-experiment")]
+    {
+        let s = _driver.stats();
+        let sat = |v| u64::try_from(v).unwrap_or(u64::MAX);
+        sl_telemetry::schema::NetworkTransportSection {
+            mode: Some("Network Thread".into()),
+            state: Some(
+                if s.failed {
+                    "failed"
+                } else if s.stopped {
+                    "stopped"
+                } else if s.shutting_down {
+                    "shutting down"
+                } else {
+                    "running"
+                }
+                .into(),
+            ),
+            cpu_ns_total: s.cpu_ns,
+            cpu_sample_wall_ns: s.cpu_sample_wall_ns,
+            work_wall_ns_total: Some(sat(s.work_ns)),
+            wait_wall_ns_total: Some(sat(s.wait_ns)),
+            command_messages: Some(s.commands as u64),
+            command_bytes: Some(s.command_bytes as u64),
+            event_messages: Some(s.events as u64),
+            event_bytes: Some(s.event_bytes as u64),
+            in_flight_messages: Some(s.in_flight_commands as u64),
+            in_flight_bytes: Some(s.in_flight_command_bytes as u64),
+            command_latency_ns_total: Some(sat(s.command_latency_ns)),
+            event_latency_ns_total: Some(sat(s.event_latency_ns)),
+            commands_processed: Some(s.commands_processed),
+            events_processed: Some(s.events_processed),
+            stale_commands: Some(s.stale_commands),
+            overflows: Some(s.overflows),
+            reserved_core_micros: Some(1_000_000),
+        }
+    }
+    #[cfg(not(feature = "network-thread-experiment"))]
+    {
+        sl_telemetry::schema::NetworkTransportSection {
+            mode: Some("Sequential".into()),
+            reserved_core_micros: Some(0),
+            ..Default::default()
+        }
     }
 }
 

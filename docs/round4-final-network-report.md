@@ -1,11 +1,79 @@
-# Round 4 final network investigation — checkpoint
+# Round 4 final network report
 
-Status: **incomplete; no performance or production acceptance**. The baseline is
-`0139a9ad4de67efc4ae74797023452fbeb876fd6` on
-`optimization/round4-final-network`. This is a source investigation, not a claim that the
-requested independent network execution, pilots, or load matrix were completed.
+## Current outcome
 
-## Existing execution and evidence
+Network Thread: **EXPERIMENTAL_WITH_LIMITATIONS**. The transport is feature-gated and
+disabled by default pending Round 4.5 integration acceptance. The experiments below show
+potential, but they do not establish production readiness or real-client acceptance. The main
+thread retains the authoritative game and plugin work.
+
+Voice: **REJECTED** for the measured alternative routing cache; retain the existing sequential
+path. Replication preparation: **EXPERIMENTAL_WITH_LIMITATIONS** for the existing opt-in FPC
+executor; no new recipient-parallel candidate was accepted. Monitor: see the final verification
+section below for availability and checks. ACK and retransmission counters are not implemented;
+handoff to transport is not client delivery.
+
+## Final Monitor integration and verification
+
+Monitor integration: **ACCEPTED** within the measurement limits below. The optional structured
+snapshot and Prometheus expose the transport mode, last observed thread state, cumulative actual
+thread CPU time and its monotonic sample time, separate cumulative work/wait wall time, queue
+messages/bytes, the dequeued in-flight batch, queue wait totals and sample counts, stale commands,
+overflows, and the one-core network reservation. Existing transport reliable-byte backlog remains
+separate. Monitor computes CPU percent from successive CPU and corresponding sample-time deltas,
+relative to one logical CPU. A repeated or unavailable sample is N/A; CPU is not inferred from
+wall occupancy. Queue latency is a lifetime mean to dequeue, not a percentile or delivery time.
+The in-flight charge covers the whole dequeued batch until processing ends, including commands
+already handed to Host. Gauges are point-in-time samples and are not high-water marks.
+
+ACK, retransmission, total rejected-command and total transport-error counters are unavailable
+and shown as N/A. A failed state is observable, but does not quantify errors. Thread counters are
+unavailable in Sequential and older snapshots; old telemetry is accepted without inventing
+zeroes. Actual client delivery cannot be inferred from these transport counters. Prometheus thread
+samples update approximately once per second except for the lightweight current in-flight gauges;
+metrics require the existing metrics configuration. On Windows the OS CPU clock is relatively
+coarse. On abnormal thread exit, last observed queue/in-flight values may no longer describe
+post-unwind memory. Worker and network CPU budgets are reservations, not affinity or exclusive cores.
+
+Fresh release smoke on loopback, without Cargo/compiler processes: Sequential joined 4/4 bots,
+and the structured and Prometheus Monitor checks both reported Sequential with thread metrics
+unavailable; shutdown succeeded. Network Thread joined 20/20 bots with four concurrent lobby
+speakers: 185 waves produced 14,060 expected and received copies, with zero missing, duplicates,
+unexpected or overflow; shutdown succeeded. Both Monitor sources reported Network Thread,
+running state and actual CPU samples. After the final TUI-only scroll fix, a fresh eight-second
+threaded smoke delivered 5,624/5,624 voice copies, also without missing, duplicate, unexpected or
+overflow frames. This is a local synthetic voice smoke, not a Unity-client, codec, packet-order,
+or sustained high-load acceptance test. Raw bot reports are in
+`D:/SLRusted-night/16-network-parallelism-target/monitor-smoke-{sequential,thread}[-final]`.
+Final release SHA-256: Sequential server `3E6E64F220CDD449E0C6AD25958EB34F9859BB4D7D08FC0BAF7F14771BD3DA2A`,
+Network Thread server `3DAD93B0477C4CC7A5EC0B37EF0FEF85B450B91012C2955161E57D4F9D4C9D25`,
+Monitor `4864E9295226E4E91EF8D072EC043E99F407D21B913DC950801A9A26BF9ABFD3`,
+bot `9CE705FB3570149FC9D670FB6BA86DA225AF3E0C58DE37C2EFE9E0F324951A58`.
+
+Checks: `cargo fmt --all --check`; strict workspace Clippy with `-D warnings`; strict Clippy
+with the compatible network-thread, runtime, pool, Rapier and profiling features combined;
+workspace tests; targeted `sl-net`, `sl-metrics`, `sl-telemetry` and `sl-monitor` tests; and
+release builds of the server in both modes, Monitor and bot. The full workspace was run before
+the final Monitor-only scrolling fix; afterwards all 36 Monitor tests and strict workspace
+Clippy were repeated. One manual connection-count stress test remains ignored in the targeted
+suite; earlier stress results are recorded below.
+
+Integrator: keep `network-thread-experiment` off for normal builds; enabling it is an explicit
+build-time choice (`cargo build --release -p slrusted --features network-thread-experiment`)
+and reserves one logical CPU slot. Set `SLRUSTED_MONITOR_TELEMETRY` to a
+loopback address to publish the read-only snapshot, then point `sl-monitor --telemetry` at its
+`/v1/snapshot` URL. The existing enabled metrics endpoint is an alternative via
+`sl-monitor --metrics`; select Russian or English with `--lang ru` or `--lang en`. Round 4.5
+must decide joint integration, calibrate the shared CPU budget and establish real-client and
+long-duration acceptance. The earlier throughput results do not prove equal delivered work.
+
+## Historical investigation and measurements
+
+The following sections preserve the chronology and measurements. Checkpoint status statements
+describe only the time at which they were written and are superseded by Current outcome above.
+The original baseline was `0139a9ad4de67efc4ae74797023452fbeb876fd6`.
+
+## Historical source investigation: execution and evidence
 
 The game owner holds `Session`, `World`, `MirrorServer`, `NetDriver`, `UdpHost` and `Host`.
 The outer loop calls `NetDriver::poll_receive`: `UdpHost::poll` drains a bounded number of
@@ -42,10 +110,10 @@ consistent win; those historical results cannot measure a new independent transp
 separately measures transport CPU or voice. See also [Round 3.5](round35-network-optimization.md)
 and the [runtime contract](round4-runtime-contract.md).
 
-## Candidate status and missing measurements
+## Historical source investigation: candidate status and missing measurements
 
 No candidate was implemented or benchmarked in this checkpoint. The independent transport thread,
-limited socket-only split, voice changes and recipient-parallel preparation remain **unassessed**,
+limited socket-only split, voice changes and recipient-parallel preparation were **unassessed**,
 not rejected by a pilot. No CPU slot was reserved, no queue contract or new telemetry was added,
 and the sequential mode and production defaults remain unchanged. The source review alone does
 not establish that transport is cheap, that a new thread is unprofitable, or that the goal has
@@ -58,7 +126,7 @@ A clean worktree and baseline were verified at the start; the D: volume had appr
 free. The game client was not launched. No data, extracted assets, keys or other worktrees were
 modified.
 
-Before deciding a candidate, measure the current transport on independent loopback connections,
+The checkpoint identified the need to measure the transport on independent loopback connections,
 including owner CPU, frame and network phase percentiles, datagrams, bytes, delivery latency,
 queue/backlog and memory. Add controlled loss, fragments, slow peers, churn, restart and
 multi-speaker voice fixtures, and distinguish real sockets from synthetic recipients. Establish a
@@ -103,11 +171,10 @@ were not rebuilt in this worktree; the reported hashes identify the binaries, no
 provenance. Network phase, CPU, delivered latency, retransmission and allocator measurements are
 absent from this bot report.
 
-## Integration
+## Historical integration checkpoint
 
-No production files were changed, and there is no candidate to merge or enable. Do not close
-Round 4 on the basis of this checkpoint. Complete the missing baseline, correctness fixtures,
-pilots and any accepted implementation before final integration. The report commit can be
+At this checkpoint no production files had been changed and no candidate was ready to enable.
+The subsequent sections record the implementation and tests. The report commit can be
 identified with `git log -- docs/round4-final-network-report.md`; a Git commit cannot contain its
 own hash.
 

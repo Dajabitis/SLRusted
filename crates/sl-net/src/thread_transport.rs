@@ -119,9 +119,13 @@ impl Default for Limits {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Stats {
+    pub stopped: bool,
+    pub shutting_down: bool,
+    pub failed: bool,
     pub commands: usize,
     pub command_bytes: usize,
-    /// Commands removed from the queue but not yet handed to Host.
+    /// Full dequeued batch, charged until its processing completes. It may include commands
+    /// already handed to Host within that batch.
     pub in_flight_commands: usize,
     pub in_flight_command_bytes: usize,
     pub events: usize,
@@ -136,6 +140,8 @@ pub struct Stats {
     pub overflows: u64,
     /// Cumulative CPU time on the network thread, sampled at most once per second.
     pub cpu_ns: Option<u64>,
+    /// Monotonic elapsed time of the CPU sample since thread startup.
+    pub cpu_sample_wall_ns: Option<u64>,
 }
 
 #[derive(Default)]
@@ -148,6 +154,7 @@ struct State {
     shutdown_deadline: Option<Instant>,
     shutdown_report: Option<ShutdownReport>,
     error: Option<String>,
+    metrics: Option<Arc<sl_metrics::Metrics>>,
     snapshot: crate::thread_snapshot::TransportSnapshot,
 }
 
@@ -222,6 +229,12 @@ impl ThreadTransport {
                         .unwrap_or_else(|e| e.into_inner());
                     state.error = Some("network thread panicked".into());
                     state.stopped = true;
+                    if let Some(metrics) = state.metrics.as_ref()
+                        && let Some(mut sample) = metrics.network_thread()
+                    {
+                        sample.state = 3;
+                        metrics.set_network_thread(sample);
+                    }
                     thread_shared.wake.notify_all();
                 }
             })?;
@@ -265,6 +278,9 @@ impl ThreadTransport {
     pub fn stats(&self) -> Stats {
         let state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
         Stats {
+            stopped: state.stopped,
+            shutting_down: state.shutdown,
+            failed: state.error.is_some(),
             commands: state.commands.entries.len(),
             command_bytes: state.commands.bytes,
             events: state.events.entries.len(),
@@ -341,15 +357,23 @@ fn run(mut udp: UdpHost, shared: &Shared) {
         Duration::from_millis(udp.host.config().limits.pending_request_timeout_ms.into());
     let mut next = 0u64;
     let cpu_origin = sl_profiling::clock::thread_cpu_ns();
+    let cpu_sample_origin = Instant::now();
     let mut last_cpu_sample = Instant::now();
     let mut metrics: Option<Arc<sl_metrics::Metrics>> = None;
     let mut shutdown_discard_baseline = None;
     let mut rejected_reliable = 0u64;
     loop {
         let start = Instant::now();
-        let (commands, shutdown) = {
+        let (commands, shutdown, flight_bytes) = {
             let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
             if state.stopped {
+                if let Some(metrics) = metrics.as_ref()
+                    && let Some(mut sample) = metrics.network_thread()
+                {
+                    sample.state = if state.error.is_some() { 3 } else { 2 };
+                    sample.overflows = state.stats.overflows;
+                    metrics.set_network_thread(sample);
+                }
                 break;
             }
             let mut commands = Vec::new();
@@ -360,8 +384,18 @@ fn run(mut udp: UdpHost, shared: &Shared) {
                 state.stats.in_flight_command_bytes += item.bytes;
                 commands.push(item.value);
             }
-            (commands, state.shutdown)
+            let flight_bytes = state.stats.in_flight_command_bytes;
+            (commands, state.shutdown, flight_bytes)
         };
+        let has_commands = !commands.is_empty();
+        if has_commands && let Some(metrics) = metrics.as_ref().filter(|m| m.enabled()) {
+            metrics
+                .network_thread_in_flight_commands
+                .set(commands.len() as u64);
+            metrics
+                .network_thread_in_flight_bytes
+                .set(flight_bytes as u64);
+        }
         let mut stale = 0;
         if shutdown && shutdown_discard_baseline.is_none() {
             shutdown_discard_baseline = Some(udp.host.reliable_discarded_bytes());
@@ -370,6 +404,11 @@ fn run(mut udp: UdpHost, shared: &Shared) {
             match command {
                 TransportCommand::SetMetrics(value) => {
                     udp.host.set_metrics(value.clone());
+                    shared
+                        .state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .metrics = Some(value.clone());
                     metrics = Some(value);
                 }
                 TransportCommand::Decision {
@@ -500,10 +539,18 @@ fn run(mut udp: UdpHost, shared: &Shared) {
         };
         state.stats.in_flight_commands = 0;
         state.stats.in_flight_command_bytes = 0;
+        if has_commands && let Some(metrics) = metrics.as_ref().filter(|m| m.enabled()) {
+            metrics.network_thread_in_flight_commands.set(0);
+            metrics.network_thread_in_flight_bytes.set(0);
+        }
         if sample_due {
             state.stats.cpu_ns = sl_profiling::clock::thread_cpu_ns()
                 .zip(cpu_origin)
                 .map(|(now, start)| now.saturating_sub(start));
+            state.stats.cpu_sample_wall_ns = state
+                .stats
+                .cpu_ns
+                .map(|_| u64::try_from(cpu_sample_origin.elapsed().as_nanos()).unwrap_or(u64::MAX));
             last_cpu_sample = Instant::now();
         }
         state.stats.stale_commands += stale;
@@ -511,10 +558,9 @@ fn run(mut udp: UdpHost, shared: &Shared) {
         if let Err(error) = result {
             state.error = Some(error.to_string());
             state.stopped = true;
-            break;
         }
         for event in events {
-            if shutdown {
+            if shutdown || state.error.is_some() {
                 continue;
             }
             let bytes = event.bytes();
@@ -525,10 +571,21 @@ fn run(mut udp: UdpHost, shared: &Shared) {
                 break;
             }
         }
-        if sample_due && let Some(metrics) = metrics.as_ref() {
+        if (sample_due || state.stopped || shutdown)
+            && let Some(metrics) = metrics.as_ref()
+        {
             let stats = state.stats;
             let sat = |value: u128| u64::try_from(value).unwrap_or(u64::MAX);
             metrics.set_network_thread(sl_metrics::NetworkThreadSnapshot {
+                state: if state.error.is_some() {
+                    3
+                } else if state.stopped {
+                    2
+                } else if state.shutdown {
+                    1
+                } else {
+                    0
+                },
                 commands: state.commands.entries.len() as u64,
                 command_bytes: state.commands.bytes as u64,
                 events: state.events.entries.len() as u64,
@@ -540,9 +597,13 @@ fn run(mut udp: UdpHost, shared: &Shared) {
                 work_ns: sat(stats.work_ns),
                 wait_ns: sat(stats.wait_ns),
                 cpu_ns: stats.cpu_ns,
+                cpu_sample_wall_ns: stats.cpu_sample_wall_ns,
                 stale_commands: stats.stale_commands,
                 overflows: stats.overflows,
             });
+        }
+        if state.error.is_some() {
+            break;
         }
         if shutdown {
             let outstanding = udp.host.reliable_bytes();

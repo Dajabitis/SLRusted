@@ -215,6 +215,7 @@ impl Probe {
 /// until the platform clock supplies a sample. Queue sizes are point-in-time values.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NetworkThreadSnapshot {
+    pub state: u64,
     pub commands: u64,
     pub command_bytes: u64,
     pub events: u64,
@@ -226,6 +227,7 @@ pub struct NetworkThreadSnapshot {
     pub work_ns: u64,
     pub wait_ns: u64,
     pub cpu_ns: Option<u64>,
+    pub cpu_sample_wall_ns: Option<u64>,
     pub stale_commands: u64,
     pub overflows: u64,
 }
@@ -234,6 +236,9 @@ pub struct NetworkThreadSnapshot {
 #[derive(Debug)]
 pub struct Metrics {
     enabled: AtomicBool,
+    pub network_transport_thread: Gauge,
+    pub network_thread_in_flight_commands: Gauge,
+    pub network_thread_in_flight_bytes: Gauge,
     network_thread: std::sync::Mutex<Option<NetworkThreadSnapshot>>,
     histograms: [Histogram; 7],
     // Network counters.
@@ -308,6 +313,9 @@ impl Default for Metrics {
         Self {
             enabled: AtomicBool::new(false),
             network_thread: std::sync::Mutex::new(None),
+            network_transport_thread: Gauge::default(),
+            network_thread_in_flight_commands: Gauge::default(),
+            network_thread_in_flight_bytes: Gauge::default(),
             histograms: std::array::from_fn(|_| Histogram::default()),
             datagrams_in: Counter::default(),
             datagrams_out: Counter::default(),

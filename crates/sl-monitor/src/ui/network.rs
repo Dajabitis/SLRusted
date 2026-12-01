@@ -240,12 +240,74 @@ fn render_counters(frame: &mut Frame, area: Rect, app: &App) {
 
 fn render_queues(frame: &mut Frame, area: Rect, app: &App) {
     let network = app.snapshot().network.as_ref();
+    let transport = network.and_then(|n| n.transport.as_ref());
+    let pair = |count, bytes| format!("{} / {}", fmt_count(count), fmt_bytes(bytes));
+    let average = |sum: Option<u64>, count: Option<u64>| {
+        sum.zip(count)
+            .and_then(|(sum, count)| sum.checked_div(count))
+    };
     let worker_queue = app
         .snapshot()
         .workers
         .as_ref()
         .and_then(|workers| workers.pool.queue_depth);
     let lines = vec![
+        kv(
+            "transport mode",
+            transport
+                .and_then(|t| t.mode.clone())
+                .unwrap_or_else(|| NA.to_owned()),
+        ),
+        kv(
+            "network thread state",
+            transport
+                .and_then(|t| t.state.as_deref())
+                .map(crate::locale::tr)
+                .unwrap_or(NA)
+                .to_owned(),
+        ),
+        kv(
+            "commands (count / bytes)",
+            pair(
+                transport.and_then(|t| t.command_messages),
+                transport.and_then(|t| t.command_bytes),
+            ),
+        ),
+        kv(
+            "events (count / bytes)",
+            pair(
+                transport.and_then(|t| t.event_messages),
+                transport.and_then(|t| t.event_bytes),
+            ),
+        ),
+        kv(
+            "in flight (count / bytes)",
+            pair(
+                transport.and_then(|t| t.in_flight_messages),
+                transport.and_then(|t| t.in_flight_bytes),
+            ),
+        ),
+        kv(
+            "command queue mean (lifetime)",
+            fmt_ns(
+                transport.and_then(|t| average(t.command_latency_ns_total, t.commands_processed)),
+            ),
+        ),
+        kv(
+            "event queue mean (lifetime)",
+            fmt_ns(transport.and_then(|t| average(t.event_latency_ns_total, t.events_processed))),
+        ),
+        kv(
+            "stale commands",
+            fmt_count(transport.and_then(|t| t.stale_commands)),
+        ),
+        kv(
+            "queue overflows",
+            fmt_count(transport.and_then(|t| t.overflows)),
+        ),
+        na_line("rejected commands total"),
+        na_line("transport errors total"),
+        na_line("ACK / retransmission"),
         kv(
             "send datagrams",
             network
@@ -277,8 +339,10 @@ fn render_queues(frame: &mut Frame, area: Rect, app: &App) {
             DIM,
         ),
     ];
+    let visible = area.height.saturating_sub(2) as usize;
+    let offset = (app.scroll[4] as usize).min(lines.len().saturating_sub(visible.max(1)));
     frame.render_widget(
-        Paragraph::new(lines)
+        Paragraph::new(lines.into_iter().skip(offset).collect::<Vec<_>>())
             .block(panel(Line::from(crate::locale::tr("QUEUES & BACKLOG"))))
             .style(Style::default().fg(TEXT)),
         area,

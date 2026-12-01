@@ -364,6 +364,7 @@ impl Connection {
 /// snapshot so a missing delta stays `None` rather than overwriting a server measurement.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Derived {
+    pub network_cpu_percent: Option<f64>,
     pub tick_rate: Option<f64>,
     pub net_in_bps: Option<f64>,
     pub net_out_bps: Option<f64>,

@@ -31,6 +31,8 @@ pub enum Action {
 
 #[derive(Clone, Debug, Default)]
 struct Counters {
+    network_cpu_ns: Option<u64>,
+    network_cpu_sample_wall_ns: Option<u64>,
     bytes_in: Option<u64>,
     bytes_out: Option<u64>,
     datagrams_in: Option<u64>,
@@ -50,6 +52,12 @@ impl Counters {
     fn from(snapshot: &Snapshot) -> Self {
         let network = snapshot.network.as_ref();
         Self {
+            network_cpu_ns: network
+                .and_then(|n| n.transport.as_ref())
+                .and_then(|t| t.cpu_ns_total),
+            network_cpu_sample_wall_ns: network
+                .and_then(|n| n.transport.as_ref())
+                .and_then(|t| t.cpu_sample_wall_ns),
             bytes_in: network.and_then(|section| section.bytes_in_total),
             bytes_out: network.and_then(|section| section.bytes_out_total),
             datagrams_in: network.and_then(|section| section.datagrams_in_total),
@@ -251,6 +259,19 @@ impl App {
         if let Some(dt) = dt
             && !counter_reset
         {
+            derived.network_cpu_percent = counters
+                .network_cpu_sample_wall_ns
+                .zip(self.previous.counters.network_cpu_sample_wall_ns)
+                .and_then(|(current, previous)| current.checked_sub(previous))
+                .filter(|elapsed| *elapsed > 0)
+                .and_then(|elapsed| {
+                    rate(
+                        counters.network_cpu_ns,
+                        self.previous.counters.network_cpu_ns,
+                        elapsed as f64 / 1e9,
+                    )
+                })
+                .map(|v| v / 1e7);
             derived.tick_rate = rate(
                 counters.tick_samples,
                 self.previous.counters.tick_samples,
@@ -1135,6 +1156,45 @@ mod tests {
         assert_eq!(app.derived.tick_rate, Some(30.0));
         assert_eq!(app.derived.net_in_bps, Some(1_000.0));
         assert_eq!(app.snapshot().server.actual_tps, Some(30.0));
+    }
+
+    #[test]
+    fn network_cpu_uses_cpu_counter_delta_and_survives_resets() {
+        let start = Instant::now();
+        let mut app = App::new(options());
+        let sample = |cpu, wall| {
+            let mut s = Snapshot::empty();
+            s.network = Some(sl_telemetry::NetworkSection {
+                transport: Some(sl_telemetry::schema::NetworkTransportSection {
+                    cpu_ns_total: cpu,
+                    cpu_sample_wall_ns: wall,
+                    work_wall_ns_total: Some(999_999_999),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            s
+        };
+        app.apply(PollResult::Data(Box::new(data(
+            sample(Some(100), Some(1_000_000_000)),
+            start,
+        ))));
+        assert_eq!(app.derived.network_cpu_percent, None);
+        app.apply(PollResult::Data(Box::new(data(
+            sample(Some(500_000_100), Some(3_000_000_000)),
+            start + std::time::Duration::from_secs(2),
+        ))));
+        assert_eq!(app.derived.network_cpu_percent, Some(25.0));
+        app.apply(PollResult::Data(Box::new(data(
+            sample(Some(500_000_100), Some(3_000_000_000)),
+            start + std::time::Duration::from_millis(2500),
+        ))));
+        assert_eq!(app.derived.network_cpu_percent, None);
+        app.apply(PollResult::Data(Box::new(data(
+            sample(Some(1), Some(4_000_000_000)),
+            start + std::time::Duration::from_secs(3),
+        ))));
+        assert_eq!(app.derived.network_cpu_percent, None);
     }
 
     #[test]
