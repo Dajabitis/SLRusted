@@ -241,6 +241,18 @@ pub struct Metrics {
     pub disconnections: Counter,
     pub round_restarts: Counter,
     pub rate_limited: Counter,
+    // Replication, accumulated once per Mirror send tick from `last_send_stats` and the prepared
+    // tick plan. A cumulative counter and a per-tick gauge are both reported: the counter is
+    // rate-calculable, the gauge is the most recent tick.
+    pub replication_ticks: Counter,
+    pub replication_states: Counter,
+    pub replication_entity_states: Counter,
+    pub replication_payload_bytes: Counter,
+    pub replication_packed_bytes: Counter,
+    pub replication_shared_states: Counter,
+    pub replication_uncached_states: Counter,
+    pub replication_batches: Counter,
+    pub replication_batch_bytes: Counter,
     // Gauges, refreshed by the owner.
     pub players: Gauge,
     /// Current Mirror connections, excluding the local server host.
@@ -253,6 +265,23 @@ pub struct Metrics {
     pub pending_requests: Gauge,
     pub fragment_assemblies: Gauge,
     pub resident_bytes: Gauge,
+    /// Objects with a delta in the last prepared send tick.
+    pub replication_last_states: Gauge,
+    /// Entity states the last send tick put into reliable batchers.
+    pub replication_last_entity_states: Gauge,
+    /// Serialized owner+observer payload bytes of the last prepared tick.
+    pub replication_last_payload_bytes: Gauge,
+    /// Cached packed bytes of the last prepared tick (bounded by the packed-cache budget).
+    pub replication_last_packed_bytes: Gauge,
+    /// Entries whose owner and observer variants are the same bytes.
+    pub replication_last_shared_states: Gauge,
+    /// Entries over the packed-cache bound, encoded on emit.
+    pub replication_last_uncached_states: Gauge,
+    /// Batches the last send tick handed to the transport.
+    pub replication_last_batches: Gauge,
+    pub replication_last_batch_bytes: Gauge,
+    /// Highest single-peer reliable backlog seen since start (bytes queued plus in flight).
+    pub reliable_peer_peak_bytes: Gauge,
 }
 
 impl Default for Metrics {
@@ -282,6 +311,15 @@ impl Default for Metrics {
             disconnections: Counter::default(),
             round_restarts: Counter::default(),
             rate_limited: Counter::default(),
+            replication_ticks: Counter::default(),
+            replication_states: Counter::default(),
+            replication_entity_states: Counter::default(),
+            replication_payload_bytes: Counter::default(),
+            replication_packed_bytes: Counter::default(),
+            replication_shared_states: Counter::default(),
+            replication_uncached_states: Counter::default(),
+            replication_batches: Counter::default(),
+            replication_batch_bytes: Counter::default(),
             players: Gauge::default(),
             active_connections: Gauge::default(),
             net_objects: Gauge::default(),
@@ -292,6 +330,15 @@ impl Default for Metrics {
             pending_requests: Gauge::default(),
             fragment_assemblies: Gauge::default(),
             resident_bytes: Gauge::default(),
+            replication_last_states: Gauge::default(),
+            replication_last_entity_states: Gauge::default(),
+            replication_last_payload_bytes: Gauge::default(),
+            replication_last_packed_bytes: Gauge::default(),
+            replication_last_shared_states: Gauge::default(),
+            replication_last_uncached_states: Gauge::default(),
+            replication_last_batches: Gauge::default(),
+            replication_last_batch_bytes: Gauge::default(),
+            reliable_peer_peak_bytes: Gauge::default(),
         }
     }
 }

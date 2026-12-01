@@ -167,6 +167,26 @@ impl Workload {
         count
     }
 
+    /// Marks the same leading `percent` of visible objects with a tick-dependent value, so the
+    /// dirty set is identical from tick to tick. A quiet scene with a fixed set of moving objects
+    /// looks like this; the rotating window in [`Self::mark_dirty`] is the adversarial pattern for
+    /// slot-stable preparation because every tick reorders the active set.
+    pub fn mark_dirty_stable(&mut self, percent: usize, tick: usize) -> usize {
+        let len = self.visible_ids.len();
+        if percent == 0 || len == 0 {
+            return 0;
+        }
+        let count = (len * percent).div_ceil(100);
+        let value = (tick as u64 + 2).to_le_bytes().to_vec();
+        for &id in &self.visible_ids[..count] {
+            self.world.get_mut(id).unwrap().components[0]
+                .state_mut()
+                .sync_vars
+                .set(0, value.clone());
+        }
+        count
+    }
+
     /// Destroys and respawns an exact percentage of visible objects inside one tick.
     pub fn churn(&mut self, percent: usize, tick: usize, now: f64) {
         let len = self.visible_ids.len();

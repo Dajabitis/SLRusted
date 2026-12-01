@@ -2168,6 +2168,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
     let _ = metrics_endpoint;
     let mut last_metrics_report = Instant::now();
+    let mut replication_tick = sl_net::server::SendTickStats::default().tick;
 
     let mapgen = MapGenData::load(config.world.data.join("world/mapgen.json"))?;
     let mut world = World::new();
@@ -3441,6 +3442,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         metrics.record(Probe::NetSend, phase_start.elapsed());
         #[cfg(feature = "profiling")]
         drop(_profile_net_send);
+        if metrics.enabled() {
+            refresh_replication_metrics(&metrics, &driver.mirror, &world, &mut replication_tick);
+        }
 
         if std::mem::take(&mut requests.dummy_hub_added)
             && let Some(transition) = idle.player_added(Instant::now())
@@ -3979,6 +3983,58 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
 }
 
+/// Publishes replication volume once per Mirror send tick. The counters are deltas of the
+/// per-tick values, so a frame without a send tick must not add them again: `SendTickStats::tick`
+/// is the monotonic serial that tells them apart.
+fn refresh_replication_metrics(
+    metrics: &Metrics,
+    mirror: &sl_net::MirrorServer,
+    world: &World,
+    last_tick: &mut u64,
+) {
+    let send = mirror.last_send_stats();
+    if send.tick == *last_tick {
+        return;
+    }
+    *last_tick = send.tick;
+    let stats = world.replication_stats();
+    metrics.replication_ticks.inc();
+    metrics.replication_states.add(stats.states as u64);
+    metrics.replication_entity_states.add(send.entity_states);
+    metrics
+        .replication_payload_bytes
+        .add(stats.payload_bytes as u64);
+    metrics
+        .replication_packed_bytes
+        .add(stats.packed_bytes as u64);
+    metrics
+        .replication_shared_states
+        .add(stats.shared_states as u64);
+    metrics
+        .replication_uncached_states
+        .add(stats.uncached_states as u64);
+    metrics.replication_batches.add(send.batches);
+    metrics.replication_batch_bytes.add(send.batch_bytes);
+    metrics.replication_last_states.set(stats.states as u64);
+    metrics
+        .replication_last_entity_states
+        .set(send.entity_states);
+    metrics
+        .replication_last_payload_bytes
+        .set(stats.payload_bytes as u64);
+    metrics
+        .replication_last_packed_bytes
+        .set(stats.packed_bytes as u64);
+    metrics
+        .replication_last_shared_states
+        .set(stats.shared_states as u64);
+    metrics
+        .replication_last_uncached_states
+        .set(stats.uncached_states as u64);
+    metrics.replication_last_batches.set(send.batches);
+    metrics.replication_last_batch_bytes.set(send.batch_bytes);
+}
+
 /// Refreshes the point-in-time gauges from the live server state. Cheap: a few len() reads.
 fn refresh_gauges(
     metrics: &Metrics,
@@ -4001,6 +4057,11 @@ fn refresh_gauges(
     metrics
         .reliable_queue_bytes
         .set(driver.udp.host.reliable_bytes() as u64);
+    // A single slow peer is what fills a reliable backlog first; the total can look healthy while
+    // one connection is already near the per-peer budget.
+    metrics
+        .reliable_peer_peak_bytes
+        .set(driver.udp.host.max_peer_reliable_bytes() as u64);
     metrics
         .pending_requests
         .set(driver.udp.host.pending_requests() as u64);
