@@ -323,22 +323,14 @@ impl TickRuntime {
         };
         // Keep one slot for the owner and subtract Rapier's persistent reservation from the
         // same capacity before configuring the preparation scheduler.
-        let reserved_cores = rapier_reserved_cores.saturating_add(1);
-        let reserved_micros = u32::try_from(reserved_cores)
-            .unwrap_or(u32::MAX)
-            .saturating_mul(1_000_000);
-        let worker_micros = detected
-            .capacity
-            .core_micros
-            .saturating_sub(reserved_micros);
-        let logical = detected
-            .capacity
-            .logical_cpus
-            .saturating_sub(reserved_cores);
-        if logical == 0 || worker_micros < 2_000_000 {
+        let Some(capacity) = detected.capacity.after_reserving(1, rapier_reserved_cores) else {
+            return Ok(None);
+        };
+        let worker_micros = capacity.core_micros;
+        if worker_micros < 2_000_000 {
             return Ok(None);
         }
-        let capacity = sl_scheduler::CpuCapacity::new(logical, worker_micros);
+        let logical = capacity.logical_cpus;
         let core_slots = capacity.core_micros as usize / 1_000_000;
         let workers = if settings.workers == 0 {
             core_slots.min(4)
