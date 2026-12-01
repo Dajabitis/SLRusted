@@ -3255,6 +3255,9 @@ impl Session {
                 .active(conn, crate::effects::Effect::Invisible, self.simulation_now);
         let mut packets: HashMap<voice::Channel, Vec<u8>> = HashMap::new();
         for &target in &self.order {
+            #[cfg(feature = "profiling")]
+            let voice_check =
+                sl_profiling::begin(sl_profiling::Scope::new("voice_recipient_check", "voice"));
             if target == conn
                 || target == HOST_CONNECTION
                 || !server.is_ready(target)
@@ -3314,9 +3317,16 @@ impl Session {
             let Some(received) = role.receive(sent, &ctx) else {
                 continue;
             };
-            let packet = packets
-                .entry(received)
-                .or_insert_with(|| frame.pack(received));
+            #[cfg(feature = "profiling")]
+            drop(voice_check);
+            let packet = packets.entry(received).or_insert_with(|| {
+                #[cfg(feature = "profiling")]
+                let _packing = sl_profiling::begin(sl_profiling::Scope::new("voice_pack", "voice"));
+                frame.pack(received)
+            });
+            #[cfg(feature = "profiling")]
+            let _sending =
+                sl_profiling::begin(sl_profiling::Scope::new("voice_send_packed", "voice"));
             server.send_packed(target, packet, RELIABLE, now);
         }
         true

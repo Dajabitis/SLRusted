@@ -7,6 +7,8 @@ or new performance claim has been accepted.
 
 The experimental network thread has targeted reliable-delivery and bounded shutdown checks; delivery and performance acceptance remain open. See [the network report](docs/round4-final-network-report.md).
 
+Voice routing has reproducible synthetic and local UDP load fixtures; the examined cache change was rejected. See [the network report](docs/round4-final-network-report.md).
+
 Round 4 integration exposes runtime worker wall occupancy, owner assistance, fallback reasons,
 scheduler decisions and last-send replication volume through the opt-in Monitor endpoint.
 Parallel runtime experiments and Rapier remain opt-in; performance and client acceptance remain open.

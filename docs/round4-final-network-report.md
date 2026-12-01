@@ -270,3 +270,86 @@ process includes the fixture, its bounded latency histogram and all clients, so 
 not an independent accounting of server allocations and does not establish a long-term leak-free
 server. Raw samples are at
 `D:/SLRusted-night/16-network-parallelism-target/delivery-recovery-memory.json`.
+
+## Voice and recipient preparation investigation
+
+**Voice:** The current owner-thread router and shared per-output-channel frame encoding remain
+in use. `crates/sl-game/examples/voice_route_bench.rs` creates 20/100/200 synthetic ready
+Mirror recipients, 4 or 20 speaking humans, and calls the real `Session::on_voice` in stable
+speaker order with 64 opaque bytes per frame. It verifies each recipient's speaker order,
+channel and every payload byte, and prints a fingerprint. The fixture has 20 warmup and 100
+measured groups; it excludes UDP, real microphones, codec, physics/LOS and game clients. It
+uses one process and counts a group of speakers with the same timestamp, not parallel calls.
+
+An opt-in `sl-game/profiling` build additionally records `voice_recipient_check`, `voice_pack`
+and `voice_send_packed`; this is diagnostic wall time per scope, not uninstrumented end-to-end
+cost. With 200 recipients and four speakers, 120 groups produced 96,480 check scopes (includes
+self/host early exits), 95,520 send scopes and 480 pack scopes. Their p95 wall times were
+300 ns, 400 ns and 700 ns respectively, with no samples dropped. Windows CPU clock granularity
+made most individual CPU samples zero, so these numbers must not be interpreted as measured CPU
+or added as a frame-time estimate. Profiling raised the group p50 from roughly 0.18 ms to
+0.94 ms; A/B comparisons below use builds without profiling. The fixture separately times Mirror
+flush and isolated frame packing, not UDP sending. Reports are local under
+`D:/SLRusted-night/16-network-parallelism-target/voice-pilot/profile-*`.
+
+A candidate replaced the per-frame hash map of encoded output channels with a small linear
+vector, keeping all authoritative checks and immediate sends on the owner thread. Five
+alternating pairs per population and speaker count used the same fixture; all expected recipient
+messages, bytes, channel and order matched and the printed fingerprints matched. The table shows
+medians of five run-level p95/p99 values, in µs for a complete group of `on_voice` calls. They are
+not pooled percentiles. Before the first series no named compiler/server process was found; the
+recorded second series did not repeat that check, and OS background CPU was not continuously
+monitored.
+
+| recipients | speakers | baseline p95 / p99 | candidate p95 / p99 |
+| ---: | ---: | ---: | ---: |
+| 20 | 4 | 18.5 / 26.5 | 17.2 / 21.8 |
+| 20 | 20 | 86.4 / 115.8 | 91.4 / 108.5 |
+| 100 | 4 | 113.4 / 146.6 | 110.9 / 124.1 |
+| 100 | 20 | 411.2 / 475.1 | 364.2 / 524.2 |
+| 200 | 4 | 220.4 / 233.6 | 207.2 / 241.9 |
+| 200 | 20 | 778.5 / 842.8 | 720.6 / 1,139.6 |
+
+**REJECTED:** retain the existing hash map. The candidate's measured p95 improvements at larger
+populations were accompanied by unstable/worse p99, notably +35% at 200/20 and +10% at 100/20;
+no full-frame or network benefit was established. Individual short runs are noisy; this result
+does not prove a vector always regresses. Raw paired output is `voice-pilot/pairs.txt`.
+Baseline/candidate binary SHA-256: `E69D35464B9C393E99D353511B1764B48F6E3EC2ECF6D392D6F9283257003190`
+and `06C3871A115C02F8D7EA45FD1A4A53B958ED28B642AA6DA42D51810EDC47CA27`.
+No alternate voice worker pool or asynchronous recipient snapshot was implemented. The
+instrumented scopes are feature-gated and do not change the default path.
+
+For actual local transport, `sl-bot load --voice-speakers N --distinct-loopback` runs in the
+lobby with N speakers at an intended 100 ms interval and validates synthetic 64-byte frame
+sequences and contents at each receiver after a two-second drain. The set-based UDP tracker does
+not check arrival order; the synthetic Mirror fixture does. The bounded tracker fails on
+missing, duplicate, unexpected, or overflow frames. It is not a codec or Unity-client test.
+Six one-off six-second windows used 20/100/200 UDP connections and four/twenty speakers;
+all expected recipient copies were observed, with zero missing/duplicate/unexpected/overflow:
+4,256/21,280 at 20, 22,176/112,860 at 100, 44,576/222,880 at 200. Actual wave counts were
+56 except 100/20, which had 57; the interval is not a guaranteed input rate. These are lobby
+roles, not radio, proximity, SCP or spectator workload coverage. Timings include a two-second
+drain in the reported metrics window. The raw local JSON is under `voice-pilot/udp-*`. The
+six runs used the saved pre-instrumentation sequential server binary
+`99FCDB73A46D4B373CF72CD4A5F8CC72FB4D1C5E7128AD7B7AE9EBBC9916166F`; after a tracker refactor,
+a fresh four-client/two-speaker smoke saw 174/174 copies. No live-client audio acceptance is
+claimed.
+
+**Replication preparation:** no new candidate is accepted. `World::prepare_tick` reuses the
+revision/slot-keyed visibility index and shared owner/observer serialization. Recipient-specific
+FPC `prepare_position_packet` mutates `PositionHistory` on the owner; the existing
+`TickRuntime::QueryWorker` can encode independently prepared packets in the shared scoped pool,
+then the owner emits in original order. Its existing staging gate limits both dimensions to 128,
+and production settings leave it disabled by default; 200-recipient preparation is sequential.
+The earlier Round 4 packed EntityState experiment did not demonstrate a win and is not rerun
+without a new basis. Existing FPC benchmark evidence in the Round 3 audit was mixed, involved
+synthetic loads and did not establish a general crossover. This investigation did not create or
+measure a new recipient-preparation worker candidate and does not prove that none can win;
+any future work needs deterministic per-recipient state/bytes, revision/generation validation,
+worker activity, barrier/CPU and full-frame measurements. No extra pool, scheduler, transport,
+frequencies or production mode changed.
+
+Checks: `cargo fmt --all --check`; strict Clippy for `sl-game` and `sl-bot` with `sl-game/profiling`;
+`sl-game` voice integration and voice unit tests; the bot synthetic-frame decoder regression;
+and the four-client UDP smoke. Full workspace tests were not repeated as requested. The
+experimental transport remains opt-in.

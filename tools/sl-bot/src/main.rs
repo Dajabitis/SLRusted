@@ -12,7 +12,7 @@ fn usage() -> ! {
   sl-bot run --data DIR [--binary PATH] [--report DIR] SCENARIO.toml...
   sl-bot join --data DIR [--binary PATH] [--seed N] [--nick NAME] [--seconds N]
   sl-bot load --data DIR [--binary PATH] [--clients N] [--seconds N] [--seed N]
-              [--profile smoke|stress] [--metrics] [--churn] [--restart] [--report DIR] [--distinct-loopback] [--tickrate N]
+              [--profile smoke|stress] [--metrics] [--churn] [--restart] [--report DIR] [--distinct-loopback] [--tickrate N] [--voice-speakers N]
 
 All modes start a private offline server on loopback (or join --server ADDR).
 The bot is a protocol test client, not a game client: no rendering, no physics,
@@ -33,6 +33,7 @@ struct Args {
     churn: bool,
     distinct_loopback: bool,
     tickrate: Option<u32>,
+    voice_speakers: usize,
     restart: bool,
     server_addr: Option<String>,
     files: Vec<PathBuf>,
@@ -53,6 +54,7 @@ fn parse_args() -> Args {
         churn: false,
         distinct_loopback: false,
         tickrate: None,
+        voice_speakers: 0,
         restart: false,
         server_addr: None,
         files: Vec::new(),
@@ -95,6 +97,12 @@ fn parse_args() -> Args {
             }
             "--churn" => args.churn = true,
             "--distinct-loopback" => args.distinct_loopback = true,
+            "--voice-speakers" => {
+                args.voice_speakers = it
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or_else(|| usage())
+            }
             "--tickrate" => {
                 args.tickrate = Some(
                     it.next()
@@ -138,6 +146,16 @@ fn parse_args() -> Args {
         usage();
     }
     if args.tickrate.is_some() && args.mode != "load" {
+        usage();
+    }
+    if args.voice_speakers > 0
+        && (args.mode != "load"
+            || args.clients > 200
+            || args.voice_speakers > args.clients
+            || args.churn
+            || args.restart
+            || args.seconds > 60.0)
+    {
         usage();
     }
     if !args.seconds.is_finite()
@@ -379,8 +397,18 @@ fn main() {
                     }
                 }
             }
-            server.console("forcestart").unwrap();
-            eprintln!("{joins}/{} clients joined, round started", args.clients);
+            if args.voice_speakers == 0 {
+                server.console("forcestart").unwrap();
+            }
+            eprintln!(
+                "{joins}/{} clients joined, {}",
+                args.clients,
+                if args.voice_speakers == 0 {
+                    "round started"
+                } else {
+                    "lobby voice"
+                }
+            );
             let load_start = sample(started.elapsed().as_millis() as u64);
             let deadline = Instant::now() + Duration::from_secs_f64(args.seconds);
             let objects_at_start = bots.first().map(|b| b.world.objects.len()).unwrap_or(0);
@@ -391,12 +419,23 @@ fn main() {
             let mut restarts = 0usize;
             let mut sample_at = Instant::now() + Duration::from_secs(1);
             let mut restart_at = Instant::now() + Duration::from_secs(10);
+            let mut voice_at = Instant::now();
+            let mut voice_waves = 0u32;
             while Instant::now() < deadline {
                 for bot in &mut bots {
                     if let Err(e) = bot.poll() {
                         eprintln!("poll: {e}");
                         poll_errors += 1;
                     }
+                }
+                if args.voice_speakers > 0 && Instant::now() >= voice_at {
+                    voice_at = Instant::now() + Duration::from_millis(100);
+                    for bot in bots.iter_mut().take(args.voice_speakers) {
+                        if !bot.send_lobby_voice(voice_waves) {
+                            failures += 1;
+                        }
+                    }
+                    voice_waves += 1;
                 }
                 if metrics_addr.is_some() && Instant::now() >= sample_at {
                     sample_at = Instant::now() + Duration::from_secs(1);
@@ -447,7 +486,7 @@ fn main() {
                     }
                 }
                 // Bounded role-change activity: cycle one bot's role every few seconds.
-                if Instant::now() >= activity_at && !bots.is_empty() {
+                if args.voice_speakers == 0 && Instant::now() >= activity_at && !bots.is_empty() {
                     activity_at = Instant::now() + Duration::from_secs(4);
                     let bot = &bots[role_changes % bots.len()];
                     if let Some(id) = bot.player_id {
@@ -531,6 +570,49 @@ fn main() {
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
+            if args.voice_speakers > 0 {
+                let drain = Instant::now() + Duration::from_secs(2);
+                while Instant::now() < drain {
+                    for bot in &mut bots {
+                        if bot.poll().is_err() {
+                            poll_errors += 1;
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            let mut voice_missing = 0usize;
+            let mut voice_unexpected = 0usize;
+            let speaker_ids: Vec<_> = bots
+                .iter()
+                .take(args.voice_speakers)
+                .filter_map(|bot| bot.player_id)
+                .collect();
+            for bot in &bots {
+                for &speaker in &speaker_ids {
+                    if Some(speaker) != bot.player_id {
+                        for seq in 0..voice_waves {
+                            if !bot.voice_frames.contains(&(speaker, seq)) {
+                                voice_missing += 1;
+                            }
+                        }
+                    }
+                }
+                voice_unexpected += bot
+                    .voice_frames
+                    .iter()
+                    .filter(|(speaker, seq)| {
+                        Some(*speaker) == bot.player_id
+                            || !speaker_ids.contains(speaker)
+                            || *seq >= voice_waves
+                    })
+                    .count();
+            }
+            let voice_duplicates: u64 = bots.iter().map(|bot| bot.voice_duplicates).sum();
+            let voice_overflow: u64 = bots.iter().map(|bot| bot.voice_overflow).sum();
+            let voice_received: usize = bots.iter().map(|bot| bot.voice_frames.len()).sum();
+            let voice_expected =
+                voice_waves as usize * args.voice_speakers * bots.len().saturating_sub(1);
             let mut preauth_reasons = std::collections::BTreeMap::<u8, u64>::new();
             for bot in &bots {
                 for (&reason, &count) in &bot.preauth_reasons {
@@ -602,6 +684,11 @@ fn main() {
                 || duplicate_spawns > 0
                 || stale_objects > 0
                 || traffic.undecodable > 0
+                || voice_missing > 0
+                || voice_unexpected > 0
+                || voice_duplicates > 0
+                || voice_overflow > 0
+                || (args.voice_speakers > 0 && voice_waves == 0)
                 || stop_error.is_some()
                 || (args.metrics
                     && (baseline.is_none() || load_start.is_none() || load_end.is_none()));
@@ -609,6 +696,10 @@ fn main() {
                 "ok": !failed,
                 "profile": args.profile,
                 "clients": args.clients,
+                "voice": {"speakers": args.voice_speakers, "waves": voice_waves,
+                    "expected": voice_expected, "received": voice_received,
+                    "missing": voice_missing, "unexpected": voice_unexpected,
+                    "duplicates": voice_duplicates, "overflow": voice_overflow},
                 "tickrate": args.tickrate,
                 "seconds": args.seconds,
                 "seed": args.seed,
