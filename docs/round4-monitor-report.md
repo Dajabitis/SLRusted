@@ -304,5 +304,14 @@ Results in this worktree:
 
 ## 9. Local commits
 
-See `git log --oneline` on `feature/round4-runtime-monitor` after this report. No push, merge
-or stash was performed. The working tree includes the new crates and the contained bridge.
+```
+77c2917 Add versioned loopback telemetry endpoint
+2719320 Add sl-monitor terminal runtime monitor
+fcc4ffa Publish server runtime telemetry for the monitor
+117cc38 Document round 4 runtime monitor
+```
+
+The final tree was re-checked after these commits: `cargo fmt --all -- --check` clean,
+`cargo clippy --workspace --all-targets -- -D warnings` clean, `cargo test --workspace`
+exit 0 (206 test binaries / result groups, no failures). No push, merge or stash was
+performed. `data/` and extracted assets are untouched and not committed.
