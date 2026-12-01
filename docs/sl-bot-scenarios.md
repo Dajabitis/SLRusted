@@ -154,7 +154,7 @@ The report records samples of active Mirror connections (excluding the host), pl
 (including the server host), object count, resident
 memory when available, transport queue, incomplete fragment assemblies, connection and error counters, plus counts of spawn,
 destroy, RPC and undecodable messages observed by the bots. It records the time until the
-player gauge returns to the pre-join baseline after disconnection, up to 10 seconds; a null
+active network connection gauge returns to the pre-join baseline after disconnection, up to 10 seconds; a null
 value means recovery was not observed. The game tick and frame p50/p95/p99 are **upper bounds
 of histogram buckets**, calculated from snapshots at the beginning and end of the load window.
 They are omitted when snapshots are inconsistent or no samples were recorded. Samples are
@@ -174,6 +174,10 @@ latency during the window with frequent restarts.
 `--settle-seconds N` services all clients for up to 60 seconds after joins and before the
 measured load window. The selected values are recorded in the JSON report. These options do not
 enable server Cargo features; build the requested server variant explicitly.
+The lobby-voice fixture sets a long lobby countdown and fails if the round nevertheless starts:
+`PreGameLobby` voice is not valid after that transition. The report's `voice.round_started`
+distinguishes a fixture transition from transport loss. Connection recovery uses the active UDP
+connection gauge rather than the player gauge, which includes the local host.
 
 The requested duration covers the active window after all joins. A reconnect or restart begun
 within it gets up to 20 or 30 seconds respectively to finish; startup, joins, recovery and

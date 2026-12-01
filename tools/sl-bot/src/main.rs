@@ -233,6 +233,22 @@ fn valid_settle_seconds(seconds: f64) -> bool {
     seconds.is_finite() && (0.0..=60.0).contains(&seconds)
 }
 
+fn connections_recovered(active: Option<u64>, initial: Option<u64>) -> bool {
+    active
+        .zip(initial)
+        .is_some_and(|(active, initial)| active <= initial)
+}
+
+fn load_fixture_settings(voice: bool) -> String {
+    let mut settings =
+        "[idle]\nidle_mode_enabled = false\n\n[roles]\nlate_join_time = 3600\n".to_owned();
+    if voice {
+        // PreGameLobby voice is only valid until the lobby starts the round.
+        settings.push_str("\n[lobby]\nwaiting_time = 3600\n");
+    }
+    settings
+}
+
 fn runtime_settings(
     mode: Option<&str>,
     workers: Option<usize>,
@@ -382,8 +398,7 @@ fn main() {
             options.slots = (args.clients + 2) as u32;
             options.tickrate = args.tickrate;
             options.binary = args.binary.clone();
-            options.settings =
-                "[idle]\nidle_mode_enabled = false\n\n[roles]\nlate_join_time = 3600\n".into();
+            options.settings = load_fixture_settings(args.voice_speakers > 0);
             options.settings.push_str(
                 &runtime_settings(
                     args.runtime_mode.as_deref(),
@@ -761,20 +776,20 @@ fn main() {
             let recovery_started = Instant::now();
             let mut recovery_ms = None;
             let mut recovery_snapshot = None;
-            if let (Some(_), Some(players_before)) = (
+            if let (Some(_), Some(connections_before)) = (
                 metrics_addr,
                 baseline
                     .as_ref()
-                    .and_then(|s| s.values.get("slrusted_players"))
+                    .and_then(|s| s.values.get("slrusted_active_connections"))
                     .copied(),
             ) {
                 let recovery_deadline = Instant::now() + Duration::from_secs(10);
                 while Instant::now() < recovery_deadline {
                     if let Some(snapshot) = sample(started.elapsed().as_millis() as u64) {
-                        let recovered = snapshot
-                            .values
-                            .get("slrusted_players")
-                            .is_some_and(|players| *players <= players_before);
+                        let recovered = connections_recovered(
+                            snapshot.values.get("slrusted_active_connections").copied(),
+                            Some(connections_before),
+                        );
                         recovery_snapshot = Some(snapshot);
                         if recovered {
                             recovery_ms = Some(recovery_started.elapsed().as_millis() as u64);
@@ -784,6 +799,8 @@ fn main() {
                     std::thread::sleep(Duration::from_millis(200));
                 }
             }
+            let voice_round_started =
+                args.voice_speakers > 0 && server.log_text().contains("the round has started");
             let stop_error = server.stop().err();
             let failed = failures > 0
                 || poll_errors > 0
@@ -797,6 +814,7 @@ fn main() {
                 || voice_duplicates > 0
                 || voice_overflow > 0
                 || (args.voice_speakers > 0 && voice_waves == 0)
+                || voice_round_started
                 || stop_error.is_some()
                 || (args.metrics
                     && (baseline.is_none() || load_start.is_none() || load_end.is_none()));
@@ -805,7 +823,7 @@ fn main() {
                     "baseline": baseline, "load_start": load_start, "load_end": load_end,
                     "interval_histograms": histogram_intervals, "samples": samples,
                     "discarded_old_samples": discarded_samples, "scrape_errors": metric_errors,
-                    "recovery_ms": recovery_ms, "recovery_snapshot": recovery_snapshot,
+                    "recovery_ms": recovery_ms, "recovery_basis": "active_connections", "recovery_snapshot": recovery_snapshot,
                 })
             });
             let report = serde_json::json!({
@@ -815,7 +833,8 @@ fn main() {
                 "voice": {"speakers": args.voice_speakers, "waves": voice_waves,
                     "expected": voice_expected, "received": voice_received,
                     "missing": voice_missing, "unexpected": voice_unexpected,
-                    "duplicates": voice_duplicates, "overflow": voice_overflow},
+                    "duplicates": voice_duplicates, "overflow": voice_overflow,
+                    "round_started": voice_round_started},
                 "tickrate": args.tickrate,
                 "runtime_mode": args.runtime_mode,
                 "runtime_workers": args.runtime_workers,
@@ -896,6 +915,32 @@ mod tests {
         assert!(!valid_settle_seconds(-0.1));
         assert!(!valid_settle_seconds(60.1));
         assert!(!valid_settle_seconds(f64::NAN));
+    }
+
+    #[test]
+    fn recovery_tracks_network_connections_instead_of_the_local_host() {
+        assert!(connections_recovered(Some(0), Some(0)));
+        assert!(!connections_recovered(Some(1), Some(0)));
+        assert!(!connections_recovered(None, Some(0)));
+        assert!(!connections_recovered(Some(0), None));
+    }
+
+    #[test]
+    fn voice_load_keeps_the_lobby_open() {
+        let voice: toml::Value = toml::from_str(&load_fixture_settings(true)).unwrap();
+        assert_eq!(voice["lobby"]["waiting_time"].as_integer(), Some(3600));
+        let normal: toml::Value = toml::from_str(&load_fixture_settings(false)).unwrap();
+        assert!(normal.get("lobby").is_none());
+        let mut round = sl_game::round::Round::new(3600, 102);
+        for second in 0..90 {
+            round.update(second as f64, 100);
+        }
+        assert!(!round.started());
+        let mut old = sl_game::round::Round::new(20, 102);
+        for second in 0..90 {
+            old.update(second as f64, 100);
+        }
+        assert!(old.started());
     }
 
     #[test]
