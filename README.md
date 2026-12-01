@@ -1,5 +1,9 @@
 # SLRusted
 
+Round 4.5 integrates the final Gameplay and Network branches. The network thread and
+adaptive-fixed trial remain opt-in pending uncontaminated performance and live-client
+acceptance; see [the integration report](docs/round45-final-report.md).
+
 The [Round 4 network report](docs/round4-final-network-report.md) records the transport
 experiments, delivery checks and remaining integration limitations. The independent network
 thread remains experimental and disabled by default pending Round 4.5 acceptance.
