@@ -95,6 +95,13 @@ impl Args {
                 }
                 "--dense" => a.stress.dense = true,
                 "--rapier-counters" => a.stress.rapier_counters = true,
+                "--shooters" => {
+                    a.stress.shooters = value()?.parse::<usize>().map_err(|e| e.to_string())?
+                }
+                "--gun" => a.stress.gun = value()?,
+                "--scp1853" => {
+                    a.stress.scp1853 = value()?.parse::<usize>().map_err(|e| e.to_string())?
+                }
                 "--physics" => a.physics = true,
                 "--crouch" => a.crouch = true,
                 other => return Err(format!("unknown argument {other}")),
@@ -176,6 +183,8 @@ struct Round {
     record_movement: bool,
     /// Room centers, for pickup placement and movement targets.
     rooms: Vec<[f32; 3]>,
+    /// Hitscan log lines seen by the diagnostic shooter workload.
+    shots: usize,
 }
 
 impl Round {
@@ -345,6 +354,7 @@ impl Round {
             rooms,
             movement_wire: 0xcbf29ce484222325,
             record_movement: std::env::var_os("SLRUSTED_P1B_MOVING").is_some(),
+            shots: 0,
         };
         if args.scenario != "stress" {
             round.place_pickups(args.pickups, 1.02, false)?;
@@ -408,6 +418,7 @@ impl Round {
         if !changed.is_empty() {
             self.session.sync_doors(changed);
         }
+        let mut shots = 0;
         for l in self.session.update_with_doors_and_los(
             &self.players,
             &mut self.world,
@@ -421,8 +432,12 @@ impl Round {
             now,
             dt,
         ) {
+            if l.contains(" shot connection ") {
+                shots += 1;
+            }
             std::hint::black_box(l);
         }
+        self.shots += shots;
         self.session
             .flush_door_ops(&mut self.world, &mut self.doors);
         metrics.record(Probe::GameTick, start.elapsed());

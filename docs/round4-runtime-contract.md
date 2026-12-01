@@ -23,3 +23,20 @@ The owner/admission candidate is gated by the non-default `slrusted/round4-runti
 Compare identical ordered results and lifecycle/stamp failures against sequential execution. Include queue-full, byte-budget, shutdown and panic paths. Test 2/4/6 workers and 60/120/255 TPS under small, medium and large real workloads; report p50/p95/p99, owner wait, queueing, worker and process CPU and deterministic fingerprints. Run isolated repeated paired baselines, record competing load and reject contaminated samples. Include separately measured instrumentation overhead and a reproducible fallback reason breakdown before adopting thresholds.
 
 The December 1 stationary- and moving-Dummy checks in [the runtime report](round4-runtime-report.md) did not dispatch any worker jobs under the existing benchmark settings. They cannot validate either experimental feature or the Auto cost policy. Both features remain off by default; do not infer CPU utilization or throughput improvements from these results. The fixed Rapier reservation protects owner and preparation capacity, but is not a dynamic CPU allocation policy and has not been performance-accepted against mixed workloads.
+
+## Round 4 final gameplay additions
+
+The SCP-1853 visibility pass adds two event-driven preparation ids and clocks without changing
+the scheduler: `16` probes `TryRaycastRoom`'s vertical room zones and `17` resolves the combined
+line-of-sight requests. Their preparation kinds are `8` and `9`; both are worker systems that
+read `PHYSICS` and are validated against the same batch and owner-generation stamps as the
+existing movement queries. The owner applies effects only after the scope drains. `physics_min_queries`
+still gates both: zero keeps the pass on the owner thread, and the caller falls back to direct
+`zone_at`/`linecast` calls when a batch is small, rejected, panics or loses its stamp.
+
+`TickRuntimeMetrics` exposes `vision_zone_queries`, `vision_line_queries`, `vision_zone_accepted`,
+`vision_line_accepted` and `vision_queries_rejected` as cumulative counters. The runtime report
+also prints the number of visibility scopes. `timeline_delivered` now has nine entries. The
+counters describe prepared/executed/validated queries, not CPU time, and a query batch below the
+parallel threshold is executed on the owner and still counted as accepted. Monitor rows appear
+for both new clocks; no new worker pool or configuration key was introduced.

@@ -88,6 +88,8 @@ pub mod scopes {
     pub const WORKER_SUBMIT: Scope = Scope::new("worker_submit", "scheduler");
     pub const WORKER_EXECUTE: Scope = Scope::new("worker_execute", "scheduler");
     pub const PROJECTILES: Scope = Scope::new("projectiles", "gameplay");
+    pub const SCP1853_VISION: Scope = Scope::new("scp1853_vision", "gameplay");
+    pub const SCP1853_TARGETS: Scope = Scope::new("scp1853_targets", "gameplay");
     pub const FPC_DISTRIBUTION: Scope = Scope::new("fpc_distribution", "gameplay");
     pub const REPLICA: Scope = Scope::new("entity_states", "replication");
     pub const SLFORGE_EVENT: Scope = Scope::new("plugin_dispatch", "slforge");

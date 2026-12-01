@@ -29,7 +29,7 @@ pub(crate) const GRID_SCALE: Vec3 = [15.0, 100.0, 15.0];
 /// `RoomUtils.TryRaycastRoom`: how far up and down room colliders are looked for.
 const RAYCAST_DISTANCE: f32 = 15.0;
 /// `RoomUtils.RoomDetectionMask`.
-const DETECTION_LAYERS: [&str; 3] = ["Default", "InvisibleCollider", "Fence"];
+pub(crate) const DETECTION_LAYERS: [&str; 3] = ["Default", "InvisibleCollider", "Fence"];
 
 /// `RoomUtils.PositionToCoords` (`Mathf.RoundToInt` rounds halves to even).
 pub fn coords(position: Vec3) -> [i32; 3] {
@@ -206,7 +206,7 @@ impl Rooms {
     /// cell, else of the room whose collider is within 15 m above, else below (multi-cell rooms,
     /// shafts, connectors). A chamber's collider gives the room closest to the hit.
     pub fn zone_at(&self, position: Vec3, physics: Option<&PhysicsWorld>) -> i32 {
-        if let Some(&z) = self.zones.get(&coords(position)) {
+        if let Some(z) = self.grid_zone(position) {
             return z;
         }
         let Some(physics) = physics else {
@@ -217,17 +217,36 @@ impl Rooms {
             let Some(hit) = physics.raycast(position, dir, RAYCAST_DISTANCE, mask) else {
                 continue;
             };
-            let zone = match hit.owner {
-                0 => None,
-                ELEVATOR_OWNER => self.closest(hit.point),
-                owner => self.rooms.get(owner as usize - 1).map(|r| r.1),
-            };
-            if let Some(z) = zone {
+            if let Some(z) = self.zone_from_hit(&hit) {
                 return z;
             }
         }
         zone::NONE
     }
+
+    /// `RoomIdentifier.RoomsByCoords` lookup without the collider fallback. `None` means the
+    /// position is outside every registered grid cell and `zone_at` would raycast for it.
+    pub(crate) fn grid_zone(&self, position: Vec3) -> Option<i32> {
+        self.zones.get(&coords(position)).copied()
+    }
+
+    /// The zone a `TryRaycastRoom` hit identifies, or `None` for an unowned collider.
+    pub(crate) fn zone_from_hit(&self, hit: &sl_physics::Hit) -> Option<i32> {
+        match hit.owner {
+            0 => None,
+            ELEVATOR_OWNER => self.closest(hit.point),
+            owner => self.rooms.get(owner as usize - 1).map(|room| room.1),
+        }
+    }
+
+    /// The raycast filter `TryRaycastRoom` uses. The visibility preparation tags its batched
+    /// queries with the same filter so their results match `zone_at`.
+    pub(crate) fn detection_mask(physics: &PhysicsWorld) -> sl_physics::Filter {
+        physics.layers().mask(&DETECTION_LAYERS).into()
+    }
+
+    /// `TryRaycastRoom`'s vertical probe distance.
+    pub(crate) const RAY_DISTANCE: f32 = RAYCAST_DISTANCE;
 
     fn closest_index(&self, position: Vec3) -> Option<usize> {
         self.rooms
