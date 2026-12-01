@@ -140,3 +140,41 @@ the test server at the path expected by the fixture; the first attempt failed be
 binary was absent there. Targeted threaded tests and the 20-client UDP loopback suite passed.
 Further required work includes 255 TPS, matched repeated pilots, loss and voice workloads,
 feature-combination checks, and integration of queue/CPU telemetry into Monitor.
+
+## Repeated 15-second loopback comparisons
+
+At commit `64633e0`, existing saved sequential and experimental release binaries were run in
+three alternating-order pairs for each of 20, 100 and 200 independent loopback connections at
+120 and 255 configured TPS. There were no named Cargo/compiler/server/bot processes at the start
+of each run; this was not continuous process or system CPU monitoring, so isolation is not
+established. Each steady-state window was 15 seconds after clients joined. All runs reported all
+clients connected without bot poll errors. Results below are ranges of per-run histogram bucket
+upper bounds (milliseconds), not pooled exact percentiles.
+
+| Connections | Target TPS | Sequential frame p95 | Threaded frame p95 | Sequential observed TPS | Threaded observed TPS |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 20 | 120 | 2.896 | 2.896 | 119.9–120.1 | 120.0 |
+| 20 | 255 | 4.096–5.792 | 2.896 | 222.7–252.6 | 253.5–253.8 |
+| 100 | 120 | 8.192 | 4.096 | 118.0–119.5 | 119.9–120.0 |
+| 100 | 255 | 8.192–11.584 | 5.792 | 130.4–143.8 | 194.2–209.5 |
+| 200 | 120 | 16.384 | 8.192 | 78.2–86.8 | 118.4–119.4 |
+| 200 | 255 | 16.384 | 8.192 | 86.4–91.8 | 145.9–154.3 |
+
+TPS here is game-tick histogram count divided by the recorded load window; it is not a full
+input/output equivalence measure. Bot-observed counts do not cover every delivered message. The
+Mirror sent counter varied across repeats (for example 100/120 threaded 362,680–515,545), and
+the end snapshots sometimes contained queued command bytes or reliable backlog. Thus equal
+useful work, delivery latency, complete draining, process/owner CPU, ACK/retransmit rates and
+absence of deferred work are **not established**. Do not accept the candidate from these numbers.
+The local JSON reports are `D:/SLRusted-night/16-network-parallelism-target/pilot/final-*`.
+
+The existing opt-in threaded UDP connection-count stress test passed for 1, 20, 50, 64, 100 and
+200 sockets, checking ordered reliable messages. A separate 20-client threaded run with a
+32-second window reported three reconnects, two scene restarts, no bot poll errors and clean
+server shutdown. These tests do not establish correctness under controlled loss or slow clients,
+peer-ID reuse coverage, shutdown delivery, memory plateau or voice under load. In particular,
+thread shutdown drains submitted commands into the transport but does not wait for outstanding
+reliable acknowledgements. This remains an integration blocker for any claim of graceful delivery.
+Voice and recipient-parallel replication were not newly measured or optimized; the prior packing
+result is not evidence about a new candidate. Monitor UI and telemetry schema integration remain
+open. No production acceptance or Round 4 closure is claimed.
