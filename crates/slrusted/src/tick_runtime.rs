@@ -87,14 +87,19 @@ pub(crate) struct TickRuntimeMetrics {
 #[derive(Clone, Copy, Default)]
 struct BatchCost {
     items: usize,
+    workers: usize,
     serial_ns: u64,
     parallel_ns: u64,
     skipped: u32,
 }
 
 impl BatchCost {
-    fn prefer_sequential(&mut self, items: usize) -> bool {
-        if self.items != items || self.parallel_ns == 0 || self.serial_ns == 0 {
+    fn prefer_sequential(&mut self, items: usize, workers: usize) -> bool {
+        if self.items != items
+            || self.workers != workers
+            || self.parallel_ns == 0
+            || self.serial_ns == 0
+        {
             return false;
         }
         if self.serial_ns >= self.parallel_ns {
@@ -108,10 +113,11 @@ impl BatchCost {
         true
     }
 
-    fn observe_parallel(&mut self, items: usize, serial_ns: u64, parallel_ns: u64) {
-        if self.items != items {
+    fn observe_parallel(&mut self, items: usize, workers: usize, serial_ns: u64, parallel_ns: u64) {
+        if self.items != items || self.workers != workers {
             *self = Self {
                 items,
+                workers,
                 ..Self::default()
             };
         }
@@ -168,12 +174,25 @@ pub(crate) fn start_rapier(
     }
     let cores = (capacity.core_micros as usize / 1_000_000).max(1);
     let maximum = cores.saturating_sub(2).max(1);
-    let workers = settings.rapier_workers.max(1);
-    if workers > maximum {
+    let requested = settings.rapier_workers.max(1);
+    if requested > maximum {
         return Err(format!(
-            "Rapier worker request {workers} exceeds the detected limit {maximum}"
+            "Rapier worker request {requested} exceeds the detected limit {maximum}"
         )
         .into());
+    }
+    // The feature creates one stable Rapier thread in addition to its optional parallel pool.
+    // When the common runtime is enabled, preserve two worker slots and the owner slot as well.
+    let shared_maximum = if settings.mode == RuntimeMode::Sequential {
+        maximum
+    } else {
+        cores.saturating_sub(4).max(1)
+    };
+    let workers = requested.min(shared_maximum);
+    if workers != requested {
+        crate::log(format!(
+            "Rapier workers limited from {requested} to {workers} to preserve owner and preparation capacity"
+        ));
     }
     let mode = if workers == 1 {
         PhysicsMode::Sequential
@@ -699,10 +718,15 @@ impl TickRuntime {
             }
             return true;
         }
+        let expected_quota = self
+            .last_decision
+            .as_ref()
+            .map_or(workers, |decision| decision.worker_quota)
+            .clamp(2, workers);
         let cost_index = usize::from(preparation.kind.get() - 1);
         if self.experiment
             && self.settings.mode != RuntimeMode::Fixed
-            && self.cost[cost_index].prefer_sequential(items.len())
+            && self.cost[cost_index].prefer_sequential(items.len(), expected_quota)
         {
             self.metrics.fallback_cost += 1;
             self.fallback_batches += 1;
@@ -712,11 +736,6 @@ impl TickRuntime {
             }
             return true;
         }
-        let expected_quota = self
-            .last_decision
-            .as_ref()
-            .map_or(workers, |decision| decision.worker_quota)
-            .clamp(2, workers);
         let size = items.len().div_ceil(expected_quota);
         let count = items.len().div_ceil(size);
         let first = self.next_task + 1;
@@ -919,6 +938,7 @@ impl TickRuntime {
             });
             self.cost[cost_index].observe_parallel(
                 items.len(),
+                allowed,
                 serial_ns,
                 duration_ns(started.elapsed()),
             );
@@ -1146,22 +1166,23 @@ mod tests {
     #[test]
     fn measured_cost_choice_probes_again_and_invalidates_changed_size() {
         let mut cost = BatchCost::default();
-        assert!(!cost.prefer_sequential(64));
-        cost.observe_parallel(64, 100, 400);
+        assert!(!cost.prefer_sequential(64, 2));
+        cost.observe_parallel(64, 2, 100, 400);
         for _ in 0..31 {
-            assert!(cost.prefer_sequential(64));
+            assert!(cost.prefer_sequential(64, 2));
         }
-        assert!(!cost.prefer_sequential(64));
-        assert!(!cost.prefer_sequential(65));
+        assert!(!cost.prefer_sequential(64, 2));
+        assert!(!cost.prefer_sequential(65, 2));
+        assert!(!cost.prefer_sequential(64, 4));
         cost.observe_serial(1000);
-        assert!(!cost.prefer_sequential(64));
+        assert!(!cost.prefer_sequential(64, 2));
     }
 
     #[test]
     fn measured_sequential_fallback_preserves_results_and_skips_speculation() {
         let mut runtime = fixed_runtime();
         runtime.settings.mode = RuntimeMode::Auto;
-        runtime.cost[usize::from(LOS.kind.get() - 1)].observe_parallel(64, 1, u64::MAX);
+        runtime.cost[usize::from(LOS.kind.get() - 1)].observe_parallel(64, 2, 1, u64::MAX);
         let mut values = [0; 64];
         assert!(runtime.run_batch(
             LOS,
@@ -1182,7 +1203,7 @@ mod tests {
         assert_eq!(runtime.metrics().fallback_cost, 1);
         assert_eq!(runtime.metrics().pool.tasks_submitted, 0);
 
-        runtime.cost[usize::from(MOTOR_SWEEPS.kind.get() - 1)].observe_parallel(64, 1, u64::MAX);
+        runtime.cost[usize::from(MOTOR_SWEEPS.kind.get() - 1)].observe_parallel(64, 2, 1, u64::MAX);
         let mut speculative = [false; 64];
         assert!(runtime.run_batch(
             MOTOR_SWEEPS,
@@ -1239,6 +1260,43 @@ mod tests {
         assert_eq!(metrics.owner_reserved_core_micros, 1_000_000);
         assert_eq!(metrics.rapier_reserved_core_micros, 3_000_000);
         assert_eq!(metrics.worker_capacity_core_micros, 2_000_000);
+    }
+
+    #[cfg(feature = "rapier-parallel")]
+    #[test]
+    fn real_rapier_executor_and_pool_fit_the_same_capacity() {
+        let settings = RuntimeSettings {
+            mode: RuntimeMode::Fixed,
+            workers: 6,
+            rapier_workers: 4,
+            ..RuntimeSettings::default()
+        };
+        let capacity = sl_scheduler::CpuCapacity::new(12, 6_000_000);
+        let (rapier, reserved) = start_rapier(settings, capacity).unwrap();
+        assert_eq!(rapier.unwrap().mode(), PhysicsMode::Parallel { workers: 2 });
+        assert_eq!(reserved, 3);
+        let runtime = TickRuntime::start(
+            settings,
+            60,
+            reserved,
+            sl_scheduler::DetectedCapacity {
+                capacity,
+                limitations: Vec::new(),
+            },
+            Vec::new,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(runtime.pool.total_workers(), 2);
+        assert_eq!(runtime.metrics().rapier_reserved_core_micros, 3_000_000);
+
+        let sequential = RuntimeSettings {
+            mode: RuntimeMode::Sequential,
+            ..settings
+        };
+        let (rapier, reserved) = start_rapier(sequential, capacity).unwrap();
+        assert_eq!(rapier.unwrap().mode(), PhysicsMode::Parallel { workers: 4 });
+        assert_eq!(reserved, 5);
     }
 
     #[test]
