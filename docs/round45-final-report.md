@@ -1,7 +1,186 @@
 # Round 4.5 integration and adaptive runtime
 
-## Status
+## Performance acceptance follow-up
 
+**AUTOMATED SCENARIOS COMPLETE WITH LIMITATIONS; REAL-CLIENT ACCEPTANCE OPEN.** The final
+recommendation for integrated testing at 120 TPS is the experimental Network Thread with
+sequential gameplay preparation and sequential Rapier. The normal production build remains
+Sequential. Adaptive Fixed is **REJECTED for integration**: it did not consistently outperform
+Fixed or corrected Auto, and its 200-Dummy p99 was worse than Fixed in all three accepted pairs.
+Its existing feature remains disabled for reproducibility. Network Thread is
+**ACCEPTED_FOR_INTEGRATED_TESTING**, not production accepted. Parallel gameplay preparation,
+Rapier parallel and 255 TPS are **EXPERIMENTAL_WITH_LIMITATIONS**. These decisions do not
+establish a 100-human-player capacity.
+
+The operator closed background applications. Before testing, 30 one-second idle samples
+averaged 0.567 occupied core equivalents, p95 0.864, max 2.375; no named compiler/server/bot
+was active. In advance we required per-run background mean <=1.5 cores, p95 of one-second
+windows <=2.5, pair mean difference <=0.5 and no observed concurrent build. The monitor shell
+and OS are included in these estimates. Samples were collected over complete processes,
+including setup; short process CPU sampling has limitations and can miss brief competitors.
+All six UDP pilot pairs and three 100/120 UDP pairs below met these thresholds. Raw reports,
+every sampled background value and stdout/stderr are in
+`D:/SLRusted-night/18-round45-final-target/acceptance/`; binaries were matched by SHA-256 to
+the previously recorded baseline and source, and no builds ran during timed measurements.
+
+### Scheduler, identical fixed work
+
+Each workload had 512 measured + 128 settle ticks, one simulated observer, 20 SCP-1853 Dummy
+owners, moving Dummy, 32 pickups and two HE grenades with physics, identical seed and inputs.
+The 20/120, 100/120 and 200/255 pilots compared Sequential, Fixed, Auto, BoundedHybrid and
+Adaptive Fixed. At 100/120, one pilot per mode produced the following complete-phase wall time;
+this is not real-time throughput. The Fixed pilot exceeded the run background limit and is
+labelled rejected even though it was quick. Fingerprints matched within each workload for
+selected state, geometry and FPC wire and Mirror byte count; they do not cover every game field
+or client-delivered message. Firing and successful hits are not covered by this fixture.
+
+| mode | 100/120 wall ms | frame p95 / p99 µs | background cores | pilot status |
+| --- | ---: | ---: | ---: | --- |
+| Sequential | 1492.235 | 4096 / 5792 | 0.63 | accepted diagnostic |
+| Fixed | 1194.318 | 2896 / 3204.9 | 2.15 | rejected background |
+| Auto | 1236.554 | 3622.1 / 3622.1 | 0.84 | accepted diagnostic |
+| BoundedHybrid | 1195.175 | 2896 / 3191.4 | 0.87 | accepted diagnostic |
+| Adaptive Fixed | 1219.455 | 2896 / 3695.9 | 0.50 | accepted diagnostic |
+
+These are histogram estimates, not pooled exact percentiles. Of six alternating Fixed/Adaptive
+pairs, accepted 100/120 pairs 1,3,4,5,6 gave Fixed phase-wall medians 1225.994 ms versus
+Adaptive 1206.828 ms; pair 2 was rejected because background means differed by 0.62 cores.
+For 200/255, accepted pairs 1,4,5 gave Fixed median 2002.759 ms versus Adaptive 2000.738 ms,
+but exact per-run p99 medians were 5.345 versus 5.724 ms. Pair 2 and 6 exceeded run background,
+pair 3 exceeded pair difference. No convincing, stable benefit supports Adaptive Fixed. Three
+alternating baseline-Auto/corrected-Auto/Adaptive sequences at 100/120 and 200/255 also show no
+reliable gain attributable solely to the quota fix; the fix remains a correctness change with a
+regression test, not a claimed performance optimization.
+
+On 100/120 Fixed, three accepted two-vs-four-worker pairs (2–4) gave phase-wall medians
+1317.002 vs 1218.938 ms; pair 1 was rejected for 1.99 background cores on the four-worker
+run. This synthetic test had no Network Thread and sequential Rapier. It cannot justify four
+gameplay workers plus other reservations on a six-core host. With Network Thread enabled,
+the existing six-core reservation test permits at most three preparation workers when one
+slot each is held by Owner, Network and the existing sequential Rapier executor; requesting
+parallel Rapier alongside preparation is capped by the current policy. Neither worker nor
+Rapier CPU time is measured; their wall occupancy must not be interpreted as CPU. Optimal
+phase reuse and the CPU budget are not established by this workload.
+
+### UDP, same wall window
+
+Each entry below is a single 20-second live loopback pilot after all connections and an
+eight-second settling period. Both server binaries used sequential gameplay preparation;
+the threaded binary was compiled with the existing experimental features and includes its
+sequential Rapier executor/reservation. Frame p95/p99 are histogram upper bounds in ms; TPS
+is game-tick histogram count divided by the recorded load interval. The 100/120 case additionally
+has three alternating pairs: Sequential 120.0/120.0/120.0 TPS, p95 5.792/5.792/5.792 ms;
+Network Thread 120.0/119.9/120.0 TPS, p95 4.096/4.096/4.096 ms. All six 100/120 runs met
+the background criterion. A rate difference changes Mirror output work, and the fixture does
+not establish message-by-message causal equivalence, so the results do not prove equal useful
+work or production readiness.
+
+| clients / target | Sequential TPS; frame p95 / p99 | Network Thread TPS; frame p95 / p99 |
+| --- | --- | --- |
+| 20 / 120 | 120.0; 2.896 / 2.896 | 120.0; 2.896 / 2.896 |
+| 20 / 255 | 254.6; 2.896 / 4.096 | 254.8; 2.896 / 2.896 |
+| 100 / 120 | 120.0; 5.792 / 5.792 | 120.0; 4.096 / 4.096 |
+| 100 / 255 | 162.3; 8.192 / 8.192 | 230.6; 4.096 / 5.792 |
+| 200 / 120 | 93.0; 16.384 / 16.384 | 120.0; 8.192 / 8.192 |
+| 200 / 255 | 93.8; 11.584 / 16.384 | 160.8; 8.192 / 8.192 |
+
+At 100/120, Network Thread CPU from the OS thread clock increased by 20.5–22.7% of one
+logical CPU over the interval. Sequential has no network-thread CPU, not zero measured thread
+CPU. Network-thread command queue bytes at the sample endpoint were zero, event queue bytes
+19–38, reliable backlog 23–4210 bytes; Sequential reliable endpoint was 22102–22902 bytes.
+These are snapshots, not a global memory high-water mark or proof of draining. The server
+reports handed-to-transport message totals, not client acknowledgements: 100/120 varied
+489,777–610,747 Sequential vs 490,896–611,260 Network Thread across runs. Bots observed
+7,348–10,656 vs 8,418–9,573 RPC events including startup; those totals are not paired by cause.
+One Sequential run sampled a zero-player baseline before the local host appeared, so its old
+player-based recovery check falsely returned N/A. The corrected bot now measures active UDP
+connections, excluding the host. For these existing runs, successful bot status and sampled
+player recovery must not be presented as memory recovery or guaranteed delivery. RSS remained
+approximately 179.6–183.0 MB at start/end; this does not prove post-load memory reclamation.
+Monitor's final 20-client smoke measured 87.4% process CPU and 26.5% owner CPU in one sample,
+separate from cumulative Network CPU. Owner barrier, per-worker CPU, Rapier CPU, exact max,
+deadline misses and physics-step rates are not supplied by these UDP reports and remain N/A.
+
+### Actual delivery and fixture correction
+
+The deterministic transport fixture checks exact reliable payloads, ordering and duplicates;
+one run per mode returned:
+
+| clients | mode | sent = received | delivery latency p50 / p95 / p99 µs | drain ms |
+| ---: | --- | ---: | --- | ---: |
+| 100 | Sequential | 12800 | 2340 / 3431 / 4386 | 251 |
+| 100 | Network Thread | 12800 | 2481 / 3261 / 3681 | 250 |
+| 200 | Sequential | 25600 | 4330 / 6048 / 8208 | 251 |
+| 200 | Network Thread | 25600 | 3512 / 5266 / 6205 | 250 |
+
+For 200 clients, all disconnections were observed and backlog remained zero after an additional
+eight seconds. The one-process fixture includes client polling in latency; it does not prove
+end-to-end game message equivalence. CPU/RSS samples for that whole process are in `delivery-*`.
+
+The first long lobby-voice runs falsely reported missing entire waves in both transports. A
+preserved server log confirmed that the lobby countdown had started the round while the bot
+continued sending `PreGameLobby` voice; the game correctly stops allowing that channel. The bot
+fixture now sets an explicit long lobby countdown, reports and rejects an unexpected round start,
+and has a regression test. Old reports are retained and are invalid for delivery conclusions.
+After the fix, four-speaker runs had zero missing, duplicates, unexpected frames and overflows:
+100 clients Sequential 56232/56232, Network Thread 55440/55440; 200 clients Sequential
+111440/111440, Network Thread 109052/109052. Wave counts differ with actual run scheduling.
+The run-level tracker checks synthetic payload and sequence sets, not arrival ordering, codec,
+or actual in-round proximity/radio delivery. In the final Monitor smoke the corrected active
+connection recovery gauge returned to zero in 202 ms, with 5700/5700 voice copies and graceful
+shutdown. This is connection recovery, not RSS recovery.
+
+### Operator profiles and manual checks
+
+The ordinary build and `[runtime] mode = "sequential"`, `rapier_workers = 0`, remain the safe
+default. For the 120 TPS integrated test use Network Thread, sequential gameplay and Rapier;
+the loopback results support testing, not a guarantee under 100 human players. An initial
+six-core budget is one slot for Network, one for Owner, one for the existing sequential Rapier
+executor and the remaining three uncommitted; if investigating preparation, request at most
+three workers and use `physics_min_queries = 16` as a **test threshold**, not a validated
+universal crossover. Leave all other preparation thresholds at zero. For 255 TPS use the same
+configuration as an experiment; the 100- and 200-client tests missed 255 TPS. Hardware with a
+different core count needs fresh calibration; do not treat SMT siblings as full cores.
+
+Example PowerShell, replacing the data and config paths with local files. The first command is
+the exact integrated server binary tested here; it does not change the default build:
+
+```powershell
+$target = 'D:\SLRusted-night\18-round45-final-target'
+$env:SLRUSTED_MONITOR_TELEMETRY = '127.0.0.1:9700'
+@'
+[network]
+tickrate = 120
+[runtime]
+mode = "sequential"
+workers = 0
+rapier_workers = 0
+physics_min_queries = 0
+'@ | Set-Content -Encoding utf8 .\round45-test.toml
+& "$target\round45-combined-server.exe" --config .\round45-test.toml --data 'D:\path\to\data'
+```
+
+In a second PowerShell session, run
+`& 'D:\SLRusted-night\18-round45-final-target\release\sl-monitor.exe' --telemetry http://127.0.0.1:9700/v1/snapshot --lang ru`.
+For 255 change only `tickrate` and treat it as
+experimental. For the safe fallback run `$target\round45-sequential-server.exe` with the
+same config. Do not set `SLRUSTED_ADAPTIVE_FIXED`. On the owner's original client, check join,
+roles, proximity/radio voice, movement and teleport, actual hits, physics, replication,
+disconnect/reconnect, map restart, plugin ordering and graceful shutdown; then run an isolated
+100-human-player round with TPS, end-to-end acknowledgements, tail latency, backlog, deadlines,
+CPU and memory recovery. No official client was started by this work.
+
+The bot-only fixes passed five unit tests, strict `sl-bot` Clippy, formatting and release build;
+the final server/Monitor smoke passed with structured and Prometheus sources. The server source
+was unchanged in this follow-up, so the earlier full workspace verification was not repeated.
+The corrected bot SHA-256 is `E531FA0B000AE3184279502722BA3934B9827A26F09B25C8077BF6F4964420A7`.
+Prometheus still lacks real ACK/retransmission counts, verified client delivery and per-thread
+worker/Rapier CPU. The mixed UDP load fixture cannot simultaneously reproduce real movement,
+live voice, active physics and verified hit registration; those limitations remain open.
+
+## Historical status at integration
+
+The following status was recorded before the performance acceptance follow-up above.
 **PARTIAL_INTEGRATION; PERFORMANCE ACCEPTANCE OPEN.** Gameplay and Network are integrated,
 the scheduler unit error is corrected and the experimental configuration is testable. This is
 not a production or 100-real-player acceptance. The requested isolated comparison of all five
