@@ -1,0 +1,299 @@
+//! Transport counters, queue state, replication phases and throughput history.
+
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::Line;
+use ratatui::widgets::{Paragraph, Row, Table};
+
+use crate::app::App;
+use crate::model::{NA, fmt_bytes, fmt_count, fmt_ns, fmt_rate, na_line};
+use crate::ui::widgets::{
+    CYAN, DIM, GREEN, MAGENTA, TEXT, YELLOW, kv, kv_colored, panel, render_graph,
+};
+
+pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
+    let wide = area.width >= 100;
+    if wide {
+        let columns = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
+            .split(area);
+        let left = Layout::vertical([
+            Constraint::Length(10),
+            Constraint::Min(7),
+            Constraint::Length(6),
+        ])
+        .split(columns[0]);
+        let right =
+            Layout::vertical([Constraint::Min(10), Constraint::Length(8)]).split(columns[1]);
+        render_summary(frame, left[0], app);
+        render_counters(frame, left[1], app);
+        render_graph(
+            frame,
+            left[2],
+            &app.history.net_in,
+            "Ingress".into(),
+            CYAN,
+            None,
+            "B/s",
+        );
+        render_queues(frame, right[0], app);
+        render_phases(frame, right[1], app);
+    } else {
+        let rows = Layout::vertical([
+            Constraint::Length(9),
+            Constraint::Percentage(40),
+            Constraint::Length(7),
+            Constraint::Min(5),
+        ])
+        .split(area);
+        render_summary(frame, rows[0], app);
+        render_counters(frame, rows[1], app);
+        render_queues(frame, rows[2], app);
+        render_graph(
+            frame,
+            rows[3],
+            &app.history.net_out,
+            "Egress".into(),
+            GREEN,
+            None,
+            "B/s",
+        );
+    }
+}
+
+fn render_summary(frame: &mut Frame, area: Rect, app: &mut App) {
+    let network = app.snapshot().network.as_ref();
+    let in_rate = network
+        .and_then(|network| network.ingress_bytes_per_sec)
+        .or(app.derived.net_in_bps);
+    let out_rate = network
+        .and_then(|network| network.egress_bytes_per_sec)
+        .or(app.derived.net_out_bps);
+    let mut lines = vec![
+        kv_colored(
+            "connections",
+            network
+                .and_then(|network| network.connections)
+                .map_or_else(|| NA.to_owned(), crate::model::format_count),
+            CYAN,
+        ),
+        kv_colored("ingress", fmt_rate(in_rate), GREEN),
+        kv_colored("egress", fmt_rate(out_rate), YELLOW),
+        kv(
+            "packets in / out",
+            format!(
+                "{} / {}",
+                network
+                    .and_then(|network| network.packets_in_per_sec)
+                    .or(app.derived.packets_in_ps)
+                    .map_or_else(|| NA.to_owned(), |value| format!("{value:.0}/s")),
+                network
+                    .and_then(|network| network.packets_out_per_sec)
+                    .or(app.derived.packets_out_ps)
+                    .map_or_else(|| NA.to_owned(), |value| format!("{value:.0}/s")),
+            ),
+        ),
+        kv(
+            "received total",
+            format!(
+                "{} · {} packets",
+                fmt_bytes(network.and_then(|network| network.bytes_in_total)),
+                fmt_count(network.and_then(|network| network.datagrams_in_total)),
+            ),
+        ),
+        kv(
+            "sent total",
+            format!(
+                "{} · {} packets",
+                fmt_bytes(network.and_then(|network| network.bytes_out_total)),
+                fmt_count(network.and_then(|network| network.datagrams_out_total)),
+            ),
+        ),
+        na_line("reliable / unreliable split"),
+        kv(
+            "reliable messages",
+            network
+                .and_then(|network| network.reliable_messages_total)
+                .map_or_else(|| NA.to_owned(), crate::model::format_count),
+        ),
+        kv(
+            "unreliable messages",
+            network
+                .and_then(|network| network.unreliable_messages_total)
+                .map_or_else(|| NA.to_owned(), crate::model::format_count),
+        ),
+    ];
+    let visible = area.height.saturating_sub(2) as usize;
+    let offset = (app.scroll[4] as usize).min(lines.len().saturating_sub(visible.max(1)));
+    lines = lines.split_off(offset.min(lines.len()));
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(panel(Line::from("NETWORK SUMMARY")))
+            .style(Style::default().fg(TEXT)),
+        area,
+    );
+}
+
+fn render_counters(frame: &mut Frame, area: Rect, app: &App) {
+    let network = app.snapshot().network.as_ref();
+    let messages = app.snapshot().profiler.as_ref().map(|profiler| {
+        profiler
+            .rows
+            .iter()
+            .filter(|row| row.name.contains("net") || row.name.contains("event"))
+            .map(|row| format!("{} {}", row.name, fmt_ns(row.p95_ns)))
+            .collect::<Vec<_>>()
+            .join(" · ")
+    });
+    let rows = vec![
+        Row::new([
+            "bytes in".to_owned(),
+            fmt_bytes(network.and_then(|network| network.bytes_in_total)),
+            fmt_rate(network.and_then(|network| network.ingress_bytes_per_sec)),
+        ]),
+        Row::new([
+            "bytes out".to_owned(),
+            fmt_bytes(network.and_then(|network| network.bytes_out_total)),
+            fmt_rate(network.and_then(|network| network.egress_bytes_per_sec)),
+        ]),
+        Row::new([
+            "datagrams in".to_owned(),
+            fmt_count(network.and_then(|network| network.datagrams_in_total)),
+            NA.to_owned(),
+        ]),
+        Row::new([
+            "datagrams out".to_owned(),
+            fmt_count(network.and_then(|network| network.datagrams_out_total)),
+            NA.to_owned(),
+        ]),
+        Row::new([
+            "reliable bytes".to_owned(),
+            fmt_bytes(network.and_then(|network| network.reliable_bytes)),
+            NA.to_owned(),
+        ]),
+        Row::new([
+            "packets/s".to_owned(),
+            NA.to_owned(),
+            format!(
+                "{} in / {} out",
+                app.derived
+                    .packets_in_ps
+                    .map_or_else(|| NA.to_owned(), |value| format!("{value:.0}")),
+                app.derived
+                    .packets_out_ps
+                    .map_or_else(|| NA.to_owned(), |value| format!("{value:.0}")),
+            ),
+        ]),
+        Row::new([
+            "probe p95".to_owned(),
+            messages.unwrap_or_else(|| NA.to_owned()),
+            NA.to_owned(),
+        ]),
+    ];
+    let header = Row::new(["counter", "total", "rate"])
+        .style(Style::default().fg(CYAN).add_modifier(Modifier::BOLD));
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Percentage(34),
+            Constraint::Percentage(33),
+            Constraint::Percentage(33),
+        ],
+    )
+    .header(header)
+    .column_spacing(1)
+    .block(panel(Line::from("TRANSPORT COUNTERS")));
+    frame.render_widget(table, area);
+}
+
+fn render_queues(frame: &mut Frame, area: Rect, app: &App) {
+    let network = app.snapshot().network.as_ref();
+    let worker_queue = app
+        .snapshot()
+        .workers
+        .as_ref()
+        .and_then(|workers| workers.pool.queue_depth);
+    let lines = vec![
+        kv(
+            "send datagrams",
+            network
+                .and_then(|network| network.send_queue_datagrams)
+                .map_or_else(|| NA.to_owned(), crate::model::format_count),
+        ),
+        kv(
+            "send bytes",
+            fmt_bytes(network.and_then(|network| network.send_queue_bytes)),
+        ),
+        kv(
+            "reliable backlog",
+            fmt_bytes(network.and_then(|network| network.reliable_bytes)),
+        ),
+        kv(
+            "pending requests",
+            network
+                .and_then(|network| network.pending_requests)
+                .map_or_else(|| NA.to_owned(), crate::model::format_count),
+        ),
+        kv(
+            "worker queue",
+            worker_queue.map_or_else(|| NA.to_owned(), crate::model::format_count),
+        ),
+        na_line("replication phase"),
+        na_line("serialization phase"),
+        crate::model::message(
+            "Reliable/unreliable message kinds and replication phases are not exported by the baseline.",
+            DIM,
+        ),
+    ];
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(panel(Line::from("QUEUES & BACKLOG")))
+            .style(Style::default().fg(TEXT)),
+        area,
+    );
+}
+
+fn render_phases(frame: &mut Frame, area: Rect, app: &App) {
+    let network = app.snapshot().network.as_ref();
+    let rows = [
+        (
+            "replication",
+            network.and_then(|network| network.replication.as_ref()),
+        ),
+        (
+            "serialization",
+            network.and_then(|network| network.serialization.as_ref()),
+        ),
+    ];
+    let rows: Vec<Row> = rows
+        .iter()
+        .map(|(name, phase)| {
+            Row::new([
+                (*name).to_owned(),
+                phase
+                    .and_then(|phase| phase.count)
+                    .map_or_else(|| NA.to_owned(), crate::model::format_count),
+                fmt_ns(phase.and_then(|phase| phase.p50_ns)),
+                fmt_ns(phase.and_then(|phase| phase.p95_ns)),
+                fmt_ns(phase.and_then(|phase| phase.max_ns)),
+            ])
+            .style(Style::default().fg(if phase.is_some() { TEXT } else { DIM }))
+        })
+        .collect();
+    let header = Row::new(["phase", "count", "p50", "p95", "max"])
+        .style(Style::default().fg(MAGENTA).add_modifier(Modifier::BOLD));
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Percentage(30),
+            Constraint::Percentage(14),
+            Constraint::Percentage(18),
+            Constraint::Percentage(18),
+            Constraint::Percentage(20),
+        ],
+    )
+    .header(header)
+    .column_spacing(1)
+    .block(panel(Line::from("REPLICATION & SERIALIZATION")));
+    frame.render_widget(table, area);
+}
