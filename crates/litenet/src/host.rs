@@ -42,6 +42,7 @@ pub enum Event {
     ConnectionRequest {
         addr: SocketAddr,
         data: Vec<u8>,
+        request_id: (i64, u8, i32),
     },
     Connected {
         peer: PeerId,
@@ -319,6 +320,7 @@ pub struct Host {
     /// O(1) to check (the queue can hold tens of thousands of datagrams).
     transmit_bytes: usize,
     reliable_bytes: usize,
+    reliable_discarded_bytes: u64,
     events: VecDeque<Event>,
     metrics: Option<std::sync::Arc<Metrics>>,
 }
@@ -337,6 +339,7 @@ impl Host {
             transmit: VecDeque::new(),
             transmit_bytes: 0,
             reliable_bytes: 0,
+            reliable_discarded_bytes: 0,
             events: VecDeque::new(),
             metrics: None,
         }
@@ -352,6 +355,17 @@ impl Host {
         &self.config
     }
 
+    /// Whether this exact request still occupies the address's pending slot.
+    pub fn request_is_current(&self, addr: SocketAddr, request_id: (i64, u8, i32)) -> bool {
+        self.requests
+            .get(&addr)
+            .is_some_and(|(time, number, remote, _)| (*time, *number, *remote) == request_id)
+    }
+
+    /// Remove an unanswered request so its sender can retry after replacement.
+    pub fn discard_request(&mut self, addr: SocketAddr) {
+        self.requests.remove(&addr);
+    }
     /// Pending unanswered connection requests (`_requestsDict`).
     pub fn pending_requests(&self) -> usize {
         self.requests.len()
@@ -365,6 +379,11 @@ impl Host {
     /// Queued and in-flight reliable bytes across all peers.
     pub fn reliable_bytes(&self) -> usize {
         self.reliable_bytes
+    }
+
+    /// Reliable queue charges discarded on peer teardown, including packet headers.
+    pub fn reliable_discarded_bytes(&self) -> u64 {
+        self.reliable_discarded_bytes
     }
 
     /// Queued and in-flight reliable bytes for a peer.
@@ -453,6 +472,9 @@ impl Host {
 
     fn remove_peer(&mut self, id: PeerId) {
         if let Some(peer) = self.peers.get_mut(id as usize).and_then(Option::take) {
+            self.reliable_discarded_bytes = self
+                .reliable_discarded_bytes
+                .saturating_add(peer.reliable_bytes() as u64);
             self.reliable_bytes -= peer.reliable_bytes();
             if self.by_addr.get(&peer.addr) == Some(&id) {
                 self.by_addr.remove(&peer.addr);
@@ -698,6 +720,9 @@ impl Host {
         ) {
             return false;
         }
+        self.reliable_discarded_bytes = self
+            .reliable_discarded_bytes
+            .saturating_add(peer.reliable_bytes() as u64);
         self.reliable_bytes -= peer.reliable_bytes();
         peer.channels.iter_mut().for_each(|channel| *channel = None);
         peer.channel_active.fill(false);
@@ -896,6 +921,7 @@ impl Host {
         self.events.push_back(Event::ConnectionRequest {
             addr: from,
             data: payload,
+            request_id: (time, number, remote_id),
         });
     }
 

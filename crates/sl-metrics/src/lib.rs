@@ -211,11 +211,35 @@ impl Probe {
     }
 }
 
+/// Network-thread snapshot. Durations are cumulative nanoseconds; CPU is unavailable
+/// until the platform clock supplies a sample. Queue sizes are point-in-time values.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NetworkThreadSnapshot {
+    pub state: u64,
+    pub commands: u64,
+    pub command_bytes: u64,
+    pub events: u64,
+    pub event_bytes: u64,
+    pub commands_processed: u64,
+    pub events_processed: u64,
+    pub command_latency_ns: u64,
+    pub event_latency_ns: u64,
+    pub work_ns: u64,
+    pub wait_ns: u64,
+    pub cpu_ns: Option<u64>,
+    pub cpu_sample_wall_ns: Option<u64>,
+    pub stale_commands: u64,
+    pub overflows: u64,
+}
 /// The server's metric registry. Construct once, share by reference; every method is safe
 /// to call while disabled and costs one relaxed atomic load in that case.
 #[derive(Debug)]
 pub struct Metrics {
     enabled: AtomicBool,
+    pub network_transport_thread: Gauge,
+    pub network_thread_in_flight_commands: Gauge,
+    pub network_thread_in_flight_bytes: Gauge,
+    network_thread: std::sync::Mutex<Option<NetworkThreadSnapshot>>,
     histograms: [Histogram; 7],
     // Network counters.
     pub datagrams_in: Counter,
@@ -288,6 +312,10 @@ impl Default for Metrics {
     fn default() -> Self {
         Self {
             enabled: AtomicBool::new(false),
+            network_thread: std::sync::Mutex::new(None),
+            network_transport_thread: Gauge::default(),
+            network_thread_in_flight_commands: Gauge::default(),
+            network_thread_in_flight_bytes: Gauge::default(),
             histograms: std::array::from_fn(|_| Histogram::default()),
             datagrams_in: Counter::default(),
             datagrams_out: Counter::default(),
@@ -344,6 +372,22 @@ impl Default for Metrics {
 }
 
 impl Metrics {
+    /// Replace the latest experimental network-thread sample.
+    pub fn set_network_thread(&self, snapshot: NetworkThreadSnapshot) {
+        if self.enabled() {
+            *self
+                .network_thread
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(snapshot);
+        }
+    }
+
+    pub fn network_thread(&self) -> Option<NetworkThreadSnapshot> {
+        *self
+            .network_thread
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
     pub fn set_enabled(&self, on: bool) {
         self.enabled.store(on, Relaxed);
     }

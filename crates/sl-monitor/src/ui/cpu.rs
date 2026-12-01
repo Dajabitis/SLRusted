@@ -176,6 +176,37 @@ fn render_process(frame: &mut Frame, area: Rect, app: &App) {
         .and_then(|memory| memory.rss_bytes.or(memory.working_set_bytes))
         .or_else(|| app.local.process.as_ref().map(|process| process.rss_bytes));
     let mut lines = vec![
+        kv("network CPU", fmt_percent(app.derived.network_cpu_percent)),
+        kv(
+            "network CPU total",
+            fmt_ns(
+                snapshot
+                    .network
+                    .as_ref()
+                    .and_then(|n| n.transport.as_ref())
+                    .and_then(|t| t.cpu_ns_total),
+            ),
+        ),
+        kv(
+            "network wall work",
+            fmt_ns(
+                snapshot
+                    .network
+                    .as_ref()
+                    .and_then(|n| n.transport.as_ref())
+                    .and_then(|t| t.work_wall_ns_total),
+            ),
+        ),
+        kv(
+            "network wall wait",
+            fmt_ns(
+                snapshot
+                    .network
+                    .as_ref()
+                    .and_then(|n| n.transport.as_ref())
+                    .and_then(|t| t.wait_wall_ns_total),
+            ),
+        ),
         kv_colored(
             "pid",
             snapshot
@@ -228,7 +259,16 @@ fn render_budget(frame: &mut Frame, area: Rect, app: &App) {
         .workers
         .as_ref()
         .map(|workers| &workers.budget);
-    let lines = vec![
+    let mut lines = vec![
+        kv(
+            "network reserved",
+            app.snapshot()
+                .network
+                .as_ref()
+                .and_then(|n| n.transport.as_ref())
+                .and_then(|t| t.reserved_core_micros)
+                .map_or_else(|| NA.to_owned(), |v| format!("{:.2} cores", v as f64 / 1e6)),
+        ),
         kv(
             "capacity",
             budget
@@ -297,6 +337,9 @@ fn render_budget(frame: &mut Frame, area: Rect, app: &App) {
                 .map_or_else(|| NA.to_owned(), |quota| quota.to_string()),
         ),
     ];
+    let visible = area.height.saturating_sub(2) as usize;
+    let offset = (app.scroll[1] as usize).min(lines.len().saturating_sub(visible.max(1)));
+    lines = lines.split_off(offset.min(lines.len()));
     let block = panel(Line::from(crate::locale::tr("CPU BUDGET & RESERVATIONS")));
     frame.render_widget(
         Paragraph::new(lines)

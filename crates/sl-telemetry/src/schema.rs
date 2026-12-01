@@ -360,6 +360,7 @@ pub struct ProjectileRow {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NetworkSection {
+    pub transport: Option<NetworkTransportSection>,
     pub bytes_in_total: Option<u64>,
     pub bytes_out_total: Option<u64>,
     pub datagrams_in_total: Option<u64>,
@@ -379,6 +380,32 @@ pub struct NetworkSection {
     pub replication_volume: Option<ReplicationVolume>,
     pub replication: Option<PhaseRow>,
     pub serialization: Option<PhaseRow>,
+}
+
+/// Optional transport measurements. Counters are cumulative, durations are nanoseconds.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetworkTransportSection {
+    pub mode: Option<String>,
+    pub state: Option<String>,
+    pub cpu_ns_total: Option<u64>,
+    pub cpu_sample_wall_ns: Option<u64>,
+    pub work_wall_ns_total: Option<u64>,
+    pub wait_wall_ns_total: Option<u64>,
+    pub command_messages: Option<u64>,
+    pub command_bytes: Option<u64>,
+    pub event_messages: Option<u64>,
+    pub event_bytes: Option<u64>,
+    /// The full dequeued batch remains charged until processing finishes.
+    pub in_flight_messages: Option<u64>,
+    pub in_flight_bytes: Option<u64>,
+    pub command_latency_ns_total: Option<u64>,
+    pub event_latency_ns_total: Option<u64>,
+    pub commands_processed: Option<u64>,
+    pub events_processed: Option<u64>,
+    pub stale_commands: Option<u64>,
+    pub overflows: Option<u64>,
+    pub reserved_core_micros: Option<u64>,
 }
 
 /// Owner-side volume for the latest send tick and cumulative visibility rebuild count.
@@ -508,6 +535,7 @@ mod tests {
     #[test]
     fn replication_volume_round_trips_and_old_snapshots_remain_unavailable() {
         let old: NetworkSection = serde_json::from_str("{}").unwrap();
+        assert!(old.transport.is_none());
         assert!(old.replication_volume.is_none());
         let expected = ReplicationVolume {
             visibility_rebuilds: Some(9),
@@ -527,6 +555,23 @@ mod tests {
         let json = serde_json::to_string(&network).unwrap();
         let decoded: NetworkSection = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded.replication_volume, Some(expected));
+    }
+
+    #[test]
+    fn network_transport_round_trips_without_inventing_unavailable_metrics() {
+        let network = NetworkSection {
+            transport: Some(NetworkTransportSection {
+                mode: Some("Network Thread".into()),
+                cpu_ns_total: Some(123),
+                in_flight_messages: Some(2),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&network).unwrap();
+        let decoded: NetworkSection = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, network);
+        assert_eq!(decoded.transport.unwrap().event_bytes, None);
     }
 
     #[test]

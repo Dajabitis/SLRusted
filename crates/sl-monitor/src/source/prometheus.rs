@@ -269,6 +269,45 @@ fn missed_from_histogram(histogram: &HistogramReading, period_ns: u64) -> Option
 fn fill_network(snapshot: &mut Snapshot, readings: &Readings) {
     let get = |name: &str| readings.values.get(name).map(|value| value.max(0.0) as u64);
     let network = NetworkSection {
+        transport: get("slrusted_network_transport_thread").map(|threaded| {
+            let t = |name: &str| get(&format!("slrusted_network_thread_{name}"));
+            sl_telemetry::schema::NetworkTransportSection {
+                mode: Some(
+                    if threaded == 1 {
+                        "Network Thread"
+                    } else {
+                        "Sequential"
+                    }
+                    .into(),
+                ),
+                state: t("state")
+                    .and_then(|state| match state {
+                        0 => Some("running"),
+                        1 => Some("shutting down"),
+                        2 => Some("stopped"),
+                        3 => Some("failed"),
+                        _ => None,
+                    })
+                    .map(str::to_owned),
+                cpu_ns_total: t("cpu_nanoseconds_total"),
+                cpu_sample_wall_ns: t("cpu_sample_wall_nanoseconds"),
+                work_wall_ns_total: t("work_wall_nanoseconds_total"),
+                wait_wall_ns_total: t("wait_wall_nanoseconds_total"),
+                command_messages: t("command_queue_messages"),
+                command_bytes: t("command_queue_bytes"),
+                event_messages: t("event_queue_messages"),
+                event_bytes: t("event_queue_bytes"),
+                in_flight_messages: t("in_flight_commands"),
+                in_flight_bytes: t("in_flight_command_bytes"),
+                command_latency_ns_total: t("command_queue_latency_nanoseconds_total"),
+                event_latency_ns_total: t("event_queue_latency_nanoseconds_total"),
+                commands_processed: t("commands_processed_total"),
+                events_processed: t("events_processed_total"),
+                stale_commands: t("stale_commands_total"),
+                overflows: t("queue_overflows_total"),
+                reserved_core_micros: Some(threaded.saturating_mul(1_000_000)),
+            }
+        }),
         bytes_in_total: get("slrusted_bytes_received_total"),
         bytes_out_total: get("slrusted_bytes_sent_total"),
         datagrams_in_total: get("slrusted_datagrams_received_total"),
@@ -435,11 +474,27 @@ slrusted_physics_bodies 42
         // The boundary bucket (1..10 ms) is excluded rather than guessed.
         assert_eq!(tick.missed_deadlines_total, Some(10));
         let network = snapshot.network.as_ref().unwrap();
+        assert!(network.transport.is_none());
         assert_eq!(network.bytes_in_total, Some(1000));
         assert_eq!(network.connections, Some(2));
         assert_eq!(snapshot.server.players.connected, Some(3));
         assert_eq!(snapshot.memory.as_ref().unwrap().rss_bytes, Some(1_048_576));
         assert_eq!(snapshot.physics.as_ref().unwrap().colliders, Some(42));
+    }
+
+    #[test]
+    fn transport_metrics_keep_sequential_and_unavailable_distinct() {
+        let config = ServerConfigView::default();
+        let sequential = snapshot("slrusted_network_transport_thread 0\n", &config).unwrap();
+        let transport = sequential.network.unwrap().transport.unwrap();
+        assert_eq!(transport.mode.as_deref(), Some("Sequential"));
+        assert_eq!(transport.cpu_ns_total, None);
+        let threaded = snapshot("slrusted_network_transport_thread 1\nslrusted_network_thread_cpu_nanoseconds_total 500\nslrusted_network_thread_in_flight_commands 3\nslrusted_network_thread_state 0\n", &config).unwrap();
+        let transport = threaded.network.unwrap().transport.unwrap();
+        assert_eq!(transport.mode.as_deref(), Some("Network Thread"));
+        assert_eq!(transport.cpu_ns_total, Some(500));
+        assert_eq!(transport.in_flight_messages, Some(3));
+        assert_eq!(transport.state.as_deref(), Some("running"));
     }
 
     #[test]

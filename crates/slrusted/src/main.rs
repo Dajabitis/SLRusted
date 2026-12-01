@@ -49,8 +49,12 @@ use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
 use sl_game::waypoints::Waypoints;
 use sl_mapgen::{MapGenData, MapGenerator};
 use sl_metrics::{Metrics, Probe};
-use sl_net::driver::{NetDriver, NetHandler, RequestAnswer};
+#[cfg(not(feature = "network-thread-experiment"))]
+use sl_net::driver::NetDriver;
+use sl_net::driver::{NetHandler, RequestAnswer};
 use sl_net::server::RELIABLE;
+#[cfg(feature = "network-thread-experiment")]
+use sl_net::thread_transport::ThreadNetDriver as NetDriver;
 use sl_net::world::World;
 use sl_net::{ConnectionId, MirrorServer, ServerConfig, ServerEvent};
 use sl_physics::data::ColliderFile;
@@ -2154,8 +2158,11 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     // Local performance measurement and metrics export (off by default).
     let metrics = Arc::new(Metrics::default());
+    metrics
+        .network_transport_thread
+        .set(u64::from(cfg!(feature = "network-thread-experiment")));
     metrics.set_enabled(config.metrics.enabled);
-    driver.udp.host.set_metrics(metrics.clone());
+    driver.set_transport_metrics(metrics.clone())?;
     driver.mirror.set_metrics(metrics.clone());
     let mut metrics_endpoint = None;
     if !config.metrics.prometheus_bind.is_empty() {
@@ -2175,7 +2182,16 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mapgen = MapGenData::load(config.world.data.join("world/mapgen.json"))?;
     let mut world = World::new();
     let runtime_owner = sl_dependencies::OwnerToken::new();
-    let capacity = sl_scheduler::CpuCapacity::detect_with_limitations();
+    #[allow(unused_mut)]
+    let mut capacity = sl_scheduler::CpuCapacity::detect_with_limitations();
+    #[cfg(feature = "network-thread-experiment")]
+    {
+        capacity.capacity = capacity
+            .capacity
+            .after_reserving(0, 1)
+            .ok_or("network thread requires one reserved CPU slot")?;
+        log("experimental network thread reserves one CPU slot");
+    }
     let (physics_executor, rapier_reserved_cores) =
         tick_runtime::start_rapier(config.runtime, capacity.capacity)?;
     let adaptive_physics = physics_executor.as_ref().is_some_and(|executor| {
@@ -3840,7 +3856,19 @@ fn run() -> Result<(), Box<dyn Error>> {
             for conn in connections {
                 driver.mirror.send_packed(conn, &msg, RELIABLE, now);
             }
+            #[cfg(not(feature = "network-thread-experiment"))]
             let _ = driver.flush();
+            #[cfg(feature = "network-thread-experiment")]
+            match driver.shutdown(Duration::from_secs(2)) {
+                Ok(report) => log(format!(
+                    "network shutdown: {} reliable bytes outstanding, {} discarded bytes, {} rejected reliable commands, deadline expired: {}",
+                    report.outstanding_reliable_bytes,
+                    report.discarded_reliable_bytes,
+                    report.rejected_reliable_commands,
+                    report.deadline_expired
+                )),
+                Err(error) => log(format!("network shutdown failed: {error}")),
+            }
             if let Ok(lines) = admin_data.logs.flush() {
                 forward_query_logs(query_server.as_ref(), &lines);
             }
@@ -4073,20 +4101,21 @@ fn refresh_gauges(
     metrics
         .physics_bodies
         .set(session.physics().map_or(0, |p| p.instances().len()) as u64);
-    let (datagrams, bytes) = driver.udp.host.transmit_queue();
+    let snapshot = driver.transport_snapshot();
+    let (datagrams, bytes) = (snapshot.datagrams, snapshot.bytes);
     metrics.send_queue_datagrams.set(datagrams as u64);
     metrics.send_queue_bytes.set(bytes as u64);
     metrics
         .reliable_queue_bytes
-        .set(driver.udp.host.reliable_bytes() as u64);
+        .set(snapshot.reliable_bytes as u64);
     // A single slow peer is what fills a reliable backlog first; the total can look healthy while
     // one connection is already near the per-peer budget.
     metrics
         .reliable_peer_peak_bytes
-        .set(driver.udp.host.max_peer_reliable_bytes() as u64);
+        .set(snapshot.max_peer_reliable_bytes as u64);
     metrics
         .pending_requests
-        .set(driver.udp.host.pending_requests() as u64);
+        .set(snapshot.pending_requests as u64);
     metrics
         .resident_bytes
         .set(process_resident_bytes().unwrap_or(0));

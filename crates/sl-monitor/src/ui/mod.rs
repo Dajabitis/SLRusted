@@ -274,6 +274,74 @@ mod tests {
     }
 
     #[test]
+    fn network_transport_is_visible_in_both_languages_and_modes() {
+        let Parsed::Run(options) = parse(["--lang", "en"]) else {
+            panic!("options")
+        };
+        let mut app = App::new(*options);
+        let mut terminal = Terminal::new(TestBackend::new(150, 45)).expect("terminal");
+        for (language, mode, label) in [
+            (
+                crate::locale::Language::English,
+                "Sequential",
+                "transport mode",
+            ),
+            (
+                crate::locale::Language::Russian,
+                "Network Thread",
+                "режим транспорта",
+            ),
+        ] {
+            app.options.language = language;
+            app.telemetry.snapshot.network = Some(sl_telemetry::NetworkSection {
+                transport: Some(sl_telemetry::schema::NetworkTransportSection {
+                    mode: Some(mode.into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            app.tab = Tab::Network;
+            terminal
+                .draw(|frame| render(frame, &mut app))
+                .expect("render");
+            let screen: String = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect();
+            assert!(screen.contains(label), "{screen}");
+            assert!(screen.contains(mode), "{screen}");
+        }
+        app.options.language = crate::locale::Language::English;
+        app.tab = Tab::CpuWorkers;
+        terminal
+            .draw(|frame| render(frame, &mut app))
+            .expect("render");
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(screen.contains("network reserved"), "{screen}");
+        app.scroll[1] = 3;
+        terminal
+            .draw(|frame| render(frame, &mut app))
+            .expect("render");
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(screen.contains("Rapier workers"), "{screen}");
+    }
+
+    #[test]
     fn all_tabs_and_help_render_at_supported_and_small_sizes() {
         let Parsed::Run(options) = parse(["--telemetry", "http://127.0.0.1:9700/v1/snapshot"])
         else {

@@ -51,3 +51,4 @@ profiling = [
     "sl-physics/profiling",
     "sl-plugin-api/profiling",
 ]
+network-thread-experiment = ["sl-net/network-thread-experiment"]

@@ -24,6 +24,18 @@ pub const ROUND_RESTART_MESSAGE: &str = "RoundRestarting.RoundRestartMessage";
 pub const POSITION_OVERRIDE: &str =
     "PlayerRoles.FirstPersonControl.NetworkMessages.FpcPositionOverrideMessage";
 
+fn synthetic_lobby_voice(payload: &[u8]) -> Option<(i32, u32)> {
+    let frame = sl_game::voice::Frame::read(payload)?;
+    if frame.channel != Some(sl_game::voice::Channel::PreGameLobby)
+        || frame.opus.len() != 64
+        || !frame.opus[4..].iter().all(|&b| b == 0x5a)
+    {
+        return None;
+    }
+    let sequence = u32::from_le_bytes(frame.opus[..4].try_into().ok()?);
+    Some((frame.speaker, sequence))
+}
+
 /// One decoded server message, kept in the event ring for reports and assertions.
 #[derive(Clone, Debug)]
 pub enum NetEvent {
@@ -213,6 +225,12 @@ pub struct Bot {
     pub host: UdpHost,
     pub peer: litenet::PeerId,
     pub server_addr: SocketAddr,
+    /// Rejection payload reason bytes observed before the successful challenge.
+    pub preauth_reasons: BTreeMap<u8, u64>,
+    /// Validated synthetic voice frames indexed by speaker and sequence.
+    pub voice_frames: std::collections::BTreeSet<(i32, u32)>,
+    pub voice_duplicates: u64,
+    pub voice_overflow: u64,
     pub world: BotWorld,
     /// The bot's own player object net id (0 until it spawns).
     pub net_id: u32,
@@ -286,15 +304,34 @@ impl Bot {
         schema: Schema,
         templates: Templates,
         timeout: Duration,
+        service_others: impl FnMut() -> Result<(), String>,
+    ) -> Result<Self, String> {
+        Self::connect_with_local(
+            server_addr,
+            "127.0.0.1:0".parse().unwrap(),
+            schema,
+            templates,
+            timeout,
+            service_others,
+        )
+    }
+
+    /// Use a distinct loopback source address for local multi-client load testing.
+    pub fn connect_with_local(
+        server_addr: SocketAddr,
+        local_addr: SocketAddr,
+        schema: Schema,
+        templates: Templates,
+        timeout: Duration,
         mut service_others: impl FnMut() -> Result<(), String>,
     ) -> Result<Self, String> {
-        if !server_addr.ip().is_loopback() {
+        if !server_addr.ip().is_loopback() || !local_addr.ip().is_loopback() {
             return Err("sl-bot only connects to loopback test servers".into());
         }
-        let mut host = UdpHost::bind("127.0.0.1:0".parse().unwrap(), Config::default())
-            .map_err(|e| e.to_string())?;
+        let mut host = UdpHost::bind(local_addr, Config::default()).map_err(|e| e.to_string())?;
         let deadline = Instant::now() + timeout;
         let mut challenge = None;
+        let mut preauth_reasons = BTreeMap::new();
         while challenge.is_none() && Instant::now() < deadline {
             service_others()?;
             host.host.connect(server_addr, &request(None));
@@ -310,6 +347,12 @@ impl Bot {
                             let reply = r.get_bytes_with_length().ok()?;
                             Some((id, reply))
                         }
+                        Event::Disconnected { data, .. } => {
+                            if let Some(reason) = data.first() {
+                                *preauth_reasons.entry(*reason).or_insert(0) += 1;
+                            }
+                            None
+                        }
                         _ => None,
                     },
                 )
@@ -324,6 +367,10 @@ impl Bot {
             host,
             peer,
             server_addr,
+            preauth_reasons,
+            voice_frames: std::collections::BTreeSet::new(),
+            voice_duplicates: 0,
+            voice_overflow: 0,
             world: BotWorld::default(),
             net_id: 0,
             player_id: None,
@@ -459,6 +506,18 @@ impl Bot {
             });
             return;
         };
+        if id == message_id(sl_game::voice::MESSAGE)
+            && let Some((speaker, sequence)) = synthetic_lobby_voice(payload)
+        {
+            if self.voice_frames.contains(&(speaker, sequence)) {
+                self.voice_duplicates += 1;
+            } else if self.voice_frames.len() >= 16_384 {
+                self.voice_overflow += 1;
+            } else {
+                self.voice_frames.insert((speaker, sequence));
+            }
+            return;
+        }
         if id == message_id(SEED_MESSAGE) {
             let seed = NetworkReader::new(payload).read_i32().ok();
             if let Some(seed) = seed {
@@ -920,6 +979,23 @@ impl Bot {
         self.send_message(message_id(sl_game::fpc::FPC_FROM_CLIENT), w.as_bytes());
     }
 
+    /// Send an opaque synthetic Opus frame on the lobby voice channel.
+    pub fn send_lobby_voice(&mut self, sequence: u32) -> bool {
+        let Some(id) = self.player_id else {
+            return false;
+        };
+        let mut writer = NetworkWriter::new();
+        sl_game::fpc::write_player_id(&mut writer, id);
+        let mut opus = [0x5a; 64];
+        opus[..4].copy_from_slice(&sequence.to_le_bytes());
+        writer
+            .write_u8(sl_game::voice::Channel::PreGameLobby as u8)
+            .write_u16(opus.len() as u16)
+            .write_bytes(&opus);
+        self.send_message(message_id(sl_game::voice::MESSAGE), writer.as_bytes());
+        true
+    }
+
     /// `Inventory.CmdSelectItem`.
     pub fn select_item(&mut self, serial: u16) -> Result<(), String> {
         let component = self
@@ -1095,6 +1171,31 @@ impl Bot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn synthetic_voice_requires_exact_channel_payload_and_sequence() {
+        let mut writer = NetworkWriter::new();
+        sl_game::fpc::write_player_id(&mut writer, 314);
+        let mut frame = [0x5a; 64];
+        frame[..4].copy_from_slice(&123u32.to_le_bytes());
+        writer
+            .write_u8(sl_game::voice::Channel::PreGameLobby as u8)
+            .write_u16(64)
+            .write_bytes(&frame);
+        let payload = writer.as_bytes().to_vec();
+        assert_eq!(synthetic_lobby_voice(&payload), Some((314, 123)));
+        let mut corrupt = payload.clone();
+        *corrupt.last_mut().unwrap() ^= 1;
+        assert!(synthetic_lobby_voice(&corrupt).is_none());
+        assert!(synthetic_lobby_voice(&payload[..payload.len() - 1]).is_none());
+        let mut other_channel = NetworkWriter::new();
+        sl_game::fpc::write_player_id(&mut other_channel, 314);
+        other_channel
+            .write_u8(sl_game::voice::Channel::Radio as u8)
+            .write_u16(64)
+            .write_bytes(&frame);
+        assert!(synthetic_lobby_voice(other_channel.as_bytes()).is_none());
+    }
 
     fn object(net_id: u32, generation: u64) -> BotObject {
         BotObject {

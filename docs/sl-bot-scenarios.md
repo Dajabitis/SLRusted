@@ -12,6 +12,7 @@ sl-bot run    --data DIR [--binary PATH] [--report DIR] SCENARIO.toml...
 sl-bot join   --data DIR [--seed N] [--nick NAME] [--seconds N] [--server ADDR]
 sl-bot load   --data DIR [--clients N] [--seconds N] [--seed N] [--churn] [--restart] [--metrics] [--report DIR]
 sl-bot load   --data DIR --profile smoke|stress [--report DIR]
+sl-bot load   --data DIR --clients N --voice-speakers N --distinct-loopback --seconds N [--report DIR]
 ```
 
 - **run** starts a private offline server per scenario (fixed seed, temp config and app folder),
@@ -24,6 +25,12 @@ sl-bot load   --data DIR --profile smoke|stress [--report DIR]
 - `--profile smoke` selects 2 bots and 6 seconds; `--profile stress` selects 10 bots,
   45 seconds, reconnects and restarts. Both enable metrics. `--clients` and `--seconds`
   can override the profile defaults. These profiles are explicit commands, not normal tests.
+- `--voice-speakers` selects a lobby-only synthetic voice test: up to N clients send numbered
+  opaque 64-byte frames at approximately 10 Hz. Each bot records at most 16,384 distinct frames;
+  the report includes expected/received, missing, unexpected, duplicate and overflow counts after
+  a two-second drain. Long or high-speaker runs can exceed the bound and fail explicitly. This
+  does not measure microphone capture, codec, Unity playback, radio or proximity voice. It cannot
+  be combined with churn or restart, and accepts at most 200 clients and 60 seconds.
 
 ## What the bot does
 
