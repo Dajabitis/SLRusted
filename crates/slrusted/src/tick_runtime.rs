@@ -40,6 +40,8 @@ const APPLY_HITBOXES: SystemId = SystemId::new(9);
 const APPLY_EXPLOSION: SystemId = SystemId::new(11);
 const APPLY_CLEARANCE: SystemId = SystemId::new(13);
 const APPLY_MOTORS: SystemId = SystemId::new(15);
+const VISION_ZONE_SYSTEM: SystemId = SystemId::new(16);
+const VISION_LINE_SYSTEM: SystemId = SystemId::new(17);
 const QUEUE_BYTES: usize = 16 * 1024 * 1024;
 const ROUND4_EXPERIMENT: bool = cfg!(any(test, feature = "round4-runtime-experiment"));
 const CLEARANCE_ACCESSES: [ResourceAccess; 2] =
@@ -83,8 +85,15 @@ pub(crate) struct TickRuntimeMetrics {
     pub fallback_other_submission: u64,
     pub fallback_scope: u64,
     pub fallback_cost: u64,
-    /// Events delivered by the Timeline, indexed by preparation kind (1 through 7).
-    pub timeline_delivered: [u64; 7],
+    /// Events delivered by the Timeline, indexed by preparation kind (1 through 9).
+    pub timeline_delivered: [u64; 9],
+    /// Tagged spatial queries prepared for the SCP-1853 visibility pass.
+    pub vision_zone_queries: u64,
+    pub vision_line_queries: u64,
+    /// Visibility query results accepted by the batch or rejected by its validation.
+    pub vision_zone_accepted: u64,
+    pub vision_line_accepted: u64,
+    pub vision_queries_rejected: u64,
 }
 
 /// Compares observations for the same preparation and input count. A periodic probe allows
@@ -304,6 +313,26 @@ const MOTOR_SWEEPS: Preparation = Preparation {
     ..LOS
 };
 
+const VISION_ZONE: Preparation = Preparation {
+    system: SystemId::new(16),
+    clock: sl_multirate::SystemId::new(16),
+    subsystem: SubsystemId::new(3),
+    kind: TaskKind::new(8),
+    resource: PHYSICS,
+    group: GroupId::PHYSICS,
+    speculative: false,
+};
+
+const VISION_LINE: Preparation = Preparation {
+    system: SystemId::new(17),
+    clock: sl_multirate::SystemId::new(17),
+    subsystem: SubsystemId::new(3),
+    kind: TaskKind::new(9),
+    resource: PHYSICS,
+    group: GroupId::PHYSICS,
+    speculative: false,
+};
+
 pub(crate) struct TickRuntime {
     graph: DependencyGraph,
     timeline: Timeline,
@@ -326,13 +355,14 @@ pub(crate) struct TickRuntime {
     parallel_batches: u64,
     query_batches: [u64; 3],
     motor_batches: u64,
+    vision_batches: u64,
     motor_prepared: u64,
     motor_accepted: u64,
     fallback_batches: u64,
     pack_wall: Duration,
     last_pack_bytes: usize,
     metrics: TickRuntimeMetrics,
-    cost: [BatchCost; 7],
+    cost: [BatchCost; 9],
     experiment: bool,
 }
 
@@ -493,6 +523,20 @@ impl TickRuntime {
                     vec![HITBOXES.system],
                 ),
                 SystemDecl::new(
+                    VISION_ZONE_SYSTEM,
+                    "probe room zones for visibility",
+                    ExecutionContext::Worker,
+                    vec![ResourceAccess::read(PHYSICS)],
+                    vec![APPLY_HITBOXES],
+                ),
+                SystemDecl::new(
+                    VISION_LINE_SYSTEM,
+                    "query visibility line of sight",
+                    ExecutionContext::Worker,
+                    vec![ResourceAccess::read(PHYSICS)],
+                    vec![VISION_ZONE_SYSTEM],
+                ),
+                SystemDecl::new(
                     POSITION_PACK.system,
                     "encode player movement deltas",
                     ExecutionContext::Worker,
@@ -517,6 +561,8 @@ impl TickRuntime {
             MOTOR_SWEEPS,
             HITBOXES,
             POSITION_PACK,
+            VISION_ZONE,
+            VISION_LINE,
         ] {
             timeline.register(
                 system.clock,
@@ -547,6 +593,7 @@ impl TickRuntime {
             parallel_batches: 0,
             query_batches: [0; 3],
             motor_batches: 0,
+            vision_batches: 0,
             motor_prepared: 0,
             motor_accepted: 0,
             fallback_batches: 0,
@@ -561,7 +608,7 @@ impl TickRuntime {
                 worker_capacity_core_micros: worker_micros,
                 ..TickRuntimeMetrics::default()
             },
-            cost: [BatchCost::default(); 7],
+            cost: [BatchCost::default(); 9],
             experiment: ROUND4_EXPERIMENT,
         }))
     }
@@ -657,6 +704,8 @@ impl TickRuntime {
             (MOTOR_SWEEPS, "motor sweeps"),
             (HITBOXES, "hitbox motion"),
             (POSITION_PACK, "position packing"),
+            (VISION_ZONE, "visibility zone probes"),
+            (VISION_LINE, "visibility line of sight"),
         ]
         .into_iter()
         .map(|(preparation, name)| {
@@ -687,7 +736,7 @@ impl TickRuntime {
                 )
             });
         format!(
-            "worker runtime {mode}, {} total/{} active/{} parked, quota {}, queue {}/{}, {} jobs executed, {} rejected, {} parallel batches ({} charged-player visibility, {} explosion occlusion, {} motor clearance, {} motor sweeps), {} accepted of {} prepared motor sweeps, {} fallback batches, owner assists {} chunks/{} us, worker/inline wall {} / {} us, worker occupied {} us, worker occupied ns {:?}, elapsed {} us, owner barrier {} us, scope join {} us, CPU capacity/owner/Rapier/workers {} / {} / {} / {} core-micros, fallback small/timeline/admission/control/access/submission/scope/cost {}/{}/{}/{}/{}/{}/{}/{}, submission queue/bytes/shutdown/other {}/{}/{}/{}, {} us packing wall time, last packing payload {} bytes{decision}",
+            "worker runtime {mode}, {} total/{} active/{} parked, quota {}, queue {}/{}, {} jobs executed, {} rejected, {} parallel batches ({} charged-player visibility, {} explosion occlusion, {} motor clearance, {} motor sweeps, {} visibility scopes), {} accepted of {} prepared motor sweeps, {} fallback batches, owner assists {} chunks/{} us, worker/inline wall {} / {} us, worker occupied {} us, worker occupied ns {:?}, elapsed {} us, owner barrier {} us, scope join {} us, CPU capacity/owner/Rapier/workers {} / {} / {} / {} core-micros, fallback small/timeline/admission/control/access/submission/scope/cost {}/{}/{}/{}/{}/{}/{}/{}, submission queue/bytes/shutdown/other {}/{}/{}/{}, {} us packing wall time, last packing payload {} bytes, {} visibility zone queries ({} accepted) / {} line queries ({} accepted), {} rejected{decision}",
             workers.workers_total,
             workers.workers_active,
             workers.workers_parked,
@@ -701,6 +750,7 @@ impl TickRuntime {
             self.query_batches[1],
             self.query_batches[2],
             self.motor_batches,
+            self.vision_batches,
             self.motor_accepted,
             self.motor_prepared,
             self.fallback_batches,
@@ -731,6 +781,11 @@ impl TickRuntime {
             metrics.fallback_other_submission,
             self.pack_wall.as_micros(),
             self.last_pack_bytes,
+            metrics.vision_zone_queries,
+            metrics.vision_zone_accepted,
+            metrics.vision_line_queries,
+            metrics.vision_line_accepted,
+            metrics.vision_queries_rejected,
         )
     }
 
@@ -1024,6 +1079,9 @@ impl TickRuntime {
                 system if system == EXPLOSION.system => self.query_batches[1] += 1,
                 system if system == CLEARANCE.system => self.query_batches[2] += 1,
                 system if system == MOTOR_SWEEPS.system => self.motor_batches += 1,
+                system if system == VISION_ZONE.system || system == VISION_LINE.system => {
+                    self.vision_batches += 1;
+                }
                 _ => {}
             }
         }
@@ -1112,6 +1170,12 @@ impl LineOfSightBatch for QueryWorker<'_> {
         minimum != 0 && candidates >= minimum.max(2) && runtime.pool.total_workers() > 1
     }
 
+    fn parallel_visibility(&self, queries: usize) -> bool {
+        let runtime = self.0.borrow();
+        let minimum = runtime.settings.physics_min_queries;
+        minimum != 0 && queries >= minimum.max(2) && runtime.pool.total_workers() > 1
+    }
+
     fn parallel_motor_sweeps(&self, candidates: usize) -> bool {
         let runtime = self.0.borrow();
         let minimum = runtime.settings.motor_min_players;
@@ -1152,12 +1216,37 @@ impl LineOfSightBatch for QueryWorker<'_> {
         self.1.set(match phase {
             PhysicsQueryPhase::MotorClearance => CLEARANCE,
             PhysicsQueryPhase::ExplosionOcclusion => EXPLOSION,
+            PhysicsQueryPhase::VisionZone => VISION_ZONE,
+            PhysicsQueryPhase::VisionLine => VISION_LINE,
         });
+        match phase {
+            PhysicsQueryPhase::VisionZone => {
+                self.0.get_mut().metrics.vision_zone_queries += queries.len() as u64;
+            }
+            PhysicsQueryPhase::VisionLine => {
+                self.0.get_mut().metrics.vision_line_queries += queries.len() as u64;
+            }
+            _ => {}
+        }
         let config = sl_physics::query_batch::BatchConfig {
             parallel_at: self.0.borrow().settings.physics_min_queries.max(2),
             ..Default::default()
         };
-        QueryBatch::with_config(view, self, config).run_indexed(queries)
+        let result = QueryBatch::with_config(view, self, config).run_indexed(queries);
+        let len = queries.len() as u64;
+        match (&phase, &result) {
+            (PhysicsQueryPhase::VisionZone, Ok(_)) => {
+                self.0.get_mut().metrics.vision_zone_accepted += len;
+            }
+            (PhysicsQueryPhase::VisionLine, Ok(_)) => {
+                self.0.get_mut().metrics.vision_line_accepted += len;
+            }
+            (PhysicsQueryPhase::VisionZone | PhysicsQueryPhase::VisionLine, Err(_)) => {
+                self.0.get_mut().metrics.vision_queries_rejected += len;
+            }
+            _ => {}
+        }
+        result
     }
 
     fn parallel_positions(&self, recipients: usize, targets: usize) -> bool {
@@ -1241,7 +1330,7 @@ mod tests {
     fn timeline_counts_report_delivered_events_by_stable_id() {
         let mut runtime = fixed_runtime();
         let initial = runtime.timeline_counts();
-        assert_eq!(initial.len(), 7);
+        assert_eq!(initial.len(), 9);
         assert!(initial.iter().all(|(_, _, count)| *count == 0));
         let mut input = [0; 128];
         assert!(runtime.run_batch(LOS, &mut input, |_| 0, |chunk, _| chunk.fill(1)));

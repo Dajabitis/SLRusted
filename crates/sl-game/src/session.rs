@@ -6,12 +6,22 @@
 pub enum PhysicsQueryPhase {
     MotorClearance,
     ExplosionOcclusion,
+    /// `TryRaycastRoom`'s vertical zone probes for the SCP-1853 visibility pass.
+    VisionZone,
+    /// The SCP-1853 line-of-sight queries for every observer's candidates.
+    VisionLine,
 }
 
 /// Synchronous preparation of read-only queries and disjoint output buffers.
 pub trait GameplayPreparation {
     fn parallel_physics_queries(&self, candidates: usize) -> bool {
         candidates > 1
+    }
+
+    /// Whether the SCP-1853 visibility queries may use the worker pool. The default keeps
+    /// every caller on the owner thread until an execution backend opts in.
+    fn parallel_visibility(&self, _queries: usize) -> bool {
+        false
     }
 
     fn run(
