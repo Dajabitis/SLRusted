@@ -1,0 +1,112 @@
+# Round 4 final network investigation — checkpoint
+
+Status: **incomplete; no performance or production acceptance**. The baseline is
+`0139a9ad4de67efc4ae74797023452fbeb876fd6` on
+`optimization/round4-final-network`. This is a source investigation, not a claim that the
+requested independent network execution, pilots, or load matrix were completed.
+
+## Existing execution and evidence
+
+The game owner holds `Session`, `World`, `MirrorServer`, `NetDriver`, `UdpHost` and `Host`.
+The outer loop calls `NetDriver::poll_receive`: `UdpHost::poll` drains a bounded number of
+socket events, calls `Host::update` and flushes datagrams, then the owner handles transport
+events and synchronously decides connection requests. Mirror events and game/plugin handlers
+run on the owner. `poll_send` broadcasts packed states, moves each Mirror transmit into
+`Host::send`, and flushes UDP. The loop separately flushes pending traffic; the existing clocks
+and phase ordering are unchanged.
+
+`Host` owns peers, retransmission and ACK state, fragmentation, event and datagram queues.
+Reliable admission uses existing per-peer and global byte budgets; rejection in the driver
+causes disconnect. IDs can be reused (`next_peer_id` consumes `free_ids`), so an asynchronous
+command addressed solely by the present numeric ID could reach a later connection. A transport
+thread also needs a request/decision handshake without transferring preauthentication, plugins,
+Mirror lifecycle or mutable game state away from the owner. Shutdown and connection errors need
+an ordered, bounded response protocol. These are engineering constraints, not evidence that a
+thread cannot be made safe or fast.
+
+`World::prepare_tick` reuses a visibility index only when both revision and active slot assignment
+are unchanged; shared owner/observer serialization and packed caches already exist. FPC packet
+preparation mutates per-recipient send state on the owner; its existing scoped executor has a
+128-by-128 staging limit and returns ordered results before sending. `Session::on_voice` checks
+current speaker and recipient state on the owner and caches a packed voice frame per resulting
+channel for that invocation. Moving those checks to a worker or retaining a recipient list across
+state changes needs an explicit validity contract.
+
+The preceding [network report](round4-network-report.md) measured synthetic Mirror broadcast and
+batch drain without UDP; its 100-recipient, stable-dirty production-stage p95 was 467 → 297 µs
+across that earlier change, under reported competing load. Its loopback tests were correctness
+smokes and not transport throughput measurements. The earlier packing experiment showed no
+consistent win; those historical results cannot measure a new independent transport thread.
+`Probe::NetPoll` includes receive, host update, flush, and owner-side transport event handling;
+`Probe::NetSend` includes replication broadcast, transport admission and UDP flush. Neither
+separately measures transport CPU or voice. See also [Round 3.5](round35-network-optimization.md)
+and the [runtime contract](round4-runtime-contract.md).
+
+## Candidate status and missing measurements
+
+No candidate was implemented or benchmarked in this checkpoint. The independent transport thread,
+limited socket-only split, voice changes and recipient-parallel preparation remain **unassessed**,
+not rejected by a pilot. No CPU slot was reserved, no queue contract or new telemetry was added,
+and the sequential mode and production defaults remain unchanged. The source review alone does
+not establish that transport is cheap, that a new thread is unprofitable, or that the goal has
+been met.
+
+During the investigation another Cargo release build targeting
+`D:/SLRusted-night/17-gameplay-parallelism-target` was active. It was not stopped, and no
+comparative benchmark was run concurrently. No shared benchmark-lock agreement was established.
+A clean worktree and baseline were verified at the start; the D: volume had approximately 148 GiB
+free. The game client was not launched. No data, extracted assets, keys or other worktrees were
+modified.
+
+Before deciding a candidate, measure the current transport on independent loopback connections,
+including owner CPU, frame and network phase percentiles, datagrams, bytes, delivery latency,
+queue/backlog and memory. Add controlled loss, fragments, slow peers, churn, restart and
+multi-speaker voice fixtures, and distinguish real sockets from synthetic recipients. Establish a
+shared lock with the Gameplay work and reject contaminated samples. For any proposed split,
+bound both queue entries and bytes, preserve reliable failure semantics, tag all connection work
+with generations, account for the network thread in the shared CPU budget, and test lifecycle,
+ordering and failure paths before a matched A/B pilot. A network thread would require genuine
+per-thread CPU and queue latency/depth telemetry; occupancy wall time is not CPU time. The
+Monitor contract and integration tests must be extended only for metrics actually measured.
+
+No new release builds or local A/B numbers are claimed here; the limited loopback run is described below. The prior
+integration checks are recorded in [the integration report](round4-integration-report.md); they
+are not a substitute for validating a future implementation. Full workspace retesting of the
+unchanged production baseline was intentionally not repeated. Client acceptance remains open.
+
+## Preliminary 20-connection loopback baseline
+
+After the competing Cargo processes had exited, one local `sl-bot load` run used the existing
+Round 4 integration release executables, private extracted data, 20 independent loopback
+connections, seed 12345, and a six-second steady-state window after all joins. No named Cargo,
+`rustc` or `runtime_session` process was observed in the process snapshots during the run, but
+there was no agreed lock or continuous background-load measurement. This is a preliminary smoke,
+not an isolated baseline, candidate comparison, or 120/255 TPS result. No voice, controlled
+loss, churn or restart was exercised.
+
+All 20 joined and remained alive; there were zero bot poll failures, unexpected disconnects,
+undecodable messages or duplicate spawns. The report recorded 112 preauthentication rejections
+across startup; their cause was not investigated, so they should not be interpreted as clean
+connection admission. During the six-second window, 360 game-tick samples had histogram bucket
+upper bounds p50/p95/p99 of 2.896/4.096/4.096 ms; 3181 frame samples had upper bounds
+0.04525/2.896/4.096 ms. The two endpoints recorded 20 active connections and 653 objects;
+RSS was 175,730,688 → 176,087,040 bytes. Send queue samples were zero and queue-drop counter
+was zero, which does not establish a queue high-water mark or reliable delivery. The report
+records 202 ms until the player gauge returned to baseline, not a proof of memory recovery.
+
+Raw local output: `D:/SLRusted-night/16-network-parallelism-target/baseline20/load-20.json`.
+Command: `sl-bot load --data <private-data> --binary <integration-slrusted> --clients 20
+--seconds 6 --metrics --report <baseline20>`. Executable SHA-256: server
+`F648DB99138C431D96D12159BA28BC89A43B70BA8192EFB9C8C4B25C60988430`, bot
+`5E5A6D179E502F07DD05ECCBF39CAF614BFE6C6C37B6E09C6DEAF99B368F86C7`. These existing artifacts
+were not rebuilt in this worktree; the reported hashes identify the binaries, not their source
+provenance. Network phase, CPU, delivered latency, retransmission and allocator measurements are
+absent from this bot report.
+
+## Integration
+
+No production files were changed, and there is no candidate to merge or enable. Do not close
+Round 4 on the basis of this checkpoint. Complete the missing baseline, correctness fixtures,
+pilots and any accepted implementation before final integration. The report commit can be
+identified with `git log -- docs/round4-final-network-report.md`; a Git commit cannot contain its
+own hash.

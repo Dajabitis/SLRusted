@@ -1,5 +1,10 @@
 # SLRusted
 
+The [final network investigation checkpoint](docs/round4-final-network-report.md) records the
+existing transport ownership and outstanding independent-network measurements. No network thread
+or new performance claim has been accepted.
+
+
 Round 4 integration exposes runtime worker wall occupancy, owner assistance, fallback reasons,
 scheduler decisions and last-send replication volume through the opt-in Monitor endpoint.
 Parallel runtime experiments and Rapier remain opt-in; performance and client acceptance remain open.
